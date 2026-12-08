@@ -596,8 +596,32 @@ const CSS = `
 .ai-tr-row select { color: inherit; font-size: 13px; }
 .ai-tr-float { position: fixed; z-index: 45; top: 48px; right: calc(var(--nt-page-panel, 0px) + 16px); width: 340px; max-width: calc(100vw - 32px); background: #fff; }
 .dark .ai-tr-float { background: #1f1f1f; }
-.ai-tr-bar { position: sticky; top: 8px; z-index: 10; display: inline-flex; align-items: center; gap: 2px; max-width: 100%; flex-wrap: wrap; white-space: nowrap; border: 1px solid rgba(128,128,128,.25); border-radius: 8px; background: rgba(250,250,250,.95); backdrop-filter: blur(4px); box-shadow: 0 2px 8px rgba(0,0,0,.06); padding: 3px 4px 3px 10px; margin-bottom: 14px; font-size: 13px; }
-.dark .ai-tr-bar { background: rgba(31,31,31,.95); }
+.ai-tr-bar { position: fixed; z-index: 35; top: 56px; right: calc(var(--nt-page-panel, 0px) + 16px); display: inline-flex; align-items: center; gap: 2px; max-width: calc(100vw - 32px); flex-wrap: wrap; white-space: nowrap; border: 1px solid rgba(128,128,128,.25); border-radius: 10px; background: rgba(255,255,255,.96); backdrop-filter: blur(6px); box-shadow: 0 4px 16px rgba(0,0,0,.10); padding: 3px 4px 3px 10px; font-size: 13px; overflow: hidden; }
+.ai-tr-short { display: none; }
+@media (max-width: 767px) {
+  .ai-tr-bar { top: calc(54px + env(safe-area-inset-top)); left: 8px; right: 8px; max-width: none; flex-wrap: nowrap; justify-content: space-between; padding-left: 6px; }
+  .ai-tr-bar > [aria-hidden="true"]:first-child, .ai-tr-long { display: none; }
+  .ai-tr-short { display: inline; }
+  .ai-tr-state { font-size: 0; padding: 0 4px; }
+  .ai-tr-state .ai-spinner { margin-right: 0; }
+  .ai-tr-bar .ai-tr-select { min-width: 0; flex: 0 1 auto; }
+}
+.ai-tr-progress { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; overflow: hidden; }
+.ai-tr-progress > span { display: block; height: 100%; background: #2383e2; transition: width .4s ease; }
+@keyframes ai-slide { 0% { transform: translateX(-100%); } 100% { transform: translateX(340%); } }
+@keyframes ai-spin { to { transform: rotate(360deg); } }
+.ai-spinner { display: inline-block; width: 12px; height: 12px; border: 2px solid rgba(128,128,128,.3); border-top-color: #2383e2; border-radius: 50%; animation: ai-spin .8s linear infinite; vertical-align: -2px; margin-right: 6px; }
+.ai-tr-state { padding: 0 6px; }
+@keyframes ai-shimmer { 0% { background-position: 100% 0; } 100% { background-position: -100% 0; } }
+.ai-skeleton { display: flex; flex-direction: column; gap: 14px; padding: 8px 0 24px; }
+.ai-skeleton > span { display: block; height: 14px; border-radius: 6px; background: linear-gradient(90deg, rgba(128,128,128,.12) 25%, rgba(128,128,128,.24) 50%, rgba(128,128,128,.12) 75%); background-size: 200% 100%; animation: ai-shimmer 1.4s ease-in-out infinite; }
+@keyframes ai-bounce { 0%, 80%, 100% { transform: translateY(0); opacity: .35; } 40% { transform: translateY(-4px); opacity: 1; } }
+.ai-dots { display: inline-flex; gap: 4px; padding: 8px 2px; }
+.ai-dots > span { width: 7px; height: 7px; border-radius: 50%; background: #8b5cf6; animation: ai-bounce 1.2s ease-in-out infinite; }
+.ai-dots > span:nth-child(2) { animation-delay: .15s; }
+.ai-dots > span:nth-child(3) { animation-delay: .3s; }
+@media (prefers-reduced-motion: reduce) { .ai-dots > span, .ai-spinner, .ai-skeleton > span, .ai-tr-progress > span { animation: none !important; } }
+.dark .ai-tr-bar { background: rgba(31,31,31,.96); }
 .ai-tr-bar > * { flex: none; }
 .ai-tr-bar .ai-tr-select { border-color: transparent; field-sizing: content; }
 .ai-tr-bar .ai-tr-select:hover { border-color: rgba(128,128,128,.3); }
@@ -636,7 +660,16 @@ const CSS = `
 .ai-send { flex: none; width: 28px; height: 28px; border-radius: 50%; border: 0; background: #2383e2; color: #fff; font-size: 15px; line-height: 1; cursor: pointer; margin-left: 4px; }
 .ai-send:disabled { background: rgba(128,128,128,.25); cursor: default; }
 .ai-chat-note { margin-top: 6px; font-size: 11px; color: #8a8a8a; line-height: 1.4; }
-@media (max-width: 640px) { .ai-chat { font-size: 16px; } .ai-composer textarea { font-size: 16px; } }
+@media (max-width: 767px) {
+  .ai-chat { font-size: 16px; }
+  .ai-composer textarea { font-size: 16px; }
+  .ai-chat-head { padding: 6px 6px 6px 8px; }
+  .ai-icon-btn { min-width: 40px; height: 40px; font-size: 18px; }
+  .ai-composer-bar .ai-icon-btn { min-width: 36px; height: 36px; }
+  .ai-composer-bar .ai-model { font-size: 13px; max-width: 34vw; }
+  .ai-chat-list { padding: 8px 14px 12px; }
+  .ai-chat-foot { padding: 6px 10px calc(10px + env(safe-area-inset-bottom)); }
+}
 `;
 
 /**
@@ -826,6 +859,7 @@ export async function activate(nootion) {
       };
     }, [text, pending]);
     if (blocks) return h("div", { className: "ai-rich" }, h(nootion.ui.RichText, { content: blocks }));
+    if (pending && !text) return h("div", { className: "ai-dots", role: "status", "aria-label": T.writing }, h("span"), h("span"), h("span"));
     return h("div", { className: "ai-answer" }, preview(h, normalize(text)), pending && h("span", { className: "ai-cursor", "aria-hidden": true }));
   }
 
@@ -933,10 +967,24 @@ export async function activate(nootion) {
     );
   }
 
-  // Conversations kept in this browser, for this user, newest first.
-  const HISTORY_MAX = 30;
+  // The person's conversations, newest first: kept with their account on the server, the same on every device.
+  let history = [];
   const historyKey = () => `${HISTORY}:${info?.user ?? ""}`;
-  const loadHistory = () => store.get(historyKey(), []).filter((c) => c && typeof c.id === "string" && Array.isArray(c.messages));
+  const loadHistory = () => history;
+  /** Reads the conversations again; those kept in this browser before are sent to the server once. */
+  const syncHistory = async () => {
+    try {
+      const local = store.get(historyKey(), []).filter((c) => c && typeof c.id === "string" && Array.isArray(c.messages));
+      if (local.length) {
+        for (const chat of local.reverse()) await nootion.api("/chats", { method: "POST", body: { chat } });
+        localStorage.removeItem(historyKey());
+      }
+      history = (await nootion.api("/chats")).chats ?? [];
+    } catch {
+      // Offline: the list known stays.
+    }
+    return history;
+  };
   const saveChat = (chat) => {
     // Only what was said: messages still being written, or failed, are not kept.
     const messages = chat.messages
@@ -947,10 +995,18 @@ export async function activate(nootion) {
         ...(quote ? { quote: quote.slice(0, 2000) } : {}),
         ...(page ? { page } : {}),
       }));
-    const rest = loadHistory().filter((c) => c.id !== chat.id);
     // A conversation without an answer yet (nothing asked, or no reply) isn't kept.
-    if (!messages.some((m) => m.role === "assistant")) return store.set(historyKey(), rest);
-    store.set(historyKey(), [{ ...chat, messages, at: Date.now() }, ...rest].slice(0, HISTORY_MAX));
+    if (!messages.some((m) => m.role === "assistant")) return;
+    const before = history.find((c) => c.id === chat.id);
+    // Opened again, unchanged: nothing to keep.
+    if (before && before.messages.length === messages.length && before.messages.at(-1)?.content === messages.at(-1).content) return;
+    const kept = { id: chat.id, title: chat.title, pageTitle: chat.pageTitle, messages, at: Date.now() };
+    history = [kept, ...history.filter((c) => c.id !== chat.id)];
+    nootion.api("/chats", { method: "POST", body: { chat: kept } }).catch(() => {});
+  };
+  const deleteChat = (id) => {
+    history = history.filter((c) => c.id !== id);
+    nootion.api("/chats/delete", { method: "POST", body: { id } }).catch(() => {});
   };
   const newId = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
   const when = (at) => {
@@ -964,6 +1020,14 @@ export async function activate(nootion) {
   function HistoryMenu({ current, onOpen, onClose, onDeleteCurrent }) {
     const [items, setItems] = React.useState(loadHistory);
     const ref = React.useRef(null);
+    // What was said on another device too.
+    React.useEffect(() => {
+      let live = true;
+      void syncHistory().then((h) => live && setItems(h));
+      return () => {
+        live = false;
+      };
+    }, []);
     React.useEffect(() => {
       const away = (e) => !ref.current?.contains(e.target) && onClose();
       document.addEventListener("mousedown", away);
@@ -992,10 +1056,7 @@ export async function activate(nootion) {
               title: T.deleteChat,
               "aria-label": T.deleteChat,
               onClick: () => {
-                store.set(
-                  historyKey(),
-                  loadHistory().filter((x) => x.id !== c.id),
-                );
+                deleteChat(c.id);
                 if (c.id === current) onDeleteCurrent();
                 setItems(loadHistory());
               },
@@ -1566,10 +1627,8 @@ export async function activate(nootion) {
     );
   }
   /** The language to translate into: the recent ones first. */
-  function IntoSelect({ value, onChange, disabled }) {
-    const recent = recentLanguages();
-    const all = LANGUAGES.map((code) => ({ name: english(code), label: shown(code) })).filter((l) => !recent.some((r) => r.name === l.name));
-    const list = [...recent, ...all];
+  function IntoSelect({ value, onChange, disabled, source }) {
+    const list = intoList(source);
     return h(
       "select",
       {
@@ -1585,12 +1644,27 @@ export async function activate(nootion) {
       list.map((l) => h("option", { key: l.name, value: l.name }, l.label)),
     );
   }
-  const defaultInto = () => recentLanguages()[0] ?? { name: english(ownLanguage()), label: shown(ownLanguage()) };
+  /** The languages to translate into, the recent ones first, without the one translated from (an English name). */
+  const intoList = (source) => {
+    const recent = recentLanguages();
+    const all = LANGUAGES.map((code) => ({ name: english(code), label: shown(code) })).filter((l) => !recent.some((r) => r.name === l.name));
+    return [...recent, ...all].filter((l) => l.name !== source);
+  };
+  /** The language first offered: the last one chosen, else the person's own, never the one translated from. */
+  const defaultInto = (source) => {
+    const own = { name: english(ownLanguage()), label: shown(ownLanguage()) };
+    return [recentLanguages()[0], own].find((l) => l && l.name !== source) ?? intoList(source)[0];
+  };
 
   /** Where to translate the page from and into: a card under the page's "…" menu, where it was asked. */
   function TranslatePicker({ detected, from, setFrom, onPick, onCancel }) {
     const ref = React.useRef(null);
-    const [into, setInto] = React.useState(defaultInto);
+    const source = english(from || detected || "");
+    const [into, setInto] = React.useState(() => defaultInto(source));
+    // Another source language, the same as the target: another target.
+    React.useEffect(() => {
+      if (into.name === source) setInto(defaultInto(source));
+    }, [source]);
     React.useEffect(() => {
       const away = (e) => !ref.current?.contains(e.target) && onCancel();
       // After the click that opened it.
@@ -1616,7 +1690,7 @@ export async function activate(nootion) {
         h("span", null, T.source),
         h(FromSelect, { detected, value: from, onChange: setFrom }),
         h("span", null, T.target),
-        h(IntoSelect, { value: into.name, onChange: setInto }),
+        h(IntoSelect, { value: into.name, source, onChange: setInto }),
       ),
       !info?.configured && h("div", { className: "ai-error" }, T.notConfigured),
       h(
@@ -1729,10 +1803,25 @@ export async function activate(nootion) {
         "div",
         { className: "ai-tr-bar" },
         h("span", { "aria-hidden": true }, "🌐"),
-        h(FromSelect, { detected, short: true, value: fromState, disabled: running, onChange: (f) => (setFrom(f), void run(result.lang, f)) }),
+        h(FromSelect, {
+          detected,
+          short: true,
+          value: fromState,
+          disabled: running,
+          onChange: (f) => {
+            setFrom(f);
+            const source = english(f || detected || "");
+            void run(result.lang.name === source ? defaultInto(source) : result.lang, f);
+          },
+        }),
         h("span", { className: "ai-tr-arrow", "aria-hidden": true }, "→"),
-        h(IntoSelect, { value: result.lang.name, disabled: running, onChange: (l) => (remember(l), void run(l)) }),
-        running && h("span", { className: "ai-state", role: "status" }, `${T.translating}${progress}`),
+        h(IntoSelect, {
+          value: result.lang.name,
+          source: english(fromState || detected || ""),
+          disabled: running,
+          onChange: (l) => (remember(l), void run(l)),
+        }),
+        running && h("span", { className: "ai-state ai-tr-state", role: "status" }, h("span", { className: "ai-spinner", "aria-hidden": true }), `${T.translating}${progress}`),
         h("span", { className: "ai-tr-sep", "aria-hidden": true }),
         running && h("button", { type: "button", className: "ai-tr-link", onClick: () => controller.current?.abort() }, T.stopTranslation),
         result.content &&
@@ -1744,9 +1833,28 @@ export async function activate(nootion) {
         !running &&
           ctx.canEdit &&
           result.content &&
-          h("button", { type: "button", className: "ai-tr-link", disabled: saving, onClick: () => void save() }, T.createSubpage),
+          h(
+            "button",
+            { type: "button", className: "ai-tr-link", disabled: saving, title: T.createSubpage, "aria-label": T.createSubpage, onClick: () => void save() },
+            h("span", { className: "ai-tr-long" }, T.createSubpage),
+            h("span", { className: "ai-tr-short", "aria-hidden": true }, "＋📄"),
+          ),
         h("button", { type: "button", className: "ai-icon-btn", title: T.close, "aria-label": T.close, onClick: () => ctx.close() }, "×"),
+        running &&
+          h(
+            "span",
+            { className: "ai-tr-progress", "aria-hidden": true },
+            h("span", { style: result.total ? { width: `${Math.max(4, (100 * result.done) / result.total)}%` } : { width: "30%", animation: "ai-slide 1.2s ease-in-out infinite" } }),
+          ),
       ),
+      // Until the first piece is translated: lines in place of it.
+      running &&
+        !result.content &&
+        h(
+          "div",
+          { className: "ai-skeleton", "aria-hidden": true },
+          [92, 78, 85, 60, 88, 70].map((w, i) => h("span", { key: i, style: { width: `${w}%` } })),
+        ),
       error && h("div", { className: "ai-error", role: "alert" }, error),
       showing &&
         h(

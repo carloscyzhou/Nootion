@@ -15,6 +15,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - AI assistant: "Translate this page" chooses its languages in a card under the "…" menu; only the text of the blocks is
   translated, so the page's layout and equations stay as they are; the translation can be kept as a subpage. Its bar is
   one compact line, whose two language lists translate again when changed.
+- AI assistant: conversations are kept with the person's account on the server, the same on every device (those kept in
+  a browser before are sent there the first time the list opens).
+- AI assistant: on phones the chat fills the screen, above the keyboard, with larger buttons. A loading animation
+  shows while an answer or a translation is awaited (dots, a spinner, a progress line and placeholder lines).
+- AI assistant: the translation bar floats at the top right while the page scrolls, and its target languages leave out
+  the one the page is translated from.
 - AI assistant: summaries are short (the gist, then at most five points); a conversation is kept in the history only
   once it has an answer.
 

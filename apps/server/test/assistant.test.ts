@@ -369,6 +369,23 @@ describe("AI assistant plugin", () => {
     expect(child).toMatchObject({ title: "NOTES", parentId: page });
   });
 
+  it("keeps each person's conversations with their account", async () => {
+    await enable({ provider: "openai", address: base });
+    const chat = { id: "c1", title: "Hi", pageTitle: "Notes", at: 5, messages: [{ role: "user", content: "Q", page: { id: page, title: "Notes" } }, { role: "assistant", content: "A" }, { role: "system", content: "x" }] };
+    expect((await boris.post(`${A}/chats`, { chat })).statusCode).toBe(200);
+    expect((await boris.post(`${A}/chats`, { chat: { id: "bad id!", messages: [] } })).statusCode).toBe(400);
+    const list = (await boris.get(`${A}/chats`)).json().chats;
+    expect(list).toHaveLength(1);
+    expect(list[0].messages).toEqual(chat.messages.slice(0, 2));
+    await boris.post(`${A}/chats`, { chat: { ...chat, id: "c2", at: 9 } });
+    // An older one sent later (from another browser) goes below.
+    await boris.post(`${A}/chats`, { chat: { ...chat, id: "c0", at: 1 } });
+    await boris.post(`${A}/chats/delete`, { id: "c0" });
+    expect((await boris.get(`${A}/chats`)).json().chats.map((c: { id: string }) => c.id)).toEqual(["c2", "c1"]);
+    await boris.post(`${A}/chats/delete`, { id: "c1" });
+    expect((await boris.get(`${A}/chats`)).json().chats.map((c: { id: string }) => c.id)).toEqual(["c2"]);
+  });
+
   it("groups blocks into pieces", () => {
     const md = (bs: string[]) => bs.join("\n\n");
     expect(chunks(["aaa", "bb", "c", "dddddd"], md, 8)).toEqual([["aaa"], ["bb", "c"], ["dddddd"]]);

@@ -142,6 +142,21 @@ export function PagePanels({
   const current = panels.find((p) => p.id === open);
   const viewPanel = view ? panels.find((p) => p.id === view.id)?.panel : undefined;
 
+  // On phones the panel fills the screen above the keyboard (which 100dvh doesn't leave out on iOS).
+  const [viewport, setViewport] = useState<{ h: number; top: number } | null>(null);
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!vv || !open) return;
+    const fit = () => setViewport({ h: vv.height, top: vv.offsetTop });
+    fit();
+    vv.addEventListener("resize", fit);
+    vv.addEventListener("scroll", fit);
+    return () => {
+      vv.removeEventListener("resize", fit);
+      vv.removeEventListener("scroll", fit);
+    };
+  }, [open]);
+
   // Docked beside the page on wide screens: the page gives it its width (--nt-page-panel, SidebarLayout.tsx).
   const [width, setWidth] = useState(() => clampWidth(Number(localStorage.getItem(WIDTH_KEY)) || 420));
   const drag = useRef<{ x: number; w: number } | null>(null);
@@ -242,8 +257,8 @@ export function PagePanels({
               setOpen(null);
             }
           }}
-          style={{ "--panel-w": `${width}px` } as React.CSSProperties}
-          className="nt-dialog fixed z-40 flex flex-col border-neutral-200 bg-white max-md:inset-x-0 max-md:bottom-0 max-md:h-[85dvh] max-md:overflow-hidden max-md:rounded-t-2xl max-md:border-t max-md:shadow-2xl md:top-0 md:right-0 md:bottom-0 md:w-(--panel-w) md:border-l dark:border-neutral-700 dark:bg-neutral-900 print:hidden"
+          style={{ "--panel-w": `${width}px`, "--vv-h": viewport ? `${viewport.h}px` : "100dvh", "--vv-top": `${viewport?.top ?? 0}px` } as React.CSSProperties}
+          className="nt-dialog fixed z-40 flex flex-col border-neutral-200 bg-white max-md:inset-x-0 max-md:top-(--vv-top) max-md:h-(--vv-h) max-md:overflow-hidden max-md:pt-[env(safe-area-inset-top)] md:top-0 md:right-0 md:bottom-0 md:w-(--panel-w) md:border-l dark:border-neutral-700 dark:bg-neutral-900 print:hidden"
         >
           {/* The left edge: dragged, it resizes the panel (wide screens). */}
           <div
