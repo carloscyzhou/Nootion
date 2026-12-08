@@ -67,7 +67,8 @@ async function request<T>(path: string, init: { method?: string; body?: unknown;
     setReachable(false);
     throw new ApiError(0, "offline", t("offline.unavailable"));
   }
-  if (GATEWAY_ERRORS.has(res.status)) {
+  // A JSON answer is the server's own (a provider it called failed, say): only a proxy's page means it is down.
+  if (GATEWAY_ERRORS.has(res.status) && !res.headers.get("content-type")?.includes("application/json")) {
     setReachable(false);
     throw new ApiError(0, "offline", t("offline.unavailable"));
   }

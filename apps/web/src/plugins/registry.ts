@@ -92,6 +92,8 @@ export interface PagePanelContext {
   replaceAll: (content: string | JSONContent[]) => void;
   /** Closes the panel. */
   close: () => void;
+  /** The entry of the page's "…" menu that opened the panel (its `action`), and a number that changes at each click. */
+  request: { action: string; n: number } | null;
 }
 
 /** A round button at the bottom right of pages, which opens a panel beside the page (a chat…). */
@@ -101,6 +103,10 @@ export interface PluginPagePanel {
   icon?: string;
   /** Hides the button while it returns false. */
   visible?: () => boolean;
+  /** The panel draws its own top bar (with a way to close it: `ctx.close`). */
+  ownHeader?: boolean;
+  /** Entries of the page's "…" menu that open the panel for something (`ctx.request.action`). */
+  menu?: { label: string; icon?: string; action: string }[];
   render: (ctx: PagePanelContext) => React.ReactNode;
 }
 
@@ -164,6 +170,10 @@ const selectionMenuList = new Map<string, PluginSelectionMenu>();
 const pagePanelList = new Map<string, PluginPagePanel>();
 
 /** Page panels of enabled plugins, those that want to be shown now. */
+/** Asks the page's panels (PagePanels.tsx) to open one, for an entry of the page's "…" menu. */
+export const OPEN_PAGE_PANEL = "nootion-open-page-panel";
+export const openPagePanel = (id: string, action: string) => window.dispatchEvent(new CustomEvent(OPEN_PAGE_PANEL, { detail: { id, action } }));
+
 export const pagePanels = () =>
   [...pagePanelList.entries()].filter(([id, p]) => enabled.has(id) && (p.visible?.() ?? true)).map(([id, panel]) => ({ id, panel }));
 

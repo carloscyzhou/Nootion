@@ -11,7 +11,20 @@ import { useOnline } from "../lib/api";
 import { NodeSelection } from "@tiptap/pm/state";
 import { useQueryClient } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "react-router-dom";
-import { Bold, Code, Italic, Link as LinkIcon, MessageSquarePlus, Radical, Strikethrough, Underline } from "lucide-react";
+import {
+  ArrowDownWideNarrow,
+  ArrowUpNarrowWide,
+  Bold,
+  Code,
+  Filter,
+  Italic,
+  Link as LinkIcon,
+  MessageSquarePlus,
+  Radical,
+  Strikethrough,
+  Underline,
+  X,
+} from "lucide-react";
 import type { GroupSummary, PageDetail, PageSummary, UserDirectoryEntry } from "@nootion/shared";
 import { markSaved } from "../lib/saved";
 import { useSession } from "../lib/session";
@@ -29,6 +42,7 @@ import { PluginSelectionButtons } from "../plugins/SelectionMenus";
 import { PagePanels } from "../plugins/PagePanels";
 import { TextColorButton } from "./TextColorMenu";
 import { TurnIntoButton } from "./TurnIntoMenu";
+import { currentFilter, setTableFilter, sortTable, tableMenuKey } from "./tableTools";
 import { BlockHandle } from "./BlockHandle";
 import { BlockShortcuts } from "./blockActions";
 import { BlockSelection, BlockSelectionKeys, blockRange } from "./blockSelection";
@@ -399,6 +413,7 @@ function FormatMenu({ editor, pageId, onComment }: { editor: Editor; pageId: str
       strike: e.isActive("strike"),
       code: e.isActive("code"),
       link: e.isActive("link"),
+      math: hasEquation(e),
     }),
   });
   const btn = (active: boolean) => `rounded p-1.5 ${active ? "bg-neutral-200 dark:bg-neutral-700" : "hover:bg-neutral-100 dark:hover:bg-neutral-800"}`;
@@ -427,7 +442,8 @@ function FormatMenu({ editor, pageId, onComment }: { editor: Editor; pageId: str
         <Code size={15} />
       </button>
       <button
-        className={btn(false)}
+        className={btn(state.math)}
+        aria-pressed={state.math}
         onClick={() => editor.chain().focus().selectionToMathInline().run()}
         title={t("editor.equation")}
         data-testid="equation-button"
@@ -471,11 +487,30 @@ function FormatMenu({ editor, pageId, onComment }: { editor: Editor; pageId: str
 }
 
 function TableMenu({ editor }: { editor: Editor }) {
-  const inTable = useEditorState({ editor, selector: ({ editor: e }) => e.isActive("table") });
-  if (!inTable) return null;
-  const b = "rounded px-2 py-1 hover:bg-neutral-100 dark:hover:bg-neutral-800";
+  const state = useEditorState({
+    editor,
+    selector: ({ editor: e }) => {
+      const at = currentFilter(e.state);
+      return { col: at?.col ?? 0, filter: at?.filter ?? null };
+    },
+  });
+  const [filtering, setFiltering] = useState(false);
+  const b = "flex items-center gap-1 rounded px-2 py-1 hover:bg-neutral-100 dark:hover:bg-neutral-800";
+  const sep = <span className="mx-0.5 h-4 w-px bg-neutral-200 dark:bg-neutral-700" />;
+  const filterOn = !!state.filter;
   return (
-    <div className="sticky top-0 z-10 mb-2 flex flex-wrap max-md:top-[52px] gap-1 rounded-lg border border-neutral-200 bg-white p-1 text-xs shadow-sm dark:border-neutral-700 dark:bg-neutral-900">
+    <BubbleMenu
+      editor={editor}
+      pluginKey={tableMenuKey}
+      shouldShow={({ editor: e }) => e.isEditable && e.isActive("table")}
+      // Under the table the caret is in (above it is the formatting menu's place).
+      getReferencedVirtualElement={() => {
+        const dom = tableElement(editor);
+        return dom ? { getBoundingClientRect: () => dom.getBoundingClientRect(), getClientRects: () => dom.getClientRects() } : null;
+      }}
+      options={{ placement: "bottom-start", offset: 6, flip: false, shift: { padding: 8, boundary: editor.view.dom.closest("main") ?? "clippingAncestors" } }}
+      className="nt-pop-up z-20 flex max-w-[min(34rem,calc(100vw-1rem))] flex-wrap items-center gap-0.5 rounded-lg border border-neutral-200 bg-white p-1 text-xs shadow-lg dark:border-neutral-700 dark:bg-neutral-900"
+    >
       <button className={b} onClick={() => editor.chain().focus().addRowAfter().run()}>
         + {t("editor.row")}
       </button>
@@ -491,9 +526,73 @@ function TableMenu({ editor }: { editor: Editor }) {
       <button className={b} onClick={() => editor.chain().focus().toggleHeaderRow().run()}>
         {t("editor.header")}
       </button>
+      {sep}
+      <button className={b} title={t("table.sortAsc")} aria-label={t("table.sortAsc")} onClick={() => sortTable(editor, 1)}>
+        <ArrowUpNarrowWide size={14} />
+      </button>
+      <button className={b} title={t("table.sortDesc")} aria-label={t("table.sortDesc")} onClick={() => sortTable(editor, -1)}>
+        <ArrowDownWideNarrow size={14} />
+      </button>
+      {filtering || filterOn ? (
+        <span className="flex items-center gap-1 rounded bg-neutral-100 px-1.5 dark:bg-neutral-800">
+          <Filter size={13} className="shrink-0 text-neutral-500" />
+          <input
+            autoFocus={filtering}
+            value={state.filter?.text ?? ""}
+            onChange={(e) => setTableFilter(editor, e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape" || e.key === "Enter") {
+                e.preventDefault();
+                if (e.key === "Escape") setTableFilter(editor, "");
+                setFiltering(false);
+                editor.commands.focus();
+              }
+            }}
+            onBlur={() => setFiltering(false)}
+            placeholder={t("table.filterColumn", { column: String(state.col + 1) })}
+            aria-label={t("table.filter")}
+            className="w-28 bg-transparent py-1 outline-none"
+          />
+          {filterOn && (
+            <button
+              className="rounded p-0.5 hover:bg-neutral-200 dark:hover:bg-neutral-700"
+              title={t("table.clearFilter")}
+              aria-label={t("table.clearFilter")}
+              onClick={() => setTableFilter(editor, "")}
+            >
+              <X size={12} />
+            </button>
+          )}
+        </span>
+      ) : (
+        <button className={b} onClick={() => setFiltering(true)}>
+          <Filter size={13} /> {t("table.filter")}
+        </button>
+      )}
+      {sep}
       <button className={`${b} text-red-600`} onClick={() => editor.chain().focus().deleteTable().run()}>
         {t("editor.deleteTable")}
       </button>
-    </div>
+    </BubbleMenu>
   );
+}
+
+/** Equations among the selected text: the equation button turns them back into text. */
+function hasEquation(editor: Editor): boolean {
+  const { from, to, empty } = editor.state.selection;
+  let found = false;
+  if (!empty) editor.state.doc.nodesBetween(from, to, (n) => !(found ||= n.type.name === "mathInline"));
+  return found;
+}
+
+/** The element of the table the caret is in. */
+function tableElement(editor: Editor): HTMLElement | null {
+  const { $from } = editor.state.selection;
+  for (let d = $from.depth; d > 0; d--) {
+    if ($from.node(d).type.name !== "table") continue;
+    const dom = editor.view.nodeDOM($from.before(d));
+    // The table itself, not its wrapper (with its margins).
+    return dom instanceof HTMLElement ? (dom.querySelector("table") ?? dom) : null;
+  }
+  return null;
 }

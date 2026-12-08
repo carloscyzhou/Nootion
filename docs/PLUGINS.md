@@ -271,6 +271,10 @@ draws its content, with `ctx.pageId`, `ctx.title()` and `ctx.text()` (the page a
 `ctx.canEdit`, `ctx.insert(content)` (below the cursor, or at the end of the page; plain text or editor blocks),
 `ctx.replaceAll(content)` (everything in the page; Ctrl+Z takes it back) and `ctx.close()`.
 
+With `ownHeader: true` the panel draws its own top bar (Nootion's, with the label and ✕, is left out: close it with
+`ctx.close()`). `menu: [{ label, icon, action }]` adds entries to the page's "…" menu that open the panel with
+`ctx.request` set to `{ action, n }` (`n` changes at each click, to react to it again).
+
 To read a route that returns `nootion.stream(…)` as it arrives, `nootion.fetch(path, { method, body, signal })` gives
 the `Response` (it throws, like `nootion.api`, when the route answers with an error); pass an `AbortController`'s
 signal to stop it. The **AI assistant** plugin uses both: [`apps/server/plugins/assistant`](../apps/server/plugins/assistant).

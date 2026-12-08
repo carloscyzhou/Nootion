@@ -144,7 +144,9 @@ export function createMailer(opts: { db: Db; appSecret: string; appUrl: string; 
     try {
       await transport.sendMail({ from: c.from, to: mail.to, subject: mail.subject, text, html });
     } catch (err) {
-      throw new HttpError(502, "mail_failed", t("mail.failed", { reason: (err as Error).message }));
+      // Most refusals at sign-in come from a username that isn't the mailbox's full address.
+      const reason = (err as { code?: string }).code === "EAUTH" ? `${(err as Error).message} ${t("mail.authHint")}` : (err as Error).message;
+      throw new HttpError(502, "mail_failed", t("mail.failed", { reason }));
     } finally {
       transport.close();
     }

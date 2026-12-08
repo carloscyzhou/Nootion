@@ -19,8 +19,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - An HTML block ("/" › HTML embed): an uploaded .html file or a link to a web page, shown in the page with a height
   to drag. An uploaded file runs in a sandbox without Nootion's origin, so its scripts can't reach the session or the
   API. Dropping an .html file in a page makes one.
+- Simple tables: sort the rows on the column of the cursor (A→Z, Z→A, numbers as numbers, the header row kept first),
+  and filter them on what that column contains (on this device, until the page is reloaded).
+- AI assistant: the chat keeps its conversations (in the browser, for each user) to open one again from the list at
+  its top; a question can mention other pages ("@"), sent with it as far as the asker can read them; "Translate this
+  page" is also in the page's "…" menu.
+- Plugins: a page panel may draw its own top bar (`ownHeader`) and add entries to the page's "…" menu (`menu`).
+- An equation turns back into text: √ (or Ctrl+Shift+E) on a selection that holds equations, or "Turn into text" in
+  the equation's editor.
 
 ### Fixed
+
+- Administration › E-mail: a refused test e-mail says why (the service's answer, with a hint when the sign-in is
+  refused) instead of "You're offline". The app only takes a 502, 503 or 504 for being offline when the answer isn't
+  the server's own.
+- √ on a selection over several lines makes an equation of each line, instead of one equation of all their text.
 
 - Safari: blocks can be moved again by their handle, and board cards and table columns by dragging (Safari starts no
   drag that carries no data).
@@ -34,6 +47,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   LaTeX.
 - Link cells show the address without "https://" or "www.", cut to the width of the column; the whole address is in
   the tooltip.
+- The menu of a simple table shows under the table, instead of at the top of the page.
+- AI assistant: the chat is laid out like Notion's: its conversations and a new one at the top, suggestions when it is
+  empty (summarise, translate, analyse…), and a box with what is sent along (the selection, mentioned pages), the
+  model and the send button.
 
 ## [4.4.0] - 2026-12-06
 

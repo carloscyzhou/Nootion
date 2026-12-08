@@ -1286,3 +1286,8 @@ body.nt-resizing-columns * {
     }
   }
 }
+
+/* Rows a table's filter hides (tableTools.ts). */
+.nootion-content tr.nt-row-filtered {
+  display: none;
+}

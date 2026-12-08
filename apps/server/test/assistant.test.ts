@@ -238,6 +238,29 @@ describe("AI assistant plugin", () => {
     expect(received).toHaveLength(2);
   });
 
+  it("sends the pages mentioned in a question, as the asker can read them, and finds them by name", async () => {
+    await enable({ provider: "openai", address: base });
+    const plan = await boris.createPage(await boris.personalWorkspace(), "Plan de lancement");
+    await boris.put(`/api/pages/${plan}/content`, { markdown: "- Étape **une**" });
+    const found = (await boris.get(`${A}/pages?q=lancement`)).json().pages;
+    expect(found.map((p: { id: string }) => p.id)).toContain(plan);
+    expect((await boris.get(`${A}/pages?q=`)).json().pages).toEqual([]);
+
+    const ask = (who: Client) =>
+      who.post(`${A}/chat`, { pageId: page, title: "Notes", text: "Page.", refs: [plan, plan, "nope"], messages: [{ role: "user", content: "Et le plan ?" }] });
+    expect((await ask(boris)).statusCode).toBe(200);
+    expect(received[0]!.body.messages[1].content).toBe(
+      '<page title="Notes">\nPage.\n</page>\n\n<ref-page title="Plan de lancement">\n- Étape **une**\n</ref-page>\n\nEt le plan ?',
+    );
+
+    // Someone who may read the page asked about, but not the one mentioned: sent without it.
+    const alice = await inviteUser(app, boris, { name: "Alice", email: "alice@example.com", password: "motdepasse-alice" });
+    await boris.put(`/api/pages/${page}/shares`, { userId: await alice.id(), role: "viewer" });
+    expect((await ask(alice)).statusCode).toBe(200);
+    expect(received[1]!.body.messages[1].content).not.toContain("ref-page");
+    expect((await alice.get(`${A}/pages?q=lancement`)).json().pages).toEqual([]);
+  });
+
   it("sends the selection as Markdown, so that its formatting comes back the same", async () => {
     await enable({ provider: "openai", address: base });
     const content = [

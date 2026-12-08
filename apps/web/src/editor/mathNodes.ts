@@ -77,13 +77,34 @@ export const MathInline = Node.create({
           return true;
         },
       // The selected text becomes the LaTeX of an equation, as Notion's "Mark as equation".
+      // Selected text becomes an equation, one per line it covers; selected equations become their text again.
       selectionToMathInline:
         () =>
         ({ state, tr, dispatch }) => {
           const { from, to, empty } = state.selection;
-          const latex = state.doc.textBetween(from, to, " ").trim();
-          if (empty || !latex) return false;
-          if (dispatch) tr.replaceWith(from, to, this.type.create({ latex }));
+          if (empty) return false;
+          const equations: { pos: number; latex: string }[] = [];
+          state.doc.nodesBetween(from, to, (node, pos) => {
+            if (node.type === this.type) equations.push({ pos, latex: String(node.attrs.latex ?? "") });
+          });
+          if (equations.length) {
+            if (dispatch)
+              for (const e of equations.reverse())
+                if (e.latex) tr.replaceWith(e.pos, e.pos + 1, state.schema.text(e.latex));
+                else tr.delete(e.pos, e.pos + 1);
+            return true;
+          }
+          const parts: { from: number; to: number; latex: string }[] = [];
+          state.doc.nodesBetween(from, to, (node, pos) => {
+            if (!node.isTextblock || node.type.spec.code) return true;
+            const a = Math.max(from, pos + 1);
+            const b = Math.min(to, pos + node.nodeSize - 1);
+            const latex = state.doc.textBetween(a, b, " ").trim();
+            if (latex) parts.push({ from: a, to: b, latex });
+            return false;
+          });
+          if (!parts.length) return false;
+          if (dispatch) for (const p of parts.reverse()) tr.replaceWith(p.from, p.to, this.type.create({ latex: p.latex }));
           return true;
         },
     };

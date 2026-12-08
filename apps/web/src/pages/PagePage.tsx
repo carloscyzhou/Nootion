@@ -53,6 +53,7 @@ import { nextRunText, recurrenceText, RecurrenceDialog, useRecurrence } from "..
 import { PageGlyph, pageIcon } from "../lib/icons";
 import { DatabaseIntro } from "../components/DatabaseIntro";
 import { PageSkeleton } from "../components/Skeleton";
+import { openPagePanel, pagePanels } from "../plugins/registry";
 
 /** A page, by the id in the address (or the one given, for the home page). */
 export function PagePage({ id: given }: { id?: string }) {
@@ -372,6 +373,23 @@ function PageView({ page }: { page: PageDetail }) {
               />
             </label>
           )}
+          {page.kind !== "database" &&
+            pagePanels().flatMap(({ id, panel }) =>
+              (panel.menu ?? []).map((m) => (
+                <button
+                  key={`${id}-${m.action}`}
+                  type="button"
+                  onClick={() => {
+                    setMenu(null);
+                    openPagePanel(id, m.action);
+                  }}
+                  className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-neutral-100 dark:hover:bg-neutral-800"
+                >
+                  {m.icon && <span className="w-4 text-center text-sm">{m.icon}</span>}
+                  {m.label}
+                </button>
+              )),
+            )}
           <a
             href={`/api/pages/${page.id}/export`}
             download

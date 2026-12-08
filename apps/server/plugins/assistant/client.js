@@ -57,6 +57,19 @@ const TEXTS = {
     context: "Selection",
     removeContext: "Leave the selection out",
     translateInto: "Translate this page into…",
+    greeting: "How can I help today?",
+    history: "Conversations",
+    noHistory: "No earlier conversation yet.",
+    deleteChat: "Delete this conversation",
+    mention: "Mention a page",
+    searchPages: "Search a page…",
+    noPages: "No page found.",
+    typeToSearch: "Type a page's name.",
+    s6: "Analyse this page in depth",
+    askAi: "Ask AI anything…",
+    translateBtn: "Translate this page",
+    sendBtn: "Send",
+    thisPage: "This page",
   },
   fr: {
     menu: "IA",
@@ -113,6 +126,19 @@ const TEXTS = {
     context: "Sélection",
     removeContext: "Ne pas joindre la sélection",
     translateInto: "Traduire cette page en…",
+    greeting: "Que puis-je faire pour vous ?",
+    history: "Conversations",
+    noHistory: "Pas encore d'autre conversation.",
+    deleteChat: "Supprimer cette conversation",
+    mention: "Mentionner une page",
+    searchPages: "Chercher une page…",
+    noPages: "Aucune page trouvée.",
+    typeToSearch: "Tapez le nom d'une page.",
+    s6: "Analyser cette page en profondeur",
+    askAi: "Demandez ce que vous voulez à l'IA…",
+    translateBtn: "Traduire cette page",
+    sendBtn: "Envoyer",
+    thisPage: "Cette page",
   },
   de: {
     menu: "KI",
@@ -169,6 +195,19 @@ const TEXTS = {
     context: "Auswahl",
     removeContext: "Auswahl nicht mitsenden",
     translateInto: "Diese Seite übersetzen in…",
+    greeting: "Wobei kann ich heute helfen?",
+    history: "Unterhaltungen",
+    noHistory: "Noch keine frühere Unterhaltung.",
+    deleteChat: "Diese Unterhaltung löschen",
+    mention: "Eine Seite erwähnen",
+    searchPages: "Seite suchen…",
+    noPages: "Keine Seite gefunden.",
+    typeToSearch: "Namen einer Seite eingeben.",
+    s6: "Diese Seite gründlich analysieren",
+    askAi: "Frag die KI…",
+    translateBtn: "Diese Seite übersetzen",
+    sendBtn: "Senden",
+    thisPage: "Diese Seite",
   },
   es: {
     menu: "IA",
@@ -225,6 +264,19 @@ const TEXTS = {
     context: "Selección",
     removeContext: "No incluir la selección",
     translateInto: "Traducir esta página al…",
+    greeting: "¿En qué puedo ayudarte hoy?",
+    history: "Conversaciones",
+    noHistory: "Aún no hay otra conversación.",
+    deleteChat: "Eliminar esta conversación",
+    mention: "Mencionar una página",
+    searchPages: "Buscar una página…",
+    noPages: "No se encontró ninguna página.",
+    typeToSearch: "Escribe el nombre de una página.",
+    s6: "Analizar esta página a fondo",
+    askAi: "Pregunta lo que quieras a la IA…",
+    translateBtn: "Traducir esta página",
+    sendBtn: "Enviar",
+    thisPage: "Esta página",
   },
   it: {
     menu: "IA",
@@ -281,6 +333,19 @@ const TEXTS = {
     context: "Selezione",
     removeContext: "Non includere la selezione",
     translateInto: "Traduci questa pagina in…",
+    greeting: "Come posso aiutarti oggi?",
+    history: "Conversazioni",
+    noHistory: "Ancora nessuna altra conversazione.",
+    deleteChat: "Elimina questa conversazione",
+    mention: "Menziona una pagina",
+    searchPages: "Cerca una pagina…",
+    noPages: "Nessuna pagina trovata.",
+    typeToSearch: "Scrivi il nome di una pagina.",
+    s6: "Analizza questa pagina a fondo",
+    askAi: "Chiedi qualsiasi cosa all'IA…",
+    translateBtn: "Traduci questa pagina",
+    sendBtn: "Invia",
+    thisPage: "Questa pagina",
   },
 };
 
@@ -328,6 +393,7 @@ const MAX_PAGE = 30000;
 /** Conversations, per page, while the app is open. */
 const chats = new Map();
 const LAST_LANGUAGES = "nootion-assistant-languages";
+const HISTORY = "nootion-assistant-history";
 
 const CSS = `
 .ai-panel { outline: none; }
@@ -370,23 +436,63 @@ const CSS = `
 @keyframes ai-blink { 50% { opacity: 0; } }
 .ai-cursor { display: inline-block; width: 7px; height: 1em; vertical-align: text-bottom; background: #8b5cf6; animation: ai-blink 1s steps(1) infinite; margin-left: 1px; }
 @media (max-width: 640px) { .ai-btn { padding: 8px 12px; font-size: 14px; } .ai-answer { font-size: 16px; } }
-.ai-chat { display: flex; flex-direction: column; height: 100%; font-size: 14px; }
-.ai-chat-list { flex: 1; overflow-y: auto; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
-.ai-msg-user { align-self: flex-end; max-width: 85%; background: #7c3aed; color: #fff; border-radius: 14px 14px 4px 14px; padding: 6px 11px; white-space: pre-wrap; word-break: break-word; }
-.ai-msg-bot { align-self: flex-start; max-width: 100%; }
+.ai-chat { display: flex; flex-direction: column; height: 100%; font-size: 14px; position: relative; }
+.ai-chat-head { position: relative; display: flex; align-items: center; gap: 2px; padding: 8px 8px 8px 10px; }
+.ai-chat-title { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; border: 0; background: transparent; color: inherit; font: inherit; font-weight: 600; padding: 4px 6px; border-radius: 6px; cursor: pointer; text-align: left; }
+.ai-chat-title:hover { background: rgba(128,128,128,.1); }
+.ai-chat-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ai-caret { color: #8a8a8a; font-size: 11px; }
+.ai-icon-btn { border: 0; background: transparent; color: #6b6b6b; font: inherit; font-size: 15px; line-height: 1; min-width: 28px; height: 28px; padding: 0 6px; border-radius: 6px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
+.ai-icon-btn:hover { background: rgba(128,128,128,.12); color: inherit; }
+.ai-icon-btn:disabled { opacity: .4; cursor: default; }
+.dark .ai-icon-btn { color: #a3a3a3; }
+.ai-menu { position: absolute; z-index: 5; background: #fff; border: 1px solid rgba(128,128,128,.25); border-radius: 10px; box-shadow: 0 10px 30px rgba(0,0,0,.12); padding: 4px; max-height: 360px; overflow-y: auto; }
+.dark .ai-menu { background: #1f1f1f; }
+.ai-history { top: 44px; left: 10px; right: 10px; }
+.ai-pages { bottom: calc(100% - 4px); left: 12px; right: 12px; }
+.ai-menu-sec { font-size: 11px; color: #8a8a8a; padding: 6px 8px 4px; }
+.ai-menu-empty { font-size: 13px; color: #8a8a8a; padding: 8px; }
+.ai-menu-row { display: flex; align-items: center; border-radius: 6px; }
+.ai-menu-row:hover, .ai-menu-row.ai-on { background: rgba(128,128,128,.1); }
+.ai-menu-item { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; flex: 1; min-width: 0; width: 100%; border: 0; background: transparent; color: inherit; font: inherit; font-size: 13px; text-align: left; padding: 6px 8px; border-radius: 6px; cursor: pointer; }
+.ai-pages .ai-menu-item.ai-on { background: rgba(128,128,128,.12); }
+.ai-menu-item small { color: #8a8a8a; font-size: 11px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ai-menu-title { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ai-menu-del { visibility: hidden; }
+.ai-menu-row:hover .ai-menu-del { visibility: visible; }
+.ai-menu-input { width: 100%; border: 0; border-bottom: 1px solid rgba(128,128,128,.2); background: transparent; color: inherit; font: inherit; font-size: 13px; padding: 6px 8px 8px; margin-bottom: 4px; outline: none; }
+.ai-chat-list { flex: 1; overflow-y: auto; padding: 8px 16px 12px; display: flex; flex-direction: column; gap: 12px; }
+.ai-empty { margin-top: auto; padding: 0 2px 4px; }
+.ai-avatar { width: 44px; height: 44px; border-radius: 50%; border: 1px solid rgba(128,128,128,.25); display: flex; align-items: center; justify-content: center; font-size: 22px; box-shadow: 0 2px 8px rgba(0,0,0,.06); margin-bottom: 12px; }
+.ai-greeting { font-size: 17px; font-weight: 600; margin-bottom: 8px; }
+.ai-suggestions { display: flex; flex-direction: column; }
+.ai-suggestion { display: flex; align-items: center; gap: 10px; border: 0; background: transparent; color: inherit; font: inherit; font-size: 14px; text-align: left; padding: 6px 6px; margin: 0 -6px; border-radius: 6px; cursor: pointer; }
+.ai-suggestion:hover { background: rgba(128,128,128,.1); }
+.ai-suggestion:disabled { opacity: .5; cursor: default; }
+.ai-suggestion-icon { width: 22px; white-space: nowrap; letter-spacing: -1px; text-align: center; color: #6b6b6b; font-size: 13px; flex: none; }
+.ai-msg-user { align-self: flex-end; max-width: 85%; background: rgba(128,128,128,.12); border-radius: 12px; padding: 6px 11px; white-space: pre-wrap; word-break: break-word; }
+.ai-msg-bot { align-self: stretch; max-width: 100%; }
 .ai-msg-bot .ai-answer { font-size: 14px; max-height: none; overflow: visible; }
 .ai-msg-bot .ai-state { color: #737373; font-size: 12px; }
-.ai-msg-tools { display: flex; gap: 4px; margin-top: 4px; }
+.ai-msg-tools { display: flex; gap: 4px; margin-top: 4px; flex-wrap: wrap; }
 .ai-msg-tools .ai-btn { font-size: 12px; padding: 2px 8px; }
-.ai-hello { color: #737373; margin-bottom: 4px; }
-.ai-chips { display: flex; flex-wrap: wrap; gap: 6px; }
-.ai-chip { border: 1px solid rgba(124,58,237,.35); color: inherit; background: rgba(124,58,237,.06); border-radius: 999px; padding: 4px 10px; font: inherit; font-size: 13px; cursor: pointer; }
-.ai-chip:hover { background: rgba(124,58,237,.14); }
-.ai-chat-foot { border-top: 1px solid rgba(128,128,128,.2); padding: 8px 12px 10px; }
-.ai-chat-form { display: flex; gap: 6px; align-items: flex-end; }
-.ai-chat-form textarea { flex: 1; resize: none; max-height: 140px; min-height: 38px; }
-.ai-chat-foot .ai-note { margin-top: 6px; }
-@media (max-width: 640px) { .ai-chat { font-size: 16px; } .ai-chat-form textarea { font-size: 16px; } }
+.ai-hello { color: #737373; margin-bottom: 6px; }
+.ai-chat-foot { position: relative; padding: 6px 12px 10px; }
+.ai-composer { border: 1px solid rgba(128,128,128,.3); border-radius: 12px; padding: 8px 8px 6px 10px; box-shadow: 0 1px 4px rgba(0,0,0,.04); background: inherit; }
+.ai-composer:focus-within { border-color: rgba(128,128,128,.55); }
+.ai-composer textarea { width: 100%; border: 0; outline: none; resize: none; background: transparent; color: inherit; font: inherit; max-height: 160px; min-height: 22px; padding: 2px 0; }
+.ai-chips-row { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 6px; }
+.ai-ref { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; border: 1px solid rgba(128,128,128,.3); border-radius: 6px; padding: 1px 4px 1px 6px; font-size: 12px; color: #555; }
+.dark .ai-ref { color: #c4c4c4; }
+.ai-ref-text { min-width: 0; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ai-ref button { border: 0; background: transparent; color: inherit; cursor: pointer; font-size: 13px; line-height: 1; padding: 0 2px; }
+.ai-composer-bar { display: flex; align-items: center; gap: 2px; margin-top: 4px; }
+.ai-composer-bar .ai-icon-btn { font-size: 13px; }
+.ai-composer-bar .ai-model { border: 0; color: #6b6b6b; font-size: 12px; background: transparent; cursor: pointer; max-width: 150px; }
+.ai-send { width: 28px; height: 28px; border-radius: 50%; border: 0; background: #2383e2; color: #fff; font-size: 15px; line-height: 1; cursor: pointer; margin-left: 4px; }
+.ai-send:disabled { background: rgba(128,128,128,.25); cursor: default; }
+.ai-chat-note { margin-top: 6px; font-size: 11px; color: #8a8a8a; line-height: 1.4; }
+@media (max-width: 640px) { .ai-chat { font-size: 16px; } .ai-composer textarea { font-size: 16px; } }
 `;
 
 /**
@@ -816,13 +922,150 @@ export async function activate(nootion) {
     );
   }
 
-  /** The chat of the round button: questions about the page open, answers to insert in it. */
+  // Conversations kept in this browser, for this user, newest first.
+  const HISTORY_MAX = 30;
+  const historyKey = () => `${HISTORY}:${info?.user ?? ""}`;
+  const loadHistory = () => store.get(historyKey(), []).filter((c) => c && typeof c.id === "string" && Array.isArray(c.messages));
+  const saveChat = (chat) => {
+    // Only what was said: messages still being written, or failed, are not kept.
+    const messages = chat.messages
+      .filter((m) => !m.pending && m.content)
+      .map(({ role, content, page }) => ({ role, content: content.slice(0, 20000), ...(page ? { page } : {}) }));
+    const rest = loadHistory().filter((c) => c.id !== chat.id);
+    if (!messages.length) return store.set(historyKey(), rest);
+    store.set(historyKey(), [{ ...chat, messages, at: Date.now() }, ...rest].slice(0, HISTORY_MAX));
+  };
+  const newId = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+  const when = (at) => {
+    const d = new Date(at);
+    return d.toDateString() === new Date().toDateString()
+      ? d.toLocaleTimeString(nootion.locale, { hour: "2-digit", minute: "2-digit" })
+      : d.toLocaleDateString(nootion.locale, { month: "short", day: "numeric" });
+  };
+
+  /** Earlier conversations, to open one again (any page's) or delete it. */
+  function HistoryMenu({ current, onOpen, onClose }) {
+    const [items, setItems] = React.useState(loadHistory);
+    const ref = React.useRef(null);
+    React.useEffect(() => {
+      const away = (e) => !ref.current?.contains(e.target) && onClose();
+      document.addEventListener("mousedown", away);
+      return () => document.removeEventListener("mousedown", away);
+    }, []);
+    return h(
+      "div",
+      { className: "ai-menu ai-history", ref, role: "menu", "aria-label": T.history },
+      h("div", { className: "ai-menu-sec" }, T.history),
+      !items.length && h("div", { className: "ai-menu-empty" }, T.noHistory),
+      items.map((c) =>
+        h(
+          "div",
+          { key: c.id, className: `ai-menu-row ${c.id === current ? "ai-on" : ""}` },
+          h(
+            "button",
+            { type: "button", role: "menuitem", className: "ai-menu-item", onClick: () => onOpen(c) },
+            h("span", { className: "ai-menu-title" }, c.title || T.newChat),
+            h("small", null, [c.pageTitle, when(c.at)].filter(Boolean).join(" · ")),
+          ),
+          h(
+            "button",
+            {
+              type: "button",
+              className: "ai-icon-btn ai-menu-del",
+              title: T.deleteChat,
+              "aria-label": T.deleteChat,
+              onClick: () => {
+                store.set(
+                  historyKey(),
+                  loadHistory().filter((x) => x.id !== c.id),
+                );
+                setItems(loadHistory());
+              },
+            },
+            "×",
+          ),
+        ),
+      ),
+    );
+  }
+
+  /** Pages of the workspace to refer to in a question, found as their name is typed. */
+  function PageSearch({ onPick, onClose }) {
+    const [q, setQ] = React.useState("");
+    const [found, setFound] = React.useState(null);
+    const [active, setActive] = React.useState(0);
+    const ref = React.useRef(null);
+    React.useEffect(() => {
+      ref.current?.querySelector("input")?.focus();
+      const away = (e) => !ref.current?.contains(e.target) && onClose();
+      document.addEventListener("mousedown", away);
+      return () => document.removeEventListener("mousedown", away);
+    }, []);
+    React.useEffect(() => {
+      if (!q.trim()) return setFound(null);
+      let live = true;
+      const timer = setTimeout(
+        () =>
+          void nootion
+            .api(`/pages?q=${encodeURIComponent(q.trim())}`)
+            .then((r) => live && (setFound(r.pages ?? []), setActive(0)))
+            .catch(() => live && setFound([])),
+        200,
+      );
+      return () => {
+        live = false;
+        clearTimeout(timer);
+      };
+    }, [q]);
+    const list = found ?? [];
+    return h(
+      "div",
+      { className: "ai-menu ai-pages", ref },
+      h("input", {
+        className: "ai-menu-input",
+        value: q,
+        placeholder: T.searchPages,
+        "aria-label": T.mention,
+        onChange: (e) => setQ(e.target.value),
+        onKeyDown: (e) => {
+          if (e.key === "Escape") (e.preventDefault(), e.stopPropagation(), onClose());
+          else if (e.key === "ArrowDown") (e.preventDefault(), setActive((a) => Math.min(list.length - 1, a + 1)));
+          else if (e.key === "ArrowUp") (e.preventDefault(), setActive((a) => Math.max(0, a - 1)));
+          else if (e.key === "Enter" && !e.nativeEvent.isComposing && list[active]) (e.preventDefault(), onPick(list[active]));
+        },
+      }),
+      found === null
+        ? h("div", { className: "ai-menu-empty" }, T.typeToSearch)
+        : !list.length
+          ? h("div", { className: "ai-menu-empty" }, T.noPages)
+          : list.map((p, i) =>
+              h(
+                "button",
+                {
+                  key: p.id,
+                  type: "button",
+                  className: `ai-menu-item ${i === active ? "ai-on" : ""}`,
+                  onMouseEnter: () => setActive(i),
+                  onClick: () => onPick(p),
+                },
+                h("span", { className: "ai-menu-title" }, `${p.icon && !p.icon.includes("/") ? `${p.icon} ` : "📄 "}${p.title || "—"}`),
+                p.path && h("small", null, p.path),
+              ),
+            ),
+    );
+  }
+
+  /** The chat of the round button: questions about the page (and pages mentioned), answers to insert in it. */
   function Chat({ ctx }) {
-    const [messages, setMessages] = React.useState(() => chats.get(ctx.pageId) ?? []);
+    const [chat, setChat] = React.useState(() => chats.get(ctx.pageId) ?? { id: newId(), pageId: ctx.pageId, pageTitle: ctx.title(), title: "", messages: [] });
+    const messages = chat.messages;
+    const setMessages = (fn) => setChat((c) => ({ ...c, messages: typeof fn === "function" ? fn(c.messages) : fn }));
     const [draft, setDraft] = React.useState("");
     const [running, setRunning] = React.useState(false);
     const [copied, setCopied] = React.useState(-1);
     const [picking, setPicking] = React.useState(false);
+    const [menu, setMenu] = React.useState(null); // "history" | "pages"
+    const [refs, setRefs] = React.useState([]);
     // The passage selected in the page when the chat opened, sent with the questions until it is left out.
     const [context, setContext] = React.useState(() => ctx.selection());
     const controller = React.useRef(null);
@@ -830,27 +1073,33 @@ export async function activate(nootion) {
     const box = React.useRef(null);
 
     React.useEffect(() => {
-      chats.set(ctx.pageId, messages);
+      chats.set(ctx.pageId, chat);
+      if (!running) saveChat(chat);
       list.current?.scrollTo({ top: list.current.scrollHeight });
-    }, [messages]);
+    }, [chat, running]);
     React.useEffect(() => {
       box.current?.focus({ preventScroll: true });
       return () => controller.current?.abort();
     }, []);
+    // Opened from "Translate this page" in the page's menu: the languages are offered at once.
+    React.useEffect(() => {
+      if (ctx.request?.action === "translate") setPicking(true);
+    }, [ctx.request?.n]);
 
     const pageText = () => ctx.text();
-    /** Sends a request whose answer is streamed into a new message of the assistant, after `shown` (the question). */
     const ask = async (question) => {
       const q = question.trim();
       if (!q || running) return;
       const history = [...messages.filter((m) => !m.error && !m.page), { role: "user", content: q }];
       setDraft("");
+      if (box.current) box.current.style.height = "auto";
       await answerInto(q, {}, "/chat", {
         pageId: ctx.pageId,
         title: ctx.title(),
         text: pageText().slice(0, MAX_PAGE),
         content: ctx.content(),
         selection: context,
+        refs: refs.map((r) => r.id),
         model: chosenModel(),
         messages: history.map(({ role, content }) => ({ role, content })),
       });
@@ -866,7 +1115,11 @@ export async function activate(nootion) {
     };
     const answerInto = async (shown, extra, path, body) => {
       if (running) return;
-      setMessages((all) => [...all, { role: "user", content: shown, ...extra }, { role: "assistant", content: "", pending: true, ...extra }]);
+      setChat((c) => ({
+        ...c,
+        title: c.title || shown.slice(0, 80),
+        messages: [...c.messages, { role: "user", content: shown, ...extra }, { role: "assistant", content: "", pending: true, ...extra }],
+      }));
       setRunning(true);
       const c = new AbortController();
       controller.current = c;
@@ -920,6 +1173,13 @@ export async function activate(nootion) {
         // No clipboard here.
       }
     };
+    const fresh = () => {
+      controller.current?.abort();
+      setChat({ id: newId(), pageId: ctx.pageId, pageTitle: ctx.title(), title: "", messages: [] });
+      setPicking(false);
+      setRefs([]);
+      box.current?.focus();
+    };
 
     const note = !info?.configured
       ? T.notConfigured
@@ -927,24 +1187,82 @@ export async function activate(nootion) {
         (info.limit ? ` ${fill(T.usage, { used: info.used, limit: info.limit })}` : "") +
         (pageText().length > MAX_PAGE ? ` ${fill(T.chatCut, { max: MAX_PAGE.toLocaleString(nootion.locale) })}` : "");
 
+    const suggestions = [
+      { icon: "≡", label: T.s1, run: () => ask(T.s1) },
+      { icon: "文A", label: T.translateBtn, run: () => setPicking(true) },
+      { icon: "◎", label: T.s6, run: () => ask(T.s6) },
+      { icon: "☑", label: T.s2, run: () => ask(T.s2) },
+      { icon: "✎", label: T.s4, run: () => ask(T.s4) },
+    ];
+
+    const header = h(
+      "div",
+      { className: "ai-chat-head" },
+      h(
+        "button",
+        {
+          type: "button",
+          className: "ai-chat-title",
+          "aria-haspopup": "menu",
+          "aria-expanded": menu === "history",
+          onClick: () => setMenu(menu === "history" ? null : "history"),
+        },
+        h("span", { className: "ai-spark", "aria-hidden": true }, "✨"),
+        h("span", { className: "ai-chat-name" }, chat.title || T.newChat),
+        h("span", { className: "ai-caret", "aria-hidden": true }, "▾"),
+      ),
+      h("button", { type: "button", className: "ai-icon-btn", title: T.newChat, "aria-label": T.newChat, onClick: fresh }, "✎"),
+      h("button", { type: "button", className: "ai-icon-btn", title: T.close, "aria-label": T.close, onClick: () => ctx.close() }, "×"),
+      menu === "history" &&
+        h(HistoryMenu, {
+          current: chat.id,
+          onClose: () => setMenu(null),
+          onOpen: (c) => {
+            controller.current?.abort();
+            setChat(c);
+            setMenu(null);
+          },
+        }),
+    );
+
+    const empty = h(
+      "div",
+      { className: "ai-empty" },
+      h("div", { className: "ai-avatar", "aria-hidden": true }, "✨"),
+      h("div", { className: "ai-greeting" }, T.greeting),
+      h(
+        "div",
+        { className: "ai-suggestions" },
+        suggestions.map((s) =>
+          h(
+            "button",
+            { key: s.label, type: "button", className: "ai-suggestion", onClick: s.run, disabled: !info?.configured },
+            h("span", { className: "ai-suggestion-icon", "aria-hidden": true }, s.icon),
+            s.label,
+          ),
+        ),
+      ),
+    );
+
     return h(
       "div",
-      { className: "ai-chat", "data-assistant-chat": "" },
+      {
+        className: "ai-chat",
+        "data-assistant-chat": "",
+        // Esc closes an open menu first, then (in the panel) the chat.
+        onKeyDown: (e) => {
+          if (e.key === "Escape" && (menu || picking)) {
+            e.stopPropagation();
+            setMenu(null);
+            setPicking(false);
+          }
+        },
+      },
+      header,
       h(
         "div",
         { className: "ai-chat-list", ref: list, "aria-live": "polite" },
-        !messages.length &&
-          h(
-            React.Fragment,
-            null,
-            h("div", { className: "ai-hello" }, T.chatHello),
-            h(
-              "div",
-              { className: "ai-chips" },
-              [T.s1, T.s2, T.s3, T.s4].map((s) => h("button", { key: s, type: "button", className: "ai-chip", onClick: () => ask(s) }, s)),
-              h("button", { key: "s5", type: "button", className: "ai-chip", onClick: () => setPicking(true) }, `🌐 ${T.s5}`),
-            ),
-          ),
+        !messages.length && !picking && empty,
         messages.map((m, i) =>
           m.role === "user"
             ? h("div", { key: i, className: "ai-msg-user", "aria-label": T.you }, m.content)
@@ -970,7 +1288,7 @@ export async function activate(nootion) {
         picking &&
           h(
             "div",
-            { className: "ai-msg-bot" },
+            { className: "ai-msg-bot ai-picker" },
             h("div", { className: "ai-hello" }, T.translateInto),
             h(LanguagePicker, { onPick: translatePage, onCancel: () => setPicking(false) }),
           ),
@@ -978,29 +1296,51 @@ export async function activate(nootion) {
       h(
         "div",
         { className: "ai-chat-foot" },
-        context &&
-          h(
-            "div",
-            { className: "ai-context" },
-            T.context,
-            h("span", { title: context }, context),
-            h("button", { type: "button", "aria-label": T.removeContext, title: T.removeContext, onClick: () => setContext("") }, "×"),
-          ),
+        menu === "pages" &&
+          h(PageSearch, {
+            onClose: () => setMenu(null),
+            onPick: (p) => {
+              setRefs((all) => (all.some((r) => r.id === p.id) || all.length >= 5 ? all : [...all, p]));
+              setMenu(null);
+              box.current?.focus();
+            },
+          }),
         h(
           "form",
           {
-            className: "ai-chat-form",
+            className: "ai-composer",
             onSubmit: (e) => {
               e.preventDefault();
               void ask(draft);
             },
           },
+          (context || refs.length > 0) &&
+            h(
+              "div",
+              { className: "ai-chips-row" },
+              context &&
+                h(
+                  "span",
+                  { className: "ai-ref", title: context },
+                  h("span", { className: "ai-ref-icon", "aria-hidden": true }, "❝"),
+                  h("span", { className: "ai-ref-text" }, context),
+                  h("button", { type: "button", "aria-label": T.removeContext, title: T.removeContext, onClick: () => setContext("") }, "×"),
+                ),
+              refs.map((r) =>
+                h(
+                  "span",
+                  { key: r.id, className: "ai-ref", title: r.path ? `${r.path} / ${r.title}` : r.title },
+                  h("span", { className: "ai-ref-icon", "aria-hidden": true }, "📄"),
+                  h("span", { className: "ai-ref-text" }, r.title || "—"),
+                  h("button", { type: "button", "aria-label": T.removeContext, onClick: () => setRefs((all) => all.filter((x) => x.id !== r.id)) }, "×"),
+                ),
+              ),
+            ),
           h("textarea", {
             ref: box,
-            className: "ai-input",
             rows: 1,
             value: draft,
-            placeholder: T.chatHint,
+            placeholder: T.askAi,
             "aria-label": T.chatHint,
             onChange: (e) => {
               setDraft(e.target.value);
@@ -1011,22 +1351,50 @@ export async function activate(nootion) {
               if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
                 void ask(draft);
+              } else if (e.key === "@" && !draft.trim()) {
+                e.preventDefault();
+                setMenu("pages");
               }
             },
           }),
-          running
-            ? h("button", { type: "button", className: "ai-btn", onClick: () => controller.current?.abort() }, T.stop)
-            : h("button", { type: "submit", className: "ai-btn ai-primary", disabled: !draft.trim() || !info?.configured }, T.send),
+          h(
+            "div",
+            { className: "ai-composer-bar" },
+            h(
+              "button",
+              {
+                type: "button",
+                className: "ai-icon-btn",
+                title: T.mention,
+                "aria-label": T.mention,
+                onClick: () => setMenu(menu === "pages" ? null : "pages"),
+              },
+              "@",
+            ),
+            h(
+              "button",
+              {
+                type: "button",
+                className: "ai-icon-btn",
+                title: T.translateBtn,
+                "aria-label": T.translateBtn,
+                disabled: running || !info?.configured,
+                onClick: () => setPicking(true),
+              },
+              "文A",
+            ),
+            h("span", { style: { flex: 1 } }),
+            h(ModelSelect),
+            running
+              ? h("button", { type: "button", className: "ai-send", title: T.stop, "aria-label": T.stop, onClick: () => controller.current?.abort() }, "■")
+              : h(
+                  "button",
+                  { type: "submit", className: "ai-send", title: T.sendBtn, "aria-label": T.sendBtn, disabled: !draft.trim() || !info?.configured },
+                  "↑",
+                ),
+          ),
         ),
-        h(
-          "div",
-          { className: "ai-note" },
-          h("span", null, note),
-          h(ModelSelect),
-          messages.length > 0 &&
-            !running &&
-            h("button", { type: "button", className: "ai-btn", style: { fontSize: 12, padding: "1px 8px" }, onClick: () => setMessages([]) }, T.newChat),
-        ),
+        h("div", { className: "ai-chat-note" }, note),
       ),
     );
   }
@@ -1035,6 +1403,10 @@ export async function activate(nootion) {
     label: T.chat,
     icon: "✨",
     visible: () => !!info?.available,
+    // The chat draws its own bar: its conversations, a new one, close.
+    ownHeader: true,
+    // Also in the page's "…" menu.
+    menu: [{ label: T.translateBtn, icon: "🌐", action: "translate" }],
     render: (ctx) => h(Chat, { key: ctx.pageId, ctx }),
   });
 

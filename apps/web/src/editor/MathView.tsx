@@ -73,6 +73,19 @@ export function MathView({ node, editor, updateAttributes, deleteNode, getPos, s
       .run();
   };
 
+  // An equation in a line becomes its LaTeX as plain text again.
+  const toText = () => {
+    setOpen(false);
+    const pos = getPos();
+    if (typeof pos !== "number") return;
+    const text = String(editor.state.doc.nodeAt(pos)?.attrs.latex ?? "");
+    const chain = editor.chain().focus();
+    (text
+      ? chain.insertContentAt({ from: pos, to: pos + node.nodeSize }, { type: "text", text })
+      : chain.deleteRange({ from: pos, to: pos + node.nodeSize })
+    ).run();
+  };
+
   const error = rendered && "error" in rendered ? rendered.error : null;
   const Tag = display ? "div" : "span";
   return (
@@ -95,7 +108,16 @@ export function MathView({ node, editor, updateAttributes, deleteNode, getPos, s
           <code className="math-source">{latex}</code>
         )}
       </Tag>
-      {open && <MathEditor anchor={ref.current} latex={latex} display={display} onChange={(v) => updateAttributes({ latex: v })} onClose={close} />}
+      {open && (
+        <MathEditor
+          anchor={ref.current}
+          latex={latex}
+          display={display}
+          onChange={(v) => updateAttributes({ latex: v })}
+          onClose={close}
+          onToText={display ? undefined : toText}
+        />
+      )}
     </NodeViewWrapper>
   );
 }
@@ -106,12 +128,14 @@ function MathEditor({
   display,
   onChange,
   onClose,
+  onToText,
 }: {
   anchor: HTMLElement | null;
   latex: string;
   display: boolean;
   onChange: (latex: string) => void;
   onClose: () => void;
+  onToText?: () => void;
 }) {
   const preview = useRendered(latex, display, DELAY);
   const area = useRef<HTMLTextAreaElement>(null);
@@ -157,6 +181,14 @@ function MathEditor({
         </div>
         <div className="flex items-center justify-between gap-2">
           <span className="text-xs text-neutral-400">{display ? t("math.closeBlock") : t("math.closeInline")}</span>
+          {onToText && (
+            <button
+              onClick={onToText}
+              className="ml-auto rounded px-2 py-1 text-xs text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
+            >
+              {t("math.toText")}
+            </button>
+          )}
           <button
             onClick={onClose}
             className="rounded bg-neutral-800 px-2.5 py-1 text-xs text-white hover:bg-neutral-700 dark:bg-neutral-200 dark:text-neutral-900"

@@ -2,6 +2,7 @@ import type { AnyExtension } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
 import { TaskList } from "@tiptap/extension-list";
 import { TableKit } from "@tiptap/extension-table";
+import { TableFilters } from "./tableTools";
 import { Placeholder } from "@tiptap/extensions";
 import type { ClientPluginInfo } from "@nootion/shared";
 import { DetailsContent, DetailsSummary } from "@tiptap/extension-details";
@@ -73,6 +74,7 @@ export function baseExtensions(opts: {
     RepeatingTaskItem.configure({ nested: true }),
     TaskRepeatExtension,
     TableKit.configure({ table: { resizable: true } }),
+    TableFilters,
     NootionImage,
     ImageViewer,
     Callout,
