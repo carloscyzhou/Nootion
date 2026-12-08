@@ -30,6 +30,7 @@ import { fileStore, streamToTemp } from "./files.js";
 import { HttpError, notFound, unauthorized } from "./http.js";
 import { getPageRole, requirePageRole } from "./permissions.js";
 import { parseMarkdown } from "./markdown-in.js";
+import { toMarkdown } from "./markdown.js";
 import type { ProseMirrorNode } from "./collab.js";
 import { t } from "@nootion/shared";
 
@@ -142,6 +143,8 @@ export interface ServerPluginApi {
   stream: (data: Readable | AsyncIterable<string | Buffer>, contentType?: string) => PluginStream;
   /** Page blocks (as in the editor) from Markdown: headings, lists, to-dos, quotes, code, tables, links… */
   markdown: (text: string) => ProseMirrorNode[];
+  /** Markdown of page blocks (as the editor keeps them): the opposite of `markdown`. */
+  toMarkdown: (content: ProseMirrorNode[]) => string;
   /** Address of Nootion as people open it (APP_URL), without a trailing slash. */
   appUrl: string;
   /**
@@ -356,6 +359,7 @@ export class PluginManager {
       stream: (data, contentType = "text/plain; charset=utf-8") =>
         new PluginStream(data instanceof Readable ? data : Readable.from(data, { objectMode: false }), contentType),
       markdown: (text) => parseMarkdown(String(text ?? "")).content ?? [],
+      toMarkdown: (content) => toMarkdown({ type: "doc", content: Array.isArray(content) ? content : [] }, { file: () => null, page: () => null }),
       appUrl: this.opts.appUrl,
       net: { request: outboundRequest, isPrivateAddress },
       request: async (userId, method, apiPath, body) => {

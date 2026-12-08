@@ -17,6 +17,14 @@ export const pluginSettingSchema = z.object({
   default: z.union([z.string(), z.number(), z.boolean()]).optional(),
   /** select: the choices. */
   options: z.array(z.object({ value: z.string(), label: localizedText(100) })).optional(),
+  /**
+   * text: a POST route of the plugin ("/models") offering choices from the values typed in the form (sent as
+   * `{ values }`, an empty password meaning the saved one), which answers `{ values: string[] }`. Others may be typed.
+   */
+  suggest: z
+    .string()
+    .regex(/^\/[\w/-]{1,80}$/)
+    .optional(),
 });
 type PluginSettingManifest = z.infer<typeof pluginSettingSchema>;
 

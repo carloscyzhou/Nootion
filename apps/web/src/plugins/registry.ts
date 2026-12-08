@@ -48,6 +48,8 @@ export interface PluginFileSource {
 export interface SelectionActionContext {
   /** The selected passage, as plain text (blocks separated by a blank line). */
   text: string;
+  /** The same passage as editor blocks (JSON), with its formatting: `nootion.toMarkdown` turns it into Markdown on the server. */
+  content: JSONContent[];
   /** The page being edited. */
   pageId: string;
   /**
@@ -78,10 +80,16 @@ export interface PagePanelContext {
   /** Its title, and its text as plain text (blocks separated by a blank line), as they are now. */
   title: () => string;
   text: () => string;
+  /** The page as editor blocks (JSON), with its formatting. */
+  content: () => JSONContent[];
+  /** The passage selected in the page, as plain text, or "" when nothing is. */
+  selection: () => string;
   /** False when the person may only read the page. */
   canEdit: boolean;
   /** Puts content in the page below the cursor, or at its end (plain text, or editor blocks as JSON). */
   insert: (content: string | JSONContent[]) => void;
+  /** Replaces everything in the page (a translation of it…); Ctrl+Z takes it back. */
+  replaceAll: (content: string | JSONContent[]) => void;
   /** Closes the panel. */
   close: () => void;
 }

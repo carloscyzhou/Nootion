@@ -7,8 +7,10 @@ import { openSelectionPanel, selectedText } from "../editor/selectionPanel";
 /** Runs an entry of a plugin's selection menu on the current selection. */
 export function runSelectionAction(editor: Editor, pageId: string, menu: PluginSelectionMenu, action: PluginSelectionMenu["actions"][number]) {
   const text = selectedText(editor);
+  const { from, to } = editor.state.selection;
+  const content = editor.state.doc.slice(from, to).content.toJSON() ?? [];
   try {
-    void Promise.resolve(action.run({ text, pageId, showPanel: (render) => openSelectionPanel(editor, render, { label: menu.label }) })).catch((e) =>
+    void Promise.resolve(action.run({ text, content, pageId, showPanel: (render) => openSelectionPanel(editor, render, { label: menu.label }) })).catch((e) =>
       console.warn("Selection menu entry failed", e),
     );
   } catch (e) {

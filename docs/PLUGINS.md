@@ -122,6 +122,7 @@ What `activate` receives:
 | `binary(data, contentType)` | return it from a route to send a file instead of JSON. PNG, JPEG, GIF, WebP and AVIF images are shown in the browser; anything else is downloaded. |
 | `stream(data, contentType)` | return it from a route to send text as it is written (a model's answer): `data` is a stream or an async generator of strings, `contentType` is `text/plain; charset=utf-8` by default. Each chunk reaches the browser at once; when the browser goes away, the stream is destroyed (a generator's `finally` runs). Read it in the browser with `nootion.fetch`. |
 | `markdown(text)` | page blocks, as the editor keeps them, from Markdown (headings, lists, to-dos, quotes, code, tables, links): to put text written elsewhere in a page. |
+| `toMarkdown(blocks)` | the opposite: Markdown of page blocks (a selection's `content`, a page's `content()`), to send them elsewhere with their formatting. |
 
 A plugin must never send a user data they couldn't see themselves.
 
@@ -255,7 +256,8 @@ nootion.registerSelectionMenu({
 });
 ```
 
-The panel's `replace(content)` takes the passage's place, `insertAfter(content)` goes right after it (on the same
+Besides `text`, the entry receives `content`: the passage as editor blocks, with its formatting (`nootion.toMarkdown`
+on the server turns it into Markdown). The panel's `replace(content)` takes the passage's place, `insertAfter(content)` goes right after it (on the same
 line when it is one paragraph), `insertBelow(content)` goes below its block; each closes the panel. `content` is plain
 text (a paragraph per blank line) or editor blocks as JSON (for instance from `nootion.markdown` on the server).
 `panel.open` turns false once it is closed, by the plugin, Escape, another panel or leaving the page.
@@ -265,8 +267,9 @@ text (a paragraph per blank line) or editor blocks as JSON (for instance from `n
 `nootion.registerPagePanel({ label, icon, visible, render })` adds a round button at the bottom right of pages (one
 per plugin), which opens a panel beside the page (over it on a phone); Escape or its ✕ closes it. `render(ctx)`
 draws its content, with `ctx.pageId`, `ctx.title()` and `ctx.text()` (the page as plain text, as it is now),
-`ctx.canEdit`, `ctx.insert(content)` (below the cursor, or at the end of the page; plain text or editor blocks) and
-`ctx.close()`.
+`ctx.content()` (the page as editor blocks), `ctx.selection()` (the passage selected in the page, or ""),
+`ctx.canEdit`, `ctx.insert(content)` (below the cursor, or at the end of the page; plain text or editor blocks),
+`ctx.replaceAll(content)` (everything in the page; Ctrl+Z takes it back) and `ctx.close()`.
 
 To read a route that returns `nootion.stream(…)` as it arrives, `nootion.fetch(path, { method, body, signal })` gives
 the `Response` (it throws, like `nootion.api`, when the route answers with an error); pass an `AbortController`'s

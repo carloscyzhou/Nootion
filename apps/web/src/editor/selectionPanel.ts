@@ -197,6 +197,13 @@ export function selectedText(editor: Editor): string {
   return editor.state.doc.textBetween(from, to, "\n\n", " ").trim();
 }
 
+/** Replaces the whole content of the page, in one step that Ctrl+Z takes back. */
+export function replacePage(editor: Editor, content: PanelContent) {
+  const blocks = blocksOf(content);
+  if (!blocks.length || editor.isDestroyed) return;
+  editor.chain().focus().insertContentAt({ from: 0, to: editor.state.doc.content.size }, blocks).setTextSelection(0).scrollIntoView().run();
+}
+
 /**
  * Puts content in the page below the block holding the cursor (at the end of the page when the cursor was never put
  * in it), and shows it.

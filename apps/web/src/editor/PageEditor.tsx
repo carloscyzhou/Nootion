@@ -11,7 +11,7 @@ import { useOnline } from "../lib/api";
 import { NodeSelection } from "@tiptap/pm/state";
 import { useQueryClient } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "react-router-dom";
-import { Bold, Code, Italic, Link as LinkIcon, MessageSquarePlus, Strikethrough, Underline } from "lucide-react";
+import { Bold, Code, Italic, Link as LinkIcon, MessageSquarePlus, Radical, Strikethrough, Underline } from "lucide-react";
 import type { GroupSummary, PageDetail, PageSummary, UserDirectoryEntry } from "@nootion/shared";
 import { markSaved } from "../lib/saved";
 import { useSession } from "../lib/session";
@@ -28,6 +28,7 @@ import { SelectionPanels } from "./selectionPanel";
 import { PluginSelectionButtons } from "../plugins/SelectionMenus";
 import { PagePanels } from "../plugins/PagePanels";
 import { TextColorButton } from "./TextColorMenu";
+import { TurnIntoButton } from "./TurnIntoMenu";
 import { BlockHandle } from "./BlockHandle";
 import { BlockShortcuts } from "./blockActions";
 import { BlockSelection, BlockSelectionKeys, blockRange } from "./blockSelection";
@@ -405,8 +406,11 @@ function FormatMenu({ editor, pageId, onComment }: { editor: Editor; pageId: str
     <BubbleMenu
       editor={editor}
       shouldShow={bubbleShown}
+      // Kept inside the page, not under the sidebar, when the selection is near its left edge.
+      options={{ shift: { padding: 8, boundary: editor.view.dom.closest("main") ?? "clippingAncestors" } }}
       className="nt-pop-up flex items-center gap-0.5 rounded-lg border border-neutral-200 bg-white p-1 shadow-lg dark:border-neutral-700 dark:bg-neutral-900"
     >
+      <TurnIntoButton editor={editor} />
       <button className={btn(state.bold)} onClick={() => editor.chain().focus().toggleBold().run()} title={t("editor.bold")}>
         <Bold size={15} />
       </button>
@@ -421,6 +425,14 @@ function FormatMenu({ editor, pageId, onComment }: { editor: Editor; pageId: str
       </button>
       <button className={btn(state.code)} onClick={() => editor.chain().focus().toggleCode().run()} title={t("editor.code")}>
         <Code size={15} />
+      </button>
+      <button
+        className={btn(false)}
+        onClick={() => editor.chain().focus().selectionToMathInline().run()}
+        title={t("editor.equation")}
+        data-testid="equation-button"
+      >
+        <Radical size={15} />
       </button>
       <TextColorButton editor={editor} />
       <button

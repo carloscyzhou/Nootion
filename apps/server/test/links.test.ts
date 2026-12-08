@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
-import { linkHref } from "@nootion/shared";
+import { linkHref, linkLabel } from "@nootion/shared";
 import { Client, makeApp, setupAdmin } from "./helpers.js";
 
 let app: FastifyInstance;
@@ -15,6 +15,13 @@ afterEach(async () => {
 });
 
 describe("link cells", () => {
+  it("show a short label", () => {
+    expect(linkLabel("https://www.github.com/tmlr-group/repo/")).toEqual({ label: "github.com/tmlr-group/repo", href: "https://www.github.com/tmlr-group/repo/" });
+    expect(linkLabel("[Code](https://github.com/a/b)")).toEqual({ label: "Code", href: "https://github.com/a/b" });
+    expect(linkLabel("[x](javascript:void)").href).toBeNull();
+    expect(linkLabel("mailto:a@b.c")).toEqual({ label: "mailto:a@b.c", href: "mailto:a@b.c" });
+  });
+
   it("only lead to web, mail and phone addresses", () => {
     expect(linkHref("https://example.com/a")).toBe("https://example.com/a");
     expect(linkHref("example.com")).toBe("https://example.com");

@@ -25,7 +25,7 @@ import { OptionChip, OptionPicker } from "./OptionPicker";
 import { Popover } from "./Popover";
 import { ButtonAction } from "../buttons/ButtonAction";
 import { pluginCell } from "../plugins/PluginCell";
-import { linkHref, phoneHref, t, uniqueIdText } from "@nootion/shared";
+import { linkLabel, phoneHref, t, uniqueIdText } from "@nootion/shared";
 import { pageIcon } from "../lib/icons";
 
 export interface CellProps {
@@ -168,11 +168,18 @@ function Display(props: CellProps) {
     case "last_edited_time":
       return <span className="text-neutral-500">{formatDateString(value as string)}</span>;
     case "url": {
-      const href = linkHref(String(value));
-      if (!href) return <span className="truncate">{String(value)}</span>;
+      const { label, href } = linkLabel(String(value));
+      if (!href) return <span className="block truncate">{label}</span>;
       return (
-        <a href={href} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()} className="truncate text-blue-600 underline dark:text-blue-400">
-          {String(value)}
+        <a
+          href={href}
+          title={href}
+          target="_blank"
+          rel="noopener noreferrer"
+          onClick={(e) => e.stopPropagation()}
+          className={`${variant === "panel" ? "break-all" : "block truncate"} text-blue-600 underline dark:text-blue-400`}
+        >
+          {label}
         </a>
       );
     }

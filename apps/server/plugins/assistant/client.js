@@ -46,6 +46,17 @@ const TEXTS = {
     s2: "What is left to do?",
     s3: "Suggest a plan for this page",
     s4: "Write a conclusion",
+    searchLanguage: "Search a language…",
+    recent: "Recent",
+    allLanguages: "Languages",
+    other: "Into “{q}”",
+    model: "Model",
+    s5: "Translate this page",
+    pageTitle: "Translation of the page",
+    replacePage: "Replace the page",
+    context: "Selection",
+    removeContext: "Leave the selection out",
+    translateInto: "Translate this page into…",
   },
   fr: {
     menu: "IA",
@@ -91,6 +102,17 @@ const TEXTS = {
     s2: "Qu'est-ce qui reste à faire ?",
     s3: "Propose un plan pour cette page",
     s4: "Écris une conclusion",
+    searchLanguage: "Chercher une langue…",
+    recent: "Récentes",
+    allLanguages: "Langues",
+    other: "En « {q} »",
+    model: "Modèle",
+    s5: "Traduire cette page",
+    pageTitle: "Traduction de la page",
+    replacePage: "Remplacer la page",
+    context: "Sélection",
+    removeContext: "Ne pas joindre la sélection",
+    translateInto: "Traduire cette page en…",
   },
   de: {
     menu: "KI",
@@ -136,6 +158,17 @@ const TEXTS = {
     s2: "Was ist noch zu tun?",
     s3: "Schlage eine Gliederung für diese Seite vor",
     s4: "Schreibe ein Fazit",
+    searchLanguage: "Sprache suchen…",
+    recent: "Zuletzt",
+    allLanguages: "Sprachen",
+    other: "In „{q}“",
+    model: "Modell",
+    s5: "Diese Seite übersetzen",
+    pageTitle: "Übersetzung der Seite",
+    replacePage: "Seite ersetzen",
+    context: "Auswahl",
+    removeContext: "Auswahl nicht mitsenden",
+    translateInto: "Diese Seite übersetzen in…",
   },
   es: {
     menu: "IA",
@@ -181,6 +214,17 @@ const TEXTS = {
     s2: "¿Qué queda por hacer?",
     s3: "Propón un esquema para esta página",
     s4: "Escribe una conclusión",
+    searchLanguage: "Buscar un idioma…",
+    recent: "Recientes",
+    allLanguages: "Idiomas",
+    other: "Al «{q}»",
+    model: "Modelo",
+    s5: "Traducir esta página",
+    pageTitle: "Traducción de la página",
+    replacePage: "Reemplazar la página",
+    context: "Selección",
+    removeContext: "No incluir la selección",
+    translateInto: "Traducir esta página al…",
   },
   it: {
     menu: "IA",
@@ -226,17 +270,64 @@ const TEXTS = {
     s2: "Cosa resta da fare?",
     s3: "Proponi una struttura per questa pagina",
     s4: "Scrivi una conclusione",
+    searchLanguage: "Cerca una lingua…",
+    recent: "Recenti",
+    allLanguages: "Lingue",
+    other: "In «{q}»",
+    model: "Modello",
+    s5: "Traduci questa pagina",
+    pageTitle: "Traduzione della pagina",
+    replacePage: "Sostituisci la pagina",
+    context: "Selezione",
+    removeContext: "Non includere la selezione",
+    translateInto: "Traduci questa pagina in…",
   },
 };
 
 /** Languages offered for a translation (any other may be typed). */
-const LANGUAGES = ["en", "fr", "de", "es", "it", "pt", "nl", "pl", "sv", "da", "ro", "el", "tr", "ru", "uk", "ar", "he", "hi", "zh", "ja", "ko"];
+const LANGUAGES = [
+  "en",
+  "zh-Hans",
+  "zh-Hant",
+  "ja",
+  "ko",
+  "fr",
+  "de",
+  "es",
+  "it",
+  "pt",
+  "pt-BR",
+  "nl",
+  "pl",
+  "sv",
+  "da",
+  "no",
+  "fi",
+  "cs",
+  "hu",
+  "ro",
+  "bg",
+  "el",
+  "tr",
+  "ru",
+  "uk",
+  "ar",
+  "he",
+  "fa",
+  "hi",
+  "bn",
+  "th",
+  "vi",
+  "id",
+  "ms",
+];
+const LAST_MODEL = "nootion-assistant-model";
 const ERROR_MARK = "\u0000";
 /** Longest page sent with a question (characters), as the server allows. */
 const MAX_PAGE = 30000;
 /** Conversations, per page, while the app is open. */
 const chats = new Map();
-const LAST_LANGUAGE = "nootion-assistant-language";
+const LAST_LANGUAGES = "nootion-assistant-languages";
 
 const CSS = `
 .ai-panel { outline: none; }
@@ -248,6 +339,19 @@ const CSS = `
 .ai-answer blockquote { border-left: 3px solid rgba(128,128,128,.4); padding-left: 10px; }
 .ai-answer code { font-size: .9em; background: rgba(128,128,128,.15); border-radius: 4px; padding: 0 4px; }
 .ai-answer .ai-h { font-weight: 600; }
+.ai-answer .ai-math { font-family: KaTeX_Main, "Times New Roman", serif; font-style: italic; }
+.ai-langs { border: 1px solid rgba(128,128,128,.3); border-radius: 8px; width: 100%; max-width: 360px; overflow: hidden; }
+.ai-langs .ai-input { border: 0; border-bottom: 1px solid rgba(128,128,128,.25); border-radius: 0; width: 100%; padding: 7px 10px; }
+.ai-langs .ai-input:focus { outline: none; }
+.ai-lang-list { max-height: 240px; overflow-y: auto; padding: 4px; }
+.ai-lang-sec { font-size: 11px; color: #737373; padding: 6px 8px 2px; }
+.ai-lang { display: flex; width: 100%; gap: 8px; align-items: baseline; text-align: left; border: 0; background: transparent; color: inherit; font: inherit; font-size: 14px; padding: 5px 8px; border-radius: 6px; cursor: pointer; }
+.ai-lang small { color: #8a8a8a; font-size: 12px; }
+.ai-lang[aria-selected="true"], .ai-lang:hover { background: rgba(124,58,237,.1); }
+.ai-model { border: 1px solid rgba(128,128,128,.3); border-radius: 6px; background: transparent; color: inherit; font: inherit; font-size: 12px; padding: 1px 4px; max-width: 220px; }
+.ai-context { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; font-size: 12px; color: #737373; }
+.ai-context span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: rgba(124,58,237,.08); border-radius: 6px; padding: 2px 8px; color: inherit; }
+.ai-context button { border: 0; background: transparent; color: inherit; cursor: pointer; font-size: 14px; line-height: 1; }
 .ai-answer { word-break: break-word; max-height: 50vh; overflow: auto; font-size: 15px; line-height: 1.6; }
 .ai-answer:empty::before { content: "…"; color: #a3a3a3; }
 .ai-error { color: #b91c1c; margin: 4px 0; }
@@ -292,7 +396,7 @@ const CSS = `
 function preview(h, text) {
   const inline = (s, key) => {
     const out = [];
-    const re = /(\*\*[^*]+\*\*|__[^_]+__|`[^`]+`|\*[^*\s][^*]*\*|_[^_\s][^_]*_)/g;
+    const re = /(\*\*[^*]+\*\*|__[^_]+__|`[^`]+`|\$[^$\s](?:[^$\n]*[^$\s])?\$|\*[^*\s][^*]*\*|_[^_\s][^_]*_)/g;
     let last = 0;
     let m;
     let i = 0;
@@ -302,6 +406,7 @@ function preview(h, text) {
       const k = `${key}-${i++}`;
       if (t.startsWith("**") || t.startsWith("__")) out.push(h("strong", { key: k }, t.slice(2, -2)));
       else if (t.startsWith("`")) out.push(h("code", { key: k }, t.slice(1, -1)));
+      else if (t.startsWith("$")) out.push(h("span", { key: k, className: "ai-math" }, t.slice(1, -1)));
       else out.push(h("em", { key: k }, t.slice(1, -1)));
       last = m.index + t.length;
     }
@@ -357,7 +462,7 @@ export async function activate(nootion) {
   const destination = () => {
     if (!info) return null;
     if (!info.configured) return T.notConfigured;
-    const where = fill(info.local ? T.sentToLocal : T.sentTo, { name: info.provider, host: info.host, model: info.model });
+    const where = fill(info.local ? T.sentToLocal : T.sentTo, { name: info.provider, host: info.host, model: chosenModel() ?? info.model });
     return info.limit ? `${where} ${fill(T.usage, { used: info.used, limit: info.limit })}` : where;
   };
 
@@ -368,14 +473,55 @@ export async function activate(nootion) {
       return n;
     }
   };
-  const defaultLanguage = () => {
+  /** Its own name ("日本語"), and its English name, which the model is given. */
+  const native = (code) => {
     try {
-      const last = localStorage.getItem(LAST_LANGUAGE);
-      if (last) return last;
+      return new Intl.DisplayNames([code], { type: "language" }).of(code) ?? code;
     } catch {
-      // No storage: the default below.
+      return code;
     }
-    return shown(nootion.locale === "en" ? "fr" : "en");
+  };
+  const english = (code) => {
+    try {
+      return new Intl.DisplayNames(["en"], { type: "language" }).of(code) ?? code;
+    } catch {
+      return code;
+    }
+  };
+  const store = {
+    get: (k, fallback) => {
+      try {
+        return JSON.parse(localStorage.getItem(k) ?? "null") ?? fallback;
+      } catch {
+        return fallback;
+      }
+    },
+    set: (k, v) => {
+      try {
+        localStorage.setItem(k, JSON.stringify(v));
+      } catch {
+        // Not remembered: no matter.
+      }
+    },
+  };
+  /** Languages chosen lately, newest first: offered on top, never chosen in advance. */
+  const recentLanguages = () =>
+    store
+      .get(LAST_LANGUAGES, [])
+      .filter((l) => l && typeof l.name === "string")
+      .slice(0, 3);
+  const remember = (lang) => store.set(LAST_LANGUAGES, [lang, ...recentLanguages().filter((l) => l.name !== lang.name)].slice(0, 3));
+
+  // The models the service offers, read once; the one chosen is remembered on this device.
+  let modelList = null;
+  const loadModels = () =>
+    (modelList ??= nootion.api("/models").catch(() => {
+      modelList = null;
+      return { models: [], default: info?.model };
+    }));
+  const chosenModel = () => {
+    const m = store.get(LAST_MODEL, null);
+    return typeof m === "string" && m ? m : undefined;
   };
 
   /** Reads the streamed answer; calls onText with all the text so far, and returns { text, error }. */
@@ -396,10 +542,115 @@ export async function activate(nootion) {
     return cut >= 0 ? { text: all.slice(0, cut), error: all.slice(cut + 1) } : { text: all, error: null };
   }
 
+  /** A list of languages to search, with the recent ones on top and none chosen in advance; another may be typed. */
+  function LanguagePicker({ onPick, onCancel }) {
+    const [query, setQuery] = React.useState("");
+    const [active, setActive] = React.useState(0);
+    const box = React.useRef(null);
+    React.useEffect(() => box.current?.focus({ preventScroll: true }), []);
+    const all = React.useMemo(() => LANGUAGES.map((code) => ({ code, label: shown(code), native: native(code), name: english(code) })), []);
+    const q = query.trim().toLowerCase();
+    const match = (l) => !q || [l.label, l.native, l.name, l.code].some((x) => String(x).toLowerCase().includes(q));
+    const recent = q ? [] : recentLanguages();
+    const found = all.filter(match);
+    const items = [
+      ...recent.map((l) => ({ ...l, key: `r-${l.name}` })),
+      ...found.map((l) => ({ ...l, key: l.code })),
+      ...(q && !found.length ? [{ key: "other", label: fill(T.other, { q: query.trim() }), name: query.trim(), native: "" }] : []),
+    ];
+    const choose = (l) => {
+      const lang = { name: l.name, label: l.key === "other" ? l.name : l.label };
+      remember(lang);
+      onPick(lang);
+    };
+    const onKey = (e) => {
+      if (e.key === "ArrowDown") (e.preventDefault(), setActive((a) => Math.min(items.length - 1, a + 1)));
+      else if (e.key === "ArrowUp") (e.preventDefault(), setActive((a) => Math.max(0, a - 1)));
+      else if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+        e.preventDefault();
+        if (items[active]) choose(items[active]);
+      } else if (e.key === "Escape" && onCancel) (e.preventDefault(), e.stopPropagation(), onCancel());
+    };
+    React.useEffect(() => {
+      box.current?.parentElement?.querySelector(`[data-index="${active}"]`)?.scrollIntoView({ block: "nearest" });
+    }, [active]);
+    const row = (l, i) =>
+      h(
+        "button",
+        {
+          key: l.key,
+          type: "button",
+          role: "option",
+          className: "ai-lang",
+          "data-index": i,
+          "aria-selected": i === active,
+          onMouseEnter: () => setActive(i),
+          onClick: () => choose(l),
+        },
+        h("span", null, l.label),
+        l.native && l.native !== l.label && h("small", null, l.native),
+      );
+    return h(
+      "div",
+      { className: "ai-langs" },
+      h("input", {
+        ref: box,
+        className: "ai-input",
+        value: query,
+        placeholder: T.searchLanguage,
+        "aria-label": T.language,
+        role: "combobox",
+        "aria-expanded": true,
+        onChange: (e) => (setQuery(e.target.value), setActive(0)),
+        onKeyDown: onKey,
+        autoComplete: "off",
+      }),
+      h(
+        "div",
+        { className: "ai-lang-list", role: "listbox", "aria-label": T.language },
+        recent.length > 0 && h("div", { className: "ai-lang-sec" }, T.recent),
+        items.slice(0, recent.length).map((l, i) => row(l, i)),
+        recent.length > 0 && h("div", { className: "ai-lang-sec" }, T.allLanguages),
+        items.slice(recent.length).map((l, i) => row(l, i + recent.length)),
+      ),
+    );
+  }
+
+  /** The model that answers, among those the service offers; remembered on this device. */
+  function ModelSelect() {
+    const [list, setList] = React.useState(null);
+    const [value, setValue] = React.useState(chosenModel);
+    React.useEffect(() => {
+      let live = true;
+      void loadModels().then((r) => live && setList(r));
+      return () => {
+        live = false;
+      };
+    }, []);
+    if (!list || list.models.length < 2) return null;
+    const current = value && list.models.includes(value) ? value : list.default;
+    return h(
+      "select",
+      {
+        className: "ai-model",
+        "aria-label": T.model,
+        title: T.model,
+        value: current,
+        onChange: (e) => {
+          const v = e.target.value === list.default ? null : e.target.value;
+          store.set(LAST_MODEL, v);
+          setValue(v ?? undefined);
+        },
+      },
+      list.models.map((m) => h("option", { key: m, value: m }, m)),
+    );
+  }
+
   function Suggestion({ ctx, panel, action }) {
     const needs = action === "translate" ? "language" : action === "ask" ? "question" : null;
     const [phase, setPhase] = React.useState(needs ? "input" : "running");
-    const [value, setValue] = React.useState(needs === "language" ? defaultLanguage() : "");
+    const [value, setValue] = React.useState("");
+    const [languageLabel, setLanguageLabel] = React.useState("");
     const [answer, setAnswer] = React.useState("");
     const [error, setError] = React.useState(null);
     const [busy, setBusy] = React.useState(false);
@@ -416,7 +667,11 @@ export async function activate(nootion) {
         setAnswer("");
         setError(null);
         try {
-          const result = await stream({ action, text: ctx.text, pageId: ctx.pageId, ...extra }, c.signal, setAnswer);
+          const result = await stream(
+            { action, text: ctx.text, content: ctx.content, pageId: ctx.pageId, model: chosenModel(), ...extra },
+            c.signal,
+            setAnswer,
+          );
           if (c.signal.aborted) return;
           setAnswer(result.text);
           setError(result.error ?? (result.text.trim() ? null : T.empty));
@@ -446,13 +701,6 @@ export async function activate(nootion) {
     const submit = (e) => {
       e?.preventDefault();
       if (!value.trim()) return;
-      if (needs === "language") {
-        try {
-          localStorage.setItem(LAST_LANGUAGE, value.trim());
-        } catch {
-          // Not remembered: no matter.
-        }
-      }
       void run(extra());
     };
     const stop = () => {
@@ -474,7 +722,7 @@ export async function activate(nootion) {
       if (panel.open) panel[how](content);
     };
 
-    const title = T.titles[action] + (action === "translate" && phase !== "input" && value.trim() ? ` · ${value.trim()}` : "");
+    const title = T.titles[action] + (action === "translate" && phase !== "input" && languageLabel ? ` · ${languageLabel}` : "");
     const head = h(
       "div",
       { className: "ai-head" },
@@ -484,32 +732,27 @@ export async function activate(nootion) {
     );
 
     let bodyPart;
-    if (phase === "input") {
+    if (phase === "input" && needs === "language") {
+      bodyPart = h(
+        "div",
+        { className: "ai-form" },
+        h(LanguagePicker, {
+          onPick: (lang) => {
+            setValue(lang.name);
+            setLanguageLabel(lang.label);
+            void run({ language: lang.name });
+          },
+          onCancel: () => panel.close(),
+        }),
+        h("button", { type: "button", className: "ai-btn", onClick: () => panel.close() }, T.close),
+      );
+    } else if (phase === "input") {
       bodyPart = h(
         "form",
         { className: "ai-form", onSubmit: submit },
         h("label", { htmlFor: "ai-input" }, needs === "language" ? T.language : T.question),
         needs === "language"
-          ? h(
-              React.Fragment,
-              null,
-              h("input", {
-                id: "ai-input",
-                ref: input,
-                className: "ai-input",
-                list: "ai-languages",
-                value,
-                placeholder: T.languageHint,
-                onChange: (e) => setValue(e.target.value),
-                onFocus: (e) => e.target.select(),
-                autoComplete: "off",
-              }),
-              h(
-                "datalist",
-                { id: "ai-languages" },
-                LANGUAGES.map((l) => h("option", { key: l, value: shown(l) })),
-              ),
-            )
+          ? null
           : h("input", {
               id: "ai-input",
               ref: input,
@@ -569,7 +812,7 @@ export async function activate(nootion) {
       { className: "ai-panel", ref: root, tabIndex: -1, "data-assistant": action },
       head,
       bodyPart,
-      h("div", { className: "ai-note" }, h("span", null, destination()), h("span", null, T.escape)),
+      h("div", { className: "ai-note" }, h("span", null, destination()), h(ModelSelect), h("span", null, T.escape)),
     );
   }
 
@@ -579,6 +822,9 @@ export async function activate(nootion) {
     const [draft, setDraft] = React.useState("");
     const [running, setRunning] = React.useState(false);
     const [copied, setCopied] = React.useState(-1);
+    const [picking, setPicking] = React.useState(false);
+    // The passage selected in the page when the chat opened, sent with the questions until it is left out.
+    const [context, setContext] = React.useState(() => ctx.selection());
     const controller = React.useRef(null);
     const list = React.useRef(null);
     const box = React.useRef(null);
@@ -593,12 +839,34 @@ export async function activate(nootion) {
     }, []);
 
     const pageText = () => ctx.text();
+    /** Sends a request whose answer is streamed into a new message of the assistant, after `shown` (the question). */
     const ask = async (question) => {
       const q = question.trim();
       if (!q || running) return;
-      const history = [...messages.filter((m) => !m.error), { role: "user", content: q }];
-      setMessages([...messages, { role: "user", content: q }, { role: "assistant", content: "", pending: true }]);
+      const history = [...messages.filter((m) => !m.error && !m.page), { role: "user", content: q }];
       setDraft("");
+      await answerInto(q, {}, "/chat", {
+        pageId: ctx.pageId,
+        title: ctx.title(),
+        text: pageText().slice(0, MAX_PAGE),
+        content: ctx.content(),
+        selection: context,
+        model: chosenModel(),
+        messages: history.map(({ role, content }) => ({ role, content })),
+      });
+    };
+    const translatePage = async (lang) => {
+      setPicking(false);
+      await answerInto(`${T.s5} · ${lang.label}`, { page: lang.label }, "/translate-page", {
+        pageId: ctx.pageId,
+        language: lang.name,
+        content: ctx.content(),
+        model: chosenModel(),
+      });
+    };
+    const answerInto = async (shown, extra, path, body) => {
+      if (running) return;
+      setMessages((all) => [...all, { role: "user", content: shown, ...extra }, { role: "assistant", content: "", pending: true, ...extra }]);
       setRunning(true);
       const c = new AbortController();
       controller.current = c;
@@ -609,16 +877,7 @@ export async function activate(nootion) {
           return next;
         });
       try {
-        const res = await nootion.fetch("/chat", {
-          method: "POST",
-          signal: c.signal,
-          body: {
-            pageId: ctx.pageId,
-            title: ctx.title(),
-            text: pageText().slice(0, MAX_PAGE),
-            messages: history.map(({ role, content }) => ({ role, content })),
-          },
-        });
+        const res = await nootion.fetch(path, { method: "POST", signal: c.signal, body });
         const reader = res.body.getReader();
         const decoder = new TextDecoder();
         let all = "";
@@ -641,7 +900,7 @@ export async function activate(nootion) {
         void refresh();
       }
     };
-    const insert = async (text) => {
+    const insert = async (text, how = "insert") => {
       let content = text.trim();
       try {
         const res = await nootion.api("/content", { method: "POST", body: { text: content } });
@@ -649,7 +908,8 @@ export async function activate(nootion) {
       } catch {
         // Plain text then.
       }
-      ctx.insert(content);
+      if (how === "replace") ctx.replaceAll(content);
+      else ctx.insert(content);
     };
     const copy = async (text, i) => {
       try {
@@ -663,7 +923,7 @@ export async function activate(nootion) {
 
     const note = !info?.configured
       ? T.notConfigured
-      : fill(info.local ? T.chatSentLocal : T.chatSent, { name: info.provider, host: info.host, model: info.model }) +
+      : fill(info.local ? T.chatSentLocal : T.chatSent, { name: info.provider, host: info.host, model: chosenModel() ?? info.model }) +
         (info.limit ? ` ${fill(T.usage, { used: info.used, limit: info.limit })}` : "") +
         (pageText().length > MAX_PAGE ? ` ${fill(T.chatCut, { max: MAX_PAGE.toLocaleString(nootion.locale) })}` : "");
 
@@ -682,6 +942,7 @@ export async function activate(nootion) {
               "div",
               { className: "ai-chips" },
               [T.s1, T.s2, T.s3, T.s4].map((s) => h("button", { key: s, type: "button", className: "ai-chip", onClick: () => ask(s) }, s)),
+              h("button", { key: "s5", type: "button", className: "ai-chip", onClick: () => setPicking(true) }, `🌐 ${T.s5}`),
             ),
           ),
         messages.map((m, i) =>
@@ -698,15 +959,33 @@ export async function activate(nootion) {
                   h(
                     "div",
                     { className: "ai-msg-tools" },
+                    ctx.canEdit &&
+                      m.page &&
+                      h("button", { type: "button", className: "ai-btn ai-primary", onClick: () => insert(m.content, "replace") }, T.replacePage),
                     ctx.canEdit && h("button", { type: "button", className: "ai-btn", onClick: () => insert(m.content) }, T.insertPage),
                     h("button", { type: "button", className: "ai-btn", onClick: () => copy(m.content, i) }, copied === i ? T.copied : T.copy),
                   ),
               ),
         ),
+        picking &&
+          h(
+            "div",
+            { className: "ai-msg-bot" },
+            h("div", { className: "ai-hello" }, T.translateInto),
+            h(LanguagePicker, { onPick: translatePage, onCancel: () => setPicking(false) }),
+          ),
       ),
       h(
         "div",
         { className: "ai-chat-foot" },
+        context &&
+          h(
+            "div",
+            { className: "ai-context" },
+            T.context,
+            h("span", { title: context }, context),
+            h("button", { type: "button", "aria-label": T.removeContext, title: T.removeContext, onClick: () => setContext("") }, "×"),
+          ),
         h(
           "form",
           {
@@ -743,6 +1022,7 @@ export async function activate(nootion) {
           "div",
           { className: "ai-note" },
           h("span", null, note),
+          h(ModelSelect),
           messages.length > 0 &&
             !running &&
             h("button", { type: "button", className: "ai-btn", style: { fontSize: 12, padding: "1px 8px" }, onClick: () => setMessages([]) }, T.newChat),

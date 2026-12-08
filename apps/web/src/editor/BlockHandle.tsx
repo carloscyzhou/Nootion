@@ -241,7 +241,7 @@ interface Action {
   run: () => void;
 }
 
-const KINDS: { kind: TurnInto; label: () => string; icon: ReactNode }[] = [
+export const KINDS: { kind: TurnInto; label: () => string; icon: ReactNode }[] = [
   { kind: "paragraph", label: () => t("command.text"), icon: <Text size={16} /> },
   { kind: "h1", label: () => t("command.h1"), icon: <Heading1 size={16} /> },
   { kind: "h2", label: () => t("command.h2"), icon: <Heading2 size={16} /> },

@@ -5,7 +5,7 @@ import { MATH_EDIT_EVENT, MathView } from "./MathView";
 
 declare module "@tiptap/core" {
   interface Commands<ReturnType> {
-    mathInline: { insertMathInline: (latex?: string) => ReturnType };
+    mathInline: { insertMathInline: (latex?: string) => ReturnType; selectionToMathInline: () => ReturnType };
     mathBlock: { insertMathBlock: (latex?: string) => ReturnType };
   }
 }
@@ -76,10 +76,20 @@ export const MathInline = Node.create({
           }
           return true;
         },
+      // The selected text becomes the LaTeX of an equation, as Notion's "Mark as equation".
+      selectionToMathInline:
+        () =>
+        ({ state, tr, dispatch }) => {
+          const { from, to, empty } = state.selection;
+          const latex = state.doc.textBetween(from, to, " ").trim();
+          if (empty || !latex) return false;
+          if (dispatch) tr.replaceWith(from, to, this.type.create({ latex }));
+          return true;
+        },
     };
   },
   addKeyboardShortcuts() {
-    return { Enter: ({ editor }) => editSelected(editor, this.name) };
+    return { Enter: ({ editor }) => editSelected(editor, this.name), "Mod-Shift-e": ({ editor }) => editor.commands.selectionToMathInline() };
   },
   addInputRules() {
     return [

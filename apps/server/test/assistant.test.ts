@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 // @ts-expect-error plain JavaScript plugin
-import { ERROR_MARK, events, instructions } from "../plugins/assistant/server.js";
+import { ERROR_MARK, chunks, events, instructions } from "../plugins/assistant/server.js";
 
 let app: FastifyInstance;
 let boris: Client;
@@ -238,6 +238,100 @@ describe("AI assistant plugin", () => {
     expect(received).toHaveLength(2);
   });
 
+  it("sends the selection as Markdown, so that its formatting comes back the same", async () => {
+    await enable({ provider: "openai", address: base });
+    const content = [
+      {
+        type: "orderedList",
+        content: [
+          {
+            type: "listItem",
+            content: [
+              {
+                type: "paragraph",
+                content: [
+                  { type: "text", text: "g ∈ {a, b}", marks: [{ type: "code" }] },
+                  { type: "text", text: " privé" },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+      { type: "paragraph", content: [{ type: "mathInline", attrs: { latex: "x^2" } }] },
+    ];
+    const res = await boris.post(`${A}/run`, { action: "translate", language: "English", text: "g ∈ {a, b} privé", content, pageId: page });
+    expect(res.statusCode, res.body).toBe(200);
+    const sent = received[0]!.body.messages;
+    expect(sent[1].content).toContain("<passage>\n1. `g ∈ {a, b}` privé\n\n$x^2$\n</passage>");
+    expect(sent[0].content).toContain("never turn plain text or code into LaTeX");
+
+    // The chat: the page in Markdown, and the passage selected with the last question.
+    await boris.post(`${A}/chat`, {
+      pageId: page,
+      title: "Notes",
+      text: "plain",
+      content,
+      selection: "privé",
+      messages: [{ role: "user", content: "Explique" }],
+    });
+    expect(received[1]!.body.messages[1].content).toBe(
+      '<page title="Notes">\n1. `g ∈ {a, b}` privé\n\n$x^2$\n</page>\n\n<selection>\nprivé\n</selection>\n\nExplique',
+    );
+  });
+
+  it("lists the models of the service, and lets people pick one of them", async () => {
+    reply = (req, res) => {
+      if (req.url === "/v1/models") {
+        res.writeHead(200, { "content-type": "application/json" });
+        return res.end(JSON.stringify({ data: [{ id: "qwen-b" }, { id: "qwen-a" }] }));
+      }
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      for (const c of openAiChunks(["ok"])) res.write(c);
+      res.end();
+    };
+    // The administrator's form, before saving: the typed address and key.
+    await enable({});
+    const typed = await boris.post(`${A}/models`, { values: { provider: "openai", address: `${base}/v1`, apiKey: "sk-typed" } });
+    expect(typed.json()).toEqual({ values: ["qwen-a", "qwen-b"] });
+    expect(received[0]!.headers.authorization).toBe("Bearer sk-typed");
+
+    await enable({ provider: "openai", address: `${base}/v1`, model: "qwen-a" });
+    expect((await boris.get(`${A}/models`)).json()).toEqual({ models: ["qwen-a", "qwen-b"], default: "qwen-a" });
+    await boris.post(`${A}/run`, { action: "summarize", text: "x", pageId: page, model: "qwen-b" });
+    expect(received.at(-1)!.body.model).toBe("qwen-b");
+    // A model the service doesn't offer: the administrator's.
+    await boris.post(`${A}/run`, { action: "summarize", text: "x", pageId: page, model: "gpt-expensive" });
+    expect(received.at(-1)!.body.model).toBe("qwen-a");
+
+    const alice = await inviteUser(app, boris, { name: "Alice", email: "alice@example.com", password: "motdepasse-alice" });
+    expect((await alice.post(`${A}/models`, { values: {} })).statusCode).toBe(403);
+  });
+
+  it("translates a whole page, piece by piece", async () => {
+    let n = 0;
+    reply = (_req, res) => {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      for (const c of openAiChunks([`T${++n}`])) res.write(c);
+      res.end();
+    };
+    await enable({ provider: "openai", address: base });
+    const para = (text: string) => ({ type: "paragraph", content: [{ type: "text", text }] });
+    const content = [para("a".repeat(4000)), para("b".repeat(4000)), para("c")];
+    const res = await boris.post(`${A}/translate-page`, { pageId: page, language: "English", content });
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.body).toBe("T1\n\nT2");
+    expect(received).toHaveLength(2);
+    expect(received[1]!.body.messages[1].content).toContain("c\n</passage>");
+    expect((await boris.post(`${A}/translate-page`, { pageId: page, content })).statusCode).toBe(400);
+    expect((await boris.get(`${A}/info`)).json().used).toBe(1);
+  });
+
+  it("groups blocks into pieces", () => {
+    const md = (bs: string[]) => bs.join("\n\n");
+    expect(chunks(["aaa", "bb", "c", "dddddd"], md, 8)).toEqual([["aaa"], ["bb", "c"], ["dddddd"]]);
+  });
+
   it("turns the accepted answer into page blocks", async () => {
     await enable({});
     const res = await boris.post(`${A}/content`, { text: "## Points\n\n- un\n- **deux**\n\nFin." });
@@ -266,7 +360,7 @@ describe("AI assistant plugin", () => {
     expect(await read(['{"error":"model \\"x\\" not found"}\n'], "ollama")).toEqual([{ error: 'model "x" not found' }]);
     expect(await read(['data: {"choices":[{"delta":{"content":"a"}}]}\r\n\r\n', "data: [DONE]\n\n"], "openai")).toEqual([{ text: "a" }]);
     expect(instructions("translate", { language: "Deutsch" })).toBe(
-      "Translate the passage into Deutsch. Keep its formatting: headings, lists, emphasis, links.",
+      "Translate the passage into Deutsch. Keep its formatting exactly: the same headings, lists, emphasis and links; code in backticks and equations are not translated.",
     );
   });
 });

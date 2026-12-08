@@ -1,6 +1,6 @@
-import { useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronRight, CircleAlert, CircleCheck, Search, X } from "lucide-react";
+import { ChevronRight, CircleAlert, CircleCheck, RefreshCw, Search, X } from "lucide-react";
 import { t, type AdminPluginInfo, type PluginSetting } from "@nootion/shared";
 import { api } from "../lib/api";
 import { Button, ErrorText, Rich } from "../components/ui";
@@ -175,6 +175,8 @@ function PluginRow({
               <SettingField
                 key={s.key}
                 setting={s}
+                plugin={p}
+                typed={values}
                 current={p.values[s.key]}
                 value={values[s.key]}
                 onChange={(v) => {
@@ -220,11 +222,15 @@ const input =
 
 function SettingField({
   setting: s,
+  plugin,
+  typed,
   current,
   value,
   onChange,
 }: {
   setting: PluginSetting;
+  plugin: AdminPluginInfo;
+  typed: Values;
   current: AdminPluginInfo["values"][string] | undefined;
   value: string | number | boolean | null | undefined;
   onChange: (v: string | number | boolean | null) => void;
@@ -265,7 +271,85 @@ function SettingField({
           onChange={(e) => onChange(s.type === "number" ? (e.target.value === "" ? null : Number(e.target.value)) : e.target.value)}
         />
       )}
+      {s.suggest && s.type === "text" && plugin.enabled && (
+        <Suggestions plugin={plugin} path={s.suggest} typed={typed} value={String(shown)} label={s.label} onPick={onChange} />
+      )}
       {help}
     </label>
+  );
+}
+
+/** The values of the form as they are now: what is typed, else what is saved (an empty password: the saved one). */
+function formValues(plugin: AdminPluginInfo, typed: Values): Values {
+  return Object.fromEntries(
+    plugin.settings.map((s) => {
+      const v = typed[s.key] ?? plugin.values[s.key];
+      return [s.key, typeof v === "object" && v !== null ? "" : (v ?? null)];
+    }),
+  );
+}
+
+/** Choices a plugin offers for a text setting (the models of a service…), fetched again when the other values change. */
+function Suggestions({
+  plugin,
+  path,
+  typed,
+  value,
+  label,
+  onPick,
+}: {
+  plugin: AdminPluginInfo;
+  path: string;
+  typed: Values;
+  value: string;
+  label: string;
+  onPick: (v: string) => void;
+}) {
+  const others = JSON.stringify(formValues(plugin, typed));
+  // Asked once typing stops, not at each key.
+  const [asked, setAsked] = useState(others);
+  const [round, setRound] = useState(0);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setAsked(others), 700);
+    return () => window.clearTimeout(timer);
+  }, [others]);
+  const list = useQuery({
+    queryKey: ["admin", "plugins", plugin.id, "suggest", path, asked, round],
+    queryFn: () => api<{ values: string[] }>(`/plugins/${plugin.id}${path}`, { method: "POST", body: { values: JSON.parse(asked) } }),
+    retry: false,
+    staleTime: 60_000,
+  });
+  const choices = list.data?.values ?? [];
+  return (
+    <span className="mt-1.5 flex items-center gap-2">
+      {list.isPending ? (
+        <span className="text-xs text-neutral-500">{t("plugins.suggestLoading")}</span>
+      ) : list.isError ? (
+        <span className="text-xs text-red-600">{t("plugins.suggestFailed", { error: (list.error as Error).message })}</span>
+      ) : (
+        <select
+          className={`${input} py-1.5`}
+          aria-label={`${label}: ${t("plugins.suggestPick", { count: choices.length })}`}
+          value={choices.includes(value) ? value : ""}
+          onChange={(e) => e.target.value && onPick(e.target.value)}
+        >
+          <option value="">{t("plugins.suggestPick", { count: choices.length })}</option>
+          {choices.map((c) => (
+            <option key={c} value={c}>
+              {c}
+            </option>
+          ))}
+        </select>
+      )}
+      <button
+        type="button"
+        title={t("plugins.suggestRefresh")}
+        aria-label={t("plugins.suggestRefresh")}
+        onClick={() => setRound((r) => r + 1)}
+        className="shrink-0 rounded p-1.5 text-neutral-500 hover:bg-neutral-200 dark:hover:bg-neutral-800"
+      >
+        <RefreshCw size={14} className={list.isFetching ? "animate-spin" : ""} />
+      </button>
+    </span>
   );
 }

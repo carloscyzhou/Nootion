@@ -5,6 +5,28 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Added
+
+- The menu over a selected text: "Text ▾" turns its block into a heading, a list, a quote, a callout or code, and √
+  (or Ctrl+Shift+E) turns the selected text into an equation.
+- AI assistant: "Translate this page" in the chat translates the whole page, piece by piece, to put in place of the
+  page (Ctrl+Z takes it back) or below the cursor.
+- AI assistant: the chat sends the passage selected in the page with the questions (shown above the box, and can be
+  left out), and opens as a column at the right of the page.
+- AI assistant: Administration › Plugins lists the models of the service as soon as the key and address are typed,
+  and people may choose another of them when they use the assistant (remembered on their device).
+- Link cells: `[label](https://…)` shows the label.
+
+### Changed
+
+- AI assistant: a translation asks for the language in a searchable list (with each language's own name and the
+  recent ones on top) instead of offering one in advance.
+- AI assistant: the passage and the page are sent as Markdown, so that answers keep their lists, headings, code and
+  equations, and become the same blocks as the rest of the page. The model is told not to turn text or code into
+  LaTeX.
+- Link cells show the address without "https://" or "www.", cut to the width of the column; the whole address is in
+  the tooltip.
+
 ## [4.4.0] - 2026-12-06
 
 ### Added

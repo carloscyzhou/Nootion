@@ -410,3 +410,16 @@ export function linkHref(value: string): string | null {
   if (!scheme || /^[a-z0-9.-]+:\d+(\/|$)/i.test(v)) return `https://${v}`;
   return ["http", "https", "mailto", "tel"].includes(scheme) ? v : null;
 }
+
+/**
+ * What a "link" cell shows: "[label](address)" shows its label, and a bare address is shortened (no "https://",
+ * "www." or final "/"), the whole address being in its tooltip. `href` as linkHref.
+ */
+export function linkLabel(value: string): { label: string; href: string | null } {
+  const v = value.trim();
+  const md = /^\[([^\]]+)\]\(([^)\s]+)\)$/.exec(v);
+  if (md) return { label: md[1]!.trim(), href: linkHref(md[2]!) };
+  const href = linkHref(v);
+  if (!href || !/^https?:/i.test(href)) return { label: v, href };
+  return { label: v.replace(/^https?:\/\//i, "").replace(/^www\./i, "").replace(/\/$/, ""), href };
+}
