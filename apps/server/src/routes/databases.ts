@@ -55,9 +55,8 @@ import {
   validateValues,
   canReadAs,
   databaseVersion,
-  addTaskCounts,
 } from "../databases.js";
-import type { DateValue, MyCard, MyCardsStatuses, PageRole } from "@nootion/shared";
+import type { PageRole } from "@nootion/shared";
 import type { Db, DbLike } from "../db/index.js";
 import { databaseCsv, databaseJson, safeName } from "../export.js";
 import { IMPORT_MAX_ROWS, parseCsv, planImport } from "../import.js";
@@ -191,65 +190,6 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
       .all()
       .filter((d) => canRead(d.id));
     return { databases: list };
-  });
-
-  // "My cards": the cards of every board one can read whose people include oneself, by their status.
-  app.get("/cards/mine", async (req) => {
-    const user = requireUser(req);
-    const canRead = canReadAs(db, user.id);
-    const boardIds = new Set(
-      db
-        .select({ id: databaseViews.databaseId })
-        .from(databaseViews)
-        .where(eq(databaseViews.type, "board"))
-        .all()
-        .map((v) => v.id),
-    );
-    const cards: MyCard[] = [];
-    const statuses: MyCardsStatuses = {};
-    if (!boardIds.size) return { cards, statuses };
-    const boards = db
-      .select({ id: pages.id, title: pages.title, icon: pages.icon, locked: pages.locked })
-      .from(pages)
-      .where(and(eq(pages.kind, "database"), isNull(pages.deletedAt), inArray(pages.id, [...boardIds])))
-      .all()
-      .filter((d) => canRead(d.id));
-    for (const board of boards) {
-      const properties = listProperties(db, board.id);
-      const people = properties.filter((p) => p.type === "person");
-      if (!people.length) continue;
-      const rows = listRowPages(db, board.id)
-        .map((r) => toRow(r, properties))
-        .filter((r) => people.some((p) => Array.isArray(r.values[p.id]) && (r.values[p.id] as string[]).includes(user.id)));
-      if (!rows.length) continue;
-      addTaskCounts(db, rows);
-      const role = getPageRole(db, user.id, board.id);
-      const editable = !!role && atLeast(role, "editor");
-      const status = properties.find((p) => p.type === "status");
-      const due = properties.find((p) => p.type === "date");
-      const labels = properties.find((p) => p.type === "multi_select");
-      if (status) statuses[board.id] = { propId: status.id, options: status.config.options ?? [] };
-      for (const r of rows) {
-        const option = status ? (status.config.options ?? []).find((o) => o.id === r.values[status.id]) : undefined;
-        const date = due ? (r.values[due.id] as DateValue | null) : null;
-        const chosen = labels ? ((r.values[labels.id] as string[] | null) ?? []) : [];
-        cards.push({
-          id: r.id,
-          title: r.title,
-          icon: r.icon,
-          databaseId: board.id,
-          databaseTitle: board.title,
-          databaseIcon: board.icon,
-          status: status && option ? { propId: status.id, option } : null,
-          due: date?.start ?? null,
-          labels: (labels?.config.options ?? []).filter((o) => chosen.includes(o.id)),
-          ...(r.tasks ? { tasks: r.tasks } : {}),
-          cover: r.cover,
-          editable: editable && !board.locked,
-        });
-      }
-    }
-    return { cards, statuses };
   });
 
   app.post("/", async (req) => {

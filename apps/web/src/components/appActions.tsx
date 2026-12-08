@@ -21,7 +21,6 @@ import {
   Trash2,
   User,
   Waypoints,
-  SquareKanban,
 } from "lucide-react";
 import { localeLabel, LOCALES, currentLocale, t, type Locale, type PageDetail, type PageSummary, type WorkspaceSummary } from "@nootion/shared";
 import { api } from "../lib/api";
@@ -62,10 +61,10 @@ export function useAppActions({ capture, newSpace, hasSync }: { capture: () => v
       await refresh();
       navigate(`/page/${page.id}`);
     }
-    async function newDatabase(w: WorkspaceSummary, preset?: "board") {
+    async function newDatabase(w: WorkspaceSummary) {
       const { database } = await api<{ database: { id: string } }>("/databases", {
         method: "POST",
-        body: { workspaceId: w.id, parentId: null, title: "", ...(preset ? { preset } : {}) },
+        body: { workspaceId: w.id, parentId: null, title: "" },
       });
       await refresh();
       navigate(`/page/${database.id}`);
@@ -93,17 +92,6 @@ export function useAppActions({ capture, newSpace, hasSync }: { capture: () => v
         section: "create",
         icon: <Database size={16} />,
         run: () => newDatabase(w),
-      });
-    });
-    spaces.forEach((w, i) => {
-      const space = workspaceName(w);
-      actions.push({
-        id: i === 0 ? "board.new" : `board.new:${w.id}`,
-        title: () => (i === 0 ? t("board.new.board") : t("board.newIn", { space })),
-        keywords: () => `${create} ${space} kanban trello`,
-        section: "create",
-        icon: <SquareKanban size={16} />,
-        run: () => newDatabase(w, "board"),
       });
     });
     // A guest has no space of their own, nor an inbox: only the pages shared with them.
@@ -134,7 +122,6 @@ export function useAppActions({ capture, newSpace, hasSync }: { capture: () => v
       go("home", "/", () => t("home.title"), <Home size={16} />),
       go("reminders", "/reminders", () => t("reminders.title"), <Bell size={16} />),
       go("tasks", "/tasks", () => t("tasks.title"), <ListChecks size={16} />, () => !guest),
-      go("cards", "/cards", () => t("board.mine"), <SquareKanban size={16} />, () => !guest),
       go("library", "/pages", () => t("library.title"), <Library size={16} />, () => !guest),
       go("graph", "/graph", () => t("graph.title"), <Waypoints size={16} />, () => !guest),
       go("trash", "/trash", () => t("trash.title"), <Trash2 size={16} />, () => !guest),

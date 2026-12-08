@@ -29,7 +29,6 @@ import {
   Waypoints,
   RefreshCw,
   FileUp,
-  SquareKanban,
 } from "lucide-react";
 import { createPortal } from "react-dom";
 import { FileImportDialog } from "./FileImport";
@@ -212,7 +211,6 @@ export function AppShell() {
       {!guest && (
         [
           ["/tasks", <ListChecks size={16} key="i" />, t("tasks.title")],
-          ["/cards", <SquareKanban size={16} key="i" />, t("board.mine")],
           ["/pages", <Library size={16} key="i" />, t("library.title")],
           ["/graph", <Waypoints size={16} key="i" />, t("graph.title")],
         ] as const
@@ -379,14 +377,6 @@ function WorkspaceSection({ workspace }: { workspace: WorkspaceSummary }) {
     await refresh();
     navigate(`/page/${res.page.id}`);
   }
-  async function addBoard() {
-    const { database } = await api<{ database: { id: string } }>("/databases", {
-      method: "POST",
-      body: { workspaceId: workspace.id, parentId: null, title: "", preset: "board" },
-    });
-    await refresh();
-    navigate(`/page/${database.id}`);
-  }
 
   const iconBtn =
     "rounded p-0.5 text-neutral-400 hover:bg-neutral-200 hover:text-neutral-700 dark:hover:bg-neutral-800";
@@ -433,11 +423,6 @@ function WorkspaceSection({ workspace }: { workspace: WorkspaceSummary }) {
         {canEdit && (
           <button onClick={() => setImporting(true)} className={iconBtn} title={t("fileImport.menu")} aria-label={t("fileImport.menu")} data-space-import>
             <FileUp size={13} />
-          </button>
-        )}
-        {canEdit && (
-          <button onClick={() => void addBoard()} className={iconBtn} title={t("board.new.board")} aria-label={t("board.new.board")} data-space-board>
-            <SquareKanban size={13} />
           </button>
         )}
         {canEdit && (

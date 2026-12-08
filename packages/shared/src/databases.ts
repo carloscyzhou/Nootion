@@ -289,32 +289,10 @@ export interface DatabaseRow {
   /** The row page's cover, or (for galleries) the first image of its content. */
   cover: string | null;
   coverPosition: number;
-  /** The to-dos of the row's content, done and in all (boards show them on cards); absent when it has none. */
-  tasks?: { done: number; total: number };
   createdAt: string;
   updatedAt: string;
   createdBy: string | null;
 }
-
-/** A card of a board assigned to someone, on their "My cards" board. */
-export interface MyCard {
-  id: string;
-  title: string;
-  icon: string | null;
-  databaseId: string;
-  databaseTitle: string;
-  databaseIcon: string | null;
-  /** Its status (the board's status column), whose category places it on the "My cards" board. */
-  status: { propId: string; option: SelectOption } | null;
-  due: string | null;
-  labels: SelectOption[];
-  tasks?: { done: number; total: number };
-  cover: string | null;
-  /** The reader may move it to another status. */
-  editable: boolean;
-}
-/** The status options of each board a card comes from, to move it from one category to another. */
-export type MyCardsStatuses = Record<string, { propId: string; options: SelectOption[] }>;
 
 export interface DatabaseData {
   id: string;
@@ -367,8 +345,6 @@ export const createDatabaseInput = z.object({
   workspaceId: z.string().min(1),
   parentId: z.string().min(1).nullable().default(null),
   title: z.string().max(500).default(""),
-  /** "board": a board of cards, as in Trello (status, labels, due date and assignees, shown as a board). */
-  preset: z.enum(["board"]).optional(),
 });
 
 export const createPropertyInput = z.object({

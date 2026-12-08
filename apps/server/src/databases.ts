@@ -130,56 +130,13 @@ export function purgeOrphanViews(db: Db, now = Date.now()): number {
 }
 
 /** Creates the page holding the database, its title column and a first table view. */
-export function createDatabase(
-  db: Db,
-  input: { workspaceId: string; parentId: string | null; title: string; position: number; userId: string; preset?: "board" },
-) {
+export function createDatabase(db: Db, input: { workspaceId: string; parentId: string | null; title: string; position: number; userId: string }) {
   return db.transaction((tx) => {
     const id = randomUUID();
     tx.insert(pages)
       .values({ id, kind: "database", workspaceId: input.workspaceId, parentId: input.parentId, title: input.title, position: input.position, createdBy: input.userId })
       .run();
     tx.insert(databaseProperties).values({ id: randomUUID(), databaseId: id, name: t("database.defaultTitle"), type: "title", position: 0 }).run();
-    if (input.preset === "board") {
-      // As in Trello: lists of cards by status, colored labels, a due date and the people on each card.
-      const status = randomUUID();
-      const opt = (name: string, color: SelectOption["color"], group?: SelectOption["group"]) => ({ id: randomUUID().slice(0, 8), name, color, ...(group ? { group } : {}) });
-      const columns: { id?: string; name: string; type: PropertyType; config?: PropertyConfig }[] = [
-        {
-          id: status,
-          name: t("board.preset.status"),
-          type: "status",
-          config: {
-            options: [
-              opt(t("board.preset.todo"), "gray", "todo"),
-              opt(t("board.preset.doing"), "blue", "in_progress"),
-              opt(t("board.preset.review"), "purple", "in_progress"),
-              opt(t("board.preset.done"), "green", "done"),
-            ],
-          },
-        },
-        {
-          name: t("board.preset.labels"),
-          type: "multi_select",
-          config: {
-            options: [
-              opt(t("board.preset.urgent"), "red"),
-              opt(t("board.preset.important"), "orange"),
-              opt(t("board.preset.idea"), "purple"),
-              opt(t("board.preset.waiting"), "yellow"),
-            ],
-          },
-        },
-        { name: t("board.preset.due"), type: "date" },
-        { name: t("board.preset.assignees"), type: "person" },
-      ];
-      columns.forEach((c, i) =>
-        tx.insert(databaseProperties).values({ id: c.id ?? randomUUID(), databaseId: id, name: c.name, type: c.type, config: c.config ?? {}, position: i + 1 }).run(),
-      );
-      tx.insert(databaseViews).values({ id: randomUUID(), databaseId: id, name: t("board.preset.view"), type: "board", config: { groupBy: status }, position: 0 }).run();
-      tx.insert(databaseViews).values({ id: randomUUID(), databaseId: id, name: t("view.defaultTable"), type: "table", position: 1 }).run();
-      return id;
-    }
     tx.insert(databaseProperties).values({ id: randomUUID(), databaseId: id, name: t("database.defaultTags"), type: "multi_select", config: { options: [] }, position: 1 }).run();
     tx.insert(databaseViews).values({ id: randomUUID(), databaseId: id, name: t("view.defaultTable"), type: "table", position: 0 }).run();
     return id;
@@ -269,7 +226,6 @@ export function loadDatabase(db: Db, page: PageMeta, role: PageRole, canRead: Ca
   const rows = listRowPages(db, page.id).map((r) => toRow(r, properties));
   const views = linked ? ensureLinkedViews(db, page.id, linked) : listViews(db, page.id);
   if (views.some((v) => v.type === "gallery")) addImagePreviews(db, rows);
-  if (views.some((v) => v.type === "board")) addTaskCounts(db, rows);
   const { related, rollupTargets } = enrichRows(db, properties, rows, canRead);
   const people = collectPeople(db, properties, rows, rollupTargets);
   const templates = listRowTemplates(db, page.id);
@@ -327,25 +283,6 @@ export function listRowTemplates(db: DbLike, databaseId: string): RowTemplate[] 
     .where(and(eq(pages.parentId, databaseId), eq(pages.kind, "row"), eq(pages.template, true), isNull(pages.deletedAt)))
     .orderBy(pages.createdAt)
     .all();
-}
-
-/** The to-dos of each row's content, done and in all: boards show "2/3" on their cards. */
-export function addTaskCounts(db: DbLike, rows: DatabaseRow[]) {
-  if (!rows.length) return;
-  const found = db
-    .select({
-      id: pages.id,
-      total: sql<number>`(select count(*) from json_tree(${pages.contentJson}) j where j.key = 'type' and j.atom = 'taskItem')`,
-      done: sql<number>`(select count(*) from json_tree(${pages.contentJson}) j where j.key = 'checked' and j.type = 'true' and j.path like '%.attrs')`,
-    })
-    .from(pages)
-    .where(inArray(pages.id, rows.map((r) => r.id)))
-    .all();
-  const byId = new Map(found.map((f) => [f.id, f]));
-  for (const r of rows) {
-    const f = byId.get(r.id);
-    if (f && f.total > 0) r.tasks = { done: Math.min(f.done, f.total), total: f.total };
-  }
 }
 
 /** Rows without a cover show the first image of their content on gallery cards. */
