@@ -123,7 +123,8 @@ A database is a page of kind `database`; its rows are pages of kind `row`, with 
 | `GET /api/databases/:id` | Its columns (`properties`: `id`, `name`, `type`, `config` with select options), views, and all rows. |
 | `GET /api/databases/:id?page=…&block=…` | The same database as shown in a linked view: `views` are those of the block `block` (its `linkId`) in the page `page`, made from the database's first view the first time. |
 | `POST /api/databases/:id/query` | Rows filtered and sorted, a page at a time (below). |
-| `POST /api/databases` | Creates one: `{ "workspaceId", "parentId": null, "title" }`. |
+| `POST /api/databases` | Creates one: `{ "workspaceId", "parentId": null, "title" }`; with `"preset": "board"`, a board of cards (status, labels, due date, assignees, shown as a board). |
+| `GET /api/databases/cards/mine` | "My cards": the cards of every board you can read whose person columns include you (`cards`: status, due date, labels, checklist), and each board's status options (`statuses`). |
 | `POST /api/databases/:id/rows` | Adds a row: `{ "values": { … }, "markdown"?, "after"? }`. With `after` (a row id, or `null` for first), the row is placed right after that row instead of last. |
 | `PATCH /api/databases/:id/rows/:rowId` | Changes cells: `{ "values": { … } }` (cells not named stay as they are; `null` empties one). |
 | `POST /api/databases/:id/rows/:rowId/duplicate` | Copies a row (cells, content, subpages, files) right after it. |

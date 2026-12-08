@@ -216,6 +216,8 @@ on a phone, offline use and imports.
 - Several views per database (table, board, list, gallery, calendar or timeline), each with its own filters
   (and / or, relative dates such as "the next week"), sorts, groups and visible columns. Drag and drop between board
   columns, between calendar days to change a date, and along the timeline to move or stretch a date range.
+- Boards as in Trello, for oneself or a team: cards with labels, due dates, checklists, people and covers, quick
+  adding of cards and columns, and "My cards" gathering what is assigned to you on every board.
 - A `/calendar` block for any page: the dated rows of several databases on one calendar, each in its colour,
   with a private iCal link to follow them in a phone or desktop calendar (Google, Apple, Outlook, Thunderbird).
 - Templates: row templates (content and default values, one used for every new row if chosen) and page templates

@@ -7,6 +7,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Added
 
+- Boards, as in Trello: "New board" (the board icon of each space in the sidebar, personal or shared, or the palette)
+  makes a board of cards with a status, labels, a due date and assignees. Cards show their labels as colored bars,
+  their due date (red once late, yellow the day before, green when done), their checklist ("1/2", from the to-dos of
+  the card) and their people's photos, under their cover. "+ Add a card" at the bottom of each column adds cards one
+  after the other; "+ Add a column" adds one; a column is renamed by a double click and moved by dragging its header.
+- "My cards" (sidebar): the cards assigned to oneself on every board one can read, by the category of their status;
+  a card dragged to another column takes that status.
 - Pages are full width: new ones, and those made before (a migration turns it on for them).
 - AI assistant: the chat follows the person from page to page (an answer goes on being written meanwhile); a question
   links to the page it was about, and its quote to the passage. Deleting the conversation open closes it.
