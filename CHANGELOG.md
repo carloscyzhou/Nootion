@@ -16,6 +16,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - AI assistant: Administration › Plugins lists the models of the service as soon as the key and address are typed,
   and people may choose another of them when they use the assistant (remembered on their device).
 - Link cells: `[label](https://…)` shows the label.
+- An HTML block ("/" › HTML embed): an uploaded .html file or a link to a web page, shown in the page with a height
+  to drag. An uploaded file runs in a sandbox without Nootion's origin, so its scripts can't reach the session or the
+  API. Dropping an .html file in a page makes one.
+
+### Fixed
+
+- Safari: blocks can be moved again by their handle, and board cards and table columns by dragging (Safari starts no
+  drag that carries no data).
 
 ### Changed
 

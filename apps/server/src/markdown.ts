@@ -154,6 +154,8 @@ function block(n: ProseMirrorNode, links: MarkdownLinks): string {
     }
     case "tableOfContents":
       return "";
+    case "htmlEmbed":
+      return n.attrs?.src ? `[</> ${escapeText(String(n.attrs.name || translate("html.title")))}](${dest(fileUrl(n.attrs.src, links))})` : "";
     case "video":
       return n.attrs?.src ? `[🎬 ${translate("video.title")}](${dest(fileUrl(n.attrs.src, links))})` : "";
     case "drawing":

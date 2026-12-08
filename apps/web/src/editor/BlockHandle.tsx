@@ -127,6 +127,20 @@ export function BlockHandle({
     setMenu({ block, anchor, group });
   }
 
+  // Safari cancels a drag that carries no data, and the drag handle clears it: the dragged blocks' text is put back
+  // once it has started (the editor itself moves the blocks, from its own record of the drag).
+  useEffect(() => {
+    const onDragStart = (e: DragEvent) => {
+      const handle = e.target instanceof HTMLElement && e.target.querySelector("[data-block-handle]");
+      if (!handle || !e.dataTransfer || editor.isDestroyed) return;
+      const { from, to } = editor.state.selection;
+      e.dataTransfer.setData("text/plain", editor.state.doc.textBetween(from, to, "\n\n", " ") || " ");
+      e.dataTransfer.effectAllowed = "copyMove";
+    };
+    document.addEventListener("dragstart", onDragStart);
+    return () => document.removeEventListener("dragstart", onDragStart);
+  }, [editor]);
+
   // The handle goes left of what is drawn before a block's text: a list's bullet or number, a callout's emoji.
   const position = useMemo(() => ({ placement: "left-start" as const, strategy: "absolute" as const, middleware: [clearMarkers(editor, current)] }), [editor]);
 

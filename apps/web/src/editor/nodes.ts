@@ -10,6 +10,7 @@ import { DateMentionView } from "./DateMentionView";
 import { ButtonBlockView } from "./ButtonBlockView";
 import { DrawingBlockView } from "./DrawingBlockView";
 import { VideoBlockView } from "./VideoBlockView";
+import { HtmlEmbedView } from "./HtmlEmbedView";
 import { TableOfContentsView } from "./TableOfContentsView";
 import { columnsTemplate, validWidth } from "./columnResize";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
@@ -25,6 +26,7 @@ import { randomId } from "../lib/browser";
 declare module "@tiptap/core" {
   interface Commands<ReturnType> {
     video: { insertVideo: (src?: string) => ReturnType };
+    htmlEmbed: { insertHtmlEmbed: (attrs?: { src: string; name?: string }) => ReturnType };
     callout: { setCallout: () => ReturnType };
     fileAttachment: { insertFile: (attrs: { url: string; name: string; size: number; mimeType: string }) => ReturnType };
     pageLink: { insertPageLink: (attrs: { pageId: string; title: string }) => ReturnType };
@@ -800,6 +802,46 @@ export const Drawing = Node.create({
         () =>
         ({ commands }) =>
           commands.insertContent([{ type: this.name, attrs: { strokes: [], height: DRAWING_DEFAULT_HEIGHT } }, { type: "paragraph" }]),
+    };
+  },
+});
+
+/** An HTML page shown in the page, in a sandbox: an attached .html file or a link to a web page. */
+export const HtmlEmbed = Node.create<{ pageId: string | null }>({
+  name: "htmlEmbed",
+  group: "block",
+  atom: true,
+  draggable: true,
+  selectable: true,
+  addOptions() {
+    return { pageId: null };
+  },
+  addAttributes() {
+    return {
+      src: { default: null, parseHTML: (el) => el.dataset.src || null, renderHTML: (attrs) => (attrs.src ? { "data-src": attrs.src } : {}) },
+      name: { default: null, parseHTML: (el) => el.dataset.name || null, renderHTML: (attrs) => (attrs.name ? { "data-name": attrs.name } : {}) },
+      height: {
+        default: 400,
+        parseHTML: (el) => Number(el.dataset.height) || 400,
+        renderHTML: (attrs) => ({ "data-height": String(attrs.height ?? 400) }),
+      },
+    };
+  },
+  parseHTML() {
+    return [{ tag: "div[data-html-embed]" }];
+  },
+  renderHTML({ HTMLAttributes }) {
+    return ["div", mergeAttributes(HTMLAttributes, { "data-html-embed": "" }), `</> ${t("html.title")}`];
+  },
+  addNodeView() {
+    return ReactNodeViewRenderer(HtmlEmbedView, { stopEvent: ({ event }) => !event.type.startsWith("drag") });
+  },
+  addCommands() {
+    return {
+      insertHtmlEmbed:
+        (attrs) =>
+        ({ commands }) =>
+          commands.insertContent([{ type: this.name, attrs: { src: attrs?.src ?? null, name: attrs?.name ?? null } }, { type: "paragraph" }]),
     };
   },
 });

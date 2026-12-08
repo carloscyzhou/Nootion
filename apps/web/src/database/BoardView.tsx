@@ -114,6 +114,8 @@ export function BoardView({
               draggable={movable}
               onDragStart={(e) => {
                 e.dataTransfer.effectAllowed = "move";
+                // Safari starts no drag without data.
+                e.dataTransfer.setData("text/plain", row.title);
                 setDragging({ rowId: row.id, from: g.key });
               }}
               onDragEnd={() => {

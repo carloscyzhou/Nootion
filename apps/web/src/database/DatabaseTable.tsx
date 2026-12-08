@@ -530,7 +530,11 @@ export function TableView({
                 role="columnheader"
                 style={{ width: widthOf(c) }}
                 draggable={structure && c.prop.type !== "title"}
-                onDragStart={() => (drag.current = c.prop.id)}
+                onDragStart={(e) => {
+                  // Safari starts no drag without data.
+                  e.dataTransfer.setData("text/plain", c.prop.name);
+                  drag.current = c.prop.id;
+                }}
                 onDragOver={(e) => structure && drag.current && c.prop.type !== "title" && e.preventDefault()}
                 onDrop={() => drag.current && move(drag.current, c.prop.id)}
                 onDragEnd={() => (drag.current = null)}
