@@ -1361,8 +1361,9 @@ export const it: Catalogue = {
   "mail.failed": "Impossibile inviare l'email: {reason}",
   "mail.authHint": "(Il nome utente è di solito l'indirizzo completo della casella, e alcuni provider chiedono una password per le app.)",
   "mail.footer": "Ricevi questa email perché hai un account su Nootion. Scegli quali email ricevere: {url}",
-  "mail.from": "Mittente",
-  "mail.fromHelp": "Il nome e l'indirizzo da cui partono le email; il provider deve consentire questo indirizzo.",
+  "mail.from": "Nome del mittente",
+  "mail.fromHelp": "Il nome da cui partono le email, inviate dall'indirizzo del nome utente. Per un altro indirizzo (o con Resend), scrivi Nootion <noreply@example.com>.",
+  "mail.fromAddressRequired": "Indica anche l'indirizzo del mittente, come Nootion <noreply@example.com>: il nome utente non è un indirizzo email.",
   "mail.help":
     "Per inviare via email promemoria, menzioni, risposte, inviti e reimpostazioni della password. Ogni utente sceglie cosa ricevere in Il mio account.",
   "mail.host": "Server",

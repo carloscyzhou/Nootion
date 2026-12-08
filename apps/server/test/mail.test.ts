@@ -17,6 +17,16 @@ beforeEach(async () => {
 });
 
 describe("e-mail", () => {
+  it("takes a sender without an address as the name of the SMTP username's address", async () => {
+    const save = (from: string, user: string) => boris.put("/api/admin/mail", { ...SMTP, from, smtp: { ...SMTP.smtp, user } });
+    expect((await save("悟联系统", "noreply@example.com")).statusCode).toBe(200);
+    await boris.post("/api/admin/mail/test", {});
+    expect(mails.at(-1)!.from).toBe('"悟联系统" <noreply@example.com>');
+    // A username that isn't an address: the sender must give one.
+    expect((await save("Nootion", "nootion")).statusCode).toBe(400);
+    expect((await save("Nootion <n@example.com>", "nootion")).statusCode).toBe(200);
+  });
+
   it("is set by administrators, never shows its secret, and sends a test", async () => {
     expect((await alice.get("/api/admin/mail")).statusCode).toBe(403);
     expect((await boris.get("/api/admin/mail")).json().settings).toBeNull();

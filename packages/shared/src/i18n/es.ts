@@ -1361,8 +1361,9 @@ export const es: Catalogue = {
   "mail.failed": "No se pudo enviar el correo: {reason}",
   "mail.authHint": "(El usuario suele ser la dirección completa del buzón, y algunos proveedores piden una contraseña de aplicación.)",
   "mail.footer": "Recibes este correo porque tienes una cuenta en Nootion. Elige qué correos recibes: {url}",
-  "mail.from": "Remitente",
-  "mail.fromHelp": "El nombre y la dirección de los que salen los correos; el proveedor debe permitir esa dirección.",
+  "mail.from": "Nombre del remitente",
+  "mail.fromHelp": "El nombre del que salen los correos, enviados desde la dirección del usuario. Para otra dirección (o con Resend), escribe Nootion <noreply@example.com>.",
+  "mail.fromAddressRequired": "Indica también la dirección del remitente, como Nootion <noreply@example.com>: el usuario no es una dirección de correo.",
   "mail.help":
     "Para enviar por correo recordatorios, menciones, respuestas, invitaciones y restablecimientos de contraseña. Cada usuario elige qué recibe en Mi cuenta.",
   "mail.host": "Servidor",

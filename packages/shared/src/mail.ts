@@ -7,8 +7,11 @@ export type MailProvider = (typeof MAIL_PROVIDERS)[number];
 
 export const mailSettingsInput = z.object({
   provider: z.enum(MAIL_PROVIDERS),
-  /** The sender, e.g. "Nootion <nootion@example.com>". */
-  from: z.string().trim().min(3).max(200),
+  /**
+   * The sender: a name ("Nootion"), sent from the SMTP username's address, or a name and an address
+   * ("Nootion <nootion@example.com>"). See `senderOf`.
+   */
+  from: z.string().trim().min(1).max(200),
   smtp: z
     .object({
       host: z.string().trim().min(1).max(200),
@@ -24,6 +27,18 @@ export const mailSettingsInput = z.object({
   resendKey: z.string().max(500).optional(),
 });
 export type MailSettingsInput = z.infer<typeof mailSettingsInput>;
+
+/**
+ * The "From" of the e-mails: `from` as given when it holds an address, else that name with the SMTP username's
+ * address (most services only send from the account signed in). Null when there is no address to use.
+ */
+export function senderOf(from: string, smtpUser?: string | null): string | null {
+  const f = from.trim();
+  if (f.includes("@")) return f;
+  const user = (smtpUser ?? "").trim();
+  if (!user.includes("@")) return null;
+  return f ? `"${f.replace(/["\\]/g, "")}" <${user}>` : user;
+}
 
 /** The settings as shown to administrators: secrets are never sent back. */
 export interface MailSettings {

@@ -4,6 +4,7 @@ import {
   appName,
   EMAIL_KINDS,
   mailSettingsInput,
+  senderOf,
   t,
   tIn,
   type EmailKind,
@@ -85,6 +86,7 @@ export function createMailer(opts: { db: Db; appSecret: string; appUrl: string; 
   /** Saves the settings; a password or key left out keeps the saved one (unless the provider changed). */
   function save(input: MailSettingsInput): MailSettings {
     if (input.provider === "smtp" && !input.smtp) throw new HttpError(400, "invalid_input", t("mail.smtpRequired"));
+    if (!senderOf(input.from, input.provider === "smtp" ? input.smtp?.user : null)) throw new HttpError(400, "invalid_input", t("mail.fromAddressRequired"));
     const old = row();
     const oldProvider = old ? mailSettingsInput.parse(old.config).provider : null;
     const given = input.provider === "smtp" ? input.smtp?.password : input.resendKey;
@@ -113,13 +115,14 @@ export function createMailer(opts: { db: Db; appSecret: string; appUrl: string; 
     const c = mailSettingsInput.parse(r.config);
     const secret = r.secret ? decryptSecret(key, r.secret) : null;
     const { html, text } = renderMail(mail, opts.appUrl, mailLogo());
-    if (opts.sender) return opts.sender({ from: c.from, to: mail.to, subject: mail.subject, text, html });
+    const from = senderOf(c.from, c.provider === "smtp" ? c.smtp?.user : null) ?? c.from;
+    if (opts.sender) return opts.sender({ from, to: mail.to, subject: mail.subject, text, html });
     if (c.provider === "resend") {
       if (!secret) throw new HttpError(400, "mail_secret", t("mail.secretUnreadable"));
       const res = await fetch("https://api.resend.com/emails", {
         method: "POST",
         headers: { authorization: `Bearer ${secret}`, "content-type": "application/json" },
-        body: JSON.stringify({ from: c.from, to: [mail.to], subject: mail.subject, html, text }),
+        body: JSON.stringify({ from, to: [mail.to], subject: mail.subject, html, text }),
         signal: AbortSignal.timeout(20_000),
       });
       if (!res.ok) {
@@ -142,7 +145,7 @@ export function createMailer(opts: { db: Db; appSecret: string; appUrl: string; 
       socketTimeout: 20_000,
     });
     try {
-      await transport.sendMail({ from: c.from, to: mail.to, subject: mail.subject, text, html });
+      await transport.sendMail({ from, to: mail.to, subject: mail.subject, text, html });
     } catch (err) {
       // Most refusals at sign-in come from a username that isn't the mailbox's full address.
       const reason = (err as { code?: string }).code === "EAUTH" ? `${(err as Error).message} ${t("mail.authHint")}` : (err as Error).message;

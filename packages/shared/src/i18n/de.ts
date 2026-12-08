@@ -1364,8 +1364,9 @@ export const de: Catalogue = {
   "mail.failed": "Die E-Mail konnte nicht gesendet werden: {reason}",
   "mail.authHint": "(Der Benutzername ist meist die vollständige Adresse des Postfachs, und manche Anbieter verlangen ein App-Passwort.)",
   "mail.footer": "Du erhältst diese E-Mail, weil du ein Konto bei Nootion hast. Wähle, welche E-Mails du erhältst: {url}",
-  "mail.from": "Absender",
-  "mail.fromHelp": "Name und Adresse, von denen die E-Mails kommen; der Anbieter muss diese Adresse erlauben.",
+  "mail.from": "Absendername",
+  "mail.fromHelp": "Der Name, von dem die E-Mails kommen, gesendet von der Adresse des Benutzernamens. Für eine andere Adresse (oder mit Resend) schreiben Sie Nootion <noreply@example.com>.",
+  "mail.fromAddressRequired": "Geben Sie auch die Adresse des Absenders an, als Nootion <noreply@example.com>: Der Benutzername ist keine E-Mail-Adresse.",
   "mail.help":
     "Um Erinnerungen, Erwähnungen, Antworten, Einladungen und Passwort-Zurücksetzungen per E-Mail zu senden. Jeder Benutzer wählt unter Mein Konto, was er erhält.",
   "mail.host": "Server",

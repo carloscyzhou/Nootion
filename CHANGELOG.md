@@ -33,6 +33,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Administration › E-mail: a refused test e-mail says why (the service's answer, with a hint when the sign-in is
   refused) instead of "You're offline". The app only takes a 502, 503 or 504 for being offline when the answer isn't
   the server's own.
+- Administration › E-mail: the sender is a name, sent from the SMTP username's address ("Name <address>" still
+  chooses another address), so that e-mails show who they come from.
 - √ on a selection over several lines makes an equation of each line, instead of one equation of all their text.
 
 - Safari: blocks can be moved again by their handle, and board cards and table columns by dragging (Safari starts no

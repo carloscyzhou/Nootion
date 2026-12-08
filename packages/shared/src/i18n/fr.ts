@@ -1356,8 +1356,9 @@ export const fr: Messages = {
   "mail.failed": "L'e-mail n'a pas pu être envoyé : {reason}",
   "mail.authHint": "(Le nom d'utilisateur est en général l'adresse complète de la boîte, et certains fournisseurs demandent un mot de passe d'application.)",
   "mail.footer": "Vous recevez cet e-mail car vous avez un compte Nootion. Choisissez les e-mails que vous recevez : {url}",
-  "mail.from": "Expéditeur",
-  "mail.fromHelp": "Le nom et l'adresse d'où partent les e-mails ; le fournisseur doit autoriser cette adresse.",
+  "mail.from": "Nom de l'expéditeur",
+  "mail.fromHelp": "Le nom d'où partent les e-mails, envoyés depuis l'adresse du nom d'utilisateur. Pour une autre adresse (ou avec Resend), écrivez Nootion <noreply@example.com>.",
+  "mail.fromAddressRequired": "Donnez aussi l'adresse de l'expéditeur, sous la forme Nootion <noreply@example.com> : le nom d'utilisateur n'est pas une adresse e-mail.",
   "mail.help":
     "Pour envoyer par e-mail les rappels, mentions, réponses, invitations et réinitialisations de mot de passe. Chaque utilisateur choisit ce qu'il reçoit dans Mon compte.",
   "mail.host": "Serveur",
