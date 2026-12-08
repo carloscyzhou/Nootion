@@ -65,7 +65,6 @@ import { fileImportRoutes } from "./routes/import-files.js";
 import { notionRoutes } from "./routes/notion.js";
 import { searchRoutes } from "./routes/search.js";
 import { taskRoutes } from "./routes/tasks.js";
-import { boardRoutes } from "./routes/boards.js";
 import { createTaskIndexer } from "./tasks.js";
 import { builtinPluginsDir, PluginManager } from "./plugins.js";
 import { createExtractor, type Extractor } from "./extract.js";
@@ -407,7 +406,6 @@ export async function buildApp(opts: {
   await app.register(homeRoutes, { prefix: "/api" });
   await app.register(inboxRoutes, { prefix: "/api" });
   await app.register(taskRoutes, { prefix: "/api" });
-  await app.register(boardRoutes, { prefix: "/api/boards" });
   await app.register(liveEventRoutes, { prefix: "/api" });
   await app.register(iconRoutes, { prefix: "/api/icons" });
   await app.register(reminderRoutes, { prefix: "/api/reminders" });

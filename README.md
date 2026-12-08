@@ -159,8 +159,6 @@ on a phone, offline use and imports.
 - Repeating to-dos: checked, their date moves on to the next day, week, month or chosen days, reminder included.
 - Tasks: every to-do of every page you can read in one list, by page or by date (overdue, today, this week…), checked
   from there, with a home page widget. See [docs/EDITOR.md](docs/EDITOR.md#tasks-all-your-to-dos-in-one-list).
-- Progress boards: personal or team boards per space with your own stages; cards dragged to the next stage and assigned
-  with "@" to people of the space. Your cards from every space gather on your home page under "My tasks".
 - Text colour and highlight on a selection (Ctrl+Shift+H for yellow), on the computer and on the phone.
 - Code blocks coloured by their language (about 35, chosen or guessed), with a copy button and line wrapping.
 - Equations in LaTeX, in a line (`$…$`) or as a centred block (`/equation`), edited with a live preview and kept in

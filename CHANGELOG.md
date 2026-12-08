@@ -7,11 +7,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Added
 
-- Progress boards: a space can have several boards (listed under it in the sidebar, made with its board button) whose
-  stages are named freely, added, reordered and given a category (not started, in progress, done). Cards are dragged
-  from stage to stage, or moved to the next with their arrow; "@" assigns them to people of the space, and they may have
-  a due day and notes. The Home page shows "My tasks": the reader's cards from every space in three columns, where
-  dragging a card moves it to its board's first stage of that column.
 - Pages are full width: new ones, and those made before (a migration turns it on for them).
 - AI assistant: the chat follows the person from page to page (an answer goes on being written meanwhile); a question
   links to the page it was about, and its quote to the passage. Deleting the conversation open closes it.

@@ -34,4 +34,3 @@ export * from "./updates.js";
 export * from "./onboarding.js";
 export * from "./i18n/index.js";
 import "./i18n/zod.js";
-export * from "./boards.js";
