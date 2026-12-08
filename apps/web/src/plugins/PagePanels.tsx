@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, useSyncExternalStore } from "react";
 import { useEditorState, type Editor } from "@tiptap/react";
 import type { JSONContent } from "@tiptap/core";
 import { X } from "lucide-react";
@@ -8,6 +8,20 @@ import { OPEN_PAGE_PANEL, pagePanels, type InsertTarget, type OpenPagePanel, typ
 import { blockEnd, blocksOf, inlineIfOne, insertIntoPage, replacePage, selectedText } from "../editor/selectionPanel";
 
 const WIDTH_KEY = "nootion-page-panel-width";
+/** A title a view shows in place of the page's own (its translation…), read by the page (PagePage.tsx). */
+let viewTitle: string | null = null;
+const titleWatchers = new Set<() => void>();
+const setViewTitle = (title: string | null) => {
+  if (viewTitle === title) return;
+  viewTitle = title;
+  titleWatchers.forEach((w) => w());
+};
+export function useViewTitle(): string | null {
+  return useSyncExternalStore(
+    (w) => (titleWatchers.add(w), () => void titleWatchers.delete(w)),
+    () => viewTitle,
+  );
+}
 /** The panel open, kept from page to page (the chat follows the person around). */
 let openPanel: string | null = null;
 /** A passage to show once the page asked for is open (a quote's link in a panel). */
@@ -93,6 +107,11 @@ export function PagePanels({
     setView(null);
     quote.current = null;
   }, [pageId]);
+  // No view, no title of its own.
+  useEffect(() => {
+    if (!view) setViewTitle(null);
+  }, [view]);
+  useEffect(() => () => setViewTitle(null), []);
   useEffect(() => onView(!!view && !pageShown), [view, pageShown, onView]);
   // A passage asked for from another page: shown once this page's content is there.
   useEffect(() => {
@@ -187,6 +206,9 @@ export function PagePanels({
     const blocks = blocksOf(content);
     if (!blocks.length) return;
     const q = quote.current;
+    // At the cursor itself (inside its line for a single paragraph); never placed yet: at the end of the page.
+    const at = editor.state.selection.to;
+    if (where === "cursor" && at > 1) return void editor.chain().focus().insertContentAt(at, inlineIfOne(blocks)).scrollIntoView().run();
     if (where === "cursor" || ((where === "replace" || where === "below") && !q)) return insertIntoPage(editor, blocks);
     const chain = editor.chain().focus();
     if (where === "end") chain.insertContentAt(editor.state.doc.content.size, blocks);
@@ -210,6 +232,7 @@ export function PagePanels({
     close,
     request: req,
     showPage: setPageShown,
+    showTitle: setViewTitle,
     reveal: (id, text) => {
       if (id === pageId) {
         if (text) revealText(editor, text);

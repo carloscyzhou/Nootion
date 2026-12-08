@@ -21,7 +21,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   shows while an answer or a translation is awaited (dots, a spinner, a progress line and placeholder lines).
 - AI assistant: the translation bar floats at the top right while the page scrolls, and its target languages leave out
   the one the page is translated from.
-- AI assistant: summaries are short (the gist, then at most five points); a conversation is kept in the history only
+- AI assistant: while a page is translated, placeholder lines stand in place of it, and the translated title stands in
+  place of the page's title. "Insert ▾ › At the cursor" puts the answer where the cursor is, inside its line.
+- Plugins: `ctx.showTitle(text)` shows another title in place of the page's, for a view.
+- AI assistant: summaries are short (at most 80 words: the gist, then at most four points); a conversation is kept in the history only
   once it has an answer.
 
 - AI assistant: "Translate this page" (page's "…" menu) shows the translation in place of the page, as a browser does,

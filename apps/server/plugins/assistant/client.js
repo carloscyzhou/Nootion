@@ -75,7 +75,7 @@ const TEXTS = {
     insertTo: "Insert…",
     insertReplace: "In place of the quote",
     insertBelowQuote: "Below the quote",
-    insertCursor: "Below the cursor",
+    insertCursor: "At the cursor",
     insertEnd: "At the end of the page",
     q_summarize: "Summarise the quote",
     q_improve: "Improve the writing of the quote",
@@ -166,7 +166,7 @@ createSubpage: "Save as subpage",
     insertTo: "Insérer…",
     insertReplace: "À la place de la citation",
     insertBelowQuote: "Sous la citation",
-    insertCursor: "Sous le curseur",
+    insertCursor: "À la position du curseur",
     insertEnd: "À la fin de la page",
     q_summarize: "Résume la citation",
     q_improve: "Améliore l'écriture de la citation",
@@ -257,7 +257,7 @@ createSubpage: "Enregistrer en sous-page",
     insertTo: "Einfügen…",
     insertReplace: "Anstelle des Zitats",
     insertBelowQuote: "Unter dem Zitat",
-    insertCursor: "Unter dem Cursor",
+    insertCursor: "An der Cursorposition",
     insertEnd: "Am Ende der Seite",
     q_summarize: "Fasse das Zitat zusammen",
     q_improve: "Verbessere den Text des Zitats",
@@ -348,7 +348,7 @@ createSubpage: "Als Unterseite speichern",
     insertTo: "Insertar…",
     insertReplace: "En lugar de la cita",
     insertBelowQuote: "Debajo de la cita",
-    insertCursor: "Debajo del cursor",
+    insertCursor: "En la posición del cursor",
     insertEnd: "Al final de la página",
     q_summarize: "Resume la cita",
     q_improve: "Mejora la redacción de la cita",
@@ -439,7 +439,7 @@ createSubpage: "Guardar como subpágina",
     insertTo: "Inserisci…",
     insertReplace: "Al posto della citazione",
     insertBelowQuote: "Sotto la citazione",
-    insertCursor: "Sotto il cursore",
+    insertCursor: "Alla posizione del cursore",
     insertEnd: "Alla fine della pagina",
     q_summarize: "Riassumi la citazione",
     q_improve: "Migliora la scrittura della citazione",
@@ -460,6 +460,13 @@ createSubpage: "Salva come sottopagina",
 };
 
 /** Languages offered for a translation (any other may be typed). */
+/** What "Summarise this page" asks: a summary much shorter than the page, not a retelling of it. */
+const SUMMARY_QUOTE = "Summarise the quote in at most 50 words: one or two sentences, or up to 3 short bullets. No intro.";
+const SUMMARY =
+  "Summarise this page in at most 80 words: one sentence with its gist, then at most 4 short bullets with what matters " +
+  "most (decisions, figures, dates, what is left to do). No heading, no intro, no section-by-section retelling, no detail " +
+  "a reader could skip.";
+
 const LANGUAGES = [
   "en",
   "zh-Hans",
@@ -638,7 +645,6 @@ const CSS = `
 .ai-tr-link { border: 0; background: transparent; color: #2383e2; font: inherit; font-size: 13px; padding: 4px 8px; border-radius: 6px; cursor: pointer; white-space: nowrap; }
 .ai-tr-link:hover { background: rgba(128,128,128,.12); }
 .ai-tr-link:disabled { opacity: .5; cursor: default; }
-.ai-tr-heading { font-size: 2.25em; font-weight: 700; line-height: 1.2; margin: 0 0 12px; }
 .ai-tr-text { max-height: none; overflow: visible; }
 .ai-msg-bot .ai-answer { font-size: 14px; max-height: none; overflow: visible; }
 .ai-msg-bot .ai-state { color: #737373; font-size: 12px; }
@@ -1291,10 +1297,11 @@ export async function activate(nootion) {
     }, []);
 
     const pageText = () => ctx.text();
-    const ask = async (question, quote = context) => {
+    // `sent`: what the model is asked, when it says more than the question shown (a suggestion's exact instructions).
+    const ask = async (question, quote = context, sent = null) => {
       const q = question.trim();
       if (!q || live.running) return;
-      const history = [...messages.filter((m) => !m.error), { role: "user", content: q }];
+      const history = [...messages.filter((m) => !m.error), { role: "user", content: sent ?? q }];
       setDraft("");
       if (box.current) box.current.style.height = "auto";
       await answerInto(
@@ -1322,7 +1329,7 @@ export async function activate(nootion) {
         setContext(r.quote);
         setPicking(false);
         const question = { summarize: T.q_summarize, improve: T.q_improve, continue: T.q_continue }[r.action];
-        if (question) void ask(question, r.quote);
+        if (question) void ask(question, r.quote, r.action === "summarize" ? SUMMARY_QUOTE : null);
         else if (r.action === "translate") setPicking(true);
         else box.current?.focus();
       });
@@ -1356,7 +1363,7 @@ export async function activate(nootion) {
           .join(" ");
 
     const suggestions = [
-      { icon: "≡", label: T.s1, run: () => ask(T.s1) },
+      { icon: "≡", label: T.s1, run: () => ask(T.s1, context, SUMMARY) },
       { icon: "◎", label: T.s6, run: () => ask(T.s6) },
       { icon: "☑", label: T.s2, run: () => ask(T.s2) },
       { icon: "✎", label: T.s4, run: () => ask(T.s4) },
@@ -1718,10 +1725,14 @@ export async function activate(nootion) {
     const [saving, setSaving] = React.useState(false);
     const controller = React.useRef(null);
     React.useEffect(() => () => controller.current?.abort(), []);
-    // The page is hidden while its translation is shown.
+    // The page is hidden while its translation is shown, or awaited (lines in its place meanwhile).
     const showing = !!result?.content && !original;
-    React.useEffect(() => ctx.showPage(!showing), [showing]);
-    React.useEffect(() => () => ctx.showPage(true), []);
+    const waiting = running && !result?.content && !original;
+    React.useEffect(() => ctx.showPage(!showing && !waiting), [showing, waiting]);
+    // The translated title in place of the page's.
+    const title = showing && result.title ? result.title : null;
+    React.useEffect(() => ctx.showTitle?.(title), [title]);
+    React.useEffect(() => () => (ctx.showPage(true), ctx.showTitle?.(null)), []);
 
     const run = async (lang, from = fromState) => {
       setPicking(false);
@@ -1848,8 +1859,7 @@ export async function activate(nootion) {
           ),
       ),
       // Until the first piece is translated: lines in place of it.
-      running &&
-        !result.content &&
+      waiting &&
         h(
           "div",
           { className: "ai-skeleton", "aria-hidden": true },
@@ -1860,7 +1870,6 @@ export async function activate(nootion) {
         h(
           "div",
           { className: "ai-tr-page" },
-          result.title && h("h1", { className: "ai-tr-heading" }, result.title),
           h(nootion.ui.RichText, { content: result.content }),
         ),
     );

@@ -107,6 +107,8 @@ export interface PagePanelContext {
   insertAt: (content: string | JSONContent[], where: InsertTarget) => void;
   /** A view (`renderView`) hides the page while it shows something in place of it, and shows it again. */
   showPage: (shown: boolean) => void;
+  /** A view shows this title in place of the page's own (`null`: the page's own again). */
+  showTitle: (title: string | null) => void;
   /** Opens a page (this one or another), and selects and shows the passage starting with `text`, if given. */
   reveal: (pageId: string, text?: string) => void;
 }

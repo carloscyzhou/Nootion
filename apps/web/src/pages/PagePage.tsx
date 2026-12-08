@@ -39,6 +39,7 @@ import { Backlinks } from "../components/Backlinks";
 import { IconPicker } from "../components/IconPicker";
 import { AddCoverButton, PageCover } from "../components/PageCover";
 import { PageEditor } from "../editor/PageEditor";
+import { useViewTitle } from "../plugins/PagePanels";
 import { DatabaseTable } from "../database/DatabaseTable";
 import { RowProperties } from "../database/RowProperties";
 import { dbKey } from "../database/hooks";
@@ -87,6 +88,7 @@ function PageView({ page }: { page: PageDetail }) {
   const canEdit = canWrite && !page.locked;
   const canManage = page.role === "full";
   const [title, setTitle] = useState(page.title);
+  const viewTitle = useViewTitle();
   const [sharing, setSharing] = useState(false);
   const [history, setHistory] = useState(false);
   const [printing, setPrinting] = useState(false);
@@ -274,6 +276,11 @@ function PageView({ page }: { page: PageDetail }) {
             <h1 className="text-3xl font-bold sm:text-4xl">{greeting(user?.name ?? "")}</h1>
             <p className="mt-2 text-sm text-neutral-500">{t("home.hint")}</p>
           </>
+        ) : viewTitle !== null ? (
+          // A plugin's view of the page (its translation) shows its own title here.
+          <h1 className="w-full text-3xl font-bold break-words sm:text-4xl" data-view-title>
+            {viewTitle}
+          </h1>
         ) : (
           <textarea
             ref={titleRef}

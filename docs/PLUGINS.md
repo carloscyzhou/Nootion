@@ -279,7 +279,8 @@ With `ownHeader: true` the panel draws its own top bar (Nootion's, with the labe
 n }`; with `quote: true` (from a selection menu entry) the selected passage is `ctx.request.quote`, `ctx.quote()` reads
 it as it is now, and `ctx.insertAt(content, "replace" | "below" | "cursor" | "end")` puts content in its place, below
 it, below the cursor or at the end of the page. A menu entry with `view: true` draws `renderView(ctx)` above the
-page's content, which `ctx.showPage(false)` hides (and `ctx.showPage(true)` shows again); `ctx.close()` ends the view.
+page's content, which `ctx.showPage(false)` hides (and `ctx.showPage(true)` shows again); `ctx.showTitle(text)` shows
+another title in place of the page's (`null`: its own again); `ctx.close()` ends the view.
 `ctx.reveal(pageId, text)` opens a page and selects the passage starting with `text`. The panel stays open from page
 to page.
 
