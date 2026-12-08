@@ -85,13 +85,13 @@ const TEXTS = {
     target: "Into",
     detect: "Detect the language",
     detected: "Detected: {lang}",
-    changeLanguage: "Change the language",
     translating: "Translating…",
     stopTranslation: "Stop",
     pageSent: "The page is sent to the model to be translated.",
-    showOriginal: "Show original",
-    showTranslation: "Show translation",
-    createSubpage: "Create a translated subpage",
+    showOriginal: "Original",
+    showTranslation: "Translation",
+createSubpage: "Save as subpage",
+    go: "Translate",
   },
   fr: {
     menu: "IA",
@@ -176,13 +176,13 @@ const TEXTS = {
     target: "Vers",
     detect: "Détecter la langue",
     detected: "Détectée : {lang}",
-    changeLanguage: "Changer de langue",
     translating: "Traduction…",
     stopTranslation: "Arrêter",
     pageSent: "La page est envoyée au modèle pour être traduite.",
-    showOriginal: "Afficher l'original",
-    showTranslation: "Afficher la traduction",
-    createSubpage: "Créer une sous-page traduite",
+    showOriginal: "Original",
+    showTranslation: "Traduction",
+createSubpage: "Enregistrer en sous-page",
+    go: "Traduire",
   },
   de: {
     menu: "KI",
@@ -267,13 +267,13 @@ const TEXTS = {
     target: "Nach",
     detect: "Sprache erkennen",
     detected: "Erkannt: {lang}",
-    changeLanguage: "Sprache ändern",
     translating: "Übersetzt…",
     stopTranslation: "Stoppen",
     pageSent: "Die Seite wird zum Übersetzen an das Modell gesendet.",
-    showOriginal: "Original anzeigen",
-    showTranslation: "Übersetzung anzeigen",
-    createSubpage: "Übersetzte Unterseite erstellen",
+    showOriginal: "Original",
+    showTranslation: "Übersetzung",
+createSubpage: "Als Unterseite speichern",
+    go: "Übersetzen",
   },
   es: {
     menu: "IA",
@@ -358,13 +358,13 @@ const TEXTS = {
     target: "A",
     detect: "Detectar el idioma",
     detected: "Detectado: {lang}",
-    changeLanguage: "Cambiar de idioma",
     translating: "Traduciendo…",
     stopTranslation: "Detener",
     pageSent: "La página se envía al modelo para traducirla.",
-    showOriginal: "Mostrar original",
-    showTranslation: "Mostrar traducción",
-    createSubpage: "Crear una subpágina traducida",
+    showOriginal: "Original",
+    showTranslation: "Traducción",
+createSubpage: "Guardar como subpágina",
+    go: "Traducir",
   },
   it: {
     menu: "IA",
@@ -449,13 +449,13 @@ const TEXTS = {
     target: "In",
     detect: "Rileva la lingua",
     detected: "Rilevata: {lang}",
-    changeLanguage: "Cambia lingua",
     translating: "Traduzione…",
     stopTranslation: "Interrompi",
     pageSent: "La pagina viene inviata al modello per essere tradotta.",
-    showOriginal: "Mostra originale",
-    showTranslation: "Mostra traduzione",
-    createSubpage: "Crea una sottopagina tradotta",
+    showOriginal: "Originale",
+    showTranslation: "Traduzione",
+createSubpage: "Salva come sottopagina",
+    go: "Traduci",
   },
 };
 
@@ -596,11 +596,22 @@ const CSS = `
 .ai-tr-row select { color: inherit; font-size: 13px; }
 .ai-tr-float { position: fixed; z-index: 45; top: 48px; right: calc(var(--nt-page-panel, 0px) + 16px); width: 340px; max-width: calc(100vw - 32px); background: #fff; }
 .dark .ai-tr-float { background: #1f1f1f; }
-.ai-tr-bar { position: sticky; top: 0; z-index: 10; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; border: 1px solid rgba(128,128,128,.25); border-radius: 8px; background: rgba(250,250,250,.95); backdrop-filter: blur(4px); padding: 4px 6px 4px 12px; margin-bottom: 14px; font-size: 13px; }
-.dark .ai-tr-bar { background: rgba(23,23,23,.95); }
-.ai-tr-label { color: #555; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dark .ai-tr-label { color: #c4c4c4; }
-.ai-tr-link { border: 0; background: transparent; color: #2383e2; font: inherit; font-size: 13px; padding: 3px 8px; border-radius: 6px; cursor: pointer; }
+.ai-tr-bar { position: sticky; top: 8px; z-index: 10; display: inline-flex; align-items: center; gap: 2px; max-width: 100%; flex-wrap: wrap; white-space: nowrap; border: 1px solid rgba(128,128,128,.25); border-radius: 8px; background: rgba(250,250,250,.95); backdrop-filter: blur(4px); box-shadow: 0 2px 8px rgba(0,0,0,.06); padding: 3px 4px 3px 10px; margin-bottom: 14px; font-size: 13px; }
+.dark .ai-tr-bar { background: rgba(31,31,31,.95); }
+.ai-tr-bar > * { flex: none; }
+.ai-tr-bar .ai-tr-select { border-color: transparent; field-sizing: content; }
+.ai-tr-bar .ai-tr-select:hover { border-color: rgba(128,128,128,.3); }
+.ai-tr-arrow { color: #8a8a8a; padding: 0 2px; }
+.ai-tr-sep { width: 1px; align-self: stretch; margin: 3px 4px; background: rgba(128,128,128,.25); }
+.ai-tr-select { border: 1px solid rgba(128,128,128,.3); border-radius: 6px; background: transparent; color: inherit; font: inherit; font-size: 13px; padding: 3px 6px; cursor: pointer; min-width: 0; max-width: 200px; }
+.ai-tr-select option { color: initial; }
+.ai-tr-grid { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 8px 10px; font-size: 13px; color: #737373; }
+.ai-tr-grid .ai-tr-select { max-width: none; width: 100%; color: #1f1f1f; }
+.dark .ai-tr-grid .ai-tr-select { color: #e5e5e5; }
+.ai-tr-actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 4px; }
+.ai-tr-go { border: 0; border-radius: 6px; background: #2383e2; color: #fff; font: inherit; font-size: 13px; padding: 5px 12px; cursor: pointer; }
+.ai-tr-go:disabled { opacity: .5; cursor: default; }
+.ai-tr-link { border: 0; background: transparent; color: #2383e2; font: inherit; font-size: 13px; padding: 4px 8px; border-radius: 6px; cursor: pointer; white-space: nowrap; }
 .ai-tr-link:hover { background: rgba(128,128,128,.12); }
 .ai-tr-link:disabled { opacity: .5; cursor: default; }
 .ai-tr-heading { font-size: 2.25em; font-weight: 700; line-height: 1.2; margin: 0 0 12px; }
@@ -937,7 +948,8 @@ export async function activate(nootion) {
         ...(page ? { page } : {}),
       }));
     const rest = loadHistory().filter((c) => c.id !== chat.id);
-    if (!messages.length) return store.set(historyKey(), rest);
+    // A conversation without an answer yet (nothing asked, or no reply) isn't kept.
+    if (!messages.some((m) => m.role === "assistant")) return store.set(historyKey(), rest);
     store.set(historyKey(), [{ ...chat, messages, at: Date.now() }, ...rest].slice(0, HISTORY_MAX));
   };
   const newId = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
@@ -1544,33 +1556,75 @@ export async function activate(nootion) {
     return null;
   };
 
+  /** The language a page is in: detected unless chosen. */
+  function FromSelect({ detected, value, onChange, disabled, short }) {
+    return h(
+      "select",
+      { className: "ai-tr-select", value, disabled, "aria-label": T.source, onChange: (e) => onChange(e.target.value) },
+      h("option", { value: "" }, detected ? (short ? shown(detected) : fill(T.detected, { lang: shown(detected) })) : T.detect),
+      LANGUAGES.map((code) => h("option", { key: code, value: code }, shown(code))),
+    );
+  }
+  /** The language to translate into: the recent ones first. */
+  function IntoSelect({ value, onChange, disabled }) {
+    const recent = recentLanguages();
+    const all = LANGUAGES.map((code) => ({ name: english(code), label: shown(code) })).filter((l) => !recent.some((r) => r.name === l.name));
+    const list = [...recent, ...all];
+    return h(
+      "select",
+      {
+        className: "ai-tr-select",
+        value,
+        disabled,
+        "aria-label": T.target,
+        onChange: (e) => {
+          const lang = list.find((l) => l.name === e.target.value);
+          if (lang) onChange(lang);
+        },
+      },
+      list.map((l) => h("option", { key: l.name, value: l.name }, l.label)),
+    );
+  }
+  const defaultInto = () => recentLanguages()[0] ?? { name: english(ownLanguage()), label: shown(ownLanguage()) };
+
   /** Where to translate the page from and into: a card under the page's "…" menu, where it was asked. */
   function TranslatePicker({ detected, from, setFrom, onPick, onCancel }) {
     const ref = React.useRef(null);
+    const [into, setInto] = React.useState(defaultInto);
     React.useEffect(() => {
       const away = (e) => !ref.current?.contains(e.target) && onCancel();
       // After the click that opened it.
       const timer = setTimeout(() => document.addEventListener("mousedown", away));
       return () => (clearTimeout(timer), document.removeEventListener("mousedown", away));
     }, []);
+    const go = () => (remember(into), onPick(into));
     return h(
-      "div",
-      { className: "ai-tr-card ai-tr-float", ref, "data-assistant-translate": "", role: "dialog", "aria-label": T.translateBtn },
+      "form",
+      {
+        className: "ai-tr-card ai-tr-float",
+        ref,
+        "data-assistant-translate": "",
+        role: "dialog",
+        "aria-label": T.translateBtn,
+        onSubmit: (e) => (e.preventDefault(), go()),
+        onKeyDown: (e) => e.key === "Escape" && (e.stopPropagation(), onCancel()),
+      },
       h("div", { className: "ai-tr-title" }, T.translateBtn),
       h(
-        "label",
-        { className: "ai-tr-row" },
+        "div",
+        { className: "ai-tr-grid" },
         h("span", null, T.source),
-        h(
-          "select",
-          { className: "ai-model", value: from, onChange: (e) => setFrom(e.target.value) },
-          h("option", { value: "" }, detected ? fill(T.detected, { lang: shown(detected) }) : T.detect),
-          LANGUAGES.map((code) => h("option", { key: code, value: code }, shown(code))),
-        ),
+        h(FromSelect, { detected, value: from, onChange: setFrom }),
+        h("span", null, T.target),
+        h(IntoSelect, { value: into.name, onChange: setInto }),
       ),
-      h("div", { className: "ai-tr-row" }, h("span", null, T.target)),
-      h(LanguagePicker, { onPick, onCancel }),
       !info?.configured && h("div", { className: "ai-error" }, T.notConfigured),
+      h(
+        "div",
+        { className: "ai-tr-actions" },
+        h("button", { type: "button", className: "ai-tr-link", onClick: onCancel }, T.close),
+        h("button", { type: "submit", className: "ai-tr-go", disabled: !info?.configured, autoFocus: true }, T.go),
+      ),
     );
   }
 
@@ -1581,7 +1635,7 @@ export async function activate(nootion) {
   function TranslateView({ ctx }) {
     const detected = React.useMemo(() => detectLanguage(ctx.text()), []);
     const kept = lastTranslation.get(ctx.pageId);
-    const [from, setFrom] = React.useState(kept?.from ?? "");
+    const [fromState, setFrom] = React.useState(kept?.from ?? "");
     const [result, setResult] = React.useState(kept ?? null); // { lang, title, content, done, total }
     const [picking, setPicking] = React.useState(!kept);
     const [running, setRunning] = React.useState(false);
@@ -1595,7 +1649,7 @@ export async function activate(nootion) {
     React.useEffect(() => ctx.showPage(!showing), [showing]);
     React.useEffect(() => () => ctx.showPage(true), []);
 
-    const run = async (lang) => {
+    const run = async (lang, from = fromState) => {
       setPicking(false);
       setOriginal(false);
       setError(null);
@@ -1659,7 +1713,7 @@ export async function activate(nootion) {
       picking &&
       h(TranslatePicker, {
         detected,
-        from,
+        from: fromState,
         setFrom,
         onPick: (l) => void run(l),
         onCancel: () => (result ? setPicking(false) : ctx.close()),
@@ -1674,25 +1728,23 @@ export async function activate(nootion) {
       h(
         "div",
         { className: "ai-tr-bar" },
-        h("span", { className: "ai-tr-label" }, `🌐 ${T.pageTitle} · ${result.lang.label}`),
+        h("span", { "aria-hidden": true }, "🌐"),
+        h(FromSelect, { detected, short: true, value: fromState, disabled: running, onChange: (f) => (setFrom(f), void run(result.lang, f)) }),
+        h("span", { className: "ai-tr-arrow", "aria-hidden": true }, "→"),
+        h(IntoSelect, { value: result.lang.name, disabled: running, onChange: (l) => (remember(l), void run(l)) }),
         running && h("span", { className: "ai-state", role: "status" }, `${T.translating}${progress}`),
-        h("span", { style: { flex: 1 } }),
+        h("span", { className: "ai-tr-sep", "aria-hidden": true }),
+        running && h("button", { type: "button", className: "ai-tr-link", onClick: () => controller.current?.abort() }, T.stopTranslation),
         result.content &&
           h(
             "button",
             { type: "button", className: "ai-tr-link", "aria-pressed": original, onClick: () => setOriginal(!original) },
             original ? T.showTranslation : T.showOriginal,
           ),
-        running
-          ? h("button", { type: "button", className: "ai-tr-link", onClick: () => controller.current?.abort() }, T.stopTranslation)
-          : h(
-              React.Fragment,
-              null,
-              h("button", { type: "button", className: "ai-tr-link", onClick: () => setPicking(true) }, T.changeLanguage),
-              ctx.canEdit &&
-                result.content &&
-                h("button", { type: "button", className: "ai-tr-link", disabled: saving, onClick: () => void save() }, T.createSubpage),
-            ),
+        !running &&
+          ctx.canEdit &&
+          result.content &&
+          h("button", { type: "button", className: "ai-tr-link", disabled: saving, onClick: () => void save() }, T.createSubpage),
         h("button", { type: "button", className: "ai-icon-btn", title: T.close, "aria-label": T.close, onClick: () => ctx.close() }, "×"),
       ),
       error && h("div", { className: "ai-error", role: "alert" }, error),

@@ -95,42 +95,15 @@ if (typeof window !== "undefined") {
   window.addEventListener("afterprint", () => setPrinting(false));
 }
 
-const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-
 /**
- * Prints the open page with these options (remembered for the next time). Every row is put on the page first, and
- * the images still loading are awaited a moment, so the sheets aren't printed half filled.
+ * Prints the open page with these options (remembered for the next time). It must run in the click itself: Safari
+ * ignores window.print() once the click is over. Every row is put on the page first (setPrinting renders at once);
+ * lazy images are asked to load now. The page comes back on `afterprint`, since window.print() may return at once.
  */
-export async function printPage(options: PrintOptions) {
+export function printPage(options: PrintOptions) {
   saveOptions(options);
   applyOptions(options);
   setPrinting(true);
-  await nextFrame();
-  await nextFrame();
-  await imagesLoaded(document.querySelector("main") ?? document.body, 3000);
-  try {
-    window.print();
-  } finally {
-    // window.print() returns once the dialog is closed (most browsers); afterprint may not come on all of them.
-    setPrinting(false);
-  }
-}
-
-/** Waits for the images of an element to load (lazy ones are asked to load now), for at most `ms`. */
-function imagesLoaded(root: Element, ms: number) {
-  const pending = [...root.querySelectorAll("img")].filter((img) => {
-    if (img.loading === "lazy") img.loading = "eager";
-    return !img.complete;
-  });
-  if (!pending.length) return Promise.resolve();
-  const all = Promise.all(
-    pending.map(
-      (img) =>
-        new Promise<void>((resolve) => {
-          img.addEventListener("load", () => resolve(), { once: true });
-          img.addEventListener("error", () => resolve(), { once: true });
-        }),
-    ),
-  );
-  return Promise.race([all, new Promise<void>((resolve) => setTimeout(resolve, ms))]);
+  for (const img of (document.querySelector("main") ?? document.body).querySelectorAll("img")) if (img.loading === "lazy") img.loading = "eager";
+  window.print();
 }

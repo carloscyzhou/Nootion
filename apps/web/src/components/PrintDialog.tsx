@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { flushSync } from "react-dom";
 import { Printer } from "lucide-react";
 import { t } from "@nootion/shared";
 import { printPage, readPrintOptions, type PrintBreaks } from "../lib/print";
@@ -12,9 +13,9 @@ export function PrintDialog({ onClose }: { onClose: () => void }) {
   const [options, setOptions] = useState(readPrintOptions);
 
   function print() {
-    onClose();
-    // Once the dialog is gone from the page.
-    setTimeout(() => void printPage(options), 0);
+    // The dialog is gone from the page before printing, in the click itself (see printPage).
+    flushSync(onClose);
+    printPage(options);
   }
 
   return (

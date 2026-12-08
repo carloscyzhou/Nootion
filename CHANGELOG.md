@@ -7,13 +7,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Added
 
-- New pages are full width.
+- Pages are full width: new ones, and those made before (a migration turns it on for them).
 - AI assistant: the chat follows the person from page to page (an answer goes on being written meanwhile); a question
   links to the page it was about, and its quote to the passage. Deleting the conversation open closes it.
 - AI assistant: answers are in the person's own language unless another is chosen, and may hold all that a page
   holds (tables, to-dos, callouts…).
 - AI assistant: "Translate this page" chooses its languages in a card under the "…" menu; only the text of the blocks is
-  translated, so the page's layout and equations stay as they are; the translation can be kept as a subpage.
+  translated, so the page's layout and equations stay as they are; the translation can be kept as a subpage. Its bar is
+  one compact line, whose two language lists translate again when changed.
+- AI assistant: summaries are short (the gist, then at most five points); a conversation is kept in the history only
+  once it has an answer.
 
 - AI assistant: "Translate this page" (page's "…" menu) shows the translation in place of the page, as a browser does,
   with a bar to see the original again; its picker detects the page's language and searches the target one. The chat
@@ -50,6 +53,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Fixed
 
+- "Print / Save as PDF" did nothing in Safari: the page is now printed in the click itself.
 - Administration › E-mail: a refused test e-mail says why (the service's answer, with a hint when the sign-in is
   refused) instead of "You're offline". The app only takes a 502, 503 or 504 for being offline when the answer isn't
   the server's own.
