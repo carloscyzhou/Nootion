@@ -96,7 +96,7 @@ export function Cell(props: CellProps) {
   }
 
   // A plugin column whose plugin is off is edited as a plain text.
-  const inline = ["title", "text", "number", "currency", "percent", "url", "email", "phone", "plugin"].includes(prop.type);
+  const inline = ["title", "text", "number", "currency", "percent", "email", "phone", "plugin"].includes(prop.type);
   return (
     <div
       ref={ref}
@@ -352,7 +352,42 @@ function PopupEditor(props: CellProps) {
   if (prop.type === "person") return <PersonPicker selected={(value as string[] | null) ?? []} onChange={(ids) => onChange(ids.length ? ids : null)} />;
   if (prop.type === "file") return <FileEditor {...props} />;
   if (prop.type === "date") return <DateEditor {...props} />;
+  if (prop.type === "url") return <UrlEditor {...props} />;
   return null;
+}
+
+/** A link and its title, kept as "[title](link)" (a bare link without one). Saved when the editor closes. */
+function UrlEditor({ value, onChange }: CellProps) {
+  const initial = String(value ?? "");
+  const md = /^\[([^\]]+)\]\(([^)\s]+)\)$/.exec(initial.trim());
+  const [url, setUrl] = useState(md ? md[2]! : initial);
+  const [title, setTitle] = useState(md ? md[1]! : "");
+  const next = useRef(initial);
+  const link = url.trim().replace(/\s/g, "%20");
+  // Brackets would end the title early.
+  const label = title.trim().replace(/[[\]]/g, "");
+  next.current = !link ? "" : label ? `[${label}](${link})` : link;
+  useEffect(
+    () => () => {
+      if (next.current !== initial) onChange(next.current || null);
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
+  const field = "w-full rounded border border-neutral-300 bg-transparent px-2 py-1 text-sm outline-none focus:border-blue-400 dark:border-neutral-700";
+  return (
+    // Escape still reaches the popover, which closes (and saves).
+    <div className="flex flex-col gap-1.5 p-1.5" onKeyDown={(e) => e.key !== "Escape" && e.stopPropagation()}>
+      <label className="text-xs text-neutral-500">
+        {t("cell.linkUrl")}
+        <input autoFocus value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://" className={`mt-0.5 ${field}`} />
+      </label>
+      <label className="text-xs text-neutral-500">
+        {t("cell.linkTitle")}
+        <input value={title} onChange={(e) => setTitle(e.target.value)} className={`mt-0.5 ${field}`} />
+      </label>
+    </div>
+  );
 }
 
 const dayPart = (v: string) => v.slice(0, 10);

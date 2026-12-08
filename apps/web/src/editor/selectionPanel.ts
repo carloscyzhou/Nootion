@@ -37,7 +37,7 @@ const key = new PluginKey<PanelState | null>("selectionPanel");
 type Meta = { open: PanelState } | { close: number };
 
 /** Position right after the top-level block holding `pos`. */
-function blockEnd(doc: PMNode, pos: number): number {
+export function blockEnd(doc: PMNode, pos: number): number {
   const $pos = doc.resolve(Math.min(pos, doc.content.size));
   return $pos.depth >= 1 ? $pos.after(1) : $pos.pos;
 }
@@ -102,9 +102,9 @@ function textBlocks(text: string): JSONContent[] {
     }));
 }
 
-const blocksOf = (content: PanelContent) => (typeof content === "string" ? textBlocks(content) : content);
+export const blocksOf = (content: PanelContent) => (typeof content === "string" ? textBlocks(content) : content);
 /** A single paragraph goes in as its text, so that it can sit inside a line; anything else as blocks. */
-const inlineIfOne = (blocks: JSONContent[]) => (blocks.length === 1 && blocks[0]!.type === "paragraph" ? (blocks[0]!.content ?? []) : blocks);
+export const inlineIfOne = (blocks: JSONContent[]) => (blocks.length === 1 && blocks[0]!.type === "paragraph" ? (blocks[0]!.content ?? []) : blocks);
 
 /**
  * Opens a panel under the current selection (closing any other), and draws `render`'s result in it. The selection is

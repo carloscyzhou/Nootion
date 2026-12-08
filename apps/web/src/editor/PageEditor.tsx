@@ -11,20 +11,7 @@ import { useOnline } from "../lib/api";
 import { NodeSelection } from "@tiptap/pm/state";
 import { useQueryClient } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "react-router-dom";
-import {
-  ArrowDownWideNarrow,
-  ArrowUpNarrowWide,
-  Bold,
-  Code,
-  Filter,
-  Italic,
-  Link as LinkIcon,
-  MessageSquarePlus,
-  Radical,
-  Strikethrough,
-  Underline,
-  X,
-} from "lucide-react";
+import { Bold, Code, Filter, Italic, Link as LinkIcon, MessageSquarePlus, Radical, Strikethrough, Underline, X } from "lucide-react";
 import type { GroupSummary, PageDetail, PageSummary, UserDirectoryEntry } from "@nootion/shared";
 import { markSaved } from "../lib/saved";
 import { useSession } from "../lib/session";
@@ -42,7 +29,8 @@ import { PluginSelectionButtons } from "../plugins/SelectionMenus";
 import { PagePanels } from "../plugins/PagePanels";
 import { TextColorButton } from "./TextColorMenu";
 import { TurnIntoButton } from "./TurnIntoMenu";
-import { currentFilter, setTableFilter, sortTable, tableMenuKey } from "./tableTools";
+import { setTableFilter, tableFilter, tableMenuKey, TABLE_FILTER_EVENT, type TableFilterRequest } from "./tableTools";
+import { Popover } from "../database/Popover";
 import { BlockHandle } from "./BlockHandle";
 import { BlockShortcuts } from "./blockActions";
 import { BlockSelection, BlockSelectionKeys, blockRange } from "./blockSelection";
@@ -279,6 +267,8 @@ function CollabEditor({
   const editable = canEdit && (online || synced || hasLocal !== false);
   // Nothing to show yet (the server hasn't answered, and this device doesn't have the page): its lines to come.
   const waiting = !synced && hasLocal !== true && connected;
+  // A plugin shows its own view of the page (a translation) in place of it.
+  const [pluginView, setPluginView] = useState(false);
   useEffect(() => {
     editor?.setEditable(editable);
   }, [editor, editable]);
@@ -346,8 +336,9 @@ function CollabEditor({
       {editor && comments?.canComment && (touch || !canEdit) && <CommentMenu editor={editor} onComment={() => startComment(editor, comments)} />}
       {editor && canEdit && touch && <MobileToolbar editor={editor} pageId={page.id} />}
       {/* Round buttons of plugins at the bottom right (the AI assistant's chat…). */}
-      {editor && <PagePanels editor={editor} pageId={page.id} title={page.title} canEdit={canEdit} touch={touch} />}
+      {editor && <PagePanels editor={editor} pageId={page.id} title={page.title} canEdit={canEdit} touch={touch} onView={setPluginView} />}
       {editor && canEdit && <TableMenu editor={editor} />}
+      {editor && <TableFilterField editor={editor} />}
       {editor && editable && !touch && (
         <BlockHandle
           editor={editor}
@@ -358,7 +349,7 @@ function CollabEditor({
       )}
       {waiting && <SkeletonLines count={5} className="pt-1" />}
       {/* Shown once its content is there, fading in (the animation plays again when it stops being hidden). */}
-      <EditorContent editor={editor} className={waiting ? "hidden" : "nt-fade"} />
+      <EditorContent editor={editor} className={waiting || pluginView ? "hidden" : "nt-fade"} />
     </div>
   );
 }
@@ -487,17 +478,8 @@ function FormatMenu({ editor, pageId, onComment }: { editor: Editor; pageId: str
 }
 
 function TableMenu({ editor }: { editor: Editor }) {
-  const state = useEditorState({
-    editor,
-    selector: ({ editor: e }) => {
-      const at = currentFilter(e.state);
-      return { col: at?.col ?? 0, filter: at?.filter ?? null };
-    },
-  });
-  const [filtering, setFiltering] = useState(false);
   const b = "flex items-center gap-1 rounded px-2 py-1 hover:bg-neutral-100 dark:hover:bg-neutral-800";
   const sep = <span className="mx-0.5 h-4 w-px bg-neutral-200 dark:bg-neutral-700" />;
-  const filterOn = !!state.filter;
   return (
     <BubbleMenu
       editor={editor}
@@ -527,53 +509,54 @@ function TableMenu({ editor }: { editor: Editor }) {
         {t("editor.header")}
       </button>
       {sep}
-      <button className={b} title={t("table.sortAsc")} aria-label={t("table.sortAsc")} onClick={() => sortTable(editor, 1)}>
-        <ArrowUpNarrowWide size={14} />
-      </button>
-      <button className={b} title={t("table.sortDesc")} aria-label={t("table.sortDesc")} onClick={() => sortTable(editor, -1)}>
-        <ArrowDownWideNarrow size={14} />
-      </button>
-      {filtering || filterOn ? (
-        <span className="flex items-center gap-1 rounded bg-neutral-100 px-1.5 dark:bg-neutral-800">
-          <Filter size={13} className="shrink-0 text-neutral-500" />
-          <input
-            autoFocus={filtering}
-            value={state.filter?.text ?? ""}
-            onChange={(e) => setTableFilter(editor, e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Escape" || e.key === "Enter") {
-                e.preventDefault();
-                if (e.key === "Escape") setTableFilter(editor, "");
-                setFiltering(false);
-                editor.commands.focus();
-              }
-            }}
-            onBlur={() => setFiltering(false)}
-            placeholder={t("table.filterColumn", { column: String(state.col + 1) })}
-            aria-label={t("table.filter")}
-            className="w-28 bg-transparent py-1 outline-none"
-          />
-          {filterOn && (
-            <button
-              className="rounded p-0.5 hover:bg-neutral-200 dark:hover:bg-neutral-700"
-              title={t("table.clearFilter")}
-              aria-label={t("table.clearFilter")}
-              onClick={() => setTableFilter(editor, "")}
-            >
-              <X size={12} />
-            </button>
-          )}
-        </span>
-      ) : (
-        <button className={b} onClick={() => setFiltering(true)}>
-          <Filter size={13} /> {t("table.filter")}
-        </button>
-      )}
-      {sep}
       <button className={`${b} text-red-600`} onClick={() => editor.chain().focus().deleteTable().run()}>
         {t("editor.deleteTable")}
       </button>
     </BubbleMenu>
+  );
+}
+
+/** The field of a header's filter button (tableTools.ts): the rows whose cell contains the text stay shown. */
+function TableFilterField({ editor }: { editor: Editor }) {
+  const [at, setAt] = useState<TableFilterRequest | null>(null);
+  useEffect(() => {
+    const open = (e: Event) => setAt((e as CustomEvent<TableFilterRequest>).detail);
+    window.addEventListener(TABLE_FILTER_EVENT, open);
+    return () => window.removeEventListener(TABLE_FILTER_EVENT, open);
+  }, []);
+  const filter = useEditorState({ editor, selector: ({ editor: e }) => (at ? tableFilter(e.state, at.pos) : null) });
+  if (!at) return null;
+  const text = filter?.col === at.col ? filter.text : "";
+  return (
+    <Popover anchor={at.anchor} onClose={() => setAt(null)} width={240}>
+      <div className="flex items-center gap-1.5 p-1.5">
+        <Filter size={14} className="shrink-0 text-neutral-500" />
+        <input
+          autoFocus
+          value={text}
+          onChange={(e) => setTableFilter(editor.view, at.pos, at.col, e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === "Escape") {
+              e.preventDefault();
+              setAt(null);
+            }
+          }}
+          placeholder={t("table.filterPlaceholder")}
+          aria-label={t("table.filter")}
+          className="min-w-0 flex-1 bg-transparent py-1 text-sm outline-none"
+        />
+        {text && (
+          <button
+            className="rounded p-0.5 text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+            title={t("table.clearFilter")}
+            aria-label={t("table.clearFilter")}
+            onClick={() => setTableFilter(editor.view, at.pos, at.col, "")}
+          >
+            <X size={13} />
+          </button>
+        )}
+      </div>
+    </Popover>
   );
 }
 

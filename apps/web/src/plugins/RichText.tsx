@@ -1,0 +1,23 @@
+import { EditorContent, useEditor } from "@tiptap/react";
+import type { JSONContent } from "@tiptap/core";
+import { baseExtensions } from "../editor/extensions";
+import type { ClientPluginInfo } from "@nootion/shared";
+import { usePlugins } from "./registry";
+
+const NONE: ClientPluginInfo[] = [];
+
+/** Blocks drawn read-only as a page draws them (code, equations, tables…): `ui.RichText` of plugins. */
+export function RichText({ content }: { content: JSONContent[] }) {
+  // The same list each time, or the editor would be made again at each drawing.
+  const plugins = usePlugins().data ?? NONE;
+  const editor = useEditor(
+    {
+      editable: false,
+      content: { type: "doc", content },
+      extensions: baseExtensions({ collaborative: false, plugins }),
+      editorProps: { attributes: { class: "nootion-content" } },
+    },
+    [content, plugins],
+  );
+  return <EditorContent editor={editor} />;
+}

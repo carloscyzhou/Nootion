@@ -6,6 +6,7 @@ import { api, ApiError } from "../lib/api";
 import type { SelectionPanel } from "../editor/selectionPanel";
 import type { JSONContent } from "@tiptap/core";
 import { Button, Modal } from "../components/ui";
+import { RichText } from "./RichText";
 import type { UploadedFile } from "../editor/upload";
 
 /** What a plugin block's component receives. */
@@ -92,9 +93,22 @@ export interface PagePanelContext {
   replaceAll: (content: string | JSONContent[]) => void;
   /** Closes the panel. */
   close: () => void;
-  /** The entry of the page's "…" menu that opened the panel (its `action`), and a number that changes at each click. */
-  request: { action: string; n: number } | null;
+  /**
+   * What opened the panel: an entry of the page's "…" menu, or `nootion.openPagePanel` (its `action` and `data`), with a
+   * number that changes at each request. `quote` is the passage selected then, when it was asked for.
+   */
+  request: PagePanelRequest | null;
+  /** The passage quoted by the request, if any, as it is now (it follows the edits), or null when it is gone. */
+  quote: () => string | null;
+  /**
+   * Puts content in the page: in place of the quoted passage ("replace"), below it ("below"), below the cursor
+   * ("cursor") or at the end of the page ("end"). Ctrl+Z takes it back.
+   */
+  insertAt: (content: string | JSONContent[], where: InsertTarget) => void;
 }
+
+export type InsertTarget = "replace" | "below" | "cursor" | "end";
+export type PagePanelRequest = { action: string; n: number; data?: unknown; quote?: string };
 
 /** A round button at the bottom right of pages, which opens a panel beside the page (a chat…). */
 export interface PluginPagePanel {
@@ -105,9 +119,14 @@ export interface PluginPagePanel {
   visible?: () => boolean;
   /** The panel draws its own top bar (with a way to close it: `ctx.close`). */
   ownHeader?: boolean;
-  /** Entries of the page's "…" menu that open the panel for something (`ctx.request.action`). */
-  menu?: { label: string; icon?: string; action: string }[];
+  /**
+   * Entries of the page's "…" menu that open the panel for something (`ctx.request.action`); with `view`, they open
+   * `renderView` in place of the page instead, under a bar to see the page again (a translation of it…).
+   */
+  menu?: { label: string; icon?: string; action: string; view?: boolean }[];
   render: (ctx: PagePanelContext) => React.ReactNode;
+  /** Drawn in place of the page's content, for a menu entry with `view` (`ctx.request.action`); `ctx.close` ends it. */
+  renderView?: (ctx: PagePanelContext) => React.ReactNode;
 }
 
 /** The object given to a plugin's browser code: `export function activate(nootion) { … }`. */
@@ -126,6 +145,11 @@ export interface ClientPluginApi {
   registerSelectionMenu: (menu: PluginSelectionMenu) => void;
   /** Adds a round button at the bottom right of pages, opening a panel beside the page (one per plugin). */
   registerPagePanel: (panel: PluginPagePanel) => void;
+  /**
+   * Opens the plugin's page panel for something (`ctx.request`): from an entry of the selection menu, `quote: true`
+   * keeps the selected passage as `ctx.request.quote`, for `ctx.insertAt` to replace or follow it.
+   */
+  openPagePanel: (request: { action: string; data?: unknown; quote?: boolean }) => void;
   /** Renders a block declared in the manifest. */
   registerBlock: (blockId: string, component: React.ComponentType<PluginBlockProps>) => void;
   /** Draws and edits the cells of a column type declared in the manifest. */
@@ -142,6 +166,8 @@ export interface ClientPluginApi {
     Button: typeof Button;
     /** Shows what `render` draws above the page, until it calls `close(value)`; resolves with that value. */
     showDialog: <T>(render: (close: (value?: T) => void) => React.ReactNode) => Promise<T | undefined>;
+    /** Editor blocks (JSON) drawn read-only, as in a page: { content }. */
+    RichText: typeof RichText;
   };
 }
 
@@ -172,7 +198,8 @@ const pagePanelList = new Map<string, PluginPagePanel>();
 /** Page panels of enabled plugins, those that want to be shown now. */
 /** Asks the page's panels (PagePanels.tsx) to open one, for an entry of the page's "…" menu. */
 export const OPEN_PAGE_PANEL = "nootion-open-page-panel";
-export const openPagePanel = (id: string, action: string) => window.dispatchEvent(new CustomEvent(OPEN_PAGE_PANEL, { detail: { id, action } }));
+export type OpenPagePanel = { id: string; action: string; data?: unknown; quote?: boolean; view?: boolean };
+export const openPagePanel = (detail: OpenPagePanel) => window.dispatchEvent(new CustomEvent<OpenPagePanel>(OPEN_PAGE_PANEL, { detail }));
 
 export const pagePanels = () =>
   [...pagePanelList.entries()].filter(([id, p]) => enabled.has(id) && (p.visible?.() ?? true)).map(([id, panel]) => ({ id, panel }));
@@ -224,6 +251,7 @@ async function loadClient(p: ClientPluginInfo) {
     registerPagePanel: (panel) => {
       pagePanelList.set(p.id, panel);
     },
+    openPagePanel: (request) => openPagePanel({ id: p.id, ...request }),
     registerBlock: (blockId, component) => {
       renderers.set(`${p.id}.${blockId}`, component);
     },
@@ -233,7 +261,7 @@ async function loadClient(p: ClientPluginInfo) {
     registerFileSource: (source) => {
       sources.set(p.id, source);
     },
-    ui: { Modal, Button, showDialog },
+    ui: { Modal, Button, showDialog, RichText },
   };
   try {
     const mod = await import(/* @vite-ignore */ p.clientUrl!);

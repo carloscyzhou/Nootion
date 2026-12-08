@@ -135,12 +135,12 @@ export const MAX_TURNS = 20;
 const MAX_MESSAGE = 8000;
 
 /** What the model is asked for each action. */
-export function instructions(action, { language, question } = {}) {
+export function instructions(action, { language, question, from } = {}) {
   switch (action) {
     case "summarize":
       return "Summarise the passage in a few sentences, or a short bulleted list when it lists several things. Write in the language of the passage.";
     case "translate":
-      return `Translate the passage into ${language}. Keep its formatting exactly: the same headings, lists, emphasis and links; code in backticks and equations are not translated.`;
+      return `Translate the passage${from ? ` from ${from}` : ""} into ${language}. Keep its formatting exactly: the same headings, lists, emphasis and links; code in backticks and equations are not translated.`;
     case "improve":
       return "Improve the writing of the passage: correct spelling and grammar, clearer and smoother sentences. Keep its meaning, tone, language and formatting.";
     case "continue":
@@ -382,7 +382,10 @@ export function activate(nootion) {
       role: "user",
       content: `<page title="${title.replace(/"/g, "'")}">\n${page || "(empty page)"}\n</page>\n\n${attached}${messages[0].content}`,
     };
-    const upstream = await send(CHAT_SYSTEM, messages, lateTexts(), await pick(b.model));
+    // The language chosen for the answers, whatever the question's.
+    const language = typeof b.language === "string" ? b.language.trim().slice(0, 60) : "";
+    const system = language ? `${CHAT_SYSTEM} Always answer in ${language}.` : CHAT_SYSTEM;
+    const upstream = await send(system, messages, lateTexts(), await pick(b.model));
     count(user.id);
     return nootion.stream(upstream);
   });
@@ -408,6 +411,7 @@ export function activate(nootion) {
     if (!pageId || !nootion.pages.role(user.id, pageId)) throw fail(403, "forbidden", "noPage");
     const language = typeof b.language === "string" ? b.language.trim().slice(0, 60) : "";
     if (!language) throw fail(400, "no_language", "noLanguage");
+    const from = typeof b.from === "string" ? b.from.trim().slice(0, 60) : "";
     const blocks = Array.isArray(b.content) ? b.content.filter((n) => n && typeof n === "object") : [];
     const pieces = chunks(blocks, nootion.toMarkdown, TRANSLATE_PIECE)
       .map((c) => nootion.toMarkdown(c).trim())
@@ -420,7 +424,7 @@ export function activate(nootion) {
     const chosen = await pick(b.model);
     const late = lateTexts();
     const ask = (piece) =>
-      send(SYSTEM, [{ role: "user", content: `<passage>\n${piece}\n</passage>\n\n${instructions("translate", { language })}` }], late, chosen);
+      send(SYSTEM, [{ role: "user", content: `<passage>\n${piece}\n</passage>\n\n${instructions("translate", { language, from })}` }], late, chosen);
     // The first piece is asked now, so that a refusal of the service is an error of the request.
     const first = await ask(pieces[0]);
     count(user.id);

@@ -381,7 +381,7 @@ function PageView({ page }: { page: PageDetail }) {
                   type="button"
                   onClick={() => {
                     setMenu(null);
-                    openPagePanel(id, m.action);
+                    openPagePanel({ id, action: m.action, view: m.view });
                   }}
                   className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-neutral-100 dark:hover:bg-neutral-800"
                 >

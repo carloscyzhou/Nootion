@@ -271,7 +271,8 @@ export function SidebarLayout({
           className={`hidden shrink-0 md:block print:hidden ${resizing ? "" : "transition-[width] duration-(--nt-dur-slow) ease-(--nt-ease-in-out)"} ${collapsed ? "w-0" : "w-(--sidebar-w)"}`}
           aria-hidden
         />
-        <div className="flex min-w-0 flex-1 flex-col print:block">
+        {/* A plugin's page panel (PagePanels.tsx) docked at the right takes its width from the page. */}
+        <div className="flex min-w-0 flex-1 flex-col md:mr-(--nt-page-panel) print:m-0 print:block">
           {top}
           <main ref={main} className="min-h-0 min-w-0 flex-1 overflow-y-auto print:overflow-visible">
             {children}

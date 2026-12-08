@@ -1291,3 +1291,28 @@ body.nt-resizing-columns * {
 .nootion-content tr.nt-row-filtered {
   display: none;
 }
+
+/* Sort and filter buttons of a table's header cells (tableTools.ts): shown on hover, or when in use. */
+.nootion-content .nt-th-tools {
+  @apply absolute right-0.5 bottom-0.5 flex gap-px opacity-0 transition-opacity;
+}
+.nootion-content th:hover .nt-th-tools,
+.nootion-content .nt-th-tools.nt-on {
+  @apply opacity-100;
+}
+.nootion-content .nt-th-tools button {
+  @apply flex h-5 w-5 items-center justify-center rounded text-neutral-400 hover:bg-neutral-200 hover:text-neutral-700 dark:hover:bg-neutral-700 dark:hover:text-neutral-200;
+}
+.nootion-content .nt-th-tools button:not(.nt-active) {
+  @apply hidden;
+}
+.nootion-content th:hover .nt-th-tools button {
+  @apply flex;
+}
+.nootion-content .nt-th-tools button.nt-active {
+  @apply flex text-blue-600 dark:text-blue-400;
+}
+.nootion-content .ProseMirror[contenteditable="false"] .nt-th-tools,
+.nootion-content[contenteditable="false"] .nt-th-tools {
+  @apply hidden;
+}

@@ -275,6 +275,12 @@ With `ownHeader: true` the panel draws its own top bar (Nootion's, with the labe
 `ctx.close()`). `menu: [{ label, icon, action }]` adds entries to the page's "…" menu that open the panel with
 `ctx.request` set to `{ action, n }` (`n` changes at each click, to react to it again).
 
+`nootion.openPagePanel({ action, data, quote })` opens the plugin's panel with `ctx.request` set to `{ action, data,
+n }`; with `quote: true` (from a selection menu entry) the selected passage is `ctx.request.quote`, `ctx.quote()` reads
+it as it is now, and `ctx.insertAt(content, "replace" | "below" | "cursor" | "end")` puts content in its place, below
+it, below the cursor or at the end of the page. A menu entry with `view: true` draws `renderView(ctx)` in place of the
+page's content, under a bar to show the page again or close the view.
+
 To read a route that returns `nootion.stream(…)` as it arrives, `nootion.fetch(path, { method, body, signal })` gives
 the `Response` (it throws, like `nootion.api`, when the route answers with an error); pass an `AbortController`'s
 signal to stop it. The **AI assistant** plugin uses both: [`apps/server/plugins/assistant`](../apps/server/plugins/assistant).
@@ -288,5 +294,6 @@ dark themes included):
   called; returns a promise of that value.
 - `ui.Modal`: a dialog box, `{ title, onClose, wide, children }`.
 - `ui.Button`: a button, `{ variant: "primary" | "ghost" | "danger", ...button props }`.
+- `ui.RichText`: editor blocks (JSON) drawn read-only as a page draws them, `{ content }`.
 
 The **Nextcloud** plugin uses all of these: [`apps/server/plugins/nextcloud`](../apps/server/plugins/nextcloud).

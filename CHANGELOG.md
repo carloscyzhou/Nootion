@@ -7,6 +7,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Added
 
+- AI assistant: "Translate this page" (page's "…" menu) shows the translation in place of the page, as a browser does,
+  with a bar to see the original again; its picker detects the page's language and searches the target one. The chat
+  no longer translates pages.
+- AI assistant: the chat's answers are drawn as the page draws them (code, equations, tables), and are inserted in place
+  of the quote, below it, below the cursor or at the end of the page; a language can be chosen for the answers.
+- AI assistant: the selection's AI menu asks in the chat beside the page, the selected passage quoted.
+- The chat beside the page is a column the page makes room for, its width dragged at its edge.
+- Link cells: the link and its title are edited apart.
+- Simple tables: sort (A→Z, Z→A, as it was) and filter buttons at the bottom right of each header cell.
+- Plugins: `nootion.openPagePanel`, `ctx.quote()`, `ctx.insertAt()`, `ui.RichText`, and "…" menu entries with `view`
+  drawn by `renderView` in place of the page.
+
 - The menu over a selected text: "Text ▾" turns its block into a heading, a list, a quote, a callout or code, and √
   (or Ctrl+Shift+E) turns the selected text into an equation.
 - AI assistant: "Translate this page" in the chat translates the whole page, piece by piece, to put in place of the
