@@ -105,6 +105,10 @@ export interface PagePanelContext {
    * ("cursor") or at the end of the page ("end"). Ctrl+Z takes it back.
    */
   insertAt: (content: string | JSONContent[], where: InsertTarget) => void;
+  /** A view (`renderView`) hides the page while it shows something in place of it, and shows it again. */
+  showPage: (shown: boolean) => void;
+  /** Opens a page (this one or another), and selects and shows the passage starting with `text`, if given. */
+  reveal: (pageId: string, text?: string) => void;
 }
 
 export type InsertTarget = "replace" | "below" | "cursor" | "end";
@@ -121,11 +125,11 @@ export interface PluginPagePanel {
   ownHeader?: boolean;
   /**
    * Entries of the page's "…" menu that open the panel for something (`ctx.request.action`); with `view`, they open
-   * `renderView` in place of the page instead, under a bar to see the page again (a translation of it…).
+   * `renderView` above the page instead, which hides the page with `ctx.showPage(false)` (a translation of it…).
    */
   menu?: { label: string; icon?: string; action: string; view?: boolean }[];
   render: (ctx: PagePanelContext) => React.ReactNode;
-  /** Drawn in place of the page's content, for a menu entry with `view` (`ctx.request.action`); `ctx.close` ends it. */
+  /** Drawn above the page's content, for a menu entry with `view` (`ctx.request.action`); `ctx.close` ends it. */
   renderView?: (ctx: PagePanelContext) => React.ReactNode;
 }
 

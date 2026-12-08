@@ -111,7 +111,8 @@ export const ERROR_MARK = "\u0000";
 const FORMAT =
   "Write in Markdown, as the page itself is written: keep the passage's structure (headings, numbered and bulleted lists, " +
   "bold, italics, links). Text in `backticks` stays in backticks, unchanged; equations stay as $…$ (or $$…$$), and only " +
-  "existing equations: never turn plain text or code into LaTeX. No HTML, no code fence around the whole answer.";
+  "existing equations: never turn plain text or code into LaTeX. When it helps, use what the page itself can hold: tables, " +
+  "to-dos (- [ ] …), callouts (> [!note] …), code blocks with their language. No HTML, no code fence around the whole answer.";
 
 const SYSTEM =
   "You help someone write in their notes. You are given a passage of one of their pages, in Markdown, between <passage> tags. " +
@@ -147,6 +148,13 @@ export function instructions(action, { language, question, from } = {}) {
       return "Continue the passage with one or two paragraphs in the same style, tone and language. Reply with the new text only: it will be placed right after the passage.";
     case "ask":
       return `Answer this question about the passage, in the language of the question, briefly:\n${question}`;
+    case "translatePage":
+      return (
+        `Translate each <s> segment of the passage${from ? ` from ${from}` : ""} into ${language}. Reply with every segment, in the ` +
+        'same order, each in its own <s id="…"> tag with the same id, and nothing else. Keep the Markdown marks (bold, italics, ' +
+        "links, `code`) and the markers like ⟦1⟧ exactly where they belong: they stand for equations and other things that " +
+        "are not translated."
+      );
     default:
       throw new Error(`unknown action ${action}`);
   }
@@ -189,8 +197,70 @@ export async function listModels(request, { providerId, apiKey, custom }) {
   return [...new Set(list.filter((m) => typeof m === "string" && m))].sort((a, b) => a.localeCompare(b));
 }
 
+const KEPT_INLINE = new Set(["text", "hardBreak"]);
+const MARKER = /⟦(\d+)⟧/;
+
+/**
+ * The text blocks of a page (code blocks left out), each as Markdown, the other things in its line (equations,
+ * mentions…) written ⟦n⟧ so that they come back untouched. Only the blocks' text is translated: their kind, the
+ * tables, columns, callouts and equations around them stay as they are.
+ */
+export function segmentsOf(blocks, toMarkdown) {
+  const out = [];
+  const walk = (node) => {
+    if (!node || typeof node !== "object" || node.type === "codeBlock") return;
+    const kids = Array.isArray(node.content) ? node.content : [];
+    if (kids.some((c) => c?.type === "text")) {
+      const keep = [];
+      const content = kids.map((c) => (KEPT_INLINE.has(c?.type) ? c : (keep.push(c), { type: "text", text: `⟦${keep.length}⟧` })));
+      const md = toMarkdown([{ type: "paragraph", content }]).trim();
+      if (/\p{L}/u.test(md.replace(/⟦\d+⟧/g, ""))) out.push({ node, md, keep });
+      return;
+    }
+    kids.forEach(walk);
+  };
+  blocks.forEach(walk);
+  return out;
+}
+
+/** The segments of a model's answer, by id. */
+export function segmentsFrom(text) {
+  const out = new Map();
+  for (const m of text.matchAll(/<s id="?(\d+)"?>([\s\S]*?)<\/s>/gi)) out.set(Number(m[1]), m[2].trim());
+  return out;
+}
+
+/** Puts a segment's translation (Markdown) in its block, the things written ⟦n⟧ back in their place. */
+export function putBack(seg, md, markdown) {
+  const inline = [];
+  const collect = (nodes) => {
+    for (const n of nodes ?? []) {
+      if (n.type === "text" || n.type === "hardBreak" || n.type === "mathInline") inline.push(n);
+      else collect(n.content);
+    }
+  };
+  collect(markdown(md));
+  const used = new Set();
+  const content = inline.flatMap((n) => {
+    if (n.type !== "text" || !MARKER.test(n.text)) return [n];
+    return n.text.split(/(⟦\d+⟧)/).flatMap((part) => {
+      const kept = MARKER.exec(part);
+      if (kept) {
+        const node = seg.keep[Number(kept[1]) - 1];
+        if (!node || used.has(node)) return [];
+        used.add(node);
+        return [node];
+      }
+      return part ? [{ ...n, text: part }] : [];
+    });
+  });
+  // Something the model left out is kept, at the end, rather than lost.
+  for (const node of seg.keep) if (!used.has(node)) content.push(node);
+  if (content.length) seg.node.content = content;
+}
+
 /** Longest piece of a page translated at once (characters of Markdown): the answer of each must fit in MAX_TOKENS. */
-const TRANSLATE_PIECE = 6000;
+const TRANSLATE_PIECE = 3000;
 
 export function activate(nootion) {
   const s = nootion.settings;
@@ -403,7 +473,7 @@ export function activate(nootion) {
     return { pages };
   });
 
-  // The whole page translated, piece by piece (each answer must fit), streamed as one text.
+  // The whole page translated, a few blocks at a time, as page blocks: each line of the answer is the page so far (JSON).
   nootion.route("POST", "/translate-page", async ({ user, body }) => {
     if (!allowed(user)) throw fail(403, "forbidden", "guests");
     const b = body && typeof body === "object" ? body : {};
@@ -412,40 +482,72 @@ export function activate(nootion) {
     const language = typeof b.language === "string" ? b.language.trim().slice(0, 60) : "";
     if (!language) throw fail(400, "no_language", "noLanguage");
     const from = typeof b.from === "string" ? b.from.trim().slice(0, 60) : "";
-    const blocks = Array.isArray(b.content) ? b.content.filter((n) => n && typeof n === "object") : [];
-    const pieces = chunks(blocks, nootion.toMarkdown, TRANSLATE_PIECE)
-      .map((c) => nootion.toMarkdown(c).trim())
-      .filter(Boolean);
-    if (!pieces.length) throw fail(400, "empty", "empty");
-    const total = pieces.reduce((n, p) => n + p.length, 0);
+    // A copy, changed as the translations come.
+    const blocks = JSON.parse(JSON.stringify(Array.isArray(b.content) ? b.content.filter((n) => n && typeof n === "object") : []));
+    const title = typeof b.title === "string" ? b.title.trim().slice(0, 300) : "";
+    const segments = [...(title ? [{ md: title, title: true }] : []), ...segmentsOf(blocks, nootion.toMarkdown)];
+    if (!segments.length) throw fail(400, "empty", "empty");
+    const total = segments.reduce((n, x) => n + x.md.length, 0);
     if (total > MAX_TEXT * 4) throw fail(400, "too_long", "pageTooLong", { max: (MAX_TEXT * 4).toLocaleString(nootion.locale()) });
     if (!configured) throw fail(409, "not_configured", "notConfigured");
     if (limit && used(user.id) >= limit) throw fail(429, "daily_limit", "limit", { n: limit });
+    const batches = chunks(segments, ([x]) => x.md, TRANSLATE_PIECE);
     const chosen = await pick(b.model);
     const late = lateTexts();
-    const ask = (piece) =>
-      send(SYSTEM, [{ role: "user", content: `<passage>\n${piece}\n</passage>\n\n${instructions("translate", { language, from })}` }], late, chosen);
+    const ask = (batch) => {
+      const passage = batch.map((x, i) => `<s id="${i + 1}">${x.md}</s>`).join("\n");
+      return send(
+        SYSTEM,
+        [{ role: "user", content: `<passage>\n${passage}\n</passage>\n\n${instructions("translatePage", { language, from })}` }],
+        late,
+        chosen,
+      );
+    };
     // The first piece is asked now, so that a refusal of the service is an error of the request.
-    const first = await ask(pieces[0]);
+    const first = await ask(batches[0]);
     count(user.id);
     async function* all() {
-      yield* first;
-      for (const piece of pieces.slice(1)) {
-        yield "\n\n";
-        let failed = false;
+      let translatedTitle = title;
+      for (let i = 0; i < batches.length; i++) {
+        let text = "";
         try {
-          for await (const part of await ask(piece)) {
-            yield part;
-            if (part.startsWith(ERROR_MARK)) failed = true;
+          for await (const part of i ? await ask(batches[i]) : first) {
+            if (part.startsWith(ERROR_MARK)) return yield part;
+            text += part;
           }
         } catch (e) {
-          yield ERROR_MARK + (e instanceof Error ? e.message : String(e));
-          return;
+          return yield ERROR_MARK + (e instanceof Error ? e.message : String(e));
         }
-        if (failed) return;
+        const got = segmentsFrom(text);
+        batches[i].forEach((x, j) => {
+          const md = got.get(j + 1);
+          if (!md) return;
+          if (x.title) translatedTitle = md.replace(/\s+/g, " ").slice(0, 300);
+          else putBack(x, md, nootion.markdown);
+        });
+        yield `${JSON.stringify({ done: i + 1, total: batches.length, title: translatedTitle, content: blocks })}\n`;
       }
     }
     return nootion.stream(all());
+  });
+
+  // A translation kept as a page under the page translated.
+  nootion.route("POST", "/translate-page/save", async ({ user, body }) => {
+    if (!allowed(user)) throw fail(403, "forbidden", "guests");
+    const b = body && typeof body === "object" ? body : {};
+    const pageId = typeof b.pageId === "string" ? b.pageId : "";
+    const content = Array.isArray(b.content) ? b.content.filter((n) => n && typeof n === "object") : [];
+    if (!pageId || !content.length) throw fail(400, "empty", "empty");
+    // As the user: their right to add a page there is checked.
+    const { page } = await nootion.request(user.id, "GET", `/pages/${encodeURIComponent(pageId)}`);
+    const title = typeof b.title === "string" ? b.title.trim().slice(0, 300) : "";
+    const made = await nootion.request(user.id, "POST", "/pages", {
+      workspaceId: page.workspaceId,
+      parentId: pageId,
+      title,
+      content: { type: "doc", content },
+    });
+    return { id: made.page.id };
   });
 
   // The answer as page blocks, when it is accepted.

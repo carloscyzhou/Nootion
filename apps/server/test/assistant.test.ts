@@ -331,23 +331,42 @@ describe("AI assistant plugin", () => {
     expect((await alice.post(`${A}/models`, { values: {} })).statusCode).toBe(403);
   });
 
-  it("translates a whole page, piece by piece", async () => {
-    let n = 0;
-    reply = (_req, res) => {
+  it("translates a whole page's text, its blocks and equations kept", async () => {
+    // The model answers each segment in capitals, its markers kept.
+    reply = (_req, res, body) => {
+      const passage = String(body.messages.at(-1).content);
+      const out = [...passage.matchAll(/<s id="(\d+)">([\s\S]*?)<\/s>/g)].map((m) => `<s id="${m[1]}">${m[2]!.toUpperCase()}</s>`).join("\n");
       res.writeHead(200, { "content-type": "text/event-stream" });
-      for (const c of openAiChunks([`T${++n}`])) res.write(c);
+      for (const c of openAiChunks([out])) res.write(c);
       res.end();
     };
     await enable({ provider: "openai", address: base });
-    const para = (text: string) => ({ type: "paragraph", content: [{ type: "text", text }] });
-    const content = [para("a".repeat(4000)), para("b".repeat(4000)), para("c")];
-    const res = await boris.post(`${A}/translate-page`, { pageId: page, language: "English", content });
+    const content = [
+      { type: "heading", attrs: { level: 2 }, content: [{ type: "text", text: "Energy" }] },
+      { type: "paragraph", content: [{ type: "text", text: "it is " }, { type: "mathInline", attrs: { latex: "E=mc^2" } }, { type: "text", text: " here", marks: [{ type: "bold" }] }] },
+      { type: "codeBlock", content: [{ type: "text", text: "const x = 1;" }] },
+      { type: "table", content: [{ type: "tableRow", content: [{ type: "tableCell", content: [{ type: "paragraph", content: [{ type: "text", text: "cell" }] }] }] }] },
+    ];
+    const res = await boris.post(`${A}/translate-page`, { pageId: page, language: "English", title: "Notes", content });
     expect(res.statusCode, res.body).toBe(200);
-    expect(res.body).toBe("T1\n\nT2");
-    expect(received).toHaveLength(2);
-    expect(received[1]!.body.messages[1].content).toContain("c\n</passage>");
+    const last = JSON.parse(res.body.trim().split("\n").at(-1)!);
+    expect(last.title).toBe("NOTES");
+    expect(last.content[0]).toEqual({ type: "heading", attrs: { level: 2 }, content: [{ type: "text", text: "ENERGY" }] });
+    expect(last.content[1].content).toEqual([
+      { type: "text", text: "IT IS " },
+      { type: "mathInline", attrs: { latex: "E=mc^2" } },
+      { type: "text", text: " " },
+      { type: "text", text: "HERE", marks: [{ type: "bold" }] },
+    ]);
+    expect(last.content[2]).toEqual(content[2]);
+    expect(last.content[3].content[0].content[0].content[0].content).toEqual([{ type: "text", text: "CELL" }]);
     expect((await boris.post(`${A}/translate-page`, { pageId: page, content })).statusCode).toBe(400);
     expect((await boris.get(`${A}/info`)).json().used).toBe(1);
+
+    const saved = await boris.post(`${A}/translate-page/save`, { pageId: page, title: last.title, content: last.content });
+    expect(saved.statusCode, saved.body).toBe(200);
+    const child = (await boris.get(`/api/pages/${saved.json().id}`)).json().page;
+    expect(child).toMatchObject({ title: "NOTES", parentId: page });
   });
 
   it("groups blocks into pieces", () => {

@@ -1908,8 +1908,6 @@ export const de: Catalogue = {
   "sidebar.open": "Menü öffnen",
   "sidebar.resize": "Größe der Seitenleiste ändern",
   "panel.resize": "Größe des Bereichs ändern",
-  "pageView.showOriginal": "Original anzeigen",
-  "pageView.showView": "Übersetzung anzeigen",
   "sidebar.shared": "Mit mir geteilt",
   "sort.add": "Sortierung hinzufügen",
   "sort.asc": "Aufsteigend",

@@ -1902,8 +1902,6 @@ export const es: Catalogue = {
   "sidebar.open": "Abrir el menú",
   "sidebar.resize": "Redimensionar la barra lateral",
   "panel.resize": "Cambiar el tamaño del panel",
-  "pageView.showOriginal": "Mostrar original",
-  "pageView.showView": "Mostrar traducción",
   "sidebar.shared": "Compartido conmigo",
   "sort.add": "Añadir una ordenación",
   "sort.asc": "Ascendente",

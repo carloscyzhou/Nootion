@@ -121,7 +121,7 @@ What `activate` receives:
 | `net.isPrivateAddress(ip)` | whether an IP address is local (loopback, private ranges, link-local, IPv4 inside IPv6…) |
 | `binary(data, contentType)` | return it from a route to send a file instead of JSON. PNG, JPEG, GIF, WebP and AVIF images are shown in the browser; anything else is downloaded. |
 | `stream(data, contentType)` | return it from a route to send text as it is written (a model's answer): `data` is a stream or an async generator of strings, `contentType` is `text/plain; charset=utf-8` by default. Each chunk reaches the browser at once; when the browser goes away, the stream is destroyed (a generator's `finally` runs). Read it in the browser with `nootion.fetch`. |
-| `markdown(text)` | page blocks, as the editor keeps them, from Markdown (headings, lists, to-dos, quotes, code, tables, links): to put text written elsewhere in a page. |
+| `markdown(text)` | page blocks, as the editor keeps them, from Markdown (headings, lists, to-dos, quotes, code, tables, links, equations, callouts `> [!note]`, toggles, highlights): to put text written elsewhere in a page. |
 | `toMarkdown(blocks)` | the opposite: Markdown of page blocks (a selection's `content`, a page's `content()`), to send them elsewhere with their formatting. |
 
 A plugin must never send a user data they couldn't see themselves.
@@ -278,8 +278,10 @@ With `ownHeader: true` the panel draws its own top bar (Nootion's, with the labe
 `nootion.openPagePanel({ action, data, quote })` opens the plugin's panel with `ctx.request` set to `{ action, data,
 n }`; with `quote: true` (from a selection menu entry) the selected passage is `ctx.request.quote`, `ctx.quote()` reads
 it as it is now, and `ctx.insertAt(content, "replace" | "below" | "cursor" | "end")` puts content in its place, below
-it, below the cursor or at the end of the page. A menu entry with `view: true` draws `renderView(ctx)` in place of the
-page's content, under a bar to show the page again or close the view.
+it, below the cursor or at the end of the page. A menu entry with `view: true` draws `renderView(ctx)` above the
+page's content, which `ctx.showPage(false)` hides (and `ctx.showPage(true)` shows again); `ctx.close()` ends the view.
+`ctx.reveal(pageId, text)` opens a page and selects the passage starting with `text`. The panel stays open from page
+to page.
 
 To read a route that returns `nootion.stream(…)` as it arrives, `nootion.fetch(path, { method, body, signal })` gives
 the `Response` (it throws, like `nootion.api`, when the route answers with an error); pass an `AbortController`'s

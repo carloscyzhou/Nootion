@@ -1892,8 +1892,6 @@ export const fr: Messages = {
   "sidebar.open": "Ouvrir le menu",
   "sidebar.resize": "Redimensionner la barre latérale",
   "panel.resize": "Redimensionner le panneau",
-  "pageView.showOriginal": "Afficher l'original",
-  "pageView.showView": "Afficher la traduction",
   "sidebar.shared": "Partagé avec moi",
   "sort.add": "Ajouter un tri",
   "sort.asc": "Croissant",

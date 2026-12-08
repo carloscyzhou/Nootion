@@ -174,7 +174,8 @@ export const pages = sqliteTable(
     icon: text("icon"),
     // Databases only: a few lines shown under the title (a database page has rows, not free text).
     description: text("description").notNull().default(""),
-    fullWidth: integer("full_width", { mode: "boolean" }).notNull().default(false),
+    // New pages are full width (the column's own default stays, for the pages made before).
+    fullWidth: integer("full_width", { mode: "boolean" }).notNull().default(false).$defaultFn(() => true),
     /** Banner at the top of the page: an attachment, an image link or a built-in gradient (see coverSchema). */
     cover: text("cover"),
     /** Vertical position of the cover image, from 0 (top) to 100 (bottom). */

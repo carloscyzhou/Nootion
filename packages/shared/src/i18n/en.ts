@@ -1883,8 +1883,6 @@ export const en = {
   "sidebar.open": "Open the menu",
   "sidebar.resize": "Resize the sidebar",
   "panel.resize": "Resize the panel",
-  "pageView.showOriginal": "Show original",
-  "pageView.showView": "Show translation",
   "sidebar.shared": "Shared with me",
   "sort.add": "Add a sort",
   "sort.asc": "Ascending",

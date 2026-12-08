@@ -358,7 +358,8 @@ export class PluginManager {
       redirect: (url) => new PluginRedirect(url),
       stream: (data, contentType = "text/plain; charset=utf-8") =>
         new PluginStream(data instanceof Readable ? data : Readable.from(data, { objectMode: false }), contentType),
-      markdown: (text) => parseMarkdown(String(text ?? "")).content ?? [],
+      // All that the page has: callouts, toggles, highlights… (as Nootion writes them).
+      markdown: (text) => parseMarkdown(String(text ?? ""), {}).content ?? [],
       toMarkdown: (content) => toMarkdown({ type: "doc", content: Array.isArray(content) ? content : [] }, { file: () => null, page: () => null }),
       appUrl: this.opts.appUrl,
       net: { request: outboundRequest, isPrivateAddress },

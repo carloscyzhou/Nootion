@@ -7,9 +7,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Added
 
+- New pages are full width.
+- AI assistant: the chat follows the person from page to page (an answer goes on being written meanwhile); a question
+  links to the page it was about, and its quote to the passage. Deleting the conversation open closes it.
+- AI assistant: answers are in the person's own language unless another is chosen, and may hold all that a page
+  holds (tables, to-dos, callouts…).
+- AI assistant: "Translate this page" chooses its languages in a card under the "…" menu; only the text of the blocks is
+  translated, so the page's layout and equations stay as they are; the translation can be kept as a subpage.
+
 - AI assistant: "Translate this page" (page's "…" menu) shows the translation in place of the page, as a browser does,
   with a bar to see the original again; its picker detects the page's language and searches the target one. The chat
-  no longer translates pages.
+  no longer translates pages, and no longer says where the page is sent.
 - AI assistant: the chat's answers are drawn as the page draws them (code, equations, tables), and are inserted in place
   of the quote, below it, below the cursor or at the end of the page; a language can be chosen for the answers.
 - AI assistant: the selection's AI menu asks in the chat beside the page, the selected passage quoted.
