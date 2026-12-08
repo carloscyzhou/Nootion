@@ -29,9 +29,11 @@ import {
   Waypoints,
   RefreshCw,
   FileUp,
+  SquareKanban,
 } from "lucide-react";
 import { createPortal } from "react-dom";
 import { FileImportDialog } from "./FileImport";
+import { SpaceBoards, useNewBoard } from "../boards/Boards";
 import {
   disablePush,
   useReminderNotifications,
@@ -354,6 +356,7 @@ function WorkspaceSection({ workspace }: { workspace: WorkspaceSummary }) {
   const [dropping, setDropping] = useState(false);
   const [pending, setPending] = useState<PendingSpaceMove | null>(null);
   const [importing, setImporting] = useState(false);
+  const newBoard = useNewBoard();
 
   async function onDrop(e: React.DragEvent) {
     e.preventDefault();
@@ -426,6 +429,11 @@ function WorkspaceSection({ workspace }: { workspace: WorkspaceSummary }) {
           </button>
         )}
         {canEdit && (
+          <button onClick={() => void newBoard(workspace.id).catch((err: Error) => alert(err.message))} className={iconBtn} title={t("boards.new")} aria-label={t("boards.new")} data-new-board>
+            <SquareKanban size={13} />
+          </button>
+        )}
+        {canEdit && (
           <button onClick={addPage} className={iconBtn} title={t("page.new")}>
             <Plus size={14} />
           </button>
@@ -434,6 +442,7 @@ function WorkspaceSection({ workspace }: { workspace: WorkspaceSummary }) {
       </div>
       {pending && <PendingSpaceMoveDialog move={pending} onClose={() => setPending(null)} />}
       {importing && createPortal(<FileImportDialog workspaceId={workspace.id} onClose={() => setImporting(false)} />, document.body)}
+      <SpaceBoards workspaceId={workspace.id} />
       {pages.data && (
         <PageTree
           nodes={buildTree(pages.data)}

@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import { blob, index, type AnySQLiteColumn, integer, primaryKey, sqliteTable, sqliteView, text, uniqueIndex } from "drizzle-orm/sqlite-core";
-import type { CoverCredit } from "@nootion/shared";
+import type { BoardStage, CoverCredit } from "@nootion/shared";
 
 const createdAt = () =>
   integer("created_at", { mode: "timestamp_ms" })
@@ -1023,4 +1023,47 @@ export const auditEvents = sqliteTable(
     index("audit_events_actor_idx").on(t.actorId, t.createdAt),
     index("audit_events_action_idx").on(t.action, t.createdAt),
   ],
+);
+
+/** Progress boards of a space (personal or shared): named stages, each in a category (to do, in progress, done). */
+export const boards = sqliteTable(
+  "boards",
+  {
+    id: text("id").primaryKey(),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    title: text("title").notNull().default(""),
+    stages: text("stages", { mode: "json" }).$type<BoardStage[]>().notNull(),
+    position: integer("position").notNull().default(0),
+    createdBy: text("created_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: createdAt(),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(unixepoch('subsec') * 1000)`),
+  },
+  (t) => [index("boards_workspace_idx").on(t.workspaceId)],
+);
+
+/** The cards of a board: in a stage, with the people of the space they are for, a due date and notes. */
+export const boardCards = sqliteTable(
+  "board_cards",
+  {
+    id: text("id").primaryKey(),
+    boardId: text("board_id")
+      .notNull()
+      .references(() => boards.id, { onDelete: "cascade" }),
+    stageId: text("stage_id").notNull(),
+    title: text("title").notNull(),
+    notes: text("notes").notNull().default(""),
+    assignees: text("assignees", { mode: "json" }).$type<string[]>().notNull().default(sql`'[]'`),
+    due: text("due"),
+    position: integer("position").notNull().default(0),
+    createdBy: text("created_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: createdAt(),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(unixepoch('subsec') * 1000)`),
+  },
+  (t) => [index("board_cards_board_idx").on(t.boardId)],
 );

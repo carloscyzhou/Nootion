@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { MyBoard } from "../boards/Boards";
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -275,6 +276,7 @@ function PageView({ page }: { page: PageDetail }) {
           <>
             <h1 className="text-3xl font-bold sm:text-4xl">{greeting(user?.name ?? "")}</h1>
             <p className="mt-2 text-sm text-neutral-500">{t("home.hint")}</p>
+            <MyBoard />
           </>
         ) : viewTitle !== null ? (
           // A plugin's view of the page (its translation) shows its own title here.

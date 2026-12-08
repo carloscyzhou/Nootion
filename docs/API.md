@@ -229,6 +229,24 @@ The body: `{ "frequency": "daily" | "weekly" | "monthly", "interval": 1, "weekda
 A page template needs `parentId`, the page the new pages go in; a row template can give `dateProperty`, a date
 column that gets the day of each run.
 
+## Progress boards
+
+A space has boards of cards moving through stages; each stage counts as not started, in progress or done (`category`:
+`todo`, `doing`, `done`). Members of the space read them; its owners and editors change them. Cards can be assigned
+to people of the space.
+
+| Request | What it does |
+| --- | --- |
+| `GET /api/boards` | The boards of your spaces (`?workspaceId=` for one space). |
+| `POST /api/boards` | Creates one: `{ "workspaceId", "title"? }`, with the stages To do, In progress and Done. |
+| `GET /api/boards/:id` | The board: `stages`, `cards`, the `people` cards can be assigned to, and `canEdit`. |
+| `PATCH /api/boards/:id` | Renames it or sets its stages: `{ "title"?, "stages"?: [{ "id", "name", "category" }] }`. A stage with cards can't be left out (409). |
+| `DELETE /api/boards/:id` | Deletes it, with its cards. |
+| `POST /api/boards/:id/cards` | Adds a card: `{ "stageId", "title", "assignees"?: [userId], "due"?: "2026-12-31" }`. |
+| `PATCH /api/boards/:id/cards/:cardId` | Changes it: `{ "stageId"?, "title"?, "notes"?, "assignees"?, "due"?, "before"? }`; `before` is the card of its stage it goes before (null: at the end). |
+| `DELETE /api/boards/:id/cards/:cardId` | Deletes it. |
+| `GET /api/boards/mine` | Your cards on every board of your spaces (assigned to you, or added by you for nobody), with their board, space and stage. |
+
 ## Comments
 
 Threads of comments on a page (not on databases), about a passage or the whole page. A comment's `body` is plain
