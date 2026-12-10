@@ -54,5 +54,23 @@ export type EmailKind = (typeof EMAIL_KINDS)[number];
 export type EmailPrefs = Record<EmailKind, boolean>;
 export const emailPrefsInput = z.object(Object.fromEntries(EMAIL_KINDS.map((k) => [k, z.boolean()])) as Record<EmailKind, z.ZodBoolean>).partial();
 
+/** The daily digest e-mail (upcoming events, dated to-dos, the day's changes): its hour in the person's time zone. */
+export interface DigestSetting {
+  hour: number;
+  tz: string;
+}
+const timeZone = z
+  .string()
+  .max(100)
+  .refine((tz) => {
+    try {
+      new Intl.DateTimeFormat("en", { timeZone: tz });
+      return true;
+    } catch {
+      return false;
+    }
+  });
+export const digestInput = z.object({ digest: z.object({ hour: z.number().int().min(0).max(23), tz: timeZone }).nullable() });
+
 export const forgotPasswordInput = z.object({ email: z.string().trim().email().max(320) });
 export const resetPasswordInput = z.object({ token: z.string().min(10).max(200), password: passwordSchema });

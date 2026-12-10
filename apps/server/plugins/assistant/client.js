@@ -66,6 +66,12 @@ const TEXTS = {
     noPages: "No page found.",
     typeToSearch: "Type a page's name.",
     s6: "Analyse this page in depth",
+    s7: "Improve the layout of this page",
+    editingPage: "Editing the page…",
+    pageEdited: "Page edited",
+    undoEdit: "Undo",
+    editUndone: "Edit undone",
+    editCut: "The new page was not finished: nothing was changed.",
     askAi: "Ask AI anything…",
     translateBtn: "Translate this page",
     sendBtn: "Send",
@@ -157,6 +163,12 @@ createSubpage: "Save as subpage",
     noPages: "Aucune page trouvée.",
     typeToSearch: "Tapez le nom d'une page.",
     s6: "Analyser cette page en profondeur",
+    s7: "Améliorer la mise en page de cette page",
+    editingPage: "Modification de la page…",
+    pageEdited: "Page modifiée",
+    undoEdit: "Annuler",
+    editUndone: "Modification annulée",
+    editCut: "La nouvelle page n'a pas été finie : rien n'a été changé.",
     askAi: "Demandez ce que vous voulez à l'IA…",
     translateBtn: "Traduire cette page",
     sendBtn: "Envoyer",
@@ -248,6 +260,12 @@ createSubpage: "Enregistrer en sous-page",
     noPages: "Keine Seite gefunden.",
     typeToSearch: "Namen einer Seite eingeben.",
     s6: "Diese Seite gründlich analysieren",
+    s7: "Das Layout dieser Seite verbessern",
+    editingPage: "Seite wird bearbeitet…",
+    pageEdited: "Seite bearbeitet",
+    undoEdit: "Rückgängig",
+    editUndone: "Änderung rückgängig gemacht",
+    editCut: "Die neue Seite wurde nicht fertig: Es wurde nichts geändert.",
     askAi: "Frag die KI…",
     translateBtn: "Diese Seite übersetzen",
     sendBtn: "Senden",
@@ -339,6 +357,12 @@ createSubpage: "Als Unterseite speichern",
     noPages: "No se encontró ninguna página.",
     typeToSearch: "Escribe el nombre de una página.",
     s6: "Analizar esta página a fondo",
+    s7: "Mejorar el diseño de esta página",
+    editingPage: "Editando la página…",
+    pageEdited: "Página editada",
+    undoEdit: "Deshacer",
+    editUndone: "Cambio deshecho",
+    editCut: "La nueva página no se terminó: no se cambió nada.",
     askAi: "Pregunta lo que quieras a la IA…",
     translateBtn: "Traducir esta página",
     sendBtn: "Enviar",
@@ -430,6 +454,12 @@ createSubpage: "Guardar como subpágina",
     noPages: "Nessuna pagina trovata.",
     typeToSearch: "Scrivi il nome di una pagina.",
     s6: "Analizza questa pagina a fondo",
+    s7: "Migliorare l'impaginazione di questa pagina",
+    editingPage: "Modifica della pagina…",
+    pageEdited: "Pagina modificata",
+    undoEdit: "Annulla",
+    editUndone: "Modifica annullata",
+    editCut: "La nuova pagina non è stata finita: non è stato cambiato nulla.",
     askAi: "Chiedi qualsiasi cosa all'IA…",
     translateBtn: "Traduci questa pagina",
     sendBtn: "Invia",
@@ -1222,6 +1252,19 @@ export async function activate(nootion) {
   // The conversation open, kept while the app is open: it follows the person from page to page, and its answer goes
   // on being written meanwhile.
   const blankChat = () => ({ id: newId(), title: "", pageTitle: "", messages: [] });
+  /** The new page in an answer, between <page-edit> tags (still being written, or whole), and what is said around it. */
+  const pageEditOf = (answer) => {
+    const m = /<page-edit>\n?([\s\S]*?)(?:<\/page-edit>|$)/.exec(answer ?? "");
+    return m ? { page: m[1], said: answer.replace(m[0], "").trim(), whole: m[0].includes("</page-edit>") } : null;
+  };
+  /** The page as it was before an edit of the chat, by message, to undo it (while the app is open). */
+  const undos = new Map();
+  const patchMessage = (chatId, index, patch) => {
+    if (live.chat.id !== chatId) return;
+    const messages = live.chat.messages.slice();
+    messages[index] = { ...messages[index], ...patch };
+    setLive({ chat: { ...live.chat, messages } });
+  };
   const live = { chat: blankChat(), running: false, controller: null };
   const watchers = new Set();
   const setLive = (patch) => {
@@ -1304,6 +1347,8 @@ export async function activate(nootion) {
       const history = [...messages.filter((m) => !m.error), { role: "user", content: sent ?? q }];
       setDraft("");
       if (box.current) box.current.style.height = "auto";
+      const before = ctx.content();
+      const chatId = live.chat.id;
       await answerInto(
         q,
         { page: { id: ctx.pageId, title: ctx.title() }, ...(quote ? { quote } : {}) },
@@ -1311,7 +1356,7 @@ export async function activate(nootion) {
           pageId: ctx.pageId,
           title: ctx.title(),
           text: pageText().slice(0, MAX_PAGE),
-          content: ctx.content(),
+          content: before,
           selection: quote,
           refs: refs.map((r) => r.id),
           model: chosenModel(),
@@ -1319,6 +1364,21 @@ export async function activate(nootion) {
           messages: history.map(({ role, content }) => ({ role, content })),
         },
       );
+      // The answer rewrote the page: it is put in place of the page, which can be had back.
+      const index = live.chat.messages.length - 1;
+      const answer = live.chat.id === chatId ? live.chat.messages[index] : null;
+      const edit = answer && !answer.error && !answer.stopped && pageEditOf(answer.content);
+      if (!edit || !ctx.canEdit) return;
+      const said = edit.said || T.pageEdited;
+      if (!edit.whole) return patchMessage(chatId, index, { content: said, error: T.editCut });
+      try {
+        const { content } = await nootion.api("/edit-page", { method: "POST", body: { pageId: ctx.pageId, content: before, text: edit.page } });
+        ctx.replaceAll(content);
+        undos.set(`${chatId}:${index}`, { pageId: ctx.pageId, content: before });
+        patchMessage(chatId, index, { content: said, edited: true });
+      } catch (e) {
+        patchMessage(chatId, index, { content: said, error: e instanceof Error ? e.message : String(e) });
+      }
     };
     // An entry of the selection's AI menu: the passage becomes the quote, and its action is asked at once.
     React.useEffect(() => {
@@ -1367,6 +1427,7 @@ export async function activate(nootion) {
       { icon: "◎", label: T.s6, run: () => ask(T.s6) },
       { icon: "☑", label: T.s2, run: () => ask(T.s2) },
       { icon: "✎", label: T.s4, run: () => ask(T.s4) },
+      ...(ctx.canEdit ? [{ icon: "▦", label: T.s7, run: () => ask(T.s7) }] : []),
     ];
 
     const header = h(
@@ -1466,10 +1527,42 @@ export async function activate(nootion) {
             : h(
                 "div",
                 { key: i, className: "ai-msg-bot" },
-                h(Answer, { text: m.content, pending: !!m.pending }),
+                // While a new page is written, only what is said about it shows.
+                ...(() => {
+                  const edit = pageEditOf(m.content);
+                  if (!edit) return [h(Answer, { text: m.content, pending: !!m.pending })];
+                  return [
+                    edit.said && h(Answer, { text: edit.said, pending: false }),
+                    h("div", { className: "ai-state ai-editing", role: "status" }, h("span", { className: "ai-spinner", "aria-hidden": true }), T.editingPage),
+                  ];
+                })(),
+                m.edited &&
+                  h(
+                    "div",
+                    { className: "ai-msg-tools" },
+                    h("span", { className: "ai-state" }, m.undone ? T.editUndone : `✓ ${T.pageEdited}`),
+                    !m.undone &&
+                      undos.get(`${chat.id}:${i}`)?.pageId === ctx.pageId &&
+                      h(
+                        "button",
+                        {
+                          type: "button",
+                          className: "ai-btn",
+                          onClick: () => {
+                            const u = undos.get(`${chat.id}:${i}`);
+                            if (!u) return;
+                            ctx.replaceAll(u.content);
+                            undos.delete(`${chat.id}:${i}`);
+                            patchMessage(chat.id, i, { undone: true });
+                          },
+                        },
+                        T.undoEdit,
+                      ),
+                  ),
                 m.stopped && h("div", { className: "ai-state" }, T.stopped),
                 m.error && h("div", { className: "ai-error", role: "alert" }, m.error),
                 !m.pending &&
+                  !m.edited &&
                   m.content.trim() &&
                   h(
                     "div",

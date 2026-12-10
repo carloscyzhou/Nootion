@@ -7,6 +7,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Added
 
+- AI assistant: the chat can change the page itself, its layout included (headings, callouts, toggles, tables,
+  columns, block colors), when asked to ("Improve the layout of this page"…); **Undo** under the answer gives the page
+  back. Databases, files and other blocks it can't rewrite are kept as they are.
+- Daily digest e-mail (My account › E-mails, off unless turned on): at the hour chosen, in the person's time zone, the
+  events of the next 7 days (from their Home page's "Upcoming events" and their reminders), their dated to-dos and the
+  pages changed in the last day. Nothing is sent on a day with nothing to tell.
 - Desktop app: a menu bar icon shows what is coming up (events of the next days, dated to-dos, notifications) in a
   small window; its links open in the main window. The web app has the page it shows at `/widget`.
 - New pages, databases and rows are full width, as the person's own setting says (Account › Appearance, on unless

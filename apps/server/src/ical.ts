@@ -40,6 +40,11 @@ export function calendarEvents(db: Db, userId: string, pageId: string, blockId: 
   const page = db.select({ title: pages.title, content: pages.contentJson }).from(pages).where(eq(pages.id, pageId)).get();
   const sources = findCalendarBlock(page?.content as ProseMirrorNode | null, blockId);
   if (!page || !sources) return null;
+  return { title: page.title, events: sourceEvents(db, userId, sources, appUrl) };
+}
+
+/** Dated rows of these databases (those the user can read). */
+export function sourceEvents(db: Db, userId: string, sources: CalendarSource[], appUrl: string): CalendarEvent[] {
   const events: CalendarEvent[] = [];
   for (const source of sources) {
     const meta = getPageMeta(db, source.databaseId);
@@ -64,7 +69,7 @@ export function calendarEvents(db: Db, userId: string, pageId: string, blockId: 
       });
     }
   }
-  return { title: page.title, events };
+  return events;
 }
 
 const DAY = /^(\d{4})-(\d{2})-(\d{2})$/;

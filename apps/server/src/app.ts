@@ -48,6 +48,7 @@ import { createBackups, type Backups } from "./backups.js";
 import { backupRoutes } from "./routes/backups.js";
 import { mailRoutes, passwordResetRoutes } from "./routes/mail.js";
 import { createMailer, type Mailer, type MailSender } from "./mail.js";
+import { createDigests, type Digests } from "./digest.js";
 import { createSso, SCIM_PATH, type Sso } from "./sso.js";
 import { ssoAdminRoutes, ssoLoginRoutes } from "./routes/sso.js";
 import { scimRoutes } from "./routes/scim.js";
@@ -96,6 +97,7 @@ declare module "fastify" {
     recurrences: Recurrences;
     backups: Backups;
     mailer: Mailer;
+    digests: Digests;
     sso: Sso;
     updates: Updates;
     liveEvents: LiveEvents;
@@ -206,6 +208,9 @@ export async function buildApp(opts: {
   app.addHook("onReady", async () => updates.start());
   app.addHook("onClose", async () => updates.stop());
   app.addHook("onClose", async () => mailer.idle());
+  const digests = createDigests(opts.db, mailer, { appUrl: opts.config.appUrl, log: app.log });
+  app.decorate("digests", digests);
+  app.addHook("onClose", async () => digests.stop());
   const notifier = createNotifier(opts.db, {
     dataDir: opts.config.dataDir,
     appUrl: opts.config.appUrl,

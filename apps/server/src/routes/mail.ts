@@ -1,6 +1,6 @@
 import type { FastifyPluginAsync } from "fastify";
 import { and, eq, gt, isNull } from "drizzle-orm";
-import { emailPrefsInput, forgotPasswordInput, mailSettingsInput, resetPasswordInput, t, tIn, type Locale } from "@nootion/shared";
+import { digestInput, emailPrefsInput, forgotPasswordInput, mailSettingsInput, resetPasswordInput, t, tIn, type Locale } from "@nootion/shared";
 import { z } from "zod";
 import { hashPassword } from "../auth/password.js";
 import { deleteUserSessions } from "../auth/sessions.js";
@@ -8,6 +8,7 @@ import { hashToken, newToken } from "../auth/tokens.js";
 import { passwordResets, users } from "../db/schema.js";
 import { HttpError, parseBody, requireAdmin, requireUser } from "../http.js";
 import { passwordAllowed } from "./sso.js";
+import { localTime } from "../digest.js";
 import { audit, changedKeys, settingsTarget } from "../audit.js";
 
 const RESET_TTL_MS = 60 * 60 * 1000;
@@ -50,9 +51,25 @@ export const mailRoutes: FastifyPluginAsync = async (app) => {
     return { ok: true, to: to ?? admin.email };
   });
 
+  const digestOf = (userId: string) => {
+    const d = db.select({ d: users.digest }).from(users).where(eq(users.id, userId)).get()?.d;
+    return d ? { hour: d.hour, tz: d.tz } : null;
+  };
+  const emailSettings = (userId: string) => ({ enabled: mailer.enabled(), prefs: mailer.prefs(userId), digest: digestOf(userId) });
+
   app.get("/account/email", async (req) => {
     const user = requireUser(req);
-    return { enabled: mailer.enabled(), prefs: mailer.prefs(user.id) };
+    return emailSettings(user.id);
+  });
+
+  // The daily digest: turned on past today's hour, it starts tomorrow.
+  app.put("/account/digest", async (req) => {
+    const user = requireUser(req);
+    const { digest } = parseBody(digestInput, req.body);
+    const now = localTime(new Date(), digest?.tz ?? "UTC");
+    const value = digest ? { ...digest, ...(now.hour >= digest.hour ? { sentOn: now.day } : {}) } : null;
+    db.update(users).set({ digest: value }).where(eq(users.id, user.id)).run();
+    return emailSettings(user.id);
   });
 
   app.put("/account/email", async (req) => {
@@ -63,7 +80,7 @@ export const mailRoutes: FastifyPluginAsync = async (app) => {
       .set({ emailPrefs: { ...stored, ...input } })
       .where(eq(users.id, user.id))
       .run();
-    return { enabled: mailer.enabled(), prefs: mailer.prefs(user.id) };
+    return emailSettings(user.id);
   });
 };
 

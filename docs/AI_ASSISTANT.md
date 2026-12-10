@@ -70,6 +70,15 @@ the cursor was never put in it) and **Copy** copies it. The conversation stays w
 Lists, headings, bold and links of the answer become real blocks of the page. Ctrl+Z takes back an insertion. Other
 people editing the page at the same time see nothing until the answer is accepted.
 
+**Changing the page itself.** Those who may edit the page can ask the chat to change it ("make this shorter",
+"reorganise this into sections", "improve the layout", or the suggestion **Improve the layout of this page**). The
+model then rewrites the whole page: its text, and its layout too (headings, callouts, toggles, tables, dividers,
+columns, block colors). While it writes, the chat says **Editing the page…**; once done, the new page takes the place
+of the old one and the answer says what changed, with **Undo** to have the page back as it was (while the app stays
+open; the page history keeps it anyway). What Markdown can't carry (databases, files, images, mentions, equations…)
+is sent as a placeholder and put back unchanged where the model left it. A question or a summary never changes the
+page.
+
 ## What is sent, and where
 
 - Nothing leaves the server without a click on an entry of the menu (and, for a translation or a question, on

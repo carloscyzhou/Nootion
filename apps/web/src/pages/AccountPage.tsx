@@ -5,8 +5,10 @@ import { Monitor, Moon, Settings, Sun } from "lucide-react";
 import {
   AVATAR_MAX_BYTES,
   EMAIL_KINDS,
+  intlLocale,
   t,
   type EmailKind,
+  type DigestSetting,
   type EmailPrefs,
   type Locale,
   type PublicUser,
@@ -582,14 +584,22 @@ function ThemeSection() {
   );
 }
 
+type EmailSettings = { enabled: boolean; prefs: EmailPrefs; digest: DigestSetting | null };
+
 /** Which e-mails the user gets (once administrators set up e-mail). */
 function EmailPrefsSection() {
   const qc = useQueryClient();
-  const prefs = useQuery({ queryKey: ["email-prefs"], queryFn: () => api<{ enabled: boolean; prefs: EmailPrefs }>("/account/email") });
+  const prefs = useQuery({ queryKey: ["email-prefs"], queryFn: () => api<EmailSettings>("/account/email") });
   const toggle = async (kind: EmailKind, on: boolean) => {
-    const data = await api<{ enabled: boolean; prefs: EmailPrefs }>("/account/email", { method: "PUT", body: { [kind]: on } });
+    const data = await api<EmailSettings>("/account/email", { method: "PUT", body: { [kind]: on } });
     qc.setQueryData(["email-prefs"], data);
   };
+  const setDigest = async (hour: number | null) => {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const data = await api<EmailSettings>("/account/digest", { method: "PUT", body: { digest: hour === null ? null : { hour, tz } } });
+    qc.setQueryData(["email-prefs"], data);
+  };
+  const digest = prefs.data?.digest ?? null;
   if (!prefs.data) return null;
   return (
     <Section title={t("account.emails")} id="email">
@@ -609,6 +619,36 @@ function EmailPrefsSection() {
               {t(`account.email_${kind}`)}
             </label>
           ))}
+          <div className="mt-4 border-t border-neutral-200 pt-3 dark:border-neutral-800">
+            <label className="flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                className="h-4 w-4 accent-blue-600"
+                checked={!!digest}
+                onChange={(e) => void setDigest(e.target.checked ? 8 : null)}
+                data-digest-setting
+              />
+              {t("account.digest")}
+              {digest && (
+                <>
+                  <span className="ml-2 text-neutral-500">{t("account.digestAt")}</span>
+                  <select
+                    className="rounded border border-neutral-300 bg-transparent px-1 py-0.5 text-sm dark:border-neutral-700"
+                    value={digest.hour}
+                    onChange={(e) => void setDigest(Number(e.target.value))}
+                    aria-label={t("account.digestAt")}
+                  >
+                    {Array.from({ length: 24 }, (_, h) => (
+                      <option key={h} value={h}>
+                        {new Intl.DateTimeFormat(intlLocale(), { hour: "numeric", minute: "2-digit" }).format(new Date(2000, 0, 1, h))}
+                      </option>
+                    ))}
+                  </select>
+                </>
+              )}
+            </label>
+            <p className="mt-1 ml-6 text-xs text-neutral-500">{t("account.digestHelp")}</p>
+          </div>
         </div>
       )}
     </Section>
