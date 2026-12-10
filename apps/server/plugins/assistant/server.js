@@ -15,6 +15,8 @@ export const ACTIONS = ["summarize", "translate", "improve", "continue", "ask"];
 /** Longest passage sent (characters): about ten pages of text. */
 export const MAX_TEXT = 30_000;
 const MAX_TOKENS = 8000;
+/** How long the main service is left aside after it failed, before it is tried again. */
+export const RETRY_PRIMARY_MS = 2 * 60_000;
 /** When the answer may be the whole page rewritten. */
 const EDIT_TOKENS = 32000;
 
@@ -422,6 +424,22 @@ export function activate(nootion) {
   const base = custom || provider.url;
   const limit = Math.max(0, Math.floor(Number(s.dailyLimit) || 0));
   const allowGuests = s.allowGuests === true;
+  // A second service, used while the first one is down (see send).
+  const backup = (() => {
+    const id = PROVIDERS[s.backupProvider] ? s.backupProvider : null;
+    if (!id) return null;
+    const key = typeof s.backupApiKey === "string" ? s.backupApiKey.trim() : "";
+    const address =
+      typeof s.backupAddress === "string" && s.backupAddress.trim() && (id === "ollama" || id === "openai") ? s.backupAddress.trim().replace(/\/+$/, "") : "";
+    if (PROVIDERS[id].key && !key && !address) return null;
+    return {
+      providerId: id,
+      apiKey: key,
+      custom: address,
+      base: address || PROVIDERS[id].url,
+      model: (typeof s.backupModel === "string" && s.backupModel.trim()) || PROVIDERS[id].model,
+    };
+  })();
   const configured = provider.key ? !!apiKey || !!custom : true;
   let host = "";
   try {
@@ -750,7 +768,32 @@ export function activate(nootion) {
   });
 
   /** Starts the request; throws a readable error when the service refuses it, else returns the text as it comes. */
-  async function send(system, messages, late, model, maxTokens = MAX_TOKENS) {
+  /** Until when the first service is left aside for the backup, after it failed. */
+  let primaryDownUntil = 0;
+
+  /**
+   * Asks the service; when it can't be reached or fails (server error, too many requests), the backup service. The
+   * first one is tried again RETRY_PRIMARY_MS later, and kept as soon as it answers.
+   */
+  async function send(system, messages, late, chosen, maxTokens = MAX_TOKENS) {
+    const primary = { providerId, apiKey, custom, base, model: chosen };
+    if (!backup) return sendTo(primary, system, messages, late, maxTokens);
+    if (Date.now() >= primaryDownUntil) {
+      try {
+        const res = await sendTo(primary, system, messages, late, maxTokens);
+        if (primaryDownUntil) nootion.log.info("the AI service answers again: back to it");
+        primaryDownUntil = 0;
+        return res;
+      } catch (e) {
+        if (!e?.failover) throw e;
+        nootion.log.warn(`the AI service failed (${e.message}): using the backup service for now`);
+        primaryDownUntil = Date.now() + RETRY_PRIMARY_MS;
+      }
+    }
+    return sendTo(backup, system, messages, late, maxTokens);
+  }
+
+  async function sendTo({ providerId, apiKey, custom, base, model }, system, messages, late, maxTokens) {
     let url;
     const headers = { "content-type": "application/json", accept: "text/event-stream, application/x-ndjson, application/json" };
     let payload;
@@ -795,11 +838,13 @@ export function activate(nootion) {
         stream: true,
       });
     } catch (e) {
-      throw fail(502, "unreachable", "unreachable", { detail: e instanceof Error ? e.message : String(e) });
+      throw Object.assign(fail(502, "unreachable", "unreachable", { detail: e instanceof Error ? e.message : String(e) }), { failover: true });
     }
     if (!res.ok) {
       const raw = await readAll(res.stream, 64 * 1024);
-      throw fail(502, "provider_error", "refused", { detail: errorDetail(raw, res.status) });
+      // The service down or overwhelmed, not the request at fault: worth asking the backup.
+      const failover = res.status >= 500 || res.status === 429 || res.status === 408;
+      throw Object.assign(fail(502, "provider_error", "refused", { detail: errorDetail(raw, res.status) }), { failover });
     }
     return answer(res.stream, providerId === "anthropic" ? "anthropic" : providerId === "ollama" ? "ollama" : "openai", late);
   }

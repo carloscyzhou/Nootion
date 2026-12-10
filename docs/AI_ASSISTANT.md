@@ -22,6 +22,7 @@ In **Administration › Plugins › AI assistant**:
 | API key | The service's key, kept encrypted on the server (with `APP_SECRET`) and never shown again. Not needed for Ollama. |
 | Model | Empty for the default: `claude-opus-5-5` (Anthropic), `gpt-5-mini` (OpenAI), `mistral-small-latest` (Mistral), `llama3.2` (Ollama). Any model of the service can be typed. |
 | Address of the model | Ollama: its address, `http://localhost:11434` when empty (in Docker, the address of the machine running Ollama, e.g. `http://192.168.1.20:11434` or `http://host.docker.internal:11434`). OpenAI: the address of a compatible server (`http://192.168.1.20:1234/v1`), empty for OpenAI itself. |
+| Backup service (and its key, model, address) | Optional, "None" by default. When the service above can't be reached or fails (server error, too many requests), the request goes to this one instead; a request the service refused as wrong (a 400…) doesn't. The service above is left aside for 2 minutes, then tried again, and used again as soon as it answers. The server log says when it switches. |
 | Requests per person per day | 0 for no limit. The count starts again at midnight, server time, and survives a restart. |
 | Guests may use it too | Off by default: only members, not people invited from outside on a page. |
 

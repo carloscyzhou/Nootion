@@ -1,11 +1,11 @@
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { Readable } from "node:stream";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 // @ts-expect-error plain JavaScript plugin
-import { ERROR_MARK, chunks, events, instructions } from "../plugins/assistant/server.js";
+import { ERROR_MARK, RETRY_PRIMARY_MS, chunks, events, instructions } from "../plugins/assistant/server.js";
 
 let app: FastifyInstance;
 let boris: Client;
@@ -103,6 +103,47 @@ describe("AI assistant plugin", () => {
     expect(body.messages[1].content).toContain("<passage>\nUn long texte à résumer.\n</passage>");
     expect(body.messages[1].content).toContain("Summarise the passage");
     expect((await boris.get(`${A}/info`)).json().used).toBe(1);
+  });
+
+  it("turns to the backup service while the main one is down, and back once it answers", async () => {
+    let mainDown = true;
+    reply = (req, res) => {
+      if (req.url!.startsWith("/main/") && mainDown) return void res.writeHead(503).end("overloaded");
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      for (const c of openAiChunks([req.url!.startsWith("/main/") ? "main" : "backup"])) res.write(c);
+      res.end();
+    };
+    await enable({ provider: "openai", address: `${base}/main`, backupProvider: "openai", backupAddress: `${base}/spare`, backupModel: "spare-model" });
+    const ask = async () => (await boris.post(`${A}/run`, { action: "summarize", text: "Texte.", pageId: page })).body;
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      expect(await ask()).toBe("backup");
+      expect(received.map((r) => r.url)).toEqual(["/main/chat/completions", "/spare/chat/completions"]);
+      expect(received[1]!.body.model).toBe("spare-model");
+      // Meanwhile, straight to the backup.
+      expect(await ask()).toBe("backup");
+      expect(received).toHaveLength(3);
+      // Two minutes later the main service is tried again, and kept.
+      mainDown = false;
+      vi.setSystemTime(Date.now() + RETRY_PRIMARY_MS);
+      expect(await ask()).toBe("main");
+      expect(await ask()).toBe("main");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("doesn't turn to the backup for a request the service refused", async () => {
+    reply = (req, res) => {
+      if (req.url!.startsWith("/main/")) return void res.writeHead(400).end('{"error":{"message":"bad request"}}');
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      for (const c of openAiChunks(["backup"])) res.write(c);
+      res.end();
+    };
+    await enable({ provider: "openai", address: `${base}/main`, backupProvider: "openai", backupAddress: `${base}/spare` });
+    const res = await boris.post(`${A}/run`, { action: "summarize", text: "Texte.", pageId: page });
+    expect(res.body).toContain("bad request");
+    expect(received).toHaveLength(1);
   });
 
   it("asks a local Ollama model, line by line", async () => {

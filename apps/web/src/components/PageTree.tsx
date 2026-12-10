@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState, type DragEvent } from "react";
+import { createContext, useContext, useEffect, useRef, useState, type DragEvent, type MouseEvent } from "react";
 import { NavLink, useNavigate } from "react-router-dom";
 import { ChevronRight, Folder, FolderOpen, MoreHorizontal, Plus } from "lucide-react";
 import type { PageSummary } from "@nootion/shared";
@@ -32,12 +32,17 @@ const keepFolderOpen = (id: string, open: boolean) => {
   localStorage.setItem(FOLDER_OPEN, JSON.stringify(open ? [...ids, id] : ids));
 };
 
-/** Pages picked with Ctrl/Cmd or Shift and a click, to be dragged together. */
-const Selection = createContext<{ ids: Set<string>; toggle: (id: string) => void; clear: () => void }>({
-  ids: new Set(),
-  toggle: () => {},
-  clear: () => {},
-});
+/** Pages picked with Ctrl/Cmd (one by one) or Shift (a run) and a click, to be dragged together. */
+interface TreeSelection {
+  ids: Set<string>;
+  toggle: (id: string) => void;
+  /** From the page clicked last to this one, as the tree shows them. */
+  extend: (id: string, row: HTMLElement) => void;
+  /** A plain click: no selection, and this page is where a Shift click starts from. */
+  reset: (id: string) => void;
+  clear: () => void;
+}
+const Selection = createContext<TreeSelection>({ ids: new Set(), toggle: () => {}, extend: () => {}, reset: () => {}, clear: () => {} });
 /** A starred page dragged from the favorites. */
 export const FAVORITE_TYPE = "application/x-nootion-favorite";
 
@@ -54,13 +59,30 @@ interface TreeProps {
 
 export function PageTree(props: TreeProps) {
   const [ids, setIds] = useState<Set<string>>(new Set());
+  const anchor = useRef<string | null>(null);
   const clear = () => setIds((s) => (s.size ? new Set() : s));
-  const toggle = (id: string) =>
+  const toggle = (id: string) => {
+    anchor.current = id;
     setIds((s) => {
       const next = new Set(s);
       if (!next.delete(id)) next.add(id);
       return next;
     });
+  };
+  const reset = (id: string) => {
+    anchor.current = id;
+    clear();
+  };
+  const extend = (id: string, row: HTMLElement) => {
+    // The rows shown, in order: those of closed pages aren't in the page.
+    const shown = [...(row.closest("[data-page-tree]")?.querySelectorAll<HTMLElement>("[data-tree-page]") ?? [])].map((r) => r.dataset.treePage!);
+    // Nothing clicked yet: from the page open.
+    const open = row.closest("[data-page-tree]")?.querySelector('a[aria-current="page"]')?.closest<HTMLElement>("[data-tree-page]")?.dataset.treePage;
+    const from = shown.indexOf(anchor.current ?? open ?? "");
+    const to = shown.indexOf(id);
+    if (from < 0 || to < 0) return toggle(id);
+    setIds(new Set(shown.slice(Math.min(from, to), Math.max(from, to) + 1)));
+  };
   useEffect(() => {
     if (!ids.size) return;
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && clear();
@@ -69,8 +91,8 @@ export function PageTree(props: TreeProps) {
   }, [ids]);
   if (props.nodes.length === 0) return <p className="px-2 py-1 text-xs text-neutral-400">{t("tree.empty")}</p>;
   return (
-    <Selection.Provider value={{ ids, toggle, clear }}>
-      <ul>
+    <Selection.Provider value={{ ids, toggle, extend, reset, clear }}>
+      <ul data-page-tree>
         {props.nodes.map((n) => (
           <PageTreeItem key={n.page.id} node={n} depth={0} {...props} />
         ))}
@@ -182,13 +204,14 @@ function PageTreeItem({ node, depth, workspaceId, editable, all }: TreeProps & {
     await refresh();
   }
 
-  /** Ctrl/Cmd or Shift and a click: the page is added to (or taken from) the selection. A plain click ends it. */
-  function pick(e: React.MouseEvent): boolean {
-    if (!(e.metaKey || e.ctrlKey || e.shiftKey) || !editable) {
-      selection.clear();
+  /** Ctrl/Cmd and a click: the page joins (or leaves) the selection; Shift and a click: the run up to it. A plain click ends it. */
+  function pick(e: MouseEvent<HTMLElement>): boolean {
+    if (!editable || !(e.metaKey || e.ctrlKey || e.shiftKey)) {
+      selection.reset(page.id);
       return false;
     }
-    selection.toggle(page.id);
+    if (e.shiftKey) selection.extend(page.id, e.currentTarget);
+    else selection.toggle(page.id);
     return true;
   }
 
@@ -199,6 +222,11 @@ function PageTreeItem({ node, depth, workspaceId, editable, all }: TreeProps & {
     <li>
       <div
         className={`group flex items-center rounded-md pr-1 ${dropStyle}`}
+        data-tree-page={page.id}
+        // Shift and a click would also select the text of the rows in between.
+        onMouseDown={(e) => {
+          if (e.shiftKey) e.preventDefault();
+        }}
         style={{ paddingLeft: depth * 12 }}
         draggable={editable}
         onDragStart={(e) => {

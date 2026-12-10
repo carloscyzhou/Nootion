@@ -7,7 +7,7 @@
     "es": "Asistente de IA",
     "it": "Assistente IA"
   },
-  "version": "1.9.0",
+  "version": "1.10.0",
   "description": {
     "en": "Summarise, translate, improve or continue a passage, or ask a question about it, from the menu of a selection. With your own key (Anthropic, OpenAI, Mistral) or a model on your network (Ollama). A ✨ button at the bottom right of pages opens a chat about the page. Nothing is sent without a click, and the menu says where the text goes.",
     "fr": "Résumer, traduire, améliorer ou continuer un passage, ou poser une question à son sujet, depuis le menu d'une sélection. Avec votre propre clé (Anthropic, OpenAI, Mistral) ou un modèle de votre réseau (Ollama). Un bouton ✨ en bas à droite des pages ouvre un chat sur la page. Rien n'est envoyé sans un clic, et le menu dit où part le texte.",
@@ -114,6 +114,112 @@
         "de": "Ollama: seine Adresse (http://localhost:11434 wenn leer, oder http://nas.local:11434…). OpenAI: die Adresse eines kompatiblen Servers (LM Studio, vLLM… z. B. http://192.168.1.20:1234/v1), oder leer für OpenAI selbst. Nur diese Adresse darf in Ihrem lokalen Netzwerk liegen.",
         "es": "Ollama: su dirección (http://localhost:11434 si está vacío, o http://nas.local:11434…). OpenAI: la dirección de un servidor compatible (LM Studio, vLLM… p. ej. http://192.168.1.20:1234/v1), o vacío para el propio OpenAI. Solo esta dirección puede estar en su red local.",
         "it": "Ollama: il suo indirizzo (http://localhost:11434 se vuoto, o http://nas.local:11434…). OpenAI: l'indirizzo di un server compatibile (LM Studio, vLLM… es. http://192.168.1.20:1234/v1), o vuoto per OpenAI stesso. Solo questo indirizzo può trovarsi nella rete locale."
+      }
+    },
+    {
+      "key": "backupProvider",
+      "label": {
+        "en": "Backup service",
+        "fr": "Service de secours",
+        "de": "Ersatzdienst",
+        "es": "Servicio de respaldo",
+        "it": "Servizio di riserva"
+      },
+      "type": "select",
+      "default": "none",
+      "options": [
+        {
+          "value": "none",
+          "label": {
+            "en": "None",
+            "fr": "Aucun",
+            "de": "Keiner",
+            "es": "Ninguno",
+            "it": "Nessuno"
+          }
+        },
+        {
+          "value": "anthropic",
+          "label": "Anthropic (Claude)"
+        },
+        {
+          "value": "openai",
+          "label": {
+            "en": "OpenAI, or a compatible server",
+            "fr": "OpenAI, ou un serveur compatible",
+            "de": "OpenAI oder ein kompatibler Server",
+            "es": "OpenAI, o un servidor compatible",
+            "it": "OpenAI, o un server compatibile"
+          }
+        },
+        {
+          "value": "mistral",
+          "label": "Mistral AI"
+        },
+        {
+          "value": "ollama",
+          "label": {
+            "en": "Ollama (local model)",
+            "fr": "Ollama (modèle local)",
+            "de": "Ollama (lokales Modell)",
+            "es": "Ollama (modelo local)",
+            "it": "Ollama (modello locale)"
+          }
+        }
+      ],
+      "help": {
+        "en": "Used when the service above can't be reached or fails (server error, too many requests). The service above is tried again after 2 minutes, and used again as soon as it answers.",
+        "fr": "Utilisé quand le service ci-dessus est injoignable ou en panne (erreur du serveur, trop de demandes). Le service ci-dessus est réessayé au bout de 2 minutes, et repris dès qu'il répond.",
+        "de": "Wird verwendet, wenn der Dienst oben nicht erreichbar ist oder ausfällt (Serverfehler, zu viele Anfragen). Der Dienst oben wird nach 2 Minuten erneut versucht und wieder genutzt, sobald er antwortet.",
+        "es": "Se usa cuando el servicio de arriba no responde o falla (error del servidor, demasiadas solicitudes). El servicio de arriba se vuelve a probar a los 2 minutos y se retoma en cuanto responde.",
+        "it": "Usato quando il servizio sopra non è raggiungibile o non funziona (errore del server, troppe richieste). Il servizio sopra viene riprovato dopo 2 minuti e ripreso appena risponde."
+      }
+    },
+    {
+      "key": "backupApiKey",
+      "label": {
+        "en": "Backup service: API key",
+        "fr": "Service de secours : clé d'API",
+        "de": "Ersatzdienst: API-Schlüssel",
+        "es": "Servicio de respaldo: clave de API",
+        "it": "Servizio di riserva: chiave API"
+      },
+      "type": "password"
+    },
+    {
+      "key": "backupModel",
+      "label": {
+        "en": "Backup service: model",
+        "fr": "Service de secours : modèle",
+        "de": "Ersatzdienst: Modell",
+        "es": "Servicio de respaldo: modelo",
+        "it": "Servizio di riserva: modello"
+      },
+      "type": "text",
+      "help": {
+        "en": "Empty: the service's default model.",
+        "fr": "Vide : le modèle par défaut du service.",
+        "de": "Leer: das Standardmodell des Dienstes.",
+        "es": "Vacío: el modelo predeterminado del servicio.",
+        "it": "Vuoto: il modello predefinito del servizio."
+      }
+    },
+    {
+      "key": "backupAddress",
+      "label": {
+        "en": "Backup service: address",
+        "fr": "Service de secours : adresse",
+        "de": "Ersatzdienst: Adresse",
+        "es": "Servicio de respaldo: dirección",
+        "it": "Servizio di riserva: indirizzo"
+      },
+      "type": "text",
+      "help": {
+        "en": "As for the address above (Ollama, or a server compatible with OpenAI).",
+        "fr": "Comme pour l'adresse ci-dessus (Ollama, ou un serveur compatible avec OpenAI).",
+        "de": "Wie bei der Adresse oben (Ollama oder ein OpenAI-kompatibler Server).",
+        "es": "Como la dirección de arriba (Ollama, o un servidor compatible con OpenAI).",
+        "it": "Come per l'indirizzo sopra (Ollama, o un server compatibile con OpenAI)."
       }
     },
     {

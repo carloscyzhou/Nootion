@@ -400,6 +400,21 @@ function buildServer(call: Call, scope: TokenScope): McpServer {
     },
   );
 
+  /** A column, as create_database and add_database_column take it. */
+  const column = z.object({
+    name: z.string().min(1).max(100),
+    type: z.enum(["text", "number", "currency", "percent", "checkbox", "date", "select", "multi_select", "status", "person", "url", "email", "phone", "file"]),
+    options: z
+      .array(z.string().min(1).max(100))
+      .max(100)
+      .optional()
+      .describe("For select and multi_select: the option names. A status column starts with Not started, In progress and Done."),
+  });
+  const addColumn = async (databaseId: string, c: z.infer<typeof column>) => {
+    const options = c.type === "status" ? undefined : c.options?.map((name, i) => ({ id: randomUUID().slice(0, 8), name, color: OPTION_COLORS[(i + 1) % OPTION_COLORS.length] }));
+    await call("POST", `/databases/${databaseId}/properties`, { name: c.name, type: c.type, config: options ? { options } : {} });
+  };
+
   tool(
     "create_database",
     {
@@ -409,20 +424,7 @@ function buildServer(call: Call, scope: TokenScope): McpServer {
         spaceId: id("space"),
         parentId: z.string().nullable().optional().describe("The parent page's id; none for the root of the space."),
         title: z.string().max(500),
-        columns: z
-          .array(
-            z.object({
-              name: z.string().min(1).max(100),
-              type: z.enum(["text", "number", "currency", "percent", "checkbox", "date", "select", "multi_select", "status", "person", "url", "email", "phone", "file"]),
-              options: z
-                .array(z.string().min(1).max(100))
-                .max(100)
-                .optional()
-                .describe("For select and multi_select: the option names. A status column starts with Not started, In progress and Done."),
-            }),
-          )
-          .max(50)
-          .optional(),
+        columns: z.array(column).max(50).optional(),
       },
       annotations: write,
     },
@@ -430,12 +432,24 @@ function buildServer(call: Call, scope: TokenScope): McpServer {
       const { database } = await call<DatabaseAnswer>("POST", "/databases", { workspaceId: spaceId, parentId: parentId ?? null, title });
       // The columns a new database starts with, besides its title, give way to the ones asked for.
       if (cols?.length) for (const p of database.properties) if (p.type !== "title") await call("DELETE", `/databases/${database.id}/properties/${p.id}`);
-      for (const c of cols ?? []) {
-        const options = c.type === "status" ? undefined : c.options?.map((name, i) => ({ id: randomUUID().slice(0, 8), name, color: OPTION_COLORS[(i + 1) % OPTION_COLORS.length] }));
-        await call("POST", `/databases/${database.id}/properties`, { name: c.name, type: c.type, config: options ? { options } : {} });
-      }
+      for (const c of cols ?? []) await addColumn(database.id, c);
       const { database: done } = await call<DatabaseAnswer>("GET", `/databases/${database.id}`);
       return json({ id: done.id, columns: columns(done.properties) });
+    },
+  );
+
+  tool(
+    "add_database_column",
+    {
+      title: "Add a column to a database",
+      description: "Adds a column at the end of an existing database; its rows start empty in it.",
+      inputSchema: { databaseId: id("database"), ...column.shape },
+      annotations: write,
+    },
+    async ({ databaseId, ...c }) => {
+      await addColumn(databaseId, c);
+      const { database } = await call<DatabaseAnswer>("GET", `/databases/${databaseId}`);
+      return json({ id: database.id, columns: columns(database.properties) });
     },
   );
 

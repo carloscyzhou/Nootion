@@ -60,6 +60,7 @@ Agents that only know OAuth connect as Claude does above.
 | `append_to_page`, `replace_page_content` | Adds to a page, or rewrites it (the previous content stays in its history). |
 | `update_page`, `move_page`, `trash_page` | Renames, moves, or moves to the trash (from which you can restore it). |
 | `create_database` | A new database with the columns asked for. |
+| `add_database_column` | A new column at the end of an existing database (text, number, date, select…). |
 | `add_database_row`, `update_database_row` | Adds a row (with its page content), or changes cells. |
 
 With read-only access, an agent only gets the reading tools. It acts as you: it can't reach what you can't, and its

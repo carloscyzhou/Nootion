@@ -107,6 +107,13 @@ describe("MCP server", () => {
     expect(page.text).toContain('"Statut": "À faire"');
     expect(page.text).toContain("Réf. F-12");
     expect((await call(client, "get_database", { databaseId: db.id })).json()).toMatchObject({ rowCount: 2 });
+
+    // A column added later, then filled in an existing row.
+    const added = (await call(client, "add_database_column", { databaseId: db.id, name: "Priorité", type: "select", options: ["Haute", "Basse"] })).json();
+    expect(added.columns.map((c: { name: string }) => c.name)).toEqual(["Nom", "Statut", "Échéance", "Priorité"]);
+    await call(client, "update_database_row", { databaseId: db.id, rowId: row.id, values: { Priorité: "Haute" } });
+    const high = (await call(client, "query_database", { databaseId: db.id, filters: [{ column: "Priorité", operator: "is", value: "Haute" }] })).json();
+    expect(high.rows.map((r: { id: string }) => r.id)).toEqual([row.id]);
   });
 
   it("reports API errors to the agent", async () => {

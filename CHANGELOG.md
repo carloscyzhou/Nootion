@@ -7,6 +7,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Added
 
+- AI assistant: a backup service (Administration › Plugins › AI assistant), used while the main one can't be reached
+  or fails; the main one is tried again after 2 minutes and taken back as soon as it answers.
+- MCP: `add_database_column` adds a column to an existing database (before, columns could only be given when making
+  it).
+- Sidebar: Shift and a click selects every page from the one clicked last (or the one open) to this one; Ctrl/Cmd and
+  a click still adds or removes one.
 - Folders in the sidebar: the folder button of a space makes one (its name is typed at once); a click opens and
   closes it, and pages are dragged into it. A folder is a page underneath, so it moves, is shared and goes to the trash
   like one.
