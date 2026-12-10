@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { newPageWidth } from "../users.js";
 import type { FastifyPluginAsync } from "fastify";
 import {
 
@@ -82,6 +83,7 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
         title: input.title,
         icon: input.icon ?? null,
         position: nextPosition(db, input.workspaceId, input.parentId),
+        fullWidth: newPageWidth(db, user.id),
         createdBy: user.id,
       })
       .returning()

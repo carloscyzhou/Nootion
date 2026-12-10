@@ -23,6 +23,8 @@ export const users = sqliteTable(
     avatar: text("avatar"),
     // Interface language ("en", "fr"…).
     locale: text("locale").notNull().default("en"),
+    // Pages the user makes are full width (they can still narrow each one).
+    fullWidthPages: integer("full_width_pages", { mode: "boolean" }).notNull().default(true),
     // The user's home page (a page of their personal workspace), created on first visit.
     homePageId: text("home_page_id"),
     // The page quick notes land in (in their personal workspace), created on first capture.
@@ -174,8 +176,8 @@ export const pages = sqliteTable(
     icon: text("icon"),
     // Databases only: a few lines shown under the title (a database page has rows, not free text).
     description: text("description").notNull().default(""),
-    // New pages are full width (the column's own default stays, for the pages made before).
-    fullWidth: integer("full_width", { mode: "boolean" }).notNull().default(false).$defaultFn(() => true),
+    // New pages take their creator's setting (users.fullWidthPages): see newPageWidth().
+    fullWidth: integer("full_width", { mode: "boolean" }).notNull().default(false),
     /** Banner at the top of the page: an attachment, an image link or a built-in gradient (see coverSchema). */
     cover: text("cover"),
     /** Vertical position of the cover image, from 0 (top) to 100 (bottom). */

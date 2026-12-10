@@ -33,6 +33,8 @@ export const es: Catalogue = {
   "account.emptySpaceConfirm": "Escribe <b>{name}</b> para confirmar",
   "account.emptySpaceHelp":
     "Elimina definitivamente todas las páginas y bases de datos del espacio, papelera incluida. El espacio y sus miembros se quedan. Expórtalo antes si puedes necesitarlo.",
+  "account.fullWidthPages": "Páginas nuevas a ancho completo",
+  "account.fullWidthPagesHelp": "Las páginas que crees a partir de ahora ocupan todo el ancho de la ventana. Cada página se puede cambiar en su menú «…».",
   "account.import": "Importar",
   "account.importBackup":
     "<b>Un servidor Nootion completo</b>: la copia de seguridad del administrador se restaura copiándola en la carpeta de datos (consulta la guía de despliegue).",

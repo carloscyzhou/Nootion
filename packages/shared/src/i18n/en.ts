@@ -31,6 +31,8 @@ export const en = {
   "account.emptySpaceConfirm": "Type <b>{name}</b> to confirm",
   "account.emptySpaceHelp":
     "Deletes for good every page and database of the space, trash included. The space and its members stay. Export it first if you may need it.",
+  "account.fullWidthPages": "New pages are full width",
+  "account.fullWidthPagesHelp": "Pages you make from now on use the whole width of the window. Each page can still be changed in its “…” menu.",
   "account.import": "Import",
   "account.importBackup":
     "<b>A whole Nootion server</b>: the administrator's backup is restored by copying it into the data folder (see the deployment guide).",

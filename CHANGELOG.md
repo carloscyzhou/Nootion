@@ -7,6 +7,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Added
 
+- New pages, databases and rows are full width, as the person's own setting says (Account › Appearance, on unless
+  turned off). Before, only the pages made before the change had been turned full width.
 - Pages are full width: new ones, and those made before (a migration turns it on for them).
 - AI assistant: the chat follows the person from page to page (an answer goes on being written meanwhile); a question
   links to the page it was about, and its quote to the passage. Deleting the conversation open closes it.

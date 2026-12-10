@@ -32,6 +32,8 @@ export const fr: Messages = {
   "account.emptySpaceConfirm": "Tapez <b>{name}</b> pour confirmer",
   "account.emptySpaceHelp":
     "Supprime définitivement toutes les pages et bases de l'espace, corbeille comprise. L'espace et ses membres restent. Exportez-le d'abord si vous pourriez en avoir besoin.",
+  "account.fullWidthPages": "Nouvelles pages en pleine largeur",
+  "account.fullWidthPagesHelp": "Les pages que vous créez désormais occupent toute la largeur de la fenêtre. Chaque page peut encore être changée dans son menu « … ».",
   "account.import": "Importer",
   "account.importBackup":
     "<b>Un serveur Nootion entier</b> : la sauvegarde de l'administrateur se restaure en la copiant dans le dossier de données (voir le guide d'installation).",

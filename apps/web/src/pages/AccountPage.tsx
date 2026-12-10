@@ -519,6 +519,17 @@ function LanguageSection({ user }: { user: PublicUser }) {
 function ThemeSection() {
   const [theme, setChoice] = useState(getTheme());
   const tabs = useTabs();
+  const { user, refresh } = useSession();
+  const [error, setError] = useState<unknown>(null);
+  const setFullWidth = async (on: boolean) => {
+    setError(null);
+    try {
+      await api("/auth/me", { method: "PATCH", body: { fullWidthPages: on } });
+      await refresh();
+    } catch (err) {
+      setError(err);
+    }
+  };
   return (
     <Section title={t("account.appearance")}>
       <div role="radiogroup" aria-label={t("account.theme")} className="grid grid-cols-3 gap-2">
@@ -553,6 +564,20 @@ function ThemeSection() {
           <span className="mt-0.5 block text-xs text-neutral-500">{t("tabs.help")}</span>
         </span>
       </label>
+      <label className="mt-4 flex items-start gap-2 text-sm">
+        <input
+          type="checkbox"
+          className="mt-0.5 h-4 w-4 accent-blue-600"
+          checked={user?.fullWidthPages ?? true}
+          onChange={(e) => void setFullWidth(e.target.checked)}
+          data-full-width-setting
+        />
+        <span>
+          {t("account.fullWidthPages")}
+          <span className="mt-0.5 block text-xs text-neutral-500">{t("account.fullWidthPagesHelp")}</span>
+        </span>
+      </label>
+      <ErrorText error={error} />
     </Section>
   );
 }

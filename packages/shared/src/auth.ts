@@ -115,6 +115,7 @@ export const updateMeInput = z
     newPassword: passwordSchema.optional(),
     currentPassword: z.string().max(256).optional(),
     locale: localeSchema.optional(),
+    fullWidthPages: z.boolean().optional(),
   })
   .strict();
 export type UpdateMeInput = z.infer<typeof updateMeInput>;
@@ -134,6 +135,8 @@ export interface PublicUser {
   locale: Locale;
   /** Signing in with the password also asks for a code from an authenticator app. */
   twoFactor: boolean;
+  /** Pages they make are full width. */
+  fullWidthPages: boolean;
   createdAt: string;
 }
 

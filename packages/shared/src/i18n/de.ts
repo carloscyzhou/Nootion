@@ -33,6 +33,8 @@ export const de: Catalogue = {
   "account.emptySpaceConfirm": "Gib <b>{name}</b> zur Bestätigung ein",
   "account.emptySpaceHelp":
     "Löscht endgültig alle Seiten und Datenbanken des Bereichs, einschließlich Papierkorb. Der Bereich und seine Mitglieder bleiben. Exportiere ihn vorher, falls du ihn noch brauchen könntest.",
+  "account.fullWidthPages": "Neue Seiten in voller Breite",
+  "account.fullWidthPagesHelp": "Seiten, die Sie ab jetzt erstellen, nutzen die ganze Fensterbreite. Jede Seite lässt sich weiterhin in ihrem „…“-Menü ändern.",
   "account.import": "Importieren",
   "account.importBackup":
     "<b>Ein ganzer Nootion-Server</b>: Die Sicherung des Administrators wird wiederhergestellt, indem man sie in den Datenordner kopiert (siehe Bereitstellungsanleitung).",

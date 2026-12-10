@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { newPageWidth } from "./users.js";
 import { and, desc, eq, isNull } from "drizzle-orm";
 import { t, type CaptureInput, type InboxItem } from "@nootion/shared";
 import type { Db } from "./db/index.js";
@@ -77,6 +78,7 @@ export async function capture(db: Db, collab: Collab, userId: string, input: Cap
       parentId: inboxId,
       title,
       position: nextPosition(db, inbox.workspaceId, inboxId),
+      fullWidth: newPageWidth(db, userId),
       createdBy: userId,
     })
     .returning()

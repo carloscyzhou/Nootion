@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { newPageWidth } from "../users.js";
 import type { FastifyPluginAsync } from "fastify";
 import { z } from "zod";
 import {
@@ -535,6 +536,7 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
           title: title ?? input.title ?? "",
           props: values,
           position,
+          fullWidth: newPageWidth(tx, user.id),
           createdBy: user.id,
         })
         .run();

@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { newPageWidth } from "./users.js";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import {
   atLeast,
@@ -134,7 +135,16 @@ export function createDatabase(db: Db, input: { workspaceId: string; parentId: s
   return db.transaction((tx) => {
     const id = randomUUID();
     tx.insert(pages)
-      .values({ id, kind: "database", workspaceId: input.workspaceId, parentId: input.parentId, title: input.title, position: input.position, createdBy: input.userId })
+      .values({
+        id,
+        kind: "database",
+        workspaceId: input.workspaceId,
+        parentId: input.parentId,
+        title: input.title,
+        position: input.position,
+        fullWidth: newPageWidth(tx, input.userId),
+        createdBy: input.userId,
+      })
       .run();
     tx.insert(databaseProperties).values({ id: randomUUID(), databaseId: id, name: t("database.defaultTitle"), type: "title", position: 0 }).run();
     tx.insert(databaseProperties).values({ id: randomUUID(), databaseId: id, name: t("database.defaultTags"), type: "multi_select", config: { options: [] }, position: 1 }).run();

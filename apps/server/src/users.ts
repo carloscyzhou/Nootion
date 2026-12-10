@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { isLocale, t, type Locale, type PublicUser, type UserRole } from "@nootion/shared";
-import { sql } from "drizzle-orm";
-import type { Db } from "./db/index.js";
+import { eq, sql } from "drizzle-orm";
+import type { Db, DbLike } from "./db/index.js";
 import { users, workspaceMembers, workspaces } from "./db/schema.js";
 import { hashPassword } from "./auth/password.js";
 import { guestKnownUserIds } from "./guests.js";
@@ -24,6 +24,7 @@ export function toPublicUser(u: UserRow): PublicUser {
     disabled: u.disabled,
     locale: isLocale(u.locale) ? u.locale : "en",
     twoFactor: !!u.totpSecret,
+    fullWidthPages: u.fullWidthPages,
     createdAt: u.createdAt.toISOString(),
   };
 }
@@ -90,4 +91,9 @@ export function knownUserIds(db: Db, user: Pick<UserRow, "id" | "role">): Set<st
     ),
   );
   return known;
+}
+
+/** Whether a page the user makes now is full width: their own setting. */
+export function newPageWidth(db: DbLike, userId: string): boolean {
+  return db.select({ on: users.fullWidthPages }).from(users).where(eq(users.id, userId)).get()?.on ?? true;
 }
