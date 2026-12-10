@@ -13,6 +13,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Daily digest e-mail (My account › E-mails, off unless turned on): at the hour chosen, in the person's time zone, the
   events of the next 7 days (from their Home page's "Upcoming events" and their reminders), their dated to-dos and the
   pages changed in the last day. Nothing is sent on a day with nothing to tell.
+- Desktop app: the menu bar icon's menu (right click) has **Switch server…**, to go back to the server picker (also
+  in the Nootion menu, Cmd/Ctrl+Shift+O). With a server too old for its window, the window says to update the server
+  instead of showing the home page.
+- Dragging many selected blocks shows only the first few as the drag image (with "+N"): a whole page made the app
+  hang in WebKit (the desktop app on macOS, Safari).
 - Desktop app: a menu bar icon shows what is coming up (events of the next days, dated to-dos, notifications) in a
   small window; its links open in the main window. The web app has the page it shows at `/widget`.
 - New pages, databases and rows are full width, as the person's own setting says (Account › Appearance, on unless

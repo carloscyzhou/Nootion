@@ -634,6 +634,17 @@ body.nt-marquee-active .drag-handle {
 .nt-drag-image {
   opacity: 0.85;
 }
+.nt-drag-more {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: #2383e2;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+}
 @media (prefers-reduced-motion: reduce) {
   .nootion-content .nt-block-selected,
   .nt-marquee,

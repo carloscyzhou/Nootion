@@ -492,19 +492,28 @@ export function dropGroup(tr: Transaction, drag: DragGroup, target: number): Tra
   return selectBlocks(tr, pos + inner, pos + content.size - inner);
 }
 
-/** What follows the pointer while the selected blocks are dragged: all of them, faded. */
+const DRAG_IMAGE_BLOCKS = 6;
+
+/** What follows the pointer while the selected blocks are dragged: the first of them, faded. */
 function setDragImage(view: EditorView, data: DataTransfer, blocks: { pos: number }[]) {
   const wrapper = document.createElement("div");
   wrapper.className = "nootion-content nt-drag-image";
   const first = view.nodeDOM(blocks[0]?.pos ?? 0);
   const width = first instanceof HTMLElement ? first.getBoundingClientRect().width : 600;
-  wrapper.style.cssText = `position:absolute;top:-10000px;left:0;width:${width}px;pointer-events:none;`;
-  for (const b of blocks) {
+  // shortcut: only the first blocks, at most 240px tall: a whole page (databases, images…) as drag image hangs WebKit.
+  wrapper.style.cssText = `position:absolute;top:-10000px;left:0;width:${width}px;max-height:240px;overflow:hidden;pointer-events:none;`;
+  for (const b of blocks.slice(0, DRAG_IMAGE_BLOCKS)) {
     const dom = view.nodeDOM(b.pos);
     if (!(dom instanceof HTMLElement)) continue;
     const copy = dom.cloneNode(true) as HTMLElement;
     copy.classList.remove("nt-block-selected");
     wrapper.append(copy);
+  }
+  if (blocks.length > DRAG_IMAGE_BLOCKS) {
+    const more = document.createElement("div");
+    more.className = "nt-drag-more";
+    more.textContent = `+${blocks.length - DRAG_IMAGE_BLOCKS}`;
+    wrapper.append(more);
   }
   document.body.append(wrapper);
   data.setDragImage(wrapper, 0, 0);

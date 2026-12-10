@@ -12,10 +12,17 @@ use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, Rect, Url, Webvi
 use crate::i18n::tr;
 use crate::{is_launcher, MAIN};
 
+/// A server older than the widget sends `/widget` on to its home page: a notice instead of a page squeezed in.
+const OLD_SERVER: &str = r#"setTimeout(() => {
+  if (location.pathname.startsWith("/widget")) return;
+  document.documentElement.innerHTML = '<body style="margin:0;font:14px -apple-system,system-ui,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;padding:24px;box-sizing:border-box;text-align:center;color:#555">' + __TEXT__ + '</body>';
+}, 1500);"#;
+
 pub(crate) const WIDGET: &str = "widget";
 const WIDTH: f64 = 360.0;
 const HEIGHT: f64 = 520.0;
 const OPEN: &str = "tray-open";
+const SWITCH: &str = "tray-switch";
 const QUIT: &str = "tray-quit";
 
 /// When the small window last hid because it lost the focus: a click on the icon that closes it first takes the
@@ -30,8 +37,15 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
         true,
         None::<&str>,
     )?;
+    let switch = MenuItem::with_id(
+        app,
+        SWITCH,
+        tr(["Switch server…", "Changer de serveur…", "Server wechseln…", "Cambiar de servidor…", "Cambia server…"]),
+        true,
+        None::<&str>,
+    )?;
     let quit = MenuItem::with_id(app, QUIT, tr(["Quit", "Quitter", "Beenden", "Salir", "Esci"]), true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &quit])?;
+    let menu = Menu::with_items(app, &[&open, &switch, &quit])?;
     TrayIconBuilder::with_id("tray")
         .icon(tauri::include_image!("icons/tray.png"))
         .icon_as_template(true)
@@ -41,6 +55,10 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
             OPEN => show_main(app),
+            SWITCH => {
+                crate::show_launcher(app);
+                show_main(app);
+            }
             QUIT => app.exit(0),
             _ => {}
         })
@@ -126,6 +144,18 @@ fn create(app: &AppHandle, url: Url) -> tauri::Result<WebviewWindow> {
         .always_on_top(true)
         .skip_taskbar(true)
         .visible(false)
+        .on_page_load(|w, payload| {
+            if payload.event() == tauri::webview::PageLoadEvent::Finished {
+                let text = tr([
+                    "This server is older than the menu bar window. Update it to see your upcoming events, to-dos and notifications here.",
+                    "Ce serveur est plus ancien que la fenêtre de la barre des menus. Mettez-le à jour pour voir ici vos événements, tâches et notifications.",
+                    "Dieser Server ist älter als das Menüleistenfenster. Aktualisiere ihn, um hier Termine, Aufgaben und Benachrichtigungen zu sehen.",
+                    "Este servidor es anterior a la ventana de la barra de menús. Actualízalo para ver aquí tus eventos, tareas y notificaciones.",
+                    "Questo server è più vecchio della finestra della barra dei menu. Aggiornalo per vedere qui eventi, attività e notifiche.",
+                ]);
+                let _ = w.eval(OLD_SERVER.replace("__TEXT__", &format!("{text:?}")));
+            }
+        })
         // Its links (a page, a to-do, "Open Nootion") open in the main window.
         .on_navigation(move |url| {
             if url.path().starts_with("/widget") || !matches!(url.scheme(), "http" | "https") {
