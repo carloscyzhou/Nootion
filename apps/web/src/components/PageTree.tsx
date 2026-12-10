@@ -1,6 +1,6 @@
-import { useState, type DragEvent } from "react";
+import { createContext, useContext, useEffect, useState, type DragEvent } from "react";
 import { NavLink, useNavigate } from "react-router-dom";
-import { ChevronRight, MoreHorizontal, Plus } from "lucide-react";
+import { ChevronRight, Folder, FolderOpen, MoreHorizontal, Plus } from "lucide-react";
 import type { PageSummary } from "@nootion/shared";
 import { api } from "../lib/api";
 import { useRefreshPages } from "../lib/queries";
@@ -11,6 +11,33 @@ import { PageGlyph } from "../lib/icons";
 import { DRAG_SPACE_TYPE, PendingSpaceMoveDialog, readDraggedSpace, type PendingSpaceMove } from "./SpaceMove";
 
 export const DRAG_TYPE = "application/x-nootion-page";
+/** Several pages selected in a tree and dragged together (their ids, as JSON). */
+const DRAG_MANY_TYPE = "application/x-nootion-pages";
+
+/** A folder just made: its name is edited as soon as it shows in the tree. */
+let renameNext: string | null = null;
+export const renameWhenShown = (pageId: string) => void (renameNext = pageId);
+
+/** Folders open across reloads. */
+const FOLDER_OPEN = "nootion.openFolders";
+const openFolders = (): string[] => {
+  try {
+    return JSON.parse(localStorage.getItem(FOLDER_OPEN) ?? "[]") as string[];
+  } catch {
+    return [];
+  }
+};
+const keepFolderOpen = (id: string, open: boolean) => {
+  const ids = openFolders().filter((x) => x !== id);
+  localStorage.setItem(FOLDER_OPEN, JSON.stringify(open ? [...ids, id] : ids));
+};
+
+/** Pages picked with Ctrl/Cmd or Shift and a click, to be dragged together. */
+const Selection = createContext<{ ids: Set<string>; toggle: (id: string) => void; clear: () => void }>({
+  ids: new Set(),
+  toggle: () => {},
+  clear: () => {},
+});
 /** A starred page dragged from the favorites. */
 export const FAVORITE_TYPE = "application/x-nootion-favorite";
 
@@ -26,14 +53,39 @@ interface TreeProps {
 }
 
 export function PageTree(props: TreeProps) {
+  const [ids, setIds] = useState<Set<string>>(new Set());
+  const clear = () => setIds((s) => (s.size ? new Set() : s));
+  const toggle = (id: string) =>
+    setIds((s) => {
+      const next = new Set(s);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
+  useEffect(() => {
+    if (!ids.size) return;
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && clear();
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [ids]);
   if (props.nodes.length === 0) return <p className="px-2 py-1 text-xs text-neutral-400">{t("tree.empty")}</p>;
   return (
-    <ul>
-      {props.nodes.map((n) => (
-        <PageTreeItem key={n.page.id} node={n} depth={0} {...props} />
-      ))}
-    </ul>
+    <Selection.Provider value={{ ids, toggle, clear }}>
+      <ul>
+        {props.nodes.map((n) => (
+          <PageTreeItem key={n.page.id} node={n} depth={0} {...props} />
+        ))}
+      </ul>
+    </Selection.Provider>
   );
+}
+
+function readMany(raw: string): string[] | null {
+  try {
+    const ids = raw ? (JSON.parse(raw) as unknown) : null;
+    return Array.isArray(ids) && ids.every((x) => typeof x === "string") ? ids : null;
+  } catch {
+    return null;
+  }
 }
 
 function isInside(all: PageSummary[], pageId: string, ancestorId: string): boolean {
@@ -47,10 +99,22 @@ function isInside(all: PageSummary[], pageId: string, ancestorId: string): boole
 }
 
 function PageTreeItem({ node, depth, workspaceId, editable, all }: TreeProps & { node: TreeNode; depth: number }) {
-  const [open, setOpen] = useState(false);
+  const folder = !!node.page.folder;
+  const [open, setOpenState] = useState(() => folder && openFolders().includes(node.page.id));
+  const setOpen = (value: boolean) => {
+    setOpenState(value);
+    if (folder) keepFolderOpen(node.page.id, value);
+  };
   const [drop, setDrop] = useState<DropZone | null>(null);
   const [menu, setMenu] = useState<MenuAnchor | null>(null);
   const [renaming, setRenaming] = useState(false);
+  useEffect(() => {
+    if (renameNext !== node.page.id) return;
+    renameNext = null;
+    setRenaming(true);
+  }, [node.page.id]);
+  const selection = useContext(Selection);
+  const selected = selection.ids.has(node.page.id);
   const [pending, setPending] = useState<PendingSpaceMove | null>(null);
   const navigate = useNavigate();
   const refresh = useRefreshPages();
@@ -81,7 +145,11 @@ function PageTreeItem({ node, depth, workspaceId, editable, all }: TreeProps & {
     const zone = zoneFor(e);
     setDrop(null);
     const draggedId = e.dataTransfer.getData(DRAG_TYPE);
-    if (!draggedId || draggedId === page.id || isInside(all, page.id, draggedId)) return;
+    if (!draggedId) return;
+    const many = readMany(e.dataTransfer.getData(DRAG_MANY_TYPE));
+    // Not onto one of themselves, nor into their own subpages.
+    const moved = (many ?? [draggedId]).filter((id) => id !== page.id && !isInside(all, page.id, id));
+    if (!moved.length) return;
     // From another space's tree: asked first, since who can see it changes.
     const source = readDraggedSpace(e.dataTransfer);
     const crossing = !!source && source.workspaceId !== workspaceId;
@@ -91,21 +159,41 @@ function PageTreeItem({ node, depth, workspaceId, editable, all }: TreeProps & {
       setOpen(true);
     } else {
       const siblings = all
-        .filter((p) => p.parentId === page.parentId && p.id !== draggedId)
+        .filter((p) => p.parentId === page.parentId && !moved.includes(p.id))
         .sort((a, b) => a.position - b.position);
       const idx = siblings.findIndex((p) => p.id === page.id);
       body = { parentId: page.parentId, index: zone === "before" ? idx : idx + 1 };
     }
     if (crossing) {
-      setPending({ page: { id: draggedId, title: source.title, workspaceId: source.workspaceId }, to: workspaceId, ...body });
+      if (moved.length > 1) return alert(t("tree.moveManyOtherSpace"));
+      setPending({ page: { id: moved[0]!, title: source.title, workspaceId: source.workspaceId }, to: workspaceId, ...body });
       return;
     }
-    await api(`/pages/${draggedId}/move`, { method: "POST", body }).catch((err) => alert(err.message));
+    // One after the other, in the order of the tree.
+    for (const [i, id] of moved.entries()) {
+      const at = body.index === undefined ? body : { ...body, index: body.index + i };
+      const ok = await api(`/pages/${id}/move`, { method: "POST", body: at }).then(
+        () => true,
+        (err: Error) => (alert(err.message), false),
+      );
+      if (!ok) break;
+    }
+    selection.clear();
     await refresh();
   }
 
+  /** Ctrl/Cmd or Shift and a click: the page is added to (or taken from) the selection. A plain click ends it. */
+  function pick(e: React.MouseEvent): boolean {
+    if (!(e.metaKey || e.ctrlKey || e.shiftKey) || !editable) {
+      selection.clear();
+      return false;
+    }
+    selection.toggle(page.id);
+    return true;
+  }
+
   const dropStyle =
-    drop === "inside" ? "bg-blue-100 dark:bg-blue-950" : drop === "before" ? "shadow-[inset_0_2px_0_#3b82f6]" : drop === "after" ? "shadow-[inset_0_-2px_0_#3b82f6]" : "";
+    drop === "inside" || (selected && !drop) ? "bg-blue-100 dark:bg-blue-950" : drop === "before" ? "shadow-[inset_0_2px_0_#3b82f6]" : drop === "after" ? "shadow-[inset_0_-2px_0_#3b82f6]" : "";
 
   return (
     <li>
@@ -115,6 +203,11 @@ function PageTreeItem({ node, depth, workspaceId, editable, all }: TreeProps & {
         draggable={editable}
         onDragStart={(e) => {
           e.dataTransfer.setData(DRAG_TYPE, page.id);
+          // A selected page takes the others along (those inside a selected one go with it anyway).
+          if (selected && selection.ids.size > 1) {
+            const ids = all.filter((p) => selection.ids.has(p.id) && !all.some((a) => a.id !== p.id && selection.ids.has(a.id) && isInside(all, p.id, a.id)));
+            e.dataTransfer.setData(DRAG_MANY_TYPE, JSON.stringify(ids.map((p) => p.id)));
+          } else selection.clear();
           e.dataTransfer.setData(DRAG_SPACE_TYPE, JSON.stringify({ workspaceId: page.workspaceId, title: page.title }));
           e.dataTransfer.effectAllowed = "move";
         }}
@@ -150,9 +243,26 @@ function PageTreeItem({ node, depth, workspaceId, editable, all }: TreeProps & {
               if (e.key === "Escape") setRenaming(false);
             }}
           />
+        ) : folder ? (
+          // A folder opens and closes; it isn't a page to read.
+          <button
+            type="button"
+            className="flex min-w-0 flex-1 items-center gap-1.5 rounded px-1 py-1 text-left text-sm touch:py-2 hover:bg-neutral-200/50 dark:hover:bg-neutral-800/60"
+            onClick={(e) => (pick(e) ? undefined : setOpen(!open))}
+            aria-expanded={open}
+            data-folder
+          >
+            <span className="w-4 shrink-0 text-center text-neutral-500">
+              {page.icon ? <PageGlyph icon={page.icon} kind={page.kind} /> : open ? <FolderOpen size={14} /> : <Folder size={14} />}
+            </span>
+            <span className="truncate">{pageTitle(page.title)}</span>
+          </button>
         ) : (
         <NavLink
           to={`/page/${page.id}`}
+          onClick={(e) => {
+            if (pick(e)) e.preventDefault();
+          }}
           className={({ isActive }) =>
             `flex min-w-0 flex-1 items-center gap-1.5 rounded px-1 py-1 text-sm touch:py-2 ${isActive ? "bg-neutral-200/80 font-medium dark:bg-neutral-800" : "hover:bg-neutral-200/50 dark:hover:bg-neutral-800/60"}`
           }
@@ -182,6 +292,11 @@ function PageTreeItem({ node, depth, workspaceId, editable, all }: TreeProps & {
       </div>
       {pending && <PendingSpaceMoveDialog move={pending} onClose={() => setPending(null)} />}
       {menu && <PageMenu page={page} all={all} anchor={menu} editable={editable} onClose={() => setMenu(null)} onRename={() => setRenaming(true)} />}
+      {open && folder && children.length === 0 && (
+        <p className="py-1 text-xs text-neutral-400" style={{ paddingLeft: depth * 12 + 32 }}>
+          {t("tree.emptyFolder")}
+        </p>
+      )}
       {open && children.length > 0 && (
         <ul className="nt-unfold">
           {children.map((c) => (

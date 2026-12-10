@@ -7,6 +7,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Added
 
+- Folders in the sidebar: the folder button of a space makes one (its name is typed at once); a click opens and
+  closes it, and pages are dragged into it. A folder is a page underneath, so it moves, is shared and goes to the trash
+  like one.
+- Several pages are picked in the sidebar with Ctrl/Cmd or Shift and a click, and dragged together (into a folder,
+  a page, or between pages). Escape or a plain click ends the selection.
 - AI assistant: the chat can change the page itself, its layout included (headings, callouts, toggles, tables,
   columns, block colors), when asked to ("Improve the layout of this page"…); **Undo** under the answer gives the page
   back. Databases, files and other blocks it can't rewrite are kept as they are.

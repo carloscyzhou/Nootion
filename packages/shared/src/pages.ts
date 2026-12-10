@@ -44,6 +44,8 @@ export interface PageSummary {
   title: string;
   icon: string | null;
   position: number;
+  /** A folder: it holds pages, and opens and closes in the sidebar instead of being shown. */
+  folder?: boolean;
 }
 
 export interface PageDetail extends PageSummary {
@@ -147,6 +149,8 @@ export const createPageInput = z.object({
   icon: iconSchema.optional(),
   /** Adds a link to the new page at the end of its parent (the default). False when the caller places the link itself. */
   linkInParent: z.boolean().default(true),
+  /** A folder rather than a page (see PageSummary.folder). */
+  folder: z.boolean().optional(),
 });
 export type CreatePageInput = z.infer<typeof createPageInput>;
 

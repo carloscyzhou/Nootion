@@ -213,6 +213,8 @@ export const pages = sqliteTable(
     fieldClock: text("field_clock", { mode: "json" }).$type<Record<string, number>>(),
     // A page template (offered when starting an empty page), or a row template of its database (hidden from its rows).
     template: integer("template", { mode: "boolean" }).notNull().default(false),
+    // A folder: a page that only holds others, opened and closed in the sidebar rather than shown.
+    folder: integer("folder", { mode: "boolean" }).notNull().default(false),
     // Databases only: the row template new rows start from, if any.
     defaultTemplateId: text("default_template_id"),
     // Locked: the content (and, for a database, its columns and views) can't be changed until someone unlocks it.

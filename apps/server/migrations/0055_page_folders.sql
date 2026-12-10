@@ -1,0 +1,1 @@
+ALTER TABLE `pages` ADD `folder` integer DEFAULT false NOT NULL;

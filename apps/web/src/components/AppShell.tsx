@@ -29,6 +29,7 @@ import {
   Waypoints,
   RefreshCw,
   FileUp,
+  FolderPlus,
 } from "lucide-react";
 import { createPortal } from "react-dom";
 import { FileImportDialog } from "./FileImport";
@@ -55,7 +56,7 @@ import { useUpdateStatus, useVersion } from "./UpdateNotice";
 import { WhatsNewDialog } from "./WhatsNew";
 import { OnboardingTour } from "./OnboardingTour";
 import { buildTree, pageTitle } from "../lib/tree";
-import { DRAG_TYPE, FAVORITE_TYPE, PageTree } from "./PageTree";
+import { DRAG_TYPE, FAVORITE_TYPE, PageTree, renameWhenShown } from "./PageTree";
 import { TabBar, useTabsSync } from "./TabBar";
 import { PendingSpaceMoveDialog, readDraggedSpace, type PendingSpaceMove } from "./SpaceMove";
 import { Avatar } from "./Avatar";
@@ -378,6 +379,15 @@ function WorkspaceSection({ workspace }: { workspace: WorkspaceSummary }) {
     navigate(`/page/${res.page.id}`);
   }
 
+  async function addFolder() {
+    const res = await api<{ page: PageSummary }>("/pages", {
+      method: "POST",
+      body: { workspaceId: workspace.id, parentId: null, title: t("tree.newFolder"), folder: true },
+    });
+    renameWhenShown(res.page.id);
+    await refresh();
+  }
+
   const iconBtn =
     "rounded p-0.5 text-neutral-400 hover:bg-neutral-200 hover:text-neutral-700 dark:hover:bg-neutral-800";
   return (
@@ -423,6 +433,11 @@ function WorkspaceSection({ workspace }: { workspace: WorkspaceSummary }) {
         {canEdit && (
           <button onClick={() => setImporting(true)} className={iconBtn} title={t("fileImport.menu")} aria-label={t("fileImport.menu")} data-space-import>
             <FileUp size={13} />
+          </button>
+        )}
+        {canEdit && (
+          <button onClick={() => void addFolder()} className={iconBtn} title={t("tree.newFolder")} aria-label={t("tree.newFolder")} data-new-folder>
+            <FolderPlus size={13} />
           </button>
         )}
         {canEdit && (

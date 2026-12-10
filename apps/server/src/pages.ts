@@ -6,8 +6,17 @@ import type { ChainEntry } from "./permissions.js";
 
 export type PageRow = typeof pages.$inferSelect;
 
-export function toSummary(p: Pick<PageRow, "id" | "kind" | "workspaceId" | "parentId" | "title" | "icon" | "position">): PageSummary {
-  return { id: p.id, kind: p.kind, workspaceId: p.workspaceId, parentId: p.parentId, title: p.title, icon: p.icon, position: p.position };
+export function toSummary(p: Pick<PageRow, "id" | "kind" | "workspaceId" | "parentId" | "title" | "icon" | "position"> & { folder?: boolean }): PageSummary {
+  return {
+    id: p.id,
+    kind: p.kind,
+    workspaceId: p.workspaceId,
+    parentId: p.parentId,
+    title: p.title,
+    icon: p.icon,
+    position: p.position,
+    ...(p.folder ? { folder: true } : {}),
+  };
 }
 
 export function toDetail(p: PageMeta, role: PageRole, breadcrumb: PageDetail["breadcrumb"], home = false): PageDetail {
@@ -77,6 +86,7 @@ export const pageMeta = {
   deletedAt: pages.deletedAt,
   deletedBy: pages.deletedBy,
   template: pages.template,
+  folder: pages.folder,
   defaultTemplateId: pages.defaultTemplateId,
   locked: pages.locked,
 };
