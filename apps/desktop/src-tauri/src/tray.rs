@@ -1,0 +1,152 @@
+//! The menu bar icon (the tray on Windows and Linux): a click shows what is coming up — events, dated to-dos and
+//! notifications — in a small window under it. That window shows the `/widget` page of the server open in the main
+//! window, signed in as there; its links open in the main window.
+
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, Rect, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+
+use crate::i18n::tr;
+use crate::{is_launcher, MAIN};
+
+pub(crate) const WIDGET: &str = "widget";
+const WIDTH: f64 = 360.0;
+const HEIGHT: f64 = 520.0;
+const OPEN: &str = "tray-open";
+const QUIT: &str = "tray-quit";
+
+/// When the small window last hid because it lost the focus: a click on the icon that closes it first takes the
+/// focus away, and must not open it again.
+static HIDDEN_AT: Mutex<Option<Instant>> = Mutex::new(None);
+
+pub fn build(app: &AppHandle) -> tauri::Result<()> {
+    let open = MenuItem::with_id(
+        app,
+        OPEN,
+        tr(["Open Nootion", "Ouvrir Nootion", "Nootion öffnen", "Abrir Nootion", "Apri Nootion"]),
+        true,
+        None::<&str>,
+    )?;
+    let quit = MenuItem::with_id(app, QUIT, tr(["Quit", "Quitter", "Beenden", "Salir", "Esci"]), true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&open, &quit])?;
+    TrayIconBuilder::with_id("tray")
+        .icon(tauri::include_image!("icons/tray.png"))
+        .icon_as_template(true)
+        .tooltip("Nootion")
+        .menu(&menu)
+        // The left click shows the small window; the right click, the menu.
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            OPEN => show_main(app),
+            QUIT => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, rect, .. } = event {
+                toggle(tray.app_handle(), rect);
+            }
+        })
+        .build(app)?;
+    Ok(())
+}
+
+fn show_main(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window(MAIN) {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
+
+/// The server's `/widget` page, for the server open in the main window; none while the server picker shows.
+fn widget_url(app: &AppHandle) -> Option<Url> {
+    let url = app.get_webview_window(MAIN)?.url().ok()?;
+    if is_launcher(app, &url) || !matches!(url.scheme(), "http" | "https") {
+        return None;
+    }
+    url.join("/widget").ok()
+}
+
+fn toggle(app: &AppHandle, rect: Rect) {
+    if let Some(w) = app.get_webview_window(WIDGET) {
+        if w.is_visible().unwrap_or(false) {
+            let _ = w.hide();
+            return;
+        }
+    }
+    if HIDDEN_AT.lock().unwrap().is_some_and(|at| at.elapsed() < Duration::from_millis(300)) {
+        return;
+    }
+    // No server open yet: the main window, to pick one.
+    let Some(target) = widget_url(app) else {
+        show_main(app);
+        return;
+    };
+    let widget = match app.get_webview_window(WIDGET) {
+        Some(w) => {
+            if w.url().map(|u| u.origin() != target.origin()).unwrap_or(true) {
+                let _ = w.navigate(target);
+            } else {
+                // Fresh lists each time it opens.
+                let _ = w.eval("window.dispatchEvent(new Event('nootion:widget-shown'))");
+            }
+            w
+        }
+        None => match create(app, target) {
+            Ok(w) => w,
+            Err(_) => return,
+        },
+    };
+    // Centred under the icon.
+    let scale = widget.scale_factor().unwrap_or(1.0);
+    let pos: PhysicalPosition<f64> = rect.position.to_physical(scale);
+    let size: PhysicalSize<f64> = rect.size.to_physical(scale);
+    let x = pos.x + size.width / 2.0 - WIDTH * scale / 2.0;
+    let y = if pos.y > 200.0 * scale {
+        // The taskbar is at the bottom (Windows): above the icon.
+        pos.y - HEIGHT * scale - 4.0 * scale
+    } else {
+        pos.y + size.height + 4.0 * scale
+    };
+    let _ = widget.set_position(PhysicalPosition::new(x.max(0.0), y.max(0.0)));
+    let _ = widget.show();
+    let _ = widget.set_focus();
+}
+
+fn create(app: &AppHandle, url: Url) -> tauri::Result<WebviewWindow> {
+    let handle = app.clone();
+    let window = WebviewWindowBuilder::new(app, WIDGET, WebviewUrl::External(url))
+        .title("Nootion")
+        .inner_size(WIDTH, HEIGHT)
+        .resizable(false)
+        .decorations(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .visible(false)
+        // Its links (a page, a to-do, "Open Nootion") open in the main window.
+        .on_navigation(move |url| {
+            if url.path().starts_with("/widget") || !matches!(url.scheme(), "http" | "https") {
+                return true;
+            }
+            if let Some(main) = handle.get_webview_window(MAIN) {
+                let _ = main.navigate(url.clone());
+            }
+            show_main(&handle);
+            if let Some(w) = handle.get_webview_window(WIDGET) {
+                let _ = w.hide();
+            }
+            false
+        })
+        .build()?;
+    let hide = window.clone();
+    window.on_window_event(move |event| {
+        if let WindowEvent::Focused(false) = event {
+            *HIDDEN_AT.lock().unwrap() = Some(Instant::now());
+            let _ = hide.hide();
+        }
+    });
+    Ok(window)
+}

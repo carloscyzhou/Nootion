@@ -7,6 +7,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Added
 
+- Desktop app: a menu bar icon shows what is coming up (events of the next days, dated to-dos, notifications) in a
+  small window; its links open in the main window. The web app has the page it shows at `/widget`.
 - New pages, databases and rows are full width, as the person's own setting says (Account › Appearance, on unless
   turned off). Before, only the pages made before the change had been turned full width.
 - Pages are full width: new ones, and those made before (a migration turns it on for them).

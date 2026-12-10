@@ -10,6 +10,7 @@ mod local;
 mod menu;
 mod probe;
 mod profiles;
+mod tray;
 
 use std::sync::Mutex;
 
@@ -142,7 +143,7 @@ fn launcher_url(app: &AppHandle) -> Url {
     Url::parse(base).expect("static url")
 }
 
-fn is_launcher(app: &AppHandle, url: &Url) -> bool {
+pub(crate) fn is_launcher(app: &AppHandle, url: &Url) -> bool {
     url.origin() == launcher_url(app).origin()
 }
 
@@ -187,7 +188,8 @@ pub fn run() {
                 let _ = w.set_focus();
             }
         }))
-        .plugin(tauri_plugin_window_state::Builder::default().build())
+        // The menu bar window goes under its icon, wherever that is.
+        .plugin(tauri_plugin_window_state::Builder::default().with_denylist(&[tray::WIDGET]).build())
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![launcher_state, check_server, add_server, remove_server, open_server, open_local])
         .setup(|app| {
@@ -199,6 +201,7 @@ pub fn run() {
             app.set_menu(menu::build(app.handle())?)?;
             app.on_menu_event(menu::handle);
             create_main_window(app.handle())?;
+            tray::build(app.handle())?;
             Ok(())
         })
         .build(tauri::generate_context!())

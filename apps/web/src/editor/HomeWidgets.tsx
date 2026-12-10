@@ -112,7 +112,7 @@ export function FavoritesListView({ extension }: NodeViewProps) {
   );
 }
 
-interface Upcoming {
+export interface Upcoming {
   key: string;
   day: string;
   time: string | null;
@@ -121,23 +121,15 @@ interface Upcoming {
   database: string;
 }
 
-const dayLabel = (day: string, today: string) => {
+export const dayLabel = (day: string, today: string) => {
   if (day === today) return t("calendar.today");
   if (day === shiftDate(today, 1)) return t("widget.tomorrow");
   return new Date(`${day}T00:00:00`).toLocaleDateString(intlLocale(), { weekday: "long", day: "numeric", month: "long" });
 };
 
-/** Dated rows of some databases in the next days, soonest first. */
-export function UpcomingEventsView({ node, updateAttributes, editor, extension }: NodeViewProps) {
-  const sources = calendarSources(node.attrs.sources);
-  const days = Number(node.attrs.days) || 14;
-  const editable = editor.isEditable && !isPublic(extension);
-  const { loaded, hidden } = useSourceDatabases(isPublic(extension) ? [] : sources, null);
-  const [panel, setPanel] = useState<{ kind: "sources" | "days"; anchor: HTMLElement } | null>(null);
-  const today = localDay(new Date());
-  const last = shiftDate(today, days);
-
-  const events = useMemo(() => {
+/** The dated rows of the databases loaded, from `today` to `last`, soonest first. */
+export function useUpcoming(loaded: ReturnType<typeof useSourceDatabases>["loaded"], today: string, last: string): Upcoming[] {
+  return useMemo(() => {
     const list: Upcoming[] = [];
     for (const { source, data } of loaded) {
       const prop = calendarDateProp(data.properties, source.propertyId);
@@ -154,6 +146,19 @@ export function UpcomingEventsView({ node, updateAttributes, editor, extension }
     }
     return list.sort((a, b) => a.day.localeCompare(b.day) || (a.time ?? "").localeCompare(b.time ?? "")).slice(0, 30);
   }, [loaded, today, last]);
+}
+
+/** Dated rows of some databases in the next days, soonest first. */
+export function UpcomingEventsView({ node, updateAttributes, editor, extension }: NodeViewProps) {
+  const sources = calendarSources(node.attrs.sources);
+  const days = Number(node.attrs.days) || 14;
+  const editable = editor.isEditable && !isPublic(extension);
+  const { loaded, hidden } = useSourceDatabases(isPublic(extension) ? [] : sources, null);
+  const [panel, setPanel] = useState<{ kind: "sources" | "days"; anchor: HTMLElement } | null>(null);
+  const today = localDay(new Date());
+  const last = shiftDate(today, days);
+
+  const events = useUpcoming(loaded, today, last);
 
   if (isPublic(extension)) return <NodeViewWrapper />;
   const byDay = [...new Set(events.map((e) => e.day))];

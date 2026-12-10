@@ -26,6 +26,10 @@ installer weighs a few megabytes.
   Who has access to a space is still managed on the server.
 - **Several servers.** Each one is kept with a name; *Nootion > Switch server…* (Ctrl/Cmd+Shift+O) goes back to the
   list. The last server opens by itself at start.
+- **Menu bar icon.** A click on it (on the tray icon on Windows and Linux) shows what is coming up, in a small window
+  under it: the events of the next 7 days (the databases of the Home page's "Upcoming events" widget), dated to-dos
+  and unread notifications. It is the server's `/widget` page, signed in as in the main window; its links open there.
+  Right click: *Open Nootion*, *Quit*.
 - **Like the browser, in its own window.** The interface is the server's own web app: sign-in (password, SSO, 2FA,
   passkeys where the system's web view offers them, as on Windows), updates of the server and the offline mode work as in a browser. Sessions are kept between launches.
 - **Native touches.** A loading screen while the app opens; launcher and menus in English, French, German, Spanish

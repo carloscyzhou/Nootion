@@ -21,6 +21,7 @@ import { t } from "@nootion/shared";
 import { LibraryPage } from "./pages/LibraryPage";
 import { SyncPage } from "./pages/SyncPage";
 import { TasksPage } from "./tasks/TasksPage";
+import { WidgetPage } from "./pages/WidgetPage";
 import { lazy, Suspense } from "react";
 
 // The graph (and its layout code) loads only when opened.
@@ -79,6 +80,8 @@ function PrivateApp() {
       <Route path="/oauth/authorize" element={<OauthAuthorizePage />} />
       {/* The setup assistant takes the whole screen, without the sidebar. */}
       {user.role === "admin" && <Route path="/admin/setup" element={<SetupAssistantPage />} />}
+      {/* The desktop app's menu bar view, alone in its small window. */}
+      <Route path="/widget" element={<WidgetPage />} />
       <Route element={<AppShell />}>
         <Route index element={user.role === "guest" ? <GuestHomePage /> : <HomePage />} />
         <Route path="/page/:id" element={<PagePage />} />
