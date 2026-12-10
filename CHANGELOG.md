@@ -20,7 +20,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   pages changed in the last day. Nothing is sent on a day with nothing to tell.
 - Desktop app: the menu bar icon's menu (right click) has **Switch server…**, to go back to the server picker (also
   in the Nootion menu, Cmd/Ctrl+Shift+O). With a server too old for its window, the window says to update the server
-  instead of showing the home page.
+  instead of showing the home page. The window opens on the display whose menu bar was clicked, not always the main one.
 - Dragging many selected blocks shows only the first few as the drag image (with "+N"): a whole page made the app
   hang in WebKit (the desktop app on macOS, Safari).
 - Desktop app: a menu bar icon shows what is coming up (events of the next days, dated to-dos, notifications) in a

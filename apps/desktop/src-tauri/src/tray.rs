@@ -7,7 +7,10 @@ use std::time::{Duration, Instant};
 
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, Rect, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+use tauri::{
+    AppHandle, LogicalPosition, Manager, PhysicalPosition, PhysicalSize, Rect, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    WindowEvent,
+};
 
 use crate::i18n::tr;
 use crate::{is_launcher, MAIN};
@@ -118,20 +121,47 @@ fn toggle(app: &AppHandle, rect: Rect) {
             Err(_) => return,
         },
     };
-    // Centred under the icon.
-    let scale = widget.scale_factor().unwrap_or(1.0);
-    let pos: PhysicalPosition<f64> = rect.position.to_physical(scale);
-    let size: PhysicalSize<f64> = rect.size.to_physical(scale);
-    let x = pos.x + size.width / 2.0 - WIDTH * scale / 2.0;
-    let y = if pos.y > 200.0 * scale {
-        // The taskbar is at the bottom (Windows): above the icon.
-        pos.y - HEIGHT * scale - 4.0 * scale
-    } else {
-        pos.y + size.height + 4.0 * scale
-    };
-    let _ = widget.set_position(PhysicalPosition::new(x.max(0.0), y.max(0.0)));
+    place(&widget, rect);
     let _ = widget.show();
     let _ = widget.set_focus();
+}
+
+/// Centred under the icon, on the display it was clicked on: positions there are worked out with that display's own
+/// scale, and kept inside it.
+fn place(widget: &WebviewWindow, rect: Rect) {
+    let monitors = widget.available_monitors().unwrap_or_default();
+    // The display holding the icon: tried with each one's scale, since the icon's position may be given in points.
+    let found = monitors.iter().find_map(|m| {
+        let scale = m.scale_factor();
+        let pos: PhysicalPosition<f64> = rect.position.to_physical(scale);
+        let size: PhysicalSize<f64> = rect.size.to_physical(scale);
+        let (cx, cy) = (pos.x + size.width / 2.0, pos.y + size.height / 2.0);
+        let (mx, my) = (m.position().x as f64, m.position().y as f64);
+        let (mw, mh) = (m.size().width as f64, m.size().height as f64);
+        (cx >= mx && cx < mx + mw && cy >= my && cy < my + mh).then_some((m, pos, size))
+    });
+    let Some((monitor, pos, size)) = found else {
+        // Unknown display: under the icon as given.
+        let scale = widget.scale_factor().unwrap_or(1.0);
+        let pos: PhysicalPosition<f64> = rect.position.to_physical(scale);
+        let _ = widget.set_position(PhysicalPosition::new(pos.x, pos.y));
+        return;
+    };
+    // In points of that display: macOS places windows in points, whatever display they are on.
+    let scale = monitor.scale_factor();
+    let (left, top) = (monitor.position().x as f64 / scale, monitor.position().y as f64 / scale);
+    let (width, height) = (monitor.size().width as f64 / scale, monitor.size().height as f64 / scale);
+    let (icon_x, icon_y) = (pos.x / scale, pos.y / scale);
+    let (icon_w, icon_h) = (size.width / scale, size.height / scale);
+    // Not clamp: it panics on a display smaller than the window.
+    let x = (icon_x + icon_w / 2.0 - WIDTH / 2.0).min(left + width - WIDTH).max(left);
+    let y = if icon_y - top > height / 2.0 {
+        // The taskbar is at the bottom (Windows): above the icon.
+        icon_y - HEIGHT - 4.0
+    } else {
+        icon_y + icon_h + 4.0
+    };
+    let _ = widget.set_position(LogicalPosition::new(x, y.min(top + height - HEIGHT).max(top)));
 }
 
 fn create(app: &AppHandle, url: Url) -> tauri::Result<WebviewWindow> {
