@@ -201,7 +201,13 @@ export function selectedText(editor: Editor): string {
 export function replacePage(editor: Editor, content: PanelContent) {
   const blocks = blocksOf(content);
   if (!blocks.length || editor.isDestroyed) return;
-  editor.chain().focus().insertContentAt({ from: 0, to: editor.state.doc.content.size }, blocks).setTextSelection(0).scrollIntoView().run();
+  const before = editor.state.doc;
+  editor.commands.insertContentAt({ from: 0, to: before.content.size }, blocks);
+  // Shown where the page changed first, not at its top.
+  const doc = editor.state.doc;
+  const at = Math.min(before.content.findDiffStart(doc.content) ?? 0, doc.content.size);
+  editor.view.dispatch(editor.state.tr.setSelection(TextSelection.near(doc.resolve(at))).scrollIntoView());
+  editor.view.focus();
 }
 
 /**

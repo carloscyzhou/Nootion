@@ -32,6 +32,7 @@ import { TurnIntoButton } from "./TurnIntoMenu";
 import { setTableFilter, tableFilter, tableMenuKey, TABLE_FILTER_EVENT, type TableFilterRequest } from "./tableTools";
 import { Popover } from "../database/Popover";
 import { BlockHandle } from "./BlockHandle";
+import { TouchBlockGrip } from "./TouchBlockGrip";
 import { BlockShortcuts } from "./blockActions";
 import { BlockSelection, BlockSelectionKeys, blockRange } from "./blockSelection";
 import { SelectionSync } from "./selectionSync";
@@ -347,6 +348,7 @@ function CollabEditor({
           personName={(id) => qc.getQueryData<UserDirectoryEntry[]>(keys.users)?.find((u) => u.id === id)?.name}
         />
       )}
+      {editor && editable && touch && <TouchBlockGrip editor={editor} />}
       {waiting && <SkeletonLines count={5} className="pt-1" />}
       {/* Shown once its content is there, fading in (the animation plays again when it stops being hidden). */}
       <EditorContent editor={editor} className={waiting || pluginView ? "hidden" : "nt-fade"} />

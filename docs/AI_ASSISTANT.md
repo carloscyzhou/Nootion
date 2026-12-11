@@ -22,7 +22,7 @@ In **Administration › Plugins › AI assistant**:
 | API key | The service's key, kept encrypted on the server (with `APP_SECRET`) and never shown again. Not needed for Ollama. |
 | Model | Empty for the default: `claude-opus-5-5` (Anthropic), `gpt-5-mini` (OpenAI), `mistral-small-latest` (Mistral), `llama3.2` (Ollama). Any model of the service can be typed. |
 | Address of the model | Ollama: its address, `http://localhost:11434` when empty (in Docker, the address of the machine running Ollama, e.g. `http://192.168.1.20:11434` or `http://host.docker.internal:11434`). OpenAI: the address of a compatible server (`http://192.168.1.20:1234/v1`), empty for OpenAI itself. |
-| Backup service (and its key, model, address) | Optional, "None" by default. When the service above can't be reached or fails (server error, too many requests), the request goes to this one instead; a request the service refused as wrong (a 400…) doesn't. The service above is left aside for 2 minutes, then tried again, and used again as soon as it answers. The server log says when it switches. |
+| Backup service (and its key, model, address) | Optional, "None" by default. When the service above fails in any way before its answer begins (out of reach, any error status, or an error as the first thing it sends), the request goes to this one instead. While on the backup, the service above is asked for its models every 30 seconds and taken back as soon as it answers (or tried again after 2 minutes, for a server that doesn't list models). The server log says when it switches. The backup's models are listed under its model field once its service, address and key are filled in. |
 | Requests per person per day | 0 for no limit. The count starts again at midnight, server time, and survives a restart. |
 | Guests may use it too | Off by default: only members, not people invited from outside on a page. |
 
@@ -76,9 +76,15 @@ people editing the page at the same time see nothing until the answer is accepte
 model then rewrites the whole page: its text, and its layout too (headings, callouts, toggles, tables, dividers,
 columns, block colors). While it writes, the chat says **Editing the page…**; once done, the new page takes the place
 of the old one and the answer says what changed, with **Undo** to have the page back as it was (while the app stays
-open; the page history keeps it anyway). What Markdown can't carry (databases, files, images, mentions, equations…)
+open; the page history keeps it anyway). In the page, what changed shows until dealt with: the new blocks on a light
+green background, the removed ones struck through, each part with **Keep** (the highlight goes) and **Undo** (that part
+alone is put back). What Markdown can't carry (databases, files, images, mentions, equations…)
 is sent as a placeholder and put back unchanged where the model left it. A question or a summary never changes the
 page.
+
+**Where you are.** Each question goes with the page open at that moment (not the one of the conversation's first
+question: the chat follows you from page to page) and with the block you are at, the cursor's or else the first on
+screen, so that "here" and "this part" mean what you see.
 
 ## What is sent, and where
 

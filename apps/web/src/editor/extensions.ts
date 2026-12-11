@@ -30,6 +30,8 @@ import { BlockAttributes } from "./blockAttrs";
 import { HandleTargets } from "./handleTargets";
 import { ColumnResize } from "./columnResize";
 import { LinkClicks } from "./linkClicks";
+import { ImeGuard } from "./imeGuard";
+import { ReviewChanges } from "./reviewChanges";
 import { ImageViewer } from "./imageViewer";
 import { NootionImage } from "./imageBlock";
 import { Highlight, TextColor } from "./textColors";
@@ -53,6 +55,8 @@ export function baseExtensions(opts: {
   syncedAncestors?: string[];
 }): AnyExtension[] {
   return [
+    ImeGuard,
+    ReviewChanges,
     StarterKit.configure({
       // Yjs has its own undo history.
       undoRedo: opts.collaborative ? false : undefined,

@@ -707,16 +707,53 @@ body.nt-marquee-active .drag-handle {
 .nootion-content .image-handle:hover::after {
   @apply bg-neutral-900/80;
 }
+/* What the AI assistant changed in the page, until kept or undone. */
+.nootion-content .nt-change-added,
+.nootion-content .nt-change-changed {
+  @apply rounded-sm bg-green-50 shadow-[-6px_0_0_var(--color-green-50),6px_0_0_var(--color-green-50)] dark:bg-green-950/40;
+}
+.nootion-content .nt-change-removed {
+  @apply my-1 rounded-sm bg-red-50 px-1.5 py-0.5 text-sm text-red-700/80 line-through select-none dark:bg-red-950/40 dark:text-red-300/80;
+}
+.nootion-content .nt-change-bar {
+  @apply my-1 flex justify-end gap-1 select-none;
+}
+.nootion-content .nt-change-bar button {
+  @apply rounded border border-neutral-200 bg-white px-2 py-0.5 text-xs text-neutral-600 hover:bg-neutral-100 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-300 dark:hover:bg-neutral-800;
+}
+/* A block being moved by its grip on a touch screen. */
+.nootion-content .nt-touch-dragged {
+  @apply opacity-40;
+}
+.nootion-content .image-corner {
+  @apply absolute z-10 h-3 w-3 rounded-sm border-2 border-white bg-blue-500 opacity-0 shadow transition-opacity duration-150;
+  touch-action: none;
+  pointer-events: none;
+}
+.nootion-content .image-corner[data-corner="top-left"] {
+  @apply -top-1.5 -left-1.5 cursor-nwse-resize;
+}
+.nootion-content .image-corner[data-corner="top-right"] {
+  @apply -top-1.5 -right-1.5 cursor-nesw-resize;
+}
+.nootion-content .image-corner[data-corner="bottom-left"] {
+  @apply -bottom-1.5 -left-1.5 cursor-nesw-resize;
+}
+.nootion-content .image-corner[data-corner="bottom-right"] {
+  @apply -right-1.5 -bottom-1.5 cursor-nwse-resize;
+}
 /* Shown on hover, or while the image is picked, being resized, or has a menu open. */
 @media (hover: hover) {
   .nootion-content .image-frame:hover .image-toolbar,
-  .nootion-content .image-frame:hover .image-handle {
+  .nootion-content .image-frame:hover .image-handle,
+  .nootion-content .image-frame:hover .image-corner {
     @apply opacity-100;
     pointer-events: auto;
   }
 }
 .nootion-content .image-block[data-active] .image-toolbar,
 .nootion-content .image-block[data-active] .image-handle,
+.nootion-content .image-block[data-active] .image-corner,
 .nootion-content .image-toolbar:focus-within {
   @apply opacity-100;
   pointer-events: auto;
@@ -725,6 +762,9 @@ body.nt-marquee-active .drag-handle {
 @media (hover: none) {
   .nootion-content .image-handle {
     @apply w-7;
+  }
+  .nootion-content .image-corner {
+    @apply h-5 w-5;
   }
   .nootion-content .image-handle::after {
     @apply w-2;

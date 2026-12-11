@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 // @ts-expect-error plain JavaScript plugin
-import { ERROR_MARK, RETRY_PRIMARY_MS, chunks, events, instructions } from "../plugins/assistant/server.js";
+import { ERROR_MARK, PROBE_MS, RETRY_PRIMARY_MS, chunks, events, instructions } from "../plugins/assistant/server.js";
 
 let app: FastifyInstance;
 let boris: Client;
@@ -133,17 +133,57 @@ describe("AI assistant plugin", () => {
     }
   });
 
-  it("doesn't turn to the backup for a request the service refused", async () => {
+  it("turns to the backup for any failure of the main service, an error in its first answer included", async () => {
+    let main = (res: http.ServerResponse) => void res.writeHead(401).end('{"error":{"message":"invalid key"}}');
     reply = (req, res) => {
-      if (req.url!.startsWith("/main/")) return void res.writeHead(400).end('{"error":{"message":"bad request"}}');
+      if (req.url!.startsWith("/main/")) return main(res);
       res.writeHead(200, { "content-type": "text/event-stream" });
       for (const c of openAiChunks(["backup"])) res.write(c);
       res.end();
     };
     await enable({ provider: "openai", address: `${base}/main`, backupProvider: "openai", backupAddress: `${base}/spare` });
-    const res = await boris.post(`${A}/run`, { action: "summarize", text: "Texte.", pageId: page });
-    expect(res.body).toContain("bad request");
-    expect(received).toHaveLength(1);
+    const ask = async () => (await boris.post(`${A}/run`, { action: "summarize", text: "Texte.", pageId: page })).body;
+    expect(await ask()).toBe("backup");
+    // A service that says yes, then fails at once.
+    main = (res) => {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.end(`data: ${JSON.stringify({ error: { message: "quota exceeded" } })}\n\n`);
+    };
+    await enable({ provider: "openai", address: `${base}/main`, backupProvider: "openai", backupAddress: `${base}/spare`, model: "m2" });
+    expect(await ask()).toBe("backup");
+  });
+
+  it("takes the main service back as soon as it answers again", async () => {
+    let mainDown = true;
+    reply = (req, res) => {
+      if (req.url === "/main/models") return void (mainDown ? res.writeHead(503).end() : res.writeHead(200).end('{"data":[{"id":"m"}]}'));
+      if (req.url!.startsWith("/main/") && mainDown) return void res.writeHead(503).end("overloaded");
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      for (const c of openAiChunks([req.url!.startsWith("/main/") ? "main" : "backup"])) res.write(c);
+      res.end();
+    };
+    await enable({ provider: "openai", address: `${base}/main`, backupProvider: "openai", backupAddress: `${base}/spare` });
+    const ask = async () => (await boris.post(`${A}/run`, { action: "summarize", text: "Texte.", pageId: page })).body;
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    try {
+      expect(await ask()).toBe("backup");
+      mainDown = false;
+      const probes = received.length;
+      await vi.advanceTimersByTimeAsync(PROBE_MS);
+      await vi.waitFor(() => expect(received.length).toBe(probes + 1));
+      await new Promise((r) => setImmediate(r));
+      await vi.waitFor(async () => expect(await ask()).toBe("main"));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("lists the backup service's models for the administrator's form", async () => {
+    reply = (req, res) => void res.writeHead(200).end(JSON.stringify({ data: [{ id: req.url!.startsWith("/spare/") ? "spare-b" : "x" }, { id: "spare-a" }] }));
+    await enable({ provider: "openai", address: `${base}/main` });
+    const res = await boris.post(`${A}/backup-models`, { values: { backupProvider: "openai", backupAddress: `${base}/spare` } });
+    expect(res.json().values).toEqual(["spare-a", "spare-b"]);
+    expect((await boris.post(`${A}/backup-models`, { values: { backupProvider: "none" } })).json().values).toEqual([]);
   });
 
   it("asks a local Ollama model, line by line", async () => {
@@ -238,7 +278,7 @@ describe("AI assistant plugin", () => {
     expect((await gina.post(`${A}/run`, { action: "summarize", text: "Texte", pageId: shared })).statusCode).toBe(200);
   });
 
-  it("chats about the page being read, with the page sent with the conversation", async () => {
+  it("chats about the page being read, the page open now sent with the last question", async () => {
     await enable({ provider: "openai", address: base });
     const ask = (who: Client, body: Record<string, unknown>) => who.post(`${A}/chat`, { pageId: page, title: "Notes", text: "Lancement le 12 mars.", ...body });
     const res = await ask(boris, {
@@ -249,14 +289,17 @@ describe("AI assistant plugin", () => {
         { role: "user", content: "Et en anglais ?" },
         { role: "system", content: "ignored" },
       ],
+      where: "Lancement le 12 mars.",
     });
     expect(res.statusCode, res.body).toBe(200);
     expect(res.body).toBe("Un résumé court.");
     const sent = received[0]!.body.messages;
     expect(sent.map((m: { role: string }) => m.role)).toEqual(["system", "user", "assistant", "user"]);
     expect(sent[0].content).toContain("page of their notes");
-    expect(sent[1].content).toBe('<page title="Notes">\nLancement le 12 mars.\n</page>\n\nQuelle date ?');
-    expect(sent[3].content).toBe("Et en anglais ?");
+    expect(sent[1].content).toBe("Quelle date ?");
+    expect(sent[3].content).toBe(
+      '<page title="Notes">\nLancement le 12 mars.\n</page>\n\n<where>\nThe person is at this part of the page: Lancement le 12 mars.\n</where>\n\nEt en anglais ?',
+    );
 
     expect((await ask(boris, { messages: [] })).statusCode).toBe(400);
     expect(

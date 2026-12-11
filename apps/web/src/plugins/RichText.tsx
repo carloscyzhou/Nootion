@@ -15,7 +15,8 @@ export function RichText({ content }: { content: JSONContent[] }) {
       editable: false,
       content: { type: "doc", content },
       extensions: baseExtensions({ collaborative: false, plugins }),
-      editorProps: { attributes: { class: "nootion-content" } },
+      // Not an editor: no room left below the text to click into.
+      editorProps: { attributes: { class: "nootion-content min-h-0!" } },
     },
     [content, plugins],
   );

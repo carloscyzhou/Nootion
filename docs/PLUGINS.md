@@ -267,7 +267,8 @@ text (a paragraph per blank line) or editor blocks as JSON (for instance from `n
 `nootion.registerPagePanel({ label, icon, visible, render })` adds a round button at the bottom right of pages (one
 per plugin), which opens a panel beside the page (over it on a phone); Escape or its ✕ closes it. `render(ctx)`
 draws its content, with `ctx.pageId`, `ctx.title()` and `ctx.text()` (the page as plain text, as it is now),
-`ctx.content()` (the page as editor blocks), `ctx.selection()` (the passage selected in the page, or ""),
+`ctx.content()` (the page as editor blocks), `ctx.selection()` (the passage selected in the page, or ""), `ctx.where()` (the block holding the cursor, else the first one
+on screen, as plain text),
 `ctx.canEdit`, `ctx.insert(content)` (below the cursor, or at the end of the page; plain text or editor blocks),
 `ctx.replaceAll(content)` (everything in the page; Ctrl+Z takes it back) and `ctx.close()`.
 

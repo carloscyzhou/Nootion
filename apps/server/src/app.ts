@@ -208,7 +208,8 @@ export async function buildApp(opts: {
   app.addHook("onReady", async () => updates.start());
   app.addHook("onClose", async () => updates.stop());
   app.addHook("onClose", async () => mailer.idle());
-  const digests = createDigests(opts.db, mailer, { appUrl: opts.config.appUrl, log: app.log });
+  // The plugins are loaded further down: read when a digest is sent.
+  const digests = createDigests(opts.db, mailer, { appUrl: opts.config.appUrl, log: app.log, note: (input) => app.plugins.digestNote(input) });
   app.decorate("digests", digests);
   app.addHook("onClose", async () => digests.stop());
   const notifier = createNotifier(opts.db, {

@@ -55,6 +55,7 @@ import { PageGlyph, pageIcon } from "../lib/icons";
 import { DatabaseIntro } from "../components/DatabaseIntro";
 import { PageSkeleton } from "../components/Skeleton";
 import { openPagePanel, pagePanels } from "../plugins/registry";
+import { composing } from "../editor/imeGuard";
 
 /** A page, by the id in the address (or the one given, for the home page). */
 export function PagePage({ id: given }: { id?: string }) {
@@ -289,7 +290,7 @@ function PageView({ page }: { page: PageDetail }) {
             readOnly={!canEdit}
             onChange={(e) => onTitleChange(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter") {
+              if (e.key === "Enter" && !composing(e.nativeEvent)) {
                 e.preventDefault();
                 // A database has no text: Enter goes to its description.
                 document.querySelector<HTMLElement>(page.kind === "database" ? "[data-database-description]" : ".nootion-content")?.focus();

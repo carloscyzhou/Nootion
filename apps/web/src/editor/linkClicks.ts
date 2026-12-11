@@ -17,22 +17,27 @@ export const LinkClicks = Extension.create<{ navigate: ((path: string) => void) 
       new Plugin({
         key: new PluginKey("linkClicks"),
         props: {
-          handleClick: (view, _pos, event) => {
-            if (event.button !== 0 || !view.editable || event.altKey || event.shiftKey) return false;
-            const link = (event.target as HTMLElement | null)?.closest?.<HTMLAnchorElement>("a[href]");
-            // Blocks drawn by their own components (page links, widgets...) handle their own links.
-            if (!link || !view.dom.contains(link) || link.closest('[contenteditable="false"]')) return false;
-            let url: URL;
-            try {
-              url = new URL(link.href, location.href);
-            } catch {
-              return false;
-            }
-            if (!/^(https?|mailto|tel):$/.test(url.protocol)) return false;
-            event.preventDefault();
-            if (navigate && url.origin === location.origin && !event.ctrlKey && !event.metaKey) navigate(url.pathname + url.search + url.hash);
-            else window.open(url.href, "_blank", "noopener,noreferrer");
-            return true;
+          // The click event, not handleClick: the editor ignores the mouse events a touch makes, so a tap would do nothing.
+          handleDOMEvents: {
+            click: (view, event) => {
+              if (event.button !== 0 || !view.editable || event.altKey || event.shiftKey) return false;
+              // The end of a selection dragged over the link.
+              if (!view.state.selection.empty) return false;
+              const link = (event.target as HTMLElement | null)?.closest?.<HTMLAnchorElement>("a[href]");
+              // Blocks drawn by their own components (page links, widgets...) handle their own links.
+              if (!link || !view.dom.contains(link) || link.closest('[contenteditable="false"]')) return false;
+              let url: URL;
+              try {
+                url = new URL(link.href, location.href);
+              } catch {
+                return false;
+              }
+              if (!/^(https?|mailto|tel):$/.test(url.protocol)) return false;
+              event.preventDefault();
+              if (navigate && url.origin === location.origin && !event.ctrlKey && !event.metaKey) navigate(url.pathname + url.search + url.hash);
+              else window.open(url.href, "_blank", "noopener,noreferrer");
+              return true;
+            },
           },
         },
       }),

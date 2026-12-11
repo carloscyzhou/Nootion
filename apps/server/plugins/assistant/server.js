@@ -17,6 +17,8 @@ export const MAX_TEXT = 30_000;
 const MAX_TOKENS = 8000;
 /** How long the main service is left aside after it failed, before it is tried again. */
 export const RETRY_PRIMARY_MS = 2 * 60_000;
+/** How often the first service is asked whether it is back, while the backup answers. */
+export const PROBE_MS = 30_000;
 /** When the answer may be the whole page rewritten. */
 const EDIT_TOKENS = 32000;
 
@@ -143,9 +145,10 @@ const EDIT_RULES =
   "allowed in the page, unlike other HTML. Keep the page's language and all that they didn't ask to change.";
 
 const CHAT_SYSTEM =
-  "You help someone with the page of their notes they are reading. The first message gives the page between <page> tags, " +
-  "in Markdown, then their question (with, between <selection> tags, the passage they selected, when they did). " +
-  "Other pages they referred to may follow, each between <ref-page> tags. " +
+  "You help someone with the page of their notes they are reading. Their last message gives the page they have open now " +
+  "between <page> tags, in Markdown (it may not be the page of earlier questions: they move from page to page), the part " +
+  'of it they are at between <where> tags (what "here" means), then their question (with, between <selection> tags, ' +
+  "the passage they selected, when they did). Other pages they referred to may follow, each between <ref-page> tags. " +
   "Answer briefly, in the language of their question. A summary is short and complete: the gist in one sentence, then " +
   "at most five bullets of what matters most (decisions, figures, dates, what is left to do), no heading, never section " +
   "by section, nothing the page does not say. When they ask you to write something for the page, reply with " +
@@ -410,6 +413,15 @@ export function pageEditOf(answer) {
   return { page: m[1], said: answer.replace(m[0], "").trim() };
 }
 
+/** For the note on top of the daily digest e-mail. */
+const DIGEST_SYSTEM =
+  "You write the opening of someone's daily e-mail about their notes: three to five short sentences of plain text " +
+  "(no Markdown, no list, no greeting, no sign-off), from the facts given. Say what they seem to be working on, " +
+  "grouping the pages by project where the titles suggest it, and what they seem to be planning next (dated to-dos, " +
+  "events). If pages or to-dos have been left aside for long, gently suggest picking them up or dropping them. If the " +
+  "last day was very long, suggest resting today. Say nothing the facts don't support. Write in the language the page " +
+  "titles are written in, or in {language} when unsure.";
+
 /** Longest piece of a page translated at once (characters of Markdown): the answer of each must fit in MAX_TOKENS. */
 const TRANSLATE_PIECE = 3000;
 
@@ -440,7 +452,8 @@ export function activate(nootion) {
       model: (typeof s.backupModel === "string" && s.backupModel.trim()) || PROVIDERS[id].model,
     };
   })();
-  const configured = provider.key ? !!apiKey || !!custom : true;
+  const primaryConfigured = provider.key ? !!apiKey || !!custom : true;
+  const configured = primaryConfigured || !!backup;
   let host = "";
   try {
     host = new URL(base).host;
@@ -517,6 +530,26 @@ export function activate(nootion) {
       return { values: list };
     } catch (e) {
       // Not 502: the browser takes that status for the server being out of reach.
+      throw new nootion.HttpError(400, "provider_error", e instanceof Error ? e.message : String(e));
+    }
+  });
+
+  // The same for the backup service, with its own values.
+  nootion.route("POST", "/backup-models", async ({ user, body }) => {
+    if (user?.role !== "admin") throw new nootion.HttpError(403, "forbidden", "Administrators only.");
+    const v = body && typeof body.values === "object" && body.values ? body.values : {};
+    const id = PROVIDERS[v.backupProvider] ? v.backupProvider : null;
+    if (!id) return { values: [] };
+    const saved = typeof s.backupApiKey === "string" ? s.backupApiKey.trim() : "";
+    const address = typeof v.backupAddress === "string" ? v.backupAddress.trim().replace(/\/+$/, "") : "";
+    try {
+      const list = await listModels(nootion.net.request, {
+        providerId: id,
+        apiKey: typeof v.backupApiKey === "string" && v.backupApiKey.trim() ? v.backupApiKey.trim() : saved,
+        custom: address && (id === "ollama" || id === "openai") ? address : "",
+      });
+      return { values: list };
+    } catch (e) {
       throw new nootion.HttpError(400, "provider_error", e instanceof Error ? e.message : String(e));
     }
   });
@@ -643,9 +676,12 @@ export function activate(nootion) {
       }
     }
     const attached = refs.length ? `${refs.join("\n\n")}\n\n` : "";
-    messages[0] = {
+    // The page open now goes with the last question: the person may have gone to another one since the first.
+    const where = typeof b.where === "string" ? b.where.trim().slice(0, 600) : "";
+    const at = where ? `<where>\nThe person is at this part of the page: ${where}\n</where>\n\n` : "";
+    messages[last] = {
       role: "user",
-      content: `<page title="${title.replace(/"/g, "'")}">\n${page || "(empty page)"}\n</page>\n\n${attached}${messages[0].content}`,
+      content: `<page title="${title.replace(/"/g, "'")}">\n${page || "(empty page)"}\n</page>\n\n${at}${attached}${messages[last].content}`,
     };
     // The language chosen for the answers, whatever the question's.
     const language = typeof b.language === "string" ? b.language.trim().slice(0, 60) : "";
@@ -767,30 +803,56 @@ export function activate(nootion) {
     return { content: nootion.markdown(markdown) };
   });
 
-  /** Starts the request; throws a readable error when the service refuses it, else returns the text as it comes. */
   /** Until when the first service is left aside for the backup, after it failed. */
   let primaryDownUntil = 0;
+  let probing = null;
+  /** While on the backup: the first service asked for its models every PROBE_MS, and taken back as soon as it answers. */
+  const probe = () => {
+    if (probing || !primaryDownUntil) return;
+    probing = setTimeout(async () => {
+      try {
+        await listModels(nootion.net.request, { providerId, apiKey, custom });
+        if (primaryDownUntil) nootion.log.info("the AI service answers again: back to it");
+        primaryDownUntil = 0;
+      } catch {
+        // Still down: asked again.
+      }
+      probing = null;
+      probe();
+    }, PROBE_MS);
+    probing.unref?.();
+  };
 
   /**
-   * Asks the service; when it can't be reached or fails (server error, too many requests), the backup service. The
-   * first one is tried again RETRY_PRIMARY_MS later, and kept as soon as it answers.
+   * Asks the service; when it fails in any way before its answer begins, the backup service. The first one is taken
+   * back as soon as it answers the probe, or after RETRY_PRIMARY_MS (a server that doesn't list its models).
    */
   async function send(system, messages, late, chosen, maxTokens = MAX_TOKENS) {
     const primary = { providerId, apiKey, custom, base, model: chosen };
     if (!backup) return sendTo(primary, system, messages, late, maxTokens);
-    if (Date.now() >= primaryDownUntil) {
+    if (primaryConfigured && Date.now() >= primaryDownUntil) {
       try {
-        const res = await sendTo(primary, system, messages, late, maxTokens);
+        const res = await started(await sendTo(primary, system, messages, late, maxTokens));
         if (primaryDownUntil) nootion.log.info("the AI service answers again: back to it");
         primaryDownUntil = 0;
         return res;
       } catch (e) {
-        if (!e?.failover) throw e;
-        nootion.log.warn(`the AI service failed (${e.message}): using the backup service for now`);
+        nootion.log.warn(`the AI service failed (${e instanceof Error ? e.message : e}): using the backup service for now`);
         primaryDownUntil = Date.now() + RETRY_PRIMARY_MS;
+        probe();
       }
     }
     return sendTo(backup, system, messages, late, maxTokens);
+  }
+
+  /** The answer once its first piece came: an error there (a service that says 200, then fails) is thrown. */
+  async function started(gen) {
+    const first = await gen.next();
+    if (!first.done && typeof first.value === "string" && first.value.startsWith(ERROR_MARK)) throw new Error(first.value.slice(ERROR_MARK.length));
+    return (async function* () {
+      if (!first.done) yield first.value;
+      yield* gen;
+    })();
   }
 
   async function sendTo({ providerId, apiKey, custom, base, model }, system, messages, late, maxTokens) {
@@ -838,13 +900,11 @@ export function activate(nootion) {
         stream: true,
       });
     } catch (e) {
-      throw Object.assign(fail(502, "unreachable", "unreachable", { detail: e instanceof Error ? e.message : String(e) }), { failover: true });
+      throw fail(502, "unreachable", "unreachable", { detail: e instanceof Error ? e.message : String(e) });
     }
     if (!res.ok) {
       const raw = await readAll(res.stream, 64 * 1024);
-      // The service down or overwhelmed, not the request at fault: worth asking the backup.
-      const failover = res.status >= 500 || res.status === 429 || res.status === 408;
-      throw Object.assign(fail(502, "provider_error", "refused", { detail: errorDetail(raw, res.status) }), { failover });
+      throw fail(502, "provider_error", "refused", { detail: errorDetail(raw, res.status) });
     }
     return answer(res.stream, providerId === "anthropic" ? "anthropic" : providerId === "ollama" ? "ollama" : "openai", late);
   }
@@ -873,6 +933,23 @@ export function activate(nootion) {
       stream.destroy();
     }
   }
+
+  // A few words on top of each person's daily digest e-mail, from what the digest found.
+  nootion.digestNote?.(async ({ locale, facts }) => {
+    if (!configured) return null;
+    const language = { en: "English", fr: "French", de: "German", es: "Spanish", it: "Italian" }[locale] ?? "English";
+    const late = { declined: "", cut: "", broken: () => "" };
+    const upstream = await send(DIGEST_SYSTEM.replace("{language}", language), [{ role: "user", content: facts }], late, model, 600);
+    let out = "";
+    for await (const chunk of upstream) {
+      if (chunk.startsWith(ERROR_MARK)) return null;
+      out += chunk;
+    }
+    return out.trim() || null;
+  });
+
+  // Stopped with the plugin (settings saved, plugin turned off).
+  return () => probing && clearTimeout(probing);
 }
 
 /** Reads a small answer whole (an error message). */

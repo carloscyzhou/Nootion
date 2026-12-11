@@ -48,7 +48,7 @@ function downloadUrl(src: string): string {
 
 /**
  * An image of the page. On hover (or once tapped on a touch screen) it shows a bar to align it, give it a caption,
- * comment on it, crop it, see it full screen or download it, and a handle on each side to change its width.
+ * comment on it, crop it, see it full screen or download it, and handles on its sides and corners to change its width.
  */
 export function ImageBlockView({ node, editor, updateAttributes, deleteNode, getPos, selected, decorations }: NodeViewProps) {
   const editable = editor.isEditable;
@@ -185,7 +185,16 @@ export function ImageBlockView({ node, editor, updateAttributes, deleteNode, get
       contentEditable={false}
     >
       <div className="image-inner" style={shownWidth ? { width: shownWidth } : undefined}>
-        <div ref={frame} className={`image-frame ${activeThread ? "image-frame-commented" : ""}`} style={frameStyle}>
+        <div
+          ref={frame}
+          className={`image-frame ${activeThread ? "image-frame-commented" : ""}`}
+          style={frameStyle}
+          // The editor leaves taps aside: one picks the image, so that its handles and bar show.
+          onClick={() => {
+            const pos = getPos();
+            if (touch && editable && !selected && typeof pos === "number") editor.commands.setNodeSelection(pos);
+          }}
+        >
           {styles ? (
             <div className="image-crop" style={styles.box}>
               <img src={src} alt={alt} draggable={false} data-image-img="" style={styles.image} />
@@ -207,6 +216,18 @@ export function ImageBlockView({ node, editor, updateAttributes, deleteNode, get
                 aria-valuenow={Math.round(shownWidth ?? frame.current?.getBoundingClientRect().width ?? 0)}
                 onPointerDown={(e) => startResize(side, e)}
                 onKeyDown={(e) => resizeByKey(side, e)}
+              />
+            ))}
+          {/* The corners too: the height follows the width, the image keeping its shape. */}
+          {showHandles &&
+            (["top-left", "top-right", "bottom-left", "bottom-right"] as const).map((corner) => (
+              <div
+                key={corner}
+                data-image-ui=""
+                data-corner={corner}
+                className="image-corner"
+                aria-hidden
+                onPointerDown={(e) => startResize(corner.endsWith("left") ? "left" : "right", e)}
               />
             ))}
 

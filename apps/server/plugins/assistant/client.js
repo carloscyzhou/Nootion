@@ -923,7 +923,7 @@ export async function activate(nootion) {
     const onKey = (e) => {
       if (e.key === "ArrowDown") (e.preventDefault(), setActive((a) => Math.min(items.length - 1, a + 1)));
       else if (e.key === "ArrowUp") (e.preventDefault(), setActive((a) => Math.max(0, a - 1)));
-      else if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+      else if (e.key === "Enter" && !(e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229)) {
         e.preventDefault();
         if (items[active]) choose(items[active]);
       } else if (e.key === "Escape" && onCancel) (e.preventDefault(), e.stopPropagation(), onCancel());
@@ -1146,7 +1146,7 @@ export async function activate(nootion) {
           if (e.key === "Escape") (e.preventDefault(), e.stopPropagation(), onClose());
           else if (e.key === "ArrowDown") (e.preventDefault(), setActive((a) => Math.min(list.length - 1, a + 1)));
           else if (e.key === "ArrowUp") (e.preventDefault(), setActive((a) => Math.max(0, a - 1)));
-          else if (e.key === "Enter" && !e.nativeEvent.isComposing && list[active]) (e.preventDefault(), onPick(list[active]));
+          else if (e.key === "Enter" && !(e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) && list[active]) (e.preventDefault(), onPick(list[active]));
         },
       }),
       found === null
@@ -1358,6 +1358,8 @@ export async function activate(nootion) {
           text: pageText().slice(0, MAX_PAGE),
           content: before,
           selection: quote,
+          // Where the person is in the page: the assistant follows them from page to page and down the page.
+          where: ctx.where ? ctx.where() : "",
           refs: refs.map((r) => r.id),
           model: chosenModel(),
           language: replyLanguage() || undefined,
@@ -1373,7 +1375,8 @@ export async function activate(nootion) {
       if (!edit.whole) return patchMessage(chatId, index, { content: said, error: T.editCut });
       try {
         const { content } = await nootion.api("/edit-page", { method: "POST", body: { pageId: ctx.pageId, content: before, text: edit.page } });
-        ctx.replaceAll(content);
+        // Shown for review where the server offers it: each change kept or undone on its own.
+        (ctx.reviewEdit ?? ctx.replaceAll)(content);
         undos.set(`${chatId}:${index}`, { pageId: ctx.pageId, content: before });
         patchMessage(chatId, index, { content: said, edited: true });
       } catch (e) {
@@ -1638,7 +1641,7 @@ export async function activate(nootion) {
               e.target.style.height = `${e.target.scrollHeight}px`;
             },
             onKeyDown: (e) => {
-              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+              if (e.key === "Enter" && !e.shiftKey && !(e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229)) {
                 e.preventDefault();
                 void ask(draft);
               } else if (e.key === "@" && !draft.trim()) {

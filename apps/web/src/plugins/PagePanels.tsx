@@ -5,6 +5,7 @@ import { X } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { t } from "@nootion/shared";
 import { OPEN_PAGE_PANEL, pagePanels, type InsertTarget, type OpenPagePanel, type PagePanelContext, type PagePanelRequest } from "./registry";
+import { keepChange, showChanges } from "../editor/reviewChanges";
 import { blockEnd, blocksOf, inlineIfOne, insertIntoPage, replacePage, selectedText } from "../editor/selectionPanel";
 
 const WIDTH_KEY = "nootion-page-panel-width";
@@ -222,12 +223,22 @@ export function PagePanels({
     text: () => editor.state.doc.textBetween(0, editor.state.doc.content.size, "\n\n", " ").trim(),
     content: () => editor.getJSON().content ?? [],
     selection: () => selectedText(editor),
+    where: () => whereAt(editor),
     canEdit,
     insert: (content) => {
       if (canEdit) insertIntoPage(editor, content);
     },
     replaceAll: (content) => {
-      if (canEdit) replacePage(editor, content);
+      if (!canEdit) return;
+      keepChange(editor);
+      replacePage(editor, content);
+    },
+    reviewEdit: (content) => {
+      if (!canEdit) return;
+      const before = editor.getJSON().content ?? [];
+      keepChange(editor);
+      replacePage(editor, content);
+      showChanges(editor, before);
     },
     close,
     request: req,
@@ -315,4 +326,27 @@ export function PagePanels({
       )}
     </>
   );
+}
+
+/** The block holding the cursor when it was put in the page, else the first one on screen, as plain text. */
+function whereAt(editor: Editor): string {
+  if (editor.isDestroyed) return "";
+  const { doc, selection } = editor.state;
+  const textOf = (pos: number) => {
+    const node = doc.nodeAt(pos);
+    return node ? node.textBetween(0, node.content.size, "\n", " ").trim().slice(0, 600) : "";
+  };
+  if (selection.from > 1 && selection.$from.depth >= 1) {
+    const text = textOf(selection.$from.before(1));
+    if (text) return text;
+  }
+  // Below the page's bar at the top.
+  const top = 80;
+  let found = "";
+  doc.forEach((_node, offset) => {
+    if (found) return;
+    const dom = editor.view.nodeDOM(offset);
+    if (dom instanceof HTMLElement && dom.getBoundingClientRect().bottom > top) found = textOf(offset);
+  });
+  return found;
 }

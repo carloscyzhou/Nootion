@@ -7,7 +7,7 @@
     "es": "Asistente de IA",
     "it": "Assistente IA"
   },
-  "version": "1.10.0",
+  "version": "1.11.0",
   "description": {
     "en": "Summarise, translate, improve or continue a passage, or ask a question about it, from the menu of a selection. With your own key (Anthropic, OpenAI, Mistral) or a model on your network (Ollama). A ✨ button at the bottom right of pages opens a chat about the page. Nothing is sent without a click, and the menu says where the text goes.",
     "fr": "Résumer, traduire, améliorer ou continuer un passage, ou poser une question à son sujet, depuis le menu d'une sélection. Avec votre propre clé (Anthropic, OpenAI, Mistral) ou un modèle de votre réseau (Ollama). Un bouton ✨ en bas à droite des pages ouvre un chat sur la page. Rien n'est envoyé sans un clic, et le menu dit où part le texte.",
@@ -62,6 +62,24 @@
       ]
     },
     {
+      "key": "address",
+      "label": {
+        "en": "Address of the model",
+        "fr": "Adresse du modèle",
+        "de": "Adresse des Modells",
+        "es": "Dirección del modelo",
+        "it": "Indirizzo del modello"
+      },
+      "type": "text",
+      "help": {
+        "en": "Ollama: its address (http://localhost:11434 when empty, or http://nas.local:11434…). OpenAI: the address of a compatible server (LM Studio, vLLM… e.g. http://192.168.1.20:1234/v1), or empty for OpenAI itself. Only this address may be on your local network.",
+        "fr": "Ollama : son adresse (http://localhost:11434 si vide, ou http://nas.local:11434…). OpenAI : l'adresse d'un serveur compatible (LM Studio, vLLM… par ex. http://192.168.1.20:1234/v1), ou vide pour OpenAI lui-même. Seule cette adresse peut être sur votre réseau local.",
+        "de": "Ollama: seine Adresse (http://localhost:11434 wenn leer, oder http://nas.local:11434…). OpenAI: die Adresse eines kompatiblen Servers (LM Studio, vLLM… z. B. http://192.168.1.20:1234/v1), oder leer für OpenAI selbst. Nur diese Adresse darf in Ihrem lokalen Netzwerk liegen.",
+        "es": "Ollama: su dirección (http://localhost:11434 si está vacío, o http://nas.local:11434…). OpenAI: la dirección de un servidor compatible (LM Studio, vLLM… p. ej. http://192.168.1.20:1234/v1), o vacío para el propio OpenAI. Solo esta dirección puede estar en su red local.",
+        "it": "Ollama: il suo indirizzo (http://localhost:11434 se vuoto, o http://nas.local:11434…). OpenAI: l'indirizzo di un server compatibile (LM Studio, vLLM… es. http://192.168.1.20:1234/v1), o vuoto per OpenAI stesso. Solo questo indirizzo può trovarsi nella rete locale."
+      }
+    },
+    {
       "key": "apiKey",
       "label": {
         "en": "API key",
@@ -97,24 +115,6 @@
         "it": "Lasciare vuoto per il modello predefinito: claude-opus-5-5 (Anthropic), gpt-5-mini (OpenAI), mistral-small-latest (Mistral), llama3.2 (Ollama). I modelli del servizio sono elencati sotto una volta inserita la chiave (e l'indirizzo); ognuno può sceglierne un altro usando l'assistente."
       },
       "suggest": "/models"
-    },
-    {
-      "key": "address",
-      "label": {
-        "en": "Address of the model",
-        "fr": "Adresse du modèle",
-        "de": "Adresse des Modells",
-        "es": "Dirección del modelo",
-        "it": "Indirizzo del modello"
-      },
-      "type": "text",
-      "help": {
-        "en": "Ollama: its address (http://localhost:11434 when empty, or http://nas.local:11434…). OpenAI: the address of a compatible server (LM Studio, vLLM… e.g. http://192.168.1.20:1234/v1), or empty for OpenAI itself. Only this address may be on your local network.",
-        "fr": "Ollama : son adresse (http://localhost:11434 si vide, ou http://nas.local:11434…). OpenAI : l'adresse d'un serveur compatible (LM Studio, vLLM… par ex. http://192.168.1.20:1234/v1), ou vide pour OpenAI lui-même. Seule cette adresse peut être sur votre réseau local.",
-        "de": "Ollama: seine Adresse (http://localhost:11434 wenn leer, oder http://nas.local:11434…). OpenAI: die Adresse eines kompatiblen Servers (LM Studio, vLLM… z. B. http://192.168.1.20:1234/v1), oder leer für OpenAI selbst. Nur diese Adresse darf in Ihrem lokalen Netzwerk liegen.",
-        "es": "Ollama: su dirección (http://localhost:11434 si está vacío, o http://nas.local:11434…). OpenAI: la dirección de un servidor compatible (LM Studio, vLLM… p. ej. http://192.168.1.20:1234/v1), o vacío para el propio OpenAI. Solo esta dirección puede estar en su red local.",
-        "it": "Ollama: il suo indirizzo (http://localhost:11434 se vuoto, o http://nas.local:11434…). OpenAI: l'indirizzo di un server compatibile (LM Studio, vLLM… es. http://192.168.1.20:1234/v1), o vuoto per OpenAI stesso. Solo questo indirizzo può trovarsi nella rete locale."
-      }
     },
     {
       "key": "backupProvider",
@@ -176,6 +176,24 @@
       }
     },
     {
+      "key": "backupAddress",
+      "label": {
+        "en": "Backup service: address",
+        "fr": "Service de secours : adresse",
+        "de": "Ersatzdienst: Adresse",
+        "es": "Servicio de respaldo: dirección",
+        "it": "Servizio di riserva: indirizzo"
+      },
+      "type": "text",
+      "help": {
+        "en": "As for the address above (Ollama, or a server compatible with OpenAI).",
+        "fr": "Comme pour l'adresse ci-dessus (Ollama, ou un serveur compatible avec OpenAI).",
+        "de": "Wie bei der Adresse oben (Ollama oder ein OpenAI-kompatibler Server).",
+        "es": "Como la dirección de arriba (Ollama, o un servidor compatible con OpenAI).",
+        "it": "Come per l'indirizzo sopra (Ollama, o un server compatibile con OpenAI)."
+      }
+    },
+    {
       "key": "backupApiKey",
       "label": {
         "en": "Backup service: API key",
@@ -197,30 +215,13 @@
       },
       "type": "text",
       "help": {
-        "en": "Empty: the service's default model.",
-        "fr": "Vide : le modèle par défaut du service.",
-        "de": "Leer: das Standardmodell des Dienstes.",
-        "es": "Vacío: el modelo predeterminado del servicio.",
-        "it": "Vuoto: il modello predefinito del servizio."
-      }
-    },
-    {
-      "key": "backupAddress",
-      "label": {
-        "en": "Backup service: address",
-        "fr": "Service de secours : adresse",
-        "de": "Ersatzdienst: Adresse",
-        "es": "Servicio de respaldo: dirección",
-        "it": "Servizio di riserva: indirizzo"
+        "en": "Empty: the service's default model. Its models are listed below once the backup service, its address and key are filled in.",
+        "fr": "Vide : le modèle par défaut du service. Ses modèles sont listés dessous une fois le service de secours, son adresse et sa clé remplis.",
+        "de": "Leer: das Standardmodell des Dienstes. Seine Modelle werden darunter aufgelistet, sobald Ersatzdienst, Adresse und Schlüssel ausgefüllt sind.",
+        "es": "Vacío: el modelo predeterminado del servicio. Sus modelos se listan debajo una vez rellenados el servicio de respaldo, su dirección y su clave.",
+        "it": "Vuoto: il modello predefinito del servizio. I suoi modelli sono elencati sotto una volta compilati il servizio di riserva, il suo indirizzo e la chiave."
       },
-      "type": "text",
-      "help": {
-        "en": "As for the address above (Ollama, or a server compatible with OpenAI).",
-        "fr": "Comme pour l'adresse ci-dessus (Ollama, ou un serveur compatible avec OpenAI).",
-        "de": "Wie bei der Adresse oben (Ollama oder ein OpenAI-kompatibler Server).",
-        "es": "Como la dirección de arriba (Ollama, o un servidor compatible con OpenAI).",
-        "it": "Come per l'indirizzo sopra (Ollama, o un server compatibile con OpenAI)."
-      }
+      "suggest": "/backup-models"
     },
     {
       "key": "dailyLimit",

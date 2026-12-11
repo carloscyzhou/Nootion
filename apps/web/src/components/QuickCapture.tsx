@@ -6,6 +6,7 @@ import { t, type CaptureInput, type PageSummary } from "@nootion/shared";
 import { api } from "../lib/api";
 import { useRefreshPages } from "../lib/queries";
 import { Button, CancelButton, Modal } from "./ui";
+import { composing } from "../editor/imeGuard";
 
 export const isMac = () => /Mac|iPhone|iPad/.test(navigator.platform);
 export const captureShortcutLabel = () => (isMac() ? "⌘⌥N" : "Ctrl Alt N");
@@ -77,7 +78,7 @@ export function QuickCaptureDialog({ onClose }: { onClose: () => void }) {
           className="w-full resize-none rounded-md border border-neutral-300 bg-white px-3 py-2 text-sm outline-none focus:border-blue-500 dark:border-neutral-700 dark:bg-neutral-900"
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+            if (e.key === "Enter" && !e.shiftKey && !composing(e.nativeEvent)) {
               e.preventDefault();
               void submit();
             }

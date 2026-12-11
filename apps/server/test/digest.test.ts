@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { writeContent, type ProseMirrorNode } from "../src/collab.js";
 import { localTime } from "../src/digest.js";
 import { makeApp, setupAdmin } from "./helpers.js";
@@ -35,11 +35,14 @@ describe("daily digest", () => {
 
     expect((await boris.put("/api/account/digest", { digest: { hour: 25, tz: "UTC" } })).statusCode).toBe(400);
     expect((await boris.put("/api/account/digest", { digest: { hour: 8, tz: "Nowhere/City" } })).statusCode).toBe(400);
+    // Turned on the day before, at noon (the hour it is turned on decides when the first one goes).
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-10T11:00:00Z") });
     const res = await boris.put("/api/account/digest", { digest: { hour: 8, tz: "Europe/Paris" } });
+    vi.useRealTimers();
     expect(res.json().digest).toEqual({ hour: 8, tz: "Europe/Paris" });
     expect((await boris.get("/api/account/email")).json().digest).toEqual({ hour: 8, tz: "Europe/Paris" });
 
-    // Turned on after 8:00 today: it starts the next morning.
+    // Turned on after 8:00: it starts the next morning.
     const before = mails.length;
     await app.digests.tick(new Date("2026-12-11T06:30:00Z")); // 7:30 in Paris
     expect(mails.length).toBe(before);
@@ -53,5 +56,39 @@ describe("daily digest", () => {
     await boris.put("/api/account/digest", { digest: null });
     await app.digests.tick(new Date("2026-12-12T07:05:00Z"));
     expect(mails.length).toBe(before + 1);
+  });
+});
+
+describe("what the digest tells of the person's work", () => {
+  it("finds the pages worked on lately, those left aside, and a long day", async () => {
+    const { randomUUID } = await import("node:crypto");
+    const { pageSnapshots } = await import("../src/db/schema.js");
+    const { activityOf } = await import("../src/digest.js");
+    const app = await makeApp();
+    const boris = await setupAdmin(app);
+    const ws = await boris.personalWorkspace();
+    const me = (await boris.get("/api/auth/me")).json().user.id as string;
+    const now = new Date("2026-12-11T09:00:00Z");
+    const version = (pageId: string, at: number, authors = [me]) =>
+      app.db
+        .insert(pageSnapshots)
+        .values({ id: randomUUID(), pageId, title: "", content: {}, authors, createdAt: new Date(at) })
+        .run();
+    const day = 86_400_000;
+    const thesis = await boris.createPage(ws, "Thèse");
+    const garden = await boris.createPage(ws, "Jardin");
+    const other = await boris.createPage(ws, "Someone else's");
+    version(thesis, now.getTime() - 2 * day);
+    version(thesis, now.getTime() - 3 * day);
+    version(garden, now.getTime() - 30 * day);
+    version(garden, now.getTime() - 32 * day);
+    version(other, now.getTime() - day / 2, ["someone"]);
+    // About seven hours of writing in the last day.
+    for (let i = 0; i < 42; i++) version(thesis, now.getTime() - i * 10 * 60_000);
+
+    const a = activityOf(app.db, me, now, "UTC");
+    expect(a.recent.map((p) => [p.title, p.days])).toEqual([["Thèse", 3]]);
+    expect(a.aside).toEqual([{ id: garden, title: "Jardin", daysAgo: 30 }]);
+    expect(a.heavy).toEqual({ minutes: 420, pages: 1 });
   });
 });

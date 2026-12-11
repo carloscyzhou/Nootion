@@ -162,6 +162,11 @@ export interface ServerPluginApi {
    * ("ada@gmail.com"), or null when they haven't connected one; `disconnect` forgets (and revokes) it.
    */
   connectedAccount: (spec: { describe: (userId: string) => string | null; disconnect: (userId: string) => unknown }) => void;
+  /**
+   * Writes a short note for the top of a person's daily digest e-mail, from what the digest found (`facts`, plain text:
+   * what they worked on lately, what they left aside, what is coming): a few sentences, or null to add nothing.
+   */
+  digestNote: (write: (input: { userId: string; locale: Locale; facts: string }) => Promise<string | null> | string | null) => void;
 }
 
 /** Types a plugin route may send to be shown in the browser; anything else is downloaded. */
@@ -179,6 +184,7 @@ interface Runtime {
   timers: NodeJS.Timeout[];
   formulas: { info: PluginFormulaFunction; remove: () => void }[];
   account?: { describe: (userId: string) => string | null; disconnect: (userId: string) => unknown };
+  digestNote?: (input: { userId: string; locale: Locale; facts: string }) => Promise<string | null> | string | null;
   deactivate?: () => unknown;
 }
 
@@ -372,6 +378,9 @@ export class PluginManager {
       connectedAccount: (spec) => {
         runtime.account = spec;
       },
+      digestNote: (write) => {
+        runtime.digestNote = write;
+      },
     };
     try {
       fs.mkdirSync(dataDir, { recursive: true });
@@ -508,6 +517,21 @@ export class PluginManager {
       out.push({ pluginId: p.manifest.id, name: localized(p.manifest.name), account });
     }
     return out;
+  }
+
+  /** The note of the first plugin that writes one for a daily digest, or null (never throws). */
+  async digestNote(input: { userId: string; locale: Locale; facts: string }): Promise<string | null> {
+    for (const p of this.installed.values()) {
+      const write = p.runtime?.digestNote;
+      if (!write) continue;
+      try {
+        const note = await write(input);
+        if (typeof note === "string" && note.trim()) return note.trim().slice(0, 4000);
+      } catch (e) {
+        this.opts.log.warn(`Plugin ${p.manifest.id}: writing a digest note failed: ${e instanceof Error ? e.message : e}`);
+      }
+    }
+    return null;
   }
 
   async disconnectAccount(pluginId: string, userId: string) {

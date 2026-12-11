@@ -140,6 +140,23 @@ export const commentRoutes: FastifyPluginAsync = async (app) => {
     const id = randomUUID();
     db.insert(comments).values({ id, threadId, authorId, body }).run();
     await notify(id, authorId, body, threadId, { reply, skip: [] });
+    if (!reply) emailPageCreator(authorId, body, threadId);
+  }
+
+  /** A new thread: its page's creator gets an e-mail (if they want it), unless they wrote it or are told already. */
+  function emailPageCreator(authorId: string, body: string, threadId: string) {
+    const thread = threadOf(threadId);
+    const page = db.select({ title: pages.title, createdBy: pages.createdBy }).from(pages).where(eq(pages.id, thread.pageId)).get();
+    const creator = page?.createdBy;
+    if (!creator || creator === authorId || commentMentions(body).includes(creator)) return;
+    if (!atLeast(getPageRole(db, creator, thread.pageId), "viewer")) return;
+    const names = userNames(db);
+    const locale = (names.get(creator)?.locale ?? "en") as Locale;
+    app.mailer.notifyLater(creator, "comments", {
+      title: tIn(locale, "mail.commentSubject", { name: names.get(authorId)?.name ?? "?", title: page.title || tIn(locale, "common.untitled") }),
+      body: commentPlainText(body, (uid) => names.get(uid)?.name).slice(0, EXCERPT),
+      url: `/page/${thread.pageId}?comment=${threadId}`,
+    });
   }
 
   /**

@@ -7,8 +7,25 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Added
 
-- AI assistant: a backup service (Administration › Plugins › AI assistant), used while the main one can't be reached
-  or fails; the main one is tried again after 2 minutes and taken back as soon as it answers.
+- AI assistant: a backup service (Administration › Plugins › AI assistant), used whenever the main one fails before
+  its answer begins (out of reach, any error, or an error as its first words); while on the backup, the main one is
+  checked every 30 seconds and taken back as soon as it answers. The backup's models are listed to choose from once its
+  service, address and key are filled in (the address now comes before the key and the model, for both services).
+- AI assistant: a page it rewrote shows what changed, the new blocks on a light green background and the removed ones
+  struck through, each part with **Keep** and **Undo**. The page stays where the first change is, not at its top.
+- AI assistant: it follows the person: the page open now, and the part of it they are at (the cursor's block, else the
+  first on screen), go with each question, not only the page of the conversation's first question.
+- Images: a handle on each corner too (the height follows), and a tap picks an image on a touch screen, showing its
+  handles and bar.
+- Touch screens: a grip left of the block being edited moves it up or down the page with a finger.
+- E-mails: two more kinds, each can be turned off in My account › E-mails: a page shared with you, and new comments on
+  a page you created.
+- Daily digest: what you have been working on this week (the pages you edited, and on how many days), the pages you
+  worked on for several days then left for two weeks, a word to rest after a long day of writing, and the to-dos more
+  than a week late; the pages changed are those changed by others. With the AI assistant set up, a few sentences on
+  top sum up what you seem to be working on and planning.
+- Plugins: `nootion.digestNote(write)` adds a note on top of daily digests; `ctx.where()` and `ctx.reviewEdit()` in
+  page panels.
 - MCP: `add_database_column` adds a column to an existing database (before, columns could only be given when making
   it).
 - Sidebar: Shift and a click selects every page from the one clicked last (or the one open) to this one; Ctrl/Cmd and
@@ -87,6 +104,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   the equation's editor.
 
 ### Fixed
+
+- Links in pages open with a tap on phones and tablets (the editor ignored the taps).
+- Typing with a Chinese (or Japanese…) input method, the Enter that confirms the letters no longer also starts a new
+  line, in pages, titles, comments and the AI chat (Safari and the desktop app).
+- The AI chat no longer leaves a large gap under an answer that edited the page.
 
 - "Print / Save as PDF" did nothing in Safari: the page is now printed in the click itself.
 - Administration › E-mail: a refused test e-mail says why (the service's answer, with a hint when the sign-in is

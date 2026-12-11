@@ -27,6 +27,7 @@ import { ButtonAction } from "../buttons/ButtonAction";
 import { pluginCell } from "../plugins/PluginCell";
 import { linkLabel, phoneHref, t, uniqueIdText } from "@nootion/shared";
 import { pageIcon } from "../lib/icons";
+import { composing } from "../editor/imeGuard";
 
 export interface CellProps {
   prop: DatabaseProperty;
@@ -320,7 +321,7 @@ function InlineEditor({ prop, value, onChange, onDone }: CellProps & { onDone: (
       }}
       onBlur={commit}
       onKeyDown={(e) => {
-        if (e.key === "Enter") {
+        if (e.key === "Enter" && !composing(e.nativeEvent)) {
           e.preventDefault();
           commit();
         }

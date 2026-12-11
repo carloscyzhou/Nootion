@@ -548,6 +548,11 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
       .onConflictDoUpdate({ target: [pagePermissions.pageId, pagePermissions.userId], set: { role: input.role, grantedBy: user.id } })
       .run();
     audit(db, req, { action: "page.shared", target: pageTarget(page), details: { with: personLabel(target), role: input.role } });
+    if (target.id !== user.id) {
+      const locale = (isLocale(target.locale) ? target.locale : "en") as Locale;
+      const vars = { name: user.name, title: page.title || tIn(locale, "common.untitled") };
+      app.mailer.notifyLater(target.id, "shares", { title: tIn(locale, "mail.sharedSubject", vars), body: tIn(locale, "mail.sharedBody", vars), url: `/page/${page.id}` });
+    }
     return { ok: true };
   });
 

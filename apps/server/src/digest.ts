@@ -1,7 +1,8 @@
-import { and, eq, gte, isNotNull } from "drizzle-orm";
+import { and, eq, gte, isNotNull, isNull, like, ne } from "drizzle-orm";
 import { atLeast, calendarSources, tIn, type CalendarSource, type DigestSetting, type Locale } from "@nootion/shared";
 import type { Db } from "./db/index.js";
-import { pages, users } from "./db/schema.js";
+import { pageSnapshots, pages, users } from "./db/schema.js";
+import { SNAPSHOT_INTERVAL } from "./history.js";
 import type { ProseMirrorNode } from "./collab.js";
 import { homePageOf } from "./home.js";
 import { sourceEvents } from "./ical.js";
@@ -32,6 +33,62 @@ function when(date: string, locale: Locale): string {
   return date.length > 10 ? `${day} ${date.slice(11, 16)}` : day;
 }
 
+const DAY = 86_400_000;
+/** Pages worked on lately: those edited in the last week. */
+const RECENT_DAYS = 7;
+/** Work left aside: a page worked on over several days, untouched since this many days (and up to LOOK_BACK). */
+const ASIDE_DAYS = 14;
+const LOOK_BACK_DAYS = 60;
+/** A heavy day: about this long spent writing (each version of a page stands for up to ten minutes), or this many pages. */
+const HEAVY_MINUTES = 6 * 60;
+const HEAVY_PAGES = 15;
+
+export interface Activity {
+  /** Pages the person edited in the last week: on how many days, and when last. */
+  recent: { id: string; title: string; days: number; last: Date }[];
+  /** Pages they worked on over several days, then left. */
+  aside: { id: string; title: string; daysAgo: number }[];
+  /** Their last day, when it was a long one: about how many minutes of writing, over how many pages. */
+  heavy: { minutes: number; pages: number } | null;
+}
+
+/** What the person has been doing, from the versions of pages they wrote (the history of each page). */
+export function activityOf(db: Db, userId: string, now: Date, tz: string): Activity {
+  const rows = db
+    .select({ pageId: pageSnapshots.pageId, authors: pageSnapshots.authors, at: pageSnapshots.createdAt, title: pages.title })
+    .from(pageSnapshots)
+    .innerJoin(pages, eq(pages.id, pageSnapshots.pageId))
+    .where(
+      and(
+        gte(pageSnapshots.createdAt, new Date(now.getTime() - LOOK_BACK_DAYS * DAY)),
+        like(pageSnapshots.authors, `%"${userId}"%`),
+        isNull(pages.deletedAt),
+        eq(pages.template, false),
+        ne(pages.kind, "block"),
+      ),
+    )
+    .all()
+    .filter((r) => r.authors.includes(userId));
+  const byPage = new Map<string, { title: string; days: Set<string>; last: Date }>();
+  for (const r of rows) {
+    const p = byPage.get(r.pageId) ?? { title: r.title, days: new Set<string>(), last: r.at };
+    p.days.add(localTime(r.at, tz).day);
+    if (r.at > p.last) p.last = r.at;
+    byPage.set(r.pageId, p);
+  }
+  const all = [...byPage.entries()].map(([id, p]) => ({ id, title: p.title, days: p.days.size, last: p.last }));
+  const recent = all.filter((p) => now.getTime() - p.last.getTime() <= RECENT_DAYS * DAY).sort((a, b) => b.days - a.days || +b.last - +a.last);
+  const aside = all
+    .filter((p) => p.days >= 2 && now.getTime() - p.last.getTime() > ASIDE_DAYS * DAY)
+    .map((p) => ({ id: p.id, title: p.title, daysAgo: Math.floor((now.getTime() - p.last.getTime()) / DAY) }))
+    .sort((a, b) => a.daysAgo - b.daysAgo);
+  const lastDay = rows.filter((r) => now.getTime() - r.at.getTime() <= DAY);
+  const minutes = Math.round((lastDay.length * SNAPSHOT_INTERVAL) / 60_000);
+  const pagesTouched = new Set(lastDay.map((r) => r.pageId)).size;
+  const heavy = minutes >= HEAVY_MINUTES || pagesTouched >= HEAVY_PAGES ? { minutes, pages: pagesTouched } : null;
+  return { recent, aside, heavy };
+}
+
 /** Sources of the "Upcoming events" (and calendar) blocks of the person's Home page. */
 function homeSources(db: Db, userId: string): CalendarSource[] {
   const home = homePageOf(db, userId);
@@ -47,7 +104,11 @@ function homeSources(db: Db, userId: string): CalendarSource[] {
 }
 
 /** The digest of one person for the day: null when there is nothing to tell. */
-export function buildDigest(db: Db, userId: string, opts: { locale: Locale; tz: string; now: Date; appUrl: string }): { subject: string; text: string } | null {
+export function buildDigest(
+  db: Db,
+  userId: string,
+  opts: { locale: Locale; tz: string; now: Date; appUrl: string },
+): { subject: string; text: string; facts: string } | null {
   const { locale, now } = opts;
   const today = localTime(now, opts.tz).day;
   const last = addDays(today, AHEAD_DAYS - 1);
@@ -67,16 +128,19 @@ export function buildDigest(db: Db, userId: string, opts: { locale: Locale; tz: 
     .tasks.filter((x) => !x.checked && x.date && x.date.slice(0, 10) <= last)
     .sort((a, b) => a.date!.localeCompare(b.date!));
 
-  // Pages changed in the last day, by anyone, that the person can read.
+  // Pages others changed in the last day, that the person can read (their own work is told below).
   const changed = db
     .select({ id: pages.id, title: pages.title, kind: pages.kind, by: users.name })
     .from(pages)
     .leftJoin(users, eq(users.id, pages.updatedBy))
-    .where(and(gte(pages.updatedAt, new Date(now.getTime() - 86_400_000)), eq(pages.template, false), isNotNull(pages.updatedBy)))
+    .where(and(gte(pages.updatedAt, new Date(now.getTime() - DAY)), eq(pages.template, false), isNotNull(pages.updatedBy), ne(pages.updatedBy, userId)))
     .all()
     .filter((p) => p.kind !== "block" && atLeast(getPageRole(db, userId, p.id), "viewer"));
 
-  if (!events.length && !tasks.length && !changed.length) return null;
+  const activity = activityOf(db, userId, now, opts.tz);
+  const longLate = tasks.filter((x) => x.date!.slice(0, 10) <= addDays(today, -7));
+  if (!events.length && !tasks.length && !changed.length && !activity.recent.length && !activity.aside.length) return null;
+  const title = (s: string) => s || tIn(locale, "common.untitled");
 
   const section = (title: string, lines: string[]) =>
     lines.length
@@ -84,8 +148,18 @@ export function buildDigest(db: Db, userId: string, opts: { locale: Locale; tz: 
           `${title}\n${lines.slice(0, MAX_LINES).join("\n")}${lines.length > MAX_LINES ? `\n${tIn(locale, "digest.more", { n: lines.length - MAX_LINES })}` : ""}`,
         ]
       : [];
+  // A word first: a rest after a long day, the to-dos late for over a week.
+  const heads = [
+    ...(activity.heavy ? [tIn(locale, "digest.rest", { hours: Math.round(activity.heavy.minutes / 6) / 10, pages: activity.heavy.pages })] : []),
+    ...(longLate.length ? [tIn(locale, "digest.longLate", { n: longLate.length })] : []),
+  ];
   const text = [
     tIn(locale, "digest.intro", { day: when(today, locale) }),
+    ...heads,
+    ...section(
+      tIn(locale, "digest.working"),
+      activity.recent.map((p) => line(`${title(p.title)} — ${tIn(locale, "digest.workingDays", { n: p.days })}`)),
+    ),
     ...section(
       tIn(locale, "digest.events"),
       events.map((e) => line(`${when(e.date, locale)} — ${e.text}`)),
@@ -99,15 +173,59 @@ export function buildDigest(db: Db, userId: string, opts: { locale: Locale; tz: 
       ),
     ),
     ...section(
+      tIn(locale, "digest.aside"),
+      activity.aside.map((p) => line(`${title(p.title)} — ${tIn(locale, "digest.asideSince", { n: p.daysAgo })}`)),
+    ),
+    ...section(
       tIn(locale, "digest.changes", { n: changed.length }),
       changed.map((p) => line(`${p.title || tIn(locale, "common.untitled")}${p.by ? ` — ${p.by}` : ""}`)),
     ),
   ].join("\n\n");
-  return { subject: tIn(locale, "digest.subject", { day: when(today, locale) }), text };
+  // For a plugin that writes a note on top (the AI assistant): the same, in plain words, in English.
+  const facts = [
+    `Today is ${today}.`,
+    activity.recent.length
+      ? `Pages they edited in the last 7 days (days with edits): ${activity.recent
+          .slice(0, 20)
+          .map((p) => `"${title(p.title)}" (${p.days})`)
+          .join(", ")}.`
+      : "They edited no page in the last 7 days.",
+    activity.aside.length
+      ? `Pages they worked on for several days, then left: ${activity.aside
+          .slice(0, 10)
+          .map((p) => `"${title(p.title)}" (${p.daysAgo} days ago)`)
+          .join(", ")}.`
+      : "",
+    activity.heavy ? `In the last 24 hours they wrote for about ${Math.round(activity.heavy.minutes / 60)} hours, over ${activity.heavy.pages} pages.` : "",
+    tasks.length
+      ? `To-dos with a date: ${tasks
+          .slice(0, 20)
+          .map((x) => `"${x.text}" (${x.date!.slice(0, 10)}${x.date!.slice(0, 10) < today ? ", late" : ""})`)
+          .join(", ")}.`
+      : "",
+    events.length
+      ? `Coming up: ${events
+          .slice(0, 20)
+          .map((e) => `"${e.text}" (${e.date.slice(0, 16)})`)
+          .join(", ")}.`
+      : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+  return { subject: tIn(locale, "digest.subject", { day: when(today, locale) }), text, facts };
 }
 
 /** Sends each digest once a day, at the hour its person chose, in their time zone. */
-export function createDigests(db: Db, mailer: Mailer, opts: { appUrl: string; log: { warn: (o: unknown, msg: string) => void } }) {
+export function createDigests(
+  db: Db,
+  mailer: Mailer,
+  opts: {
+    appUrl: string;
+    log: { warn: (o: unknown, msg: string) => void };
+    /** A note written for the top of the digest (by the AI assistant), or null. */
+    note?: (input: { userId: string; locale: Locale; facts: string }) => Promise<string | null>;
+  },
+) {
   async function tick(now = new Date()) {
     if (!mailer.enabled()) return;
     const due = db
@@ -128,11 +246,17 @@ export function createDigests(db: Db, mailer: Mailer, opts: { appUrl: string; lo
       const locale = u.locale as Locale;
       const digest = buildDigest(db, u.id, { locale, tz: d.tz, now, appUrl: opts.appUrl });
       if (!digest) continue;
+      let note: string | null = null;
+      try {
+        note = (await opts.note?.({ userId: u.id, locale, facts: digest.facts })) ?? null;
+      } catch (err) {
+        opts.log.warn({ err }, "Couldn't write the note of a daily digest");
+      }
       try {
         await mailer.send({
           to: u.email,
           subject: digest.subject,
-          text: digest.text,
+          text: note ? `${note}\n\n${digest.text}` : digest.text,
           action: { label: tIn(locale, "mail.openNootion"), url: opts.appUrl },
           footer: tIn(locale, "mail.footer", { url: `${opts.appUrl}/account#email` }),
         });

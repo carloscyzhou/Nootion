@@ -53,17 +53,29 @@ describe("e-mail", () => {
     const ws = await boris.personalWorkspace();
     const page = await boris.createPage(ws, "Budget");
     await boris.put(`/api/pages/${page}/shares`, { userId: aliceId, role: "commenter" });
+    await app.mailer.idle();
+    // Sharing the page tells her.
+    expect(mails).toHaveLength(1);
+    expect(mails[0]).toMatchObject({ to: "alice@example.com", subject: "Boris shared “Budget” with you" });
+    expect(mails[0]!.text).toContain(`http://localhost:3000/page/${page}`);
+    mails.splice(0);
     await boris.post(`/api/pages/${page}/comments`, { body: `<@${aliceId}> can you check?` });
     await app.mailer.idle();
     expect(mails).toHaveLength(1);
     expect(mails[0]).toMatchObject({ to: "alice@example.com", subject: "Boris mentioned you in Budget" });
     expect(mails[0]!.text).toContain(`http://localhost:3000/page/${page}?comment=`);
 
-    expect((await alice.get("/api/account/email")).json()).toEqual({ enabled: true, prefs: { reminders: true, mentions: true, replies: true }, digest: null });
-    expect((await alice.put("/api/account/email", { mentions: false })).json().prefs).toEqual({ reminders: true, mentions: false, replies: true });
+    const all = { reminders: true, mentions: true, replies: true, shares: true, comments: true };
+    expect((await alice.get("/api/account/email")).json()).toEqual({ enabled: true, prefs: all, digest: null });
+    expect((await alice.put("/api/account/email", { mentions: false })).json().prefs).toEqual({ ...all, mentions: false });
     await boris.post(`/api/pages/${page}/comments`, { body: `<@${aliceId}> again` });
     await app.mailer.idle();
     expect(mails).toHaveLength(1);
+
+    // A new comment on a page Boris created: he gets an e-mail.
+    await alice.post(`/api/pages/${page}/comments`, { body: "Looks right." });
+    await app.mailer.idle();
+    expect(mails.at(-1)).toMatchObject({ to: "boris@example.com", subject: "Alice a commenté « Budget »" });
   });
 
   it("sends invitations to the address given", async () => {

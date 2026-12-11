@@ -8,6 +8,7 @@ import { Avatar } from "../components/Avatar";
 import { Popover } from "../database/Popover";
 import { Button, useClosing } from "../components/ui";
 import { useComments, useThreadUpdate } from "./queries";
+import { composing } from "../editor/imeGuard";
 
 /** A passage picked in the page, waiting for its first comment. */
 export interface DraftAnchor {
@@ -371,7 +372,7 @@ function Composer({
         setSelected((i) => (i + (e.key === "ArrowDown" ? 1 : matches.length - 1)) % matches.length);
         return;
       }
-      if (e.key === "Enter" || e.key === "Tab") {
+      if ((e.key === "Enter" || e.key === "Tab") && !composing(e.nativeEvent)) {
         e.preventDefault();
         pick(matches[selected]!);
         return;
@@ -383,7 +384,7 @@ function Composer({
       e.stopPropagation();
       return;
     }
-    if (e.key === "Enter" && !e.shiftKey) {
+    if (e.key === "Enter" && !e.shiftKey && !composing(e.nativeEvent)) {
       e.preventDefault();
       void submit();
     }

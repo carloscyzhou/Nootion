@@ -85,12 +85,19 @@ export interface PagePanelContext {
   content: () => JSONContent[];
   /** The passage selected in the page, as plain text, or "" when nothing is. */
   selection: () => string;
+  /** The passage the person is at: the block holding the cursor, else the first one on screen ("" when none). */
+  where: () => string;
   /** False when the person may only read the page. */
   canEdit: boolean;
   /** Puts content in the page below the cursor, or at its end (plain text, or editor blocks as JSON). */
   insert: (content: string | JSONContent[]) => void;
   /** Replaces everything in the page (a translation of it…); Ctrl+Z takes it back. */
   replaceAll: (content: string | JSONContent[]) => void;
+  /**
+   * Replaces everything in the page with a rewritten version of it, and shows what changed for review: the new blocks
+   * highlighted, the removed ones struck through, each part with "Keep" and "Undo". Ctrl+Z takes back the whole edit.
+   */
+  reviewEdit: (content: string | JSONContent[]) => void;
   /** Closes the panel. */
   close: () => void;
   /**
