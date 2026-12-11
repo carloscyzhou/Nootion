@@ -69,7 +69,7 @@ export class PrivateAddressError extends Error {
 export interface OutboundOptions {
   method?: "GET" | "POST";
   headers?: Record<string, string>;
-  body?: string;
+  body?: string | Buffer;
   timeoutMs?: number;
   /** Lets the request reach the server's own network. */
   allowPrivate?: boolean;

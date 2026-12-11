@@ -1,5 +1,6 @@
 // "assistant" plugin, server side: sends a passage chosen by someone (and only after their click) to the model the
 // administrator set up, and streams the answer back as it is written.
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -43,6 +44,9 @@ const TEXTS = {
     declined: "The model declined to answer this request.",
     cut: "The answer was cut: it is too long.",
     editEmpty: "The new page came back empty: nothing was changed.",
+    noSpeech: "Voice notes aren't set up: an administrator can turn them on in Administration › Plugins.",
+    noAudio: "Nothing was recorded.",
+    audioTooLong: "The recording is too long: a few minutes at most.",
   },
   fr: {
     notConfigured: "L'assistant IA n'est pas encore configuré : un administrateur doit lui donner une clé dans Administration › Plugins.",
@@ -60,6 +64,9 @@ const TEXTS = {
     declined: "Le modèle a refusé de répondre à cette demande.",
     cut: "La réponse a été coupée : elle est trop longue.",
     editEmpty: "La nouvelle page est revenue vide : rien n'a été changé.",
+    noSpeech: "Les notes vocales ne sont pas configurées : un administrateur peut les activer dans Administration › Plugins.",
+    noAudio: "Rien n'a été enregistré.",
+    audioTooLong: "L'enregistrement est trop long : quelques minutes au plus.",
   },
   de: {
     notConfigured:
@@ -78,6 +85,9 @@ const TEXTS = {
     declined: "Das Modell hat diese Anfrage abgelehnt.",
     cut: "Die Antwort wurde abgeschnitten: Sie ist zu lang.",
     editEmpty: "Die neue Seite kam leer zurück: Es wurde nichts geändert.",
+    noSpeech: "Sprachnotizen sind nicht eingerichtet: ein Administrator kann sie unter Verwaltung › Plugins einschalten.",
+    noAudio: "Es wurde nichts aufgenommen.",
+    audioTooLong: "Die Aufnahme ist zu lang: höchstens einige Minuten.",
   },
   es: {
     notConfigured: "El asistente de IA aún no está configurado: un administrador debe darle una clave en Administración › Plugins.",
@@ -95,6 +105,9 @@ const TEXTS = {
     declined: "El modelo se negó a responder a esta solicitud.",
     cut: "La respuesta se cortó: es demasiado larga.",
     editEmpty: "La nueva página llegó vacía: no se cambió nada.",
+    noSpeech: "Las notas de voz no están configuradas: un administrador puede activarlas en Administración › Plugins.",
+    noAudio: "No se grabó nada.",
+    audioTooLong: "La grabación es demasiado larga: unos minutos como máximo.",
   },
   it: {
     notConfigured: "L'assistente IA non è ancora configurato: un amministratore deve fornirgli una chiave in Amministrazione › Plugin.",
@@ -112,6 +125,9 @@ const TEXTS = {
     declined: "Il modello ha rifiutato di rispondere a questa richiesta.",
     cut: "La risposta è stata troncata: è troppo lunga.",
     editEmpty: "La nuova pagina è tornata vuota: non è stato cambiato nulla.",
+    noSpeech: "Le note vocali non sono configurate: un amministratore può attivarle in Amministrazione › Plugin.",
+    noAudio: "Non è stato registrato nulla.",
+    audioTooLong: "La registrazione è troppo lunga: al massimo qualche minuto.",
   },
   zh: {
     notConfigured: "AI 助手尚未设置：需要管理员在 管理 › 插件 中为它填入密钥。",
@@ -129,6 +145,9 @@ const TEXTS = {
     declined: "模型拒绝回答这个请求。",
     cut: "回答被截断了：内容太长。",
     editEmpty: "新页面返回为空：没有做任何更改。",
+    noSpeech: "语音笔记尚未设置：管理员可以在 管理 › 插件 中开启。",
+    noAudio: "没有录到任何内容。",
+    audioTooLong: "录音太长：最多几分钟。",
   },
 };
 
@@ -218,6 +237,8 @@ const MAX_REF = 12_000;
 /** Turns of a conversation kept, and the longest message. */
 export const MAX_TURNS = 20;
 const MAX_MESSAGE = 8000;
+/** Longest recording sent to be written out (bytes): a few minutes of speech. */
+const MAX_AUDIO = 3_500_000;
 
 /** What the model is asked for each action. */
 export function instructions(action, { language, question, from } = {}) {
@@ -503,6 +524,25 @@ export function activate(nootion) {
       model: (typeof s.backupModel === "string" && s.backupModel.trim()) || PROVIDERS[id].model,
     };
   })();
+  // Voice notes: a speech-to-text service (OpenAI's or Mistral's, or a compatible server such as a local Whisper).
+  const speech = (() => {
+    const mode = typeof s.speech === "string" ? s.speech : "service";
+    const id =
+      mode === "service" ? (providerId === "openai" || providerId === "mistral" ? providerId : null) : mode === "openai" || mode === "mistral" ? mode : null;
+    if (!id) return null;
+    const own = typeof s.speechAddress === "string" ? s.speechAddress.trim().replace(/\/+$/, "") : "";
+    const address = id === "openai" ? own || (mode === "service" ? custom : "") : "";
+    const key = (typeof s.speechApiKey === "string" && s.speechApiKey.trim()) || (id === providerId ? apiKey : "");
+    if (!key && !address) return null;
+    const chosen = typeof s.speechModel === "string" && s.speechModel.trim();
+    return {
+      id,
+      base: address || PROVIDERS[id].url,
+      key,
+      local: !!address,
+      model: chosen || (id === "openai" ? "gpt-4o-mini-transcribe" : "voxtral-mini-latest"),
+    };
+  })();
   const primaryConfigured = provider.key ? !!apiKey || !!custom : true;
   const configured = primaryConfigured || !!backup;
   let host = "";
@@ -635,7 +675,62 @@ export function activate(nootion) {
     local: providerId === "ollama" || !!custom,
     limit,
     used: user ? used(user.id) : 0,
+    speech: !!speech,
   }));
+
+  // A voice note to text: the recording (base64) is sent to the speech-to-text service, and not kept.
+  nootion.route("POST", "/transcribe", async ({ user, body }) => {
+    if (!allowed(user)) throw fail(403, "forbidden", "guests");
+    if (!speech) throw fail(409, "not_configured", "noSpeech");
+    if (limit && used(user.id) >= limit) throw fail(429, "daily_limit", "limit", { n: limit });
+    const b = body && typeof body === "object" ? body : {};
+    const audio = typeof b.audio === "string" ? Buffer.from(b.audio, "base64") : Buffer.alloc(0);
+    if (!audio.length) throw fail(400, "no_audio", "noAudio");
+    if (audio.length > MAX_AUDIO) throw fail(400, "too_long", "audioTooLong");
+    const type = typeof b.type === "string" && /^audio\/[\w.+-]+(;[\w=.,+ -]*)?$/.test(b.type) ? b.type.split(";")[0] : "audio/webm";
+    const ext = { "audio/mp4": "m4a", "audio/mpeg": "mp3", "audio/ogg": "ogg", "audio/wav": "wav" }[type] ?? "webm";
+    const boundary = `----nootion${crypto.randomUUID()}`;
+    const field = (name, value) => `--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`;
+    const payload = Buffer.concat([
+      Buffer.from(
+        `${field("model", speech.model)}--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="voice.${ext}"\r\nContent-Type: ${type}\r\n\r\n`,
+      ),
+      audio,
+      Buffer.from(`\r\n--${boundary}--\r\n`),
+    ]);
+    let res;
+    try {
+      res = await nootion.net.request(`${speech.base}/audio/transcriptions`, {
+        method: "POST",
+        headers: { "content-type": `multipart/form-data; boundary=${boundary}`, ...(speech.key ? { authorization: `Bearer ${speech.key}` } : {}) },
+        body: payload,
+        allowPrivate: speech.local,
+        timeoutMs: 120_000,
+        maxBytes: 1_000_000,
+      });
+    } catch (e) {
+      throw fail(502, "unreachable", "unreachable", { detail: e instanceof Error ? e.message : String(e) });
+    }
+    const raw = res.body.toString("utf8");
+    if (!res.ok) throw fail(502, "provider_error", "refused", { detail: errorDetail(raw, res.status) });
+    let text = "";
+    try {
+      text = String(JSON.parse(raw).text ?? "").trim();
+    } catch {
+      text = raw.trim();
+    }
+    count(user.id);
+    return { text };
+  });
+
+  // A note (a voice note's text) dropped in the person's Inbox.
+  nootion.route("POST", "/inbox", async ({ user, body }) => {
+    if (!allowed(user)) throw fail(403, "forbidden", "guests");
+    const text = body && typeof body.text === "string" ? body.text.trim().slice(0, 100_000) : "";
+    if (!text) throw fail(400, "no_text", "noQuestion");
+    const { page } = await nootion.request(user.id, "POST", "/inbox", { text });
+    return { page };
+  });
 
   // Each person's conversations, kept with their account: the same on every device they use.
   const chatsOf = (userId) => {

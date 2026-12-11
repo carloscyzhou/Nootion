@@ -245,6 +245,126 @@
       "suggest": "/backup-models"
     },
     {
+      "key": "speech",
+      "label": {
+        "en": "Voice notes (speech to text)",
+        "fr": "Notes vocales (parole en texte)",
+        "de": "Sprachnotizen (Sprache zu Text)",
+        "es": "Notas de voz (voz a texto)",
+        "it": "Note vocali (voce in testo)",
+        "zh": "语音笔记（语音转文字）"
+      },
+      "type": "select",
+      "default": "service",
+      "options": [
+        {
+          "value": "service",
+          "label": {
+            "en": "With the service above (OpenAI or Mistral)",
+            "fr": "Avec le service ci-dessus (OpenAI ou Mistral)",
+            "de": "Mit dem Dienst oben (OpenAI oder Mistral)",
+            "es": "Con el servicio de arriba (OpenAI o Mistral)",
+            "it": "Con il servizio sopra (OpenAI o Mistral)",
+            "zh": "使用上面的服务（OpenAI 或 Mistral）"
+          }
+        },
+        {
+          "value": "openai",
+          "label": {
+            "en": "OpenAI, or a compatible server",
+            "fr": "OpenAI, ou un serveur compatible",
+            "de": "OpenAI oder ein kompatibler Server",
+            "es": "OpenAI, o un servidor compatible",
+            "it": "OpenAI, o un server compatibile",
+            "zh": "OpenAI，或兼容的服务器"
+          }
+        },
+        {
+          "value": "mistral",
+          "label": "Mistral AI"
+        },
+        {
+          "value": "off",
+          "label": {
+            "en": "Off",
+            "fr": "Désactivées",
+            "de": "Aus",
+            "es": "Desactivadas",
+            "it": "Disattivate",
+            "zh": "关闭"
+          }
+        }
+      ],
+      "help": {
+        "en": "A 🎤 button in the chat records a few minutes of speech: its text goes in the chat box, to ask the AI or to save in your Inbox. The recording is sent to the service and not kept.",
+        "fr": "Un bouton 🎤 dans le chat enregistre quelques minutes de parole : son texte va dans la zone du chat, pour interroger l'IA ou l'enregistrer dans votre Boîte de réception. L'enregistrement est envoyé au service et n'est pas conservé.",
+        "de": "Eine 🎤-Schaltfläche im Chat nimmt einige Minuten Sprache auf: ihr Text kommt in das Chatfeld, um die KI zu fragen oder ihn im Eingang zu speichern. Die Aufnahme wird an den Dienst gesendet und nicht aufbewahrt.",
+        "es": "Un botón 🎤 en el chat graba unos minutos de voz: su texto va al cuadro del chat, para preguntar a la IA o guardarlo en tu Bandeja de entrada. La grabación se envía al servicio y no se conserva.",
+        "it": "Un pulsante 🎤 nella chat registra qualche minuto di voce: il testo va nella casella della chat, per chiedere all'IA o salvarlo nella Posta in arrivo. La registrazione viene inviata al servizio e non conservata.",
+        "zh": "对话中的 🎤 按钮可录制几分钟语音：转成的文字放进对话框，可以问 AI，也可以存进收件箱。录音会发送给该服务，不会保存。"
+      }
+    },
+    {
+      "key": "speechAddress",
+      "label": {
+        "en": "Voice notes: address",
+        "fr": "Notes vocales : adresse",
+        "de": "Sprachnotizen: Adresse",
+        "es": "Notas de voz: dirección",
+        "it": "Note vocali: indirizzo",
+        "zh": "语音笔记：地址"
+      },
+      "type": "text",
+      "help": {
+        "en": "For OpenAI: empty, or a compatible server (a Whisper server on your network, e.g. http://192.168.1.20:8000/v1).",
+        "fr": "Pour OpenAI : vide, ou un serveur compatible (un serveur Whisper de votre réseau, par ex. http://192.168.1.20:8000/v1).",
+        "de": "Für OpenAI: leer oder ein kompatibler Server (ein Whisper-Server in Ihrem Netzwerk, z. B. http://192.168.1.20:8000/v1).",
+        "es": "Para OpenAI: vacío, o un servidor compatible (un servidor Whisper de tu red, p. ej. http://192.168.1.20:8000/v1).",
+        "it": "Per OpenAI: vuoto, o un server compatibile (un server Whisper della tua rete, ad es. http://192.168.1.20:8000/v1).",
+        "zh": "OpenAI：留空，或兼容的服务器（你网络中的 Whisper 服务器，例如 http://192.168.1.20:8000/v1）。"
+      }
+    },
+    {
+      "key": "speechApiKey",
+      "label": {
+        "en": "Voice notes: API key",
+        "fr": "Notes vocales : clé d'API",
+        "de": "Sprachnotizen: API-Schlüssel",
+        "es": "Notas de voz: clave de API",
+        "it": "Note vocali: chiave API",
+        "zh": "语音笔记：API 密钥"
+      },
+      "type": "password",
+      "help": {
+        "en": "Empty: the key of the service above, when it is the same service.",
+        "fr": "Vide : la clé du service ci-dessus, s'il s'agit du même service.",
+        "de": "Leer: der Schlüssel des Dienstes oben, wenn es derselbe Dienst ist.",
+        "es": "Vacío: la clave del servicio de arriba, si es el mismo servicio.",
+        "it": "Vuoto: la chiave del servizio sopra, se è lo stesso servizio.",
+        "zh": "留空：如果是同一个服务，则使用上面服务的密钥。"
+      }
+    },
+    {
+      "key": "speechModel",
+      "label": {
+        "en": "Voice notes: model",
+        "fr": "Notes vocales : modèle",
+        "de": "Sprachnotizen: Modell",
+        "es": "Notas de voz: modelo",
+        "it": "Note vocali: modello",
+        "zh": "语音笔记：模型"
+      },
+      "type": "text",
+      "help": {
+        "en": "Empty for the default: gpt-4o-mini-transcribe (OpenAI), voxtral-mini-latest (Mistral).",
+        "fr": "Vide pour celui par défaut : gpt-4o-mini-transcribe (OpenAI), voxtral-mini-latest (Mistral).",
+        "de": "Leer für den Standard: gpt-4o-mini-transcribe (OpenAI), voxtral-mini-latest (Mistral).",
+        "es": "Vacío para el predeterminado: gpt-4o-mini-transcribe (OpenAI), voxtral-mini-latest (Mistral).",
+        "it": "Vuoto per quello predefinito: gpt-4o-mini-transcribe (OpenAI), voxtral-mini-latest (Mistral).",
+        "zh": "留空使用默认模型：gpt-4o-mini-transcribe（OpenAI）、voxtral-mini-latest（Mistral）。"
+      }
+    },
+    {
       "key": "dailyLimit",
       "label": {
         "en": "Requests per person per day",

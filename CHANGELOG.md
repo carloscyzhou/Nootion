@@ -7,6 +7,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Added
 
+- AI assistant: voice notes. A 🎤 button in the chat records, the server's speech-to-text service (OpenAI's,
+  Mistral's, or a compatible server such as a local Whisper) writes it out into the chat box, to ask the AI or to save
+  in the Inbox (📥, or `/inbox`). Set up in the plugin's settings; the recording isn't kept.
 - Administration: "Update now", for a server run from a git clone, when its branch has new commits (listed): pulls,
   runs `pnpm install --frozen-lockfile` and `pnpm build`, then stops so its service (nssm, systemd, pm2) starts the new
   version; the page reloads once it is back. A failed step puts the previous commit back and builds it. Recorded in the

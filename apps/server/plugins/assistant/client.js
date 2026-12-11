@@ -70,6 +70,12 @@ const TEXTS = {
     s6: "Analyse this page in depth",
     s7: "Improve the layout of this page",
     s8: "Ask all my notes",
+    record: "Record a voice note",
+    stopRecording: "Stop and write it out",
+    transcribing: "Writing out…",
+    saveInbox: "Save to my Inbox",
+    savedInbox: "Saved to your Inbox",
+    micDenied: "The microphone isn't allowed for this site.",
     editingPage: "Editing the page…",
     pageEdited: "Page edited",
     undoEdit: "Undo",
@@ -175,6 +181,12 @@ createSubpage: "Save as subpage",
     s6: "Analyser cette page en profondeur",
     s7: "Améliorer la mise en page de cette page",
     s8: "Interroger toutes mes notes",
+    record: "Enregistrer une note vocale",
+    stopRecording: "Arrêter et l'écrire",
+    transcribing: "Transcription…",
+    saveInbox: "Enregistrer dans ma Boîte de réception",
+    savedInbox: "Enregistré dans votre Boîte de réception",
+    micDenied: "Le micro n'est pas autorisé pour ce site.",
     editingPage: "Modification de la page…",
     pageEdited: "Page modifiée",
     undoEdit: "Annuler",
@@ -280,6 +292,12 @@ createSubpage: "Enregistrer en sous-page",
     s6: "Diese Seite gründlich analysieren",
     s7: "Das Layout dieser Seite verbessern",
     s8: "Alle meine Notizen fragen",
+    record: "Sprachnotiz aufnehmen",
+    stopRecording: "Anhalten und aufschreiben",
+    transcribing: "Wird aufgeschrieben…",
+    saveInbox: "In meinem Eingang speichern",
+    savedInbox: "In Ihrem Eingang gespeichert",
+    micDenied: "Das Mikrofon ist für diese Website nicht erlaubt.",
     editingPage: "Seite wird bearbeitet…",
     pageEdited: "Seite bearbeitet",
     undoEdit: "Rückgängig",
@@ -385,6 +403,12 @@ createSubpage: "Als Unterseite speichern",
     s6: "Analizar esta página a fondo",
     s7: "Mejorar el diseño de esta página",
     s8: "Preguntar a todas mis notas",
+    record: "Grabar una nota de voz",
+    stopRecording: "Detener y escribirla",
+    transcribing: "Transcribiendo…",
+    saveInbox: "Guardar en mi Bandeja de entrada",
+    savedInbox: "Guardado en tu Bandeja de entrada",
+    micDenied: "El micrófono no está permitido para este sitio.",
     editingPage: "Editando la página…",
     pageEdited: "Página editada",
     undoEdit: "Deshacer",
@@ -490,6 +514,12 @@ createSubpage: "Guardar como subpágina",
     s6: "Analizza questa pagina a fondo",
     s7: "Migliorare l'impaginazione di questa pagina",
     s8: "Chiedi a tutte le mie note",
+    record: "Registra una nota vocale",
+    stopRecording: "Ferma e trascrivi",
+    transcribing: "Trascrizione…",
+    saveInbox: "Salva nella mia Posta in arrivo",
+    savedInbox: "Salvato nella tua Posta in arrivo",
+    micDenied: "Il microfono non è consentito per questo sito.",
     editingPage: "Modifica della pagina…",
     pageEdited: "Pagina modificata",
     undoEdit: "Annulla",
@@ -595,6 +625,12 @@ createSubpage: "Salva come sottopagina",
     s6: "深入分析这个页面",
     s7: "改进这个页面的排版",
     s8: "问我所有的笔记",
+    record: "录制语音笔记",
+    stopRecording: "停止并转成文字",
+    transcribing: "正在转文字…",
+    saveInbox: "保存到我的收件箱",
+    savedInbox: "已保存到你的收件箱",
+    micDenied: "此网站不允许使用麦克风。",
     editingPage: "正在编辑页面…",
     pageEdited: "页面已编辑",
     undoEdit: "撤销",
@@ -740,6 +776,8 @@ const CSS = `
 .ai-icon-btn:hover { background: rgba(128,128,128,.12); color: inherit; }
 .ai-icon-btn:disabled { opacity: .4; cursor: default; }
 .dark .ai-icon-btn { color: #a3a3a3; }
+.ai-icon-btn.ai-recording { color: #e03e3e; animation: ai-pulse 1.2s ease-in-out infinite; }
+@keyframes ai-pulse { 50% { opacity: .45; } }
 .ai-menu { position: absolute; z-index: 5; background: #fff; border: 1px solid rgba(128,128,128,.25); border-radius: 10px; box-shadow: 0 10px 30px rgba(0,0,0,.12); padding: 4px; max-height: 360px; overflow-y: auto; }
 .dark .ai-menu { background: #1f1f1f; }
 .ai-history { top: 44px; left: 10px; right: 10px; }
@@ -1596,6 +1634,10 @@ export async function activate(nootion) {
     const [activeCmd, setActiveCmd] = React.useState(0);
     // The passage selected in the page (or quoted by an entry of its AI menu), sent with the questions until left out.
     const [context, setContext] = React.useState(() => ctx.request?.quote ?? ctx.selection());
+    // A voice note being recorded ("recording"), or written out ("writing"); then a word on what came of it.
+    const [voice, setVoice] = React.useState("idle");
+    const [voiceNote, setVoiceNote] = React.useState(null); // { error } | { saved: pageId }
+    const recorder = React.useRef(null);
     const list = React.useRef(null);
     const box = React.useRef(null);
 
@@ -1665,6 +1707,60 @@ export async function activate(nootion) {
       if (box.current) box.current.style.height = "auto";
       await answerInto(`🔎 ${q}`, {}, { model: chosenModel(), language: replyLanguage() || undefined, messages: history }, "/ask-all");
     };
+    // The voice note: recorded in the browser, written out by the server's speech-to-text service, put in the chat box.
+    const toggleVoice = async () => {
+      setVoiceNote(null);
+      if (voice === "recording") return recorder.current?.stop();
+      if (voice !== "idle") return;
+      let stream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      } catch {
+        return setVoiceNote({ error: T.micDenied });
+      }
+      const rec = new MediaRecorder(stream, { audioBitsPerSecond: 32_000 });
+      const parts = [];
+      // A few minutes at most: what the server accepts.
+      const timer = setTimeout(() => rec.state === "recording" && rec.stop(), 10 * 60_000);
+      rec.ondataavailable = (e) => e.data.size && parts.push(e.data);
+      rec.onstop = async () => {
+        clearTimeout(timer);
+        stream.getTracks().forEach((t) => t.stop());
+        setVoice("writing");
+        try {
+          const blob = new Blob(parts, { type: rec.mimeType || "audio/webm" });
+          const audio = await new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result).split(",")[1] ?? "");
+            reader.onerror = () => reject(reader.error);
+            reader.readAsDataURL(blob);
+          });
+          const { text } = await nootion.api("/transcribe", { method: "POST", body: { audio, type: blob.type } });
+          if (text) setDraft((d) => (d.trim() ? `${d.trimEnd()} ${text}` : text));
+          box.current?.focus();
+        } catch (e) {
+          setVoiceNote({ error: e instanceof Error ? e.message : String(e) });
+        } finally {
+          setVoice("idle");
+        }
+      };
+      recorder.current = rec;
+      rec.start();
+      setVoice("recording");
+    };
+    React.useEffect(() => () => recorder.current?.state === "recording" && recorder.current.stop(), []);
+    // What is in the chat box (a voice note's text…), kept in the Inbox instead of asked.
+    const saveToInbox = async (text) => {
+      const t = text.trim();
+      if (!t) return;
+      try {
+        const { page } = await nootion.api("/inbox", { method: "POST", body: { text: t } });
+        setDraft("");
+        setVoiceNote({ saved: page?.id ?? null });
+      } catch (e) {
+        setVoiceNote({ error: e instanceof Error ? e.message : String(e) });
+      }
+    };
     // An entry of the selection's AI menu: the passage becomes the quote, and its action is asked at once.
     React.useEffect(() => {
       const r = ctx.request;
@@ -1711,6 +1807,7 @@ export async function activate(nootion) {
     const commands = [
       { key: "summarize", icon: "≡", label: T.s1, run: (extra) => ask(withExtra(T.s1, extra), context, withExtra(SUMMARY, extra)) },
       { key: "analyze", icon: "◎", label: T.s6, run: (extra) => ask(withExtra(T.s6, extra)) },
+      { key: "inbox", icon: "📥", label: T.saveInbox, run: (extra) => saveToInbox(extra), slashOnly: true },
       // Typed after it, the question; chosen alone (a suggestion), it waits for the question.
       { key: "notes", icon: "🔎", label: T.s8, run: (extra) => (extra ? askAll(extra) : chooseCommand(commands.find((c) => c.key === "notes"))) },
       { key: "todo", icon: "☑", label: T.s2, run: (extra) => ask(withExtra(T.s2, extra)) },
@@ -2087,6 +2184,25 @@ export async function activate(nootion) {
               },
               "/",
             ),
+            info?.speech &&
+              typeof MediaRecorder !== "undefined" &&
+              h(
+                "button",
+                {
+                  type: "button",
+                  className: `ai-icon-btn${voice === "recording" ? " ai-recording" : ""}`,
+                  title: voice === "recording" ? T.stopRecording : voice === "writing" ? T.transcribing : T.record,
+                  "aria-label": voice === "recording" ? T.stopRecording : T.record,
+                  "aria-pressed": voice === "recording",
+                  disabled: voice === "writing",
+                  "data-voice": "",
+                  onClick: () => void toggleVoice(),
+                },
+                voice === "recording" ? "■" : voice === "writing" ? "…" : "🎤",
+              ),
+            draft.trim() &&
+              !command &&
+              h("button", { type: "button", className: "ai-icon-btn", title: T.saveInbox, "aria-label": T.saveInbox, "data-save-inbox": "", onClick: () => void saveToInbox(draft) }, "📥"),
             h(ReplyLanguage),
             h("span", { style: { flex: 1 } }),
             h(ModelSelect),
@@ -2099,6 +2215,27 @@ export async function activate(nootion) {
                 ),
           ),
         ),
+        voiceNote &&
+          h(
+            "div",
+            { className: "ai-chat-note", role: "status" },
+            voiceNote.error ??
+              (voiceNote.saved
+                ? h(
+                    "a",
+                    {
+                      href: `/page/${voiceNote.saved}`,
+                      onClick: (e) => {
+                        if (e.ctrlKey || e.metaKey) return;
+                        e.preventDefault();
+                        window.history.pushState(null, "", `/page/${voiceNote.saved}`);
+                        dispatchEvent(new PopStateEvent("popstate"));
+                      },
+                    },
+                    `📥 ${T.savedInbox}`,
+                  )
+                : `📥 ${T.savedInbox}`),
+          ),
         note && h("div", { className: "ai-chat-note" }, note),
       ),
     );

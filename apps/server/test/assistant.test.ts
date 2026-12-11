@@ -376,6 +376,45 @@ describe("AI assistant plugin", () => {
     expect((await boris.post(`${A}/ask-all`, { messages: [] })).statusCode).toBe(400);
   });
 
+  it("writes out a voice note with the speech-to-text service, and keeps a note in the Inbox", async () => {
+    // Anthropic has no speech to text: off unless a service is given for it.
+    await enable({ provider: "anthropic", apiKey: "sk-ant" });
+    const audio = Buffer.from("fake-opus-bytes").toString("base64");
+    expect((await boris.get(`${A}/info`)).json().speech).toBe(false);
+    expect((await boris.post(`${A}/transcribe`, { audio })).statusCode).toBe(409);
+
+    await enable({ provider: "anthropic", apiKey: "sk-ant", speech: "openai", speechAddress: base, speechModel: "whisper-x" });
+    expect((await boris.get(`${A}/info`)).json().speech).toBe(true);
+    let raw = "";
+    reply = (req, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ text: " 明天给客户发报价 " }));
+    };
+    fake.removeAllListeners("request");
+    fake.on("request", (req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (c) => chunks.push(c));
+      req.on("end", () => {
+        raw = Buffer.concat(chunks).toString("latin1");
+        received.push({ url: req.url ?? "", headers: req.headers, body: null });
+        reply(req, res, null);
+      });
+    });
+    const res = await boris.post(`${A}/transcribe`, { audio, type: "audio/webm;codecs=opus" });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ text: "明天给客户发报价" });
+    expect(received[0]!.url).toBe("/audio/transcriptions");
+    expect(received[0]!.headers["content-type"]).toMatch(/^multipart\/form-data; boundary=/);
+    expect(raw).toContain('name="model"\r\n\r\nwhisper-x');
+    expect(raw).toContain('filename="voice.webm"\r\nContent-Type: audio/webm\r\n\r\nfake-opus-bytes');
+    expect((await boris.post(`${A}/transcribe`, {})).statusCode).toBe(400);
+
+    const saved = await boris.post(`${A}/inbox`, { text: "明天给客户发报价" });
+    expect(saved.statusCode).toBe(200);
+    const inbox = (await boris.get("/api/inbox")).json();
+    expect(inbox.items.map((i: { id: string }) => i.id)).toContain(saved.json().page.id);
+  });
+
   it("sends the selection as Markdown, so that its formatting comes back the same", async () => {
     await enable({ provider: "openai", address: base });
     const content = [
