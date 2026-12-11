@@ -45,6 +45,24 @@ describe("search", () => {
     expect(await search(boris, '"*) OR (')).toEqual([]);
   });
 
+  it("finds Chinese words inside the text", async () => {
+    const ws = await boris.personalWorkspace();
+    const plan = await boris.createPage(ws, "下周计划");
+    setText(plan, "明天要发报价给客户，周五开会。");
+    const other = await boris.createPage(ws, "报价单模板");
+    setText(other, "");
+    await boris.createPage(ws, "Other");
+
+    const hits = await search(boris, "报价");
+    // The title match first, then the one in the text.
+    expect(hits.map((r: { id: string }) => r.id)).toEqual([other, plan]);
+    expect(hits[1].snippet).toContain("\u0001报价\u0002");
+    expect((await search(boris, "客户 周五")).map((r: { id: string }) => r.id)).toEqual([plan]);
+    expect(await search(boris, "客户 没有")).toEqual([]);
+    // Only what the user can read.
+    expect(await search(alice, "报价")).toEqual([]);
+  });
+
   it("only shows pages the user can read", async () => {
     const ws = await boris.personalWorkspace();
     const root = await boris.createPage(ws, "Secret budget");

@@ -251,7 +251,16 @@ function takeDay(text: string, today: Date, now: Date, order: DateOrder): Date |
   return null;
 }
 
-const CN_WEEKDAYS: Record<string, string> = { 日: "sunday", 天: "sunday", 一: "monday", 二: "tuesday", 三: "wednesday", 四: "thursday", 五: "friday", 六: "saturday" };
+const CN_WEEKDAYS: Record<string, string> = {
+  日: "sunday",
+  天: "sunday",
+  一: "monday",
+  二: "tuesday",
+  三: "wednesday",
+  四: "thursday",
+  五: "friday",
+  六: "saturday",
+};
 const CN_UNITS: Record<string, string> = { 分钟: "minutes", 小时: "hours", 天: "days", 周: "weeks", 星期: "weeks", 个月: "months", 年: "years" };
 const EN_MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
 
@@ -264,20 +273,28 @@ function fromChinese(text: string): string {
   if (!/[\u4e00-\u9fff]/.test(text)) return text;
   return ` ${text} `
     .replace(/提醒我?/g, " remind me ")
-    .replace(/(今晚|上午|早上|中午|下午|晚上)?\s*(\d{1,2})\s*[点:：]\s*(?:(\d{1,2})分?|(半))?/g, (_m, when: string | undefined, h: string, min: string | undefined, half: string | undefined) => {
-      let hour = Number(h);
-      if (when && /今晚|下午|晚上/.test(when) && hour < 12) hour += 12;
-      if (when === "中午" && hour < 6) hour += 12;
-      return ` ${when === "今晚" ? "tonight " : ""}${pad(hour)}:${pad(half ? 30 : Number(min ?? 0))} `;
-    })
+    .replace(
+      /(今晚|上午|早上|中午|下午|晚上)?\s*(\d{1,2})\s*[点:：]\s*(?:(\d{1,2})分?|(半))?/g,
+      (_m, when: string | undefined, h: string, min: string | undefined, half: string | undefined) => {
+        let hour = Number(h);
+        if (when && /今晚|下午|晚上/.test(when) && hour < 12) hour += 12;
+        if (when === "中午" && hour < 6) hour += 12;
+        return ` ${when === "今晚" ? "tonight " : ""}${pad(hour)}:${pad(half ? 30 : Number(min ?? 0))} `;
+      },
+    )
     .replace(/下个?(?:周|星期|礼拜)([一二三四五六日天])/g, (_m, d: string) => ` next ${CN_WEEKDAYS[d]} `)
     .replace(/(?:这|本)?(?:周|星期|礼拜)([一二三四五六日天])/g, (_m, d: string) => ` ${CN_WEEKDAYS[d]} `)
     .replace(/下个?(?:周|星期|礼拜)/g, " next week ")
     .replace(/下个月/g, " next month ")
     .replace(/明年/g, " next year ")
     .replace(/(?:这个?|本)?周末/g, " weekend ")
-    .replace(/(\d+)\s*(分钟|小时|天|周|星期|个月|年)\s*(?:以|之)?(后|前)/g, (_m, n: string, u: string, dir: string) => (dir === "后" ? ` in ${n} ${CN_UNITS[u]} ` : ` ${n} ${CN_UNITS[u]} ago `))
-    .replace(/(?:(\d{4})\s*年)?\s*(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]?/g, (_m, y: string | undefined, mo: string, d: string) => ` ${d} ${EN_MONTHS[Number(mo) - 1] ?? "x"}${y ? ` ${y}` : ""} `)
+    .replace(/(\d+)\s*(分钟|小时|天|周|星期|个月|年)\s*(?:以|之)?(后|前)/g, (_m, n: string, u: string, dir: string) =>
+      dir === "后" ? ` in ${n} ${CN_UNITS[u]} ` : ` ${n} ${CN_UNITS[u]} ago `,
+    )
+    .replace(
+      /(?:(\d{4})\s*年)?\s*(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]?/g,
+      (_m, y: string | undefined, mo: string, d: string) => ` ${d} ${EN_MONTHS[Number(mo) - 1] ?? "x"}${y ? ` ${y}` : ""} `,
+    )
     .replace(/(\d{1,2})\s*[日号]/g, " the $1 ")
     .replace(/今天|现在/g, " today ")
     .replace(/今晚/g, " tonight ")

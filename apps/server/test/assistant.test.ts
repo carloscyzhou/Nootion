@@ -345,6 +345,37 @@ describe("AI assistant plugin", () => {
     expect((await alice.get(`${A}/pages?q=lancement`)).json().pages).toEqual([]);
   });
 
+  it("answers from all the notes the asker can read, found with the words the model picks", async () => {
+    await enable({ provider: "openai", address: base });
+    const ws = await boris.personalWorkspace();
+    const quote = await boris.createPage(ws, "客户报价");
+    await boris.put(`/api/pages/${quote}/content`, { markdown: "报价 1200 欧元，周五前发出。" });
+    const other = await boris.createPage(ws, "Vacances");
+    await boris.put(`/api/pages/${other}/content`, { markdown: "Plage" });
+    // First the searches, then the answer.
+    let call = 0;
+    reply = (_req, res) => {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      const parts = call++ === 0 ? ["报价\n", "- quote"] : [`1200 欧元（[客户报价](/page/${quote})）`];
+      for (const c of openAiChunks(parts)) res.write(c);
+      res.end();
+    };
+    const ask = (who: Client) => who.post(`${A}/ask-all`, { messages: [{ role: "user", content: "报价是多少？" }] });
+    const res = await ask(boris);
+    expect(res.statusCode).toBe(200);
+    expect(res.body).toContain(`/page/${quote}`);
+    expect(received[0]!.body.messages.at(-1).content).toBe("报价是多少？");
+    const sent = received[1]!.body.messages.at(-1).content;
+    expect(sent).toBe(`<note id="${quote}" title="客户报价">\n报价 1200 欧元，周五前发出。\n</note>\n\n报价是多少？`);
+
+    // Someone else finds nothing of Boris's.
+    const alice = await inviteUser(app, boris, { name: "Alice", email: "alice@example.com", password: "motdepasse-alice" });
+    call = 0;
+    expect((await ask(alice)).statusCode).toBe(200);
+    expect(received[3]!.body.messages.at(-1).content).toBe("(No note was found for this question.)\n\n报价是多少？");
+    expect((await boris.post(`${A}/ask-all`, { messages: [] })).statusCode).toBe(400);
+  });
+
   it("sends the selection as Markdown, so that its formatting comes back the same", async () => {
     await enable({ provider: "openai", address: base });
     const content = [

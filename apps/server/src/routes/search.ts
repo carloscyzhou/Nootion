@@ -162,6 +162,50 @@ function findCandidates(db: Db, query: string | null, filters: SearchFilters): R
   return [...rows, ...files].sort((a, b) => a.score - b.score);
 }
 
+const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+
+/** The text around the first place `word` is found, marked as the full-text snippets are. */
+function around(text: string, word: string): string {
+  const at = text.toLowerCase().indexOf(word.toLowerCase());
+  if (at < 0) return "";
+  const from = Math.max(0, at - 30);
+  return `${from ? "…" : ""}${text.slice(from, at)}\u0001${text.slice(at, at + word.length)}\u0002${text.slice(at + word.length, at + word.length + 50)}…`;
+}
+
+/**
+ * Chinese, Japanese and Korean have no spaces, so the full-text index keeps a whole run of them as one word and finds
+ * "报价" only at its start. These pages are found by looking for the words inside the text instead.
+ * shortcut: scans every page's text (fine up to tens of thousands of pages); switch to a trigram index if that gets slow.
+ */
+function findCjk(db: Db, input: string, filters: SearchFilters): Row[] {
+  const words = input.normalize("NFC").split(/[^\p{L}\p{N}]+/u).filter(Boolean).slice(0, 12);
+  if (!words.some((w) => CJK.test(w)) || filters.kind === "file") return [];
+  const c = conditions(filters, false);
+  const text = "lower(p.title || ' ' || coalesce(p.content_text, '') || ' ' || coalesce(p.cells_text, ''))";
+  const found = db.$client
+    .prepare(
+      `SELECT p.id, p.title, p.icon, p.kind, p.parent_id AS parentId, p.updated_at AS updatedAt,
+              coalesce(p.content_text, '') AS body, coalesce(p.cells_text, '') AS cells
+         FROM pages p
+        WHERE ${words.map(() => `instr(${text}, lower(?)) > 0`).join(" AND ")} AND p.template = 0 AND ${c.where}
+        ORDER BY p.updated_at DESC
+        LIMIT ${CANDIDATES}`,
+    )
+    .all(...words, ...c.params) as Row[];
+  return found.map((r) => {
+    const inTitle = words.every((w) => r.title.toLowerCase().includes(w.toLowerCase()));
+    const body = around(r.body ?? "", words[0]!);
+    return {
+      ...r,
+      // Before the full-text results, whose scores are small negative numbers; titles first.
+      score: inTitle ? -1000 : -500,
+      body: body || (r.body ?? "").slice(0, 160),
+      cells: body ? "" : around(r.cells ?? "", words[0]!) || (r.cells ?? "").slice(0, 160),
+      titleSnippet: inTitle ? `\u0001${r.title}\u0002` : undefined,
+    };
+  });
+}
+
 /** The extract shown under a result, and where the words were found. */
 function describe(r: Row): Pick<SearchResult, "snippet" | "match"> {
   if (r.fileId) return { snippet: r.snippet ?? "" };
@@ -187,7 +231,8 @@ export const searchRoutes: FastifyPluginAsync = async (app) => {
     const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 20));
     // Rows changed a moment ago are found at once, without waiting for the background indexer.
     refreshCellsText(db, 2000);
-    const merged = findCandidates(db, query, filters);
+    const q = String(req.query.q ?? "").slice(0, 200);
+    const merged = [...findCjk(db, q, filters), ...findCandidates(db, query, filters)];
 
     const results: SearchResult[] = [];
     const seen = new Set<string>();

@@ -7,6 +7,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Added
 
+- AI assistant: "Ask all my notes" (`/notes` in the chat): the model picks words to search, the notes found (those the
+  person may read) go with the question, and the answer links to the notes it used; a click opens them.
+- Search finds Chinese, Japanese and Korean words inside the text ("报价" in "明天要发报价"), not only at the start of it.
 - The interface in Simplified Chinese (简体中文), with the plugins' names and settings, the AI assistant, and dates
   written in Chinese after "@" ("@明天上午9点", "@下周五", "@3天后", "@提醒我周五").
 - Daily digest: "Done" and "Tomorrow" under each to-do, which check it or move its date from the e-mail (a page asks

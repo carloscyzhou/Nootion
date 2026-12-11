@@ -69,6 +69,7 @@ const TEXTS = {
     typeToSearch: "Type a page's name.",
     s6: "Analyse this page in depth",
     s7: "Improve the layout of this page",
+    s8: "Ask all my notes",
     editingPage: "Editing the page…",
     pageEdited: "Page edited",
     undoEdit: "Undo",
@@ -173,6 +174,7 @@ createSubpage: "Save as subpage",
     typeToSearch: "Tapez le nom d'une page.",
     s6: "Analyser cette page en profondeur",
     s7: "Améliorer la mise en page de cette page",
+    s8: "Interroger toutes mes notes",
     editingPage: "Modification de la page…",
     pageEdited: "Page modifiée",
     undoEdit: "Annuler",
@@ -277,6 +279,7 @@ createSubpage: "Enregistrer en sous-page",
     typeToSearch: "Namen einer Seite eingeben.",
     s6: "Diese Seite gründlich analysieren",
     s7: "Das Layout dieser Seite verbessern",
+    s8: "Alle meine Notizen fragen",
     editingPage: "Seite wird bearbeitet…",
     pageEdited: "Seite bearbeitet",
     undoEdit: "Rückgängig",
@@ -381,6 +384,7 @@ createSubpage: "Als Unterseite speichern",
     typeToSearch: "Escribe el nombre de una página.",
     s6: "Analizar esta página a fondo",
     s7: "Mejorar el diseño de esta página",
+    s8: "Preguntar a todas mis notas",
     editingPage: "Editando la página…",
     pageEdited: "Página editada",
     undoEdit: "Deshacer",
@@ -485,6 +489,7 @@ createSubpage: "Guardar como subpágina",
     typeToSearch: "Scrivi il nome di una pagina.",
     s6: "Analizza questa pagina a fondo",
     s7: "Migliorare l'impaginazione di questa pagina",
+    s8: "Chiedi a tutte le mie note",
     editingPage: "Modifica della pagina…",
     pageEdited: "Pagina modificata",
     undoEdit: "Annulla",
@@ -589,6 +594,7 @@ createSubpage: "Salva come sottopagina",
     typeToSearch: "输入页面名称。",
     s6: "深入分析这个页面",
     s7: "改进这个页面的排版",
+    s8: "问我所有的笔记",
     editingPage: "正在编辑页面…",
     pageEdited: "页面已编辑",
     undoEdit: "撤销",
@@ -1049,6 +1055,8 @@ export async function activate(nootion) {
    * address of this site, so that they survive the Markdown; see the chat's click).
    */
   const findLinks = (text) => text.replace(/\]\(#find:([^)\n]+)\)/g, (_, q) => `](${location.origin}/__find#${encodeURIComponent(q.trim())})`);
+  /** Links to notes, [title](/page/id), from asking all of them: absolute, so they survive the Markdown. */
+  const pageLinks = (text) => text.replace(/\]\(\/page\/([\w-]+)\)/g, (_, id) => `](${location.origin}/page/${id})`);
 
   function Answer({ text, pending }) {
     const [blocks, setBlocks] = React.useState(null);
@@ -1056,7 +1064,7 @@ export async function activate(nootion) {
       setBlocks(null);
       if (pending || !text.trim()) return;
       let live = true;
-      void blocksOf(findLinks(text)).then((b) => live && setBlocks(b));
+      void blocksOf(pageLinks(findLinks(text))).then((b) => live && setBlocks(b));
       return () => {
         live = false;
       };
@@ -1537,7 +1545,7 @@ export async function activate(nootion) {
     live.controller?.abort();
     setLive({ chat: blankChat() });
   };
-  async function answerInto(shown, extra, body) {
+  async function answerInto(shown, extra, body, path = "/chat") {
     if (live.running) return;
     const c = new AbortController();
     const id = live.chat.id;
@@ -1559,7 +1567,7 @@ export async function activate(nootion) {
       setLive({ chat: { ...live.chat, messages } });
     };
     try {
-      const { text, error } = await streamFrom("/chat", body, c.signal, (content) => update({ content }));
+      const { text, error } = await streamFrom(path, body, c.signal, (content) => update({ content }));
       update({ content: text, pending: false, error: error ?? (text.trim() ? null : T.empty) });
     } catch (e) {
       if (c.signal.aborted) update({ pending: false, error: null, stopped: true });
@@ -1648,6 +1656,15 @@ export async function activate(nootion) {
         patchMessage(chatId, index, { content: said, error: e instanceof Error ? e.message : String(e) });
       }
     };
+    // A question about all one's notes, not this page: the server searches them and answers with links.
+    const askAll = async (question) => {
+      const q = question.trim();
+      if (!q || live.running) return;
+      const history = [...messages.filter((m) => !m.error && !m.edited).map(({ role, content }) => ({ role, content })), { role: "user", content: q }];
+      setDraft("");
+      if (box.current) box.current.style.height = "auto";
+      await answerInto(`🔎 ${q}`, {}, { model: chosenModel(), language: replyLanguage() || undefined, messages: history }, "/ask-all");
+    };
     // An entry of the selection's AI menu: the passage becomes the quote, and its action is asked at once.
     React.useEffect(() => {
       const r = ctx.request;
@@ -1694,6 +1711,8 @@ export async function activate(nootion) {
     const commands = [
       { key: "summarize", icon: "≡", label: T.s1, run: (extra) => ask(withExtra(T.s1, extra), context, withExtra(SUMMARY, extra)) },
       { key: "analyze", icon: "◎", label: T.s6, run: (extra) => ask(withExtra(T.s6, extra)) },
+      // Typed after it, the question; chosen alone (a suggestion), it waits for the question.
+      { key: "notes", icon: "🔎", label: T.s8, run: (extra) => (extra ? askAll(extra) : chooseCommand(commands.find((c) => c.key === "notes"))) },
       { key: "todo", icon: "☑", label: T.s2, run: (extra) => ask(withExtra(T.s2, extra)) },
       { key: "plan", icon: "☰", label: T.s3, run: (extra) => ask(withExtra(T.s3, extra)), slashOnly: true },
       { key: "conclude", icon: "✎", label: T.s4, run: (extra) => ask(withExtra(T.s4, extra)) },
@@ -1802,9 +1821,18 @@ export async function activate(nootion) {
           // A link of an answer to a place of the page: the page shows it. Caught before the answer's own text, which
           // would open it as a link (from the mouse button going down).
           onMouseDownCapture: (e) => {
-            if (e.target instanceof Element && e.target.closest('a[href*="/__find#"]')) e.stopPropagation();
+            if (e.target instanceof Element && e.target.closest(`a[href*="/__find#"], a[href^="${location.origin}/page/"]`)) e.stopPropagation();
           },
           onClickCapture: (e) => {
+            const note = e.target instanceof Element ? e.target.closest(`a[href^="${location.origin}/page/"]`) : null;
+            if (note && !e.ctrlKey && !e.metaKey && e.button === 0) {
+              // Opened in the app, as a link of a page would be: the router follows the address.
+              e.preventDefault();
+              e.stopPropagation();
+              window.history.pushState(null, "", new URL(note.href).pathname);
+              dispatchEvent(new PopStateEvent("popstate"));
+              return;
+            }
             const a = e.target instanceof Element ? e.target.closest('a[href*="/__find#"]') : null;
             if (!a) return;
             e.preventDefault();
