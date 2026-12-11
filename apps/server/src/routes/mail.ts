@@ -63,7 +63,7 @@ export const mailRoutes: FastifyPluginAsync = async (app) => {
 
   const digestOf = (userId: string) => {
     const d = db.select({ d: users.digest }).from(users).where(eq(users.id, userId)).get()?.d;
-    return d ? { hour: d.hour, minute: d.minute ?? 0, tz: d.tz } : null;
+    return d ? { hour: d.hour, minute: d.minute ?? 0, tz: d.tz, weekly: d.weekly === true } : null;
   };
   const emailSettings = (userId: string) => ({ enabled: mailer.enabled(), prefs: mailer.prefs(userId), digest: digestOf(userId) });
 

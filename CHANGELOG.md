@@ -7,6 +7,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Added
 
+- Daily digest: "On Mondays, add a look back at last week" (My account › E-mails): the Monday digest opens with
+  what was done last week and a line of figures, and the AI note starts with a sentence on the week.
 - AI assistant: voice notes. A 🎤 button in the chat records, the server's speech-to-text service (OpenAI's,
   Mistral's, or a compatible server such as a local Whisper) writes it out into the chat box, to ask the AI or to save
   in the Inbox (📥, or `/inbox`). Set up in the plugin's settings; the recording isn't kept.

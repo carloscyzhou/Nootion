@@ -129,7 +129,8 @@ export function buildDigest(
   userId: string,
   /** `always`: a digest even with nothing to tell (a test). */
   /** `secret`: APP_SECRET, to sign the "Done" and "Tomorrow" links of the to-dos (none without it). */
-  opts: { locale: Locale; tz: string; now: Date; appUrl: string; always?: boolean; secret?: string },
+  /** `weekly`: a look back at last week too (sent on Mondays to those who want it). */
+  opts: { locale: Locale; tz: string; now: Date; appUrl: string; always?: boolean; secret?: string; weekly?: boolean },
 ): { subject: string; text: string; sections: MailSection[]; facts: string } | null {
   const { locale, now } = opts;
   const today = localTime(now, opts.tz).day;
@@ -157,6 +158,15 @@ export function buildDigest(
     (x) => x.checkedAt && localTime(new Date(x.checkedAt), opts.tz).day === yesterday && (x.mentionsMe || worked.has(x.pageId)),
   );
 
+  // The weekly look back: their to-dos checked over the last seven days.
+  const weekStart = addDays(today, -7);
+  const doneWeek = opts.weekly
+    ? listTasks(db, userId, {}, now).done.filter((x) => {
+        const day = x.checkedAt ? localTime(new Date(x.checkedAt), opts.tz).day : "";
+        return day >= weekStart && day < today && (x.mentionsMe || worked.has(x.pageId));
+      })
+    : [];
+
   // Mentions and replies they haven't read yet, newest first.
   const waiting = [...listNotifications(db, userId), ...listPageMentions(db, userId, locale)]
     .filter((n) => !n.read)
@@ -177,6 +187,7 @@ export function buildDigest(
     !tasks.length &&
     !waiting.length &&
     !doneYesterday.length &&
+    !doneWeek.length &&
     !changed.length &&
     !activity.recent.length &&
     !activity.aside.length &&
@@ -197,6 +208,16 @@ export function buildDigest(
   });
   const isLate = (date: string) => date.slice(0, 10) < today;
   const sections = [
+    ...(opts.weekly
+      ? [
+          section(
+            tIn(locale, "digest.lastWeek"),
+            doneWeek.map((x) => ({ text: x.text || title(""), url: page(x.pageId), sub: title(x.pageTitle) })),
+            8,
+            "/tasks",
+          ),
+        ]
+      : []),
     section(
       tIn(locale, "digest.tasks"),
       tasks.map((x) => ({
@@ -268,13 +289,24 @@ export function buildDigest(
     activity.recent.length ? tIn(locale, "digest.statPages", { count: activity.recent.length }) : "",
   ].filter(Boolean);
   const text = [
+    ...(opts.weekly ? [tIn(locale, "digest.weekStats", { done: doneWeek.length, pages: activity.recent.length })] : []),
     stats.join(" · "),
     ...(activity.heavy ? [tIn(locale, "digest.rest", { hours: Math.round(activity.heavy.minutes / 6) / 10, pages: activity.heavy.pages })] : []),
     ...(longLate.length ? [tIn(locale, "digest.longLate", { n: longLate.length })] : []),
-  ].join("\n\n");
+  ]
+    .filter(Boolean)
+    .join("\n\n");
   // For a plugin that writes a note on top (the AI assistant): the same, in plain words, in English.
   const facts = [
     `Today is ${today}.`,
+    opts.weekly
+      ? `This is the weekly review: also look back on last week. To-dos they finished in the last 7 days (${doneWeek.length}): ${
+          doneWeek
+            .slice(0, 15)
+            .map((x) => `"${x.text}"`)
+            .join(", ") || "none"
+        }.`
+      : "",
     activity.recent.length
       ? `Pages they edited in the last 7 days (days with edits): ${activity.recent
           .slice(0, 20)
@@ -315,7 +347,7 @@ export function buildDigest(
   ]
     .filter(Boolean)
     .join("\n");
-  return { subject: tIn(locale, "digest.subject", { day: when(today, locale) }), text, sections, facts };
+  return { subject: tIn(locale, opts.weekly ? "digest.subjectWeek" : "digest.subject", { day: when(today, locale) }), text, sections, facts };
 }
 
 /** Sends each digest once a day, at the hour its person chose, in their time zone. */
@@ -349,16 +381,16 @@ export function createDigests(
         .where(eq(users.id, u.id))
         .run();
       try {
-        await send(u, d.tz, now, false);
+        await send(u, d.tz, now, false, d.weekly === true && new Date(`${day}T12:00:00Z`).getUTCDay() === 1);
       } catch (err) {
         opts.log.warn({ err }, "Couldn't send a daily digest");
       }
     }
   }
   /** One person's digest, now; with `always`, even with nothing to tell. False when there was nothing. */
-  async function send(u: { id: string; email: string; locale: string; aiLanguage: string | null }, tz: string, now: Date, always: boolean) {
+  async function send(u: { id: string; email: string; locale: string; aiLanguage: string | null }, tz: string, now: Date, always: boolean, weekly: boolean) {
     const locale = u.locale as Locale;
-    const digest = buildDigest(db, u.id, { locale, tz, now, appUrl: opts.appUrl, always, secret: opts.secret });
+    const digest = buildDigest(db, u.id, { locale, tz, now, appUrl: opts.appUrl, always, secret: opts.secret, weekly });
     if (!digest) return false;
     let note: string | null = null;
     try {
@@ -380,8 +412,13 @@ export function createDigests(
   }
   /** The digest sent now to a person, to see what it looks like (whether or not it is on). */
   async function test(userId: string, tz: string) {
-    const u = db.select({ id: users.id, email: users.email, locale: users.locale, aiLanguage: users.aiLanguage }).from(users).where(eq(users.id, userId)).get();
-    if (u) await send(u, tz, new Date(), true);
+    const u = db
+      .select({ id: users.id, email: users.email, locale: users.locale, aiLanguage: users.aiLanguage, digest: users.digest })
+      .from(users)
+      .where(eq(users.id, userId))
+      .get();
+    // The test shows the weekly look back whatever the day, for those who chose it.
+    if (u) await send(u, tz, new Date(), true, u.digest?.weekly === true);
   }
   let running = false;
   const timer = setInterval(() => {

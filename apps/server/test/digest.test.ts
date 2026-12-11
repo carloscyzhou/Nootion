@@ -50,8 +50,8 @@ describe("daily digest", () => {
     vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-10T11:00:00Z") });
     const res = await boris.put("/api/account/digest", { digest: { hour: 8, minute: 10, tz: "Europe/Paris" } });
     vi.useRealTimers();
-    expect(res.json().digest).toEqual({ hour: 8, minute: 10, tz: "Europe/Paris" });
-    expect((await boris.get("/api/account/email")).json().digest).toEqual({ hour: 8, minute: 10, tz: "Europe/Paris" });
+    expect(res.json().digest).toEqual({ hour: 8, minute: 10, tz: "Europe/Paris", weekly: false });
+    expect((await boris.get("/api/account/email")).json().digest).toEqual({ hour: 8, minute: 10, tz: "Europe/Paris", weekly: false });
 
     // Turned on after 8:00: it starts the next morning.
     const before = mails.length;
@@ -188,5 +188,50 @@ describe("acting from the digest", () => {
     expect(titles).toContain("Done yesterday");
     expect(digest.sections.find((s) => s.title === "Done yesterday")!.items[0]!.text).toMatch(/^Fini hier/);
     expect(digest.text).toContain("1 done yesterday");
+  });
+
+  it("looks back at last week on Mondays, for those who want it", async () => {
+    const { buildDigest, createDigests } = await import("../src/digest.js");
+    const { pageTasks, users } = await import("../src/db/schema.js");
+    const { refreshPageTasks } = await import("../src/tasks.js");
+    const app = await makeApp();
+    const boris = await setupAdmin(app);
+    const me = (await boris.get("/api/auth/me")).json().user.id as string;
+    const page = await boris.createPage(await boris.personalWorkspace(), "Travail");
+    await writeContent(app.collab, app.db, page, {
+      type: "doc",
+      content: [
+        { type: "taskList", content: [{ ...todo([text("Devis envoyé "), { type: "userMention", attrs: { userId: me } }]), attrs: { checked: true } }] },
+      ],
+    });
+    refreshPageTasks(app.db);
+    // Checked on Wednesday; Monday 14 December 2026 looks back.
+    app.db
+      .update(pageTasks)
+      .set({ checked: true, checkedAt: new Date("2026-12-09T15:00:00Z") })
+      .run();
+    const now = new Date("2026-12-14T08:00:00Z");
+    const weekly = buildDigest(app.db, me, { locale: "en", tz: "UTC", now, appUrl: "http://x", weekly: true })!;
+    expect(weekly.subject).toMatch(/^Your week and your day/);
+    expect(weekly.sections[0]).toMatchObject({ title: "Done last week", items: [{ text: expect.stringMatching(/^Devis envoyé/) }] });
+    expect(weekly.text).toMatch(/^Last week: to-dos done 1 · pages worked on 0$/);
+    expect(weekly.facts).toContain("This is the weekly review");
+    // Without it, nothing else to tell: no digest.
+    expect(buildDigest(app.db, me, { locale: "en", tz: "UTC", now, appUrl: "http://x" })).toBeNull();
+
+    // Sent with it on Mondays only.
+    const sent: { subject: string }[] = [];
+    const digests = createDigests(app.db, { enabled: () => true, send: async (m: { subject: string }) => void sent.push(m) } as never, {
+      appUrl: "http://x",
+      log: { warn: () => {} },
+    });
+    digests.stop();
+    app.db
+      .update(users)
+      .set({ digest: { hour: 7, tz: "UTC", weekly: true } })
+      .run();
+    await digests.tick(new Date("2026-12-15T08:00:00Z"));
+    await digests.tick(now);
+    expect(sent.map((m) => m.subject)).toEqual([expect.stringMatching(/^Votre semaine/)]);
   });
 });

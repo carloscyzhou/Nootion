@@ -60,6 +60,8 @@ export interface DigestSetting {
   /** 0 when left out (digests set before minutes could be chosen). */
   minute?: number;
   tz: string;
+  /** On Mondays, a look back at last week too. */
+  weekly?: boolean;
 }
 const timeZone = z
   .string()
@@ -73,7 +75,9 @@ const timeZone = z
     }
   });
 export const digestInput = z.object({
-  digest: z.object({ hour: z.number().int().min(0).max(23), minute: z.number().int().min(0).max(59).optional(), tz: timeZone }).nullable(),
+  digest: z
+    .object({ hour: z.number().int().min(0).max(23), minute: z.number().int().min(0).max(59).optional(), tz: timeZone, weekly: z.boolean().optional() })
+    .nullable(),
 });
 export const digestTestInput = z.object({ tz: timeZone });
 

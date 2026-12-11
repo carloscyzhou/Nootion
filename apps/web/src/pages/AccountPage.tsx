@@ -672,7 +672,7 @@ function EmailPrefsSection() {
     qc.setQueryData(["email-prefs"], data);
   };
   const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const setDigest = async (at: { hour: number; minute: number } | null) => {
+  const setDigest = async (at: { hour: number; minute: number; weekly?: boolean } | null) => {
     const data = await api<EmailSettings>("/account/digest", { method: "PUT", body: { digest: at && { ...at, tz } } });
     qc.setQueryData(["email-prefs"], data);
   };
@@ -728,7 +728,7 @@ function EmailPrefsSection() {
                     value={`${pad(digest.hour)}:${pad(digest.minute ?? 0)}`}
                     onChange={(e) => {
                       const [hour, minute] = e.target.value.split(":").map(Number);
-                      if (Number.isInteger(hour) && Number.isInteger(minute)) void setDigest({ hour: hour!, minute: minute! });
+                      if (Number.isInteger(hour) && Number.isInteger(minute)) void setDigest({ hour: hour!, minute: minute!, weekly: digest.weekly });
                     }}
                     aria-label={t("account.digestAt")}
                   />
@@ -736,6 +736,18 @@ function EmailPrefsSection() {
               )}
             </label>
             <p className="mt-1 ml-6 text-xs text-neutral-500">{t("account.digestHelp")}</p>
+            {digest && (
+              <label className="mt-2 ml-6 flex items-center gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  className="h-4 w-4 accent-blue-600"
+                  checked={!!digest.weekly}
+                  onChange={(e) => void setDigest({ hour: digest.hour, minute: digest.minute ?? 0, weekly: e.target.checked })}
+                  data-digest-weekly
+                />
+                {t("account.digestWeekly")}
+              </label>
+            )}
             <div className="mt-2 ml-6 flex flex-wrap items-center gap-2">
               <Button
                 variant="ghost"
