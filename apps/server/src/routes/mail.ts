@@ -1,6 +1,16 @@
 import type { FastifyPluginAsync } from "fastify";
 import { and, eq, gt, isNull } from "drizzle-orm";
-import { digestInput, emailPrefsInput, forgotPasswordInput, mailSettingsInput, resetPasswordInput, t, tIn, type Locale } from "@nootion/shared";
+import {
+  digestInput,
+  digestTestInput,
+  emailPrefsInput,
+  forgotPasswordInput,
+  mailSettingsInput,
+  resetPasswordInput,
+  t,
+  tIn,
+  type Locale,
+} from "@nootion/shared";
 import { z } from "zod";
 import { hashPassword } from "../auth/password.js";
 import { deleteUserSessions } from "../auth/sessions.js";
@@ -53,7 +63,7 @@ export const mailRoutes: FastifyPluginAsync = async (app) => {
 
   const digestOf = (userId: string) => {
     const d = db.select({ d: users.digest }).from(users).where(eq(users.id, userId)).get()?.d;
-    return d ? { hour: d.hour, tz: d.tz } : null;
+    return d ? { hour: d.hour, minute: d.minute ?? 0, tz: d.tz } : null;
   };
   const emailSettings = (userId: string) => ({ enabled: mailer.enabled(), prefs: mailer.prefs(userId), digest: digestOf(userId) });
 
@@ -67,9 +77,19 @@ export const mailRoutes: FastifyPluginAsync = async (app) => {
     const user = requireUser(req);
     const { digest } = parseBody(digestInput, req.body);
     const now = localTime(new Date(), digest?.tz ?? "UTC");
-    const value = digest ? { ...digest, ...(now.hour >= digest.hour ? { sentOn: now.day } : {}) } : null;
+    const past = digest && now.hour * 60 + now.minute >= digest.hour * 60 + (digest.minute ?? 0);
+    const value = digest ? { ...digest, ...(past ? { sentOn: now.day } : {}) } : null;
     db.update(users).set({ digest: value }).where(eq(users.id, user.id)).run();
     return emailSettings(user.id);
+  });
+
+  // The digest sent now, to see what it looks like.
+  app.post("/account/digest/test", { config: { rateLimit: { max: 5, timeWindow: "1 minute" } } }, async (req) => {
+    const user = requireUser(req);
+    const { tz } = parseBody(digestTestInput, req.body);
+    if (!mailer.enabled()) throw new HttpError(400, "mail_off", t("mail.notConfigured"));
+    await app.digests.test(user.id, tz);
+    return { ok: true, to: user.email };
   });
 
   app.put("/account/email", async (req) => {

@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, Copy, KeyRound, Trash2 } from "lucide-react";
+import { Check, Copy, KeyRound, Pencil, Trash2 } from "lucide-react";
 import { Link } from "react-router-dom";
 import { intlLocale, t, type AgentActivity, type ApiToken } from "@nootion/shared";
 import { api } from "../lib/api";
@@ -21,6 +21,7 @@ export function ApiTokens() {
   const tokens = useQuery({ queryKey: ["api-tokens"], queryFn: async () => (await api<{ tokens: ApiToken[] }>("/tokens")).tokens });
   const [creating, setCreating] = useState(false);
   const [created, setCreated] = useState<string | null>(null);
+  const [editing, setEditing] = useState<string | null>(null);
   const names = new Map((workspaces.data ?? []).map((w) => [w.id, workspaceName(w)]));
 
   async function revoke(token: ApiToken) {
@@ -43,7 +44,18 @@ export function ApiTokens() {
           {tokens.data.map((tk) => {
             // An app's access is renewed by the app itself: its expiry means nothing to the user.
             const expired = !tk.app && tk.expiresAt && new Date(tk.expiresAt) < new Date();
-            return (
+            return editing === tk.id ? (
+              <li key={tk.id} className="p-2" data-token={tk.id}>
+                <TokenForm
+                  token={tk}
+                  onCancel={() => setEditing(null)}
+                  onCreated={() => {
+                    setEditing(null);
+                    void qc.invalidateQueries({ queryKey: ["api-tokens"] });
+                  }}
+                />
+              </li>
+            ) : (
               <li key={tk.id} className="flex items-start gap-3 px-3 py-2 text-sm" data-token={tk.id}>
                 <KeyRound size={16} className="mt-0.5 shrink-0 text-neutral-400" />
                 <div className="min-w-0 flex-1">
@@ -63,6 +75,9 @@ export function ApiTokens() {
                     {tk.expiresAt && !tk.app && ` · ${expired ? t("tokens.expired") : t("tokens.expiresOn", { date: day(tk.expiresAt) })}`}
                   </div>
                 </div>
+                <Button variant="ghost" onClick={() => setEditing(tk.id)} title={t("tokens.edit")} aria-label={t("tokens.edit")} data-token-edit>
+                  <Pencil size={14} />
+                </Button>
                 <Button variant="danger" onClick={() => revoke(tk)} title={t("tokens.revoke")} aria-label={t("tokens.revoke")}>
                   <Trash2 size={14} />
                 </Button>
@@ -73,7 +88,7 @@ export function ApiTokens() {
       )}
       {tokens.isSuccess && !tokens.data.length && !creating && <p className="text-sm text-neutral-500">{t("tokens.empty")}</p>}
       {creating ? (
-        <CreateToken
+        <TokenForm
           onCancel={() => setCreating(false)}
           onCreated={(token) => {
             setCreating(false);
@@ -90,12 +105,13 @@ export function ApiTokens() {
   );
 }
 
-function CreateToken({ onCancel, onCreated }: { onCancel: () => void; onCreated: (token: string) => void }) {
+/** A new token, or (`token`) one changed: its name, spaces, access and expiry. */
+function TokenForm({ token, onCancel, onCreated }: { token?: ApiToken; onCancel: () => void; onCreated: (token: string) => void }) {
   const workspaces = useWorkspaces();
-  const [name, setName] = useState("");
-  const [spaces, setSpaces] = useState<string[]>([]);
-  const [readOnly, setReadOnly] = useState(true);
-  const [expires, setExpires] = useState<string>("90");
+  const [name, setName] = useState(token?.name ?? "");
+  const [spaces, setSpaces] = useState<string[]>(token?.workspaceIds ?? []);
+  const [readOnly, setReadOnly] = useState(token?.readOnly ?? true);
+  const [expires, setExpires] = useState<string>(token ? "keep" : "90");
   const [error, setError] = useState<unknown>(null);
 
   async function submit(e: FormEvent) {
@@ -103,10 +119,12 @@ function CreateToken({ onCancel, onCreated }: { onCancel: () => void; onCreated:
     if (!spaces.length) return setError(new Error(t("tokens.pickSpace")));
     setError(null);
     try {
-      const res = await api<{ token: string }>("/tokens", {
-        method: "POST",
-        body: { name, workspaceIds: spaces, readOnly, expiresInDays: expires === "never" ? null : Number(expires) },
-      });
+      const expiresInDays = expires === "keep" ? undefined : expires === "never" ? null : Number(expires);
+      if (token) {
+        await api(`/tokens/${token.id}`, { method: "PATCH", body: { name, workspaceIds: spaces, readOnly, expiresInDays } });
+        return onCreated("");
+      }
+      const res = await api<{ token: string }>("/tokens", { method: "POST", body: { name, workspaceIds: spaces, readOnly, expiresInDays } });
       onCreated(res.token);
     } catch (err) {
       setError(err);
@@ -146,20 +164,28 @@ function CreateToken({ onCancel, onCreated }: { onCancel: () => void; onCreated:
           </label>
         ))}
       </fieldset>
-      <label className="block text-sm">
-        <span className="mb-1 block font-medium">{t("tokens.expires")}</span>
-        <Select value={expires} onChange={(e) => setExpires(e.target.value)}>
-          {EXPIRY_DAYS.map((d) => (
-            <option key={d} value={d}>
-              {t("tokens.days", { count: d })}
-            </option>
-          ))}
-          <option value="never">{t("tokens.never")}</option>
-        </Select>
-      </label>
+      {/* An app renews its own access: no expiry to choose. */}
+      {!token?.app && (
+        <label className="block text-sm">
+          <span className="mb-1 block font-medium">{t("tokens.expires")}</span>
+          <Select value={expires} onChange={(e) => setExpires(e.target.value)}>
+            {token && (
+              <option value="keep">
+                {t("tokens.keepExpiry")} ({token.expiresAt ? day(token.expiresAt) : t("tokens.never")})
+              </option>
+            )}
+            {EXPIRY_DAYS.map((d) => (
+              <option key={d} value={d}>
+                {t("tokens.days", { count: d })}
+              </option>
+            ))}
+            <option value="never">{t("tokens.never")}</option>
+          </Select>
+        </label>
+      )}
       <ErrorText error={error} />
       <div className="flex gap-2">
-        <Button type="submit">{t("tokens.create")}</Button>
+        <Button type="submit">{token ? t("tokens.save") : t("tokens.create")}</Button>
         <Button type="button" variant="ghost" onClick={onCancel}>
           {t("common.cancel")}
         </Button>
@@ -222,13 +248,7 @@ export function McpConnect() {
             className="min-w-0 flex-1 rounded border border-neutral-300 bg-white px-2 py-1 font-mono text-xs dark:border-neutral-700 dark:bg-neutral-900"
             data-mcp-url
           />
-          <Button
-            type="button"
-            variant="ghost"
-            onClick={() =>
-              void copyText(url).then(setCopied)
-            }
-          >
+          <Button type="button" variant="ghost" onClick={() => void copyText(url).then(setCopied)}>
             {copied ? <Check size={14} /> : <Copy size={14} />} {copied ? t("tokens.copied") : t("tokens.copy")}
           </Button>
         </div>

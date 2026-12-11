@@ -27,6 +27,9 @@ export const createApiTokenInput = z.object({
   expiresInDays: z.number().int().min(1).max(3650).nullable(),
 });
 export type CreateApiTokenInput = z.infer<typeof createApiTokenInput>;
+/** A token changed: its expiry left out stays as it is. */
+export const updateApiTokenInput = createApiTokenInput.extend({ expiresInDays: createApiTokenInput.shape.expiresInDays.optional() });
+export type UpdateApiTokenInput = z.infer<typeof updateApiTokenInput>;
 
 /** Something an app or agent changed with one of the user's tokens. */
 export interface AgentActivity {

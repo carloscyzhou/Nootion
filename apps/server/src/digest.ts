@@ -15,12 +15,20 @@ import type { Mailer } from "./mail.js";
 const AHEAD_DAYS = 7;
 const MAX_LINES = 15;
 
-/** The day ("YYYY-MM-DD") and hour it is in a time zone. */
-export function localTime(now: Date, tz: string): { day: string; hour: number } {
-  const parts = new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", hourCycle: "h23" })
+/** The day ("YYYY-MM-DD"), hour and minute it is in a time zone. */
+export function localTime(now: Date, tz: string): { day: string; hour: number; minute: number } {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: tz,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  })
     .formatToParts(now)
     .reduce<Record<string, string>>((o, p) => ({ ...o, [p.type]: p.value }), {});
-  return { day: `${parts.year}-${parts.month}-${parts.day}`, hour: Number(parts.hour) };
+  return { day: `${parts.year}-${parts.month}-${parts.day}`, hour: Number(parts.hour), minute: Number(parts.minute) };
 }
 
 const addDays = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
@@ -107,7 +115,8 @@ function homeSources(db: Db, userId: string): CalendarSource[] {
 export function buildDigest(
   db: Db,
   userId: string,
-  opts: { locale: Locale; tz: string; now: Date; appUrl: string },
+  /** `always`: a digest even with nothing to tell (a test). */
+  opts: { locale: Locale; tz: string; now: Date; appUrl: string; always?: boolean },
 ): { subject: string; text: string; facts: string } | null {
   const { locale, now } = opts;
   const today = localTime(now, opts.tz).day;
@@ -139,7 +148,7 @@ export function buildDigest(
 
   const activity = activityOf(db, userId, now, opts.tz);
   const longLate = tasks.filter((x) => x.date!.slice(0, 10) <= addDays(today, -7));
-  if (!events.length && !tasks.length && !changed.length && !activity.recent.length && !activity.aside.length) return null;
+  if (!events.length && !tasks.length && !changed.length && !activity.recent.length && !activity.aside.length && !opts.always) return null;
   const title = (s: string) => s || tIn(locale, "common.untitled");
 
   const section = (title: string, lines: string[]) =>
@@ -236,34 +245,44 @@ export function createDigests(
     for (const u of due) {
       const d = u.digest as (DigestSetting & { sentOn?: string }) | null;
       if (!d) continue;
-      const { day, hour } = localTime(now, d.tz);
-      if (hour < d.hour || d.sentOn === day) continue;
+      const { day, hour, minute } = localTime(now, d.tz);
+      if (hour * 60 + minute < d.hour * 60 + (d.minute ?? 0) || d.sentOn === day) continue;
       // Marked first: a failure isn't retried every minute.
       db.update(users)
         .set({ digest: { ...d, sentOn: day } })
         .where(eq(users.id, u.id))
         .run();
-      const locale = u.locale as Locale;
-      const digest = buildDigest(db, u.id, { locale, tz: d.tz, now, appUrl: opts.appUrl });
-      if (!digest) continue;
-      let note: string | null = null;
       try {
-        note = (await opts.note?.({ userId: u.id, locale, facts: digest.facts })) ?? null;
-      } catch (err) {
-        opts.log.warn({ err }, "Couldn't write the note of a daily digest");
-      }
-      try {
-        await mailer.send({
-          to: u.email,
-          subject: digest.subject,
-          text: note ? `${note}\n\n${digest.text}` : digest.text,
-          action: { label: tIn(locale, "mail.openNootion"), url: opts.appUrl },
-          footer: tIn(locale, "mail.footer", { url: `${opts.appUrl}/account#email` }),
-        });
+        await send(u, d.tz, now, false);
       } catch (err) {
         opts.log.warn({ err }, "Couldn't send a daily digest");
       }
     }
+  }
+  /** One person's digest, now; with `always`, even with nothing to tell. False when there was nothing. */
+  async function send(u: { id: string; email: string; locale: string }, tz: string, now: Date, always: boolean) {
+    const locale = u.locale as Locale;
+    const digest = buildDigest(db, u.id, { locale, tz, now, appUrl: opts.appUrl, always });
+    if (!digest) return false;
+    let note: string | null = null;
+    try {
+      note = (await opts.note?.({ userId: u.id, locale, facts: digest.facts })) ?? null;
+    } catch (err) {
+      opts.log.warn({ err }, "Couldn't write the note of a daily digest");
+    }
+    await mailer.send({
+      to: u.email,
+      subject: digest.subject,
+      text: [note, digest.text || tIn(locale, "digest.nothing")].filter(Boolean).join("\n\n"),
+      action: { label: tIn(locale, "mail.openNootion"), url: opts.appUrl },
+      footer: tIn(locale, "mail.footer", { url: `${opts.appUrl}/account#email` }),
+    });
+    return true;
+  }
+  /** The digest sent now to a person, to see what it looks like (whether or not it is on). */
+  async function test(userId: string, tz: string) {
+    const u = db.select({ id: users.id, email: users.email, locale: users.locale }).from(users).where(eq(users.id, userId)).get();
+    if (u) await send(u, tz, new Date(), true);
   }
   let running = false;
   const timer = setInterval(() => {
@@ -274,7 +293,7 @@ export function createDigests(
       .finally(() => (running = false));
   }, 60_000);
   timer.unref();
-  return { tick, stop: () => clearInterval(timer) };
+  return { tick, test, stop: () => clearInterval(timer) };
 }
 
 export type Digests = ReturnType<typeof createDigests>;

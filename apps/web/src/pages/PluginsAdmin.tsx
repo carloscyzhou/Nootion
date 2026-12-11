@@ -261,6 +261,8 @@ function SettingField({
             </option>
           ))}
         </select>
+      ) : s.suggest && s.type === "text" && plugin.enabled ? (
+        <SuggestField plugin={plugin} path={s.suggest} typed={typed} value={String(shown)} label={s.label} onPick={onChange} />
       ) : (
         <input
           className={input}
@@ -270,9 +272,6 @@ function SettingField({
           autoComplete={s.type === "password" ? "new-password" : undefined}
           onChange={(e) => onChange(s.type === "number" ? (e.target.value === "" ? null : Number(e.target.value)) : e.target.value)}
         />
-      )}
-      {s.suggest && s.type === "text" && plugin.enabled && (
-        <Suggestions plugin={plugin} path={s.suggest} typed={typed} value={String(shown)} label={s.label} onPick={onChange} />
       )}
       {help}
     </label>
@@ -289,8 +288,11 @@ function formValues(plugin: AdminPluginInfo, typed: Values): Values {
   );
 }
 
-/** Choices a plugin offers for a text setting (the models of a service…), fetched again when the other values change. */
-function Suggestions({
+/**
+ * A text setting the plugin offers choices for (the models of a service…), fetched again when the other values change:
+ * one list to pick from once they are known, a text box while they aren't, or for a name typed by hand ("Other…").
+ */
+function SuggestField({
   plugin,
   path,
   typed,
@@ -309,6 +311,7 @@ function Suggestions({
   // Asked once typing stops, not at each key.
   const [asked, setAsked] = useState(others);
   const [round, setRound] = useState(0);
+  const [byHand, setByHand] = useState(false);
   useEffect(() => {
     const timer = window.setTimeout(() => setAsked(others), 700);
     return () => window.clearTimeout(timer);
@@ -320,36 +323,46 @@ function Suggestions({
     staleTime: 60_000,
   });
   const choices = list.data?.values ?? [];
+  const OTHER = "\u0000other";
+  const control =
+    choices.length && !byHand ? (
+      <select
+        className={input}
+        aria-label={label}
+        value={value}
+        onChange={(e) => (e.target.value === OTHER ? setByHand(true) : onPick(e.target.value))}
+        data-suggest-select
+      >
+        {!value && <option value="">{t("plugins.suggestPick", { count: choices.length })}</option>}
+        {/* A value saved before, no longer offered: kept, shown first. */}
+        {value && !choices.includes(value) && <option value={value}>{value}</option>}
+        {choices.map((c) => (
+          <option key={c} value={c}>
+            {c}
+          </option>
+        ))}
+        <option value={OTHER}>{t("plugins.suggestOther")}</option>
+      </select>
+    ) : (
+      <input className={input} type="text" value={value} aria-label={label} onChange={(e) => onPick(e.target.value)} autoFocus={byHand} />
+    );
   return (
-    <span className="mt-1.5 flex items-center gap-2">
-      {list.isPending ? (
-        <span className="text-xs text-neutral-500">{t("plugins.suggestLoading")}</span>
-      ) : list.isError ? (
-        <span className="text-xs text-red-600">{t("plugins.suggestFailed", { error: (list.error as Error).message })}</span>
-      ) : (
-        <select
-          className={`${input} py-1.5`}
-          aria-label={`${label}: ${t("plugins.suggestPick", { count: choices.length })}`}
-          value={choices.includes(value) ? value : ""}
-          onChange={(e) => e.target.value && onPick(e.target.value)}
-        >
-          <option value="">{t("plugins.suggestPick", { count: choices.length })}</option>
-          {choices.map((c) => (
-            <option key={c} value={c}>
-              {c}
-            </option>
-          ))}
-        </select>
-      )}
+    <span className="flex items-center gap-2">
+      <span className="min-w-0 flex-1">{control}</span>
       <button
         type="button"
         title={t("plugins.suggestRefresh")}
         aria-label={t("plugins.suggestRefresh")}
-        onClick={() => setRound((r) => r + 1)}
+        onClick={() => (setByHand(false), setRound((r) => r + 1))}
         className="shrink-0 rounded p-1.5 text-neutral-500 hover:bg-neutral-200 dark:hover:bg-neutral-800"
       >
         <RefreshCw size={14} className={list.isFetching ? "animate-spin" : ""} />
       </button>
+      {list.isError && (
+        <span className="text-xs text-red-600" role="alert">
+          {t("plugins.suggestFailed", { error: (list.error as Error).message })}
+        </span>
+      )}
     </span>
   );
 }

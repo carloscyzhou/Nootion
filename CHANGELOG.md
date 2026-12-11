@@ -7,6 +7,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Added
 
+- AI assistant: commands with "/" in the chat (summarise, analyse, what is left to do, a plan, a conclusion, the
+  layout, translate), run when sent, with what is typed after them as extra instructions. `/translate` opens the same
+  translation as the page's "…" menu, at once in the language typed after it.
+- AI assistant: after changing the page, the answer lists each place changed, a click shows it; answers may link to a
+  place of the page, which a click shows too.
+- AI assistant: the model and the reply's language are chosen from small lists above the chat box (the languages
+  searchable); in Administration, a model is chosen from the service's list ("Other…" for a name typed by hand).
+- Daily digest: sent at the minute chosen (a time picker), and **Send a test now** sends it at once.
+- API tokens: their name, spaces, access and expiry can be changed (My account › API tokens).
 - AI assistant: a backup service (Administration › Plugins › AI assistant), used whenever the main one fails before
   its answer begins (out of reach, any error, or an error as its first words); while on the backup, the main one is
   checked every 30 seconds and taken back as soon as it answers. The backup's models are listed to choose from once its
@@ -105,6 +114,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Fixed
 
+- AI assistant: "{color=…}" written by the model in a list item or mid-line was left in the page as text; bold code
+  from the model ("**`x`**") broke the edit ("Invalid collection of marks").
+- AI assistant: after a few messages it said it had changed the page without changing it; an answer that changes
+  nothing now says so.
+- Chinese, Japanese… input: erasing the letters of a word not yet chosen also deleted the to-do (or list item) it was
+  typed in.
 - Links in pages open with a tap on phones and tablets (the editor ignored the taps).
 - Typing with a Chinese (or Japanese…) input method, the Enter that confirms the letters no longer also starts a new
   line, in pages, titles, comments and the AI chat (Safari and the desktop app).

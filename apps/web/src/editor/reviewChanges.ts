@@ -66,8 +66,8 @@ export function changesOf(state: EditorState): Change[] {
  * Shows what replacing the page's blocks `before` by those it has now changed: the new blocks on a light background,
  * the removed ones struck through, each part with "Keep" and "Undo". Ctrl+Z still takes back the whole edit.
  */
-export function showChanges(editor: Editor, before: JSONContent[]) {
-  if (editor.isDestroyed) return;
+export function showChanges(editor: Editor, before: JSONContent[]): { text: string; removed: boolean }[] {
+  if (editor.isDestroyed) return [];
   const { doc } = editor.state;
   const after: JSONContent[] = (editor.getJSON().content ?? []).slice(0, doc.childCount);
   // The empty line a page keeps at its end, added by the editor, isn't a change.
@@ -78,6 +78,13 @@ export function showChanges(editor: Editor, before: JSONContent[]) {
   starts.push(doc.content.size);
   const changes = diffBlocks(before, after.slice(0, after.length - trailing)).map((d) => ({ from: starts[d.start]!, to: starts[d.end]!, old: d.old }));
   editor.view.dispatch(editor.state.tr.setMeta(key, changes).setMeta("addToHistory", false));
+  // Each part, by the text it starts with (to find it again), or the text it removed.
+  const textOf = (b: JSONContent): string => (b.text ?? "") + (b.content ?? []).map(textOf).join(b.type === "text" ? "" : " ");
+  return changes.map((c) => {
+    const added = editor.state.doc.textBetween(c.from, c.to, "\n", " ").trim();
+    const line = (added || c.old.map(textOf).join(" ")).split("\n").find((l) => l.trim()) ?? "";
+    return { text: line.trim().slice(0, 80), removed: !added };
+  });
 }
 
 /** Forgets the changes shown (all of them, or the one at `index`), keeping the page as it is. */

@@ -19,6 +19,7 @@ export const AUDIT_CATEGORIES = {
     "account.deleted",
     "account.token_created",
     "account.token_revoked",
+    "account.token_changed",
   ],
   users: [
     "user.invited",

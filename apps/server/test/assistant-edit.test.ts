@@ -44,6 +44,15 @@ describe("assistant: editing the page", () => {
     expect(out[1].attrs?.color).toBeUndefined();
   });
 
+  it("never leaves a color written by the model as text, wherever it is", () => {
+    const out = pageFrom("- one {color=red}\n- two {color=chartreuse} more\n\nText {Color: Blue-bg} \n\n**`code`** {color=green}", [], markdown);
+    const json = JSON.stringify(out);
+    expect(json).not.toMatch(/\{\s*colou?r/i);
+    expect(out[0].content[0]).toMatchObject({ type: "listItem", attrs: { color: "red" } });
+    expect(out[1]).toMatchObject({ type: "paragraph", attrs: { color: "blue-bg" }, content: [{ type: "text", text: "Text" }] });
+    expect(out[2].content[0]).toEqual({ type: "text", text: "code", marks: [{ type: "code" }] });
+  });
+
   it("finds the new page in an answer", () => {
     expect(pageEditOf("Done: shorter.\n<page-edit>\n# A\n</page-edit>")).toEqual({ page: "# A\n", said: "Done: shorter." });
     expect(pageEditOf("Just an answer")).toBeNull();

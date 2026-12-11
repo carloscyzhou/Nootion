@@ -5,7 +5,6 @@ import { Monitor, Moon, Settings, Sun } from "lucide-react";
 import {
   AVATAR_MAX_BYTES,
   EMAIL_KINDS,
-  intlLocale,
   t,
   type EmailKind,
   type DigestSetting,
@@ -594,11 +593,22 @@ function EmailPrefsSection() {
     const data = await api<EmailSettings>("/account/email", { method: "PUT", body: { [kind]: on } });
     qc.setQueryData(["email-prefs"], data);
   };
-  const setDigest = async (hour: number | null) => {
-    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    const data = await api<EmailSettings>("/account/digest", { method: "PUT", body: { digest: hour === null ? null : { hour, tz } } });
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const setDigest = async (at: { hour: number; minute: number } | null) => {
+    const data = await api<EmailSettings>("/account/digest", { method: "PUT", body: { digest: at && { ...at, tz } } });
     qc.setQueryData(["email-prefs"], data);
   };
+  const [testState, setTestState] = useState<{ busy?: boolean; notice?: string; error?: unknown }>({});
+  const sendTest = async () => {
+    setTestState({ busy: true });
+    try {
+      const { to } = await api<{ to: string }>("/account/digest/test", { method: "POST", body: { tz } });
+      setTestState({ notice: t("mail.testSent", { to }) });
+    } catch (err) {
+      setTestState({ error: err });
+    }
+  };
+  const pad = (n: number) => String(n).padStart(2, "0");
   const digest = prefs.data?.digest ?? null;
   if (!prefs.data) return null;
   return (
@@ -625,29 +635,42 @@ function EmailPrefsSection() {
                 type="checkbox"
                 className="h-4 w-4 accent-blue-600"
                 checked={!!digest}
-                onChange={(e) => void setDigest(e.target.checked ? 8 : null)}
+                onChange={(e) => void setDigest(e.target.checked ? { hour: 8, minute: 0 } : null)}
                 data-digest-setting
               />
               {t("account.digest")}
               {digest && (
                 <>
                   <span className="ml-2 text-neutral-500">{t("account.digestAt")}</span>
-                  <select
-                    className="rounded border border-neutral-300 bg-transparent px-1 py-0.5 text-sm dark:border-neutral-700"
-                    value={digest.hour}
-                    onChange={(e) => void setDigest(Number(e.target.value))}
+                  <input
+                    type="time"
+                    step={60}
+                    required
+                    className="rounded border border-neutral-300 bg-transparent px-1.5 py-0.5 text-sm tabular-nums dark:border-neutral-700"
+                    value={`${pad(digest.hour)}:${pad(digest.minute ?? 0)}`}
+                    onChange={(e) => {
+                      const [hour, minute] = e.target.value.split(":").map(Number);
+                      if (Number.isInteger(hour) && Number.isInteger(minute)) void setDigest({ hour: hour!, minute: minute! });
+                    }}
                     aria-label={t("account.digestAt")}
-                  >
-                    {Array.from({ length: 24 }, (_, h) => (
-                      <option key={h} value={h}>
-                        {new Intl.DateTimeFormat(intlLocale(), { hour: "numeric", minute: "2-digit" }).format(new Date(2000, 0, 1, h))}
-                      </option>
-                    ))}
-                  </select>
+                  />
                 </>
               )}
             </label>
             <p className="mt-1 ml-6 text-xs text-neutral-500">{t("account.digestHelp")}</p>
+            <div className="mt-2 ml-6 flex flex-wrap items-center gap-2">
+              <Button
+                variant="ghost"
+                className="border border-neutral-300 px-2! py-1! dark:border-neutral-700"
+                onClick={() => void sendTest()}
+                disabled={testState.busy}
+                data-digest-test
+              >
+                {t("account.digestTest")}
+              </Button>
+              {testState.notice && <span className="text-xs text-green-700 dark:text-green-400">{testState.notice}</span>}
+              {testState.error != null && <ErrorText error={testState.error} />}
+            </div>
           </div>
         </div>
       )}

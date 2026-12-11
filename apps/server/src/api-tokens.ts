@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { and, desc, eq, inArray } from "drizzle-orm";
-import { API_TOKEN_PREFIX, atLeast, type AgentAction, type AgentActivity, type ApiToken, type CreateApiTokenInput } from "@nootion/shared";
+import { API_TOKEN_PREFIX, atLeast, type AgentAction, type AgentActivity, type ApiToken, type CreateApiTokenInput, type UpdateApiTokenInput } from "@nootion/shared";
 import type { Db } from "./db/index.js";
 import { agentActivity, apiTokens, pages, users } from "./db/schema.js";
 import { getPageRole } from "./permissions.js";
@@ -66,6 +66,22 @@ export function createApiToken(db: Db, userId: string, input: CreateApiTokenInpu
     .returning()
     .get();
   return { token, apiToken: toApiToken(row) };
+}
+
+/** Changes a token's name, spaces, access or expiry; null when it isn't the user's. */
+export function updateApiToken(db: Db, userId: string, id: string, input: UpdateApiTokenInput): ApiToken | null {
+  const row = db
+    .update(apiTokens)
+    .set({
+      name: input.name,
+      workspaceIds: [...new Set(input.workspaceIds)],
+      readOnly: input.readOnly,
+      ...(input.expiresInDays !== undefined ? { expiresAt: input.expiresInDays ? new Date(Date.now() + input.expiresInDays * 86_400_000) : null } : {}),
+    })
+    .where(and(eq(apiTokens.id, id), eq(apiTokens.userId, userId)))
+    .returning()
+    .get();
+  return row ? toApiToken(row) : null;
 }
 
 export function deleteApiToken(db: Db, userId: string, id: string): boolean {

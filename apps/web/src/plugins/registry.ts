@@ -96,8 +96,9 @@ export interface PagePanelContext {
   /**
    * Replaces everything in the page with a rewritten version of it, and shows what changed for review: the new blocks
    * highlighted, the removed ones struck through, each part with "Keep" and "Undo". Ctrl+Z takes back the whole edit.
+   * Returns the parts changed: the text each starts with (or removed), to show them (`reveal`); none when nothing did.
    */
-  reviewEdit: (content: string | JSONContent[]) => void;
+  reviewEdit: (content: string | JSONContent[]) => { text: string; removed: boolean }[];
   /** Closes the panel. */
   close: () => void;
   /**
@@ -160,9 +161,10 @@ export interface ClientPluginApi {
   registerPagePanel: (panel: PluginPagePanel) => void;
   /**
    * Opens the plugin's page panel for something (`ctx.request`): from an entry of the selection menu, `quote: true`
-   * keeps the selected passage as `ctx.request.quote`, for `ctx.insertAt` to replace or follow it.
+   * keeps the selected passage as `ctx.request.quote`, for `ctx.insertAt` to replace or follow it; `view: true` opens
+   * the panel's `renderView` above the page instead, as its "…" menu entry does.
    */
-  openPagePanel: (request: { action: string; data?: unknown; quote?: boolean }) => void;
+  openPagePanel: (request: { action: string; data?: unknown; quote?: boolean; view?: boolean }) => void;
   /** Renders a block declared in the manifest. */
   registerBlock: (blockId: string, component: React.ComponentType<PluginBlockProps>) => void;
   /** Draws and edits the cells of a column type declared in the manifest. */

@@ -47,6 +47,8 @@ const TEXTS = {
     s3: "Suggest a plan for this page",
     s4: "Write a conclusion",
     searchLanguage: "Search a language…",
+    searchModel: "Search a model…",
+    defaultModel: "default",
     recent: "Recent",
     allLanguages: "Languages",
     other: "Into “{q}”",
@@ -72,7 +74,12 @@ const TEXTS = {
     undoEdit: "Undo",
     editUndone: "Edit undone",
     editCut: "The new page was not finished: nothing was changed.",
+    noChange: "The answer left the page as it was: nothing was changed.",
+    changesAt: "Changed:",
+    removedAt: "removed",
     askAi: "Ask AI anything…",
+    commands: "Commands",
+    extraHint: "Add details if you like, then send…",
     translateBtn: "Translate this page",
     sendBtn: "Send",
     thisPage: "This page",
@@ -144,6 +151,8 @@ createSubpage: "Save as subpage",
     s3: "Propose un plan pour cette page",
     s4: "Écris une conclusion",
     searchLanguage: "Chercher une langue…",
+    searchModel: "Chercher un modèle…",
+    defaultModel: "par défaut",
     recent: "Récentes",
     allLanguages: "Langues",
     other: "En « {q} »",
@@ -169,7 +178,12 @@ createSubpage: "Save as subpage",
     undoEdit: "Annuler",
     editUndone: "Modification annulée",
     editCut: "La nouvelle page n'a pas été finie : rien n'a été changé.",
+    noChange: "La réponse a laissé la page telle quelle : rien n'a changé.",
+    changesAt: "Modifié :",
+    removedAt: "supprimé",
     askAi: "Demandez ce que vous voulez à l'IA…",
+    commands: "Commandes",
+    extraHint: "Ajoutez des précisions si vous voulez, puis envoyez…",
     translateBtn: "Traduire cette page",
     sendBtn: "Envoyer",
     thisPage: "Cette page",
@@ -241,6 +255,8 @@ createSubpage: "Enregistrer en sous-page",
     s3: "Schlage eine Gliederung für diese Seite vor",
     s4: "Schreibe ein Fazit",
     searchLanguage: "Sprache suchen…",
+    searchModel: "Modell suchen…",
+    defaultModel: "Standard",
     recent: "Zuletzt",
     allLanguages: "Sprachen",
     other: "In „{q}“",
@@ -266,7 +282,12 @@ createSubpage: "Enregistrer en sous-page",
     undoEdit: "Rückgängig",
     editUndone: "Änderung rückgängig gemacht",
     editCut: "Die neue Seite wurde nicht fertig: Es wurde nichts geändert.",
+    noChange: "Die Antwort hat die Seite unverändert gelassen: nichts wurde geändert.",
+    changesAt: "Geändert:",
+    removedAt: "entfernt",
     askAi: "Frag die KI…",
+    commands: "Befehle",
+    extraHint: "Füge bei Bedarf Details hinzu und sende…",
     translateBtn: "Diese Seite übersetzen",
     sendBtn: "Senden",
     thisPage: "Diese Seite",
@@ -338,6 +359,8 @@ createSubpage: "Als Unterseite speichern",
     s3: "Propón un esquema para esta página",
     s4: "Escribe una conclusión",
     searchLanguage: "Buscar un idioma…",
+    searchModel: "Buscar un modelo…",
+    defaultModel: "predeterminado",
     recent: "Recientes",
     allLanguages: "Idiomas",
     other: "Al «{q}»",
@@ -363,7 +386,12 @@ createSubpage: "Als Unterseite speichern",
     undoEdit: "Deshacer",
     editUndone: "Cambio deshecho",
     editCut: "La nueva página no se terminó: no se cambió nada.",
+    noChange: "La respuesta dejó la página como estaba: no se cambió nada.",
+    changesAt: "Cambiado:",
+    removedAt: "eliminado",
     askAi: "Pregunta lo que quieras a la IA…",
+    commands: "Comandos",
+    extraHint: "Añade detalles si quieres y envía…",
     translateBtn: "Traducir esta página",
     sendBtn: "Enviar",
     thisPage: "Esta página",
@@ -435,6 +463,8 @@ createSubpage: "Guardar como subpágina",
     s3: "Proponi una struttura per questa pagina",
     s4: "Scrivi una conclusione",
     searchLanguage: "Cerca una lingua…",
+    searchModel: "Cerca un modello…",
+    defaultModel: "predefinito",
     recent: "Recenti",
     allLanguages: "Lingue",
     other: "In «{q}»",
@@ -460,7 +490,12 @@ createSubpage: "Guardar como subpágina",
     undoEdit: "Annulla",
     editUndone: "Modifica annullata",
     editCut: "La nuova pagina non è stata finita: non è stato cambiato nulla.",
+    noChange: "La risposta ha lasciato la pagina com'era: non è cambiato nulla.",
+    changesAt: "Modificato:",
+    removedAt: "rimosso",
     askAi: "Chiedi qualsiasi cosa all'IA…",
+    commands: "Comandi",
+    extraHint: "Aggiungi dettagli se vuoi, poi invia…",
     translateBtn: "Traduci questa pagina",
     sendBtn: "Invia",
     thisPage: "Questa pagina",
@@ -564,7 +599,6 @@ const CSS = `
 .ai-lang { display: flex; width: 100%; gap: 8px; align-items: baseline; text-align: left; border: 0; background: transparent; color: inherit; font: inherit; font-size: 14px; padding: 5px 8px; border-radius: 6px; cursor: pointer; }
 .ai-lang small { color: #8a8a8a; font-size: 12px; }
 .ai-lang[aria-selected="true"], .ai-lang:hover { background: rgba(124,58,237,.1); }
-.ai-model { border: 1px solid rgba(128,128,128,.3); border-radius: 6px; background: transparent; color: inherit; font: inherit; font-size: 12px; padding: 1px 4px; max-width: 220px; }
 .ai-context { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; font-size: 12px; color: #737373; }
 .ai-context span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: rgba(124,58,237,.08); border-radius: 6px; padding: 2px 8px; color: inherit; }
 .ai-context button { border: 0; background: transparent; color: inherit; cursor: pointer; font-size: 14px; line-height: 1; }
@@ -679,6 +713,31 @@ const CSS = `
 .ai-msg-bot .ai-answer { font-size: 14px; max-height: none; overflow: visible; }
 .ai-msg-bot .ai-state { color: #737373; font-size: 12px; }
 .ai-msg-tools { display: flex; gap: 4px; margin-top: 4px; flex-wrap: wrap; }
+.ai-composer { position: relative; }
+.ai-slash { left: 0; right: 0; bottom: calc(100% + 6px); }
+.ai-slash .ai-suggestion { width: 100%; margin: 0; padding: 6px 8px; }
+.ai-slash .ai-suggestion[aria-selected="true"] { background: rgba(128,128,128,.12); }
+.ai-slash-key { color: #8a8a8a; font-size: 12px; }
+.ai-ref-cmd { background: rgba(35,131,226,.1); }
+/* The lists open above the whole composer (its width), not the chip: the chip may be at the panel's edge. */
+.ai-chip-wrap { min-width: 0; display: inline-flex; }
+.ai-chip { display: inline-flex; align-items: center; gap: 3px; min-width: 0; max-width: 150px; border: 0; background: transparent; color: #6b6b6b; font: inherit; font-size: 12px; padding: 3px 7px; border-radius: 999px; cursor: pointer; }
+.ai-chip:hover, .ai-chip[aria-expanded="true"] { background: rgba(128,128,128,.12); color: inherit; }
+.ai-chip-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ai-chip-caret { font-size: 9px; opacity: .7; }
+.ai-chip-menu { bottom: calc(100% + 6px); left: 0; right: 0; display: flex; flex-direction: column; max-height: 320px; overflow: hidden; }
+.ai-chip-search { margin: 2px 2px 4px; font-size: 13px; }
+.ai-chip-list { overflow-y: auto; outline: none; }
+.ai-chip-item { display: flex; flex-direction: row; align-items: center; gap: 6px; width: 100%; text-align: left; }
+.ai-chip-item[data-active] { background: rgba(128,128,128,.12); }
+.ai-chip-item small { margin-left: auto; color: #8a8a8a; font-size: 11px; white-space: nowrap; }
+.ai-chip-check { width: 12px; flex: none; color: #2383e2; font-size: 12px; }
+.ai-chip-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ai-changes { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; width: 100%; }
+.ai-change-link { border: 0; background: rgba(34,197,94,.12); color: inherit; font: inherit; font-size: 12px; padding: 1px 6px; border-radius: 4px; cursor: pointer; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ai-change-link:hover { background: rgba(34,197,94,.22); }
+.ai-change-link:disabled { cursor: default; opacity: .6; }
+.ai-rich a[href*="/__find#"] { color: #2383e2; text-decoration: underline dotted; cursor: pointer; }
 .ai-msg-tools .ai-btn { font-size: 12px; padding: 2px 8px; }
 .ai-hello { color: #737373; margin-bottom: 6px; }
 .ai-chat-foot { position: relative; padding: 6px 12px 10px; }
@@ -692,7 +751,6 @@ const CSS = `
 .ai-ref button { border: 0; background: transparent; color: inherit; cursor: pointer; font-size: 13px; line-height: 1; padding: 0 2px; }
 .ai-composer-bar { display: flex; align-items: center; gap: 2px; margin-top: 4px; }
 .ai-composer-bar .ai-icon-btn { font-size: 13px; }
-.ai-composer-bar .ai-model { border: 0; color: #6b6b6b; font-size: 12px; background: transparent; cursor: pointer; min-width: 0; max-width: 120px; }
 .ai-send { flex: none; width: 28px; height: 28px; border-radius: 50%; border: 0; background: #2383e2; color: #fff; font-size: 15px; line-height: 1; cursor: pointer; margin-left: 4px; }
 .ai-send:disabled { background: rgba(128,128,128,.25); cursor: default; }
 .ai-chat-note { margin-top: 6px; font-size: 11px; color: #8a8a8a; line-height: 1.4; }
@@ -702,7 +760,6 @@ const CSS = `
   .ai-chat-head { padding: 6px 6px 6px 8px; }
   .ai-icon-btn { min-width: 40px; height: 40px; font-size: 18px; }
   .ai-composer-bar .ai-icon-btn { min-width: 36px; height: 36px; }
-  .ai-composer-bar .ai-model { font-size: 13px; max-width: 34vw; }
   .ai-chat-list { padding: 8px 14px 12px; }
   .ai-chat-foot { padding: 6px 10px calc(10px + env(safe-area-inset-bottom)); }
 }
@@ -883,13 +940,19 @@ export async function activate(nootion) {
   };
 
   /** A finished answer drawn as the page draws it; the light preview while it is written. */
+  /**
+   * Links the model writes to a place of the page, [label](#find:exact words), as links the chat opens itself (an
+   * address of this site, so that they survive the Markdown; see the chat's click).
+   */
+  const findLinks = (text) => text.replace(/\]\(#find:([^)\n]+)\)/g, (_, q) => `](${location.origin}/__find#${encodeURIComponent(q.trim())})`);
+
   function Answer({ text, pending }) {
     const [blocks, setBlocks] = React.useState(null);
     React.useEffect(() => {
       setBlocks(null);
       if (pending || !text.trim()) return;
       let live = true;
-      void blocksOf(text).then((b) => live && setBlocks(b));
+      void blocksOf(findLinks(text)).then((b) => live && setBlocks(b));
       return () => {
         live = false;
       };
@@ -974,6 +1037,89 @@ export async function activate(nootion) {
   }
 
   /** The model that answers, among those the service offers; remembered on this device. */
+  /**
+   * A small choice of the composer (the model, the reply's language): a chip that opens a list above it, searchable
+   * when long. `options`: { value, label, hint? }.
+   */
+  function ChipMenu({ label, title, value, options, onChange, search }) {
+    const [open, setOpen] = React.useState(false);
+    const [q, setQ] = React.useState("");
+    const [active, setActive] = React.useState(0);
+    const ref = React.useRef(null);
+    const list = React.useRef(null);
+    React.useEffect(() => {
+      if (!open) return;
+      const away = (e) => !ref.current?.contains(e.target) && setOpen(false);
+      document.addEventListener("mousedown", away);
+      return () => document.removeEventListener("mousedown", away);
+    }, [open]);
+    const low = q.trim().toLowerCase();
+    const shownOptions = low ? options.filter((o) => [o.label, o.hint, o.value].some((x) => String(x ?? "").toLowerCase().includes(low))) : options;
+    React.useEffect(() => {
+      list.current?.querySelector(`[data-index="${active}"]`)?.scrollIntoView({ block: "nearest" });
+    }, [active, open]);
+    const openMenu = () => {
+      setQ("");
+      setActive(Math.max(0, options.findIndex((o) => o.value === value)));
+      setOpen(true);
+    };
+    const pick = (o) => (onChange(o.value), setOpen(false));
+    const onKey = (e) => {
+      if (e.key === "Escape") (e.preventDefault(), e.stopPropagation(), setOpen(false));
+      else if (e.key === "ArrowDown") (e.preventDefault(), setActive((a) => Math.min(shownOptions.length - 1, a + 1)));
+      else if (e.key === "ArrowUp") (e.preventDefault(), setActive((a) => Math.max(0, a - 1)));
+      else if (e.key === "Enter" && !(e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) && shownOptions[active]) (e.preventDefault(), pick(shownOptions[active]));
+    };
+    return h(
+      "span",
+      { className: "ai-chip-wrap", ref, onKeyDown: open ? onKey : undefined },
+      h(
+        "button",
+        { type: "button", className: "ai-chip", title, "aria-label": title, "aria-haspopup": "listbox", "aria-expanded": open, onClick: () => (open ? setOpen(false) : openMenu()) },
+        h("span", { className: "ai-chip-text" }, label),
+        h("span", { className: "ai-chip-caret", "aria-hidden": true }, "▾"),
+      ),
+      open &&
+        h(
+          "div",
+          { className: "ai-menu ai-chip-menu", role: "dialog", "aria-label": title },
+          h("div", { className: "ai-lang-sec" }, title),
+          search &&
+            h("input", {
+              className: "ai-input ai-chip-search",
+              value: q,
+              autoFocus: true,
+              placeholder: search,
+              "aria-label": search,
+              onChange: (e) => (setQ(e.target.value), setActive(0)),
+            }),
+          h(
+            "div",
+            { className: "ai-chip-list", role: "listbox", ref: list, tabIndex: search ? -1 : 0, autoFocus: !search },
+            shownOptions.map((o, i) =>
+              h(
+                "button",
+                {
+                  key: o.value,
+                  type: "button",
+                  role: "option",
+                  className: "ai-menu-item ai-chip-item",
+                  "data-index": i,
+                  "aria-selected": o.value === value,
+                  "data-active": i === active || undefined,
+                  onMouseEnter: () => setActive(i),
+                  onClick: () => pick(o),
+                },
+                h("span", { className: "ai-chip-check", "aria-hidden": true }, o.value === value ? "✓" : ""),
+                h("span", { className: "ai-chip-label" }, o.label),
+                o.hint && h("small", null, o.hint),
+              ),
+            ),
+          ),
+        ),
+    );
+  }
+
   function ModelSelect() {
     const [list, setList] = React.useState(null);
     const [value, setValue] = React.useState(chosenModel);
@@ -986,21 +1132,18 @@ export async function activate(nootion) {
     }, []);
     if (!list || list.models.length < 2) return null;
     const current = value && list.models.includes(value) ? value : list.default;
-    return h(
-      "select",
-      {
-        className: "ai-model",
-        "aria-label": T.model,
-        title: T.model,
-        value: current,
-        onChange: (e) => {
-          const v = e.target.value === list.default ? null : e.target.value;
-          store.set(LAST_MODEL, v);
-          setValue(v ?? undefined);
-        },
+    return h(ChipMenu, {
+      label: current,
+      title: T.model,
+      value: current,
+      search: list.models.length > 8 ? T.searchModel : null,
+      options: list.models.map((m) => ({ value: m, label: m, hint: m === list.default ? T.defaultModel : null })),
+      onChange: (m) => {
+        const v = m === list.default ? null : m;
+        store.set(LAST_MODEL, v);
+        setValue(v ?? undefined);
       },
-      list.models.map((m) => h("option", { key: m, value: m }, m)),
-    );
+    });
   }
 
   // The person's conversations, newest first: kept with their account on the server, the same on every device.
@@ -1187,18 +1330,18 @@ export async function activate(nootion) {
   };
   function ReplyLanguage() {
     const [value, setValue] = React.useState(replyLanguage);
-    return h(
-      "select",
-      {
-        className: "ai-model",
-        "aria-label": T.replyIn,
-        title: T.replyIn,
-        value,
-        onChange: (e) => (store.set(REPLY_LANGUAGE, e.target.value), setValue(e.target.value)),
-      },
-      LANGUAGES.map((code) => h("option", { key: code, value: english(code) }, `${T.replyIn}: ${native(code)}`)),
-      h("option", { value: "" }, `${T.replyIn}: ${T.auto}`),
-    );
+    const options = [
+      { value: "", label: T.auto },
+      ...LANGUAGES.map((code) => ({ value: english(code), label: native(code), hint: shown(code) !== native(code) ? shown(code) : null })),
+    ];
+    return h(ChipMenu, {
+      label: `🌐 ${options.find((o) => o.value === value)?.label ?? T.auto}`,
+      title: T.replyIn,
+      value,
+      search: T.searchLanguage,
+      options,
+      onChange: (v) => (store.set(REPLY_LANGUAGE, v), setValue(v)),
+    });
   }
 
   /** Where an answer can go in the page: in place of the quote or below it (when there is one), the cursor, the end. */
@@ -1259,6 +1402,8 @@ export async function activate(nootion) {
   };
   /** The page as it was before an edit of the chat, by message, to undo it (while the app is open). */
   const undos = new Map();
+  /** Put after an answer that changed the page, in what the model is sent back of the conversation. */
+  const EDITED_TRACE = "[This answer changed the page with a <page-edit> block; <page> shows the page as it is now.]";
   const patchMessage = (chatId, index, patch) => {
     if (live.chat.id !== chatId) return;
     const messages = live.chat.messages.slice();
@@ -1317,6 +1462,9 @@ export async function activate(nootion) {
     }
   }
 
+  /** A command's instructions, with what was typed after it. */
+  const withExtra = (text, extra) => (extra ? `${text}\n\n${extra}` : text);
+
   /** The chat of the round button: questions about the page (and pages mentioned), answers to insert in it. */
   function Chat({ ctx }) {
     const { chat, running } = useLive();
@@ -1327,6 +1475,9 @@ export async function activate(nootion) {
     const [picking, setPicking] = React.useState(false);
     const [menu, setMenu] = React.useState(null); // "history" | "pages"
     const [refs, setRefs] = React.useState([]);
+    // A command chosen with "/" (summarise, translate…): run when sent, with what is typed after it.
+    const [command, setCommand] = React.useState(null);
+    const [activeCmd, setActiveCmd] = React.useState(0);
     // The passage selected in the page (or quoted by an entry of its AI menu), sent with the questions until left out.
     const [context, setContext] = React.useState(() => ctx.request?.quote ?? ctx.selection());
     const list = React.useRef(null);
@@ -1344,7 +1495,11 @@ export async function activate(nootion) {
     const ask = async (question, quote = context, sent = null) => {
       const q = question.trim();
       if (!q || live.running) return;
-      const history = [...messages.filter((m) => !m.error), { role: "user", content: sent ?? q }];
+      // An answer that changed the page says so: the model sees that a change takes a <page-edit> block, not words.
+      const history = [
+        ...messages.filter((m) => !m.error).map((m) => (m.edited ? { ...m, content: `${m.content}\n\n${EDITED_TRACE}` } : m)),
+        { role: "user", content: sent ?? q },
+      ];
       setDraft("");
       if (box.current) box.current.style.height = "auto";
       const before = ctx.content();
@@ -1375,10 +1530,12 @@ export async function activate(nootion) {
       if (!edit.whole) return patchMessage(chatId, index, { content: said, error: T.editCut });
       try {
         const { content } = await nootion.api("/edit-page", { method: "POST", body: { pageId: ctx.pageId, content: before, text: edit.page } });
-        // Shown for review where the server offers it: each change kept or undone on its own.
-        (ctx.reviewEdit ?? ctx.replaceAll)(content);
+        // Shown for review where the server offers it: each change kept or undone on its own, and listed in the answer.
+        if (!ctx.reviewEdit) ctx.replaceAll(content);
+        const changes = ctx.reviewEdit ? ctx.reviewEdit(content) : null;
+        if (changes && !changes.length) return patchMessage(chatId, index, { content: said, error: T.noChange });
         undos.set(`${chatId}:${index}`, { pageId: ctx.pageId, content: before });
-        patchMessage(chatId, index, { content: said, edited: true });
+        patchMessage(chatId, index, { content: said, edited: true, changes: changes ?? undefined });
       } catch (e) {
         patchMessage(chatId, index, { content: said, error: e instanceof Error ? e.message : String(e) });
       }
@@ -1425,13 +1582,43 @@ export async function activate(nootion) {
           .filter(Boolean)
           .join(" ");
 
-    const suggestions = [
-      { icon: "≡", label: T.s1, run: () => ask(T.s1, context, SUMMARY) },
-      { icon: "◎", label: T.s6, run: () => ask(T.s6) },
-      { icon: "☑", label: T.s2, run: () => ask(T.s2) },
-      { icon: "✎", label: T.s4, run: () => ask(T.s4) },
-      ...(ctx.canEdit ? [{ icon: "▦", label: T.s7, run: () => ask(T.s7) }] : []),
+    // The start's suggestions, and the commands of "/": `extra` is what is typed after the command.
+    const commands = [
+      { key: "summarize", icon: "≡", label: T.s1, run: (extra) => ask(withExtra(T.s1, extra), context, withExtra(SUMMARY, extra)) },
+      { key: "analyze", icon: "◎", label: T.s6, run: (extra) => ask(withExtra(T.s6, extra)) },
+      { key: "todo", icon: "☑", label: T.s2, run: (extra) => ask(withExtra(T.s2, extra)) },
+      { key: "plan", icon: "☰", label: T.s3, run: (extra) => ask(withExtra(T.s3, extra)), slashOnly: true },
+      { key: "conclude", icon: "✎", label: T.s4, run: (extra) => ask(withExtra(T.s4, extra)) },
+      ...(ctx.canEdit ? [{ key: "layout", icon: "▦", label: T.s7, run: (extra) => ask(withExtra(T.s7, extra)) }] : []),
+      // The same translation as the page's "…" menu, above the page; what follows is the language, when given.
+      { key: "translate", icon: "🌐", label: T.s5, run: (extra) => nootion.openPagePanel({ action: "translate", view: true, data: { into: extra } }), slashOnly: true },
     ];
+    const suggestions = commands.filter((c) => !c.slashOnly).map((c) => ({ ...c, run: () => c.run("") }));
+    // "/…" typed at the start, before a command is chosen: the commands it matches.
+    const slash = !command && /^\/(\S*)$/.exec(draft);
+    const slashItems = slash
+      ? commands.filter((c) => {
+          const q = slash[1].toLowerCase();
+          return !q || c.key.startsWith(q) || c.label.toLowerCase().includes(q);
+        })
+      : [];
+    const chooseCommand = (c) => {
+      setCommand(c);
+      setDraft("");
+      setActiveCmd(0);
+      box.current?.focus();
+    };
+    // Sends the question, or runs the command (chosen, or typed whole: "/summarize in three lines").
+    const submit = () => {
+      const typed = !command && /^\/(\S+)(?:\s+([\s\S]*))?$/.exec(draft.trim());
+      const c = command ?? (typed && commands.find((x) => x.key === typed[1].toLowerCase()));
+      if (!c) return void ask(draft);
+      if (live.running) return;
+      const extra = (command ? draft : (typed[2] ?? "")).trim();
+      setCommand(null);
+      setDraft("");
+      void c.run(extra);
+    };
 
     const header = h(
       "div",
@@ -1500,7 +1687,29 @@ export async function activate(nootion) {
       header,
       h(
         "div",
-        { className: "ai-chat-list", ref: list, "aria-live": "polite" },
+        {
+          className: "ai-chat-list",
+          ref: list,
+          "aria-live": "polite",
+          // A link of an answer to a place of the page: the page shows it. Caught before the answer's own text, which
+          // would open it as a link (from the mouse button going down).
+          onMouseDownCapture: (e) => {
+            if (e.target instanceof Element && e.target.closest('a[href*="/__find#"]')) e.stopPropagation();
+          },
+          onClickCapture: (e) => {
+            const a = e.target instanceof Element ? e.target.closest('a[href*="/__find#"]') : null;
+            if (!a) return;
+            e.preventDefault();
+            e.stopPropagation();
+            let words = "";
+            try {
+              words = decodeURIComponent(new URL(a.href).hash.slice(1));
+            } catch {
+              return;
+            }
+            if (words) ctx.reveal(ctx.pageId, words);
+          },
+        },
         !messages.length && !picking && empty,
         messages.map((m, i) =>
           m.role === "user"
@@ -1544,6 +1753,29 @@ export async function activate(nootion) {
                     "div",
                     { className: "ai-msg-tools" },
                     h("span", { className: "ai-state" }, m.undone ? T.editUndone : `✓ ${T.pageEdited}`),
+                    // Where it changed: a click shows the place in the page.
+                    !m.undone &&
+                      Array.isArray(m.changes) &&
+                      m.changes.length > 0 &&
+                      h(
+                        "span",
+                        { className: "ai-changes" },
+                        h("span", { className: "ai-state" }, T.changesAt),
+                        ...m.changes.map((c, k) =>
+                          h(
+                            "button",
+                            {
+                              key: k,
+                              type: "button",
+                              className: "ai-change-link",
+                              title: c.text,
+                              disabled: c.removed || !c.text,
+                              onClick: () => c.text && ctx.reveal(ctx.pageId, c.text),
+                            },
+                            c.removed ? `${k + 1}. ${T.removedAt}` : `${k + 1}. ${c.text.length > 28 ? `${c.text.slice(0, 28)}…` : c.text}`,
+                          ),
+                        ),
+                      ),
                     !m.undone &&
                       undos.get(`${chat.id}:${i}`)?.pageId === ctx.pageId &&
                       h(
@@ -1604,13 +1836,46 @@ export async function activate(nootion) {
             className: "ai-composer",
             onSubmit: (e) => {
               e.preventDefault();
-              void ask(draft);
+              submit();
             },
           },
-          (context || refs.length > 0) &&
+          slashItems.length > 0 &&
+            h(
+              "div",
+              { className: "ai-menu ai-slash", role: "listbox", "aria-label": T.commands },
+              h("div", { className: "ai-lang-sec" }, T.commands),
+              slashItems.map((c, i) =>
+                h(
+                  "button",
+                  {
+                    key: c.key,
+                    type: "button",
+                    role: "option",
+                    className: "ai-suggestion",
+                    "aria-selected": i === Math.min(activeCmd, slashItems.length - 1),
+                    onMouseEnter: () => setActiveCmd(i),
+                    // Keeps the focus in the box.
+                    onMouseDown: (e) => e.preventDefault(),
+                    onClick: () => chooseCommand(c),
+                  },
+                  h("span", { className: "ai-suggestion-icon", "aria-hidden": true }, c.icon),
+                  h("span", { style: { flex: 1 } }, c.label),
+                  h("small", { className: "ai-slash-key" }, `/${c.key}`),
+                ),
+              ),
+            ),
+          (context || refs.length > 0 || command) &&
             h(
               "div",
               { className: "ai-chips-row" },
+              command &&
+                h(
+                  "span",
+                  { className: "ai-ref ai-ref-cmd", title: command.label, "data-command": command.key },
+                  h("span", { className: "ai-ref-icon", "aria-hidden": true }, command.icon),
+                  h("span", { className: "ai-ref-text" }, command.label),
+                  h("button", { type: "button", "aria-label": T.removeContext, onClick: () => (setCommand(null), box.current?.focus()) }, "×"),
+                ),
               context &&
                 h(
                   "span",
@@ -1633,7 +1898,7 @@ export async function activate(nootion) {
             ref: box,
             rows: 1,
             value: draft,
-            placeholder: T.askAi,
+            placeholder: command ? T.extraHint : T.askAi,
             "aria-label": T.chatHint,
             onChange: (e) => {
               setDraft(e.target.value);
@@ -1641,9 +1906,19 @@ export async function activate(nootion) {
               e.target.style.height = `${e.target.scrollHeight}px`;
             },
             onKeyDown: (e) => {
-              if (e.key === "Enter" && !e.shiftKey && !(e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229)) {
+              const ime = e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229;
+              if (slashItems.length && !ime && ["ArrowDown", "ArrowUp", "Enter", "Tab", "Escape"].includes(e.key)) {
                 e.preventDefault();
-                void ask(draft);
+                const at = Math.min(activeCmd, slashItems.length - 1);
+                if (e.key === "ArrowDown") setActiveCmd((at + 1) % slashItems.length);
+                else if (e.key === "ArrowUp") setActiveCmd((at - 1 + slashItems.length) % slashItems.length);
+                else if (e.key === "Escape") (e.stopPropagation(), setDraft(""));
+                else chooseCommand(slashItems[at]);
+              } else if (e.key === "Backspace" && command && !draft) {
+                setCommand(null);
+              } else if (e.key === "Enter" && !e.shiftKey && !ime) {
+                e.preventDefault();
+                submit();
               } else if (e.key === "@" && !draft.trim()) {
                 e.preventDefault();
                 setMenu("pages");
@@ -1664,6 +1939,18 @@ export async function activate(nootion) {
               },
               "@",
             ),
+            h(
+              "button",
+              {
+                type: "button",
+                className: "ai-icon-btn",
+                title: T.commands,
+                "aria-label": T.commands,
+                "data-slash": "",
+                onClick: () => (setCommand(null), setDraft("/"), box.current?.focus()),
+              },
+              "/",
+            ),
             h(ReplyLanguage),
             h("span", { style: { flex: 1 } }),
             h(ModelSelect),
@@ -1671,7 +1958,7 @@ export async function activate(nootion) {
               ? h("button", { type: "button", className: "ai-send", title: T.stop, "aria-label": T.stop, onClick: () => live.controller?.abort() }, "■")
               : h(
                   "button",
-                  { type: "submit", className: "ai-send", title: T.sendBtn, "aria-label": T.sendBtn, disabled: !draft.trim() || !info?.configured },
+                  { type: "submit", className: "ai-send", title: T.sendBtn, "aria-label": T.sendBtn, disabled: !(draft.trim() || command) || !info?.configured },
                   "↑",
                 ),
           ),
@@ -1753,6 +2040,13 @@ export async function activate(nootion) {
     const all = LANGUAGES.map((code) => ({ name: english(code), label: shown(code) })).filter((l) => !recent.some((r) => r.name === l.name));
     return [...recent, ...all].filter((l) => l.name !== source);
   };
+  /** A language typed by name (in any language shown, its own, English or its code); else as typed. */
+  const languageNamed = (q) => {
+    const low = q.toLowerCase();
+    const code = LANGUAGES.find((c) => [shown(c), native(c), english(c), c].some((x) => String(x).toLowerCase() === low));
+    return code ? { name: english(code), label: shown(code) } : { name: q, label: q };
+  };
+
   /** The language first offered: the last one chosen, else the person's own, never the one translated from. */
   const defaultInto = (source) => {
     const own = { name: english(ownLanguage()), label: shown(ownLanguage()) };
@@ -1889,6 +2183,15 @@ export async function activate(nootion) {
         setSaving(false);
       }
     };
+
+    // Asked from the chat ("/translate japanese"): that language at once; without one, the picker as from the menu.
+    React.useEffect(() => {
+      const into = ctx.request?.data?.into;
+      if (typeof into !== "string" || !into.trim()) return;
+      const lang = languageNamed(into.trim());
+      remember(lang);
+      void run(lang);
+    }, [ctx.request?.n]);
 
     const picker =
       picking &&

@@ -32,7 +32,7 @@ export const users = sqliteTable(
     // E-mails the user turned off, by kind (EmailPrefs); missing kinds are on.
     emailPrefs: text("email_prefs", { mode: "json" }).$type<Record<string, boolean>>().notNull().default({}),
     // The daily digest e-mail: its hour in the person's time zone, and the last day it was sent (null: off).
-    digest: text("digest", { mode: "json" }).$type<{ hour: number; tz: string; sentOn?: string }>(),
+    digest: text("digest", { mode: "json" }).$type<{ hour: number; minute?: number; tz: string; sentOn?: string }>(),
     // The account at the SSO provider (the "sub" of its tokens), once linked.
     ssoSubject: text("sso_subject").unique(),
     // The provider's id for the account, given over SCIM.

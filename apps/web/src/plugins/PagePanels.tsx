@@ -234,11 +234,11 @@ export function PagePanels({
       replacePage(editor, content);
     },
     reviewEdit: (content) => {
-      if (!canEdit) return;
+      if (!canEdit) return [];
       const before = editor.getJSON().content ?? [];
       keepChange(editor);
       replacePage(editor, content);
-      showChanges(editor, before);
+      return showChanges(editor, before);
     },
     close,
     request: req,

@@ -70,7 +70,8 @@ function inlineNodes(src: string, marks: Mark[], o: Opts): ProseMirrorNode[] {
       i += 2;
     } else if ((m = rest.match(/^`([^`]+)`/))) {
       flush();
-      out.push(text(m[1]!, [...marks, { type: "code" }]));
+      // Code takes no other mark in the editor (bold, a link…): **`x`** is code alone.
+      out.push(text(m[1]!, [{ type: "code" }]));
       i += m[0].length;
     } else if ((m = rest.match(INLINE_MATH))) {
       // $x^2$: an equation in the line. Not "$5 and $10" (no space just inside the "$", no digit just after).
@@ -413,7 +414,9 @@ export function checkContent(json: unknown, userId: string, maxNodes = 20_000): 
       throw new ContentError(`unknown block "${String(n.type)}"`);
     if (n.type === "text") {
       if (typeof n.text !== "string" || !n.text) throw new ContentError("empty text");
-      const marks = (Array.isArray(n.marks) ? n.marks : []).filter(
+      const all = Array.isArray(n.marks) ? n.marks : [];
+      // Code takes no other mark in the editor.
+      const marks = (all.some((m) => m?.type === "code") ? all.filter((m) => m?.type === "code") : all).filter(
         (m) =>
           MARKS.has(m?.type) &&
           (m.type !== "link" || SAFE_URL.test(String(m.attrs?.href ?? ""))) &&

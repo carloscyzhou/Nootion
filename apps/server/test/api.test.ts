@@ -57,6 +57,23 @@ describe("personal API tokens", () => {
     expect((await api.get("/api/auth/me")).statusCode).toBe(401);
   });
 
+  it("are renamed, rescoped and given a new expiry, by their owner only", async () => {
+    const { client, apiToken } = await makeToken([personal], true, 30);
+    const before = apiToken.expiresAt;
+    const res = await boris.patch(`/api/tokens/${apiToken.id}`, { name: "Agent", workspaceIds: [personal, team], readOnly: false });
+    expect(res.statusCode, res.body).toBe(200);
+    // Expiry left out: kept.
+    expect(res.json().apiToken).toMatchObject({ name: "Agent", workspaceIds: [personal, team], readOnly: false, expiresAt: before });
+    expect((await client.post("/api/pages", { workspaceId: team, title: "Now allowed" })).statusCode).toBe(200);
+    const never = await boris.patch(`/api/tokens/${apiToken.id}`, { name: "Agent", workspaceIds: [personal], readOnly: true, expiresInDays: null });
+    expect(never.json().apiToken.expiresAt).toBeNull();
+    expect((await client.post("/api/pages", { workspaceId: personal, title: "Read only now" })).statusCode).toBe(403);
+
+    const alice = await inviteUser(app, boris, { name: "Alice", email: "alice@example.com", password: "alice-password" });
+    expect((await alice.patch(`/api/tokens/${apiToken.id}`, { name: "Mine", workspaceIds: [await alice.personalWorkspace()], readOnly: true })).statusCode).toBe(404);
+    expect((await boris.patch(`/api/tokens/${apiToken.id}`, { name: "x", workspaceIds: [await alice.personalWorkspace()], readOnly: true })).statusCode).toBe(400);
+  });
+
   it("only reach spaces the user belongs to", async () => {
     const alice = await inviteUser(app, boris, { name: "Alice", email: "alice@example.com", password: "alice-password" });
     const theirs = await alice.personalWorkspace();

@@ -57,6 +57,8 @@ export const emailPrefsInput = z.object(Object.fromEntries(EMAIL_KINDS.map((k) =
 /** The daily digest e-mail (upcoming events, dated to-dos, the day's changes): its hour in the person's time zone. */
 export interface DigestSetting {
   hour: number;
+  /** 0 when left out (digests set before minutes could be chosen). */
+  minute?: number;
   tz: string;
 }
 const timeZone = z
@@ -70,7 +72,10 @@ const timeZone = z
       return false;
     }
   });
-export const digestInput = z.object({ digest: z.object({ hour: z.number().int().min(0).max(23), tz: timeZone }).nullable() });
+export const digestInput = z.object({
+  digest: z.object({ hour: z.number().int().min(0).max(23), minute: z.number().int().min(0).max(59).optional(), tz: timeZone }).nullable(),
+});
+export const digestTestInput = z.object({ tz: timeZone });
 
 export const forgotPasswordInput = z.object({ email: z.string().trim().email().max(320) });
 export const resetPasswordInput = z.object({ token: z.string().min(10).max(200), password: passwordSchema });
