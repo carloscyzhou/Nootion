@@ -303,8 +303,8 @@ export function createDigests(
     await mailer.send({
       to: u.email,
       subject: digest.subject,
-      highlight: note ?? undefined,
-      text: digest.text || (digest.sections.some((s) => s.items.length) ? "" : tIn(locale, "digest.nothing")),
+      // The note opens the e-mail as its first paragraph, in the same voice as the rest.
+      text: [note ?? "", digest.text || (digest.sections.some((s) => s.items.length) ? "" : tIn(locale, "digest.nothing"))].filter(Boolean).join("\n\n"),
       sections: digest.sections,
       wide: true,
       action: { label: tIn(locale, "mail.openNootion"), url: opts.appUrl },

@@ -31,8 +31,6 @@ export interface Mail {
   action?: { label: string; url: string };
   /** Small print under the button (why this e-mail, how to stop it). */
   footer?: string;
-  /** Set off at the top, before the text (a note written for the person). */
-  highlight?: string;
   /** Lists under the text, one row per item (a digest). */
   sections?: MailSection[];
   /** As wide as the window, not a narrow column. */
@@ -65,12 +63,11 @@ export function renderMail(mail: Mail, appUrl: string, logoUrl: string | null = 
     .filter((p) => p.trim())
     .map((p) => `<p style="margin:0 0 14px;line-height:1.55">${escape(p).replace(/\n/g, "<br>")}</p>`)
     .join("");
-  const highlight = mail.highlight
-    ? `<div style="margin:0 0 18px;padding:14px 16px;background:#f1f7fd;border-left:3px solid #2383e2;border-radius:6px;line-height:1.6">${escape(mail.highlight).replace(/\n+/g, "<br>")}</div>`
-    : "";
   const row = (i: MailItem) => {
     const color = i.warn ? "#d44c47" : "#262626";
-    const label = i.url ? `<a href="${escape(i.url)}" style="color:${color};text-decoration:none;font-weight:500">${escape(i.text)}</a>` : `<span style="color:${color}">${escape(i.text)}</span>`;
+    const label = i.url
+      ? `<a href="${escape(i.url)}" style="color:${color};text-decoration:none;font-weight:500">${escape(i.text)}</a>`
+      : `<span style="color:${color}">${escape(i.text)}</span>`;
     const sub = i.sub ? `<div style="color:#8a8a8a;font-size:13px;margin-top:2px">${escape(i.sub)}</div>` : "";
     const meta = i.meta ? escape(i.meta) : "";
     return `<tr><td style="padding:8px 0;border-top:1px solid #efefef;line-height:1.4">${label}${sub}</td><td align="right" valign="top" style="padding:8px 0 8px 16px;border-top:1px solid #efefef;color:${i.warn ? "#d44c47" : "#8a8a8a"};font-size:13px;white-space:nowrap">${meta}</td></tr>`;
@@ -81,7 +78,9 @@ export function renderMail(mail: Mail, appUrl: string, logoUrl: string | null = 
       (sec) =>
         `<h2 style="margin:22px 0 6px;font-size:13px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:#6b6b6b">${escape(sec.title)}</h2>` +
         `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;font-size:15px">${sec.items.map(row).join("")}</table>` +
-        (sec.more ? `<p style="margin:6px 0 0;font-size:13px"><a href="${escape(sec.more.url)}" style="color:#2383e2;text-decoration:none">${escape(sec.more.label)}</a></p>` : ""),
+        (sec.more
+          ? `<p style="margin:6px 0 0;font-size:13px"><a href="${escape(sec.more.url)}" style="color:#2383e2;text-decoration:none">${escape(sec.more.label)}</a></p>`
+          : ""),
     )
     .join("");
   const button = mail.action
@@ -92,7 +91,7 @@ export function renderMail(mail: Mail, appUrl: string, logoUrl: string | null = 
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="${mail.wide ? "" : "max-width:560px;"}background:#fff;border:1px solid #e5e5e5;border-radius:10px">
 <tr><td style="padding:28px 28px 8px"><a href="${escape(appUrl)}" style="color:#262626;text-decoration:none;font-weight:700;font-size:16px">${logoUrl ? `<img src="${escape(logoUrl)}" alt="" height="28" style="height:28px;width:auto;max-width:120px;vertical-align:middle;margin-right:8px;border:0">` : ""}<span style="vertical-align:middle">${escape(appName())}</span></a></td></tr>
-<tr><td style="padding:8px 28px 28px">${highlight}${paragraphs}${sections}${button}${footer}</td></tr>
+<tr><td style="padding:8px 28px 28px">${paragraphs}${sections}${button}${footer}</td></tr>
 </table></td></tr></table></body></html>`;
   // The same in plain text.
   const plainSections = (mail.sections ?? [])
@@ -104,7 +103,7 @@ export function renderMail(mail: Mail, appUrl: string, logoUrl: string | null = 
         ...(sec.more ? [`${sec.more.label}: ${sec.more.url}`] : []),
       ].join("\n"),
     );
-  mail = { ...mail, text: [mail.highlight ?? "", mail.text, ...plainSections].filter((x) => x.trim()).join("\n\n") };
+  mail = { ...mail, text: [mail.text, ...plainSections].filter((x) => x.trim()).join("\n\n") };
   const text = [mail.text, mail.action ? `${mail.action.label}: ${mail.action.url}` : "", mail.footer ?? ""].filter(Boolean).join("\n\n");
   return { html, text };
 }

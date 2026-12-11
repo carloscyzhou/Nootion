@@ -7,7 +7,11 @@ let boris: Client;
 let alice: Client;
 let mails: { from: string; to: string; subject: string; text: string; html: string }[];
 
-const SMTP = { provider: "smtp", from: "Nootion <nootion@example.com>", smtp: { host: "smtp.example.com", port: 587, security: "starttls", user: "nootion", password: "s3cret" } };
+const SMTP = {
+  provider: "smtp",
+  from: "Nootion <nootion@example.com>",
+  smtp: { host: "smtp.example.com", port: 587, security: "starttls", user: "nootion", password: "s3cret" },
+};
 
 beforeEach(async () => {
   mails = [];
@@ -33,7 +37,12 @@ describe("e-mail", () => {
     expect((await boris.post("/api/admin/mail/test", {})).statusCode).toBe(400);
 
     const saved = (await boris.put("/api/admin/mail", SMTP)).json().settings;
-    expect(saved).toEqual({ provider: "smtp", from: SMTP.from, smtp: { host: "smtp.example.com", port: 587, security: "starttls", user: "nootion" }, hasSecret: true });
+    expect(saved).toEqual({
+      provider: "smtp",
+      from: SMTP.from,
+      smtp: { host: "smtp.example.com", port: 587, security: "starttls", user: "nootion" },
+      hasSecret: true,
+    });
     expect(JSON.stringify(app.db.$client.prepare("SELECT * FROM mail_settings").all())).not.toContain("s3cret");
     // Saved again without the password: it is kept.
     expect((await boris.put("/api/admin/mail", { ...SMTP, smtp: { ...SMTP.smtp, password: undefined } })).json().settings.hasSecret).toBe(true);
@@ -113,11 +122,14 @@ describe("e-mail rendering", () => {
       {
         to: "a@b.c",
         subject: "s",
-        text: "2 to-dos",
-        highlight: "Note <b>",
+        text: "Note <b>\n\n2 to-dos",
         wide: true,
         sections: [
-          { title: "To-dos", items: [{ text: "Ship <it>", url: "https://x/page/1", sub: "Plan", meta: "late · Dec 9", warn: true }], more: { label: "…and 3 more", url: "https://x/tasks" } },
+          {
+            title: "To-dos",
+            items: [{ text: "Ship <it>", url: "https://x/page/1", sub: "Plan", meta: "late · Dec 9", warn: true }],
+            more: { label: "…and 3 more", url: "https://x/tasks" },
+          },
           { title: "Empty", items: [] },
         ],
       },

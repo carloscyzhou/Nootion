@@ -11,8 +11,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   and some thirty others), used for the note of the daily digest and as the reply language of new assistant chats.
 - Daily digest, redesigned: as wide as the window, each list in rows (a link to the page, the date or the number of
   days on the right, late to-dos in red), at most a few rows each with a link to the rest; one line of figures on top
-  instead of a sentence. The AI assistant's note is set off on top, two or three sentences on what matters today, in
-  the e-mail's language, without repeating the lists.
+  instead of a sentence. The AI assistant's note opens the e-mail as its first paragraph, two or three sentences on
+  what matters today, without repeating the lists.
 - AI assistant: commands with "/" in the chat (summarise, analyse, what is left to do, a plan, a conclusion, the
   layout, translate), run when sent, with what is typed after them as extra instructions. `/translate` opens the same
   translation as the page's "…" menu, at once in the language typed after it.
