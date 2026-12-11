@@ -23,6 +23,8 @@ export interface Config {
   updateCheck?: boolean;
   /** Where the latest release is read from. Changed in tests only. */
   updateCheckUrl?: string;
+  /** Offers to update from Administration when running from a git checkout. Off with SELF_UPDATE=false. */
+  selfUpdate?: boolean;
   /**
    * Which reverse proxies are believed about the visitor's address (X-Forwarded-For…): true (any), false (none), or
    * a list of addresses and ranges. TRUST_PROXY; by default, proxies on the same machine or the local network.
@@ -81,6 +83,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     notionRequestInterval: Number(env.NOTION_REQUEST_INTERVAL ?? 340),
     demoPage: env.DEMO_PAGE !== "false",
     updateCheck: env.UPDATE_CHECK !== "false",
+    selfUpdate: env.SELF_UPDATE !== "false",
     updateCheckUrl: env.UPDATE_CHECK_URL ?? "https://api.github.com/repos/btronquo/Nootion/releases/latest",
     trustProxy: trustProxy(env.TRUST_PROXY),
     contentSecurityPolicy: !/^(off|false|no|0)$/i.test(env.CONTENT_SECURITY_POLICY?.trim() ?? ""),

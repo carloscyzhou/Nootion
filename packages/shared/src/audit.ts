@@ -49,6 +49,7 @@ export const AUDIT_CATEGORIES = {
   ],
   content: ["page.trashed", "page.restored", "page.deleted", "workspace.created", "workspace.emptied", "workspace.deleted"],
   export: ["export.page", "export.workspace", "export.backup", "backup.run"],
+  server: ["server.updated"],
   settings: ["settings.changed", "sso.scim_token_created", "sso.scim_token_removed"],
 } as const;
 

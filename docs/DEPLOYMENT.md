@@ -41,6 +41,7 @@ They go to:
 | `MAX_UPLOAD_MB` | no | Maximum size of an attached file, in MB (default `50`). |
 | `IMPORT_MAX_MB` | no | Maximum size of an import from files (all the files sent at once, archives included), in MB (default `500`). Once uncompressed, archives may hold up to four times as much. |
 | `DEMO_PAGE` | no | `false` to stop giving new users a demo page on their first visit (default: given). |
+| `SELF_UPDATE` | no | `false` to hide "Update now" in Administration. It is only offered when the server runs from a git clone (as in [Updating](#updating)): it pulls the branch, runs `pnpm install --frozen-lockfile` and `pnpm build`, then stops so the service (nssm, systemd, pm2) starts it again; a failed step puts the previous commit back. |
 | `UPDATE_CHECK` | no | `false` to stop looking for new releases (default: the server asks GitHub twice a day, sending nothing about your server, and tells administrators). |
 | `OCR_LANGS` | no | Languages read in images and scanned PDFs, joined by `+` (default `fra+eng`). The image ships French and English; other languages need their `tesseract-ocr-<lang>` package. |
 | `TRUST_PROXY` | no | Which reverse proxies are believed about the visitor's address (`X-Forwarded-For`, `X-Forwarded-Proto`). Default: proxies on the server itself or its private network (10.x, 172.16–31.x, 192.168.x, fc00::/7). `true` trusts any, `false` none, or give a list of addresses and ranges (`203.0.113.4, 198.51.100.0/24`). See [Securing your instance](#securing-your-instance). |

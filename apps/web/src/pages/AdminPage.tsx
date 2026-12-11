@@ -35,7 +35,7 @@ import { GroupsAdmin } from "./GroupsAdmin";
 import { AuditLogAdmin } from "./AuditLogAdmin";
 import { InviteAdmin } from "./InviteAdmin";
 import { SetupAssistantCard } from "./SetupAssistant";
-import { UpdateBanner, VersionLine } from "../components/UpdateNotice";
+import { SourceUpdateCard, UpdateBanner, VersionLine } from "../components/UpdateNotice";
 
 /** The page's sections, in order: the menu on the left and the cards share these ids. */
 const SECTIONS: { id: string; icon: LucideIcon; label: () => string }[] = [
@@ -233,6 +233,7 @@ export function AdminPage() {
     <div className="mx-auto max-w-6xl px-5 py-8 sm:px-8 sm:py-12">
       <h1 className="mb-6 text-2xl font-bold">{t("admin.title")}</h1>
       <UpdateBanner />
+      <SourceUpdateCard />
       <SetupAssistantCard />
       <div className="lg:grid lg:grid-cols-[12rem_minmax(0,1fr)] lg:gap-10">
         <SectionNav current={current} onPick={setCurrent} />

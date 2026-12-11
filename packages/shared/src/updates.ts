@@ -11,6 +11,24 @@ export interface UpdateStatus {
   dismissed: boolean;
 }
 
+/** Updating a server that runs from a git checkout, from Administration. */
+export interface SourceUpdate {
+  branch: string;
+  /** The commit running, short. */
+  commit: string;
+  /** Commits on the remote branch not here yet. */
+  behind: number;
+  commits: { hash: string; subject: string }[];
+  /** Files changed by hand in the checkout: no update then, it would overwrite them. */
+  dirty: boolean;
+  /** Why the remote couldn't be asked (no network, no access). */
+  fetchError: string | null;
+  state: "idle" | "running" | "restarting" | "failed";
+  error: string | null;
+  /** What the commands wrote, last lines. */
+  log: string[];
+}
+
 /** One release of CHANGELOG.md. */
 export interface ReleaseNotes {
   version: string;

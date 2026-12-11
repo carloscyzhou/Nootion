@@ -1,7 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, ExternalLink, RefreshCw } from "lucide-react";
-import { intlLocale, t, type UpdateStatus } from "@nootion/shared";
+import { intlLocale, t, type SourceUpdate, type UpdateStatus } from "@nootion/shared";
 import { api } from "../lib/api";
 import { Button } from "./ui";
 
@@ -175,6 +175,82 @@ export function VersionLine() {
         </>
       )}
       {s && !s.checking && <span>{t("update.off")}</span>}
+    </div>
+  );
+}
+
+const sourceKey = ["admin", "update", "source"];
+
+/**
+ * "Update now", when the server runs from a git checkout and its branch has new commits: pull, install, build, restart.
+ * Follows the update while it runs, and reloads the page once the server is back.
+ */
+export function SourceUpdateCard() {
+  const qc = useQueryClient();
+  const [busy, setBusy] = useState(false);
+  const query = useQuery({
+    queryKey: sourceKey,
+    queryFn: () => api<{ source: SourceUpdate | null }>("/admin/update/source"),
+    refetchInterval: (q) => (q.state.data?.source?.state === "running" ? 2000 : q.state.data?.source?.state === "restarting" ? false : 600_000),
+  });
+  const s = query.data?.source;
+  // Restarting: waits for the server to answer again, then loads the new version.
+  useEffect(() => {
+    if (s?.state !== "restarting") return;
+    const timer = setInterval(() => {
+      void fetch("/api/health")
+        .then((r) => r.ok && location.reload())
+        .catch(() => undefined);
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [s?.state]);
+  if (!s || (!s.behind && s.state === "idle" && !s.fetchError)) return null;
+
+  const run = async () => {
+    if (!confirm(t("update.sourceConfirm", { branch: s.branch }))) return;
+    setBusy(true);
+    try {
+      qc.setQueryData(sourceKey, await api<{ source: SourceUpdate | null }>("/admin/update/source/run", { method: "POST", body: {} }));
+    } catch (e) {
+      alert(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="mb-4 rounded-lg border border-neutral-200 p-4 text-sm dark:border-neutral-700" data-source-update role="status">
+      <div className="flex flex-wrap items-start gap-3">
+        <div className="min-w-0 flex-1">
+          <p className="font-medium">
+            {t("update.sourceTitle", { branch: s.branch })}
+            {s.behind > 0 && <> · {t("update.sourceBehind", { count: s.behind })}</>}
+          </p>
+          {s.commits.length > 0 && s.state === "idle" && (
+            <ul className="mt-1 list-disc pl-5 text-neutral-600 dark:text-neutral-300">
+              {s.commits.slice(0, 8).map((c) => (
+                <li key={c.hash}>{c.subject}</li>
+              ))}
+            </ul>
+          )}
+          {s.state === "running" && <p className="mt-1">{t("update.sourceRunning")}</p>}
+          {s.state === "restarting" && <p className="mt-1">{t("update.sourceRestarting")}</p>}
+          {s.state === "failed" && s.error && <p className="mt-1 text-red-600 dark:text-red-400">{t("update.sourceFailed", { error: s.error })}</p>}
+          {s.fetchError && <p className="mt-1 text-amber-700 dark:text-amber-400">{t("update.sourceFetchFailed", { error: s.fetchError })}</p>}
+          {s.dirty && s.behind > 0 && <p className="mt-1 text-amber-700 dark:text-amber-400">{t("update.sourceDirty")}</p>}
+          {s.behind > 0 && s.state !== "running" && s.state !== "restarting" && <p className="mt-1 text-xs text-neutral-500">{t("update.sourceHelp")}</p>}
+        </div>
+        {s.behind > 0 && !s.dirty && (s.state === "idle" || s.state === "failed") && (
+          <Button onClick={() => void run()} disabled={busy} data-source-update-run>
+            {t("update.sourceNow")}
+          </Button>
+        )}
+      </div>
+      {s.log.length > 0 && (
+        <details className="mt-2" open={s.state === "running"}>
+          <summary className="cursor-pointer text-xs text-neutral-500">{t("update.sourceLog")}</summary>
+          <pre className="mt-1 max-h-64 overflow-auto rounded bg-neutral-100 p-2 text-xs dark:bg-neutral-900">{s.log.join("\n")}</pre>
+        </details>
+      )}
     </div>
   );
 }

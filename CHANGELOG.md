@@ -7,6 +7,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Added
 
+- Administration: "Update now", for a server run from a git clone, when its branch has new commits (listed): pulls,
+  runs `pnpm install --frozen-lockfile` and `pnpm build`, then stops so its service (nssm, systemd, pm2) starts the new
+  version; the page reloads once it is back. A failed step puts the previous commit back and builds it. Recorded in the
+  activity log; off with `SELF_UPDATE=false`.
 - AI assistant: "Ask all my notes" (`/notes` in the chat): the model picks words to search, the notes found (those the
   person may read) go with the question, and the answer links to the notes it used; a click opens them.
 - Search finds Chinese, Japanese and Korean words inside the text ("报价" in "明天要发报价"), not only at the start of it.

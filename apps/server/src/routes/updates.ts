@@ -1,10 +1,12 @@
 import type { FastifyPluginAsync } from "fastify";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
-import type { UpdateStatus } from "@nootion/shared";
+import { t, type UpdateStatus } from "@nootion/shared";
 import { users } from "../db/schema.js";
-import { parseBody, requireAdmin } from "../http.js";
+import { HttpError, parseBody, requireAdmin } from "../http.js";
 import { currentVersion, isNewer } from "../updates.js";
+import { audit } from "../audit.js";
+import { createSourceUpdater } from "../self-update.js";
 
 /** Whether a newer Nootion is out, for administrators; each can stop being told about a given version. */
 export const updateRoutes: FastifyPluginAsync = async (app) => {
@@ -25,6 +27,24 @@ export const updateRoutes: FastifyPluginAsync = async (app) => {
   };
 
   app.get("/", async (req) => status(requireAdmin(req).dismissedUpdate));
+
+  // "Update now", for a server run from a git checkout: what the branch has that this server hasn't, and the update.
+  const source = createSourceUpdater({ root: app.config.selfUpdate ? undefined : null });
+  app.get("/source", { config: { rateLimit: { max: 60, timeWindow: "1 minute" } } }, async (req) => {
+    requireAdmin(req);
+    return { source: await source.status() };
+  });
+  app.post("/source/check", { config: { rateLimit: { max: 6, timeWindow: "1 minute" } } }, async (req) => {
+    requireAdmin(req);
+    return { source: await source.status(true) };
+  });
+  app.post("/source/run", { config: { rateLimit: { max: 3, timeWindow: "1 minute" } } }, async (req) => {
+    requireAdmin(req);
+    const before = await source.status();
+    if (!(await source.start())) throw new HttpError(409, "cannot_update", t("update.cannotUpdate"));
+    audit(db, req, { action: "server.updated", details: { from: before?.commit, commits: before?.behind } });
+    return { source: await source.status() };
+  });
 
   // "Check now".
   app.post(
