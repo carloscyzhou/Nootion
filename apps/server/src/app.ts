@@ -65,6 +65,7 @@ import { exportRoutes } from "./routes/export.js";
 import { fileImportRoutes } from "./routes/import-files.js";
 import { notionRoutes } from "./routes/notion.js";
 import { searchRoutes } from "./routes/search.js";
+import { digestActionRoutes } from "./digest-actions.js";
 import { taskRoutes } from "./routes/tasks.js";
 import { createTaskIndexer } from "./tasks.js";
 import { builtinPluginsDir, PluginManager } from "./plugins.js";
@@ -209,7 +210,12 @@ export async function buildApp(opts: {
   app.addHook("onClose", async () => updates.stop());
   app.addHook("onClose", async () => mailer.idle());
   // The plugins are loaded further down: read when a digest is sent.
-  const digests = createDigests(opts.db, mailer, { appUrl: opts.config.appUrl, log: app.log, note: (input) => app.plugins.digestNote(input) });
+  const digests = createDigests(opts.db, mailer, {
+    appUrl: opts.config.appUrl,
+    secret: opts.config.appSecret,
+    log: app.log,
+    note: (input) => app.plugins.digestNote(input),
+  });
   app.decorate("digests", digests);
   app.addHook("onClose", async () => digests.stop());
   const notifier = createNotifier(opts.db, {
@@ -412,6 +418,7 @@ export async function buildApp(opts: {
   await app.register(homeRoutes, { prefix: "/api" });
   await app.register(inboxRoutes, { prefix: "/api" });
   await app.register(taskRoutes, { prefix: "/api" });
+  await app.register(digestActionRoutes, { prefix: "/api" });
   await app.register(liveEventRoutes, { prefix: "/api" });
   await app.register(iconRoutes, { prefix: "/api/icons" });
   await app.register(reminderRoutes, { prefix: "/api/reminders" });

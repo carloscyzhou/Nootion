@@ -7,6 +7,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Added
 
+- Daily digest: "Done" and "Tomorrow" under each to-do, which check it or move its date from the e-mail (a page asks
+  first, so mail scanners change nothing; the links are signed for the person and last three days); "Waiting for you",
+  the mentions and replies not read yet; "Done yesterday", the to-dos finished the day before.
 - My account › Language: the interface language and, apart from it, the language the AI writes in (Chinese, Japanese
   and some thirty others), used for the note of the daily digest and as the reply language of new assistant chats.
 - Daily digest, redesigned: as wide as the window, each list in rows (a link to the page, the date or the number of

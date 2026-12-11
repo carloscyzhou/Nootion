@@ -127,7 +127,7 @@ describe("e-mail rendering", () => {
         sections: [
           {
             title: "To-dos",
-            items: [{ text: "Ship <it>", url: "https://x/page/1", sub: "Plan", meta: "late · Dec 9", warn: true }],
+            items: [{ text: "Ship <it>", url: "https://x/page/1", sub: "Plan", meta: "late · Dec 9", warn: true, actions: [{ label: "Done", url: "https://x/act?t=a&b" }] }],
             more: { label: "…and 3 more", url: "https://x/tasks" },
           },
           { title: "Empty", items: [] },
@@ -139,6 +139,7 @@ describe("e-mail rendering", () => {
     expect(html).toContain("Note &lt;b&gt;");
     expect(html).toContain('href="https://x/page/1"');
     expect(html).toContain("Ship &lt;it&gt;");
+    expect(html).toContain('href="https://x/act?t=a&amp;b"');
     expect(html).not.toContain("Empty");
     expect(html).not.toContain("max-width:560px");
     expect(text).toBe("Note <b>\n\n2 to-dos\n\nTo-dos\n• Ship <it> — late · Dec 9 (Plan)\n…and 3 more: https://x/tasks");

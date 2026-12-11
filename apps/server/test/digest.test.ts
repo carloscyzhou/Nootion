@@ -109,3 +109,84 @@ describe("what the digest tells of the person's work", () => {
     expect(a.heavy).toEqual({ minutes: 420, pages: 1 });
   });
 });
+
+describe("acting from the digest", () => {
+  it("checks a to-do or moves it to tomorrow, after asking, with a signed link only", async () => {
+    const { buildDigest } = await import("../src/digest.js");
+    const { readContent } = await import("../src/collab.js");
+    const { findTasks } = await import("../src/tasks.js");
+    const app = await makeApp();
+    const boris = await setupAdmin(app);
+    const me = (await boris.get("/api/auth/me")).json().user.id as string;
+    const ws = await boris.personalWorkspace();
+    const page = await boris.createPage(ws, "Travail");
+    await writeContent(app.collab, app.db, page, {
+      type: "doc",
+      content: [
+        {
+          type: "taskList",
+          content: [todo([text("Rendre le rapport "), date("2026-12-12")]), todo([text("Appeler Anna "), date("2026-12-12T09:30")])],
+        },
+      ],
+    });
+    const now = new Date();
+    const digest = buildDigest(app.db, me, { locale: "en", tz: "UTC", now, appUrl: "http://localhost:3000", always: true, secret: "test-secret-0123456789" })!;
+    const rows = digest.sections[0]!.items;
+    const link = (row: number, label: string) => rows[row]!.actions!.find((a) => a.label === label)!.url.replace("http://localhost:3000", "");
+    const token = (url: string) => new URL(url, "http://x").searchParams.get("t")!;
+    const anon = (method: "GET" | "POST", url: string, t?: string) =>
+      app.inject({
+        method,
+        url,
+        ...(t
+          ? { payload: `t=${encodeURIComponent(t)}`, headers: { "content-type": "application/x-www-form-urlencoded", origin: "http://localhost:3000" } }
+          : {}),
+      });
+
+    // Opening the link only asks.
+    const done = link(0, "Done");
+    const ask = await anon("GET", done);
+    expect(ask.statusCode).toBe(200);
+    expect(ask.body).toContain("Rendre le rapport");
+    expect(findTasks(readContent(app.collab, app.db, page))[0]!.checked).toBe(false);
+    // The button does it.
+    expect((await anon("POST", "/api/digest/act", token(done))).statusCode).toBe(200);
+    expect(findTasks(readContent(app.collab, app.db, page))[0]!.checked).toBe(true);
+
+    const tomorrow = new Date(now.getTime() + 86_400_000).toISOString().slice(0, 10);
+    expect((await anon("POST", "/api/digest/act", token(link(1, "Tomorrow")))).statusCode).toBe(200);
+    expect(findTasks(readContent(app.collab, app.db, page))[1]!.date).toBe(`${tomorrow}T09:30`);
+
+    // A link changed by hand, or whose to-do changed, does nothing.
+    const forged = token(link(1, "Done")).replace(/.$/, (c) => (c === "A" ? "B" : "A"));
+    expect((await anon("POST", "/api/digest/act", forged)).statusCode).toBe(410);
+    await writeContent(app.collab, app.db, page, { type: "doc", content: [{ type: "taskList", content: [todo([text("Autre chose")])] }] });
+    expect((await anon("GET", link(1, "Done"))).statusCode).toBe(410);
+  });
+
+  it("tells what they finished yesterday", async () => {
+    const { buildDigest } = await import("../src/digest.js");
+    const { pageTasks } = await import("../src/db/schema.js");
+    const { refreshPageTasks } = await import("../src/tasks.js");
+    const app = await makeApp();
+    const boris = await setupAdmin(app);
+    const me = (await boris.get("/api/auth/me")).json().user.id as string;
+    const ws = await boris.personalWorkspace();
+    const page = await boris.createPage(ws, "Travail");
+    await writeContent(app.collab, app.db, page, {
+      type: "doc",
+      content: [{ type: "taskList", content: [{ ...todo([text("Fini hier "), { type: "userMention", attrs: { userId: me } }]), attrs: { checked: true } }] }],
+    });
+    const now = new Date("2026-12-12T08:00:00Z");
+    refreshPageTasks(app.db);
+    app.db
+      .update(pageTasks)
+      .set({ checked: true, checkedAt: new Date("2026-12-11T15:00:00Z") })
+      .run();
+    const digest = buildDigest(app.db, me, { locale: "en", tz: "UTC", now, appUrl: "http://x" })!;
+    const titles = digest.sections.filter((s) => s.items.length).map((s) => s.title);
+    expect(titles).toContain("Done yesterday");
+    expect(digest.sections.find((s) => s.title === "Done yesterday")!.items[0]!.text).toMatch(/^Fini hier/);
+    expect(digest.text).toContain("1 done yesterday");
+  });
+});

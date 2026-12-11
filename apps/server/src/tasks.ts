@@ -340,3 +340,14 @@ export function noteTaskChecked(db: Db, pageId: string, position: number, checke
     .where(and(eq(pageTasks.pageId, pageId), eq(pageTasks.position, position)))
     .run();
 }
+
+/** Moves a to-do to another day: its first date takes `day`, keeping its time. Returns false when it has none. */
+export function setTaskDate(doc: Y.Doc, task: FoundTask, day: string): boolean {
+  const line = yTaskItems(doc)[task.position]?.toArray()[0];
+  if (!(line instanceof Y.XmlElement)) return false;
+  const mention = line.toArray().find((c): c is Y.XmlElement => c instanceof Y.XmlElement && c.nodeName === "dateMention");
+  const date = mention?.getAttribute("date");
+  if (!mention || typeof date !== "string" || !DATE.test(date)) return false;
+  doc.transact(() => mention.setAttribute("date", day + date.slice(10)));
+  return true;
+}

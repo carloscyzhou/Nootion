@@ -39,6 +39,8 @@ export interface Mail {
 
 /** A row of a list: its text (a link with `url`), a line under it, and something short on the right (a date…). */
 export interface MailItem {
+  /** Small links under the row (done, tomorrow…). */
+  actions?: { label: string; url: string }[];
   text: string;
   url?: string;
   sub?: string;
@@ -70,7 +72,10 @@ export function renderMail(mail: Mail, appUrl: string, logoUrl: string | null = 
       : `<span style="color:${color}">${escape(i.text)}</span>`;
     const sub = i.sub ? `<div style="color:#8a8a8a;font-size:13px;margin-top:2px">${escape(i.sub)}</div>` : "";
     const meta = i.meta ? escape(i.meta) : "";
-    return `<tr><td style="padding:8px 0;border-top:1px solid #efefef;line-height:1.4">${label}${sub}</td><td align="right" valign="top" style="padding:8px 0 8px 16px;border-top:1px solid #efefef;color:${i.warn ? "#d44c47" : "#8a8a8a"};font-size:13px;white-space:nowrap">${meta}</td></tr>`;
+    const actions = i.actions?.length
+      ? `<div style="margin-top:4px;font-size:13px">${i.actions.map((a) => `<a href="${escape(a.url)}" style="color:#2383e2;text-decoration:none">${escape(a.label)}</a>`).join('<span style="color:#c4c4c4"> · </span>')}</div>`
+      : "";
+    return `<tr><td style="padding:8px 0;border-top:1px solid #efefef;line-height:1.4">${label}${sub}${actions}</td><td align="right" valign="top" style="padding:8px 0 8px 16px;border-top:1px solid #efefef;color:${i.warn ? "#d44c47" : "#8a8a8a"};font-size:13px;white-space:nowrap">${meta}</td></tr>`;
   };
   const sections = (mail.sections ?? [])
     .filter((sec) => sec.items.length)

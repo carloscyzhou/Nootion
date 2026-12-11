@@ -9,6 +9,9 @@ import { sourceEvents } from "./ical.js";
 import { getPageRole } from "./permissions.js";
 import { listReminders } from "./reminders.js";
 import { listTasks } from "./tasks.js";
+import { digestActionUrl } from "./digest-actions.js";
+import { listNotifications } from "./routes/comments.js";
+import { listPageMentions } from "./mentions.js";
 import type { MailItem, MailSection, Mailer } from "./mail.js";
 
 /** How far ahead events and to-dos are listed. */
@@ -125,7 +128,8 @@ export function buildDigest(
   db: Db,
   userId: string,
   /** `always`: a digest even with nothing to tell (a test). */
-  opts: { locale: Locale; tz: string; now: Date; appUrl: string; always?: boolean },
+  /** `secret`: APP_SECRET, to sign the "Done" and "Tomorrow" links of the to-dos (none without it). */
+  opts: { locale: Locale; tz: string; now: Date; appUrl: string; always?: boolean; secret?: string },
 ): { subject: string; text: string; sections: MailSection[]; facts: string } | null {
   const { locale, now } = opts;
   const today = localTime(now, opts.tz).day;
@@ -142,9 +146,21 @@ export function buildDigest(
       .map((r) => ({ date: r.date, text: r.text || r.pageTitle || tIn(locale, "common.untitled"), url: page(r.pageId), sub: r.pageTitle })),
   ].sort((a, b) => a.date.localeCompare(b.date));
 
-  const tasks = listTasks(db, userId, { dated: true }, now)
-    .tasks.filter((x) => !x.checked && x.date && x.date.slice(0, 10) <= last)
-    .sort((a, b) => a.date!.localeCompare(b.date!));
+  const listed = listTasks(db, userId, { dated: true }, now);
+  const tasks = listed.tasks.filter((x) => !x.checked && x.date && x.date.slice(0, 10) <= last).sort((a, b) => a.date!.localeCompare(b.date!));
+  const yesterday = addDays(today, -1);
+  const activity = activityOf(db, userId, now, opts.tz);
+  // To-dos checked yesterday that were theirs: mentioning them, or on a page they wrote in that week.
+  // shortcut: who checked a to-do isn't kept, so one checked by someone else on such a page counts too.
+  const worked = new Set(activity.recent.map((p) => p.id));
+  const doneYesterday = listTasks(db, userId, {}, now).done.filter(
+    (x) => x.checkedAt && localTime(new Date(x.checkedAt), opts.tz).day === yesterday && (x.mentionsMe || worked.has(x.pageId)),
+  );
+
+  // Mentions and replies they haven't read yet, newest first.
+  const waiting = [...listNotifications(db, userId), ...listPageMentions(db, userId, locale)]
+    .filter((n) => !n.read)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
   // Pages others changed in the last day, that the person can read (their own work is told below).
   const changed = db
@@ -155,9 +171,18 @@ export function buildDigest(
     .all()
     .filter((p) => p.kind !== "block" && atLeast(getPageRole(db, userId, p.id), "viewer"));
 
-  const activity = activityOf(db, userId, now, opts.tz);
   const longLate = tasks.filter((x) => x.date!.slice(0, 10) <= addDays(today, -7));
-  if (!events.length && !tasks.length && !changed.length && !activity.recent.length && !activity.aside.length && !opts.always) return null;
+  if (
+    !events.length &&
+    !tasks.length &&
+    !waiting.length &&
+    !doneYesterday.length &&
+    !changed.length &&
+    !activity.recent.length &&
+    !activity.aside.length &&
+    !opts.always
+  )
+    return null;
   const title = (s: string) => s || tIn(locale, "common.untitled");
 
   // "today", "yesterday", "3 days ago".
@@ -180,9 +205,28 @@ export function buildDigest(
         sub: title(x.pageTitle),
         meta: `${isLate(x.date!) ? `${tIn(locale, "digest.overdue")} · ` : ""}${when(x.date!, locale)}`,
         warn: isLate(x.date!),
+        ...(opts.secret && x.canEdit
+          ? {
+              actions: (["done", "tomorrow"] as const).map((a) => ({
+                label: tIn(locale, a === "done" ? "digest.actDone" : "digest.actTomorrow"),
+                url: digestActionUrl(opts.appUrl, opts.secret!, { userId, pageId: x.pageId, key: x.key, text: x.text, tz: opts.tz }, a, now),
+              })),
+            }
+          : {}),
       })),
       8,
       "/tasks",
+    ),
+    section(
+      tIn(locale, "digest.waiting"),
+      waiting.map((n) => ({
+        text: tIn(locale, n.kind === "reply" ? "digest.replied" : "digest.mentioned", { name: n.actorName }),
+        url: page(n.pageId),
+        sub: [title(n.pageTitle), n.excerpt].filter(Boolean).join(" — "),
+        meta: lastEdit(new Date(n.createdAt)),
+      })),
+      6,
+      "/reminders",
     ),
     section(
       tIn(locale, "digest.events"),
@@ -203,6 +247,12 @@ export function buildDigest(
       "/pages",
     ),
     section(
+      tIn(locale, "digest.doneYesterday"),
+      doneYesterday.map((x) => ({ text: x.text || title(""), url: page(x.pageId), sub: title(x.pageTitle) })),
+      5,
+      "/tasks",
+    ),
+    section(
       tIn(locale, "digest.changes"),
       changed.map((p) => ({ text: title(p.title), url: page(p.id), meta: p.by ?? "" })),
       8,
@@ -212,6 +262,8 @@ export function buildDigest(
   // One line of figures, then a word: a rest after a long day, the to-dos late for over a week.
   const stats = [
     tasks.length ? tIn(locale, "digest.statTasks", { count: tasks.length }) : "",
+    waiting.length ? tIn(locale, "digest.statWaiting", { count: waiting.length }) : "",
+    doneYesterday.length ? tIn(locale, "digest.statDone", { count: doneYesterday.length }) : "",
     events.length ? tIn(locale, "digest.statEvents", { count: events.length }) : "",
     activity.recent.length ? tIn(locale, "digest.statPages", { count: activity.recent.length }) : "",
   ].filter(Boolean);
@@ -234,6 +286,18 @@ export function buildDigest(
           .slice(0, 10)
           .map((p) => `"${title(p.title)}" (${p.daysAgo} days ago)`)
           .join(", ")}.`
+      : "",
+    doneYesterday.length
+      ? `To-dos they finished yesterday: ${doneYesterday
+          .slice(0, 10)
+          .map((x) => `"${x.text}"`)
+          .join(", ")}.`
+      : "",
+    waiting.length
+      ? `${waiting.length} unread mentions or replies wait for them (${waiting
+          .slice(0, 5)
+          .map((n) => `${n.actorName} on "${title(n.pageTitle)}"`)
+          .join(", ")}).`
       : "",
     activity.heavy ? `In the last 24 hours they wrote for about ${Math.round(activity.heavy.minutes / 60)} hours, over ${activity.heavy.pages} pages.` : "",
     tasks.length
@@ -260,6 +324,8 @@ export function createDigests(
   mailer: Mailer,
   opts: {
     appUrl: string;
+    /** APP_SECRET, to sign the links of the to-dos. */
+    secret?: string;
     log: { warn: (o: unknown, msg: string) => void };
     /** A note written for the top of the digest (by the AI assistant), or null. */
     note?: (input: { userId: string; locale: Locale; language?: string; facts: string }) => Promise<string | null>;
@@ -292,7 +358,7 @@ export function createDigests(
   /** One person's digest, now; with `always`, even with nothing to tell. False when there was nothing. */
   async function send(u: { id: string; email: string; locale: string; aiLanguage: string | null }, tz: string, now: Date, always: boolean) {
     const locale = u.locale as Locale;
-    const digest = buildDigest(db, u.id, { locale, tz, now, appUrl: opts.appUrl, always });
+    const digest = buildDigest(db, u.id, { locale, tz, now, appUrl: opts.appUrl, always, secret: opts.secret });
     if (!digest) return false;
     let note: string | null = null;
     try {
