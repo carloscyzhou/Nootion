@@ -7,6 +7,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Added
 
+- The interface in Simplified Chinese (简体中文), with the plugins' names and settings, the AI assistant, and dates
+  written in Chinese after "@" ("@明天上午9点", "@下周五", "@3天后", "@提醒我周五").
 - Daily digest: "Done" and "Tomorrow" under each to-do, which check it or move its date from the e-mail (a page asks
   first, so mail scanners change nothing; the links are signed for the person and last three days); "Waiting for you",
   the mentions and replies not read yet; "Done yesterday", the to-dos finished the day before.

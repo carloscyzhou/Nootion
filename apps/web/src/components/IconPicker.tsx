@@ -24,6 +24,7 @@ const EMOJI_DATA: Record<Locale, () => Promise<{ default: Emoji[] }>> = {
   de: () => import("emojibase-data/de/compact.json"),
   es: () => import("emojibase-data/es/compact.json"),
   it: () => import("emojibase-data/it/compact.json"),
+  zh: () => import("emojibase-data/zh/compact.json"),
 };
 
 /** Every emoji with its name and keywords in the interface language, loaded the first time the picker opens. */

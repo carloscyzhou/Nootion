@@ -331,7 +331,7 @@ export function mentionItems(ctx: CommandContext) {
       ),
     );
     const date = (text: string) => {
-      const found = parseNaturalDate(text, new Date(), currentLocale() === "en" ? "mdy" : "dmy");
+      const found = parseNaturalDate(text, new Date(), ["en", "zh"].includes(currentLocale()) ? "mdy" : "dmy");
       if (!found) return [];
       const remind = found.remind && !!ctx.userId;
       return [

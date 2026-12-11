@@ -2,12 +2,14 @@
   "id": "qa",
   "name": {
     "en": "Test management (QA)",
-    "fr": "Gestion des tests (QA)"
+    "fr": "Gestion des tests (QA)",
+    "zh": "测试管理（QA）"
   },
   "version": "1.1.0",
   "description": {
     "en": "Test cases, test runs and results, as in TestRail or Qase, kept in ordinary Nootion databases. A run can cover several products at once (PC, Xbox, PlayStation…). Command \"/test run\".",
-    "fr": "Cas de test, campagnes (test runs) et résultats, comme dans TestRail ou Qase, rangés dans des bases Nootion ordinaires. Un run peut couvrir plusieurs produits à la fois (PC, Xbox, PlayStation…). Commande « /test run »."
+    "fr": "Cas de test, campagnes (test runs) et résultats, comme dans TestRail ou Qase, rangés dans des bases Nootion ordinaires. Un run peut couvrir plusieurs produits à la fois (PC, Xbox, PlayStation…). Commande « /test run ».",
+    "zh": "测试用例、测试执行和结果，类似 TestRail 或 Qase，保存在普通的 Nootion 数据库中。一次执行可同时覆盖多个产品（PC、Xbox、PlayStation…）。命令“/test run”。"
   },
   "author": "Nootion",
   "server": "server.js",
@@ -17,16 +19,19 @@
       "id": "run",
       "title": {
         "en": "Test run",
-        "fr": "Test run"
+        "fr": "Test run",
+        "zh": "测试执行"
       },
       "description": {
         "en": "Run test cases and record the results, per product",
-        "fr": "Dérouler des cas de test et noter les résultats, par produit"
+        "fr": "Dérouler des cas de test et noter les résultats, par produit",
+        "zh": "执行测试用例并按产品记录结果"
       },
       "icon": "🧪",
       "keywords": {
         "en": "qa test run case testrail qase campaign",
-        "fr": "qa test run cas recette campagne testrail qase"
+        "fr": "qa test run cas recette campagne testrail qase",
+        "zh": "qa test run case testrail qase campaign 测试 用例 执行"
       }
     }
   ],
@@ -35,36 +40,42 @@
       "key": "adoUrl",
       "label": {
         "en": "Azure DevOps organization",
-        "fr": "Organisation Azure DevOps"
+        "fr": "Organisation Azure DevOps",
+        "zh": "Azure DevOps 组织"
       },
       "type": "text",
       "help": {
         "en": "Its address, e.g. https://dev.azure.com/my-org. Results can then point to an Azure DevOps work item by its number.",
-        "fr": "Son adresse, par ex. https://dev.azure.com/mon-org. Les résultats peuvent alors renvoyer à un ticket Azure DevOps par son numéro."
+        "fr": "Son adresse, par ex. https://dev.azure.com/mon-org. Les résultats peuvent alors renvoyer à un ticket Azure DevOps par son numéro.",
+        "zh": "它的地址，例如 https://dev.azure.com/my-org。之后结果可以通过编号指向 Azure DevOps 工作项。"
       }
     },
     {
       "key": "adoProject",
       "label": {
         "en": "Azure DevOps project",
-        "fr": "Projet Azure DevOps"
+        "fr": "Projet Azure DevOps",
+        "zh": "Azure DevOps 项目"
       },
       "type": "text",
       "help": {
         "en": "Optional: the project of the work items, for the links.",
-        "fr": "Facultatif : le projet des tickets, pour les liens."
+        "fr": "Facultatif : le projet des tickets, pour les liens.",
+        "zh": "可选：工作项所属的项目，用于链接。"
       }
     },
     {
       "key": "adoToken",
       "label": {
         "en": "Azure DevOps personal access token",
-        "fr": "Jeton d'accès personnel Azure DevOps"
+        "fr": "Jeton d'accès personnel Azure DevOps",
+        "zh": "Azure DevOps 个人访问令牌"
       },
       "type": "password",
       "help": {
         "en": "Optional, with the \"Work Items (Read)\" scope: shows each ticket's title and state. Anyone who records results can then see the title and state of the work items they type.",
-        "fr": "Facultatif, avec la portée « Work Items (Read) » : affiche le titre et l'état de chaque ticket. Toute personne qui note des résultats voit alors le titre et l'état des tickets qu'elle saisit."
+        "fr": "Facultatif, avec la portée « Work Items (Read) » : affiche le titre et l'état de chaque ticket. Toute personne qui note des résultats voit alors le titre et l'état des tickets qu'elle saisit.",
+        "zh": "可选，需要“Work Items (Read)”权限：显示每个工单的标题和状态。任何记录结果的人都能看到他们输入的工作项的标题和状态。"
       }
     }
   ]

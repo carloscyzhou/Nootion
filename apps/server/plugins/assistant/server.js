@@ -113,6 +113,23 @@ const TEXTS = {
     cut: "La risposta è stata troncata: è troppo lunga.",
     editEmpty: "La nuova pagina è tornata vuota: non è stato cambiato nulla.",
   },
+  zh: {
+    notConfigured: "AI 助手尚未设置：需要管理员在 管理 › 插件 中为它填入密钥。",
+    guests: "AI 助手仅供成员使用。",
+    noPage: "你无法阅读这个页面。",
+    pageTooLong: "页面太长，无法发送（最多 {max} 个字符）。",
+    noAccess: "你无法编辑这个页面。",
+    empty: "请先选中一些文字。",
+    tooLong: "选中内容太长（最多 {max} 个字符）。",
+    noQuestion: "请输入问题。",
+    noLanguage: "请选择语言。",
+    limit: "你今天的 {n} 次请求已用完。计数在午夜重置。",
+    unreachable: "无法连接模型（{detail}）。",
+    refused: "服务返回了错误：{detail}",
+    declined: "模型拒绝回答这个请求。",
+    cut: "回答被截断了：内容太长。",
+    editEmpty: "新页面返回为空：没有做任何更改。",
+  },
 };
 
 /** Marks, in the streamed text, the start of an error met after the answer had begun. */
@@ -957,7 +974,7 @@ export function activate(nootion) {
   nootion.digestNote?.(async ({ locale, language: chosen, facts }) => {
     if (!configured) return null;
     // The language they chose for the AI in their account, else the interface's.
-    const language = chosen || ({ en: "English", fr: "French", de: "German", es: "Spanish", it: "Italian" }[locale] ?? "English");
+    const language = chosen || ({ en: "English", fr: "French", de: "German", es: "Spanish", it: "Italian", zh: "Simplified Chinese" }[locale] ?? "English");
     const late = { declined: "", cut: "", broken: () => "" };
     const upstream = await send(DIGEST_SYSTEM.replace("{language}", language), [{ role: "user", content: facts }], late, model, 400);
     let out = "";

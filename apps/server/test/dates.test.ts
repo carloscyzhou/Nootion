@@ -6,6 +6,24 @@ const now = new Date(2026, 9, 29, 10, 30);
 const p = (text: string, order: "dmy" | "mdy" = "dmy") => parseNaturalDate(text, now, order)?.date ?? null;
 
 describe("dates in plain words", () => {
+  it("understands Chinese", () => {
+    expect(p("明天")).toBe("2026-10-30");
+    expect(p("明天上午9点")).toBe("2026-10-30T09:00");
+    expect(p("后天下午3点半")).toBe("2026-10-31T15:30");
+    expect(p("今晚8点")).toBe("2026-10-29T20:00");
+    expect(p("今晚")).toBe("2026-10-29T19:00");
+    expect(p("周五")).toBe("2026-10-30");
+    expect(p("下周五")).toBe("2026-11-06");
+    expect(p("下周")).toBe("2026-11-02");
+    expect(p("3天后")).toBe("2026-11-01");
+    expect(p("2小时后")).toBe("2026-10-29T12:30");
+    expect(p("11月15日")).toBe("2026-11-15");
+    expect(p("2027年1月5号 14:00")).toBe("2027-01-05T14:00");
+    expect(p("15号")).toBe("2026-11-15");
+    expect(parseNaturalDate("提醒我明天9点", now)).toEqual({ date: "2026-10-30T09:00", remind: true });
+    expect(p("吃饭")).toBeNull();
+  });
+
   it("understands relative days in French and English", () => {
     expect(p("aujourd'hui")).toBe("2026-10-29");
     expect(p("Today")).toBe("2026-10-29");

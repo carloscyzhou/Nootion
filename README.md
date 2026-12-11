@@ -53,7 +53,7 @@ an open-source app you host yourself, and the databases that make a workspace re
 - **Open for good.** Licensed under the AGPL-3.0: the code, and the code of any hosted version of it, stays open.
 - **Light.** Runs on a small home server or NAS (amd64 and arm64), no separate database server or Redis.
 
-The interface is available in English, French, German, Spanish and Italian; each user picks their language.
+The interface is available in English, French, German, Spanish, Italian and Simplified Chinese; each user picks their language.
 
 ## Screenshots
 
@@ -144,7 +144,7 @@ on a phone, offline use and imports.
 - Branding: your own name and logo instead of Nootion's (sidebar, sign-in page, browser tab, installed app and
   e-mails), set in Administration, with a discreet "Powered by Nootion" under it.
 - "My account" page: name, email, password, profile picture, language, light / dark / system theme, imports, emptying a space and deleting the account with its data.
-- Interface in English, French, German, Spanish and Italian, chosen per user; dates, numbers and plurals follow the language, and a partly translated language falls back to English text by text.
+- Interface in English, French, German, Spanish, Italian and Simplified Chinese, chosen per user; dates, numbers and plurals follow the language, and a partly translated language falls back to English text by text.
 
 ### Pages and editor
 

@@ -4,7 +4,8 @@
   "version": "1.0.0",
   "description": {
     "en": "Pick files in your Nextcloud: insert a copy in a page or in a \"File\" column, or a link that opens the file in Nextcloud. Each person connects their own Nextcloud account. Commands \"/nextcloud\" and \"/nextcloud link\".",
-    "fr": "Choisissez des fichiers dans votre Nextcloud : insérez-en une copie dans une page ou une colonne « Fichier », ou un lien qui ouvre le fichier dans Nextcloud. Chacun connecte son propre compte Nextcloud. Commandes « /nextcloud » et « /nextcloud lien »."
+    "fr": "Choisissez des fichiers dans votre Nextcloud : insérez-en une copie dans une page ou une colonne « Fichier », ou un lien qui ouvre le fichier dans Nextcloud. Chacun connecte son propre compte Nextcloud. Commandes « /nextcloud » et « /nextcloud lien ».",
+    "zh": "从你的 Nextcloud 选择文件：在页面或“文件”列中插入副本，或插入在 Nextcloud 中打开文件的链接。每个人连接自己的 Nextcloud 账号。命令“/nextcloud”和“/nextcloud link”。"
   },
   "author": "Nootion",
   "server": "server.js",
@@ -12,29 +13,51 @@
   "blocks": [
     {
       "id": "link",
-      "title": { "en": "Nextcloud link", "fr": "Nextcloud lien" },
-      "description": { "en": "A file or folder that opens in Nextcloud", "fr": "Un fichier ou dossier qui s'ouvre dans Nextcloud" },
+      "title": {
+        "en": "Nextcloud link",
+        "fr": "Nextcloud lien",
+        "zh": "Nextcloud 链接"
+      },
+      "description": {
+        "en": "A file or folder that opens in Nextcloud",
+        "fr": "Un fichier ou dossier qui s'ouvre dans Nextcloud",
+        "zh": "在 Nextcloud 中打开的文件或文件夹"
+      },
       "icon": "☁️",
-      "keywords": { "en": "nextcloud link cloud file folder drive", "fr": "nextcloud lien cloud fichier dossier" }
+      "keywords": {
+        "en": "nextcloud link cloud file folder drive",
+        "fr": "nextcloud lien cloud fichier dossier",
+        "zh": "nextcloud link cloud file folder drive 网盘 文件 文件夹"
+      }
     }
   ],
   "settings": [
     {
       "key": "url",
-      "label": { "en": "Nextcloud address", "fr": "Adresse de Nextcloud" },
+      "label": {
+        "en": "Nextcloud address",
+        "fr": "Adresse de Nextcloud",
+        "zh": "Nextcloud 地址"
+      },
       "type": "text",
       "help": {
         "en": "The address Nootion's server uses to reach Nextcloud, e.g. https://cloud.example.org or http://192.168.1.20:8080.",
-        "fr": "L'adresse à laquelle le serveur de Nootion joint Nextcloud, par exemple https://cloud.exemple.fr ou http://192.168.1.20:8080."
+        "fr": "L'adresse à laquelle le serveur de Nootion joint Nextcloud, par exemple https://cloud.exemple.fr ou http://192.168.1.20:8080.",
+        "zh": "Nootion 服务器访问 Nextcloud 所用的地址，例如 https://cloud.example.org 或 http://192.168.1.20:8080。"
       }
     },
     {
       "key": "browserUrl",
-      "label": { "en": "Address in the browser (optional)", "fr": "Adresse dans le navigateur (facultatif)" },
+      "label": {
+        "en": "Address in the browser (optional)",
+        "fr": "Adresse dans le navigateur (facultatif)",
+        "zh": "浏览器中的地址（可选）"
+      },
       "type": "text",
       "help": {
         "en": "Only if people open Nextcloud at another address than the one above (e.g. the server uses an internal Docker address). Used for links and for connecting accounts.",
-        "fr": "Seulement si les gens ouvrent Nextcloud à une autre adresse que celle du dessus (par exemple une adresse Docker interne côté serveur). Sert aux liens et à la connexion des comptes."
+        "fr": "Seulement si les gens ouvrent Nextcloud à une autre adresse que celle du dessus (par exemple une adresse Docker interne côté serveur). Sert aux liens et à la connexion des comptes.",
+        "zh": "仅当大家在浏览器中用与上面不同的地址打开 Nextcloud 时填写（例如服务器使用 Docker 内部地址）。用于链接和连接账号。"
       }
     }
   ]

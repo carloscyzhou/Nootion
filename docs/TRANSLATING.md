@@ -1,6 +1,6 @@
 # Translating Nootion
 
-Nootion's interface is available in English, French, German, Spanish and Italian. Each person picks their language in
+Nootion's interface is available in English, French, German, Spanish, Italian and Simplified Chinese. Each person picks their language in
 **My account › Language** (or with the command palette: `Ctrl+K`, then "Language"); until they do, the browser's
 language is used, and visitors of public pages get theirs. A language that isn't finished yet shows its progress in the
 menu ("Polski (62 %)"): the texts it lacks are shown in English, one by one, so a partial translation is already useful.
