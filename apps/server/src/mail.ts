@@ -31,6 +31,28 @@ export interface Mail {
   action?: { label: string; url: string };
   /** Small print under the button (why this e-mail, how to stop it). */
   footer?: string;
+  /** Set off at the top, before the text (a note written for the person). */
+  highlight?: string;
+  /** Lists under the text, one row per item (a digest). */
+  sections?: MailSection[];
+  /** As wide as the window, not a narrow column. */
+  wide?: boolean;
+}
+
+/** A row of a list: its text (a link with `url`), a line under it, and something short on the right (a date…). */
+export interface MailItem {
+  text: string;
+  url?: string;
+  sub?: string;
+  meta?: string;
+  /** Shown in red (late…). */
+  warn?: boolean;
+}
+export interface MailSection {
+  title: string;
+  items: MailItem[];
+  /** A link after the rows, to the rest. */
+  more?: { label: string; url: string };
 }
 
 const escape = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
@@ -40,18 +62,49 @@ const escape = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<":
 export function renderMail(mail: Mail, appUrl: string, logoUrl: string | null = null): { html: string; text: string } {
   const paragraphs = mail.text
     .split(/\n{2,}/)
+    .filter((p) => p.trim())
     .map((p) => `<p style="margin:0 0 14px;line-height:1.55">${escape(p).replace(/\n/g, "<br>")}</p>`)
+    .join("");
+  const highlight = mail.highlight
+    ? `<div style="margin:0 0 18px;padding:14px 16px;background:#f1f7fd;border-left:3px solid #2383e2;border-radius:6px;line-height:1.6">${escape(mail.highlight).replace(/\n+/g, "<br>")}</div>`
+    : "";
+  const row = (i: MailItem) => {
+    const color = i.warn ? "#d44c47" : "#262626";
+    const label = i.url ? `<a href="${escape(i.url)}" style="color:${color};text-decoration:none;font-weight:500">${escape(i.text)}</a>` : `<span style="color:${color}">${escape(i.text)}</span>`;
+    const sub = i.sub ? `<div style="color:#8a8a8a;font-size:13px;margin-top:2px">${escape(i.sub)}</div>` : "";
+    const meta = i.meta ? escape(i.meta) : "";
+    return `<tr><td style="padding:8px 0;border-top:1px solid #efefef;line-height:1.4">${label}${sub}</td><td align="right" valign="top" style="padding:8px 0 8px 16px;border-top:1px solid #efefef;color:${i.warn ? "#d44c47" : "#8a8a8a"};font-size:13px;white-space:nowrap">${meta}</td></tr>`;
+  };
+  const sections = (mail.sections ?? [])
+    .filter((sec) => sec.items.length)
+    .map(
+      (sec) =>
+        `<h2 style="margin:22px 0 6px;font-size:13px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:#6b6b6b">${escape(sec.title)}</h2>` +
+        `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;font-size:15px">${sec.items.map(row).join("")}</table>` +
+        (sec.more ? `<p style="margin:6px 0 0;font-size:13px"><a href="${escape(sec.more.url)}" style="color:#2383e2;text-decoration:none">${escape(sec.more.label)}</a></p>` : ""),
+    )
     .join("");
   const button = mail.action
     ? `<p style="margin:22px 0"><a href="${escape(mail.action.url)}" style="display:inline-block;background:#2383e2;color:#fff;text-decoration:none;padding:10px 18px;border-radius:6px;font-weight:600">${escape(mail.action.label)}</a></p>`
     : "";
   const footer = mail.footer ? `<p style="margin:24px 0 0;color:#8a8a8a;font-size:12px;line-height:1.5">${escape(mail.footer)}</p>` : "";
-  const html = `<!doctype html><html><body style="margin:0;background:#f6f6f5;padding:24px 12px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#262626;font-size:15px">
+  const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head><body style="margin:0;background:#f6f6f5;padding:${mail.wide ? "12px 8px" : "24px 12px"};font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#262626;font-size:15px">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#fff;border:1px solid #e5e5e5;border-radius:10px">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="${mail.wide ? "" : "max-width:560px;"}background:#fff;border:1px solid #e5e5e5;border-radius:10px">
 <tr><td style="padding:28px 28px 8px"><a href="${escape(appUrl)}" style="color:#262626;text-decoration:none;font-weight:700;font-size:16px">${logoUrl ? `<img src="${escape(logoUrl)}" alt="" height="28" style="height:28px;width:auto;max-width:120px;vertical-align:middle;margin-right:8px;border:0">` : ""}<span style="vertical-align:middle">${escape(appName())}</span></a></td></tr>
-<tr><td style="padding:8px 28px 28px">${paragraphs}${button}${footer}</td></tr>
+<tr><td style="padding:8px 28px 28px">${highlight}${paragraphs}${sections}${button}${footer}</td></tr>
 </table></td></tr></table></body></html>`;
+  // The same in plain text.
+  const plainSections = (mail.sections ?? [])
+    .filter((sec) => sec.items.length)
+    .map((sec) =>
+      [
+        sec.title,
+        ...sec.items.map((i) => `• ${i.text}${i.meta ? ` — ${i.meta}` : ""}${i.sub ? ` (${i.sub})` : ""}`),
+        ...(sec.more ? [`${sec.more.label}: ${sec.more.url}`] : []),
+      ].join("\n"),
+    );
+  mail = { ...mail, text: [mail.highlight ?? "", mail.text, ...plainSections].filter((x) => x.trim()).join("\n\n") };
   const text = [mail.text, mail.action ? `${mail.action.label}: ${mail.action.url}` : "", mail.footer ?? ""].filter(Boolean).join("\n\n");
   return { html, text };
 }

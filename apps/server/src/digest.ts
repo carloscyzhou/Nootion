@@ -9,11 +9,10 @@ import { sourceEvents } from "./ical.js";
 import { getPageRole } from "./permissions.js";
 import { listReminders } from "./reminders.js";
 import { listTasks } from "./tasks.js";
-import type { Mailer } from "./mail.js";
+import type { MailItem, MailSection, Mailer } from "./mail.js";
 
 /** How far ahead events and to-dos are listed. */
 const AHEAD_DAYS = 7;
-const MAX_LINES = 15;
 
 /** The day ("YYYY-MM-DD"), hour and minute it is in a time zone. */
 export function localTime(now: Date, tz: string): { day: string; hour: number; minute: number } {
@@ -117,20 +116,20 @@ export function buildDigest(
   userId: string,
   /** `always`: a digest even with nothing to tell (a test). */
   opts: { locale: Locale; tz: string; now: Date; appUrl: string; always?: boolean },
-): { subject: string; text: string; facts: string } | null {
+): { subject: string; text: string; sections: MailSection[]; facts: string } | null {
   const { locale, now } = opts;
   const today = localTime(now, opts.tz).day;
   const last = addDays(today, AHEAD_DAYS - 1);
   const inRange = (date: string) => date.slice(0, 10) >= today && date.slice(0, 10) <= last;
-  const line = (s: string) => `• ${s}`;
+  const page = (id: string) => `${opts.appUrl}/page/${id}`;
 
   const events = [
     ...sourceEvents(db, userId, homeSources(db, userId), opts.appUrl)
       .filter((e) => inRange(e.start) || (e.end && e.start.slice(0, 10) < today && e.end.slice(0, 10) >= today))
-      .map((e) => ({ date: e.start < today ? today : e.start, text: e.title || tIn(locale, "common.untitled") })),
+      .map((e) => ({ date: e.start < today ? today : e.start, text: e.title || tIn(locale, "common.untitled"), url: e.url, sub: e.calendar })),
     ...listReminders(db, userId, now)
       .filter((r) => inRange(r.date))
-      .map((r) => ({ date: r.date, text: r.text || r.pageTitle || tIn(locale, "common.untitled") })),
+      .map((r) => ({ date: r.date, text: r.text || r.pageTitle || tIn(locale, "common.untitled"), url: page(r.pageId), sub: r.pageTitle })),
   ].sort((a, b) => a.date.localeCompare(b.date));
 
   const tasks = listTasks(db, userId, { dated: true }, now)
@@ -151,44 +150,65 @@ export function buildDigest(
   if (!events.length && !tasks.length && !changed.length && !activity.recent.length && !activity.aside.length && !opts.always) return null;
   const title = (s: string) => s || tIn(locale, "common.untitled");
 
-  const section = (title: string, lines: string[]) =>
-    lines.length
-      ? [
-          `${title}\n${lines.slice(0, MAX_LINES).join("\n")}${lines.length > MAX_LINES ? `\n${tIn(locale, "digest.more", { n: lines.length - MAX_LINES })}` : ""}`,
-        ]
-      : [];
-  // A word first: a rest after a long day, the to-dos late for over a week.
-  const heads = [
+  // "today", "yesterday", "3 days ago".
+  const relative = new Intl.RelativeTimeFormat(locale, { numeric: "auto" });
+  const daysAgo = (d: Date) => (Date.parse(`${today}T00:00:00Z`) - Date.parse(`${localTime(d, opts.tz).day}T00:00:00Z`)) / DAY;
+  const lastEdit = (d: Date) => relative.format(-daysAgo(d), "day");
+  /** At most `max` rows, then a link to the rest. */
+  const section = (title: string, items: MailItem[], max: number, rest: string): MailSection => ({
+    title,
+    items: items.slice(0, max),
+    ...(items.length > max ? { more: { label: tIn(locale, "digest.more", { n: items.length - max }), url: `${opts.appUrl}${rest}` } } : {}),
+  });
+  const isLate = (date: string) => date.slice(0, 10) < today;
+  const sections = [
+    section(
+      tIn(locale, "digest.tasks"),
+      tasks.map((x) => ({
+        text: x.text || title(""),
+        url: page(x.pageId),
+        sub: title(x.pageTitle),
+        meta: `${isLate(x.date!) ? `${tIn(locale, "digest.overdue")} · ` : ""}${when(x.date!, locale)}`,
+        warn: isLate(x.date!),
+      })),
+      8,
+      "/tasks",
+    ),
+    section(
+      tIn(locale, "digest.events"),
+      events.map((e) => ({ text: e.text, url: e.url, sub: e.sub, meta: when(e.date, locale) })),
+      8,
+      "/",
+    ),
+    section(
+      tIn(locale, "digest.working"),
+      activity.recent.map((p) => ({ text: title(p.title), url: page(p.id), meta: `${tIn(locale, "digest.days", { count: p.days })} · ${lastEdit(p.last)}` })),
+      6,
+      "/pages",
+    ),
+    section(
+      tIn(locale, "digest.aside"),
+      activity.aside.map((p) => ({ text: title(p.title), url: page(p.id), meta: tIn(locale, "digest.asideSince", { n: p.daysAgo }) })),
+      5,
+      "/pages",
+    ),
+    section(
+      tIn(locale, "digest.changes"),
+      changed.map((p) => ({ text: title(p.title), url: page(p.id), meta: p.by ?? "" })),
+      8,
+      "/pages",
+    ),
+  ];
+  // One line of figures, then a word: a rest after a long day, the to-dos late for over a week.
+  const stats = [
+    tasks.length ? tIn(locale, "digest.statTasks", { count: tasks.length }) : "",
+    events.length ? tIn(locale, "digest.statEvents", { count: events.length }) : "",
+    activity.recent.length ? tIn(locale, "digest.statPages", { count: activity.recent.length }) : "",
+  ].filter(Boolean);
+  const text = [
+    stats.join(" · "),
     ...(activity.heavy ? [tIn(locale, "digest.rest", { hours: Math.round(activity.heavy.minutes / 6) / 10, pages: activity.heavy.pages })] : []),
     ...(longLate.length ? [tIn(locale, "digest.longLate", { n: longLate.length })] : []),
-  ];
-  const text = [
-    tIn(locale, "digest.intro", { day: when(today, locale) }),
-    ...heads,
-    ...section(
-      tIn(locale, "digest.working"),
-      activity.recent.map((p) => line(`${title(p.title)} — ${tIn(locale, "digest.workingDays", { n: p.days })}`)),
-    ),
-    ...section(
-      tIn(locale, "digest.events"),
-      events.map((e) => line(`${when(e.date, locale)} — ${e.text}`)),
-    ),
-    ...section(
-      tIn(locale, "digest.tasks"),
-      tasks.map((x) =>
-        line(
-          `${x.date!.slice(0, 10) < today ? `⚠ ${tIn(locale, "digest.overdue")} ` : ""}${when(x.date!, locale)} — ${x.text} (${x.pageTitle || tIn(locale, "common.untitled")})`,
-        ),
-      ),
-    ),
-    ...section(
-      tIn(locale, "digest.aside"),
-      activity.aside.map((p) => line(`${title(p.title)} — ${tIn(locale, "digest.asideSince", { n: p.daysAgo })}`)),
-    ),
-    ...section(
-      tIn(locale, "digest.changes", { n: changed.length }),
-      changed.map((p) => line(`${p.title || tIn(locale, "common.untitled")}${p.by ? ` — ${p.by}` : ""}`)),
-    ),
   ].join("\n\n");
   // For a plugin that writes a note on top (the AI assistant): the same, in plain words, in English.
   const facts = [
@@ -221,7 +241,7 @@ export function buildDigest(
   ]
     .filter(Boolean)
     .join("\n");
-  return { subject: tIn(locale, "digest.subject", { day: when(today, locale) }), text, facts };
+  return { subject: tIn(locale, "digest.subject", { day: when(today, locale) }), text, sections, facts };
 }
 
 /** Sends each digest once a day, at the hour its person chose, in their time zone. */
@@ -273,7 +293,10 @@ export function createDigests(
     await mailer.send({
       to: u.email,
       subject: digest.subject,
-      text: [note, digest.text || tIn(locale, "digest.nothing")].filter(Boolean).join("\n\n"),
+      highlight: note ?? undefined,
+      text: digest.text || (digest.sections.some((s) => s.items.length) ? "" : tIn(locale, "digest.nothing")),
+      sections: digest.sections,
+      wide: true,
       action: { label: tIn(locale, "mail.openNootion"), url: opts.appUrl },
       footer: tIn(locale, "mail.footer", { url: `${opts.appUrl}/account#email` }),
     });

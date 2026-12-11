@@ -105,3 +105,30 @@ describe("e-mail", () => {
     expect((await anon.post("/api/auth/login", { email: "alice@example.com", password: "a-brand-new-password" })).statusCode).toBe(200);
   });
 });
+
+describe("e-mail rendering", () => {
+  it("draws lists as rows, links and all, escaped, and the same in plain text", async () => {
+    const { renderMail } = await import("../src/mail.js");
+    const { html, text } = renderMail(
+      {
+        to: "a@b.c",
+        subject: "s",
+        text: "2 to-dos",
+        highlight: "Note <b>",
+        wide: true,
+        sections: [
+          { title: "To-dos", items: [{ text: "Ship <it>", url: "https://x/page/1", sub: "Plan", meta: "late · Dec 9", warn: true }], more: { label: "…and 3 more", url: "https://x/tasks" } },
+          { title: "Empty", items: [] },
+        ],
+      },
+      "https://x",
+    );
+    expect(html).toContain('<meta charset="utf-8">');
+    expect(html).toContain("Note &lt;b&gt;");
+    expect(html).toContain('href="https://x/page/1"');
+    expect(html).toContain("Ship &lt;it&gt;");
+    expect(html).not.toContain("Empty");
+    expect(html).not.toContain("max-width:560px");
+    expect(text).toBe("Note <b>\n\n2 to-dos\n\nTo-dos\n• Ship <it> — late · Dec 9 (Plan)\n…and 3 more: https://x/tasks");
+  });
+});

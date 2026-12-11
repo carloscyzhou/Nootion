@@ -433,12 +433,13 @@ export function pageEditOf(answer) {
 
 /** For the note on top of the daily digest e-mail. */
 const DIGEST_SYSTEM =
-  "You write the opening of someone's daily e-mail about their notes: three to five short sentences of plain text " +
-  "(no Markdown, no list, no greeting, no sign-off), from the facts given. Say what they seem to be working on, " +
-  "grouping the pages by project where the titles suggest it, and what they seem to be planning next (dated to-dos, " +
-  "events). If pages or to-dos have been left aside for long, gently suggest picking them up or dropping them. If the " +
-  "last day was very long, suggest resting today. Say nothing the facts don't support. Write in the language the page " +
-  "titles are written in, or in {language} when unsure.";
+  "You write the note at the top of someone's daily e-mail about their notes: two or three short sentences of plain " +
+  "text (no Markdown, no list, no greeting, no sign-off), at most 80 words (120 characters for Chinese or Japanese). The " +
+  "e-mail already lists, under your note, their to-dos, events, the pages they worked on and those left aside, and a " +
+  "word to rest after a long day: never repeat these lists, never name more than two pages, never mention rest or how " +
+  "long they wrote. Instead, say what matters today: name the one or two projects they are on (grouping pages by " +
+  "project where the titles suggest it) and the next step the facts point to (a to-do due soon, an event, a page to " +
+  "finish or drop). Say nothing the facts don't support. Write in {language}.";
 
 /** Longest piece of a page translated at once (characters of Markdown): the answer of each must fit in MAX_TOKENS. */
 const TRANSLATE_PIECE = 3000;
@@ -957,7 +958,7 @@ export function activate(nootion) {
     if (!configured) return null;
     const language = { en: "English", fr: "French", de: "German", es: "Spanish", it: "Italian" }[locale] ?? "English";
     const late = { declined: "", cut: "", broken: () => "" };
-    const upstream = await send(DIGEST_SYSTEM.replace("{language}", language), [{ role: "user", content: facts }], late, model, 600);
+    const upstream = await send(DIGEST_SYSTEM.replace("{language}", language), [{ role: "user", content: facts }], late, model, 400);
     let out = "";
     for await (const chunk of upstream) {
       if (chunk.startsWith(ERROR_MARK)) return null;
