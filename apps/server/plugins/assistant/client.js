@@ -1321,10 +1321,14 @@ export async function activate(nootion) {
     return LANGUAGES.includes(tag) ? tag : (LANGUAGES.find((c) => c === tag.split("-")[0]) ?? "en");
   };
   /**
-   * The language answers are written in: the person's own until they choose another (remembered on this device),
-   * "" for the language of each question.
+   * The language answers are written in: the one chosen for the AI in their account; without one, their own until
+   * they choose another (remembered on this device); "" for the language of each question.
    */
+  const chosenLanguage = () => nootion.aiLanguage?.();
+  let replyChoice = null; // chosen in the composer, until the app is reopened, over the account's
   const replyLanguage = () => {
+    if (replyChoice !== null) return replyChoice;
+    if (chosenLanguage()) return english(chosenLanguage());
     const l = store.get(REPLY_LANGUAGE, null);
     return typeof l === "string" ? l : english(ownLanguage());
   };
@@ -1340,7 +1344,7 @@ export async function activate(nootion) {
       value,
       search: T.searchLanguage,
       options,
-      onChange: (v) => (store.set(REPLY_LANGUAGE, v), setValue(v)),
+      onChange: (v) => (chosenLanguage() ? (replyChoice = v) : store.set(REPLY_LANGUAGE, v), setValue(v)),
     });
   }
 

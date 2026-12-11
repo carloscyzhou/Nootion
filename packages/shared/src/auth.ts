@@ -115,6 +115,12 @@ export const updateMeInput = z
     newPassword: passwordSchema.optional(),
     currentPassword: z.string().max(256).optional(),
     locale: localeSchema.optional(),
+    aiLanguage: z
+      .string()
+      .regex(/^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/)
+      .max(20)
+      .nullable()
+      .optional(),
     fullWidthPages: z.boolean().optional(),
   })
   .strict();
@@ -133,6 +139,8 @@ export interface PublicUser {
   disabled: boolean;
   /** Interface language. */
   locale: Locale;
+  /** The language the AI writes in for them (a BCP 47 tag), or null for the interface's. */
+  aiLanguage: string | null;
   /** Signing in with the password also asks for a code from an authenticator app. */
   twoFactor: boolean;
   /** Pages they make are full width. */

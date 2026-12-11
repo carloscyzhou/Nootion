@@ -33,6 +33,16 @@ export function localTime(now: Date, tz: string): { day: string; hour: number; m
 const addDays = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
 
 /** "Fri 11 Dec" (and "09:00") of a stored date, as written (dates are kept in the person's own time). */
+/** The English name of a language tag ("zh-Hans" → "Simplified Chinese"), as models read it best; undefined for none. */
+export function languageName(tag: string | null | undefined): string | undefined {
+  if (!tag) return undefined;
+  try {
+    return new Intl.DisplayNames(["en"], { type: "language" }).of(tag) ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function when(date: string, locale: Locale): string {
   const day = new Intl.DateTimeFormat(locale, { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" }).format(
     new Date(`${date.slice(0, 10)}T00:00:00Z`),
@@ -252,13 +262,13 @@ export function createDigests(
     appUrl: string;
     log: { warn: (o: unknown, msg: string) => void };
     /** A note written for the top of the digest (by the AI assistant), or null. */
-    note?: (input: { userId: string; locale: Locale; facts: string }) => Promise<string | null>;
+    note?: (input: { userId: string; locale: Locale; language?: string; facts: string }) => Promise<string | null>;
   },
 ) {
   async function tick(now = new Date()) {
     if (!mailer.enabled()) return;
     const due = db
-      .select({ id: users.id, email: users.email, locale: users.locale, digest: users.digest })
+      .select({ id: users.id, email: users.email, locale: users.locale, aiLanguage: users.aiLanguage, digest: users.digest })
       .from(users)
       .where(and(isNotNull(users.digest), eq(users.disabled, false)))
       .all();
@@ -280,13 +290,13 @@ export function createDigests(
     }
   }
   /** One person's digest, now; with `always`, even with nothing to tell. False when there was nothing. */
-  async function send(u: { id: string; email: string; locale: string }, tz: string, now: Date, always: boolean) {
+  async function send(u: { id: string; email: string; locale: string; aiLanguage: string | null }, tz: string, now: Date, always: boolean) {
     const locale = u.locale as Locale;
     const digest = buildDigest(db, u.id, { locale, tz, now, appUrl: opts.appUrl, always });
     if (!digest) return false;
     let note: string | null = null;
     try {
-      note = (await opts.note?.({ userId: u.id, locale, facts: digest.facts })) ?? null;
+      note = (await opts.note?.({ userId: u.id, locale, language: languageName(u.aiLanguage), facts: digest.facts })) ?? null;
     } catch (err) {
       opts.log.warn({ err }, "Couldn't write the note of a daily digest");
     }
@@ -304,7 +314,7 @@ export function createDigests(
   }
   /** The digest sent now to a person, to see what it looks like (whether or not it is on). */
   async function test(userId: string, tz: string) {
-    const u = db.select({ id: users.id, email: users.email, locale: users.locale }).from(users).where(eq(users.id, userId)).get();
+    const u = db.select({ id: users.id, email: users.email, locale: users.locale, aiLanguage: users.aiLanguage }).from(users).where(eq(users.id, userId)).get();
     if (u) await send(u, tz, new Date(), true);
   }
   let running = false;

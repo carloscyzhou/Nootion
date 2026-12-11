@@ -23,6 +23,8 @@ export const users = sqliteTable(
     avatar: text("avatar"),
     // Interface language ("en", "fr"…).
     locale: text("locale").notNull().default("en"),
+    // The language the AI writes in for them (a BCP 47 tag such as "zh-Hans"); null: that of the interface.
+    aiLanguage: text("ai_language"),
     // Pages the user makes are full width (they can still narrow each one).
     fullWidthPages: integer("full_width_pages", { mode: "boolean" }).notNull().default(true),
     // The user's home page (a page of their personal workspace), created on first visit.

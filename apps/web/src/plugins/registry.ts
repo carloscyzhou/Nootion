@@ -171,6 +171,8 @@ export interface ClientPluginApi {
   registerPropertyType: (typeId: string, spec: { Cell: React.ComponentType<PluginPropertyCellProps> }) => void;
   /** Language of the interface ("en", "fr"…). The page reloads when it changes. */
   locale: Locale;
+  /** The language the person chose for the AI in their account (a BCP 47 tag such as "zh-Hans"), or null. */
+  aiLanguage: () => string | null;
   /** Adds a place to pick files from. */
   registerFileSource: (source: PluginFileSource) => void;
   /** Pieces of the app's interface, so that plugins look like the rest of Nootion. */
@@ -253,11 +255,16 @@ export const propertyCell = (pluginId: string, typeId: string) => (enabled.has(p
 
 export const blockRenderer = (pluginId: string, blockId: string) => (enabled.has(pluginId) ? renderers.get(`${pluginId}.${blockId}`) : undefined);
 
+let aiLanguage: string | null = null;
+/** Set from the signed-in account, for plugins (see ClientPluginApi.aiLanguage). */
+export const setAiLanguage = (tag: string | null) => void (aiLanguage = tag);
+
 async function loadClient(p: ClientPluginInfo) {
   const sdk: ClientPluginApi = {
     id: p.id,
     React,
     locale: currentLocale(),
+    aiLanguage: () => aiLanguage,
     api: (path, init) => api(`/plugins/${p.id}${path}`, init),
     fetch: (path, init) => pluginFetch(p.id, path, init),
     registerSelectionMenu: (menu) => {

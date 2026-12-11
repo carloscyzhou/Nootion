@@ -23,6 +23,7 @@ export function toPublicUser(u: UserRow): PublicUser {
     role: u.role,
     disabled: u.disabled,
     locale: isLocale(u.locale) ? u.locale : "en",
+    aiLanguage: u.aiLanguage,
     twoFactor: !!u.totpSecret,
     fullWidthPages: u.fullWidthPages,
     createdAt: u.createdAt.toISOString(),

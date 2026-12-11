@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { writeContent, type ProseMirrorNode } from "../src/collab.js";
-import { localTime } from "../src/digest.js";
+import { languageName, localTime } from "../src/digest.js";
 import { makeApp, setupAdmin } from "./helpers.js";
 
 const text = (t: string): ProseMirrorNode => ({ type: "text", text: t });
@@ -15,6 +15,17 @@ describe("daily digest", () => {
   it("knows the day and hour of a time zone", () => {
     expect(localTime(new Date("2026-12-10T23:30:00Z"), "Asia/Shanghai")).toEqual({ day: "2026-12-11", hour: 7, minute: 30 });
     expect(localTime(new Date("2026-12-10T23:30:00Z"), "UTC")).toEqual({ day: "2026-12-10", hour: 23, minute: 30 });
+  });
+
+  it("writes its note in the language chosen for the AI", async () => {
+    expect(languageName("zh-Hans")).toBe("Simplified Chinese");
+    expect(languageName(null)).toBeUndefined();
+    const app = await makeApp();
+    const boris = await setupAdmin(app);
+    expect((await boris.patch("/api/auth/me", { aiLanguage: "not a tag!" })).statusCode).toBe(400);
+    expect((await boris.patch("/api/auth/me", { aiLanguage: "zh-Hans" })).json().user.aiLanguage).toBe("zh-Hans");
+    expect((await boris.get("/api/auth/me")).json().user.aiLanguage).toBe("zh-Hans");
+    expect((await boris.patch("/api/auth/me", { aiLanguage: null })).json().user.aiLanguage).toBeNull();
   });
 
   it("sends once a day, at the chosen hour, what's coming and what changed", async () => {

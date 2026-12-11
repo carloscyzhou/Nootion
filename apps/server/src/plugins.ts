@@ -166,7 +166,7 @@ export interface ServerPluginApi {
    * Writes a short note for the top of a person's daily digest e-mail, from what the digest found (`facts`, plain text:
    * what they worked on lately, what they left aside, what is coming): a few sentences, or null to add nothing.
    */
-  digestNote: (write: (input: { userId: string; locale: Locale; facts: string }) => Promise<string | null> | string | null) => void;
+  digestNote: (write: (input: { userId: string; locale: Locale; language?: string; facts: string }) => Promise<string | null> | string | null) => void;
 }
 
 /** Types a plugin route may send to be shown in the browser; anything else is downloaded. */
@@ -184,7 +184,7 @@ interface Runtime {
   timers: NodeJS.Timeout[];
   formulas: { info: PluginFormulaFunction; remove: () => void }[];
   account?: { describe: (userId: string) => string | null; disconnect: (userId: string) => unknown };
-  digestNote?: (input: { userId: string; locale: Locale; facts: string }) => Promise<string | null> | string | null;
+  digestNote?: (input: { userId: string; locale: Locale; language?: string; facts: string }) => Promise<string | null> | string | null;
   deactivate?: () => unknown;
 }
 
@@ -520,7 +520,7 @@ export class PluginManager {
   }
 
   /** The note of the first plugin that writes one for a daily digest, or null (never throws). */
-  async digestNote(input: { userId: string; locale: Locale; facts: string }): Promise<string | null> {
+  async digestNote(input: { userId: string; locale: Locale; language?: string; facts: string }): Promise<string | null> {
     for (const p of this.installed.values()) {
       const write = p.runtime?.digestNote;
       if (!write) continue;

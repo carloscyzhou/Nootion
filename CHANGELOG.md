@@ -7,6 +7,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Added
 
+- My account › Language: the interface language and, apart from it, the language the AI writes in (Chinese, Japanese
+  and some thirty others), used for the note of the daily digest and as the reply language of new assistant chats.
 - Daily digest, redesigned: as wide as the window, each list in rows (a link to the page, the date or the number of
   days on the right, late to-dos in red), at most a few rows each with a link to the rest; one line of figures on top
   instead of a sentence. The AI assistant's note is set off on top, two or three sentences on what matters today, in

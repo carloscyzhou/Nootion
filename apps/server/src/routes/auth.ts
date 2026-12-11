@@ -90,6 +90,7 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
     const set: Partial<typeof users.$inferInsert> = {};
     if (input.name !== undefined) set.name = input.name;
     if (input.locale !== undefined) set.locale = input.locale;
+    if (input.aiLanguage !== undefined) set.aiLanguage = input.aiLanguage;
     if (input.fullWidthPages !== undefined) set.fullWidthPages = input.fullWidthPages;
     if (changesEmail) set.email = input.email;
     if (input.newPassword) set.passwordHash = await hashPassword(input.newPassword);

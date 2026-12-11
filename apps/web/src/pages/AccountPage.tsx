@@ -1,10 +1,12 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Monitor, Moon, Settings, Sun } from "lucide-react";
 import {
   AVATAR_MAX_BYTES,
   EMAIL_KINDS,
+  intlLocale,
+  localeLabel,
   t,
   type EmailKind,
   type DigestSetting,
@@ -494,8 +496,55 @@ const THEMES: { value: ThemeChoice; label: () => string; icon: ReactNode }[] = [
   { value: "system", label: () => t("account.themeSystem"), icon: <Monitor size={18} /> },
 ];
 
+/** Languages the AI can be asked to write in, as BCP 47 tags (the assistant offers the same). */
+const AI_LANGUAGES = [
+  "en",
+  "zh-Hans",
+  "zh-Hant",
+  "ja",
+  "ko",
+  "fr",
+  "de",
+  "es",
+  "it",
+  "pt",
+  "pt-BR",
+  "nl",
+  "pl",
+  "sv",
+  "da",
+  "no",
+  "fi",
+  "cs",
+  "hu",
+  "ro",
+  "bg",
+  "el",
+  "tr",
+  "ru",
+  "uk",
+  "ar",
+  "he",
+  "fa",
+  "hi",
+  "bn",
+  "th",
+  "vi",
+  "id",
+  "ms",
+];
+
+/** A language's name in itself ("中文（简体）"), with its name in the interface's language when that differs. */
+function languageLabel(tag: string): string {
+  const own = new Intl.DisplayNames([tag], { type: "language" }).of(tag) ?? tag;
+  const shown = new Intl.DisplayNames([intlLocale()], { type: "language" }).of(tag) ?? tag;
+  return own === shown ? own : `${own} — ${shown}`;
+}
+
 function LanguageSection({ user }: { user: PublicUser }) {
+  const qc = useQueryClient();
   const [error, setError] = useState<unknown>(null);
+  const [saved, setSaved] = useState(false);
   async function change(locale: Locale) {
     setError(null);
     try {
@@ -507,10 +556,39 @@ function LanguageSection({ user }: { user: PublicUser }) {
       setError(err);
     }
   }
+  async function changeAi(tag: string) {
+    setError(null);
+    setSaved(false);
+    try {
+      const res = await api<{ user: PublicUser }>("/auth/me", { method: "PATCH", body: { aiLanguage: tag || null } });
+      qc.setQueryData(["me"], res.user);
+      setSaved(true);
+    } catch (err) {
+      setError(err);
+    }
+  }
+  const options = useMemo(() => AI_LANGUAGES.map((tag) => ({ tag, label: languageLabel(tag) })), []);
   return (
-    <Section title={t("account.language")}>
-      <div className="max-w-xs">
-        <LanguageSelect value={user.locale} onChange={change} />
+    <Section title={t("account.language")} id="language">
+      <div className="grid gap-5 sm:grid-cols-2">
+        <div>
+          <LanguageSelect value={user.locale} onChange={change} label={t("account.interfaceLanguage")} />
+          <p className="mt-1 text-xs text-neutral-500">{t("account.interfaceLanguageHelp")}</p>
+        </div>
+        <div>
+          <label className="block">
+            <span className="mb-1 block text-sm font-medium text-neutral-700 dark:text-neutral-300">{t("account.aiLanguage")}</span>
+            <Select value={user.aiLanguage ?? ""} onChange={(e) => void changeAi(e.target.value)} className="w-full py-2" data-ai-language>
+              <option value="">{t("account.aiLanguageSame", { language: localeLabel(user.locale) })}</option>
+              {options.map((o) => (
+                <option key={o.tag} value={o.tag}>
+                  {o.label}
+                </option>
+              ))}
+            </Select>
+          </label>
+          <p className="mt-1 text-xs text-neutral-500">{saved ? t("account.aiLanguageSaved") : t("account.aiLanguageHelp")}</p>
+        </div>
       </div>
       <ErrorText error={error} />
     </Section>

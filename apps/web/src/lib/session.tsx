@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useState, type ReactNode } from "
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { currentLocale, type PublicUser } from "@nootion/shared";
 import { api, ApiError } from "./api";
+import { setAiLanguage } from "../plugins/registry";
 import { setLocale } from "./i18n";
 import { claimOfflineData, setFlushedHandler, startOfflineSync } from "./offline";
 
@@ -46,6 +47,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   }, [userId, qc]);
   // The signed-in user's language wins over the browser's; set before the app below renders.
   if (me.data && me.data.locale !== currentLocale()) setLocale(me.data.locale);
+  setAiLanguage(me.data?.aiLanguage ?? null);
   const value: SessionState = {
     user: me.data ?? null,
     needsSetup: setup.data?.needsSetup ?? false,

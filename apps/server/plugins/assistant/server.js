@@ -954,9 +954,10 @@ export function activate(nootion) {
   }
 
   // A few words on top of each person's daily digest e-mail, from what the digest found.
-  nootion.digestNote?.(async ({ locale, facts }) => {
+  nootion.digestNote?.(async ({ locale, language: chosen, facts }) => {
     if (!configured) return null;
-    const language = { en: "English", fr: "French", de: "German", es: "Spanish", it: "Italian" }[locale] ?? "English";
+    // The language they chose for the AI in their account, else the interface's.
+    const language = chosen || ({ en: "English", fr: "French", de: "German", es: "Spanish", it: "Italian" }[locale] ?? "English");
     const late = { declined: "", cut: "", broken: () => "" };
     const upstream = await send(DIGEST_SYSTEM.replace("{language}", language), [{ role: "user", content: facts }], late, model, 400);
     let out = "";

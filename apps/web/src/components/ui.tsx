@@ -145,10 +145,18 @@ export function Select({ className = "", ...props }: React.SelectHTMLAttributes<
 }
 
 /** Choice of the interface language, each one written in its own language, with its progress when unfinished. */
-export function LanguageSelect({ value = currentLocale(), onChange }: { value?: Locale; onChange: (locale: Locale) => void }) {
+export function LanguageSelect({
+  value = currentLocale(),
+  onChange,
+  label = t("account.language"),
+}: {
+  value?: Locale;
+  onChange: (locale: Locale) => void;
+  label?: string;
+}) {
   return (
     <label className="block">
-      <span className="mb-1 block text-sm font-medium text-neutral-700 dark:text-neutral-300">{t("account.language")}</span>
+      <span className="mb-1 block text-sm font-medium text-neutral-700 dark:text-neutral-300">{label}</span>
       <Select value={value} onChange={(e) => onChange(e.target.value as Locale)} className="w-full py-2">
         {LOCALES.map((l) => (
           <option key={l} value={l}>
