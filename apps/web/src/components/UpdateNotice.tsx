@@ -54,25 +54,13 @@ export function UpdateBanner() {
       data-update-banner
       role="status"
     >
-      <AlertTriangle
-        size={18}
-        className="mt-0.5 shrink-0 text-amber-600 dark:text-amber-400"
-      />
+      <AlertTriangle size={18} className="mt-0.5 shrink-0 text-amber-600 dark:text-amber-400" />
       <div className="min-w-0 flex-1">
-        <p className="font-medium">
-          {t("update.available", { version: latest.version })}
-        </p>
-        <p className="mt-0.5 text-neutral-600 dark:text-neutral-300">
-          {t("update.current", { version: status.current })}
-        </p>
+        <p className="font-medium">{t("update.available", { version: latest.version })}</p>
+        <p className="mt-0.5 text-neutral-600 dark:text-neutral-300">{t("update.current", { version: status.current })}</p>
         <p className="mt-2 flex flex-wrap gap-x-4 gap-y-1">
           {latest.url && (
-            <a
-              href={latest.url}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1 text-amber-800 underline dark:text-amber-300"
-            >
+            <a href={latest.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-amber-800 underline dark:text-amber-300">
               {t("update.whatsNew")} <ExternalLink size={12} />
             </a>
           )}
@@ -86,11 +74,7 @@ export function UpdateBanner() {
           </a>
         </p>
       </div>
-      <Button
-        variant="ghost"
-        onClick={() => void dismiss()}
-        data-update-dismiss
-      >
+      <Button variant="ghost" onClick={() => void dismiss()} data-update-dismiss>
         {t("update.dismiss")}
       </Button>
     </div>
@@ -125,23 +109,13 @@ export function VersionLine() {
       }).format(new Date(s.checkedAt))
     : null;
   return (
-    <div
-      className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-neutral-500"
-      data-version-line
-    >
-      <span>
-        {t("admin.version", { version: s?.current ?? version ?? "…" })}
-      </span>
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-neutral-500" data-version-line>
+      <span>{t("admin.version", { version: s?.current ?? version ?? "…" })}</span>
       {s?.checking && (
         <>
           <span>
             {s.available && s.latest ? (
-              <a
-                href={s.latest.url}
-                target="_blank"
-                rel="noreferrer"
-                className="text-amber-700 underline dark:text-amber-400"
-              >
+              <a href={s.latest.url} target="_blank" rel="noreferrer" className="text-amber-700 underline dark:text-amber-400">
                 {t("update.available", { version: s.latest.version })}
               </a>
             ) : s.latest ? (
@@ -149,14 +123,8 @@ export function VersionLine() {
             ) : null}
             {when && <> · {t("update.checkedAt", { date: when })}</>}
           </span>
-          <button
-            type="button"
-            onClick={() => void check()}
-            disabled={checking}
-            className="inline-flex items-center gap-1 hover:underline"
-          >
-            <RefreshCw size={11} className={checking ? "animate-spin" : ""} />{" "}
-            {t("update.checkNow")}
+          <button type="button" onClick={() => void check()} disabled={checking} className="inline-flex items-center gap-1 hover:underline">
+            <RefreshCw size={11} className={checking ? "animate-spin" : ""} /> {t("update.checkNow")}
           </button>
           {s.dismissed && (
             <button
@@ -204,7 +172,18 @@ export function SourceUpdateCard() {
     }, 3000);
     return () => clearInterval(timer);
   }, [s?.state]);
-  if (!s || (!s.behind && s.state === "idle" && !s.fetchError)) return null;
+  // Shown whenever the server runs from a git checkout, up to date or not, so that one can check at once.
+  if (!s) return null;
+  const check = async () => {
+    setBusy(true);
+    try {
+      qc.setQueryData(sourceKey, await api<{ source: SourceUpdate | null }>("/admin/update/source/check", { method: "POST", body: {} }));
+    } catch (e) {
+      alert(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const run = async () => {
     if (!confirm(t("update.sourceConfirm", { branch: s.branch }))) return;
@@ -232,6 +211,11 @@ export function SourceUpdateCard() {
               ))}
             </ul>
           )}
+          {s.behind === 0 && s.state === "idle" && !s.fetchError && (
+            <p className="mt-1 text-neutral-600 dark:text-neutral-400" data-source-up-to-date>
+              {t("update.sourceUpToDate", { branch: s.branch, commit: s.commit })}
+            </p>
+          )}
           {s.state === "running" && <p className="mt-1">{t("update.sourceRunning")}</p>}
           {s.state === "restarting" && <p className="mt-1">{t("update.sourceRestarting")}</p>}
           {s.state === "failed" && s.error && <p className="mt-1 text-red-600 dark:text-red-400">{t("update.sourceFailed", { error: s.error })}</p>}
@@ -239,6 +223,11 @@ export function SourceUpdateCard() {
           {s.dirty && s.behind > 0 && <p className="mt-1 text-amber-700 dark:text-amber-400">{t("update.sourceDirty")}</p>}
           {s.behind > 0 && s.state !== "running" && s.state !== "restarting" && <p className="mt-1 text-xs text-neutral-500">{t("update.sourceHelp")}</p>}
         </div>
+        {(s.state === "idle" || s.state === "failed") && (
+          <Button variant="ghost" className="border border-neutral-300 dark:border-neutral-700" onClick={() => void check()} disabled={busy} data-source-check>
+            {t("update.checkNow")}
+          </Button>
+        )}
         {s.behind > 0 && !s.dirty && (s.state === "idle" || s.state === "failed") && (
           <Button onClick={() => void run()} disabled={busy} data-source-update-run>
             {t("update.sourceNow")}

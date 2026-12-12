@@ -7,6 +7,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Added
 
+- Tabs of open pages are on by default for everyone (My account › Appearance turns them off).
+- Administration: the "Update from a git clone" card shows even when up to date, with "Check now".
 - Daily digest: the AI reads the pages you worked on lately and suggests up to three next steps from what they say
   (a section left empty, a TODO, a figure to check), each linked to its page. The e-mail is shorter, each list in a card of its own.
 - Drop-down lists, check boxes and radio buttons drawn by Nootion rather than by the system; settings that are on or off are switches.
@@ -140,6 +142,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Fixed
 
+- To-do boxes line up with the middle of their first line of text, whatever its size.
 - AI assistant: "{color=…}" written by the model in a list item or mid-line was left in the page as text; bold code
   from the model ("**`x`**") broke the edit ("Invalid collection of marks").
 - AI assistant: after a few messages it said it had changed the page without changing it; an answer that changes

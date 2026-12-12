@@ -100,7 +100,10 @@ export const othersOf = (state: TabsState, id: string) => state.tabs.filter((t) 
 /** The tabs closed by "Close tabs to the right" (not pinned ones). */
 export function rightOf(state: TabsState, id: string) {
   const index = state.tabs.findIndex((t) => t.id === id);
-  return state.tabs.slice(index + 1).filter((t) => !t.pinned).map((t) => t.id);
+  return state.tabs
+    .slice(index + 1)
+    .filter((t) => !t.pinned)
+    .map((t) => t.id);
 }
 
 /** Pins a tab (it goes at the end of the pinned ones) or unpins it (it goes first after them). */
@@ -140,7 +143,8 @@ export function insertNear(state: TabsState, path: string, target: string | null
 
 /* The store, shared by the tab bar, the account page and the menus. */
 
-const ENABLED_KEY = "nootion-tabs-enabled:";
+// A new key: tabs are on for everyone by default, whatever the old default (off) wrote.
+const ENABLED_KEY = "nootion-tabs-on:";
 const TABS_KEY = "nootion-tabs:";
 let user: string | null = null;
 let state: TabsState = EMPTY;
@@ -148,15 +152,17 @@ const listeners = new Set<() => void>();
 
 function read(userId: string): TabsState {
   try {
-    const enabled = localStorage.getItem(ENABLED_KEY + userId) === "1";
+    const enabled = localStorage.getItem(ENABLED_KEY + userId) !== "0";
     const saved = JSON.parse(localStorage.getItem(TABS_KEY + userId) ?? "null") as Partial<TabsState> | null;
     const tabs = Array.isArray(saved?.tabs)
-      ? saved.tabs.filter((t): t is Tab => !!t && typeof t.id === "string" && typeof t.path === "string").map((t) => ({ id: t.id, path: t.path, pinned: !!t.pinned }))
+      ? saved.tabs
+          .filter((t): t is Tab => !!t && typeof t.id === "string" && typeof t.path === "string")
+          .map((t) => ({ id: t.id, path: t.path, pinned: !!t.pinned }))
       : [];
     const active = tabs.some((t) => t.id === saved?.active) ? saved!.active! : null;
     return { enabled, tabs: ordered(tabs), active };
   } catch {
-    return EMPTY;
+    return { ...EMPTY, enabled: true };
   }
 }
 

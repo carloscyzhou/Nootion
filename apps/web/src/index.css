@@ -413,8 +413,9 @@ body {
 .nootion-content ul[data-type="taskList"] li {
   @apply flex items-start gap-2;
 }
+/* As tall as the first line of text, the box in its middle: aligned whatever the text size. */
 .nootion-content ul[data-type="taskList"] li > label {
-  @apply mt-[3px] flex select-none;
+  @apply flex h-[1lh] items-center select-none;
 }
 .nootion-content ul[data-type="taskList"] li > div {
   @apply flex-1;
