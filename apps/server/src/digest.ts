@@ -1,4 +1,4 @@
-import { and, eq, gte, isNotNull, isNull, like, ne } from "drizzle-orm";
+import { and, eq, gte, inArray, isNotNull, isNull, like, ne } from "drizzle-orm";
 import { atLeast, calendarSources, tIn, type CalendarSource, type DigestSetting, type Locale } from "@nootion/shared";
 import type { Db } from "./db/index.js";
 import { pageSnapshots, pages, users } from "./db/schema.js";
@@ -16,6 +16,26 @@ import type { MailItem, MailSection, Mailer } from "./mail.js";
 
 /** How far ahead events and to-dos are listed. */
 const AHEAD_DAYS = 7;
+
+/** The note of the AI: its first lines open the e-mail; its "- [page title] …" lines are suggestions, linked to those pages. */
+export function splitNote(note: string | null, pages: { title: string; url: string }[]): { intro: string; suggestions: MailItem[] } {
+  const lines = (note ?? "").split("\n").map((l) => l.trim());
+  const suggestions = lines
+    .filter((l) => /^[-•*]\s+/.test(l))
+    .slice(0, 3)
+    .map((l) => {
+      const m = /^[-•*]\s+(?:\[([^\]]+)\]|【([^】]+)】)\s*[:：-]?\s*(.+)$/.exec(l);
+      const text = (m ? m[3]! : l.replace(/^[-•*]\s+/, "")).replace(/\*\*/g, "");
+      const named = m && (m[1] ?? m[2])!.trim();
+      const found = named ? pages.find((p) => p.title === named) : undefined;
+      return found ? { text, url: found.url, sub: found.title } : { text, ...(named ? { sub: named } : {}) };
+    });
+  const intro = lines
+    .filter((l) => l && !/^[-•*]\s+/.test(l))
+    .join(" ")
+    .trim();
+  return { intro, suggestions };
+}
 
 /** The day ("YYYY-MM-DD"), hour and minute it is in a time zone. */
 export function localTime(now: Date, tz: string): { day: string; hour: number; minute: number } {
@@ -62,6 +82,9 @@ const LOOK_BACK_DAYS = 60;
 /** A heavy day: about this long spent writing (each version of a page stands for up to ten minutes), or this many pages. */
 const HEAVY_MINUTES = 6 * 60;
 const HEAVY_PAGES = 15;
+/** The pages worked on whose text goes to the note's writer (the AI), and how much of each. */
+const READ_PAGES = 3;
+const READ_CHARS = 1500;
 
 export interface Activity {
   /** Pages the person edited in the last week: on how many days, and when last. */
@@ -131,7 +154,7 @@ export function buildDigest(
   /** `secret`: APP_SECRET, to sign the "Done" and "Tomorrow" links of the to-dos (none without it). */
   /** `weekly`: a look back at last week too (sent on Mondays to those who want it). */
   opts: { locale: Locale; tz: string; now: Date; appUrl: string; always?: boolean; secret?: string; weekly?: boolean },
-): { subject: string; text: string; sections: MailSection[]; facts: string } | null {
+): { subject: string; text: string; sections: MailSection[]; facts: string; pages: { title: string; url: string }[] } | null {
   const { locale, now } = opts;
   const today = localTime(now, opts.tz).day;
   const last = addDays(today, AHEAD_DAYS - 1);
@@ -201,7 +224,8 @@ export function buildDigest(
   const daysAgo = (d: Date) => (Date.parse(`${today}T00:00:00Z`) - Date.parse(`${localTime(d, opts.tz).day}T00:00:00Z`)) / DAY;
   const lastEdit = (d: Date) => relative.format(-daysAgo(d), "day");
   /** At most `max` rows, then a link to the rest. */
-  const section = (title: string, items: MailItem[], max: number, rest: string): MailSection => ({
+  const section = (icon: string, title: string, items: MailItem[], max: number, rest: string): MailSection => ({
+    icon,
     title,
     items: items.slice(0, max),
     ...(items.length > max ? { more: { label: tIn(locale, "digest.more", { n: items.length - max }), url: `${opts.appUrl}${rest}` } } : {}),
@@ -211,14 +235,16 @@ export function buildDigest(
     ...(opts.weekly
       ? [
           section(
+            "🏁",
             tIn(locale, "digest.lastWeek"),
             doneWeek.map((x) => ({ text: x.text || title(""), url: page(x.pageId), sub: title(x.pageTitle) })),
-            8,
+            5,
             "/tasks",
           ),
         ]
       : []),
     section(
+      "☑️",
       tIn(locale, "digest.tasks"),
       tasks.map((x) => ({
         text: x.text || title(""),
@@ -235,10 +261,11 @@ export function buildDigest(
             }
           : {}),
       })),
-      8,
+      5,
       "/tasks",
     ),
     section(
+      "💬",
       tIn(locale, "digest.waiting"),
       waiting.map((n) => ({
         text: tIn(locale, n.kind === "reply" ? "digest.replied" : "digest.mentioned", { name: n.actorName }),
@@ -246,40 +273,71 @@ export function buildDigest(
         sub: [title(n.pageTitle), n.excerpt].filter(Boolean).join(" — "),
         meta: lastEdit(new Date(n.createdAt)),
       })),
-      6,
+      3,
       "/reminders",
     ),
     section(
+      "📅",
       tIn(locale, "digest.events"),
       events.map((e) => ({ text: e.text, url: e.url, sub: e.sub, meta: when(e.date, locale) })),
-      8,
+      5,
       "/",
     ),
+    // The pages worked on: every day the AI's suggestions speak of them; listed whole in the weekly review.
+    ...(opts.weekly
+      ? [
+          section(
+            "✍️",
+            tIn(locale, "digest.working"),
+            activity.recent.map((p) => ({
+              text: title(p.title),
+              url: page(p.id),
+              meta: `${tIn(locale, "digest.days", { count: p.days })} · ${lastEdit(p.last)}`,
+            })),
+            5,
+            "/pages",
+          ),
+        ]
+      : []),
     section(
-      tIn(locale, "digest.working"),
-      activity.recent.map((p) => ({ text: title(p.title), url: page(p.id), meta: `${tIn(locale, "digest.days", { count: p.days })} · ${lastEdit(p.last)}` })),
-      6,
-      "/pages",
-    ),
-    section(
+      "⏸️",
       tIn(locale, "digest.aside"),
       activity.aside.map((p) => ({ text: title(p.title), url: page(p.id), meta: tIn(locale, "digest.asideSince", { n: p.daysAgo }) })),
-      5,
+      2,
       "/pages",
     ),
     section(
+      "✅",
       tIn(locale, "digest.doneYesterday"),
       doneYesterday.map((x) => ({ text: x.text || title(""), url: page(x.pageId), sub: title(x.pageTitle) })),
-      5,
+      3,
       "/tasks",
     ),
     section(
+      "👥",
       tIn(locale, "digest.changes"),
       changed.map((p) => ({ text: title(p.title), url: page(p.id), meta: p.by ?? "" })),
-      8,
+      4,
       "/pages",
     ),
   ];
+  // What the pages worked on say, for the AI to suggest from their content (not only from what was done).
+  const reading = activity.recent.slice(0, READ_PAGES);
+  const contents = reading.length
+    ? new Map(
+        db
+          .select({ id: pages.id, text: pages.contentText })
+          .from(pages)
+          .where(
+            inArray(
+              pages.id,
+              reading.map((p) => p.id),
+            ),
+          )
+          .all()
+          .map((r) => [r.id, (r.text ?? "").replace(/\s+/g, " ").trim().slice(0, READ_CHARS)]),
+      )
+    : new Map<string, string>();
   // One line of figures, then a word: a rest after a long day, the to-dos late for over a week.
   const stats = [
     tasks.length ? tIn(locale, "digest.statTasks", { count: tasks.length }) : "",
@@ -338,6 +396,7 @@ export function buildDigest(
           .map((x) => `"${x.text}" (${x.date!.slice(0, 10)}${x.date!.slice(0, 10) < today ? ", late" : ""})`)
           .join(", ")}.`
       : "",
+    ...reading.filter((p) => contents.get(p.id)).map((p) => `<page title="${title(p.title).replace(/"/g, "'")}">\n${contents.get(p.id)}\n</page>`),
     events.length
       ? `Coming up: ${events
           .slice(0, 20)
@@ -347,7 +406,13 @@ export function buildDigest(
   ]
     .filter(Boolean)
     .join("\n");
-  return { subject: tIn(locale, opts.weekly ? "digest.subjectWeek" : "digest.subject", { day: when(today, locale) }), text, sections, facts };
+  return {
+    subject: tIn(locale, opts.weekly ? "digest.subjectWeek" : "digest.subject", { day: when(today, locale) }),
+    text,
+    sections,
+    facts,
+    pages: activity.recent.map((p) => ({ title: title(p.title), url: page(p.id) })),
+  };
 }
 
 /** Sends each digest once a day, at the hour its person chose, in their time zone. */
@@ -398,12 +463,15 @@ export function createDigests(
     } catch (err) {
       opts.log.warn({ err }, "Couldn't write the note of a daily digest");
     }
+    const { intro, suggestions } = splitNote(note, digest.pages);
     await mailer.send({
       to: u.email,
       subject: digest.subject,
-      // The note opens the e-mail as its first paragraph, in the same voice as the rest.
-      text: [note ?? "", digest.text || (digest.sections.some((s) => s.items.length) ? "" : tIn(locale, "digest.nothing"))].filter(Boolean).join("\n\n"),
-      sections: digest.sections,
+      // The note opens the e-mail as its first paragraph, in the same voice as the rest; its suggestions come first.
+      text: [intro, digest.text || (digest.sections.some((s) => s.items.length) ? "" : tIn(locale, "digest.nothing"))].filter(Boolean).join("\n\n"),
+      sections: suggestions.length
+        ? [{ icon: "💡", title: tIn(locale, "digest.suggestions"), items: suggestions, accent: true }, ...digest.sections]
+        : digest.sections,
       wide: true,
       action: { label: tIn(locale, "mail.openNootion"), url: opts.appUrl },
       footer: tIn(locale, "mail.footer", { url: `${opts.appUrl}/account#email` }),

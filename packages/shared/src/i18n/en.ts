@@ -573,6 +573,7 @@ export const en = {
   "digest.replied": "{name} replied to you",
   "digest.doneYesterday": "Done yesterday",
   "digest.lastWeek": "Done last week",
+  "digest.suggestions": "Suggestions",
   "digest.weekStats": "Last week: to-dos done {done} · pages worked on {pages}",
   "digest.statWaiting": {one: "{count} waiting for you", other: "{count} waiting for you"},
   "digest.statDone": {one: "{count} done yesterday", other: "{count} done yesterday"},

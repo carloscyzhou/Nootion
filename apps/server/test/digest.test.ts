@@ -107,6 +107,25 @@ describe("what the digest tells of the person's work", () => {
     expect(a.recent.map((p) => [p.title, p.days])).toEqual([["Thèse", 3]]);
     expect(a.aside).toEqual([{ id: garden, title: "Jardin", daysAgo: 30 }]);
     expect(a.heavy).toEqual({ minutes: 420, pages: 1 });
+
+    // The note's writer reads what the pages worked on say, to suggest from it.
+    const { buildDigest } = await import("../src/digest.js");
+    const { pages } = await import("../src/db/schema.js");
+    const { eq } = await import("drizzle-orm");
+    app.db.update(pages).set({ contentText: "Chapitre 3 : TODO relire la méthode" }).where(eq(pages.id, thesis)).run();
+    const d = buildDigest(app.db, me, { locale: "en", tz: "UTC", now, appUrl: "https://n.test" })!;
+    expect(d.facts).toContain('<page title="Thèse">\nChapitre 3 : TODO relire la méthode\n</page>');
+    expect(d.pages).toEqual([{ title: "Thèse", url: `https://n.test/page/${thesis}` }]);
+  });
+
+  it("opens with the note's first line and lists its suggestions, linked to their pages", async () => {
+    const { splitNote } = await import("../src/digest.js");
+    const pages = [{ title: "Thèse", url: "https://n.test/page/1" }];
+    expect(splitNote("你在推进论文。\n- [Thèse] 补完第三章的方法部分\n- 【报价】：确认价格\n- a\n- b", pages)).toEqual({
+      intro: "你在推进论文。",
+      suggestions: [{ text: "补完第三章的方法部分", url: "https://n.test/page/1", sub: "Thèse" }, { text: "确认价格", sub: "报价" }, { text: "a" }],
+    });
+    expect(splitNote(null, pages)).toEqual({ intro: "", suggestions: [] });
   });
 });
 

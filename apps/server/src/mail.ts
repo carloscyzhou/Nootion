@@ -49,7 +49,11 @@ export interface MailItem {
   warn?: boolean;
 }
 export interface MailSection {
+  /** An emoji before the title. */
+  icon?: string;
   title: string;
+  /** Drawn tinted, to stand out (suggestions). */
+  accent?: boolean;
   items: MailItem[];
   /** A link after the rows, to the rest. */
   more?: { label: string; url: string };
@@ -65,7 +69,8 @@ export function renderMail(mail: Mail, appUrl: string, logoUrl: string | null = 
     .filter((p) => p.trim())
     .map((p) => `<p style="margin:0 0 14px;line-height:1.55">${escape(p).replace(/\n/g, "<br>")}</p>`)
     .join("");
-  const row = (i: MailItem) => {
+  const row = (i: MailItem, first = false) => {
+    const line = first ? "" : "border-top:1px solid #ececeb;";
     const color = i.warn ? "#d44c47" : "#262626";
     const label = i.url
       ? `<a href="${escape(i.url)}" style="color:${color};text-decoration:none;font-weight:500">${escape(i.text)}</a>`
@@ -75,17 +80,20 @@ export function renderMail(mail: Mail, appUrl: string, logoUrl: string | null = 
     const actions = i.actions?.length
       ? `<div style="margin-top:4px;font-size:13px">${i.actions.map((a) => `<a href="${escape(a.url)}" style="color:#2383e2;text-decoration:none">${escape(a.label)}</a>`).join('<span style="color:#c4c4c4"> · </span>')}</div>`
       : "";
-    return `<tr><td style="padding:8px 0;border-top:1px solid #efefef;line-height:1.4">${label}${sub}${actions}</td><td align="right" valign="top" style="padding:8px 0 8px 16px;border-top:1px solid #efefef;color:${i.warn ? "#d44c47" : "#8a8a8a"};font-size:13px;white-space:nowrap">${meta}</td></tr>`;
+    return `<tr><td style="padding:7px 0;${line}line-height:1.45">${label}${sub}${actions}</td><td align="right" valign="top" style="padding:7px 0 7px 16px;${line}color:${i.warn ? "#d44c47" : "#8a8a8a"};font-size:13px;white-space:nowrap">${meta}</td></tr>`;
   };
+  // Each list in a card of its own, so that the e-mail reads at a glance.
   const sections = (mail.sections ?? [])
     .filter((sec) => sec.items.length)
     .map(
       (sec) =>
-        `<h2 style="margin:22px 0 6px;font-size:13px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:#6b6b6b">${escape(sec.title)}</h2>` +
-        `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;font-size:15px">${sec.items.map(row).join("")}</table>` +
+        `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:separate;margin:0 0 12px;background:${sec.accent ? "#f2f8fe" : "#fafaf9"};border:1px solid ${sec.accent ? "#d3e6fa" : "#ececeb"};border-radius:10px"><tr><td style="padding:12px 16px 6px">` +
+        `<div style="font-size:14px;font-weight:600;color:#262626;margin:0 0 4px">${sec.icon ? `${escape(sec.icon)}&nbsp; ` : ""}${escape(sec.title)}</div>` +
+        `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;font-size:14px">${sec.items.map((i, n) => row(i, n === 0)).join("")}</table>` +
         (sec.more
-          ? `<p style="margin:6px 0 0;font-size:13px"><a href="${escape(sec.more.url)}" style="color:#2383e2;text-decoration:none">${escape(sec.more.label)}</a></p>`
-          : ""),
+          ? `<p style="margin:2px 0 8px;font-size:13px"><a href="${escape(sec.more.url)}" style="color:#2383e2;text-decoration:none">${escape(sec.more.label)}</a></p>`
+          : "") +
+        `</td></tr></table>`,
     )
     .join("");
   const button = mail.action
@@ -103,7 +111,7 @@ export function renderMail(mail: Mail, appUrl: string, logoUrl: string | null = 
     .filter((sec) => sec.items.length)
     .map((sec) =>
       [
-        sec.title,
+        `${sec.icon ? `${sec.icon} ` : ""}${sec.title}`,
         ...sec.items.map((i) => `• ${i.text}${i.meta ? ` — ${i.meta}` : ""}${i.sub ? ` (${i.sub})` : ""}`),
         ...(sec.more ? [`${sec.more.label}: ${sec.more.url}`] : []),
       ].join("\n"),

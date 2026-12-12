@@ -575,6 +575,7 @@ export const fr: Messages = {
   "digest.replied": "{name} vous a répondu",
   "digest.doneYesterday": "Fait hier",
   "digest.lastWeek": "Fait la semaine passée",
+  "digest.suggestions": "Suggestions",
   "digest.weekStats": "La semaine passée : tâches faites {done} · pages travaillées {pages}",
   "digest.statWaiting": {one: "{count} en attente de vous", other: "{count} en attente de vous"},
   "digest.statDone": {one: "{count} faite hier", other: "{count} faites hier"},

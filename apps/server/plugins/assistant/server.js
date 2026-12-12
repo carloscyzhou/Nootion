@@ -486,14 +486,16 @@ export function pageEditOf(answer) {
 
 /** For the note on top of the daily digest e-mail. */
 const DIGEST_SYSTEM =
-  "You write the note at the top of someone's daily e-mail about their notes: two or three short sentences of plain " +
-  "text (no Markdown, no list, no greeting, no sign-off), at most 80 words (120 characters for Chinese or Japanese). The " +
-  "e-mail already lists, under your note, their to-dos, events, the pages they worked on and those left aside, and a " +
-  "word to rest after a long day: never repeat these lists, never name more than two pages, never mention rest or how " +
-  "long they wrote. Instead, say what matters today: name the one or two projects they are on (grouping pages by " +
-  "project where the titles suggest it) and the next step the facts point to (a to-do due soon, an event, a page to " +
-  "finish or drop). When the facts say it is the weekly review, start with one sentence on last week (what got done, " +
-  "which projects moved), then the next step. Say nothing the facts don't support. Write in {language}.";
+  "You write the top of someone's daily e-mail about their notes. The e-mail already lists their to-dos, events, " +
+  "mentions and pages left aside: never repeat these lists. Plain text, no greeting, no sign-off, no bold.\n" +
+  "First line: one or two short sentences, at most 40 words (70 characters for Chinese or Japanese): the one or two " +
+  "projects they are on (grouping pages by project where the titles suggest it) and what matters today. When the facts " +
+  "say it is the weekly review, it is a sentence on last week instead (what got done, which projects moved).\n" +
+  "Then up to 3 suggestions drawn from what the <page> texts say (not only from what was done): a next step the text " +
+  "points to, a section left empty or unfinished, an open question or TODO in the text, a figure or decision to check, " +
+  'someone to follow up with. Each on its own line, as "- [exact page title] suggestion", the suggestion at most 25 ' +
+  "words (40 characters for Chinese or Japanese), concrete, starting with a verb. Fewer suggestions rather than vague " +
+  "ones; none when the texts give nothing to act on. Say nothing the facts don't support. Write in {language}.";
 
 /** Longest piece of a page translated at once (characters of Markdown): the answer of each must fit in MAX_TOKENS. */
 const TRANSLATE_PIECE = 3000;
@@ -1148,7 +1150,7 @@ export function activate(nootion) {
     // The language they chose for the AI in their account, else the interface's.
     const language = chosen || ({ en: "English", fr: "French", de: "German", es: "Spanish", it: "Italian", zh: "Simplified Chinese" }[locale] ?? "English");
     const late = { declined: "", cut: "", broken: () => "" };
-    const upstream = await send(DIGEST_SYSTEM.replace("{language}", language), [{ role: "user", content: facts }], late, model, 400);
+    const upstream = await send(DIGEST_SYSTEM.replace("{language}", language), [{ role: "user", content: facts }], late, model, 600);
     let out = "";
     for await (const chunk of upstream) {
       if (chunk.startsWith(ERROR_MARK)) return null;

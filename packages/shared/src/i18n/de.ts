@@ -580,6 +580,7 @@ export const de: Catalogue = {
   "digest.replied": "{name} hat Ihnen geantwortet",
   "digest.doneYesterday": "Gestern erledigt",
   "digest.lastWeek": "Letzte Woche erledigt",
+  "digest.suggestions": "Vorschläge",
   "digest.weekStats": "Letzte Woche: erledigte Aufgaben {done} · bearbeitete Seiten {pages}",
   "digest.statWaiting": {one: "{count} wartet auf Sie", other: "{count} warten auf Sie"},
   "digest.statDone": {one: "{count} gestern erledigt", other: "{count} gestern erledigt"},

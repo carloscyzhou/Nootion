@@ -562,6 +562,7 @@ export const zh: Catalogue = {
   "digest.replied": "{name} 回复了你",
   "digest.doneYesterday": "昨天完成",
   "digest.lastWeek": "上周完成",
+  "digest.suggestions": "建议",
   "digest.weekStats": "上周：完成待办 {done} 项 · 编辑页面 {pages} 个",
   "digest.statWaiting": {"other":"{count} 项等你处理"},
   "digest.statDone": {"other":"昨天完成 {count} 项"},

@@ -7,6 +7,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Added
 
+- Daily digest: the AI reads the pages you worked on lately and suggests up to three next steps from what they say
+  (a section left empty, a TODO, a figure to check), each linked to its page. The e-mail is shorter, each list in a card of its own.
+- Drop-down lists, check boxes and radio buttons drawn by Nootion rather than by the system; settings that are on or off are switches.
 - Daily digest: "On Mondays, add a look back at last week" (My account › E-mails): the Monday digest opens with
   what was done last week and a line of figures, and the AI note starts with a sentence on the week.
 - AI assistant: voice notes. A 🎤 button in the chat records, the server's speech-to-text service (OpenAI's,
