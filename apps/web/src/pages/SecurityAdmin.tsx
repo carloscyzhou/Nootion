@@ -33,7 +33,7 @@ export function SecurityAdmin() {
     <section data-security-admin>
       <h2 className="mb-3 text-lg font-semibold">{t("admin.security")}</h2>
       <label className="flex items-start gap-2 text-sm">
-        <input type="checkbox" className="mt-0.5" checked={s.webhookPrivateNetworks} onChange={(e) => void save({ webhookPrivateNetworks: e.target.checked })} />
+        <input type="checkbox" role="switch" className="mt-0.5" checked={s.webhookPrivateNetworks} onChange={(e) => void save({ webhookPrivateNetworks: e.target.checked })} />
         <span>
           <span className="block font-medium">{t("admin.webhookPrivate")}</span>
           <span className="block text-neutral-500">{t("admin.webhookPrivateHelp")}</span>

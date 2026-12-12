@@ -46,7 +46,7 @@ export function CoverSearchAdmin() {
       <p className="mb-4 text-sm text-neutral-500">{t("coverAdmin.help")}</p>
       <div className="space-y-3">
         <label className="flex items-start gap-2 text-sm">
-          <input type="checkbox" className="mt-0.5" checked={s.openverse} onChange={(e) => void save({ openverse: e.target.checked })} />
+          <input type="checkbox" role="switch" className="mt-0.5" checked={s.openverse} onChange={(e) => void save({ openverse: e.target.checked })} />
           <span>
             <span className="block font-medium">{t("coverAdmin.openverse")}</span>
             <span className="block text-neutral-500">{t("coverAdmin.openverseHelp")}</span>
@@ -54,7 +54,13 @@ export function CoverSearchAdmin() {
         </label>
         {s.openverse && (
           <label className="ml-6 flex items-start gap-2 text-sm">
-            <input type="checkbox" className="mt-0.5" checked={s.allowNonCommercial} onChange={(e) => void save({ allowNonCommercial: e.target.checked })} />
+            <input
+              type="checkbox"
+              role="switch"
+              className="mt-0.5"
+              checked={s.allowNonCommercial}
+              onChange={(e) => void save({ allowNonCommercial: e.target.checked })}
+            />
             <span>
               <span className="block font-medium">{t("coverAdmin.nonCommercial")}</span>
               <span className="block text-neutral-500">{t("coverAdmin.nonCommercialHelp")}</span>

@@ -240,7 +240,7 @@ function SettingField({
     const checked = (value ?? current) === true;
     return (
       <label className="flex items-start gap-2 text-sm">
-        <input type="checkbox" className="mt-0.5 h-4 w-4 accent-blue-600" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+        <input type="checkbox" role="switch" className="mt-0.5 h-4 w-4 accent-blue-600" checked={checked} onChange={(e) => onChange(e.target.checked)} />
         <span>
           <span className="font-medium">{s.label}</span>
           {help}

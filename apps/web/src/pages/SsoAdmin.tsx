@@ -277,7 +277,7 @@ export function SsoAdmin() {
           )}
           <label className="flex items-start gap-2 pt-6 text-sm">
             <input
-              type="checkbox"
+              type="checkbox" role="switch"
               className="mt-0.5"
               checked={form.passwordLogin}
               onChange={(e) => set({ passwordLogin: e.target.checked })}
@@ -294,7 +294,7 @@ export function SsoAdmin() {
         </div>
         <label className="flex items-start gap-2 text-sm">
           <input
-            type="checkbox"
+            type="checkbox" role="switch"
             className="mt-0.5"
             checked={form.linkByEmail}
             onChange={(e) => set({ linkByEmail: e.target.checked })}

@@ -548,7 +548,9 @@ function LanguageSection({ user }: { user: PublicUser }) {
   async function change(locale: Locale) {
     setError(null);
     try {
-      await api("/auth/me", { method: "PATCH", body: { locale } });
+      const res = await api<{ user: PublicUser }>("/auth/me", { method: "PATCH", body: { locale } });
+      // The AI language's "same as the interface" follows at once, before the reload.
+      qc.setQueryData(["me"], res.user);
       setLocale(locale);
       // Everything on screen (and plugins) is drawn again in the new language.
       window.location.reload();
@@ -633,6 +635,7 @@ function ThemeSection() {
       <label className="mt-5 hidden items-start gap-2 text-sm md:flex">
         <input
           type="checkbox"
+          role="switch"
           className="mt-0.5 h-4 w-4 accent-blue-600"
           checked={tabs.enabled}
           onChange={(e) => setTabsEnabled(e.target.checked)}
@@ -646,6 +649,7 @@ function ThemeSection() {
       <label className="mt-4 flex items-start gap-2 text-sm">
         <input
           type="checkbox"
+          role="switch"
           className="mt-0.5 h-4 w-4 accent-blue-600"
           checked={user?.fullWidthPages ?? true}
           onChange={(e) => void setFullWidth(e.target.checked)}
@@ -700,6 +704,7 @@ function EmailPrefsSection() {
             <label key={kind} className="flex items-center gap-2 text-sm">
               <input
                 type="checkbox"
+                role="switch"
                 className="h-4 w-4 accent-blue-600"
                 checked={prefs.data.prefs[kind]}
                 onChange={(e) => void toggle(kind, e.target.checked)}
@@ -711,6 +716,7 @@ function EmailPrefsSection() {
             <label className="flex items-center gap-2 text-sm">
               <input
                 type="checkbox"
+                role="switch"
                 className="h-4 w-4 accent-blue-600"
                 checked={!!digest}
                 onChange={(e) => void setDigest(e.target.checked ? { hour: 8, minute: 0 } : null)}
@@ -735,11 +741,12 @@ function EmailPrefsSection() {
                 </>
               )}
             </label>
-            <p className="mt-1 ml-6 text-xs text-neutral-500">{t("account.digestHelp")}</p>
+            <p className="mt-1 ml-10 text-xs text-neutral-500">{t("account.digestHelp")}</p>
             {digest && (
-              <label className="mt-2 ml-6 flex items-center gap-2 text-sm">
+              <label className="mt-2 ml-10 flex items-center gap-2 text-sm">
                 <input
                   type="checkbox"
+                  role="switch"
                   className="h-4 w-4 accent-blue-600"
                   checked={!!digest.weekly}
                   onChange={(e) => void setDigest({ hour: digest.hour, minute: digest.minute ?? 0, weekly: e.target.checked })}
@@ -748,7 +755,7 @@ function EmailPrefsSection() {
                 {t("account.digestWeekly")}
               </label>
             )}
-            <div className="mt-2 ml-6 flex flex-wrap items-center gap-2">
+            <div className="mt-2 ml-10 flex flex-wrap items-center gap-2">
               <Button
                 variant="ghost"
                 className="border border-neutral-300 px-2! py-1! dark:border-neutral-700"

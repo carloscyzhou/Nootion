@@ -71,7 +71,13 @@ export function CommentsPanel({
         <h2 className="flex-1 font-semibold">{t("comments.title")}</h2>
         {resolvedCount > 0 && (
           <label className="flex cursor-pointer items-center gap-1.5 text-xs text-neutral-500">
-            <input type="checkbox" className="h-3.5 w-3.5 accent-blue-600" checked={showResolved} onChange={(e) => setShowResolved(e.target.checked)} />
+            <input
+              type="checkbox"
+              role="switch"
+              className="h-3.5 w-3.5 accent-blue-600"
+              checked={showResolved}
+              onChange={(e) => setShowResolved(e.target.checked)}
+            />
             {t("comments.showResolved", { count: resolvedCount })}
           </label>
         )}

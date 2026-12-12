@@ -213,7 +213,13 @@ export function RecurrenceDialog({ page, recurrence, onClose }: { page: PageDeta
               <PagePicker value={rule.parentId} emptyLabel={t("recurrence.noParent")} onChange={(parentId) => set({ parentId })} />,
             )}
         <label className="flex items-center gap-2 text-sm">
-          <input type="checkbox" className="h-4 w-4 accent-blue-600" checked={rule.enabled} onChange={(e) => set({ enabled: e.target.checked })} />
+          <input
+            type="checkbox"
+            role="switch"
+            className="h-4 w-4 accent-blue-600"
+            checked={rule.enabled}
+            onChange={(e) => set({ enabled: e.target.checked })}
+          />
           {t("recurrence.enabled")}
         </label>
         {recurrence?.lastError && (

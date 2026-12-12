@@ -218,7 +218,7 @@ export function ShareDialog({ page, onClose }: { page: PageDetail; onClose: () =
             <Globe size={16} /> {t("share.publicLink")}
           </div>
           <label className="flex items-center gap-2 text-sm">
-            <input type="checkbox" aria-label={t("share.enableLink")} checked={!!link.data} onChange={(e) => (e.target.checked ? setLink.mutate(true) : removeLink.mutate())} />
+            <input type="checkbox" role="switch" aria-label={t("share.enableLink")} checked={!!link.data} onChange={(e) => (e.target.checked ? setLink.mutate(true) : removeLink.mutate())} />
             {link.data ? t("plugins.enabled") : t("plugins.disabled")}
           </label>
         </div>
@@ -240,7 +240,7 @@ export function ShareDialog({ page, onClose }: { page: PageDetail; onClose: () =
               </Button>
             </div>
             <label className="flex items-center gap-2 text-sm text-neutral-600 dark:text-neutral-400">
-              <input type="checkbox" checked={link.data.includeSubpages} onChange={(e) => setLink.mutate(e.target.checked)} />
+              <input type="checkbox" role="switch" checked={link.data.includeSubpages} onChange={(e) => setLink.mutate(e.target.checked)} />
               {t("share.includeSubpages")}
             </label>
             <LinkProtection value={link.data} onChange={protect} />

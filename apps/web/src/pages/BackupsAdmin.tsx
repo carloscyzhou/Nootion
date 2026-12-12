@@ -181,7 +181,13 @@ export function BackupsAdmin() {
           </div>
         )}
         <label className="flex items-center gap-2 text-sm">
-          <input type="checkbox" className="h-4 w-4 accent-blue-600" checked={form.enabled} onChange={(e) => set({ enabled: e.target.checked })} />
+          <input
+            type="checkbox"
+            role="switch"
+            className="h-4 w-4 accent-blue-600"
+            checked={form.enabled}
+            onChange={(e) => set({ enabled: e.target.checked })}
+          />
           {t("backup.enabled")}
         </label>
         {error && <p className="text-sm text-red-600 dark:text-red-400">{error}</p>}

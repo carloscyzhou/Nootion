@@ -42,7 +42,7 @@ export function GuestsAdmin() {
       <p className="mb-3 text-sm text-neutral-500">{t("guest.adminHelp")}</p>
       {settings.data && (
         <label className="mb-4 flex items-start gap-2 text-sm">
-          <input type="checkbox" className="mt-0.5" checked={settings.data.allowGuests} onChange={(e) => void setAllowed(e.target.checked)} data-allow-guests />
+          <input type="checkbox" role="switch" className="mt-0.5" checked={settings.data.allowGuests} onChange={(e) => void setAllowed(e.target.checked)} data-allow-guests />
           <span>
             <span className="block font-medium">{t("guest.allow")}</span>
             <span className="block text-neutral-500">{t("guest.allowHelp")}</span>

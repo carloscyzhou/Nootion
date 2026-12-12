@@ -52,6 +52,7 @@ export function LinkProtection({ value, onChange }: { value: Protection; onChang
       <label className="flex items-center gap-2">
         <input
           type="checkbox"
+          role="switch"
           checked={askPassword}
           disabled={busy}
           onChange={(e) => {

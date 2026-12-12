@@ -12,7 +12,7 @@ export function Button({ variant = "primary", className = "", ...props }: React.
   }[variant];
   return (
     <button
-      className={`inline-flex items-center justify-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition duration-150 outline-none focus-visible:ring-2 focus-visible:ring-neutral-400/60 active:scale-[.98] disabled:cursor-not-allowed disabled:active:scale-100 disabled:opacity-50 ${styles} ${className}`}
+      className={`inline-flex shrink-0 items-center justify-center gap-2 rounded-md px-3 py-2 text-sm font-medium whitespace-nowrap transition duration-150 outline-none focus-visible:ring-2 focus-visible:ring-neutral-400/60 active:scale-[.98] disabled:cursor-not-allowed disabled:active:scale-100 disabled:opacity-50 ${styles} ${className}`}
       {...props}
     />
   );
