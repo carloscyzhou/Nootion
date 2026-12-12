@@ -4,6 +4,7 @@ import { AlertTriangle, ExternalLink, RefreshCw } from "lucide-react";
 import { intlLocale, t, type SourceUpdate, type UpdateStatus } from "@nootion/shared";
 import { api } from "../lib/api";
 import { Button } from "./ui";
+import { ask } from "../lib/confirm";
 
 const key = ["admin", "update"];
 
@@ -186,7 +187,7 @@ export function SourceUpdateCard() {
   };
 
   const run = async () => {
-    if (!confirm(t("update.sourceConfirm", { branch: s.branch }))) return;
+    if (!(await ask(t("update.sourceConfirm", { branch: s.branch })))) return;
     setBusy(true);
     try {
       qc.setQueryData(sourceKey, await api<{ source: SourceUpdate | null }>("/admin/update/source/run", { method: "POST", body: {} }));

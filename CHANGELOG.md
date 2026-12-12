@@ -142,6 +142,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Fixed
 
+- Questions before deleting (an API token, a property, a view…) are asked in the app's own dialog: the desktop app's
+  window didn't show the browser's one, so nothing happened.
+- Forms of one field (name, e-mail, two-step verification, deleting) have their button on the field's line; the actions
+  of the users table line up with their column.
 - To-do boxes line up with the middle of their first line of text, whatever its size.
 - AI assistant: "{color=…}" written by the model in a list item or mid-line was left in the page as text; bold code
   from the model ("**`x`**") broke the edit ("Invalid collection of marks").

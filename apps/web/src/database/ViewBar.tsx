@@ -50,6 +50,7 @@ import { orderedColumns } from "./DatabaseTable";
 import { boardGroupProp } from "./BoardView";
 import type { useDatabaseActions } from "./hooks";
 import { api } from "../lib/api";
+import { ask } from "../lib/confirm";
 
 type Actions = ReturnType<typeof useDatabaseActions>;
 
@@ -396,8 +397,8 @@ function ViewMenu({
       {canDelete && (
         <button
           className={`${menuItem} text-red-600`}
-          onClick={() => {
-            if (!confirm(t("view.confirmDelete", { name: view.name }))) return;
+          onClick={async () => {
+            if (!(await ask(t("view.confirmDelete", { name: view.name })))) return;
             actions.deleteView.mutate(view.id);
             onClose();
           }}
@@ -507,8 +508,8 @@ function importCsv(databaseId: string): Promise<boolean> {
 function StructureOptions({ data, actions }: { data: DatabaseData; actions: Actions }) {
   const sub = subItemProps(data.properties);
   const deps = dependencyProps(data.properties);
-  const toggle = (kind: "subItems" | "dependencies", on: boolean, pair: [DatabaseProperty, DatabaseProperty] | null) => {
-    if (!on && pair && !confirm(t(kind === "subItems" ? "subItems.confirmOff" : "dependencies.confirmOff", { a: pair[0].name, b: pair[1].name }))) return;
+  const toggle = async (kind: "subItems" | "dependencies", on: boolean, pair: [DatabaseProperty, DatabaseProperty] | null) => {
+    if (!on && pair && !(await ask(t(kind === "subItems" ? "subItems.confirmOff" : "dependencies.confirmOff", { a: pair[0].name, b: pair[1].name })))) return;
     actions.setStructure.mutate({ [kind]: on });
   };
   const row = (on: boolean, icon: ReactNode, title: string, help: string, onChange: (on: boolean) => void, attr: string) => (

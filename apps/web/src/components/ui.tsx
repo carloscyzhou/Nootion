@@ -18,14 +18,25 @@ export function Button({ variant = "primary", className = "", ...props }: React.
   );
 }
 
-export function Field({ label, ...props }: InputHTMLAttributes<HTMLInputElement> & { label: string }) {
+/** A labelled input; `action` (a button…) goes on its right, as tall as the input: a form of one field reads on one line. */
+export function Field({ label, action, ...props }: InputHTMLAttributes<HTMLInputElement> & { label: string; action?: ReactNode }) {
+  const input = (
+    <input
+      className="w-full rounded-md border border-neutral-300 bg-white px-3 py-2 text-sm outline-none focus:border-neutral-500 focus:ring-2 focus:ring-neutral-200 dark:border-neutral-700 dark:bg-neutral-800 dark:focus:ring-neutral-700"
+      {...props}
+    />
+  );
   return (
     <label className="block">
       <span className="mb-1 block text-sm font-medium text-neutral-700 dark:text-neutral-300">{label}</span>
-      <input
-        className="w-full rounded-md border border-neutral-300 bg-white px-3 py-2 text-sm outline-none focus:border-neutral-500 focus:ring-2 focus:ring-neutral-200 dark:border-neutral-700 dark:bg-neutral-800 dark:focus:ring-neutral-700"
-        {...props}
-      />
+      {action ? (
+        <div className="flex flex-wrap items-stretch gap-2">
+          <div className="min-w-48 flex-1">{input}</div>
+          {action}
+        </div>
+      ) : (
+        input
+      )}
     </label>
   );
 }

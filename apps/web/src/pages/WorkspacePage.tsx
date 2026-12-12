@@ -10,6 +10,7 @@ import { useSession } from "../lib/session";
 import { workspaceRoleLabel } from "../lib/labels";
 import { Button, ErrorText, Field, Select } from "../components/ui";
 import { t } from "@nootion/shared";
+import { ask } from "../lib/confirm";
 
 export function WorkspacePage() {
   const { id = "" } = useParams();
@@ -220,13 +221,13 @@ export function WorkspacePage() {
       </section>
 
       <section className="space-y-2 border-t border-neutral-200 pt-6 dark:border-neutral-800">
-        <Button variant="danger" onClick={() => confirm(t("workspace.confirmLeave")) && removeMember.mutate(me!.id)}>
+        <Button variant="danger" onClick={() => void ask(t("workspace.confirmLeave")).then((ok) => ok && removeMember.mutate(me!.id))}>
           {t("workspace.leave")}
         </Button>
         {isOwner && (
           <Button
             variant="danger"
-            onClick={() => confirm(t("workspace.confirmDelete", { name: ws.name })) && remove.mutate()}
+            onClick={() => void ask(t("workspace.confirmDelete", { name: ws.name })).then((ok) => ok && remove.mutate())}
           >
             {t("workspace.delete")}
           </Button>

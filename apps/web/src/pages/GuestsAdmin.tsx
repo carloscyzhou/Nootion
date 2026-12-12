@@ -6,6 +6,7 @@ import { api } from "../lib/api";
 import { pageRoleLabel } from "../lib/labels";
 import { pageTitle } from "../lib/tree";
 import { Button, ErrorText } from "../components/ui";
+import { ask } from "../lib/confirm";
 
 const settingsKey = ["admin", "settings"];
 
@@ -84,7 +85,7 @@ export function GuestsAdmin() {
                 <Button
                   variant="ghost"
                   onClick={() => {
-                    if (confirm(t("guest.makeMemberConfirm", { name: g.name }))) update.mutate({ id: g.id, patch: { role: "member" } });
+                    void ask(t("guest.makeMemberConfirm", { name: g.name })).then((ok) => ok && update.mutate({ id: g.id, patch: { role: "member" } }));
                   }}
                   data-make-member
                 >

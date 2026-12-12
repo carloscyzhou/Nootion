@@ -6,6 +6,7 @@ import { api } from "../lib/api";
 import { dbKey } from "./hooks";
 import { Popover } from "./Popover";
 import { pageIcon } from "../lib/icons";
+import { ask } from "../lib/confirm";
 
 const item = "flex min-w-0 flex-1 items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-neutral-100 dark:hover:bg-neutral-800";
 const icon = "rounded p-1 text-neutral-400 hover:bg-neutral-100 hover:text-neutral-700 dark:hover:bg-neutral-800 dark:hover:text-neutral-200";
@@ -35,7 +36,7 @@ export function TemplatesMenu({ data, anchor, onClose }: { data: DatabaseData; a
     await refresh();
   };
   const remove = async (tpl: RowTemplate) => {
-    if (!confirm(t("template.confirmDelete", { name: templateName(tpl) }))) return;
+    if (!(await ask(t("template.confirmDelete", { name: templateName(tpl) })))) return;
     await api(`/databases/${data.id}/rows/delete`, { method: "POST", body: { ids: [tpl.id] } });
     await Promise.all([refresh(), qc.invalidateQueries({ queryKey: ["trash"] })]);
   };

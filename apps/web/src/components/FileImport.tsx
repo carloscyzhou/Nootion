@@ -8,6 +8,7 @@ import { workspaceName } from "../lib/labels";
 import { pageTitle } from "../lib/tree";
 import { formatSize } from "../editor/nodes";
 import { Button, ErrorText, Modal, Select } from "./ui";
+import { ask } from "../lib/confirm";
 
 const COUNTS = ["pages", "databases", "rows", "files", "links"] as const;
 
@@ -177,7 +178,9 @@ export function FileImport({ workspaceId: fixedSpace, parentId, parentTitle }: {
       </div>
       <ErrorText error={start.error ?? undo.error ?? status.error} />
 
-      {job && !start.isPending && <JobView job={job} onUndo={() => confirm(t("fileImport.confirmUndo")) && undo.mutate(job.id)} undoing={undo.isPending} />}
+      {job && !start.isPending && (
+        <JobView job={job} onUndo={() => void ask(t("fileImport.confirmUndo")).then((ok) => ok && undo.mutate(job.id))} undoing={undo.isPending} />
+      )}
     </div>
   );
 }

@@ -33,6 +33,7 @@ import { ConnectedServices, useConnectedServices } from "../components/Connected
 import { clearOfflineData } from "../lib/offline";
 import { useRefreshPages, useWorkspaces } from "../lib/queries";
 import { workspaceName } from "../lib/labels";
+import { ask } from "../lib/confirm";
 
 export function AccountPage() {
   const { user } = useSession();
@@ -113,7 +114,7 @@ function useSetMe() {
 }
 
 function Saved({ show }: { show: boolean }) {
-  return show ? <span className="text-sm text-green-600 dark:text-green-400">{t("common.saved")}</span> : null;
+  return show ? <span className="self-center text-sm text-green-600 dark:text-green-400">{t("common.saved")}</span> : null;
 }
 
 function ProfileSection({ user }: { user: PublicUser }) {
@@ -183,14 +184,16 @@ function ProfileSection({ user }: { user: PublicUser }) {
           }}
           required
           maxLength={100}
+          action={
+            <>
+              <Button type="submit" disabled={!name.trim() || name.trim() === user.name}>
+                {t("common.save")}
+              </Button>
+              <Saved show={saved} />
+            </>
+          }
         />
         <ErrorText error={error} />
-        <div className="flex items-center gap-3">
-          <Button type="submit" disabled={!name.trim() || name.trim() === user.name}>
-            {t("common.save")}
-          </Button>
-          <Saved show={saved} />
-        </div>
       </form>
     </Section>
   );
@@ -215,6 +218,16 @@ function EmailSection({ user }: { user: PublicUser }) {
     }
   }
 
+  const changed = email.trim().toLowerCase() !== user.email;
+  // On the line of the last field shown: the address, then the password once the address changed.
+  const submit = (
+    <>
+      <Button type="submit" disabled={!changed}>
+        {t("account.changeEmail")}
+      </Button>
+      <Saved show={saved} />
+    </>
+  );
   return (
     <Section title={t("auth.email")}>
       <form onSubmit={save} className="space-y-3">
@@ -225,8 +238,9 @@ function EmailSection({ user }: { user: PublicUser }) {
           onChange={(e) => (setEmail(e.target.value), setSaved(false))}
           required
           autoComplete="email"
+          action={changed ? undefined : submit}
         />
-        {email.trim().toLowerCase() !== user.email && (
+        {changed && (
           <Field
             label={t("account.currentPassword")}
             type="password"
@@ -234,15 +248,10 @@ function EmailSection({ user }: { user: PublicUser }) {
             onChange={(e) => setCurrentPassword(e.target.value)}
             required
             autoComplete="current-password"
+            action={submit}
           />
         )}
         <ErrorText error={error} />
-        <div className="flex items-center gap-3">
-          <Button type="submit" disabled={email.trim().toLowerCase() === user.email}>
-            {t("account.changeEmail")}
-          </Button>
-          <Saved show={saved} />
-        </div>
       </form>
     </Section>
   );
@@ -357,7 +366,7 @@ function TwoFactorSection() {
   };
   const newCodes = () =>
     void run(async () => {
-      if (!confirm(t("twoFactor.newRecoveryHelp"))) return;
+      if (!(await ask(t("twoFactor.newRecoveryHelp")))) return;
       const res = await api<{ recoveryCodes: string[] }>("/auth/2fa/recovery-codes", { method: "POST", body: { password } });
       setPassword("");
       setCodes(res.recoveryCodes);
@@ -372,8 +381,9 @@ function TwoFactorSection() {
     });
 
   if (!status.data) return null;
-  const passwordField = (
+  const passwordField = (action: ReactNode) => (
     <Field
+      action={action}
       label={t("account.currentPassword")}
       type="password"
       value={password}
@@ -458,11 +468,12 @@ function TwoFactorSection() {
       <form className="space-y-3" onSubmit={start}>
         <p className="text-sm text-neutral-600 dark:text-neutral-400">{t("twoFactor.intro")}</p>
         <p className="text-sm">{t("twoFactor.off")}</p>
-        {passwordField}
+        {passwordField(
+          <Button type="submit" disabled={busy || !password}>
+            {t("twoFactor.enable")}
+          </Button>,
+        )}
         <ErrorText error={error} />
-        <Button type="submit" disabled={busy || !password}>
-          {t("twoFactor.enable")}
-        </Button>
       </form>
     );
   } else {
@@ -470,16 +481,17 @@ function TwoFactorSection() {
       <form className="space-y-3" onSubmit={(e) => e.preventDefault()}>
         <p className="text-sm text-green-700 dark:text-green-400">{t("twoFactor.on")}</p>
         <p className="text-sm text-neutral-600 dark:text-neutral-400">{t("twoFactor.recoveryLeft", { count: status.data.recoveryCodesLeft })}</p>
-        {passwordField}
+        {passwordField(
+          <>
+            <Button type="button" variant="ghost" className="border border-neutral-300 dark:border-neutral-700" disabled={busy || !password} onClick={newCodes}>
+              {t("twoFactor.newRecovery")}
+            </Button>
+            <Button type="button" variant="danger" disabled={busy || !password} onClick={disable} title={t("twoFactor.disableHelp")}>
+              {t("twoFactor.disable")}
+            </Button>
+          </>,
+        )}
         <ErrorText error={error} />
-        <div className="flex flex-wrap gap-2">
-          <Button type="button" variant="ghost" disabled={busy || !password} onClick={newCodes}>
-            {t("twoFactor.newRecovery")}
-          </Button>
-          <Button type="button" variant="danger" disabled={busy || !password} onClick={disable} title={t("twoFactor.disableHelp")}>
-            {t("twoFactor.disable")}
-          </Button>
-        </div>
       </form>
     );
   }
@@ -859,7 +871,7 @@ function DeleteSection() {
 
   async function deleteAccount(e: FormEvent) {
     e.preventDefault();
-    if (!password || !confirm(t("account.confirmDeleteAccount"))) return;
+    if (!password || !(await ask(t("account.confirmDeleteAccount")))) return;
     setBusy(true);
     setDeleteError(null);
     try {
@@ -900,19 +912,19 @@ function DeleteSection() {
               <span className="mb-1 block">
                 <Rich text={t("account.emptySpaceConfirm", { name })} />
               </span>
-              <input
-                value={typed}
-                onChange={(e) => setTyped(e.target.value)}
-                autoComplete="off"
-                className="w-full rounded-md border border-neutral-300 bg-transparent px-3 py-2 text-sm dark:border-neutral-700"
-              />
+              <div className="flex flex-wrap items-stretch gap-2">
+                <input
+                  value={typed}
+                  onChange={(e) => setTyped(e.target.value)}
+                  autoComplete="off"
+                  className="min-w-48 flex-1 rounded-md border border-neutral-300 bg-transparent px-3 py-2 text-sm dark:border-neutral-700"
+                />
+                <Button type="submit" variant="danger" className="border border-red-300 dark:border-red-900" disabled={busy || typed.trim() !== name}>
+                  {t("account.emptySpaceButton")}
+                </Button>
+              </div>
             </label>
-            <div className="flex items-center gap-3">
-              <Button type="submit" variant="danger" disabled={busy || typed.trim() !== name}>
-                {t("account.emptySpaceButton")}
-              </Button>
-              {emptied !== null && <span className="text-sm text-green-600 dark:text-green-400">{t("account.emptied", { count: emptied })}</span>}
-            </div>
+            {emptied !== null && <p className="text-sm text-green-600 dark:text-green-400">{t("account.emptied", { count: emptied })}</p>}
             <ErrorText error={emptyError} />
           </form>
         )}
@@ -926,10 +938,12 @@ function DeleteSection() {
             autoComplete="current-password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
+            action={
+              <Button type="submit" variant="danger" className="border border-red-300 dark:border-red-900" disabled={busy || !password}>
+                {t("account.deleteAccountButton")}
+              </Button>
+            }
           />
-          <Button type="submit" variant="danger" disabled={busy || !password}>
-            {t("account.deleteAccountButton")}
-          </Button>
           <ErrorText error={deleteError} />
         </form>
       </div>

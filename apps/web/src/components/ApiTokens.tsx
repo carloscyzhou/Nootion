@@ -8,6 +8,7 @@ import { useWorkspaces } from "../lib/queries";
 import { workspaceName } from "../lib/labels";
 import { Button, ErrorText, Field, Select } from "./ui";
 import { copyText } from "../lib/browser";
+import { ask } from "../lib/confirm";
 
 const DOCS_URL = "https://github.com/btronquo/Nootion/blob/main/docs/API.md";
 const MCP_DOCS_URL = "https://github.com/btronquo/Nootion/blob/main/docs/MCP.md";
@@ -25,7 +26,7 @@ export function ApiTokens() {
   const names = new Map((workspaces.data ?? []).map((w) => [w.id, workspaceName(w)]));
 
   async function revoke(token: ApiToken) {
-    if (!confirm(t("tokens.confirmRevoke", { name: token.name }))) return;
+    if (!(await ask(t("tokens.confirmRevoke", { name: token.name })))) return;
     await api(`/tokens/${token.id}`, { method: "DELETE" });
     await qc.invalidateQueries({ queryKey: ["api-tokens"] });
   }

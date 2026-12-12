@@ -10,6 +10,7 @@ import { pageTitle } from "../lib/tree";
 import { baseExtensions } from "../editor/extensions";
 import { usePlugins } from "../plugins/registry";
 import { formatMentionDate } from "../lib/reminders";
+import { ask } from "../lib/confirm";
 
 interface Node {
   type: string;
@@ -104,7 +105,7 @@ export function HistoryDialog({ page, onClose }: { page: PageDetail; onClose: ()
   });
 
   async function restore() {
-    if (!current || !confirm(t("history.confirmRestore", { date: when(current.createdAt) }))) return;
+    if (!current || !(await ask(t("history.confirmRestore", { date: when(current.createdAt) })))) return;
     setRestoring(true);
     try {
       await api(`/pages/${page.id}/history/${current.id}/restore`, { method: "POST" });

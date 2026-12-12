@@ -36,6 +36,7 @@ import { AuditLogAdmin } from "./AuditLogAdmin";
 import { InviteAdmin } from "./InviteAdmin";
 import { SetupAssistantCard } from "./SetupAssistant";
 import { SourceUpdateCard, UpdateBanner, VersionLine } from "../components/UpdateNotice";
+import { ask } from "../lib/confirm";
 
 /** The page's sections, in order: the menu on the left and the cards share these ids. */
 const SECTIONS: { id: string; icon: LucideIcon; label: () => string }[] = [
@@ -304,6 +305,7 @@ export function AdminPage() {
                           ) : (
                             <Button
                               variant={u.disabled ? "ghost" : "danger"}
+                              className="-mx-2 px-2! py-1!"
                               onClick={() =>
                                 updateUser.mutate({
                                   id: u.id,
@@ -319,10 +321,10 @@ export function AdminPage() {
                           {u.twoFactor && u.id !== me?.id && (
                             <Button
                               variant="ghost"
-                              className="ml-2"
-                              onClick={() => {
+                              className="ml-3 px-2! py-1!"
+                              onClick={async () => {
                                 if (
-                                  confirm(
+                                  await ask(
                                     t("twoFactor.adminResetConfirm", {
                                       name: u.name,
                                     }),
