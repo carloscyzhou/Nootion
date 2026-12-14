@@ -6,6 +6,7 @@ import { api, ApiError } from "../lib/api";
 import type { SelectionPanel } from "../editor/selectionPanel";
 import type { JSONContent } from "@tiptap/core";
 import { Button, Modal } from "../components/ui";
+import { ask } from "../lib/confirm";
 import { RichText } from "./RichText";
 import type { UploadedFile } from "../editor/upload";
 
@@ -171,6 +172,8 @@ export interface ClientPluginApi {
   registerPropertyType: (typeId: string, spec: { Cell: React.ComponentType<PluginPropertyCellProps> }) => void;
   /** Language of the interface ("en", "fr"…). The page reloads when it changes. */
   locale: Locale;
+  /** Asks in Nootion's own dialog (the browser's confirm() isn't shown in the desktop app): true once confirmed. */
+  ask: (message: string) => Promise<boolean>;
   /** The language the person chose for the AI in their account (a BCP 47 tag such as "zh-Hans"), or null. */
   aiLanguage: () => string | null;
   /** Adds a place to pick files from. */
@@ -264,6 +267,7 @@ async function loadClient(p: ClientPluginInfo) {
     id: p.id,
     React,
     locale: currentLocale(),
+    ask,
     aiLanguage: () => aiLanguage,
     api: (path, init) => api(`/plugins/${p.id}${path}`, init),
     fetch: (path, init) => pluginFetch(p.id, path, init),

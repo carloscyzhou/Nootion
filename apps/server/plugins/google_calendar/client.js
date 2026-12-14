@@ -243,13 +243,13 @@ export function activate(nootion) {
     }
 
     async function forgetClient() {
-      if (!confirm(T.confirmChangeClient)) return;
+      if (!(await (nootion.ask ? nootion.ask(T.confirmChangeClient) : Promise.resolve(confirm(T.confirmChangeClient))))) return;
       await nootion.api("/own-client", { method: "DELETE" }).catch(() => null);
       loadStatus();
     }
 
     async function disconnect() {
-      if (!confirm(T.confirmDisconnect)) return;
+      if (!(await (nootion.ask ? nootion.ask(T.confirmDisconnect) : Promise.resolve(confirm(T.confirmDisconnect))))) return;
       await nootion.api("/account", { method: "DELETE" }).catch(() => null);
       loadStatus();
     }
@@ -404,11 +404,14 @@ export function activate(nootion) {
                 variant: "ghost",
                 disabled: busy,
                 onClick: () =>
-                  confirm(T.confirmStop) &&
-                  act(async () => {
-                    await nootion.api(`/syncs/${syncId}`, { method: "DELETE" });
-                    onGone();
-                  }),
+                  void (nootion.ask ? nootion.ask(T.confirmStop) : Promise.resolve(confirm(T.confirmStop))).then(
+                    (ok) =>
+                      ok &&
+                      act(async () => {
+                        await nootion.api(`/syncs/${syncId}`, { method: "DELETE" });
+                        onGone();
+                      }),
+                  ),
               },
               T.stop,
             ),

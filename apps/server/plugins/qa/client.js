@@ -744,7 +744,7 @@ export function activate(nootion) {
         h(
           "div",
           { className: "qa-row nootion-hover-only" },
-          h("button", { type: "button", className: "qa-link", onClick: () => window.confirm(T.confirmAnother) && onAnother() }, T.another),
+          h("button", { type: "button", className: "qa-link", onClick: () => void (nootion.ask ? nootion.ask(T.confirmAnother) : Promise.resolve(window.confirm(T.confirmAnother))).then((ok) => ok && onAnother()) }, T.another),
         ),
       openResult &&
         h(ResultPopover, {

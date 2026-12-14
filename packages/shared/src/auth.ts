@@ -122,6 +122,10 @@ export const updateMeInput = z
       .nullable()
       .optional(),
     fullWidthPages: z.boolean().optional(),
+    dailyNotes: z.boolean().optional(),
+    localGraph: z.boolean().optional(),
+    blockRestore: z.boolean().optional(),
+    pdfPreview: z.boolean().optional(),
   })
   .strict();
 export type UpdateMeInput = z.infer<typeof updateMeInput>;
@@ -145,6 +149,14 @@ export interface PublicUser {
   twoFactor: boolean;
   /** Pages they make are full width. */
   fullWidthPages: boolean;
+  /** "Today's note" is shown (sidebar, palette, Ctrl+Alt+J): off until the person turns it on. */
+  dailyNotes: boolean;
+  /** "Local graph" is offered in the page menus and the palette: on until the person turns it off. */
+  localGraph: boolean;
+  /** "Restore this block" is offered on the changes shown in a page's history: on until the person turns it off. */
+  blockRestore: boolean;
+  /** Attached PDFs show their pages inside the page, with highlights: on until the person turns it off. */
+  pdfPreview: boolean;
   createdAt: string;
 }
 
