@@ -1,7 +1,22 @@
 import { useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router-dom";
-import { AppWindow, Copy, CornerUpRight, Database, ExternalLink, FileText, FileUp, Link2, Pencil, Star, Trash2, Waypoints } from "lucide-react";
+import {
+  AppWindow,
+  Copy,
+  CornerUpRight,
+  Database,
+  ExternalLink,
+  FileText,
+  FileUp,
+  Folder,
+  FolderPlus,
+  Link2,
+  Pencil,
+  Star,
+  Trash2,
+  Waypoints,
+} from "lucide-react";
 import { localGraphPath, useLocalGraph } from "../lib/localGraph";
 import { useTabs } from "../lib/tabs";
 import { openInTab } from "./TabBar";
@@ -17,6 +32,8 @@ import { Modal, Select } from "./ui";
 import { canOrganise, moveToSpace, SpaceMoveConfirm } from "./SpaceMove";
 import { pageIcon } from "../lib/icons";
 import { tell } from "../lib/confirm";
+import { renameWhenShown } from "./PageTree";
+import { moveBack, offerUndo, placeOf, restore, trashAgain } from "../lib/undo";
 
 /** Where a menu opens: under a button, or where the mouse was right-clicked. */
 export type MenuAnchor = HTMLElement | { x: number; y: number };
@@ -51,6 +68,7 @@ export function PageMenu({
   editable,
   onClose,
   onRename,
+  onOpenChildren,
 }: {
   page: PageSummary;
   /** Pages of the page's space, to choose where to move it. */
@@ -59,6 +77,8 @@ export function PageMenu({
   editable: boolean;
   onClose: () => void;
   onRename: () => void;
+  /** Opens the page's row in the tree, to show what was just put inside it. */
+  onOpenChildren?: () => void;
 }) {
   const navigate = useNavigate();
   const refresh = useRefreshPages();
@@ -75,10 +95,23 @@ export function PageMenu({
     void Promise.resolve(action()).catch((e: Error) => tell(e.message));
   };
 
+  /** A folder inside this page (or folder), named at once in the tree. */
+  async function addFolder() {
+    const res = await api<{ page: PageSummary }>("/pages", {
+      method: "POST",
+      body: { workspaceId: page.workspaceId, parentId: page.id, title: t("tree.newFolder"), folder: true },
+    });
+    renameWhenShown(res.page.id);
+    onOpenChildren?.();
+    await refresh();
+    offerUndo(t("undo.created", { title: res.page.title }), trashAgain(res.page.id));
+  }
+
   async function trash() {
     await api(`/pages/${page.id}`, { method: "DELETE" });
     await refresh();
     if (location.pathname.startsWith(`/page/${page.id}`)) navigate("/");
+    offerUndo(t("undo.trashed", { title: pageTitle(page.title) }), restore(page.id));
   }
 
   // Out of the sidebar, whose drawer would hold a fixed dialog inside it.
@@ -111,6 +144,11 @@ export function PageMenu({
             <Item icon={<CornerUpRight size={15} />} onClick={() => setMoving(true)}>
               {t("page.moveTo")}
             </Item>
+            {page.kind === "page" && (
+              <Item icon={<FolderPlus size={15} />} onClick={run(addFolder)}>
+                {t("tree.newFolder")}
+              </Item>
+            )}
             {page.kind === "page" && (
               <Item icon={<FileUp size={15} />} onClick={() => setImporting(true)}>
                 {t("fileImport.menu")}
@@ -171,9 +209,11 @@ export function MoveDialog({ page, all, onClose }: { page: PageSummary; all: Pag
   async function move(parentId: string | null) {
     if (crossing) return setConfirming({ parentId });
     try {
+      const place = placeOf(page, all);
       await api(`/pages/${page.id}/move`, { method: "POST", body: { parentId } });
       await refresh();
       onClose();
+      offerUndo(t("undo.moved", { title: pageTitle(page.title) }), moveBack(page.id, place));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -228,7 +268,9 @@ export function MoveDialog({ page, all, onClose }: { page: PageSummary; all: Pag
           <button key={p.id} type="button" className={row} onClick={() => void move(p.id)}>
             <span className="w-4 shrink-0 text-center">
               {pageIcon(p.icon) ??
-                (p.kind === "database" ? (
+                (p.folder ? (
+                  <Folder size={14} className="inline text-neutral-400" />
+                ) : p.kind === "database" ? (
                   <Database size={14} className="inline text-neutral-400" />
                 ) : (
                   <FileText size={14} className="inline text-neutral-400" />

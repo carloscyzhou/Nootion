@@ -180,7 +180,11 @@ const EDIT_RULES =
   "orange, yellow, green, blue, purple, pink or red, or one of them followed by -bg for a background. These tags are " +
   "allowed in the page, unlike other HTML. Keep the page's language and all that they didn't ask to change. Saying " +
   "that you changed the page doesn't change it: each time they ask for a change, even late in the conversation, write " +
-  "the whole <page-edit> block, starting from the page as <page> shows it now.";
+  "the whole <page-edit> block, starting from the page as <page> shows it now. When they ask for new pages (to split " +
+  "this page in several, to move a part elsewhere, for a separate plan, schedule or list…), add one block per new page: " +
+  '<new-page title="Its title"> then its content in the same Markdown, then </new-page>, each tag on its own line; ' +
+  "each becomes a subpage of this page. To split or move content, also write the <page-edit> block with what stays here. " +
+  "Never write <new-page> unless they ask for a new page or to split or move content.";
 
 const CHAT_SYSTEM =
   "You help someone with the page of their notes they are reading. Their last message gives the page they have open now " +
@@ -989,6 +993,38 @@ export function activate(nootion) {
       content: { type: "doc", content },
     });
     return { id: made.page.id };
+  });
+
+  // New pages written in the chat (an answer's <new-page> blocks): made as the user, under the page asked from.
+  nootion.route("POST", "/new-pages", async ({ user, body }) => {
+    if (!allowed(user)) throw fail(403, "forbidden", "guests");
+    const b = body && typeof body === "object" ? body : {};
+    const pageId = typeof b.pageId === "string" ? b.pageId : "";
+    const list = (Array.isArray(b.pages) ? b.pages : []).filter((p) => p && typeof p.text === "string").slice(0, 10);
+    if (!pageId || !list.length) throw fail(400, "empty", "empty");
+    // As the user: their right to add a page there is checked.
+    const { page } = await nootion.request(user.id, "GET", `/pages/${encodeURIComponent(pageId)}`);
+    const made = [];
+    for (const p of list) {
+      const title = typeof p.title === "string" ? p.title.trim().slice(0, 300) : "";
+      const { page: created } = await nootion.request(user.id, "POST", "/pages", {
+        workspaceId: page.workspaceId,
+        parentId: pageId,
+        title,
+        content: { type: "doc", content: nootion.markdown(p.text.slice(0, 200_000)) },
+        linkInParent: true,
+      });
+      made.push({ id: created.id, title });
+    }
+    return { pages: made };
+  });
+
+  // Those new pages taken back: to the trash, from where they can still be restored.
+  nootion.route("POST", "/new-pages/undo", async ({ user, body }) => {
+    if (!allowed(user)) throw fail(403, "forbidden", "guests");
+    const ids = (Array.isArray(body?.ids) ? body.ids : []).filter((id) => typeof id === "string" && id).slice(0, 10);
+    for (const id of ids) await nootion.request(user.id, "DELETE", `/pages/${encodeURIComponent(id)}`);
+    return { ok: true };
   });
 
   // A page rewritten in the chat (an answer's <page-edit>), as editor blocks: the content the page had when it was

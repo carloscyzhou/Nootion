@@ -14,6 +14,7 @@ import {
   AlignLeft,
   AlignRight,
   Captions,
+  Copy,
   Crop as CropIcon,
   Download,
   Maximize2,
@@ -26,7 +27,8 @@ import {
 import { t } from "@nootion/shared";
 import { Popover } from "../database/Popover";
 import { useIsTouch } from "../lib/mobile";
-import { openImageViewer } from "./imageViewer";
+import { copyImage, openImageViewer } from "./imageViewer";
+import { tell } from "../lib/confirm";
 import { ImageCropDialog } from "./ImageCropDialog";
 import { cropStyles, parseAlign, parseCrop, parseWidth, resizedWidth, roundCrop, widthAfterCrop, type Crop, type ImageAlign } from "./imageGeometry";
 
@@ -339,6 +341,14 @@ export function ImageBlockView({ node, editor, updateAttributes, deleteNode, get
           >
             <Download size={16} /> {t("image.download")}
           </a>
+          <MenuItem
+            icon={<Copy size={16} />}
+            label={t("image.copy")}
+            onClick={() => {
+              setMenu(null);
+              copyImage(src).catch(() => tell(t("image.copyFailed")));
+            }}
+          />
           {editable && (width !== null || crop) && (
             <MenuItem
               icon={<RotateCcw size={16} />}

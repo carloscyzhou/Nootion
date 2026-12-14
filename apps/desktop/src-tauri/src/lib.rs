@@ -12,6 +12,7 @@ mod probe;
 mod profiles;
 mod tray;
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use tauri::webview::{NewWindowResponse, PageLoadEvent};
@@ -159,11 +160,9 @@ fn create_main_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         // so the page's HTML5 drag and drop never starts: blocks, sidebar pages, board cards... could not be moved.
         // Without it, dropped files reach the page as in a browser. Nothing here listens to Tauri's drop events.
         .disable_drag_drop_handler()
-        // Links that open a new tab (external links, files, "open in a new tab") go to the default browser.
+        // Links that open a new tab: the server's pages in another window of the app, the rest in the default browser.
         .on_new_window(move |url, _features| {
-            if matches!(url.scheme(), "http" | "https" | "mailto") {
-                let _ = opener.opener().open_url(url.as_str(), None::<&str>);
-            }
+            route_new_window(&opener, url.clone());
             NewWindowResponse::Deny
         })
         .on_page_load(move |window, payload| {
@@ -175,6 +174,41 @@ fn create_main_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
             }
         })
         .build()
+}
+
+/// Labels of the windows opened on a page ("Open in a new window"), each its own.
+static NEXT_PAGE_WINDOW: AtomicUsize = AtomicUsize::new(1);
+
+/// Where a link opened in a new tab goes: a page of the server shown in the main window opens in another window of the
+/// app; files of the server (under /api/, to download) and other sites go to the default browser.
+fn route_new_window(app: &AppHandle, url: Url) {
+    let server = app.get_webview_window(MAIN).and_then(|w| w.url().ok());
+    let own_page = server.is_some_and(|s| s.origin() == url.origin() && !is_launcher(app, &s)) && !url.path().starts_with("/api/");
+    if own_page {
+        open_page_window(app, url);
+    } else if matches!(url.scheme(), "http" | "https" | "mailto") {
+        let _ = app.opener().open_url(url.as_str(), None::<&str>);
+    }
+}
+
+/// Another window of the app on a page of the server, with the same session (the webviews share their cookies).
+fn open_page_window(app: &AppHandle, url: Url) {
+    let app = app.clone();
+    // Not built within the webview's own callback, which can block it on Windows.
+    tauri::async_runtime::spawn(async move {
+        let label = format!("page-{}", NEXT_PAGE_WINDOW.fetch_add(1, Ordering::Relaxed));
+        let opener = app.clone();
+        let _ = WebviewWindowBuilder::new(&app, label, WebviewUrl::External(url))
+            .title("Nootion")
+            .inner_size(1100.0, 800.0)
+            .min_inner_size(400.0, 500.0)
+            .disable_drag_drop_handler()
+            .on_new_window(move |url, _features| {
+                route_new_window(&opener, url.clone());
+                NewWindowResponse::Deny
+            })
+            .build();
+    });
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]

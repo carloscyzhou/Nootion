@@ -474,6 +474,8 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
     const { page } = requirePageRole(db, user.id, req.params.id, "full");
     if (homePageOf(db, user.id) === req.params.id) throw new HttpError(400, "home_page", t("error.homePage"));
     db.update(pages).set({ deletedAt: new Date(), deletedBy: user.id }).where(eq(pages.id, req.params.id)).run();
+    // Its link line in the parent goes too, rather than staying as a link to a page that isn't there (restore puts it back).
+    if (page.parentId) await unlinkChildPage(app.collab, db, page.parentId, page.id);
     audit(db, req, { action: "page.trashed", target: pageTarget(page) });
     return { ok: true };
   });
@@ -491,6 +493,11 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
         .run();
       if (parentTrashed) placeAmongSiblings(tx, getPageMeta(tx, page.id)!, undefined);
     });
+    // Back in a page (not a folder or a database): its link line too, at the end, as when it was made.
+    const parent = !parentTrashed && page.parentId ? getPageMeta(db, page.parentId) : undefined;
+    if (parent && parent.kind === "page" && !parent.folder && !hasLinkLine(app.collab, db, parent.id, page.id)) {
+      await linkChildPage(app.collab, db, parent.id, { id: page.id, title: page.title });
+    }
     audit(db, req, { action: "page.restored", target: pageTarget(page) });
     return { ok: true };
   });

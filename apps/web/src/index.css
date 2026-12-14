@@ -884,6 +884,18 @@ body.nt-marquee-active .drag-handle {
 .nootion-content .nt-change-bar button {
   @apply rounded border border-neutral-200 bg-white px-2 py-0.5 text-xs text-neutral-600 hover:bg-neutral-100 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-300 dark:hover:bg-neutral-800;
 }
+.nootion-content .nt-change-summary {
+  @apply sticky top-2 z-20 mb-3 flex items-center gap-2 rounded-lg border border-neutral-200 bg-white/95 px-3 py-1.5 text-sm text-neutral-600 shadow-sm backdrop-blur select-none dark:border-neutral-700 dark:bg-neutral-900/95 dark:text-neutral-300;
+}
+.nootion-content .nt-change-summary span {
+  @apply mr-auto;
+}
+.nootion-content .nt-change-summary button {
+  @apply rounded-md px-2.5 py-1 text-xs font-medium text-neutral-700 hover:bg-neutral-100 dark:text-neutral-200 dark:hover:bg-neutral-800;
+}
+.nootion-content .nt-change-summary button.nt-change-keep {
+  @apply bg-blue-600 text-white hover:bg-blue-700 dark:hover:bg-blue-500;
+}
 /* A block being moved by its grip on a touch screen. */
 .nootion-content .nt-touch-dragged {
   @apply opacity-40;

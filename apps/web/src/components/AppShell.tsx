@@ -81,6 +81,7 @@ import { useLiveEvents } from "../lib/live";
 import { PageGlyph } from "../lib/icons";
 import { syncErrorText, useDesktopSync } from "../pages/SyncPage";
 import { tell } from "../lib/confirm";
+import { moveBack, offerUndo, placeOf, trashAgain } from "../lib/undo";
 
 export function AppShell() {
   const { user, refresh } = useSession();
@@ -391,8 +392,15 @@ function WorkspaceSection({ workspace }: { workspace: WorkspaceSummary }) {
       setPending({ page: { id, title: source.title, workspaceId: source.workspaceId }, to: workspace.id, parentId: null });
       return;
     }
-    await api(`/pages/${id}/move`, { method: "POST", body: { parentId: null } }).catch((err: Error) => tell(err.message));
+    const all = pages.data ?? [];
+    const moved = all.find((p) => p.id === id);
+    const place = moved ? placeOf(moved, all) : null;
+    const ok = await api(`/pages/${id}/move`, { method: "POST", body: { parentId: null } }).then(
+      () => true,
+      (err: Error) => (tell(err.message), false),
+    );
     await refresh();
+    if (ok && moved && place) offerUndo(t("undo.moved", { title: pageTitle(moved.title) }), moveBack(id, place));
   }
 
   async function addPage() {
@@ -402,6 +410,7 @@ function WorkspaceSection({ workspace }: { workspace: WorkspaceSummary }) {
     });
     await refresh();
     navigate(`/page/${res.page.id}`);
+    offerUndo(t("undo.created", { title: pageTitle("") }), trashAgain(res.page.id), { leave: res.page.id });
   }
 
   async function addFolder() {
@@ -411,6 +420,7 @@ function WorkspaceSection({ workspace }: { workspace: WorkspaceSummary }) {
     });
     renameWhenShown(res.page.id);
     await refresh();
+    offerUndo(t("undo.created", { title: res.page.title }), trashAgain(res.page.id));
   }
 
   const iconBtn =

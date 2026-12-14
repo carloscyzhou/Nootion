@@ -114,6 +114,11 @@ export function undoChange(editor: Editor, index: number) {
   editor.view.dispatch(tr);
 }
 
+/** Puts back what every change replaced, last first so the positions of the others hold. */
+export function undoAllChanges(editor: Editor) {
+  for (let i = changesOf(editor.state).length - 1; i >= 0; i--) undoChange(editor, i);
+}
+
 /** The text of removed blocks, struck through where they were. */
 function removedWidget(old: JSONContent[], schema: EditorState["schema"]) {
   const box = document.createElement("div");
@@ -135,20 +140,38 @@ function removedWidget(old: JSONContent[], schema: EditorState["schema"]) {
   return box;
 }
 
+function button(label: string, run: () => void, className = "") {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.textContent = label;
+  if (className) b.className = className;
+  // The editor keeps its selection.
+  b.addEventListener("mousedown", (e) => e.preventDefault());
+  b.addEventListener("click", run);
+  return b;
+}
+
+/** At the top of the page while changes are shown: how many, and keep or undo them all at once. */
+function summaryWidget(editor: Editor, count: number) {
+  const bar = document.createElement("div");
+  bar.className = "nt-change-summary";
+  bar.contentEditable = "false";
+  bar.dataset.changeSummary = "";
+  const label = document.createElement("span");
+  label.textContent = t("review.count", { count });
+  bar.append(
+    label,
+    button(`✓ ${t("review.keepAll")}`, () => keepChange(editor), "nt-change-keep"),
+    button(`↶ ${t("review.undoAll")}`, () => undoAllChanges(editor)),
+  );
+  return bar;
+}
+
 /** "Keep" and "Undo" of a change. */
 function buttonsWidget(editor: Editor, index: number) {
   const bar = document.createElement("div");
   bar.className = "nt-change-bar";
   bar.contentEditable = "false";
-  const button = (label: string, run: () => void) => {
-    const b = document.createElement("button");
-    b.type = "button";
-    b.textContent = label;
-    // The editor keeps its selection.
-    b.addEventListener("mousedown", (e) => e.preventDefault());
-    b.addEventListener("click", run);
-    return b;
-  };
   bar.append(
     button(`✓ ${t("review.keep")}`, () => keepChange(editor, index)),
     button(`↶ ${t("review.undo")}`, () => undoChange(editor, index)),
@@ -180,7 +203,9 @@ export const ReviewChanges = Extension.create({
           decorations(state) {
             const changes = key.getState(state) ?? [];
             if (!changes.length) return null;
-            const decos: Decoration[] = [];
+            const decos: Decoration[] = [
+              Decoration.widget(0, () => summaryWidget(editor, changes.length), { side: -1, key: `summary-${changes.length}`, ignoreSelection: true }),
+            ];
             changes.forEach((c, index) => {
               state.doc.nodesBetween(c.from, c.to, (node, pos) => {
                 if (pos >= c.from && pos + node.nodeSize <= c.to)

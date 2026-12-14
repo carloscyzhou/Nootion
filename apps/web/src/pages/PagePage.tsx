@@ -32,6 +32,7 @@ import { keys, usePage, useRefreshPages, useWorkspacePages } from "../lib/querie
 import { useRegisterActions } from "../lib/actions";
 import { usePageActions } from "../lib/pageActions";
 import { MoveDialog } from "../components/PageMenu";
+import { offerUndo, restore } from "../lib/undo";
 import { pageRoleLabel } from "../lib/labels";
 import { pageTitle } from "../lib/tree";
 import { Button } from "../components/ui";
@@ -179,6 +180,7 @@ function PageView({ page }: { page: PageDetail }) {
     await api(`/pages/${page.id}`, { method: "DELETE" });
     await refresh();
     navigate("/");
+    offerUndo(t("undo.trashed", { title: pageTitle(page.title) }), restore(page.id));
   }
 
   const toggleLock = () => save({ locked: !page.locked });

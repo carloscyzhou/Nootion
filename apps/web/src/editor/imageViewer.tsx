@@ -24,18 +24,22 @@ export const ImageViewer = Extension.create({
             const target = event.target as HTMLElement | null;
             // Only the image blocks: blocks drawn by their own components (widgets, carousels...) handle their own clicks.
             if (!(target instanceof HTMLImageElement) || !isImageBlock(target, view.dom)) return false;
-            // On a touch screen, where nothing shows on hover, a first tap picks the image (for its bar and handles),
-            // and a second one opens it.
-            if (view.editable && window.matchMedia?.("(hover: none)").matches) {
+            if (view.editable) {
+              // On a touch screen, where nothing shows on hover, a first tap picks the image (for its bar and handles),
+              // and a second one opens it. With a mouse, a click picks it (to copy, delete or resize it): a double click opens it.
+              if (!window.matchMedia?.("(hover: none)").matches) return false;
               const sel = view.state.selection;
               if (!(sel instanceof NodeSelection && view.nodeDOM(sel.from)?.contains(target))) return false;
             }
-            const imgs = pageImages(view.dom);
             event.preventDefault();
-            openImageViewer(
-              imgs.map((img) => ({ src: img.currentSrc || img.src, alt: img.alt })),
-              Math.max(0, imgs.indexOf(target)),
-            );
+            open(view.dom, target);
+            return true;
+          },
+          handleDoubleClick: (view, _pos, event) => {
+            const target = event.target as HTMLElement | null;
+            if (!view.editable || !(target instanceof HTMLImageElement) || !isImageBlock(target, view.dom)) return false;
+            event.preventDefault();
+            open(view.dom, target);
             return true;
           },
         },
@@ -43,6 +47,33 @@ export const ImageViewer = Extension.create({
     ];
   },
 });
+
+/**
+ * Puts the image itself on the clipboard (as PNG, the type every app pastes), for pasting into other apps.
+ * The blob is handed over as a promise so the click still counts as the user's gesture (Safari, WebKit webviews).
+ */
+export function copyImage(src: string): Promise<void> {
+  const png = (async () => {
+    const blob = await (await fetch(src, { credentials: "include" })).blob();
+    if (blob.type === "image/png") return blob;
+    const bitmap = await createImageBitmap(blob);
+    const canvas = document.createElement("canvas");
+    canvas.width = bitmap.width;
+    canvas.height = bitmap.height;
+    canvas.getContext("2d")!.drawImage(bitmap, 0, 0);
+    return new Promise<Blob>((resolve, reject) => canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("png"))), "image/png"));
+  })();
+  return navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
+}
+
+/** The viewer, on this image among all those of the page. */
+function open(root: HTMLElement, target: HTMLImageElement) {
+  const imgs = pageImages(root);
+  openImageViewer(
+    imgs.map((img) => ({ src: img.currentSrc || img.src, alt: img.alt })),
+    Math.max(0, imgs.indexOf(target)),
+  );
+}
 
 /** The image blocks of the page, in reading order. */
 function pageImages(root: HTMLElement): HTMLImageElement[] {

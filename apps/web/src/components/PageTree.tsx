@@ -8,6 +8,7 @@ import { pageTitle, type TreeNode } from "../lib/tree";
 import { t } from "@nootion/shared";
 import { PageMenu, type MenuAnchor } from "./PageMenu";
 import { PageGlyph } from "../lib/icons";
+import { moveBack, offerUndo, placeOf, trashAgain } from "../lib/undo";
 import { DRAG_SPACE_TYPE, PendingSpaceMoveDialog, readDraggedSpace, type PendingSpaceMove } from "./SpaceMove";
 import { tell } from "../lib/confirm";
 
@@ -148,6 +149,7 @@ function PageTreeItem({ node, depth, workspaceId, editable, all }: TreeProps & {
     setOpen(true);
     await refresh();
     navigate(`/page/${res.page.id}`);
+    offerUndo(t("undo.created", { title: pageTitle("") }), trashAgain(res.page.id), { leave: res.page.id });
   }
 
   async function rename(title: string) {
@@ -192,6 +194,9 @@ function PageTreeItem({ node, depth, workspaceId, editable, all }: TreeProps & {
       setPending({ page: { id: moved[0]!, title: source.title, workspaceId: source.workspaceId }, to: workspaceId, ...body });
       return;
     }
+    // Where they were, to put them back (in tree order, so each index holds as the others return).
+    const places = moved.map((id) => ({ id, place: placeOf(all.find((p) => p.id === id) ?? { id, parentId: null, workspaceId }, all) }));
+    let done = 0;
     // One after the other, in the order of the tree.
     for (const [i, id] of moved.entries()) {
       const at = body.index === undefined ? body : { ...body, index: body.index + i };
@@ -200,9 +205,17 @@ function PageTreeItem({ node, depth, workspaceId, editable, all }: TreeProps & {
         (err: Error) => (tell(err.message), false),
       );
       if (!ok) break;
+      done++;
     }
     selection.clear();
     await refresh();
+    if (done) {
+      const back = places.slice(0, done).sort((a, b) => a.place.index - b.place.index);
+      const title = pageTitle(all.find((p) => p.id === moved[0])?.title ?? "");
+      offerUndo(done > 1 ? t("undo.movedMany", { count: done }) : t("undo.moved", { title }), async () => {
+        for (const b of back) await moveBack(b.id, b.place)();
+      });
+    }
   }
 
   /** Ctrl/Cmd and a click: the page joins (or leaves) the selection; Shift and a click: the run up to it. A plain click ends it. */
@@ -320,7 +333,7 @@ function PageTreeItem({ node, depth, workspaceId, editable, all }: TreeProps & {
         </span>
       </div>
       {pending && <PendingSpaceMoveDialog move={pending} onClose={() => setPending(null)} />}
-      {menu && <PageMenu page={page} all={all} anchor={menu} editable={editable} onClose={() => setMenu(null)} onRename={() => setRenaming(true)} />}
+      {menu && <PageMenu page={page} all={all} anchor={menu} editable={editable} onClose={() => setMenu(null)} onRename={() => setRenaming(true)} onOpenChildren={() => setOpen(true)} />}
       {open && folder && children.length === 0 && (
         <p className="py-1 text-xs text-neutral-400" style={{ paddingLeft: depth * 12 + 32 }}>
           {t("tree.emptyFolder")}

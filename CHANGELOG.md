@@ -7,6 +7,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Added
 
+- Merged Nootion 5.0.0 (daily notes, server templates, local graph, mini sites, block restore, public database forms,
+  PDF preview and highlights, custom color themes, page fonts), with this fork's AI assistant kept as it is.
+- Moving, trashing or creating a page in the sidebar or the page menu can be undone for a few seconds: "Undo" in a bar
+  at the bottom, or Ctrl/Cmd+Z outside the editor.
+- A folder can be made inside a page or a folder (its menu › New folder); folders show with their icon in "Move to".
+- AI assistant: while its changes to the page are shown, a bar at the top keeps or undoes them all at once.
+- AI assistant: it can make new pages (as subpages of the page open), to split a page, move a part of it elsewhere
+  or start a separate plan or schedule; they are listed in the answer, with "Undo" (to the trash).
+- Images: "Copy image" in their ⋯ menu, for pasting into other apps.
+- Desktop app: "Open in a new window" opens the page in another window of the app instead of the browser.
+
 - Tabs of open pages are on by default for everyone (My account › Appearance turns them off).
 - Administration: the "Update from a git clone" card shows even when up to date, with "Check now".
 - Daily digest: the AI reads the pages you worked on lately and suggests up to three next steps from what they say
@@ -142,6 +153,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Fixed
 
+- A subpage moved to the trash no longer leaves a "Page inaccessible" link in its parent: the link goes with it, and
+  comes back when it is restored. Links to pages that are gone show the title they had.
+
 - Error notices and the link address are shown in the app's own dialog too: in the desktop app, the browser's alerts and
   prompts didn't show (an error went unseen, the link button did nothing).
 - Buttons in the dark theme: the main button is blue in both themes, rather than white with dark text that some
@@ -177,6 +191,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   drag that carries no data).
 
 ### Changed
+
+- Images in a page you can edit: a click selects them, a double click opens them full screen.
+- AI assistant: the buttons under an answer (Insert, Copy, Undo) are lighter, with icons.
 
 - AI assistant: a translation asks for the language in a searchable list (with each language's own name and the
   recent ones on top) instead of offering one in advance.

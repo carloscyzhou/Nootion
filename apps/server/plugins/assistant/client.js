@@ -73,13 +73,18 @@ const TEXTS = {
     record: "Record a voice note",
     stopRecording: "Stop and write it out",
     transcribing: "Writing out…",
-    saveInbox: "Save to my Inbox",
+    saveInbox: "Save to my Inbox (not sent to the AI)",
     savedInbox: "Saved to your Inbox",
     micDenied: "The microphone isn't allowed for this site.",
     editingPage: "Editing the page…",
     pageEdited: "Page edited",
     undoEdit: "Undo",
     editUndone: "Edit undone",
+    makingPages: "Making the new pages…",
+    pagesMade: "New pages made.",
+    pagesMadeAt: "New pages:",
+    pagesUndone: "New pages moved to the trash",
+    undoPages: "Undo",
     editCut: "The new page was not finished: nothing was changed.",
     noChange: "The answer left the page as it was: nothing was changed.",
     changesAt: "Changed:",
@@ -184,13 +189,18 @@ createSubpage: "Save as subpage",
     record: "Enregistrer une note vocale",
     stopRecording: "Arrêter et l'écrire",
     transcribing: "Transcription…",
-    saveInbox: "Enregistrer dans ma Boîte de réception",
+    saveInbox: "Enregistrer dans ma Boîte de réception (sans l’envoyer à l’IA)",
     savedInbox: "Enregistré dans votre Boîte de réception",
     micDenied: "Le micro n'est pas autorisé pour ce site.",
     editingPage: "Modification de la page…",
     pageEdited: "Page modifiée",
     undoEdit: "Annuler",
     editUndone: "Modification annulée",
+    makingPages: "Création des nouvelles pages…",
+    pagesMade: "Nouvelles pages créées.",
+    pagesMadeAt: "Nouvelles pages :",
+    pagesUndone: "Nouvelles pages mises à la corbeille",
+    undoPages: "Annuler",
     editCut: "La nouvelle page n'a pas été finie : rien n'a été changé.",
     noChange: "La réponse a laissé la page telle quelle : rien n'a changé.",
     changesAt: "Modifié :",
@@ -295,13 +305,18 @@ createSubpage: "Enregistrer en sous-page",
     record: "Sprachnotiz aufnehmen",
     stopRecording: "Anhalten und aufschreiben",
     transcribing: "Wird aufgeschrieben…",
-    saveInbox: "In meinem Eingang speichern",
+    saveInbox: "In meinem Eingang speichern (nicht an die KI gesendet)",
     savedInbox: "In Ihrem Eingang gespeichert",
     micDenied: "Das Mikrofon ist für diese Website nicht erlaubt.",
     editingPage: "Seite wird bearbeitet…",
     pageEdited: "Seite bearbeitet",
     undoEdit: "Rückgängig",
     editUndone: "Änderung rückgängig gemacht",
+    makingPages: "Neue Seiten werden erstellt…",
+    pagesMade: "Neue Seiten erstellt.",
+    pagesMadeAt: "Neue Seiten:",
+    pagesUndone: "Neue Seiten in den Papierkorb verschoben",
+    undoPages: "Rückgängig",
     editCut: "Die neue Seite wurde nicht fertig: Es wurde nichts geändert.",
     noChange: "Die Antwort hat die Seite unverändert gelassen: nichts wurde geändert.",
     changesAt: "Geändert:",
@@ -406,13 +421,18 @@ createSubpage: "Als Unterseite speichern",
     record: "Grabar una nota de voz",
     stopRecording: "Detener y escribirla",
     transcribing: "Transcribiendo…",
-    saveInbox: "Guardar en mi Bandeja de entrada",
+    saveInbox: "Guardar en mi Bandeja de entrada (sin enviarlo a la IA)",
     savedInbox: "Guardado en tu Bandeja de entrada",
     micDenied: "El micrófono no está permitido para este sitio.",
     editingPage: "Editando la página…",
     pageEdited: "Página editada",
     undoEdit: "Deshacer",
     editUndone: "Cambio deshecho",
+    makingPages: "Creando las páginas nuevas…",
+    pagesMade: "Páginas nuevas creadas.",
+    pagesMadeAt: "Páginas nuevas:",
+    pagesUndone: "Páginas nuevas movidas a la papelera",
+    undoPages: "Deshacer",
     editCut: "La nueva página no se terminó: no se cambió nada.",
     noChange: "La respuesta dejó la página como estaba: no se cambió nada.",
     changesAt: "Cambiado:",
@@ -517,13 +537,18 @@ createSubpage: "Guardar como subpágina",
     record: "Registra una nota vocale",
     stopRecording: "Ferma e trascrivi",
     transcribing: "Trascrizione…",
-    saveInbox: "Salva nella mia Posta in arrivo",
+    saveInbox: "Salva nella mia Posta in arrivo (senza inviarlo all’IA)",
     savedInbox: "Salvato nella tua Posta in arrivo",
     micDenied: "Il microfono non è consentito per questo sito.",
     editingPage: "Modifica della pagina…",
     pageEdited: "Pagina modificata",
     undoEdit: "Annulla",
     editUndone: "Modifica annullata",
+    makingPages: "Creazione delle nuove pagine…",
+    pagesMade: "Nuove pagine create.",
+    pagesMadeAt: "Nuove pagine:",
+    pagesUndone: "Nuove pagine spostate nel cestino",
+    undoPages: "Annulla",
     editCut: "La nuova pagina non è stata finita: non è stato cambiato nulla.",
     noChange: "La risposta ha lasciato la pagina com'era: non è cambiato nulla.",
     changesAt: "Modificato:",
@@ -628,13 +653,18 @@ createSubpage: "Salva come sottopagina",
     record: "录制语音笔记",
     stopRecording: "停止并转成文字",
     transcribing: "正在转文字…",
-    saveInbox: "保存到我的收件箱",
+    saveInbox: "把输入内容存到收件箱（不发给 AI）",
     savedInbox: "已保存到你的收件箱",
     micDenied: "此网站不允许使用麦克风。",
     editingPage: "正在编辑页面…",
     pageEdited: "页面已编辑",
     undoEdit: "撤销",
     editUndone: "已撤销编辑",
+    makingPages: "正在新建页面…",
+    pagesMade: "已新建页面。",
+    pagesMadeAt: "已新建：",
+    pagesUndone: "新页面已移到回收站",
+    undoPages: "撤销",
     editCut: "新页面没有写完：没有做任何更改。",
     noChange: "回答没有改动页面：没有做任何更改。",
     changesAt: "已更改：",
@@ -887,6 +917,9 @@ const CSS = `
 .ai-change-link:disabled { cursor: default; opacity: .6; }
 .ai-rich a[href*="/__find#"] { color: #2383e2; text-decoration: underline dotted; cursor: pointer; }
 .ai-msg-tools .ai-btn { font-size: 12px; padding: 2px 8px; }
+.ai-btn.ai-tool { display: inline-flex; align-items: center; gap: 5px; border-color: transparent; background: transparent; color: inherit; opacity: .65; padding: 3px 7px; }
+.ai-btn.ai-tool:hover, .ai-btn.ai-tool[aria-expanded="true"] { opacity: 1; background: rgba(128,128,128,.14); }
+.ai-btn.ai-tool svg { flex-shrink: 0; }
 .ai-hello { color: #737373; margin-bottom: 6px; }
 .ai-chat-foot { position: relative; padding: 6px 12px 10px; }
 .ai-composer { border: 1px solid rgba(128,128,128,.3); border-radius: 12px; padding: 8px 8px 6px 10px; box-shadow: 0 1px 4px rgba(0,0,0,.04); background: inherit; }
@@ -980,6 +1013,19 @@ const fill = (text, vars) => text.replace(/\{(\w+)\}/g, (_, k) => String(vars[k]
 export async function activate(nootion) {
   const { React } = nootion;
   const h = React.createElement;
+  /** Small line icons for the buttons under an answer (paths of the Lucide set the app uses). */
+  const ICONS = {
+    insert: ["M9 10 4 15l5 5", "M20 4v7a4 4 0 0 1-4 4H4"],
+    copy: ["M8 8h12v12H8z", "M4 16V4h12"],
+    check: ["M20 6 9 17l-5-5"],
+    undo: ["M9 14 4 9l5-5", "M4 9h10.5a5.5 5.5 0 0 1 0 11H11"],
+  };
+  const icon = (name) =>
+    h(
+      "svg",
+      { width: 14, height: 14, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 2, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true },
+      ICONS[name].map((d) => h("path", { key: d, d })),
+    );
   const T = TEXTS[nootion.locale] ?? TEXTS.en;
   let info = null;
   const refresh = () =>
@@ -1528,7 +1574,8 @@ export async function activate(nootion) {
       { className: "ai-insert", ref },
       h(
         "button",
-        { type: "button", className: "ai-btn ai-primary", "aria-haspopup": "menu", "aria-expanded": open, onClick: () => setOpen(!open) },
+        { type: "button", className: "ai-btn ai-tool", "aria-haspopup": "menu", "aria-expanded": open, onClick: () => setOpen(!open) },
+        icon("insert"),
         `${T.insert} ▾`,
       ),
       open &&
@@ -1554,6 +1601,15 @@ export async function activate(nootion) {
     const m = /<page-edit>\n?([\s\S]*?)(?:<\/page-edit>|$)/.exec(answer ?? "");
     return m ? { page: m[1], said: answer.replace(m[0], "").trim(), whole: m[0].includes("</page-edit>") } : null;
   };
+  /** The new pages in an answer, between <new-page title="…"> and </new-page> (the last may still be being written). */
+  const newPagesOf = (answer) =>
+    [...(answer ?? "").matchAll(/<new-page(?:\s+title="([^"]*)")?\s*>\n?([\s\S]*?)(<\/new-page>|$)/g)].map((m) => ({
+      title: (m[1] ?? "").trim(),
+      text: m[2].trim(),
+      whole: !!m[3],
+    }));
+  /** The answer without its new pages. */
+  const withoutNewPages = (answer) => (answer ?? "").replace(/<new-page[\s\S]*?(<\/new-page>|$)/g, "").trim();
   /** The page as it was before an edit of the chat, by message, to undo it (while the app is open). */
   const undos = new Map();
   /** Put after an answer that changed the page, in what the model is sent back of the conversation. */
@@ -1682,8 +1738,33 @@ export async function activate(nootion) {
       // The answer rewrote the page: it is put in place of the page, which can be had back.
       const index = live.chat.messages.length - 1;
       const answer = live.chat.id === chatId ? live.chat.messages[index] : null;
-      const edit = answer && !answer.error && !answer.stopped && pageEditOf(answer.content);
-      if (!edit || !ctx.canEdit) return;
+      if (!answer || answer.error || answer.stopped) return;
+      const news = newPagesOf(answer.content);
+      const content = withoutNewPages(answer.content);
+      const edit = pageEditOf(content);
+      // The page first, then the new pages: their links are added at the end of it, after the review starts.
+      if (edit && ctx.canEdit) await applyEdit(edit, chatId, index, before);
+      if (news.length) await makePages(news, edit ? null : content);
+      else if (edit && !ctx.canEdit) patchMessage(chatId, index, { content: edit.said });
+      return;
+
+      async function makePages(pages, said) {
+        const keep = said === null ? {} : { content: said || T.pagesMade };
+        if (!ctx.canEdit) return patchMessage(chatId, index, keep);
+        if (pages.some((p) => !p.whole)) return patchMessage(chatId, index, { ...keep, error: T.editCut });
+        try {
+          const made = await nootion.api("/new-pages", {
+            method: "POST",
+            body: { pageId: ctx.pageId, pages: pages.map(({ title, text }) => ({ title, text })) },
+          });
+          patchMessage(chatId, index, { ...keep, made: made.pages });
+        } catch (e) {
+          patchMessage(chatId, index, { ...keep, error: e instanceof Error ? e.message : String(e) });
+        }
+      }
+    };
+    /** Puts an answer's <page-edit> in place of the page, for review. */
+    const applyEdit = async (edit, chatId, index, before) => {
       const said = edit.said || T.pageEdited;
       if (!edit.whole) return patchMessage(chatId, index, { content: said, error: T.editCut });
       try {
@@ -1974,13 +2055,57 @@ export async function activate(nootion) {
                 { key: i, className: "ai-msg-bot" },
                 // While a new page is written, only what is said about it shows.
                 ...(() => {
-                  const edit = pageEditOf(m.content);
-                  if (!edit) return [h(Answer, { text: m.content, pending: !!m.pending })];
+                  const news = newPagesOf(m.content);
+                  const edit = pageEditOf(withoutNewPages(m.content));
+                  if (!edit && !news.length) return [h(Answer, { text: m.content, pending: !!m.pending })];
+                  const said = edit ? edit.said : withoutNewPages(m.content);
                   return [
-                    edit.said && h(Answer, { text: edit.said, pending: false }),
-                    h("div", { className: "ai-state ai-editing", role: "status" }, h("span", { className: "ai-spinner", "aria-hidden": true }), T.editingPage),
+                    said && h(Answer, { text: said, pending: false }),
+                    h(
+                      "div",
+                      { className: "ai-state ai-editing", role: "status" },
+                      h("span", { className: "ai-spinner", "aria-hidden": true }),
+                      edit ? T.editingPage : T.makingPages,
+                    ),
                   ];
                 })(),
+                Array.isArray(m.made) &&
+                  m.made.length > 0 &&
+                  h(
+                    "div",
+                    { className: "ai-msg-tools" },
+                    h("span", { className: "ai-state" }, m.madeUndone ? T.pagesUndone : `✓ ${T.pagesMadeAt}`),
+                    !m.madeUndone &&
+                      h(
+                        "span",
+                        { className: "ai-changes" },
+                        ...m.made.map((p) =>
+                          h(
+                            "button",
+                            { key: p.id, type: "button", className: "ai-change-link", title: p.title, onClick: () => ctx.reveal(p.id) },
+                            `📄 ${p.title || "—"}`,
+                          ),
+                        ),
+                      ),
+                    !m.madeUndone &&
+                      h(
+                        "button",
+                        {
+                          type: "button",
+                          className: "ai-btn ai-tool",
+                          onClick: async () => {
+                            try {
+                              await nootion.api("/new-pages/undo", { method: "POST", body: { ids: m.made.map((p) => p.id) } });
+                              patchMessage(chat.id, i, { madeUndone: true });
+                            } catch (e) {
+                              patchMessage(chat.id, i, { error: e instanceof Error ? e.message : String(e) });
+                            }
+                          },
+                        },
+                        icon("undo"),
+                        T.undoPages,
+                      ),
+                  ),
                 m.edited &&
                   h(
                     "div",
@@ -2015,7 +2140,7 @@ export async function activate(nootion) {
                         "button",
                         {
                           type: "button",
-                          className: "ai-btn",
+                          className: "ai-btn ai-tool",
                           onClick: () => {
                             const u = undos.get(`${chat.id}:${i}`);
                             if (!u) return;
@@ -2024,6 +2149,7 @@ export async function activate(nootion) {
                             patchMessage(chat.id, i, { undone: true });
                           },
                         },
+                        icon("undo"),
                         T.undoEdit,
                       ),
                   ),
@@ -2036,7 +2162,12 @@ export async function activate(nootion) {
                     "div",
                     { className: "ai-msg-tools" },
                     ctx.canEdit && h(InsertMenu, { ctx, text: m.content }),
-                    h("button", { type: "button", className: "ai-btn", onClick: () => copy(m.content, i) }, copied === i ? T.copied : T.copy),
+                    h(
+                      "button",
+                      { type: "button", className: "ai-btn ai-tool", onClick: () => copy(m.content, i) },
+                      icon(copied === i ? "check" : "copy"),
+                      copied === i ? T.copied : T.copy,
+                    ),
                   ),
               ),
         ),
