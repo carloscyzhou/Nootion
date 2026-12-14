@@ -147,12 +147,36 @@ export function SsoAdmin() {
     <section data-sso-admin>
       <h2 className="mb-1 text-lg font-semibold">{t("sso.title")}</h2>
       <p className="mb-3 text-sm text-neutral-500">{t("sso.help")}</p>
-      <p
-        className={`mb-4 inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs ${s ? "bg-green-50 text-green-700 dark:bg-green-950 dark:text-green-300" : "bg-neutral-100 text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300"}`}
-      >
-        {s ? <Check size={12} /> : null}{" "}
-        {s ? t("sso.on", { label: s.label }) : t("sso.offStatus")}
-      </p>
+      <div className="mb-4 flex flex-wrap items-center gap-2">
+        <p
+          className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs ${s ? "bg-green-50 text-green-700 dark:bg-green-950 dark:text-green-300" : "bg-neutral-100 text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300"}`}
+        >
+          {s ? <Check size={12} /> : null}{" "}
+          {s ? t("sso.on", { label: s.label }) : t("sso.offStatus")}
+        </p>
+        {s && (
+          <div className="ml-auto flex flex-wrap items-center gap-1">
+            <a
+              href="/api/auth/sso/start?next=/admin"
+              className="rounded-md px-3 py-1 text-sm hover:bg-neutral-100 dark:hover:bg-neutral-800"
+              data-sso-try
+            >
+              {t("sso.try")}
+            </a>
+            <Button
+              type="button"
+              variant="danger"
+              className="py-1!"
+              disabled={busy}
+              onClick={() =>
+                void act(() => api("/admin/sso", { method: "DELETE" }))
+              }
+            >
+                  {t("sso.stop")}
+                </Button>
+          </div>
+        )}
+      </div>
       <form
         className="space-y-4"
         onSubmit={(e) => {
@@ -306,36 +330,15 @@ export function SsoAdmin() {
             </span>
           </span>
         </label>
-        {error && (
-          <p className="text-sm text-red-600 dark:text-red-400">{error}</p>
-        )}
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center justify-end gap-3 border-t border-neutral-200 pt-4 dark:border-neutral-800">
+          {error ? (
+            <p className="mr-auto text-sm text-red-600 dark:text-red-400">{error}</p>
+          ) : (
+            notice && <span className="mr-auto text-sm text-neutral-500">{notice}</span>
+          )}
           <Button type="submit" disabled={busy}>
             {t("common.save")}
           </Button>
-          {s && (
-            <a
-              href="/api/auth/sso/start?next=/admin"
-              className="rounded-md px-3 py-2 text-sm hover:bg-neutral-100 dark:hover:bg-neutral-800"
-              data-sso-try
-            >
-              {t("sso.try")}
-            </a>
-          )}
-          {notice && <span className="text-sm text-neutral-500">{notice}</span>}
-          {s && (
-            <Button
-              type="button"
-              variant="danger"
-              className="ml-auto"
-              disabled={busy}
-              onClick={() =>
-                void act(() => api("/admin/sso", { method: "DELETE" }))
-              }
-            >
-              {t("sso.stop")}
-            </Button>
-          )}
         </div>
       </form>
 

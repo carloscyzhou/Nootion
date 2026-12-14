@@ -436,7 +436,7 @@ function FormulaEditor({
           type="button"
           disabled={!dirty || !!problem}
           onClick={() => onChange({ ...prop.config, expression })}
-          className="rounded bg-neutral-900 px-3 py-1 text-xs text-white enabled:hover:bg-neutral-700 disabled:opacity-40 dark:bg-white dark:text-neutral-900"
+          className="rounded bg-blue-600 px-3 py-1 text-xs text-white enabled:hover:bg-blue-700 disabled:opacity-40"
         >
           {t("formula.save")}
         </button>

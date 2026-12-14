@@ -42,6 +42,7 @@ import type { CommentThread } from "@nootion/shared";
 import { CommentHighlights, selectionAnchor, setCommentHighlights } from "../comments/highlights";
 import type { DraftAnchor } from "../comments/CommentsPanel";
 import { SkeletonLines } from "../components/Skeleton";
+import { askText } from "../lib/confirm";
 
 /** What the editor needs to show comments: the threads, the open one, and what to do on a click or a new comment. */
 export interface EditorComments {
@@ -449,13 +450,14 @@ function FormatMenu({ editor, pageId, onComment }: { editor: Editor; pageId: str
         title={t("editor.link")}
         onClick={() => {
           if (state.link) return editor.chain().focus().unsetLink().run();
-          const url = prompt(t("editor.linkPrompt"));
-          if (url)
-            editor
-              .chain()
-              .focus()
-              .setLink({ href: /^[a-z]+:/i.test(url) ? url : `https://${url}` })
-              .run();
+          void askText(t("editor.linkPrompt")).then((url) => {
+            if (url)
+              editor
+                .chain()
+                .focus()
+                .setLink({ href: /^[a-z]+:/i.test(url) ? url : `https://${url}` })
+                .run();
+          });
         }}
       >
         <LinkIcon size={15} />

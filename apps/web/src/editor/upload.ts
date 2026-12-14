@@ -1,6 +1,7 @@
 import type { Editor } from "@tiptap/core";
 import { ApiError } from "../lib/api";
 import { t } from "@nootion/shared";
+import { tell } from "../lib/confirm";
 
 export interface UploadedFile {
   id: string;
@@ -44,7 +45,7 @@ export async function insertFiles(editor: Editor, pageId: string, files: File[],
     try {
       insertUploaded(editor, await uploadFile(pageId, file), pos);
     } catch (err) {
-      alert(t("editor.uploadFailed", { name: file.name, error: err instanceof Error ? err.message : String(err) }));
+      tell(t("editor.uploadFailed", { name: file.name, error: err instanceof Error ? err.message : String(err) }));
     }
   }
 }

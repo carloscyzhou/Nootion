@@ -39,6 +39,8 @@ export function MailAdmin() {
   const [busy, setBusy] = useState<"save" | "test" | "stop" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  // Which button the notice or error answers: it shows beside that button.
+  const [from, setFrom] = useState<"save" | "test" | "stop">("save");
   useEffect(() => {
     if (settings.isSuccess) setForm(toForm(settings.data));
   }, [settings.isSuccess, settings.data]);
@@ -48,6 +50,7 @@ export function MailAdmin() {
 
   async function act(kind: "save" | "test" | "stop") {
     setBusy(kind);
+    setFrom(kind);
     setError(null);
     setNotice(null);
     try {
@@ -83,15 +86,35 @@ export function MailAdmin() {
     </label>
   );
 
+  const message = error ? (
+    <p className="mr-auto text-sm text-red-600 dark:text-red-400">{error}</p>
+  ) : (
+    notice && <span className="mr-auto text-sm text-neutral-500">{notice}</span>
+  );
+
   return (
     <section data-mail-admin>
       <h2 className="mb-1 text-lg font-semibold">{t("mail.title")}</h2>
       <p className="mb-3 text-sm text-neutral-500">{t("mail.help")}</p>
-      <p
-        className={`mb-4 inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs ${s ? "bg-green-50 text-green-700 dark:bg-green-950 dark:text-green-300" : "bg-neutral-100 text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300"}`}
-      >
-        {s ? <Check size={12} /> : null} {s ? t("mail.on", { provider: s.provider === "smtp" ? "SMTP" : "Resend" }) : t("mail.off")}
-      </p>
+      {/* What is on now, and what acts on it, on one line; the form below only changes it. */}
+      <div className="mb-4 flex flex-wrap items-center gap-2">
+        <p
+          className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs ${s ? "bg-green-50 text-green-700 dark:bg-green-950 dark:text-green-300" : "bg-neutral-100 text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300"}`}
+        >
+          {s ? <Check size={12} /> : null} {s ? t("mail.on", { provider: s.provider === "smtp" ? "SMTP" : "Resend" }) : t("mail.off")}
+        </p>
+        {from !== "save" && message}
+        {s && (
+          <div className="ml-auto flex flex-wrap gap-1">
+            <Button type="button" variant="ghost" className="py-1!" disabled={!!busy} onClick={() => void act("test")} data-mail-test>
+              {busy === "test" ? t("mail.testing") : t("mail.test")}
+            </Button>
+            <Button type="button" variant="danger" className="py-1!" disabled={!!busy} onClick={() => void act("stop")}>
+              {t("mail.stop")}
+            </Button>
+          </div>
+        )}
+      </div>
       <form
         className="space-y-4"
         onSubmit={(e) => {
@@ -174,22 +197,11 @@ export function MailAdmin() {
             t("mail.resendHelp"),
           )
         )}
-        {error && <p className="text-sm text-red-600 dark:text-red-400">{error}</p>}
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center justify-end gap-3 border-t border-neutral-200 pt-4 dark:border-neutral-800">
+          {from === "save" && message}
           <Button type="submit" disabled={!!busy}>
             {t("common.save")}
           </Button>
-          {s && (
-            <Button type="button" variant="ghost" disabled={!!busy} onClick={() => void act("test")} data-mail-test>
-              {busy === "test" ? t("mail.testing") : t("mail.test")}
-            </Button>
-          )}
-          {notice && <span className="text-sm text-neutral-500">{notice}</span>}
-          {s && (
-            <Button type="button" variant="danger" className="ml-auto" disabled={!!busy} onClick={() => void act("stop")}>
-              {t("mail.stop")}
-            </Button>
-          )}
         </div>
       </form>
     </section>

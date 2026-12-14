@@ -9,6 +9,7 @@ import { t } from "@nootion/shared";
 import { PageMenu, type MenuAnchor } from "./PageMenu";
 import { PageGlyph } from "../lib/icons";
 import { DRAG_SPACE_TYPE, PendingSpaceMoveDialog, readDraggedSpace, type PendingSpaceMove } from "./SpaceMove";
+import { tell } from "../lib/confirm";
 
 export const DRAG_TYPE = "application/x-nootion-page";
 /** Several pages selected in a tree and dragged together (their ids, as JSON). */
@@ -152,7 +153,7 @@ function PageTreeItem({ node, depth, workspaceId, editable, all }: TreeProps & {
   async function rename(title: string) {
     setRenaming(false);
     if (title === page.title) return;
-    await api(`/pages/${page.id}`, { method: "PATCH", body: { title } }).catch((err) => alert(err.message));
+    await api(`/pages/${page.id}`, { method: "PATCH", body: { title } }).catch((err) => tell(err.message));
     await refresh();
   }
 
@@ -187,7 +188,7 @@ function PageTreeItem({ node, depth, workspaceId, editable, all }: TreeProps & {
       body = { parentId: page.parentId, index: zone === "before" ? idx : idx + 1 };
     }
     if (crossing) {
-      if (moved.length > 1) return alert(t("tree.moveManyOtherSpace"));
+      if (moved.length > 1) return tell(t("tree.moveManyOtherSpace"));
       setPending({ page: { id: moved[0]!, title: source.title, workspaceId: source.workspaceId }, to: workspaceId, ...body });
       return;
     }
@@ -196,7 +197,7 @@ function PageTreeItem({ node, depth, workspaceId, editable, all }: TreeProps & {
       const at = body.index === undefined ? body : { ...body, index: body.index + i };
       const ok = await api(`/pages/${id}/move`, { method: "POST", body: at }).then(
         () => true,
-        (err: Error) => (alert(err.message), false),
+        (err: Error) => (tell(err.message), false),
       );
       if (!ok) break;
     }

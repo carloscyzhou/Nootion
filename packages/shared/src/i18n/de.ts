@@ -796,6 +796,7 @@ export const de: Catalogue = {
   "common.close": "Schließen",
   "common.confirm": "Bestätigen",
   "common.confirmTitle": "Sind Sie sicher?",
+  "common.notice": "Hinweis",
   "common.copied": "Kopiert",
   "common.copy": "Kopieren",
   "common.create": "Erstellen",

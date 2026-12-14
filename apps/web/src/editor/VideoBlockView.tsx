@@ -101,7 +101,7 @@ export function VideoBlockView({ node, updateAttributes, deleteNode, editor, ext
             />
             <button
               type="submit"
-              className="rounded-md bg-neutral-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-neutral-700 dark:bg-white dark:text-neutral-900"
+              className="rounded-md bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-700"
             >
               {t("video.embed")}
             </button>

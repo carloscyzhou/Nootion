@@ -81,7 +81,7 @@ export function InvitePage() {
         <div className="mb-4 space-y-3">
           <a
             href={`/api/auth/sso/start?invite=${encodeURIComponent(token)}`}
-            className="flex w-full items-center justify-center rounded-md bg-neutral-900 px-4 py-2 text-sm font-medium text-white hover:bg-neutral-700 dark:bg-white dark:text-neutral-900 dark:hover:bg-neutral-200"
+            className="flex w-full items-center justify-center rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 dark:hover:bg-blue-500"
           >
             {t("sso.signIn", { label: sso.label })}
           </a>

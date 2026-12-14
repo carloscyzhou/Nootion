@@ -788,6 +788,7 @@ export const fr: Messages = {
   "common.close": "Fermer",
   "common.confirm": "Confirmer",
   "common.confirmTitle": "Vous confirmez ?",
+  "common.notice": "À savoir",
   "common.copied": "Copié",
   "common.copy": "Copier",
   "common.create": "Créer",

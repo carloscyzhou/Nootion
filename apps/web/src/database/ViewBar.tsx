@@ -50,7 +50,7 @@ import { orderedColumns } from "./DatabaseTable";
 import { boardGroupProp } from "./BoardView";
 import type { useDatabaseActions } from "./hooks";
 import { api } from "../lib/api";
-import { ask } from "../lib/confirm";
+import { ask, tell } from "../lib/confirm";
 
 type Actions = ReturnType<typeof useDatabaseActions>;
 
@@ -493,10 +493,10 @@ function importCsv(databaseId: string): Promise<boolean> {
         const lines = [t("import.done", { count: res.imported })];
         if (res.createdColumns.length) lines.push(t("import.created", { names: res.createdColumns.join(", ") }));
         if (res.ignoredColumns.length) lines.push(t("import.ignored", { names: res.ignoredColumns.join(", ") }));
-        alert(lines.join("\n"));
+        tell(lines.join("\n"));
         resolve(true);
       } catch (e) {
-        alert(e instanceof Error ? e.message : String(e));
+        tell(e instanceof Error ? e.message : String(e));
         resolve(false);
       }
     };

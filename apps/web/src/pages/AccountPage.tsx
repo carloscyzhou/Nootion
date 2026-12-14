@@ -311,9 +311,9 @@ function PasswordSection() {
         />
         <p className="text-xs text-neutral-500">{t("account.otherDevices")}</p>
         <ErrorText error={error} />
-        <div className="flex items-center gap-3">
-          <Button type="submit">{t("account.changePassword")}</Button>
+        <div className="flex items-center justify-end gap-3">
           <Saved show={saved} />
+          <Button type="submit">{t("account.changePassword")}</Button>
         </div>
       </form>
     </Section>

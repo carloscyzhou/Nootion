@@ -142,6 +142,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Fixed
 
+- Error notices and the link address are shown in the app's own dialog too: in the desktop app, the browser's alerts and
+  prompts didn't show (an error went unseen, the link button did nothing).
+- Buttons in the dark theme: the main button is blue in both themes, rather than white with dark text that some
+  windows drew as white on white.
+- Mail, backup and single sign-on settings: what acts on the saved settings (send a test, back up now, try signing in,
+  stop) sits beside their status at the top; Save closes the form on the right, with its message beside it.
+- Users table: the Disable/Enable and Reset 2FA buttons line up with the Status header, and wrap neatly when narrow.
 - Questions before deleting (an API token, a property, a view…) are asked in the app's own dialog: the desktop app's
   window didn't show the browser's one, so nothing happened.
 - Forms of one field (name, e-mail, two-step verification, deleting) have their button on the field's line; the actions

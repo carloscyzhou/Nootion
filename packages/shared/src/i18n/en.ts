@@ -786,6 +786,7 @@ export const en = {
   "common.close": "Close",
   "common.confirm": "Confirm",
   "common.confirmTitle": "Are you sure?",
+  "common.notice": "Something to know",
   "common.copied": "Copied",
   "common.copy": "Copy",
   "common.create": "Create",

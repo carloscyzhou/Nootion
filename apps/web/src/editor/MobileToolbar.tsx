@@ -24,6 +24,7 @@ import { TextColorPanel } from "./TextColorMenu";
 import { selectionColors } from "./textColors";
 import { selectionMenus } from "../plugins/registry";
 import { runSelectionAction, SelectionMenuEntries } from "../plugins/SelectionMenus";
+import { askText } from "../lib/confirm";
 
 const LIST_ITEMS = ["listItem", "taskItem"];
 
@@ -183,13 +184,14 @@ export function MobileToolbar({ editor, pageId }: { editor: Editor; pageId?: str
         active={state.link}
         onClick={run(() => {
           if (state.link) return editor.chain().focus().unsetLink().run();
-          const url = prompt(t("editor.linkPrompt"));
-          if (url)
-            editor
-              .chain()
-              .focus()
-              .setLink({ href: /^[a-z]+:/i.test(url) ? url : `https://${url}` })
-              .run();
+          void askText(t("editor.linkPrompt")).then((url) => {
+            if (url)
+              editor
+                .chain()
+                .focus()
+                .setLink({ href: /^[a-z]+:/i.test(url) ? url : `https://${url}` })
+                .run();
+          });
         })}
       >
         <LinkIcon size={18} />

@@ -773,6 +773,7 @@ export const zh: Catalogue = {
   "common.close": "关闭",
   "common.confirm": "确定",
   "common.confirmTitle": "确定要这样做吗？",
+  "common.notice": "提示",
   "common.copied": "已复制",
   "common.copy": "复制",
   "common.create": "创建",

@@ -16,6 +16,7 @@ import {
 import { Popover } from "../database/Popover";
 import { pickFiles, uploadFile } from "../editor/upload";
 import { api, useOnline } from "../lib/api";
+import { tell } from "../lib/confirm";
 
 const GRADIENTS: Record<(typeof COVER_GRADIENTS)[number], string> = {
   sunset: "linear-gradient(135deg, #f6d365, #fda085)",
@@ -237,7 +238,7 @@ function CoverPicker({
     try {
       pick((await uploadFile(pageId, file)).url);
     } catch (err) {
-      alert(t("editor.uploadFailed", { name: file.name, error: err instanceof Error ? err.message : String(err) }));
+      tell(t("editor.uploadFailed", { name: file.name, error: err instanceof Error ? err.message : String(err) }));
       setBusy(null);
     }
   }

@@ -272,7 +272,7 @@ export function AdminPage() {
                           {u.name}
                           {u.twoFactor && (
                             <span
-                              className="ml-2 rounded bg-green-100 px-1.5 py-0.5 text-xs text-green-800 dark:bg-green-900/40 dark:text-green-300"
+                              className="ml-2 rounded bg-green-100 px-1.5 whitespace-nowrap py-0.5 text-xs text-green-800 dark:bg-green-900/40 dark:text-green-300"
                               title={t("twoFactor.title")}
                             >
                               {t("twoFactor.badge")}
@@ -298,44 +298,47 @@ export function AdminPage() {
                           </select>
                         </td>
                         <td className="px-3 py-2">
-                          {u.id === me?.id ? (
-                            <span className="text-neutral-400">
-                              {t("common.you")}
-                            </span>
-                          ) : (
-                            <Button
-                              variant={u.disabled ? "ghost" : "danger"}
-                              className="-mx-2 px-2! py-1!"
-                              onClick={() =>
-                                updateUser.mutate({
-                                  id: u.id,
-                                  patch: { disabled: !u.disabled },
-                                })
-                              }
-                            >
-                              {u.disabled
-                                ? t("admin.enable")
-                                : t("admin.disable")}
-                            </Button>
-                          )}
-                          {u.twoFactor && u.id !== me?.id && (
-                            <Button
-                              variant="ghost"
-                              className="ml-3 px-2! py-1!"
-                              onClick={async () => {
-                                if (
-                                  await ask(
-                                    t("twoFactor.adminResetConfirm", {
-                                      name: u.name,
-                                    }),
+                          {/* -mx-2 on each button: its text, not its hover background, lines up with the header. */}
+                          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                            {u.id === me?.id ? (
+                              <span className="text-neutral-400">
+                                {t("common.you")}
+                              </span>
+                            ) : (
+                              <Button
+                                variant={u.disabled ? "ghost" : "danger"}
+                                className="-mx-2 px-2! py-1!"
+                                onClick={() =>
+                                  updateUser.mutate({
+                                    id: u.id,
+                                    patch: { disabled: !u.disabled },
+                                  })
+                                }
+                              >
+                                {u.disabled
+                                  ? t("admin.enable")
+                                  : t("admin.disable")}
+                              </Button>
+                            )}
+                            {u.twoFactor && u.id !== me?.id && (
+                              <Button
+                                variant="ghost"
+                                className="-mx-2 px-2! py-1!"
+                                onClick={async () => {
+                                  if (
+                                    await ask(
+                                      t("twoFactor.adminResetConfirm", {
+                                        name: u.name,
+                                      }),
+                                    )
                                   )
-                                )
-                                  resetTwoFactor.mutate(u.id);
-                              }}
-                            >
-                              {t("twoFactor.adminReset")}
-                            </Button>
-                          )}
+                                    resetTwoFactor.mutate(u.id);
+                                }}
+                              >
+                                {t("twoFactor.adminReset")}
+                              </Button>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     ))}
@@ -373,7 +376,7 @@ export function AdminPage() {
               <a
                 href="/api/admin/backup"
                 download
-                className="inline-flex items-center gap-2 rounded-md bg-neutral-900 px-4 py-2 text-sm font-medium text-white hover:bg-neutral-700 dark:bg-white dark:text-neutral-900 dark:hover:bg-neutral-200"
+                className="inline-flex items-center gap-2 rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 dark:hover:bg-blue-500"
               >
                 {t("admin.downloadBackup")}
               </a>

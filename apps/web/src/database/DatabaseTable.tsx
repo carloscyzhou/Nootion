@@ -845,7 +845,7 @@ function RelationSetup({ data, onCreate }: { data: DatabaseData; onCreate: (data
           </button>
           <button
             onClick={() => onCreate(picked.id, uniqueName(data, pageTitle(picked.title)), twoWay)}
-            className="rounded bg-neutral-900 px-3 py-1 text-white hover:bg-neutral-700 dark:bg-white dark:text-neutral-900"
+            className="rounded bg-blue-600 px-3 py-1 text-white hover:bg-blue-700"
           >
             {t("relation.create")}
           </button>

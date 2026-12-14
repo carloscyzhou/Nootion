@@ -28,6 +28,7 @@ import { pluginCell } from "../plugins/PluginCell";
 import { linkLabel, phoneHref, t, uniqueIdText } from "@nootion/shared";
 import { pageIcon } from "../lib/icons";
 import { composing } from "../editor/imeGuard";
+import { tell } from "../lib/confirm";
 
 export interface CellProps {
   prop: DatabaseProperty;
@@ -612,7 +613,7 @@ function FileEditor({ value, rowId, onChange }: CellProps) {
             const uploaded = await Promise.all(picked.map((f) => uploadFile(rowId, f)));
             onChange([...files, ...uploaded.map((u) => ({ id: u.id, name: u.filename }))]);
           } catch (err) {
-            alert(err instanceof Error ? err.message : String(err));
+            tell(err instanceof Error ? err.message : String(err));
           } finally {
             setBusy(false);
           }
@@ -630,7 +631,7 @@ function FileEditor({ value, rowId, onChange }: CellProps) {
               const picked = (await source.pick({ pageId: rowId, multiple: true })) ?? [];
               if (picked.length) onChange([...files, ...picked.map((u) => ({ id: u.id, name: u.filename }))]);
             } catch (err) {
-              alert(err instanceof Error ? err.message : String(err));
+              tell(err instanceof Error ? err.message : String(err));
             }
           }}
           className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"

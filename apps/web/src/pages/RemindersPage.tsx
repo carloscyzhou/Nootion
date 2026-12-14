@@ -8,6 +8,7 @@ import { api } from "../lib/api";
 import { pageTitle } from "../lib/tree";
 import { disablePush, enablePush, formatMentionDate, pushState, remindersKey, useReminders, type PushState } from "../lib/reminders";
 import { Button } from "../components/ui";
+import { tell } from "../lib/confirm";
 
 /** Mentions and replies in comments; they count as read once seen here. */
 function CommentNotifications() {
@@ -140,7 +141,7 @@ function PushSwitch() {
     try {
       setState(await action());
     } catch (e) {
-      alert(e instanceof Error ? e.message : String(e));
+      tell(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
     }

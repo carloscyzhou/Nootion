@@ -9,7 +9,7 @@ import { Popover } from "../database/Popover";
 import { Button, useClosing } from "../components/ui";
 import { useComments, useThreadUpdate } from "./queries";
 import { composing } from "../editor/imeGuard";
-import { ask } from "../lib/confirm";
+import { ask, tell } from "../lib/confirm";
 
 /** A passage picked in the page, waiting for its first comment. */
 export interface DraftAnchor {
@@ -366,7 +366,7 @@ function Composer({
       setText("");
       setMentioned(new Map());
     } catch (e) {
-      alert(e instanceof Error ? e.message : String(e));
+      tell(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
     }

@@ -9,6 +9,7 @@ const DEFAULT: Branding = { name: DEFAULT_APP_NAME, customName: false, logoUrl: 
 const DEFAULT_ICON = "/favicon.svg";
 
 function fromPage(): Branding | null {
+  if (typeof document === "undefined") return null; // in tests, outside a page
   const content = document.querySelector<HTMLMetaElement>('meta[name="nootion-branding"]')?.content;
   if (!content) return null;
   try {

@@ -79,19 +79,30 @@ export function BackupsAdmin() {
       <h2 className="mb-1 text-lg font-semibold">{t("backup.title")}</h2>
       <p className="mb-3 text-sm text-neutral-500">{t("backup.help")}</p>
       {s && (
-        <div className="mb-4 space-y-1 rounded-lg bg-neutral-50 px-3 py-2 text-sm dark:bg-neutral-900" data-backup-status>
-          <p>{s.nextRunAt ? t("backup.next", { when: when(s.nextRunAt) }) : t("backup.paused")}</p>
-          {s.lastRunAt && s.lastError && (
-            <p className="flex items-start gap-1 text-red-600 dark:text-red-400">
-              <AlertCircle size={14} className="mt-0.5 shrink-0" /> {t("backup.lastFailed", { when: when(s.lastRunAt), error: s.lastError })}
-            </p>
-          )}
-          {s.lastRunAt && !s.lastError && s.lastName && (
-            <p className="flex items-start gap-1 text-neutral-600 dark:text-neutral-300">
-              <Check size={14} className="mt-0.5 shrink-0 text-green-600" />
-              {t("backup.last", { name: s.lastName, size: formatSize(s.lastSize ?? 0), when: when(s.lastRunAt) })}
-            </p>
-          )}
+        <div className="mb-4 flex flex-wrap items-start gap-2 rounded-lg bg-neutral-50 px-3 py-2 text-sm dark:bg-neutral-900" data-backup-status>
+          <div className="min-w-0 flex-1 space-y-1 py-1">
+            <p>{s.nextRunAt ? t("backup.next", { when: when(s.nextRunAt) }) : t("backup.paused")}</p>
+            {s.lastRunAt && s.lastError && (
+              <p className="flex items-start gap-1 text-red-600 dark:text-red-400">
+                <AlertCircle size={14} className="mt-0.5 shrink-0" /> {t("backup.lastFailed", { when: when(s.lastRunAt), error: s.lastError })}
+              </p>
+            )}
+            {s.lastRunAt && !s.lastError && s.lastName && (
+              <p className="flex items-start gap-1 text-neutral-600 dark:text-neutral-300">
+                <Check size={14} className="mt-0.5 shrink-0 text-green-600" />
+                {t("backup.last", { name: s.lastName, size: formatSize(s.lastSize ?? 0), when: when(s.lastRunAt) })}
+              </p>
+            )}
+          </div>
+          {/* Acting on the schedule that is saved, beside what it says. */}
+          <div className="flex flex-wrap gap-1">
+            <Button type="button" variant="ghost" className="py-1!" disabled={!!busy} onClick={() => void act("run")} data-backup-run>
+              {busy === "run" ? t("backup.running") : t("backup.runNow")}
+            </Button>
+            <Button type="button" variant="danger" className="py-1!" disabled={!!busy} onClick={() => void act("stop")}>
+              {t("backup.stop")}
+            </Button>
+          </div>
         </div>
       )}
       <form
@@ -190,22 +201,15 @@ export function BackupsAdmin() {
           />
           {t("backup.enabled")}
         </label>
-        {error && <p className="text-sm text-red-600 dark:text-red-400">{error}</p>}
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center justify-end gap-3 border-t border-neutral-200 pt-4 dark:border-neutral-800">
+          {error ? (
+            <p className="mr-auto text-sm text-red-600 dark:text-red-400">{error}</p>
+          ) : (
+            saved && <span className="mr-auto text-sm text-neutral-500">{t("backup.saved")}</span>
+          )}
           <Button type="submit" disabled={!!busy}>
             {t("common.save")}
           </Button>
-          {s && (
-            <Button type="button" variant="ghost" disabled={!!busy} onClick={() => void act("run")} data-backup-run>
-              {busy === "run" ? t("backup.running") : t("backup.runNow")}
-            </Button>
-          )}
-          {saved && <span className="text-sm text-neutral-500">{t("backup.saved")}</span>}
-          {s && (
-            <Button type="button" variant="danger" className="ml-auto" disabled={!!busy} onClick={() => void act("stop")}>
-              {t("backup.stop")}
-            </Button>
-          )}
         </div>
       </form>
     </section>

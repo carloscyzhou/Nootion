@@ -4,7 +4,7 @@ import { AlertTriangle, ExternalLink, RefreshCw } from "lucide-react";
 import { intlLocale, t, type SourceUpdate, type UpdateStatus } from "@nootion/shared";
 import { api } from "../lib/api";
 import { Button } from "./ui";
-import { ask } from "../lib/confirm";
+import { ask, tell } from "../lib/confirm";
 
 const key = ["admin", "update"];
 
@@ -180,7 +180,7 @@ export function SourceUpdateCard() {
     try {
       qc.setQueryData(sourceKey, await api<{ source: SourceUpdate | null }>("/admin/update/source/check", { method: "POST", body: {} }));
     } catch (e) {
-      alert(e instanceof Error ? e.message : String(e));
+      tell(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
     }
@@ -192,7 +192,7 @@ export function SourceUpdateCard() {
     try {
       qc.setQueryData(sourceKey, await api<{ source: SourceUpdate | null }>("/admin/update/source/run", { method: "POST", body: {} }));
     } catch (e) {
-      alert(e instanceof Error ? e.message : String(e));
+      tell(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
     }

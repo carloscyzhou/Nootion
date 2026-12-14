@@ -76,6 +76,7 @@ import { SyncStatus } from "./SyncStatus";
 import { useLiveEvents } from "../lib/live";
 import { PageGlyph } from "../lib/icons";
 import { syncErrorText, useDesktopSync } from "../pages/SyncPage";
+import { tell } from "../lib/confirm";
 
 export function AppShell() {
   const { user, refresh } = useSession();
@@ -122,7 +123,7 @@ export function AppShell() {
       await api("/auth/logout", { method: "POST" });
     } catch (e) {
       if (!isOfflineError(e)) throw e;
-      return alert(e.message);
+      return tell(e.message);
     }
     // Nothing of this account stays on the device.
     await clearOfflineData();
@@ -366,7 +367,7 @@ function WorkspaceSection({ workspace }: { workspace: WorkspaceSummary }) {
       setPending({ page: { id, title: source.title, workspaceId: source.workspaceId }, to: workspace.id, parentId: null });
       return;
     }
-    await api(`/pages/${id}/move`, { method: "POST", body: { parentId: null } }).catch((err: Error) => alert(err.message));
+    await api(`/pages/${id}/move`, { method: "POST", body: { parentId: null } }).catch((err: Error) => tell(err.message));
     await refresh();
   }
 
