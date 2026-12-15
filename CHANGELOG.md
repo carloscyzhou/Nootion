@@ -17,6 +17,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   or start a separate plan or schedule; they are listed in the answer, with "Undo" (to the trash).
 - Images: "Copy image" in their ⋯ menu, for pasting into other apps.
 - Desktop app: "Open in a new window" opens the page in another window of the app instead of the browser.
+- A tab dragged out of the window opens in a window of its own (in the desktop app, a window of the app).
+- AI assistant: it changes other pages too: it reads the subpages (and pages linked) it needs by itself, and each
+  change to another page is shown in the answer, to open there for review (keep or undo all) or apply at once, with Undo.
+- AI assistant: "Copy" copies the answer with its formatting (to-dos, headings, lists stay when pasted into a page).
+- Images: Ctrl/Cmd+C on a selected image copies the image.
 
 - Tabs of open pages are on by default for everyone (My account › Appearance turns them off).
 - Administration: the "Update from a git clone" card shows even when up to date, with "Check now".
@@ -153,6 +158,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Fixed
 
+- Ctrl/Cmd+Z right after creating a page takes it back, even with the cursor in its empty title.
+- Closing the last tab opens a fresh home tab instead of leaving the bar empty.
+- Some browser extensions (a download helper, for one) that reset the font of buttons and fields on every site no
+  longer change the size of folders, titles and buttons.
+- Splitting a page with the AI keeps its "keep all / undo all" bar: the new pages' links are added by the editor.
+- Desktop app: translating a page no longer fails as "offline" while a long part is being translated.
 - A subpage moved to the trash no longer leaves a "Page inaccessible" link in its parent: the link goes with it, and
   comes back when it is restored. Links to pages that are gone show the title they had.
 
@@ -192,6 +203,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Changed
 
+- AI assistant: an entry of the selection's AI menu (summarise, improve, continue) quotes the passage and writes its
+  question in the chat box, to change or send, instead of asking at once. The voice note button is hidden for now.
 - Images in a page you can edit: a click selects them, a double click opens them full screen.
 - AI assistant: the buttons under an answer (Insert, Copy, Undo) are lighter, with icons.
 

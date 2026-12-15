@@ -334,8 +334,18 @@ describe("AI assistant plugin", () => {
       who.post(`${A}/chat`, { pageId: page, title: "Notes", text: "Page.", refs: [plan, plan, "nope"], messages: [{ role: "user", content: "Et le plan ?" }] });
     expect((await ask(boris)).statusCode).toBe(200);
     expect(received[0]!.body.messages[1].content).toBe(
-      '<page title="Notes">\nPage.\n</page>\n\n<ref-page title="Plan de lancement">\n- Étape **une**\n</ref-page>\n\nEt le plan ?',
+      `<page title="Notes">\nPage.\n</page>\n\n<ref-page id="${plan}" title="Plan de lancement" editable="yes">\n- Étape **une**\n</ref-page>\n\nEt le plan ?`,
     );
+
+    // A subpage is listed, for the model to ask to read it; a page it may edit is rewritten as the user, and back.
+    const sub = await boris.createPage(await boris.personalWorkspace(), "Sous-page", page);
+    expect((await ask(boris)).statusCode).toBe(200);
+    expect(received.at(-1)!.body.messages[1].content).toContain(`<subpages>\n- Sous-page (id: ${sub})\n</subpages>`);
+    received.length = 1;
+    const applied = (await boris.post(`${A}/apply-edit`, { pageId: plan, text: "- Étape **une**\n- Étape deux" })).json();
+    expect((await boris.get(`/api/pages/${plan}/content`)).json().markdown).toBe("- Étape **une**\n- Étape deux");
+    await boris.post(`${A}/apply-edit`, { pageId: plan, content: applied.before });
+    expect((await boris.get(`/api/pages/${plan}/content`)).json().markdown).toBe("- Étape **une**");
 
     // Someone who may read the page asked about, but not the one mentioned: sent without it.
     const alice = await inviteUser(app, boris, { name: "Alice", email: "alice@example.com", password: "motdepasse-alice" });

@@ -35,6 +35,22 @@ export const isTabPath = (pathname: string) => TAB_PATH.test(pathname);
 
 const here = () => location.pathname + location.search;
 
+/*
+ * A tab dragged out of the window opens in a window of its own, as in browsers (the desktop app makes it a window of
+ * the app). Out of the window means dropped nowhere, past its edges: the position the end of a drag gives isn't the
+ * same in every browser, so the drag leaving the page is also watched.
+ */
+let draggedOut = false;
+if (typeof document !== "undefined") {
+  document.addEventListener("dragleave", (e) => {
+    if (!e.relatedTarget) draggedOut = true;
+  });
+  document.addEventListener("dragover", () => (draggedOut = false));
+}
+const outOfWindow = (e: React.DragEvent) =>
+  e.dataTransfer.dropEffect === "none" &&
+  (draggedOut || e.clientX < 0 || e.clientY < 0 || e.clientX > window.innerWidth || e.clientY > window.innerHeight);
+
 /**
  * Opens a place of the app in a new tab, in the background as in browsers (Ctrl+click, middle click, "Open in a new
  * tab"): the page on screen stays, and the new tab is a click away.
@@ -238,6 +254,10 @@ export function TabBar() {
             dropLine={drop?.id === tab.id ? (drop.after ? "after" : "before") : null}
             onSelect={() => show((s) => activate(s, tab.id))}
             onClose={() => show((s) => close(s, [tab.id]))}
+            onTearOff={() => {
+              if (tabs.length > 1) show((s) => close(s, [tab.id]));
+              window.open(tab.path, "_blank");
+            }}
             onMenu={(anchor) => setMenu({ tab, anchor })}
             onDragOver={(e) => {
               if (!accepts(e)) return;
@@ -279,6 +299,7 @@ function TabItem({
   dropLine,
   onSelect,
   onClose,
+  onTearOff,
   onMenu,
   onDragOver,
   onDrop,
@@ -290,6 +311,7 @@ function TabItem({
   dropLine: "before" | "after" | null;
   onSelect: () => void;
   onClose: () => void;
+  onTearOff: () => void;
   onMenu: (anchor: MenuAnchor) => void;
   onDragOver: (e: React.DragEvent) => void;
   onDrop: (e: React.DragEvent) => void;
@@ -328,7 +350,9 @@ function TabItem({
       onDragStart={(e) => {
         e.dataTransfer.setData(TAB_TYPE, tab.id);
         e.dataTransfer.effectAllowed = "move";
+        draggedOut = false;
       }}
+      onDragEnd={(e) => outOfWindow(e) && onTearOff()}
       onDragOver={onDragOver}
       onDrop={onDrop}
       className={`group relative flex h-7 shrink-0 cursor-default select-none items-center gap-1.5 rounded-md text-[13px] outline-none transition-colors focus-visible:ring-2 focus-visible:ring-blue-500/60 duration-(--nt-dur-fast) ${

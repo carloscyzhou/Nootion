@@ -64,6 +64,7 @@ export function PagePanels({
   title,
   canEdit,
   touch,
+  ready,
   onView,
 }: {
   editor: Editor;
@@ -71,6 +72,8 @@ export function PagePanels({
   title: string;
   canEdit: boolean;
   touch: boolean;
+  /** Whether the page's content is there (not still coming from the server). */
+  ready: boolean;
   onView: (shown: boolean) => void;
 }) {
   const [open, setOpenState] = useState<string | null>(openPanel);
@@ -222,6 +225,7 @@ export function PagePanels({
     title: () => title,
     text: () => editor.state.doc.textBetween(0, editor.state.doc.content.size, "\n\n", " ").trim(),
     content: () => editor.getJSON().content ?? [],
+    ready: () => ready && !editor.isDestroyed,
     selection: () => selectedText(editor),
     where: () => whereAt(editor),
     canEdit,

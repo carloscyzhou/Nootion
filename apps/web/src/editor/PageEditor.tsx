@@ -20,6 +20,8 @@ import { baseExtensions } from "./extensions";
 import { createSuggestionExtension } from "./suggestion";
 import { mentionItems, slashItems, type CommandContext } from "./commands";
 import { insertFiles } from "./upload";
+import { copyImage } from "./imageViewer";
+import { tell } from "../lib/confirm";
 import { usePlugins } from "../plugins/registry";
 import type { ClientPluginInfo } from "@nootion/shared";
 import { t } from "@nootion/shared";
@@ -238,6 +240,16 @@ function CollabEditor({
       ],
       editorProps: {
         attributes: { class: "nootion-content", "aria-label": t("editor.content") },
+        handleDOMEvents: {
+          // A selected image is copied as an image (Ctrl+C), to paste anywhere, as in other apps.
+          copy: (view, event) => {
+            const sel = view.state.selection;
+            if (!(sel instanceof NodeSelection) || sel.node.type.name !== "image" || !sel.node.attrs.src) return false;
+            event.preventDefault();
+            copyImage(sel.node.attrs.src as string).catch(() => tell(t("image.copyFailed")));
+            return true;
+          },
+        },
         handlePaste: (view, event) => {
           const files = Array.from(event.clipboardData?.files ?? []);
           if (!files.length || !canEdit) return false;
@@ -338,7 +350,7 @@ function CollabEditor({
       {editor && comments?.canComment && (touch || !canEdit) && <CommentMenu editor={editor} onComment={() => startComment(editor, comments)} />}
       {editor && canEdit && touch && <MobileToolbar editor={editor} pageId={page.id} />}
       {/* Round buttons of plugins at the bottom right (the AI assistant's chat…). */}
-      {editor && <PagePanels editor={editor} pageId={page.id} title={page.title} canEdit={canEdit} touch={touch} onView={setPluginView} />}
+      {editor && <PagePanels editor={editor} pageId={page.id} title={page.title} canEdit={canEdit} touch={touch} ready={!waiting} onView={setPluginView} />}
       {editor && canEdit && <TableMenu editor={editor} />}
       {editor && <TableFilterField editor={editor} />}
       {editor && editable && !touch && (

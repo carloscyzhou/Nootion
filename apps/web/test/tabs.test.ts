@@ -45,8 +45,9 @@ describe("tabs of open pages", () => {
     s = close(s, [idOf(s, "/page/c")]);
     expect(activePath(s)).toBe("/page/a");
     s = close(s, [idOf(s, "/page/a")]);
-    expect(s.tabs).toEqual([]);
-    expect(s.active).toBeNull();
+    // The last one closed: a fresh tab on the home page, never an empty bar.
+    expect(s.tabs.map((t) => t.path)).toEqual(["/"]);
+    expect(s.active).toBe(s.tabs[0]!.id);
   });
 
   it("closes the others or those on the right, sparing pinned tabs", () => {

@@ -8,6 +8,18 @@
   --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 }
 
+/* Some browser extensions put a reset of their own on every site, outside any layer ("button, textarea { font:
+   inherit }", a font on body): it beats Tailwind's classes, and folders, titles and buttons change size. A little more
+   specific, these give the say back to the classes and the base layer. */
+html body {
+  font-family: revert-layer;
+  margin: revert-layer;
+}
+html :is(input, button, textarea, select) {
+  font: revert-layer;
+  color: revert-layer;
+}
+
 html,
 body,
 #root {
@@ -891,7 +903,7 @@ body.nt-marquee-active .drag-handle {
   @apply mr-auto;
 }
 .nootion-content .nt-change-summary button {
-  @apply rounded-md px-2.5 py-1 text-xs font-medium text-neutral-700 hover:bg-neutral-100 dark:text-neutral-200 dark:hover:bg-neutral-800;
+  @apply shrink-0 whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium text-neutral-700 hover:bg-neutral-100 dark:text-neutral-200 dark:hover:bg-neutral-800;
 }
 .nootion-content .nt-change-summary button.nt-change-keep {
   @apply bg-blue-600 text-white hover:bg-blue-700 dark:hover:bg-blue-500;

@@ -1,5 +1,5 @@
 import { EditorContent, useEditor } from "@tiptap/react";
-import type { JSONContent } from "@tiptap/core";
+import { generateHTML, type JSONContent } from "@tiptap/core";
 import { baseExtensions } from "../editor/extensions";
 import type { ClientPluginInfo } from "@nootion/shared";
 import { usePlugins } from "./registry";
@@ -22,3 +22,7 @@ export function RichText({ content }: { content: JSONContent[] }) {
   );
   return <EditorContent editor={editor} />;
 }
+
+/** Blocks as HTML, read back by the editor when pasted (see `ui.toHTML`). */
+export const blocksToHTML = (content: JSONContent[], plugins: ClientPluginInfo[]) =>
+  generateHTML({ type: "doc", content }, baseExtensions({ collaborative: false, plugins }));

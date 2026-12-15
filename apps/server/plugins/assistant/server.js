@@ -184,7 +184,16 @@ const EDIT_RULES =
   "this page in several, to move a part elsewhere, for a separate plan, schedule or list…), add one block per new page: " +
   '<new-page title="Its title"> then its content in the same Markdown, then </new-page>, each tag on its own line; ' +
   "each becomes a subpage of this page. To split or move content, also write the <page-edit> block with what stays here. " +
-  "Never write <new-page> unless they ask for a new page or to split or move content.";
+  "Never write <new-page> unless they ask for a new page or to split or move content. Other pages can be changed " +
+  'too: those between <ref-page id="…" editable="yes"> tags, the same way, each with its own block <page-edit ' +
+  'page="ID" title="Its title"> … </page-edit> holding that page\'s whole new content (the open page\'s block has no ' +
+  "page attribute). Change a page only through such a block, and only the pages they asked to change.";
+
+/** How the model reads a page it hasn't got: it asks for it, and the question comes back with the page. */
+const READ_RULES =
+  " To answer or change a page you haven't got (a subpage listed between <subpages> tags, a page linked as " +
+  '(/page/ID) in a page you have), reply with nothing but one <read-page id="ID"/> line per page, three at most: ' +
+  "they are then sent to you with the same question. Ask only for pages you need.";
 
 const CHAT_SYSTEM =
   "You help someone with the page of their notes they are reading. Their last message gives the page they have open now " +
@@ -236,7 +245,7 @@ export function cleanChat(c) {
 }
 
 /** Other pages a question may refer to, and how much of each is sent. */
-export const MAX_REFS = 5;
+export const MAX_REFS = 8;
 const MAX_REF = 12_000;
 /** Turns of a conversation kept, and the longest message. */
 export const MAX_TURNS = 20;
@@ -818,17 +827,25 @@ export function activate(nootion) {
     const last = messages.length - 1;
     if (selection) messages[last] = { role: "user", content: `<selection>\n${selection}\n</selection>\n\n${messages[last].content}` };
     // Pages referred to ("@"), read as the user: those they can't read are left out.
+    // Also those the model asked to read (<read-page>). Those the user may edit come as they could have them rewritten
+    // (see editableOf), when whole; the others as text.
     const refIds = [...new Set((Array.isArray(b.refs) ? b.refs : []).filter((id) => typeof id === "string" && id && id !== pageId))].slice(0, MAX_REFS);
     const refs = [];
     for (const id of refIds) {
       try {
         const r = await nootion.request(user.id, "GET", `/pages/${encodeURIComponent(id)}/content`);
-        refs.push(`<ref-page title="${String(r.title ?? "").replace(/"/g, "'")}">\n${String(r.markdown ?? "").slice(0, MAX_REF)}\n</ref-page>`);
+        const role = nootion.pages.role(user.id, id);
+        const blocks = Array.isArray(r.content?.content) ? r.content.content : [];
+        const own = role === "editor" || role === "full" ? editableOf(blocks, nootion.toMarkdown, nootion.markdown).markdown : "";
+        const editableRef = canEdit && !!own && own.length <= MAX_REF;
+        const text = editableRef ? own : String(r.markdown ?? "").slice(0, MAX_REF);
+        refs.push(`<ref-page id="${id}" title="${String(r.title ?? "").replace(/"/g, "'")}"${editableRef ? ' editable="yes"' : ""}>\n${text}\n</ref-page>`);
       } catch {
         // Not readable (or gone): not sent.
       }
     }
-    const attached = refs.length ? `${refs.join("\n\n")}\n\n` : "";
+    const subpages = await subpagesOf(user.id, pageId);
+    const attached = `${subpages}${refs.length ? `${refs.join("\n\n")}\n\n` : ""}`;
     // The page open now goes with the last question: the person may have gone to another one since the first.
     const where = typeof b.where === "string" ? b.where.trim().slice(0, 600) : "";
     const at = where ? `<where>\nThe person is at this part of the page: ${where}\n</where>\n\n` : "";
@@ -838,11 +855,26 @@ export function activate(nootion) {
     };
     // The language chosen for the answers, whatever the question's.
     const language = typeof b.language === "string" ? b.language.trim().slice(0, 60) : "";
-    const system = `${CHAT_SYSTEM}${editing ? EDIT_RULES : ""}${language ? ` Always answer in ${language}.` : ""}`;
+    const system = `${CHAT_SYSTEM}${READ_RULES}${editing ? EDIT_RULES : ""}${language ? ` Always answer in ${language}.` : ""}`;
     const upstream = await send(system, messages, lateTexts(), await pick(b.model), editing ? EDIT_TOKENS : MAX_TOKENS);
     count(user.id);
     return nootion.stream(upstream);
   });
+
+  /** The subpages of a page (those in its folders too), as the user sees them in the sidebar, for <read-page>. */
+  async function subpagesOf(userId, pageId) {
+    try {
+      const { page } = await nootion.request(userId, "GET", `/pages/${encodeURIComponent(pageId)}`);
+      const { pages: all = [] } = await nootion.request(userId, "GET", `/workspaces/${encodeURIComponent(page.workspaceId)}/pages`);
+      const under = (id) => all.filter((p) => p.parentId === id && p.kind !== "database");
+      const list = under(pageId).flatMap((p) => (p.folder ? under(p.id).map((c) => ({ ...c, title: `${p.title} / ${c.title}` })) : [p]));
+      const lines = list.slice(0, 30).map((p) => `- ${String(p.title || "Untitled").replace(/\n/g, " ")} (id: ${p.id})`);
+      return lines.length ? `<subpages>\n${lines.join("\n")}\n</subpages>\n\n` : "";
+    } catch {
+      // A page shared on its own, outside one's spaces: no list.
+      return "";
+    }
+  }
 
   // Pages to refer to in a question, found by their title or text (as the user can read them).
   nootion.route("GET", "/pages", async ({ user, query }) => {
@@ -918,6 +950,29 @@ export function activate(nootion) {
     return nootion.stream(upstream);
   });
 
+  /**
+   * A blank line every few seconds while a stream has nothing to say: the desktop app (WebKit) gives up on an answer
+   * silent for a minute, and a piece of a page being translated can take longer. Readers of lines skip blank ones.
+   */
+  async function* heartbeat(source, ms = 10_000) {
+    const it = source[Symbol.asyncIterator]();
+    let next = it.next();
+    yield "\n";
+    for (;;) {
+      let timer;
+      const tick = new Promise((resolve) => (timer = setTimeout(() => resolve(null), ms)));
+      const got = await Promise.race([next, tick]);
+      clearTimeout(timer);
+      if (!got) {
+        yield "\n";
+        continue;
+      }
+      if (got.done) return;
+      yield got.value;
+      next = it.next();
+    }
+  }
+
   // The whole page translated, a few blocks at a time, as page blocks: each line of the answer is the page so far (JSON).
   nootion.route("POST", "/translate-page", async ({ user, body }) => {
     if (!allowed(user)) throw fail(403, "forbidden", "guests");
@@ -973,7 +1028,7 @@ export function activate(nootion) {
         yield `${JSON.stringify({ done: i + 1, total: batches.length, title: translatedTitle, content: blocks })}\n`;
       }
     }
-    return nootion.stream(all());
+    return nootion.stream(heartbeat(all()));
   });
 
   // A translation kept as a page under the page translated.
@@ -1012,7 +1067,7 @@ export function activate(nootion) {
         parentId: pageId,
         title,
         content: { type: "doc", content: nootion.markdown(p.text.slice(0, 200_000)) },
-        linkInParent: true,
+        linkInParent: b.link !== false,
       });
       made.push({ id: created.id, title });
     }
@@ -1040,6 +1095,28 @@ export function activate(nootion) {
     const content = pageFrom(text, kept, nootion.markdown);
     if (!content.length) throw fail(400, "empty", "editEmpty");
     return { content };
+  });
+
+  // Another page rewritten in the chat (<page-edit page="ID">), put in place without opening it: written as the user,
+  // its blocks the model only saw as ⟦block n⟧ given back. Its content before is returned, to undo it ("content").
+  nootion.route("POST", "/apply-edit", async ({ user, body }) => {
+    if (!allowed(user)) throw fail(403, "forbidden", "guests");
+    const b = body && typeof body === "object" ? body : {};
+    const pageId = typeof b.pageId === "string" ? b.pageId : "";
+    const role = pageId ? nootion.pages.role(user.id, pageId) : null;
+    if (role !== "editor" && role !== "full") throw fail(403, "forbidden", "noAccess");
+    const path = `/pages/${encodeURIComponent(pageId)}/content`;
+    const now = await nootion.request(user.id, "GET", path);
+    const before = Array.isArray(now.content?.content) ? now.content.content : [];
+    let content;
+    if (Array.isArray(b.content)) content = b.content.filter((n) => n && typeof n === "object");
+    else {
+      const text = typeof b.text === "string" ? b.text.slice(0, 400_000) : "";
+      content = pageFrom(text, editableOf(before, nootion.toMarkdown, nootion.markdown).kept, nootion.markdown);
+    }
+    if (!content.length) throw fail(400, "empty", "editEmpty");
+    await nootion.request(user.id, "PUT", path, { content: { type: "doc", content } });
+    return { before, title: now.title ?? "" };
   });
 
   // The answer as page blocks, when it is accepted.

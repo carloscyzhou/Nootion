@@ -48,6 +48,9 @@ export const trashAgain = (pageId: string) => () => api(`/pages/${pageId}`, { me
 const editable = (el: Element | null) =>
   !!el && (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement || (el as HTMLElement).isContentEditable);
 
+const emptyField = (el: Element | null) =>
+  el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement ? el.value === "" : !(el?.textContent ?? "").trim();
+
 export function UndoHost() {
   const offer = useSyncExternalStore(
     (l) => (listeners.add(l), () => void listeners.delete(l)),
@@ -74,12 +77,15 @@ export function UndoHost() {
     if (!offer) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key.toLowerCase() !== "z" || !(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey) return;
-      if (editable(document.activeElement)) return;
+      const el = document.activeElement;
+      // In a field Ctrl+Z undoes typing; on a page just made, once its fields are empty again it takes the page back.
+      if (editable(el) && !(offer.leave && location.pathname.startsWith(`/page/${offer.leave}`) && emptyField(el))) return;
       e.preventDefault();
+      e.stopPropagation();
       void run(offer);
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
   });
 
   if (!offer) return null;

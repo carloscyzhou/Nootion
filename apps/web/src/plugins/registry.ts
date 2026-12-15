@@ -7,7 +7,7 @@ import type { SelectionPanel } from "../editor/selectionPanel";
 import type { JSONContent } from "@tiptap/core";
 import { Button, Modal } from "../components/ui";
 import { ask } from "../lib/confirm";
-import { RichText } from "./RichText";
+import { RichText, blocksToHTML } from "./RichText";
 import type { UploadedFile } from "../editor/upload";
 
 /** What a plugin block's component receives. */
@@ -120,6 +120,8 @@ export interface PagePanelContext {
   showTitle: (title: string | null) => void;
   /** Opens a page (this one or another), and selects and shows the passage starting with `text`, if given. */
   reveal: (pageId: string, text?: string) => void;
+  /** Whether the page's content is there yet (a page just opened may still be coming from the server). */
+  ready: () => boolean;
 }
 
 export type InsertTarget = "replace" | "below" | "cursor" | "end";
@@ -188,6 +190,8 @@ export interface ClientPluginApi {
     showDialog: <T>(render: (close: (value?: T) => void) => React.ReactNode) => Promise<T | undefined>;
     /** Editor blocks (JSON) drawn read-only, as in a page: { content }. */
     RichText: typeof RichText;
+    /** The same blocks as HTML, as the editor copies them: pasted into a page, they keep their formatting. */
+    toHTML: (content: JSONContent[]) => string;
   };
 }
 
@@ -287,7 +291,7 @@ async function loadClient(p: ClientPluginInfo) {
     registerFileSource: (source) => {
       sources.set(p.id, source);
     },
-    ui: { Modal, Button, showDialog, RichText },
+    ui: { Modal, Button, showDialog, RichText, toHTML: (content: JSONContent[]) => blocksToHTML(content, pluginList) },
   };
   try {
     const mod = await import(/* @vite-ignore */ p.clientUrl!);
@@ -299,8 +303,10 @@ async function loadClient(p: ClientPluginInfo) {
   }
 }
 
+let pluginList: ClientPluginInfo[] = [];
 async function loadPlugins(): Promise<ClientPluginInfo[]> {
   const { plugins } = await api<{ plugins: ClientPluginInfo[] }>("/plugins");
+  pluginList = plugins;
   enabled.clear();
   for (const p of plugins) if (p.enabled) enabled.add(p.id);
   await Promise.all(

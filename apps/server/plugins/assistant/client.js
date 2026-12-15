@@ -85,6 +85,7 @@ const TEXTS = {
     pagesMadeAt: "New pages:",
     pagesUndone: "New pages moved to the trash",
     undoPages: "Undo",
+    editOther: "Change to “{title}”", reviewOpen: "Open and review", applyNow: "Apply", otherApplied: "Changed “{title}”", otherUndone: "Change to “{title}” undone", openPage: "Open", readingPages: "Reading the pages it needs…",
     editCut: "The new page was not finished: nothing was changed.",
     noChange: "The answer left the page as it was: nothing was changed.",
     changesAt: "Changed:",
@@ -201,6 +202,7 @@ createSubpage: "Save as subpage",
     pagesMadeAt: "Nouvelles pages :",
     pagesUndone: "Nouvelles pages mises à la corbeille",
     undoPages: "Annuler",
+    editOther: "Modification de « {title} »", reviewOpen: "Ouvrir et relire", applyNow: "Appliquer", otherApplied: "« {title} » modifiée", otherUndone: "Modification de « {title} » annulée", openPage: "Ouvrir", readingPages: "Lecture des pages utiles…",
     editCut: "La nouvelle page n'a pas été finie : rien n'a été changé.",
     noChange: "La réponse a laissé la page telle quelle : rien n'a changé.",
     changesAt: "Modifié :",
@@ -317,6 +319,7 @@ createSubpage: "Enregistrer en sous-page",
     pagesMadeAt: "Neue Seiten:",
     pagesUndone: "Neue Seiten in den Papierkorb verschoben",
     undoPages: "Rückgängig",
+    editOther: "Änderung an „{title}“", reviewOpen: "Öffnen und prüfen", applyNow: "Übernehmen", otherApplied: "„{title}“ geändert", otherUndone: "Änderung an „{title}“ rückgängig gemacht", openPage: "Öffnen", readingPages: "Liest die nötigen Seiten…",
     editCut: "Die neue Seite wurde nicht fertig: Es wurde nichts geändert.",
     noChange: "Die Antwort hat die Seite unverändert gelassen: nichts wurde geändert.",
     changesAt: "Geändert:",
@@ -433,6 +436,7 @@ createSubpage: "Als Unterseite speichern",
     pagesMadeAt: "Páginas nuevas:",
     pagesUndone: "Páginas nuevas movidas a la papelera",
     undoPages: "Deshacer",
+    editOther: "Cambio en «{title}»", reviewOpen: "Abrir y revisar", applyNow: "Aplicar", otherApplied: "«{title}» cambiada", otherUndone: "Cambio en «{title}» deshecho", openPage: "Abrir", readingPages: "Leyendo las páginas necesarias…",
     editCut: "La nueva página no se terminó: no se cambió nada.",
     noChange: "La respuesta dejó la página como estaba: no se cambió nada.",
     changesAt: "Cambiado:",
@@ -549,6 +553,7 @@ createSubpage: "Guardar como subpágina",
     pagesMadeAt: "Nuove pagine:",
     pagesUndone: "Nuove pagine spostate nel cestino",
     undoPages: "Annulla",
+    editOther: "Modifica a «{title}»", reviewOpen: "Apri e rivedi", applyNow: "Applica", otherApplied: "«{title}» modificata", otherUndone: "Modifica a «{title}» annullata", openPage: "Apri", readingPages: "Lettura delle pagine necessarie…",
     editCut: "La nuova pagina non è stata finita: non è stato cambiato nulla.",
     noChange: "La risposta ha lasciato la pagina com'era: non è cambiato nulla.",
     changesAt: "Modificato:",
@@ -665,6 +670,7 @@ createSubpage: "Salva come sottopagina",
     pagesMadeAt: "已新建：",
     pagesUndone: "新页面已移到回收站",
     undoPages: "撤销",
+    editOther: "修改「{title}」", reviewOpen: "打开并审阅", applyNow: "直接应用", otherApplied: "已修改「{title}」", otherUndone: "已撤销对「{title}」的修改", openPage: "打开", readingPages: "正在读取需要的页面…",
     editCut: "新页面没有写完：没有做任何更改。",
     noChange: "回答没有改动页面：没有做任何更改。",
     changesAt: "已更改：",
@@ -1608,8 +1614,111 @@ export async function activate(nootion) {
       text: m[2].trim(),
       whole: !!m[3],
     }));
-  /** The answer without its new pages. */
-  const withoutNewPages = (answer) => (answer ?? "").replace(/<new-page[\s\S]*?(<\/new-page>|$)/g, "").trim();
+  /** The answer without its new pages, nor its changes to other pages, nor its requests to read pages. */
+  const withoutNewPages = (answer) =>
+    (answer ?? "")
+      .replace(/<new-page[\s\S]*?(<\/new-page>|$)/g, "")
+      .replace(/<page-edit\s+page="[\s\S]*?(<\/page-edit>|$)/g, "")
+      .replace(/<read-page[^>]*>|<read-page[^>]*$/g, "")
+      .trim();
+  /** Changes to other pages than the open one: <page-edit page="ID" title="…"> … </page-edit>. */
+  const otherEditsOf = (answer) =>
+    [...(answer ?? "").matchAll(/<page-edit\s+page="([^"]+)"(?:\s+title="([^"]*)")?\s*>\n?([\s\S]*?)(<\/page-edit>|$)/g)].map((m) => ({
+      pageId: m[1],
+      title: (m[2] ?? "").trim(),
+      text: m[3],
+      whole: !!m[4],
+    }));
+  /** Pages the model asks to read before answering: <read-page id="ID"/>. */
+  const readsOf = (answer) => [...new Set([...(answer ?? "").matchAll(/<read-page\s+id="([^"]+)"\s*\/?>/g)].map((m) => m[1]))].slice(0, 3);
+  /** Changes to other pages waiting for their page to be opened, to be shown there for review: by page. */
+  const toReview = new Map();
+  const patchOther = (chatId, index, k, patch) => {
+    const others = (live.chat.messages[index]?.others ?? []).slice();
+    if (!others[k]) return;
+    others[k] = { ...others[k], ...patch };
+    patchMessage(chatId, index, { others });
+  };
+
+  /**
+   * A change the answer makes to another page: opened there for review (each part kept or undone, or all at once), or
+   * put in place at once; undone from here while the app is open.
+   */
+  function OtherEdit({ o, ctx, onChange }) {
+    const [busy, setBusy] = React.useState(false);
+    const title = o.title || "—";
+    const run = (job) => async () => {
+      setBusy(true);
+      try {
+        await job();
+      } catch (e) {
+        onChange({ error: e instanceof Error ? e.message : String(e) });
+      } finally {
+        setBusy(false);
+      }
+    };
+    const open = h("button", { type: "button", className: "ai-change-link", title, onClick: () => ctx.reveal(o.pageId) }, `📄 ${title}`);
+    if (o.state === "cut") return h("div", { className: "ai-error", role: "alert" }, `${fill(T.editOther, { title })}: ${T.editCut}`);
+    if (o.state === "undone") return h("div", { className: "ai-msg-tools" }, h("span", { className: "ai-state" }, fill(T.otherUndone, { title })));
+    if (o.state === "applied" || o.state === "reviewed")
+      return h(
+        "div",
+        { className: "ai-msg-tools" },
+        h("span", { className: "ai-state" }, `✓ ${fill(T.otherApplied, { title })}`),
+        open,
+        o.before &&
+          h(
+            "button",
+            {
+              type: "button",
+              className: "ai-btn ai-tool",
+              disabled: busy,
+              onClick: run(async () => {
+                await nootion.api("/apply-edit", { method: "POST", body: { pageId: o.pageId, content: o.before } });
+                onChange({ state: "undone", before: null });
+              }),
+            },
+            icon("undo"),
+            T.undoEdit,
+          ),
+        o.error && h("div", { className: "ai-error", role: "alert" }, o.error),
+      );
+    return h(
+      "div",
+      { className: "ai-msg-tools" },
+      h("span", { className: "ai-state" }, `✏️ ${fill(T.editOther, { title })}`),
+      h(
+        "button",
+        {
+          type: "button",
+          className: "ai-btn ai-tool",
+          onClick: () => {
+            toReview.set(o.pageId, {
+              text: o.text,
+              done: (before) => onChange({ state: "reviewed", before, error: null }),
+              fail: (e) => onChange({ error: e instanceof Error ? e.message : String(e) }),
+            });
+            ctx.reveal(o.pageId);
+          },
+        },
+        T.reviewOpen,
+      ),
+      h(
+        "button",
+        {
+          type: "button",
+          className: "ai-btn ai-tool",
+          disabled: busy,
+          onClick: run(async () => {
+            const { before } = await nootion.api("/apply-edit", { method: "POST", body: { pageId: o.pageId, text: o.text } });
+            onChange({ state: "applied", before, error: null });
+          }),
+        },
+        T.applyNow,
+      ),
+      o.error && h("div", { className: "ai-error", role: "alert" }, o.error),
+    );
+  }
   /** The page as it was before an edit of the chat, by message, to undo it (while the app is open). */
   const undos = new Map();
   /** Put after an answer that changed the page, in what the model is sent back of the conversation. */
@@ -1706,7 +1815,8 @@ export async function activate(nootion) {
 
     const pageText = () => ctx.text();
     // `sent`: what the model is asked, when it says more than the question shown (a suggestion's exact instructions).
-    const ask = async (question, quote = context, sent = null) => {
+    // `more`: pages the model asked to read, sent with the question asked again (`round` times at most twice).
+    const ask = async (question, quote = context, sent = null, more = [], round = 0) => {
       const q = question.trim();
       if (!q || live.running) return;
       // An answer that changed the page says so: the model sees that a change takes a <page-edit> block, not words.
@@ -1729,7 +1839,7 @@ export async function activate(nootion) {
           selection: quote,
           // Where the person is in the page: the assistant follows them from page to page and down the page.
           where: ctx.where ? ctx.where() : "",
-          refs: refs.map((r) => r.id),
+          refs: [...more, ...refs.map((r) => r.id)],
           model: chosenModel(),
           language: replyLanguage() || undefined,
           messages: history.map(({ role, content }) => ({ role, content })),
@@ -1739,24 +1849,43 @@ export async function activate(nootion) {
       const index = live.chat.messages.length - 1;
       const answer = live.chat.id === chatId ? live.chat.messages[index] : null;
       if (!answer || answer.error || answer.stopped) return;
+      // It asked to read pages first: the question again, with them (the exchange that asked isn't kept).
+      const reads = readsOf(answer.content).filter((id) => !more.includes(id));
+      if (reads.length && round < 2 && !pageEditOf(answer.content) && !otherEditsOf(answer.content).length && !newPagesOf(answer.content).length) {
+        setLive({ chat: { ...live.chat, messages: live.chat.messages.slice(0, -2) } });
+        return ask(question, quote, sent, [...more, ...reads], round + 1);
+      }
       const news = newPagesOf(answer.content);
+      const others = ctx.canEdit ? otherEditsOf(answer.content) : [];
       const content = withoutNewPages(answer.content);
       const edit = pageEditOf(content);
       // The page first, then the new pages: their links are added at the end of it, after the review starts.
       if (edit && ctx.canEdit) await applyEdit(edit, chatId, index, before);
-      if (news.length) await makePages(news, edit ? null : content);
+      if (others.length)
+        patchMessage(chatId, index, {
+          ...(edit ? {} : { content: content || T.pageEdited }),
+          others: others.map((o) => ({ pageId: o.pageId, title: o.title, text: o.text, state: o.whole ? "pending" : "cut" })),
+        });
+      if (news.length) await makePages(news, edit || others.length ? null : content, !!edit);
       else if (edit && !ctx.canEdit) patchMessage(chatId, index, { content: edit.said });
       return;
 
-      async function makePages(pages, said) {
+      async function makePages(pages, said, reviewing) {
         const keep = said === null ? {} : { content: said || T.pagesMade };
         if (!ctx.canEdit) return patchMessage(chatId, index, keep);
         if (pages.some((p) => !p.whole)) return patchMessage(chatId, index, { ...keep, error: T.editCut });
         try {
+          // While the page's edit is under review, their links are put in by the editor itself: written by the server,
+          // they would come as a change from elsewhere, and the review (its "keep all / undo all") would be lost.
           const made = await nootion.api("/new-pages", {
             method: "POST",
-            body: { pageId: ctx.pageId, pages: pages.map(({ title, text }) => ({ title, text })) },
+            body: { pageId: ctx.pageId, link: !reviewing, pages: pages.map(({ title, text }) => ({ title, text })) },
           });
+          if (reviewing)
+            ctx.insertAt(
+              made.pages.map((p) => ({ type: "paragraph", content: [{ type: "pageLink", attrs: { pageId: p.id, title: p.title } }] })),
+              "end",
+            );
           patchMessage(chatId, index, { ...keep, made: made.pages });
         } catch (e) {
           patchMessage(chatId, index, { ...keep, error: e instanceof Error ? e.message : String(e) });
@@ -1842,7 +1971,35 @@ export async function activate(nootion) {
         setVoiceNote({ error: e instanceof Error ? e.message : String(e) });
       }
     };
-    // An entry of the selection's AI menu: the passage becomes the quote, and its action is asked at once.
+    // A change to this page asked from another one ("Open and review"): shown for review once its content is there.
+    const latest = React.useRef(ctx);
+    latest.current = ctx;
+    React.useEffect(() => {
+      const waiting = toReview.get(ctx.pageId);
+      if (!waiting || !ctx.canEdit) return;
+      let stopped = false;
+      let tries = 0;
+      const tryNow = async () => {
+        if (stopped) return;
+        // The context of the latest drawing: whether the content is there changes after this one.
+        if (!(latest.current.ready?.() ?? true) && tries++ < 100) return void setTimeout(tryNow, 200);
+        const ctx = latest.current;
+        toReview.delete(ctx.pageId);
+        const before = ctx.content();
+        try {
+          const { content } = await nootion.api("/edit-page", { method: "POST", body: { pageId: ctx.pageId, content: before, text: waiting.text } });
+          if (ctx.reviewEdit) ctx.reviewEdit(content);
+          else ctx.replaceAll(content);
+          waiting.done(before);
+        } catch (e) {
+          waiting.fail(e);
+        }
+      };
+      void tryNow();
+      return () => void (stopped = true);
+    }, [ctx.pageId]);
+    // An entry of the selection's AI menu: the passage becomes the quote, and its question waits in the box.
+    const preset = React.useRef(null);
     React.useEffect(() => {
       const r = ctx.request;
       if (!r?.quote) return;
@@ -1851,16 +2008,25 @@ export async function activate(nootion) {
         setContext(r.quote);
         setPicking(false);
         const question = { summarize: T.q_summarize, improve: T.q_improve, continue: T.q_continue }[r.action];
-        if (question) void ask(question, r.quote, r.action === "summarize" ? SUMMARY_QUOTE : null);
-        else if (r.action === "translate") setPicking(true);
+        // The passage is quoted and the question written in the box, to change or send: nothing is asked yet.
+        preset.current = question ? { text: question, sent: r.action === "summarize" ? SUMMARY_QUOTE : null } : null;
+        if (question) setDraft(question);
+        if (r.action === "translate") setPicking(true);
         else box.current?.focus();
       });
       return () => clearTimeout(timer);
     }, [ctx.request?.n]);
 
+    // Copied as Markdown and as the page's own HTML: pasted into a page, lists, checkboxes and headings stay.
     const copy = async (text, i) => {
       try {
-        await navigator.clipboard.writeText(text);
+        const html = async () => {
+          const blocks = await blocksOf(withoutNewPages(text));
+          return new Blob([blocks && nootion.ui.toHTML ? nootion.ui.toHTML(blocks) : ""], { type: "text/html" });
+        };
+        if (typeof ClipboardItem !== "undefined" && navigator.clipboard.write)
+          await navigator.clipboard.write([new ClipboardItem({ "text/plain": new Blob([text], { type: "text/plain" }), "text/html": html() })]).catch(() => navigator.clipboard.writeText(text));
+        else await navigator.clipboard.writeText(text);
         setCopied(i);
         setTimeout(() => setCopied(-1), 1500);
       } catch {
@@ -1917,7 +2083,7 @@ export async function activate(nootion) {
     const submit = () => {
       const typed = !command && /^\/(\S+)(?:\s+([\s\S]*))?$/.exec(draft.trim());
       const c = command ?? (typed && commands.find((x) => x.key === typed[1].toLowerCase()));
-      if (!c) return void ask(draft);
+      if (!c) return void ask(draft, context, preset.current?.text === draft.trim() ? preset.current.sent : null);
       if (live.running) return;
       const extra = (command ? draft : (typed[2] ?? "")).trim();
       setCommand(null);
@@ -2056,8 +2222,11 @@ export async function activate(nootion) {
                 // While a new page is written, only what is said about it shows.
                 ...(() => {
                   const news = newPagesOf(m.content);
+                  const others = m.others ? [] : otherEditsOf(m.content);
                   const edit = pageEditOf(withoutNewPages(m.content));
-                  if (!edit && !news.length) return [h(Answer, { text: m.content, pending: !!m.pending })];
+                  if (m.pending && readsOf(m.content).length)
+                    return [h("div", { className: "ai-state ai-editing", role: "status" }, h("span", { className: "ai-spinner", "aria-hidden": true }), T.readingPages)];
+                  if (!edit && !news.length && !others.length) return [h(Answer, { text: withoutNewPages(m.content), pending: !!m.pending })];
                   const said = edit ? edit.said : withoutNewPages(m.content);
                   return [
                     said && h(Answer, { text: said, pending: false }),
@@ -2065,7 +2234,7 @@ export async function activate(nootion) {
                       "div",
                       { className: "ai-state ai-editing", role: "status" },
                       h("span", { className: "ai-spinner", "aria-hidden": true }),
-                      edit ? T.editingPage : T.makingPages,
+                      edit || others.length ? T.editingPage : T.makingPages,
                     ),
                   ];
                 })(),
@@ -2106,6 +2275,7 @@ export async function activate(nootion) {
                         T.undoPages,
                       ),
                   ),
+                ...(m.others ?? []).map((o, k) => h(OtherEdit, { key: `o${k}`, o, ctx, onChange: (patch) => patchOther(chat.id, i, k, patch) })),
                 m.edited &&
                   h(
                     "div",
@@ -2157,6 +2327,7 @@ export async function activate(nootion) {
                 m.error && h("div", { className: "ai-error", role: "alert" }, m.error),
                 !m.pending &&
                   !m.edited &&
+                  !m.others &&
                   m.content.trim() &&
                   h(
                     "div",
@@ -2315,22 +2486,7 @@ export async function activate(nootion) {
               },
               "/",
             ),
-            info?.speech &&
-              typeof MediaRecorder !== "undefined" &&
-              h(
-                "button",
-                {
-                  type: "button",
-                  className: `ai-icon-btn${voice === "recording" ? " ai-recording" : ""}`,
-                  title: voice === "recording" ? T.stopRecording : voice === "writing" ? T.transcribing : T.record,
-                  "aria-label": voice === "recording" ? T.stopRecording : T.record,
-                  "aria-pressed": voice === "recording",
-                  disabled: voice === "writing",
-                  "data-voice": "",
-                  onClick: () => void toggleVoice(),
-                },
-                voice === "recording" ? "■" : voice === "writing" ? "…" : "🎤",
-              ),
+            // shortcut: the voice note button is hidden for now (toggleVoice stays); put it back here when wanted.
             draft.trim() &&
               !command &&
               h("button", { type: "button", className: "ai-icon-btn", title: T.saveInbox, "aria-label": T.saveInbox, "data-save-inbox": "", onClick: () => void saveToInbox(draft) }, "📥"),

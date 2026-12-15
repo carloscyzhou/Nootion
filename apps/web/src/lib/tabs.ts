@@ -91,6 +91,11 @@ export function close(state: TabsState, ids: string[]): TabsState {
     const next = state.tabs.slice(index + 1).find((t) => !gone.has(t.id)) ?? [...state.tabs.slice(0, index)].reverse().find((t) => !gone.has(t.id));
     active = next?.id ?? null;
   }
+  // The last one closed: a fresh tab on the home page, so that the bar never stands empty.
+  if (!tabs.length) {
+    const tab = { id: newId(), path: "/", pinned: false };
+    return { ...state, tabs: [tab], active: tab.id, insertAt: undefined };
+  }
   return { ...state, tabs, active, insertAt: undefined };
 }
 
