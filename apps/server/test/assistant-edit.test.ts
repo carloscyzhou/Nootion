@@ -56,5 +56,8 @@ describe("assistant: editing the page", () => {
   it("finds the new page in an answer", () => {
     expect(pageEditOf("Done: shorter.\n<page-edit>\n# A\n</page-edit>")).toEqual({ page: "# A\n", said: "Done: shorter." });
     expect(pageEditOf("Just an answer")).toBeNull();
+    // A title on the open page's block is ignored; a page attribute makes it another page's.
+    expect(pageEditOf('Ok.\n<page-edit title="Notes">\n# A\n</page-edit>')).toEqual({ page: "# A\n", said: "Ok." });
+    expect(pageEditOf('<page-edit page="x">\n# A\n</page-edit>')).toBeNull();
   });
 });

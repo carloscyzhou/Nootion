@@ -187,7 +187,11 @@ const EDIT_RULES =
   "Never write <new-page> unless they ask for a new page or to split or move content. Other pages can be changed " +
   'too: those between <ref-page id="…" editable="yes"> tags, the same way, each with its own block <page-edit ' +
   'page="ID" title="Its title"> … </page-edit> holding that page\'s whole new content (the open page\'s block has no ' +
-  "page attribute). Change a page only through such a block, and only the pages they asked to change.";
+  "page attribute; never give it a page or title attribute). Change a page only through such a block, and only the " +
+  "pages they asked to change. You can also delete pages: when they ask to delete a page, or to merge a page into " +
+  'another and remove it, add one line <delete-page id="ID" title="Its title"/> per page (a page you have, a subpage ' +
+  "or a linked page); they confirm it before it goes to the trash, where it can be restored. Never say you can't " +
+  "delete a page.";
 
 /** How the model reads a page it hasn't got: it asks for it, and the question comes back with the page. */
 const READ_RULES =
@@ -492,7 +496,7 @@ export function pageFrom(text, kept, markdown) {
 
 /** The new page in an answer, between <page-edit> tags, and what the answer says around it. */
 export function pageEditOf(answer) {
-  const m = /<page-edit>\n?([\s\S]*?)(?:<\/page-edit>|$)/.exec(answer);
+  const m = /<page-edit(?![^>]*\bpage=)[^>]*>\n?([\s\S]*?)(?:<\/page-edit>|$)/.exec(answer);
   if (!m) return null;
   return { page: m[1], said: answer.replace(m[0], "").trim() };
 }
@@ -1075,10 +1079,18 @@ export function activate(nootion) {
   });
 
   // Those new pages taken back: to the trash, from where they can still be restored.
-  nootion.route("POST", "/new-pages/undo", async ({ user, body }) => {
+  const idsOf = (body) => (Array.isArray(body?.ids) ? body.ids : []).filter((id) => typeof id === "string" && id).slice(0, 10);
+  // Pages to the trash (new pages undone, pages the answer deletes), and back: as the user, with their rights.
+  const trash = async ({ user, body }) => {
     if (!allowed(user)) throw fail(403, "forbidden", "guests");
-    const ids = (Array.isArray(body?.ids) ? body.ids : []).filter((id) => typeof id === "string" && id).slice(0, 10);
-    for (const id of ids) await nootion.request(user.id, "DELETE", `/pages/${encodeURIComponent(id)}`);
+    for (const id of idsOf(body)) await nootion.request(user.id, "DELETE", `/pages/${encodeURIComponent(id)}`);
+    return { ok: true };
+  };
+  nootion.route("POST", "/new-pages/undo", trash);
+  nootion.route("POST", "/trash-pages", trash);
+  nootion.route("POST", "/restore-pages", async ({ user, body }) => {
+    if (!allowed(user)) throw fail(403, "forbidden", "guests");
+    for (const id of idsOf(body)) await nootion.request(user.id, "POST", `/pages/${encodeURIComponent(id)}/restore`);
     return { ok: true };
   });
 

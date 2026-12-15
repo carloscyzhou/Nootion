@@ -146,6 +146,8 @@ export const en = {
   "admin.status": "Status",
   "admin.title": "Administration",
   "admin.users": "Users",
+  "admin.searchUsers": "Search by name or email",
+  "admin.noUserMatch": "No user matches",
   "admin.version": "Nootion version {version}",
   "admin.webhookPrivate": "Let button webhooks call the local network",
   "admin.webhookPrivateHelp":
@@ -2795,6 +2797,8 @@ export const en = {
   "type.unique_id": "ID",
   "type.url": "Link (URL)",
   "update.available": "Nootion {version} is available",
+  "update.upstreamAvailable": "Upstream Nootion {version} is out",
+  "update.upstreamHint": "This server runs a fork ({current}): the new version comes once it is merged into the fork, then with “Update now” above.",
   "update.checkNow": "Check now",
   "update.checkedAt": "checked {date}",
   "update.current": "You are running version {version}.",

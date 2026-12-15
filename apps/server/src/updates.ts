@@ -20,7 +20,7 @@ export function isNewer(candidate: string, than: string): boolean {
 
 /**
  * The running version: the image's (NOOTION_VERSION, set from the release tag), or else the one in package.json
- * followed by "-dev" (development, or an image built from a branch).
+ * followed by "-dev" (development, or an image built from a branch), unless it is already a pre-release (this fork's).
  */
 export function currentVersion(): string {
   const env = process.env.NOOTION_VERSION;
@@ -34,7 +34,8 @@ export function currentVersion(): string {
     const version = (
       JSON.parse(fs.readFileSync(pkg, "utf8")) as { version?: string }
     ).version;
-    if (parseVersion(version)) return `${version}-dev`;
+    // This fork's builds ("5.0.0-fork.4": upstream's version, then its own number) are shown as they are.
+    if (parseVersion(version)) return version!.includes("-") ? version! : `${version}-dev`;
   } catch {
     // No package.json next to the code.
   }

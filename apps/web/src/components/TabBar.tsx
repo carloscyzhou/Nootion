@@ -49,7 +49,23 @@ if (typeof document !== "undefined") {
 }
 const outOfWindow = (e: React.DragEvent) =>
   e.dataTransfer.dropEffect === "none" &&
-  (draggedOut || e.clientX < 0 || e.clientY < 0 || e.clientX > window.innerWidth || e.clientY > window.innerHeight);
+  (draggedOut ||
+    e.clientX < 0 ||
+    e.clientY < 0 ||
+    e.clientX > window.innerWidth ||
+    e.clientY > window.innerHeight ||
+    // Where the clientX/Y of a drag's end is 0, 0 (WebKit), its place on the screen still says it.
+    (e.screenX !== 0 &&
+      (e.screenX < window.screenX ||
+        e.screenY < window.screenY ||
+        e.screenX > window.screenX + window.outerWidth ||
+        e.screenY > window.screenY + window.outerHeight)));
+
+/** A place of the app in a window of its own. The desktop app's webview opens windows only on a click: it is asked. */
+const openWindow = (path: string) => {
+  if ((window as { __NOOTION_DESKTOP__?: boolean }).__NOOTION_DESKTOP__) location.assign(`/__nootion/new-window?path=${encodeURIComponent(path)}`);
+  else window.open(path, "_blank");
+};
 
 /**
  * Opens a place of the app in a new tab, in the background as in browsers (Ctrl+click, middle click, "Open in a new
@@ -188,6 +204,16 @@ export function TabBar() {
   const navigate = useNavigate();
   const pages = usePageSummaries();
   const [drop, setDrop] = useState<{ id: string | null; after: boolean } | null>(null);
+  // The drop line goes with the drag, wherever it ends (dropped elsewhere, cancelled, out of the window).
+  useEffect(() => {
+    const clear = () => setDrop(null);
+    document.addEventListener("dragend", clear);
+    document.addEventListener("drop", clear);
+    return () => {
+      document.removeEventListener("dragend", clear);
+      document.removeEventListener("drop", clear);
+    };
+  }, []);
   const [menu, setMenu] = useState<{ tab: Tab; anchor: MenuAnchor } | null>(null);
   const strip = useRef<HTMLDivElement>(null);
 
@@ -238,11 +264,11 @@ export function TabBar() {
         e.preventDefault();
         if (e.target === e.currentTarget) setDrop({ id: null, after: true });
       }}
-      onDragLeave={(e) => e.target === e.currentTarget && setDrop(null)}
+      onDragLeave={(e) => !e.currentTarget.contains(e.relatedTarget as Node | null) && setDrop(null)}
       onDrop={(e) => onDrop(e, null, true)}
       onDoubleClick={(e) => e.target === e.currentTarget && show((s) => open(s, "/", { current: here() }))}
     >
-      <div ref={strip} className="thin-scroll flex min-w-0 items-center gap-1 overflow-x-auto py-1">
+      <div ref={strip} className="thin-scroll flex min-w-0 items-center gap-1 overflow-x-auto px-0.5 py-1">
         {tabs.map((tab, i) => (
           <TabItem
             key={tab.id}
@@ -256,7 +282,7 @@ export function TabBar() {
             onClose={() => show((s) => close(s, [tab.id]))}
             onTearOff={() => {
               if (tabs.length > 1) show((s) => close(s, [tab.id]));
-              window.open(tab.path, "_blank");
+              openWindow(tab.path);
             }}
             onMenu={(anchor) => setMenu({ tab, anchor })}
             onDragOver={(e) => {

@@ -22,6 +22,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   change to another page is shown in the answer, to open there for review (keep or undo all) or apply at once, with Undo.
 - AI assistant: "Copy" copies the answer with its formatting (to-dos, headings, lists stay when pasted into a page).
 - Images: Ctrl/Cmd+C on a selected image copies the image.
+- AI assistant: it can delete pages (to merge a page into another and remove it): each one is listed in the answer to
+  move to the trash, with Restore.
+- AI assistant: the conversation is the same in every window and tab of the app.
+- Administration: the users list can be searched by name or email, and scrolls within a fixed height.
+- This fork has its own version (5.0.0-fork.4: upstream's version, then the fork's build); upstream releases are
+  shown as such, to be merged before "Update now".
 
 - Tabs of open pages are on by default for everyone (My account › Appearance turns them off).
 - Administration: the "Update from a git clone" card shows even when up to date, with "Check now".
@@ -158,6 +164,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Fixed
 
+- AI assistant: a change to the open page written with a title (<page-edit title="…">) was shown as raw text
+  instead of being applied.
+- Desktop app: a tab dragged out of the window now opens a window (the webview opened none outside a click).
+- Tabs: the blue drop line no longer stays on a tab after a drag; the first tab's edge is no longer cut off.
+- Page fonts: the choices are on one row, scrolled when there are more.
 - Ctrl/Cmd+Z right after creating a page takes it back, even with the cursor in its empty title.
 - Closing the last tab opens a fresh home tab instead of leaving the bar empty.
 - Some browser extensions (a download helper, for one) that reset the font of buttons and fields on every site no

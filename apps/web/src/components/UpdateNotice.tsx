@@ -41,6 +41,8 @@ export function UpdateBanner() {
   const qc = useQueryClient();
   if (!status?.available || status.dismissed || !status.latest) return null;
   const { latest } = status;
+  // A fork's build ("5.0.0-fork.4") is updated from its own branch, once upstream is merged into it.
+  const fork = /-fork\./.test(status.current);
   const dismiss = async () =>
     qc.setQueryData(
       key,
@@ -57,22 +59,26 @@ export function UpdateBanner() {
     >
       <AlertTriangle size={18} className="mt-0.5 shrink-0 text-amber-600 dark:text-amber-400" />
       <div className="min-w-0 flex-1">
-        <p className="font-medium">{t("update.available", { version: latest.version })}</p>
-        <p className="mt-0.5 text-neutral-600 dark:text-neutral-300">{t("update.current", { version: status.current })}</p>
+        <p className="font-medium">{t(fork ? "update.upstreamAvailable" : "update.available", { version: latest.version })}</p>
+        <p className="mt-0.5 text-neutral-600 dark:text-neutral-300">
+          {fork ? t("update.upstreamHint", { current: status.current }) : t("update.current", { version: status.current })}
+        </p>
         <p className="mt-2 flex flex-wrap gap-x-4 gap-y-1">
           {latest.url && (
             <a href={latest.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-amber-800 underline dark:text-amber-300">
               {t("update.whatsNew")} <ExternalLink size={12} />
             </a>
           )}
-          <a
-            href="https://github.com/btronquo/Nootion/blob/main/docs/DEPLOYMENT.md#updating"
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex items-center gap-1 text-amber-800 underline dark:text-amber-300"
-          >
-            {t("update.how")} <ExternalLink size={12} />
-          </a>
+          {!fork && (
+            <a
+              href="https://github.com/btronquo/Nootion/blob/main/docs/DEPLOYMENT.md#updating"
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 text-amber-800 underline dark:text-amber-300"
+            >
+              {t("update.how")} <ExternalLink size={12} />
+            </a>
+          )}
         </p>
       </div>
       <Button variant="ghost" onClick={() => void dismiss()} data-update-dismiss>

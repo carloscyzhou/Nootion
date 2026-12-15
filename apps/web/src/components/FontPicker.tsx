@@ -36,7 +36,8 @@ export function FontTiles({
   const selected = withDefault && value !== null && effectiveFont(value, fonts) !== value ? null : value;
 
   return (
-    <div role="radiogroup" aria-label={t("fonts.title")} className="grid grid-cols-3 gap-1.5" data-font-tiles>
+    <div role="radiogroup" aria-label={t("fonts.title")} className="thin-scroll -m-0.5 flex gap-1.5 overflow-x-auto p-0.5" data-font-tiles>
+      {/* One row: more fonts scroll in it. */}
       {choices.map((c) => {
         const on = c.id === selected;
         return (
@@ -49,7 +50,7 @@ export function FontTiles({
             title={c.hint ?? c.label}
             onClick={() => onChange(c.id)}
             data-font={c.id ?? "default"}
-            className={`flex min-w-0 flex-col items-center gap-0.5 rounded-lg border px-1.5 py-2 transition-colors duration-[var(--nt-dur-fast)] disabled:opacity-50 ${
+            className={`flex min-w-[4rem] flex-1 shrink-0 flex-col items-center gap-0.5 rounded-lg border px-1.5 py-2 transition-colors duration-[var(--nt-dur-fast)] disabled:opacity-50 ${
               on
                 ? "border-blue-500 bg-blue-50 text-blue-700 ring-1 ring-blue-500 dark:bg-blue-950/50 dark:text-blue-300"
                 : "border-neutral-200 hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800"

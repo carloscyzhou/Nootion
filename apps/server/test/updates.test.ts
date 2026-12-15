@@ -47,7 +47,7 @@ describe("versions", () => {
     expect(isNewer("v3.1.1", "3.1.0")).toBe(true);
     expect(currentVersion()).toBe("3.1.0");
     process.env.NOOTION_VERSION = "develop";
-    expect(currentVersion()).toMatch(/^\d+\.\d+\.\d+-dev$/);
+    expect(currentVersion()).toMatch(/^\d+\.\d+\.\d+-(dev|fork\.\d+)$/);
   });
 });
 

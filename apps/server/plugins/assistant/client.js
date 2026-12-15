@@ -85,7 +85,7 @@ const TEXTS = {
     pagesMadeAt: "New pages:",
     pagesUndone: "New pages moved to the trash",
     undoPages: "Undo",
-    editOther: "Change to “{title}”", reviewOpen: "Open and review", applyNow: "Apply", otherApplied: "Changed “{title}”", otherUndone: "Change to “{title}” undone", openPage: "Open", readingPages: "Reading the pages it needs…",
+    editOther: "Change to “{title}”", reviewOpen: "Open and review", applyNow: "Apply", otherApplied: "Changed “{title}”", otherUndone: "Change to “{title}” undone", openPage: "Open", readingPages: "Reading the pages it needs…", trashAsk: "Delete “{title}”", trashDo: "Move to trash", trashed: "“{title}” moved to the trash", restorePage: "Restore", restored: "“{title}” restored",
     editCut: "The new page was not finished: nothing was changed.",
     noChange: "The answer left the page as it was: nothing was changed.",
     changesAt: "Changed:",
@@ -202,7 +202,7 @@ createSubpage: "Save as subpage",
     pagesMadeAt: "Nouvelles pages :",
     pagesUndone: "Nouvelles pages mises à la corbeille",
     undoPages: "Annuler",
-    editOther: "Modification de « {title} »", reviewOpen: "Ouvrir et relire", applyNow: "Appliquer", otherApplied: "« {title} » modifiée", otherUndone: "Modification de « {title} » annulée", openPage: "Ouvrir", readingPages: "Lecture des pages utiles…",
+    editOther: "Modification de « {title} »", reviewOpen: "Ouvrir et relire", applyNow: "Appliquer", otherApplied: "« {title} » modifiée", otherUndone: "Modification de « {title} » annulée", openPage: "Ouvrir", readingPages: "Lecture des pages utiles…", trashAsk: "Supprimer « {title} »", trashDo: "Mettre à la corbeille", trashed: "« {title} » mise à la corbeille", restorePage: "Restaurer", restored: "« {title} » restaurée",
     editCut: "La nouvelle page n'a pas été finie : rien n'a été changé.",
     noChange: "La réponse a laissé la page telle quelle : rien n'a changé.",
     changesAt: "Modifié :",
@@ -319,7 +319,7 @@ createSubpage: "Enregistrer en sous-page",
     pagesMadeAt: "Neue Seiten:",
     pagesUndone: "Neue Seiten in den Papierkorb verschoben",
     undoPages: "Rückgängig",
-    editOther: "Änderung an „{title}“", reviewOpen: "Öffnen und prüfen", applyNow: "Übernehmen", otherApplied: "„{title}“ geändert", otherUndone: "Änderung an „{title}“ rückgängig gemacht", openPage: "Öffnen", readingPages: "Liest die nötigen Seiten…",
+    editOther: "Änderung an „{title}“", reviewOpen: "Öffnen und prüfen", applyNow: "Übernehmen", otherApplied: "„{title}“ geändert", otherUndone: "Änderung an „{title}“ rückgängig gemacht", openPage: "Öffnen", readingPages: "Liest die nötigen Seiten…", trashAsk: "„{title}“ löschen", trashDo: "In den Papierkorb", trashed: "„{title}“ im Papierkorb", restorePage: "Wiederherstellen", restored: "„{title}“ wiederhergestellt",
     editCut: "Die neue Seite wurde nicht fertig: Es wurde nichts geändert.",
     noChange: "Die Antwort hat die Seite unverändert gelassen: nichts wurde geändert.",
     changesAt: "Geändert:",
@@ -436,7 +436,7 @@ createSubpage: "Als Unterseite speichern",
     pagesMadeAt: "Páginas nuevas:",
     pagesUndone: "Páginas nuevas movidas a la papelera",
     undoPages: "Deshacer",
-    editOther: "Cambio en «{title}»", reviewOpen: "Abrir y revisar", applyNow: "Aplicar", otherApplied: "«{title}» cambiada", otherUndone: "Cambio en «{title}» deshecho", openPage: "Abrir", readingPages: "Leyendo las páginas necesarias…",
+    editOther: "Cambio en «{title}»", reviewOpen: "Abrir y revisar", applyNow: "Aplicar", otherApplied: "«{title}» cambiada", otherUndone: "Cambio en «{title}» deshecho", openPage: "Abrir", readingPages: "Leyendo las páginas necesarias…", trashAsk: "Eliminar «{title}»", trashDo: "Mover a la papelera", trashed: "«{title}» movida a la papelera", restorePage: "Restaurar", restored: "«{title}» restaurada",
     editCut: "La nueva página no se terminó: no se cambió nada.",
     noChange: "La respuesta dejó la página como estaba: no se cambió nada.",
     changesAt: "Cambiado:",
@@ -553,7 +553,7 @@ createSubpage: "Guardar como subpágina",
     pagesMadeAt: "Nuove pagine:",
     pagesUndone: "Nuove pagine spostate nel cestino",
     undoPages: "Annulla",
-    editOther: "Modifica a «{title}»", reviewOpen: "Apri e rivedi", applyNow: "Applica", otherApplied: "«{title}» modificata", otherUndone: "Modifica a «{title}» annullata", openPage: "Apri", readingPages: "Lettura delle pagine necessarie…",
+    editOther: "Modifica a «{title}»", reviewOpen: "Apri e rivedi", applyNow: "Applica", otherApplied: "«{title}» modificata", otherUndone: "Modifica a «{title}» annullata", openPage: "Apri", readingPages: "Lettura delle pagine necessarie…", trashAsk: "Eliminare «{title}»", trashDo: "Sposta nel cestino", trashed: "«{title}» spostata nel cestino", restorePage: "Ripristina", restored: "«{title}» ripristinata",
     editCut: "La nuova pagina non è stata finita: non è stato cambiato nulla.",
     noChange: "La risposta ha lasciato la pagina com'era: non è cambiato nulla.",
     changesAt: "Modificato:",
@@ -670,7 +670,7 @@ createSubpage: "Salva come sottopagina",
     pagesMadeAt: "已新建：",
     pagesUndone: "新页面已移到回收站",
     undoPages: "撤销",
-    editOther: "修改「{title}」", reviewOpen: "打开并审阅", applyNow: "直接应用", otherApplied: "已修改「{title}」", otherUndone: "已撤销对「{title}」的修改", openPage: "打开", readingPages: "正在读取需要的页面…",
+    editOther: "修改「{title}」", reviewOpen: "打开并审阅", applyNow: "直接应用", otherApplied: "已修改「{title}」", otherUndone: "已撤销对「{title}」的修改", openPage: "打开", readingPages: "正在读取需要的页面…", trashAsk: "删除「{title}」", trashDo: "移到废纸篓", trashed: "已将「{title}」移到废纸篓", restorePage: "恢复", restored: "已恢复「{title}」",
     editCut: "新页面没有写完：没有做任何更改。",
     noChange: "回答没有改动页面：没有做任何更改。",
     changesAt: "已更改：",
@@ -1604,7 +1604,8 @@ export async function activate(nootion) {
   const blankChat = () => ({ id: newId(), title: "", pageTitle: "", messages: [] });
   /** The new page in an answer, between <page-edit> tags (still being written, or whole), and what is said around it. */
   const pageEditOf = (answer) => {
-    const m = /<page-edit>\n?([\s\S]*?)(?:<\/page-edit>|$)/.exec(answer ?? "");
+    // Any <page-edit> without a page attribute is the open page's, even with a title.
+    const m = /<page-edit(?![^>]*\bpage=)[^>]*>\n?([\s\S]*?)(?:<\/page-edit>|$)/.exec(answer ?? "");
     return m ? { page: m[1], said: answer.replace(m[0], "").trim(), whole: m[0].includes("</page-edit>") } : null;
   };
   /** The new pages in an answer, between <new-page title="…"> and </new-page> (the last may still be being written). */
@@ -1618,17 +1619,25 @@ export async function activate(nootion) {
   const withoutNewPages = (answer) =>
     (answer ?? "")
       .replace(/<new-page[\s\S]*?(<\/new-page>|$)/g, "")
-      .replace(/<page-edit\s+page="[\s\S]*?(<\/page-edit>|$)/g, "")
+      .replace(/<page-edit[^>]*\bpage="[\s\S]*?(<\/page-edit>|$)/g, "")
       .replace(/<read-page[^>]*>|<read-page[^>]*$/g, "")
+      .replace(/<delete-page[^>]*>|<delete-page[^>]*$/g, "")
       .trim();
   /** Changes to other pages than the open one: <page-edit page="ID" title="…"> … </page-edit>. */
   const otherEditsOf = (answer) =>
-    [...(answer ?? "").matchAll(/<page-edit\s+page="([^"]+)"(?:\s+title="([^"]*)")?\s*>\n?([\s\S]*?)(<\/page-edit>|$)/g)].map((m) => ({
-      pageId: m[1],
-      title: (m[2] ?? "").trim(),
-      text: m[3],
-      whole: !!m[4],
+    [...(answer ?? "").matchAll(/<page-edit\b([^>]*\bpage="[^"]+"[^>]*)>\n?([\s\S]*?)(<\/page-edit>|$)/g)].map((m) => ({
+      pageId: attrOf(m[1], "page"),
+      title: attrOf(m[1], "title").trim(),
+      text: m[2],
+      whole: !!m[3],
     }));
+  /** An attribute of a tag, in any order: name="value". */
+  const attrOf = (attrs, name) => new RegExp(`\\b${name}="([^"]*)"`).exec(attrs)?.[1] ?? "";
+  /** Pages the model asks to move to the trash: <delete-page id="ID" title="…"/>. */
+  const deletesOf = (answer) =>
+    [...(answer ?? "").matchAll(/<delete-page\b([^>]*)\/?>/g)]
+      .map((m) => ({ pageId: attrOf(m[1], "id") || attrOf(m[1], "page"), title: attrOf(m[1], "title").trim() }))
+      .filter((d) => d.pageId);
   /** Pages the model asks to read before answering: <read-page id="ID"/>. */
   const readsOf = (answer) => [...new Set([...(answer ?? "").matchAll(/<read-page\s+id="([^"]+)"\s*\/?>/g)].map((m) => m[1]))].slice(0, 3);
   /** Changes to other pages waiting for their page to be opened, to be shown there for review: by page. */
@@ -1658,6 +1667,28 @@ export async function activate(nootion) {
       }
     };
     const open = h("button", { type: "button", className: "ai-change-link", title, onClick: () => ctx.reveal(o.pageId) }, `📄 ${title}`);
+    if (o.trash) {
+      const tool = (label, onClick, ico) =>
+        h("button", { type: "button", className: "ai-btn ai-tool", disabled: busy, onClick: run(onClick) }, ico && icon(ico), label);
+      const trash = async () => {
+        await nootion.api("/trash-pages", { method: "POST", body: { ids: [o.pageId] } });
+        onChange({ state: "trashed", error: null });
+      };
+      const restore = async () => {
+        await nootion.api("/restore-pages", { method: "POST", body: { ids: [o.pageId] } });
+        onChange({ state: "restored", error: null });
+      };
+      return h(
+        "div",
+        { className: "ai-msg-tools" },
+        ...(o.state === "trashed"
+          ? [h("span", { className: "ai-state" }, `✓ ${fill(T.trashed, { title })}`), tool(T.restorePage, restore, "undo")]
+          : o.state === "restored"
+            ? [h("span", { className: "ai-state" }, fill(T.restored, { title }))]
+            : [h("span", { className: "ai-state" }, `🗑 ${fill(T.trashAsk, { title })}`), open, tool(T.trashDo, trash)]),
+        o.error && h("div", { className: "ai-error", role: "alert" }, o.error),
+      );
+    }
     if (o.state === "cut") return h("div", { className: "ai-error", role: "alert" }, `${fill(T.editOther, { title })}: ${T.editCut}`);
     if (o.state === "undone") return h("div", { className: "ai-msg-tools" }, h("span", { className: "ai-state" }, fill(T.otherUndone, { title })));
     if (o.state === "applied" || o.state === "reviewed")
@@ -1731,11 +1762,25 @@ export async function activate(nootion) {
   };
   const live = { chat: blankChat(), running: false, controller: null };
   const watchers = new Set();
-  const setLive = (patch) => {
+  // The conversation is the same in every window and tab of the app: each change is sent to the others.
+  const channel = typeof BroadcastChannel === "function" ? new BroadcastChannel("nootion-ai-chat") : null;
+  const share = () => channel?.postMessage({ chat: live.chat, running: live.running });
+  const setLive = (patch, remote = false) => {
     Object.assign(live, patch);
-    if (!live.running) saveChat(live.chat);
+    if (!remote && !live.running) saveChat(live.chat);
+    if (!remote && ("chat" in patch || "running" in patch)) share();
     watchers.forEach((w) => w());
   };
+  if (channel) {
+    channel.onmessage = ({ data }) => {
+      if (data?.hello) return live.chat.messages.length && share();
+      // An answer being written here isn't taken over by another window's conversation.
+      if (data?.chat && !live.controller) setLive({ chat: data.chat, running: !!data.running }, true);
+    };
+    channel.postMessage({ hello: true });
+    // A window closed while it was writing an answer doesn't leave the others waiting for it.
+    addEventListener("pagehide", () => live.controller && channel.postMessage({ chat: live.chat, running: false }));
+  }
   function useLive() {
     const [, tick] = React.useReducer((n) => n + 1, 0);
     React.useEffect(() => {
@@ -1847,16 +1892,36 @@ export async function activate(nootion) {
       );
       // The answer rewrote the page: it is put in place of the page, which can be had back.
       const index = live.chat.messages.length - 1;
-      const answer = live.chat.id === chatId ? live.chat.messages[index] : null;
+      let answer = live.chat.id === chatId ? live.chat.messages[index] : null;
       if (!answer || answer.error || answer.stopped) return;
+      // A <page-edit page="…"> naming the open page is its own edit.
+      const own = answer.content.replace(/<page-edit\b([^>]*)>/g, (tag, attrs) => (attrOf(attrs, "page") === ctx.pageId ? "<page-edit>" : tag));
+      if (own !== answer.content) {
+        patchMessage(chatId, index, { content: own });
+        answer = { ...answer, content: own };
+      }
       // It asked to read pages first: the question again, with them (the exchange that asked isn't kept).
       const reads = readsOf(answer.content).filter((id) => !more.includes(id));
-      if (reads.length && round < 2 && !pageEditOf(answer.content) && !otherEditsOf(answer.content).length && !newPagesOf(answer.content).length) {
+      if (
+        reads.length &&
+        round < 2 &&
+        !pageEditOf(answer.content) &&
+        !otherEditsOf(answer.content).length &&
+        !newPagesOf(answer.content).length &&
+        !deletesOf(answer.content).length
+      ) {
         setLive({ chat: { ...live.chat, messages: live.chat.messages.slice(0, -2) } });
         return ask(question, quote, sent, [...more, ...reads], round + 1);
       }
       const news = newPagesOf(answer.content);
-      const others = ctx.canEdit ? otherEditsOf(answer.content) : [];
+      const others = ctx.canEdit
+        ? [
+            ...otherEditsOf(answer.content).map((o) => ({ pageId: o.pageId, title: o.title, text: o.text, state: o.whole ? "pending" : "cut" })),
+            ...deletesOf(answer.content)
+              .filter((d) => d.pageId !== ctx.pageId)
+              .map((d) => ({ pageId: d.pageId, title: d.title, trash: true, state: "pending" })),
+          ]
+        : [];
       const content = withoutNewPages(answer.content);
       const edit = pageEditOf(content);
       // The page first, then the new pages: their links are added at the end of it, after the review starts.
@@ -1864,7 +1929,7 @@ export async function activate(nootion) {
       if (others.length)
         patchMessage(chatId, index, {
           ...(edit ? {} : { content: content || T.pageEdited }),
-          others: others.map((o) => ({ pageId: o.pageId, title: o.title, text: o.text, state: o.whole ? "pending" : "cut" })),
+          others,
         });
       if (news.length) await makePages(news, edit || others.length ? null : content, !!edit);
       else if (edit && !ctx.canEdit) patchMessage(chatId, index, { content: edit.said });
@@ -1918,7 +1983,7 @@ export async function activate(nootion) {
       await answerInto(`🔎 ${q}`, {}, { model: chosenModel(), language: replyLanguage() || undefined, messages: history }, "/ask-all");
     };
     // The voice note: recorded in the browser, written out by the server's speech-to-text service, put in the chat box.
-    const toggleVoice = async () => {
+    const _toggleVoice = async () => {
       setVoiceNote(null);
       if (voice === "recording") return recorder.current?.stop();
       if (voice !== "idle") return;
@@ -2222,7 +2287,7 @@ export async function activate(nootion) {
                 // While a new page is written, only what is said about it shows.
                 ...(() => {
                   const news = newPagesOf(m.content);
-                  const others = m.others ? [] : otherEditsOf(m.content);
+                  const others = m.others ? [] : [...otherEditsOf(m.content), ...(m.pending ? deletesOf(m.content) : [])];
                   const edit = pageEditOf(withoutNewPages(m.content));
                   if (m.pending && readsOf(m.content).length)
                     return [h("div", { className: "ai-state ai-editing", role: "status" }, h("span", { className: "ai-spinner", "aria-hidden": true }), T.readingPages)];

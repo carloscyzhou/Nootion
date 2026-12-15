@@ -151,6 +151,7 @@ pub(crate) fn is_launcher(app: &AppHandle, url: &Url) -> bool {
 fn create_main_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     let handle = app.clone();
     let opener = app.clone();
+    let tear = app.clone();
     WebviewWindowBuilder::new(app, MAIN, WebviewUrl::App("index.html".into()))
         .title("Nootion")
         .inner_size(1280.0, 840.0)
@@ -165,6 +166,8 @@ fn create_main_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
             route_new_window(&opener, url.clone());
             NewWindowResponse::Deny
         })
+        .initialization_script(DESKTOP_FLAG)
+        .on_navigation(move |url| torn_off(&tear, url))
         .on_page_load(move |window, payload| {
             if payload.event() == PageLoadEvent::Finished && !is_launcher(&handle, payload.url()) {
                 menu::set_server_items(&handle, true);
@@ -191,6 +194,23 @@ fn route_new_window(app: &AppHandle, url: Url) {
     }
 }
 
+/// Tells the server's pages they are in the app (no access to it is given): a tab dragged out of the window then asks
+/// for a window by going to TEAR_OFF, as the webview opens no window outside a click.
+const DESKTOP_FLAG: &str = "window.__NOOTION_DESKTOP__ = true;";
+const TEAR_OFF: &str = "/__nootion/new-window";
+
+/// A page asking for a window of its own (TEAR_OFF?path=/page/…): opened on the same server, the page left as it is.
+fn torn_off(app: &AppHandle, url: &Url) -> bool {
+    if url.path() != TEAR_OFF {
+        return true;
+    }
+    let path = url.query_pairs().find(|(k, _)| k == "path").map(|(_, v)| v.into_owned());
+    if let Some(target) = path.filter(|p| p.starts_with('/') && !p.starts_with("//")).and_then(|p| url.join(&p).ok()) {
+        open_page_window(app, target);
+    }
+    false
+}
+
 /// Another window of the app on a page of the server, with the same session (the webviews share their cookies).
 fn open_page_window(app: &AppHandle, url: Url) {
     let app = app.clone();
@@ -198,6 +218,7 @@ fn open_page_window(app: &AppHandle, url: Url) {
     tauri::async_runtime::spawn(async move {
         let label = format!("page-{}", NEXT_PAGE_WINDOW.fetch_add(1, Ordering::Relaxed));
         let opener = app.clone();
+        let tear = app.clone();
         let _ = WebviewWindowBuilder::new(&app, label, WebviewUrl::External(url))
             .title("Nootion")
             .inner_size(1100.0, 800.0)
@@ -207,6 +228,8 @@ fn open_page_window(app: &AppHandle, url: Url) {
                 route_new_window(&opener, url.clone());
                 NewWindowResponse::Deny
             })
+            .initialization_script(DESKTOP_FLAG)
+            .on_navigation(move |url| torn_off(&tear, url))
             .build();
     });
 }

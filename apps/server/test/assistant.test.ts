@@ -346,6 +346,11 @@ describe("AI assistant plugin", () => {
     expect((await boris.get(`/api/pages/${plan}/content`)).json().markdown).toBe("- Étape **une**\n- Étape deux");
     await boris.post(`${A}/apply-edit`, { pageId: plan, content: applied.before });
     expect((await boris.get(`/api/pages/${plan}/content`)).json().markdown).toBe("- Étape **une**");
+    // A page the answer deletes goes to the trash, and comes back.
+    expect((await boris.post(`${A}/trash-pages`, { ids: [plan] })).statusCode).toBe(200);
+    expect((await boris.get(`/api/pages/${plan}`)).statusCode).toBe(404);
+    expect((await boris.post(`${A}/restore-pages`, { ids: [plan] })).statusCode).toBe(200);
+    expect((await boris.get(`/api/pages/${plan}`)).statusCode).toBe(200);
 
     // Someone who may read the page asked about, but not the one mentioned: sent without it.
     const alice = await inviteUser(app, boris, { name: "Alice", email: "alice@example.com", password: "motdepasse-alice" });

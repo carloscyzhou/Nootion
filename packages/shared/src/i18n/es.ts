@@ -148,6 +148,8 @@ export const es: Catalogue = {
   "admin.status": "Estado",
   "admin.title": "Administración",
   "admin.users": "Usuarios",
+  "admin.searchUsers": "Buscar por nombre o correo",
+  "admin.noUserMatch": "Ningún usuario coincide",
   "admin.version": "Nootion versión {version}",
   "admin.webhookPrivate": "Permitir que los webhooks de botones llamen a la red local",
   "admin.webhookPrivateHelp":
@@ -2819,6 +2821,8 @@ export const es: Catalogue = {
   "type.unique_id": "ID",
   "type.url": "Enlace (URL)",
   "update.available": "Nootion {version} está disponible",
+  "update.upstreamAvailable": "Nootion {version} publicado en el proyecto original",
+  "update.upstreamHint": "Este servidor usa una variante ({current}): la nueva versión llega cuando se fusiona en ella, luego con «Actualizar ahora» arriba.",
   "update.checkNow": "Comprobar ahora",
   "update.checkedAt": "comprobado el {date}",
   "update.current": "Usas la versión {version}.",

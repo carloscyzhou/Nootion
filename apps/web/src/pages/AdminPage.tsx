@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -70,6 +70,12 @@ export function AdminPage() {
     queryKey: ["admin", "users"],
     queryFn: () => api<{ users: PublicUser[] }>("/admin/users"),
   });
+  const [userQuery, setUserQuery] = useState("");
+  // Guests have their own list, below.
+  const q = userQuery.trim().toLowerCase();
+  const members = (users.data?.users ?? []).filter(
+    (u) => u.role !== "guest" && (!q || u.name.toLowerCase().includes(q) || u.email.toLowerCase().includes(q)),
+  );
   // Attached files kept in a bucket (FILES_S3_BUCKET), which backups leave out.
   const filesBucket = useQuery({
     queryKey: ["admin", "backups", "files"],
@@ -101,11 +107,22 @@ export function AdminPage() {
         <div ref={content} className="space-y-6">
           <SectionCard id="users" prefix="admin-">
             <section>
-              <h2 className="mb-3 text-lg font-semibold">{t("admin.users")}</h2>
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+                <h2 className="text-lg font-semibold">{t("admin.users")}</h2>
+                <input
+                  type="search"
+                  value={userQuery}
+                  onChange={(e) => setUserQuery(e.target.value)}
+                  placeholder={t("admin.searchUsers")}
+                  aria-label={t("admin.searchUsers")}
+                  className="w-64 max-w-full rounded-md border border-neutral-300 bg-transparent px-2.5 py-1.5 text-sm dark:border-neutral-700"
+                />
+              </div>
               <ErrorText error={updateUser.error} />
-              <div className="overflow-hidden rounded-lg border border-neutral-200 dark:border-neutral-800">
+              {/* A fixed height, scrolled inside, however many users there are. */}
+              <div className="max-h-[26rem] overflow-y-auto rounded-lg border border-neutral-200 dark:border-neutral-800">
                 <table className="w-full text-sm">
-                  <thead className="bg-neutral-50 text-left text-neutral-500 dark:bg-neutral-950">
+                  <thead className="sticky top-0 z-10 bg-neutral-50 text-left text-neutral-500 dark:bg-neutral-950">
                     <tr>
                       <th className="px-3 py-2 font-medium">{t("auth.name")}</th>
                       <th className="px-3 py-2 font-medium">{t("auth.email")}</th>
@@ -114,8 +131,14 @@ export function AdminPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {/* Guests have their own list, below. */}
-                    {users.data?.users.filter((u) => u.role !== "guest").map((u) => (
+                    {members.length === 0 && (
+                      <tr>
+                        <td colSpan={4} className="px-3 py-6 text-center text-neutral-400">
+                          {t("admin.noUserMatch")}
+                        </td>
+                      </tr>
+                    )}
+                    {members.map((u) => (
                       <tr
                         key={u.id}
                         className="border-t border-neutral-200 dark:border-neutral-800"

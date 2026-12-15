@@ -147,6 +147,8 @@ export const fr: Messages = {
   "admin.status": "Statut",
   "admin.title": "Administration",
   "admin.users": "Utilisateurs",
+  "admin.searchUsers": "Rechercher par nom ou e-mail",
+  "admin.noUserMatch": "Aucun utilisateur ne correspond",
   "admin.version": "Version de Nootion : {version}",
   "admin.webhookPrivate": "Autoriser les webhooks des boutons vers le réseau local",
   "admin.webhookPrivateHelp":
@@ -2822,6 +2824,8 @@ export const fr: Messages = {
   "type.unique_id": "ID",
   "type.url": "Lien (URL)",
   "update.available": "Nootion {version} est disponible",
+  "update.upstreamAvailable": "Nootion {version} est sortie en amont",
+  "update.upstreamHint": "Ce serveur fait tourner une variante ({current}) : la nouvelle version arrive une fois fusionnée dans celle-ci, puis avec « Mettre à jour » ci-dessus.",
   "update.checkNow": "Vérifier maintenant",
   "update.checkedAt": "vérifié le {date}",
   "update.current": "Vous utilisez la version {version}.",
