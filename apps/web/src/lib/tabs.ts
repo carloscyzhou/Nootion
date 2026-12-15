@@ -5,7 +5,7 @@ import { useSyncExternalStore } from "react";
  * following a link changes the current tab, Ctrl+click or a middle click opens another one. Pinned tabs come first,
  * show only their icon and keep their page: a link followed from one opens in another tab.
  *
- * Remembered on this device, for each account.
+ * Remembered on this device, for each account; each window has its own.
  */
 export interface Tab {
   id: string;
@@ -155,10 +155,40 @@ let user: string | null = null;
 let state: TabsState = EMPTY;
 const listeners = new Set<() => void>();
 
+/** Set by `openAlone` just before a window opens: that window starts with its own place as its only tab. */
+const ALONE_KEY = "nootion-tabs-alone";
+/** This window was opened from a tab (its tabs are its own, and not what the next start of the app restores). */
+const SOLO_KEY = "nootion-tabs-solo";
+
+/** Before a new window of the app opens on `path`: it shows that tab alone, the others stay in this window. */
+export function openAlone(path: string) {
+  try {
+    localStorage.setItem(ALONE_KEY, JSON.stringify({ path, at: Date.now() }));
+  } catch {
+    // Private browsing: the new window gets the tabs of the last start.
+  }
+}
+
+function soloStart() {
+  try {
+    if (sessionStorage.getItem(SOLO_KEY)) return true;
+    const asked = JSON.parse(localStorage.getItem(ALONE_KEY) ?? "null") as { path?: string; at?: number } | null;
+    if (!asked || Date.now() - (asked.at ?? 0) > 15_000 || asked.path !== location.pathname + location.search) return false;
+    localStorage.removeItem(ALONE_KEY);
+    sessionStorage.setItem(SOLO_KEY, "1");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function read(userId: string): TabsState {
   try {
     const enabled = localStorage.getItem(ENABLED_KEY + userId) !== "0";
-    const saved = JSON.parse(localStorage.getItem(TABS_KEY + userId) ?? "null") as Partial<TabsState> | null;
+    // Each window has its own tabs (kept across a reload); a window opened from a tab starts with none but its place,
+    // another one with those of the main window's last visit.
+    const own = sessionStorage.getItem(TABS_KEY + userId);
+    const saved = JSON.parse(own ?? (soloStart() ? "null" : localStorage.getItem(TABS_KEY + userId)) ?? "null") as Partial<TabsState> | null;
     const tabs = Array.isArray(saved?.tabs)
       ? saved.tabs
           .filter((t): t is Tab => !!t && typeof t.id === "string" && typeof t.path === "string")
@@ -175,7 +205,10 @@ function save() {
   if (!user) return;
   try {
     localStorage.setItem(ENABLED_KEY + user, state.enabled ? "1" : "0");
-    if (state.tabs.length) localStorage.setItem(TABS_KEY + user, JSON.stringify({ tabs: state.tabs, active: state.active }));
+    const saved = JSON.stringify({ tabs: state.tabs, active: state.active });
+    sessionStorage.setItem(TABS_KEY + user, saved);
+    if (sessionStorage.getItem(SOLO_KEY)) return;
+    if (state.tabs.length) localStorage.setItem(TABS_KEY + user, saved);
     else localStorage.removeItem(TABS_KEY + user);
   } catch {
     // Private browsing: kept for this visit only.
@@ -211,10 +244,9 @@ function subscribe(listener: () => void) {
   listeners.add(listener);
   // Another window of the app (same account) changed them.
   const onStorage = (e: StorageEvent) => {
-    if (!user || (e.key !== TABS_KEY + user && e.key !== ENABLED_KEY + user)) return;
-    const fresh = read(user);
-    // The tabs and the switch follow; each window keeps its own tab shown.
-    state = { ...fresh, active: fresh.tabs.some((t) => t.id === state.active) ? state.active : fresh.active };
+    // Only the switch follows: each window keeps its own tabs.
+    if (!user || e.key !== ENABLED_KEY + user) return;
+    state = { ...state, enabled: e.newValue !== "0" };
     listener();
   };
   window.addEventListener("storage", onStorage);

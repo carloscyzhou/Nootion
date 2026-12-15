@@ -3,6 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import type { PageSummary } from "@nootion/shared";
 import { api } from "./api";
 import { copyText } from "./browser";
+import { openAlone } from "./tabs";
 import { keys, useFavorites, useRefreshPages } from "./queries";
 
 /**
@@ -31,7 +32,10 @@ export function usePageActions(page: PageSummary) {
       navigate(`/page/${copy.id}`);
     },
     copyLink: () => copyText(`${location.origin}/page/${page.id}`),
-    openInNewTab: () => void window.open(`/page/${page.id}`, "_blank", "noopener"),
+    openInNewTab: () => {
+      openAlone(`/page/${page.id}`);
+      window.open(`/page/${page.id}`, "_blank", "noopener");
+    },
     exportMarkdown() {
       const a = document.createElement("a");
       a.href = `/api/pages/${page.id}/export`;

@@ -1253,6 +1253,12 @@ body.nt-resizing-columns * {
 .collaboration-carets__label {
   @apply absolute -top-5 -left-px rounded rounded-bl-none px-1.5 py-0.5 text-xs font-semibold whitespace-nowrap text-white select-none;
 }
+/* In a code block or a table, which scroll and cut off what goes above them, the name goes beside the caret. */
+.nootion-content pre .collaboration-carets__label,
+.nootion-content td .collaboration-carets__label,
+.nootion-content th .collaboration-carets__label {
+  @apply top-0 left-full rounded-l-none rounded-r px-1 py-0 font-sans text-[0.7rem] leading-[1.6];
+}
 
 /* ---------- Native drop-down lists ----------
    Windows draws the list of a <select> with a white background whatever the theme, while its options take the

@@ -1028,6 +1028,8 @@ export const zh: Catalogue = {
   "export.filesFolder": "files",
   "favorites.add": "添加到收藏",
   "favorites.remove": "从收藏中移除",
+  "favorites.moveUp": "上移",
+  "favorites.moveDown": "下移",
   "favorites.title": "收藏",
   "fileImport.choose": "选择文件",
   "fileImport.chosen": {"other":"{count} 个文件（{size}）"},

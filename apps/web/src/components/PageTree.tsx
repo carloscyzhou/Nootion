@@ -9,6 +9,7 @@ import { t } from "@nootion/shared";
 import { PageMenu, type MenuAnchor } from "./PageMenu";
 import { PageGlyph } from "../lib/icons";
 import { moveBack, offerUndo, placeOf, trashAgain } from "../lib/undo";
+import { useIsTouch } from "../lib/mobile";
 import { DRAG_SPACE_TYPE, PendingSpaceMoveDialog, readDraggedSpace, type PendingSpaceMove } from "./SpaceMove";
 import { tell } from "../lib/confirm";
 
@@ -140,6 +141,8 @@ function PageTreeItem({ node, depth, workspaceId, editable, all }: TreeProps & {
   const selection = useContext(Selection);
   const selected = selection.ids.has(node.page.id);
   const [pending, setPending] = useState<PendingSpaceMove | null>(null);
+  // On touch screens a row is not dragged: a tap that moves a little would start a drag instead of opening the page.
+  const touch = useIsTouch();
   const navigate = useNavigate();
   const refresh = useRefreshPages();
   const { page, children } = node;
@@ -242,7 +245,7 @@ function PageTreeItem({ node, depth, workspaceId, editable, all }: TreeProps & {
           if (e.shiftKey) e.preventDefault();
         }}
         style={{ paddingLeft: depth * 12 }}
-        draggable={editable}
+        draggable={editable && !touch}
         onDragStart={(e) => {
           e.dataTransfer.setData(DRAG_TYPE, page.id);
           // A selected page takes the others along (those inside a selected one go with it anyway).
@@ -305,6 +308,7 @@ function PageTreeItem({ node, depth, workspaceId, editable, all }: TreeProps & {
           onClick={(e) => {
             if (pick(e)) e.preventDefault();
           }}
+          draggable={touch ? false : undefined}
           className={({ isActive }) =>
             `flex min-w-0 flex-1 items-center gap-1.5 rounded px-1 py-1 text-sm touch:py-2 ${isActive ? "bg-neutral-200/80 font-medium dark:bg-neutral-800" : "hover:bg-neutral-200/50 dark:hover:bg-neutral-800/60"}`
           }

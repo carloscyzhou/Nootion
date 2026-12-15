@@ -26,7 +26,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   move to the trash, with Restore.
 - AI assistant: the conversation is the same in every window and tab of the app.
 - Administration: the users list can be searched by name or email, and scrolls within a fixed height.
-- This fork has its own version (5.0.0-fork.4: upstream's version, then the fork's build); upstream releases are
+- This fork has its own version (5.0.1-fork.5: upstream's version, then the fork's build); upstream releases are
   shown as such, to be merged before "Update now".
 
 - Tabs of open pages are on by default for everyone (My account › Appearance turns them off).
@@ -164,6 +164,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Fixed
 
+- A page opened in a new window (dragged out of the tabs, or "Open in a new window") starts with its own tab only; the
+  other tabs stay in the window they were in, and each window keeps its own.
+- Editing together: the name over another person's cursor in a code block or a table was cut off; it shows beside it.
 - AI assistant: a change to the open page written with a title (<page-edit title="…">) was shown as raw text
   instead of being applied.
 - Desktop app: a tab dragged out of the window now opens a window (the webview opened none outside a click).
@@ -230,6 +233,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - AI assistant: the chat is laid out like Notion's: its conversations and a new one at the top, suggestions when it is
   empty (summarise, translate, analyse…), and a box with what is sent along (the selection, mentioned pages), the
   model and the send button.
+
+## [5.0.1] - 2026-12-14
+
+### Fixed
+
+- Graph on phones and tablets: two fingers pinch to zoom the graph and one finger drags it, without the page itself
+  zooming (Firefox on Android, installed app included). Lifting a finger during a pinch carries on panning, and a
+  pinch no longer opens the page under a finger (#96).
+- Sidebar on phones: tapping a page or a favorite no longer sometimes reloads the whole app instead of opening it
+  (Firefox on Android, installed app included). On touch screens the rows are no longer dragged, and a link of the
+  app dropped where nothing takes it is no longer opened by the browser. Favorites are put in order with up and
+  down arrows there instead. Pages are still moved from their "…" menu (#95).
+- Databases on phones: the row of view tabs and the toolbar no longer widen the page, which then scrolled sideways;
+  each now scrolls inside its own strip (#94).
+
 ## [5.0.0] - 2026-12-11
 
 ### Added
@@ -1166,6 +1184,7 @@ First public version.
 - Markdown (.zip), CSV and JSON export, CSV import, full backup download.
 - Single Docker image (amd64 and arm64), data in `/data`, migrations applied at startup.
 
+[5.0.1]: ../../releases/tag/v5.0.1
 [5.0.0]: ../../releases/tag/v5.0.0
 [4.4.0]: ../../releases/tag/v4.4.0
 [4.3.1]: ../../releases/tag/v4.3.1

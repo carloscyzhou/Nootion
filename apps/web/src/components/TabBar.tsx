@@ -10,6 +10,7 @@ import {
   getTabs,
   insertNear,
   move,
+  openAlone,
   open,
   othersOf,
   rightOf,
@@ -63,6 +64,7 @@ const outOfWindow = (e: React.DragEvent) =>
 
 /** A place of the app in a window of its own. The desktop app's webview opens windows only on a click: it is asked. */
 const openWindow = (path: string) => {
+  openAlone(path);
   if ((window as { __NOOTION_DESKTOP__?: boolean }).__NOOTION_DESKTOP__) location.assign(`/__nootion/new-window?path=${encodeURIComponent(path)}`);
   else window.open(path, "_blank");
 };
