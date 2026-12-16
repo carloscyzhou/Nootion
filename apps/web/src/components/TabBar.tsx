@@ -10,7 +10,6 @@ import {
   getTabs,
   insertNear,
   move,
-  openAlone,
   open,
   othersOf,
   rightOf,
@@ -20,6 +19,7 @@ import {
   useTabs,
   type Tab,
 } from "../lib/tabs";
+import { dragEnded, dragMayGoAway, openWindow, type ScreenPoint } from "../lib/dragAway";
 import { fetchWorkspacePages, keys, usePage, useSharedPages, useWorkspaces } from "../lib/queries";
 import { workspaceName } from "../lib/labels";
 import { pageTitle } from "../lib/tree";
@@ -36,77 +36,8 @@ export const isTabPath = (pathname: string) => TAB_PATH.test(pathname);
 
 const here = () => location.pathname + location.search;
 
-/*
- * A tab dragged out of the window, or down into the page (the desktop app's window is often as big as the screen),
- * opens in a window of its own, as in browsers (the desktop app makes it a window of the app). In the page, the drop is
- * taken here before the editor or anything else can take it, and the window opens from the drop itself (the end of a
- * drag isn't told reliably in every webview). Out of the window, the position the end of a drag gives isn't the same in
- * every browser, so the drag leaving the page is also watched.
- */
-let draggedOut = false;
-/** Below this line (a little under the tab bar) a dragged tab is taken away from it. */
-let tearLine = Infinity;
-/** What takes the dragged tab away into a window of its own, until the drag is over. */
-let tearOff: (() => void) | null = null;
-if (typeof document !== "undefined") {
-  const tearing = (e: DragEvent) => !!e.dataTransfer?.types.includes(TAB_TYPE) && e.clientY > tearLine;
-  // No mouse moves while a drag goes on: one means it is over, its end not told (WKWebView, past the window's edge).
-  document.addEventListener("mousemove", () => {
-    const go = tearOff;
-    tearOff = null;
-    tearLine = Infinity;
-    if (go && draggedOut) go();
-  });
-  document.addEventListener("dragleave", (e) => {
-    if (!e.relatedTarget) draggedOut = true;
-  });
-  document.addEventListener(
-    "dragover",
-    (e) => {
-      draggedOut = false;
-      if (!tearing(e)) return;
-      e.preventDefault();
-      e.stopPropagation();
-      e.dataTransfer!.dropEffect = "move";
-    },
-    true,
-  );
-  document.addEventListener(
-    "drop",
-    (e) => {
-      if (!tearing(e)) return;
-      e.preventDefault();
-      e.stopPropagation();
-      const go = tearOff;
-      tearOff = null;
-      // Once the drag is over.
-      if (go) setTimeout(go);
-    },
-    true,
-  );
-}
 /** Far enough below the tab bar to mean "take it away" rather than a drop next to it. */
 const TEAR_DISTANCE = 48;
-const outOfWindow = (e: React.DragEvent) =>
-  e.dataTransfer.dropEffect === "none" &&
-  (draggedOut ||
-    e.clientX < 0 ||
-    e.clientY < 0 ||
-    e.clientX > window.innerWidth ||
-    e.clientY > window.innerHeight ||
-    // Where the clientX/Y of a drag's end is 0, 0 (WebKit), its place on the screen still says it.
-    (e.screenX !== 0 &&
-      (e.screenX < window.screenX ||
-        e.screenY < window.screenY ||
-        e.screenX > window.screenX + window.outerWidth ||
-        e.screenY > window.screenY + window.outerHeight)));
-
-/** A place of the app in a window of its own. The desktop app's webview opens windows only on a click: it is asked. */
-const openWindow = (path: string) => {
-  openAlone(path);
-  if ((window as { __NOOTION_DESKTOP__?: boolean }).__NOOTION_DESKTOP__) location.assign(`/__nootion/new-window?path=${encodeURIComponent(path)}`);
-  else window.open(path, "_blank");
-};
 
 /**
  * Opens a place of the app in a new tab, in the background as in browsers (Ctrl+click, middle click, "Open in a new
@@ -321,9 +252,9 @@ export function TabBar() {
             dropLine={drop?.id === tab.id ? (drop.after ? "after" : "before") : null}
             onSelect={() => show((s) => activate(s, tab.id))}
             onClose={() => show((s) => close(s, [tab.id]))}
-            onTearOff={() => {
+            onTearOff={(at) => {
               if (tabs.length > 1) show((s) => close(s, [tab.id]));
-              openWindow(tab.path);
+              openWindow(tab.path, at);
             }}
             onMenu={(anchor) => setMenu({ tab, anchor })}
             onDragOver={(e) => {
@@ -371,7 +302,7 @@ function TabItem({
   dropLine: "before" | "after" | null;
   onSelect: () => void;
   onClose: () => void;
-  onTearOff: () => void;
+  onTearOff: (at: ScreenPoint | null) => void;
   onMenu: (anchor: MenuAnchor) => void;
   onDragOver: (e: React.DragEvent) => void;
   onDrop: (e: React.DragEvent) => void;
@@ -410,16 +341,10 @@ function TabItem({
       onDragStart={(e) => {
         e.dataTransfer.setData(TAB_TYPE, tab.id);
         e.dataTransfer.effectAllowed = "move";
-        draggedOut = false;
-        tearOff = onTearOff;
-        tearLine = (e.currentTarget.closest('[role="tablist"]')?.getBoundingClientRect().bottom ?? Infinity) + TEAR_DISTANCE;
+        const bar = e.currentTarget.closest('[role="tablist"]')?.getBoundingClientRect().bottom ?? Infinity;
+        dragMayGoAway(onTearOff, { type: TAB_TYPE, below: bar + TEAR_DISTANCE });
       }}
-      onDragEnd={(e) => {
-        tearLine = Infinity;
-        const go = tearOff;
-        tearOff = null;
-        if (go && outOfWindow(e)) go();
-      }}
+      onDragEnd={(e) => dragEnded(e.nativeEvent)}
       onDragOver={onDragOver}
       onDrop={onDrop}
       className={`group relative flex h-7 shrink-0 cursor-default select-none items-center gap-1.5 rounded-md text-[13px] outline-none transition-colors focus-visible:ring-2 focus-visible:ring-blue-500/60 duration-(--nt-dur-fast) ${

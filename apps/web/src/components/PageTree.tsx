@@ -12,6 +12,7 @@ import { moveBack, offerUndo, placeOf, trashAgain } from "../lib/undo";
 import { useIsTouch } from "../lib/mobile";
 import { DRAG_SPACE_TYPE, PendingSpaceMoveDialog, readDraggedSpace, type PendingSpaceMove } from "./SpaceMove";
 import { tell } from "../lib/confirm";
+import { dragEnded, dragMayGoAway, openWindow } from "../lib/dragAway";
 
 export const DRAG_TYPE = "application/x-nootion-page";
 /** Several pages selected in a tree and dragged together (their ids, as JSON). */
@@ -255,7 +256,10 @@ function PageTreeItem({ node, depth, workspaceId, editable, all }: TreeProps & {
           } else selection.clear();
           e.dataTransfer.setData(DRAG_SPACE_TYPE, JSON.stringify({ workspaceId: page.workspaceId, title: page.title }));
           e.dataTransfer.effectAllowed = "move";
+          // Out of the window, the page opens in a window of its own (a page, not a folder).
+          if (!page.folder) dragMayGoAway((at) => openWindow(`/page/${page.id}`, at));
         }}
+        onDragEnd={(e) => dragEnded(e.nativeEvent)}
         onDragOver={(e) => {
           if (!editable || !e.dataTransfer.types.includes(DRAG_TYPE)) return;
           e.preventDefault();

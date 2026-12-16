@@ -44,6 +44,8 @@ import type { CommentThread } from "@nootion/shared";
 import { CommentHighlights, selectionAnchor, setCommentHighlights } from "../comments/highlights";
 import type { DraftAnchor } from "../comments/CommentsPanel";
 import { SkeletonLines } from "../components/Skeleton";
+import { DRAG_TYPE, FAVORITE_TYPE } from "../components/PageTree";
+import { readDraggedSpace } from "../components/SpaceMove";
 import { askText } from "../lib/confirm";
 
 /** What the editor needs to show comments: the threads, the open one, and what to do on a click or a new comment. */
@@ -257,6 +259,17 @@ function CollabEditor({
           return true;
         },
         handleDrop: (view, event, _slice, moved) => {
+          // A page dragged from the sidebar or the favorites: a link to it (its icon and title), where it is let go.
+          const data = (event as DragEvent).dataTransfer;
+          const dragged = data && (data.getData(DRAG_TYPE) || data.getData(FAVORITE_TYPE));
+          if (dragged) {
+            if (!canEdit || dragged === page.id) return true;
+            const at = view.posAtCoords({ left: event.clientX, top: event.clientY })?.pos;
+            const title = readDraggedSpace(data)?.title ?? "";
+            const chain = editorRef.current!.chain().focus();
+            (at === undefined ? chain : chain.setTextSelection(at)).insertPageLink({ pageId: dragged, title }).run();
+            return true;
+          }
           const files = Array.from((event as DragEvent).dataTransfer?.files ?? []);
           if (moved || !files.length || !canEdit) return false;
           const pos = view.posAtCoords({ left: event.clientX, top: event.clientY })?.pos;

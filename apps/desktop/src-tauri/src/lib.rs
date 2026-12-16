@@ -188,7 +188,7 @@ fn route_new_window(app: &AppHandle, url: Url) {
     let server = app.get_webview_window(MAIN).and_then(|w| w.url().ok());
     let own_page = server.is_some_and(|s| s.origin() == url.origin() && !is_launcher(app, &s)) && !url.path().starts_with("/api/");
     if own_page {
-        open_page_window(app, url);
+        open_page_window(app, url, None);
     } else if matches!(url.scheme(), "http" | "https" | "mailto") {
         let _ = app.opener().open_url(url.as_str(), None::<&str>);
     }
@@ -199,29 +199,35 @@ fn route_new_window(app: &AppHandle, url: Url) {
 const DESKTOP_FLAG: &str = "window.__NOOTION_DESKTOP__ = true;";
 const TEAR_OFF: &str = "/__nootion/new-window";
 
-/// A page asking for a window of its own (TEAR_OFF?path=/page/…): opened on the same server, the page left as it is.
+/// A page asking for a window of its own (TEAR_OFF?path=/page/…&x=…&y=…): opened on the same server, at that place
+/// of the screen when given (where a tab was let go), the page left as it is.
 fn torn_off(app: &AppHandle, url: &Url) -> bool {
     if url.path() != TEAR_OFF {
         return true;
     }
-    let path = url.query_pairs().find(|(k, _)| k == "path").map(|(_, v)| v.into_owned());
-    if let Some(target) = path.filter(|p| p.starts_with('/') && !p.starts_with("//")).and_then(|p| url.join(&p).ok()) {
-        open_page_window(app, target);
+    let param = |name: &str| url.query_pairs().find(|(k, _)| k == name).map(|(_, v)| v.into_owned());
+    let at = param("x").zip(param("y")).and_then(|(x, y)| Some((x.parse::<f64>().ok()?, y.parse::<f64>().ok()?)));
+    if let Some(target) = param("path").filter(|p| p.starts_with('/') && !p.starts_with("//")).and_then(|p| url.join(&p).ok()) {
+        open_page_window(app, target, at.filter(|(x, y)| x.is_finite() && y.is_finite()));
     }
     false
 }
 
 /// Another window of the app on a page of the server, with the same session (the webviews share their cookies).
-fn open_page_window(app: &AppHandle, url: Url) {
+fn open_page_window(app: &AppHandle, url: Url, at: Option<(f64, f64)>) {
     let app = app.clone();
     // Not built within the webview's own callback, which can block it on Windows.
     tauri::async_runtime::spawn(async move {
         let label = format!("page-{}", NEXT_PAGE_WINDOW.fetch_add(1, Ordering::Relaxed));
         let opener = app.clone();
         let tear = app.clone();
-        let _ = WebviewWindowBuilder::new(&app, label, WebviewUrl::External(url))
+        let mut builder = WebviewWindowBuilder::new(&app, label, WebviewUrl::External(url))
             .title("Nootion")
-            .inner_size(1100.0, 800.0)
+            .inner_size(1100.0, 800.0);
+        if let Some((x, y)) = at {
+            builder = builder.position(x, y);
+        }
+        let _ = builder
             .min_inner_size(400.0, 500.0)
             .disable_drag_drop_handler()
             .on_new_window(move |url, _features| {
@@ -245,8 +251,13 @@ pub fn run() {
                 let _ = w.set_focus();
             }
         }))
-        // The menu bar window goes under its icon, wherever that is.
-        .plugin(tauri_plugin_window_state::Builder::default().with_denylist(&[tray::WIDGET]).build())
+        // The menu bar window goes under its icon, wherever that is; a page's window where it was asked for (labels
+        // of page windows come back from one run to the next, with the place of another window).
+        .plugin(
+            tauri_plugin_window_state::Builder::default()
+                .with_filter(|label| label != tray::WIDGET && !label.starts_with("page-"))
+                .build(),
+        )
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![launcher_state, check_server, add_server, remove_server, open_server, open_local])
         .setup(|app| {

@@ -61,7 +61,8 @@ import { OnboardingTour } from "./OnboardingTour";
 import { buildTree, pageTitle } from "../lib/tree";
 import { DRAG_TYPE, FAVORITE_TYPE, PageTree, renameWhenShown } from "./PageTree";
 import { TabBar, useTabsSync } from "./TabBar";
-import { PendingSpaceMoveDialog, readDraggedSpace, type PendingSpaceMove } from "./SpaceMove";
+import { DRAG_SPACE_TYPE, PendingSpaceMoveDialog, readDraggedSpace, type PendingSpaceMove } from "./SpaceMove";
+import { dragEnded, dragMayGoAway, openWindow } from "../lib/dragAway";
 import { Avatar } from "./Avatar";
 import { Button, CancelButton, ErrorText, Field, Modal } from "./ui";
 import { usePlugins } from "../plugins/registry";
@@ -577,8 +578,11 @@ function FavoritesSection() {
             draggable={!touch}
             onDragStart={(e) => {
               e.dataTransfer.setData(FAVORITE_TYPE, page.id);
+              e.dataTransfer.setData(DRAG_SPACE_TYPE, JSON.stringify({ workspaceId: page.workspaceId, title: page.title }));
               e.dataTransfer.effectAllowed = "move";
+              if (!page.folder) dragMayGoAway((at) => openWindow(`/page/${page.id}`, at));
             }}
+            onDragEnd={(e) => dragEnded(e.nativeEvent)}
             onDragOver={(e) => {
               if (
                 !e.dataTransfer.types.includes(FAVORITE_TYPE) &&

@@ -7,6 +7,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Added
 
+- A page dragged from the sidebar or the favorites out of the window opens in a window of its own; dropped into a page,
+  it becomes a link to it (its icon and title). Moving pages in the sidebar is unchanged.
+- A tab or page taken away into a window opens where it was let go (desktop app and browsers).
 - Merged Nootion 5.0.0 (daily notes, server templates, local graph, mini sites, block restore, public database forms,
   PDF preview and highlights, custom color themes, page fonts), with this fork's AI assistant kept as it is.
 - Moving, trashing or creating a page in the sidebar or the page menu can be undone for a few seconds: "Undo" in a bar
@@ -26,7 +29,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   move to the trash, with Restore.
 - AI assistant: the conversation is the same in every window and tab of the app.
 - Administration: the users list can be searched by name or email, and scrolls within a fixed height.
-- This fork has its own version (5.0.1-fork.7: upstream's version, then the fork's build); upstream releases are
+- This fork has its own version (5.0.1-fork.8: upstream's version, then the fork's build); upstream releases are
   shown as such, to be merged before "Update now".
 
 - Tabs of open pages are on by default for everyone (My account › Appearance turns them off).
