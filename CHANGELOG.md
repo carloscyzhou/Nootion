@@ -7,6 +7,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Added
 
+- Merged Nootion 6.0.0 (value block, name a new page at once, hidden row properties, Properties menu, blocks dragged
+  into a subpage, Nextcloud videos, diagnostics), with this fork's AI assistant and dialogs kept as they are.
+- AI assistant: when it can't tell what is wanted, it asks first, with answers to pick or one's own words, then goes on.
 - A page dragged from the sidebar or the favorites out of the window opens in a window of its own; dropped into a page,
   it becomes a link to it (its icon and title). Moving pages in the sidebar is unchanged.
 - A tab or page taken away into a window opens where it was let go (desktop app and browsers).
@@ -167,6 +170,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Fixed
 
+- Sidebar and favorite rows are dragged as rows, not as links: in the macOS app a page dropped into a page became its
+  address instead of a page link.
+- Dialogs taller than the window (sharing with a mini site) scroll.
+- AI assistant: what an answer did (page edited, pages made, edited or deleted elsewhere) shows as tidy cards; parts
+  only removed are counted instead of listed one by one.
 - A tab dragged down into the page (not only out of the window) opens in a window of its own; the window opens from
   the drop itself, and past the window's edge also where the webview doesn't tell the drag's end (desktop app on macOS).
 - AI assistant: a page being translated goes on being translated when another page is opened, and the translation

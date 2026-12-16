@@ -90,6 +90,8 @@ const TEXTS = {
     noChange: "The answer left the page as it was: nothing was changed.",
     changesAt: "Changed:",
     removedAt: "removed",
+    removedCount: "{count} removed",
+    askLabel: "A question before going on", askOther: "Something else…", askReply: "Your answer…", askSend: "Reply",
     askAi: "Ask AI anything…",
     commands: "Commands",
     extraHint: "Add details if you like, then send…",
@@ -207,6 +209,8 @@ createSubpage: "Save as subpage",
     noChange: "La réponse a laissé la page telle quelle : rien n'a changé.",
     changesAt: "Modifié :",
     removedAt: "supprimé",
+    removedCount: "{count} supprimé(s)",
+    askLabel: "Une question avant de continuer", askOther: "Autre chose…", askReply: "Votre réponse…", askSend: "Répondre",
     askAi: "Demandez ce que vous voulez à l'IA…",
     commands: "Commandes",
     extraHint: "Ajoutez des précisions si vous voulez, puis envoyez…",
@@ -324,6 +328,8 @@ createSubpage: "Enregistrer en sous-page",
     noChange: "Die Antwort hat die Seite unverändert gelassen: nichts wurde geändert.",
     changesAt: "Geändert:",
     removedAt: "entfernt",
+    removedCount: "{count} entfernt",
+    askLabel: "Eine Frage, bevor es weitergeht", askOther: "Etwas anderes…", askReply: "Ihre Antwort…", askSend: "Antworten",
     askAi: "Frag die KI…",
     commands: "Befehle",
     extraHint: "Füge bei Bedarf Details hinzu und sende…",
@@ -441,6 +447,8 @@ createSubpage: "Als Unterseite speichern",
     noChange: "La respuesta dejó la página como estaba: no se cambió nada.",
     changesAt: "Cambiado:",
     removedAt: "eliminado",
+    removedCount: "{count} eliminado(s)",
+    askLabel: "Una pregunta antes de seguir", askOther: "Otra cosa…", askReply: "Tu respuesta…", askSend: "Responder",
     askAi: "Pregunta lo que quieras a la IA…",
     commands: "Comandos",
     extraHint: "Añade detalles si quieres y envía…",
@@ -558,6 +566,8 @@ createSubpage: "Guardar como subpágina",
     noChange: "La risposta ha lasciato la pagina com'era: non è cambiato nulla.",
     changesAt: "Modificato:",
     removedAt: "rimosso",
+    removedCount: "{count} rimosso/i",
+    askLabel: "Una domanda prima di continuare", askOther: "Altro…", askReply: "La tua risposta…", askSend: "Rispondi",
     askAi: "Chiedi qualsiasi cosa all'IA…",
     commands: "Comandi",
     extraHint: "Aggiungi dettagli se vuoi, poi invia…",
@@ -675,6 +685,8 @@ createSubpage: "Salva come sottopagina",
     noChange: "回答没有改动页面：没有做任何更改。",
     changesAt: "已更改：",
     removedAt: "已删除",
+    removedCount: "删除了 {count} 处",
+    askLabel: "继续之前想确认一下", askOther: "其他…", askReply: "你的回答…", askSend: "回复",
     askAi: "问 AI 任何问题…",
     commands: "命令",
     extraHint: "可以补充细节，然后发送…",
@@ -917,10 +929,48 @@ const CSS = `
 .ai-chip-item small { margin-left: auto; color: #8a8a8a; font-size: 11px; white-space: nowrap; }
 .ai-chip-check { width: 12px; flex: none; color: #2383e2; font-size: 12px; }
 .ai-chip-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ai-changes { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; width: 100%; }
-.ai-change-link { border: 0; background: rgba(34,197,94,.12); color: inherit; font: inherit; font-size: 12px; padding: 1px 6px; border-radius: 4px; cursor: pointer; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ai-change-link:hover { background: rgba(34,197,94,.22); }
-.ai-change-link:disabled { cursor: default; opacity: .6; }
+.ai-act { margin-top: 8px; border: 1px solid rgba(128,128,128,.2); border-radius: 10px; padding: 8px 10px; background: rgba(128,128,128,.04); display: flex; flex-direction: column; gap: 6px; }
+.ai-act-head { display: flex; align-items: center; gap: 8px; min-height: 24px; font-size: 13px; }
+.ai-act-icon { flex: none; width: 22px; height: 22px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; background: rgba(34,197,94,.14); color: #16a34a; }
+.ai-act-icon svg { width: 13px; height: 13px; }
+.ai-act[data-tone="ask"] .ai-act-icon { background: rgba(35,131,226,.14); color: #2383e2; }
+.ai-act[data-tone="danger"] .ai-act-icon { background: rgba(235,87,87,.14); color: #e03e3e; }
+.ai-act[data-tone="off"] .ai-act-icon { background: rgba(128,128,128,.14); color: #8a8a8a; }
+.ai-act[data-tone="off"] .ai-act-title { color: #8a8a8a; }
+.ai-act-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.ai-act-actions { display: flex; align-items: center; gap: 2px; flex: none; }
+.ai-act-actions .ai-btn { font-size: 12px; padding: 3px 8px; }
+.ai-act-actions .ai-btn.ai-primary { background: #2383e2; border-color: #2383e2; color: #fff; opacity: 1; }
+.ai-act-actions .ai-btn.ai-primary:hover { background: #1a6fc4; }
+.ai-act-actions .ai-btn.ai-danger { color: #e03e3e; opacity: 1; }
+.ai-act-actions .ai-btn.ai-danger:hover { background: rgba(235,87,87,.12); }
+.ai-act-body { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding-left: 30px; }
+.ai-act-note { color: #8a8a8a; font-size: 12px; }
+.ai-change-link { display: inline-flex; align-items: center; gap: 4px; border: 0; background: rgba(128,128,128,.1); color: inherit; font: inherit; font-size: 12px; padding: 2px 8px; border-radius: 6px; cursor: pointer; max-width: 100%; min-width: 0; }
+.ai-change-link svg { flex: none; width: 12px; height: 12px; opacity: .6; }
+.ai-change-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ai-change-link:hover { background: rgba(128,128,128,.18); }
+.ai-change-num { color: #8a8a8a; font-variant-numeric: tabular-nums; }
+.ai-ask { margin-top: 6px; border: 1px solid rgba(35,131,226,.35); border-radius: 12px; padding: 10px 12px 12px; background: rgba(35,131,226,.05); display: flex; flex-direction: column; gap: 8px; }
+.ai-ask[data-answered] { border-color: rgba(128,128,128,.22); background: rgba(128,128,128,.04); }
+.ai-ask-head { display: flex; align-items: center; gap: 6px; font-size: 12px; color: #2383e2; font-weight: 500; }
+.ai-ask[data-answered] .ai-ask-head { color: #8a8a8a; }
+.ai-ask-icon { width: 18px; height: 18px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; background: currentColor; font-size: 11px; font-weight: 700; }
+.ai-ask-icon { color: #fff; background: #2383e2; }
+.ai-ask[data-answered] .ai-ask-icon { background: #a3a3a3; }
+.ai-ask-question { font-size: 14px; line-height: 1.5; white-space: pre-wrap; }
+.ai-ask-choices { display: flex; flex-direction: column; gap: 4px; }
+.ai-ask-choice { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; border: 1px solid rgba(128,128,128,.25); border-radius: 8px; background: transparent; color: inherit; font: inherit; font-size: 13px; padding: 6px 10px; cursor: pointer; transition: background .12s, border-color .12s; }
+.ai-ask-choice:hover:not(:disabled) { border-color: #2383e2; background: rgba(35,131,226,.08); }
+.ai-ask-choice:disabled { cursor: default; opacity: .55; }
+.ai-ask-choice[aria-pressed="true"] { opacity: 1; border-color: #2383e2; background: rgba(35,131,226,.1); }
+.ai-ask-key { flex: none; width: 18px; height: 18px; border-radius: 5px; display: inline-flex; align-items: center; justify-content: center; font-size: 11px; color: #8a8a8a; border: 1px solid rgba(128,128,128,.3); }
+.ai-ask-choice[aria-pressed="true"] .ai-ask-key { color: #fff; background: #2383e2; border-color: #2383e2; }
+.ai-ask-other { display: flex; gap: 6px; }
+.ai-ask-other .ai-input { flex: 1; min-width: 0; }
+.ai-ask-other .ai-btn.ai-primary { background: #2383e2; border-color: #2383e2; color: #fff; }
+.ai-ask-other .ai-btn.ai-primary:disabled { opacity: .45; }
+.ai-ask-given { font-size: 13px; color: #737373; }
 .ai-rich a[href*="/__find#"] { color: #2383e2; text-decoration: underline dotted; cursor: pointer; }
 .ai-msg-tools .ai-btn { font-size: 12px; padding: 2px 8px; }
 .ai-btn.ai-tool { display: inline-flex; align-items: center; gap: 5px; border-color: transparent; background: transparent; color: inherit; opacity: .65; padding: 3px 7px; }
@@ -1025,7 +1075,32 @@ export async function activate(nootion) {
     copy: ["M8 8h12v12H8z", "M4 16V4h12"],
     check: ["M20 6 9 17l-5-5"],
     undo: ["M9 14 4 9l5-5", "M4 9h10.5a5.5 5.5 0 0 1 0 11H11"],
+    pencil: ["M12 20h9", "M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"],
+    trash: ["M3 6h18", "M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6", "M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"],
+    file: ["M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z", "M14 2v6h6"],
+    plus: ["M12 5v14", "M5 12h14"],
   };
+  /**
+   * What an answer did (pages made, a page edited or deleted): a small card, its state at the top with what can be
+   * done about it on the right, and the places it touched below.
+   */
+  const actCard = ({ tone = "done", glyph, title, actions = [], body = [], error }) =>
+    h(
+      "div",
+      { className: "ai-act", "data-tone": tone },
+      h(
+        "div",
+        { className: "ai-act-head" },
+        h("span", { className: "ai-act-icon", "aria-hidden": true }, icon(glyph)),
+        h("span", { className: "ai-act-title", title: typeof title === "string" ? title : undefined }, title),
+        actions.filter(Boolean).length > 0 && h("span", { className: "ai-act-actions" }, ...actions.filter(Boolean)),
+      ),
+      body.filter(Boolean).length > 0 && h("div", { className: "ai-act-body" }, ...body.filter(Boolean)),
+      error && h("div", { className: "ai-error", role: "alert" }, error),
+    );
+  /** A page the answer touched, opened on a click. */
+  const pageLink = (id, title, onClick, key) =>
+    h("button", { key, type: "button", className: "ai-change-link", title, onClick }, icon("file"), h("span", { className: "ai-change-text" }, title || "—"));
   const icon = (name) =>
     h(
       "svg",
@@ -1608,6 +1683,69 @@ export async function activate(nootion) {
     const m = /<page-edit(?![^>]*\bpage=)[^>]*>\n?([\s\S]*?)(?:<\/page-edit>|$)/.exec(answer ?? "");
     return m ? { page: m[1], said: answer.replace(m[0], "").trim(), whole: m[0].includes("</page-edit>") } : null;
   };
+  /**
+   * A question the model asks back before going on, when it isn't sure what is wanted: <ask-user> the question, then up
+   * to four <choice>…</choice> answers to pick, </ask-user>. What comes before it is said as usual.
+   */
+  const askOf = (answer) => {
+    const m = /<ask-user>\s*([\s\S]*?)(<\/ask-user>|$)/.exec(answer ?? "");
+    if (!m) return null;
+    const choices = [...m[1].matchAll(/<choice>([\s\S]*?)(<\/choice>|$)/g)].map((c) => c[1].trim()).filter(Boolean).slice(0, 4);
+    return {
+      said: (answer ?? "").slice(0, m.index).trim(),
+      question: m[1].replace(/<choice>[\s\S]*?(<\/choice>|$)/g, "").trim(),
+      choices,
+      whole: !!m[2],
+    };
+  };
+  /** A question asked back: answered by a click on a choice or in words, and the conversation goes on from there. */
+  function AskCard({ q, answered, active, onAnswer }) {
+    const [text, setText] = React.useState("");
+    const send = (a) => {
+      const v = a.trim();
+      if (v && active) onAnswer(v);
+    };
+    return h(
+      "div",
+      { className: "ai-ask", "data-answered": answered ? "" : undefined },
+      h("div", { className: "ai-ask-head" }, h("span", { className: "ai-ask-icon", "aria-hidden": true }, "?"), h("span", { className: "ai-ask-label" }, T.askLabel)),
+      h("div", { className: "ai-ask-question" }, q.question),
+      q.choices.length > 0 &&
+        h(
+          "div",
+          { className: "ai-ask-choices" },
+          ...q.choices.map((c, k) =>
+            h(
+              "button",
+              { key: k, type: "button", className: "ai-ask-choice", "aria-pressed": answered === c, disabled: !active, onClick: () => send(c) },
+              h("span", { className: "ai-ask-key", "aria-hidden": true }, String.fromCharCode(65 + k)),
+              h("span", null, c),
+            ),
+          ),
+        ),
+      answered
+        ? !q.choices.includes(answered) && h("div", { className: "ai-ask-given" }, "↳ ", answered)
+        : active &&
+            h(
+              "form",
+              {
+                className: "ai-ask-other",
+                onSubmit: (e) => {
+                  e.preventDefault();
+                  send(text);
+                },
+              },
+              h("input", {
+                className: "ai-input",
+                value: text,
+                placeholder: q.choices.length ? T.askOther : T.askReply,
+                onChange: (e) => setText(e.target.value),
+                autoFocus: !q.choices.length,
+              }),
+              h("button", { type: "submit", className: "ai-btn ai-primary", disabled: !text.trim() }, T.askSend),
+            ),
+    );
+  }
   /** The new pages in an answer, between <new-page title="…"> and </new-page> (the last may still be being written). */
   const newPagesOf = (answer) =>
     [...(answer ?? "").matchAll(/<new-page(?:\s+title="([^"]*)")?\s*>\n?([\s\S]*?)(<\/new-page>|$)/g)].map((m) => ({
@@ -1666,10 +1804,10 @@ export async function activate(nootion) {
         setBusy(false);
       }
     };
-    const open = h("button", { type: "button", className: "ai-change-link", title, onClick: () => ctx.reveal(o.pageId) }, `📄 ${title}`);
+    const open = pageLink(o.pageId, title, () => ctx.reveal(o.pageId));
+    const tool = (label, onClick, ico, cls = "") =>
+      h("button", { type: "button", className: `ai-btn ai-tool ${cls}`, disabled: busy, onClick: run(onClick) }, ico && icon(ico), label);
     if (o.trash) {
-      const tool = (label, onClick, ico) =>
-        h("button", { type: "button", className: "ai-btn ai-tool", disabled: busy, onClick: run(onClick) }, ico && icon(ico), label);
       const trash = async () => {
         await nootion.api("/trash-pages", { method: "POST", body: { ids: [o.pageId] } });
         onChange({ state: "trashed", error: null });
@@ -1678,77 +1816,64 @@ export async function activate(nootion) {
         await nootion.api("/restore-pages", { method: "POST", body: { ids: [o.pageId] } });
         onChange({ state: "restored", error: null });
       };
-      return h(
-        "div",
-        { className: "ai-msg-tools" },
-        ...(o.state === "trashed"
-          ? [h("span", { className: "ai-state" }, `✓ ${fill(T.trashed, { title })}`), tool(T.restorePage, restore, "undo")]
-          : o.state === "restored"
-            ? [h("span", { className: "ai-state" }, fill(T.restored, { title }))]
-            : [h("span", { className: "ai-state" }, `🗑 ${fill(T.trashAsk, { title })}`), open, tool(T.trashDo, trash)]),
-        o.error && h("div", { className: "ai-error", role: "alert" }, o.error),
-      );
+      if (o.state === "trashed")
+        return actCard({ tone: "off", glyph: "trash", title: fill(T.trashed, { title }), actions: [tool(T.restorePage, restore, "undo")], error: o.error });
+      if (o.state === "restored") return actCard({ glyph: "undo", title: fill(T.restored, { title }), body: [open], error: o.error });
+      return actCard({ tone: "danger", glyph: "trash", title: fill(T.trashAsk, { title }), actions: [tool(T.trashDo, trash, null, "ai-danger")], body: [open], error: o.error });
     }
     if (o.state === "cut") return h("div", { className: "ai-error", role: "alert" }, `${fill(T.editOther, { title })}: ${T.editCut}`);
-    if (o.state === "undone") return h("div", { className: "ai-msg-tools" }, h("span", { className: "ai-state" }, fill(T.otherUndone, { title })));
+    if (o.state === "undone") return actCard({ tone: "off", glyph: "undo", title: fill(T.otherUndone, { title }) });
     if (o.state === "applied" || o.state === "reviewed")
-      return h(
-        "div",
-        { className: "ai-msg-tools" },
-        h("span", { className: "ai-state" }, `✓ ${fill(T.otherApplied, { title })}`),
-        open,
-        o.before &&
-          h(
-            "button",
-            {
-              type: "button",
-              className: "ai-btn ai-tool",
-              disabled: busy,
-              onClick: run(async () => {
+      return actCard({
+        glyph: "check",
+        title: fill(T.otherApplied, { title }),
+        actions: [
+          o.before &&
+            tool(
+              T.undoEdit,
+              async () => {
                 await nootion.api("/apply-edit", { method: "POST", body: { pageId: o.pageId, content: o.before } });
                 onChange({ state: "undone", before: null });
-              }),
+              },
+              "undo",
+            ),
+        ],
+        body: [open],
+        error: o.error,
+      });
+    return actCard({
+      tone: "ask",
+      glyph: "pencil",
+      title: fill(T.editOther, { title }),
+      actions: [
+        h(
+          "button",
+          {
+            type: "button",
+            className: "ai-btn ai-tool",
+            onClick: () => {
+              toReview.set(o.pageId, {
+                text: o.text,
+                done: (before) => onChange({ state: "reviewed", before, error: null }),
+                fail: (e) => onChange({ error: e instanceof Error ? e.message : String(e) }),
+              });
+              ctx.reveal(o.pageId);
             },
-            icon("undo"),
-            T.undoEdit,
-          ),
-        o.error && h("div", { className: "ai-error", role: "alert" }, o.error),
-      );
-    return h(
-      "div",
-      { className: "ai-msg-tools" },
-      h("span", { className: "ai-state" }, `✏️ ${fill(T.editOther, { title })}`),
-      h(
-        "button",
-        {
-          type: "button",
-          className: "ai-btn ai-tool",
-          onClick: () => {
-            toReview.set(o.pageId, {
-              text: o.text,
-              done: (before) => onChange({ state: "reviewed", before, error: null }),
-              fail: (e) => onChange({ error: e instanceof Error ? e.message : String(e) }),
-            });
-            ctx.reveal(o.pageId);
           },
-        },
-        T.reviewOpen,
-      ),
-      h(
-        "button",
-        {
-          type: "button",
-          className: "ai-btn ai-tool",
-          disabled: busy,
-          onClick: run(async () => {
+          T.reviewOpen,
+        ),
+        tool(
+          T.applyNow,
+          async () => {
             const { before } = await nootion.api("/apply-edit", { method: "POST", body: { pageId: o.pageId, text: o.text } });
             onChange({ state: "applied", before, error: null });
-          }),
-        },
-        T.applyNow,
-      ),
-      o.error && h("div", { className: "ai-error", role: "alert" }, o.error),
-    );
+          },
+          null,
+          "ai-primary",
+        ),
+      ],
+      error: o.error,
+    });
   }
   /** The page as it was before an edit of the chat, by message, to undo it (while the app is open). */
   const undos = new Map();
@@ -2291,6 +2416,23 @@ export async function activate(nootion) {
                   const edit = pageEditOf(withoutNewPages(m.content));
                   if (m.pending && readsOf(m.content).length)
                     return [h("div", { className: "ai-state ai-editing", role: "status" }, h("span", { className: "ai-spinner", "aria-hidden": true }), T.readingPages)];
+                  const back = !edit && !news.length && !others.length && askOf(m.content);
+                  if (back)
+                    return [
+                      back.said && h(Answer, { key: "said", text: back.said, pending: false }),
+                      back.whole
+                        ? h(AskCard, {
+                            key: "ask",
+                            q: back,
+                            answered: m.answered,
+                            active: !m.answered && i === messages.length - 1 && !live.running,
+                            onAnswer: (a) => {
+                              patchMessage(chat.id, i, { answered: a });
+                              void ask(a);
+                            },
+                          })
+                        : h("div", { key: "dots", className: "ai-dots", role: "status", "aria-label": T.writing }, h("span"), h("span"), h("span")),
+                    ];
                   if (!edit && !news.length && !others.length) return [h(Answer, { text: withoutNewPages(m.content), pending: !!m.pending })];
                   const said = edit ? edit.said : withoutNewPages(m.content);
                   return [
@@ -2305,94 +2447,82 @@ export async function activate(nootion) {
                 })(),
                 Array.isArray(m.made) &&
                   m.made.length > 0 &&
-                  h(
-                    "div",
-                    { className: "ai-msg-tools" },
-                    h("span", { className: "ai-state" }, m.madeUndone ? T.pagesUndone : `✓ ${T.pagesMadeAt}`),
-                    !m.madeUndone &&
-                      h(
-                        "span",
-                        { className: "ai-changes" },
-                        ...m.made.map((p) =>
-                          h(
-                            "button",
-                            { key: p.id, type: "button", className: "ai-change-link", title: p.title, onClick: () => ctx.reveal(p.id) },
-                            `📄 ${p.title || "—"}`,
-                          ),
-                        ),
-                      ),
-                    !m.madeUndone &&
-                      h(
-                        "button",
-                        {
-                          type: "button",
-                          className: "ai-btn ai-tool",
-                          onClick: async () => {
-                            try {
-                              await nootion.api("/new-pages/undo", { method: "POST", body: { ids: m.made.map((p) => p.id) } });
-                              patchMessage(chat.id, i, { madeUndone: true });
-                            } catch (e) {
-                              patchMessage(chat.id, i, { error: e instanceof Error ? e.message : String(e) });
-                            }
+                  actCard({
+                    tone: m.madeUndone ? "off" : "done",
+                    glyph: m.madeUndone ? "trash" : "plus",
+                    title: m.madeUndone ? T.pagesUndone : T.pagesMadeAt.replace(/[:：]\s*$/, ""),
+                    actions: [
+                      !m.madeUndone &&
+                        h(
+                          "button",
+                          {
+                            type: "button",
+                            className: "ai-btn ai-tool",
+                            onClick: async () => {
+                              try {
+                                await nootion.api("/new-pages/undo", { method: "POST", body: { ids: m.made.map((p) => p.id) } });
+                                patchMessage(chat.id, i, { madeUndone: true });
+                              } catch (e) {
+                                patchMessage(chat.id, i, { error: e instanceof Error ? e.message : String(e) });
+                              }
+                            },
                           },
-                        },
-                        icon("undo"),
-                        T.undoPages,
-                      ),
-                  ),
+                          icon("undo"),
+                          T.undoPages,
+                        ),
+                    ],
+                    body: m.madeUndone ? [] : m.made.map((p) => pageLink(p.id, p.title, () => ctx.reveal(p.id), p.id)),
+                  }),
                 ...(m.others ?? []).map((o, k) => h(OtherEdit, { key: `o${k}`, o, ctx, onChange: (patch) => patchOther(chat.id, i, k, patch) })),
                 m.edited &&
-                  h(
-                    "div",
-                    { className: "ai-msg-tools" },
-                    h("span", { className: "ai-state" }, m.undone ? T.editUndone : `✓ ${T.pageEdited}`),
-                    // Where it changed: a click shows the place in the page.
-                    !m.undone &&
-                      Array.isArray(m.changes) &&
-                      m.changes.length > 0 &&
-                      h(
-                        "span",
-                        { className: "ai-changes" },
-                        h("span", { className: "ai-state" }, T.changesAt),
-                        ...m.changes.map((c, k) =>
+                  (() => {
+                    const changes = !m.undone && Array.isArray(m.changes) ? m.changes : [];
+                    const kept = changes.filter((c) => !c.removed && c.text);
+                    const removed = changes.length - kept.length;
+                    return actCard({
+                      tone: m.undone ? "off" : "done",
+                      glyph: m.undone ? "undo" : "pencil",
+                      title: m.undone ? T.editUndone : T.pageEdited,
+                      actions: [
+                        !m.undone &&
+                          undos.get(`${chat.id}:${i}`)?.pageId === ctx.pageId &&
                           h(
                             "button",
                             {
-                              key: k,
                               type: "button",
-                              className: "ai-change-link",
-                              title: c.text,
-                              disabled: c.removed || !c.text,
-                              onClick: () => c.text && ctx.reveal(ctx.pageId, c.text),
+                              className: "ai-btn ai-tool",
+                              onClick: () => {
+                                const u = undos.get(`${chat.id}:${i}`);
+                                if (!u) return;
+                                ctx.replaceAll(u.content);
+                                undos.delete(`${chat.id}:${i}`);
+                                patchMessage(chat.id, i, { undone: true });
+                              },
                             },
-                            c.removed ? `${k + 1}. ${T.removedAt}` : `${k + 1}. ${c.text.length > 28 ? `${c.text.slice(0, 28)}…` : c.text}`,
+                            icon("undo"),
+                            T.undoEdit,
+                          ),
+                      ],
+                      // Where it changed: a click shows the place in the page; what was only removed is counted.
+                      body: [
+                        ...kept.map((c, k) =>
+                          h(
+                            "button",
+                            { key: k, type: "button", className: "ai-change-link", title: c.text, onClick: () => ctx.reveal(ctx.pageId, c.text) },
+                            h("span", { className: "ai-change-num" }, k + 1),
+                            h("span", { className: "ai-change-text" }, c.text.length > 28 ? `${c.text.slice(0, 28)}…` : c.text),
                           ),
                         ),
-                      ),
-                    !m.undone &&
-                      undos.get(`${chat.id}:${i}`)?.pageId === ctx.pageId &&
-                      h(
-                        "button",
-                        {
-                          type: "button",
-                          className: "ai-btn ai-tool",
-                          onClick: () => {
-                            const u = undos.get(`${chat.id}:${i}`);
-                            if (!u) return;
-                            ctx.replaceAll(u.content);
-                            undos.delete(`${chat.id}:${i}`);
-                            patchMessage(chat.id, i, { undone: true });
-                          },
-                        },
-                        icon("undo"),
-                        T.undoEdit,
-                      ),
-                  ),
+                        removed > 0 && h("span", { key: "removed", className: "ai-act-note" }, fill(T.removedCount, { count: removed })),
+                      ],
+                    });
+                  })(),
                 m.stopped && h("div", { className: "ai-state" }, T.stopped),
                 m.error && h("div", { className: "ai-error", role: "alert" }, m.error),
                 !m.pending &&
                   !m.edited &&
                   !m.others &&
+                  !askOf(m.content) &&
                   m.content.trim() &&
                   h(
                     "div",

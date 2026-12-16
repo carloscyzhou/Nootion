@@ -605,7 +605,8 @@ function FavoritesSection() {
           >
             <NavLink
               to={`/page/${page.id}`}
-              draggable={touch ? false : undefined}
+              // The row is what is dragged (as a tab is): WebKit drags a link as a link, without what the row puts in its drag.
+              draggable={false}
               className={({ isActive }) =>
                 `flex min-w-0 flex-1 items-center gap-1.5 rounded py-1 pl-2 pr-1 text-sm touch:py-2 ${isActive ? "bg-neutral-200/80 font-medium dark:bg-neutral-800" : "hover:bg-neutral-200/50 dark:hover:bg-neutral-800/60"}`
               }

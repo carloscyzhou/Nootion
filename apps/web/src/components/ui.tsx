@@ -134,7 +134,8 @@ export function Modal({
   }, [close]);
   return (
     <div
-      className="nt-backdrop fixed inset-0 z-50 flex items-start justify-center bg-black/30 p-4 pt-[10vh]"
+      // A dialog taller than the window scrolls with the backdrop (its menus are not cut as inside a scrolling box).
+      className="nt-backdrop fixed inset-0 z-50 flex items-start justify-center overflow-y-auto overscroll-contain bg-black/30 p-4 pt-[10vh]"
       data-closing={closing || undefined}
       onMouseDown={(e) => e.target === e.currentTarget && close()}
     >
