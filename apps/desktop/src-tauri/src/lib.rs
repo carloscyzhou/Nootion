@@ -221,9 +221,7 @@ fn open_page_window(app: &AppHandle, url: Url, at: Option<(f64, f64)>) {
         let label = format!("page-{}", NEXT_PAGE_WINDOW.fetch_add(1, Ordering::Relaxed));
         let opener = app.clone();
         let tear = app.clone();
-        let mut builder = WebviewWindowBuilder::new(&app, label, WebviewUrl::External(url))
-            .title("Nootion")
-            .inner_size(1100.0, 800.0);
+        let mut builder = WebviewWindowBuilder::new(&app, label, WebviewUrl::External(url)).title("Nootion").inner_size(1100.0, 800.0);
         if let Some((x, y)) = at {
             builder = builder.position(x, y);
         }
@@ -254,9 +252,7 @@ pub fn run() {
         // The menu bar window goes under its icon, wherever that is; a page's window where it was asked for (labels
         // of page windows come back from one run to the next, with the place of another window).
         .plugin(
-            tauri_plugin_window_state::Builder::default()
-                .with_filter(|label| label != tray::WIDGET && !label.starts_with("page-"))
-                .build(),
+            tauri_plugin_window_state::Builder::default().with_filter(|label| label != tray::WIDGET && !label.starts_with("page-")).build(),
         )
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![launcher_state, check_server, add_server, remove_server, open_server, open_local])
