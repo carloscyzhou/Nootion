@@ -25,6 +25,8 @@ export function useViewTitle(): string | null {
 }
 /** The panel open, kept from page to page (the chat follows the person around). */
 let openPanel: string | null = null;
+/** The view open on each page (a translation, which goes on meanwhile), shown again on coming back to it. */
+const viewOf = new Map<string, { id: string; request: PagePanelRequest }>();
 /** A passage to show once the page asked for is open (a quote's link in a panel). */
 let pendingReveal: string | null = null;
 
@@ -86,7 +88,8 @@ export function PagePanels({
   const typing = useEditorState({ editor, selector: ({ editor: e }) => e.isFocused });
   const hidden = touch && canEdit && typing;
   const [request, setRequest] = useState<PagePanelRequest | null>(null);
-  const [view, setView] = useState<{ id: string; request: PagePanelRequest } | null>(null);
+  const [view, setView] = useState<{ id: string; request: PagePanelRequest } | null>(() => viewOf.get(pageId) ?? null);
+  const pageRef = useRef(pageId);
   // The view says when the page itself is shown (its original, while it isn't working…).
   const [pageShown, setPageShown] = useState(true);
   // The passage a request quoted, following the page's edits (null once it is deleted).
@@ -105,10 +108,11 @@ export function PagePanels({
     editor.on("transaction", follow);
     return () => void editor.off("transaction", follow);
   }, [editor]);
-  // Another page: the view closes, and the request of the panel is done (the panel itself stays open).
+  // Another page: its own view if it had one, and the request of the panel is done (the panel itself stays open).
   useEffect(() => {
+    pageRef.current = pageId;
     setRequest(null);
-    setView(null);
+    setView(viewOf.get(pageId) ?? null);
     quote.current = null;
   }, [pageId]);
   // No view, no title of its own.
@@ -151,7 +155,9 @@ export function PagePanels({
       // The selection's menus go away; the passage is the panel's quote now.
       if (quote.current) editor.commands.setTextSelection(to);
       if (asView) {
-        setView({ id, request: next });
+        const opened = { id, request: next };
+        viewOf.set(pageRef.current, opened);
+        setView(opened);
         setPageShown(true);
         return;
       }
@@ -265,7 +271,7 @@ export function PagePanels({
     <>
       {view && viewPanel?.renderView && (
         <div className="mb-4 print:hidden" data-page-view={view.request.action}>
-          {viewPanel.renderView(contextOf(view.request, () => (setView(null), setPageShown(true))))}
+          {viewPanel.renderView(contextOf(view.request, () => (viewOf.delete(pageId), setView(null), setPageShown(true))))}
         </div>
       )}
       {!current && !hidden && (

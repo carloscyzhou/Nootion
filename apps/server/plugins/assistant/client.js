@@ -2617,6 +2617,43 @@ export async function activate(nootion) {
   /** Translations of pages while the app is open, by page and language: shown again at once. */
   const translations = new Map();
   const lastTranslation = new Map();
+  /**
+   * Translations under way, by page: they go on when the page is left (its view closes), and the view shows them again
+   * on coming back. Each one tells its listeners as lines come.
+   */
+  const translationJobs = new Map();
+  function startTranslation(pageId, key, lang, from, body) {
+    translationJobs.get(pageId)?.c.abort();
+    const c = new AbortController();
+    const job = { key, from, c, result: { lang, from, title: "", content: null, done: 0, total: 0 }, error: null, over: false, subs: new Set() };
+    const tellAll = () => job.subs.forEach((f) => f(job));
+    translationJobs.set(pageId, job);
+    void (async () => {
+      try {
+        const out = await streamFrom("/translate-page", body, c.signal, (text) => {
+          const line = lastLine(text);
+          if (line && !c.signal.aborted) (job.result = { lang, from, ...line }), tellAll();
+        });
+        if (c.signal.aborted) return;
+        const line = lastLine(`${out.text}\n`);
+        if (line) {
+          const done = { lang, from, ...line };
+          job.result = done;
+          if (line.done === line.total) translations.set(key, done);
+          lastTranslation.set(pageId, done);
+        }
+        job.error = out.error ?? (line ? null : T.empty);
+      } catch (e) {
+        if (!c.signal.aborted) job.error = e instanceof Error ? e.message : String(e);
+      } finally {
+        if (translationJobs.get(pageId) === job) translationJobs.delete(pageId);
+        job.over = true;
+        tellAll();
+        void refresh();
+      }
+    })();
+    return job;
+  }
 
   /** The last line of a stream of JSON lines that is whole. */
   const lastLine = (text) => {
@@ -2731,15 +2768,27 @@ export async function activate(nootion) {
   function TranslateView({ ctx }) {
     const detected = React.useMemo(() => detectLanguage(ctx.text()), []);
     const kept = lastTranslation.get(ctx.pageId);
-    const [fromState, setFrom] = React.useState(kept?.from ?? "");
-    const [result, setResult] = React.useState(kept ?? null); // { lang, title, content, done, total }
-    const [picking, setPicking] = React.useState(!kept);
-    const [running, setRunning] = React.useState(false);
+    // A translation of this page still going (started before the page was left): shown as it goes on.
+    const [job, setJob] = React.useState(() => translationJobs.get(ctx.pageId) ?? null);
+    const [fromState, setFrom] = React.useState(job?.from ?? kept?.from ?? "");
+    const [result, setResult] = React.useState(job?.result ?? kept ?? null); // { lang, title, content, done, total }
+    const [picking, setPicking] = React.useState(!kept && !job);
+    const running = !!job;
     const [original, setOriginal] = React.useState(false);
     const [error, setError] = React.useState(null);
     const [saving, setSaving] = React.useState(false);
-    const controller = React.useRef(null);
-    React.useEffect(() => () => controller.current?.abort(), []);
+    React.useEffect(() => {
+      if (!job) return;
+      const follow = (j) => {
+        setResult(j.result);
+        if (!j.over) return;
+        setError(j.error);
+        setJob(null);
+      };
+      job.subs.add(follow);
+      follow(job);
+      return () => void job.subs.delete(follow);
+    }, [job]);
     // The page is hidden while its translation is shown, or awaited (lines in its place meanwhile).
     const showing = !!result?.content && !original;
     const waiting = running && !result?.content && !original;
@@ -2756,45 +2805,20 @@ export async function activate(nootion) {
       const key = `${ctx.pageId}:${lang.name}`;
       const cached = translations.get(key);
       if (cached && cached.from === from) return (setResult(cached), lastTranslation.set(ctx.pageId, cached));
-      controller.current?.abort();
-      const c = new AbortController();
-      controller.current = c;
-      setRunning(true);
-      setResult({ lang, from, title: "", content: null, done: 0, total: 0 });
+      const going = translationJobs.get(ctx.pageId);
+      if (going && going.key === key && going.from === from) return setJob(going);
       const source = from || detected;
-      try {
-        const out = await streamFrom(
-          "/translate-page",
-          {
-            pageId: ctx.pageId,
-            language: lang.name,
-            from: source ? english(source) : undefined,
-            title: ctx.title(),
-            content: ctx.content(),
-            model: chosenModel(),
-          },
-          c.signal,
-          (text) => {
-            const line = lastLine(text);
-            if (line && !c.signal.aborted) setResult({ lang, from, ...line });
-          },
-        );
-        if (c.signal.aborted) return;
-        const line = lastLine(`${out.text}\n`);
-        if (line) {
-          const done = { lang, from, ...line };
-          setResult(done);
-          if (line.done === line.total) translations.set(key, done);
-          lastTranslation.set(ctx.pageId, done);
-        }
-        setError(out.error ?? (line ? null : T.empty));
-      } catch (e) {
-        if (!c.signal.aborted) setError(e instanceof Error ? e.message : String(e));
-      } finally {
-        if (controller.current === c) controller.current = null;
-        setRunning(false);
-        void refresh();
-      }
+      setResult({ lang, from, title: "", content: null, done: 0, total: 0 });
+      setJob(
+        startTranslation(ctx.pageId, key, lang, from, {
+          pageId: ctx.pageId,
+          language: lang.name,
+          from: source ? english(source) : undefined,
+          title: ctx.title(),
+          content: ctx.content(),
+          model: chosenModel(),
+        }),
+      );
     };
     const save = async () => {
       setSaving(true);
@@ -2858,7 +2882,7 @@ export async function activate(nootion) {
         }),
         running && h("span", { className: "ai-state ai-tr-state", role: "status" }, h("span", { className: "ai-spinner", "aria-hidden": true }), `${T.translating}${progress}`),
         h("span", { className: "ai-tr-sep", "aria-hidden": true }),
-        running && h("button", { type: "button", className: "ai-tr-link", onClick: () => controller.current?.abort() }, T.stopTranslation),
+        running && h("button", { type: "button", className: "ai-tr-link", onClick: () => job?.c.abort() }, T.stopTranslation),
         result.content &&
           h(
             "button",

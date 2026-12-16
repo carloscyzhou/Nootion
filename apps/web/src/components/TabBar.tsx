@@ -37,30 +37,58 @@ export const isTabPath = (pathname: string) => TAB_PATH.test(pathname);
 const here = () => location.pathname + location.search;
 
 /*
- * A tab dragged out of the window opens in a window of its own, as in browsers (the desktop app makes it a window of
- * the app). Out of the window means dropped nowhere, past its edges: the position the end of a drag gives isn't the
- * same in every browser, so the drag leaving the page is also watched.
+ * A tab dragged out of the window, or down into the page (the desktop app's window is often as big as the screen),
+ * opens in a window of its own, as in browsers (the desktop app makes it a window of the app). In the page, the drop is
+ * taken here before the editor or anything else can take it. Out of the window, the position the end of a drag gives
+ * isn't the same in every browser, so the drag leaving the page is also watched.
  */
 let draggedOut = false;
+/** Below this line (a little under the tab bar) a dragged tab is taken away from it. */
+let tearLine = Infinity;
+let droppedInPage = false;
 if (typeof document !== "undefined") {
+  const tearing = (e: DragEvent) => !!e.dataTransfer?.types.includes(TAB_TYPE) && e.clientY > tearLine;
   document.addEventListener("dragleave", (e) => {
     if (!e.relatedTarget) draggedOut = true;
   });
-  document.addEventListener("dragover", () => (draggedOut = false));
+  document.addEventListener(
+    "dragover",
+    (e) => {
+      draggedOut = false;
+      if (!tearing(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      e.dataTransfer!.dropEffect = "move";
+    },
+    true,
+  );
+  document.addEventListener(
+    "drop",
+    (e) => {
+      if (!tearing(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      droppedInPage = true;
+    },
+    true,
+  );
 }
-const outOfWindow = (e: React.DragEvent) =>
-  e.dataTransfer.dropEffect === "none" &&
-  (draggedOut ||
-    e.clientX < 0 ||
-    e.clientY < 0 ||
-    e.clientX > window.innerWidth ||
-    e.clientY > window.innerHeight ||
-    // Where the clientX/Y of a drag's end is 0, 0 (WebKit), its place on the screen still says it.
-    (e.screenX !== 0 &&
-      (e.screenX < window.screenX ||
-        e.screenY < window.screenY ||
-        e.screenX > window.screenX + window.outerWidth ||
-        e.screenY > window.screenY + window.outerHeight)));
+/** Far enough below the tab bar to mean "take it away" rather than a drop next to it. */
+const TEAR_DISTANCE = 48;
+const torn = (e: React.DragEvent) =>
+  droppedInPage ||
+  (e.dataTransfer.dropEffect === "none" &&
+    (draggedOut ||
+      e.clientX < 0 ||
+      e.clientY < 0 ||
+      e.clientX > window.innerWidth ||
+      e.clientY > window.innerHeight ||
+      // Where the clientX/Y of a drag's end is 0, 0 (WebKit), its place on the screen still says it.
+      (e.screenX !== 0 &&
+        (e.screenX < window.screenX ||
+          e.screenY < window.screenY ||
+          e.screenX > window.screenX + window.outerWidth ||
+          e.screenY > window.screenY + window.outerHeight))));
 
 /** A place of the app in a window of its own. The desktop app's webview opens windows only on a click: it is asked. */
 const openWindow = (path: string) => {
@@ -307,14 +335,7 @@ export function TabBar() {
       >
         <Plus size={16} />
       </button>
-      {menu && (
-        <TabMenu
-          tab={menu.tab}
-          anchor={menu.anchor}
-          onClose={() => setMenu(null)}
-          show={show}
-        />
-      )}
+      {menu && <TabMenu tab={menu.tab} anchor={menu.anchor} onClose={() => setMenu(null)} show={show} />}
     </div>
   );
 }
@@ -379,8 +400,13 @@ function TabItem({
         e.dataTransfer.setData(TAB_TYPE, tab.id);
         e.dataTransfer.effectAllowed = "move";
         draggedOut = false;
+        droppedInPage = false;
+        tearLine = (e.currentTarget.closest('[role="tablist"]')?.getBoundingClientRect().bottom ?? Infinity) + TEAR_DISTANCE;
       }}
-      onDragEnd={(e) => outOfWindow(e) && onTearOff()}
+      onDragEnd={(e) => {
+        tearLine = Infinity;
+        if (torn(e)) onTearOff();
+      }}
       onDragOver={onDragOver}
       onDrop={onDrop}
       className={`group relative flex h-7 shrink-0 cursor-default select-none items-center gap-1.5 rounded-md text-[13px] outline-none transition-colors focus-visible:ring-2 focus-visible:ring-blue-500/60 duration-(--nt-dur-fast) ${
@@ -391,7 +417,12 @@ function TabItem({
           : "text-neutral-600 hover:bg-neutral-200/60 dark:text-neutral-400 dark:hover:bg-neutral-800/60"
       } ${line}`}
     >
-      {divider && <span className="pointer-events-none absolute top-1.5 bottom-1.5 -left-[3px] w-px bg-neutral-200 group-hover:opacity-0 dark:bg-neutral-800" aria-hidden />}
+      {divider && (
+        <span
+          className="pointer-events-none absolute top-1.5 bottom-1.5 -left-[3px] w-px bg-neutral-200 group-hover:opacity-0 dark:bg-neutral-800"
+          aria-hidden
+        />
+      )}
       {icon}
       {!tab.pinned && (
         <>
@@ -434,7 +465,8 @@ function TabMenu({
     onClose();
     action();
   };
-  const item = "flex w-full items-center gap-2 whitespace-nowrap rounded px-2 py-1.5 text-left hover:bg-neutral-100 disabled:opacity-40 disabled:hover:bg-transparent dark:hover:bg-neutral-800";
+  const item =
+    "flex w-full items-center gap-2 whitespace-nowrap rounded px-2 py-1.5 text-left hover:bg-neutral-100 disabled:opacity-40 disabled:hover:bg-transparent dark:hover:bg-neutral-800";
   return (
     <Popover anchor={element} onClose={onClose} width={240}>
       <div role="menu" aria-label={t("tabs.label")} data-tab-menu>
