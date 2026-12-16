@@ -13,6 +13,7 @@ import { useIsTouch } from "../lib/mobile";
 import { DRAG_SPACE_TYPE, PendingSpaceMoveDialog, readDraggedSpace, type PendingSpaceMove } from "./SpaceMove";
 import { tell } from "../lib/confirm";
 import { dragEnded, dragMayGoAway, openWindow } from "../lib/dragAway";
+import { markNewPage } from "../lib/newPage";
 
 export const DRAG_TYPE = "application/x-nootion-page";
 /** Several pages selected in a tree and dragged together (their ids, as JSON). */
@@ -152,6 +153,7 @@ function PageTreeItem({ node, depth, workspaceId, editable, all }: TreeProps & {
     const res = await api<{ page: PageSummary }>("/pages", { method: "POST", body: { workspaceId, parentId: page.id, title: "" } });
     setOpen(true);
     await refresh();
+    markNewPage(res.page.id);
     navigate(`/page/${res.page.id}`);
     offerUndo(t("undo.created", { title: pageTitle("") }), trashAgain(res.page.id), { leave: res.page.id });
   }
