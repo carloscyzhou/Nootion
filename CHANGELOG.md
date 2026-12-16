@@ -26,7 +26,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   move to the trash, with Restore.
 - AI assistant: the conversation is the same in every window and tab of the app.
 - Administration: the users list can be searched by name or email, and scrolls within a fixed height.
-- This fork has its own version (5.0.1-fork.6: upstream's version, then the fork's build); upstream releases are
+- This fork has its own version (5.0.1-fork.7: upstream's version, then the fork's build); upstream releases are
   shown as such, to be merged before "Update now".
 
 - Tabs of open pages are on by default for everyone (My account › Appearance turns them off).
@@ -164,8 +164,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Fixed
 
-- A tab dragged down into the page (not only out of the window, which a window as big as the screen hasn't) opens in
-  a window of its own.
+- A tab dragged down into the page (not only out of the window) opens in a window of its own; the window opens from
+  the drop itself, and past the window's edge also where the webview doesn't tell the drag's end (desktop app on macOS).
 - AI assistant: a page being translated goes on being translated when another page is opened, and the translation
   shows again on coming back to it.
 - A page opened in a new window (dragged out of the tabs, or "Open in a new window") starts with its own tab only; the

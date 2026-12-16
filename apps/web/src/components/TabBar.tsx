@@ -39,15 +39,24 @@ const here = () => location.pathname + location.search;
 /*
  * A tab dragged out of the window, or down into the page (the desktop app's window is often as big as the screen),
  * opens in a window of its own, as in browsers (the desktop app makes it a window of the app). In the page, the drop is
- * taken here before the editor or anything else can take it. Out of the window, the position the end of a drag gives
- * isn't the same in every browser, so the drag leaving the page is also watched.
+ * taken here before the editor or anything else can take it, and the window opens from the drop itself (the end of a
+ * drag isn't told reliably in every webview). Out of the window, the position the end of a drag gives isn't the same in
+ * every browser, so the drag leaving the page is also watched.
  */
 let draggedOut = false;
 /** Below this line (a little under the tab bar) a dragged tab is taken away from it. */
 let tearLine = Infinity;
-let droppedInPage = false;
+/** What takes the dragged tab away into a window of its own, until the drag is over. */
+let tearOff: (() => void) | null = null;
 if (typeof document !== "undefined") {
   const tearing = (e: DragEvent) => !!e.dataTransfer?.types.includes(TAB_TYPE) && e.clientY > tearLine;
+  // No mouse moves while a drag goes on: one means it is over, its end not told (WKWebView, past the window's edge).
+  document.addEventListener("mousemove", () => {
+    const go = tearOff;
+    tearOff = null;
+    tearLine = Infinity;
+    if (go && draggedOut) go();
+  });
   document.addEventListener("dragleave", (e) => {
     if (!e.relatedTarget) draggedOut = true;
   });
@@ -68,27 +77,29 @@ if (typeof document !== "undefined") {
       if (!tearing(e)) return;
       e.preventDefault();
       e.stopPropagation();
-      droppedInPage = true;
+      const go = tearOff;
+      tearOff = null;
+      // Once the drag is over.
+      if (go) setTimeout(go);
     },
     true,
   );
 }
 /** Far enough below the tab bar to mean "take it away" rather than a drop next to it. */
 const TEAR_DISTANCE = 48;
-const torn = (e: React.DragEvent) =>
-  droppedInPage ||
-  (e.dataTransfer.dropEffect === "none" &&
-    (draggedOut ||
-      e.clientX < 0 ||
-      e.clientY < 0 ||
-      e.clientX > window.innerWidth ||
-      e.clientY > window.innerHeight ||
-      // Where the clientX/Y of a drag's end is 0, 0 (WebKit), its place on the screen still says it.
-      (e.screenX !== 0 &&
-        (e.screenX < window.screenX ||
-          e.screenY < window.screenY ||
-          e.screenX > window.screenX + window.outerWidth ||
-          e.screenY > window.screenY + window.outerHeight))));
+const outOfWindow = (e: React.DragEvent) =>
+  e.dataTransfer.dropEffect === "none" &&
+  (draggedOut ||
+    e.clientX < 0 ||
+    e.clientY < 0 ||
+    e.clientX > window.innerWidth ||
+    e.clientY > window.innerHeight ||
+    // Where the clientX/Y of a drag's end is 0, 0 (WebKit), its place on the screen still says it.
+    (e.screenX !== 0 &&
+      (e.screenX < window.screenX ||
+        e.screenY < window.screenY ||
+        e.screenX > window.screenX + window.outerWidth ||
+        e.screenY > window.screenY + window.outerHeight)));
 
 /** A place of the app in a window of its own. The desktop app's webview opens windows only on a click: it is asked. */
 const openWindow = (path: string) => {
@@ -400,12 +411,14 @@ function TabItem({
         e.dataTransfer.setData(TAB_TYPE, tab.id);
         e.dataTransfer.effectAllowed = "move";
         draggedOut = false;
-        droppedInPage = false;
+        tearOff = onTearOff;
         tearLine = (e.currentTarget.closest('[role="tablist"]')?.getBoundingClientRect().bottom ?? Infinity) + TEAR_DISTANCE;
       }}
       onDragEnd={(e) => {
         tearLine = Infinity;
-        if (torn(e)) onTearOff();
+        const go = tearOff;
+        tearOff = null;
+        if (go && outOfWindow(e)) go();
       }}
       onDragOver={onDragOver}
       onDrop={onDrop}
