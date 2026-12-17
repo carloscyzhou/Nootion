@@ -42,8 +42,7 @@ import {
 import { api } from "../lib/api";
 import { sendOrQueue } from "../lib/offline";
 import { keys, usePage, useRefreshPages, useWorkspacePages } from "../lib/queries";
-import { askText, tell } from "../lib/confirm";
-import { isRepoAddress } from "../editor/GithubRepoView";
+import { tell } from "../lib/confirm";
 import { useRegisterActions } from "../lib/actions";
 import { usePageActions } from "../lib/pageActions";
 import { MoveDialog } from "../components/PageMenu";
@@ -810,16 +809,12 @@ function TemplatePicker({ page }: { page: PageDetail }) {
   const withGallery = !!gallery.data?.enabled;
 
   // An empty page made a GitHub repository's reader: its documents and code read here, named after it.
+  // An empty repository block, full width: its address (and an access token if needed) are given in it.
   async function github() {
-    const url = (await askText(t("github.help")))?.trim();
-    if (!url) return;
-    if (!isRepoAddress(url)) return tell(t("github.invalid"));
     setApplying("github");
     try {
-      await api(`/pages/${page.id}/content`, { method: "PUT", body: { content: { type: "doc", content: [{ type: "githubRepo", attrs: { url } }, { type: "paragraph" }] } } });
-      const name = url.replace(/^(https?:\/\/)?(www\.)?github\.com\//, "").replace(/\.git$/, "").split("/").slice(0, 2).join("/");
-      // Full width: the files and the file shown side by side.
-      await api(`/pages/${page.id}`, { method: "PATCH", body: { fullWidth: true, ...(page.title.trim() ? {} : { title: name }) } });
+      await api(`/pages/${page.id}/content`, { method: "PUT", body: { content: { type: "doc", content: [{ type: "githubRepo" }, { type: "paragraph" }] } } });
+      await api(`/pages/${page.id}`, { method: "PATCH", body: { fullWidth: true } });
       await Promise.all([qc.invalidateQueries({ queryKey: keys.page(page.id) }), refresh()]);
     } catch (e) {
       tell(e instanceof Error ? e.message : String(e));

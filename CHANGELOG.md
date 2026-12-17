@@ -9,7 +9,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 - GitHub repositories in pages: an empty page offers "GitHub repository" (or "/GitHub" anywhere): paste an address
   and read the repository in the page, its files on the left, its README and documents as pages, its code highlighted.
-  Public repositories as they are; GITHUB_TOKEN on the server opens private ones and raises GitHub's limit.
+  Each person can give an access token for a repository (when adding it, or later from its header): kept encrypted for
+  them alone and used again for that repository on every page. Images of documents come through the server too.
+  Administration → GitHub: a proxy to reach GitHub (HTTP or SOCKS5, with a user name and a password), and a test.
 - AI assistant: what an answer did (page edited, pages made, changed or deleted) is kept with the conversation, and
   "Undo" works any time later, from any page (the last 40 changes); its links go to the page that was changed.
 - Merged Nootion 6.0.0 (value block, name a new page at once, hidden row properties, Properties menu, blocks dragged

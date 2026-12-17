@@ -7,7 +7,7 @@ import { HocuspocusProvider } from "@hocuspocus/provider";
 import * as Y from "yjs";
 import { IndexeddbPersistence } from "y-indexeddb";
 import { PAGE_DB_PREFIX } from "../lib/offline";
-import { useOnline } from "../lib/api";
+import { api, useOnline } from "../lib/api";
 import { NodeSelection } from "@tiptap/pm/state";
 import { useQueryClient } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "react-router-dom";
@@ -299,6 +299,13 @@ function CollabEditor({
   if (editor?.storage.image) {
     editor.storage.image.onComment = comments?.canComment ? (pos) => commentsRef.current && commentBlock(editor, pos, commentsRef.current) : null;
     editor.storage.image.openThread = comments ? (id) => commentsRef.current?.onOpen(id) : null;
+  }
+
+  if (editor?.storage.githubRepo) {
+    editor.storage.githubRepo.named = (name) => {
+      if (page.title.trim()) return;
+      void api(`/pages/${page.id}`, { method: "PATCH", body: { title: name } }).then(() => qc.invalidateQueries({ queryKey: keys.page(page.id) }));
+    };
   }
 
   // Offline, a page never opened on this device can't be edited: typing into an empty copy would duplicate its content

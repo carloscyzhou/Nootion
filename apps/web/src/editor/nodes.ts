@@ -27,6 +27,9 @@ import { formatMentionDate } from "../lib/reminders";
 import { randomId } from "../lib/browser";
 
 declare module "@tiptap/core" {
+  interface Storage {
+    githubRepo: { named: ((name: string) => void) | null };
+  }
   interface Commands<ReturnType> {
     video: { insertVideo: (src?: string) => ReturnType };
     htmlEmbed: { insertHtmlEmbed: (attrs?: { src: string; name?: string }) => ReturnType };
@@ -896,6 +899,10 @@ export const HtmlEmbed = Node.create<{ pageId: string | null }>({
 export const GithubRepo = Node.create({
   name: "githubRepo",
   group: "block",
+  // Set by the page's editor: names an untitled page after the repository chosen in it.
+  addStorage() {
+    return { named: null as ((name: string) => void) | null };
+  },
   atom: true,
   draggable: true,
   selectable: true,

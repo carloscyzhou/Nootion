@@ -16,3 +16,24 @@ describe("GitHub repository addresses", () => {
     expect(parseRepo("https://github.com/a/b c")).toBeNull();
   });
 });
+
+import { parseProxy } from "../src/routes/github.js";
+describe("GitHub proxy addresses", () => {
+  it("takes HTTP and SOCKS proxies, without credentials in the address", () => {
+    expect(parseProxy("socks5://127.0.0.1:1080")?.protocol).toBe("socks5:");
+    expect(parseProxy("http://proxy.lan:8080")?.hostname).toBe("proxy.lan");
+    expect(parseProxy("socks5://u:p@h:1")).toBeNull();
+    expect(parseProxy("ftp://h:1")).toBeNull();
+    expect(parseProxy("nonsense")).toBeNull();
+  });
+});
+
+import { readmeHtml } from "../src/routes/github.js";
+describe("README HTML", () => {
+  it("keeps images, drops layout tags, turns badges into links", () => {
+    const out = readmeHtml('<div align="center"><br><img src="logo.svg" width="200"><br></div>\n[![Build](https://x/b.svg)](https://ci)');
+    expect(out).toContain("![](logo.svg)");
+    expect(out).not.toMatch(/<div|<br/);
+    expect(out).toContain("[Build](https://ci)");
+  });
+});

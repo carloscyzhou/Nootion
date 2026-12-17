@@ -18,6 +18,7 @@ import {
   UserRound,
   Users,
   UsersRound,
+  FolderGit2,
 } from "lucide-react";
 import { t, type PublicUser, type MemberRole } from "@nootion/shared";
 import { api } from "../lib/api";
@@ -30,6 +31,7 @@ import { SsoAdmin } from "./SsoAdmin";
 import { SecurityAdmin } from "./SecurityAdmin";
 import { BrandingAdmin } from "./BrandingAdmin";
 import { CoverSearchAdmin } from "./CoverSearchAdmin";
+import { GithubAdmin } from "./GithubAdmin";
 import { FontsAdmin } from "./FontsAdmin";
 import { GalleryAdmin } from "./GalleryAdmin";
 import { SitesAdmin } from "./SitesAdmin";
@@ -54,6 +56,7 @@ const SECTIONS: NavSection[] = [
   { id: "sso", icon: KeyRound, label: () => t("admin.nav.sso") },
   { id: "branding", icon: Palette, label: () => t("admin.nav.branding") },
   { id: "covers", icon: ImageIcon, label: () => t("admin.nav.covers") },
+  { id: "github", icon: FolderGit2, label: () => t("admin.nav.github") },
   { id: "fonts", icon: Type, label: () => t("admin.nav.fonts") },
   { id: "templates", icon: LayoutTemplate, label: () => t("admin.nav.templates") },
   { id: "sites", icon: LayoutPanelLeft, label: () => t("admin.nav.sites") },
@@ -273,6 +276,10 @@ export function AdminPage() {
 
           <SectionCard id="covers" prefix="admin-">
             <CoverSearchAdmin />
+          </SectionCard>
+
+          <SectionCard id="github" prefix="admin-">
+            <GithubAdmin />
           </SectionCard>
 
           <SectionCard id="fonts" prefix="admin-">
