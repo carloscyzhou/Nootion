@@ -24,6 +24,7 @@ import {
   UserMention,
   Video,
   HtmlEmbed,
+  GithubRepo,
 } from "./nodes";
 import { pluginNodes } from "../plugins/nodes";
 import { BlockAttributes } from "./blockAttrs";
@@ -100,6 +101,7 @@ export function baseExtensions(opts: {
     ButtonBlock.configure({ pageId: opts.publicToken ? null : (opts.pageId ?? null) }),
     Video.configure({ pageId: opts.publicToken ? null : (opts.pageId ?? null) }),
     HtmlEmbed.configure({ pageId: opts.publicToken ? null : (opts.pageId ?? null) }),
+    GithubRepo,
     SyncedBlock.configure({ pageId: opts.publicToken ? null : (opts.pageId ?? null), ancestors: opts.syncedAncestors ?? [] }),
     ...WIDGETS.map((w) => w.configure({ publicToken: opts.publicToken ?? null, pageId: opts.publicToken ? null : (opts.pageId ?? null) })),
     WidgetCommands,

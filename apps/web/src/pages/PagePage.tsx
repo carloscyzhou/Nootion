@@ -10,6 +10,7 @@ import {
   Globe,
   History,
   LayoutGrid,
+  FolderGit2,
   LayoutTemplate,
   Link2,
   Lock,
@@ -41,6 +42,8 @@ import {
 import { api } from "../lib/api";
 import { sendOrQueue } from "../lib/offline";
 import { keys, usePage, useRefreshPages, useWorkspacePages } from "../lib/queries";
+import { askText, tell } from "../lib/confirm";
+import { isRepoAddress } from "../editor/GithubRepoView";
 import { useRegisterActions } from "../lib/actions";
 import { usePageActions } from "../lib/pageActions";
 import { MoveDialog } from "../components/PageMenu";
@@ -805,7 +808,25 @@ function TemplatePicker({ page }: { page: PageDetail }) {
   const [applying, setApplying] = useState<string | null>(null);
   const list = (templates.data ?? []).filter((tpl) => tpl.id !== page.id);
   const withGallery = !!gallery.data?.enabled;
-  if (!list.length && !withGallery) return null;
+
+  // An empty page made a GitHub repository's reader: its documents and code read here, named after it.
+  async function github() {
+    const url = (await askText(t("github.help")))?.trim();
+    if (!url) return;
+    if (!isRepoAddress(url)) return tell(t("github.invalid"));
+    setApplying("github");
+    try {
+      await api(`/pages/${page.id}/content`, { method: "PUT", body: { content: { type: "doc", content: [{ type: "githubRepo", attrs: { url } }, { type: "paragraph" }] } } });
+      const name = url.replace(/^(https?:\/\/)?(www\.)?github\.com\//, "").replace(/\.git$/, "").split("/").slice(0, 2).join("/");
+      // Full width: the files and the file shown side by side.
+      await api(`/pages/${page.id}`, { method: "PATCH", body: { fullWidth: true, ...(page.title.trim() ? {} : { title: name }) } });
+      await Promise.all([qc.invalidateQueries({ queryKey: keys.page(page.id) }), refresh()]);
+    } catch (e) {
+      tell(e instanceof Error ? e.message : String(e));
+    } finally {
+      setApplying(null);
+    }
+  }
 
   async function apply(templateId: string) {
     setApplying(templateId);
@@ -831,6 +852,9 @@ function TemplatePicker({ page }: { page: PageDetail }) {
             <span className="max-w-48 truncate">{applying === tpl.id ? t("template.applying") : pageTitle(tpl.title)}</span>
           </button>
         ))}
+        <button disabled={!!applying} onClick={() => void github()} className={chip} data-github-start>
+          <FolderGit2 size={15} /> {applying === "github" ? t("template.applying") : t("github.start")}
+        </button>
         {withGallery && (
           <button
             disabled={!!applying}

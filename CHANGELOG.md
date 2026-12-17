@@ -7,6 +7,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Added
 
+- GitHub repositories in pages: an empty page offers "GitHub repository" (or "/GitHub" anywhere): paste an address
+  and read the repository in the page, its files on the left, its README and documents as pages, its code highlighted.
+  Public repositories as they are; GITHUB_TOKEN on the server opens private ones and raises GitHub's limit.
+- AI assistant: what an answer did (page edited, pages made, changed or deleted) is kept with the conversation, and
+  "Undo" works any time later, from any page (the last 40 changes); its links go to the page that was changed.
 - Merged Nootion 6.0.0 (value block, name a new page at once, hidden row properties, Properties menu, blocks dragged
   into a subpage, Nextcloud videos, diagnostics), with this fork's AI assistant and dialogs kept as they are.
 - AI assistant: when it can't tell what is wanted, it asks first, with answers to pick or one's own words, then goes on.
@@ -170,6 +175,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Fixed
 
+- AI assistant: pages referred to with "@" are sent whole up to 30,000 characters each (90,000 together), not cut at
+  12,000, so long pages can be read and changed.
+- Update from develop: git's own message is shown when it fails, and a checkout owned by another account than the
+  service's is trusted (git refused it as "dubious ownership").
 - Sidebar and favorite rows are dragged as rows, not as links: in the macOS app a page dropped into a page became its
   address instead of a page link.
 - Dialogs taller than the window (sharing with a mini site) scroll.

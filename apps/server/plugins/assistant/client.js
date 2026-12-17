@@ -91,7 +91,7 @@ const TEXTS = {
     changesAt: "Changed:",
     removedAt: "removed",
     removedCount: "{count} removed",
-    askLabel: "A question before going on", askOther: "Something else…", askReply: "Your answer…", askSend: "Reply",
+    askLabel: "A question before going on", askOther: "Something else…", askReply: "Your answer…", askSend: "Reply", undoConfirm: "Put the page back as it was before this answer? What was written in it since goes too.",
     askAi: "Ask AI anything…",
     commands: "Commands",
     extraHint: "Add details if you like, then send…",
@@ -210,7 +210,7 @@ createSubpage: "Save as subpage",
     changesAt: "Modifié :",
     removedAt: "supprimé",
     removedCount: "{count} supprimé(s)",
-    askLabel: "Une question avant de continuer", askOther: "Autre chose…", askReply: "Votre réponse…", askSend: "Répondre",
+    askLabel: "Une question avant de continuer", askOther: "Autre chose…", askReply: "Votre réponse…", askSend: "Répondre", undoConfirm: "Remettre la page comme avant cette réponse ? Ce qui y a été écrit depuis part aussi.",
     askAi: "Demandez ce que vous voulez à l'IA…",
     commands: "Commandes",
     extraHint: "Ajoutez des précisions si vous voulez, puis envoyez…",
@@ -329,7 +329,7 @@ createSubpage: "Enregistrer en sous-page",
     changesAt: "Geändert:",
     removedAt: "entfernt",
     removedCount: "{count} entfernt",
-    askLabel: "Eine Frage, bevor es weitergeht", askOther: "Etwas anderes…", askReply: "Ihre Antwort…", askSend: "Antworten",
+    askLabel: "Eine Frage, bevor es weitergeht", askOther: "Etwas anderes…", askReply: "Ihre Antwort…", askSend: "Antworten", undoConfirm: "Die Seite wie vor dieser Antwort wiederherstellen? Was seitdem geschrieben wurde, geht auch verloren.",
     askAi: "Frag die KI…",
     commands: "Befehle",
     extraHint: "Füge bei Bedarf Details hinzu und sende…",
@@ -448,7 +448,7 @@ createSubpage: "Als Unterseite speichern",
     changesAt: "Cambiado:",
     removedAt: "eliminado",
     removedCount: "{count} eliminado(s)",
-    askLabel: "Una pregunta antes de seguir", askOther: "Otra cosa…", askReply: "Tu respuesta…", askSend: "Responder",
+    askLabel: "Una pregunta antes de seguir", askOther: "Otra cosa…", askReply: "Tu respuesta…", askSend: "Responder", undoConfirm: "¿Devolver la página a como estaba antes de esta respuesta? Lo escrito desde entonces también se pierde.",
     askAi: "Pregunta lo que quieras a la IA…",
     commands: "Comandos",
     extraHint: "Añade detalles si quieres y envía…",
@@ -567,7 +567,7 @@ createSubpage: "Guardar como subpágina",
     changesAt: "Modificato:",
     removedAt: "rimosso",
     removedCount: "{count} rimosso/i",
-    askLabel: "Una domanda prima di continuare", askOther: "Altro…", askReply: "La tua risposta…", askSend: "Rispondi",
+    askLabel: "Una domanda prima di continuare", askOther: "Altro…", askReply: "La tua risposta…", askSend: "Rispondi", undoConfirm: "Riportare la pagina com’era prima di questa risposta? Anche ciò che è stato scritto dopo andrà perso.",
     askAi: "Chiedi qualsiasi cosa all'IA…",
     commands: "Comandi",
     extraHint: "Aggiungi dettagli se vuoi, poi invia…",
@@ -686,7 +686,7 @@ createSubpage: "Salva come sottopagina",
     changesAt: "已更改：",
     removedAt: "已删除",
     removedCount: "删除了 {count} 处",
-    askLabel: "继续之前想确认一下", askOther: "其他…", askReply: "你的回答…", askSend: "回复",
+    askLabel: "继续之前想确认一下", askOther: "其他…", askReply: "你的回答…", askSend: "回复", undoConfirm: "把页面恢复到这次回答之前的样子？之后在该页面写的内容也会一起撤掉。",
     askAi: "问 AI 任何问题…",
     commands: "命令",
     extraHint: "可以补充细节，然后发送…",
@@ -1445,17 +1445,22 @@ export async function activate(nootion) {
     // Only what was said: messages still being written, or failed, are not kept.
     const messages = chat.messages
       .filter((m) => !m.pending && m.content)
-      .map(({ role, content, quote, page }) => ({
+      .map(({ role, content, quote, page, edited, undone, changes, editedPage, undoId, made, madeUndone, others, answered }) => ({
         role,
         content: content.slice(0, 20000),
         ...(quote ? { quote: quote.slice(0, 2000) } : {}),
         ...(page ? { page } : {}),
+        // What the answer did, kept with it: its cards (and their undo) come back with the conversation.
+        ...(edited ? { edited, undone, changes, editedPage, undoId } : {}),
+        ...(made ? { made, madeUndone } : {}),
+        ...(others ? { others: others.map(({ before: _b, error: _e, ...o }) => o) } : {}),
+        ...(answered ? { answered } : {}),
       }));
     // A conversation without an answer yet (nothing asked, or no reply) isn't kept.
     if (!messages.some((m) => m.role === "assistant")) return;
     const before = history.find((c) => c.id === chat.id);
     // Opened again, unchanged: nothing to keep.
-    if (before && before.messages.length === messages.length && before.messages.at(-1)?.content === messages.at(-1).content) return;
+    if (before && JSON.stringify(before.messages) === JSON.stringify(messages)) return;
     const kept = { id: chat.id, title: chat.title, pageTitle: chat.pageTitle, messages, at: Date.now() };
     history = [kept, ...history.filter((c) => c.id !== chat.id)];
     nootion.api("/chats", { method: "POST", body: { chat: kept } }).catch(() => {});
@@ -1828,12 +1833,14 @@ export async function activate(nootion) {
         glyph: "check",
         title: fill(T.otherApplied, { title }),
         actions: [
-          o.before &&
+          (o.undoId || o.before) &&
             tool(
               T.undoEdit,
               async () => {
-                await nootion.api("/apply-edit", { method: "POST", body: { pageId: o.pageId, content: o.before } });
-                onChange({ state: "undone", before: null });
+                if (!(await nootion.ask(T.undoConfirm))) return;
+                if (o.undoId) await nootion.api("/undo", { method: "POST", body: { id: o.undoId, apply: true } });
+                else await nootion.api("/apply-edit", { method: "POST", body: { pageId: o.pageId, content: o.before } });
+                onChange({ state: "undone", before: null, undoId: null });
               },
               "undo",
             ),
@@ -1854,7 +1861,7 @@ export async function activate(nootion) {
             onClick: () => {
               toReview.set(o.pageId, {
                 text: o.text,
-                done: (before) => onChange({ state: "reviewed", before, error: null }),
+                done: (before, undoId) => onChange({ state: "reviewed", before, undoId, error: null }),
                 fail: (e) => onChange({ error: e instanceof Error ? e.message : String(e) }),
               });
               ctx.reveal(o.pageId);
@@ -1865,8 +1872,8 @@ export async function activate(nootion) {
         tool(
           T.applyNow,
           async () => {
-            const { before } = await nootion.api("/apply-edit", { method: "POST", body: { pageId: o.pageId, text: o.text } });
-            onChange({ state: "applied", before, error: null });
+            const { before, undoId } = await nootion.api("/apply-edit", { method: "POST", body: { pageId: o.pageId, text: o.text } });
+            onChange({ state: "applied", before, undoId, error: null });
           },
           null,
           "ai-primary",
@@ -2087,13 +2094,19 @@ export async function activate(nootion) {
       const said = edit.said || T.pageEdited;
       if (!edit.whole) return patchMessage(chatId, index, { content: said, error: T.editCut });
       try {
-        const { content } = await nootion.api("/edit-page", { method: "POST", body: { pageId: ctx.pageId, content: before, text: edit.page } });
+        const { content, undoId } = await nootion.api("/edit-page", { method: "POST", body: { pageId: ctx.pageId, content: before, text: edit.page } });
         // Shown for review where the server offers it: each change kept or undone on its own, and listed in the answer.
         if (!ctx.reviewEdit) ctx.replaceAll(content);
         const changes = ctx.reviewEdit ? ctx.reviewEdit(content) : null;
         if (changes && !changes.length) return patchMessage(chatId, index, { content: said, error: T.noChange });
         undos.set(`${chatId}:${index}`, { pageId: ctx.pageId, content: before });
-        patchMessage(chatId, index, { content: said, edited: true, changes: changes ?? undefined });
+        patchMessage(chatId, index, {
+          content: said,
+          edited: true,
+          changes: changes ?? undefined,
+          editedPage: { id: ctx.pageId, title: ctx.title() },
+          ...(undoId ? { undoId } : {}),
+        });
       } catch (e) {
         patchMessage(chatId, index, { content: said, error: e instanceof Error ? e.message : String(e) });
       }
@@ -2177,10 +2190,10 @@ export async function activate(nootion) {
         toReview.delete(ctx.pageId);
         const before = ctx.content();
         try {
-          const { content } = await nootion.api("/edit-page", { method: "POST", body: { pageId: ctx.pageId, content: before, text: waiting.text } });
+          const { content, undoId } = await nootion.api("/edit-page", { method: "POST", body: { pageId: ctx.pageId, content: before, text: waiting.text } });
           if (ctx.reviewEdit) ctx.reviewEdit(content);
           else ctx.replaceAll(content);
-          waiting.done(before);
+          waiting.done(before, undoId);
         } catch (e) {
           waiting.fail(e);
         }
@@ -2477,6 +2490,8 @@ export async function activate(nootion) {
                 m.edited &&
                   (() => {
                     const changes = !m.undone && Array.isArray(m.changes) ? m.changes : [];
+                    const where = m.editedPage?.id ?? ctx.pageId;
+                    const local = undos.get(`${chat.id}:${i}`);
                     const kept = changes.filter((c) => !c.removed && c.text);
                     const removed = changes.length - kept.length;
                     return actCard({
@@ -2485,18 +2500,26 @@ export async function activate(nootion) {
                       title: m.undone ? T.editUndone : T.pageEdited,
                       actions: [
                         !m.undone &&
-                          undos.get(`${chat.id}:${i}`)?.pageId === ctx.pageId &&
+                          (m.undoId || local?.pageId === ctx.pageId) &&
                           h(
                             "button",
                             {
                               type: "button",
                               className: "ai-btn ai-tool",
-                              onClick: () => {
-                                const u = undos.get(`${chat.id}:${i}`);
-                                if (!u) return;
-                                ctx.replaceAll(u.content);
-                                undos.delete(`${chat.id}:${i}`);
-                                patchMessage(chat.id, i, { undone: true });
+                              // Any time later, from any page: the page goes back to how it was before this answer.
+                              onClick: async () => {
+                                try {
+                                  if (!(await nootion.ask(T.undoConfirm))) return;
+                                  if (m.undoId) {
+                                    const open = where === ctx.pageId;
+                                    const r = await nootion.api("/undo", { method: "POST", body: { id: m.undoId, apply: !open } });
+                                    if (open) ctx.replaceAll(r.before);
+                                  } else if (local) ctx.replaceAll(local.content);
+                                  undos.delete(`${chat.id}:${i}`);
+                                  patchMessage(chat.id, i, { undone: true });
+                                } catch (e) {
+                                  patchMessage(chat.id, i, { error: e instanceof Error ? e.message : String(e) });
+                                }
                               },
                             },
                             icon("undo"),
@@ -2508,7 +2531,7 @@ export async function activate(nootion) {
                         ...kept.map((c, k) =>
                           h(
                             "button",
-                            { key: k, type: "button", className: "ai-change-link", title: c.text, onClick: () => ctx.reveal(ctx.pageId, c.text) },
+                            { key: k, type: "button", className: "ai-change-link", title: c.text, onClick: () => ctx.reveal(where, c.text) },
                             h("span", { className: "ai-change-num" }, k + 1),
                             h("span", { className: "ai-change-text" }, c.text.length > 28 ? `${c.text.slice(0, 28)}…` : c.text),
                           ),

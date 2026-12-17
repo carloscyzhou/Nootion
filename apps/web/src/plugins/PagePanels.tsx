@@ -32,17 +32,23 @@ let pendingReveal: string | null = null;
 
 /** Where the page holds `text` (its first line, at most 60 characters), or null. */
 function findText(editor: Editor, text: string): { from: number; to: number } | null {
-  const needle = text.split("\n")[0]!.trim().slice(0, 60);
-  if (!needle) return null;
-  let found: { from: number; to: number } | null = null;
-  editor.state.doc.descendants((node, pos) => {
-    if (found) return false;
-    if (!node.isTextblock) return true;
-    const at = node.textContent.indexOf(needle);
-    if (at >= 0) found = { from: pos + 1 + at, to: pos + 1 + at + needle.length };
-    return false;
-  });
-  return found;
+  const line = text.split("\n")[0]!.trim().replace(/…$/, "");
+  // The whole line first; then its beginning, or its longest piece between mentions, links… (the text may have changed
+  // a little since, or not be written the same way around an inline block).
+  const pieces = line.split(/\s{2,}|\uFFFC/).sort((a, b) => b.length - a.length);
+  const needles = [line.slice(0, 60), line.slice(0, 20), pieces[0]?.trim().slice(0, 40) ?? ""].filter((n) => n.length >= 2);
+  for (const needle of needles) {
+    let found: { from: number; to: number } | null = null;
+    editor.state.doc.descendants((node, pos) => {
+      if (found) return false;
+      if (!node.isTextblock) return true;
+      const at = node.textContent.indexOf(needle);
+      if (at >= 0) found = { from: pos + 1 + at, to: pos + 1 + at + needle.length };
+      return false;
+    });
+    if (found) return found;
+  }
+  return null;
 }
 
 /** Selects the first passage of the page holding `text`, and shows it. */

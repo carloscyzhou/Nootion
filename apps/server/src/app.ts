@@ -57,6 +57,7 @@ import { scimRoutes } from "./routes/scim.js";
 import { createUpdates, currentVersion, type Updates } from "./updates.js";
 import { updateRoutes } from "./routes/updates.js";
 import { whatsNewRoutes } from "./routes/whats-new.js";
+import { githubRoutes } from "./routes/github.js";
 import { createLiveEvents, liveEventRoutes, type LiveEvents } from "./events.js";
 import { iconRoutes } from "./routes/icons.js";
 import { libraryRoutes } from "./routes/library.js";
@@ -419,6 +420,7 @@ export async function buildApp(opts: {
   await app.register(scimRoutes, { prefix: SCIM_PATH });
   await app.register(updateRoutes, { prefix: "/api/admin/update" });
   await app.register(whatsNewRoutes, { prefix: "/api/whats-new" });
+  await app.register(githubRoutes, { prefix: "/api/github" });
   await app.register(favoriteRoutes, { prefix: "/api/favorites" });
   await app.register(calendarFeedRoutes, { prefix: "/api/calendar-feeds" });
   await app.register(icalRoutes, { prefix: "/api/ical" });

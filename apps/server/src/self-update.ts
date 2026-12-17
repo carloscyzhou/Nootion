@@ -71,10 +71,23 @@ export function createSourceUpdater(opts: Options = {}): SourceUpdater {
       child.stdout.on("data", take);
       child.stderr.on("data", take);
       child.on("error", reject);
-      child.on("close", (code) => (code === 0 ? resolve(out.trim()) : reject(new Error(`${cmd} ${args[0]}: exit code ${code}`))));
+      child.on("close", (code) => {
+        if (code === 0) return resolve(out.trim());
+        // What the command said last tells why (no network, no access to the repository, a folder git won't trust…).
+        const said = out
+          .trim()
+          .split(/\r?\n/)
+          .filter((l) => l.trim())
+          .slice(-2)
+          .join(" ")
+          .slice(0, 300);
+        reject(new Error(`${cmd} ${args[0]}: exit code ${code}${said ? ` (${said})` : ""}`));
+      });
     });
 
-  const git = (...args: string[]) => run("git", args);
+  // A service runs as another account than the one owning the checkout (nssm as LocalSystem): git then refuses the
+  // folder ("dubious ownership") unless told it is safe.
+  const git = (...args: string[]) => run("git", ["-c", `safe.directory=${root}`, ...args]);
 
   async function status(refresh = false): Promise<SourceUpdate | null> {
     if (!root) return null;
@@ -112,7 +125,7 @@ export function createSourceUpdater(opts: Options = {}): SourceUpdater {
     void (async () => {
       const before = await git("rev-parse", "HEAD");
       try {
-        await run("git", ["pull", "--ff-only", "origin", s.branch], true);
+        await run("git", ["-c", `safe.directory=${root}`, "pull", "--ff-only", "origin", s.branch], true);
         await run(install[0], install[1], true);
         await run(build[0], build[1], true);
         state = "restarting";
@@ -123,7 +136,7 @@ export function createSourceUpdater(opts: Options = {}): SourceUpdater {
         error = e instanceof Error ? e.message : String(e);
         write(`Failed: ${error}. Going back to ${before.slice(0, 7)}…`);
         try {
-          await run("git", ["reset", "--hard", before], true);
+          await run("git", ["-c", `safe.directory=${root}`, "reset", "--hard", before], true);
           await run(install[0], install[1], true);
           await run(build[0], build[1], true);
           write("Back to the previous version.");

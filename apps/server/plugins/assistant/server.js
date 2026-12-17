@@ -34,6 +34,7 @@ const TEXTS = {
     noPage: "You can't read this page.",
     pageTooLong: "The page is too long to be sent (at most {max} characters).",
     noAccess: "You can't edit this page.",
+    undoGone: "This change can no longer be undone (only the last 40 are kept).",
     empty: "Select some text first.",
     tooLong: "The selection is too long (at most {max} characters).",
     noQuestion: "Type a question.",
@@ -54,6 +55,7 @@ const TEXTS = {
     noPage: "Vous ne pouvez pas lire cette page.",
     pageTooLong: "La page est trop longue pour être envoyée ({max} caractères au plus).",
     noAccess: "Vous ne pouvez pas modifier cette page.",
+    undoGone: "Cette modification ne peut plus être annulée (seules les 40 dernières sont gardées).",
     empty: "Sélectionnez d'abord du texte.",
     tooLong: "La sélection est trop longue ({max} caractères au plus).",
     noQuestion: "Tapez une question.",
@@ -75,6 +77,7 @@ const TEXTS = {
     noPage: "Sie können diese Seite nicht lesen.",
     pageTooLong: "Die Seite ist zu lang zum Senden (höchstens {max} Zeichen).",
     noAccess: "Sie können diese Seite nicht bearbeiten.",
+    undoGone: "Diese Änderung kann nicht mehr rückgängig gemacht werden (nur die letzten 40 werden behalten).",
     empty: "Wählen Sie zuerst Text aus.",
     tooLong: "Die Auswahl ist zu lang (höchstens {max} Zeichen).",
     noQuestion: "Geben Sie eine Frage ein.",
@@ -95,6 +98,7 @@ const TEXTS = {
     noPage: "No puede leer esta página.",
     pageTooLong: "La página es demasiado larga para enviarla ({max} caracteres como máximo).",
     noAccess: "No puede editar esta página.",
+    undoGone: "Este cambio ya no se puede deshacer (solo se guardan los 40 últimos).",
     empty: "Seleccione primero un texto.",
     tooLong: "La selección es demasiado larga ({max} caracteres como máximo).",
     noQuestion: "Escriba una pregunta.",
@@ -115,6 +119,7 @@ const TEXTS = {
     noPage: "Non puoi leggere questa pagina.",
     pageTooLong: "La pagina è troppo lunga per essere inviata (al massimo {max} caratteri).",
     noAccess: "Non puoi modificare questa pagina.",
+    undoGone: "Questa modifica non può più essere annullata (si tengono solo le ultime 40).",
     empty: "Seleziona prima del testo.",
     tooLong: "La selezione è troppo lunga (al massimo {max} caratteri).",
     noQuestion: "Scrivi una domanda.",
@@ -135,6 +140,7 @@ const TEXTS = {
     noPage: "你无法阅读这个页面。",
     pageTooLong: "页面太长，无法发送（最多 {max} 个字符）。",
     noAccess: "你无法编辑这个页面。",
+    undoGone: "这次修改已无法撤销（只保留最近 40 次）。",
     empty: "请先选中一些文字。",
     tooLong: "选中内容太长（最多 {max} 个字符）。",
     noQuestion: "请输入问题。",
@@ -237,6 +243,37 @@ const ASK_ALL_NOTE = 8000;
 export const MAX_CHATS = 30;
 const MAX_CHATS_SIZE = 1_500_000;
 const str = (v, max) => (typeof v === "string" ? v.slice(0, max) : "");
+const id64 = (v) => (typeof v === "string" && /^[\w-]{1,64}$/.test(v) ? v : null);
+/** What an answer did (pages edited, made, deleted), kept with it: its cards come back with the conversation. */
+function doneOf(m) {
+  const out = {};
+  if (m.edited === true) out.edited = true;
+  if (m.undone === true) out.undone = true;
+  if (m.madeUndone === true) out.madeUndone = true;
+  if (typeof m.answered === "string" && m.answered) out.answered = m.answered.slice(0, 2000);
+  const undo = id64(m.undoId);
+  if (undo) out.undoId = undo;
+  const page = m.editedPage && id64(m.editedPage.id);
+  if (page) out.editedPage = { id: page, title: str(m.editedPage.title, 300) };
+  if (Array.isArray(m.changes)) out.changes = m.changes.slice(0, 60).map((c) => ({ text: str(c?.text, 120), removed: c?.removed === true }));
+  if (Array.isArray(m.made)) out.made = m.made.slice(0, 20).flatMap((p) => (id64(p?.id) ? [{ id: p.id, title: str(p.title, 300) }] : []));
+  if (Array.isArray(m.others))
+    out.others = m.others.slice(0, 10).flatMap((o) =>
+      id64(o?.pageId)
+        ? [
+            {
+              pageId: o.pageId,
+              title: str(o.title, 300),
+              state: str(o.state, 20),
+              ...(o.trash === true ? { trash: true } : {}),
+              ...(typeof o.text === "string" && o.state === "pending" ? { text: o.text.slice(0, 60_000) } : {}),
+              ...(id64(o.undoId) ? { undoId: o.undoId } : {}),
+            },
+          ]
+        : [],
+    );
+  return out;
+}
 /** A conversation as kept: only what was said, each piece checked and cut to size. */
 export function cleanChat(c) {
   if (!c || typeof c !== "object" || typeof c.id !== "string" || !/^[\w-]{1,40}$/.test(c.id) || !Array.isArray(c.messages)) return null;
@@ -248,6 +285,7 @@ export function cleanChat(c) {
       content: m.content.slice(0, 20000),
       ...(typeof m.quote === "string" && m.quote ? { quote: m.quote.slice(0, 2000) } : {}),
       ...(m.page && typeof m.page.id === "string" ? { page: { id: m.page.id.slice(0, 64), title: str(m.page.title, 300) } } : {}),
+      ...doneOf(m),
     }));
   if (!messages.length) return null;
   const at = Number(c.at);
@@ -256,7 +294,9 @@ export function cleanChat(c) {
 
 /** Other pages a question may refer to, and how much of each is sent. */
 export const MAX_REFS = 8;
-const MAX_REF = 12_000;
+const MAX_REF = 30_000;
+/** All the pages referred to together: each gets what is left, up to MAX_REF (a long page is no longer cut at 12,000). */
+const MAX_REFS_TOTAL = 90_000;
 /** Turns of a conversation kept, and the longest message. */
 export const MAX_TURNS = 20;
 const MAX_MESSAGE = 8000;
@@ -763,6 +803,22 @@ export function activate(nootion) {
     const kept = nootion.userSecrets.get(userId);
     return Array.isArray(kept?.chats) ? kept.chats : [];
   };
+  /** The pages as they were before the chat changed them, to undo a change any time later (the latest ones). */
+  const undosOf = (userId) => {
+    const kept = nootion.userSecrets.get(userId);
+    return Array.isArray(kept?.undos) ? kept.undos : [];
+  };
+  const keepFor = (userId, patch) => nootion.userSecrets.set(userId, { chats: chatsOf(userId), undos: undosOf(userId), ...patch });
+  const MAX_UNDOS = 40;
+  const MAX_UNDOS_SIZE = 3_000_000;
+  /** Keeps a page's content from before a change; its id goes with the answer, for its "Undo". */
+  const keepUndo = (userId, pageId, before) => {
+    const id = `u${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+    const undos = [{ id, pageId, before, at: Date.now() }, ...undosOf(userId)].slice(0, MAX_UNDOS);
+    while (undos.length > 1 && JSON.stringify(undos).length > MAX_UNDOS_SIZE) undos.pop();
+    keepFor(userId, { undos });
+    return id;
+  };
   nootion.route("GET", "/chats", ({ user }) => ({ chats: user ? chatsOf(user.id) : [] }));
   nootion.route("POST", "/chats", ({ user, body }) => {
     if (!allowed(user)) throw fail(403, "forbidden", "guests");
@@ -771,13 +827,13 @@ export function activate(nootion) {
     const chats = [chat, ...chatsOf(user.id).filter((c) => c.id !== chat.id)].sort((a, b) => b.at - a.at).slice(0, MAX_CHATS);
     // The oldest go first when they are too long altogether.
     while (chats.length > 1 && JSON.stringify(chats).length > MAX_CHATS_SIZE) chats.pop();
-    nootion.userSecrets.set(user.id, { chats });
+    keepFor(user.id, { chats });
     return { ok: true };
   });
   nootion.route("POST", "/chats/delete", ({ user, body }) => {
     if (!user) throw fail(403, "forbidden", "guests");
     const id = String(body?.id ?? "");
-    nootion.userSecrets.set(user.id, { chats: chatsOf(user.id).filter((c) => c.id !== id) });
+    keepFor(user.id, { chats: chatsOf(user.id).filter((c) => c.id !== id) });
     return { ok: true };
   });
 
@@ -841,14 +897,18 @@ export function activate(nootion) {
     // (see editableOf), when whole; the others as text.
     const refIds = [...new Set((Array.isArray(b.refs) ? b.refs : []).filter((id) => typeof id === "string" && id && id !== pageId))].slice(0, MAX_REFS);
     const refs = [];
+    let room = MAX_REFS_TOTAL;
     for (const id of refIds) {
       try {
         const r = await nootion.request(user.id, "GET", `/pages/${encodeURIComponent(id)}/content`);
         const role = nootion.pages.role(user.id, id);
         const blocks = Array.isArray(r.content?.content) ? r.content.content : [];
         const own = role === "editor" || role === "full" ? editableOf(blocks, nootion.toMarkdown, nootion.markdown).markdown : "";
-        const editableRef = canEdit && !!own && own.length <= MAX_REF;
-        const text = editableRef ? own : String(r.markdown ?? "").slice(0, MAX_REF);
+        const most = Math.min(MAX_REF, room);
+        if (most < 500) break;
+        const editableRef = canEdit && !!own && own.length <= most;
+        const text = editableRef ? own : String(r.markdown ?? "").slice(0, most);
+        room -= text.length;
         refs.push(`<ref-page id="${id}" title="${String(r.title ?? "").replace(/"/g, "'")}"${editableRef ? ' editable="yes"' : ""}>\n${text}\n</ref-page>`);
       } catch {
         // Not readable (or gone): not sent.
@@ -1112,7 +1172,21 @@ export function activate(nootion) {
     const { kept } = editableOf(Array.isArray(b.content) ? b.content : [], nootion.toMarkdown, nootion.markdown);
     const content = pageFrom(text, kept, nootion.markdown);
     if (!content.length) throw fail(400, "empty", "editEmpty");
-    return { content };
+    return { content, undoId: Array.isArray(b.content) ? keepUndo(user.id, pageId, b.content) : null };
+  });
+
+  // A change of the chat undone, any time later: the page as it was before it (what was written since goes too).
+  nootion.route("POST", "/undo", async ({ user, body }) => {
+    if (!allowed(user)) throw fail(403, "forbidden", "guests");
+    const id = String(body?.id ?? "");
+    const undo = undosOf(user.id).find((u) => u.id === id);
+    if (!undo) throw fail(404, "undo_gone", "undoGone");
+    const role = nootion.pages.role(user.id, undo.pageId);
+    if (role !== "editor" && role !== "full") throw fail(403, "forbidden", "noAccess");
+    // The open page puts it in place itself (its editor is the one being written to); another page is written here.
+    if (!body?.apply) return { pageId: undo.pageId, before: undo.before };
+    await nootion.request(user.id, "PUT", `/pages/${encodeURIComponent(undo.pageId)}/content`, { content: { type: "doc", content: undo.before } });
+    return { pageId: undo.pageId };
   });
 
   // Another page rewritten in the chat (<page-edit page="ID">), put in place without opening it: written as the user,
@@ -1134,7 +1208,7 @@ export function activate(nootion) {
     }
     if (!content.length) throw fail(400, "empty", "editEmpty");
     await nootion.request(user.id, "PUT", path, { content: { type: "doc", content } });
-    return { before, title: now.title ?? "" };
+    return { before, title: now.title ?? "", undoId: keepUndo(user.id, pageId, before) };
   });
 
   // The answer as page blocks, when it is accepted.

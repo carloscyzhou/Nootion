@@ -11,6 +11,7 @@ import { ButtonBlockView } from "./ButtonBlockView";
 import { DrawingBlockView } from "./DrawingBlockView";
 import { VideoBlockView } from "./VideoBlockView";
 import { HtmlEmbedView } from "./HtmlEmbedView";
+import { GithubRepoView } from "./GithubRepoView";
 import { FileBlockView } from "../pdf/PdfBlockView";
 import { TableOfContentsView } from "./TableOfContentsView";
 import { columnsTemplate, validWidth } from "./columnResize";
@@ -29,6 +30,7 @@ declare module "@tiptap/core" {
   interface Commands<ReturnType> {
     video: { insertVideo: (src?: string) => ReturnType };
     htmlEmbed: { insertHtmlEmbed: (attrs?: { src: string; name?: string }) => ReturnType };
+    githubRepo: { insertGithubRepo: (url?: string) => ReturnType };
     callout: { setCallout: () => ReturnType };
     fileAttachment: { insertFile: (attrs: { url: string; name: string; size: number; mimeType: string }) => ReturnType };
     pageLink: { insertPageLink: (attrs: { pageId: string; title: string }) => ReturnType };
@@ -886,6 +888,40 @@ export const HtmlEmbed = Node.create<{ pageId: string | null }>({
         (attrs) =>
         ({ commands }) =>
           commands.insertContent([{ type: this.name, attrs: { src: attrs?.src ?? null, name: attrs?.name ?? null } }, { type: "paragraph" }]),
+    };
+  },
+});
+
+/** A GitHub repository read in the page: its files, documents and code (see GithubRepoView). */
+export const GithubRepo = Node.create({
+  name: "githubRepo",
+  group: "block",
+  atom: true,
+  draggable: true,
+  selectable: true,
+  addAttributes() {
+    return {
+      url: { default: null, parseHTML: (el) => el.dataset.url || null, renderHTML: (attrs) => (attrs.url ? { "data-url": attrs.url } : {}) },
+    };
+  },
+  parseHTML() {
+    return [{ tag: "div[data-github-repo]" }];
+  },
+  renderHTML({ HTMLAttributes, node }) {
+    const url = node.attrs.url as string | null;
+    return url
+      ? ["div", mergeAttributes(HTMLAttributes, { "data-github-repo": "" }), ["a", { href: url, target: "_blank", rel: "noopener noreferrer nofollow" }, url]]
+      : ["div", mergeAttributes(HTMLAttributes, { "data-github-repo": "" }), t("github.title")];
+  },
+  addNodeView() {
+    return ReactNodeViewRenderer(GithubRepoView, { stopEvent: ({ event }) => !event.type.startsWith("drag") });
+  },
+  addCommands() {
+    return {
+      insertGithubRepo:
+        (url) =>
+        ({ commands }) =>
+          commands.insertContent([{ type: this.name, attrs: { url: url ?? null } }, { type: "paragraph" }]),
     };
   },
 });
