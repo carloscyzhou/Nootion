@@ -185,6 +185,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Fixed
 
+- AI assistant: a page with text both bold and code (left by older imports) can be edited again (it failed with
+  "Invalid collection of marks"). An answer whose change wasn't made is marked so for the next questions, and the
+  model is told never to say it changed something without the edit: it no longer claims a change on a retry while the
+  page stays as it was. A question written as a tool call ("<tool_call><function=ask-user>…") shows as a question.
 - AI assistant: an answer that changes nothing leaves the page alone (it no longer moved the cursor to an image and
   brought up the keyboard), and says so plainly instead of as an error.
 - Images on phones: their bar shows under the image, wholly on the screen and clear of its corners; tapping an image

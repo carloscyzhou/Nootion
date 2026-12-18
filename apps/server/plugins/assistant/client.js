@@ -1886,6 +1886,24 @@ export async function activate(nootion) {
   const undos = new Map();
   /** Put after an answer that changed the page, in what the model is sent back of the conversation. */
   const EDITED_TRACE = "[This answer changed the page with a <page-edit> block; <page> shows the page as it is now.]";
+  // An answer whose change wasn't made (refused, or the same page): the model must not believe it was.
+  const UNCHANGED_TRACE = "[This answer did NOT change the page: its edit was not applied. <page> shows the page as it is now; to change it, answer with a <page-edit> block.]";
+  /** What the model said, as it said it, for the next questions: what it changed, or that its change wasn't made. */
+  const historyOf = (list) =>
+    list
+      .filter((m) => !m.error || (m.role === "assistant" && m.content))
+      .map((m) => (m.edited ? { ...m, content: `${m.content}\n\n${EDITED_TRACE}` } : m.unchanged || m.error ? { ...m, content: `${m.content}\n\n${UNCHANGED_TRACE}` } : m));
+  /**
+   * Some models write their question back as a tool call ("<tool_call><function=ask-user><parameter>…</ask-user>"):
+   * read as the <ask-user> it means.
+   */
+  const asTags = (text) =>
+    text
+      .replace(/<tool_call>\s*<function=ask-user>\s*(?:<parameter[^>]*>)?/g, "<ask-user>\n")
+      .replace(/<\/parameter>\s*(?=<\/ask-user>|<choice>)/g, "")
+      .replace(/(<\/ask-user>)\s*(?:<\/function>)?\s*(?:<\/tool_call>)?/g, "$1")
+      // Its choices written after it closed: inside it.
+      .replace(/<\/ask-user>\s*((?:<choice>[\s\S]*?<\/choice>\s*)+)/g, "\n$1</ask-user>");
   const patchMessage = (chatId, index, patch) => {
     if (live.chat.id !== chatId) return;
     const messages = live.chat.messages.slice();
@@ -1997,10 +2015,7 @@ export async function activate(nootion) {
       const q = question.trim();
       if (!q || live.running) return;
       // An answer that changed the page says so: the model sees that a change takes a <page-edit> block, not words.
-      const history = [
-        ...messages.filter((m) => !m.error).map((m) => (m.edited ? { ...m, content: `${m.content}\n\n${EDITED_TRACE}` } : m)),
-        { role: "user", content: sent ?? q },
-      ];
+      const history = [...historyOf(messages), { role: "user", content: sent ?? q }];
       setDraft("");
       if (box.current) box.current.style.height = "auto";
       const before = ctx.content();
@@ -2027,7 +2042,7 @@ export async function activate(nootion) {
       let answer = live.chat.id === chatId ? live.chat.messages[index] : null;
       if (!answer || answer.error || answer.stopped) return;
       // A <page-edit page="…"> naming the open page is its own edit.
-      const own = answer.content.replace(/<page-edit\b([^>]*)>/g, (tag, attrs) => (attrOf(attrs, "page") === ctx.pageId ? "<page-edit>" : tag));
+      const own = asTags(answer.content).replace(/<page-edit\b([^>]*)>/g, (tag, attrs) => (attrOf(attrs, "page") === ctx.pageId ? "<page-edit>" : tag));
       if (own !== answer.content) {
         patchMessage(chatId, index, { content: own });
         answer = { ...answer, content: own };
@@ -2099,7 +2114,7 @@ export async function activate(nootion) {
         if (!ctx.reviewEdit) ctx.replaceAll(content);
         const changes = ctx.reviewEdit ? ctx.reviewEdit(content) : null;
         // Nothing to review: said so plainly, not as an error (and never "page edited").
-        if (changes && !changes.length) return patchMessage(chatId, index, { content: edit.said ? `${edit.said}\n\n${T.noChange}` : T.noChange });
+        if (changes && !changes.length) return patchMessage(chatId, index, { content: edit.said ? `${edit.said}\n\n${T.noChange}` : T.noChange, unchanged: true });
         undos.set(`${chatId}:${index}`, { pageId: ctx.pageId, content: before });
         patchMessage(chatId, index, {
           content: said,

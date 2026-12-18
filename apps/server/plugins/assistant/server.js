@@ -194,7 +194,8 @@ const EDIT_RULES =
   'too: those between <ref-page id="…" editable="yes"> tags, the same way, each with its own block <page-edit ' +
   'page="ID" title="Its title"> … </page-edit> holding that page\'s whole new content (the open page\'s block has no ' +
   "page attribute; never give it a page or title attribute). Change a page only through such a block, and only the " +
-  "pages they asked to change. You can also delete pages: when they ask to delete a page, or to merge a page into " +
+  "pages they asked to change. Never say you changed, removed or added anything unless this very answer holds the " +
+  "block that does it: an earlier answer's change may not have been made, <page> shows the page as it is now. You can also delete pages: when they ask to delete a page, or to merge a page into " +
   'another and remove it, add one line <delete-page id="ID" title="Its title"/> per page (a page you have, a subpage ' +
   "or a linked page); they confirm it before it goes to the trash, where it can be restored. Never say you can't " +
   "delete a page.";

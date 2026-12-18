@@ -102,7 +102,16 @@ function textBlocks(text: string): JSONContent[] {
     }));
 }
 
-export const blocksOf = (content: PanelContent) => (typeof content === "string" ? textBlocks(content) : content);
+export const blocksOf = (content: PanelContent) => (typeof content === "string" ? textBlocks(content) : content.map(codeAlone));
+/**
+ * Code takes no other mark in the editor: text written bold and code by an older import (still in pages) is put back as
+ * code alone, or the editor refuses the whole content ("Invalid collection of marks").
+ */
+export const codeAlone = (b: JSONContent): JSONContent => ({
+  ...b,
+  ...(b.marks?.some((m) => m.type === "code") && b.marks.length > 1 ? { marks: b.marks.filter((m) => m.type === "code") } : {}),
+  ...(b.content ? { content: b.content.map(codeAlone) } : {}),
+});
 /** A single paragraph goes in as its text, so that it can sit inside a line; anything else as blocks. */
 export const inlineIfOne = (blocks: JSONContent[]) => (blocks.length === 1 && blocks[0]!.type === "paragraph" ? (blocks[0]!.content ?? []) : blocks);
 
