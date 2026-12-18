@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
 import type { JSONContent } from "@tiptap/core";
 import {
@@ -15,11 +16,13 @@ import {
   KeyRound,
   Link2,
   Lock,
+  Pencil,
   RefreshCw,
   Star,
 } from "lucide-react";
 import { t } from "@nootion/shared";
 import { api, ApiError } from "../lib/api";
+import { ask } from "../lib/confirm";
 import { RichText } from "../plugins/RichText";
 import { resolveLanguage } from "./codeLanguages";
 import { parseFileUrl } from "./githubAddress";
@@ -41,6 +44,7 @@ interface Repo {
   truncated: boolean;
   entries: Entry[];
   ownToken: boolean;
+  sharedToken: boolean;
 }
 type File =
   { kind: "markdown"; content: JSONContent[] } | { kind: "text"; text: string } | { kind: "image"; url: string } | { kind: "binary" | "large"; size: number };
@@ -49,8 +53,15 @@ type File =
 export const isRepoAddress = (v: string) =>
   /^(?:https?:\/\/)?(?:www\.)?github\.com\/[A-Za-z0-9-]+\/[A-Za-z0-9_.-]+/.test(v.trim()) || /^[A-Za-z0-9-]+\/[A-Za-z0-9_.-]+$/.test(v.trim());
 
-/** A person's access token for a repository, kept on the server and used again for it on every page (null removes it). */
-export const saveRepoToken = (url: string, token: string | null) => api("/github/token", { method: "PUT", body: { url, token } });
+/**
+ * A person's access token for a repository, kept on the server and used again for it on every page (null removes it);
+ * given to `page` too: everyone who can read that page reads the repository with it there.
+ */
+export const saveRepoToken = (url: string, token: string | null, page?: string | null) =>
+  api("/github/token", { method: "PUT", body: { url, token, ...(page ? { page } : {}) } });
+/** The query of a file's address on the server: read in `page` (its token), again from GitHub when `fresh`. */
+const fileQuery = (f: { owner: string; repo: string; ref: string; path: string }, page: string | null, fresh: boolean) =>
+  new URLSearchParams({ owner: f.owner, repo: f.repo, ref: f.ref, path: f.path, ...(page ? { page } : {}), ...(fresh ? { fresh: "1" } : {}) });
 
 const nameOf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 const parentOf = (path: string) => (path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "");
@@ -131,8 +142,10 @@ function FileBody({
  * One file of a repository in the page, anywhere: a document reads as part of the page, code (or the lines of it the
  * address names) as a code block, under a quiet line telling where it comes from.
  */
-export function GithubFileView({ node }: NodeViewProps) {
+export function GithubFileView({ node, extension }: NodeViewProps) {
+  const pageId = (extension.options as { pageId: string | null }).pageId;
   const url = (node.attrs.url as string | null) ?? "";
+  const [editing, setEditing] = useState(false);
   const f = parseFileUrl(url);
   const [file, setFile] = useState<File | null>(null);
   const [error, setError] = useState<unknown>(null);
@@ -143,7 +156,7 @@ export function GithubFileView({ node }: NodeViewProps) {
     let live = true;
     setFile(null);
     setError(null);
-    api<File>(`/github/file?${new URLSearchParams({ owner: f.owner, repo: f.repo, ref: f.ref, path: f.path })}`)
+    api<File>(`/github/file?${fileQuery(f, pageId, reload > 0)}`)
       .then((r) => live && setFile(r))
       .catch((e: unknown) => live && setError(e));
     return () => {
@@ -173,15 +186,30 @@ export function GithubFileView({ node }: NodeViewProps) {
           <button type="button" onClick={() => setReload((n) => n + 1)} title={t("github.reload")} aria-label={t("github.reload")} className={ghost}>
             <RefreshCw size={12} />
           </button>
+          {(file?.kind === "text" || file?.kind === "markdown") && (
+            <button type="button" onClick={() => setEditing(true)} className={ghost}>
+              <Pencil size={12} /> {t("github.edit")}
+            </button>
+          )}
           <button type="button" onClick={() => setTokenOpen((o) => !o)} className={ghost}>
             <KeyRound size={12} /> {t("github.token")}
           </button>
         </span>
+        {editing && (
+          <EditFile
+            file={f}
+            onClose={(saved) => {
+              setEditing(false);
+              if (saved) setReload((n) => n + 1);
+            }}
+          />
+        )}
       </div>
       {(tokenOpen || needsToken(error)) && (
         <div className="mb-2">
           <TokenForm
             url={repoUrl}
+            page={pageId}
             has={false}
             note={needsToken(error) ? message : undefined}
             onSaved={() => {
@@ -197,7 +225,7 @@ export function GithubFileView({ node }: NodeViewProps) {
 }
 
 /** Where a person gives their access token for a repository: saved on the server for them, used again for it. */
-function TokenForm({ url, has, note, onSaved }: { url: string; has: boolean; note?: ReactNode; onSaved: () => void }) {
+function TokenForm({ url, page, has, note, onSaved }: { url: string; page: string | null; has: boolean; note?: ReactNode; onSaved: () => void }) {
   const [token, setToken] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -205,7 +233,7 @@ function TokenForm({ url, has, note, onSaved }: { url: string; has: boolean; not
     setBusy(true);
     setError(null);
     try {
-      await saveRepoToken(url, value);
+      await saveRepoToken(url, value, page);
       setToken("");
       onSaved();
     } catch (e) {
@@ -259,8 +287,11 @@ function TokenForm({ url, has, note, onSaved }: { url: string; has: boolean; not
  * that stays in view, the file chosen in the page's own flow (a document as a page, code highlighted, an image), its
  * README first. Which file is shown is each reader's own: it isn't written in the page.
  */
-export function GithubRepoView({ node, updateAttributes, deleteNode, editor, selected, getPos }: NodeViewProps) {
+export function GithubRepoView({ node, updateAttributes, deleteNode, editor, getPos, extension }: NodeViewProps) {
+  const pageId = (extension.options as { pageId: string | null }).pageId;
   const [copied, setCopied] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [fileReload, setFileReload] = useState(0);
   const url = (node.attrs.url as string | null) ?? "";
   const editable = editor.isEditable;
   const [value, setValue] = useState("");
@@ -281,7 +312,7 @@ export function GithubRepoView({ node, updateAttributes, deleteNode, editor, sel
     let live = true;
     setRepo(null);
     setError(null);
-    api<Repo>(`/github/repo?url=${encodeURIComponent(url)}`)
+    api<Repo>(`/github/repo?${new URLSearchParams({ url, ...(pageId ? { page: pageId } : {}), ...(reload > 0 ? { fresh: "1" } : {}) })}`)
       .then((r) => {
         if (!live) return;
         setRepo(r);
@@ -291,7 +322,7 @@ export function GithubRepoView({ node, updateAttributes, deleteNode, editor, sel
     return () => {
       live = false;
     };
-  }, [url, reload]);
+  }, [url, reload, pageId]);
 
   useEffect(() => {
     if (!repo || !path) return setFile(null);
@@ -304,14 +335,14 @@ export function GithubRepoView({ node, updateAttributes, deleteNode, editor, sel
       for (let p = parentOf(path); p; p = parentOf(p)) next.add(p);
       return next;
     });
-    const q = new URLSearchParams({ owner: repo.owner, repo: repo.repo, ref: repo.ref, path });
-    api<File>(`/github/file?${q}`)
+    api<File>(`/github/file?${fileQuery({ owner: repo.owner, repo: repo.repo, ref: repo.ref, path }, pageId, reload + fileReload > 0)}`)
       .then((f) => live && setFile(f))
       .catch((e: Error) => live && setFileError(e.message));
     return () => {
       live = false;
     };
-  }, [repo, path]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [repo, path, fileReload]);
 
   // Each folder's content, folders first then files, by name.
   const children = useMemo(() => {
@@ -331,7 +362,7 @@ export function GithubRepoView({ node, updateAttributes, deleteNode, editor, sel
     setError(null);
     try {
       // The token first: the repository is then read with it.
-      if (newToken.trim()) await saveRepoToken(address, newToken.trim());
+      if (newToken.trim()) await saveRepoToken(address, newToken.trim(), pageId);
       updateAttributes({ url: address });
       const name = address
         .replace(/^(https?:\/\/)?(www\.)?github\.com\//, "")
@@ -347,14 +378,12 @@ export function GithubRepoView({ node, updateAttributes, deleteNode, editor, sel
     }
   }
 
-  // Picked with its handle: a quiet line on its left, not a frame around the repository.
-  const ring = selected ? "shadow-[-3px_0_0_0] shadow-blue-400/60" : "";
   const message = error instanceof Error ? error.message : error ? String(error) : null;
 
   if (!url)
     return (
       <NodeViewWrapper className="github-repo my-3" contentEditable={false} data-github-repo="">
-        <div className={`rounded-lg border border-dashed border-neutral-300 p-4 dark:border-neutral-700 ${ring}`}>
+        <div className="rounded-lg border border-dashed border-neutral-300 p-4 dark:border-neutral-700">
           <div className="mb-2 flex items-center gap-2 font-medium">
             <FolderGit2 size={18} className="text-neutral-500" /> {t("github.title")}
           </div>
@@ -464,7 +493,7 @@ export function GithubRepoView({ node, updateAttributes, deleteNode, editor, sel
   const crumbs = path ? path.split("/") : [];
   return (
     <NodeViewWrapper className="github-repo my-4" contentEditable={false} data-github-repo="">
-      <div className={ring}>
+      <div>
         {/* The repository, as the top of the page's content. */}
         <div className="mb-4 flex flex-wrap items-start gap-x-3 gap-y-1 border-b border-neutral-200 pb-3 dark:border-neutral-800">
           <div className="min-w-0 flex-1">
@@ -492,7 +521,7 @@ export function GithubRepoView({ node, updateAttributes, deleteNode, editor, sel
               <RefreshCw size={13} />
             </button>
             <button type="button" onClick={() => setTokenOpen((o) => !o)} className={ghost} aria-expanded={tokenOpen}>
-              <KeyRound size={13} /> {repo?.ownToken ? t("github.tokenSet") : t("github.token")}
+              <KeyRound size={13} /> {repo?.ownToken ? t("github.tokenSet") : repo?.sharedToken ? t("github.tokenShared") : t("github.token")}
             </button>
             {editable && (
               <button type="button" onClick={() => updateAttributes({ url: null })} className={ghost}>
@@ -508,6 +537,7 @@ export function GithubRepoView({ node, updateAttributes, deleteNode, editor, sel
           <div className="mb-4">
             <TokenForm
               url={url}
+              page={pageId}
               has={!!repo?.ownToken}
               note={needsToken(error) ? message : undefined}
               onSaved={() => {
@@ -522,16 +552,16 @@ export function GithubRepoView({ node, updateAttributes, deleteNode, editor, sel
         ) : error ? null : !repo ? (
           <div className="h-64 animate-pulse rounded-lg bg-neutral-100 dark:bg-neutral-900" />
         ) : (
-          <div className="flex flex-col gap-6 md:flex-row md:items-start">
-            {/* The files stay in view while the file is read down the page. */}
+          // The files and the file each scroll on their own, inside a height the window holds.
+          <div className="flex flex-col gap-6 md:h-[min(75vh,56rem)] md:flex-row">
             <nav
               aria-label={t("github.files")}
-              className="max-h-56 shrink-0 overflow-auto md:sticky md:top-4 md:max-h-[calc(100vh-6rem)] md:w-56 md:border-r md:border-neutral-200 md:pr-3 md:dark:border-neutral-800"
+              className="max-h-56 shrink-0 overflow-auto overscroll-contain md:max-h-none md:w-56 md:border-r md:border-neutral-200 md:pr-3 md:dark:border-neutral-800"
             >
               {tree("", 0)}
               {repo.truncated && <p className="px-2 py-1 text-xs text-neutral-500">{t("github.truncated")}</p>}
             </nav>
-            <article className="min-w-0 flex-1">
+            <article className="min-w-0 flex-1 overflow-auto overscroll-contain md:pr-1">
               {path && (
                 <div className="mb-2 flex flex-wrap items-center gap-1 text-xs text-neutral-500">
                   {crumbs.map((c, i) => (
@@ -541,6 +571,11 @@ export function GithubRepoView({ node, updateAttributes, deleteNode, editor, sel
                     </span>
                   ))}
                   <span className="ml-auto flex items-center gap-0.5">
+                    {(file?.kind === "text" || file?.kind === "markdown") && (
+                      <button type="button" className={ghost} onClick={() => setEditing(true)}>
+                        <Pencil size={12} /> {t("github.edit")}
+                      </button>
+                    )}
                     {editable && (
                       <button
                         type="button"
@@ -580,10 +615,163 @@ export function GithubRepoView({ node, updateAttributes, deleteNode, editor, sel
               ) : (
                 <FileBody file={file} error={fileError} path={path} onGithub={onGithub} />
               )}
+              {editing && repo && path && (
+                <EditFile
+                  file={{ owner: repo.owner, repo: repo.repo, ref: repo.ref, path }}
+                  onClose={(saved) => {
+                    setEditing(false);
+                    if (saved) setFileReload((n) => n + 1);
+                  }}
+                />
+              )}
             </article>
           </div>
         )}
       </div>
     </NodeViewWrapper>
+  );
+}
+
+/**
+ * A file of a repository edited in a window of its own: its text as on GitHub, saved as a commit to its branch with
+ * the person's own access token. Refused if the file changed on GitHub since it was opened here.
+ */
+function EditFile({ file, onClose }: { file: { owner: string; repo: string; ref: string; path: string }; onClose: (saved: boolean) => void }) {
+  const [source, setSource] = useState<{ text: string; sha: string } | null>(null);
+  const [text, setText] = useState("");
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState<unknown>(null);
+  const [busy, setBusy] = useState(false);
+  const [tokenOpen, setTokenOpen] = useState(false);
+  const [reload, setReload] = useState(0);
+  useEffect(() => {
+    let live = true;
+    setError(null);
+    api<{ text: string; sha: string }>(`/github/source?${fileQuery(file, null, false)}`)
+      .then((r) => {
+        if (!live) return;
+        setSource(r);
+        setText(r.text);
+      })
+      .catch((e: unknown) => live && setError(e));
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reload]);
+  const changed = !!source && text !== source.text;
+  const close = async () => {
+    if (changed && !(await ask(t("github.discard")))) return;
+    onClose(false);
+  };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && void close();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+  async function save() {
+    if (!source) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api("/github/source", {
+        method: "PUT",
+        body: { ...file, sha: source.sha, text, message: message.trim() || t("github.commitDefault", { path: file.path }) },
+      });
+      onClose(true);
+    } catch (e) {
+      setError(e);
+    } finally {
+      setBusy(false);
+    }
+  }
+  const noToken = error instanceof ApiError && ["github_no_token", "github_read_only", "github_bad_token"].includes(error.code);
+  const msg = error instanceof Error ? error.message : error ? String(error) : null;
+  return createPortal(
+    <div
+      className="fixed inset-0 z-50 flex items-stretch justify-center bg-black/30 p-4 md:p-8"
+      onMouseDown={(e) => e.target === e.currentTarget && void close()}
+    >
+      <div
+        role="dialog"
+        aria-label={file.path}
+        className="flex w-full max-w-5xl flex-col rounded-xl border border-neutral-200 bg-white shadow-xl dark:border-neutral-800 dark:bg-neutral-900"
+      >
+        <div className="flex items-center gap-2 border-b border-neutral-200 px-4 py-2.5 text-sm dark:border-neutral-800">
+          {isDoc(file.path) ? <FileText size={15} className="text-neutral-400" /> : <FileCode2 size={15} className="text-neutral-400" />}
+          <span className="text-neutral-500">
+            {file.owner}/{file.repo}
+          </span>
+          <ChevronRight size={12} className="text-neutral-400" />
+          <span className="truncate font-medium">{file.path}</span>
+          <span className="flex items-center gap-0.5 text-xs text-neutral-500">
+            <GitBranch size={11} /> {file.ref}
+          </span>
+        </div>
+        {(noToken || tokenOpen) && (
+          <div className="border-b border-neutral-200 p-3 dark:border-neutral-800">
+            <TokenForm
+              url={`https://github.com/${file.owner}/${file.repo}`}
+              page={null}
+              has={false}
+              note={t("github.editNeedsToken")}
+              onSaved={() => {
+                setTokenOpen(false);
+                setReload((n) => n + 1);
+              }}
+            />
+          </div>
+        )}
+        {!source && !error ? (
+          <div className="m-4 flex-1 animate-pulse rounded bg-neutral-100 dark:bg-neutral-800" />
+        ) : (
+          <textarea
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            disabled={!source}
+            spellCheck={false}
+            aria-label={file.path}
+            className="min-h-0 flex-1 resize-none bg-transparent p-4 font-mono text-[13px] leading-relaxed outline-none"
+            onKeyDown={(e) => {
+              // Tab writes a tab, as in a code editor; Cmd/Ctrl+S saves.
+              if (e.key === "Tab" && !e.shiftKey) {
+                e.preventDefault();
+                const el = e.currentTarget;
+                const { selectionStart: a, selectionEnd: b } = el;
+                setText(text.slice(0, a) + "\t" + text.slice(b));
+                requestAnimationFrame(() => el.setSelectionRange(a + 1, a + 1));
+              }
+              if (e.key === "s" && (e.metaKey || e.ctrlKey)) {
+                e.preventDefault();
+                if (changed && !busy) void save();
+              }
+            }}
+          />
+        )}
+        <form
+          className="flex flex-wrap items-center gap-2 border-t border-neutral-200 px-4 py-3 dark:border-neutral-800"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void save();
+          }}
+        >
+          <input
+            value={message}
+            onChange={(e) => setMessage(e.target.value)}
+            placeholder={t("github.commitDefault", { path: file.path })}
+            aria-label={t("github.commitMessage")}
+            className={field}
+          />
+          <button type="button" onClick={() => void close()} className={ghost}>
+            {t("common.cancel")}
+          </button>
+          <button type="submit" disabled={!changed || busy} className={primary}>
+            {busy ? t("github.pushing") : t("github.push", { ref: file.ref })}
+          </button>
+          {msg && !noToken && <p className="w-full text-xs text-red-600">{msg}</p>}
+        </form>
+      </div>
+    </div>,
+    document.body,
   );
 }

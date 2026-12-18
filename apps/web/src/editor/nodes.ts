@@ -897,9 +897,12 @@ export const HtmlEmbed = Node.create<{ pageId: string | null }>({
 });
 
 /** A GitHub repository read in the page: its files, documents and code (see GithubRepoView). */
-export const GithubRepo = Node.create({
+export const GithubRepo = Node.create<{ pageId: string | null }>({
   name: "githubRepo",
   group: "block",
+  addOptions() {
+    return { pageId: null };
+  },
   // Set by the page's editor: names an untitled page after the repository chosen in it.
   addStorage() {
     return { named: null as ((name: string) => void) | null };
@@ -935,9 +938,12 @@ export const GithubRepo = Node.create({
 });
 
 /** One file of a GitHub repository in a page (its code, a document as part of the page, an image), by its address. */
-export const GithubFile = Node.create({
+export const GithubFile = Node.create<{ pageId: string | null }>({
   name: "githubFile",
   group: "block",
+  addOptions() {
+    return { pageId: null };
+  },
   atom: true,
   draggable: true,
   selectable: true,

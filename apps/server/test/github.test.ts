@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { parseRepo } from "../src/routes/github.js";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { createGithub, parseRepo } from "../src/routes/github.js";
 
 describe("GitHub repository addresses", () => {
   it("reads the usual forms", () => {
@@ -35,5 +38,28 @@ describe("README HTML", () => {
     expect(out).toContain("![](logo.svg)");
     expect(out).not.toMatch(/<div|<br/);
     expect(out).toContain("[Build](https://ci)");
+  });
+});
+
+describe("GitHub tokens given to a page", () => {
+  it("lets the page's readers read with it, until its owner removes it", () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "gh-"));
+    const gh = createGithub({ dataDir, appSecret: "test-secret-for-github-tokens" });
+    const server = process.env.GITHUB_TOKEN;
+    delete process.env.GITHUB_TOKEN;
+    try {
+      gh.setToken("alice", "acme", "secret", "tok-a", "page-1");
+      expect(gh.tokenFor("alice", "acme", "secret")).toMatchObject({ token: "tok-a", shared: false });
+      expect(gh.tokenFor("bob", "acme", "secret", "page-1")).toMatchObject({ token: "tok-a", shared: true });
+      // Not in another page, not for another repository, never as bob's own (to push with).
+      expect(gh.tokenFor("bob", "acme", "secret", "page-2").token).toBeNull();
+      expect(gh.tokenFor("bob", "acme", "other", "page-1").token).toBeNull();
+      expect(gh.ownToken("bob", "acme", "secret")).toBeNull();
+      gh.setToken("alice", "acme", "secret", null);
+      expect(gh.tokenFor("bob", "acme", "secret", "page-1").token).toBeNull();
+    } finally {
+      if (server !== undefined) process.env.GITHUB_TOKEN = server;
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
   });
 });

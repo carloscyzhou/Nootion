@@ -13,7 +13,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   them alone and used again for that repository on every page. Images of documents come through the server too.
   A file of a repository anywhere: its address pasted alone on an empty line (lines too, "#L10-L20"), or "Put in
   the page" from the repository; a document reads as part of the page, code as a code block. A repository's address
-  pasted alone shows the repository. Picked, the repository has no blue frame.
+  pasted alone shows the repository. Picked, a repository or a file shows no frame or line. A token saved on a page
+  lets everyone who can read that page read the repository there (never write with it). The files and the file shown
+  scroll apart. "Refresh" reads GitHub again (otherwise what was read is kept 10 minutes). "Edit" opens a text file in a
+  window of its own and pushes it as a commit to its branch, with the person's own token.
   Administration → GitHub: a proxy to reach GitHub (HTTP or SOCKS5, with a user name and a password), and a test.
 - AI assistant: what an answer did (page edited, pages made, changed or deleted) is kept with the conversation, and
   "Undo" works any time later, from any page (the last 40 changes); its links go to the page that was changed.
