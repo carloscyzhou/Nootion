@@ -122,7 +122,8 @@ export interface PagePanelContext {
   /** A view shows this title in place of the page's own (`null`: the page's own again). */
   showTitle: (title: string | null) => void;
   /** Opens a page (this one or another), and selects and shows the passage starting with `text`, if given. */
-  reveal: (pageId: string, text?: string) => void;
+  /** False when the open page doesn't hold the text (nothing to show). */
+  reveal: (pageId: string, text?: string) => boolean;
   /** Whether the page's content is there yet (a page just opened may still be coming from the server). */
   ready: () => boolean;
 }

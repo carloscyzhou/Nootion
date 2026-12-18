@@ -87,6 +87,7 @@ const TEXTS = {
     undoPages: "Undo",
     editOther: "Change to “{title}”", reviewOpen: "Open and review", applyNow: "Apply", otherApplied: "Changed “{title}”", otherUndone: "Change to “{title}” undone", openPage: "Open", readingPages: "Reading the pages it needs…", trashAsk: "Delete “{title}”", trashDo: "Move to trash", trashed: "“{title}” moved to the trash", restorePage: "Restore", restored: "“{title}” restored",
     editCut: "The new page was not finished: nothing was changed.",
+    notInPage: "This text isn't in the page (any more): it may have been reworded or removed.",
     noChange: "The page needed no change: it is as it was.",
     changesAt: "Changed:",
     removedAt: "removed",
@@ -206,6 +207,7 @@ createSubpage: "Save as subpage",
     undoPages: "Annuler",
     editOther: "Modification de « {title} »", reviewOpen: "Ouvrir et relire", applyNow: "Appliquer", otherApplied: "« {title} » modifiée", otherUndone: "Modification de « {title} » annulée", openPage: "Ouvrir", readingPages: "Lecture des pages utiles…", trashAsk: "Supprimer « {title} »", trashDo: "Mettre à la corbeille", trashed: "« {title} » mise à la corbeille", restorePage: "Restaurer", restored: "« {title} » restaurée",
     editCut: "La nouvelle page n'a pas été finie : rien n'a été changé.",
+    notInPage: "Ce texte n'est pas (plus) dans la page : il a peut-être été reformulé ou supprimé.",
     noChange: "La page n'avait rien à changer : elle est restée telle quelle.",
     changesAt: "Modifié :",
     removedAt: "supprimé",
@@ -325,6 +327,7 @@ createSubpage: "Enregistrer en sous-page",
     undoPages: "Rückgängig",
     editOther: "Änderung an „{title}“", reviewOpen: "Öffnen und prüfen", applyNow: "Übernehmen", otherApplied: "„{title}“ geändert", otherUndone: "Änderung an „{title}“ rückgängig gemacht", openPage: "Öffnen", readingPages: "Liest die nötigen Seiten…", trashAsk: "„{title}“ löschen", trashDo: "In den Papierkorb", trashed: "„{title}“ im Papierkorb", restorePage: "Wiederherstellen", restored: "„{title}“ wiederhergestellt",
     editCut: "Die neue Seite wurde nicht fertig: Es wurde nichts geändert.",
+    notInPage: "Dieser Text steht (nicht mehr) auf der Seite: Er wurde vielleicht umformuliert oder entfernt.",
     noChange: "An der Seite war nichts zu ändern: Sie ist unverändert.",
     changesAt: "Geändert:",
     removedAt: "entfernt",
@@ -444,6 +447,7 @@ createSubpage: "Als Unterseite speichern",
     undoPages: "Deshacer",
     editOther: "Cambio en «{title}»", reviewOpen: "Abrir y revisar", applyNow: "Aplicar", otherApplied: "«{title}» cambiada", otherUndone: "Cambio en «{title}» deshecho", openPage: "Abrir", readingPages: "Leyendo las páginas necesarias…", trashAsk: "Eliminar «{title}»", trashDo: "Mover a la papelera", trashed: "«{title}» movida a la papelera", restorePage: "Restaurar", restored: "«{title}» restaurada",
     editCut: "La nueva página no se terminó: no se cambió nada.",
+    notInPage: "Este texto no está (ya) en la página: puede haberse reformulado o quitado.",
     noChange: "La página no necesitaba cambios: sigue igual.",
     changesAt: "Cambiado:",
     removedAt: "eliminado",
@@ -563,6 +567,7 @@ createSubpage: "Guardar como subpágina",
     undoPages: "Annulla",
     editOther: "Modifica a «{title}»", reviewOpen: "Apri e rivedi", applyNow: "Applica", otherApplied: "«{title}» modificata", otherUndone: "Modifica a «{title}» annullata", openPage: "Apri", readingPages: "Lettura delle pagine necessarie…", trashAsk: "Eliminare «{title}»", trashDo: "Sposta nel cestino", trashed: "«{title}» spostata nel cestino", restorePage: "Ripristina", restored: "«{title}» ripristinata",
     editCut: "La nuova pagina non è stata finita: non è stato cambiato nulla.",
+    notInPage: "Questo testo non è (più) nella pagina: potrebbe essere stato riformulato o rimosso.",
     noChange: "La pagina non aveva nulla da cambiare: è rimasta com'era.",
     changesAt: "Modificato:",
     removedAt: "rimosso",
@@ -682,6 +687,7 @@ createSubpage: "Salva come sottopagina",
     undoPages: "撤销",
     editOther: "修改「{title}」", reviewOpen: "打开并审阅", applyNow: "直接应用", otherApplied: "已修改「{title}」", otherUndone: "已撤销对「{title}」的修改", openPage: "打开", readingPages: "正在读取需要的页面…", trashAsk: "删除「{title}」", trashDo: "移到废纸篓", trashed: "已将「{title}」移到废纸篓", restorePage: "恢复", restored: "已恢复「{title}」",
     editCut: "新页面没有写完：没有做任何更改。",
+    notInPage: "页面里找不到这段文字：可能已被改写或删除。",
     noChange: "这次没有修改页面，页面保持原样。",
     changesAt: "已更改：",
     removedAt: "已删除",
@@ -972,6 +978,7 @@ const CSS = `
 .ai-ask-other .ai-btn.ai-primary:disabled { opacity: .45; }
 .ai-ask-given { font-size: 13px; color: #737373; }
 .ai-rich a[href*="/__find#"] { color: #2383e2; text-decoration: underline dotted; cursor: pointer; }
+.ai-find-missing { position: fixed; z-index: 60; max-width: 250px; padding: 6px 10px; border-radius: 8px; font-size: 12px; line-height: 1.4; background: #262626; color: #fff; box-shadow: 0 4px 12px rgba(0,0,0,.2); pointer-events: none; }
 .ai-msg-tools .ai-btn { font-size: 12px; padding: 2px 8px; }
 .ai-btn.ai-tool { display: inline-flex; align-items: center; gap: 5px; border-color: transparent; background: transparent; color: inherit; opacity: .65; padding: 3px 7px; }
 .ai-btn.ai-tool:hover, .ai-btn.ai-tool[aria-expanded="true"] { opacity: 1; background: rgba(128,128,128,.14); }
@@ -1219,6 +1226,18 @@ export async function activate(nootion) {
    * Links the model writes to a place of the page, [label](#find:exact words), as links the chat opens itself (an
    * address of this site, so that they survive the Markdown; see the chat's click).
    */
+  /** Said beside a link to a place of the page the page doesn't hold (any more): nothing else would happen. */
+  const notFound = (el) => {
+    const r = el.getBoundingClientRect();
+    const tip = document.createElement("div");
+    tip.className = "ai-find-missing";
+    tip.setAttribute("role", "status");
+    tip.textContent = T.notInPage;
+    tip.style.left = `${Math.max(8, Math.min(r.left, innerWidth - 260))}px`;
+    tip.style.top = `${r.bottom + 6}px`;
+    document.body.append(tip);
+    setTimeout(() => tip.remove(), 2600);
+  };
   const findLinks = (text) => text.replace(/\]\(#find:([^)\n]+)\)/g, (_, q) => `](${location.origin}/__find#${encodeURIComponent(q.trim())})`);
   /** Links to notes, [title](/page/id), from asking all of them: absolute, so they survive the Markdown. */
   const pageLinks = (text) => text.replace(/\]\(\/page\/([\w-]+)\)/g, (_, id) => `](${location.origin}/page/${id})`);
@@ -2406,7 +2425,7 @@ export async function activate(nootion) {
             } catch {
               return;
             }
-            if (words) ctx.reveal(ctx.pageId, words);
+            if (words && ctx.reveal(ctx.pageId, words) === false) notFound(a);
           },
         },
         !messages.length && !picking && empty,
@@ -2547,7 +2566,7 @@ export async function activate(nootion) {
                         ...kept.map((c, k) =>
                           h(
                             "button",
-                            { key: k, type: "button", className: "ai-change-link", title: c.text, onClick: () => ctx.reveal(where, c.text) },
+                            { key: k, type: "button", className: "ai-change-link", title: c.text, onClick: (e) => ctx.reveal(where, c.text) === false && notFound(e.currentTarget) },
                             h("span", { className: "ai-change-num" }, k + 1),
                             h("span", { className: "ai-change-text" }, c.text.length > 28 ? `${c.text.slice(0, 28)}…` : c.text),
                           ),

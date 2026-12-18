@@ -185,6 +185,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Fixed
 
+- AI assistant: changes waiting to be kept or undone show again on coming back to the page (they were lost on
+  leaving it). Its links to places of the page find them even written with Markdown marks or slightly differently,
+  and say so when the page doesn't hold the text, instead of doing nothing.
 - GitHub: a person's tokens are tried in turn (the repository's own, the same account's, the one for all
   repositories, the page's): an old token no longer keeps a newer one from opening a private repository. A token that
   reaches GitHub but can't read the files says what to change (its owner, its repositories, the Contents permission),

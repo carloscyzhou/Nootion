@@ -216,7 +216,8 @@ const CHAT_SYSTEM =
   "by section, nothing the page does not say. When they ask you to write something for the page, reply with " +
   "that text only, ready to be inserted. To point at a place of the page (where something is said, where you changed " +
   "it), link to it: [a few words](#find:exact words copied from the page, one line); after changing the page, give " +
-  "such a link to each place you changed. " +
+  "such a link to each place you changed, its words copied from your new version of the page, as plain text (no **, `, " +
+  "| or other Markdown marks). " +
   "When you can't tell what they want and a wrong guess would cost them (which part of the page, which of two very " +
   "different results, a change that is hard to take back), don't guess: ask them first, in their language, with " +
   "nothing after it: <ask-user> then one short question, then two to four likely answers each on its own line as " +

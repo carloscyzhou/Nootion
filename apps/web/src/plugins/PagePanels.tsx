@@ -5,7 +5,7 @@ import { X } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { t } from "@nootion/shared";
 import { OPEN_PAGE_PANEL, pagePanels, type InsertTarget, type OpenPagePanel, type PagePanelContext, type PagePanelRequest } from "./registry";
-import { diffBlocks, keepChange, showChanges } from "../editor/reviewChanges";
+import { changesOf, diffBlocks, keepChange, showChanges } from "../editor/reviewChanges";
 import { blockEnd, blocksOf, inlineIfOne, insertIntoPage, replacePage, selectedText } from "../editor/selectionPanel";
 
 const WIDTH_KEY = "nootion-page-panel-width";
@@ -29,14 +29,36 @@ let openPanel: string | null = null;
 const viewOf = new Map<string, { id: string; request: PagePanelRequest }>();
 /** A passage to show once the page asked for is open (a quote's link in a panel). */
 let pendingReveal: string | null = null;
+/**
+ * The assistant's changes not yet kept or undone, by page: the page as it was before them, to show them again on
+ * coming back to the page (the editor of another page doesn't keep them).
+ * shortcut: kept in this window only, until reloaded; on the server if reviews must follow to other devices.
+ */
+const reviewOf = new Map<string, JSONContent[]>();
+
+/** Text as the page shows it: without the Markdown marks a model copies along (**, `, |, "# ", "- "…), one space apart. */
+const plain = (text: string) =>
+  text
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/[*_`~|]+/g, " ")
+    .replace(/^\s*(#{1,6}|>|[-+]|\d+\.)\s+/, "")
+    .replace(/\s+/g, " ")
+    .trim();
 
 /** Where the page holds `text` (its first line, at most 60 characters), or null. */
 function findText(editor: Editor, text: string): { from: number; to: number } | null {
   const line = text.split("\n")[0]!.trim().replace(/…$/, "");
-  // The whole line first; then its beginning, or its longest piece between mentions, links… (the text may have changed
-  // a little since, or not be written the same way around an inline block).
-  const pieces = line.split(/\s{2,}|\uFFFC/).sort((a, b) => b.length - a.length);
-  const needles = [line.slice(0, 60), line.slice(0, 20), pieces[0]?.trim().slice(0, 40) ?? ""].filter((n) => n.length >= 2);
+  const bare = plain(line);
+  // The whole line first; then its beginning, or its longest pieces between mentions, links, punctuation… (the text
+  // may have changed a little since, or not be written the same way: a model's words with Markdown marks).
+  const pieces = bare
+    .split(/\s{2,}|\uFFFC|[，。、；：！？,.;:!?()（）「」“”"'【】]/)
+    .map((p) => p.trim())
+    .filter((p) => p.length >= 4)
+    .sort((a, b) => b.length - a.length)
+    .slice(0, 4)
+    .map((p) => p.slice(0, 40));
+  const needles = [...new Set([line.slice(0, 60), bare.slice(0, 60), line.slice(0, 20), bare.slice(0, 20), ...pieces])].filter((n) => n.length >= 2);
   for (const needle of needles) {
     let found: { from: number; to: number } | null = null;
     editor.state.doc.descendants((node, pos) => {
@@ -150,6 +172,23 @@ export function PagePanels({
     tryNow();
     return detach;
   }, [editor]);
+  // The assistant's changes still to review on this page, shown again on coming back to it; forgotten once each is kept
+  // or undone.
+  const reviewing = useRef(false);
+  useEffect(() => {
+    reviewing.current = false;
+    if (!ready || editor.isDestroyed) return;
+    const before = reviewOf.get(pageId);
+    if (before && !changesOf(editor.state).length && !showChanges(editor, before).length) reviewOf.delete(pageId);
+    reviewing.current = true;
+  }, [ready, pageId, editor]);
+  useEffect(() => {
+    const done = () => {
+      if (reviewing.current && reviewOf.has(pageRef.current) && !changesOf(editor.state).length) reviewOf.delete(pageRef.current);
+    };
+    editor.on("transaction", done);
+    return () => void editor.off("transaction", done);
+  }, [editor]);
   // An entry of the page's "…" menu, or a plugin, opens a panel (or a view) for something.
   useEffect(() => {
     let n = 0;
@@ -262,19 +301,19 @@ export function PagePanels({
       }
       keepChange(editor);
       replacePage(editor, content);
-      return showChanges(editor, before);
+      const changes = showChanges(editor, before);
+      if (changes.length) reviewOf.set(pageId, before);
+      return changes;
     },
     close,
     request: req,
     showPage: setPageShown,
     showTitle: setViewTitle,
     reveal: (id, text) => {
-      if (id === pageId) {
-        if (text) revealText(editor, text);
-        return;
-      }
+      if (id === pageId) return text ? revealText(editor, text) : true;
       pendingReveal = text ?? null;
       navigate(`/page/${id}`);
+      return true;
     },
     quote: () => (quote.current ? editor.state.doc.textBetween(quote.current.from, quote.current.to, "\n\n", " ").trim() || null : null),
     insertAt,
