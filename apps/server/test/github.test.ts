@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { HttpError } from "../src/http.js";
 import { createGithub, parseRepo } from "../src/routes/github.js";
 
 describe("GitHub repository addresses", () => {
@@ -63,6 +64,44 @@ describe("GitHub tokens given to a page", () => {
       gh.setAllToken("bob", null);
       gh.setToken("alice", "acme", "secret", null);
       expect(gh.tokenFor("bob", "acme", "secret", "page-1").token).toBeNull();
+    } finally {
+      if (server !== undefined) process.env.GITHUB_TOKEN = server;
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("GitHub tokens tried in turn", () => {
+  it("goes past an old token GitHub refuses, to the next one", async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "gh-"));
+    const gh = createGithub({ dataDir, appSecret: "test-secret-for-github-tokens" });
+    const server = process.env.GITHUB_TOKEN;
+    delete process.env.GITHUB_TOKEN;
+    try {
+      gh.setToken("carl", "me", "private", "old-token");
+      gh.setAllToken("carl", "new-token");
+      const order = gh.tokensFor("carl", "me", "private").map((c) => c.token);
+      expect(order).toEqual(["old-token", "new-token", null]);
+      const { value, used } = await gh.withTokens(gh.tokensFor("carl", "me", "private"), async ({ token }) => {
+        if (token !== "new-token") throw new HttpError(404, "github_not_found", "no");
+        return "files";
+      });
+      expect([value, used.token]).toEqual(["files", "new-token"]);
+      // None lets in: the most telling refusal is shown.
+      await expect(
+        gh.withTokens(gh.tokensFor("carl", "me", "private"), async ({ token }) => {
+          throw token === "new-token" ? new HttpError(403, "github_forbidden", "no files") : new HttpError(404, "github_not_found", "no");
+        }),
+      ).rejects.toMatchObject({ code: "github_forbidden" });
+      // Other failures (GitHub unreachable) stop at once.
+      let tries = 0;
+      await expect(
+        gh.withTokens(gh.tokensFor("carl", "me", "private"), async () => {
+          tries++;
+          throw new HttpError(502, "github_unreachable", "down");
+        }),
+      ).rejects.toMatchObject({ code: "github_unreachable" });
+      expect(tries).toBe(1);
     } finally {
       if (server !== undefined) process.env.GITHUB_TOKEN = server;
       fs.rmSync(dataDir, { recursive: true, force: true });

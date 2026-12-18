@@ -185,6 +185,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Fixed
 
+- GitHub: a person's tokens are tried in turn (the repository's own, the same account's, the one for all
+  repositories, the page's): an old token no longer keeps a newer one from opening a private repository. A token that
+  reaches GitHub but can't read the files says what to change (its owner, its repositories, the Contents permission),
+  and GitHub's errors show in the person's language.
+- Desktop menu bar: "Upcoming" shows the events of every calendar the person can read (each database with a calendar
+  view) when their Home page has no "Upcoming events" widget, instead of asking for one.
 - AI assistant: a page with text both bold and code (left by older imports) can be edited again (it failed with
   "Invalid collection of marks"). An answer whose change wasn't made is marked so for the next questions, and the
   model is told never to say it changed something without the edit: it no longer claims a change on a retry while the

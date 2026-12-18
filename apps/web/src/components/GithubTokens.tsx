@@ -4,6 +4,7 @@ import { t } from "@nootion/shared";
 import { api } from "../lib/api";
 import { ask } from "../lib/confirm";
 import { Button } from "./ui";
+import { githubError } from "../editor/GithubRepoView";
 
 interface Tokens {
   all: boolean;
@@ -20,7 +21,7 @@ export function GithubTokens() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
-    api<Tokens>("/github/tokens").then(setTokens, (e: Error) => setError(e.message));
+    api<Tokens>("/github/tokens").then(setTokens, (e: Error) => setError(githubError(e)));
   }, []);
   const saveAll = async (token: string | null) => {
     setBusy(true);
@@ -29,7 +30,7 @@ export function GithubTokens() {
       setTokens(await api<Tokens>("/github/tokens/all", { method: "PUT", body: { token } }));
       setValue("");
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(githubError(e));
     } finally {
       setBusy(false);
     }
@@ -40,7 +41,7 @@ export function GithubTokens() {
       await api("/github/token", { method: "PUT", body: { url: repo, token: null } });
       setTokens((s) => s && { ...s, repos: s.repos.filter((r) => r !== repo) });
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(githubError(e));
     }
   };
   return (

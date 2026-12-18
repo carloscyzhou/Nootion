@@ -129,7 +129,7 @@ export function createGithub(opts: { dataDir: string; appSecret: string }) {
     accept = "application/vnd.github+json",
     hops = 0,
     send?: { method: string; json: unknown },
-  ): Promise<{ status: number; body: Buffer; large: boolean }> {
+  ): Promise<{ status: number; body: Buffer; large: boolean; limited: boolean }> {
     return new Promise((resolve, reject) => {
       const payload = send ? Buffer.from(JSON.stringify(send.json)) : null;
       const req = https.request(
@@ -161,7 +161,8 @@ export function createGithub(opts: { dataDir: string; appSecret: string }) {
           const done = () => {
             if (settled) return;
             settled = true;
-            resolve({ status, body: Buffer.concat(parts), large });
+            // A 403 is GitHub's limit of requests only when it says none is left; otherwise the token may not read this.
+            resolve({ status, body: Buffer.concat(parts), large, limited: status === 429 || res.headers["x-ratelimit-remaining"] === "0" });
           };
           res.on("data", (c: Buffer) => {
             size += c.length;
@@ -191,30 +192,71 @@ export function createGithub(opts: { dataDir: string; appSecret: string }) {
       throw new HttpError(409, "github_conflict", "The file was changed on GitHub meanwhile: open it again to edit the latest version.");
     if (send && res.status === 403)
       throw new HttpError(403, "github_read_only", "This access token can't write to the repository: give it the Contents permission (read and write).");
-    if (res.status === 403 || res.status === 429)
-      throw new HttpError(429, "github_limited", "GitHub's limit of requests is reached for now: add an access token, or try again later.");
-    if (res.status < 200 || res.status >= 300) throw new HttpError(502, "github_failed", `GitHub answered ${res.status}.`);
+    check(res);
     return JSON.parse(res.body.toString("utf8")) as T;
   }
 
-  /** A person's own token for a repository, else one of theirs for the same account, else their token for all. */
-  function ownToken(userId: string, owner: string, repo: string): string | null {
-    const mine = read().tokens?.[userId] ?? {};
-    const saved = mine[repoKey(owner, repo)] ?? Object.entries(mine).find(([k]) => k.startsWith(`${owner.toLowerCase()}/`))?.[1] ?? mine[ALL];
-    return saved ? decryptSecret(key, saved) : null;
+  /** GitHub's refusals, as errors a person can act on. */
+  function check(res: { status: number; limited: boolean }) {
+    if (res.status === 401) throw new HttpError(403, "github_bad_token", "GitHub refuses this access token.");
+    if (res.status === 404) throw new HttpError(404, "github_not_found", "Repository not found: a private one needs an access token.");
+    if (res.limited) throw new HttpError(429, "github_limited", "GitHub's limit of requests is reached for now: add an access token, or try again later.");
+    if (res.status === 403)
+      throw new HttpError(
+        403,
+        "github_forbidden",
+        "This access token can't read this repository: on GitHub, include the repository in it and give it the Contents permission (read-only).",
+      );
+    if (res.status < 200 || res.status >= 300) throw new HttpError(502, "github_failed", `GitHub answered ${res.status}.`);
   }
 
+  /** A person's own tokens that may open a repository, in order: its own, the same account's, their token for all. */
+  function ownTokens(userId: string, owner: string, repo: string): string[] {
+    const mine = read().tokens?.[userId] ?? {};
+    const keys = [repoKey(owner, repo), ...Object.keys(mine).filter((k) => k !== repoKey(owner, repo) && k.startsWith(`${owner.toLowerCase()}/`)), ALL];
+    return [...new Set(keys.map((k) => (mine[k] ? decryptSecret(key, mine[k]) : null)).filter((t): t is string => !!t))];
+  }
+  /** The first of a person's own tokens (to know whether they have one). */
+  const ownToken = (userId: string, owner: string, repo: string): string | null => ownTokens(userId, owner, repo)[0] ?? null;
+
+  interface Candidate {
+    token: string | null;
+    /** What was read with it is kept apart: the person's own, the page's, everyone's. */
+    scope: string;
+    shared: boolean;
+  }
   /**
-   * The token used to read a repository: the person's own, else the one given to the page they read it in (`page`:
-   * a page they can read, checked by the caller), else the server's. `scope` keeps what was read with it apart.
+   * The tokens to read a repository with, in order: the person's own, then those given to the page they read it in
+   * (`page`: a page they can read, checked by the caller), then the server's.
    */
-  function tokenFor(userId: string, owner: string, repo: string, page?: string | null): { token: string | null; scope: string; shared: boolean } {
-    const own = ownToken(userId, owner, repo);
-    if (own) return { token: own, scope: `${userId}:`, shared: false };
+  function tokensFor(userId: string, owner: string, repo: string, page?: string | null): Candidate[] {
     const giver = page ? read().shared?.[page]?.[repoKey(owner, repo)] : undefined;
-    const given = giver ? ownToken(giver, owner, repo) : null;
-    if (given) return { token: given, scope: `page:${page}:`, shared: true };
-    return { token: process.env.GITHUB_TOKEN?.trim() || null, scope: "", shared: false };
+    const list: Candidate[] = [
+      ...ownTokens(userId, owner, repo).map((token) => ({ token, scope: `${userId}:`, shared: false })),
+      ...(giver ? ownTokens(giver, owner, repo).map((token) => ({ token, scope: `page:${page}:`, shared: true })) : []),
+      { token: process.env.GITHUB_TOKEN?.trim() || null, scope: "", shared: false },
+    ];
+    return list.filter((c, i) => list.findIndex((o) => o.token === c.token) === i);
+  }
+  const tokenFor = (userId: string, owner: string, repo: string, page?: string | null): Candidate => tokensFor(userId, owner, repo, page)[0]!;
+
+  /** Refusals that another token may not meet. */
+  const REFUSED = new Set(["github_bad_token", "github_not_found", "github_forbidden", "github_read_only"]);
+  /**
+   * `run` with each token in turn until one is let in (an old token for the repository no longer stands in the way of
+   * a newer one for all). The refusal shown is the most telling: a token that can't read the files over "not found".
+   */
+  async function withTokens<T>(candidates: Candidate[], run: (c: Candidate) => Promise<T>): Promise<{ value: T; used: Candidate }> {
+    let refusal: HttpError | null = null;
+    for (const c of candidates) {
+      try {
+        return { value: await run(c), used: c };
+      } catch (e) {
+        if (!(e instanceof HttpError) || !REFUSED.has(e.code)) throw e;
+        if (!refusal || refusal.code === "github_not_found") refusal = e;
+      }
+    }
+    throw refusal ?? new HttpError(404, "github_not_found", "Repository not found: a private one needs an access token.");
   }
 
   function settings(): GithubSettings {
@@ -225,8 +267,12 @@ export function createGithub(opts: { dataDir: string; appSecret: string }) {
   return {
     api,
     get,
+    check,
     tokenFor,
+    tokensFor,
     ownToken,
+    ownTokens,
+    withTokens,
     /** What was read of a repository is read again (after a change pushed to it). */
     forget(owner: string, repo: string) {
       for (const k of cache.keys()) if (k.includes(`:${repoKey(owner, repo)}:`)) cache.delete(k);
@@ -379,43 +425,55 @@ export const githubRoutes: FastifyPluginAsync = async (app) => {
     const parsed = parseRepo(String(req.query.url ?? ""));
     if (!parsed) throw new HttpError(400, "github_bad_url", "Not a GitHub repository address.");
     const { owner, repo } = parsed;
-    const { token, scope, shared } = gh.tokenFor(user.id, owner, repo, pageOf(user.id, req.query.page));
-    const data = await gh.cached(
-      `${scope}repo:${repoKey(owner, repo)}:${parsed.ref ?? ""}`,
-      async () => {
-        const info = await gh.api<{
-          full_name: string;
-          description: string | null;
-          default_branch: string;
-          stargazers_count: number;
-          html_url: string;
-          private: boolean;
-        }>(`/repos/${owner}/${repo}`, token);
-        const ref = parsed.ref ?? info.default_branch;
-        const tree = await gh.api<{ tree: { path: string; type: string; size?: number }[]; truncated: boolean }>(
-          `/repos/${owner}/${repo}/git/trees/${encodeURIComponent(ref)}?recursive=1`,
-          token,
-        );
-        return {
-          owner,
-          repo,
-          name: info.full_name,
-          description: info.description,
-          stars: info.stargazers_count,
-          url: info.html_url,
-          private: info.private,
-          ref,
-          truncated: tree.truncated,
-          entries: tree.tree
-            .filter((e) => e.type === "blob" || e.type === "tree")
-            .map((e): RepoEntry => ({ path: e.path, type: e.type as RepoEntry["type"], ...(e.size !== undefined ? { size: e.size } : {}) })),
-        };
-      },
-      !!req.query.fresh,
+    const { value: data, used } = await gh.withTokens(gh.tokensFor(user.id, owner, repo, pageOf(user.id, req.query.page)), ({ token, scope }) =>
+      gh.cached(
+        `${scope}repo:${repoKey(owner, repo)}:${parsed.ref ?? ""}`,
+        async () => {
+          const info = await gh.api<{
+            full_name: string;
+            description: string | null;
+            default_branch: string;
+            stargazers_count: number;
+            html_url: string;
+            private: boolean;
+          }>(`/repos/${owner}/${repo}`, token);
+          const ref = parsed.ref ?? info.default_branch;
+          const tree = await gh
+            .api<{ tree: { path: string; type: string; size?: number }[]; truncated: boolean }>(
+              `/repos/${owner}/${repo}/git/trees/${encodeURIComponent(ref)}?recursive=1`,
+              token,
+            )
+            .catch((e: unknown) => {
+              // It sees the repository, not its files: the token lacks the Contents permission.
+              throw e instanceof HttpError && e.code === "github_not_found" && info.private
+                ? new HttpError(
+                    403,
+                    "github_forbidden",
+                    "This access token can't read this repository's files: on GitHub, give it the Contents permission (read-only).",
+                  )
+                : e;
+            });
+          return {
+            owner,
+            repo,
+            name: info.full_name,
+            description: info.description,
+            stars: info.stargazers_count,
+            url: info.html_url,
+            private: info.private,
+            ref,
+            truncated: tree.truncated,
+            entries: tree.tree
+              .filter((e) => e.type === "blob" || e.type === "tree")
+              .map((e): RepoEntry => ({ path: e.path, type: e.type as RepoEntry["type"], ...(e.size !== undefined ? { size: e.size } : {}) })),
+          };
+        },
+        !!req.query.fresh,
+      ),
     );
     const ownToken = gh.hasOwnToken(user.id, owner, repo);
     // Read with another of theirs (for all repositories, or the same account's).
-    return { ...data, ownToken, personalToken: !ownToken && scope === `${user.id}:`, sharedToken: shared };
+    return { ...data, ownToken, personalToken: !ownToken && used.scope === `${user.id}:`, sharedToken: used.shared };
   });
 
   // One file: a document as blocks of a page, an image by its address, code (or other text) as text.
@@ -424,36 +482,40 @@ export const githubRoutes: FastifyPluginAsync = async (app) => {
     const f = fileOf(req.query);
     const page = pageOf(user.id, req.query.page);
     if (IMAGE_TYPES[extOf(f.path)]) return { kind: "image", url: rawUrl(f.owner, f.repo, f.ref, f.path, page) };
-    const { token, scope } = gh.tokenFor(user.id, f.owner, f.repo, page);
-    return gh.cached(
-      `${scope}file:${repoKey(f.owner, f.repo)}:${f.ref}:${f.path}`,
-      async () => {
-        const res = await gh.get(f.raw, token, MAX_FILE, "*/*");
-        if (res.status < 200 || res.status >= 300) throw new HttpError(res.status === 404 ? 404 : 502, "github_file_failed", `GitHub answered ${res.status}.`);
-        if (res.large) return { kind: "large", size: MAX_FILE };
-        // A NUL byte in its beginning: not text.
-        if (res.body.subarray(0, 8000).includes(0)) return { kind: "binary", size: res.body.length };
-        const text = res.body.toString("utf8");
-        if (MARKDOWN.test(f.path))
-          return {
-            kind: "markdown",
-            content: ownImages((parseMarkdown(readmeHtml(absolutize(text, f.owner, f.repo, f.ref, f.path, page))).content ?? []) as JSONNode[]),
-          };
-        return { kind: "text", text };
-      },
-      !!req.query.fresh,
+    const { value } = await gh.withTokens(gh.tokensFor(user.id, f.owner, f.repo, page), ({ token, scope }) =>
+      gh.cached(
+        `${scope}file:${repoKey(f.owner, f.repo)}:${f.ref}:${f.path}`,
+        async () => {
+          const res = await gh.get(f.raw, token, MAX_FILE, "*/*");
+          gh.check(res);
+          if (res.large) return { kind: "large", size: MAX_FILE };
+          // A NUL byte in its beginning: not text.
+          if (res.body.subarray(0, 8000).includes(0)) return { kind: "binary", size: res.body.length };
+          const text = res.body.toString("utf8");
+          if (MARKDOWN.test(f.path))
+            return {
+              kind: "markdown",
+              content: ownImages((parseMarkdown(readmeHtml(absolutize(text, f.owner, f.repo, f.ref, f.path, page))).content ?? []) as JSONNode[]),
+            };
+          return { kind: "text", text };
+        },
+        !!req.query.fresh,
+      ),
     );
+    return value;
   });
 
   // A text file to edit: its text and its version (sha), read with the person's own token (the one that will push it).
   app.get<FileQuery>("/source", async (req) => {
     const user = requireUser(req);
     const f = fileOf(req.query);
-    const token = gh.ownToken(user.id, f.owner, f.repo);
-    if (!token) throw new HttpError(403, "github_no_token", "Add your own access token for this repository to edit it.");
-    const data = await gh.api<{ type: string; sha: string; size: number; content?: string; encoding?: string }>(
-      `/repos/${f.owner}/${f.repo}/contents/${f.path.split("/").map(encodeURIComponent).join("/")}?ref=${encodeURIComponent(f.ref)}`,
-      token,
+    const own = gh.ownTokens(user.id, f.owner, f.repo).map((token) => ({ token, scope: "", shared: false }));
+    if (!own.length) throw new HttpError(403, "github_no_token", "Add your own access token for this repository to edit it.");
+    const { value: data } = await gh.withTokens(own, ({ token }) =>
+      gh.api<{ type: string; sha: string; size: number; content?: string; encoding?: string }>(
+        `/repos/${f.owner}/${f.repo}/contents/${f.path.split("/").map(encodeURIComponent).join("/")}?ref=${encodeURIComponent(f.ref)}`,
+        token,
+      ),
     );
     if (data.type !== "file" || data.encoding !== "base64" || data.content === undefined || data.size > MAX_FILE)
       throw new HttpError(400, "github_not_text", "Only text files under 1 MB can be edited here.");
@@ -470,13 +532,17 @@ export const githubRoutes: FastifyPluginAsync = async (app) => {
     if (typeof b.sha !== "string" || !/^[0-9a-f]{40}$/.test(b.sha) || typeof b.text !== "string")
       throw new HttpError(400, "github_bad_file", "Not a file of a repository.");
     if (Buffer.byteLength(b.text) > MAX_FILE) throw new HttpError(413, "github_too_large", "Files over 1 MB can't be saved here.");
-    const token = gh.ownToken(user.id, f.owner, f.repo);
-    if (!token) throw new HttpError(403, "github_no_token", "Add your own access token for this repository to edit it.");
+    const own = gh.ownTokens(user.id, f.owner, f.repo).map((token) => ({ token, scope: "", shared: false }));
+    if (!own.length) throw new HttpError(403, "github_no_token", "Add your own access token for this repository to edit it.");
     const message = (typeof b.message === "string" && b.message.trim().slice(0, 500)) || `Update ${f.path}`;
-    const res = await gh.api<{ commit: { sha: string; html_url: string }; content: { sha: string } }>(
-      `/repos/${f.owner}/${f.repo}/contents/${f.path.split("/").map(encodeURIComponent).join("/")}`,
-      token,
-      { method: "PUT", json: { message, content: Buffer.from(b.text).toString("base64"), sha: b.sha, branch: f.ref } },
+    const content = Buffer.from(b.text).toString("base64");
+    const sha = b.sha;
+    const { value: res } = await gh.withTokens(own, ({ token }) =>
+      gh.api<{ commit: { sha: string; html_url: string }; content: { sha: string } }>(
+        `/repos/${f.owner}/${f.repo}/contents/${f.path.split("/").map(encodeURIComponent).join("/")}`,
+        token,
+        { method: "PUT", json: { message, content, sha, branch: f.ref } },
+      ),
     );
     gh.forget(f.owner, f.repo);
     return { sha: res.content.sha, commit: res.commit.html_url };
@@ -488,9 +554,12 @@ export const githubRoutes: FastifyPluginAsync = async (app) => {
     const f = fileOf(req.query);
     const type = IMAGE_TYPES[extOf(f.path)];
     if (!type) throw new HttpError(400, "github_not_image", "Only images are served.");
-    const { token } = gh.tokenFor(user.id, f.owner, f.repo, pageOf(user.id, req.query.page));
-    const res = await gh.get(f.raw, token, MAX_IMAGE, "*/*");
-    if (res.status < 200 || res.status >= 300 || res.large) throw new HttpError(res.large ? 413 : 404, "github_file_failed", `GitHub answered ${res.status}.`);
+    const { value: res } = await gh.withTokens(gh.tokensFor(user.id, f.owner, f.repo, pageOf(user.id, req.query.page)), async ({ token }) => {
+      const got = await gh.get(f.raw, token, MAX_IMAGE, "*/*");
+      gh.check(got);
+      return got;
+    });
+    if (res.large) throw new HttpError(413, "github_file_failed", "This image is too large.");
     return (
       reply
         .header("content-type", type)

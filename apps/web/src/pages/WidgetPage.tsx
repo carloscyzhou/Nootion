@@ -18,7 +18,10 @@ const DAYS = 7;
 const TASKS = 8;
 const NOTIFICATIONS = 6;
 
-/** The databases of the "Upcoming events" widget of the person's Home page, if it has one. */
+/**
+ * The databases of the "Upcoming events" widget of the person's Home page; without one (or with none chosen in it),
+ * every calendar they can read (the databases with a calendar view).
+ */
 function useHomeSources() {
   return useQuery({
     queryKey: ["widget", "home-sources"],
@@ -27,7 +30,9 @@ function useHomeSources() {
       const { content } = await api<{ content: JSONContent }>(`/pages/${pageId}/content`);
       const find = (n: JSONContent): JSONContent | null =>
         n.type === "upcomingEvents" ? n : (n.content ?? []).reduce<JSONContent | null>((found, c) => found ?? find(c), null);
-      return calendarSources(find(content)?.attrs?.sources) as CalendarSource[];
+      const chosen = calendarSources(find(content)?.attrs?.sources) as CalendarSource[];
+      if (chosen.length) return chosen;
+      return calendarSources((await api<{ sources: unknown }>("/pages/calendars")).sources) as CalendarSource[];
     },
     staleTime: 60_000,
   });

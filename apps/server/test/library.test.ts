@@ -153,3 +153,17 @@ describe("all pages and the graph", () => {
     expect((await alice.get("/api/auth/me")).json().user.localGraph).toBe(true);
   });
 });
+
+describe("calendars", () => {
+  it("lists the databases with a calendar view each person can read, by the view's date column", async () => {
+    const make = async (title: string) =>
+      (await boris.post("/api/databases", { workspaceId: await boris.personalWorkspace(), parentId: null, title })).json().database.id as string;
+    const agenda = await make("Agenda");
+    await make("Lectures");
+    const view = (await boris.post(`/api/databases/${agenda}/views`, { name: "Calendrier", type: "calendar" })).json().view.id;
+    await boris.patch(`/api/databases/${agenda}/views/${view}`, { config: { dateProperty: "when" } });
+    expect((await boris.get("/api/pages/calendars")).json().sources).toEqual([{ databaseId: agenda, propertyId: "when", color: "blue" }]);
+    // Not shared with Alice: none for her.
+    expect((await alice.get("/api/pages/calendars")).json().sources).toEqual([]);
+  });
+});

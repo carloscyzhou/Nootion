@@ -1,8 +1,8 @@
 import type { FastifyPluginAsync } from "fastify";
-import { inArray } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { graphTagKey, type GraphTagProperty, type LibraryPage, type PageGraph } from "@nootion/shared";
 import type { Db } from "../db/index.js";
-import { databaseProperties, pages, users, workspaces } from "../db/schema.js";
+import { databaseProperties, databaseViews, pages, users, workspaces } from "../db/schema.js";
 import { requireUser } from "../http.js";
 import { scopeAllows } from "../api-tokens.js";
 import { getChain, isTrashed, memberWorkspaceIds, sharedPageIdsOf } from "../permissions.js";
@@ -155,6 +155,33 @@ export const libraryRoutes: FastifyPluginAsync = async (app) => {
     }));
     result.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
     return { pages: result };
+  });
+
+  // The calendars a person can read: each database with a calendar view (its own, or one shown in a page), by the date
+  // column of its first one. For what
+  // is coming up when they chose none (the desktop app's menu bar).
+  app.get("/calendars", async (req) => {
+    const user = requireUser(req);
+    const ids = readablePages(db, user.id)
+      .filter((p) => p.kind === "database")
+      .map((p) => p.id);
+    if (!ids.length) return { sources: [] };
+    const views = db
+      .select({ databaseId: databaseViews.databaseId, config: databaseViews.config, position: databaseViews.position })
+      .from(databaseViews)
+      .where(and(inArray(databaseViews.databaseId, ids), eq(databaseViews.type, "calendar")))
+      .all()
+      .sort((a, b) => a.position - b.position);
+    const COLORS = ["blue", "green", "orange", "purple", "pink", "red", "yellow", "brown", "gray"] as const;
+    const seen = new Set<string>();
+    const sources = views.flatMap((v) => {
+      if (seen.has(v.databaseId)) return [];
+      seen.add(v.databaseId);
+      const prop = typeof v.config?.dateProperty === "string" ? v.config.dateProperty : null;
+      return [{ databaseId: v.databaseId, propertyId: prop, color: COLORS[(seen.size - 1) % COLORS.length] }];
+    });
+    // shortcut: 20 calendars at most, read by the client one by one; a server-side agenda if people have many.
+    return { sources: sources.slice(0, 20) };
   });
 
   app.get<{ Querystring: { rows?: string } }>("/graph", async (req) => {

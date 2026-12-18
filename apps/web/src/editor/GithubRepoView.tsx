@@ -93,8 +93,24 @@ function languageOf(path: string): string | null {
 /** The README shown first: the one at the top of the repository. */
 const readmeOf = (entries: Entry[]) =>
   entries.find((e) => e.type === "blob" && !e.path.includes("/") && /^readme(\.(md|markdown|txt|rst))?$/i.test(e.path))?.path ?? null;
-/** GitHub needs a token here: a private repository, a token refused, or too many requests without one. */
-const needsToken = (e: unknown) => e instanceof ApiError && ["github_not_found", "github_bad_token", "github_limited"].includes(e.code);
+/** GitHub needs a token here: a private repository, a token refused or lacking a permission, or too many requests. */
+const needsToken = (e: unknown) => e instanceof ApiError && ["github_not_found", "github_bad_token", "github_forbidden", "github_limited"].includes(e.code);
+const GITHUB_ERRORS = [
+  "github_bad_token",
+  "github_not_found",
+  "github_forbidden",
+  "github_limited",
+  "github_unreachable",
+  "github_conflict",
+  "github_read_only",
+  "github_no_token",
+] as const;
+/** What went wrong with GitHub, in the person's language (the server's words otherwise). */
+export function githubError(e: unknown): string | null {
+  if (!e) return null;
+  if (e instanceof ApiError && (GITHUB_ERRORS as readonly string[]).includes(e.code)) return t(`github.error.${e.code as (typeof GITHUB_ERRORS)[number]}`);
+  return e instanceof Error ? e.message : String(e);
+}
 
 const field =
   "min-w-0 flex-1 rounded-md border border-neutral-300 bg-white px-2.5 py-1.5 text-sm outline-none focus:border-blue-500 dark:border-neutral-700 dark:bg-neutral-900";
@@ -166,7 +182,7 @@ export function GithubFileView({ node, extension }: NodeViewProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [url, reload]);
   if (!f) return <NodeViewWrapper className="my-2 text-sm text-red-600">{t("github.invalid")}</NodeViewWrapper>;
-  const message = error instanceof Error ? error.message : error ? String(error) : null;
+  const message = githubError(error);
   const repoUrl = `https://github.com/${f.owner}/${f.repo}`;
   return (
     <NodeViewWrapper className="github-file my-3" contentEditable={false} data-github-file="">
@@ -238,7 +254,7 @@ function TokenForm({ url, page, has, note, onSaved }: { url: string; page: strin
       setToken("");
       onSaved();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(githubError(e));
     } finally {
       setBusy(false);
     }
@@ -338,7 +354,7 @@ export function GithubRepoView({ node, updateAttributes, deleteNode, editor, get
     });
     api<File>(`/github/file?${fileQuery({ owner: repo.owner, repo: repo.repo, ref: repo.ref, path }, pageId, reload + fileReload > 0)}`)
       .then((f) => live && setFile(f))
-      .catch((e: Error) => live && setFileError(e.message));
+      .catch((e: Error) => live && setFileError(githubError(e)));
     return () => {
       live = false;
     };
@@ -379,7 +395,7 @@ export function GithubRepoView({ node, updateAttributes, deleteNode, editor, get
     }
   }
 
-  const message = error instanceof Error ? error.message : error ? String(error) : null;
+  const message = githubError(error);
 
   if (!url)
     return (
@@ -693,8 +709,8 @@ function EditFile({ file, onClose }: { file: { owner: string; repo: string; ref:
       setBusy(false);
     }
   }
-  const noToken = error instanceof ApiError && ["github_no_token", "github_read_only", "github_bad_token"].includes(error.code);
-  const msg = error instanceof Error ? error.message : error ? String(error) : null;
+  const noToken = error instanceof ApiError && ["github_no_token", "github_read_only", "github_bad_token", "github_forbidden"].includes(error.code);
+  const msg = githubError(error);
   return createPortal(
     <div
       className="fixed inset-0 z-50 flex items-stretch justify-center bg-black/30 p-4 md:p-8"
