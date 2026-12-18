@@ -8,6 +8,7 @@ import * as Y from "yjs";
 import { IndexeddbPersistence } from "y-indexeddb";
 import { PAGE_DB_PREFIX } from "../lib/offline";
 import { api, useOnline } from "../lib/api";
+import { githubBlockFor } from "./githubAddress";
 import { NodeSelection } from "@tiptap/pm/state";
 import { useQueryClient } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "react-router-dom";
@@ -267,6 +268,16 @@ function CollabEditor({
         },
         handlePaste: (view, event) => {
           const files = Array.from(event.clipboardData?.files ?? []);
+          // A GitHub file's or repository's address alone on an empty line: shown there (the file, the repository).
+          const block = !files.length && canEdit ? githubBlockFor(event.clipboardData?.getData("text/plain") ?? "") : null;
+          const { $from, empty } = view.state.selection;
+          if (block && empty && $from.parent.type.name === "paragraph" && !$from.parent.content.size && $from.depth === 1) {
+            editorRef
+              .current!.chain()
+              .insertContentAt({ from: $from.before(), to: $from.after() }, [block, { type: "paragraph" }])
+              .run();
+            return true;
+          }
           if (!files.length || !canEdit) return false;
           void insertFiles(editorRef.current!, page.id, files);
           return true;

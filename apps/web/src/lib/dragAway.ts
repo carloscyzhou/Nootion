@@ -18,6 +18,10 @@ type Away = (at: ScreenPoint | null) => void;
 let away: Away | null = null;
 let draggedOut = false;
 let last: ScreenPoint | null = null;
+/** When the drag was last told (its "drag" events come all along it, even out of the window). */
+let lastDrag = 0;
+/** Dropped somewhere in the page: taken there, it doesn't go away. */
+let dropped = false;
 /** For a tab: dropped in the page below this line (a little under the tab bar), it goes too. */
 let tear: { type: string; below: number } | null = null;
 
@@ -35,8 +39,19 @@ function go(at: ScreenPoint | null) {
 }
 
 if (typeof document !== "undefined") {
-  document.addEventListener("drag", seen, true);
+  document.addEventListener(
+    "drag",
+    (e) => {
+      seen(e);
+      lastDrag = performance.now();
+    },
+    true,
+  );
+  // Drops in the page are seen before anyone takes them.
+  document.addEventListener("drop", () => (dropped = true), true);
   document.addEventListener("mousemove", () => {
+    // WebKit moves the mouse by itself while a drag goes on (when what's under it changes): not the drag's end.
+    if (away && performance.now() - lastDrag < 300) return;
     if (away && draggedOut) go(null);
     away = null;
     tear = null;
@@ -76,14 +91,17 @@ export function dragMayGoAway(onAway: Away, tab?: { type: string; below: number 
   away = onAway;
   tear = tab ?? null;
   draggedOut = false;
+  dropped = false;
   last = null;
+  lastDrag = performance.now();
 }
 
 /** The drag is over (its `dragend`): out of the window, and dropped nowhere, it goes away. */
 export function dragEnded(e: DragEvent) {
   seen(e);
+  // Not dropped in the page, and let go out of it. The drop effect isn't asked: WebKit may not tell "none" there.
   const out =
-    e.dataTransfer?.dropEffect === "none" &&
+    !dropped &&
     (draggedOut ||
       e.clientX < 0 ||
       e.clientY < 0 ||

@@ -11,6 +11,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   and read the repository in the page, its files on the left, its README and documents as pages, its code highlighted.
   Each person can give an access token for a repository (when adding it, or later from its header): kept encrypted for
   them alone and used again for that repository on every page. Images of documents come through the server too.
+  A file of a repository anywhere: its address pasted alone on an empty line (lines too, "#L10-L20"), or "Put in
+  the page" from the repository; a document reads as part of the page, code as a code block. A repository's address
+  pasted alone shows the repository. Picked, the repository has no blue frame.
   Administration → GitHub: a proxy to reach GitHub (HTTP or SOCKS5, with a user name and a password), and a test.
 - AI assistant: what an answer did (page edited, pages made, changed or deleted) is kept with the conversation, and
   "Undo" works any time later, from any page (the last 40 changes); its links go to the page that was changed.
@@ -177,6 +180,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Fixed
 
+- Pages dragged out of the window from the sidebar open in a window of their own in the desktop app too: WebKit's own
+  mouse moves during the drag cancelled it, and it may not tell a drop outside as "none".
 - AI assistant: pages referred to with "@" are sent whole up to 30,000 characters each (90,000 together), not cut at
   12,000, so long pages can be read and changed.
 - Update from develop: git's own message is shown when it fails, and a checkout owned by another account than the

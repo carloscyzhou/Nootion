@@ -156,6 +156,14 @@ function block(n: ProseMirrorNode, links: MarkdownLinks): string {
       return "";
     case "htmlEmbed":
       return n.attrs?.src ? `[</> ${escapeText(String(n.attrs.name || translate("html.title")))}](${dest(fileUrl(n.attrs.src, links))})` : "";
+    case "githubFile":
+      return n.attrs?.url
+        ? `[GitHub: ${escapeText(
+            String(n.attrs.url)
+              .replace(/^https?:\/\/(www\.)?github\.com\//, "")
+              .replace("/blob/", " › "),
+          )}](${dest(String(n.attrs.url))})`
+        : "";
     case "githubRepo":
       return n.attrs?.url ? `[GitHub: ${escapeText(String(n.attrs.url).replace(/^https?:\/\/(www\.)?github\.com\//, ""))}](${dest(String(n.attrs.url))})` : "";
     case "video":

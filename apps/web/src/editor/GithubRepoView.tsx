@@ -1,11 +1,28 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
 import type { JSONContent } from "@tiptap/core";
-import { ChevronRight, ExternalLink, FileCode2, FileText, Folder, FolderGit2, FolderOpen, GitBranch, KeyRound, Lock, RefreshCw, Star } from "lucide-react";
+import {
+  Check,
+  ChevronRight,
+  CornerDownLeft,
+  ExternalLink,
+  FileCode2,
+  FileText,
+  Folder,
+  FolderGit2,
+  FolderOpen,
+  GitBranch,
+  KeyRound,
+  Link2,
+  Lock,
+  RefreshCw,
+  Star,
+} from "lucide-react";
 import { t } from "@nootion/shared";
 import { api, ApiError } from "../lib/api";
 import { RichText } from "../plugins/RichText";
 import { resolveLanguage } from "./codeLanguages";
+import { parseFileUrl } from "./githubAddress";
 
 interface Entry {
   path: string;
@@ -73,6 +90,112 @@ const primary = "rounded-md bg-blue-600 px-3 py-1.5 text-sm font-medium text-whi
 const ghost =
   "flex items-center gap-1 rounded-md px-2 py-1 text-xs text-neutral-500 hover:bg-neutral-100 hover:text-neutral-800 dark:hover:bg-neutral-800 dark:hover:text-neutral-200";
 
+/** A file of a repository as the page shows it: a document as part of the page, code highlighted, an image. */
+function FileBody({
+  file,
+  error,
+  path,
+  onGithub,
+  lines,
+}: {
+  file: File | null;
+  error: string | null;
+  path: string;
+  onGithub: string;
+  lines?: [number, number] | null;
+}) {
+  if (error) return <p className="text-sm text-red-600">{error}</p>;
+  if (!file) return <div className="h-40 animate-pulse rounded bg-neutral-100 dark:bg-neutral-900" />;
+  if (file.kind === "markdown") return <RichText content={file.content} />;
+  if (file.kind === "image") return <img src={file.url} alt={nameOf(path)} className="max-w-full rounded" />;
+  if (file.kind === "text") {
+    const text = lines
+      ? file.text
+          .split("\n")
+          .slice(lines[0] - 1, lines[1])
+          .join("\n")
+      : file.text;
+    return <RichText content={[{ type: "codeBlock", attrs: { language: languageOf(path) }, content: text ? [{ type: "text", text }] : [] }]} />;
+  }
+  return (
+    <p className="text-sm text-neutral-500">
+      {file.kind === "large" ? t("github.large", { size: size(file.size) }) : t("github.binary")}{" "}
+      <a href={onGithub} target="_blank" rel="noopener noreferrer nofollow" className="text-blue-600 underline">
+        {t("github.openOnGithub")}
+      </a>
+    </p>
+  );
+}
+
+/**
+ * One file of a repository in the page, anywhere: a document reads as part of the page, code (or the lines of it the
+ * address names) as a code block, under a quiet line telling where it comes from.
+ */
+export function GithubFileView({ node }: NodeViewProps) {
+  const url = (node.attrs.url as string | null) ?? "";
+  const f = parseFileUrl(url);
+  const [file, setFile] = useState<File | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [reload, setReload] = useState(0);
+  const [tokenOpen, setTokenOpen] = useState(false);
+  useEffect(() => {
+    if (!f) return;
+    let live = true;
+    setFile(null);
+    setError(null);
+    api<File>(`/github/file?${new URLSearchParams({ owner: f.owner, repo: f.repo, ref: f.ref, path: f.path })}`)
+      .then((r) => live && setFile(r))
+      .catch((e: unknown) => live && setError(e));
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [url, reload]);
+  if (!f) return <NodeViewWrapper className="my-2 text-sm text-red-600">{t("github.invalid")}</NodeViewWrapper>;
+  const message = error instanceof Error ? error.message : error ? String(error) : null;
+  const repoUrl = `https://github.com/${f.owner}/${f.repo}`;
+  return (
+    <NodeViewWrapper className="github-file my-3" contentEditable={false} data-github-file="">
+      <div className="group/gh mb-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-neutral-500">
+        {isDoc(f.path) ? <FileText size={13} /> : <FileCode2 size={13} />}
+        <a href={repoUrl} target="_blank" rel="noopener noreferrer nofollow" className="hover:underline">
+          {f.owner}/{f.repo}
+        </a>
+        <ChevronRight size={11} />
+        <a href={url} target="_blank" rel="noopener noreferrer nofollow" className="font-medium text-neutral-700 hover:underline dark:text-neutral-300">
+          {f.path}
+        </a>
+        {f.lines && <span>{t("github.lines", { from: f.lines[0], to: f.lines[1] })}</span>}
+        <span className="flex items-center gap-0.5">
+          <GitBranch size={11} /> {f.ref}
+        </span>
+        <span className="ml-auto flex items-center gap-0.5 opacity-0 transition-opacity group-hover/gh:opacity-100 focus-within:opacity-100">
+          <button type="button" onClick={() => setReload((n) => n + 1)} title={t("github.reload")} aria-label={t("github.reload")} className={ghost}>
+            <RefreshCw size={12} />
+          </button>
+          <button type="button" onClick={() => setTokenOpen((o) => !o)} className={ghost}>
+            <KeyRound size={12} /> {t("github.token")}
+          </button>
+        </span>
+      </div>
+      {(tokenOpen || needsToken(error)) && (
+        <div className="mb-2">
+          <TokenForm
+            url={repoUrl}
+            has={false}
+            note={needsToken(error) ? message : undefined}
+            onSaved={() => {
+              setTokenOpen(false);
+              setReload((n) => n + 1);
+            }}
+          />
+        </div>
+      )}
+      {!needsToken(error) && <FileBody file={file} error={message} path={f.path} onGithub={url} lines={f.lines} />}
+    </NodeViewWrapper>
+  );
+}
+
 /** Where a person gives their access token for a repository: saved on the server for them, used again for it. */
 function TokenForm({ url, has, note, onSaved }: { url: string; has: boolean; note?: ReactNode; onSaved: () => void }) {
   const [token, setToken] = useState("");
@@ -136,7 +259,8 @@ function TokenForm({ url, has, note, onSaved }: { url: string; has: boolean; not
  * that stays in view, the file chosen in the page's own flow (a document as a page, code highlighted, an image), its
  * README first. Which file is shown is each reader's own: it isn't written in the page.
  */
-export function GithubRepoView({ node, updateAttributes, deleteNode, editor, selected }: NodeViewProps) {
+export function GithubRepoView({ node, updateAttributes, deleteNode, editor, selected, getPos }: NodeViewProps) {
+  const [copied, setCopied] = useState(false);
   const url = (node.attrs.url as string | null) ?? "";
   const editable = editor.isEditable;
   const [value, setValue] = useState("");
@@ -223,7 +347,8 @@ export function GithubRepoView({ node, updateAttributes, deleteNode, editor, sel
     }
   }
 
-  const ring = selected ? "rounded-lg ring-2 ring-blue-400 ring-offset-4 dark:ring-offset-neutral-950" : "";
+  // Picked with its handle: a quiet line on its left, not a frame around the repository.
+  const ring = selected ? "shadow-[-3px_0_0_0] shadow-blue-400/60" : "";
   const message = error instanceof Error ? error.message : error ? String(error) : null;
 
   if (!url)
@@ -415,29 +540,45 @@ export function GithubRepoView({ node, updateAttributes, deleteNode, editor, sel
                       <span className={i === crumbs.length - 1 ? "font-medium text-neutral-700 dark:text-neutral-300" : ""}>{c}</span>
                     </span>
                   ))}
+                  <span className="ml-auto flex items-center gap-0.5">
+                    {editable && (
+                      <button
+                        type="button"
+                        className={ghost}
+                        title={t("github.insertHelp")}
+                        onClick={() => {
+                          // Under the repository: from there it can be dragged anywhere, or copied to another page.
+                          const at = getPos();
+                          if (typeof at === "number")
+                            editor
+                              .chain()
+                              .insertContentAt(at + node.nodeSize, { type: "githubFile", attrs: { url: onGithub } })
+                              .run();
+                        }}
+                      >
+                        <CornerDownLeft size={12} /> {t("github.insert")}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className={ghost}
+                      title={t("github.copyHelp")}
+                      onClick={() => {
+                        void navigator.clipboard.writeText(onGithub).then(() => {
+                          setCopied(true);
+                          setTimeout(() => setCopied(false), 1500);
+                        });
+                      }}
+                    >
+                      {copied ? <Check size={12} /> : <Link2 size={12} />} {copied ? t("github.copied") : t("github.copy")}
+                    </button>
+                  </span>
                 </div>
               )}
               {!path ? (
                 <p className="text-sm text-neutral-500">{t("github.pick")}</p>
-              ) : fileError ? (
-                <p className="text-sm text-red-600">{fileError}</p>
-              ) : !file ? (
-                <div className="h-40 animate-pulse rounded bg-neutral-100 dark:bg-neutral-900" />
-              ) : file.kind === "markdown" ? (
-                <RichText content={file.content} />
-              ) : file.kind === "text" ? (
-                <RichText
-                  content={[{ type: "codeBlock", attrs: { language: languageOf(path) }, content: file.text ? [{ type: "text", text: file.text }] : [] }]}
-                />
-              ) : file.kind === "image" ? (
-                <img src={file.url} alt={nameOf(path)} className="max-w-full rounded" />
               ) : (
-                <p className="text-sm text-neutral-500">
-                  {file.kind === "large" ? t("github.large", { size: size(file.size) }) : t("github.binary")}{" "}
-                  <a href={onGithub} target="_blank" rel="noopener noreferrer nofollow" className="text-blue-600 underline">
-                    {t("github.openOnGithub")}
-                  </a>
-                </p>
+                <FileBody file={file} error={fileError} path={path} onGithub={onGithub} />
               )}
             </article>
           </div>

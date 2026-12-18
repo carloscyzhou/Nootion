@@ -11,7 +11,7 @@ import { ButtonBlockView } from "./ButtonBlockView";
 import { DrawingBlockView } from "./DrawingBlockView";
 import { VideoBlockView } from "./VideoBlockView";
 import { HtmlEmbedView } from "./HtmlEmbedView";
-import { GithubRepoView } from "./GithubRepoView";
+import { GithubFileView, GithubRepoView } from "./GithubRepoView";
 import { FileBlockView } from "../pdf/PdfBlockView";
 import { TableOfContentsView } from "./TableOfContentsView";
 import { columnsTemplate, validWidth } from "./columnResize";
@@ -34,6 +34,7 @@ declare module "@tiptap/core" {
     video: { insertVideo: (src?: string) => ReturnType };
     htmlEmbed: { insertHtmlEmbed: (attrs?: { src: string; name?: string }) => ReturnType };
     githubRepo: { insertGithubRepo: (url?: string) => ReturnType };
+    githubFile: { insertGithubFile: (url: string) => ReturnType };
     callout: { setCallout: () => ReturnType };
     fileAttachment: { insertFile: (attrs: { url: string; name: string; size: number; mimeType: string }) => ReturnType };
     pageLink: { insertPageLink: (attrs: { pageId: string; title: string }) => ReturnType };
@@ -929,6 +930,38 @@ export const GithubRepo = Node.create({
         (url) =>
         ({ commands }) =>
           commands.insertContent([{ type: this.name, attrs: { url: url ?? null } }, { type: "paragraph" }]),
+    };
+  },
+});
+
+/** One file of a GitHub repository in a page (its code, a document as part of the page, an image), by its address. */
+export const GithubFile = Node.create({
+  name: "githubFile",
+  group: "block",
+  atom: true,
+  draggable: true,
+  selectable: true,
+  addAttributes() {
+    return {
+      url: { default: null, parseHTML: (el) => el.dataset.url || null, renderHTML: (attrs) => (attrs.url ? { "data-url": attrs.url } : {}) },
+    };
+  },
+  parseHTML() {
+    return [{ tag: "div[data-github-file]" }];
+  },
+  renderHTML({ HTMLAttributes, node }) {
+    const url = (node.attrs.url as string | null) ?? "";
+    return ["div", mergeAttributes(HTMLAttributes, { "data-github-file": "" }), ["a", { href: url, target: "_blank", rel: "noopener noreferrer nofollow" }, url]];
+  },
+  addNodeView() {
+    return ReactNodeViewRenderer(GithubFileView, { stopEvent: ({ event }) => !event.type.startsWith("drag") });
+  },
+  addCommands() {
+    return {
+      insertGithubFile:
+        (url) =>
+        ({ commands }) =>
+          commands.insertContent({ type: this.name, attrs: { url } }),
     };
   },
 });

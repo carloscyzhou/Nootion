@@ -25,6 +25,7 @@ import {
   Video,
   HtmlEmbed,
   GithubRepo,
+  GithubFile,
 } from "./nodes";
 import { pluginNodes } from "../plugins/nodes";
 import { BlockAttributes } from "./blockAttrs";
@@ -102,6 +103,7 @@ export function baseExtensions(opts: {
     Video.configure({ pageId: opts.publicToken ? null : (opts.pageId ?? null) }),
     HtmlEmbed.configure({ pageId: opts.publicToken ? null : (opts.pageId ?? null) }),
     GithubRepo,
+    GithubFile,
     SyncedBlock.configure({ pageId: opts.publicToken ? null : (opts.pageId ?? null), ancestors: opts.syncedAncestors ?? [] }),
     ...WIDGETS.map((w) => w.configure({ publicToken: opts.publicToken ?? null, pageId: opts.publicToken ? null : (opts.pageId ?? null) })),
     WidgetCommands,

@@ -758,7 +758,7 @@ body {
 .nootion-content img {
   @apply my-2 max-w-full rounded-md;
 }
-.nootion-content > .ProseMirror-selectednode:not(img, [data-node-view-wrapper], .node-syncedBlock, .node-image),
+.nootion-content > .ProseMirror-selectednode:not(img, [data-node-view-wrapper], .node-syncedBlock, .node-image, .node-githubRepo, .node-githubFile),
 .nootion-content li.ProseMirror-selectednode {
   /* The block whose menu is open (or picked with its handle), as in Notion. */
   background-color: rgb(35 131 226 / 0.14);
