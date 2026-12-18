@@ -44,6 +44,7 @@ interface Repo {
   truncated: boolean;
   entries: Entry[];
   ownToken: boolean;
+  personalToken: boolean;
   sharedToken: boolean;
 }
 type File =
@@ -521,7 +522,14 @@ export function GithubRepoView({ node, updateAttributes, deleteNode, editor, get
               <RefreshCw size={13} />
             </button>
             <button type="button" onClick={() => setTokenOpen((o) => !o)} className={ghost} aria-expanded={tokenOpen}>
-              <KeyRound size={13} /> {repo?.ownToken ? t("github.tokenSet") : repo?.sharedToken ? t("github.tokenShared") : t("github.token")}
+              <KeyRound size={13} />{" "}
+              {repo?.ownToken
+                ? t("github.tokenSet")
+                : repo?.personalToken
+                  ? t("github.tokenPersonal")
+                  : repo?.sharedToken
+                    ? t("github.tokenShared")
+                    : t("github.token")}
             </button>
             {editable && (
               <button type="button" onClick={() => updateAttributes({ url: null })} className={ghost}>

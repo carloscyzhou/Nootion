@@ -55,6 +55,12 @@ describe("GitHub tokens given to a page", () => {
       expect(gh.tokenFor("bob", "acme", "secret", "page-2").token).toBeNull();
       expect(gh.tokenFor("bob", "acme", "other", "page-1").token).toBeNull();
       expect(gh.ownToken("bob", "acme", "secret")).toBeNull();
+      // Bob's own token for all repositories comes before the page's.
+      gh.setAllToken("bob", "tok-b");
+      expect(gh.tokenFor("bob", "acme", "secret", "page-1")).toMatchObject({ token: "tok-b", shared: false });
+      expect(gh.tokensOf("bob")).toEqual({ all: true, repos: [] });
+      expect(gh.tokensOf("alice")).toEqual({ all: false, repos: ["acme/secret"] });
+      gh.setAllToken("bob", null);
       gh.setToken("alice", "acme", "secret", null);
       expect(gh.tokenFor("bob", "acme", "secret", "page-1").token).toBeNull();
     } finally {

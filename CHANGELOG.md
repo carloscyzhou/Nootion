@@ -17,6 +17,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   lets everyone who can read that page read the repository there (never write with it). The files and the file shown
   scroll apart. "Refresh" reads GitHub again (otherwise what was read is kept 10 minutes). "Edit" opens a text file in a
   window of its own and pushes it as a commit to its branch, with the person's own token.
+  Account → GitHub: a token for all repositories (a repository it can't open asks for its own there), and the
+  tokens given for one repository, to remove.
   Administration → GitHub: a proxy to reach GitHub (HTTP or SOCKS5, with a user name and a password), and a test.
 - AI assistant: what an answer did (page edited, pages made, changed or deleted) is kept with the conversation, and
   "Undo" works any time later, from any page (the last 40 changes); its links go to the page that was changed.
@@ -183,6 +185,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Fixed
 
+- AI assistant: an answer that changes nothing leaves the page alone (it no longer moved the cursor to an image and
+  brought up the keyboard), and says so plainly instead of as an error.
+- Images on phones: their bar shows under the image, wholly on the screen and clear of its corners; tapping an image
+  no longer brings up the keyboard.
 - Pages dragged out of the window from the sidebar open in a window of their own in the desktop app too: WebKit's own
   mouse moves during the drag cancelled it, and it may not tell a drop outside as "none".
 - AI assistant: pages referred to with "@" are sent whole up to 30,000 characters each (90,000 together), not cut at

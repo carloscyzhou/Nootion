@@ -191,10 +191,13 @@ export function ImageBlockView({ node, editor, updateAttributes, deleteNode, get
           ref={frame}
           className={`image-frame ${activeThread ? "image-frame-commented" : ""}`}
           style={frameStyle}
-          // The editor leaves taps aside: one picks the image, so that its handles and bar show.
+          // The editor leaves taps aside: one picks the image, so that its handles and bar show; no keyboard comes up
+          // (nothing is typed into an image), and one already up goes away.
+          onMouseDown={(e) => touch && e.preventDefault()}
           onClick={() => {
             const pos = getPos();
             if (touch && editable && !selected && typeof pos === "number") editor.commands.setNodeSelection(pos);
+            if (touch) requestAnimationFrame(() => (editor.view.dom as HTMLElement).blur());
           }}
         >
           {styles ? (

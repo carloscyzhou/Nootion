@@ -22,6 +22,7 @@ import {
   SwatchBook,
   Trash2,
   UserRound,
+  FolderGit2,
 } from "lucide-react";
 import {
   AVATAR_MAX_BYTES,
@@ -52,6 +53,7 @@ import { PasskeysPanel } from "../components/Passkeys";
 import { startTour } from "../lib/onboarding";
 import { FileImportSection } from "../components/FileImport";
 import { AgentActivityList, ApiTokens, McpConnect } from "../components/ApiTokens";
+import { GithubTokens } from "../components/GithubTokens";
 import { ConnectedServices, useConnectedServices } from "../components/ConnectedServices";
 import { ColorThemes } from "../components/ColorThemes";
 import { clearOfflineData } from "../lib/offline";
@@ -81,6 +83,7 @@ const SECTIONS: (NavSection & { memberOnly?: boolean })[] = [
   { id: "services", icon: Plug, label: () => t("account.nav.services"), memberOnly: true },
   { id: "mcp", icon: Bot, label: () => t("account.nav.mcp"), memberOnly: true },
   { id: "api", icon: KeyRound, label: () => t("account.nav.api"), memberOnly: true },
+  { id: "github", icon: FolderGit2, label: () => t("account.nav.github"), memberOnly: true },
   { id: "diagnostics", icon: Activity, label: () => t("account.nav.diagnostics") },
   { id: "delete", icon: Trash2, label: () => t("account.nav.delete") },
 ];
@@ -143,6 +146,9 @@ export function AccountPage() {
                   <ApiTokens />
                   <AgentActivityList />
                 </div>
+              </Section>
+              <Section title="GitHub" id="github">
+                <GithubTokens />
               </Section>
             </>
           )}

@@ -5,7 +5,7 @@ import { X } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { t } from "@nootion/shared";
 import { OPEN_PAGE_PANEL, pagePanels, type InsertTarget, type OpenPagePanel, type PagePanelContext, type PagePanelRequest } from "./registry";
-import { keepChange, showChanges } from "../editor/reviewChanges";
+import { diffBlocks, keepChange, showChanges } from "../editor/reviewChanges";
 import { blockEnd, blocksOf, inlineIfOne, insertIntoPage, replacePage, selectedText } from "../editor/selectionPanel";
 
 const WIDTH_KEY = "nootion-page-panel-width";
@@ -252,6 +252,14 @@ export function PagePanels({
     reviewEdit: (content) => {
       if (!canEdit) return [];
       const before = editor.getJSON().content ?? [];
+      // The same blocks (who edited them, and empty lines, aside): the page, its cursor and its focus are left as they are.
+      try {
+        const filled = (list: JSONContent[]) => list.filter((b) => !(b.type === "paragraph" && !b.content?.length));
+        const next = blocksOf(content).map((b) => editor.schema.nodeFromJSON(b).toJSON() as JSONContent);
+        if (!diffBlocks(filled(before), filled(next)).length) return [];
+      } catch {
+        // Not blocks of this page: put in as below.
+      }
       keepChange(editor);
       replacePage(editor, content);
       return showChanges(editor, before);

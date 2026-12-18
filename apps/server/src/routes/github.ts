@@ -58,10 +58,12 @@ export function parseProxy(url: string): URL | null {
 
 const safePath = (p: string) => p.length <= 1000 && !p.split("/").some((s) => !s || s === "." || s === "..");
 const repoKey = (owner: string, repo: string) => `${owner}/${repo}`.toLowerCase();
+/** The key of a person's token for every repository. */
+const ALL = "*";
 
 interface Stored {
   proxy?: { url: string; username?: string; password?: string | null } | null;
-  /** By user, by "owner/repo": tokens, encrypted. */
+  /** By user, by "owner/repo" (or "*": their token for every repository): tokens, encrypted. */
   tokens?: Record<string, Record<string, string>>;
   /** By page, by "owner/repo": whose token the page's readers use for it. */
   shared?: Record<string, Record<string, string>>;
@@ -195,10 +197,10 @@ export function createGithub(opts: { dataDir: string; appSecret: string }) {
     return JSON.parse(res.body.toString("utf8")) as T;
   }
 
-  /** A person's own token for a repository, else one of theirs for the same account. */
+  /** A person's own token for a repository, else one of theirs for the same account, else their token for all. */
   function ownToken(userId: string, owner: string, repo: string): string | null {
     const mine = read().tokens?.[userId] ?? {};
-    const saved = mine[repoKey(owner, repo)] ?? Object.entries(mine).find(([k]) => k.startsWith(`${owner.toLowerCase()}/`))?.[1];
+    const saved = mine[repoKey(owner, repo)] ?? Object.entries(mine).find(([k]) => k.startsWith(`${owner.toLowerCase()}/`))?.[1] ?? mine[ALL];
     return saved ? decryptSecret(key, saved) : null;
   }
 
@@ -232,6 +234,20 @@ export function createGithub(opts: { dataDir: string; appSecret: string }) {
     cached,
     settings,
     hasOwnToken: (userId: string, owner: string, repo: string) => !!read().tokens?.[userId]?.[repoKey(owner, repo)],
+    /** Which tokens a person has saved: for all repositories, and for which ones (never the tokens themselves). */
+    tokensOf(userId: string) {
+      const keys = Object.keys(read().tokens?.[userId] ?? {});
+      return { all: keys.includes(ALL), repos: keys.filter((k) => k !== ALL).sort() };
+    },
+    /** A person's token for every repository they read (null removes it). */
+    setAllToken(userId: string, token: string | null) {
+      const s = read();
+      const mine = { ...(s.tokens?.[userId] ?? {}) };
+      if (token) mine[ALL] = encryptSecret(key, token);
+      else delete mine[ALL];
+      write({ ...s, tokens: { ...(s.tokens ?? {}), [userId]: mine } });
+      for (const c of cache.keys()) if (c.startsWith(`${userId}:`)) cache.delete(c);
+    },
     /** Saved for the person; given to `page` too (its readers use it for this repository), or taken back from it. */
     setToken(userId: string, owner: string, repo: string, token: string | null, page?: string | null) {
       const s = read();
@@ -397,7 +413,9 @@ export const githubRoutes: FastifyPluginAsync = async (app) => {
       },
       !!req.query.fresh,
     );
-    return { ...data, ownToken: gh.hasOwnToken(user.id, owner, repo), sharedToken: shared };
+    const ownToken = gh.hasOwnToken(user.id, owner, repo);
+    // Read with another of theirs (for all repositories, or the same account's).
+    return { ...data, ownToken, personalToken: !ownToken && scope === `${user.id}:`, sharedToken: shared };
   });
 
   // One file: a document as blocks of a page, an image by its address, code (or other text) as text.
@@ -499,6 +517,19 @@ export const githubRoutes: FastifyPluginAsync = async (app) => {
     }
     gh.setToken(user.id, parsed.owner, parsed.repo, token, page);
     return { ok: true };
+  });
+
+  // A person's tokens (their names only), and their token for every repository (checked with GitHub first).
+  app.get("/tokens", async (req) => gh.tokensOf(requireUser(req).id));
+  app.put<{ Body: { token?: string | null } }>("/tokens/all", async (req) => {
+    const user = requireUser(req);
+    const token = typeof req.body?.token === "string" ? req.body.token.trim() : null;
+    if (token) {
+      if (token.length > 400 || /\s/.test(token)) throw new HttpError(400, "github_bad_token", "Not an access token.");
+      await gh.api("/user", token);
+    }
+    gh.setAllToken(user.id, token);
+    return gh.tokensOf(user.id);
   });
 
   // The administrator's proxy to reach GitHub.

@@ -964,6 +964,13 @@ body.nt-marquee-active .drag-handle {
   .nootion-content .image-handle::after {
     @apply w-2;
   }
+  /* Under the image, not over it: a small image left its buttons out of the screen and under its corners. */
+  .nootion-content .image-toolbar {
+    @apply top-[calc(100%+0.5rem)] right-auto left-0 z-30;
+  }
+  .nootion-content .image-block[data-align="right"] .image-toolbar {
+    @apply right-0 left-auto;
+  }
 }
 .nootion-content .image-comments {
   @apply absolute right-2 bottom-2 z-10 flex items-center gap-1 rounded-full bg-amber-300 px-2 py-1 text-xs font-medium text-neutral-900 shadow hover:bg-amber-400 dark:bg-amber-500;
