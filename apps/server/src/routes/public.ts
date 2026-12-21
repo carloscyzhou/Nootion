@@ -213,10 +213,10 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
     return { database: { ...data, properties: publicProperties(data.properties), people: {}, templates: [], defaultTemplateId: null } };
   });
 
-  app.get<{ Params: { token: string; id: string } }>("/:token/attachments/:id", async (req, reply) => {
+  app.get<{ Params: { token: string; id: string }; Querystring: { embed?: string } }>("/:token/attachments/:id", async (req, reply) => {
     const link = resolve(req, reply);
     const a = db.select().from(attachments).where(eq(attachments.id, req.params.id)).get();
     if (!a || !inScope(link, a.pageId)) throw notFound();
-    return sendAttachment(reply, app.config.dataDir, a, false, req.headers.range);
+    return sendAttachment(reply, app.config.dataDir, a, false, req.headers.range, req.query.embed !== undefined);
   });
 };

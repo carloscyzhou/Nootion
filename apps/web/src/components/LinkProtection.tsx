@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { CalendarClock, KeyRound } from "lucide-react";
 import { currentLocale, PUBLIC_LINK_PASSWORD_MIN, t, type PublicLinkProtectionInput } from "@nootion/shared";
-import { Button, ErrorText, Select } from "./ui";
+import { Button, ErrorText } from "./ui";
 
 const DAY = 86_400_000;
 
@@ -13,8 +13,11 @@ interface Protection {
 
 const formatEnd = (iso: string) => new Date(iso).toLocaleString(currentLocale(), { dateStyle: "long", timeStyle: "short" });
 
-/** The end of a day picked in a date field, in the visitor's own time zone. */
-const endOfDay = (date: string) => new Date(`${date}T23:59:59`).toISOString();
+/** A moment as a "datetime-local" field shows it, in the visitor's own time zone. */
+const localInput = (iso: string) => {
+  const d = new Date(iso);
+  return new Date(d.getTime() - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+};
 
 const inputClass =
   "min-w-0 flex-1 rounded-md border border-neutral-300 bg-white px-2 py-1.5 text-sm outline-none focus:border-neutral-500 dark:border-neutral-700 dark:bg-neutral-800";
@@ -45,7 +48,6 @@ export function LinkProtection({ value, onChange }: { value: Protection; onChang
   };
 
   const askPassword = value.hasPassword || editingPassword;
-  const choice = pickDate ? "date" : value.expiresAt ? "keep" : "never";
 
   return (
     <div className="space-y-2 text-sm text-neutral-600 dark:text-neutral-400" data-link-protection>
@@ -109,36 +111,61 @@ export function LinkProtection({ value, onChange }: { value: Protection; onChang
       <div className="flex flex-wrap items-center gap-2">
         <CalendarClock size={14} className="ml-0.5" />
         <span>{t("share.expiry")}</span>
-        <Select
-          value={choice}
-          disabled={busy}
-          aria-label={t("share.expiry")}
-          onChange={(e) => {
-            const v = e.target.value;
-            setPickDate(v === "date");
-            if (v === "never") void save({ expiresAt: null });
-            else if (v !== "date" && v !== "keep") void save({ expiresAt: new Date(Date.now() + Number(v) * DAY).toISOString() });
-          }}
-        >
-          <option value="never">{t("share.expiryNever")}</option>
-          {value.expiresAt && <option value="keep">{formatEnd(value.expiresAt)}</option>}
-          <option value="1">{t("share.after1Day")}</option>
-          <option value="7">{t("share.after7Days")}</option>
-          <option value="30">{t("share.after30Days")}</option>
-          <option value="date">{t("share.expiryOnDate")}</option>
-        </Select>
-        {pickDate && (
+        <div role="radiogroup" aria-label={t("share.expiry")} className="flex flex-wrap gap-1" data-expiry-choices>
+          {(
+            [
+              ["never", t("share.expiryNever")],
+              ["1", t("share.after1Day")],
+              ["7", t("share.after7Days")],
+              ["30", t("share.after30Days")],
+              ["date", t("share.expiryCustom")],
+            ] as const
+          ).map(([v, label]) => {
+            const on = v === "never" ? !value.expiresAt && !pickDate : v === "date" && (pickDate || !!value.expiresAt);
+            return (
+              <button
+                key={v}
+                type="button"
+                role="radio"
+                aria-checked={on}
+                disabled={busy}
+                onClick={() => {
+                  setPickDate(v === "date");
+                  if (v === "never") void save({ expiresAt: null });
+                  else if (v !== "date") void save({ expiresAt: new Date(Date.now() + Number(v) * DAY).toISOString() });
+                }}
+                className={`rounded-full border px-2.5 py-0.5 text-xs transition-colors ${
+                  on
+                    ? "border-blue-500 bg-blue-50 text-blue-700 dark:bg-blue-950 dark:text-blue-300"
+                    : "border-neutral-300 hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800"
+                }`}
+              >
+                {label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+      {(pickDate || value.expiresAt) && (
+        <div className="ml-6 flex flex-wrap items-center gap-2">
           <input
-            type="date"
-            className={`${inputClass} max-w-[11rem] flex-none`}
+            type="datetime-local"
+            className={`${inputClass} max-w-[14rem] flex-none dark:[color-scheme:dark]`}
             aria-label={t("share.expiryDate")}
-            min={new Date().toISOString().slice(0, 10)}
-            onChange={async (e) => {
-              if (e.target.value && (await save({ expiresAt: endOfDay(e.target.value) }))) setPickDate(false);
+            min={localInput(new Date().toISOString())}
+            defaultValue={value.expiresAt ? localInput(value.expiresAt) : ""}
+            key={value.expiresAt ?? "new"}
+            disabled={busy}
+            // Saved once left (or on Enter): each keystroke of a date is not yet the one meant.
+            onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), e.currentTarget.blur())}
+            onBlur={(e) => {
+              const at = e.target.value ? new Date(e.target.value) : null;
+              if (!at || at.getTime() <= Date.now() || at.toISOString() === value.expiresAt) return;
+              void save({ expiresAt: at.toISOString() }).then((ok) => ok && setPickDate(false));
             }}
           />
-        )}
-      </div>
+        </div>
+      )}
       {value.expiresAt && !pickDate && (
         <div
           className={`ml-6 flex flex-wrap items-center gap-2 text-xs ${value.expired ? "text-amber-700 dark:text-amber-400" : "text-neutral-500"}`}

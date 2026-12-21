@@ -5,8 +5,8 @@ import { t } from "@nootion/shared";
 import { pickFiles, uploadFile } from "./upload";
 
 /**
- * A file of this site (an attached .html) runs without its origin: its scripts can't reach Nootion, its cookies or its
- * API. A page of another site keeps its own origin (it is already apart from this one).
+ * A file of this site (an attached .html) runs without its origin (here and in the policy the server sends with it):
+ * its scripts can't reach Nootion, its cookies or its API. A page of another site keeps its own origin (it is already apart from this one).
  */
 const SANDBOX_FILE = "allow-scripts allow-forms allow-popups allow-modals allow-downloads";
 const SANDBOX_SITE = "allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads";
@@ -47,20 +47,9 @@ export function HtmlEmbedView({ node, updateAttributes, deleteNode, editor, exte
   const [error, setError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const own = !!src && isOwnFile(src);
-  // An attached file is read, then given to the frame as its content (served as a download, never as a page).
-  const [doc, setDoc] = useState<string | null>(null);
-  useEffect(() => {
-    if (!own) return;
-    let live = true;
-    setDoc(null);
-    fetch(src, { credentials: "same-origin" })
-      .then((r) => (r.ok ? r.text() : Promise.reject(new Error(`HTTP ${r.status}`))))
-      .then((text) => live && setDoc(text))
-      .catch((e: Error) => live && setError(t("html.failed", { error: e.message })));
-    return () => {
-      live = false;
-    };
-  }, [src, own]);
+  // An attached file is served for the frame with its own sandbox policy, so its scripts run (a srcdoc frame would take
+  // on Nootion's policy, which blocks them).
+  const frameSrc = own ? `${src}${src.includes("?") ? "&" : "?"}embed` : src;
 
   function submit(e: FormEvent) {
     e.preventDefault();
@@ -127,12 +116,10 @@ export function HtmlEmbedView({ node, updateAttributes, deleteNode, editor, exte
           </div>
           {error ? (
             <p className="p-3 text-sm text-red-600">{error}</p>
-          ) : own && doc === null ? (
-            <div style={{ height }} className="animate-pulse bg-neutral-100 dark:bg-neutral-900" />
           ) : (
             <iframe
               title={label}
-              {...(own ? { srcDoc: doc ?? "" } : { src })}
+              src={frameSrc}
               sandbox={own ? SANDBOX_FILE : SANDBOX_SITE}
               referrerPolicy="strict-origin-when-cross-origin"
               loading="lazy"

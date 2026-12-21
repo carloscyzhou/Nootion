@@ -111,12 +111,15 @@ export function Modal({
   onClose,
   children,
   wide,
+  contained,
   closeRef,
 }: {
   title: string;
   onClose: () => void;
   children: ReactNode;
   wide?: boolean;
+  /** Keeps the dialog within the window: its content scrolls inside it, under a fixed title. */
+  contained?: boolean;
   /** Filled with the animated close, to close from outside (after a submit). */
   closeRef?: React.MutableRefObject<(() => void) | null>;
 }) {
@@ -143,10 +146,12 @@ export function Modal({
         ref={dialog}
         role="dialog"
         aria-label={title}
-        className={`nt-dialog w-full ${wide ? "max-w-xl" : "max-w-md"} rounded-xl border border-neutral-200 bg-white p-5 shadow-xl dark:border-neutral-800 dark:bg-neutral-900`}
+        className={`nt-dialog w-full ${wide ? "max-w-xl" : "max-w-md"} rounded-xl border border-neutral-200 bg-white p-5 shadow-xl dark:border-neutral-800 dark:bg-neutral-900 ${contained ? "flex max-h-[calc(90vh-1rem)] flex-col" : ""}`}
       >
-        <h2 className="mb-4 text-lg font-semibold">{title}</h2>
-        <ModalCloseContext.Provider value={close}>{children}</ModalCloseContext.Provider>
+        <h2 className="mb-4 shrink-0 text-lg font-semibold">{title}</h2>
+        <ModalCloseContext.Provider value={close}>
+          {contained ? <div className="-mx-5 min-h-0 flex-1 overflow-y-auto overscroll-contain px-5">{children}</div> : children}
+        </ModalCloseContext.Provider>
       </div>
     </div>
   );

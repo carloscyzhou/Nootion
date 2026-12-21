@@ -29,11 +29,19 @@ const INLINE_TYPES = new Set([
  * any point without being downloaded whole first. With a bucket that allows it (FILES_S3_REDIRECT), the browser is
  * sent to a link signed for a few minutes instead: access has been checked by then.
  */
-export async function sendAttachment(reply: FastifyReply, dataDir: string, a: AttachmentRow, forceDownload = false, range?: string) {
+const isHtml = (a: AttachmentRow) => a.mimeType === "text/html" || /\.html?$/i.test(a.filename);
+/** Scripts, styles and libraries from anywhere, inside a sandbox that has no origin: it can't reach Nootion. */
+export const EMBED_POLICY =
+  "sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads; " +
+  "default-src * data: blob: 'unsafe-inline' 'unsafe-eval'; frame-ancestors 'self'";
+
+export async function sendAttachment(reply: FastifyReply, dataDir: string, a: AttachmentRow, forceDownload = false, range?: string, embed = false) {
   const store = fileStore(dataDir);
-  const inline = !forceDownload && INLINE_TYPES.has(a.mimeType);
-  const contentType = inline ? a.mimeType : "application/octet-stream";
-  const signed = store.signedUrl(a.id, { filename: a.filename, contentType, inline });
+  // An HTML page shown in an HTML block runs its scripts, sandboxed without any origin (no cookies, no API).
+  const page = embed && !forceDownload && isHtml(a);
+  const inline = page || (!forceDownload && INLINE_TYPES.has(a.mimeType));
+  const contentType = page ? "text/html; charset=utf-8" : inline ? a.mimeType : "application/octet-stream";
+  const signed = page ? null : store.signedUrl(a.id, { filename: a.filename, contentType, inline });
   if (signed) return reply.header("cache-control", "private, no-store").redirect(signed, 302);
   let part: ReturnType<typeof byteRange> = null;
   let size: number | null = null;
@@ -53,7 +61,7 @@ export async function sendAttachment(reply: FastifyReply, dataDir: string, a: At
     .header("accept-ranges", "bytes")
     .header("content-disposition", `${inline ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(a.filename)}`)
     .header("x-content-type-options", "nosniff")
-    .header("content-security-policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
+    .header("content-security-policy", page ? EMBED_POLICY : "default-src 'none'; style-src 'unsafe-inline'; sandbox")
     .header("cache-control", "private, max-age=3600");
   return reply.send(opened.stream);
 }

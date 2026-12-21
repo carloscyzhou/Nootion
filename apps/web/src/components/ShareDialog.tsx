@@ -106,7 +106,7 @@ export function ShareDialog({ page, onClose }: { page: PageDetail; onClose: () =
   const groupShares = sharing.data?.groupShares ?? [];
 
   return (
-    <Modal title={t("share.title")} onClose={onClose} wide>
+    <Modal title={t("share.title")} onClose={onClose} wide contained>
       <section className="space-y-3">
         <form
           className="flex gap-2"

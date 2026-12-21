@@ -185,6 +185,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Fixed
 
+- HTML blocks: an attached HTML page runs its scripts (canvas animations, charts, libraries from a CDN), still sandboxed
+  without access to Nootion. It used to take on the interface's content policy, which blocked every script.
+- Sharing: the link's end is picked with quick choices and a date and time field; a tall dialog (mini site settings)
+  scrolls inside itself.
+- API tokens: spaces are picked in a searchable list; "New token" sits at the top of the section.
 - AI assistant: changes waiting to be kept or undone show again on coming back to the page (they were lost on
   leaving it). Its links to places of the page find them even written with Markdown marks or slightly differently,
   and say so when the page doesn't hold the text, instead of doing nothing.

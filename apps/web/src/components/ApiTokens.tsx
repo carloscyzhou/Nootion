@@ -1,6 +1,6 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, Copy, KeyRound, Pencil, Trash2 } from "lucide-react";
+import { Check, ChevronDown, Copy, KeyRound, Pencil, Plus, Search, Trash2, X } from "lucide-react";
 import { Link } from "react-router-dom";
 import { intlLocale, t, type AgentActivity, type ApiToken } from "@nootion/shared";
 import { api } from "../lib/api";
@@ -33,13 +33,30 @@ export function ApiTokens() {
 
   return (
     <div className="space-y-4" data-api-tokens>
-      <p className="text-sm text-neutral-600 dark:text-neutral-400">
-        {t("tokens.intro")}{" "}
-        <a href={DOCS_URL} target="_blank" rel="noopener noreferrer" className="text-blue-600 underline dark:text-blue-400">
-          {t("tokens.docs")}
-        </a>
-      </p>
+      <div className="flex items-start gap-3">
+        <p className="min-w-0 flex-1 text-sm text-neutral-600 dark:text-neutral-400">
+          {t("tokens.intro")}{" "}
+          <a href={DOCS_URL} target="_blank" rel="noopener noreferrer" className="text-blue-600 underline dark:text-blue-400">
+            {t("tokens.docs")}
+          </a>
+        </p>
+        {!creating && (
+          <Button onClick={() => setCreating(true)} className="shrink-0" data-token-new>
+            <Plus size={14} /> {t("tokens.new")}
+          </Button>
+        )}
+      </div>
       {created && <NewToken token={created} onDone={() => setCreated(null)} />}
+      {creating && (
+        <TokenForm
+          onCancel={() => setCreating(false)}
+          onCreated={(token) => {
+            setCreating(false);
+            setCreated(token);
+            void qc.invalidateQueries({ queryKey: ["api-tokens"] });
+          }}
+        />
+      )}
       {tokens.data && tokens.data.length > 0 && (
         <ul className="divide-y divide-neutral-200 rounded-lg border border-neutral-200 dark:divide-neutral-800 dark:border-neutral-800">
           {tokens.data.map((tk) => {
@@ -88,20 +105,6 @@ export function ApiTokens() {
         </ul>
       )}
       {tokens.isSuccess && !tokens.data.length && !creating && <p className="text-sm text-neutral-500">{t("tokens.empty")}</p>}
-      {creating ? (
-        <TokenForm
-          onCancel={() => setCreating(false)}
-          onCreated={(token) => {
-            setCreating(false);
-            setCreated(token);
-            void qc.invalidateQueries({ queryKey: ["api-tokens"] });
-          }}
-        />
-      ) : (
-        <Button variant="ghost" onClick={() => setCreating(true)} className="border border-neutral-200 dark:border-neutral-700">
-          <KeyRound size={14} /> {t("tokens.new")}
-        </Button>
-      )}
     </div>
   );
 }
@@ -142,20 +145,10 @@ function TokenForm({ token, onCancel, onCreated }: { token?: ApiToken; onCancel:
         required
         maxLength={100}
       />
-      <fieldset>
-        <legend className="mb-1 text-sm font-medium">{t("tokens.spaces")}</legend>
-        {(workspaces.data ?? []).map((w) => (
-          <label key={w.id} className="flex items-center gap-2 py-0.5 text-sm">
-            <input
-              type="checkbox"
-              className="h-4 w-4 accent-blue-600"
-              checked={spaces.includes(w.id)}
-              onChange={(e) => setSpaces((s) => (e.target.checked ? [...s, w.id] : s.filter((x) => x !== w.id)))}
-            />
-            {workspaceName(w)}
-          </label>
-        ))}
-      </fieldset>
+      <div>
+        <span className="mb-1 block text-sm font-medium">{t("tokens.spaces")}</span>
+        <SpacePicker spaces={(workspaces.data ?? []).map((w) => ({ id: w.id, name: workspaceName(w) }))} value={spaces} onChange={setSpaces} />
+      </div>
       <fieldset>
         <legend className="mb-1 text-sm font-medium">{t("tokens.access")}</legend>
         {[true, false].map((ro) => (
@@ -192,6 +185,98 @@ function TokenForm({ token, onCancel, onCreated }: { token?: ApiToken; onCancel:
         </Button>
       </div>
     </form>
+  );
+}
+
+/** Spaces to pick several of: the chosen ones as chips, the rest in a list to search, as the other pickers. */
+function SpacePicker({ spaces, value, onChange }: { spaces: { id: string; name: string }[]; value: string[]; onChange: (ids: string[]) => void }) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: MouseEvent) => !box.current?.contains(e.target as Node) && setOpen(false);
+    document.addEventListener("mousedown", away);
+    return () => document.removeEventListener("mousedown", away);
+  }, [open]);
+  const q = query.trim().toLowerCase();
+  const shown = spaces.filter((w) => !q || w.name.toLowerCase().includes(q));
+  const toggle = (id: string) => onChange(value.includes(id) ? value.filter((x) => x !== id) : [...value, id]);
+  const all = spaces.length > 0 && spaces.every((w) => value.includes(w.id));
+
+  return (
+    <div ref={box} className="relative" data-space-picker onKeyDown={(e) => e.key === "Escape" && open && (e.stopPropagation(), setOpen(false))}>
+      <button
+        type="button"
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        onClick={() => setOpen((o) => !o)}
+        className={`flex min-h-9 w-full flex-wrap items-center gap-1 rounded-md border bg-white px-2 py-1 text-left text-sm dark:bg-neutral-900 ${
+          open ? "border-blue-500" : "border-neutral-300 dark:border-neutral-700"
+        }`}
+      >
+        {value.length === 0 && <span className="text-neutral-400">{t("tokens.searchSpaces")}</span>}
+        {spaces
+          .filter((w) => value.includes(w.id))
+          .map((w) => (
+            <span key={w.id} className="flex items-center gap-1 rounded bg-neutral-100 px-1.5 py-0.5 text-xs dark:bg-neutral-800">
+              {w.name}
+              <span
+                role="button"
+                tabIndex={-1}
+                aria-label={t("common.remove")}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  toggle(w.id);
+                }}
+                className="text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200"
+              >
+                <X size={11} />
+              </span>
+            </span>
+          ))}
+        <ChevronDown size={14} className="ml-auto shrink-0 text-neutral-400" />
+      </button>
+      {open && (
+        <div className="absolute z-20 mt-1 w-full overflow-hidden rounded-md border border-neutral-200 bg-white shadow-lg dark:border-neutral-700 dark:bg-neutral-900">
+          <div className="flex items-center gap-2 border-b border-neutral-200 px-2 dark:border-neutral-700">
+            <Search size={14} className="text-neutral-400" />
+            <input
+              autoFocus
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key !== "Enter") return;
+                e.preventDefault();
+                if (shown.length === 1) toggle(shown[0]!.id);
+              }}
+              placeholder={t("tokens.searchSpaces")}
+              aria-label={t("tokens.searchSpaces")}
+              className="min-w-0 flex-1 bg-transparent py-2 text-sm outline-none"
+            />
+          </div>
+          <ul role="listbox" aria-multiselectable className="max-h-60 overflow-y-auto py-1 text-sm">
+            {!q && spaces.length > 1 && (
+              <li>
+                <label className="flex cursor-pointer items-center gap-2 px-3 py-1.5 font-medium hover:bg-neutral-100 dark:hover:bg-neutral-800">
+                  <input type="checkbox" className="h-4 w-4 accent-blue-600" checked={all} onChange={() => onChange(all ? [] : spaces.map((w) => w.id))} />
+                  {t("tokens.allSpaces")}
+                </label>
+              </li>
+            )}
+            {shown.map((w) => (
+              <li key={w.id} role="option" aria-selected={value.includes(w.id)}>
+                <label className="flex cursor-pointer items-center gap-2 px-3 py-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800">
+                  <input type="checkbox" className="h-4 w-4 accent-blue-600" checked={value.includes(w.id)} onChange={() => toggle(w.id)} />
+                  <span className="truncate">{w.name}</span>
+                </label>
+              </li>
+            ))}
+            {!shown.length && <li className="px-3 py-1.5 text-neutral-500">{t("tokens.noSpaceFound")}</li>}
+          </ul>
+        </div>
+      )}
+    </div>
   );
 }
 

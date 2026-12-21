@@ -37,11 +37,11 @@ export const attachmentRoutes: FastifyPluginAsync = async (app) => {
     return { attachment: { id: row.id, filename: row.filename, mimeType: row.mimeType, size: row.size, url: `/api/attachments/${row.id}` } };
   });
 
-  app.get<{ Params: { id: string }; Querystring: { download?: string } }>("/attachments/:id", async (req, reply) => {
+  app.get<{ Params: { id: string }; Querystring: { download?: string; embed?: string } }>("/attachments/:id", async (req, reply) => {
     const user = requireUser(req);
     const a = db.select().from(attachments).where(eq(attachments.id, req.params.id)).get();
     if (!a) throw notFound();
     requirePageRole(db, user.id, a.pageId, "viewer");
-    return sendAttachment(reply, dataDir, a, req.query.download !== undefined, req.headers.range);
+    return sendAttachment(reply, dataDir, a, req.query.download !== undefined, req.headers.range, req.query.embed !== undefined);
   });
 };
