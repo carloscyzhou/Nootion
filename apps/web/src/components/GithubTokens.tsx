@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { FolderGit2, KeyRound } from "lucide-react";
 import { t } from "@nootion/shared";
 import { api } from "../lib/api";
@@ -8,9 +8,37 @@ import { Button } from "./ui";
 import { githubError } from "../editor/githubErrors";
 import { GithubRepos, githubReposKey } from "./GithubRepos";
 
+interface TokenCheck {
+  repo: string | null;
+  login: string | null;
+  repos: number;
+  private: number;
+  problem: "unreadable" | "refused" | "scope" | "no_private" | "no_contents" | null;
+}
 interface Tokens {
   all: boolean;
   repos: string[];
+}
+
+/** What each saved token opens, as GitHub says it now, and what to change when private repositories stay closed. */
+function TokenChecks() {
+  const checks = useQuery({
+    queryKey: [...githubReposKey, "check"],
+    queryFn: async () => (await api<{ checks: TokenCheck[] }>("/github/tokens/check")).checks,
+    retry: false,
+  });
+  if (checks.error) return <p className="text-red-600">{githubError(checks.error)}</p>;
+  return (
+    <ul className="space-y-1" data-github-checks>
+      {checks.data?.map((c) => (
+        <li key={c.repo ?? "*"} className={c.problem ? "text-amber-700 dark:text-amber-400" : "text-green-700 dark:text-green-400"}>
+          <span className="font-medium">{c.repo ?? t("githubTokens.all")}</span>
+          {c.login && ` · ${t("githubTokens.check.seen", { login: c.login, repos: c.repos, private: c.private })}`}
+          {c.problem && ` · ${t(`githubTokens.check.${c.problem}`)}`}
+        </li>
+      ))}
+    </ul>
+  );
 }
 
 /**
@@ -100,6 +128,7 @@ export function GithubTokens() {
           </ul>
         </div>
       )}
+      <TokenChecks />
       <GithubRepos />
       {error && <p className="text-red-600">{error}</p>}
     </div>

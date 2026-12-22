@@ -78,6 +78,21 @@ export interface ReachableRepo {
   canPush: boolean;
 }
 
+/** What one of a person's saved tokens opens, and why it opens no private repository. */
+export interface TokenCheck {
+  /** "owner/repo", or null: the token for all repositories. */
+  repo: string | null;
+  login: string | null;
+  repos: number;
+  private: number;
+  /**
+   * unreadable: can't be decrypted any more (APP_SECRET changed); refused: GitHub doesn't take it; scope: a classic
+   * token without "repo"; no_private: a fine-grained one that includes no private repository; no_contents: it sees
+   * them, not their files.
+   */
+  problem: "unreadable" | "refused" | "scope" | "no_private" | "no_contents" | null;
+}
+
 export function createGithub(opts: { dataDir: string; appSecret: string }) {
   const file = path.join(opts.dataDir, "github.json");
   const key = secretKey(opts.appSecret, "nootion-github");
@@ -133,7 +148,7 @@ export function createGithub(opts: { dataDir: string; appSecret: string }) {
     accept = "application/vnd.github+json",
     hops = 0,
     send?: { method: string; json: unknown },
-  ): Promise<{ status: number; body: Buffer; large: boolean; limited: boolean }> {
+  ): Promise<{ status: number; body: Buffer; large: boolean; limited: boolean; scopes: string | null }> {
     return new Promise((resolve, reject) => {
       const payload = send ? Buffer.from(JSON.stringify(send.json)) : null;
       const req = https.request(
@@ -166,7 +181,14 @@ export function createGithub(opts: { dataDir: string; appSecret: string }) {
             if (settled) return;
             settled = true;
             // A 403 is GitHub's limit of requests only when it says none is left; otherwise the token may not read this.
-            resolve({ status, body: Buffer.concat(parts), large, limited: status === 429 || res.headers["x-ratelimit-remaining"] === "0" });
+            const scopes = res.headers["x-oauth-scopes"];
+            resolve({
+              status,
+              body: Buffer.concat(parts),
+              large,
+              limited: status === 429 || res.headers["x-ratelimit-remaining"] === "0",
+              scopes: typeof scopes === "string" ? scopes : null,
+            });
           };
           res.on("data", (c: Buffer) => {
             size += c.length;
@@ -276,38 +298,40 @@ export function createGithub(opts: { dataDir: string; appSecret: string }) {
       : get(`${RAW}/${f.owner}/${f.repo}/${f.ref}/${p}`, null, max, "*/*");
   };
 
+  /** The repositories a token reaches, last changed first. */
+  async function listRepos(token: string): Promise<ReachableRepo[]> {
+    type Item = {
+      full_name: string;
+      description: string | null;
+      private: boolean;
+      html_url: string;
+      default_branch: string;
+      pushed_at: string | null;
+      permissions?: { push?: boolean };
+    };
+    const found: ReachableRepo[] = [];
+    for (let page = 1; page <= MAX_REPO_PAGES; page++) {
+      const items = await api<Item[]>(`/user/repos?per_page=100&sort=pushed&page=${page}`, token);
+      for (const i of items)
+        found.push({
+          name: i.full_name,
+          description: i.description,
+          private: i.private,
+          url: i.html_url,
+          branch: i.default_branch,
+          pushedAt: i.pushed_at,
+          canPush: !!i.permissions?.push,
+        });
+      if (items.length < 100) break;
+    }
+    return found;
+  }
+
   /** The repositories a person's own tokens reach, private ones included, last changed first (never the server's token's). */
   async function reposOf(userId: string, fresh = false): Promise<{ token: boolean; repos: ReachableRepo[] }> {
     const mine = read().tokens?.[userId] ?? {};
     const tokens = [...new Set([ALL, ...Object.keys(mine)].map((k) => (mine[k] ? decryptSecret(key, mine[k]) : null)).filter((t): t is string => !!t))];
     if (!tokens.length) return { token: false, repos: [] };
-    const list = async (token: string) => {
-      type Item = {
-        full_name: string;
-        description: string | null;
-        private: boolean;
-        html_url: string;
-        default_branch: string;
-        pushed_at: string | null;
-        permissions?: { push?: boolean };
-      };
-      const found: ReachableRepo[] = [];
-      for (let page = 1; page <= MAX_REPO_PAGES; page++) {
-        const items = await api<Item[]>(`/user/repos?per_page=100&sort=pushed&page=${page}`, token);
-        for (const i of items)
-          found.push({
-            name: i.full_name,
-            description: i.description,
-            private: i.private,
-            url: i.html_url,
-            branch: i.default_branch,
-            pushedAt: i.pushed_at,
-            canPush: !!i.permissions?.push,
-          });
-        if (items.length < 100) break;
-      }
-      return found;
-    };
     const repos = await cached(
       `${userId}:repos`,
       async () => {
@@ -316,7 +340,7 @@ export function createGithub(opts: { dataDir: string; appSecret: string }) {
         let read = 0;
         for (const token of tokens) {
           try {
-            for (const repo of await list(token)) if (!all.has(repo.name)) all.set(repo.name, repo);
+            for (const repo of await listRepos(token)) if (!all.has(repo.name)) all.set(repo.name, repo);
             read++;
           } catch (e) {
             // An old token doesn't hide what the others reach.
@@ -330,6 +354,31 @@ export function createGithub(opts: { dataDir: string; appSecret: string }) {
       fresh,
     );
     return { token: true, repos };
+  }
+
+  /** Tries each of a person's saved tokens with GitHub (never answering the tokens themselves). */
+  async function checkTokens(userId: string): Promise<TokenCheck[]> {
+    const mine = read().tokens?.[userId] ?? {};
+    return Promise.all(
+      Object.keys(mine).map(async (k): Promise<TokenCheck> => {
+        const out: TokenCheck = { repo: k === ALL ? null : k, login: null, repos: 0, private: 0, problem: null };
+        const token = decryptSecret(key, mine[k]!);
+        if (!token) return { ...out, problem: "unreadable" };
+        const me = await get(`${API}/user`, token, 1024 * 1024);
+        if (me.status === 401) return { ...out, problem: "refused" };
+        check(me);
+        out.login = (JSON.parse(me.body.toString("utf8")) as { login: string }).login;
+        const repos = await listRepos(token);
+        out.repos = repos.length;
+        const closed = repos.filter((r) => r.private);
+        out.private = closed.length;
+        // Classic tokens name their scopes; fine-grained ones don't.
+        if (me.scopes !== null && !me.scopes.split(/,\s*/).includes("repo")) return { ...out, problem: "scope" };
+        if (!closed.length) return { ...out, problem: "no_private" };
+        const files = await get(`${API}/repos/${closed[0]!.name}/contents/`, token, 1024 * 1024);
+        return files.status === 403 && !files.limited ? { ...out, problem: "no_contents" } : out;
+      }),
+    );
   }
 
   function settings(): GithubSettings {
@@ -348,6 +397,7 @@ export function createGithub(opts: { dataDir: string; appSecret: string }) {
     withTokens,
     readFile,
     reposOf,
+    checkTokens,
     /** What was read of a repository is read again (after a change pushed to it). */
     forget(owner: string, repo: string) {
       for (const k of cache.keys()) if (k.includes(`:${repoKey(owner, repo)}:`)) cache.delete(k);
@@ -692,6 +742,8 @@ export const githubRoutes: FastifyPluginAsync = async (app) => {
 
   // A person's tokens (their names only), and their token for every repository (checked with GitHub first).
   app.get("/tokens", async (req) => gh.tokensOf(requireUser(req).id));
+  // What each of them opens, asked to GitHub now.
+  app.get("/tokens/check", async (req) => ({ checks: await gh.checkTokens(requireUser(req).id) }));
   app.put<{ Body: { token?: string | null } }>("/tokens/all", async (req) => {
     const user = requireUser(req);
     const token = typeof req.body?.token === "string" ? req.body.token.trim() : null;

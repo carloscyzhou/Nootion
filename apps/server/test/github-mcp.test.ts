@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { Client as McpClient } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { createGithub } from "../src/routes/github.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 
 /** GitHub, played by the test: an account with a private repository, an empty one and a public one. */
@@ -11,6 +12,9 @@ const SHA = "a".repeat(40);
 let asked: { method: string; url: string; auth: string | null }[];
 let pushed: Record<string, unknown> | null;
 let anonymousLimited: boolean;
+let scopes: string | undefined;
+let seesPrivate: boolean;
+let seesFiles: boolean;
 
 function github(
   method: string,
@@ -35,11 +39,12 @@ function github(
     pushed_at: priv ? "2026-12-02" : "2026-12-01",
     permissions: { push: true },
   });
-  if (at === "/user") return [200, { login: "me" }];
-  if (at === "/user/repos") return [200, [repo("open", false), repo("secret", true), repo("empty", true)]];
+  if (at === "/user") return [200, { login: "me" }, scopes === undefined ? {} : { "x-oauth-scopes": scopes }];
+  if (at === "/user/repos") return [200, [repo("open", false), ...(seesPrivate ? [repo("secret", true), repo("empty", true)] : [])]];
   const m = /^\/repos\/me\/(open|secret|empty)(\/.*)?$/.exec(at);
   if (!m || (m[1] !== "open" && !known)) return [404, {}];
   if (!m[2]) return [200, repo(m[1]!, m[1] !== "open")];
+  if (m[2] === "/contents/") return seesFiles ? [200, []] : [403, {}];
   if (m[2].startsWith("/git/trees/")) {
     if (m[1] === "empty") return [409, { message: "Git Repository is empty." }];
     return [200, { truncated: false, tree: ["README.md", "src", "src/a b.ts"].map((p) => ({ path: p, type: p === "src" ? "tree" : "blob" })) }];
@@ -71,6 +76,8 @@ beforeEach(async () => {
   asked = [];
   pushed = null;
   anonymousLimited = false;
+  scopes = undefined;
+  seesPrivate = seesFiles = true;
   serverToken = process.env.GITHUB_TOKEN;
   delete process.env.GITHUB_TOKEN;
   vi.spyOn(https, "request").mockImplementation(((address: string, options: https.RequestOptions, onAnswer: (res: unknown) => void) => {
@@ -131,6 +138,24 @@ describe("Private GitHub repositories", () => {
     const bob = await inviteUser(app, boris, { name: "Bob", email: "bob@example.com", password: "motdepasse-bob" });
     expect((await bob.get("/api/github/file?owner=me&repo=open&ref=main&path=README.md")).json().kind).toBe("markdown");
     expect((await bob.get("/api/github/repo?url=me/secret")).json().error).toBe("github_not_found");
+  });
+
+  it("says what each saved token opens, and why private repositories stay closed", async () => {
+    await saveToken("good");
+    const check = async () => (await boris.get("/api/github/tokens/check")).json().checks;
+    expect(await check()).toEqual([{ repo: null, login: "me", repos: 3, private: 2, problem: null }]);
+    seesFiles = false;
+    expect(await check()).toMatchObject([{ problem: "no_contents" }]);
+    seesPrivate = false;
+    expect(await check()).toMatchObject([{ private: 0, problem: "no_private" }]);
+    scopes = "gist, public_repo";
+    expect(await check()).toMatchObject([{ problem: "scope" }]);
+    // Saved with another APP_SECRET.
+    const other = createGithub({ dataDir: app.config.dataDir, appSecret: "another-secret-0123456789" });
+    other.setAllToken(await boris.id(), "good");
+    expect(await createGithub({ dataDir: app.config.dataDir, appSecret: "test-secret-0123456789" }).checkTokens(await boris.id())).toMatchObject([
+      { problem: "unreadable" },
+    ]);
   });
 
   it("opens an empty repository", async () => {

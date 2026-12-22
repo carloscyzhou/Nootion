@@ -13,6 +13,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   changed, and reads them again.
 - GitHub: with an access token saved, "My repositories" lists the ones it opens, private ones included, to choose from
   when adding a repository, and in Account → GitHub.
+- GitHub: Account → GitHub tries each saved token and says what it opens (account, repositories, private ones), and
+  what to change when private repositories stay closed: a scope or permission missing, a token expired, or unreadable
+  since the server's APP_SECRET changed.
 - GitHub: private files are read through GitHub's API instead of raw.githubusercontent.com; a new repository without
   files opens instead of failing; a token that doesn't include the repository is said so, and GitHub's limit for
   requests without a token no longer hides it; someone who may only read a page can save their own token there.
