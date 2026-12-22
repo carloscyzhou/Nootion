@@ -7,6 +7,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Added
 
+- AI assistant: anchors a model adds after titles ("{id=…}") no longer show in the page.
 - AI assistant: its question shows each answer apart even when the model doesn't close them; a toggle is made however
   its tags are laid out (`<details><summary><strong>…` on one line showed as text), with images, files and columns kept
   when moved into it; what a toggle holds is no longer hidden from the model by one block; empty lines stay where they

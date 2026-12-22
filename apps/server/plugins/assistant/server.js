@@ -193,7 +193,7 @@ const EDIT_RULES =
   "toggle is moved between its tags, ⟦block n⟧ lines included, and </details> comes after the last of it), " +
   "tables, dividers (---), to-dos, columns (<columns>, then two or three <column> … </column>, then </columns>, each " +
   'tag on its own line), and a block\'s color: " {color=NAME}" at the end of its first line, NAME being gray, brown, ' +
-  "orange, yellow, green, blue, purple, pink or red, or one of them followed by -bg for a background. These tags are " +
+  "orange, yellow, green, blue, purple, pink or red, or one of them followed by -bg for a background. Nothing else goes in braces: no {id=…}, {#…} or {.…}, a page has no anchors. These tags are " +
   "allowed in the page, unlike other HTML. Keep the page's language and all that they didn't ask to change. Saying " +
   "that you changed the page doesn't change it: each time they ask for a change, even late in the conversation, write " +
   "the whole <page-edit> block, starting from the page as <page> shows it now. When they ask for new pages (to split " +
@@ -486,6 +486,31 @@ const KEEP_COLUMNS = /^⟦columns (\d+)⟧$/;
 const KEEP_BLOCK = /^⟦block (\d+)⟧$/;
 /** "{color=NAME}" in the text, with the spaces before it. */
 const ANY_COLOR = /\s*\{\s*colou?r\s*[=:]\s*["']?([\w-]*)["']?\s*\}/gi;
+/** An anchor or a class some models put at the end of a line ("## Title {id=title}", "## Title {#title}"). */
+const LINE_ID = /\s*\{\s*(?:id|class|name|anchor)\s*[=:][^{}]*\}\s*$/i;
+const TITLE_ID = /\s*\{\s*[#.][^\s{}]+\s*\}\s*$/;
+
+/** Blocks the model wrote, without the anchors at the end of their lines; those the page (`before`) already said stay. */
+export function withoutIds(blocks, before = []) {
+  const known = JSON.stringify(before);
+  const walk = (node) => {
+    if (!node || typeof node !== "object" || node.type === "codeBlock" || !Array.isArray(node.content)) return;
+    const last = node.content.at(-1);
+    if (last?.type === "text" && !last.marks?.some((m) => m.type === "code")) {
+      const m = LINE_ID.exec(last.text) ?? (node.type === "heading" || node.type === "detailsSummary" ? TITLE_ID.exec(last.text) : null);
+      if (m && !known.includes(JSON.stringify(m[0].trim()).slice(1, -1))) {
+        last.text = last.text.slice(0, m.index);
+        if (!last.text) node.content.pop();
+        if (!node.content.length) delete node.content;
+      }
+      return;
+    }
+    node.content.forEach(walk);
+  };
+  blocks.forEach(walk);
+  return blocks;
+}
+
 /** Blocks that take a color, as in the editor (blockAttrs.ts). */
 const COLORED = new Set(["paragraph", "heading", "listItem", "taskItem", "blockquote", "callout", "details"]);
 
@@ -680,7 +705,7 @@ export function pageFrom(text, kept, markdown, before = []) {
     if (!content.length || (/^(list|task)Item$/.test(b.type) && content[0].type !== "paragraph")) content.unshift({ type: "paragraph" });
     return [{ ...b, content }];
   };
-  const blocksOf = (md) => markdown(alone(md)).map(colored).flatMap(place);
+  const blocksOf = (md) => withoutIds(markdown(alone(md)).map(colored), before).flatMap(place);
   const columnsOf = (inner) => {
     const list = inner.map((c) => {
       const content = blocksOf(c);
@@ -1342,7 +1367,7 @@ export function activate(nootion) {
         workspaceId: page.workspaceId,
         parentId: pageId,
         title,
-        content: { type: "doc", content: nootion.markdown(p.text.slice(0, 200_000)) },
+        content: { type: "doc", content: withoutIds(nootion.markdown(p.text.slice(0, 200_000))) },
         linkInParent: b.link !== false,
       });
       made.push({ id: created.id, title });
@@ -1427,7 +1452,7 @@ export function activate(nootion) {
   nootion.route("POST", "/content", ({ user, body }) => {
     if (!allowed(user)) throw fail(403, "forbidden", "guests");
     const markdown = body && typeof body.text === "string" ? body.text.slice(0, 200_000) : "";
-    return { content: nootion.markdown(markdown) };
+    return { content: withoutIds(nootion.markdown(markdown)) };
   });
 
   /** Until when the first service is left aside for the backup, after it failed. */

@@ -157,4 +157,16 @@ describe("assistant: editing the page", () => {
     expect(pageFrom(text, kept, markdown, page)).toEqual(page);
     expect(pageFrom(text.replace("B", "B2"), kept, markdown, page)).toEqual([empty, image, empty, p("A"), p("B2"), empty, empty, p("C"), empty]);
   });
+
+  it("drops the anchors a model puts after titles, not braces the page already had", () => {
+    const answer = "### 我的疑问 {id=my-questions}\n\n## **B** {#b} {color=red}\n\n<details>\n<summary>T {id=\"t\"}</summary>\n\nIn {id=x}\n\n</details>\n\nUse {#name}\n\n`{id=1}`";
+    const out = pageFrom(answer, [], markdown);
+    expect(JSON.stringify(out.slice(0, 3))).not.toMatch(/[{ ](id=|#)/);
+    expect(out[0].content).toEqual([{ type: "text", text: "我的疑问" }]);
+    expect(out[1]).toMatchObject({ attrs: { color: "red" }, content: [{ type: "text", text: "B", marks: [{ type: "bold" }] }] });
+    expect(out[3].content[0].text).toBe("Use {#name}");
+    expect(out[4].content[0].text).toBe("{id=1}");
+    const own = [p("Path /users/{id: number}")];
+    expect(pageFrom("Path /users/{id: number}", [], markdown, own)).toEqual(own);
+  });
 });
