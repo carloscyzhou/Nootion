@@ -120,7 +120,7 @@ Xcode command line tools. See [Tauri's prerequisites](https://tauri.app/start/pr
 
 ```sh
 pnpm install
-pnpm --filter @nootion/desktop desktop:dev     # the app, with a server to connect to (pnpm dev runs one on :5173)
+pnpm --filter @nootion/desktop desktop:dev     # the app, with a server to connect to (pnpm dev runs one on :5174)
 cd apps/desktop/src-tauri && cargo test        # tests of the Rust side
 ```
 

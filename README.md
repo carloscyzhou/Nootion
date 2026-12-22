@@ -425,7 +425,7 @@ Requirements: Node.js 22 and pnpm 10 (`corepack enable`).
 
 ```bash
 pnpm install
-pnpm dev          # server on :3000, interface on http://localhost:5173
+pnpm dev          # server on :3000, interface on http://localhost:5174
 pnpm test         # automated tests
 pnpm typecheck
 pnpm lint         # mistakes the compiler doesn't see (ESLint)
