@@ -13,6 +13,31 @@ export interface Change {
 
 const key = new PluginKey<Change[]>("reviewChanges");
 
+/** A change undone in the page: where the old blocks are back (from..to now), and the new ones, to do it again. */
+interface Undone {
+  from: number;
+  to: number;
+  fresh: JSONContent[];
+}
+
+const undoneKey = new PluginKey<Undone[]>("undoneChanges");
+
+/** The changes undone, which can be done again. */
+export function undoneOf(state: EditorState): Undone[] {
+  return undoneKey.getState(state) ?? [];
+}
+
+/** Forgets the changes undone: the page is about to be replaced, or they are not wanted. */
+export function forgetUndone(editor: Editor) {
+  if (undoneOf(editor.state).length) editor.view.dispatch(editor.state.tr.setMeta(undoneKey, []).setMeta("addToHistory", false));
+}
+
+const jsonOf = (state: EditorState, from: number, to: number): JSONContent[] => {
+  const out: JSONContent[] = [];
+  state.doc.slice(from, to).content.forEach((n) => out.push(n.toJSON() as JSONContent));
+  return out;
+};
+
 /** Who last edited a block, and when, changes with any edit: blocks are compared without it. */
 const STAMPS = new Set(["editedBy", "editedByName", "editedAt"]);
 const sameness = (b: JSONContent) => JSON.stringify(b, (k, v) => (STAMPS.has(k) ? undefined : v));
@@ -77,7 +102,7 @@ export function showChanges(editor: Editor, before: JSONContent[]): { text: stri
   doc.forEach((_n, offset) => starts.push(offset));
   starts.push(doc.content.size);
   const changes = diffBlocks(before, after.slice(0, after.length - trailing)).map((d) => ({ from: starts[d.start]!, to: starts[d.end]!, old: d.old }));
-  editor.view.dispatch(editor.state.tr.setMeta(key, changes).setMeta("addToHistory", false));
+  editor.view.dispatch(editor.state.tr.setMeta(key, changes).setMeta(undoneKey, []).setMeta("addToHistory", false));
   // Each part, by the text it starts with (to find it again), or the text it removed.
   const textOf = (b: JSONContent): string => (b.text ?? "") + (b.content ?? []).map(textOf).join(b.type === "text" ? "" : " ");
   return changes.map((c) => {
@@ -111,7 +136,36 @@ export function undoChange(editor: Editor, index: number) {
       .filter((_, i) => i !== index)
       .map((c) => ({ ...c, from: tr.mapping.map(c.from, -1), to: tr.mapping.map(c.to, 1) })),
   );
+  const fragment = Fragment.from(nodes);
+  tr.setMeta(undoneKey, [
+    ...undoneOf(editor.state).map((u) => ({ ...u, from: tr.mapping.map(u.from, -1), to: tr.mapping.map(u.to, 1) })),
+    { from: change.from, to: change.from + fragment.size, fresh: jsonOf(editor.state, change.from, change.to) },
+  ]);
   editor.view.dispatch(tr);
+}
+
+/** Does the changes undone again: their blocks back in the page, shown for review as before. */
+export function redoChanges(editor: Editor) {
+  const { state } = editor;
+  let tr = state.tr;
+  let changes = changesOf(state);
+  // Last first, so the positions of the others hold.
+  for (const u of [...undoneOf(state)].sort((a, b) => b.from - a.from)) {
+    let fragment: Fragment;
+    try {
+      fragment = Fragment.from(u.fresh.map((b) => state.schema.nodeFromJSON(b)));
+    } catch {
+      continue;
+    }
+    const old = jsonOf(state, u.from, u.to);
+    const step = tr.mapping.maps.length;
+    tr = tr.replaceWith(u.from, u.to, fragment);
+    const moved = tr.mapping.slice(step);
+    changes = changes.map((c) => ({ ...c, from: moved.map(c.from, -1), to: moved.map(c.to, 1) }));
+    changes.push({ from: u.from, to: u.from + fragment.size, old });
+  }
+  changes = [...changes].sort((a, b) => a.from - b.from);
+  editor.view.dispatch(tr.setMeta(key, changes).setMeta(undoneKey, []));
 }
 
 /** Puts back what every change replaced, last first so the positions of the others hold. */
@@ -167,6 +221,24 @@ function summaryWidget(editor: Editor, count: number) {
   return bar;
 }
 
+/** At the top of the page once changes were undone: do them again, or leave it so. */
+function undoneWidget(editor: Editor, count: number) {
+  const bar = document.createElement("div");
+  bar.className = "nt-change-summary";
+  bar.contentEditable = "false";
+  bar.dataset.changeUndone = "";
+  const label = document.createElement("span");
+  label.textContent = t("review.undone", { count });
+  const close = button("×", () => forgetUndone(editor));
+  close.setAttribute("aria-label", t("common.close"));
+  bar.append(
+    label,
+    button(`↷ ${t("review.redo")}`, () => redoChanges(editor)),
+    close,
+  );
+  return bar;
+}
+
 /** "Keep" and "Undo" of a change. */
 function buttonsWidget(editor: Editor, index: number) {
   const bar = document.createElement("div");
@@ -184,6 +256,33 @@ export const ReviewChanges = Extension.create({
   addProseMirrorPlugins() {
     const editor = this.editor;
     return [
+      new Plugin<Undone[]>({
+        key: undoneKey,
+        state: {
+          init: () => [],
+          apply(tr, undone) {
+            const set = tr.getMeta(undoneKey) as Undone[] | undefined;
+            if (set) return set;
+            if (!tr.docChanged || !undone.length) return undone;
+            // They follow the edits around them; one whose place is gone (the page rewritten from elsewhere) goes.
+            return undone.flatMap((u) => {
+              const from = tr.mapping.mapResult(u.from, 1);
+              const to = tr.mapping.mapResult(u.to, -1);
+              if (from.deletedAcross || to.deletedAcross || (u.to > u.from && to.pos <= from.pos)) return [];
+              return [{ ...u, from: from.pos, to: Math.max(from.pos, to.pos) }];
+            });
+          },
+        },
+        props: {
+          decorations(state) {
+            const { length } = undoneOf(state);
+            if (!length) return null;
+            return DecorationSet.create(state.doc, [
+              Decoration.widget(0, () => undoneWidget(editor, length), { side: -2, key: `undone-${length}`, ignoreSelection: true }),
+            ]);
+          },
+        },
+      }),
       new Plugin<Change[]>({
         key,
         state: {

@@ -2118,6 +2118,8 @@ export const en = {
   "review.count": "{count} AI changes to review",
   "review.keepAll": "Keep all",
   "review.undoAll": "Undo all",
+  "review.undone": "{count} AI changes undone",
+  "review.redo": "Redo",
   "role.page.commenter": "Can comment",
   "role.page.editor": "Can edit",
   "role.page.full": "Full access",

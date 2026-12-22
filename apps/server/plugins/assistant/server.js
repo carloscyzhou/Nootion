@@ -264,6 +264,8 @@ function doneOf(m) {
   if (typeof m.answered === "string" && m.answered) out.answered = m.answered.slice(0, 2000);
   const undo = id64(m.undoId);
   if (undo) out.undoId = undo;
+  const redo = id64(m.redoId);
+  if (redo) out.redoId = redo;
   const page = m.editedPage && id64(m.editedPage.id);
   if (page) out.editedPage = { id: page, title: str(m.editedPage.title, 300) };
   if (Array.isArray(m.changes)) out.changes = m.changes.slice(0, 60).map((c) => ({ text: str(c?.text, 120), removed: c?.removed === true }));
@@ -279,6 +281,7 @@ function doneOf(m) {
               ...(o.trash === true ? { trash: true } : {}),
               ...(typeof o.text === "string" && o.state === "pending" ? { text: o.text.slice(0, 60_000) } : {}),
               ...(id64(o.undoId) ? { undoId: o.undoId } : {}),
+              ...(id64(o.redoId) ? { redoId: o.redoId } : {}),
             },
           ]
         : [],
@@ -969,9 +972,9 @@ export function activate(nootion) {
   const MAX_UNDOS = 40;
   const MAX_UNDOS_SIZE = 3_000_000;
   /** Keeps a page's content from before a change; its id goes with the answer, for its "Undo". */
-  const keepUndo = (userId, pageId, before) => {
+  const keepUndo = (userId, pageId, before, instead) => {
     const id = `u${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
-    const undos = [{ id, pageId, before, at: Date.now() }, ...undosOf(userId)].slice(0, MAX_UNDOS);
+    const undos = [{ id, pageId, before, at: Date.now() }, ...undosOf(userId).filter((u) => u.id !== instead)].slice(0, MAX_UNDOS);
     while (undos.length > 1 && JSON.stringify(undos).length > MAX_UNDOS_SIZE) undos.pop();
     keepFor(userId, { undos });
     return id;
@@ -1338,7 +1341,8 @@ export function activate(nootion) {
     return { content, undoId: Array.isArray(b.content) ? keepUndo(user.id, pageId, b.content) : null };
   });
 
-  // A change of the chat undone, any time later: the page as it was before it (what was written since goes too).
+  // A change of the chat undone, any time later: the page as it was before it (what was written since goes too). The
+  // page as it was until then is kept in its place (`otherId`), to do the change again the same way, and so on.
   nootion.route("POST", "/undo", async ({ user, body }) => {
     if (!allowed(user)) throw fail(403, "forbidden", "guests");
     const id = String(body?.id ?? "");
@@ -1347,9 +1351,14 @@ export function activate(nootion) {
     const role = nootion.pages.role(user.id, undo.pageId);
     if (role !== "editor" && role !== "full") throw fail(403, "forbidden", "noAccess");
     // The open page puts it in place itself (its editor is the one being written to); another page is written here.
-    if (!body?.apply) return { pageId: undo.pageId, before: undo.before };
-    await nootion.request(user.id, "PUT", `/pages/${encodeURIComponent(undo.pageId)}/content`, { content: { type: "doc", content: undo.before } });
-    return { pageId: undo.pageId };
+    if (!body?.apply) {
+      const now = Array.isArray(body?.now) ? body.now.filter((n) => n && typeof n === "object") : [];
+      return { pageId: undo.pageId, before: undo.before, otherId: now.length ? keepUndo(user.id, undo.pageId, now, id) : null };
+    }
+    const path = `/pages/${encodeURIComponent(undo.pageId)}/content`;
+    const now = (await nootion.request(user.id, "GET", path)).content?.content;
+    await nootion.request(user.id, "PUT", path, { content: { type: "doc", content: undo.before } });
+    return { pageId: undo.pageId, otherId: Array.isArray(now) && now.length ? keepUndo(user.id, undo.pageId, now, id) : null };
   });
 
   // Another page rewritten in the chat (<page-edit page="ID">), put in place without opening it: written as the user,

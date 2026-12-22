@@ -7,6 +7,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Added
 
+- AI assistant: a change undone can be done again: "Redo" on the answer's card (any time later, as "Undo"; pages made
+  come back from the trash), and in a bar at the top of the page after undoing changes there, one or all.
 - AI assistant: pictures can be pasted, dropped or chosen in the chat (four at most), and go with the question; the
   model has to read pictures. They are not kept with the conversation once the app is closed.
 - AI assistant: Markdown pasted as text ("### …", "- …", a table's rows) and tables with line breaks in their cells

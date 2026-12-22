@@ -1777,6 +1777,8 @@ export const zh: Catalogue = {
   "review.count": "AI 修改了 {count} 处，请确认",
   "review.keepAll": "全部接受",
   "review.undoAll": "全部拒绝",
+  "review.undone": "已撤销 {count} 处 AI 修改",
+  "review.redo": "重做",
   "role.page.commenter": "可评论",
   "role.page.editor": "可编辑",
   "role.page.full": "完全访问",

@@ -2137,6 +2137,8 @@ export const fr: Messages = {
   "review.count": "{count} modifications de l’IA à revoir",
   "review.keepAll": "Tout garder",
   "review.undoAll": "Tout annuler",
+  "review.undone": "{count} modifications de l’IA annulées",
+  "review.redo": "Rétablir",
   "role.page.commenter": "Peut commenter",
   "role.page.editor": "Peut modifier",
   "role.page.full": "Accès complet",

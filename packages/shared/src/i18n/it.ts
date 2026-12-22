@@ -2135,6 +2135,8 @@ export const it: Catalogue = {
   "review.count": "{count} modifiche dell’IA da rivedere",
   "review.keepAll": "Mantieni tutto",
   "review.undoAll": "Annulla tutto",
+  "review.undone": "{count} modifiche dell’IA annullate",
+  "review.redo": "Ripeti",
   "role.page.commenter": "Può commentare",
   "role.page.editor": "Può modificare",
   "role.page.full": "Accesso completo",

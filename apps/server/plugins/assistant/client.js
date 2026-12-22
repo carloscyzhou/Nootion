@@ -84,6 +84,7 @@ const TEXTS = {
     editingPage: "Editing the page…",
     pageEdited: "Page edited",
     undoEdit: "Undo",
+    redoEdit: "Redo",
     editUndone: "Edit undone",
     makingPages: "Making the new pages…",
     pagesMade: "New pages made.",
@@ -209,6 +210,7 @@ createSubpage: "Save as subpage",
     editingPage: "Modification de la page…",
     pageEdited: "Page modifiée",
     undoEdit: "Annuler",
+    redoEdit: "Rétablir",
     editUndone: "Modification annulée",
     makingPages: "Création des nouvelles pages…",
     pagesMade: "Nouvelles pages créées.",
@@ -334,6 +336,7 @@ createSubpage: "Enregistrer en sous-page",
     editingPage: "Seite wird bearbeitet…",
     pageEdited: "Seite bearbeitet",
     undoEdit: "Rückgängig",
+    redoEdit: "Wiederholen",
     editUndone: "Änderung rückgängig gemacht",
     makingPages: "Neue Seiten werden erstellt…",
     pagesMade: "Neue Seiten erstellt.",
@@ -459,6 +462,7 @@ createSubpage: "Als Unterseite speichern",
     editingPage: "Editando la página…",
     pageEdited: "Página editada",
     undoEdit: "Deshacer",
+    redoEdit: "Rehacer",
     editUndone: "Cambio deshecho",
     makingPages: "Creando las páginas nuevas…",
     pagesMade: "Páginas nuevas creadas.",
@@ -584,6 +588,7 @@ createSubpage: "Guardar como subpágina",
     editingPage: "Modifica della pagina…",
     pageEdited: "Pagina modificata",
     undoEdit: "Annulla",
+    redoEdit: "Ripeti",
     editUndone: "Modifica annullata",
     makingPages: "Creazione delle nuove pagine…",
     pagesMade: "Nuove pagine create.",
@@ -709,6 +714,7 @@ createSubpage: "Salva come sottopagina",
     editingPage: "正在编辑页面…",
     pageEdited: "页面已编辑",
     undoEdit: "撤销",
+    redoEdit: "重做",
     editUndone: "已撤销编辑",
     makingPages: "正在新建页面…",
     pagesMade: "已新建页面。",
@@ -1116,6 +1122,7 @@ export async function activate(nootion) {
     insert: ["M9 10 4 15l5 5", "M20 4v7a4 4 0 0 1-4 4H4"],
     copy: ["M8 8h12v12H8z", "M4 16V4h12"],
     check: ["M20 6 9 17l-5-5"],
+    redo: ["m15 14 5-5-5-5", "M20 9H9.5a5.5 5.5 0 0 0 0 11H13"],
     undo: ["M9 14 4 9l5-5", "M4 9h10.5a5.5 5.5 0 0 1 0 11H11"],
     pencil: ["M12 20h9", "M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"],
     trash: ["M3 6h18", "M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6", "M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"],
@@ -1500,13 +1507,13 @@ export async function activate(nootion) {
     // Only what was said: messages still being written, or failed, are not kept.
     const messages = chat.messages
       .filter((m) => !m.pending && m.content)
-      .map(({ role, content, quote, page, edited, undone, changes, editedPage, undoId, made, madeUndone, others, answered }) => ({
+      .map(({ role, content, quote, page, edited, undone, changes, editedPage, undoId, redoId, made, madeUndone, others, answered }) => ({
         role,
         content: content.slice(0, 20000),
         ...(quote ? { quote: quote.slice(0, 2000) } : {}),
         ...(page ? { page } : {}),
         // What the answer did, kept with it: its cards (and their undo) come back with the conversation.
-        ...(edited ? { edited, undone, changes, editedPage, undoId } : {}),
+        ...(edited ? { edited, undone, changes, editedPage, undoId, redoId } : {}),
         ...(made ? { made, madeUndone } : {}),
         ...(others ? { others: others.map(({ before: _b, error: _e, ...o }) => o) } : {}),
         ...(answered ? { answered } : {}),
@@ -1848,6 +1855,17 @@ export async function activate(nootion) {
   };
 
   /**
+   * Puts a page as it was kept under `id` (before an answer's change, or before that change was undone); what it held
+   * until now is kept in its turn, under the `otherId` returned. The page open is written by its own editor.
+   */
+  const switchTo = async (ctx, pageId, id) => {
+    const open = pageId === ctx.pageId;
+    const r = await nootion.api("/undo", { method: "POST", body: { id, apply: !open, ...(open ? { now: ctx.content() } : {}) } });
+    if (open) ctx.replaceAll(r.before);
+    return r;
+  };
+
+  /**
    * A change the answer makes to another page: opened there for review (each part kept or undone, or all at once), or
    * put in place at once; undone from here while the app is open.
    */
@@ -1882,7 +1900,24 @@ export async function activate(nootion) {
       return actCard({ tone: "danger", glyph: "trash", title: fill(T.trashAsk, { title }), actions: [tool(T.trashDo, trash, null, "ai-danger")], body: [open], error: o.error });
     }
     if (o.state === "cut") return h("div", { className: "ai-error", role: "alert" }, `${fill(T.editOther, { title })}: ${T.editCut}`);
-    if (o.state === "undone") return actCard({ tone: "off", glyph: "undo", title: fill(T.otherUndone, { title }) });
+    if (o.state === "undone")
+      return actCard({
+        tone: "off",
+        glyph: "undo",
+        title: fill(T.otherUndone, { title }),
+        actions: [
+          o.redoId &&
+            tool(
+              T.redoEdit,
+              async () => {
+                const { otherId } = await switchTo(ctx, o.pageId, o.redoId);
+                onChange({ state: "applied", undoId: otherId, redoId: null, error: null });
+              },
+              "redo",
+            ),
+        ],
+        error: o.error,
+      });
     if (o.state === "applied" || o.state === "reviewed")
       return actCard({
         glyph: "check",
@@ -1893,9 +1928,10 @@ export async function activate(nootion) {
               T.undoEdit,
               async () => {
                 if (!(await nootion.ask(T.undoConfirm))) return;
-                if (o.undoId) await nootion.api("/undo", { method: "POST", body: { id: o.undoId, apply: true } });
+                let redoId = null;
+                if (o.undoId) redoId = (await switchTo(ctx, o.pageId, o.undoId)).otherId;
                 else await nootion.api("/apply-edit", { method: "POST", body: { pageId: o.pageId, content: o.before } });
-                onChange({ state: "undone", before: null, undoId: null });
+                onChange({ state: "undone", before: null, undoId: null, redoId, error: null });
               },
               "undo",
             ),
@@ -2624,6 +2660,24 @@ export async function activate(nootion) {
                           icon("undo"),
                           T.undoPages,
                         ),
+                      m.madeUndone &&
+                        h(
+                          "button",
+                          {
+                            type: "button",
+                            className: "ai-btn ai-tool",
+                            onClick: async () => {
+                              try {
+                                await nootion.api("/restore-pages", { method: "POST", body: { ids: m.made.map((p) => p.id) } });
+                                patchMessage(chat.id, i, { madeUndone: false, error: null });
+                              } catch (e) {
+                                patchMessage(chat.id, i, { error: e instanceof Error ? e.message : String(e) });
+                              }
+                            },
+                          },
+                          icon("redo"),
+                          T.redoEdit,
+                        ),
                     ],
                     body: m.madeUndone ? [] : m.made.map((p) => pageLink(p.id, p.title, () => ctx.reveal(p.id), p.id)),
                   }),
@@ -2651,13 +2705,11 @@ export async function activate(nootion) {
                               onClick: async () => {
                                 try {
                                   if (!(await nootion.ask(T.undoConfirm))) return;
-                                  if (m.undoId) {
-                                    const open = where === ctx.pageId;
-                                    const r = await nootion.api("/undo", { method: "POST", body: { id: m.undoId, apply: !open } });
-                                    if (open) ctx.replaceAll(r.before);
-                                  } else if (local) ctx.replaceAll(local.content);
+                                  let redoId = null;
+                                  if (m.undoId) redoId = (await switchTo(ctx, where, m.undoId)).otherId;
+                                  else if (local) ctx.replaceAll(local.content);
                                   undos.delete(`${chat.id}:${i}`);
-                                  patchMessage(chat.id, i, { undone: true });
+                                  patchMessage(chat.id, i, { undone: true, undoId: null, redoId, error: null });
                                 } catch (e) {
                                   patchMessage(chat.id, i, { error: e instanceof Error ? e.message : String(e) });
                                 }
@@ -2665,6 +2717,25 @@ export async function activate(nootion) {
                             },
                             icon("undo"),
                             T.undoEdit,
+                          ),
+                        m.undone &&
+                          m.redoId &&
+                          h(
+                            "button",
+                            {
+                              type: "button",
+                              className: "ai-btn ai-tool",
+                              onClick: async () => {
+                                try {
+                                  const { otherId } = await switchTo(ctx, where, m.redoId);
+                                  patchMessage(chat.id, i, { undone: false, undoId: otherId, redoId: null, error: null });
+                                } catch (e) {
+                                  patchMessage(chat.id, i, { error: e instanceof Error ? e.message : String(e) });
+                                }
+                              },
+                            },
+                            icon("redo"),
+                            T.redoEdit,
                           ),
                       ],
                       // Where it changed: a click shows the place in the page; what was only removed is counted.

@@ -108,7 +108,7 @@ columns, block colors). While it writes, the chat says **Editing the page…**; 
 of the old one and the answer says what changed, with **Undo** to have the page back as it was (while the app stays
 open; the page history keeps it anyway). In the page, what changed shows until dealt with: the new blocks on a light
 green background, the removed ones struck through, each part with **Keep** (the highlight goes) and **Undo** (that part
-alone is put back). What Markdown can't carry (databases, files, images, mentions, equations…)
+alone is put back). What was undone, there or from the answer, can be done again with **Redo**. What Markdown can't carry (databases, files, images, mentions, equations…)
 is sent as a placeholder, with its kind and the words in it, and put back unchanged where the model left it. Markdown
 pasted as text (`### Title`, `| a | b |` shown as such) is made into real headings, lists and tables. A question or a summary never changes the
 page.

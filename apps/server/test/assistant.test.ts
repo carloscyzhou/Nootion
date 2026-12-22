@@ -577,6 +577,30 @@ describe("AI assistant plugin", () => {
     expect((await boris.get(`${A}/chats`)).json().chats.map((c: { id: string }) => c.id)).toEqual(["c2"]);
   });
 
+  it("undoes a change and does it again, as often as wanted", async () => {
+    await enable({ provider: "openai", address: base });
+    const path = `/api/pages/${page}/content`;
+    const now = async () => (await boris.get(path)).json().markdown;
+    const swap = async (body: Record<string, unknown>) => (await boris.post(`${A}/undo`, body)).json();
+    await boris.put(path, { markdown: "Before" });
+    const { undoId } = (await boris.post(`${A}/apply-edit`, { pageId: page, text: "After" })).json();
+    const undone = await swap({ id: undoId, apply: true });
+    expect(await now()).toBe("Before");
+    const redone = await swap({ id: undone.otherId, apply: true });
+    expect(await now()).toBe("After");
+    await swap({ id: redone.otherId, apply: true });
+    expect(await now()).toBe("Before");
+    // The page open: its editor gives what it holds, and puts the rest in itself.
+    const edit = (await boris.post(`${A}/edit-page`, { pageId: page, content: [{ type: "paragraph", content: [{ type: "text", text: "Old" }] }], text: "New" })).json();
+    const back = await swap({ id: edit.undoId, now: edit.content });
+    expect(back.before[0].content[0].text).toBe("Old");
+    expect((await swap({ id: back.otherId, now: back.before })).before).toEqual(edit.content);
+    // Kept with the conversation.
+    const chat = { id: "r1", messages: [{ role: "user", content: "Q" }, { role: "assistant", content: "A", edited: true, undone: true, redoId: "u1" }] };
+    await boris.post(`${A}/chats`, { chat });
+    expect((await boris.get(`${A}/chats`)).json().chats[0].messages[1]).toMatchObject({ undone: true, redoId: "u1" });
+  });
+
   it("groups blocks into pieces", () => {
     const md = (bs: string[]) => bs.join("\n\n");
     expect(chunks(["aaa", "bb", "c", "dddddd"], md, 8)).toEqual([["aaa"], ["bb", "c"], ["dddddd"]]);

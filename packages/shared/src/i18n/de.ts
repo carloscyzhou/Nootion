@@ -2141,6 +2141,8 @@ export const de: Catalogue = {
   "review.count": "{count} KI-Änderungen zu prüfen",
   "review.keepAll": "Alle behalten",
   "review.undoAll": "Alle rückgängig",
+  "review.undone": "{count} KI-Änderungen rückgängig gemacht",
+  "review.redo": "Wiederholen",
   "role.page.commenter": "Kann kommentieren",
   "role.page.editor": "Kann bearbeiten",
   "role.page.full": "Vollzugriff",

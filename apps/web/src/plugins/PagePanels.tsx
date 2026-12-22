@@ -5,7 +5,7 @@ import { X } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { t } from "@nootion/shared";
 import { OPEN_PAGE_PANEL, pagePanels, type InsertTarget, type OpenPagePanel, type PagePanelContext, type PagePanelRequest } from "./registry";
-import { changesOf, diffBlocks, keepChange, showChanges } from "../editor/reviewChanges";
+import { changesOf, diffBlocks, forgetUndone, keepChange, showChanges } from "../editor/reviewChanges";
 import { blockEnd, blocksOf, inlineIfOne, insertIntoPage, replacePage, selectedText } from "../editor/selectionPanel";
 
 const WIDTH_KEY = "nootion-page-panel-width";
@@ -286,6 +286,7 @@ export function PagePanels({
     replaceAll: (content) => {
       if (!canEdit) return;
       keepChange(editor);
+      forgetUndone(editor);
       replacePage(editor, content);
     },
     reviewEdit: (content) => {
