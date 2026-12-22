@@ -403,11 +403,12 @@ const UNSAFE_URL = /^(javascript|data|vbscript|file|blob):/i;
 
 /**
  * Where a "link" cell leads when clicked: the address itself for http(s), mailto and tel, "https://" in front of an
- * address written without a scheme, and null (shown as plain text) for anything else.
+ * address written without a scheme, a page or a file of this server by its path, and null (shown as plain text) for anything else.
  */
 export function linkHref(value: string): string | null {
   const v = value.trim();
   if (!v) return null;
+  if (/^\/(page|api\/attachments)\/[\w-]+\/?([?#]\S*)?$/.test(v)) return v;
   const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(v.replace(/[\u0000-\u0020]/g, ""))?.[1]?.toLowerCase();
   // "example.com:8080/x" is a host and a port, not a scheme.
   if (!scheme || /^[a-z0-9.-]+:\d+(\/|$)/i.test(v)) return `https://${v}`;

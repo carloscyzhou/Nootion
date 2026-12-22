@@ -26,6 +26,7 @@ import {
   HtmlEmbed,
   GithubRepo,
   GithubFile,
+  Audio,
 } from "./nodes";
 import { pluginNodes } from "../plugins/nodes";
 import { BlockAttributes } from "./blockAttrs";
@@ -104,6 +105,7 @@ export function baseExtensions(opts: {
     HtmlEmbed.configure({ pageId: opts.publicToken ? null : (opts.pageId ?? null) }),
     GithubRepo.configure({ pageId: opts.publicToken ? null : (opts.pageId ?? null) }),
     GithubFile.configure({ pageId: opts.publicToken ? null : (opts.pageId ?? null) }),
+    Audio.configure({ pageId: opts.publicToken ? null : (opts.pageId ?? null) }),
     SyncedBlock.configure({ pageId: opts.publicToken ? null : (opts.pageId ?? null), ancestors: opts.syncedAncestors ?? [] }),
     ...WIDGETS.map((w) => w.configure({ publicToken: opts.publicToken ?? null, pageId: opts.publicToken ? null : (opts.pageId ?? null) })),
     WidgetCommands,

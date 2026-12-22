@@ -1,6 +1,6 @@
 import type { Editor } from "@tiptap/core";
 import { ApiError } from "../lib/api";
-import { t } from "@nootion/shared";
+import { isPlayableAudio, t } from "@nootion/shared";
 import { tell } from "../lib/confirm";
 
 export interface UploadedFile {
@@ -24,7 +24,7 @@ const DISPLAYABLE_IMAGES = /^image\/(png|jpeg|gif|webp|avif)$/;
 const PLAYABLE_VIDEOS = /^video\/(mp4|webm)$/;
 const HTML_FILES = /\.html?$/i;
 
-/** Inserts an attached file at `pos` (or the cursor): an image inline, a video in a player, anything else as a file block. */
+/** Inserts an attached file at `pos` (or the cursor): an image inline, a video or a sound in a player, anything else as a file block. */
 export function insertUploaded(editor: Editor, up: UploadedFile, pos?: number) {
   const node = DISPLAYABLE_IMAGES.test(up.mimeType)
     ? { type: "image", attrs: { src: up.url, alt: up.filename } }
@@ -32,7 +32,9 @@ export function insertUploaded(editor: Editor, up: UploadedFile, pos?: number) {
       ? { type: "video", attrs: { src: up.url } }
       : up.mimeType === "text/html" || HTML_FILES.test(up.filename)
         ? { type: "htmlEmbed", attrs: { src: up.url, name: up.filename } }
-        : { type: "fileAttachment", attrs: { url: up.url, name: up.filename, size: up.size, mimeType: up.mimeType } };
+        : isPlayableAudio(up.mimeType, up.filename)
+          ? { type: "audio", attrs: { src: up.url, name: up.filename } }
+          : { type: "fileAttachment", attrs: { url: up.url, name: up.filename, size: up.size, mimeType: up.mimeType } };
   // A paragraph after the block keeps the cursor out of it, so typing does not replace it.
   const content = [node, { type: "paragraph" }];
   if (pos !== undefined) editor.chain().focus().insertContentAt(pos, content).run();

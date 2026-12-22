@@ -19,6 +19,7 @@ import {
   useTabs,
   type Tab,
 } from "../lib/tabs";
+import { onLinkClick } from "../lib/externalLinks";
 import { dragEnded, dragMayGoAway, openWindow, type ScreenPoint } from "../lib/dragAway";
 import { fetchWorkspacePages, keys, usePage, useSharedPages, useWorkspaces } from "../lib/queries";
 import { workspaceName } from "../lib/labels";
@@ -71,6 +72,19 @@ export function useTabsSync(userId: string | undefined) {
     }
     updateTabs((s) => follow(s, path));
   }, [enabled, path, location.pathname, location.search, navigate]);
+
+  // A link to a page of the app opens here, also from a text that can't be edited, a cell or a plugin's block, whose
+  // links would open another window or load the app again. The router's own links are taken already.
+  useEffect(
+    () =>
+      onLinkClick((a, e) => {
+        if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey || a.hasAttribute("download") || a.hasAttribute("data-new-tab")) return;
+        if (a.origin !== window.location.origin || !isTabPath(a.pathname) || a.getAttribute("href")!.startsWith("#")) return;
+        e.preventDefault();
+        navigate(a.pathname + a.search + a.hash);
+      }),
+    [navigate],
+  );
 
   useEffect(() => {
     if (!enabled) return;

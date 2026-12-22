@@ -183,6 +183,8 @@ function block(n: ProseMirrorNode, links: MarkdownLinks): string {
     }
     case "video":
       return n.attrs?.src ? `[🎬 ${translate("video.title")}](${dest(fileUrl(n.attrs.src, links))})` : "";
+    case "audio":
+      return n.attrs?.src ? `[🎧 ${escapeText(String(n.attrs?.name || translate("audio.title")))}](${dest(fileUrl(n.attrs.src, links))})` : "";
     case "drawing":
       // The drawing goes along as an image, inside the file.
       return drawingStrokes(n.attrs?.strokes).length

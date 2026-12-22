@@ -1,6 +1,8 @@
 import { parse, HTMLElement, TextNode, type Node } from "node-html-parser";
 import type { ProseMirrorNode } from "./collab.js";
 import type { ImportedFile, MarkdownLinks } from "./markdown-in.js";
+import { isLinkAddress } from "./markdown-in.js";
+import { isPlayableAudio } from "@nootion/shared";
 
 type Mark = { type: string; attrs?: Record<string, unknown> };
 
@@ -262,7 +264,7 @@ function equation(el: HTMLElement): ProseMirrorNode[] {
 function anchor(el: HTMLElement, marks: Mark[], o: HtmlInOptions): ProseMirrorNode[] {
   const href = (el.getAttribute("href") ?? "").trim();
   if (!href || href.startsWith("#") || /^(javascript|data|vbscript):/i.test(href)) return convert(el.childNodes, marks, o);
-  if (SAFE_URL.test(href)) return convert(el.childNodes, [...marks.filter((m) => m.type !== "link"), linkMark(href)], o);
+  if (isLinkAddress(href)) return convert(el.childNodes, [...marks.filter((m) => m.type !== "link"), linkMark(href)], o);
   // A link to another file of the import.
   const page = o.links?.page(href, false);
   if (page) {
@@ -277,10 +279,11 @@ function anchor(el: HTMLElement, marks: Mark[], o: HtmlInOptions): ProseMirrorNo
   return convert(el.childNodes, marks, o);
 }
 
-/** A file of the import as a block: an image, a video, or the file. */
+/** A file of the import as a block: an image, a video, a sound, or the file. */
 function fileBlock(file: ImportedFile, alt = ""): ProseMirrorNode {
   if (IMAGE_TYPES.test(file.mimeType)) return { type: "image", attrs: { src: file.url, alt: alt || null } };
   if (VIDEO_TYPES.test(file.mimeType)) return { type: "video", attrs: { src: file.url } };
+  if (isPlayableAudio(file.mimeType, file.name)) return { type: "audio", attrs: { src: file.url, name: file.name } };
   return { type: "fileAttachment", attrs: { url: file.url, name: file.name, size: file.size, mimeType: file.mimeType } };
 }
 
@@ -402,6 +405,11 @@ function figure(el: HTMLElement, o: HtmlInOptions): ProseMirrorNode[] {
     const label = bookmark.querySelector(".bookmark-title")?.text.trim() || href;
     return SAFE_URL.test(href) ? [{ type: "paragraph", content: [{ type: "text", text: label, marks: [linkMark(href)] }] }] : [];
   }
+  // A file block of an export (<figure><div class="source"><a href="recording.m4a">): a sound plays in an audio block.
+  const source = el.querySelector("div.source > a");
+  const href = (source?.getAttribute("href") ?? "").trim();
+  const file = href && !SAFE_URL.test(href) ? o.links?.file(href, false) : null;
+  if (file && isPlayableAudio(file.mimeType, file.name)) return [{ type: "audio", attrs: { src: file.url, name: file.name } }];
   return toBlocks(
     convert(
       el.childNodes.filter((c) => !(c instanceof HTMLElement && c.rawTagName?.toLowerCase() === "figcaption")),

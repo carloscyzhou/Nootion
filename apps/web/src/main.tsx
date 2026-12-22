@@ -20,7 +20,6 @@ import { startStartupLog } from "./lib/startupLog";
 initTheme();
 // A link of the app dropped where nothing takes it must not make the browser load it (and reload the app).
 installDragGuard();
-installExternalLinks();
 // Notes how the app started (opened, reloaded, back after being unloaded), shown in My account > Diagnostics.
 startStartupLog();
 
@@ -48,3 +47,5 @@ createRoot(document.getElementById("root")!).render(
     </QueryClientProvider>
   </StrictMode>,
 );
+// After React, which answers a click first.
+installExternalLinks();

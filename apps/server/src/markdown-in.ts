@@ -1,12 +1,15 @@
 import { randomUUID } from "node:crypto";
 import type { ProseMirrorNode } from "./collab.js";
 import { githubBlock } from "./github-address.js";
-import { OPTION_COLORS } from "@nootion/shared";
+import { isPlayableAudio, OPTION_COLORS } from "@nootion/shared";
 
 type Mark = { type: string; attrs?: Record<string, unknown> };
 
 /** Addresses a link, an image or a file may point to: the web, email, and the server's own files. */
 const SAFE_URL = /^(https?:\/\/|mailto:|\/api\/attachments\/)/i;
+
+/** Where a text's link may lead: a page of this server too, by its path ("/page/<id>", a block of it after "#"). */
+export const isLinkAddress = (href: string) => SAFE_URL.test(href) || /^\/page\/[\w-]+\/?([?#][^\s]*)?$/.test(href);
 
 const text = (value: string, marks: Mark[]): ProseMirrorNode => (marks.length ? { type: "text", text: value, marks } : { type: "text", text: value });
 
@@ -115,7 +118,7 @@ function inlineNodes(src: string, marks: Mark[], o: Opts): ProseMirrorNode[] {
       flush();
       const href = o.extended ? linkTarget(m[2]!) : m[2]!;
       const label = m[1]!;
-      if (SAFE_URL.test(href)) out.push(...parseInline(label, [...marks, linkMark(href)]));
+      if (isLinkAddress(href)) out.push(...parseInline(label, [...marks, linkMark(href)]));
       else {
         // A link to another file of the import.
         const page = o.links?.page(href, false);
@@ -243,6 +246,7 @@ function parseBlocks(lines: string[], o: Opts = BASIC): ProseMirrorNode[] {
     const file = o.links.file(raw, wiki);
     if (file) {
       if (IMAGE_TYPES.test(file.mimeType)) return { type: "image", attrs: { src: file.url, alt: (image ? label : "") || null } };
+      if (isPlayableAudio(file.mimeType, file.name)) return { type: "audio", attrs: { src: file.url, name: file.name } };
       return { type: "fileAttachment", attrs: { url: file.url, name: file.name, size: file.size, mimeType: file.mimeType } };
     }
     if (!image && !wiki) return null; // a link to a page alone on its line stays a paragraph with that link
@@ -435,7 +439,7 @@ const NODES = new Set([
   "codeBlock", "horizontalRule", "table", "tableRow", "tableHeader", "tableCell", "image", "callout", "details", "detailsSummary",
   "detailsContent", "columns", "column", "fileAttachment", "pageLink", "dateMention", "userMention", "databaseBlock", "calendarBlock", "tableOfContents",
   "recentPages", "favoritesList", "tasksList", "upcomingEvents", "databaseRows", "buttonBlock", "chart", "metric", "progressBar", "countdown", "pomodoro",
-  "habitTracker", "clock", "weather", "quoteOfDay", "imageCarousel", "drawing", "video", "htmlEmbed", "githubRepo", "githubFile", "mathInline", "mathBlock", "syncedBlock",
+  "habitTracker", "clock", "weather", "quoteOfDay", "imageCarousel", "drawing", "video", "audio", "htmlEmbed", "githubRepo", "githubFile", "mathInline", "mathBlock", "syncedBlock",
 ]);
 const MARKS = new Set(["bold", "italic", "strike", "underline", "code", "link", "textColor", "highlight"]);
 /** Marks whose only attribute is one of the blocks' colors, never a free CSS value. */
@@ -466,7 +470,7 @@ export function checkContent(json: unknown, userId: string, maxNodes = 20_000): 
       const marks = (all.some((m) => m?.type === "code") ? all.filter((m) => m?.type === "code") : all).filter(
         (m) =>
           MARKS.has(m?.type) &&
-          (m.type !== "link" || SAFE_URL.test(String(m.attrs?.href ?? ""))) &&
+          (m.type !== "link" || isLinkAddress(String(m.attrs?.href ?? ""))) &&
           (!COLOR_MARKS.has(m.type) || isOptionColor(m.attrs?.color)),
       );
       const copy = (m: (typeof marks)[number]) =>

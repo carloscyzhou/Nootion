@@ -10,10 +10,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - GitHub: a document's links to other files of its repository, and to its own sections, are followed in the page instead
   of leaving for GitHub; links written in HTML, with a title, or to files with spaces in their name work too.
 - GitHub: an image inside a table of a README led to an address that does not exist: it opens the image's file.
+- Links to pages of the app open in the tab being read, instead of another window: in locked pages, GitHub documents, link
+  cells of databases and plugins' blocks. A page's path in Markdown or HTML (`[Title](/page/<id>)`, as an agent may write
+  it) keeps its link instead of becoming plain text, and works in a link cell too.
 - Desktop: links to other sites open in the default browser, wherever they are, also those opened by a button.
 
 ### Added
 
+- Merged Nootion 6.1.0 (audio block, attached files deleted and PDFs renamed, links and images opened by a tap, links to
+  attached files), with a click on an image still picking it, and a double click opening it.
 - MCP: GitHub repositories. An agent lists the ones your tokens reach, reads them and their files, shows one in a page,
   and commits a change to a file. A page rewritten in Markdown keeps its GitHub blocks (they became plain links).
 - MCP: an agent connected before an update, or before its access changed, is told on its first call that the tools
@@ -328,6 +333,51 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - AI assistant: the chat is laid out like Notion's: its conversations and a new one at the top, suggestions when it is
   empty (summarise, translate, analyse…), and a box with what is sent along (the selection, mentioned pages), the
   model and the send button.
+
+## [6.1.0] - 2026-12-18
+
+### Added
+
+- Rename a PDF from its preview (#112): a pencil next to its name, in the block and in the full-screen view, renames
+  the file (the name it downloads under) and the title of the blocks that show it, in every page you can edit. A
+  block given a title of its own keeps it. Enter saves, Escape cancels; an empty name is refused and the extension
+  stays. Scripts can do it too: `PATCH /api/attachments/:id` with `{ "filename" }`.
+- Delete attached files (#115): **Delete file** in the menu of an image, video, audio, PDF or file block, and a button next
+  to each file of a file cell, remove the file from the server along with the block (or from the cell), after a
+  confirmation. Refused while another page, a cover, a template… still shows the file: the message says where. Files
+  nothing shows any more (deleted blocks, emptied cells, images dropped before they were placed) are deleted on
+  their own after 7 days, unless an older version of a page still shows them. Scripts can do it too:
+  `DELETE /api/attachments/:id`.
+- Audio block (#116): `/audio`, or a sound uploaded, dropped or pasted in a page, plays in the page with play/pause,
+  seek, time, volume and a speed button (1× to 2×), plus a download button. MP3, M4A, WAV, OGG, Opus, AAC and FLAC,
+  whatever name the browser gives them; a sound sent without a type is recognized by its extension. `.m4a` and
+  `.wav` files are now served inline, by parts, instead of downloading. Sounds already in file blocks play there too.
+  Imports turn audio blocks from other tools, `<audio>` tags and sounds linked alone on their line into audio blocks.
+
+### Fixed
+
+- Phones and tablets: tapping a link in an editable page opens it (#110), as a click does on a computer: a page of the
+  site in the app, another site in a new tab, an attached file in its viewer. Before, the tap put the caret in the
+  link and opened the keyboard. A long press still puts the caret in the link to edit it.
+- Image viewer on touch screens (#108): two fingers zoom the image (up to 6×) instead of the whole page, one finger
+  moves it once zoomed, a double tap zooms on that spot or back out, and a swipe down closes the viewer. A tap on an
+  image opens it (on an editable page, a first tap selects it and a second one opens it).
+- Images open full screen on locked pages too (#109): a click on an image of a locked page could open nothing.
+- PDF preview on phones (#114): two fingers zoom the pages (50 % to 300 %) around the pinched spot, and the zoom − and +
+  buttons are shown on small screens.
+- Opening a PDF or an image full screen takes the caret out of the page (#111): the phone's keyboard no longer stays
+  over the preview, and typing no longer writes into the page behind it (Safari, Firefox and the macOS app too).
+- Links to attached files (`/api/attachments/…`) open like the file's block (#113): a PDF in the viewer, an image in
+  the image viewer, other files downloaded. Before, they sent the app back to the home page and broke Back (in the
+  installed app especially), or opened the browser's sign-in page from the desktop app.
+- An uploaded page icon in an inline link to a page is aligned with the text again (#106).
+
+## [6.0.1] - 2026-12-16
+
+### Fixed
+
+- Docker image: the 6.0.0 image was never published, because its build crashed while emulating arm64. Each platform
+  is now built on a machine of its own kind, and 6.0.1 brings the image for both amd64 and arm64.
 
 ## [6.0.0] - 2026-12-16
 

@@ -23,14 +23,28 @@ export function externalAddress(href: string, origin: string): string | null {
   }
 }
 
+/**
+ * Calls `follow` for the links clicked that nothing in the page took. Listened to on the app's root too: a cell keeps
+ * its clicks from going further (React's own listener is there, and answers first).
+ */
+export function onLinkClick(follow: (link: HTMLAnchorElement, e: MouseEvent) => void): () => void {
+  const onClick = (e: Event) => {
+    // Taken by the page already, or a click that places the cursor in a text being edited.
+    if (e.defaultPrevented || !(e instanceof MouseEvent) || e.button !== 0) return;
+    const link = (e.target as Element | null)?.closest?.<HTMLAnchorElement>("a[href]");
+    if (link && !link.isContentEditable) follow(link, e);
+  };
+  const places = [document.getElementById("root"), document].filter((x) => x !== null);
+  for (const place of places) place.addEventListener("click", onClick);
+  return () => {
+    for (const place of places) place.removeEventListener("click", onClick);
+  };
+}
+
 /** In the desktop app, links to other sites open in the default browser, wherever they are in the page. */
 export function installExternalLinks() {
   if (!desktop().__NOOTION_DESKTOP__) return;
-  document.addEventListener("click", (e) => {
-    // Taken by the page already, or a click that places the cursor in a text being edited.
-    if (e.defaultPrevented || e.button !== 0) return;
-    const link = (e.target as Element | null)?.closest?.<HTMLAnchorElement>("a[href]");
-    if (!link || link.isContentEditable) return;
+  onLinkClick((link, e) => {
     const url = externalAddress(link.href, location.origin);
     if (!url) return;
     e.preventDefault();
