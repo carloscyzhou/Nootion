@@ -33,6 +33,37 @@ describe("GitHub proxy addresses", () => {
 });
 
 import { readmeHtml } from "../src/routes/github.js";
+import { parseMarkdown } from "../src/markdown-in.js";
+import { absolutize, ownImages } from "../src/routes/github.js";
+describe("Links of a repository's documents", () => {
+  const at = (md: string, file = "docs/guide.md") => absolutize(readmeHtml(md), "a", "b", "main", file, null);
+  const blob = "https://github.com/a/b/blob/main";
+  it("lead to the repository's files and sections", () => {
+    expect(at("[x](../README.md#start)")).toBe(`[x](${blob}/README.md#start)`);
+    expect(at("[x](/src/a.ts) [y](b.md)")).toBe(`[x](${blob}/src/a.ts) [y](${blob}/docs/b.md)`);
+    expect(at("[x](#top)")).toBe(`[x](${blob}/docs/guide.md#top)`);
+    expect(at("[x](sub/)")).toBe(`[x](${blob}/docs/sub/)`);
+    expect(at('[x](b.md "Title")')).toBe(`[x](${blob}/docs/b.md)`);
+    expect(at("[x](<my file.md>) [y](my%20file.md) [z](文档.md)")).toBe(
+      `[x](${blob}/docs/my%20file.md) [y](${blob}/docs/my%20file.md) [z](${blob}/docs/${encodeURIComponent("文档")}.md)`,
+    );
+    expect(at("[x](https://example.com/a) [y](mailto:a@example.com)")).toBe("[x](https://example.com/a) [y](mailto:a@example.com)");
+  });
+  it("lead to an image's file when a table holds it", () => {
+    const doc = parseMarkdown(at("| ![Shot](img/a%20b.png) |\n| --- |\n| x |")) as unknown as Parameters<typeof ownImages>[0];
+    const json = JSON.stringify(ownImages(Array.isArray(doc) ? doc : (doc as { content: typeof doc }).content));
+    expect(json).toContain(`${blob}/docs/img/a%20b.png`);
+    expect(json).not.toContain("github-raw.invalid");
+  });
+  it("are kept when written in HTML, or around a badge", () => {
+    expect(at('<a href="b.md"><b>Next</b> page</a> · <a class="x" href=\'https://example.com\'>Site</a>')).toBe(
+      `[Next page](${blob}/docs/b.md) · [Site](https://example.com)`,
+    );
+    expect(at("[![License](https://x/l.svg)](../LICENSE)")).toBe(`[License](${blob}/LICENSE)`);
+    expect(at('<a href="b.md"><img src="https://x/i.png"></a>')).toContain("![](https://x/i.png)");
+  });
+});
+
 describe("README HTML", () => {
   it("keeps images, drops layout tags, turns badges into links", () => {
     const out = readmeHtml('<div align="center"><br><img src="logo.svg" width="200"><br></div>\n[![Build](https://x/b.svg)](https://ci)');

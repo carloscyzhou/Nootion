@@ -201,12 +201,27 @@ fn route_new_window(app: &AppHandle, url: Url) {
 
 /// Tells the server's pages they are in the app (no access to it is given): a tab dragged out of the window then asks
 /// for a window by going to TEAR_OFF, as the webview opens no window outside a click.
-const DESKTOP_FLAG: &str = "window.__NOOTION_DESKTOP__ = true;";
+const DESKTOP_FLAG: &str = "window.__NOOTION_DESKTOP__ = true; window.__NOOTION_OPENS_URLS__ = true;";
 const TEAR_OFF: &str = "/__nootion/new-window";
+/// A page asking for another site in the default browser (OPEN_URL?url=https://…).
+const OPEN_URL: &str = "/__nootion/open-url";
+
+/// The address asked for with OPEN_URL: the web and email only, never a file or another app's own scheme.
+fn asked_url(url: &Url) -> Option<Url> {
+    let target = url.query_pairs().find(|(k, _)| k == "url").and_then(|(_, v)| Url::parse(&v).ok())?;
+    matches!(target.scheme(), "http" | "https" | "mailto").then_some(target)
+}
 
 /// A page asking for a window of its own (TEAR_OFF?path=/page/…&x=…&y=…): opened on the same server, at that place
 /// of the screen when given (where a tab was let go), the page left as it is.
+/// Same for OPEN_URL: opened in the default browser. True for any other address, which the window loads.
 fn torn_off(app: &AppHandle, url: &Url) -> bool {
+    if url.path() == OPEN_URL {
+        if let Some(target) = asked_url(url) {
+            let _ = app.opener().open_url(target.as_str(), None::<&str>);
+        }
+        return false;
+    }
     if url.path() != TEAR_OFF {
         return true;
     }
@@ -287,4 +302,22 @@ pub fn run() {
                 app.state::<local::Local>().stop();
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn opens_only_the_web_and_email_in_the_browser() {
+        let asked = |target: &str| {
+            let mut url = Url::parse("https://notes.example.com/__nootion/open-url").unwrap();
+            url.query_pairs_mut().append_pair("url", target);
+            asked_url(&url).map(|u| u.to_string())
+        };
+        assert_eq!(asked("https://github.com/a/b?c=1&d=2#e").as_deref(), Some("https://github.com/a/b?c=1&d=2#e"));
+        assert_eq!(asked("mailto:a@example.com").as_deref(), Some("mailto:a@example.com"));
+        assert_eq!(asked("file:///etc/passwd"), None);
+        assert_eq!(asked("/page/1"), None);
+    }
 }

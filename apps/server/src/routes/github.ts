@@ -471,18 +471,35 @@ const rawUrl = (owner: string, repo: string, ref: string, p: string, page: strin
   `/api/github/raw?${new URLSearchParams({ owner, repo, ref, path: p, ...(page ? { page } : {}) }).toString()}`;
 /** Markdown takes images by web addresses only: the server's ones are written so, then put back (see ownImages). */
 const STAND_IN = "https://github-raw.invalid/?";
-const ownImages = (nodes: JSONNode[]): JSONNode[] =>
+/** An image inside a text or a table is a link in pages: it leads to the image's file on GitHub. */
+const imageFile = (standIn: string) => {
+  const q = new URLSearchParams(standIn.slice(STAND_IN.length));
+  return `https://github.com/${q.get("owner")}/${q.get("repo")}/blob/${q.get("ref")}/${(q.get("path") ?? "").split("/").map(encodeURIComponent).join("/")}`;
+};
+export const ownImages = (nodes: JSONNode[]): JSONNode[] =>
   nodes.map((n) => ({
     ...n,
     ...(n.type === "image" && typeof n.attrs?.src === "string" && n.attrs.src.startsWith(STAND_IN)
       ? { attrs: { ...n.attrs, src: `/api/github/raw?${n.attrs.src.slice(STAND_IN.length)}` } }
       : {}),
+    ...(n.marks
+      ? {
+          marks: n.marks.map((m) =>
+            typeof m.attrs?.href === "string" && m.attrs.href.startsWith(STAND_IN) ? { ...m, attrs: { ...m.attrs, href: imageFile(m.attrs.href) } } : m,
+          ),
+        }
+      : {}),
     ...(n.content ? { content: ownImages(n.content) } : {}),
   }));
-type JSONNode = { type: string; attrs?: Record<string, unknown>; content?: JSONNode[] };
+type JSONNode = {
+  type: string;
+  attrs?: Record<string, unknown>;
+  marks?: { type: string; attrs?: Record<string, unknown> }[];
+  content?: JSONNode[];
+};
 
 /** Relative links and images of a document made absolute: images through the server, links to GitHub. */
-function absolutize(md: string, owner: string, repo: string, ref: string, file: string, page: string | null): string {
+export function absolutize(md: string, owner: string, repo: string, ref: string, file: string, page: string | null): string {
   const dir = file.includes("/") ? file.slice(0, file.lastIndexOf("/") + 1) : "";
   const resolve = (target: string) => {
     const parts = (target.startsWith("/") ? target.slice(1) : dir + target).split(/[?#]/)[0].split("/");
@@ -507,12 +524,26 @@ function absolutize(md: string, owner: string, repo: string, ref: string, file: 
     const m = own.exec(t);
     return m ? stand(resolve(`/${m[1]}`)) : t;
   };
-  return md
-    .replace(/(!\[[^\]]*\]\()([^)\s]+)/g, (_all, start: string, t: string) => `${start}${image(t)}`)
-    .replace(/((?:^|[^!])\[[^\]]*\]\()([^)\s]+)/g, (all, start: string, t: string) =>
-      relative(t) ? `${start}https://github.com/${owner}/${repo}/blob/${ref}/${resolve(t)}` : all,
-    )
-    .replace(/<img([^>]*?)src="([^"]+)"/gi, (_all, attrs: string, t: string) => `<img${attrs}src="${image(t)}"`);
+  // Addresses are written encoded: a space or a ")" in a file's name would cut the link short.
+  const link = (t: string) => {
+    const section = t.includes("#") ? t.slice(t.indexOf("#")) : "";
+    const target = t.startsWith("#") ? file : resolve(t);
+    const at = target
+      .split("/")
+      .map((p) => encodeURIComponent(p).replace(/[()]/g, (c) => (c === "(" ? "%28" : "%29")))
+      .join("/");
+    return `https://github.com/${owner}/${repo}/blob/${ref}${at ? `/${at}` : ""}${section}`;
+  };
+  return (
+    md
+      .replace(/(!\[[^\]]*\]\()([^)\s]+)/g, (_all, start: string, t: string) => `${start}${image(t)}`)
+      // Links, their title ([a](b.md "Title")) left out.
+      .replace(/((?:^|[^!])\[[^\]]*\]\()(?:<([^>\n]+)>|([^)\s]+))(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\)/g, (_all, start: string, a?: string, b?: string) => {
+        const t = (a ?? b)!;
+        return `${start}${relative(t) || t.startsWith("#") ? link(t) : t})`;
+      })
+      .replace(/<img([^>]*?)src="([^"]+)"/gi, (_all, attrs: string, t: string) => `<img${attrs}src="${image(t)}"`)
+  );
 }
 
 /**
@@ -522,6 +553,16 @@ function absolutize(md: string, owner: string, repo: string, ref: string, file: 
 export const readmeHtml = (md: string) =>
   md
     .replace(/<!--[\s\S]*?-->/g, "")
+    // Links written in HTML, as Markdown ones; around an image, the image alone.
+    .replace(/<a\b[^>]*?\bhref=["']([^"'\s]+)["'][^>]*>([\s\S]*?)<\/a>/gi, (_all, href: string, inner: string) => {
+      if (/<img\b|!\[/i.test(inner)) return inner;
+      const label = inner
+        .replace(/<[^>]+>/g, "")
+        .replace(/[[\]]/g, "")
+        .replace(/\s+/g, " ")
+        .trim();
+      return label ? `[${label}](${href.replace(/[()]/g, (c) => (c === "(" ? "%28" : "%29"))})` : "";
+    })
     .replace(/<img\b[^>]*?src="([^"]+)"[^>]*>/gi, (_all, src: string) => `\n\n![](${src})\n\n`)
     .replace(/<\/?(div|p|br|a|span|picture|source|center|sup|sub|b|strong|em|i|h[1-6])\b[^>]*>/gi, (_all, tag: string) =>
       /^(br|div|p|center|h[1-6])$/i.test(tag) ? "\n" : "",
@@ -644,7 +685,7 @@ export const githubRoutes: FastifyPluginAsync = async (app) => {
           if (!asText && MARKDOWN.test(f.path))
             return {
               kind: "markdown",
-              content: ownImages((parseMarkdown(readmeHtml(absolutize(text, f.owner, f.repo, f.ref, f.path, page))).content ?? []) as JSONNode[]),
+              content: ownImages((parseMarkdown(absolutize(readmeHtml(text), f.owner, f.repo, f.ref, f.path, page)).content ?? []) as JSONNode[]),
             };
           return { kind: "text", text };
         },

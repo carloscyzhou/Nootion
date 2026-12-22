@@ -4,6 +4,7 @@ import { useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { Check, Loader2 } from "lucide-react";
 import { t, type ButtonColor, type ButtonConfig, type FormField, type RunButtonInput, type RunButtonResult } from "@nootion/shared";
+import { openExternal } from "../lib/externalLinks";
 import { api } from "../lib/api";
 import { useUserDirectory } from "../lib/queries";
 import { Button, CancelButton, ErrorText, Modal, Select } from "../components/ui";
@@ -59,7 +60,7 @@ export function ButtonAction({
       setTimeout(() => setDone(false), 1500);
       void qc.invalidateQueries();
       if (res.open?.startsWith("/")) navigate(res.open);
-      else if (res.open) window.open(res.open, "_blank", "noopener,noreferrer");
+      else if (res.open) openExternal(res.open);
     } catch (err) {
       setError(err);
       throw err;
@@ -151,9 +152,7 @@ export function ButtonForm({
       ))}
       <ErrorText error={error} />
       <div className="flex justify-end gap-2 pt-1">
-        {onClose && (
-          <CancelButton onClose={onClose} />
-        )}
+        {onClose && <CancelButton onClose={onClose} />}
         <Button type="submit" disabled={busy}>
           {busy && <Loader2 size={14} className="animate-spin" />} {submitLabel}
         </Button>

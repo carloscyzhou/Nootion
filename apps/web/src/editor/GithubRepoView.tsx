@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
 import type { JSONContent } from "@tiptap/core";
@@ -26,7 +26,7 @@ import { ask } from "../lib/confirm";
 import { RichText } from "../plugins/RichText";
 import { resolveLanguage } from "./codeLanguages";
 import { GithubRepos } from "../components/GithubRepos";
-import { parseFileUrl } from "./githubAddress";
+import { headingAnchors, linkInRepo, parseFileUrl } from "./githubAddress";
 import { githubError } from "./githubErrors";
 
 interface Entry {
@@ -92,9 +92,20 @@ function languageOf(path: string): string | null {
   };
   return resolveLanguage(byExt[ext] ?? ext);
 }
-/** The README shown first: the one at the top of the repository. */
-const readmeOf = (entries: Entry[]) =>
-  entries.find((e) => e.type === "blob" && !e.path.includes("/") && /^readme(\.(md|markdown|txt|rst))?$/i.test(e.path))?.path ?? null;
+/** A folder's README; the repository's own at its top, shown first. */
+const readmeOf = (entries: Entry[], folder = "") =>
+  entries.find((e) => e.type === "blob" && parentOf(e.path) === folder && /^readme(\.(md|markdown|txt|rst))?$/i.test(nameOf(e.path)))?.path ?? null;
+/** Brings a document's section (#getting-started) into view, once the document is drawn. */
+function showSection(root: HTMLElement | null, section: string, tries = 20) {
+  const titles = [...(root?.querySelectorAll<HTMLElement>(".nootion-content :is(h1, h2, h3, h4, h5, h6)") ?? [])];
+  const at = headingAnchors(titles.map((h) => h.textContent ?? "")).indexOf(section.toLowerCase());
+  if (at >= 0) titles[at]!.scrollIntoView({ block: "start" });
+  else if (tries > 0) setTimeout(() => showSection(root, section, tries - 1), 50);
+}
+/** The link a plain click follows; with a key held, it is left to the browser (a new tab). */
+const clickedLink = (e: MouseEvent) =>
+  e.button || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey ? null : ((e.target as Element).closest<HTMLAnchorElement>("a[href]")?.href ?? null);
+
 /** GitHub needs a token here: a private repository, a token refused or lacking a permission, or too many requests. */
 const needsToken = (e: unknown) =>
   e instanceof ApiError && ["github_not_found", "github_token_no_repo", "github_bad_token", "github_forbidden", "github_limited"].includes(e.code);
@@ -154,6 +165,7 @@ export function GithubFileView({ node, extension }: NodeViewProps) {
   const [error, setError] = useState<unknown>(null);
   const [reload, setReload] = useState(0);
   const [tokenOpen, setTokenOpen] = useState(false);
+  const body = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!f) return;
     let live = true;
@@ -222,7 +234,22 @@ export function GithubFileView({ node, extension }: NodeViewProps) {
           />
         </div>
       )}
-      {!needsToken(error) && <FileBody file={file} error={message} path={f.path} onGithub={url} lines={f.lines} />}
+      {!needsToken(error) && (
+        <div
+          ref={body}
+          onClickCapture={(e) => {
+            // A section of this very document; its other links open on GitHub.
+            const href = clickedLink(e);
+            const to = href ? linkInRepo(href, f) : null;
+            if (to?.path !== f.path || !to.section) return;
+            e.preventDefault();
+            e.stopPropagation();
+            showSection(body.current, to.section);
+          }}
+        >
+          <FileBody file={file} error={message} path={f.path} onGithub={url} lines={f.lines} />
+        </div>
+      )}
     </NodeViewWrapper>
   );
 }
@@ -309,6 +336,9 @@ export function GithubRepoView({ node, updateAttributes, deleteNode, editor, get
   const [file, setFile] = useState<File | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const article = useRef<HTMLElement>(null);
+  /** The section to show once the file a link led to is read. */
+  const section = useRef("");
 
   useEffect(() => {
     if (!url) return;
@@ -346,6 +376,44 @@ export function GithubRepoView({ node, updateAttributes, deleteNode, editor, get
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [repo, path, fileReload]);
+
+  useEffect(() => {
+    if (!file || !section.current) return;
+    showSection(article.current, section.current);
+    section.current = "";
+  }, [file]);
+
+  /** Shows a file from its top, or from one of its sections. */
+  function show(to: string, at = "") {
+    if (to === path) {
+      if (at) showSection(article.current, at);
+      else article.current?.scrollTo({ top: 0 });
+      return;
+    }
+    section.current = at;
+    article.current?.scrollTo({ top: 0 });
+    setPath(to);
+  }
+
+  /** A document's link to another file of the repository is followed here (a folder: its README), not on GitHub. */
+  function followLink(e: MouseEvent) {
+    const href = clickedLink(e);
+    const to = href && repo ? linkInRepo(href, repo) : null;
+    if (!to || !repo) return;
+    const folder = !to.path || repo.entries.some((x) => x.type === "tree" && x.path === to.path);
+    const target = folder ? readmeOf(repo.entries, to.path) : repo.entries.some((x) => x.path === to.path) || repo.truncated ? to.path : null;
+    // Not a file of this branch: GitHub tells what became of it.
+    if (!target && !folder) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (target) return show(target, to.section);
+    // A folder without a README: opened in the list of files.
+    setOpen((o) => {
+      const next = new Set(o);
+      for (let p = to.path; p; p = parentOf(p)) next.add(p);
+      return next;
+    });
+  }
 
   // Each folder's content, folders first then files, by name.
   const children = useMemo(() => {
@@ -465,7 +533,7 @@ export function GithubRepoView({ node, updateAttributes, deleteNode, editor, get
                     else next.add(e.path);
                     return next;
                   })
-                : setPath(e.path)
+                : show(e.path)
             }
             style={{ paddingLeft: 4 + depth * 12 }}
             className={`flex w-full items-center gap-1.5 rounded-md py-[3px] pr-2 text-left text-[13px] ${active ? "bg-neutral-200/70 font-medium dark:bg-neutral-800" : "text-neutral-700 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800/60"}`}
@@ -572,7 +640,7 @@ export function GithubRepoView({ node, updateAttributes, deleteNode, editor, get
               {tree("", 0)}
               {repo.truncated && <p className="px-2 py-1 text-xs text-neutral-500">{t("github.truncated")}</p>}
             </nav>
-            <article className="min-w-0 flex-1 overflow-auto overscroll-contain md:pr-1">
+            <article ref={article} className="min-w-0 flex-1 overflow-auto overscroll-contain md:pr-1">
               {path && (
                 <div className="mb-2 flex flex-wrap items-center gap-1 text-xs text-neutral-500">
                   {crumbs.map((c, i) => (
@@ -624,7 +692,9 @@ export function GithubRepoView({ node, updateAttributes, deleteNode, editor, get
               {!path ? (
                 <p className="text-sm text-neutral-500">{repo.entries.length ? t("github.pick") : t("github.empty")}</p>
               ) : (
-                <FileBody file={file} error={fileError} path={path} onGithub={onGithub} />
+                <div onClickCapture={followLink}>
+                  <FileBody file={file} error={fileError} path={path} onGithub={onGithub} />
+                </div>
               )}
               {editing && repo && path && (
                 <EditFile

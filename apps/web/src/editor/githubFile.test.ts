@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { githubBlockFor, parseFileUrl } from "./githubAddress";
+import { headingAnchors, linkInRepo, githubBlockFor, parseFileUrl } from "./githubAddress";
 
 describe("GitHub addresses pasted in a page", () => {
   it("reads a file's address, with its lines", () => {
@@ -19,5 +19,20 @@ describe("GitHub addresses pasted in a page", () => {
     expect(githubBlockFor("https://github.com/o/r")?.type).toBe("githubRepo");
     expect(githubBlockFor("https://github.com/o/r/issues/1")).toBeNull();
     expect(githubBlockFor("see https://github.com/o/r")).toBeNull();
+  });
+});
+
+describe("Links inside a repository", () => {
+  const r = { owner: "Me", repo: "App", ref: "feature/x" };
+  it("are followed there, on the branch shown", () => {
+    expect(linkInRepo("https://github.com/me/app/blob/feature/x/docs/a%20b.md#%E5%AE%89%E8%A3%85", r)).toEqual({ path: "docs/a b.md", section: "安装" });
+    expect(linkInRepo("https://github.com/me/app/tree/HEAD/docs/", r)).toEqual({ path: "docs", section: "" });
+    expect(linkInRepo("https://github.com/me/app#start", r)).toEqual({ path: "", section: "start" });
+    expect(linkInRepo("https://github.com/me/app/blob/main/a.md", r)).toBeNull();
+    expect(linkInRepo("https://github.com/me/app/issues/1", r)).toBeNull();
+    expect(linkInRepo("https://github.com/me/other/blob/feature/x/a.md", r)).toBeNull();
+  });
+  it("find sections as GitHub names them", () => {
+    expect(headingAnchors(["Getting started!", "🚀 启动", "A & B", "Getting started"])).toEqual(["getting-started", "-启动", "a--b", "getting-started-1"]);
   });
 });

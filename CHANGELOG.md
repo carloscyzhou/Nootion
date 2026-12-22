@@ -5,6 +5,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Fixed
+
+- GitHub: a document's links to other files of its repository, and to its own sections, are followed in the page instead
+  of leaving for GitHub; links written in HTML, with a title, or to files with spaces in their name work too.
+- GitHub: an image inside a table of a README led to an address that does not exist: it opens the image's file.
+- Desktop: links to other sites open in the default browser, wherever they are, also those opened by a button.
+
 ### Added
 
 - MCP: GitHub repositories. An agent lists the ones your tokens reach, reads them and their files, shows one in a page,

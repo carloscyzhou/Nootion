@@ -1,4 +1,5 @@
 import { Extension } from "@tiptap/core";
+import { openExternal } from "../lib/externalLinks";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
 
 /**
@@ -35,7 +36,8 @@ export const LinkClicks = Extension.create<{ navigate: ((path: string) => void) 
               if (!/^(https?|mailto|tel):$/.test(url.protocol)) return false;
               event.preventDefault();
               if (navigate && url.origin === location.origin && !event.ctrlKey && !event.metaKey) navigate(url.pathname + url.search + url.hash);
-              else window.open(url.href, "_blank", "noopener,noreferrer");
+              else if (url.origin === location.origin) window.open(url.href, "_blank", "noopener,noreferrer");
+              else openExternal(url.href);
               return true;
             },
           },
