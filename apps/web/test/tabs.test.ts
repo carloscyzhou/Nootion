@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { activate, close, EMPTY, follow, insertNear, move, open, othersOf, rightOf, togglePin, type TabsState } from "../src/lib/tabs";
+import { activate, arrive, close, EMPTY, follow, insertNear, keepPanes, move, open, othersOf, rightOf, togglePin, type TabsState } from "../src/lib/tabs";
 
 const paths = (s: TabsState) => s.tabs.map((t) => `${t.pinned ? "📌" : ""}${t.path}`);
 const activePath = (s: TabsState) => s.tabs.find((t) => t.id === s.active)?.path;
@@ -98,5 +98,29 @@ describe("tabs of open pages", () => {
     s = insertNear(s, "/page/x", idOf(s, "/page/a"), false);
     expect(paths(s)).toEqual(["/page/x", "/page/a", "/page/b", "/page/c"]);
     expect(activePath(s)).toBe("/page/x");
+  });
+});
+
+describe("where the app opens", () => {
+  it("comes back to the last tab from the home page, and opens a link in its own tab", () => {
+    const s = three();
+    expect(arrive(s, "/")).toBe(s);
+    expect(activePath(arrive(s, "/page/c"))).toBe("/page/c");
+    expect(paths(arrive(s, "/page/x"))).toEqual(["/page/a", "/page/b", "/page/x", "/page/c"]);
+    expect(paths(arrive({ ...EMPTY, enabled: true }, "/page/x"))).toEqual(["/page/x"]);
+  });
+});
+
+describe("pages kept behind the tab shown", () => {
+  const tabs = Array.from({ length: 10 }, (_, i) => ({ id: `t${i}`, path: `/page/${i}`, pinned: false }));
+  const visit = (order: number[]) =>
+    order.reduce((kept, i, turn) => keepPanes(kept, `t${i}`, turn, tabs), [] as { id: string; used: number }[]).map((k) => k.id);
+
+  it("keeps them in the order they were opened, so that none is moved", () => {
+    expect(visit([2, 0, 1, 2])).toEqual(["t2", "t0", "t1"]);
+  });
+  it("lets go of the longest unseen past eight, and of closed tabs", () => {
+    expect(visit([0, 1, 2, 3, 4, 5, 6, 7, 0, 8])).toEqual(["t0", "t2", "t3", "t4", "t5", "t6", "t7", "t8"]);
+    expect(keepPanes([{ id: "gone", used: 1 }], "t0", 2, tabs).map((k) => k.id)).toEqual(["t0"]);
   });
 });

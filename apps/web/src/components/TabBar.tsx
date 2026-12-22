@@ -53,30 +53,21 @@ export function openInTab(path: string) {
  * browser's.
  */
 export function useTabsSync(userId: string | undefined) {
-  setTabsUser(userId ?? null);
-  const { enabled } = useTabs();
   const location = useLocation();
   const navigate = useNavigate();
   const path = location.pathname + location.search;
+  setTabsUser(userId ?? null, isTabPath(location.pathname) ? path : null);
+  const { enabled } = useTabs();
   const arrived = useRef(false);
 
   useEffect(() => {
     if (!enabled || !isTabPath(location.pathname)) return;
     if (!arrived.current) {
-      arrived.current = true;
       const s = getTabs();
       const current = s.tabs.find((tab) => tab.id === s.active);
-      // The installed app opens at the home page: it comes back to the tab shown last time.
-      if (location.pathname === "/" && !location.search && current && current.path !== "/") {
-        navigate(current.path, { replace: true });
-        return;
-      }
-      // A link opened from elsewhere: its tab, or a new one, without replacing the page of the tab shown last time.
-      if (current && current.path !== path) {
-        const existing = s.tabs.find((tab) => tab.path === path);
-        updateTabs((st) => (existing ? activate(st, existing.id) : open(st, path)));
-        return;
-      }
+      // The app opens at the home page: it goes to the tab shown last time.
+      if (path === "/" && current && current.path !== "/") return void navigate(current.path, { replace: true });
+      arrived.current = true;
     }
     updateTabs((s) => follow(s, path));
   }, [enabled, path, location.pathname, location.search, navigate]);

@@ -1,10 +1,11 @@
-import { Navigate, Route, Routes, useLocation } from "react-router-dom";
+import { Navigate, Route, Routes, useLocation, type Location } from "react-router-dom";
 import { useSession } from "./lib/session";
 import { SetupPage } from "./pages/SetupPage";
 import { ForgotPasswordPage, ResetPasswordPage } from "./pages/PasswordPages";
 import { LoginPage } from "./pages/LoginPage";
 import { InvitePage } from "./pages/InvitePage";
 import { AppShell } from "./components/AppShell";
+import { TabPanes } from "./components/TabPanes";
 import { GuestHomePage, HomePage } from "./pages/HomePage";
 import { AdminPage } from "./pages/AdminPage";
 import { SetupAssistantPage } from "./pages/SetupAssistant";
@@ -102,27 +103,42 @@ function PrivateApp() {
       {user.role === "admin" && <Route path="/admin/setup" element={<SetupAssistantPage />} />}
       {/* The desktop app's menu bar view, alone in its small window. */}
       <Route path="/widget" element={<WidgetPage />} />
-      <Route element={<AppShell />}>
-        <Route index element={user.role === "guest" ? <GuestHomePage /> : <HomePage />} />
-        <Route path="/page/:id" element={<PagePage />} />
-        <Route path="/workspace/:id" element={<WorkspacePage />} />
-        <Route path="/trash" element={<TrashPage />} />
-        <Route path="/pages" element={<LibraryPage />} />
-        <Route
-          path="/graph"
-          element={
-            <Suspense fallback={null}>
-              <GraphPage />
-            </Suspense>
-          }
-        />
-        <Route path="/reminders" element={<RemindersPage />} />
-        <Route path="/tasks" element={<TasksPage />} />
-        <Route path="/capture" element={<CapturePage />} />
-        <Route path="/account" element={<AccountPage />} />
-        <Route path="/sync" element={<SyncPage />} />
-        {user.role === "admin" && <Route path="/admin" element={<AdminPage />} />}
-      </Route>
+      <Route
+        path="*"
+        element={
+          <AppShell>
+            <TabPanes routes={ShellRoutes} />
+          </AppShell>
+        }
+      />
+    </Routes>
+  );
+}
+
+/** The pages shown beside the sidebar, at the place of a tab. */
+function ShellRoutes({ location }: { location: Location }) {
+  const { user } = useSession();
+  return (
+    <Routes location={location}>
+      <Route index element={user?.role === "guest" ? <GuestHomePage /> : <HomePage />} />
+      <Route path="/page/:id" element={<PagePage />} />
+      <Route path="/workspace/:id" element={<WorkspacePage />} />
+      <Route path="/trash" element={<TrashPage />} />
+      <Route path="/pages" element={<LibraryPage />} />
+      <Route
+        path="/graph"
+        element={
+          <Suspense fallback={null}>
+            <GraphPage />
+          </Suspense>
+        }
+      />
+      <Route path="/reminders" element={<RemindersPage />} />
+      <Route path="/tasks" element={<TasksPage />} />
+      <Route path="/capture" element={<CapturePage />} />
+      <Route path="/account" element={<AccountPage />} />
+      <Route path="/sync" element={<SyncPage />} />
+      {user?.role === "admin" && <Route path="/admin" element={<AdminPage />} />}
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
   );

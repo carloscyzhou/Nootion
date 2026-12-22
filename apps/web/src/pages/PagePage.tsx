@@ -59,6 +59,7 @@ import { IconPicker } from "../components/IconPicker";
 import { AddCoverButton, PageCover } from "../components/PageCover";
 import { PageEditor } from "../editor/PageEditor";
 import { useViewTitle } from "../plugins/PagePanels";
+import { useShown } from "../lib/shown";
 import { DatabaseTable } from "../database/DatabaseTable";
 import { RowProperties } from "../database/RowProperties";
 import { displayLabel } from "../database/propertyVisibility";
@@ -115,7 +116,9 @@ function PageView({ page }: { page: PageDetail }) {
   const canEdit = canWrite && !page.locked;
   const canManage = page.role === "full";
   const [title, setTitle] = useState(page.title);
-  const viewTitle = useViewTitle();
+  const shown = useShown();
+  const ownViewTitle = useViewTitle();
+  const viewTitle = shown ? ownViewTitle : null;
   const [sharing, setSharing] = useState(false);
   const [history, setHistory] = useState(false);
   const [printing, setPrinting] = useState(false);
@@ -167,11 +170,12 @@ function PageView({ page }: { page: PageDetail }) {
 
   useEffect(() => {
     const el = titleRef.current;
-    if (el) {
+    // Kept behind another tab it has no height to measure: once shown again.
+    if (el && shown) {
       el.style.height = "auto";
       el.style.height = `${el.scrollHeight}px`;
     }
-  }, [title]);
+  }, [title, shown]);
 
   async function save(patch: {
     title?: string;
@@ -229,7 +233,7 @@ function PageView({ page }: { page: PageDetail }) {
 
   return (
     <div>
-      <header className="print:hidden flex items-center justify-between gap-2 px-3 py-1.5 text-sm max-md:sticky max-md:top-0 max-md:z-30 max-md:border-b max-md:border-neutral-200 max-md:bg-white/95 max-md:backdrop-blur sm:gap-4 md:px-4 md:py-2 dark:max-md:border-neutral-800 dark:max-md:bg-neutral-900/95">
+      <header className="print:hidden flex items-center justify-between gap-2 px-3 py-1.5 text-sm max-md:sticky max-md:top-0 max-md:z-30 max-md:border-b max-md:border-neutral-200 max-md:bg-white sm:gap-4 md:px-4 md:py-2 dark:max-md:border-neutral-800 dark:max-md:bg-neutral-900">
         <nav className="flex min-w-0 items-center gap-1 text-neutral-500">
           <MenuButton />
           {page.breadcrumb.map((b) => (
@@ -338,7 +342,7 @@ function PageView({ page }: { page: PageDetail }) {
               if (e.key === "Enter" && !composing(e.nativeEvent)) {
                 e.preventDefault();
                 // A database has no text: Enter goes to its description.
-                document.querySelector<HTMLElement>(page.kind === "database" ? "[data-database-description]" : ".nootion-content")?.focus();
+                (e.currentTarget.closest("[data-tab-pane]") ?? document).querySelector<HTMLElement>(page.kind === "database" ? "[data-database-description]" : ".nootion-content")?.focus();
               }
             }}
             placeholder={page.template ? t("template.untitled") : t("common.untitled")}

@@ -1497,7 +1497,8 @@ body.nt-dragging-over-link .nt-dropcursor {
     display: none !important;
   }
   /* The page itself fills the sheet: no margins of the screen, no width limit. */
-  main > div > div.mx-auto {
+  main > div > div.mx-auto,
+  main > [data-tab-pane] > div > div.mx-auto {
     max-width: none !important;
     padding: 0 !important;
   }

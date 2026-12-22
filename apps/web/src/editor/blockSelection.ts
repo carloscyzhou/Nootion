@@ -639,7 +639,8 @@ function startMarquee(view: EditorView, editable: () => boolean): () => void {
   };
 
   const onDown = (e: MouseEvent) => {
-    if (e.button !== 0 || !editable() || view.isDestroyed || !inMargin(view, e.target)) return;
+    // No offsetParent: the page is kept behind another tab.
+    if (e.button !== 0 || !editable() || view.isDestroyed || !view.dom.offsetParent || !inMargin(view, e.target)) return;
     // Between two blocks, above the text: ProseMirror places the caret.
     if (e.target === view.dom) {
       const r = view.dom.getBoundingClientRect();

@@ -185,6 +185,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Fixed
 
+- Tabs keep their page: going back to a tab shows it at once as it was left (place, undo history, players and frames),
+  without loading it again (the 8 latest tabs).
+- A window opened on a page (a link, "Open in a new tab", a tab dragged out) shows that page alone; it used to take all
+  the tabs of the main window, and to replace those the app comes back to at its next start.
+- Phones: the sidebar follows the finger (pulled from the left of the page, pushed back, thrown); the block grip scrolls
+  with its block; no more blur behind the top bar.
 - HTML blocks: an attached HTML page runs its scripts (canvas animations, charts, libraries from a CDN), still sandboxed
   without access to Nootion. It used to take on the interface's content policy, which blocked every script.
 - Sharing: the link's end is picked with quick choices and a date and time field; a tall dialog (mini site settings)

@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, type ReactNode } from "react";
 import { tell } from "./confirm";
+import { useShown } from "./shown";
 
 /**
  * The actions of the command palette (Ctrl+K). Each part of the app registers the ones it offers where it is
@@ -39,7 +40,8 @@ export function useRegisterActions(build: () => Action[]) {
   const owner = useId();
   const latest = useRef(build);
   latest.current = build;
-  useEffect(() => registerActions(owner, () => latest.current()), [owner]);
+  const shown = useShown();
+  useEffect(() => (shown ? registerActions(owner, () => latest.current()) : undefined), [owner, shown]);
 }
 
 /** Every action that can be done now, page actions first. */

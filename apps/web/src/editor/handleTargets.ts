@@ -38,8 +38,10 @@ export const HandleTargets = Extension.create({
             frame = requestAnimationFrame(() => {
               frame = 0;
               if (view.isDestroyed || !pointer) return;
-              view.dispatch(view.state.tr.setMeta("hideDragHandle", true).setMeta("addToHistory", false));
               const r = view.dom.getBoundingClientRect();
+              // Kept behind another tab: the scroll is that of the page shown.
+              if (!r.width) return void (pointer = null);
+              view.dispatch(view.state.tr.setMeta("hideDragHandle", true).setMeta("addToHistory", false));
               if (pointer.y >= r.top && pointer.y <= r.bottom)
                 view.dom.dispatchEvent(new MouseEvent("mousemove", { clientX: pointer.x, clientY: pointer.y, bubbles: true }));
             });

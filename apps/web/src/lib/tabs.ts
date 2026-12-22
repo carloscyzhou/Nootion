@@ -146,6 +146,32 @@ export function insertNear(state: TabsState, path: string, target: string | null
   return { ...move(opened, id, target, after), active: id };
 }
 
+/** Pages kept open behind the one shown, at most (TabPanes.tsx). */
+const MAX_KEPT = 8;
+
+/**
+ * The tabs whose page is kept once `id` is shown (at `turn`): those already kept, in the order they were opened (moving
+ * a page in the document would reload its frames), without the closed ones nor, past the limit, the longest unseen.
+ */
+export function keepPanes(kept: { id: string; used: number }[], id: string, turn: number, tabs: Tab[]) {
+  const all = kept.some((k) => k.id === id) ? kept.map((k) => (k.id === id ? { id, used: turn } : k)) : [...kept, { id, used: turn }];
+  const open = all.filter((k) => tabs.some((t) => t.id === k.id));
+  const oldest = [...open].sort((a, b) => b.used - a.used)[MAX_KEPT - 1]?.used ?? -1;
+  return open.filter((k) => k.used >= oldest);
+}
+
+/**
+ * The app opened at `path`: at the home page it comes back to the tab shown last time; a link opened from elsewhere
+ * gets its tab, or a new one, without replacing the page of the tab shown last time.
+ */
+export function arrive(state: TabsState, path: string): TabsState {
+  const current = state.tabs.find((t) => t.id === state.active);
+  if (current && path === "/") return state;
+  if (!current || current.path === path) return follow(state, path);
+  const existing = state.tabs.find((t) => t.path === path);
+  return existing ? activate(state, existing.id) : open(state, path);
+}
+
 /* The store, shared by the tab bar, the account page and the menus. */
 
 // A new key: tabs are on for everyone by default, whatever the old default (off) wrote.
@@ -157,7 +183,10 @@ const listeners = new Set<() => void>();
 
 /** Set by `openAlone` just before a window opens: that window starts with its own place as its only tab. */
 const ALONE_KEY = "nootion-tabs-alone";
-/** This window was opened from a tab (its tabs are its own, and not what the next start of the app restores). */
+/**
+ * This window was opened on a page (a tab or a page taken out, a link): it starts with that page alone, and its tabs are
+ * not what the next start of the app restores. Only a window started at the home page takes the tabs of the last visit.
+ */
 const SOLO_KEY = "nootion-tabs-solo";
 
 /** Before a new window of the app opens on `path`: it shows that tab alone, the others stay in this window. */
@@ -173,8 +202,9 @@ function soloStart() {
   try {
     if (sessionStorage.getItem(SOLO_KEY)) return true;
     const asked = JSON.parse(localStorage.getItem(ALONE_KEY) ?? "null") as { path?: string; at?: number } | null;
-    if (!asked || Date.now() - (asked.at ?? 0) > 15_000 || asked.path !== location.pathname + location.search) return false;
-    localStorage.removeItem(ALONE_KEY);
+    const taken = !!asked && Date.now() - (asked.at ?? 0) <= 15_000 && asked.path === location.pathname + location.search;
+    if (taken) localStorage.removeItem(ALONE_KEY);
+    else if (location.pathname === "/") return false;
     sessionStorage.setItem(SOLO_KEY, "1");
     return true;
   } catch {
@@ -185,8 +215,7 @@ function soloStart() {
 function read(userId: string): TabsState {
   try {
     const enabled = localStorage.getItem(ENABLED_KEY + userId) !== "0";
-    // Each window has its own tabs (kept across a reload); a window opened from a tab starts with none but its place,
-    // another one with those of the main window's last visit.
+    // Each window has its own tabs (kept across a reload).
     const own = sessionStorage.getItem(TABS_KEY + userId);
     const saved = JSON.parse(own ?? (soloStart() ? "null" : localStorage.getItem(TABS_KEY + userId)) ?? "null") as Partial<TabsState> | null;
     const tabs = Array.isArray(saved?.tabs)
@@ -217,12 +246,16 @@ function save() {
 
 /**
  * The signed-in account, whose tabs are shown. Called while the app shell is drawn, before what shows the tabs:
- * they read the new state as they are drawn, so nothing needs telling.
+ * they read the new state as they are drawn, so nothing needs telling. `path` is where the app opened, if a tab can
+ * show it.
  */
-export function setTabsUser(userId: string | null) {
+export function setTabsUser(userId: string | null, path: string | null) {
   if (userId === user) return;
   user = userId;
   state = userId ? read(userId) : EMPTY;
+  if (!userId || path === null || !state.enabled) return;
+  state = arrive(state, path);
+  save();
 }
 
 export function updateTabs(change: (s: TabsState) => TabsState) {

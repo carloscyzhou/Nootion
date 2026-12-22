@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { onOpenPdf, type PdfOpenRequest } from "./open";
 import { PdfViewer } from "./PdfViewer";
+import { useShown } from "../lib/shown";
 
 /**
  * The PDF viewer of the page being read: opened by the PDFs of the page, and by "?pdf=<file>&hl=<highlight>" (a
@@ -11,7 +12,8 @@ export function PdfViewerHost({ pageId, onOpenThread }: { pageId: string; onOpen
   const [open, setOpen] = useState<PdfOpenRequest | null>(null);
   const [search, setSearch] = useSearchParams();
 
-  useEffect(() => onOpenPdf((req) => setOpen({ ...req })), []);
+  const shown = useShown();
+  useEffect(() => (shown ? onOpenPdf((req) => setOpen({ ...req })) : undefined), [shown]);
 
   useEffect(() => {
     const attachmentId = search.get("pdf");

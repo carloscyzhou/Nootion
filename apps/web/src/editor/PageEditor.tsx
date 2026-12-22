@@ -42,6 +42,7 @@ import { SelectionSync } from "./selectionSync";
 import { MoveToPage } from "./moveToPage";
 import { BlockFlash, EditTracking, findBlockById, findTaskByRank, flashBlock } from "./blockAttrs";
 import { useIsTouch } from "../lib/mobile";
+import { useShown } from "../lib/shown";
 import type { CommentThread } from "@nootion/shared";
 import { CommentHighlights, selectionAnchor, setCommentHighlights } from "../comments/highlights";
 import type { DraftAnchor } from "../comments/CommentsPanel";
@@ -187,6 +188,8 @@ function CollabEditor({
   }, [local, doc]);
   const [peers, setPeers] = useState<Peer[]>([]);
   const touch = useIsTouch();
+  // The page of a tab kept behind the one shown: its panels and its answers to the whole window wait.
+  const shown = useShown();
   const commentsRef = useRef(comments);
   commentsRef.current = comments;
 
@@ -338,8 +341,8 @@ function CollabEditor({
     if (editor && synced) setCommentHighlights(editor, { threads: threads ?? [], active });
   }, [editor, synced, threads, active]);
   useEffect(() => {
-    if (active) document.querySelector(`.nootion-content [data-comment-thread="${active}"]`)?.scrollIntoView({ block: "nearest", behavior: "smooth" });
-  }, [active]);
+    if (active) editor?.view.dom.querySelector(`[data-comment-thread="${active}"]`)?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [editor, active]);
 
   // A link to a block ("#block-…", or "#task-3" for the fourth to-do, from "Tasks"): the page scrolls to it once the
   // server's copy is in, and shows it for a moment.
@@ -394,9 +397,11 @@ function CollabEditor({
       {editor && comments?.canComment && (touch || !canEdit) && <CommentMenu editor={editor} onComment={() => startComment(editor, comments)} />}
       {editor && canEdit && touch && <MobileToolbar editor={editor} pageId={page.id} />}
       {/* Round buttons of plugins at the bottom right (the AI assistant's chat…). */}
-      {editor && <PagePanels editor={editor} pageId={page.id} title={page.title} canEdit={canEdit} touch={touch} ready={!waiting} onView={setPluginView} />}
+      {editor && shown && (
+        <PagePanels editor={editor} pageId={page.id} title={page.title} canEdit={canEdit} touch={touch} ready={!waiting} onView={setPluginView} />
+      )}
       {editor && canEdit && <TableMenu editor={editor} />}
-      {editor && <TableFilterField editor={editor} />}
+      {editor && shown && <TableFilterField editor={editor} />}
       {editor && editable && !touch && (
         <BlockHandle
           editor={editor}

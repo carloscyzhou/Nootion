@@ -40,32 +40,36 @@ function scroller(el: HTMLElement): HTMLElement | null {
  * desktop handle's drop logic.
  */
 export function TouchBlockGrip({ editor }: { editor: Editor }) {
+  // Placed in the page, not on the screen: it scrolls with its block, under the finger, with nothing to compute.
+  const origin = useRef<HTMLDivElement>(null);
+  const inPage = (x: number, y: number) => {
+    const o = origin.current!.getBoundingClientRect();
+    return { left: x - o.left, top: y - o.top };
+  };
   const [at, setAt] = useState<{ pos: number; top: number; left: number } | null>(null);
   const [line, setLine] = useState<{ y: number; left: number; width: number } | null>(null);
   const drag = useRef<{ pos: number; dom: HTMLElement; target: number; moved: boolean } | null>(null);
 
   useEffect(() => {
     const place = () => {
-      if (editor.isDestroyed || drag.current) return;
+      if (editor.isDestroyed || drag.current || !origin.current) return;
       const pos = editor.isFocused ? blockAt(editor) : null;
       const dom = pos === null ? null : editor.view.nodeDOM(pos);
       if (pos === null || !(dom instanceof HTMLElement)) return setAt(null);
       const r = dom.getBoundingClientRect();
-      setAt({ pos, top: r.top, left: Math.max(1, r.left - 19) });
+      setAt({ pos, ...inPage(Math.max(1, r.left - 19), r.top) });
     };
     const hide = () => !drag.current && setAt(null);
     editor.on("selectionUpdate", place);
     editor.on("update", place);
     editor.on("focus", place);
     editor.on("blur", hide);
-    window.addEventListener("scroll", place, true);
     window.addEventListener("resize", place);
     return () => {
       editor.off("selectionUpdate", place);
       editor.off("update", place);
       editor.off("focus", place);
       editor.off("blur", hide);
-      window.removeEventListener("scroll", place, true);
       window.removeEventListener("resize", place);
     };
   }, [editor]);
@@ -89,8 +93,10 @@ export function TouchBlockGrip({ editor }: { editor: Editor }) {
     const gap = gapAt(editor, e.clientY);
     d.target = gap.pos;
     const page = editor.view.dom.getBoundingClientRect();
-    setLine({ y: gap.y, left: page.left, width: page.width });
-    setAt((a) => a && { ...a, top: e.clientY - 12 });
+    const lineAt = inPage(page.left, gap.y);
+    setLine({ y: lineAt.top, left: lineAt.left, width: page.width });
+    const top = inPage(0, e.clientY - 12).top;
+    setAt((a) => a && { ...a, top });
     // Near the top or bottom of the screen, the page scrolls.
     const box = scroller(editor.view.dom);
     const edge = 70;
@@ -112,23 +118,24 @@ export function TouchBlockGrip({ editor }: { editor: Editor }) {
     editor.view.dispatch(tr);
   }
 
-  if (!at) return null;
   return (
-    <>
-      <button
-        type="button"
-        className="fixed z-30 flex h-7 w-4 items-center justify-center rounded bg-white/90 text-neutral-500 shadow-sm dark:bg-neutral-900/90"
-        style={{ top: at.top, left: at.left, touchAction: "none" }}
-        aria-label={t("editor.dragBlockTouch")}
-        onPointerDown={start}
-        onPointerMove={move}
-        onPointerUp={end}
-        onPointerCancel={end}
-        onMouseDown={(e) => e.preventDefault()}
-      >
-        <GripVertical size={16} />
-      </button>
-      {line && <div className="pointer-events-none fixed z-30 h-0.5 rounded bg-blue-500" style={{ top: line.y - 1, left: line.left, width: line.width }} />}
-    </>
+    <div ref={origin} className="relative h-0">
+      {at && (
+        <button
+          type="button"
+          className="absolute z-20 flex h-7 w-4 items-center justify-center rounded bg-white/90 text-neutral-500 shadow-sm dark:bg-neutral-900/90"
+          style={{ top: at.top, left: at.left, touchAction: "none" }}
+          aria-label={t("editor.dragBlockTouch")}
+          onPointerDown={start}
+          onPointerMove={move}
+          onPointerUp={end}
+          onPointerCancel={end}
+          onMouseDown={(e) => e.preventDefault()}
+        >
+          <GripVertical size={16} />
+        </button>
+      )}
+      {line && <div className="pointer-events-none absolute z-20 h-0.5 rounded bg-blue-500" style={{ top: line.y - 1, left: line.left, width: line.width }} />}
+    </div>
   );
 }

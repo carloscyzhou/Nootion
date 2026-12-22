@@ -1,8 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import {
   Link,
   NavLink,
-  Outlet,
   useMatch,
   useNavigate,
   useSearchParams,
@@ -87,7 +86,7 @@ import { syncErrorText, useDesktopSync } from "../pages/SyncPage";
 import { tell } from "../lib/confirm";
 import { moveBack, offerUndo, placeOf, trashAgain } from "../lib/undo";
 
-export function AppShell() {
+export function AppShell({ children }: { children: ReactNode }) {
   const { user, refresh } = useSession();
   // A guest only has the pages shared with them: no spaces, inbox, tasks, library or graph.
   const guest = user?.role === "guest";
@@ -341,7 +340,7 @@ export function AppShell() {
             </button>
           </MobileBar>
         )}
-        <Outlet />
+        {children}
         <RowPeek />
         {creatingWorkspace && (
           <CreateWorkspaceDialog onClose={() => setCreatingWorkspace(false)} />
