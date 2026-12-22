@@ -13,6 +13,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Links to pages of the app open in the tab being read, instead of another window: in locked pages, GitHub documents, link
   cells of databases and plugins' blocks. A page's path in Markdown or HTML (`[Title](/page/<id>)`, as an agent may write
   it) keeps its link instead of becoming plain text, and works in a link cell too.
+- Updating from Administration: watching its progress could make git refuse to go back to the previous version after a
+  failed build (or to pull).
 - Desktop: links to other sites open in the default browser, wherever they are, also those opened by a button.
 
 ### Added

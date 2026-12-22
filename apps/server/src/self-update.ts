@@ -61,7 +61,13 @@ export function createSourceUpdater(opts: Options = {}): SourceUpdater {
     new Promise((resolve, reject) => {
       if (logged) write(`$ ${cmd} ${args.join(" ")}`);
       // pnpm is a .cmd script on Windows, which only a shell starts.
-      const child = spawn(cmd, args, { cwd: root!, shell: process.platform === "win32", env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+      // No optional locks: "git status", asked while an update runs, would lock the index and make its pull, or its way
+      // back to the previous commit, fail.
+      const child = spawn(cmd, args, {
+        cwd: root!,
+        shell: process.platform === "win32",
+        env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0" },
+      });
       let out = "";
       const take = (chunk: Buffer) => {
         const text = chunk.toString();
