@@ -40,6 +40,7 @@ const jsonOf = (state: EditorState, from: number, to: number): JSONContent[] => 
 
 /** Who last edited a block, and when, changes with any edit: blocks are compared without it. */
 const STAMPS = new Set(["editedBy", "editedByName", "editedAt"]);
+const isBlank = (b: JSONContent) => b.type === "paragraph" && !b.content?.length;
 const sameness = (b: JSONContent) => JSON.stringify(b, (k, v) => (STAMPS.has(k) ? undefined : v));
 
 /** Past this many block pairs, the page is compared as one change (the comparison grows with their product). */
@@ -101,7 +102,10 @@ export function showChanges(editor: Editor, before: JSONContent[]): { text: stri
   const starts: number[] = [];
   doc.forEach((_n, offset) => starts.push(offset));
   starts.push(doc.content.size);
-  const changes = diffBlocks(before, after.slice(0, after.length - trailing)).map((d) => ({ from: starts[d.start]!, to: starts[d.end]!, old: d.old }));
+  const changes = diffBlocks(before, after.slice(0, after.length - trailing))
+    // Empty lines gone are no change to review.
+    .filter((d) => d.end > d.start || !d.old.every(isBlank))
+    .map((d) => ({ from: starts[d.start]!, to: starts[d.end]!, old: d.old }));
   editor.view.dispatch(editor.state.tr.setMeta(key, changes).setMeta(undoneKey, []).setMeta("addToHistory", false));
   // Each part, by the text it starts with (to find it again), or the text it removed.
   const textOf = (b: JSONContent): string => (b.text ?? "") + (b.content ?? []).map(textOf).join(b.type === "text" ? "" : " ");
@@ -174,7 +178,8 @@ export function undoAllChanges(editor: Editor) {
 }
 
 /** The text of removed blocks, struck through where they were. */
-function removedWidget(old: JSONContent[], schema: EditorState["schema"]) {
+function removedWidget(blocks: JSONContent[], schema: EditorState["schema"]) {
+  const old = blocks.filter((b) => !isBlank(b));
   const box = document.createElement("div");
   box.className = "nt-change-removed";
   box.contentEditable = "false";
@@ -311,7 +316,7 @@ export const ReviewChanges = Extension.create({
                   decos.push(Decoration.node(pos, pos + node.nodeSize, { class: c.old.length ? "nt-change-changed" : "nt-change-added" }));
                 return false;
               });
-              if (c.old.length)
+              if (c.old.some((b) => !isBlank(b)))
                 decos.push(
                   Decoration.widget(c.from, () => removedWidget(c.old, state.schema), { side: -1, key: `removed-${index}-${c.from}`, ignoreSelection: true }),
                 );

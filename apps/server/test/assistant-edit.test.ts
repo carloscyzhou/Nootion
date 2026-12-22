@@ -112,4 +112,49 @@ describe("assistant: editing the page", () => {
     expect(messagesFor("openai", messages)[0].content).toEqual([{ type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } }, { type: "text", text: "Q" }]);
     expect(messagesFor("ollama", messages)).toEqual([{ role: "user", content: "Q", images: ["AAAA"] }, { role: "assistant", content: "A" }]);
   });
+
+  const image = { type: "image", attrs: { src: "/api/attachments/x", width: 300 } };
+  const toggle = (title: unknown[], content: unknown[]) => ({
+    type: "details",
+    content: [{ type: "detailsSummary", content: title }, { type: "detailsContent", content }],
+  });
+
+  it("reads a toggle however its tags are laid out, and puts blocks and columns back inside it", () => {
+    const bold = [{ type: "text", text: "我的疑问", marks: [{ type: "bold" }] }];
+    for (const answer of [
+      "<details><summary><strong>我的疑问</strong></summary>\n\nQ\n\n⟦block 1⟧\n⟦block 2⟧\n\n- a\n\n</details>\n\nAfter",
+      "<details open>\n<summary>**我的疑问**</summary>\nQ\n⟦block 1⟧\n⟦block 2⟧\n- a</details>After",
+    ]) {
+      const out = pageFrom(answer, [image, { type: "horizontalRule" }], markdown);
+      expect(out).toHaveLength(2);
+      expect(out[0].content[0].content).toEqual(bold);
+      const inside = out[0].content[1].content;
+      expect(inside.map((b: { type: string }) => b.type)).toEqual(["paragraph", "image", "horizontalRule", "bulletList"]);
+      expect(inside[1]).toBe(image);
+      expect(out[1].content[0].text).toBe("After");
+    }
+    const cols = pageFrom("<details>\n<summary>T</summary>\n\n<columns>\n<column>\n⟦block 1⟧\n</column>\n<column>\nR\n</column>\n</columns>\n\n</details>", [image], markdown);
+    expect(cols).toHaveLength(1);
+    expect(cols[0].content[1].content[0].content[0].content).toEqual([image]);
+    // Nested, and its tags in code, which are not tags.
+    const nested = pageFrom("<details><summary>A</summary>\n<details><summary>B</summary>\n`</details>`\n</details>\nend\n</details>", [], markdown);
+    expect(nested).toHaveLength(1);
+    expect(nested[0].content[1].content.map((b: { type: string }) => b.type)).toEqual(["details", "paragraph"]);
+  });
+
+  it("shows the model what a toggle holds, around the blocks it can't write", () => {
+    const page = [{ ...toggle([{ type: "text", text: "T" }], [p("In"), { type: "paragraph" }, image]), attrs: { color: "red" } }];
+    const { markdown: text, kept } = editableOf(page, md, markdown);
+    expect(text).toBe("<details>\n<summary>T {color=red}</summary>\n\nIn\n\n⟦block 1⟧\n\n</details>");
+    expect(kept).toEqual([image]);
+    expect(pageFrom(text, kept, markdown, page)[0]).toBe(page[0]);
+  });
+
+  it("keeps the empty lines around what the model left as it was", () => {
+    const empty = { type: "paragraph" };
+    const page = [empty, image, empty, p("A"), p("B"), empty, empty, p("C"), empty];
+    const { markdown: text, kept } = editableOf(page, md, markdown);
+    expect(pageFrom(text, kept, markdown, page)).toEqual(page);
+    expect(pageFrom(text.replace("B", "B2"), kept, markdown, page)).toEqual([empty, image, empty, p("A"), p("B2"), empty, empty, p("C"), empty]);
+  });
 });

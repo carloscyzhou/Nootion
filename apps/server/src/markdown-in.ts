@@ -102,6 +102,10 @@ function inlineNodes(src: string, marks: Mark[], o: Opts): ProseMirrorNode[] {
       flush();
       out.push(...parseInline(m[1]!, [...marks, { type: "underline" }]));
       i += m[0].length;
+    } else if (o.extended && (m = rest.match(/^<(strong|b|em|i|s|del|strike)>([\s\S]*?)<\/\1>/i))) {
+      flush();
+      out.push(...parseInline(m[2]!, [...marks, { type: TAG_MARKS[m[1]!.toLowerCase()]! }]));
+      i += m[0].length;
     } else if (o.extended && (m = rest.match(/^<br\s*\/?>/i))) {
       flush();
       out.push({ type: "hardBreak" });
@@ -185,6 +189,43 @@ const CALLOUTS: Record<string, string> = {
 };
 const LEADING_EMOJI = /^(\p{Extended_Pictographic}(?:\uFE0F|\u200D\p{Extended_Pictographic}|\p{Emoji_Modifier})*)\s+/u;
 
+const DETAILS = /^\s*<details\b[^>]*>/i;
+
+/** The toggle opened at line `start`: what it holds, what follows it on its last line, and the line after (never closed: to the end). */
+function detailsAt(lines: string[], start: number): { inner: string; rest: string; next: number } {
+  let depth = 0;
+  let fence: string | null = null;
+  const inner: string[] = [];
+  for (let i = start; i < lines.length; i++) {
+    const line = lines[i]!;
+    const from = i === start ? line.match(DETAILS)![0].length : 0;
+    const mark = line.match(/^\s*(```|~~~)/)?.[1];
+    if (mark && (!fence || fence === mark)) fence = fence ? null : mark;
+    if (!fence)
+      // Not the tags written as `code` or escaped.
+      for (const m of line.matchAll(/`[^`]*`|\\<|<details\b[^>]*>|<\/details>/gi)) {
+        if (/^<details/i.test(m[0])) depth++;
+        else if (m[0].startsWith("</") && --depth === 0) {
+          inner.push(line.slice(from, m.index));
+          return { inner: inner.join("\n"), rest: line.slice(m.index + m[0].length), next: i + 1 };
+        }
+      }
+    inner.push(line.slice(from));
+  }
+  return { inner: inner.join("\n"), rest: "", next: lines.length };
+}
+
+/** A toggle's title holds text only: an equation as its LaTeX, a page by its title. */
+const textOnly = (nodes: ProseMirrorNode[]): ProseMirrorNode[] =>
+  nodes.flatMap((n) => {
+    if (n.type === "text") return [n];
+    const plain = n.type === "hardBreak" ? " " : String(n.attrs?.latex ?? n.attrs?.title ?? "");
+    return plain ? [text(plain, [])] : [];
+  });
+
+/** Text formatted with HTML tags, as models and other tools write it. */
+const TAG_MARKS: Record<string, string> = { strong: "bold", b: "bold", em: "italic", i: "italic", s: "strike", del: "strike", strike: "strike" };
+
 function parseBlocks(lines: string[], o: Opts = BASIC): ProseMirrorNode[] {
   const parseInline = (s: string) => inlineNodes(s, [], o);
   const paragraph_ = (s: string) => paragraph(s, o);
@@ -246,19 +287,12 @@ function parseBlocks(lines: string[], o: Opts = BASIC): ProseMirrorNode[] {
       const block = embedded(m[1]!.trim(), true, m[2]?.trim() ?? "", true);
       out.push(block ?? paragraph_(line));
       i++;
-    } else if (o.extended && /^\s*<details>\s*$/i.test(line)) {
-      // <details><summary>…</summary> … </details>: a toggle, as Nootion exports them.
-      let depth = 0;
-      let end = i;
-      for (; end < lines.length; end++) {
-        if (/^\s*<details>\s*$/i.test(lines[end]!)) depth++;
-        else if (/^\s*<\/details>\s*$/i.test(lines[end]!) && --depth === 0) break;
-      }
-      const inner = lines.slice(i + 1, end);
-      const summaryAt = inner.findIndex((l) => l.trim());
-      const summary = summaryAt >= 0 ? inner[summaryAt]!.match(/^\s*<summary>(.*)<\/summary>\s*$/i) : null;
-      const content = parseBlocks(summary ? inner.slice(summaryAt + 1) : inner, o);
-      const title = summary ? parseInline(summary[1]!) : [];
+    } else if (o.extended && DETAILS.test(line)) {
+      // <details><summary>…</summary> … </details>: a toggle, as Nootion exports them, or its tags and text on the same lines.
+      const { inner, rest, next } = detailsAt(lines, i);
+      const summary = inner.match(/^\s*<summary\b[^>]*>([\s\S]*?)<\/summary>/i);
+      const content = parseBlocks((summary ? inner.slice(summary[0].length) : inner).split("\n"), o);
+      const title = summary ? textOnly(parseInline(summary[1]!.replace(/\s+/g, " ").trim().replace(/^#{1,6}\s+/, ""))) : [];
       out.push({
         type: "details",
         content: [
@@ -266,7 +300,9 @@ function parseBlocks(lines: string[], o: Opts = BASIC): ProseMirrorNode[] {
           { type: "detailsContent", content: content.length ? content : [{ type: "paragraph" }] },
         ],
       });
-      i = end + 1;
+      i = next;
+      // What follows </details> on its line.
+      if (rest.trim()) lines[--i] = rest;
     } else if (/^\s*>/.test(line)) {
       const body: string[] = [];
       while (i < lines.length && /^\s*>/.test(lines[i]!)) body.push(lines[i++]!.replace(/^\s*> ?/, ""));
@@ -316,7 +352,7 @@ function parseBlocks(lines: string[], o: Opts = BASIC): ProseMirrorNode[] {
     } else {
       // A line no other block took (an image with a refused address, a lone "|") is text.
       const body: string[] = [lines[i++]!.trimStart()];
-      while (i < lines.length && lines[i]!.trim() && !/^(\s*(```|~~~|#{1,6}\s|>|\||\$\$)|\s*!\[)/.test(lines[i]!) && !LIST_ITEM.test(lines[i]!))
+      while (i < lines.length && lines[i]!.trim() && !/^(\s*(```|~~~|#{1,6}\s|>|\||\$\$)|\s*!\[)/.test(lines[i]!) && !LIST_ITEM.test(lines[i]!) && !(o.extended && DETAILS.test(lines[i]!)))
         body.push(lines[i++]!.trimStart());
       // Two spaces or a backslash at the end of a line: a line break; otherwise lines join with a space.
       out.push(

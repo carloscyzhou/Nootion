@@ -188,7 +188,9 @@ const EDIT_RULES =
   "own, put back together as one table (header, |---|---| line, then every row, no empty line between them; <br> for a " +
   "line break in a cell). Do it yourself in the <page-edit> block: never ask them to do it by hand, to paste the text " +
   "again, or to use a command of the editor. For the layout you may use headings " +
-  "(#, ##, ###), callouts (> [!tip] Title, then > lines), toggles (<details><summary>Title</summary> … </details>), " +
+  "(#, ##, ###), callouts (> [!tip] Title, then > lines), toggles (<details>, then <summary>Title</summary>, " +
+  "then the content in Markdown, then </details>, each tag on its own line, no other HTML in them; what goes in the " +
+  "toggle is moved between its tags, ⟦block n⟧ lines included, and </details> comes after the last of it), " +
   "tables, dividers (---), to-dos, columns (<columns>, then two or three <column> … </column>, then </columns>, each " +
   'tag on its own line), and a block\'s color: " {color=NAME}" at the end of its first line, NAME being gray, brown, ' +
   "orange, yellow, green, blue, purple, pink or red, or one of them followed by -bg for a background. These tags are " +
@@ -229,7 +231,7 @@ const CHAT_SYSTEM =
   "When you can't tell what they want and a wrong guess would cost them (which part of the page, which of two very " +
   "different results, a change that is hard to take back), don't guess: ask them first, in their language, with " +
   "nothing after it: <ask-user> then one short question, then two to four likely answers each on its own line as " +
-  "<choice>…</choice> (none if no short answer fits), then </ask-user>. They answer in their next message; then do " +
+  "<choice>…</choice>, each closed (none if no short answer fits), then </ask-user>. They answer in their next message; then do " +
   "what they first asked with that answer. Ask only what you really need, one question at a time, never for a simple " +
   "question you can just answer, and not again about what they already told you. Their messages may come with " +
   "pictures (often a screenshot of the page as they see it): look at them to understand what they mean. " +
@@ -480,6 +482,7 @@ export function putBack(seg, md, markdown) {
 const BLOCK_COLORS = new Set(["gray", "brown", "orange", "yellow", "green", "blue", "purple", "pink", "red"].flatMap((c) => [c, `${c}-bg`]));
 /** Attributes that say nothing of a block's look: left out when comparing a block with what its Markdown gives back. */
 const BOOKKEEPING = new Set(["blockId", "editedBy", "editedByName", "editedAt", "id", "color"]);
+const KEEP_COLUMNS = /^⟦columns (\d+)⟧$/;
 const KEEP_BLOCK = /^⟦block (\d+)⟧$/;
 /** "{color=NAME}" in the text, with the spaces before it. */
 const ANY_COLOR = /\s*\{\s*colou?r\s*[=:]\s*["']?([\w-]*)["']?\s*\}/gi;
@@ -497,13 +500,19 @@ const same = (a, b) => {
   return meaningful(a.attrs).every(([k, x]) => JSON.stringify(b.attrs?.[k]) === JSON.stringify(x));
 };
 
+/** An empty line. */
+const blank = (b) => b?.type === "paragraph" && !b.content?.length;
+
 /**
  * A block without what can't be seen and Markdown doesn't keep: spaces at the ends of its lines, text cut in several
  * pieces of the same look, marks on code.
  */
 const tidy = (node) => {
   if (!node || typeof node !== "object" || !Array.isArray(node.content)) return node;
-  if (node.type === "codeBlock" || !node.content.some((c) => c?.type === "text")) return { ...node, content: node.content.map(tidy) };
+  if (node.type === "codeBlock" || !node.content.some((c) => c?.type === "text")) {
+    const filled = node.content.filter((c) => !blank(c));
+    return { ...node, content: (filled.length ? filled : node.content).map(tidy) };
+  }
   const out = [];
   for (const c of node.content) {
     if (c?.type !== "text") {
@@ -612,9 +621,18 @@ export function editableOf(blocks, toMarkdown, markdown) {
       .flatMap((b) => {
         if (!b || typeof b !== "object") return [];
         // Empty lines are only spacing.
-        if (b.type === "paragraph" && !b.content?.length) return [];
+        if (blank(b)) return [];
         if (b.type === "columns" && Array.isArray(b.content)) {
           return [`<columns>\n${b.content.map((col) => `<column>\n${write(col.content ?? [])}\n</column>`).join("\n")}\n</columns>`];
+        }
+        // A toggle too is written piece by piece: what Markdown can't say in it doesn't hide the rest.
+        if (b.type === "details") {
+          const [title, body] = b.content ?? [];
+          const color = BLOCK_COLORS.has(b.attrs?.color) ? ` {color=${b.attrs.color}}` : "";
+          const summary = title?.content?.length ? toMarkdown([{ type: "paragraph", content: title.content }]).trim() : "";
+          const back = markdown(`<details>\n<summary>${summary}</summary>\n</details>`)[0]?.content?.[0];
+          if (title && back && same(tidy(title), tidy(back)))
+            return [`<details>\n<summary>${summary}${color}</summary>\n\n${write(body?.content ?? [])}\n\n</details>`];
         }
         let md = "";
         try {
@@ -642,18 +660,36 @@ export function editableOf(blocks, toMarkdown, markdown) {
  */
 export function pageFrom(text, kept, markdown, before = []) {
   const used = new Set();
-  const blocksOf = (md) =>
-    markdown(md).flatMap((b) => {
-      const only = b.type === "paragraph" && b.content?.length === 1 && b.content[0].type === "text" ? b.content[0].text.trim() : null;
-      const keep = only && KEEP_BLOCK.exec(only);
-      if (keep) {
-        const node = kept[Number(keep[1]) - 1];
-        if (!node || used.has(node)) return [];
-        used.add(node);
-        return [node];
-      }
-      return [colored(b)];
+  const columns = [];
+  // A ⟦block n⟧ alone in its paragraph, wherever it was put (a toggle, a callout, a column…): the block it stands for.
+  const place = (b) => {
+    if (!b || typeof b !== "object" || !Array.isArray(b.content)) return [b];
+    const only = b.type === "paragraph" && b.content.length === 1 && b.content[0].type === "text" ? b.content[0].text.trim() : null;
+    const keep = only && KEEP_BLOCK.exec(only);
+    if (keep) {
+      const node = kept[Number(keep[1]) - 1];
+      if (!node || used.has(node)) return [];
+      used.add(node);
+      return [node];
+    }
+    const cols = only && KEEP_COLUMNS.exec(only);
+    if (cols) return columns[Number(cols[1]) - 1] ? columnsOf(columns[Number(cols[1]) - 1]) : [];
+    if (b.content.some((c) => c?.type === "text")) return [b];
+    const content = b.content.flatMap(place);
+    // A list's item starts with a paragraph; nothing is left without content.
+    if (!content.length || (/^(list|task)Item$/.test(b.type) && content[0].type !== "paragraph")) content.unshift({ type: "paragraph" });
+    return [{ ...b, content }];
+  };
+  const blocksOf = (md) => markdown(alone(md)).map(colored).flatMap(place);
+  const columnsOf = (inner) => {
+    const list = inner.map((c) => {
+      const content = blocksOf(c);
+      return { type: "column", content: content.length ? content : [{ type: "paragraph" }] };
     });
+    return list.length > 1 ? [{ type: "columns", content: list }] : list.flatMap((c) => c.content);
+  };
+  // On a line of its own, a ⟦block n⟧ is a paragraph of its own.
+  const alone = (md) => md.replace(/^((?:>[ \t]*)*)(⟦(?:block|columns) \d+⟧)[ \t]*$/gm, "$1\n$1$2\n$1");
   // "{color=…}" written anywhere is never left as text: on a block's first line it colors that block (the page's own
   // block, or the item, paragraph or heading it is in); a color that doesn't exist is dropped.
   const colored = (top) => {
@@ -681,23 +717,27 @@ export function pageFrom(text, kept, markdown, before = []) {
     walk(top, null);
     return top;
   };
-  const out = [];
-  for (const part of joinRows(text.replace(/\r\n?/g, "\n")).split(/(<columns>[\s\S]*?<\/columns>)/)) {
-    if (part.startsWith("<columns>")) {
-      const columns = [...part.matchAll(/<column>([\s\S]*?)<\/column>/g)].map((m) => {
-        const content = blocksOf(m[1]);
-        return { type: "column", content: content.length ? content : [{ type: "paragraph" }] };
-      });
-      if (columns.length > 1) out.push({ type: "columns", content: columns });
-      else if (columns.length) out.push(...columns[0].content);
-    } else if (part.trim()) out.push(...blocksOf(part));
-  }
+  const out = blocksOf(
+    joinRows(text.replace(/\r\n?/g, "\n")).replace(/<columns>([\s\S]*?)<\/columns>/g, (_, inner) => {
+      columns.push([...inner.matchAll(/<column>([\s\S]*?)<\/column>/g)].map((m) => m[1]));
+      return `\n\n⟦columns ${columns.length}⟧\n\n`;
+    }),
+  );
   // In the order of the page: a text found twice keeps its places.
-  const left = before.filter((b) => b && typeof b === "object" && b.type !== "columns" && !kept.includes(b));
-  return out.map((b) => {
+  const left = before.filter((b) => b && typeof b === "object" && !blank(b) && !kept.includes(b));
+  const now = out.map((b) => {
     const at = left.findIndex((x) => x.type === b.type && unchanged(x, b));
     return at < 0 ? b : left.splice(at, 1)[0];
   });
+  // The empty lines, which the model doesn't see, stay above the blocks they were above (and at the end).
+  const spaced = now.flatMap((b) => {
+    const at = before.indexOf(b);
+    let from = at;
+    while (from > 0 && blank(before[from - 1])) from--;
+    return at < 0 ? [b] : before.slice(from, at + 1);
+  });
+  const end = before.findLastIndex((b) => !blank(b));
+  return end >= 0 && now.at(-1) === before[end] ? [...spaced, ...before.slice(end + 1)] : spaced;
 }
 
 /** The new page in an answer, between <page-edit> tags, and what the answer says around it. */

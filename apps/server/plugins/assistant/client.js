@@ -1757,11 +1757,25 @@ export async function activate(nootion) {
   const askOf = (answer) => {
     const m = /<ask-user>\s*([\s\S]*?)(<\/ask-user>|$)/.exec(answer ?? "");
     if (!m) return null;
-    const choices = [...m[1].matchAll(/<choice>([\s\S]*?)(<\/choice>|$)/g)].map((c) => c[1].trim()).filter(Boolean).slice(0, 4);
+    // A choice ends at its closing tag, or where the next one starts: some models close none, or only the last.
+    const [asked, ...rest] = m[1].split(/<choice>/);
+    let question = asked.replace(/<\/choice>/g, "").trim();
+    let choices = rest.map((c) => c.split("</choice>")[0].trim()).filter(Boolean);
+    if (!question) question = rest.map((c) => c.split("</choice>")[1]?.trim()).filter(Boolean).join("\n");
+    // Or write them as a list under the question.
+    if (!choices.length) {
+      const ITEM = /^\s*(?:[-*•]|\d+[.)、]|[A-Da-d][.)、])\s*(\S.*)$/;
+      const lines = question.split("\n");
+      const items = lines.flatMap((l) => ITEM.exec(l)?.[1].trim() ?? []);
+      if (items.length > 1 && !ITEM.test(lines[0])) {
+        choices = items;
+        question = lines.filter((l) => !ITEM.test(l)).join("\n").trim();
+      }
+    }
     return {
       said: (answer ?? "").slice(0, m.index).trim(),
-      question: m[1].replace(/<choice>[\s\S]*?(<\/choice>|$)/g, "").trim(),
-      choices,
+      question,
+      choices: choices.slice(0, 4),
       whole: !!m[2],
     };
   };
