@@ -65,7 +65,7 @@ function inlineNodes(src: string, marks: Mark[], o: Opts): ProseMirrorNode[] {
   while (i < src.length) {
     const rest = src.slice(i);
     let m: RegExpMatchArray | null;
-    if (rest[0] === "\\" && rest.length > 1 && /[\\`*_~[\]()#>!|$-]/.test(rest[1]!)) {
+    if (rest[0] === "\\" && rest.length > 1 && /[\\`*_~[\]()#<>!|$.+=%-]/.test(rest[1]!)) {
       plain += rest[1];
       i += 2;
     } else if ((m = rest.match(/^`([^`]+)`/))) {

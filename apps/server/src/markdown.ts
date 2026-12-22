@@ -12,7 +12,23 @@ export interface MarkdownLinks {
 const ATTACHMENT = /^\/api\/attachments\/([0-9a-f-]{36})/;
 
 function escapeText(s: string): string {
-  return s.replace(/([\\`*_[\]<>])/g, "\\$1");
+  return s.replace(/([\\`*_[\]<>])/g, "\\$1").replace(/~~|==|%%/g, (m) => `\\${m[0]}\\${m[1]}`);
+}
+
+/**
+ * A paragraph's lines that start as another block would ("### ", "- ", "1. ", "---", a table's row): escaped, so that
+ * they read back as the text they are. Only text starts so: the marks are written with other characters.
+ */
+function escapeLineStarts(s: string): string {
+  return s
+    .split("\n")
+    .map((line) =>
+      line
+        .replace(/^(\s*)(#{1,6}(?=\s)|[-+](?=\s)|-{3,}\s*$)/, "$1\\$2")
+        .replace(/^(\s*\d+)([.)])(?=\s)/, "$1\\$2")
+        .replace(/^(\s*)(\|.*\|\s*)$/, "$1\\$2"),
+    )
+    .join("\n");
 }
 
 /** Link destinations with spaces or parentheses are wrapped in <…> (CommonMark). */
@@ -79,6 +95,7 @@ function cellText(cell: ProseMirrorNode, links: MarkdownLinks): string {
     .map((b) => inline(b.content, links))
     .join("<br>")
     .replace(/\|/g, "\\|")
+    .replace(/ {2}\n/g, "<br>")
     .replace(/\n/g, " ");
 }
 
@@ -92,7 +109,7 @@ function block(n: ProseMirrorNode, links: MarkdownLinks): string {
     case "doc":
       return children();
     case "paragraph":
-      return inline(n.content, links);
+      return escapeLineStarts(inline(n.content, links));
     case "heading":
       return `${"#".repeat(Math.min(6, Number(n.attrs?.level ?? 1)))} ${inline(n.content, links)}`;
     case "bulletList":
