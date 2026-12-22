@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { FolderGit2, KeyRound } from "lucide-react";
 import { t } from "@nootion/shared";
 import { api } from "../lib/api";
 import { ask } from "../lib/confirm";
 import { Button } from "./ui";
-import { githubError } from "../editor/GithubRepoView";
+import { githubError } from "../editor/githubErrors";
+import { GithubRepos, githubReposKey } from "./GithubRepos";
 
 interface Tokens {
   all: boolean;
@@ -16,6 +18,7 @@ interface Tokens {
  * its own there), and those given for one repository, to remove.
  */
 export function GithubTokens() {
+  const qc = useQueryClient();
   const [tokens, setTokens] = useState<Tokens | null>(null);
   const [value, setValue] = useState("");
   const [busy, setBusy] = useState(false);
@@ -29,6 +32,7 @@ export function GithubTokens() {
     try {
       setTokens(await api<Tokens>("/github/tokens/all", { method: "PUT", body: { token } }));
       setValue("");
+      void qc.resetQueries({ queryKey: githubReposKey });
     } catch (e) {
       setError(githubError(e));
     } finally {
@@ -40,6 +44,7 @@ export function GithubTokens() {
     try {
       await api("/github/token", { method: "PUT", body: { url: repo, token: null } });
       setTokens((s) => s && { ...s, repos: s.repos.filter((r) => r !== repo) });
+      void qc.resetQueries({ queryKey: githubReposKey });
     } catch (e) {
       setError(githubError(e));
     }
@@ -95,6 +100,7 @@ export function GithubTokens() {
           </ul>
         </div>
       )}
+      <GithubRepos />
       {error && <p className="text-red-600">{error}</p>}
     </div>
   );

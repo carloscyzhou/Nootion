@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { ProseMirrorNode } from "./collab.js";
+import { githubBlock } from "./github-address.js";
 import { OPTION_COLORS } from "@nootion/shared";
 
 type Mark = { type: string; attrs?: Record<string, unknown> };
@@ -226,6 +227,12 @@ const textOnly = (nodes: ProseMirrorNode[]): ProseMirrorNode[] =>
 /** Text formatted with HTML tags, as models and other tools write it. */
 const TAG_MARKS: Record<string, string> = { strong: "bold", b: "bold", em: "italic", i: "italic", s: "strike", del: "strike", strike: "strike" };
 
+/** "[GitHub: owner/repo](https://github.com/owner/repo)" alone on its line: the repository (or its file) as a block, as pages export it. */
+function githubLine(line: string): ProseMirrorNode | null {
+  const m = /^\s*\[GitHub: (?:[^\]\\]|\\.)*\]\((<[^>]*>|[^)\s]+)\)\s*$/.exec(line);
+  return m ? githubBlock(linkTarget(m[1]!)) : null;
+}
+
 function parseBlocks(lines: string[], o: Opts = BASIC): ProseMirrorNode[] {
   const parseInline = (s: string) => inlineNodes(s, [], o);
   const paragraph_ = (s: string) => paragraph(s, o);
@@ -247,7 +254,11 @@ function parseBlocks(lines: string[], o: Opts = BASIC): ProseMirrorNode[] {
   while (i < lines.length) {
     const line = lines[i]!;
     let m: RegExpMatchArray | null;
+    let github: ProseMirrorNode | null;
     if (!line.trim()) {
+      i++;
+    } else if ((github = githubLine(line))) {
+      out.push(github);
       i++;
     } else if ((m = line.match(/^\s*(```|~~~)\s*([\w+#-]*)\s*$/))) {
       const fence = m[1]!;
@@ -464,6 +475,8 @@ export function checkContent(json: unknown, userId: string, maxNodes = 20_000): 
     }
     let attrs = n.attrs && typeof n.attrs === "object" ? { ...n.attrs } : undefined;
     if (attrs) {
+      // "owner/repo", as it may be typed, is a repository's address too.
+      if ((n.type === "githubRepo" || n.type === "githubFile") && typeof attrs.url === "string") attrs.url = githubBlock(attrs.url)?.attrs.url ?? null;
       for (const key of ["src", "url", "href"]) if (key in attrs && attrs[key] !== null && !SAFE_URL.test(String(attrs[key]))) attrs[key] = null;
       // A mention sent through the API is the sender's.
       if (n.type === "userMention") attrs = { ...attrs, id: typeof attrs.id === "string" && attrs.id ? attrs.id : randomUUID(), by: userId };

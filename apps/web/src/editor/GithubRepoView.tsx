@@ -25,7 +25,9 @@ import { api, ApiError } from "../lib/api";
 import { ask } from "../lib/confirm";
 import { RichText } from "../plugins/RichText";
 import { resolveLanguage } from "./codeLanguages";
+import { GithubRepos } from "../components/GithubRepos";
 import { parseFileUrl } from "./githubAddress";
+import { githubError } from "./githubErrors";
 
 interface Entry {
   path: string;
@@ -94,24 +96,8 @@ function languageOf(path: string): string | null {
 const readmeOf = (entries: Entry[]) =>
   entries.find((e) => e.type === "blob" && !e.path.includes("/") && /^readme(\.(md|markdown|txt|rst))?$/i.test(e.path))?.path ?? null;
 /** GitHub needs a token here: a private repository, a token refused or lacking a permission, or too many requests. */
-const needsToken = (e: unknown) => e instanceof ApiError && ["github_not_found", "github_bad_token", "github_forbidden", "github_limited"].includes(e.code);
-const GITHUB_ERRORS = [
-  "github_bad_token",
-  "github_not_found",
-  "github_forbidden",
-  "github_limited",
-  "github_unreachable",
-  "github_conflict",
-  "github_read_only",
-  "github_no_token",
-] as const;
-/** What went wrong with GitHub, in the person's language (the server's words otherwise). */
-export function githubError(e: unknown): string | null {
-  if (!e) return null;
-  if (e instanceof ApiError && (GITHUB_ERRORS as readonly string[]).includes(e.code)) return t(`github.error.${e.code as (typeof GITHUB_ERRORS)[number]}`);
-  return e instanceof Error ? e.message : String(e);
-}
-
+const needsToken = (e: unknown) =>
+  e instanceof ApiError && ["github_not_found", "github_token_no_repo", "github_bad_token", "github_forbidden", "github_limited"].includes(e.code);
 const field =
   "min-w-0 flex-1 rounded-md border border-neutral-300 bg-white px-2.5 py-1.5 text-sm outline-none focus:border-blue-500 dark:border-neutral-700 dark:bg-neutral-900";
 const primary = "rounded-md bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50";
@@ -372,14 +358,14 @@ export function GithubRepoView({ node, updateAttributes, deleteNode, editor, get
     return by;
   }, [repo]);
 
-  async function start() {
-    const address = value.trim();
+  async function start(picked?: string) {
+    const address = picked ?? value.trim();
     if (!isRepoAddress(address)) return setError(new Error(t("github.invalid")));
     setBusy(true);
     setError(null);
     try {
       // The token first: the repository is then read with it.
-      if (newToken.trim()) await saveRepoToken(address, newToken.trim(), pageId);
+      if (!picked && newToken.trim()) await saveRepoToken(address, newToken.trim(), pageId);
       updateAttributes({ url: address });
       const name = address
         .replace(/^(https?:\/\/)?(www\.)?github\.com\//, "")
@@ -453,6 +439,7 @@ export function GithubRepoView({ node, updateAttributes, deleteNode, editor, get
                 </button>
               )}
               {withToken && <p className="text-xs text-neutral-500">{t("github.tokenHelp")}</p>}
+              <GithubRepos disabled={busy} onPick={(address) => void start(address)} />
             </form>
           )}
           {message && <p className="mt-2 text-sm text-red-600">{message}</p>}
@@ -635,7 +622,7 @@ export function GithubRepoView({ node, updateAttributes, deleteNode, editor, get
                 </div>
               )}
               {!path ? (
-                <p className="text-sm text-neutral-500">{t("github.pick")}</p>
+                <p className="text-sm text-neutral-500">{repo.entries.length ? t("github.pick") : t("github.empty")}</p>
               ) : (
                 <FileBody file={file} error={fileError} path={path} onGithub={onGithub} />
               )}
@@ -709,7 +696,8 @@ function EditFile({ file, onClose }: { file: { owner: string; repo: string; ref:
       setBusy(false);
     }
   }
-  const noToken = error instanceof ApiError && ["github_no_token", "github_read_only", "github_bad_token", "github_forbidden"].includes(error.code);
+  const noToken =
+    error instanceof ApiError && ["github_no_token", "github_read_only", "github_bad_token", "github_forbidden", "github_not_found"].includes(error.code);
   const msg = githubError(error);
   return createPortal(
     <div

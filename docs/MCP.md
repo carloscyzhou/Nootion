@@ -55,6 +55,10 @@ Agents that only know OAuth connect as Claude does above.
 | `read_page` | A page as Markdown, with its place in the tree; for a database row, its cell values too. |
 | `list_databases`, `get_database` | Databases, and a database's columns, select options and views. |
 | `query_database` | Rows filtered and sorted, with their values by column name. |
+| `list_github_repositories` | The GitHub repositories your saved access tokens reach, private ones included. |
+| `read_github_repository`, `read_github_file` | A GitHub repository's files, and one file's text. |
+| `add_github_to_page` | Shows a GitHub repository, or one of its files, in a new page or at the end of an existing one. |
+| `update_github_file` | Commits a new version of a file to GitHub, with your own access token. |
 | `create_page` | A new page, with its content in Markdown. |
 | `capture_to_inbox` | Drops a quick note in your inbox, to file later. |
 | `append_to_page`, `replace_page_content` | Adds to a page, or rewrites it (the previous content stays in its history). |
@@ -62,6 +66,10 @@ Agents that only know OAuth connect as Claude does above.
 | `create_database` | A new database with the columns asked for. |
 | `add_database_column` | A new column at the end of an existing database (text, number, date, select…). |
 | `add_database_row`, `update_database_row` | Adds a row (with its page content), or changes cells. |
+
+GitHub is reached with the access tokens you saved in **My account › GitHub** (or in a repository's page), whatever the
+spaces the agent was given. The agent never sees these tokens, nor can it change them. To keep an agent from pushing to
+GitHub, give it read-only access, or save a GitHub token whose *Contents* permission is read-only.
 
 With read-only access, an agent only gets the reading tools. It acts as you: it can't reach what you can't, and its
 changes show at once to people who have the page open. It can't delete anything for good, change sharing, public
@@ -82,6 +90,12 @@ The server speaks MCP's Streamable HTTP transport, without sessions: `POST /mcp`
 (`/.well-known/oauth-authorization-server`): registration at `/api/oauth/register`, consent page at
 `/oauth/authorize`, tokens at `/api/oauth/token` (`authorization_code` with S256 PKCE, `refresh_token`), revocation at
 `/api/oauth/revoke`. Redirect addresses must be `https://…` or on `localhost`.
+
+When the tools change (Nootion was updated, or a token's access changed), a client connected before is told so on its
+first call: `initialize` gives an `Mcp-Session-Id` that names the version of the tools, and a call with another version
+(or without an id) is answered as a stream that starts with `notifications/tools/list_changed`. Clients that follow it,
+such as Claude Code, read the tools again at once; for the others, reconnect the server. Nothing else is kept of a
+session, and an unknown id is never refused.
 
 The tools call the [REST API](API.md) as the token's user, so they follow the same permissions and the same rate
 limit (300 requests a minute, `API_RATE_LIMIT`).

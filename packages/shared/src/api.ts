@@ -64,6 +64,7 @@ export const AGENT_ACTIONS = [
   "comment.resolve",
   "recurrence.set",
   "recurrence.remove",
+  "github.push",
 ] as const;
 export type AgentAction = (typeof AGENT_ACTIONS)[number];
 

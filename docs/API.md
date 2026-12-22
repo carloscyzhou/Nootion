@@ -8,6 +8,7 @@ and fill databases, and search, as you, with a **personal token**. AI assistants
 - [Requests and errors](#requests-and-errors)
 - [Spaces and pages](#spaces-and-pages)
 - [Page content](#page-content)
+- [GitHub](#github)
 - [Databases](#databases)
 - [Files](#files)
 - [Automations](#automations)
@@ -118,6 +119,22 @@ written out as their content, or as "No access to this content" when you can't r
 | `POST /api/pages/:id/synced-blocks` | Makes a synced block in the page: `{ "content"?: [ …blocks ] }` (an empty line when missing). Answers `{ "id" }`; add `{ "type": "syncedBlock", "attrs": { "sourceId": id } }` to the content of the pages that show it. |
 | `GET /api/synced-blocks/:id` | `{ "block": { "id", "host", "role", "locked", "content", "pages" } }`: where it lives, its content and the pages (you can read) that show it. 404 without access. |
 | `GET /api/synced-blocks?q=` | Synced blocks you can read whose text or page title matches, latest first: `{ "blocks": [{ "id", "host", "preview", "updatedAt" }] }`. |
+
+A GitHub repository or file shown in a page is written as `[GitHub: owner/repo](https://github.com/owner/repo)` alone on
+its line, and read back as the same block.
+
+## GitHub
+
+GitHub repositories are read with the access tokens saved in **My account › GitHub**; the tokens themselves can't be
+read or changed with an API token.
+
+| Request | What it does |
+| --- | --- |
+| `GET /api/github/repos` | The repositories your tokens reach: `{ "token", "repos": [{ "name", "description", "private", "url", "branch", "pushedAt", "canPush" }] }`. `token` is false when you saved none. |
+| `GET /api/github/repo?url=&ref=&page=` | A repository, its branch and its files (`entries`). `page`: the page it is shown in, whose shared token is then used too. |
+| `GET /api/github/file?owner=&repo=&ref=&path=&page=` | One file; `format=text` gives a document's text instead of its blocks. |
+| `GET /api/github/source?owner=&repo=&ref=&path=` | A text file to edit, with your own token: `{ "text", "sha" }`. |
+| `PUT /api/github/source` | Commits it: `{ "owner", "repo", "ref", "path", "sha", "text", "message" }`. |
 
 ## Databases
 

@@ -70,6 +70,7 @@ export const zh: Catalogue = {
   "activity.empty": "暂无记录。",
   "activity.file.upload": "添加了文件到",
   "activity.gone": "一个已删除的页面",
+  "activity.github.push": "向 GitHub 推送了文件",
   "activity.page.create": "创建了",
   "activity.page.move": "移动了",
   "activity.page.restore": "恢复了",
@@ -3134,5 +3135,11 @@ export const zh: Catalogue = {
   "github.pick": "在左侧选择一个文件。",
   "github.large": "文件太大，无法在这里显示（{size}）。",
   "github.binary": "这个文件无法在这里显示。",
+  "github.mine": "我的仓库",
+  "github.filter": "筛选…",
+  "github.mineNone": "你的令牌还看不到任何仓库：请在 GitHub 上把仓库加入令牌的范围。",
+  "github.empty": "这个仓库是空的。",
+  "github.error.github_token_no_repo":
+    "你的令牌看不到这个仓库。请检查地址，并在 GitHub 上确认：令牌的所有者（Resource owner）是仓库所在的账号，且仓库在它的范围内（Repository access）。",
   "github.start": "GitHub 仓库",
 };

@@ -97,6 +97,7 @@ export const fr: Messages = {
   "activity.empty": "Rien pour l'instant.",
   "activity.file.upload": "a ajouté un fichier à",
   "activity.gone": "une page supprimée",
+  "activity.github.push": "a poussé un fichier sur GitHub",
   "activity.page.create": "a créé",
   "activity.page.move": "a déplacé",
   "activity.page.restore": "a restauré",
@@ -3225,5 +3226,11 @@ export const fr: Messages = {
   "github.pick": "Choisissez un fichier à gauche.",
   "github.large": "Ce fichier est trop gros pour être affiché ici ({size}).",
   "github.binary": "Ce fichier ne peut pas être affiché ici.",
+  "github.mine": "Mes dépôts",
+  "github.filter": "Filtrer…",
+  "github.mineNone": "Vos jetons n'ouvrent aucun dépôt : sur GitHub, incluez-y des dépôts.",
+  "github.empty": "Ce dépôt est vide.",
+  "github.error.github_token_no_repo":
+    "Votre jeton ne voit pas ce dépôt. Vérifiez son adresse et, sur GitHub, que le jeton appartient au compte du dépôt (Resource owner) et inclut ce dépôt.",
   "github.start": "Dépôt GitHub",
 };

@@ -7,6 +7,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Added
 
+- MCP: GitHub repositories. An agent lists the ones your tokens reach, reads them and their files, shows one in a page,
+  and commits a change to a file. A page rewritten in Markdown keeps its GitHub blocks (they became plain links).
+- MCP: an agent connected before an update, or before its access changed, is told on its first call that the tools
+  changed, and reads them again.
+- GitHub: with an access token saved, "My repositories" lists the ones it opens, private ones included, to choose from
+  when adding a repository, and in Account → GitHub.
+- GitHub: private files are read through GitHub's API instead of raw.githubusercontent.com; a new repository without
+  files opens instead of failing; a token that doesn't include the repository is said so, and GitHub's limit for
+  requests without a token no longer hides it; someone who may only read a page can save their own token there.
 - AI assistant: anchors a model adds after titles ("{id=…}") no longer show in the page.
 - AI assistant: its question shows each answer apart even when the model doesn't close them; a toggle is made however
   its tags are laid out (`<details><summary><strong>…` on one line showed as text), with images, files and columns kept

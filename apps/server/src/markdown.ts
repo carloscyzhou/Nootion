@@ -1,4 +1,5 @@
 import type { ProseMirrorNode } from "./collab.js";
+import { fullGithubUrl } from "./github-address.js";
 import { calendarSources, drawingStrokes, drawingToSvg, t as translate } from "@nootion/shared";
 
 /** How links of an exported page point to the other files of the export. */
@@ -173,16 +174,13 @@ function block(n: ProseMirrorNode, links: MarkdownLinks): string {
       return "";
     case "htmlEmbed":
       return n.attrs?.src ? `[</> ${escapeText(String(n.attrs.name || translate("html.title")))}](${dest(fileUrl(n.attrs.src, links))})` : "";
+    // Read back as the blocks they are (see githubLine in markdown-in.ts).
     case "githubFile":
-      return n.attrs?.url
-        ? `[GitHub: ${escapeText(
-            String(n.attrs.url)
-              .replace(/^https?:\/\/(www\.)?github\.com\//, "")
-              .replace("/blob/", " › "),
-          )}](${dest(String(n.attrs.url))})`
-        : "";
-    case "githubRepo":
-      return n.attrs?.url ? `[GitHub: ${escapeText(String(n.attrs.url).replace(/^https?:\/\/(www\.)?github\.com\//, ""))}](${dest(String(n.attrs.url))})` : "";
+    case "githubRepo": {
+      if (!n.attrs?.url) return "";
+      const url = fullGithubUrl(String(n.attrs.url));
+      return `[GitHub: ${escapeText(url.replace(/^https?:\/\/(www\.)?github\.com\//, "").replace("/blob/", " › "))}](${dest(url)})`;
+    }
     case "video":
       return n.attrs?.src ? `[🎬 ${translate("video.title")}](${dest(fileUrl(n.attrs.src, links))})` : "";
     case "drawing":

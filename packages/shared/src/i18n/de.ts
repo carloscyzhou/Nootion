@@ -98,6 +98,7 @@ export const de: Catalogue = {
   "activity.empty": "Noch nichts.",
   "activity.file.upload": "hat eine Datei hinzugefügt zu",
   "activity.gone": "eine gelöschte Seite",
+  "activity.github.push": "hat eine Datei zu GitHub gepusht",
   "activity.page.create": "hat erstellt:",
   "activity.page.move": "hat verschoben:",
   "activity.page.restore": "hat wiederhergestellt:",
@@ -3226,5 +3227,11 @@ export const de: Catalogue = {
   "github.pick": "Wählen Sie links eine Datei.",
   "github.large": "Diese Datei ist zu groß, um sie hier anzuzeigen ({size}).",
   "github.binary": "Diese Datei kann hier nicht angezeigt werden.",
+  "github.mine": "Meine Repositorys",
+  "github.filter": "Filtern…",
+  "github.mineNone": "Deine Tokens öffnen kein Repository: Nimm auf GitHub Repositorys in sie auf.",
+  "github.empty": "Dieses Repository ist leer.",
+  "github.error.github_token_no_repo":
+    "Dein Token sieht dieses Repository nicht. Prüfe die Adresse und auf GitHub, ob der Token dem Konto des Repositorys gehört (Resource owner) und es einschließt.",
   "github.start": "GitHub-Repository",
 };

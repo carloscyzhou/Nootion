@@ -97,6 +97,7 @@ export const it: Catalogue = {
   "activity.empty": "Ancora niente.",
   "activity.file.upload": "ha aggiunto un file a",
   "activity.gone": "una pagina eliminata",
+  "activity.github.push": "ha inviato un file a GitHub",
   "activity.page.create": "ha creato",
   "activity.page.move": "ha spostato",
   "activity.page.restore": "ha ripristinato",
@@ -3221,5 +3222,11 @@ export const it: Catalogue = {
   "github.pick": "Scegli un file a sinistra.",
   "github.large": "Questo file è troppo grande per essere mostrato qui ({size}).",
   "github.binary": "Questo file non può essere mostrato qui.",
+  "github.mine": "I miei repository",
+  "github.filter": "Filtra…",
+  "github.mineNone": "I tuoi token non aprono nessun repository: includili nei token su GitHub.",
+  "github.empty": "Questo repository è vuoto.",
+  "github.error.github_token_no_repo":
+    "Il tuo token non vede questo repository. Controlla l'indirizzo e, su GitHub, che il token sia dell'account del repository (Resource owner) e lo includa.",
   "github.start": "Repository GitHub",
 };

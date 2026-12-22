@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { Client as McpClient } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -121,6 +121,61 @@ describe("MCP server", () => {
     const res = await call(client, "read_page", { pageId: "nope" });
     expect(res.error).toBe(true);
     expect(res.text).toMatch(/introuvable|not found/i);
+  });
+});
+
+describe("Tools changed since the client connected", () => {
+  const rpc = (bearer: string, method: string, params: unknown, session?: string) =>
+    fetch(`${base}/mcp`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${bearer}`,
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        ...(session ? { "mcp-session-id": session } : {}),
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+    });
+  const spaces = { name: "list_spaces", arguments: {} };
+
+  it("tells a client of another version on its first call, before the answer, once", async () => {
+    const bearer = await token([personal], false);
+    for (const session of ["0123456789abcdef.old", undefined]) {
+      const first = await (await rpc(bearer, "tools/call", spaces, session)).text();
+      expect(first.indexOf("notifications/tools/list_changed")).toBeGreaterThan(-1);
+      expect(first.indexOf("Personal space")).toBeGreaterThan(first.indexOf("notifications/tools/list_changed"));
+      const second = await rpc(bearer, "tools/call", spaces, session);
+      expect(second.headers.get("content-type")).toContain("application/json");
+      expect(await second.text()).not.toContain("list_changed");
+    }
+    // A tool that is gone still brings the news.
+    expect(await (await rpc(bearer, "tools/call", { name: "gone", arguments: {} }, "0123456789abcdef.other")).text()).toContain("list_changed");
+  });
+
+  it("has nothing to tell a client that just connected, until its access changes", async () => {
+    const made = (await boris.post("/api/tokens", { name: "Claude", workspaceIds: [personal], readOnly: true, expiresInDays: null })).json();
+    const init = await rpc(made.token, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1" } });
+    const session = init.headers.get("mcp-session-id")!;
+    expect(session).toMatch(/^[0-9a-f]{16}\./);
+    expect(await (await rpc(made.token, "tools/call", spaces, session)).text()).not.toContain("list_changed");
+    await boris.patch(`/api/tokens/${made.apiToken.id}`, { name: "Claude", workspaceIds: [personal], readOnly: false });
+    expect(await (await rpc(made.token, "tools/call", spaces, session)).text()).toContain("list_changed");
+  });
+
+  it("makes a real client read the tools again", async () => {
+    const made = (await boris.post("/api/tokens", { name: "Claude", workspaceIds: [personal], readOnly: true, expiresInDays: null })).json();
+    const tools: string[][] = [];
+    const client = new McpClient(
+      { name: "test", version: "1.0.0" },
+      { listChanged: { tools: { onChanged: (_e, list) => void tools.push((list ?? []).map((x) => x.name)) } } },
+    );
+    await client.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp`), { requestInit: { headers: { authorization: `Bearer ${made.token}` } } }));
+    expect((await client.listTools()).tools.map((x) => x.name)).not.toContain("add_github_to_page");
+    await boris.patch(`/api/tokens/${made.apiToken.id}`, { name: "Claude", workspaceIds: [personal], readOnly: false });
+    expect((await call(client, "list_spaces")).error).toBe(false);
+    await vi.waitFor(() => expect(tools).toHaveLength(1), 3000);
+    expect(tools[0]).toContain("add_github_to_page");
+    await client.close();
   });
 });
 

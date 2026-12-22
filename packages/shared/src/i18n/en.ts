@@ -96,6 +96,7 @@ export const en = {
   "activity.empty": "Nothing yet.",
   "activity.file.upload": "added a file to",
   "activity.gone": "a deleted page",
+  "activity.github.push": "pushed a file to GitHub",
   "activity.page.create": "created",
   "activity.page.move": "moved",
   "activity.page.restore": "restored",
@@ -3197,5 +3198,11 @@ export const en = {
   "github.pick": "Choose a file on the left.",
   "github.large": "This file is too large to show here ({size}).",
   "github.binary": "This file can't be shown here.",
+  "github.mine": "My repositories",
+  "github.filter": "Filter…",
+  "github.mineNone": "Your tokens open no repository: on GitHub, include repositories in them.",
+  "github.empty": "This repository is empty.",
+  "github.error.github_token_no_repo":
+    "Your token can't see this repository. Check its address, and on GitHub, that the token's resource owner is the repository's account and that the repository is included.",
   "github.start": "GitHub repository",
 } as const;
