@@ -109,8 +109,13 @@ of the old one and the answer says what changed, with **Undo** to have the page 
 open; the page history keeps it anyway). In the page, what changed shows until dealt with: the new blocks on a light
 green background, the removed ones struck through, each part with **Keep** (the highlight goes) and **Undo** (that part
 alone is put back). What Markdown can't carry (databases, files, images, mentions, equations…)
-is sent as a placeholder and put back unchanged where the model left it. A question or a summary never changes the
+is sent as a placeholder, with its kind and the words in it, and put back unchanged where the model left it. Markdown
+pasted as text (`### Title`, `| a | b |` shown as such) is made into real headings, lists and tables. A question or a summary never changes the
 page.
+
+**Pictures.** A screenshot can be pasted in the chat box, dropped on it, or chosen with the picture button: four at most
+go with a question, made smaller first (1,568 px). The model has to read pictures; the service's error shows when it
+doesn't. The latest four of the conversation are sent again with the next questions; they are not kept on the server.
 
 **Where you are.** Each question goes with the page open at that moment (not the one of the conversation's first
 question: the chat follows you from page to page) and with the block you are at, the cursor's or else the first on

@@ -7,6 +7,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Added
 
+- AI assistant: pictures can be pasted, dropped or chosen in the chat (four at most), and go with the question; the
+  model has to read pictures. They are not kept with the conversation once the app is closed.
+- AI assistant: Markdown pasted as text ("### …", "- …", a table's rows) and tables with line breaks in their cells
+  reach the model as they are, instead of as blocks it couldn't read; it makes them real headings, lists and tables,
+  rows left apart joined as one table. The blocks it can't write are described to it.
 - GitHub repositories in pages: an empty page offers "GitHub repository" (or "/GitHub" anywhere): paste an address
   and read the repository in the page, its files on the left, its README and documents as pages, its code highlighted.
   Each person can give an access token for a repository (when adding it, or later from its header): kept encrypted for

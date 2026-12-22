@@ -322,6 +322,28 @@ describe("AI assistant plugin", () => {
     expect(received).toHaveLength(2);
   });
 
+  it("sends the pictures of a conversation, the latest four, and nothing that isn't one", async () => {
+    await enable({ provider: "openai", address: base });
+    const pic = (c: string) => `data:image/png;base64,${c.repeat(4)}`;
+    const res = await boris.post(`${A}/chat`, {
+      pageId: page,
+      text: "Page.",
+      selection: "Page",
+      messages: [
+        { role: "user", content: "1", images: [pic("A"), pic("B")] },
+        { role: "assistant", content: "ok", images: [pic("Z")] },
+        { role: "user", content: "2", images: [pic("C"), "https://example.com/a.png", "data:text/html;base64,AAAA", pic("D"), pic("E")] },
+      ],
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    const sent = received[0]!.body.messages;
+    const urls = (m: { content: { image_url?: { url: string } }[] }) => m.content.flatMap((c) => (c.image_url ? [c.image_url.url] : []));
+    expect(urls(sent[1])).toEqual([pic("B")]);
+    expect(sent[2].content).toBe("ok");
+    expect(urls(sent[3])).toEqual([pic("C"), pic("D"), pic("E")]);
+    expect(sent[3].content.at(-1).text).toContain("<page");
+  });
+
   it("sends the pages mentioned in a question, as the asker can read them, and finds them by name", async () => {
     await enable({ provider: "openai", address: base });
     const plan = await boris.createPage(await boris.personalWorkspace(), "Plan de lancement");

@@ -58,6 +58,11 @@ const TEXTS = {
     replacePage: "Replace the page",
     context: "Selection",
     removeContext: "Leave the selection out",
+    addImage: "Add a picture",
+    removeImage: "Remove the picture",
+    imageAsk: "What does this picture show?",
+    imageBad: "This picture can't be read.",
+    imageHint: "The model chosen may not read pictures: pick another one, or ask without.",
     translateInto: "Translate this page into…",
     greeting: "How can I help today?",
     history: "Conversations",
@@ -178,6 +183,11 @@ createSubpage: "Save as subpage",
     replacePage: "Remplacer la page",
     context: "Sélection",
     removeContext: "Ne pas joindre la sélection",
+    addImage: "Ajouter une image",
+    removeImage: "Retirer l'image",
+    imageAsk: "Que montre cette image ?",
+    imageBad: "Cette image est illisible.",
+    imageHint: "Le modèle choisi ne lit peut-être pas les images : choisissez-en un autre, ou posez la question sans image.",
     translateInto: "Traduire cette page en…",
     greeting: "Que puis-je faire pour vous ?",
     history: "Conversations",
@@ -298,6 +308,11 @@ createSubpage: "Enregistrer en sous-page",
     replacePage: "Seite ersetzen",
     context: "Auswahl",
     removeContext: "Auswahl nicht mitsenden",
+    addImage: "Bild hinzufügen",
+    removeImage: "Bild entfernen",
+    imageAsk: "Was zeigt dieses Bild?",
+    imageBad: "Dieses Bild kann nicht gelesen werden.",
+    imageHint: "Das gewählte Modell kann möglicherweise keine Bilder lesen: Wählen Sie ein anderes oder fragen Sie ohne Bild.",
     translateInto: "Diese Seite übersetzen in…",
     greeting: "Wobei kann ich heute helfen?",
     history: "Unterhaltungen",
@@ -418,6 +433,11 @@ createSubpage: "Als Unterseite speichern",
     replacePage: "Reemplazar la página",
     context: "Selección",
     removeContext: "No incluir la selección",
+    addImage: "Añadir una imagen",
+    removeImage: "Quitar la imagen",
+    imageAsk: "¿Qué muestra esta imagen?",
+    imageBad: "No se puede leer esta imagen.",
+    imageHint: "Puede que el modelo elegido no lea imágenes: elija otro o pregunte sin imagen.",
     translateInto: "Traducir esta página al…",
     greeting: "¿En qué puedo ayudarte hoy?",
     history: "Conversaciones",
@@ -538,6 +558,11 @@ createSubpage: "Guardar como subpágina",
     replacePage: "Sostituisci la pagina",
     context: "Selezione",
     removeContext: "Non includere la selezione",
+    addImage: "Aggiungi un'immagine",
+    removeImage: "Rimuovi l'immagine",
+    imageAsk: "Che cosa mostra questa immagine?",
+    imageBad: "Impossibile leggere questa immagine.",
+    imageHint: "Il modello scelto potrebbe non leggere le immagini: scegline un altro o chiedi senza immagine.",
     translateInto: "Traduci questa pagina in…",
     greeting: "Come posso aiutarti oggi?",
     history: "Conversazioni",
@@ -658,6 +683,11 @@ createSubpage: "Salva come sottopagina",
     replacePage: "替换页面",
     context: "选中内容",
     removeContext: "不包含选中内容",
+    addImage: "添加图片",
+    removeImage: "移除图片",
+    imageAsk: "这张图片里是什么？",
+    imageBad: "无法读取这张图片。",
+    imageHint: "所选模型可能不支持图片：请换一个模型，或不带图片提问。",
     translateInto: "把这个页面翻译为…",
     greeting: "今天有什么可以帮你？",
     history: "对话记录",
@@ -857,6 +887,11 @@ const CSS = `
 .ai-suggestion:disabled { opacity: .5; cursor: default; }
 .ai-suggestion-icon { width: 22px; white-space: nowrap; letter-spacing: -1px; text-align: center; color: #6b6b6b; font-size: 13px; flex: none; }
 .ai-msg-user { align-self: flex-end; max-width: 85%; background: rgba(128,128,128,.12); border-radius: 12px; padding: 6px 11px; white-space: pre-wrap; word-break: break-word; }
+.ai-pics { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+.ai-pic { position: relative; display: inline-flex; }
+.ai-pic img { display: block; height: 56px; max-width: 120px; object-fit: cover; border-radius: 6px; border: 1px solid rgba(128,128,128,.3); }
+.ai-msg-user .ai-pic img { height: auto; max-height: 180px; max-width: 100%; object-fit: contain; }
+.ai-pic button { position: absolute; top: -6px; right: -6px; width: 18px; height: 18px; border: 0; border-radius: 50%; background: #444; color: #fff; font-size: 12px; line-height: 1; cursor: pointer; padding: 0; }
 .ai-msg-bot { align-self: stretch; max-width: 100%; }
 .ai-msg-quote { display: block; width: 100%; text-align: left; font: inherit; font-size: 12px; color: #737373; background: transparent; border: 0; border-left: 2px solid rgba(128,128,128,.4); padding: 0 0 0 6px; margin-bottom: 4px; max-height: 3.6em; overflow: hidden; cursor: pointer; }
 .ai-msg-quote:hover, .ai-msg-page:hover { color: #2383e2; }
@@ -1084,6 +1119,7 @@ export async function activate(nootion) {
     undo: ["M9 14 4 9l5-5", "M4 9h10.5a5.5 5.5 0 0 1 0 11H11"],
     pencil: ["M12 20h9", "M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"],
     trash: ["M3 6h18", "M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6", "M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"],
+    image: ["M3 5h18v14H3z", "m3 16 5-5 4 4 3-3 6 6", "M15.5 9h.01"],
     file: ["M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z", "M14 2v6h6"],
     plus: ["M12 5v14", "M5 12h14"],
   };
@@ -1995,6 +2031,48 @@ export async function activate(nootion) {
     }
   }
 
+  /** Pictures sent with a conversation (the server keeps the latest ones too), and how long each may be once written out. */
+  const MAX_IMAGES = 4;
+  const MAX_IMAGE = 700_000;
+  /** A picture made small enough to be sent (a JPEG, its longest side 1,568 px or less), as a data: address. */
+  async function pictureOf(file) {
+    const url = URL.createObjectURL(file);
+    try {
+      const img = new Image();
+      img.src = url;
+      await img.decode();
+      for (let side = 1568, quality = 0.9; ; side *= 0.8, quality = Math.max(0.6, quality - 0.1)) {
+        const scale = Math.min(1, side / Math.max(img.naturalWidth, img.naturalHeight));
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+        canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+        const c = canvas.getContext("2d");
+        // What is transparent is white, not black.
+        c.fillStyle = "#fff";
+        c.fillRect(0, 0, canvas.width, canvas.height);
+        c.drawImage(img, 0, 0, canvas.width, canvas.height);
+        const data = canvas.toDataURL("image/jpeg", quality);
+        if (data.length <= MAX_IMAGE || side < 300) return data;
+      }
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+  const imageFiles = (data) => [...(data?.files ?? [])].filter((f) => f.type.startsWith("image/"));
+  /** The messages as the server takes them, the latest pictures with them; not those a model has just refused. */
+  const withImages = (list) => {
+    let room = MAX_IMAGES;
+    return list
+      .map((m, i) => ({ m, refused: list[i + 1]?.role === "user" }))
+      .reverse()
+      .map(({ m, refused }) => {
+        const sent = room > 0 && m.role === "user" && !refused && m.images ? m.images.slice(-room) : [];
+        room -= sent.length;
+        return { role: m.role, content: m.content, ...(sent.length ? { images: sent } : {}) };
+      })
+      .reverse();
+  };
+
   /** A command's instructions, with what was typed after it. */
   const withExtra = (text, extra) => (extra ? `${text}\n\n${extra}` : text);
 
@@ -2016,6 +2094,26 @@ export async function activate(nootion) {
     // A voice note being recorded ("recording"), or written out ("writing"); then a word on what came of it.
     const [voice, setVoice] = React.useState("idle");
     const [voiceNote, setVoiceNote] = React.useState(null); // { error } | { saved: pageId }
+    // Pictures pasted, dropped or chosen, sent with the next question.
+    const [pics, setPics] = React.useState([]);
+    const [picError, setPicError] = React.useState(false);
+    const [readingPics, setReading] = React.useState(0);
+    const picker = React.useRef(null);
+    const addPictures = async (files) => {
+      setPicError(false);
+      for (const file of files.slice(0, MAX_IMAGES)) {
+        setReading((n) => n + 1);
+        try {
+          const data = await pictureOf(file);
+          setPics((all) => (all.length >= MAX_IMAGES ? all : [...all, data]));
+        } catch {
+          setPicError(true);
+        } finally {
+          setReading((n) => n - 1);
+        }
+      }
+      box.current?.focus();
+    };
     const recorder = React.useRef(null);
     const list = React.useRef(null);
     const box = React.useRef(null);
@@ -2030,18 +2128,20 @@ export async function activate(nootion) {
     const pageText = () => ctx.text();
     // `sent`: what the model is asked, when it says more than the question shown (a suggestion's exact instructions).
     // `more`: pages the model asked to read, sent with the question asked again (`round` times at most twice).
-    const ask = async (question, quote = context, sent = null, more = [], round = 0) => {
+    const ask = async (question, quote = context, sent = null, more = [], round = 0, images = pics) => {
       const q = question.trim();
       if (!q || live.running) return;
       // An answer that changed the page says so: the model sees that a change takes a <page-edit> block, not words.
-      const history = [...historyOf(messages), { role: "user", content: sent ?? q }];
+      const history = [...historyOf(messages), { role: "user", content: sent ?? q, images }];
       setDraft("");
+      setPics([]);
+      setPicError(false);
       if (box.current) box.current.style.height = "auto";
       const before = ctx.content();
       const chatId = live.chat.id;
       await answerInto(
         q,
-        { page: { id: ctx.pageId, title: ctx.title() }, ...(quote ? { quote } : {}) },
+        { page: { id: ctx.pageId, title: ctx.title() }, ...(quote ? { quote } : {}), ...(images.length ? { images } : {}) },
         {
           pageId: ctx.pageId,
           title: ctx.title(),
@@ -2053,12 +2153,13 @@ export async function activate(nootion) {
           refs: [...more, ...refs.map((r) => r.id)],
           model: chosenModel(),
           language: replyLanguage() || undefined,
-          messages: history.map(({ role, content }) => ({ role, content })),
+          messages: withImages(history),
         },
       );
       // The answer rewrote the page: it is put in place of the page, which can be had back.
       const index = live.chat.messages.length - 1;
       let answer = live.chat.id === chatId ? live.chat.messages[index] : null;
+      if (answer?.error && !answer.content && images.length) patchMessage(chatId, index, { error: `${answer.error}\n${T.imageHint}` });
       if (!answer || answer.error || answer.stopped) return;
       // A <page-edit page="…"> naming the open page is its own edit.
       const own = asTags(answer.content).replace(/<page-edit\b([^>]*)>/g, (tag, attrs) => (attrOf(attrs, "page") === ctx.pageId ? "<page-edit>" : tag));
@@ -2077,7 +2178,7 @@ export async function activate(nootion) {
         !deletesOf(answer.content).length
       ) {
         setLive({ chat: { ...live.chat, messages: live.chat.messages.slice(0, -2) } });
-        return ask(question, quote, sent, [...more, ...reads], round + 1);
+        return ask(question, quote, sent, [...more, ...reads], round + 1, images);
       }
       const news = newPagesOf(answer.content);
       const others = ctx.canEdit
@@ -2273,6 +2374,7 @@ export async function activate(nootion) {
     };
     const fresh = () => {
       closeChat();
+      setPics([]);
       setPicking(false);
       setRefs([]);
       box.current?.focus();
@@ -2321,6 +2423,8 @@ export async function activate(nootion) {
     const submit = () => {
       const typed = !command && /^\/(\S+)(?:\s+([\s\S]*))?$/.exec(draft.trim());
       const c = command ?? (typed && commands.find((x) => x.key === typed[1].toLowerCase()));
+      if (readingPics) return;
+      if (!c && !draft.trim() && pics.length) return void ask(T.imageAsk);
       if (!c) return void ask(draft, context, preset.current?.text === draft.trim() ? preset.current.sent : null);
       if (live.running) return;
       const extra = (command ? draft : (typed[2] ?? "")).trim();
@@ -2452,6 +2556,8 @@ export async function activate(nootion) {
                     },
                     m.quote,
                   ),
+                m.images?.length > 0 &&
+                  h("div", { className: "ai-pics" }, m.images.map((src, k) => h("span", { key: k, className: "ai-pic" }, h("img", { src, alt: "" })))),
                 m.content,
               )
             : h(
@@ -2626,6 +2732,16 @@ export async function activate(nootion) {
               e.preventDefault();
               submit();
             },
+            onDragOver: (e) => {
+              if ([...e.dataTransfer.items].some((i) => i.kind === "file")) e.preventDefault();
+            },
+            onDrop: (e) => {
+              const files = imageFiles(e.dataTransfer);
+              if (!files.length) return;
+              e.preventDefault();
+              e.stopPropagation();
+              void addPictures(files);
+            },
           },
           slashItems.length > 0 &&
             h(
@@ -2682,10 +2798,31 @@ export async function activate(nootion) {
                 ),
               ),
             ),
+          pics.length > 0 &&
+            h(
+              "div",
+              { className: "ai-pics", "data-pictures": "" },
+              pics.map((src, i) =>
+                h(
+                  "span",
+                  { key: i, className: "ai-pic" },
+                  h("img", { src, alt: "" }),
+                  h("button", { type: "button", title: T.removeImage, "aria-label": T.removeImage, onClick: () => setPics((all) => all.filter((_, k) => k !== i)) }, "×"),
+                ),
+              ),
+            ),
+          picError && h("div", { className: "ai-error", role: "alert" }, T.imageBad),
           h("textarea", {
             ref: box,
             rows: 1,
             value: draft,
+            // A picture copied (a screenshot): sent with the question. Text copied with its picture (a spreadsheet's cells) stays text.
+            onPaste: (e) => {
+              const files = imageFiles(e.clipboardData);
+              if (!files.length || e.clipboardData.getData("text/plain").trim()) return;
+              e.preventDefault();
+              void addPictures(files);
+            },
             placeholder: command ? T.extraHint : T.askAi,
             "aria-label": T.chatHint,
             onChange: (e) => {
@@ -2739,6 +2876,23 @@ export async function activate(nootion) {
               },
               "/",
             ),
+            h("input", {
+              ref: picker,
+              type: "file",
+              accept: "image/*",
+              multiple: true,
+              hidden: true,
+              onChange: (e) => {
+                const files = imageFiles(e.target);
+                e.target.value = "";
+                void addPictures(files);
+              },
+            }),
+            h(
+              "button",
+              { type: "button", className: "ai-icon-btn", title: T.addImage, "aria-label": T.addImage, disabled: pics.length >= MAX_IMAGES, onClick: () => picker.current?.click() },
+              icon("image"),
+            ),
             // shortcut: the voice note button is hidden for now (toggleVoice stays); put it back here when wanted.
             draft.trim() &&
               !command &&
@@ -2750,7 +2904,7 @@ export async function activate(nootion) {
               ? h("button", { type: "button", className: "ai-send", title: T.stop, "aria-label": T.stop, onClick: () => live.controller?.abort() }, "■")
               : h(
                   "button",
-                  { type: "submit", className: "ai-send", title: T.sendBtn, "aria-label": T.sendBtn, disabled: !(draft.trim() || command) || !info?.configured },
+                  { type: "submit", className: "ai-send", title: T.sendBtn, "aria-label": T.sendBtn, disabled: !(draft.trim() || command || pics.length) || readingPics > 0 || !info?.configured },
                   "↑",
                 ),
           ),
