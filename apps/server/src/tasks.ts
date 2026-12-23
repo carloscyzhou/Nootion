@@ -351,3 +351,35 @@ export function setTaskDate(doc: Y.Doc, task: FoundTask, day: string): boolean {
   doc.transact(() => mention.setAttribute("date", day + date.slice(10)));
   return true;
 }
+
+/** Changes a to-do's text (the people it mentions stay) or its date. Returns false when it isn't there any more. */
+export function changeTask(doc: Y.Doc, task: FoundTask, change: { text?: string; date?: Record<string, unknown> | null }): boolean {
+  const line = yTaskItems(doc)[task.position]?.toArray()[0];
+  if (!(line instanceof Y.XmlElement)) return false;
+  const isDate = (c: unknown) => c instanceof Y.XmlElement && c.nodeName === "dateMention";
+  doc.transact(() => {
+    const remove = (match: (c: unknown) => boolean) => {
+      const all = line.toArray();
+      for (let i = all.length - 1; i >= 0; i--) if (match(all[i])) line.delete(i, 1);
+    };
+    if (change.text !== undefined) {
+      remove((c) => !(isDate(c) || (c instanceof Y.XmlElement && c.nodeName === "userMention")));
+      line.insert(0, [new Y.XmlText(line.length ? `${change.text} ` : change.text)]);
+    }
+    if (change.date === undefined) return;
+    const first = line.toArray().findIndex(isDate);
+    if (!change.date) {
+      if (first >= 0) line.delete(first, 1);
+      return;
+    }
+    if (first >= 0) {
+      const el = line.get(first) as Y.XmlElement;
+      for (const [k, v] of Object.entries(change.date)) el.setAttribute(k, v as string);
+      return;
+    }
+    const el = new Y.XmlElement("dateMention");
+    for (const [k, v] of Object.entries(change.date)) el.setAttribute(k, v as string);
+    line.insert(line.length, [new Y.XmlText(" "), el]);
+  });
+  return true;
+}

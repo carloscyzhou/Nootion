@@ -575,7 +575,7 @@ export function validateValues(db: DbLike, properties: DatabaseProperty[], rowId
   let title: string | undefined;
   for (const [propId, raw] of Object.entries(input)) {
     const prop = byId.get(propId);
-    if (!prop) throw new HttpError(400, "unknown_property", t("error.unknownProperty"));
+    if (!prop) throw new HttpError(400, "unknown_property", t("error.unknownColumnName", { name: propId }));
     if (COMPUTED_TYPES.includes(prop.type)) throw new HttpError(400, "computed_property", t("error.computedProperty", { name: prop.name }));
     const parsed = valueSchema(prop.type).safeParse(raw);
     if (!parsed.success) throw new HttpError(400, "invalid_value", t("error.invalidValue", { name: prop.name }));

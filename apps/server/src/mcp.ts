@@ -4,16 +4,17 @@ import { z } from "zod";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { CallToolResult, ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
-import { OPTION_COLORS, SEARCH_KINDS, uniqueIdText, type CellValue, type DatabaseProperty, type RelatedRow, type WorkspaceSummary } from "@nootion/shared";
+import { OPTION_COLORS, SEARCH_KINDS, uniqueIdText, type AgendaItem, type CellValue, type DatabaseProperty, type RelatedRow, type TaskEntry, type TasksResponse, type WorkspaceSummary } from "@nootion/shared";
 import { findTokenUser, type TokenScope } from "./api-tokens.js";
 import { githubBlock } from "./github-address.js";
 
-const VERSION = "1.3.0";
+const VERSION = "1.4.0";
 
 const INSTRUCTIONS = `Nootion is a self-hosted notes and databases app, like Notion. Content is organised in spaces; a space holds a tree of pages.
 A page can be a plain page, a database (a table whose rows are pages with cell values) or a database row.
 Find things with search or list_pages, read pages as Markdown with read_page, and query databases with query_database.
 Columns and select options are named by their names. Changes show at once to people who have the page open, and each version you write is kept in the page's history, marked with your name.
+To-dos written in pages: list_tasks, add_task, update_task. What is planned on some days (dated rows, to-dos, reminders): list_agenda.
 Prefer append_to_page to add to a page; replace_page_content rewrites all of it.
 Pages can show GitHub repositories and files, read with the person's own GitHub access token (private ones too): list_github_repositories, read_github_repository, read_github_file, add_github_to_page. In a page's Markdown such a block is a line "[GitHub: owner/repo](https://github.com/owner/repo)": keep that line as it is when rewriting the page.`;
 
@@ -137,8 +138,10 @@ const versions = new Map<boolean, string>();
 /** The tools a token gets: reading always, writing unless it is read-only. */
 function buildServer(call: Call, scope: TokenScope): { server: McpServer; toolsVersion: string } {
   const defined: unknown[] = [];
-  const server = registerTools(call, scope, (name, config) => {
+  const server = new McpServer({ name: "nootion", version: VERSION }, { instructions: INSTRUCTIONS });
+  defineTools(call, scope, (name, config, run) => {
     if (!versions.has(scope.readOnly)) defined.push([name, config.title, config.description, config.annotations, z.toJSONSchema(z.object(config.inputSchema))]);
+    server.registerTool(name, config, run as never);
   });
   let toolsVersion = versions.get(scope.readOnly);
   if (!toolsVersion) {
@@ -158,21 +161,75 @@ interface ToolConfig<A extends z.ZodRawShape> {
   annotations: ToolAnnotations;
 }
 
-function registerTools(call: Call, scope: TokenScope, onTool: (name: string, config: ToolConfig<z.ZodRawShape>) => void): McpServer {
-  const server = new McpServer({ name: "nootion", version: VERSION }, { instructions: INSTRUCTIONS });
+type Run = (args: Record<string, unknown>) => Promise<CallToolResult>;
+
+/** A tool as the server's plugins get it (the AI assistant): its parameters as a JSON schema, and what runs it. */
+export interface UserTool {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+  readOnly: boolean;
+  /** Never throws for wrong arguments or a refusal: `error` tells it, with the reason in `text`. */
+  run: (args: unknown) => Promise<{ text: string; error: boolean }>;
+}
+
+/** The tools an agent gets here, run with a user's own rights: `request` calls the API as them. */
+export function userTools(request: Call, timeZone?: string): UserTool[] {
+  const tools: UserTool[] = [];
+  const call: Call = async (method, url, body) => {
+    try {
+      return await request(method, url, body);
+    } catch (err) {
+      throw new ApiError(err instanceof Error ? err.message : String(err));
+    }
+  };
+  const scope: TokenScope = { tokenId: "", name: "", workspaceIds: [], readOnly: false };
+  defineTools(
+    call,
+    scope,
+    (name, config, run) => {
+      const shape = z.object(config.inputSchema);
+      const { $schema: _, ...inputSchema } = z.toJSONSchema(shape, { io: "input" }) as Record<string, unknown>;
+      const types = (inputSchema.properties ?? {}) as Record<string, { type?: string }>;
+      tools.push({
+        name,
+        description: config.description,
+        inputSchema,
+        readOnly: config.annotations.readOnlyHint === true,
+        run: async (args) => {
+          const given = Object.entries(args && typeof args === "object" ? args : {}).map(([k, v]) => {
+            // Some models write objects, lists and numbers as text.
+            if (typeof v !== "string" || !types[k] || types[k].type === "string") return [k, v];
+            try {
+              return [k, JSON.parse(v)];
+            } catch {
+              return [k, v];
+            }
+          });
+          const parsed = shape.safeParse(Object.fromEntries(given));
+          if (!parsed.success) return { error: true, text: `Wrong arguments: ${parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}` };
+          const res = await run(parsed.data);
+          return { error: res.isError === true, text: res.content.map((c) => (c.type === "text" ? c.text : "")).join("\n") };
+        },
+      });
+    },
+    timeZone,
+  );
+  return tools;
+}
+
+function defineTools(call: Call, scope: TokenScope, define: (name: string, config: ToolConfig<z.ZodRawShape>, run: Run) => void, timeZone?: string) {
   const read: ToolAnnotations = { readOnlyHint: true, openWorldHint: false };
   const write: ToolAnnotations = { readOnlyHint: false, destructiveHint: false, openWorldHint: false };
-  const tool = <A extends z.ZodRawShape>(name: string, config: ToolConfig<A>, run: (args: z.infer<z.ZodObject<A>>) => Promise<CallToolResult>) => {
-    onTool(name, config);
-    server.registerTool(name, config, (async (args: z.infer<z.ZodObject<A>>) => {
+  const tool = <A extends z.ZodRawShape>(name: string, config: ToolConfig<A>, run: (args: z.infer<z.ZodObject<A>>) => Promise<CallToolResult>) =>
+    define(name, config, async (args) => {
       try {
-        return await run(args);
+        return await run(args as z.infer<z.ZodObject<A>>);
       } catch (err) {
         if (err instanceof ApiError) return { isError: true, content: [{ type: "text", text: err.message }] };
         throw err;
       }
-    }) as never);
-  };
+    });
 
   tool(
     "search",
@@ -323,6 +380,49 @@ function registerTools(call: Call, scope: TokenScope, onTool: (name: string, con
     },
   );
 
+  const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+  tool(
+    "list_tasks",
+    {
+      title: "List to-dos",
+      description:
+        "The to-dos (checkboxes) written in the pages one can read, still to do, with the date of each; `done` lists those checked in the last 7 days when asked. Tasks kept as rows of a database are not here: use query_database.",
+      inputSchema: {
+        spaceId: z.string().optional().describe("Only in this space."),
+        until: day.optional().describe("Only those dated up to this day, late ones included (2026-12-31)."),
+        mine: z.boolean().optional().describe("Only those that mention the person."),
+        done: z.boolean().optional().describe("Also those checked lately."),
+      },
+      annotations: read,
+    },
+    async ({ spaceId, until, mine, done }) => {
+      const params = new URLSearchParams({ ...(spaceId ? { workspaceId: spaceId } : {}), ...(mine ? { mine: "1" } : {}), ...(until ? { dated: "1" } : {}) });
+      const res = await call<TasksResponse>("GET", `/tasks?${params}`);
+      const short = (x: TaskEntry) => ({
+        pageId: x.pageId,
+        page: x.pageTitle,
+        key: x.key,
+        text: x.text,
+        date: x.date,
+        ...(x.repeat ? { repeat: x.repeat } : {}),
+        ...(x.checked ? { checkedAt: x.checkedAt } : {}),
+      });
+      const open = res.tasks.filter((x) => !until || x.date!.slice(0, 10) <= until);
+      return json({ total: open.length, tasks: open.slice(0, 200).map(short), ...(done ? { done: res.done.map(short) } : {}) });
+    },
+  );
+
+  tool(
+    "list_agenda",
+    {
+      title: "What is planned",
+      description: "What is planned from a day to another, in order: rows of databases by their dates (meetings, deadlines…), dated to-dos and reminders.",
+      inputSchema: { from: day.describe("First day, as 2026-12-01."), to: day.describe("Last day.") },
+      annotations: read,
+    },
+    async ({ from, to }) => json((await call<{ items: AgendaItem[] }>("GET", `/agenda?${new URLSearchParams({ from, to })}`)).items),
+  );
+
   const repository = z.string().min(1).max(500).describe('The repository: "owner/name", or its address on GitHub.');
   const branch = z.string().max(200).optional().describe("A branch, a tag or a commit; the default branch otherwise.");
   const inPage = z.string().optional().describe("The page the repository is shown in: a token shared with that page is then used too.");
@@ -405,7 +505,7 @@ function registerTools(call: Call, scope: TokenScope, onTool: (name: string, con
     },
   );
 
-  if (scope.readOnly) return server;
+  if (scope.readOnly) return;
 
   tool(
     "add_github_to_page",
@@ -597,6 +697,72 @@ function registerTools(call: Call, scope: TokenScope, onTool: (name: string, con
     },
   );
 
+  const when = z.string().describe("A day (2026-12-31) or a day and a time (2026-12-31T09:00), in the person's own time.");
+  const zone = timeZone ? { timeZone } : {};
+  const today = () =>
+    timeZone ? { today: new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date()) } : {};
+  const remind = z.number().int().min(0).optional().describe("Reminds the person this many minutes before the date (at 9:00 for a day without a time).");
+  tool(
+    "add_task",
+    {
+      title: "Add a to-do",
+      description: "Writes a to-do at the end of a page, or in the person's daily note when no page is given; with a date and a reminder when wanted.",
+      inputSchema: {
+        text: z.string().min(1).max(500).describe("What is to be done, without its date."),
+        date: when.optional(),
+        remindMinutesBefore: remind,
+        repeat: z.string().optional().describe('How it repeats: "1d" each day, "1w:1,3" each week on Monday and Wednesday (0 is Sunday), "1m:15", "1y"…'),
+        pageId: z.string().optional(),
+      },
+      annotations: write,
+    },
+    async ({ text: what, date, remindMinutesBefore, repeat, pageId }) =>
+      json({
+        created: true,
+        ...(await call<object>("POST", "/tasks", {
+          text: what,
+          ...(date ? { date } : {}),
+          ...(date && remindMinutesBefore !== undefined ? { reminder: remindMinutesBefore } : {}),
+          ...(repeat ? { repeat } : {}),
+          ...(pageId ? { pageId } : {}),
+          ...today(),
+          ...zone,
+        })),
+      }),
+  );
+
+  tool(
+    "update_task",
+    {
+      title: "Change a to-do",
+      description: "Checks or unchecks a to-do, or changes its text, date or reminder. Its pageId, key and text come from list_tasks or list_agenda.",
+      inputSchema: {
+        pageId: id("page"),
+        key: z.string().min(1),
+        text: z.string().describe("Its text as it is now."),
+        checked: z.boolean().optional(),
+        newText: z.string().min(1).max(500).optional(),
+        date: when.nullable().optional().describe("Its new day (2026-12-31) or day and time (2026-12-31T09:00); null removes it."),
+        remindMinutesBefore: remind,
+      },
+      annotations: { ...write, idempotentHint: true },
+    },
+    async ({ pageId, key, text: now, checked, newText, date, remindMinutesBefore }) => {
+      if (newText !== undefined || date !== undefined || remindMinutesBefore !== undefined)
+        await call("PATCH", "/tasks", {
+          pageId,
+          key,
+          text: now,
+          ...(newText !== undefined ? { newText } : {}),
+          ...(date !== undefined ? { date } : {}),
+          ...(remindMinutesBefore !== undefined ? { reminder: remindMinutesBefore } : {}),
+          ...zone,
+        });
+      if (checked !== undefined) await call("POST", "/tasks/check", { pageId, key, text: newText?.replace(/\s+/g, " ").trim() ?? now, checked, ...today() });
+      return json({ ok: true });
+    },
+  );
+
   /** A column, as create_database and add_database_column take it. */
   const column = z.object({
     name: z.string().min(1).max(100),
@@ -683,8 +849,6 @@ function registerTools(call: Call, scope: TokenScope, onTool: (name: string, con
       return json({ ok: true });
     },
   );
-
-  return server;
 }
 
 /**

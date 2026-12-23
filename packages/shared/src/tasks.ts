@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { shiftDate } from "./views.js";
+import { parseTaskRepeat } from "./taskRepeat.js";
 
 /**
  * "Tasks": every to-do (checkbox of the editor) of the pages a person can read, in one list. Database rows keep their
@@ -52,6 +53,71 @@ export const checkTaskInput = z.object({
     .optional(),
 });
 export type CheckTaskInput = z.infer<typeof checkTaskInput>;
+
+const taskDay = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+/** A day, or a day and a time, as written in a to-do's line. */
+const taskDate = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])(T([01]\d|2[0-3]):[0-5]\d)?$/);
+/** Minutes before the date when the person is reminded; null for no reminder. */
+const taskReminder = z.number().int().min(0).max(525_600).nullable();
+const taskZone = z
+  .string()
+  .max(64)
+  .refine((tz) => {
+    try {
+      new Intl.DateTimeFormat("en", { timeZone: tz });
+      return true;
+    } catch {
+      return false;
+    }
+  });
+
+export const addTaskInput = z.object({
+  text: z.string().trim().min(1).max(500),
+  date: taskDate.nullable().optional(),
+  reminder: taskReminder.optional(),
+  repeat: z
+    .string()
+    .refine((r) => !!parseTaskRepeat(r))
+    .nullable()
+    .optional(),
+  /** The page it is written in; the person's daily note of `today` otherwise. */
+  pageId: z.string().min(1).max(100).optional(),
+  /** The day it is for the person. */
+  today: taskDay.optional(),
+  /** The person's time zone, for the reminder. */
+  timeZone: taskZone.optional(),
+});
+export type AddTaskInput = z.infer<typeof addTaskInput>;
+
+export const updateTaskInput = z.object({
+  pageId: z.string().min(1).max(100),
+  key: z.string().min(1).max(200),
+  /** The to-do's text as the list showed it: if the page changed meanwhile, nothing is changed. */
+  text: z.string().max(2000),
+  newText: z.string().trim().min(1).max(500).optional(),
+  /** Its new date; null removes it. */
+  date: taskDate.nullable().optional(),
+  reminder: taskReminder.optional(),
+  timeZone: taskZone.optional(),
+});
+export type UpdateTaskInput = z.infer<typeof updateTaskInput>;
+
+export const agendaQuery = z.object({ from: taskDay, to: taskDay });
+
+/** What is planned on some days: dated rows of databases, dated to-dos and dates with a reminder written in pages. */
+export interface AgendaItem {
+  kind: "row" | "task" | "reminder";
+  title: string;
+  start: string;
+  end: string | null;
+  /** The row's page, or the page the to-do or the date is in. */
+  pageId: string;
+  /** The database, or the page's title. */
+  source: string;
+  databaseId?: string;
+  /** For a to-do: its key, to check or change it. */
+  key?: string;
+}
 
 export const TASK_DATE_GROUPS = ["overdue", "today", "week", "later", "none"] as const;
 export type TaskDateGroup = (typeof TASK_DATE_GROUPS)[number];

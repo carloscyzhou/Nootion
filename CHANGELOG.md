@@ -30,6 +30,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Added
 
+- AI assistant: it does what it is asked, instead of only rewriting the page: finds databases, reads their columns, adds
+  and changes rows; lists, adds, checks and moves to-dos, with reminders; tells what is planned on some days; makes,
+  renames and moves pages. Each change shows as a card with a link and "Undo". Works with Anthropic, OpenAI-compatible
+  services and Ollama, and with models that write their calls in their text (`<tool_call>…`), which no longer show.
+- MCP: `list_tasks`, `add_task`, `update_task` and `list_agenda`: to-dos, reminders and what is planned.
+- Plugins: `nootion.tools(userId)`, what an AI agent can do for a user, with their rights.
 - GitHub: a private repository put on a page is read with the token of the person who added it, by everyone who can see
   the page (read only). It follows the block or the page when copied, duplicated or moved; a checkbox in the token panel
   stops it. Shorter token form: a link to create the token.

@@ -1318,7 +1318,6 @@ export const es: Catalogue = {
   "error.unknownFile": "Archivo desconocido: súbelo primero a esta fila.",
   "error.unknownOption": "Opción desconocida para «{name}».",
   "error.unknownPerson": "Persona desconocida para «{name}».",
-  "error.unknownProperty": "Columna desconocida.",
   "error.unknownRow": "Fila desconocida para «{name}».",
   "error.unknownSetting": "Ajuste desconocido: {key}.",
   "error.userNotFound": "Usuario no encontrado.",

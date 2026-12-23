@@ -72,6 +72,25 @@ the cursor was never put in it) and **Copy** copies it. The conversation stays w
 
 ![The chat beside a page, with two questions and their answers, "Insert in the page" and "Copy"](screenshots/ai-assistant-chat.png)
 
+### What it can do for you
+
+Ask the chat to do things, not only to explain them: "add this bug to the bug list", "mark the login one as done",
+"remind me at 3 pm on Wednesday to send the report", "what do I have this week?". It works with the same tools as an
+outside agent ([MCP.md](MCP.md)), as you: it reaches what you can and nothing else.
+
+- **Databases**: it finds them (those inside the open page first), reads their columns, looks for rows, adds and
+  changes them, and makes new databases and columns.
+- **To-dos and schedule**: it lists, adds, checks and moves the to-dos of your pages, with reminders, and reads what is
+  planned on some days (dated rows, to-dos, reminders). A to-do without a page goes to your daily note.
+- **Pages**: it searches, reads, creates, renames and moves them. A rewritten page is shown for review.
+
+Each change shows as a card under the answer, with a link and, for most of them, **Undo**. Deleting always waits for
+your click, and the assistant never pushes to GitHub. One question counts once, whatever the number of steps (12 at
+most).
+
+The model has to be able to use tools. With a service that refuses them, or a model that writes its calls in its text
+(as Qwen on some servers), they are read from the text; small models can still choose the wrong tool or none.
+
 ### Questions on everything you can read
 
 At the top of the chat, **Everything** (instead of **This page**) asks about all the pages, databases and rows you may
@@ -131,6 +150,8 @@ screen, so that "here" and "this part" mean what you see.
 - From the selection menu, only the selected passage is sent (30,000 characters at most), with the instruction of
   the entry chosen: not the rest of the page, its title or who wrote it. From the chat, the page's title and text
   (its first 30,000 characters, the chat says when it is cut) are sent with the conversation, at each question.
+- What the chat's tools read to do what you ask (pages, rows, to-dos) is sent too, with the names of the databases of
+  the space, the time and your name.
 - The menu and the panel say where the text goes: "The selected text is sent to Anthropic (claude-opus-5-5)", or
   "to the model at nas.local:11434" for a local one.
 - Requests go from the server, not from the browser: the key never reaches the browser. The server reaches the

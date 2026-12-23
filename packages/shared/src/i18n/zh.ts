@@ -1093,7 +1093,6 @@ export const zh: Catalogue = {
   "error.unknownFile": "未知文件：请先把它上传到这一行。",
   "error.unknownOption": "“{name}”的选项未知。",
   "error.unknownPerson": "“{name}”的人员未知。",
-  "error.unknownProperty": "未知的列。",
   "error.unknownRow": "“{name}”的行未知。",
   "error.unknownSetting": "未知设置：{key}。",
   "error.userNotFound": "找不到用户。",

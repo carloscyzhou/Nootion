@@ -1320,7 +1320,6 @@ export const fr: Messages = {
   "error.unknownFile": "Fichier inconnu : envoyez-le d'abord sur cette ligne.",
   "error.unknownOption": "Option inconnue pour « {name} ».",
   "error.unknownPerson": "Personne inconnue pour « {name} ».",
-  "error.unknownProperty": "Colonne inconnue.",
   "error.unknownRow": "Ligne inconnue pour « {name} ».",
   "error.unknownSetting": "Réglage inconnu : {key}.",
   "error.userNotFound": "Utilisateur introuvable.",

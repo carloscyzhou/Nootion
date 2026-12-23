@@ -142,6 +142,10 @@ const ALLOWED: [methods: string, path: RegExp][] = [
   ["GET POST", /^\/api\/inbox$/],
   ["POST", /^\/api\/pages\/[^/]+\/history\/[^/]+\/restore$/],
   ["GET POST", /^\/api\/databases$/],
+  // To-dos and what is planned; the daily note of a new to-do is in the personal space, checked by its route.
+  ["GET POST PATCH", /^\/api\/tasks$/],
+  ["POST", /^\/api\/tasks\/check$/],
+  ["GET", /^\/api\/agenda$/],
   // GitHub repositories, read (and their files changed) with the person's own GitHub tokens; the tokens stay out of reach.
   ["GET", /^\/api\/github\/(repos|repo|file|source|raw)$/],
   ["PUT", /^\/api\/github\/(source|page)$/],
@@ -177,6 +181,9 @@ const ACTIONS: Record<string, AgentAction> = {
   "PUT /api/pages/:id/recurrence": "recurrence.set",
   "DELETE /api/pages/:id/recurrence": "recurrence.remove",
   "PUT /api/github/source": "github.push",
+  "POST /api/tasks": "content.append",
+  "PATCH /api/tasks": "content.append",
+  "POST /api/tasks/check": "content.append",
   "POST /api/databases": "database.create",
   "POST /api/databases/:id/rows": "row.create",
   "PATCH /api/databases/:id/rows/:rowId": "row.update",

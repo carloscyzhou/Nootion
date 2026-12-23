@@ -52,6 +52,9 @@ afterEach(async () => {
   await new Promise((resolve) => fake.close(resolve));
 });
 
+/** The pages and the question sent, without what is said of the time and of what is around the page. */
+const asked = (content: string) => content.replace(/<(open-page|databases|now)\b[^>]*>[\s\S]*?<\/\1>\n\n/g, "");
+
 const enable = (values: Record<string, unknown>) => boris.patch("/api/admin/plugins/assistant", { enabled: true, values });
 
 describe("AI assistant plugin", () => {
@@ -297,7 +300,7 @@ describe("AI assistant plugin", () => {
     expect(sent.map((m: { role: string }) => m.role)).toEqual(["system", "user", "assistant", "user"]);
     expect(sent[0].content).toContain("page of their notes");
     expect(sent[1].content).toBe("Quelle date ?");
-    expect(sent[3].content).toBe(
+    expect(asked(sent[3].content)).toBe(
       '<page title="Notes">\nLancement le 12 mars.\n</page>\n\n<where>\nThe person is at this part of the page: Lancement le 12 mars.\n</where>\n\nEt en anglais ?',
     );
 
@@ -355,7 +358,7 @@ describe("AI assistant plugin", () => {
     const ask = (who: Client) =>
       who.post(`${A}/chat`, { pageId: page, title: "Notes", text: "Page.", refs: [plan, plan, "nope"], messages: [{ role: "user", content: "Et le plan ?" }] });
     expect((await ask(boris)).statusCode).toBe(200);
-    expect(received[0]!.body.messages[1].content).toBe(
+    expect(asked(received[0]!.body.messages[1].content)).toBe(
       `<page title="Notes">\nPage.\n</page>\n\n<ref-page id="${plan}" title="Plan de lancement" editable="yes">\n- Étape **une**\n</ref-page>\n\nEt le plan ?`,
     );
 
@@ -489,7 +492,7 @@ describe("AI assistant plugin", () => {
       selection: "privé",
       messages: [{ role: "user", content: "Explique" }],
     });
-    expect(received[1]!.body.messages[1].content).toBe(
+    expect(asked(received[1]!.body.messages[1].content)).toBe(
       '<page title="Notes">\n1. `g ∈ {a, b}` privé\n\n$x^2$\n</page>\n\n<selection>\nprivé\n</selection>\n\nExplique',
     );
   });
@@ -627,7 +630,11 @@ describe("AI assistant plugin", () => {
       'data: {"type":"message_stop"}\n\n',
       'data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"ignored"}}\n\n',
     ];
-    expect(await read(anthropic, "anthropic")).toEqual([{ text: "Bonjour" }, { stop: "refusal" }]);
+    expect(await read(anthropic, "anthropic")).toEqual([
+      { at: 0, delta: { type: "thinking_delta", thinking: "" } },
+      { text: "Bonjour", at: 1, delta: { type: "text_delta", text: "Bonjour" } },
+      { stop: "refusal" },
+    ]);
     expect(await read(['data: {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}\n\n'], "anthropic")).toEqual([
       { error: "Overloaded" },
     ]);

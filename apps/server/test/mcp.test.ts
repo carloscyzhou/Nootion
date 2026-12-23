@@ -49,6 +49,28 @@ describe("MCP server", () => {
     expect(bad.headers.get("www-authenticate")).toContain('error="invalid_token"');
   });
 
+  it("looks after to-dos and the schedule, within the token's spaces", async () => {
+    const mine = await connect(await token([personal], false));
+    const page = await boris.createPage(personal, "Projet");
+    await call(mine, "add_task", { text: "Écrire", date: "2026-12-30", pageId: page });
+    const { tasks } = (await call(mine, "list_tasks", { until: "2026-12-31" })).json();
+    expect(tasks).toEqual([expect.objectContaining({ pageId: page, text: "Écrire", date: "2026-12-30" })]);
+    expect((await call(mine, "update_task", { pageId: page, key: tasks[0].key, text: "Écrire", newText: "Relire", date: null })).error).toBe(false);
+    const after = (await call(mine, "list_tasks")).json().tasks[0];
+    expect(after).toMatchObject({ text: "Relire", date: null });
+    expect((await call(mine, "update_task", { pageId: page, key: after.key, text: "Autre", checked: true })).error).toBe(true);
+    await call(mine, "update_task", { pageId: page, key: after.key, text: "Relire", date: "2026-12-30", checked: true });
+    expect((await call(mine, "list_tasks", { done: true })).json()).toMatchObject({ total: 0, done: [{ text: "Relire", date: "2026-12-30" }] });
+    // No page given: the daily note, in the personal space, which this token doesn't reach.
+    const other = await connect(await token([team], false));
+    expect((await call(other, "add_task", { text: "Nulle part" })).error).toBe(true);
+    await call(mine, "add_task", { text: "Aujourd'hui", date: "2026-12-31" });
+    expect((await call(mine, "list_agenda", { from: "2026-12-31", to: "2026-12-31" })).json()).toHaveLength(1);
+    expect((await call(other, "list_agenda", { from: "2026-12-01", to: "2026-12-31" })).json()).toEqual([]);
+    const reader = await connect(await token([personal], true));
+    expect((await reader.listTools()).tools.map((t) => t.name)).not.toContain("add_task");
+  });
+
   it("gives read-only tokens the reading tools only", async () => {
     const client = await connect(await token([personal], true));
     const names = (await client.listTools()).tools.map((t) => t.name);

@@ -67,6 +67,8 @@ Agents that only know OAuth connect as Claude does above.
 | `create_database` | A new database with the columns asked for. |
 | `add_database_column` | A new column at the end of an existing database (text, number, date, select…). |
 | `add_database_row`, `update_database_row` | Adds a row (with its page content), or changes cells. |
+| `list_tasks`, `add_task`, `update_task` | The to-dos written in pages: lists them, adds one (to a page, or to your daily note) with a date, a repeat and a reminder, checks it, moves it or rewords it. |
+| `list_agenda` | What is planned from a day to another: dated rows of databases, dated to-dos and reminders. |
 
 GitHub is reached with the access tokens you saved in **My account › GitHub** (or in a repository's page), whatever the
 spaces the agent was given. The agent never sees these tokens, nor can it change them. To keep an agent from pushing to

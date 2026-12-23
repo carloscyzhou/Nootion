@@ -32,6 +32,7 @@ import { HttpError, notFound, unauthorized } from "./http.js";
 import { getPageRole, requirePageRole } from "./permissions.js";
 import { parseMarkdown } from "./markdown-in.js";
 import { toMarkdown } from "./markdown.js";
+import { userTools, type UserTool } from "./mcp.js";
 import type { ProseMirrorNode } from "./collab.js";
 import { t } from "@nootion/shared";
 import { unpackPluginArchive } from "./plugin-install.js";
@@ -205,6 +206,11 @@ export interface ServerPluginApi {
    * "/databases/<id>/query", { limit: 100 }). Resolves with the JSON answer; throws an HttpError on an error.
    */
   request: <T = any>(userId: string, method: Method, path: string, body?: unknown) => Promise<T>;
+  /**
+   * What an AI agent can do for a user, with their rights: the tools of the MCP server (search, databases, to-dos…),
+   * each with its parameters as a JSON schema and `run(args)`. `timeZone` is theirs, for reminders.
+   */
+  tools: (userId: string, opts?: { timeZone?: string }) => UserTool[];
   /**
    * Lists the user's account on another service in "My account › Connected services": `describe` gives what to show
    * ("ada@gmail.com"), or null when they haven't connected one; `disconnect` forgets (and revokes) it.
@@ -471,6 +477,7 @@ export class PluginManager {
         if (res.status >= 400) throw new HttpError(res.status, res.json?.error ?? "error", res.json?.message ?? `HTTP ${res.status}`);
         return res.json;
       },
+      tools: (userId, opts) => userTools((method, apiPath, body) => api.request(userId, method, apiPath, body), opts?.timeZone),
       connectedAccount: (spec) => {
         runtime.account = spec;
       },

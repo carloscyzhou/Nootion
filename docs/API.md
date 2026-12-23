@@ -342,6 +342,10 @@ curl -X POST https://nootion.example.com/api/pages/$PAGE/content \
   -d '{ "markdown": "- 21:30 Front door opened" }'
 ```
 
+To-dos written in pages: `GET /api/tasks`, `POST /api/tasks` (`{ text, date?, reminder?, repeat?, pageId?, timeZone? }`),
+`PATCH /api/tasks` (`{ pageId, key, text, newText?, date?, reminder? }`) and `POST /api/tasks/check`. What is planned from
+a day to another, databases, to-dos and reminders together: `GET /api/agenda?from=2026-12-01&to=2026-12-31`.
+
 The open tasks due this week, in Python:
 
 ```python

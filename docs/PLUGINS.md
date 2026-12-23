@@ -123,6 +123,7 @@ What `activate` receives:
 | `stream(data, contentType)` | return it from a route to send text as it is written (a model's answer): `data` is a stream or an async generator of strings, `contentType` is `text/plain; charset=utf-8` by default. Each chunk reaches the browser at once; when the browser goes away, the stream is destroyed (a generator's `finally` runs). Read it in the browser with `nootion.fetch`. |
 | `markdown(text)` | page blocks, as the editor keeps them, from Markdown (headings, lists, to-dos, quotes, code, tables, links, equations, callouts `> [!note]`, toggles, highlights): to put text written elsewhere in a page. |
 | `toMarkdown(blocks)` | the opposite: Markdown of page blocks (a selection's `content`, a page's `content()`), to send them elsewhere with their formatting. |
+| `tools(userId, { timeZone })` | what an AI agent can do for a user, with their rights: the MCP server's tools (`name`, `description`, `inputSchema`, `readOnly`), each run with `run(args)`, which gives `{ text, error }`. |
 
 A plugin must never send a user data they couldn't see themselves.
 

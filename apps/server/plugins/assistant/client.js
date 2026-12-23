@@ -91,7 +91,7 @@ const TEXTS = {
     pagesMadeAt: "New pages:",
     pagesUndone: "New pages moved to the trash",
     undoPages: "Undo",
-    editOther: "Change to “{title}”", reviewOpen: "Open and review", applyNow: "Apply", otherApplied: "Changed “{title}”", otherUndone: "Change to “{title}” undone", openPage: "Open", readingPages: "Reading the pages it needs…", trashAsk: "Delete “{title}”", trashDo: "Move to trash", trashed: "“{title}” moved to the trash", restorePage: "Restore", restored: "“{title}” restored",
+    editOther: "Change to “{title}”", reviewOpen: "Open and review", applyNow: "Apply", otherApplied: "Changed “{title}”", otherUndone: "Change to “{title}” undone", openPage: "Open", readingPages: "Reading the pages it needs…", stepSearch: "Searching the notes…", stepDatabase: "Looking into the database…", stepTasks: "Looking at the to-dos and schedule…", stepWrite: "Making the change…", actMade: "Added “{title}”", actTask: "To-do added: {title}", actUndone: "“{title}” put back as it was", trashAsk: "Delete “{title}”", trashDo: "Move to trash", trashed: "“{title}” moved to the trash", restorePage: "Restore", restored: "“{title}” restored",
     editCut: "The new page was not finished: nothing was changed.",
     notInPage: "This text isn't in the page (any more): it may have been reworded or removed.",
     noChange: "The page needed no change: it is as it was.",
@@ -217,7 +217,7 @@ createSubpage: "Save as subpage",
     pagesMadeAt: "Nouvelles pages :",
     pagesUndone: "Nouvelles pages mises à la corbeille",
     undoPages: "Annuler",
-    editOther: "Modification de « {title} »", reviewOpen: "Ouvrir et relire", applyNow: "Appliquer", otherApplied: "« {title} » modifiée", otherUndone: "Modification de « {title} » annulée", openPage: "Ouvrir", readingPages: "Lecture des pages utiles…", trashAsk: "Supprimer « {title} »", trashDo: "Mettre à la corbeille", trashed: "« {title} » mise à la corbeille", restorePage: "Restaurer", restored: "« {title} » restaurée",
+    editOther: "Modification de « {title} »", reviewOpen: "Ouvrir et relire", applyNow: "Appliquer", otherApplied: "« {title} » modifiée", otherUndone: "Modification de « {title} » annulée", openPage: "Ouvrir", readingPages: "Lecture des pages utiles…", stepSearch: "Recherche dans les notes…", stepDatabase: "Consultation de la base de données…", stepTasks: "Consultation des tâches et de l'agenda…", stepWrite: "Modification en cours…", actMade: "« {title} » ajouté", actTask: "Tâche ajoutée : {title}", actUndone: "« {title} » remis comme avant", trashAsk: "Supprimer « {title} »", trashDo: "Mettre à la corbeille", trashed: "« {title} » mise à la corbeille", restorePage: "Restaurer", restored: "« {title} » restaurée",
     editCut: "La nouvelle page n'a pas été finie : rien n'a été changé.",
     notInPage: "Ce texte n'est pas (plus) dans la page : il a peut-être été reformulé ou supprimé.",
     noChange: "La page n'avait rien à changer : elle est restée telle quelle.",
@@ -343,7 +343,7 @@ createSubpage: "Enregistrer en sous-page",
     pagesMadeAt: "Neue Seiten:",
     pagesUndone: "Neue Seiten in den Papierkorb verschoben",
     undoPages: "Rückgängig",
-    editOther: "Änderung an „{title}“", reviewOpen: "Öffnen und prüfen", applyNow: "Übernehmen", otherApplied: "„{title}“ geändert", otherUndone: "Änderung an „{title}“ rückgängig gemacht", openPage: "Öffnen", readingPages: "Liest die nötigen Seiten…", trashAsk: "„{title}“ löschen", trashDo: "In den Papierkorb", trashed: "„{title}“ im Papierkorb", restorePage: "Wiederherstellen", restored: "„{title}“ wiederhergestellt",
+    editOther: "Änderung an „{title}“", reviewOpen: "Öffnen und prüfen", applyNow: "Übernehmen", otherApplied: "„{title}“ geändert", otherUndone: "Änderung an „{title}“ rückgängig gemacht", openPage: "Öffnen", readingPages: "Liest die nötigen Seiten…", stepSearch: "Notizen werden durchsucht…", stepDatabase: "Datenbank wird gelesen…", stepTasks: "Aufgaben und Termine werden gelesen…", stepWrite: "Änderung wird vorgenommen…", actMade: "„{title}“ hinzugefügt", actTask: "Aufgabe hinzugefügt: {title}", actUndone: "„{title}“ zurückgesetzt", trashAsk: "„{title}“ löschen", trashDo: "In den Papierkorb", trashed: "„{title}“ im Papierkorb", restorePage: "Wiederherstellen", restored: "„{title}“ wiederhergestellt",
     editCut: "Die neue Seite wurde nicht fertig: Es wurde nichts geändert.",
     notInPage: "Dieser Text steht (nicht mehr) auf der Seite: Er wurde vielleicht umformuliert oder entfernt.",
     noChange: "An der Seite war nichts zu ändern: Sie ist unverändert.",
@@ -469,7 +469,7 @@ createSubpage: "Als Unterseite speichern",
     pagesMadeAt: "Páginas nuevas:",
     pagesUndone: "Páginas nuevas movidas a la papelera",
     undoPages: "Deshacer",
-    editOther: "Cambio en «{title}»", reviewOpen: "Abrir y revisar", applyNow: "Aplicar", otherApplied: "«{title}» cambiada", otherUndone: "Cambio en «{title}» deshecho", openPage: "Abrir", readingPages: "Leyendo las páginas necesarias…", trashAsk: "Eliminar «{title}»", trashDo: "Mover a la papelera", trashed: "«{title}» movida a la papelera", restorePage: "Restaurar", restored: "«{title}» restaurada",
+    editOther: "Cambio en «{title}»", reviewOpen: "Abrir y revisar", applyNow: "Aplicar", otherApplied: "«{title}» cambiada", otherUndone: "Cambio en «{title}» deshecho", openPage: "Abrir", readingPages: "Leyendo las páginas necesarias…", stepSearch: "Buscando en las notas…", stepDatabase: "Consultando la base de datos…", stepTasks: "Consultando las tareas y la agenda…", stepWrite: "Haciendo el cambio…", actMade: "«{title}» añadido", actTask: "Tarea añadida: {title}", actUndone: "«{title}» como estaba antes", trashAsk: "Eliminar «{title}»", trashDo: "Mover a la papelera", trashed: "«{title}» movida a la papelera", restorePage: "Restaurar", restored: "«{title}» restaurada",
     editCut: "La nueva página no se terminó: no se cambió nada.",
     notInPage: "Este texto no está (ya) en la página: puede haberse reformulado o quitado.",
     noChange: "La página no necesitaba cambios: sigue igual.",
@@ -595,7 +595,7 @@ createSubpage: "Guardar como subpágina",
     pagesMadeAt: "Nuove pagine:",
     pagesUndone: "Nuove pagine spostate nel cestino",
     undoPages: "Annulla",
-    editOther: "Modifica a «{title}»", reviewOpen: "Apri e rivedi", applyNow: "Applica", otherApplied: "«{title}» modificata", otherUndone: "Modifica a «{title}» annullata", openPage: "Apri", readingPages: "Lettura delle pagine necessarie…", trashAsk: "Eliminare «{title}»", trashDo: "Sposta nel cestino", trashed: "«{title}» spostata nel cestino", restorePage: "Ripristina", restored: "«{title}» ripristinata",
+    editOther: "Modifica a «{title}»", reviewOpen: "Apri e rivedi", applyNow: "Applica", otherApplied: "«{title}» modificata", otherUndone: "Modifica a «{title}» annullata", openPage: "Apri", readingPages: "Lettura delle pagine necessarie…", stepSearch: "Ricerca nelle note…", stepDatabase: "Consultazione del database…", stepTasks: "Consultazione di attività e agenda…", stepWrite: "Modifica in corso…", actMade: "«{title}» aggiunto", actTask: "Attività aggiunta: {title}", actUndone: "«{title}» riportato com'era", trashAsk: "Eliminare «{title}»", trashDo: "Sposta nel cestino", trashed: "«{title}» spostata nel cestino", restorePage: "Ripristina", restored: "«{title}» ripristinata",
     editCut: "La nuova pagina non è stata finita: non è stato cambiato nulla.",
     notInPage: "Questo testo non è (più) nella pagina: potrebbe essere stato riformulato o rimosso.",
     noChange: "La pagina non aveva nulla da cambiare: è rimasta com'era.",
@@ -721,7 +721,7 @@ createSubpage: "Salva come sottopagina",
     pagesMadeAt: "已新建：",
     pagesUndone: "新页面已移到回收站",
     undoPages: "撤销",
-    editOther: "修改「{title}」", reviewOpen: "打开并审阅", applyNow: "直接应用", otherApplied: "已修改「{title}」", otherUndone: "已撤销对「{title}」的修改", openPage: "打开", readingPages: "正在读取需要的页面…", trashAsk: "删除「{title}」", trashDo: "移到废纸篓", trashed: "已将「{title}」移到废纸篓", restorePage: "恢复", restored: "已恢复「{title}」",
+    editOther: "修改「{title}」", reviewOpen: "打开并审阅", applyNow: "直接应用", otherApplied: "已修改「{title}」", otherUndone: "已撤销对「{title}」的修改", openPage: "打开", readingPages: "正在读取需要的页面…", stepSearch: "正在搜索笔记…", stepDatabase: "正在查看数据库…", stepTasks: "正在查看待办和日程…", stepWrite: "正在修改…", actMade: "已添加「{title}」", actTask: "已添加待办：{title}", actUndone: "已恢复「{title}」原来的内容", trashAsk: "删除「{title}」", trashDo: "移到废纸篓", trashed: "已将「{title}」移到废纸篓", restorePage: "恢复", restored: "已恢复「{title}」",
     editCut: "新页面没有写完：没有做任何更改。",
     notInPage: "页面里找不到这段文字：可能已被改写或删除。",
     noChange: "这次没有修改页面，页面保持原样。",
@@ -806,6 +806,8 @@ const LANGUAGES = [
 ];
 const LAST_MODEL = "nootion-assistant-model";
 const ERROR_MARK = "\u0000";
+/** What the server tells beside the answer's text, as JSON between these: { clear }, { step, write } or { act }. */
+const EVENTS = /\u0002([^\u0003]*)(?:\u0003|$)/g;
 /** Longest page sent with a question (characters), as the server allows. */
 const MAX_PAGE = 30000;
 /** Conversations, per page, while the app is open. */
@@ -1261,19 +1263,37 @@ export async function activate(nootion) {
   };
 
   /** Reads a streamed answer of `path`; calls onText with all the text so far, and returns { text, error }. */
-  async function streamFrom(path, body, signal, onText) {
+  async function streamFrom(path, body, signal, onText, onEvent) {
     const res = await nootion.fetch(path, { method: "POST", body, signal });
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
     let all = "";
+    let waiting = "";
+    const take = (more) => {
+      // An event is read once whole.
+      waiting += more;
+      const open = waiting.lastIndexOf("\u0002");
+      const end = open >= 0 && waiting.indexOf("\u0003", open) < 0 ? open : waiting.length;
+      const ready = waiting.slice(0, end);
+      waiting = waiting.slice(end);
+      let from = 0;
+      for (const m of ready.matchAll(EVENTS)) {
+        all += ready.slice(from, m.index);
+        from = m.index + m[0].length;
+        const event = JSON.parse(m[1]);
+        if (event.clear) all = "";
+        onEvent?.(event);
+      }
+      all += ready.slice(from);
+    };
     for (;;) {
       const { value, done } = await reader.read();
       if (done) break;
-      all += decoder.decode(value, { stream: true });
+      take(decoder.decode(value, { stream: true }));
       const cut = all.indexOf(ERROR_MARK);
       onText(cut >= 0 ? all.slice(0, cut) : all);
     }
-    all += decoder.decode();
+    take(decoder.decode());
     const cut = all.indexOf(ERROR_MARK);
     return cut >= 0 ? { text: all.slice(0, cut), error: all.slice(cut + 1) } : { text: all, error: null };
   }
@@ -1864,12 +1884,11 @@ export async function activate(nootion) {
       text: m[2].trim(),
       whole: !!m[3],
     }));
-  /** The answer without its new pages, nor its changes to other pages, nor its requests to read pages. */
+  /** The answer without its new pages, nor its changes to other pages. */
   const withoutNewPages = (answer) =>
     (answer ?? "")
       .replace(/<new-page[\s\S]*?(<\/new-page>|$)/g, "")
       .replace(/<page-edit[^>]*\bpage="[\s\S]*?(<\/page-edit>|$)/g, "")
-      .replace(/<read-page[^>]*>|<read-page[^>]*$/g, "")
       .replace(/<delete-page[^>]*>|<delete-page[^>]*$/g, "")
       .trim();
   /** Changes to other pages than the open one: <page-edit page="ID" title="…"> … </page-edit>. */
@@ -1887,8 +1906,6 @@ export async function activate(nootion) {
     [...(answer ?? "").matchAll(/<delete-page\b([^>]*)\/?>/g)]
       .map((m) => ({ pageId: attrOf(m[1], "id") || attrOf(m[1], "page"), title: attrOf(m[1], "title").trim() }))
       .filter((d) => d.pageId);
-  /** Pages the model asks to read before answering: <read-page id="ID"/>. */
-  const readsOf = (answer) => [...new Set([...(answer ?? "").matchAll(/<read-page\s+id="([^"]+)"\s*\/?>/g)].map((m) => m[1]))].slice(0, 3);
   /** Changes to other pages waiting for their page to be opened, to be shown there for review: by page. */
   const toReview = new Map();
   const patchOther = (chatId, index, k, patch) => {
@@ -1908,6 +1925,55 @@ export async function activate(nootion) {
     if (open) ctx.replaceAll(r.before);
     return r;
   };
+
+  /** What the assistant is doing with a tool. */
+  const stepText = ({ step, write }) =>
+    write ? T.stepWrite : /database/.test(step) ? T.stepDatabase : /task|agenda/.test(step) ? T.stepTasks : /^read_/.test(step) ? T.readingPages : T.stepSearch;
+  const patchAct = (chatId, index, k, patch) => {
+    const acts = (live.chat.messages[index]?.acts ?? []).slice();
+    if (!acts[k]) return;
+    acts[k] = { ...acts[k], ...patch };
+    patchMessage(chatId, index, { acts });
+  };
+
+  /** Something the assistant did with a tool: a row or a page made, a row, a page or a to-do changed. */
+  function ToolAct({ a, ctx, onChange }) {
+    const [busy, setBusy] = React.useState(false);
+    const title = a.title || "—";
+    const toggle = async () => {
+      setBusy(true);
+      try {
+        if (a.kind === "made") await nootion.api(a.undone ? "/restore-pages" : "/trash-pages", { method: "POST", body: { ids: [a.id] } });
+        else if (a.before) {
+          const { before } = await nootion.api("/undo-row", { method: "POST", body: { databaseId: a.databaseId, rowId: a.id, values: a.before } });
+          return onChange({ undone: !a.undone, before, error: null });
+        } else {
+          // The whole page goes back: what was written in it since too.
+          if (!a.undone && !(await nootion.ask(T.undoConfirm))) return;
+          const { otherId } = await switchTo(ctx, a.id, a.undoId);
+          return onChange({ undone: !a.undone, undoId: otherId, error: null });
+        }
+        onChange({ undone: !a.undone, error: null });
+      } catch (e) {
+        onChange({ error: e instanceof Error ? e.message : String(e) });
+      } finally {
+        setBusy(false);
+      }
+    };
+    const made = a.kind === "made";
+    const said = a.undone ? (made ? T.trashed : T.actUndone) : made ? T.actMade : a.note && !a.edited ? T.actTask : T.otherApplied;
+    return actCard({
+      tone: a.undone ? "off" : "done",
+      glyph: a.undone ? (made ? "trash" : "undo") : made || (a.note && !a.edited) ? "plus" : "check",
+      title: fill(said, { title: !a.undone && a.note ? a.note : title }),
+      actions: [
+        (made || a.before || a.undoId) &&
+          h("button", { type: "button", className: "ai-btn ai-tool", disabled: busy, onClick: toggle }, icon(a.undone ? "redo" : "undo"), a.undone ? T.redoEdit : T.undoEdit),
+      ],
+      body: a.undone && made ? [] : [pageLink(a.id, title, () => ctx.reveal(a.id))],
+      error: a.error,
+    });
+  }
 
   /**
    * A change the answer makes to another page: opened there for review (each part kept or undone, or all at once), or
@@ -2023,10 +2089,14 @@ export async function activate(nootion) {
   const EDITED_TRACE = "[This answer changed the page with a <page-edit> block; <page> shows the page as it is now.]";
   // An answer whose change wasn't made (refused, or the same page): the model must not believe it was.
   const UNCHANGED_TRACE = "[This answer did NOT change the page: its edit was not applied. <page> shows the page as it is now; to change it, answer with a <page-edit> block.]";
+  /** What an answer did with the tools, so that the next question can speak of it. */
+  const actsTrace = (acts) =>
+    `[Done with the tools in this answer: ${acts.map((a) => `${a.kind === "made" ? "made" : "changed"} "${a.note || a.title}" (id: ${a.id})${a.undone ? ", undone by the person since" : ""}`).join("; ")}.]`;
   /** What the model said, as it said it, for the next questions: what it changed, or that its change wasn't made. */
   const historyOf = (list) =>
     list
-      .filter((m) => !m.error || (m.role === "assistant" && m.content))
+      .filter((m) => !m.error || (m.role === "assistant" && (m.content || m.acts?.length)))
+      .map((m) => (m.acts?.length ? { ...m, content: `${m.content}\n\n${actsTrace(m.acts)}`.trim() } : m))
       .map((m) => (m.edited ? { ...m, content: `${m.content}\n\n${EDITED_TRACE}` } : m.unchanged || m.error ? { ...m, content: `${m.content}\n\n${UNCHANGED_TRACE}` } : m));
   /**
    * Some models write their question back as a tool call ("<tool_call><function=ask-user><parameter>…</ask-user>"):
@@ -2099,9 +2169,16 @@ export async function activate(nootion) {
       messages[messages.length - 1] = { ...messages[messages.length - 1], ...patch };
       setLive({ chat: { ...live.chat, messages } });
     };
+    const acts = [];
     try {
-      const { text, error } = await streamFrom(path, body, c.signal, (content) => update({ content }));
-      update({ content: text, pending: false, error: error ?? (text.trim() ? null : T.empty) });
+      const { text, error } = await streamFrom(path, body, c.signal, (content) => update({ content }), (event) => {
+        if (event.step) update({ step: event });
+        if (event.act) {
+          acts.push(event.act);
+          update({ acts: [...acts] });
+        }
+      });
+      update({ content: text, pending: false, error: error ?? (text.trim() || acts.length ? null : T.empty) });
     } catch (e) {
       if (c.signal.aborted) update({ pending: false, error: null, stopped: true });
       else update({ pending: false, error: e instanceof Error ? e.message : String(e) });
@@ -2207,8 +2284,7 @@ export async function activate(nootion) {
 
     const pageText = () => ctx.text();
     // `sent`: what the model is asked, when it says more than the question shown (a suggestion's exact instructions).
-    // `more`: pages the model asked to read, sent with the question asked again (`round` times at most twice).
-    const ask = async (question, quote = context, sent = null, more = [], round = 0, images = pics) => {
+    const ask = async (question, quote = context, sent = null, images = pics) => {
       const q = question.trim();
       if (!q || live.running) return;
       // An answer that changed the page says so: the model sees that a change takes a <page-edit> block, not words.
@@ -2230,7 +2306,8 @@ export async function activate(nootion) {
           selection: quote,
           // Where the person is in the page: the assistant follows them from page to page and down the page.
           where: ctx.where ? ctx.where() : "",
-          refs: [...more, ...refs.map((r) => r.id)],
+          refs: refs.map((r) => r.id),
+          timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
           model: chosenModel(),
           language: replyLanguage() || undefined,
           messages: withImages(history),
@@ -2247,19 +2324,6 @@ export async function activate(nootion) {
         patchMessage(chatId, index, { content: own });
         answer = { ...answer, content: own };
       }
-      // It asked to read pages first: the question again, with them (the exchange that asked isn't kept).
-      const reads = readsOf(answer.content).filter((id) => !more.includes(id));
-      if (
-        reads.length &&
-        round < 2 &&
-        !pageEditOf(answer.content) &&
-        !otherEditsOf(answer.content).length &&
-        !newPagesOf(answer.content).length &&
-        !deletesOf(answer.content).length
-      ) {
-        setLive({ chat: { ...live.chat, messages: live.chat.messages.slice(0, -2) } });
-        return ask(question, quote, sent, [...more, ...reads], round + 1, images);
-      }
       const news = newPagesOf(answer.content);
       const others = ctx.canEdit
         ? [
@@ -2272,7 +2336,8 @@ export async function activate(nootion) {
       const content = withoutNewPages(answer.content);
       const edit = pageEditOf(content);
       // The page first, then the new pages: their links are added at the end of it, after the review starts.
-      if (edit && ctx.canEdit) await applyEdit(edit, chatId, index, before);
+      // What its tools wrote in the page meanwhile (a to-do…) is in it now.
+      if (edit && ctx.canEdit) await applyEdit(edit, chatId, index, answer.acts?.length ? ctx.content() : before);
       if (others.length)
         patchMessage(chatId, index, {
           ...(edit ? {} : { content: content || T.pageEdited }),
@@ -2648,8 +2713,8 @@ export async function activate(nootion) {
                   const news = newPagesOf(m.content);
                   const others = m.others ? [] : [...otherEditsOf(m.content), ...(m.pending ? deletesOf(m.content) : [])];
                   const edit = pageEditOf(withoutNewPages(m.content));
-                  if (m.pending && readsOf(m.content).length)
-                    return [h("div", { className: "ai-state ai-editing", role: "status" }, h("span", { className: "ai-spinner", "aria-hidden": true }), T.readingPages)];
+                  if (m.pending && m.step && !m.content.trim())
+                    return [h("div", { className: "ai-state ai-editing", role: "status" }, h("span", { className: "ai-spinner", "aria-hidden": true }), stepText(m.step))];
                   const back = !edit && !news.length && !others.length && askOf(m.content);
                   if (back)
                     return [
@@ -2679,6 +2744,7 @@ export async function activate(nootion) {
                     ),
                   ];
                 })(),
+                ...(m.acts ?? []).map((a, k) => h(ToolAct, { key: `t${k}`, a, ctx, onChange: (patch) => patchAct(chat.id, i, k, patch) })),
                 Array.isArray(m.made) &&
                   m.made.length > 0 &&
                   actCard({
