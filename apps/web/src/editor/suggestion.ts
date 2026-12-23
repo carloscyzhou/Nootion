@@ -1,6 +1,6 @@
 import { Extension, type Editor, type Range } from "@tiptap/core";
 import { ReactRenderer } from "@tiptap/react";
-import Suggestion, { type SuggestionOptions } from "@tiptap/suggestion";
+import Suggestion, { exitSuggestion, type SuggestionOptions } from "@tiptap/suggestion";
 import { PluginKey } from "@tiptap/pm/state";
 import { SuggestionMenu, type MenuItem, type SuggestionMenuHandle } from "./SuggestionMenu";
 
@@ -11,9 +11,10 @@ export function createSuggestionExtension(name: string, char: string, items: Ite
   return Extension.create({
     name,
     addProseMirrorPlugins() {
+      const pluginKey = new PluginKey(name);
       const options: Omit<SuggestionOptions<MenuItem>, "editor"> = {
         char,
-        pluginKey: new PluginKey(name),
+        pluginKey,
         allowSpaces: true,
         startOfLine: false,
         items: ({ query, editor }) => items({ query, editor, range: { from: 0, to: 0 } }),
@@ -31,11 +32,11 @@ export function createSuggestionExtension(name: string, char: string, items: Ite
             const below = rect.bottom + 6;
             const spaceBelow = visibleBottom - below - 8;
             const spaceAbove = rect.top - 6 - visibleTop - 8;
-            const fitsBelow = spaceBelow >= 320 || spaceBelow >= spaceAbove;
-            popup.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - 296))}px`;
+            const fitsBelow = spaceBelow >= 384 || spaceBelow >= spaceAbove;
+            popup.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - 328))}px`;
             popup.style.top = fitsBelow ? `${below}px` : "";
             popup.style.bottom = fitsBelow ? "" : `${window.innerHeight - rect.top + 6}px`;
-            popup.style.setProperty("--menu-max", `${Math.max(120, Math.min(320, fitsBelow ? spaceBelow : spaceAbove))}px`);
+            popup.style.setProperty("--menu-max", `${Math.max(120, Math.min(384, fitsBelow ? spaceBelow : spaceAbove))}px`);
           };
           // Each item runs with the range of the typed trigger, so it can replace it.
           const bind = (props: { items: MenuItem[]; editor: Editor; range: Range }) =>
@@ -46,7 +47,8 @@ export function createSuggestionExtension(name: string, char: string, items: Ite
               popup.style.position = "fixed";
               popup.style.zIndex = "60";
               document.body.appendChild(popup);
-              renderer = new ReactRenderer(SuggestionMenu, { props: { items: bind(props), empty }, editor: props.editor });
+              const onClose = () => (exitSuggestion(props.editor.view, pluginKey), props.editor.commands.focus());
+              renderer = new ReactRenderer(SuggestionMenu, { props: { items: bind(props), empty, onClose }, editor: props.editor });
               popup.appendChild(renderer.element);
               place(props.clientRect?.());
             },
@@ -55,8 +57,9 @@ export function createSuggestionExtension(name: string, char: string, items: Ite
               place(props.clientRect?.());
             },
             onKeyDown: (props) => {
+              // Closed for good: the arrows and Enter go back to the text.
               if (props.event.key === "Escape") {
-                popup?.remove();
+                exitSuggestion(props.view, pluginKey);
                 return true;
               }
               return renderer?.ref?.onKeyDown(props.event) ?? false;

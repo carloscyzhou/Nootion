@@ -28,6 +28,7 @@ import { resolveLanguage } from "./codeLanguages";
 import { GithubRepos } from "../components/GithubRepos";
 import { headingAnchors, linkInRepo, parseFileUrl } from "./githubAddress";
 import { githubError } from "./githubErrors";
+import { SHARED, setRepoShared, shareRepo } from "./githubShare";
 
 interface Entry {
   path: string;
@@ -48,6 +49,8 @@ interface Repo {
   ownToken: boolean;
   personalToken: boolean;
   sharedToken: boolean;
+  /** Everyone who can read the page reads the repository there. */
+  pageShared: boolean;
 }
 type File =
   { kind: "markdown"; content: JSONContent[] } | { kind: "text"; text: string } | { kind: "image"; url: string } | { kind: "binary" | "large"; size: number };
@@ -179,6 +182,7 @@ export function GithubFileView({ node, extension }: NodeViewProps) {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [url, reload]);
+  useSharedRetry(pageId, !!error, () => setReload((n) => n + 1));
   if (!f) return <NodeViewWrapper className="my-2 text-sm text-red-600">{t("github.invalid")}</NodeViewWrapper>;
   const message = githubError(error);
   const repoUrl = `https://github.com/${f.owner}/${f.repo}`;
@@ -254,24 +258,68 @@ export function GithubFileView({ node, extension }: NodeViewProps) {
   );
 }
 
+const CreateToken = () => (
+  <a
+    href="https://github.com/settings/personal-access-tokens/new"
+    target="_blank"
+    rel="noopener noreferrer"
+    className="inline-flex items-center gap-1 text-xs text-neutral-500 underline-offset-2 hover:text-neutral-800 hover:underline dark:hover:text-neutral-200"
+  >
+    {t("github.tokenCreate")} <ExternalLink size={11} />
+  </a>
+);
+
+/** Reads a block again when it failed, once its repository is given to the page (pasted from another one). */
+function useSharedRetry(pageId: string | null, failed: boolean, retry: () => void) {
+  useEffect(() => {
+    if (!failed || !pageId) return;
+    const onShared = (e: Event) => (e as CustomEvent<string>).detail === pageId && retry();
+    window.addEventListener(SHARED, onShared);
+    return () => window.removeEventListener(SHARED, onShared);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [failed, pageId]);
+}
+
 /** Where a person gives their access token for a repository: saved on the server for them, used again for it. */
-function TokenForm({ url, page, has, note, onSaved }: { url: string; page: string | null; has: boolean; note?: ReactNode; onSaved: () => void }) {
+function TokenForm({
+  url,
+  page,
+  has,
+  note,
+  share,
+  onSaved,
+}: {
+  url: string;
+  page: string | null;
+  has: boolean;
+  note?: ReactNode;
+  /** Whether the page's readers read the repository there, for someone who may change it. */
+  share?: { on: boolean; onChange: () => void };
+  onSaved: () => void;
+}) {
   const [token, setToken] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const save = async (value: string | null) => {
+  const run = async (send: () => Promise<unknown>, done: () => void) => {
     setBusy(true);
     setError(null);
     try {
-      await saveRepoToken(url, value, page);
-      setToken("");
-      onSaved();
+      await send();
+      done();
     } catch (e) {
       setError(githubError(e));
     } finally {
       setBusy(false);
     }
   };
+  const save = (value: string | null) =>
+    run(
+      () => saveRepoToken(url, value, page),
+      () => {
+        setToken("");
+        onSaved();
+      },
+    );
   return (
     <div className="rounded-lg bg-neutral-50 p-3 text-sm dark:bg-neutral-900" data-github-token>
       {note && <p className="mb-2 text-neutral-600 dark:text-neutral-300">{note}</p>}
@@ -301,12 +349,17 @@ function TokenForm({ url, page, has, note, onSaved }: { url: string; page: strin
           </button>
         )}
       </form>
-      <p className="mt-1.5 text-xs text-neutral-500">
-        {t("github.tokenHelp")}{" "}
-        <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer" className="underline">
-          {t("github.tokenCreate")}
-        </a>
-      </p>
+      <div className="mt-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 pl-6">
+        {share ? (
+          <label className="flex cursor-pointer items-center gap-1.5 text-xs text-neutral-600 dark:text-neutral-300">
+            <input type="checkbox" checked={share.on} disabled={busy} onChange={(e) => void run(() => setRepoShared(page!, url, e.target.checked), share.onChange)} />
+            {t("github.sharePage")}
+          </label>
+        ) : (
+          <span />
+        )}
+        <CreateToken />
+      </div>
       {error && <p className="mt-1 text-xs text-red-600">{error}</p>}
     </div>
   );
@@ -434,6 +487,8 @@ export function GithubRepoView({ node, updateAttributes, deleteNode, editor, get
     try {
       // The token first: the repository is then read with it.
       if (!picked && newToken.trim()) await saveRepoToken(address, newToken.trim(), pageId);
+      // Then everyone who can read the page reads it there, with the token of whoever adds it.
+      await shareRepo(pageId, address);
       updateAttributes({ url: address });
       const name = address
         .replace(/^(https?:\/\/)?(www\.)?github\.com\//, "")
@@ -448,6 +503,8 @@ export function GithubRepoView({ node, updateAttributes, deleteNode, editor, get
       setBusy(false);
     }
   }
+
+  useSharedRetry(pageId, !!error, () => setReload((n) => n + 1));
 
   const message = githubError(error);
 
@@ -500,13 +557,13 @@ export function GithubRepoView({ node, updateAttributes, deleteNode, editor, get
                     aria-label={t("github.token")}
                     className={field}
                   />
+                  <CreateToken />
                 </div>
               ) : (
                 <button type="button" onClick={() => setWithToken(true)} className={`${ghost} -ml-2`}>
                   <Lock size={12} /> {t("github.addToken")}
                 </button>
               )}
-              {withToken && <p className="text-xs text-neutral-500">{t("github.tokenHelp")}</p>}
               <GithubRepos disabled={busy} onPick={(address) => void start(address)} />
             </form>
           )}
@@ -619,6 +676,12 @@ export function GithubRepoView({ node, updateAttributes, deleteNode, editor, get
               page={pageId}
               has={!!repo?.ownToken}
               note={needsToken(error) ? message : undefined}
+              // Taken back by any of the page's editors; given by one whose own token reads the repository.
+              share={
+                repo && pageId && editable && (repo.pageShared || repo.ownToken || repo.personalToken)
+                  ? { on: repo.pageShared, onChange: () => setReload((n) => n + 1) }
+                  : undefined
+              }
               onSaved={() => {
                 setTokenOpen(false);
                 setReload((n) => n + 1);

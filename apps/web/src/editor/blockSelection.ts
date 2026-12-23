@@ -211,9 +211,73 @@ interface DragGroup {
   to: number;
 }
 
+/** What is being dragged, followed through the changes made to the page meanwhile (by others, or by the app itself). */
+interface Drag extends DragGroup {
+  nodes: Node[];
+  /** Deleted meanwhile: dropping it does nothing. */
+  lost?: boolean;
+}
+
 interface PluginState {
-  /** The selected blocks being dragged by the handle of one of them. */
-  drag: DragGroup | null;
+  /** The blocks being dragged: by the handle of one of them, or an image (or another block without text) by itself. */
+  drag: Drag | null;
+}
+
+const dragOf = (doc: Node, r: DragGroup): Drag => ({
+  from: r.from,
+  to: r.to,
+  nodes: blocksIn(doc, { ...r, depth: doc.resolve(r.from).depth }).map((b) => b.node),
+});
+
+/** The same block, whoever edited it last. */
+function sameBlock(a: Node, b: Node): boolean {
+  if (a === b) return true;
+  if (a.type !== b.type) return false;
+  if (a.attrs.blockId || b.attrs.blockId) return a.attrs.blockId === b.attrs.blockId;
+  return withoutIds(a).eq(withoutIds(b));
+}
+
+/** Where the dragged blocks are now: a change that rewrote them (an attribute, a whole page received again) kept them. */
+export function followDrag(drag: Drag, tr: Transaction): Drag {
+  if (drag.lost) return drag;
+  const from = tr.mapping.mapResult(drag.from, 1);
+  const to = tr.mapping.mapResult(drag.to, -1);
+  if (!from.deleted && !to.deleted && to.pos > from.pos) return dragOf(tr.doc, { from: from.pos, to: to.pos });
+  const near = tr.mapping.map(drag.from, -1);
+  let found: DragGroup | null = null;
+  tr.doc.descendants((_node, pos, parent, index) => {
+    if (!parent || index + drag.nodes.length > parent.childCount) return true;
+    if (!drag.nodes.every((n, i) => sameBlock(n, parent.child(index + i)))) return true;
+    let end = pos;
+    for (let i = 0; i < drag.nodes.length; i++) end += parent.child(index + i).nodeSize;
+    // Several alike: the one nearest to where it was.
+    if (!found || Math.abs(pos - near) < Math.abs(found.from - near)) found = { from: pos, to: end };
+    return false;
+  });
+  if (found) return dragOf(tr.doc, found);
+  // Rewritten in place (aligned, captioned…): still the block that stands there.
+  const first = drag.nodes[0];
+  const there = drag.from <= tr.doc.content.size ? tr.doc.nodeAt(drag.from) : null;
+  if (drag.nodes.length === 1 && first && there && tr.doc.content.size === tr.before.content.size && there.type === first.type)
+    return dragOf(tr.doc, { from: drag.from, to: drag.from + there.nodeSize });
+  return { ...drag, lost: true };
+}
+
+/** The block without text (an image, a file, a drawing…) this element of the page is part of, when it can be dragged. */
+function atomAt(view: EditorView, target: EventTarget | null): { pos: number; node: Node } | null {
+  if (!(target instanceof Element) || target.closest(".ProseMirror") !== view.dom) return null;
+  let found: { pos: number; node: Node } | null = null;
+  view.state.doc.descendants((node, pos) => {
+    if (found || node.isTextblock) return false;
+    if (!node.isAtom || !node.isBlock) return true;
+    const dom = node.type.spec.draggable ? view.nodeDOM(pos) : null;
+    if (!(dom instanceof HTMLElement) || !dom.contains(target)) return false;
+    // Something of the block's own that is dragged (a card, a link, text of a field): not the block.
+    const own = target.closest('[draggable="true"], a[href], input, textarea');
+    if (!own || own === dom || !dom.contains(own)) found = { pos, node };
+    return false;
+  });
+  return found;
 }
 
 export const blockSelectionKey = new PluginKey<PluginState>("blockSelection");
@@ -327,11 +391,7 @@ export const BlockSelection = Extension.create({
           apply(tr, value) {
             const meta = tr.getMeta(blockSelectionKey) as Partial<PluginState> | undefined;
             let drag = meta && "drag" in meta ? (meta.drag ?? null) : value.drag;
-            if (drag && tr.docChanged) {
-              const from = tr.mapping.mapResult(drag.from, 1);
-              const to = tr.mapping.mapResult(drag.to, -1);
-              drag = from.deleted || to.deleted || to.pos <= from.pos ? null : { from: from.pos, to: to.pos };
-            }
+            if (drag && !(meta && "drag" in meta) && tr.docChanged) drag = followDrag(drag, tr);
             return drag === value.drag ? value : { drag };
           },
         },
@@ -351,6 +411,29 @@ export const BlockSelection = Extension.create({
             return !!blockRange(view.state.selection);
           },
           handleDOMEvents: {
+            // An image (or another block without text) dragged by itself: it alone goes, whatever text is selected
+            // around it; or all the selected blocks when it is one of them.
+            dragstart(view, event) {
+              if (!event.dataTransfer || !view.editable) return false;
+              const atom = atomAt(view, event.target);
+              if (!atom) return false;
+              const { doc, selection } = view.state;
+              const r = blockRange(selection);
+              const all = !!r && atom.pos >= r.from && atom.pos + atom.node.nodeSize <= r.to;
+              const range = all ? { from: r.from, to: r.to } : { from: atom.pos, to: atom.pos + atom.node.nodeSize };
+              const tr = view.state.tr.setMeta(blockSelectionKey, { drag: dragOf(doc, range) }).setMeta("addToHistory", false);
+              if (!all) tr.setSelection(NodeSelection.create(doc, atom.pos));
+              view.dispatch(tr);
+              const { dom, text, slice } = view.serializeForClipboard(view.state.selection.content());
+              event.dataTransfer.clearData();
+              event.dataTransfer.setData("text/html", dom.innerHTML);
+              event.dataTransfer.setData("text/plain", text || " ");
+              event.dataTransfer.effectAllowed = "copyMove";
+              setDragImage(view, event.dataTransfer, all ? blocksIn(doc, r) : [atom]);
+              view.dragging = { slice, move: true } as typeof view.dragging;
+              // Not the editor's own start: it would take the selected text, or lose the block if it changes meanwhile.
+              return true;
+            },
             // Shift+click on a block, while blocks are selected: the selection reaches it.
             mousedown(view, event) {
               if (!event.shiftKey || event.button !== 0 || !view.editable) return false;
@@ -366,10 +449,11 @@ export const BlockSelection = Extension.create({
               return true;
             },
           },
-          // The group dropped somewhere else on the page: moved there, still selected.
+          // The blocks dropped somewhere else on the page: moved there, still selected.
           handleDrop(view, event, slice, moved) {
             const drag = blockSelectionKey.getState(view.state)?.drag;
             if (!drag || !moved) return false;
+            if (drag.lost) return (view.dispatch(view.state.tr.setMeta(blockSelectionKey, { drag: null })), true);
             const at = view.posAtCoords({ left: event.clientX, top: event.clientY });
             const tr = view.state.tr.setMeta(blockSelectionKey, { drag: null });
             if (!at) return (view.dispatch(tr), true);
@@ -401,11 +485,15 @@ export const BlockSelection = Extension.create({
           const onDragStart = (e: DragEvent) => {
             const r = before;
             before = null;
-            if (!r || !ownHandle(e) || !e.dataTransfer || !view.editable) return;
+            if (!ownHandle(e) || !e.dataTransfer || !view.editable || !view.dragging) return;
             const picked = view.state.selection;
-            if (picked.from < r.from || picked.to > r.to) return;
+            if (!r || picked.from < r.from || picked.to > r.to) {
+              const single = dragOf(view.state.doc, picked);
+              if (single.nodes.length) view.dispatch(view.state.tr.setMeta(blockSelectionKey, { drag: single }).setMeta("addToHistory", false));
+              return;
+            }
             const { doc } = view.state;
-            const tr = view.state.tr.setMeta(blockSelectionKey, { drag: { from: r.from, to: r.to } }).setMeta("addToHistory", false);
+            const tr = view.state.tr.setMeta(blockSelectionKey, { drag: dragOf(doc, r) }).setMeta("addToHistory", false);
             selectBlocks(tr, r.from, r.to);
             view.dispatch(tr);
             view.dragging = { slice: doc.slice(r.from, r.to), move: true } as typeof view.dragging;
@@ -489,6 +577,7 @@ export function dropGroup(tr: Transaction, drag: DragGroup, target: number): Tra
   }
   tr.insert(pos, content);
   const inner = content === wrapped ? 1 : 0;
+  if (nodes.childCount === 1 && NodeSelection.isSelectable(nodes.firstChild!)) return tr.setSelection(NodeSelection.create(tr.doc, pos + inner));
   return selectBlocks(tr, pos + inner, pos + content.size - inner);
 }
 

@@ -41,7 +41,7 @@ export function UpdateBanner() {
   const qc = useQueryClient();
   if (!status?.available || status.dismissed || !status.latest) return null;
   const { latest } = status;
-  // A fork's build ("5.0.0-fork.4") is updated from its own branch, once upstream is merged into it.
+  // This fork's builds ("5.0.0-fork.4") have their own image, next to upstream's.
   const fork = /-fork\./.test(status.current);
   const dismiss = async () =>
     qc.setQueryData(
@@ -59,10 +59,18 @@ export function UpdateBanner() {
     >
       <AlertTriangle size={18} className="mt-0.5 shrink-0 text-amber-600 dark:text-amber-400" />
       <div className="min-w-0 flex-1">
-        <p className="font-medium">{t(fork ? "update.upstreamAvailable" : "update.available", { version: latest.version })}</p>
-        <p className="mt-0.5 text-neutral-600 dark:text-neutral-300">
-          {fork ? t("update.upstreamHint", { current: status.current }) : t("update.current", { version: status.current })}
-        </p>
+        <p className="font-medium">{t("update.available", { version: latest.version })}</p>
+        <p className="mt-0.5 text-neutral-600 dark:text-neutral-300">{t("update.current", { version: status.current })}</p>
+        {fork && (
+          <p className="mt-1 text-neutral-600 dark:text-neutral-300">
+            {t(status.install === "source" ? "update.howSource" : status.install === "docker" ? "update.howDocker" : "update.howOther")}
+          </p>
+        )}
+        {fork && status.install === "docker" && (
+          <pre className="mt-1.5 overflow-auto rounded bg-white/70 p-2 text-xs dark:bg-black/30" data-update-commands>
+            {"# docker-compose.yml: image: ghcr.io/carloscyzhou/nootion:develop\ndocker compose pull\ndocker compose up -d"}
+          </pre>
+        )}
         <p className="mt-2 flex flex-wrap gap-x-4 gap-y-1">
           {latest.url && (
             <a href={latest.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-amber-800 underline dark:text-amber-300">
@@ -130,6 +138,12 @@ export function VersionLine() {
             ) : null}
             {when && <> · {t("update.checkedAt", { date: when })}</>}
           </span>
+          {s.error && <span className="text-amber-700 dark:text-amber-400">{t("update.checkFailed", { error: s.error })}</span>}
+          {s.upstream && (
+            <a href={s.upstream.url} target="_blank" rel="noreferrer" className="underline">
+              {t("update.upstreamAvailable", { version: s.upstream.version })}
+            </a>
+          )}
           <button type="button" onClick={() => void check()} disabled={checking} className="inline-flex items-center gap-1 hover:underline">
             <RefreshCw size={11} className={checking ? "animate-spin" : ""} /> {t("update.checkNow")}
           </button>
@@ -180,7 +194,13 @@ export function SourceUpdateCard() {
     return () => clearInterval(timer);
   }, [s?.state]);
   // Shown whenever the server runs from a git checkout, up to date or not, so that one can check at once.
-  if (!s) return null;
+  // Git missing, a folder it refuses…: said, rather than no card at all.
+  if (!s)
+    return query.error ? (
+      <div className="mb-4 rounded-lg border border-amber-300 p-4 text-sm text-amber-800 dark:border-amber-800 dark:text-amber-300" role="alert" data-source-error>
+        {t("update.sourceBroken", { error: query.error.message })}
+      </div>
+    ) : null;
   const check = async () => {
     setBusy(true);
     try {
@@ -193,10 +213,11 @@ export function SourceUpdateCard() {
   };
 
   const run = async () => {
-    if (!(await ask(t("update.sourceConfirm", { branch: s.branch })))) return;
+    const question = t("update.sourceConfirm", { branch: s.branch });
+    if (!(await ask(s.dirty ? `${question}\n\n${t("update.sourceStash")}\n${s.changed.join("\n")}` : question))) return;
     setBusy(true);
     try {
-      qc.setQueryData(sourceKey, await api<{ source: SourceUpdate | null }>("/admin/update/source/run", { method: "POST", body: {} }));
+      qc.setQueryData(sourceKey, await api<{ source: SourceUpdate | null }>("/admin/update/source/run", { method: "POST", body: { stash: s.dirty } }));
     } catch (e) {
       tell(e instanceof Error ? e.message : String(e));
     } finally {
@@ -227,7 +248,7 @@ export function SourceUpdateCard() {
           {s.state === "restarting" && <p className="mt-1">{t("update.sourceRestarting")}</p>}
           {s.state === "failed" && s.error && <p className="mt-1 text-red-600 dark:text-red-400">{t("update.sourceFailed", { error: s.error })}</p>}
           {s.fetchError && <p className="mt-1 text-amber-700 dark:text-amber-400">{t("update.sourceFetchFailed", { error: s.fetchError })}</p>}
-          {s.dirty && s.behind > 0 && <p className="mt-1 text-amber-700 dark:text-amber-400">{t("update.sourceDirty")}</p>}
+          {s.dirty && s.behind > 0 && <p className="mt-1 text-amber-700 dark:text-amber-400">{t("update.sourceDirty", { files: s.changed.slice(0, 5).join(", ") + (s.changed.length > 5 ? "…" : "") })}</p>}
           {s.behind > 0 && s.state !== "running" && s.state !== "restarting" && <p className="mt-1 text-xs text-neutral-500">{t("update.sourceHelp")}</p>}
         </div>
         {(s.state === "idle" || s.state === "failed") && (
@@ -235,7 +256,7 @@ export function SourceUpdateCard() {
             {t("update.checkNow")}
           </Button>
         )}
-        {s.behind > 0 && !s.dirty && (s.state === "idle" || s.state === "failed") && (
+        {s.behind > 0 && (s.state === "idle" || s.state === "failed") && (
           <Button onClick={() => void run()} disabled={busy} data-source-update-run>
             {t("update.sourceNow")}
           </Button>

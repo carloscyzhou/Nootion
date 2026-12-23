@@ -4,6 +4,7 @@ import type { Node as PmNode } from "@tiptap/pm/model";
 import { ReactNodeViewRenderer } from "@tiptap/react";
 import { t, type SyncedBlockInfo } from "@nootion/shared";
 import { api } from "../lib/api";
+import { carryRepos } from "./githubShare";
 import { SyncedBlockView } from "./SyncedBlockView";
 import type { Block } from "./blockActions";
 
@@ -85,6 +86,7 @@ export async function turnIntoSynced(editor: Editor, pageId: string, b: Block): 
   const target = syncedTarget(editor, b);
   const content = [target.node.toJSON() as Record<string, unknown>];
   const { id } = await api<{ id: string }>(`/pages/${pageId}/synced-blocks`, { method: "POST", body: { content } });
+  void carryRepos(content, pageId, id);
   // The page may have changed while the block was made: it is found again.
   let at: number | null = null;
   editor.state.doc.descendants((n: PmNode, pos) => {
@@ -120,6 +122,8 @@ export async function unsyncBlock(editor: Editor, node: PmNode, getPos: () => nu
   const content = id ? ((await api<{ block: SyncedBlockInfo }>(`/synced-blocks/${id}`)).block.content as { content?: unknown[] }).content : [];
   const pos = getPos();
   if (pos === undefined || editor.state.doc.nodeAt(pos) !== node) return false;
+  const page = (editor.extensionManager.extensions.find((e) => e.name === "syncedBlock")?.options as SyncedBlockOptions | undefined)?.pageId;
+  if (id && page) void carryRepos((content ?? []) as Parameters<typeof carryRepos>[0], id, page);
   const nodes = (content ?? []).flatMap((json) => {
     try {
       return [editor.schema.nodeFromJSON(json)];

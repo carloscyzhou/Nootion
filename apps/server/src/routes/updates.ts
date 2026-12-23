@@ -4,13 +4,18 @@ import { z } from "zod";
 import { t, type UpdateStatus } from "@nootion/shared";
 import { users } from "../db/schema.js";
 import { HttpError, parseBody, requireAdmin } from "../http.js";
-import { currentVersion, isNewer } from "../updates.js";
+import { currentVersion, installKind, isNewer } from "../updates.js";
 import { audit } from "../audit.js";
 import { createSourceUpdater } from "../self-update.js";
 
 /** Whether a newer Nootion is out, for administrators; each can stop being told about a given version. */
 export const updateRoutes: FastifyPluginAsync = async (app) => {
   const { db, updates } = app;
+  const source = createSourceUpdater({
+    root: app.config.selfUpdate ? undefined : null,
+    // Changes not written yet are, then a code other than 0: a service set to restart "on failure" only starts again too.
+    exit: () => void app.close().finally(() => process.exit(75)),
+  });
 
   const status = (dismissed: string | null): UpdateStatus => {
     const current = currentVersion();
@@ -22,6 +27,9 @@ export const updateRoutes: FastifyPluginAsync = async (app) => {
       checkedAt: updates.checkedAt()?.toISOString() ?? null,
       latest,
       available,
+      upstream: updates.upstream(),
+      install: installKind(source.checkout),
+      error: updates.error(),
       dismissed: available && dismissed === latest.version,
     };
   };
@@ -29,7 +37,6 @@ export const updateRoutes: FastifyPluginAsync = async (app) => {
   app.get("/", async (req) => status(requireAdmin(req).dismissedUpdate));
 
   // "Update now", for a server run from a git checkout: what the branch has that this server hasn't, and the update.
-  const source = createSourceUpdater({ root: app.config.selfUpdate ? undefined : null });
   app.get("/source", { config: { rateLimit: { max: 60, timeWindow: "1 minute" } } }, async (req) => {
     requireAdmin(req);
     return { source: await source.status() };
@@ -40,8 +47,9 @@ export const updateRoutes: FastifyPluginAsync = async (app) => {
   });
   app.post("/source/run", { config: { rateLimit: { max: 3, timeWindow: "1 minute" } } }, async (req) => {
     requireAdmin(req);
+    const { stash } = parseBody(z.object({ stash: z.boolean().optional() }), req.body ?? {});
     const before = await source.status();
-    if (!(await source.start())) throw new HttpError(409, "cannot_update", t("update.cannotUpdate"));
+    if (!(await source.start({ stash }))) throw new HttpError(409, "cannot_update", t("update.cannotUpdate"));
     audit(db, req, { action: "server.updated", details: { from: before?.commit, commits: before?.behind } });
     return { source: await source.status() };
   });

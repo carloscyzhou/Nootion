@@ -773,6 +773,11 @@ body {
   @apply outline-2 outline-blue-500;
 }
 
+/* ---------- Menus of blocks: thin icons, without a box around them, as in Notion ---------- */
+.nt-icons svg {
+  stroke-width: 1.5;
+}
+
 /* ---------- Several blocks selected (blockSelection.ts): drawn as in Notion, a soft blue behind each ---------- */
 .nootion-content .nt-block-selected {
   background-color: rgb(35 131 226 / 0.14);

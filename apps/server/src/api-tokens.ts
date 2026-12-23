@@ -144,7 +144,7 @@ const ALLOWED: [methods: string, path: RegExp][] = [
   ["GET POST", /^\/api\/databases$/],
   // GitHub repositories, read (and their files changed) with the person's own GitHub tokens; the tokens stay out of reach.
   ["GET", /^\/api\/github\/(repos|repo|file|source|raw)$/],
-  ["PUT", /^\/api\/github\/source$/],
+  ["PUT", /^\/api\/github\/(source|page)$/],
   ["GET POST PUT PATCH DELETE", /^\/api\/databases\/[^/]+(\/.*)?$/],
 ];
 // Reading with a request body: allowed to read-only tokens.

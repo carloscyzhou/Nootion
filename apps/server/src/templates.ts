@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { eq, inArray, or } from "drizzle-orm";
 import * as Y from "yjs";
+import { copyGithubShares } from "./routes/github.js";
 import type { Db } from "./db/index.js";
 import { attachments, databaseProperties, databaseViews, pages } from "./db/schema.js";
 import { fileStore, holdFiles } from "./files.js";
@@ -204,6 +205,12 @@ export async function copyTree(
     for (const f of files) if (await store.copy(f.id, ids.get(f.id)!)) copied.add(f.id);
     writeRows();
   });
+
+  // The copy's readers read its GitHub repositories as the original's do.
+  copyGithubShares(
+    dataDir,
+    pageIds.map((id) => [id, ids.get(id)!] as const),
+  );
 
   // The page being filled may be open in an editor: its content goes through the live document.
   for (const [pageId, content] of contents) await writeContent(collab, db, pageId, content);

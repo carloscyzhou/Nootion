@@ -12,8 +12,13 @@ import type { SourceUpdate } from "@nootion/shared";
 export interface SourceUpdater {
   /** Null when this server doesn't run from a git checkout (a Docker image, a release archive). */
   status(refresh?: boolean): Promise<SourceUpdate | null>;
-  /** Starts the update; false when one is running already, the checkout has changes, or there is nothing to pull. */
-  start(): Promise<boolean>;
+  /**
+   * Starts the update; false when one is running already, there is nothing to pull, or the checkout has changes (put
+   * aside first with `stash`: "git stash pop" brings them back).
+   */
+  start(opts?: { stash?: boolean }): Promise<boolean>;
+  /** Whether this server runs from a git checkout. */
+  checkout: boolean;
 }
 
 type Step = [string, string[]];
@@ -27,6 +32,8 @@ interface Options {
   build?: Step;
 }
 
+/** A stash is a commit: the service's account often has no name for git. */
+const STASHER = ["-c", "user.name=Nootion", "-c", "user.email=nootion@localhost"];
 const MAX_LOG = 400;
 const FETCH_EVERY_MS = 5 * 60_000;
 
@@ -42,8 +49,6 @@ function findRoot(): string | null {
 
 export function createSourceUpdater(opts: Options = {}): SourceUpdater {
   const root = opts.root === undefined ? findRoot() : opts.root;
-  const install = opts.install ?? ["pnpm", ["install", "--frozen-lockfile"]];
-  const build = opts.build ?? ["pnpm", ["build"]];
   const exit = opts.exit ?? (() => process.exit(0));
   let state: SourceUpdate["state"] = "idle";
   let error: string | null = null;
@@ -56,6 +61,45 @@ export function createSourceUpdater(opts: Options = {}): SourceUpdater {
     if (log.length > MAX_LOG) log = log.slice(-MAX_LOG);
   };
 
+  // The commands' own environment: a service often runs with NODE_ENV=production (pnpm then leaves out what builds the
+  // app), without a terminal (pnpm refuses to replace node_modules unless told CI), and without node's folder in PATH.
+  const env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0", CI: "true" };
+  delete env.NODE_ENV;
+  const pathKey = Object.keys(env).find((k) => k.toUpperCase() === "PATH") ?? "PATH";
+  env[pathKey] = [env[pathKey], path.dirname(process.execPath)].filter(Boolean).join(path.delimiter);
+
+  /** pnpm as it can be started here: by itself, through corepack, or fetched by npx at the version package.json names. */
+  let pnpm: Promise<Step> | null = null;
+  const findPnpm = () =>
+    (pnpm ??= (async () => {
+      let named = "pnpm@10";
+      try {
+        const pm = (JSON.parse(fs.readFileSync(path.join(root!, "package.json"), "utf8")) as { packageManager?: string }).packageManager;
+        if (/^pnpm@[\w.-]+/.test(pm ?? "")) named = /^pnpm@[\w.-]+/.exec(pm!)![0];
+      } catch {
+        // No package.json: any pnpm 10.
+      }
+      for (const [cmd, args] of [
+        ["pnpm", []],
+        ["corepack", ["pnpm"]],
+        ["npx", ["--yes", named]],
+      ] as Step[]) {
+        const found = await run(cmd, [...args, "--version"]).then(
+          () => true,
+          () => false,
+        );
+        if (found) return [cmd, args];
+      }
+      pnpm = null;
+      throw new Error("pnpm isn't installed for the account the server runs as (npm install -g pnpm)");
+    })());
+  const step = async (given: Step | undefined, args: string[]) => {
+    const [cmd, before] = given ?? (await findPnpm());
+    await run(cmd, given ? before : [...before, ...args], true);
+  };
+  const install = () => step(opts.install, ["install", "--frozen-lockfile"]);
+  const build = () => step(opts.build, ["build"]);
+
   /** Runs a command in the checkout; its output goes to the log when `logged`. */
   const run = (cmd: string, args: string[], logged = false): Promise<string> =>
     new Promise((resolve, reject) => {
@@ -66,7 +110,7 @@ export function createSourceUpdater(opts: Options = {}): SourceUpdater {
       const child = spawn(cmd, args, {
         cwd: root!,
         shell: process.platform === "win32",
-        env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0" },
+        env,
       });
       let out = "";
       const take = (chunk: Buffer) => {
@@ -97,10 +141,12 @@ export function createSourceUpdater(opts: Options = {}): SourceUpdater {
 
   async function status(refresh = false): Promise<SourceUpdate | null> {
     if (!root) return null;
-    const branch = await git("rev-parse", "--abbrev-ref", "HEAD");
+    let branch = await git("rev-parse", "--abbrev-ref", "HEAD");
+    // On no branch (a commit or a tag checked out): the one updates come from.
+    if (branch === "HEAD") branch = "develop";
     if (state !== "running" && (refresh || Date.now() - fetchedAt > FETCH_EVERY_MS)) {
       fetchedAt = Date.now();
-      fetchError = await git("fetch", "--quiet", "origin", branch).then(
+      fetchError = await git("fetch", "--quiet", "origin", `+refs/heads/${branch}:refs/remotes/origin/${branch}`).then(
         () => null,
         (e: Error) => e.message,
       );
@@ -108,12 +154,17 @@ export function createSourceUpdater(opts: Options = {}): SourceUpdater {
     const upstream = `origin/${branch}`;
     const behind = Number(await git("rev-list", "--count", `HEAD..${upstream}`).catch(() => "0"));
     const lines = behind ? await git("log", "--format=%h %s", "-n", "20", `HEAD..${upstream}`) : "";
+    const changed = (await git("status", "--porcelain", "--untracked-files=no"))
+      .split("\n")
+      .filter(Boolean)
+      .map((l) => l.trim().replace(/^\S+\s+/, ""));
     return {
       branch,
       commit: await git("rev-parse", "--short", "HEAD"),
       behind,
       commits: lines ? lines.split("\n").map((l) => ({ hash: l.slice(0, l.indexOf(" ")), subject: l.slice(l.indexOf(" ") + 1) })) : [],
-      dirty: (await git("status", "--porcelain", "--untracked-files=no")) !== "",
+      dirty: changed.length > 0,
+      changed: changed.slice(0, 20),
       fetchError,
       state,
       error,
@@ -121,19 +172,26 @@ export function createSourceUpdater(opts: Options = {}): SourceUpdater {
     };
   }
 
-  async function start(): Promise<boolean> {
+  async function start({ stash = false }: { stash?: boolean } = {}): Promise<boolean> {
     if (state === "running" || state === "restarting") return false;
     const s = await status();
-    if (!s || s.dirty || !s.behind) return false;
+    if (!s || (s.dirty && !stash) || !s.behind) return false;
+    // Asked twice while git answered: one update.
+    if ((state as string) === "running") return false;
     state = "running";
     error = null;
     log = [];
     void (async () => {
       const before = await git("rev-parse", "HEAD");
+      let stashed = false;
       try {
+        if (s.dirty) {
+          await run("git", ["-c", `safe.directory=${root}`, ...STASHER, "stash", "push", "-m", "Before Nootion's update"], true);
+          stashed = true;
+        }
         await run("git", ["-c", `safe.directory=${root}`, "pull", "--ff-only", "origin", s.branch], true);
-        await run(install[0], install[1], true);
-        await run(build[0], build[1], true);
+        await install();
+        await build();
         state = "restarting";
         write("Built. Restarting…");
         // The answer saying so leaves before the server stops.
@@ -143,8 +201,9 @@ export function createSourceUpdater(opts: Options = {}): SourceUpdater {
         write(`Failed: ${error}. Going back to ${before.slice(0, 7)}…`);
         try {
           await run("git", ["-c", `safe.directory=${root}`, "reset", "--hard", before], true);
-          await run(install[0], install[1], true);
-          await run(build[0], build[1], true);
+          if (stashed) await run("git", ["-c", `safe.directory=${root}`, ...STASHER, "stash", "pop"], true);
+          await install();
+          await build();
           write("Back to the previous version.");
         } catch (e2) {
           error = `${error}; going back failed too: ${e2 instanceof Error ? e2.message : String(e2)}`;
@@ -155,5 +214,5 @@ export function createSourceUpdater(opts: Options = {}): SourceUpdater {
     return true;
   }
 
-  return { status, start };
+  return { status, start, checkout: root !== null };
 }

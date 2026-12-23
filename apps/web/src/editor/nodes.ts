@@ -11,6 +11,7 @@ import { ButtonBlockView } from "./ButtonBlockView";
 import { DrawingBlockView } from "./DrawingBlockView";
 import { VideoBlockView } from "./VideoBlockView";
 import { HtmlEmbedView } from "./HtmlEmbedView";
+import { pastedRepos } from "./githubShare";
 import { GithubFileView, GithubRepoView } from "./GithubRepoView";
 import { AudioBlockView } from "./AudioBlockView";
 import { FileBlockView } from "../pdf/PdfBlockView";
@@ -898,6 +899,9 @@ export const HtmlEmbed = Node.create<{ pageId: string | null }>({
   },
 });
 
+/** The page a block is copied from: pasted in another, it is read there as it is here (see githubShare). */
+const fromPage = (pageId: string | null) => (pageId ? { "data-page": pageId } : {});
+
 /** A GitHub repository read in the page: its files, documents and code (see GithubRepoView). */
 export const GithubRepo = Node.create<{ pageId: string | null }>({
   name: "githubRepo",
@@ -923,7 +927,7 @@ export const GithubRepo = Node.create<{ pageId: string | null }>({
   renderHTML({ HTMLAttributes, node }) {
     const url = node.attrs.url as string | null;
     return url
-      ? ["div", mergeAttributes(HTMLAttributes, { "data-github-repo": "" }), ["a", { href: url, target: "_blank", rel: "noopener noreferrer nofollow" }, url]]
+      ? ["div", mergeAttributes(HTMLAttributes, { "data-github-repo": "", ...fromPage(this.options.pageId) }), ["a", { href: url, target: "_blank", rel: "noopener noreferrer nofollow" }, url]]
       : ["div", mergeAttributes(HTMLAttributes, { "data-github-repo": "" }), t("github.title")];
   },
   addNodeView() {
@@ -936,6 +940,9 @@ export const GithubRepo = Node.create<{ pageId: string | null }>({
         ({ commands }) =>
           commands.insertContent([{ type: this.name, attrs: { url: url ?? null } }, { type: "paragraph" }]),
     };
+  },
+  addProseMirrorPlugins() {
+    return [pastedRepos(this.options.pageId)];
   },
 });
 
@@ -959,7 +966,7 @@ export const GithubFile = Node.create<{ pageId: string | null }>({
   },
   renderHTML({ HTMLAttributes, node }) {
     const url = (node.attrs.url as string | null) ?? "";
-    return ["div", mergeAttributes(HTMLAttributes, { "data-github-file": "" }), ["a", { href: url, target: "_blank", rel: "noopener noreferrer nofollow" }, url]];
+    return ["div", mergeAttributes(HTMLAttributes, { "data-github-file": "", ...fromPage(this.options.pageId) }), ["a", { href: url, target: "_blank", rel: "noopener noreferrer nofollow" }, url]];
   },
   addNodeView() {
     return ReactNodeViewRenderer(GithubFileView, { stopEvent: ({ event }) => !event.type.startsWith("drag") });

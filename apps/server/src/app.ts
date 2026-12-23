@@ -212,7 +212,7 @@ export async function buildApp(opts: {
   // Single sign-on, once administrators set a provider.
   app.decorate("sso", createSso({ db: opts.db, appSecret: opts.config.appSecret, appUrl: opts.config.appUrl }));
   // Tells administrators when a newer Nootion is out.
-  const updates = createUpdates({ enabled: opts.config.updateCheck ?? false, url: opts.config.updateCheckUrl ?? "", log: app.log });
+  const updates = createUpdates({ enabled: opts.config.updateCheck ?? false, url: opts.config.updateCheckUrl ?? "", forkUrl: opts.config.forkCheckUrl, log: app.log });
   app.decorate("updates", updates);
   app.addHook("onReady", async () => updates.start());
   app.addHook("onClose", async () => updates.stop());

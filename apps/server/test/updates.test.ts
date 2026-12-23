@@ -45,6 +45,11 @@ describe("versions", () => {
     expect(isNewer("3.10.0", "3.9.9")).toBe(true);
     expect(isNewer("3.1.0", "3.1.0-dev")).toBe(false);
     expect(isNewer("v3.1.1", "3.1.0")).toBe(true);
+    expect(isNewer("6.2.0-fork.10", "6.2.0-fork.9")).toBe(true);
+    expect(isNewer("6.2.0-fork.1", "6.2.0-fork.1")).toBe(false);
+    expect(isNewer("6.2.0-fork.1", "6.1.0-fork.3")).toBe(true);
+    // Upstream's release a fork is made of is not newer than the fork.
+    expect(isNewer("6.2.0", "6.2.0-fork.1")).toBe(false);
     expect(currentVersion()).toBe("3.1.0");
     process.env.NOOTION_VERSION = "develop";
     expect(currentVersion()).toMatch(/^\d+\.\d+\.\d+-(dev|fork\.\d+)$/);
@@ -98,6 +103,28 @@ describe("update check", () => {
       available: false,
       dismissed: false,
     });
+  });
+
+  it("tells a fork's build about the fork's versions, and upstream's only until merged", async () => {
+    process.env.NOOTION_VERSION = "6.2.0-fork.1";
+    const answers: Record<string, unknown> = { "/fork": { version: "6.2.0-fork.2" }, "/up": { tag_name: "v6.3.0", html_url: "https://up/6.3.0" } };
+    let down = false;
+    const github = http.createServer((req, res) => res.writeHead(down ? 503 : 200).end(JSON.stringify(answers[req.url!])));
+    await new Promise<void>((r) => github.listen(0, "127.0.0.1", r));
+    const at = `http://127.0.0.1:${(github.address() as AddressInfo).port}`;
+    const fork = await makeApp(undefined, { UPDATE_CHECK: "true", UPDATE_CHECK_URL: `${at}/up`, FORK_CHECK_URL: `${at}/fork` });
+    const admin = await setupAdmin(fork);
+    const check = async () => (await admin.post("/api/admin/update/check")).json();
+    expect(await check()).toMatchObject({ available: true, latest: { version: "6.2.0-fork.2" }, upstream: { version: "6.3.0" }, install: "docker", error: null });
+    // Merged into the fork: only the fork's version is told.
+    answers["/fork"] = { version: "6.3.0-fork.1" };
+    expect(await check()).toMatchObject({ available: true, latest: { version: "6.3.0-fork.1" }, upstream: null });
+    process.env.NOOTION_VERSION = "6.3.0-fork.1";
+    expect(await check()).toMatchObject({ available: false, upstream: null });
+    down = true;
+    expect((await check()).error).toContain("503");
+    await fork.close();
+    await new Promise((r) => github.close(r));
   });
 
   it("can be turned off", async () => {

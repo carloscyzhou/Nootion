@@ -5,6 +5,7 @@ import { Decoration, DecorationSet, type EditorView } from "@tiptap/pm/view";
 import { t } from "@nootion/shared";
 import { api } from "../lib/api";
 import { blockSelectionKey } from "./blockSelection";
+import { carryRepos } from "./githubShare";
 
 /**
  * Blocks dragged by their handle (one, or all the selected ones) and dropped on a link to a page: they move to the end
@@ -69,7 +70,7 @@ function linkAt(view: EditorView, target: EventTarget | null): HTMLElement | nul
 }
 
 /** Sends the blocks to the page, then takes them off this one (faded meanwhile); they stay if it can't take them. */
-function moveBlocks(view: EditorView, drag: { target: string; from: number; to: number; nodes: Node[] }, link: HTMLElement) {
+function moveBlocks(view: EditorView, drag: { target: string; from: number; to: number; nodes: Node[] }, link: HTMLElement, pageId: string | null) {
   const content = drag.nodes.map((n) => n.toJSON());
   const tr = view.state.tr
     .setMeta(moveToPageKey, { moving: { from: drag.from, to: drag.to } })
@@ -80,6 +81,7 @@ function moveBlocks(view: EditorView, drag: { target: string; from: number; to: 
   view.dispatch(tr);
   api(`/pages/${drag.target}/content`, { method: "POST", body: { content: { type: "doc", content }, beforeBlankLine: true } })
     .then(() => {
+      if (pageId) void carryRepos(content, pageId, drag.target);
       if (view.isDestroyed) return;
       const moving = moveToPageKey.getState(view.state)?.moving;
       view.dispatch(moving ? removeMoved(view.state, moving) : view.state.tr.setMeta(moveToPageKey, { moving: null }));
@@ -161,7 +163,7 @@ export const MoveToPage = Extension.create<{ pageId: string | null }>({
               if (!drag || !link) return false;
               event.preventDefault();
               view.dragging = null;
-              moveBlocks(view, drag, link);
+              moveBlocks(view, drag, link, pageId);
               return true;
             },
           },

@@ -114,9 +114,11 @@ export function AdminPage() {
   return (
     <div ref={content} className="mx-auto max-w-6xl px-5 py-8 sm:px-8 sm:py-12">
       <h1 className="mb-6 text-2xl font-bold">{t("admin.title")}</h1>
-      <UpdateBanner />
-      <SourceUpdateCard />
-      <SetupAssistantCard />
+      <div className="space-y-4">
+        <UpdateBanner />
+        <SourceUpdateCard />
+        <SetupAssistantCard />
+      </div>
       <div className="lg:grid lg:grid-cols-[12rem_minmax(0,1fr)] lg:gap-10">
         <SectionNav sections={SECTIONS} label={t("admin.nav.label")} current={current.id} to={adminPath} />
         <div className="space-y-6">

@@ -413,7 +413,7 @@ function registerTools(call: Call, scope: TokenScope, onTool: (name: string, con
       title: "Add a GitHub repository",
       description:
         "Shows a GitHub repository (its files, documents and code), or one of its files, in Nootion: at the end of the page pageId, or in a new page of the space spaceId. " +
-        "Give one of the two. A private repository needs the person's access token (My account › GitHub).",
+        "Give one of the two. A private repository needs the person's access token (My account › GitHub); everyone who can read the page then reads it there.",
       inputSchema: {
         url: z
           .string()
@@ -437,8 +437,11 @@ function registerTools(call: Call, scope: TokenScope, onTool: (name: string, con
       const r = await repo(block.attrs.url, undefined, pageId);
       const content = { type: "doc", content: [block, { type: "paragraph" }] };
       const added = { repository: r.name, private: r.private, url: block.attrs.url };
+      // Everyone who can read the page reads it there, with the person's token.
+      const share = (page: string) => call("PUT", "/github/page", { page, url: block.attrs.url });
       if (pageId) {
         await call("POST", `/pages/${encodeURIComponent(pageId)}/content`, { content });
+        await share(pageId);
         return json({ id: pageId, ...added });
       }
       const { page } = await call<{ page: { id: string } }>("POST", "/pages", {
@@ -447,6 +450,7 @@ function registerTools(call: Call, scope: TokenScope, onTool: (name: string, con
         title: title?.trim() || r.name,
       });
       await call("PUT", `/pages/${page.id}/content`, { content });
+      await share(page.id);
       // As the interface makes them: the files and the file read side by side.
       await call("PATCH", `/pages/${page.id}`, { fullWidth: true });
       return json({ id: page.id, created: true, ...added });

@@ -187,6 +187,67 @@ describe("Private GitHub repositories", () => {
   });
 });
 
+describe("Repositories shared by the page they are in", () => {
+  const read = (who: Client, page: string) => who.get(`/api/github/repo?${new URLSearchParams({ url: "me/secret", page })}`);
+  const add = (who: Client, body: Record<string, unknown>) => who.put("/api/github/page", { url: "https://github.com/me/secret", ...body });
+  let alice: Client;
+  let page: string;
+  beforeEach(async () => {
+    alice = await inviteUser(app, boris, { name: "Alice", email: "alice@example.com", password: "alice-password" });
+    page = (await boris.post("/api/pages", { workspaceId: personal, title: "Code" })).json().page.id;
+    await boris.put(`/api/pages/${page}/shares`, { userId: await alice.id(), role: "editor" });
+    await saveToken("good");
+  });
+
+  it("reads with the token of whoever added it, for the page's readers only, reading only", async () => {
+    // Its name in the page alone opens nothing, whoever wrote it there.
+    expect((await read(alice, page)).statusCode).toBe(404);
+    expect((await add(alice, { page })).json()).toEqual({ shared: false });
+    expect((await read(boris, page)).json()).toMatchObject({ pageShared: false });
+
+    expect((await add(boris, { page })).json()).toEqual({ shared: true });
+    expect((await read(alice, page)).json()).toMatchObject({ private: true, sharedToken: true, pageShared: true, ownToken: false });
+    const source = `/api/github/source?${new URLSearchParams({ owner: "me", repo: "secret", ref: "main", path: "README.md", page })}`;
+    expect((await alice.get(source)).statusCode).toBe(403);
+    const eve = await inviteUser(app, boris, { name: "Eve", email: "eve@example.com", password: "eve-password-1" });
+    expect((await read(eve, page)).statusCode).toBe(404);
+    expect((await add(eve, { page })).statusCode).toBe(403);
+
+    // Taken back, or its owner's token removed: closed.
+    expect((await add(boris, { page, shared: false })).json()).toEqual({ shared: false });
+    expect((await read(alice, page)).statusCode).toBe(404);
+    await add(boris, { page });
+    await boris.put("/api/github/tokens/all", { token: null });
+    expect((await read(alice, page)).statusCode).toBe(404);
+  });
+
+  it("goes with a copy of the page, and with a block copied to another page", async () => {
+    await add(boris, { page });
+    const sub = (await boris.post("/api/pages", { workspaceId: personal, parentId: page, title: "Under" })).json().page.id;
+    await add(boris, { page: sub });
+    // Inside a page Alice may edit.
+    const copy = (await alice.post(`/api/pages/${sub}/duplicate`, {})).json().page.id;
+    expect(copy).not.toBe(sub);
+    expect((await read(alice, copy)).json()).toMatchObject({ sharedToken: true });
+
+    const hers = (await alice.post("/api/pages", { workspaceId: await alice.personalWorkspace(), title: "Hers" })).json().page.id;
+    expect((await read(alice, hers)).statusCode).toBe(404);
+    expect((await add(alice, { page: hers, from: page })).json()).toEqual({ shared: true });
+    expect((await read(alice, hers)).json()).toMatchObject({ sharedToken: true });
+    // From a page she can't read: nothing.
+    const closed = (await boris.post("/api/pages", { workspaceId: personal, title: "Closed" })).json().page.id;
+    await add(boris, { page: closed });
+    const other = (await alice.post("/api/pages", { workspaceId: await alice.personalWorkspace(), title: "Other" })).json().page.id;
+    expect((await add(alice, { page: other, from: closed })).json()).toEqual({ shared: false });
+  });
+
+  it("is shared when added through the MCP", async () => {
+    const { client } = await connect();
+    await call(client, "add_github_to_page", { url: "me/secret", pageId: page });
+    expect((await read(alice, page)).json()).toMatchObject({ sharedToken: true });
+  });
+});
+
 describe("GitHub through MCP", () => {
   it("adds a private repository to a new page, a file to an existing one, and keeps them when the page is rewritten", async () => {
     await saveToken("good");

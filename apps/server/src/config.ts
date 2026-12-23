@@ -1,3 +1,4 @@
+import { FORK_VERSION_URL } from "./updates.js";
 import path from "node:path";
 import { s3SettingsFromEnv, type S3Settings } from "./s3.js";
 
@@ -23,6 +24,8 @@ export interface Config {
   updateCheck?: boolean;
   /** Where the latest release is read from. Changed in tests only. */
   updateCheckUrl?: string;
+  /** The version of the fork's branch, for the fork's builds. */
+  forkCheckUrl?: string;
   /** Offers to update from Administration when running from a git checkout. Off with SELF_UPDATE=false. */
   selfUpdate?: boolean;
   /**
@@ -86,6 +89,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     demoPage: env.DEMO_PAGE !== "false",
     updateCheck: env.UPDATE_CHECK !== "false",
     selfUpdate: env.SELF_UPDATE !== "false",
+    forkCheckUrl: env.FORK_CHECK_URL ?? FORK_VERSION_URL,
     updateCheckUrl: env.UPDATE_CHECK_URL ?? "https://api.github.com/repos/btronquo/Nootion/releases/latest",
     trustProxy: trustProxy(env.TRUST_PROXY),
     contentSecurityPolicy: !/^(off|false|no|0)$/i.test(env.CONTENT_SECURITY_POLICY?.trim() ?? ""),

@@ -37,7 +37,7 @@ export function SelectionMenuEntries({ menu, onPick }: { menu: PluginSelectionMe
           className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm hover:bg-neutral-100 max-md:py-2.5 dark:hover:bg-neutral-800"
           onClick={() => onPick(a)}
         >
-          <span className="w-5 text-center">{a.icon ?? ""}</span>
+          <span className="flex w-5 justify-center text-neutral-600 dark:text-neutral-300">{a.icon ?? ""}</span>
           {a.label}
         </button>
       ))}

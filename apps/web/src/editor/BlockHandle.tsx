@@ -15,9 +15,6 @@ import {
   Copy,
   FileX,
   GripVertical,
-  Heading1,
-  Heading2,
-  Heading3,
   Lightbulb,
   Link,
   List,
@@ -29,7 +26,6 @@ import {
   Repeat,
   Repeat2,
   SlidersHorizontal,
-  Text,
   Trash2,
   RefreshCw,
   Scissors,
@@ -45,6 +41,7 @@ import { canTurnInto, currentKind, deleteBlock, duplicateBlock, moveBlock, still
 import { canColor, ensureBlockId, lastEdit, setBlockColor, type BlockColor } from "./blockAttrs";
 import { setTaskRepeat, taskRepeatLabel } from "./taskRepeat";
 import { TaskRepeatDialog } from "./TaskRepeatDialog";
+import { HeadingIcon, TextIcon } from "./blockIcons";
 import { canTurnIntoSynced, copySyncedBlock, turnIntoSynced, unsyncBlock } from "./syncedBlock";
 import { blockRange, blocksIn, deleteRange, duplicateRange, extendTo, moveRange, selectBlocks, type BlockRange } from "./blockSelection";
 import { tell } from "../lib/confirm";
@@ -259,16 +256,16 @@ interface Action {
 }
 
 export const KINDS: { kind: TurnInto; label: () => string; icon: ReactNode }[] = [
-  { kind: "paragraph", label: () => t("command.text"), icon: <Text size={16} /> },
-  { kind: "h1", label: () => t("command.h1"), icon: <Heading1 size={16} /> },
-  { kind: "h2", label: () => t("command.h2"), icon: <Heading2 size={16} /> },
-  { kind: "h3", label: () => t("command.h3"), icon: <Heading3 size={16} /> },
-  { kind: "bulletList", label: () => t("command.bullets"), icon: <List size={16} /> },
-  { kind: "orderedList", label: () => t("command.numbers"), icon: <ListOrdered size={16} /> },
-  { kind: "taskList", label: () => t("command.todo"), icon: <CheckSquare size={16} /> },
-  { kind: "blockquote", label: () => t("command.quote"), icon: <Quote size={16} /> },
-  { kind: "callout", label: () => t("command.callout"), icon: <Lightbulb size={16} /> },
-  { kind: "codeBlock", label: () => t("command.code"), icon: <Code size={16} /> },
+  { kind: "paragraph", label: () => t("slash.text"), icon: <TextIcon /> },
+  { kind: "h1", label: () => t("slash.heading1"), icon: <HeadingIcon level={1} /> },
+  { kind: "h2", label: () => t("slash.heading2"), icon: <HeadingIcon level={2} /> },
+  { kind: "h3", label: () => t("slash.heading3"), icon: <HeadingIcon level={3} /> },
+  { kind: "bulletList", label: () => t("slash.bulletList"), icon: <List size={18} /> },
+  { kind: "orderedList", label: () => t("slash.numberedList"), icon: <ListOrdered size={18} /> },
+  { kind: "taskList", label: () => t("slash.todoList"), icon: <CheckSquare size={18} /> },
+  { kind: "blockquote", label: () => t("slash.quote"), icon: <Quote size={18} /> },
+  { kind: "callout", label: () => t("slash.callout"), icon: <Lightbulb size={18} /> },
+  { kind: "codeBlock", label: () => t("slash.code"), icon: <Code size={18} /> },
 ];
 
 /** The sample of a color in its menu: an "A" in the text color, or on the background color. */

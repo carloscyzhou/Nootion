@@ -891,7 +891,9 @@ const CSS = `
 .ai-suggestion { display: flex; align-items: center; gap: 10px; border: 0; background: transparent; color: inherit; font: inherit; font-size: 14px; text-align: left; padding: 6px 6px; margin: 0 -6px; border-radius: 6px; cursor: pointer; }
 .ai-suggestion:hover { background: rgba(128,128,128,.1); }
 .ai-suggestion:disabled { opacity: .5; cursor: default; }
-.ai-suggestion-icon { width: 22px; white-space: nowrap; letter-spacing: -1px; text-align: center; color: #6b6b6b; font-size: 13px; flex: none; }
+.ai-suggestion-icon { width: 20px; display: inline-flex; align-items: center; justify-content: center; color: #525252; flex: none; }
+.dark .ai-suggestion-icon { color: #c4c4c4; }
+.ai-spark { display: inline-flex; }
 .ai-msg-user { align-self: flex-end; max-width: 85%; background: rgba(128,128,128,.12); border-radius: 12px; padding: 6px 11px; white-space: pre-wrap; word-break: break-word; }
 .ai-pics { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
 .ai-pic { position: relative; display: inline-flex; }
@@ -1026,7 +1028,7 @@ const CSS = `
 .ai-btn.ai-tool svg { flex-shrink: 0; }
 .ai-hello { color: #737373; margin-bottom: 6px; }
 .ai-chat-foot { position: relative; padding: 6px 12px 10px; }
-.ai-composer { border: 1px solid rgba(128,128,128,.3); border-radius: 12px; padding: 8px 8px 6px 10px; box-shadow: 0 1px 4px rgba(0,0,0,.04); background: inherit; }
+.ai-composer { border: 1px solid rgba(128,128,128,.22); border-radius: 16px; padding: 10px 10px 8px 14px; box-shadow: 0 6px 20px rgba(0,0,0,.06), 0 1px 3px rgba(0,0,0,.04); background: inherit; }
 .ai-composer:focus-within { border-color: rgba(128,128,128,.55); }
 .ai-composer textarea { width: 100%; border: 0; outline: none; resize: none; background: transparent; color: inherit; font: inherit; max-height: 160px; min-height: 22px; padding: 2px 0; }
 .ai-chips-row { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 6px; }
@@ -1036,8 +1038,10 @@ const CSS = `
 .ai-ref button { border: 0; background: transparent; color: inherit; cursor: pointer; font-size: 13px; line-height: 1; padding: 0 2px; }
 .ai-composer-bar { display: flex; align-items: center; gap: 2px; margin-top: 4px; }
 .ai-composer-bar .ai-icon-btn { font-size: 13px; }
-.ai-send { flex: none; width: 28px; height: 28px; border-radius: 50%; border: 0; background: #2383e2; color: #fff; font-size: 15px; line-height: 1; cursor: pointer; margin-left: 4px; }
-.ai-send:disabled { background: rgba(128,128,128,.25); cursor: default; }
+.ai-send { flex: none; width: 28px; height: 28px; padding: 0; border-radius: 50%; border: 0; background: #2383e2; color: #fff; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; margin-left: 4px; }
+.ai-stop { width: 10px; height: 10px; border-radius: 2px; background: currentColor; }
+.ai-send:disabled { background: #cfcfcd; cursor: default; }
+.dark .ai-send:disabled { background: #4a4a4a; color: #a3a3a3; }
 .ai-chat-note { margin-top: 6px; font-size: 11px; color: #8a8a8a; line-height: 1.4; }
 @media (max-width: 767px) {
   .ai-chat { font-size: 16px; }
@@ -1129,6 +1133,23 @@ export async function activate(nootion) {
     image: ["M3 5h18v14H3z", "m3 16 5-5 4 4 3-3 6 6", "M15.5 9h.01"],
     file: ["M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z", "M14 2v6h6"],
     plus: ["M12 5v14", "M5 12h14"],
+    compose: ["M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7", "M18.4 2.6a2.1 2.1 0 0 1 3 3L12.5 14.5 8.5 15.5l1-4z"],
+    close: ["M18 6 6 18", "m6 6 12 12"],
+    caret: ["m6 9 6 6 6-6"],
+    send: ["M12 19V5", "m6 11 6-6 6 6"],
+    stop: ["M8 8h8v8H8z"],
+    lines: ["M4 6h16", "M4 12h16", "M4 18h10"],
+    analyze: ["M11 4a7 7 0 1 1 0 14 7 7 0 0 1 0-14z", "m20 20-4-4", "M8.5 12.5v-2", "M11 12.5v-4", "M13.5 12.5v-3"],
+    search: ["M11 4a7 7 0 1 1 0 14 7 7 0 0 1 0-14z", "m20 20-4-4"],
+    inbox: ["M22 12h-6l-2 3h-4l-2-3H2", "M5.5 5.1 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.5-6.9A2 2 0 0 0 16.8 4H7.2a2 2 0 0 0-1.7 1.1z"],
+    todo: ["M5 4h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z", "m8.5 12 2.5 2.5 4.5-5"],
+    plan: ["M9 6h12", "M9 12h12", "M9 18h12", "M4 6h.01", "M4 12h.01", "M4 18h.01"],
+    layout: ["M4 4h16v16H4z", "M4 10h16", "M10 10v10"],
+    translate: ["m5 8 6 6", "m4 14 6-6 2-3", "M2 5h12", "M7 2h1", "m22 22-5-10-5 10", "M14 18h6"],
+    improve: ["m4 20 11-11", "M15 4v3", "M13.5 5.5h3", "M20 10v3", "M18.5 11.5h3", "M8 4v2", "M7 5h2"],
+    more: ["M5 12h14", "m13 6 6 6-6 6"],
+    chat: ["M21 11.5a8.4 8.4 0 0 1-12.2 7.5L3 21l2-5.8A8.5 8.5 0 1 1 21 11.5z"],
+    quote: ["M4 5v14", "M9 7h11", "M9 12h11", "M9 17h7"],
   };
   /**
    * What an answer did (pages made, a page edited or deleted): a small card, its state at the top with what can be
@@ -1151,10 +1172,18 @@ export async function activate(nootion) {
   /** A page the answer touched, opened on a click. */
   const pageLink = (id, title, onClick, key) =>
     h("button", { key, type: "button", className: "ai-change-link", title, onClick }, icon("file"), h("span", { className: "ai-change-text" }, title || "—"));
-  const icon = (name) =>
+  /** The assistant's face: two eyes, a brow and a smile, drawn thin like the other icons. */
+  const face = (size = 18) =>
     h(
       "svg",
-      { width: 14, height: 14, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 2, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true },
+      { width: size, height: size, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 1.7, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true },
+      h("path", { d: "M5.5 8.2c1.2-1.4 3.2-1.4 4.4 0M14.1 7.4c1.3-1 3.1-.8 4.2.5M12.2 9.5l-1 5h1.9M8.2 17.6c2.2 1.5 5.4 1.5 7.6 0" }),
+      h("path", { d: "M8 11.4v.2M16 11.4v.2", strokeWidth: 2.6 }),
+    );
+  const icon = (name, size = 14) =>
+    h(
+      "svg",
+      { width: size, height: size, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: size > 14 ? 1.7 : 2, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true },
       ICONS[name].map((d) => h("path", { key: d, d })),
     );
   const T = TEXTS[nootion.locale] ?? TEXTS.en;
@@ -1416,7 +1445,7 @@ export async function activate(nootion) {
         "button",
         { type: "button", className: "ai-chip", title, "aria-label": title, "aria-haspopup": "listbox", "aria-expanded": open, onClick: () => (open ? setOpen(false) : openMenu()) },
         h("span", { className: "ai-chip-text" }, label),
-        h("span", { className: "ai-chip-caret", "aria-hidden": true }, "▾"),
+        h("span", { className: "ai-chip-caret", "aria-hidden": true }, icon("caret", 12)),
       ),
       open &&
         h(
@@ -1650,7 +1679,7 @@ export async function activate(nootion) {
                   onMouseEnter: () => setActive(i),
                   onClick: () => onPick(p),
                 },
-                h("span", { className: "ai-menu-title" }, `${p.icon && !p.icon.includes("/") ? `${p.icon} ` : "📄 "}${p.title || "—"}`),
+                h("span", { className: "ai-menu-title" }, `${p.icon && !p.icon.includes("/") ? `${p.icon} ` : ""}${p.title || "—"}`),
                 p.path && h("small", null, p.path),
               ),
             ),
@@ -1683,7 +1712,7 @@ export async function activate(nootion) {
       ...LANGUAGES.map((code) => ({ value: english(code), label: native(code), hint: shown(code) !== native(code) ? shown(code) : null })),
     ];
     return h(ChipMenu, {
-      label: `🌐 ${options.find((o) => o.value === value)?.label ?? T.auto}`,
+      label: options.find((o) => o.value === value)?.label ?? T.auto,
       title: T.replyIn,
       value,
       search: T.searchLanguage,
@@ -1724,7 +1753,8 @@ export async function activate(nootion) {
         "button",
         { type: "button", className: "ai-btn ai-tool", "aria-haspopup": "menu", "aria-expanded": open, onClick: () => setOpen(!open) },
         icon("insert"),
-        `${T.insert} ▾`,
+        T.insert,
+        icon("caret", 12),
       ),
       open &&
         h(
@@ -2304,7 +2334,7 @@ export async function activate(nootion) {
       const history = [...messages.filter((m) => !m.error && !m.edited).map(({ role, content }) => ({ role, content })), { role: "user", content: q }];
       setDraft("");
       if (box.current) box.current.style.height = "auto";
-      await answerInto(`🔎 ${q}`, {}, { model: chosenModel(), language: replyLanguage() || undefined, messages: history }, "/ask-all");
+      await answerInto(q, {}, { model: chosenModel(), language: replyLanguage() || undefined, messages: history }, "/ask-all");
     };
     // The voice note: recorded in the browser, written out by the server's speech-to-text service, put in the chat box.
     const _toggleVoice = async () => {
@@ -2442,17 +2472,17 @@ export async function activate(nootion) {
 
     // The start's suggestions, and the commands of "/": `extra` is what is typed after the command.
     const commands = [
-      { key: "summarize", icon: "≡", label: T.s1, run: (extra) => ask(withExtra(T.s1, extra), context, withExtra(SUMMARY, extra)) },
-      { key: "analyze", icon: "◎", label: T.s6, run: (extra) => ask(withExtra(T.s6, extra)) },
-      { key: "inbox", icon: "📥", label: T.saveInbox, run: (extra) => saveToInbox(extra), slashOnly: true },
+      { key: "summarize", icon: icon("lines", 18), label: T.s1, run: (extra) => ask(withExtra(T.s1, extra), context, withExtra(SUMMARY, extra)) },
+      { key: "analyze", icon: icon("analyze", 18), label: T.s6, run: (extra) => ask(withExtra(T.s6, extra)) },
+      { key: "inbox", icon: icon("inbox", 18), label: T.saveInbox, run: (extra) => saveToInbox(extra), slashOnly: true },
       // Typed after it, the question; chosen alone (a suggestion), it waits for the question.
-      { key: "notes", icon: "🔎", label: T.s8, run: (extra) => (extra ? askAll(extra) : chooseCommand(commands.find((c) => c.key === "notes"))) },
-      { key: "todo", icon: "☑", label: T.s2, run: (extra) => ask(withExtra(T.s2, extra)) },
-      { key: "plan", icon: "☰", label: T.s3, run: (extra) => ask(withExtra(T.s3, extra)), slashOnly: true },
-      { key: "conclude", icon: "✎", label: T.s4, run: (extra) => ask(withExtra(T.s4, extra)) },
-      ...(ctx.canEdit ? [{ key: "layout", icon: "▦", label: T.s7, run: (extra) => ask(withExtra(T.s7, extra)) }] : []),
+      { key: "notes", icon: icon("search", 18), label: T.s8, run: (extra) => (extra ? askAll(extra) : chooseCommand(commands.find((c) => c.key === "notes"))) },
+      { key: "todo", icon: icon("todo", 18), label: T.s2, run: (extra) => ask(withExtra(T.s2, extra)) },
+      { key: "plan", icon: icon("plan", 18), label: T.s3, run: (extra) => ask(withExtra(T.s3, extra)), slashOnly: true },
+      { key: "conclude", icon: icon("pencil", 18), label: T.s4, run: (extra) => ask(withExtra(T.s4, extra)) },
+      ...(ctx.canEdit ? [{ key: "layout", icon: icon("layout", 18), label: T.s7, run: (extra) => ask(withExtra(T.s7, extra)) }] : []),
       // The same translation as the page's "…" menu, above the page; what follows is the language, when given.
-      { key: "translate", icon: "🌐", label: T.s5, run: (extra) => nootion.openPagePanel({ action: "translate", view: true, data: { into: extra } }), slashOnly: true },
+      { key: "translate", icon: icon("translate", 18), label: T.s5, run: (extra) => nootion.openPagePanel({ action: "translate", view: true, data: { into: extra } }), slashOnly: true },
     ];
     const suggestions = commands.filter((c) => !c.slashOnly).map((c) => ({ ...c, run: () => c.run("") }));
     // "/…" typed at the start, before a command is chosen: the commands it matches.
@@ -2495,12 +2525,12 @@ export async function activate(nootion) {
           "aria-expanded": menu === "history",
           onClick: () => setMenu(menu === "history" ? null : "history"),
         },
-        h("span", { className: "ai-spark", "aria-hidden": true }, "✨"),
+        h("span", { className: "ai-spark", "aria-hidden": true }, face(20)),
         h("span", { className: "ai-chat-name" }, chat.title || T.newChat),
-        h("span", { className: "ai-caret", "aria-hidden": true }, "▾"),
+        h("span", { className: "ai-caret", "aria-hidden": true }, icon("caret")),
       ),
-      h("button", { type: "button", className: "ai-icon-btn", title: T.newChat, "aria-label": T.newChat, onClick: fresh }, "✎"),
-      h("button", { type: "button", className: "ai-icon-btn", title: T.close, "aria-label": T.close, onClick: () => ctx.close() }, "×"),
+      h("button", { type: "button", className: "ai-icon-btn", title: T.newChat, "aria-label": T.newChat, onClick: fresh }, icon("compose", 18)),
+      h("button", { type: "button", className: "ai-icon-btn", title: T.close, "aria-label": T.close, onClick: () => ctx.close() }, icon("close", 18)),
       menu === "history" &&
         h(HistoryMenu, {
           current: chat.id,
@@ -2517,7 +2547,7 @@ export async function activate(nootion) {
     const empty = h(
       "div",
       { className: "ai-empty" },
-      h("div", { className: "ai-avatar", "aria-hidden": true }, "✨"),
+      h("div", { className: "ai-avatar", "aria-hidden": true }, face(28)),
       h("div", { className: "ai-greeting" }, T.greeting),
       h(
         "div",
@@ -2593,7 +2623,7 @@ export async function activate(nootion) {
                   h(
                     "button",
                     { type: "button", className: "ai-msg-page", title: m.page.title, onClick: () => ctx.reveal(m.page.id) },
-                    `📄 ${m.page.title || "—"}`,
+                    m.page.title || "—",
                   ),
                 m.quote &&
                   h(
@@ -2869,7 +2899,7 @@ export async function activate(nootion) {
                 h(
                   "span",
                   { className: "ai-ref", title: context },
-                  h("span", { className: "ai-ref-icon", "aria-hidden": true }, "❝"),
+                  h("span", { className: "ai-ref-icon", "aria-hidden": true }, icon("quote")),
                   h("span", { className: "ai-ref-text" }, context),
                   h("button", { type: "button", "aria-label": T.removeContext, title: T.removeContext, onClick: () => setContext("") }, "×"),
                 ),
@@ -2877,7 +2907,7 @@ export async function activate(nootion) {
                 h(
                   "span",
                   { key: r.id, className: "ai-ref", title: r.path ? `${r.path} / ${r.title}` : r.title },
-                  h("span", { className: "ai-ref-icon", "aria-hidden": true }, "📄"),
+                  h("span", { className: "ai-ref-icon", "aria-hidden": true }, icon("file")),
                   h("span", { className: "ai-ref-text" }, r.title || "—"),
                   h("button", { type: "button", "aria-label": T.removeContext, onClick: () => setRefs((all) => all.filter((x) => x.id !== r.id)) }, "×"),
                 ),
@@ -2981,16 +3011,16 @@ export async function activate(nootion) {
             // shortcut: the voice note button is hidden for now (toggleVoice stays); put it back here when wanted.
             draft.trim() &&
               !command &&
-              h("button", { type: "button", className: "ai-icon-btn", title: T.saveInbox, "aria-label": T.saveInbox, "data-save-inbox": "", onClick: () => void saveToInbox(draft) }, "📥"),
+              h("button", { type: "button", className: "ai-icon-btn", title: T.saveInbox, "aria-label": T.saveInbox, "data-save-inbox": "", onClick: () => void saveToInbox(draft) }, icon("inbox", 16)),
             h(ReplyLanguage),
             h("span", { style: { flex: 1 } }),
             h(ModelSelect),
             running
-              ? h("button", { type: "button", className: "ai-send", title: T.stop, "aria-label": T.stop, onClick: () => live.controller?.abort() }, "■")
+              ? h("button", { type: "button", className: "ai-send", title: T.stop, "aria-label": T.stop, onClick: () => live.controller?.abort() }, h("span", { className: "ai-stop" }))
               : h(
                   "button",
                   { type: "submit", className: "ai-send", title: T.sendBtn, "aria-label": T.sendBtn, disabled: !(draft.trim() || command || pics.length) || readingPics > 0 || !info?.configured },
-                  "↑",
+                  icon("send", 16),
                 ),
           ),
         ),
@@ -3011,9 +3041,9 @@ export async function activate(nootion) {
                         dispatchEvent(new PopStateEvent("popstate"));
                       },
                     },
-                    `📥 ${T.savedInbox}`,
+                    T.savedInbox,
                   )
-                : `📥 ${T.savedInbox}`),
+                : T.savedInbox),
           ),
         note && h("div", { className: "ai-chat-note" }, note),
       ),
@@ -3288,7 +3318,7 @@ export async function activate(nootion) {
       h(
         "div",
         { className: "ai-tr-bar" },
-        h("span", { "aria-hidden": true }, "🌐"),
+        h("span", { "aria-hidden": true }, icon("translate", 16)),
         h(FromSelect, {
           detected,
           short: true,
@@ -3325,7 +3355,7 @@ export async function activate(nootion) {
             h("span", { className: "ai-tr-long" }, T.createSubpage),
             h("span", { className: "ai-tr-short", "aria-hidden": true }, "＋📄"),
           ),
-        h("button", { type: "button", className: "ai-icon-btn", title: T.close, "aria-label": T.close, onClick: () => ctx.close() }, "×"),
+        h("button", { type: "button", className: "ai-icon-btn", title: T.close, "aria-label": T.close, onClick: () => ctx.close() }, icon("close", 18)),
         running &&
           h(
             "span",
@@ -3352,23 +3382,23 @@ export async function activate(nootion) {
 
   nootion.registerPagePanel({
     label: T.chat,
-    icon: "✨",
+    icon: face(28),
     visible: () => !!info?.available,
     // The chat draws its own bar: its conversations, a new one, close.
     ownHeader: true,
     // Also in the page's "…" menu: the page translated in place of it, as a browser does.
-    menu: [{ label: T.translateBtn, icon: "🌐", action: "translate", view: true }],
+    menu: [{ label: T.translateBtn, icon: icon("translate", 16), action: "translate", view: true }],
     render: (ctx) => h(Chat, { ctx }),
     renderView: (ctx) => h(TranslateView, { key: ctx.pageId, ctx }),
   });
 
   // The selection's AI menu asks the chat beside the page, the passage quoted.
-  const entry = (id, icon) => ({ id, icon, label: T[id], run: () => nootion.openPagePanel({ action: id, quote: true }) });
+  const entry = (id, glyph) => ({ id, icon: icon(glyph, 18), label: T[id], run: () => nootion.openPagePanel({ action: id, quote: true }) });
 
   nootion.registerSelectionMenu({
     label: T.menu,
-    icon: "✨",
+    icon: face(18),
     visible: () => !!info?.available,
-    actions: [entry("summarize", "📝"), entry("translate", "🌐"), entry("improve", "✍️"), entry("continue", "➡️"), entry("ask", "💬")],
+    actions: [entry("summarize", "lines"), entry("translate", "translate"), entry("improve", "improve"), entry("continue", "more"), entry("ask", "chat")],
   });
 }

@@ -82,4 +82,40 @@ describe("updating from a git checkout", () => {
     expect(await u.status(true)).toMatchObject({ dirty: true, behind: 1 });
     expect(await u.start()).toBe(false);
   });
+
+  it("puts changes made by hand aside when asked, and gives them back if the update fails", async () => {
+    const { server, push } = repos();
+    push("Second");
+    fs.writeFileSync(path.join(server, "a.txt"), "edited");
+    const failing = createSourceUpdater({ root: server, install: ok, build: broken, exit: () => {} });
+    expect((await failing.status(true))!.changed).toEqual(["a.txt"]);
+    expect(await failing.start({ stash: true })).toBe(true);
+    await until(async () => (await failing.status())!.state === "failed");
+    expect(fs.readFileSync(path.join(server, "a.txt"), "utf8")).toBe("edited");
+
+    let exited = false;
+    const working = createSourceUpdater({ root: server, install: ok, build: ok, exit: () => (exited = true) });
+    expect(await working.start({ stash: true })).toBe(true);
+    await until(async () => exited);
+    expect(fs.readFileSync(path.join(server, "a.txt"), "utf8")).toBe("Second");
+    expect(git(server, "stash", "list")).toContain("Before Nootion's update");
+  });
+
+  it("builds with what production leaves out, on a commit checked out by itself", async () => {
+    const { server, push } = repos();
+    push("Second");
+    git(server, "checkout", "-q", "--detach");
+    const saved = process.env.NODE_ENV;
+    process.env.NODE_ENV = "production";
+    try {
+      const strict: [string, string[]] = ["node", ["-e", "process.exit(process.env.NODE_ENV || process.env.CI !== 'true' ? 4 : 0)"]];
+      const u = createSourceUpdater({ root: server, install: strict, build: ok, exit: () => {} });
+      expect(await u.status(true)).toMatchObject({ branch: "develop", behind: 1 });
+      expect(await u.start()).toBe(true);
+      await until(async () => (await u.status())!.state !== "running");
+      expect((await u.status())!).toMatchObject({ state: "restarting", behind: 0 });
+    } finally {
+      process.env.NODE_ENV = saved;
+    }
+  });
 });

@@ -7,6 +7,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Fixed
 
+- Dragging an image moves the image alone, no longer the text around it, and never leaves a second copy when the page
+  changes during the drag.
+- Updates: the versions of this fork are announced, not only upstream's; "Update now" works when the service doesn't find
+  pnpm, on a clone without a branch, or with files changed by hand (listed, and set aside if you agree), and says why when
+  it can't update. With Docker, the commands to run are shown.
+- Escape in the "/" and "@" menus closes them for good: Enter and the arrows go back to the text.
 - Pages added or changed elsewhere (another device, an agent) could stay unseen until the app was closed and opened
   again: once the server had restarted behind a proxy, the app no longer listened to it. It now connects again, notices a
   connection lost during sleep or a change of network, and asks for what it missed. The title, icon, cover and cells of
@@ -24,6 +30,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Added
 
+- GitHub: a private repository put on a page is read with the token of the person who added it, by everyone who can see
+  the page (read only). It follows the block or the page when copied, duplicated or moved; a checkbox in the token panel
+  stops it. Shorter token form: a link to create the token.
+- The "/" menu, block icons and the assistant are redrawn: one line per block with a thin icon and what to type instead
+  (`#`, `-`, ```` ``` ````), sections, and line icons instead of emojis.
 - Merged Nootion 6.2.0 (spreadsheet-style keyboard and fill handle in tables, search in a view, options reordered,
   a page per section of Administration, access checks tightened). A link cell keeps its own editor (address and title).
 - Merged Nootion 6.1.0 (audio block, attached files deleted and PDFs renamed, links and images opened by a tap, links to

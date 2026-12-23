@@ -39,7 +39,7 @@ export interface PluginFileSource {
   /** Shown as "From <label>" and as a "/" command. */
   label: string;
   /** An emoji. */
-  icon?: string;
+  icon?: React.ReactNode;
   /** Extra words that find it in the "/" menu. */
   keywords?: string;
   /**
@@ -70,12 +70,12 @@ export interface PluginSelectionMenu {
   /** Name of the menu button. */
   label: string;
   /** An emoji. */
-  icon?: string;
+  icon?: React.ReactNode;
   /** A line under the entries (to say where the text goes…), read each time the menu opens. */
   note?: () => string | null | undefined;
   /** Hides the menu while it returns false (the plugin isn't set up…). */
   visible?: () => boolean;
-  actions: { id: string; label: string; icon?: string; run: (ctx: SelectionActionContext) => unknown }[];
+  actions: { id: string; label: string; icon?: React.ReactNode; run: (ctx: SelectionActionContext) => unknown }[];
 }
 
 /** What a plugin's page panel receives. */
@@ -135,7 +135,7 @@ export type PagePanelRequest = { action: string; n: number; data?: unknown; quot
 export interface PluginPagePanel {
   label: string;
   /** An emoji. */
-  icon?: string;
+  icon?: React.ReactNode;
   /** Hides the button while it returns false. */
   visible?: () => boolean;
   /** The panel draws its own top bar (with a way to close it: `ctx.close`). */
@@ -144,7 +144,7 @@ export interface PluginPagePanel {
    * Entries of the page's "…" menu that open the panel for something (`ctx.request.action`); with `view`, they open
    * `renderView` above the page instead, which hides the page with `ctx.showPage(false)` (a translation of it…).
    */
-  menu?: { label: string; icon?: string; action: string; view?: boolean }[];
+  menu?: { label: string; icon?: React.ReactNode; action: string; view?: boolean }[];
   render: (ctx: PagePanelContext) => React.ReactNode;
   /** Drawn above the page's content, for a menu entry with `view` (`ctx.request.action`); `ctx.close` ends it. */
   renderView?: (ctx: PagePanelContext) => React.ReactNode;

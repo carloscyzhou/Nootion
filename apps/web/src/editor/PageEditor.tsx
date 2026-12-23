@@ -9,6 +9,7 @@ import { IndexeddbPersistence } from "y-indexeddb";
 import { PAGE_DB_PREFIX } from "../lib/offline";
 import { api, useOnline } from "../lib/api";
 import { githubBlockFor } from "./githubAddress";
+import { shareRepo } from "./githubShare";
 import { NodeSelection } from "@tiptap/pm/state";
 import { useQueryClient } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "react-router-dom";
@@ -275,6 +276,7 @@ function CollabEditor({
           const block = !files.length && canEdit ? githubBlockFor(event.clipboardData?.getData("text/plain") ?? "") : null;
           const { $from, empty } = view.state.selection;
           if (block && empty && $from.parent.type.name === "paragraph" && !$from.parent.content.size && $from.depth === 1) {
+            void shareRepo(page.id, block.attrs.url);
             editorRef
               .current!.chain()
               .insertContentAt({ from: $from.before(), to: $from.after() }, [block, { type: "paragraph" }])

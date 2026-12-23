@@ -372,7 +372,7 @@ export function PagePanels({
           />
           {!current.panel.ownHeader && (
             <div className="flex items-center gap-2 border-b border-neutral-200 px-4 py-2.5 dark:border-neutral-800">
-              <span className="text-lg">{current.panel.icon}</span>
+              <span className="flex text-lg">{current.panel.icon}</span>
               <span className="flex-1 truncate font-semibold">{current.panel.label}</span>
               <button
                 type="button"

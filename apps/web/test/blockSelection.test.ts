@@ -12,6 +12,7 @@ import {
   dropGroup,
   duplicateRange,
   extendTo,
+  followDrag,
   moveRange,
   selectBlocks,
 } from "../src/editor/blockSelection";
@@ -130,5 +131,27 @@ describe("block selection", () => {
     const between = state.apply(dropGroup(state.tr, r, at(d, 2)));
     expect(texts(between.doc)).toEqual(["[z]", "a", "[xy]", "[m]"]);
     expect(blocksIn(between.doc, blockRange(between.selection)!).map((b) => b.node.textContent)).toEqual(["x", "y"]);
+  });
+
+  it("follows a dragged block that changes meanwhile, and knows when it is gone", () => {
+    const d = doc(p("a"), hr(), p("b"));
+    const from = at(d, 1);
+    const drag = { from, to: from + 1, nodes: [d.child(1)] };
+    const state = EditorState.create({ doc: d, schema });
+    // Something added above; the whole page written again (as collaboration does).
+    expect(followDrag(drag, state.tr.insert(0, p("new")))).toMatchObject({ from: from + 5, to: from + 6 });
+    const again = followDrag(drag, state.tr.replaceWith(0, d.content.size, [p("new"), p("a"), hr(), p("b")]));
+    expect(again).toMatchObject({ from: from + 5, to: from + 6 });
+    expect(again.lost).toBeUndefined();
+    expect(followDrag(drag, state.tr.delete(from, from + 1)).lost).toBe(true);
+  });
+
+  it("drops one block alone, picked as a block", () => {
+    const d = doc(p("a"), hr(), p("b"));
+    const from = at(d, 1);
+    const state = EditorState.create({ doc: d, schema });
+    const next = state.apply(dropGroup(state.tr, { from, to: from + 1 }, 0));
+    expect(texts(next.doc)).toEqual(["—", "a", "b"]);
+    expect(next.selection).toBeInstanceOf(NodeSelection);
   });
 });

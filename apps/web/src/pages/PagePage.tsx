@@ -477,7 +477,7 @@ function PageView({ page }: { page: PageDetail }) {
                   }}
                   className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-neutral-100 dark:hover:bg-neutral-800"
                 >
-                  {m.icon && <span className="w-4 text-center text-sm">{m.icon}</span>}
+                  {m.icon && <span className="flex w-4 justify-center text-sm">{m.icon}</span>}
                   {m.label}
                 </button>
               )),

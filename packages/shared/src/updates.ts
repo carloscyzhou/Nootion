@@ -7,6 +7,12 @@ export interface UpdateStatus {
   checkedAt: string | null;
   latest: { version: string; url: string; publishedAt: string | null } | null;
   available: boolean;
+  /** A fork's build: upstream's latest release when the fork hasn't merged it yet (told apart: it can't be installed). */
+  upstream?: { version: string; url: string } | null;
+  /** How this server is installed, which tells how to update it. */
+  install: "source" | "docker" | "other";
+  /** Why the last check failed. */
+  error: string | null;
   /** The administrator asked not to be told about this version again. */
   dismissed: boolean;
 }
@@ -19,8 +25,10 @@ export interface SourceUpdate {
   /** Commits on the remote branch not here yet. */
   behind: number;
   commits: { hash: string; subject: string }[];
-  /** Files changed by hand in the checkout: no update then, it would overwrite them. */
+  /** Files changed by hand in the checkout: they are put aside (git stash) before an update, when asked. */
   dirty: boolean;
+  /** Which ones (the first ones). */
+  changed: string[];
   /** Why the remote couldn't be asked (no network, no access). */
   fetchError: string | null;
   state: "idle" | "running" | "restarting" | "failed";

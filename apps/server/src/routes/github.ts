@@ -2,10 +2,12 @@ import fs from "node:fs";
 import https from "node:https";
 import path from "node:path";
 import type { Agent } from "node:http";
+import { eq } from "drizzle-orm";
 import type { FastifyPluginAsync } from "fastify";
 import { atLeast } from "@nootion/shared";
 import { HttpsProxyAgent } from "https-proxy-agent";
 import { SocksProxyAgent } from "socks-proxy-agent";
+import { users } from "../db/schema.js";
 import { HttpError, requireAdmin, requireUser } from "../http.js";
 import { getPageRole } from "../permissions.js";
 import { NAME, OWNER, parseRepo, REF } from "../github-address.js";
@@ -17,7 +19,7 @@ import { decryptSecret, encryptSecret, secretKey } from "../secrets.js";
  * shown as a page, their code highlighted. Asked through the server, not by the browser:
  * - each person's own access tokens, kept encrypted, one per repository and used again for it on every page (a private
  *   repository, or more requests allowed); given to a page too, where everyone who can read the page reads that
- *   repository with it (never writes); GITHUB_TOKEN of the server otherwise, or none;
+ *   repository with the token of whoever added it (never writes); GITHUB_TOKEN of the server otherwise, or none;
  * - a proxy the administrator may set (HTTP or SOCKS5, with a user name and a password), for servers that can't reach
  *   GitHub directly.
  */
@@ -93,25 +95,55 @@ export interface TokenCheck {
   problem: "unreadable" | "refused" | "scope" | "no_private" | "no_contents" | null;
 }
 
-export function createGithub(opts: { dataDir: string; appSecret: string }) {
-  const file = path.join(opts.dataDir, "github.json");
-  const key = secretKey(opts.appSecret, "nootion-github");
-  let stored: Stored | null = null;
-  const read = (): Stored => {
-    if (stored) return stored;
+/** What is saved, by file: the copy of a page (below) and the routes see the same. */
+const saved = new Map<string, Stored>();
+function readStore(file: string): Stored {
+  let stored = saved.get(file);
+  if (!stored) {
     try {
       stored = JSON.parse(fs.readFileSync(file, "utf8")) as Stored;
     } catch {
       stored = {};
     }
-    return stored;
-  };
-  const write = (next: Stored) => {
-    stored = next;
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(`${file}.tmp`, JSON.stringify(next), { mode: 0o600 });
-    fs.renameSync(`${file}.tmp`, file);
-  };
+    saved.set(file, stored);
+  }
+  return stored;
+}
+function writeStore(file: string, next: Stored) {
+  saved.set(file, next);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(`${file}.tmp`, JSON.stringify(next), { mode: 0o600 });
+  fs.renameSync(`${file}.tmp`, file);
+}
+const storeOf = (dataDir: string) => path.join(dataDir, "github.json");
+
+/**
+ * Pages copied by someone who can read them (`pairs`: the page, its copy): the copy's readers read its repositories
+ * as the page's do, with the token of whoever added them.
+ */
+export function copyGithubShares(dataDir: string, pairs: Iterable<readonly [string, string]>) {
+  const s = readStore(storeOf(dataDir));
+  const shared = { ...(s.shared ?? {}) };
+  let changed = false;
+  for (const [from, to] of pairs) {
+    if (from === to || !shared[from] || !Object.keys(shared[from]).length) continue;
+    // What the copy already had stays.
+    shared[to] = { ...shared[from], ...(shared[to] ?? {}) };
+    changed = true;
+  }
+  if (changed) writeStore(storeOf(dataDir), { ...s, shared });
+}
+
+export function createGithub(opts: {
+  dataDir: string;
+  appSecret: string;
+  /** Whether a person's tokens may still be used for others (their account isn't closed). */
+  active?: (userId: string) => boolean;
+}) {
+  const file = storeOf(opts.dataDir);
+  const key = secretKey(opts.appSecret, "nootion-github");
+  const read = (): Stored => readStore(file);
+  const write = (next: Stored) => writeStore(file, next);
 
   const cache = new Map<string, { at: number; value: unknown }>();
   async function cached<T>(k: string, load: () => Promise<T>, fresh = false): Promise<T> {
@@ -257,7 +289,8 @@ export function createGithub(opts: { dataDir: string; appSecret: string }) {
    * (`page`: a page they can read, checked by the caller), then the server's.
    */
   function tokensFor(userId: string, owner: string, repo: string, page?: string | null): Candidate[] {
-    const giver = page ? read().shared?.[page]?.[repoKey(owner, repo)] : undefined;
+    const given = page ? read().shared?.[page]?.[repoKey(owner, repo)] : undefined;
+    const giver = given && (opts.active?.(given) ?? true) ? given : undefined;
     const list: Candidate[] = [
       ...ownTokens(userId, owner, repo).map((token) => ({ token, scope: `${userId}:`, shared: false })),
       ...(giver ? ownTokens(giver, owner, repo).map((token) => ({ token, scope: `page:${page}:`, shared: true })) : []),
@@ -418,6 +451,22 @@ export function createGithub(opts: { dataDir: string; appSecret: string }) {
       else delete mine[ALL];
       write({ ...s, tokens: { ...(s.tokens ?? {}), [userId]: mine } });
       for (const c of cache.keys()) if (c.startsWith(`${userId}:`)) cache.delete(c);
+    },
+    /** Whose token the page's readers use for a repository, while that person still has one that may open it. */
+    giverOf(page: string, owner: string, repo: string): string | null {
+      const giver = read().shared?.[page]?.[repoKey(owner, repo)];
+      return giver && (opts.active?.(giver) ?? true) && ownTokens(giver, owner, repo).length ? giver : null;
+    },
+    /** The page's readers read the repository with this person's tokens (null: with nobody's any more). */
+    setGiver(page: string, owner: string, repo: string, giver: string | null) {
+      const s = read();
+      const k = repoKey(owner, repo);
+      const repos = { ...(s.shared?.[page] ?? {}) };
+      if ((repos[k] ?? null) === giver) return;
+      if (giver) repos[k] = giver;
+      else delete repos[k];
+      write({ ...s, shared: { ...(s.shared ?? {}), [page]: repos } });
+      for (const c of cache.keys()) if (c.startsWith(`page:${page}:`)) cache.delete(c);
     },
     /** Saved for the person; given to `page` too (its readers use it for this repository), or taken back from it. */
     setToken(userId: string, owner: string, repo: string, token: string | null, page?: string | null) {
@@ -581,7 +630,11 @@ function fileOf(q: FileQuery["Querystring"]) {
 }
 
 export const githubRoutes: FastifyPluginAsync = async (app) => {
-  const gh = createGithub({ dataDir: app.config.dataDir, appSecret: app.config.appSecret });
+  const gh = createGithub({
+    dataDir: app.config.dataDir,
+    appSecret: app.config.appSecret,
+    active: (id) => app.db.select({ disabled: users.disabled }).from(users).where(eq(users.id, id)).get()?.disabled === false,
+  });
   /** The page a repository is read in, when the person can read it: a token given to it is used. */
   const pageOf = (userId: string, page: unknown) => (typeof page === "string" && page && getPageRole(app.db, userId, page) ? page : null);
 
@@ -662,7 +715,15 @@ export const githubRoutes: FastifyPluginAsync = async (app) => {
       });
     const ownToken = gh.hasOwnToken(user.id, owner, repo);
     // Read with another of theirs (for all repositories, or the same account's).
-    return { ...data, ownToken, personalToken: !ownToken && used.scope === `${user.id}:`, sharedToken: used.shared };
+    const page = pageOf(user.id, req.query.page);
+    return {
+      ...data,
+      ownToken,
+      personalToken: !ownToken && used.scope === `${user.id}:`,
+      sharedToken: used.shared,
+      // Whether everyone who can read the page reads the repository there.
+      pageShared: !!page && !!gh.giverOf(page, owner, repo),
+    };
   });
 
   // One file: a document as blocks of a page (as its text with format=text), an image by its address, other text as text.
@@ -779,6 +840,43 @@ export const githubRoutes: FastifyPluginAsync = async (app) => {
     }
     gh.setToken(user.id, parsed.owner, parsed.repo, token, page);
     return { ok: true };
+  });
+
+  /**
+   * A repository added to a page (the block put there, pasted from another page, or by the MCP): everyone who can read
+   * the page reads it with the token of whoever added it, for reading only. `from`: the page it was copied from, whose
+   * giver stays the same. Only on the word of someone who edits the page, with a token of their own or a page they can
+   * read: naming someone else's repository in a page never opens it. `shared: false` stops it.
+   */
+  app.put<{ Body: { page?: string; url?: string; from?: string | null; shared?: boolean } }>("/page", async (req) => {
+    const user = requireUser(req);
+    const page = pageOf(user.id, req.body?.page);
+    if (!page || !atLeast(getPageRole(app.db, user.id, page), "editor")) throw new HttpError(403, "forbidden", "You can't edit this page.");
+    const parsed = parseRepo(String(req.body?.url ?? ""));
+    if (!parsed) throw new HttpError(400, "github_bad_url", "Not a GitHub repository address.");
+    const { owner, repo } = parsed;
+    if (req.body?.shared === false) {
+      gh.setGiver(page, owner, repo, null);
+      return { shared: false };
+    }
+    // Added before by someone whose token still stands: theirs goes on being used.
+    if (gh.giverOf(page, owner, repo)) return { shared: true };
+    const from = pageOf(user.id, req.body?.from);
+    const giver = from ? gh.giverOf(from, owner, repo) : null;
+    if (giver) {
+      gh.setGiver(page, owner, repo, giver);
+      return { shared: true };
+    }
+    const own = gh.ownTokens(user.id, owner, repo).map((token) => ({ token, scope: "", shared: false }));
+    if (!own.length) return { shared: false };
+    try {
+      await gh.withTokens(own, ({ token }) => gh.api(`/repos/${owner}/${repo}`, token));
+    } catch {
+      // Theirs doesn't open it: nothing to give.
+      return { shared: false };
+    }
+    gh.setGiver(page, owner, repo, user.id);
+    return { shared: true };
   });
 
   // A person's tokens (their names only), and their token for every repository (checked with GitHub first).
