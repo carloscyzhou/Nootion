@@ -1,18 +1,38 @@
 import { useEffect, useRef, useState, type MouseEvent, type PointerEvent, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import { t } from "@nootion/shared";
-import { IN_SPLIT, listenToSplit, openInUsed, setSplitFrame, setSplitWidth, SPLIT_FRAME, usedLeft, useSplit } from "../lib/split";
-import { open, updateTabs, getTabs } from "../lib/tabs";
+import { closeSplit, IN_SPLIT, listenToSplit, openSplit, openInUsed, setSplitFrame, setSplitWidth, SPLIT_FRAME, usedLeft, useSplit } from "../lib/split";
+import { close, getTabs, leaveTab, open, rightClosed, updateTabs } from "../lib/tabs";
 import { isTabPath } from "./TabBar";
+
+/** Closes tabs; the right half goes away with its last one. True when there is still a page to show. */
+export function closeTab(...ids: string[]): boolean {
+  const last = IN_SPLIT && getTabs().tabs.every((x) => ids.includes(x.id));
+  updateTabs((s) => close(s, ids));
+  if (last) closeSplit();
+  return !last;
+}
+
+/** The button of the tab bar: the page shown goes to the right half, the tab seen before shows here. */
+export function splitOff(path: string) {
+  leaveTab();
+  openSplit(path);
+}
 
 /** Opens what the other half asks for. */
 export function useSplitMessages() {
   const navigate = useNavigate();
   useEffect(
     () =>
-      listenToSplit((path, tab) => {
-        if (tab && getTabs().enabled) updateTabs((s) => open(s, path, { current: location.pathname + location.search }));
-        navigate(path);
+      listenToSplit({
+        open: (path, tab) => {
+          if (tab && getTabs().enabled) updateTabs((s) => open(s, path, { current: location.pathname + location.search }));
+          navigate(path);
+        },
+        took: (id) => {
+          if (closeTab(id)) navigate(getTabs().tabs.find((x) => x.id === getTabs().active)?.path ?? "/");
+        },
+        closed: rightClosed,
       }),
     [navigate],
   );

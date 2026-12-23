@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { activate, arrive, close, EMPTY, follow, insertNear, keepPanes, move, open, othersOf, rightOf, togglePin, type TabsState } from "../src/lib/tabs";
+import { activate, arrive, bringBack, close, EMPTY, follow, insertNear, keepPanes, leave, move, open, othersOf, rightOf, togglePin, type TabsState } from "../src/lib/tabs";
 
 const paths = (s: TabsState) => s.tabs.map((t) => `${t.pinned ? "📌" : ""}${t.path}`);
 const activePath = (s: TabsState) => s.tabs.find((t) => t.id === s.active)?.path;
@@ -12,6 +12,26 @@ function three() {
   s = open(s, "/page/c");
   return activate(s, idOf(s, "/page/b"));
 }
+
+describe("two halves", () => {
+  it("sends the tab shown away, and shows the one seen before, or else the one on its left", () => {
+    const s = three();
+    expect(paths(leave(s, []))).toEqual(["/page/a", "/page/c"]);
+    expect(activePath(leave(s, []))).toBe("/page/a");
+    expect(activePath(leave(s, [idOf(s, "/page/a"), idOf(s, "/page/c"), "gone"]))).toBe("/page/c");
+    expect(paths(leave(follow(EMPTY, "/page/a"), []))).toEqual(["/"]);
+    const pinned = togglePin(s, idOf(s, "/page/b"));
+    expect(paths(leave(pinned, []))).toHaveLength(3);
+    expect(activePath(leave(pinned, []))).not.toBe("/page/b");
+  });
+
+  it("brings back the tabs of the right half, not those already there nor its home page", () => {
+    const right = ["/", "/page/b", "/page/d", "/page/d"].map((path, i) => ({ id: `r${i}`, path, pinned: false }));
+    const s = bringBack(three(), right);
+    expect(paths(s)).toEqual(["/page/a", "/page/b", "/page/c", "/page/d"]);
+    expect(activePath(s)).toBe("/page/b");
+  });
+});
 
 describe("tabs of open pages", () => {
   it("opens a first tab on the place shown, which then follows the links", () => {

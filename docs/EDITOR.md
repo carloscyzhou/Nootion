@@ -423,11 +423,14 @@ The graph only shows the pages and rows you can open. The [API](API.md) gives th
 
 ## Two pages side by side
 
-The button at the end of the tab bar splits the window in two halves; each has its own tabs, its own history and its own
-panels, and comes back as it was. *Open in the other half*, in the "…" menu of a page or by right-clicking a tab, opens a
-page there; a tab dragged onto the other half's tab bar opens there too. The blue line at the top tells the half used last:
-links of the sidebar open in that one. Drag the edge between them to share the width; the cross at the end of the right
-tab bar closes that half. On phones there is only one page at a time.
+The button at the end of the tab bar splits the window in two halves, each with its own tabs, history and panels: the
+page shown goes to the right, and the tab seen before it shows on the left. *Open in the other half*, in the "…" menu of
+a page or by right-clicking a tab, opens a page there too; a tab dragged onto the other half's tab bar moves there. The
+blue line at the top tells the half used last: links of the sidebar open in that one. Drag the edge between them to share
+the width.
+
+Closing the last tab of the right half puts it away. So does the cross at the end of its tab bar, or the button of the
+left one: the tabs it still had then go back to the left bar. On phones there is only one page at a time.
 
 ## Command palette (Ctrl+K)
 

@@ -37,8 +37,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Added
 
-- Split view: two pages side by side, each half with its own tabs, history and panels. From the button at the end of the
-  tab bar, or "Open in the other half" in the menu of a page or a tab; a tab dragged to the other half opens there too.
+- Split view: two pages side by side, each half with its own tabs, history and panels. The button at the end of the tab
+  bar puts the page shown on the right, and the tab seen before on the left; "Open in the other half" is in the menu of a
+  page or a tab. A tab dragged to the other half moves there. The right half goes away with its last tab; put away with
+  its button, its tabs come back to the bar.
 - Light, dark or as the system: buttons at the foot of the sidebar; other windows follow.
 - File columns take pasted and dropped files; the AI assistant can put the pictures of the chat in them.
 - MCP: `create_folder`, `duplicate_page`, `list_trash`, `restore_page`, `list_page_versions`, `restore_page_version`,

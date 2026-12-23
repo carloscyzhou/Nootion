@@ -1,3 +1,4 @@
+import { IN_SPLIT } from "../lib/split";
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
@@ -109,7 +110,7 @@ function PeekPanel({ id, onClose }: { id: string; onClose: () => void }) {
       ref={ref}
       aria-label={data ? pageTitle(data.title) : t("common.loading")}
       // Beside the assistant's panel when it is open, not under it.
-      className="nt-panel-right fixed inset-y-0 right-0 z-40 flex w-full flex-col border-l border-neutral-200 bg-white shadow-2xl md:right-[calc(var(--nt-page-panel)+var(--nt-split))] md:w-[min(720px,55vw)] md:max-w-[calc(100vw-var(--nt-page-panel)-var(--nt-split))] dark:border-neutral-800 dark:bg-neutral-900"
+      className={`nt-panel-right fixed inset-y-0 right-0 z-40 flex w-full flex-col border-l border-neutral-200 bg-white shadow-2xl md:right-[calc(var(--nt-page-panel)+var(--nt-split))] ${IN_SPLIT ? "" : "md:w-[min(720px,55vw)]"} md:max-w-[calc(100vw-var(--nt-page-panel)-var(--nt-split))] dark:border-neutral-800 dark:bg-neutral-900`}
       data-closing={closing || undefined}
       data-row-peek
     >

@@ -1,3 +1,4 @@
+import { IN_SPLIT } from "./split";
 import { useSyncExternalStore } from "react";
 
 function useMedia(query: string): boolean {
@@ -12,7 +13,7 @@ function useMedia(query: string): boolean {
 }
 
 /** Phone-sized screen: the sidebar becomes a drawer and database tables show as cards. */
-export const useIsMobile = () => useMedia("(max-width: 767px)");
+export const useIsMobile = () => useMedia("(max-width: 767px)") && !IN_SPLIT;
 
 /** Touch screen without a mouse: no hover, so actions shown on hover stay visible. */
 export const useIsTouch = () => useMedia("(hover: none) and (pointer: coarse)");

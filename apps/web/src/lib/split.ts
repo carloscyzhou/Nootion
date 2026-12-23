@@ -17,8 +17,10 @@ export const IN_SPLIT = (() => {
   }
 })();
 export const SPLIT_FRAME = FRAME;
+// However narrow, it looks as the left half does, not as on a phone (the "md" variants, index.css).
+if (IN_SPLIT) document.documentElement.dataset.half = "right";
 
-type Message = { nootion: "split-used" } | { nootion: "split-close" } | { nootion: "split-open"; path: string; tab: boolean };
+type Message = { nootion: "split-took"; tab: string } | { nootion: "split-used" } | { nootion: "split-close" } | { nootion: "split-open"; path: string; tab: boolean };
 
 /** `src`: the place the right half opened on ("/": its tabs of last time); null when there is no right half. */
 interface SplitState {
@@ -30,10 +32,19 @@ interface SplitState {
 }
 
 const MIN = 340;
-const OPEN_KEY = "nootion-split-open";
+/** Set while there is a right half, for a reload to bring it back. */
+export const OPEN_KEY = "nootion-split-open";
 let state: SplitState = { src: null, side: "left", width: 0 };
 let frame: HTMLIFrameElement | null = null;
-let opener: ((path: string, tab: boolean) => void) | null = null;
+interface Handlers {
+  /** Goes to a place, in a new tab or in the one shown. */
+  open: (path: string, tab: boolean) => void;
+  /** The other half took this tab. */
+  took: (tab: string) => void;
+  /** The right half went away (told to the left one). */
+  closed: () => void;
+}
+let handlers: Handlers | null = null;
 const listeners = new Set<() => void>();
 
 function set(change: Partial<SplitState>) {
@@ -65,7 +76,8 @@ export function setSplitWidth(px: number, keep = false) {
   }
 }
 
-function openSplit(path: string) {
+/** Shows the right half on a page. */
+export function openSplit(path: string) {
   let width = 0;
   try {
     width = Number(localStorage.getItem(KEY));
@@ -85,18 +97,20 @@ export function closeSplit() {
   } catch {
     // Nothing was kept.
   }
+  if (state.src === null) return;
   frame = null;
   set({ src: null, side: "left" });
+  handlers?.closed();
 }
-
-/** Shows the right half with its tabs of last time, or puts it away. */
-export const toggleSplit = () => (state.src === null ? openSplit("/") : closeSplit());
 
 /** Opens a place of the app in the other half, in a tab of its own there. */
 export function openOther(path: string) {
   if (IN_SPLIT || state.src !== null) send({ nootion: "split-open", path, tab: true });
   else openSplit(path);
 }
+
+/** A tab dragged from the other half was put in this one: it leaves the other. */
+export const tookTab = (tab: string) => send({ nootion: "split-took", tab });
 
 /** A link of the sidebar: opened in the right half when it is the one in use. False: it opens here. */
 export function openInUsed(path: string): boolean {
@@ -112,14 +126,15 @@ function send(message: Message) {
 export const setSplitFrame = (el: HTMLIFrameElement | null) => void (frame = el);
 export const usedLeft = () => state.src !== null && state.side !== "left" && set({ side: "left" });
 
-/** Called by each half: `open` goes to a place, in a new tab or in the one shown. */
-export function listenToSplit(open: (path: string, tab: boolean) => void) {
-  opener = open;
+/** Called by each half. */
+export function listenToSplit(on: Handlers) {
+  handlers = on;
   const onMessage = (e: MessageEvent) => {
     const from = IN_SPLIT ? window.parent : frame?.contentWindow;
     if (e.origin !== location.origin || !from || e.source !== from) return;
     const m = e.data as Partial<Message> & { path?: unknown; tab?: unknown };
-    if (m?.nootion === "split-open" && typeof m.path === "string" && m.path.startsWith("/") && !m.path.startsWith("//")) opener?.(m.path, m.tab === true);
+    if (m?.nootion === "split-open" && typeof m.path === "string" && m.path.startsWith("/") && !m.path.startsWith("//")) on.open(m.path, m.tab === true);
+    else if (m?.nootion === "split-took" && typeof m.tab === "string") on.took(m.tab);
     else if (!IN_SPLIT && m?.nootion === "split-used") set({ side: "right" });
     else if (!IN_SPLIT && m?.nootion === "split-close") closeSplit();
   };

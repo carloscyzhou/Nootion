@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { IN_SPLIT } from "./split";
+import { IN_SPLIT, OPEN_KEY } from "./split";
 
 /**
  * Tabs of open pages, as in a web browser (optional, see "Account › Appearance"). Each tab holds a place in the app;
@@ -173,12 +173,35 @@ export function arrive(state: TabsState, path: string): TabsState {
   return existing ? activate(state, existing.id) : open(state, path);
 }
 
+/** The tabs of the right half come back at the end of the bar when it is put away; not the places already there. */
+export function bringBack(state: TabsState, tabs: Tab[]): TabsState {
+  const added = tabs.filter((t, i) => t.path !== "/" && !state.tabs.some((x) => x.path === t.path) && tabs.findIndex((x) => x.path === t.path) === i);
+  if (!added.length) return state;
+  return { ...state, tabs: [...state.tabs, ...added.map((t) => ({ id: newId(), path: t.path, pinned: false }))], insertAt: undefined };
+}
+
+/**
+ * The tab shown leaves for the other half: the one seen before it is shown (`seen`, the last one last), or else the one
+ * on its left. A pinned tab stays.
+ */
+export function leave(state: TabsState, seen: string[]): TabsState {
+  const index = state.tabs.findIndex((t) => t.id === state.active);
+  if (index < 0) return state;
+  const others = state.tabs.filter((_, i) => i !== index);
+  const last = [...seen].reverse().find((id) => others.some((t) => t.id === id)) ?? (state.tabs[index - 1] ?? state.tabs[index + 1])?.id;
+  const shown = last ? activate(state, last) : state;
+  return state.tabs[index]!.pinned ? shown : close(shown, [state.tabs[index]!.id]);
+}
+
 /* The store, shared by the tab bar, the account page and the menus. */
 
 // A new key: tabs are on for everyone by default, whatever the old default (off) wrote.
 const ENABLED_KEY = "nootion-tabs-on:";
 // Each half of the window has its own.
-const TABS_KEY = IN_SPLIT ? "nootion-tabs-right:" : "nootion-tabs:";
+const RIGHT_KEY = "nootion-tabs-right:";
+const TABS_KEY = IN_SPLIT ? RIGHT_KEY : "nootion-tabs:";
+/** The tabs shown before, the last one last. */
+let seen: string[] = [];
 let user: string | null = null;
 let state: TabsState = EMPTY;
 const listeners = new Set<() => void>();
@@ -214,6 +237,18 @@ function soloStart() {
   }
 }
 
+/** The tabs the right half had, which it doesn't keep. */
+function takeRight(userId: string): Tab[] {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(RIGHT_KEY + userId) ?? localStorage.getItem(RIGHT_KEY + userId) ?? "null") as { tabs?: Tab[] } | null;
+    sessionStorage.removeItem(RIGHT_KEY + userId);
+    if (!sessionStorage.getItem(SOLO_KEY)) localStorage.removeItem(RIGHT_KEY + userId);
+    return Array.isArray(saved?.tabs) ? saved.tabs.filter((t) => typeof t?.path === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
 function read(userId: string): TabsState {
   try {
     const enabled = IN_SPLIT || localStorage.getItem(ENABLED_KEY + userId) !== "0";
@@ -226,7 +261,9 @@ function read(userId: string): TabsState {
           .map((t) => ({ id: t.id, path: t.path, pinned: !!t.pinned }))
       : [];
     const active = tabs.some((t) => t.id === saved?.active) ? saved!.active! : null;
-    return { enabled, tabs: ordered(tabs), active };
+    const read = { enabled, tabs: ordered(tabs), active };
+    // The app was closed with a right half: its tabs come back here.
+    return IN_SPLIT || own || sessionStorage.getItem(OPEN_KEY) || sessionStorage.getItem(SOLO_KEY) ? read : bringBack(read, takeRight(userId));
   } catch {
     return { ...EMPTY, enabled: true };
   }
@@ -263,12 +300,19 @@ export function setTabsUser(userId: string | null, path: string | null) {
 export function updateTabs(change: (s: TabsState) => TabsState) {
   const next = change(state);
   if (next === state) return;
+  if (state.active && next.active !== state.active) seen = [...seen.filter((id) => id !== state.active), state.active].slice(-50);
   state = next;
   save();
   listeners.forEach((l) => l());
 }
 
 export const getTabs = () => state;
+/** The tab shown goes to the other half. */
+export const leaveTab = () => updateTabs((s) => leave(s, seen));
+/** The right half is put away. */
+export const rightClosed = () => {
+  if (user) updateTabs((s) => bringBack(s, takeRight(user!)));
+};
 
 /** Shows or hides the tab bar; its tabs are kept for when it comes back. */
 export function setTabsEnabled(enabled: boolean) {

@@ -4,6 +4,44 @@
 /* Touch screens without a mouse: actions shown on hover stay visible there. */
 @custom-variant touch (@media (hover: none) and (pointer: coarse));
 
+/* Wide and narrow screens. The right half of the window (split.ts) is a frame, narrow, but part of a wide window: it is
+   drawn as the left half is, not as on a phone. */
+@custom-variant sm {
+  @media (width >= 40rem) {
+    @slot;
+  }
+  @media (width < 40rem) {
+    &:where(html[data-half] *) {
+      @slot;
+    }
+  }
+}
+@custom-variant max-sm {
+  @media (width < 40rem) {
+    &:where(html:not([data-half]) *) {
+      @slot;
+    }
+  }
+}
+@custom-variant md {
+  @media (width >= 48rem) {
+    @slot;
+  }
+  @media (width < 48rem) {
+    &:where(html[data-half] *) {
+      @slot;
+    }
+  }
+}
+@custom-variant max-md {
+  @media (width < 48rem) {
+    &:where(html:not([data-half]) *) {
+      @slot;
+    }
+  }
+}
+
+
 @theme {
   --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 }

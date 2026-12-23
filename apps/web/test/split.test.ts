@@ -29,7 +29,9 @@ beforeEach(() => {
 it("opens the sidebar's links in the half used last, and only listens to its own frame", async () => {
   const split = await import("../src/lib/split");
   const opened: string[] = [];
-  split.listenToSplit((path) => opened.push(path));
+  const took: string[] = [];
+  const closed = vi.fn();
+  split.listenToSplit({ open: (path) => opened.push(path), took: (id) => took.push(id), closed });
 
   expect(split.openInUsed("/page/a")).toBe(false);
   split.openOther("/page/a");
@@ -45,4 +47,11 @@ it("opens the sidebar's links in the half used last, and only listens to its own
   ask("/page/d", window);
   ask("/page/e", frame, "https://evil.example");
   expect(opened).toEqual(["/page/c"]);
+
+  receive({ origin: ORIGIN, source: frame, data: { nootion: "split-took", tab: "t1" } });
+  receive({ origin: ORIGIN, source: window, data: { nootion: "split-took", tab: "t2" } });
+  expect(took).toEqual(["t1"]);
+  receive({ origin: ORIGIN, source: frame, data: { nootion: "split-close" } });
+  split.closeSplit();
+  expect(closed).toHaveBeenCalledTimes(1);
 });

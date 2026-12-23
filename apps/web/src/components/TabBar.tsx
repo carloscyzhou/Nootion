@@ -19,7 +19,7 @@ import {
   useTabs,
   type Tab,
 } from "../lib/tabs";
-import { canSplit, closeSplit, IN_SPLIT, openOther, toggleSplit, useSplit } from "../lib/split";
+import { canSplit, closeSplit, IN_SPLIT, openOther, tookTab, useSplit } from "../lib/split";
 import { onLinkClick } from "../lib/externalLinks";
 import { dragEnded, dragMayGoAway, openWindow, type ScreenPoint } from "../lib/dragAway";
 import { fetchWorkspacePages, keys, usePage, useSharedPages, useWorkspaces } from "../lib/queries";
@@ -29,6 +29,7 @@ import { PageGlyph } from "../lib/icons";
 import { Popover } from "../database/Popover";
 import { toElement, type MenuAnchor } from "./PageMenu";
 import { DRAG_TYPE, FAVORITE_TYPE } from "./PageTree";
+import { closeTab, splitOff } from "./SplitView";
 
 const TAB_TYPE = "application/x-nootion-tab";
 /** A tab's place, for a tab dragged to the other half of the window. */
@@ -233,7 +234,10 @@ export function TabBar() {
     const moved = e.dataTransfer.getData(TAB_TYPE);
     if (moved && getTabs().tabs.some((x) => x.id === moved)) return updateTabs((s) => move(s, moved, target, after));
     const place = moved && e.dataTransfer.getData(TAB_PLACE_TYPE);
-    if (place && isTabPath(place.split("?")[0]!)) return show((s) => insertNear(s, place, target, after, here()));
+    if (place && isTabPath(place.split("?")[0]!)) {
+      show((s) => insertNear(s, place, target, after, here()));
+      return tookTab(moved);
+    }
     const pageId = e.dataTransfer.getData(DRAG_TYPE) || e.dataTransfer.getData(FAVORITE_TYPE);
     if (pageId) show((s) => insertNear(s, `/page/${pageId}`, target, after, here()));
   };
@@ -263,8 +267,9 @@ export function TabBar() {
             // A thin line between two tabs, except next to the one shown, as in browsers.
             divider={i > 0 && tab.id !== active && tabs[i - 1]!.id !== active}
             dropLine={drop?.id === tab.id ? (drop.after ? "after" : "before") : null}
+            even={split || IN_SPLIT}
             onSelect={() => show((s) => activate(s, tab.id))}
-            onClose={() => show((s) => close(s, [tab.id]))}
+            onClose={() => closeTab(tab.id) && show((s) => s)}
             onTearOff={(at) => {
               if (tabs.length > 1) show((s) => close(s, [tab.id]));
               openWindow(tab.path, at);
@@ -291,7 +296,12 @@ export function TabBar() {
         <Plus size={16} />
       </button>
       <button
-        onClick={IN_SPLIT ? closeSplit : toggleSplit}
+        onClick={() => {
+          if (IN_SPLIT || split) return closeSplit();
+          const path = here();
+          splitOff(path);
+          show((s) => s);
+        }}
         title={IN_SPLIT || split ? t("split.close") : t("split.open")}
         aria-label={IN_SPLIT || split ? t("split.close") : t("split.open")}
         aria-pressed={IN_SPLIT ? undefined : split}
@@ -311,6 +321,7 @@ function TabItem({
   active,
   divider,
   dropLine,
+  even,
   onSelect,
   onClose,
   onTearOff,
@@ -323,6 +334,8 @@ function TabItem({
   active: boolean;
   divider: boolean;
   dropLine: "before" | "after" | null;
+  /** Two halves: the same width in both, whatever the width of each. */
+  even: boolean;
   onSelect: () => void;
   onClose: () => void;
   onTearOff: (at: ScreenPoint | null) => void;
@@ -372,7 +385,7 @@ function TabItem({
       onDragOver={onDragOver}
       onDrop={onDrop}
       className={`group relative flex h-7 shrink-0 cursor-default select-none items-center gap-1.5 rounded-md text-[13px] outline-none transition-colors focus-visible:ring-2 focus-visible:ring-blue-500/60 duration-(--nt-dur-fast) ${
-        tab.pinned ? "w-9 justify-center" : "w-[clamp(7rem,14vw,13rem)] pr-1 pl-2"
+        tab.pinned ? "w-9 justify-center" : `${even ? "w-40" : "w-[clamp(7rem,14vw,13rem)]"} pr-1 pl-2`
       } ${
         active
           ? "bg-white font-medium text-neutral-900 shadow-sm ring-1 ring-neutral-200 dark:bg-neutral-800 dark:text-neutral-100 dark:ring-neutral-700"
@@ -451,7 +464,7 @@ function TabMenu({
           </button>
         )}
         <div className="my-1 h-px bg-neutral-200 dark:bg-neutral-800" />
-        <button role="menuitem" className={item} onClick={run(() => show((st) => close(st, [tab.id])))}>
+        <button role="menuitem" className={item} onClick={run(() => closeTab(tab.id) && show((st) => st))}>
           <span className="flex w-4 justify-center text-neutral-500">
             <X size={15} />
           </span>

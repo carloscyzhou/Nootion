@@ -7,7 +7,7 @@ import { useNavigate } from "react-router-dom";
 import { t } from "@nootion/shared";
 import { usePlugins, OPEN_PAGE_PANEL, pagePanels, type InsertTarget, type OpenPagePanel, type PagePanelContext, type PagePanelRequest } from "./registry";
 import { changesOf, diffBlocks, forgetUndone, keepChange, showChanges } from "../editor/reviewChanges";
-import { useSplit } from "../lib/split";
+import { IN_SPLIT, useSplit } from "../lib/split";
 import { blockEnd, blocksOf, inlineIfOne, insertIntoPage, replacePage, selectedText } from "../editor/selectionPanel";
 
 const WIDTH_KEY = "nootion-page-panel-width";
@@ -269,7 +269,7 @@ export function PagePanels({
   const split = useSplit();
   const [room, setRoom] = useState(Infinity);
   useEffect(() => {
-    if (!docked || split.src === null) return setRoom(Infinity);
+    if (!docked || (split.src === null && !IN_SPLIT)) return setRoom(Infinity);
     const main = document.querySelector("main");
     if (!main) return;
     const fit = () => {
