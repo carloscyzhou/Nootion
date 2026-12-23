@@ -16,10 +16,12 @@ import {
   Star,
   Trash2,
   Waypoints,
+  PanelRight,
 } from "lucide-react";
 import { localGraphPath, useLocalGraph } from "../lib/localGraph";
 import { useTabs } from "../lib/tabs";
 import { openInTab } from "./TabBar";
+import { canSplit, openOther } from "../lib/split";
 import { FileImportDialog } from "./FileImport";
 import { t, type PageSummary } from "@nootion/shared";
 import { api } from "../lib/api";
@@ -33,7 +35,7 @@ import { canOrganise, moveToSpace, SpaceMoveConfirm } from "./SpaceMove";
 import { pageIcon } from "../lib/icons";
 import { tell } from "../lib/confirm";
 import { renameWhenShown } from "./PageTree";
-import { moveBack, offerUndo, placeOf, restore, trashAgain } from "../lib/undo";
+import { confirmTrash, moveBack, offerUndo, placeOf, restore, trashAgain } from "../lib/undo";
 
 /** Where a menu opens: under a button, or where the mouse was right-clicked. */
 export type MenuAnchor = HTMLElement | { x: number; y: number };
@@ -108,10 +110,11 @@ export function PageMenu({
   }
 
   async function trash() {
+    if (!(await confirmTrash(page, all))) return;
     await api(`/pages/${page.id}`, { method: "DELETE" });
     await refresh();
     if (location.pathname.startsWith(`/page/${page.id}`)) navigate("/");
-    offerUndo(t("undo.trashed", { title: pageTitle(page.title) }), restore(page.id));
+    offerUndo(t(page.kind === "row" ? "undo.rowDeleted" : "undo.trashed", { title: pageTitle(page.title) }), restore(page.id));
   }
 
   // Out of the sidebar, whose drawer would hold a fixed dialog inside it.
@@ -155,7 +158,7 @@ export function PageMenu({
               </Item>
             )}
             <Item icon={<Trash2 size={15} />} onClick={run(trash)} danger>
-              {t("page.trash")}
+              {t(page.kind === "row" ? "rowMenu.deleteRow" : "page.trash")}
             </Item>
           </>
         )}
@@ -164,6 +167,11 @@ export function PageMenu({
         {tabs && (
           <Item icon={<AppWindow size={15} />} onClick={run(() => openInTab(`/page/${page.id}`))}>
             {t("tabs.open")}
+          </Item>
+        )}
+        {canSplit() && !page.folder && (
+          <Item icon={<PanelRight size={15} />} onClick={run(() => openOther(`/page/${page.id}`))}>
+            {t("split.openOther")}
           </Item>
         )}
         <Item icon={<ExternalLink size={15} />} onClick={run(actions.openInNewTab)}>

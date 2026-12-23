@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { IN_SPLIT } from "./split";
 
 /**
  * Tabs of open pages, as in a web browser (optional, see "Account › Appearance"). Each tab holds a place in the app;
@@ -176,7 +177,8 @@ export function arrive(state: TabsState, path: string): TabsState {
 
 // A new key: tabs are on for everyone by default, whatever the old default (off) wrote.
 const ENABLED_KEY = "nootion-tabs-on:";
-const TABS_KEY = "nootion-tabs:";
+// Each half of the window has its own.
+const TABS_KEY = IN_SPLIT ? "nootion-tabs-right:" : "nootion-tabs:";
 let user: string | null = null;
 let state: TabsState = EMPTY;
 const listeners = new Set<() => void>();
@@ -214,10 +216,10 @@ function soloStart() {
 
 function read(userId: string): TabsState {
   try {
-    const enabled = localStorage.getItem(ENABLED_KEY + userId) !== "0";
+    const enabled = IN_SPLIT || localStorage.getItem(ENABLED_KEY + userId) !== "0";
     // Each window has its own tabs (kept across a reload).
     const own = sessionStorage.getItem(TABS_KEY + userId);
-    const saved = JSON.parse(own ?? (soloStart() ? "null" : localStorage.getItem(TABS_KEY + userId)) ?? "null") as Partial<TabsState> | null;
+    const saved = JSON.parse(own ?? (!IN_SPLIT && soloStart() ? "null" : localStorage.getItem(TABS_KEY + userId)) ?? "null") as Partial<TabsState> | null;
     const tabs = Array.isArray(saved?.tabs)
       ? saved.tabs
           .filter((t): t is Tab => !!t && typeof t.id === "string" && typeof t.path === "string")
@@ -233,7 +235,7 @@ function read(userId: string): TabsState {
 function save() {
   if (!user) return;
   try {
-    localStorage.setItem(ENABLED_KEY + user, state.enabled ? "1" : "0");
+    if (!IN_SPLIT) localStorage.setItem(ENABLED_KEY + user, state.enabled ? "1" : "0");
     const saved = JSON.stringify({ tabs: state.tabs, active: state.active });
     sessionStorage.setItem(TABS_KEY + user, saved);
     if (sessionStorage.getItem(SOLO_KEY)) return;
@@ -278,7 +280,7 @@ function subscribe(listener: () => void) {
   // Another window of the app (same account) changed them.
   const onStorage = (e: StorageEvent) => {
     // Only the switch follows: each window keeps its own tabs.
-    if (!user || e.key !== ENABLED_KEY + user) return;
+    if (!user || IN_SPLIT || e.key !== ENABLED_KEY + user) return;
     state = { ...state, enabled: e.newValue !== "0" };
     listener();
   };

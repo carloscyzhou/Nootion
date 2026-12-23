@@ -1,11 +1,13 @@
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, useSyncExternalStore } from "react";
+import { useMemo, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, useSyncExternalStore } from "react";
 import { useEditorState, type Editor } from "@tiptap/react";
 import type { JSONContent } from "@tiptap/core";
+import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { t } from "@nootion/shared";
-import { OPEN_PAGE_PANEL, pagePanels, type InsertTarget, type OpenPagePanel, type PagePanelContext, type PagePanelRequest } from "./registry";
+import { usePlugins, OPEN_PAGE_PANEL, pagePanels, type InsertTarget, type OpenPagePanel, type PagePanelContext, type PagePanelRequest } from "./registry";
 import { changesOf, diffBlocks, forgetUndone, keepChange, showChanges } from "../editor/reviewChanges";
+import { useSplit } from "../lib/split";
 import { blockEnd, blocksOf, inlineIfOne, insertIntoPage, replacePage, selectedText } from "../editor/selectionPanel";
 
 const WIDTH_KEY = "nootion-page-panel-width";
@@ -25,6 +27,20 @@ export function useViewTitle(): string | null {
 }
 /** The panel open, kept from page to page (the chat follows the person around). */
 let openPanel: string | null = null;
+/**
+ * The pages on screen that can show it, the front one last (a row opened beside its database): only that one does, so
+ * that the panel is about what the person looks at, and is never there twice.
+ */
+let hosts: symbol[] = [];
+/** Until when it was last drawn (by any page): passing from one page to another, it stays put instead of coming in again. */
+let drawnUntil = 0;
+const panelWatchers = new Set<() => void>();
+const watchPanels = (w: () => void) => (panelWatchers.add(w), () => void panelWatchers.delete(w));
+const setPanels = (next: { open?: string | null; hosts?: symbol[] }) => {
+  if (next.open !== undefined) openPanel = next.open;
+  if (next.hosts) hosts = next.hosts;
+  panelWatchers.forEach((w) => w());
+};
 /** The view open on each page (a translation, which goes on meanwhile), shown again on coming back to it. */
 const viewOf = new Map<string, { id: string; request: PagePanelRequest }>();
 /** A passage to show once the page asked for is open (a quote's link in a panel). */
@@ -86,7 +102,7 @@ const clampWidth = (w: number) => Math.round(Math.max(320, Math.min(w, window.in
  * Round buttons at the bottom right of a page, one per plugin page panel (the AI assistant's chat…), and the panel
  * the open one shows beside the page: a column the page makes room for on wide screens (its width dragged at its
  * edge), a sheet over the page on phones. A plugin's view of the page (a translation…) is drawn here too, above the
- * page's content, which `onView` hides while the view asks for it.
+ * page's content, which `onView` hides while the view asks for it. A database has no text of its own (`editor` null).
  */
 export function PagePanels({
   editor,
@@ -97,7 +113,7 @@ export function PagePanels({
   ready,
   onView,
 }: {
-  editor: Editor;
+  editor: Editor | null;
   pageId: string;
   title: string;
   canEdit: boolean;
@@ -106,14 +122,20 @@ export function PagePanels({
   ready: boolean;
   onView: (shown: boolean) => void;
 }) {
-  const [open, setOpenState] = useState<string | null>(openPanel);
-  const setOpen = (id: string | null) => {
-    openPanel = id;
-    setOpenState(id);
-  };
+  // Drawn again once the plugins are loaded (a database shows without waiting for them).
+  usePlugins();
+  const [host] = useState(() => Symbol("page"));
+  useEffect(() => {
+    setPanels({ hosts: [...hosts, host] });
+    return () => setPanels({ hosts: hosts.filter((h) => h !== host) });
+  }, [host]);
+  const front = useSyncExternalStore(watchPanels, () => hosts.at(-1) === host);
+  const opened = useSyncExternalStore(watchPanels, () => openPanel);
+  const open = front ? opened : null;
+  const setOpen = (id: string | null) => setPanels({ open: id });
   const navigate = useNavigate();
   // On a phone, the editing bar takes the bottom of the screen while typing: the buttons step aside.
-  const typing = useEditorState({ editor, selector: ({ editor: e }) => e.isFocused });
+  const typing = useEditorState({ editor, selector: ({ editor: e }) => !!e?.isFocused });
   const hidden = touch && canEdit && typing;
   const [request, setRequest] = useState<PagePanelRequest | null>(null);
   const [view, setView] = useState<{ id: string; request: PagePanelRequest } | null>(() => viewOf.get(pageId) ?? null);
@@ -133,8 +155,8 @@ export function PagePanels({
       const to = tr.mapping.mapResult(quote.current.to, -1);
       quote.current = from.deleted && to.deleted ? null : { from: from.pos, to: Math.max(from.pos, to.pos) };
     };
-    editor.on("transaction", follow);
-    return () => void editor.off("transaction", follow);
+    editor?.on("transaction", follow);
+    return () => void editor?.off("transaction", follow);
   }, [editor]);
   // Another page: its own view if it had one, and the request of the panel is done (the panel itself stays open).
   useEffect(() => {
@@ -151,7 +173,7 @@ export function PagePanels({
   useEffect(() => onView(!!view && !pageShown), [view, pageShown, onView]);
   // A passage asked for from another page: shown once this page's content is there.
   useEffect(() => {
-    if (!pendingReveal) return;
+    if (!pendingReveal || !editor) return;
     const tryNow = () => {
       const text = pendingReveal;
       if (!text || !findText(editor, text)) return;
@@ -177,12 +199,13 @@ export function PagePanels({
   const reviewing = useRef(false);
   useEffect(() => {
     reviewing.current = false;
-    if (!ready || editor.isDestroyed) return;
+    if (!ready || !editor || editor.isDestroyed) return;
     const before = reviewOf.get(pageId);
     if (before && !changesOf(editor.state).length && !showChanges(editor, before).length) reviewOf.delete(pageId);
     reviewing.current = true;
   }, [ready, pageId, editor]);
   useEffect(() => {
+    if (!editor) return;
     const done = () => {
       if (reviewing.current && reviewOf.has(pageRef.current) && !changesOf(editor.state).length) reviewOf.delete(pageRef.current);
     };
@@ -193,12 +216,13 @@ export function PagePanels({
   useEffect(() => {
     let n = 0;
     const onOpen = (e: Event) => {
+      if (hosts.at(-1) !== host) return;
       const { id, action, data, quote: quoted, view: asView } = (e as CustomEvent<OpenPagePanel>).detail;
-      const { from, to } = editor.state.selection;
+      const { from, to } = editor?.state.selection ?? { from: 0, to: 0 };
       quote.current = quoted && to > from ? { from, to } : null;
-      const next: PagePanelRequest = { action, n: ++n, data, ...(quote.current ? { quote: selectedText(editor) } : {}) };
+      const next: PagePanelRequest = { action, n: ++n, data, ...(editor && quote.current ? { quote: selectedText(editor) } : {}) };
       // The selection's menus go away; the passage is the panel's quote now.
-      if (quote.current) editor.commands.setTextSelection(to);
+      if (quote.current) editor?.commands.setTextSelection(to);
       if (asView) {
         const opened = { id, request: next };
         viewOf.set(pageRef.current, opened);
@@ -211,7 +235,7 @@ export function PagePanels({
     };
     window.addEventListener(OPEN_PAGE_PANEL, onOpen);
     return () => window.removeEventListener(OPEN_PAGE_PANEL, onOpen);
-  }, [editor]);
+  }, [editor, host]);
   const panels = pagePanels();
   const current = panels.find((p) => p.id === open);
   const viewPanel = view ? panels.find((p) => p.id === view.id)?.panel : undefined;
@@ -235,11 +259,34 @@ export function PagePanels({
   const [width, setWidth] = useState(() => clampWidth(Number(localStorage.getItem(WIDTH_KEY)) || 420));
   const drag = useRef<{ x: number; w: number } | null>(null);
   const docked = !!current;
+  const comesIn = useMemo(() => docked && performance.now() > drawnUntil + 400, [docked]);
   useEffect(() => {
     if (!docked) return;
-    document.documentElement.style.setProperty("--nt-page-panel", `${width}px`);
+    drawnUntil = Infinity;
+    return () => void (drawnUntil = performance.now());
+  }, [docked]);
+  // Beside another half (split.ts), at most half of what this one has: the page stays readable.
+  const split = useSplit();
+  const [room, setRoom] = useState(Infinity);
+  useEffect(() => {
+    if (!docked || split.src === null) return setRoom(Infinity);
+    const main = document.querySelector("main");
+    if (!main) return;
+    const fit = () => {
+      const left = main.getBoundingClientRect().left;
+      setRoom(Math.max(260, Math.round((window.innerWidth * (1 - split.width) - left) / 2)));
+    };
+    fit();
+    const watch = new ResizeObserver(fit);
+    watch.observe(main);
+    return () => watch.disconnect();
+  }, [docked, split]);
+  const shownWidth = Math.min(width, room);
+  useEffect(() => {
+    if (!docked) return;
+    document.documentElement.style.setProperty("--nt-page-panel", `${shownWidth}px`);
     return () => void document.documentElement.style.removeProperty("--nt-page-panel");
-  }, [docked, width]);
+  }, [docked, shownWidth]);
   const onEdgeDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -257,7 +304,7 @@ export function PagePanels({
   if (!panels.length) return null;
 
   const insertAt = (content: string | JSONContent[], where: InsertTarget) => {
-    if (!canEdit || editor.isDestroyed) return;
+    if (!canEdit || !editor || editor.isDestroyed) return;
     const blocks = blocksOf(content);
     if (!blocks.length) return;
     const q = quote.current;
@@ -274,23 +321,24 @@ export function PagePanels({
   const contextOf = (req: PagePanelRequest | null, close: () => void): PagePanelContext => ({
     pageId,
     title: () => title,
-    text: () => editor.state.doc.textBetween(0, editor.state.doc.content.size, "\n\n", " ").trim(),
-    content: () => editor.getJSON().content ?? [],
-    ready: () => ready && !editor.isDestroyed,
-    selection: () => selectedText(editor),
-    where: () => whereAt(editor),
-    canEdit,
+    hasText: !!editor,
+    text: () => (editor ? editor.state.doc.textBetween(0, editor.state.doc.content.size, "\n\n", " ").trim() : ""),
+    content: () => editor?.getJSON().content ?? [],
+    ready: () => ready && !editor?.isDestroyed,
+    selection: () => (editor ? selectedText(editor) : ""),
+    where: () => (editor ? whereAt(editor) : ""),
+    canEdit: canEdit && !!editor,
     insert: (content) => {
-      if (canEdit) insertIntoPage(editor, content);
+      if (canEdit && editor) insertIntoPage(editor, content);
     },
     replaceAll: (content) => {
-      if (!canEdit) return;
+      if (!canEdit || !editor) return;
       keepChange(editor);
       forgetUndone(editor);
       replacePage(editor, content);
     },
     reviewEdit: (content) => {
-      if (!canEdit) return [];
+      if (!canEdit || !editor) return [];
       const before = editor.getJSON().content ?? [];
       // The same blocks (who edited them, and empty lines, aside): the page, its cursor and its focus are left as they are.
       try {
@@ -311,12 +359,12 @@ export function PagePanels({
     showPage: setPageShown,
     showTitle: setViewTitle,
     reveal: (id, text) => {
-      if (id === pageId) return text ? revealText(editor, text) : true;
+      if (id === pageId) return !text || (!!editor && revealText(editor, text));
       pendingReveal = text ?? null;
       navigate(`/page/${id}`);
       return true;
     },
-    quote: () => (quote.current ? editor.state.doc.textBetween(quote.current.from, quote.current.to, "\n\n", " ").trim() || null : null),
+    quote: () => (editor && quote.current ? editor.state.doc.textBetween(quote.current.from, quote.current.to, "\n\n", " ").trim() || null : null),
     insertAt,
   });
   const ctx = current ? contextOf(request, () => (setOpen(null), setRequest(null))) : null;
@@ -328,8 +376,9 @@ export function PagePanels({
           {viewPanel.renderView(contextOf(view.request, () => (viewOf.delete(pageId), setView(null), setPageShown(true))))}
         </div>
       )}
-      {!current && !hidden && (
-        <div className="fixed right-5 bottom-5 z-30 flex flex-col gap-2 pb-[env(safe-area-inset-bottom)] print:hidden">
+      {createPortal(<>
+      {front && !current && !hidden && (
+        <div data-peek-keep className="fixed right-5 bottom-5 z-40 md:right-[calc(1.25rem+var(--nt-split))] flex flex-col gap-2 pb-[env(safe-area-inset-bottom)] print:hidden">
           {panels.map(({ id, panel }) => (
             <button
               key={id}
@@ -348,6 +397,7 @@ export function PagePanels({
       {current && ctx && (
         <aside
           role="complementary"
+          data-peek-keep
           aria-label={current.panel.label}
           onKeyDown={(e) => {
             if (e.key === "Escape") {
@@ -355,8 +405,8 @@ export function PagePanels({
               setOpen(null);
             }
           }}
-          style={{ "--panel-w": `${width}px`, "--vv-h": viewport ? `${viewport.h}px` : "100dvh", "--vv-top": `${viewport?.top ?? 0}px` } as React.CSSProperties}
-          className="nt-dialog fixed z-40 flex flex-col border-neutral-200 bg-white max-md:inset-x-0 max-md:top-(--vv-top) max-md:h-(--vv-h) max-md:overflow-hidden max-md:pt-[env(safe-area-inset-top)] md:top-0 md:right-0 md:bottom-0 md:w-(--panel-w) md:border-l dark:border-neutral-700 dark:bg-neutral-900 print:hidden"
+          style={{ "--panel-w": `${shownWidth}px`, "--vv-h": viewport ? `${viewport.h}px` : "100dvh", "--vv-top": `${viewport?.top ?? 0}px` } as React.CSSProperties}
+          className={`${comesIn ? "nt-dialog " : ""}fixed z-40 flex flex-col border-neutral-200 bg-white max-md:inset-x-0 max-md:top-(--vv-top) max-md:h-(--vv-h) max-md:overflow-hidden max-md:pt-[env(safe-area-inset-top)] md:top-0 md:right-(--nt-split) md:bottom-0 md:w-(--panel-w) md:border-l dark:border-neutral-700 dark:bg-neutral-900 print:hidden`}
         >
           {/* The left edge: dragged, it resizes the panel (wide screens). */}
           <div
@@ -388,6 +438,7 @@ export function PagePanels({
           <div className="min-h-0 flex-1">{current.panel.render(ctx)}</div>
         </aside>
       )}
+      </>, document.body)}
     </>
   );
 }

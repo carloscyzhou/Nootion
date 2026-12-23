@@ -85,6 +85,8 @@ export interface PagePanelContext {
   /** Its title, and its text as plain text (blocks separated by a blank line), as they are now. */
   title: () => string;
   text: () => string;
+  /** False for a database: it has rows, no text to read, insert into or rewrite. */
+  hasText: boolean;
   /** The page as editor blocks (JSON), with its formatting. */
   content: () => JSONContent[];
   /** The passage selected in the page, as plain text, or "" when nothing is. */

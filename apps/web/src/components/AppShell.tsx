@@ -76,6 +76,9 @@ import {
   useCaptureShortcut,
 } from "./QuickCapture";
 import { MobileBar, SidebarLayout } from "./SidebarLayout";
+import { HalfLayout, useSplitMessages } from "./SplitView";
+import { ThemeSwitch } from "./ThemeSwitch";
+import { IN_SPLIT } from "../lib/split";
 import { journalShortcutLabel, useDailyNotes, useJournalShortcut, useOpenDailyNote } from "./Journal";
 import { PeekProvider, RowPeek } from "./RowPeek";
 import { useIsTouch } from "../lib/mobile";
@@ -102,6 +105,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   usePlugins();
   useLiveEvents(!!user);
   useTabsSync(user?.id);
+  useSplitMessages();
   const [creatingWorkspace, setCreatingWorkspace] = useState(false);
   const [searching, setSearching] = useState(false);
   const [capturing, setCapturing] = useState(false);
@@ -271,6 +275,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         )}
       </nav>
       <div className="space-y-0.5 border-t border-neutral-200 p-2 dark:border-neutral-800">
+        <ThemeSwitch />
         {!guest && (
           <NavLink to="/trash" className={linkClass}>
             <Trash2 size={16} /> {t("trash.title")}
@@ -338,6 +343,18 @@ export function AppShell({ children }: { children: ReactNode }) {
     </>
   );
 
+  if (IN_SPLIT)
+    return (
+      <PeekProvider value={true}>
+        <HalfLayout top={<TabBar />}>
+          {children}
+          <RowPeek />
+          {searching && <SearchDialog onClose={() => setSearching(false)} />}
+          <TemplateGalleryHost />
+          {capturing && !guest && <QuickCaptureDialog onClose={() => setCapturing(false)} />}
+        </HalfLayout>
+      </PeekProvider>
+    );
   return (
     <PeekProvider value={true}>
       <SidebarLayout sidebar={sidebar} top={<TabBar />}>

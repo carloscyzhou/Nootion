@@ -108,7 +108,8 @@ function PeekPanel({ id, onClose }: { id: string; onClose: () => void }) {
     <aside
       ref={ref}
       aria-label={data ? pageTitle(data.title) : t("common.loading")}
-      className="nt-panel-right fixed inset-y-0 right-0 z-40 flex w-full flex-col border-l border-neutral-200 bg-white shadow-2xl md:w-[min(720px,55vw)] dark:border-neutral-800 dark:bg-neutral-900"
+      // Beside the assistant's panel when it is open, not under it.
+      className="nt-panel-right fixed inset-y-0 right-0 z-40 flex w-full flex-col border-l border-neutral-200 bg-white shadow-2xl md:right-[calc(var(--nt-page-panel)+var(--nt-split))] md:w-[min(720px,55vw)] md:max-w-[calc(100vw-var(--nt-page-panel)-var(--nt-split))] dark:border-neutral-800 dark:bg-neutral-900"
       data-closing={closing || undefined}
       data-row-peek
     >
@@ -180,8 +181,10 @@ function PeekContent({ page }: { page: PageDetail }) {
   const saveTimer = useRef<number | undefined>(undefined);
   const fontFamily = usePageFontFamily(page.font);
 
-  // The title can change elsewhere too (the table beside, someone else).
-  useEffect(() => setTitle(page.title), [page.title]);
+  // The title can change elsewhere too (the table beside, someone else): shown, unless one is being typed here.
+  useEffect(() => {
+    if (saveTimer.current === undefined) setTitle(page.title);
+  }, [page.title]);
   useEffect(() => {
     const el = titleRef.current;
     if (el) {
@@ -217,7 +220,10 @@ function PeekContent({ page }: { page: PageDetail }) {
           const value = e.target.value;
           setTitle(value);
           window.clearTimeout(saveTimer.current);
-          saveTimer.current = window.setTimeout(() => save({ title: value }), 400);
+          saveTimer.current = window.setTimeout(() => {
+            saveTimer.current = undefined;
+            void save({ title: value });
+          }, 400);
         }}
         onKeyDown={(e) => {
           if (e.key === "Enter") {

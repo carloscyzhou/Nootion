@@ -287,6 +287,13 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
     return { pages: listBacklinks(db, user.id, req.params.id) };
   });
 
+  // Markdown pasted in a page, as the blocks to insert.
+  app.post("/markdown", async (req) => {
+    requireUser(req);
+    const { markdown } = parseBody(z.object({ markdown: z.string().max(500_000) }), req.body);
+    return { content: parseMarkdown(markdown, {}).content ?? [] };
+  });
+
   // --- History ---
 
   app.get<{ Params: { id: string } }>("/:id/history", async (req) => {

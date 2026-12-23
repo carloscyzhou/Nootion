@@ -81,18 +81,60 @@ const focusLeftWithPopup = () => {
 /** In a table: Enter or Space presses the control of a cell that is only a control (a checkbox, a button). */
 const pressesControl = (e: React.KeyboardEvent) => e.target === e.currentTarget && (e.key === "Enter" || e.key === " ");
 
+/** A picture from the clipboard is always called "image.png": named after the moment, to tell them apart. */
+const named = (f: File) => {
+  const ext = /^image\.(\w+)$/.exec(f.name)?.[1];
+  if (!ext) return f;
+  const d = new Date();
+  const two = (n: number) => String(n).padStart(2, "0");
+  return new File([f], `image-${d.getFullYear()}${two(d.getMonth() + 1)}${two(d.getDate())}-${two(d.getHours())}${two(d.getMinutes())}${two(d.getSeconds())}.${ext}`, { type: f.type });
+};
+
+/**
+ * Files pasted while `active`. Listened to on the whole document: a browser sends the paste to where the text cursor
+ * is, not to the cell in focus. A text being typed in a field keeps its own paste.
+ */
+function usePastedFiles(active: boolean, onFiles: (files: File[]) => void) {
+  const latest = useRef(onFiles);
+  latest.current = onFiles;
+  useEffect(() => {
+    if (!active) return;
+    const onPaste = (e: ClipboardEvent) => {
+      const files = Array.from(e.clipboardData?.files ?? []);
+      if (!files.length || document.activeElement instanceof HTMLInputElement || document.activeElement instanceof HTMLTextAreaElement) return;
+      e.preventDefault();
+      e.stopPropagation();
+      latest.current(files);
+    };
+    document.addEventListener("paste", onPaste, true);
+    return () => document.removeEventListener("paste", onPaste, true);
+  }, [active]);
+}
+
 /** Displays a cell and edits it in place, with an editor suited to the column type. */
 export function Cell(props: CellProps) {
   const { prop, value, editable } = props;
   const [editing, setEditing] = useState(false);
   // The character typed on the cell that started editing it: the editor starts with it.
   const [seed, setSeed] = useState<string | undefined>();
+  const [focused, setFocused] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const canEdit = editable && !COMPUTED_TYPES.includes(prop.type);
   const panel = props.variant === "panel";
   // In a table, the grid's arrow keys reach this cell, and only its last focused cell is a tab stop.
   const grid = useGridCell(props.rowId, prop.id);
   const gridAttrs = grid ? { role: "gridcell", "aria-label": prop.name, "data-nav-key": grid.key, tabIndex: grid.tabStop ? 0 : -1 } : {};
+
+  // Files pasted on the cell, or in its open list, or dropped on it: attached at once.
+  const takesFiles = prop.type === "file" && canEdit;
+  const addFiles = (files: File[]) => {
+    const now = (props.value as FileValue[] | null) ?? [];
+    void Promise.all(files.map((f) => uploadFile(props.rowId, named(f)))).then(
+      (up) => props.onChange([...now, ...up.map((u) => ({ id: u.id, name: u.filename }))]),
+      (err) => tell(err instanceof Error ? err.message : String(err)),
+    );
+  };
+  usePastedFiles(takesFiles && (editing || focused), addFiles);
 
   const edit = (text?: string) => {
     setSeed(text);
@@ -200,6 +242,17 @@ export function Cell(props: CellProps) {
       tabIndex={canEdit ? 0 : -1}
       aria-label={prop.name}
       {...gridAttrs}
+      {...(takesFiles && {
+        onFocus: () => setFocused(true),
+        onBlur: () => setFocused(false),
+        onDragOver: (e: React.DragEvent) => e.dataTransfer.types.includes("Files") && e.preventDefault(),
+        onDrop: (e: React.DragEvent) => {
+          if (!e.dataTransfer.files.length) return;
+          e.preventDefault();
+          e.stopPropagation();
+          addFiles(Array.from(e.dataTransfer.files));
+        },
+      })}
       onClick={() => canEdit && edit()}
       onKeyDown={(e) => {
         // Keys typed in the cell's editor, or in its popup (which React passes up to here), are theirs.
@@ -792,6 +845,7 @@ function FileEditor({ value, rowId, onChange }: CellProps) {
       >
         <Upload size={14} /> {busy ? t("common.uploading") : t("cell.addFile")}
       </button>
+      <p className="px-2 pb-1 text-xs text-neutral-400">{t("cell.pasteHint")}</p>
       {fileSources().map((source) => (
         <button
           key={source.label}

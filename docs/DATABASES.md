@@ -17,6 +17,7 @@ its **»** button, Escape, or a click on the page beside it.
   a new tab directly.
 - The address keeps the row shown (`?peek=<row id>`): the link can be shared, and the browser's back button closes the
   panel.
+- A file cell takes files dropped on it, or pasted once it is selected (a screenshot, for example).
 - On phones, the panel takes the whole screen. Public pages keep opening rows as pages.
 
 ## Moving cards on a board

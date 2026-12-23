@@ -226,20 +226,22 @@ const MAX_RESULT = 24_000;
  * Tools of the server the chat leaves out: pages are read and rewritten its own way (see readForModel and
  * <page-edit>), deletions are confirmed by the person, and nothing is pushed to GitHub from here.
  */
-const LEFT_OUT = new Set(["read_page", "replace_page_content", "trash_page", "update_github_file", "add_github_to_page", "list_github_repositories"]);
+const LEFT_OUT = new Set(["read_page", "replace_page_content", "trash_page", "update_github_file", "add_github_to_page", "list_github_repositories",
+  "restore_page_version", "update_database_column", "add_comment", "restore_page", "list_page_versions", "list_trash"]);
 
 /** What the model may do with its tools. */
 const TOOL_RULES =
   " You can act in their notes yourself, with your tools: find pages (search, list_pages), read them (read_page), look " +
   "into databases (get_database, query_database), add and change rows (add_database_row, update_database_row), " +
-  "make pages and databases, and look after their to-dos and schedule (list_tasks, add_task, update_task, " +
+  "make pages, folders and databases, file pages (move_page), and look after their to-dos and schedule (list_tasks, add_task, update_task, " +
   "list_agenda). When they ask you to record, add, change, check off, schedule or find something, do it at once with " +
   "the tools: never say you can't, never explain how they could do it, and never say it is done before the tool " +
   "said so. What they call their bug list, records, tasks, calendar… is most often a database: look for it in " +
   "<databases>, those inside the open page first, then search; a link in the page may lead to it. Before adding or " +
   "changing a row, read its columns with get_database, use their exact names and existing options, fill in what " +
   "their message tells (a short title, the details, the status a new row starts with) and leave out what you don't " +
-  "know; put longer details in the row's markdown. To change a row, find it first with query_database. " +
+  "know; put longer details in the row's markdown. When their message comes with pictures (screenshots of a bug…) and " +
+  "the database has a file column, put them in the row with attach_pictures. To change a row, find it first with query_database. " +
   "For a meeting, a deadline or an event, use the database they keep such things in when there is one with a date " +
   "column; otherwise add_task with its date, and a reminder when they want one. For what is planned, use list_agenda, " +
   "and list_tasks for what is left to do. Dates count from <now>. If a tool refuses, correct the call and try again, " +
@@ -1235,7 +1237,9 @@ export function activate(nootion) {
     // Reading the page is enough to ask about it; putting an answer in it is the editor's business.
     const role = pageId ? nootion.pages.role(user.id, pageId) : null;
     if (!role) throw fail(403, "forbidden", "noPage");
-    const canEdit = role === "editor" || role === "full";
+    // A database has no text of its own to rewrite: its rows are changed with the tools.
+    const isDatabase = await nootion.request(user.id, "GET", `/pages/${encodeURIComponent(pageId)}`).then((r) => r.page?.kind === "database", () => false);
+    const canEdit = !isDatabase && (role === "editor" || role === "full");
     const asked = (Array.isArray(b.messages) ? b.messages : [])
       .filter((m) => m && (m.role === "user" || m.role === "assistant") && typeof m.content === "string" && m.content.trim())
       .slice(-MAX_TURNS);
@@ -1284,12 +1288,12 @@ export function activate(nootion) {
     const at = where ? `<where>\nThe person is at this part of the page: ${where}\n</where>\n\n` : "";
     messages[last] = {
       ...messages[last],
-      content: `<page title="${title.replace(/"/g, "'")}">\n${page || "(empty page)"}\n</page>\n\n${seen}${at}${attached}${messages[last].content}`,
+      content: `<page title="${title.replace(/"/g, "'")}">\n${page || (isDatabase ? "(a database: read its rows with the tools)" : "(empty page)")}\n</page>\n\n${seen}${at}${attached}${messages[last].content}`,
     };
     // The language chosen for the answers, whatever the question's.
     const language = typeof b.language === "string" ? b.language.trim().slice(0, 60) : "";
     const system = `${CHAT_SYSTEM}${TOOL_RULES}${READ_RULES}${editing ? EDIT_RULES : ""}${language ? ` Always answer in ${language}.` : ""}`;
-    const upstream = await act(user.id, toolsFor(user.id, timeZone, canEdit), {
+    const upstream = await act(user.id, toolsFor(user.id, timeZone, canEdit, pictures), {
       system,
       messages,
       late: lateTexts(),
@@ -1333,7 +1337,10 @@ export function activate(nootion) {
   };
 
   /** The chat's tools, by name: the server's, and its own way to read a page and to ask for a deletion. */
-  function toolsFor(userId, timeZone, canEdit) {
+  function toolsFor(userId, timeZone, canEdit, picturesOf = []) {
+    // The pictures sent in the conversation, in order, to attach to a row; those of the last message that has some.
+    const pictures = picturesOf.flat();
+    const latest = picturesOf.findLast((p) => p.length)?.length ?? 0;
     const theirs = nootion.tools(userId, { timeZone });
     const own = Object.fromEntries(theirs.map((t) => [t.name, t]));
     const idOf = (args) => String(args?.pageId ?? args?.id ?? args?.page_id ?? "");
@@ -1362,7 +1369,51 @@ export function activate(nootion) {
         return { text: "They are asked to confirm it, under your answer.", error: false, say: `\n<delete-page id="${page.id}" title="${title}"/>\n` };
       },
     };
-    return [...theirs.filter((t) => !LEFT_OUT.has(t.name)), readPage, deletePage];
+    const attachPictures = {
+      name: "attach_pictures",
+      description:
+        "Puts pictures the person sent in this conversation (a screenshot…) in a file column of a database row, after " +
+        `the files it has. They sent ${pictures.length}, numbered from 1 in the order sent${latest < pictures.length ? `; the last message with some has ${latest}, taken when no number is given` : ""}.`,
+      inputSchema: {
+        type: "object",
+        properties: {
+          databaseId: { type: "string", description: "The database's id." },
+          rowId: { type: "string", description: "The row's id (add_database_row gives it)." },
+          column: { type: "string", description: "The name of the file column; needed only when the database has several." },
+          pictures: { type: "array", items: { type: "integer" }, description: "The numbers of the pictures; left out, those sent last." },
+        },
+        required: ["databaseId", "rowId"],
+      },
+      run: async (args) => {
+        const at = rowPath(args);
+        const { row, properties } = await nootion.request(userId, "GET", at);
+        const prop = fileColumn(properties, args.column);
+        const numbers = Array.isArray(args.pictures) && args.pictures.length ? [...new Set(args.pictures.map(Number))] : pictures.map((_, i) => i + 1).slice(-latest);
+        const chosen = numbers.map((n) => pictures[n - 1]);
+        if (chosen.some((p) => !p)) throw new Error(`There are ${pictures.length} pictures, numbered from 1.`);
+        const stamp = new Date().toISOString().slice(0, 19).replace(/[-:]/g, "").replace("T", "-");
+        const files = [];
+        for (const [i, p] of chosen.entries()) {
+          const filename = `image-${stamp}${chosen.length > 1 ? `-${i + 1}` : ""}.${p.type.slice(6).replace("jpeg", "jpg")}`;
+          files.push(await nootion.attachments.create({ userId, pageId: row.id, filename, mimeType: p.type, data: Buffer.from(p.data, "base64") }));
+        }
+        const value = [...(row.values[prop.id] ?? []), ...files.map((f) => ({ id: f.id, name: f.filename }))];
+        await nootion.request(userId, "PATCH", at, { values: { [prop.id]: value } });
+        return { text: JSON.stringify({ ok: true, column: prop.name, files: files.map((f) => f.filename) }), error: false };
+      },
+    };
+    return [...theirs.filter((t) => !LEFT_OUT.has(t.name)), readPage, deletePage, ...(pictures.length ? [attachPictures] : [])];
+  }
+
+  const rowPath = (args) => `/databases/${encodeURIComponent(args.databaseId)}/rows/${encodeURIComponent(args.rowId)}`;
+  /** The file column named, or the only one there is. */
+  function fileColumn(properties, name) {
+    const all = properties.filter((p) => p.type === "file");
+    const wanted = String(name ?? "").trim().toLowerCase();
+    const found = wanted ? all.find((p) => p.name.trim().toLowerCase() === wanted || p.id === wanted) : all.length === 1 ? all[0] : null;
+    if (found) return found;
+    if (!all.length) throw new Error("This database has no file column: add one with add_database_column (type file) if they want it.");
+    throw new Error(`Name one of its file columns: ${all.map((p) => p.name).join(", ")}.`);
   }
 
   /**
@@ -1379,11 +1430,13 @@ export function activate(nootion) {
       case "add_database_row":
         return (r) => ({ kind: "made", id: r.id, databaseId: String(args.databaseId) });
       case "create_page":
+      case "create_folder":
+      case "duplicate_page":
       case "create_database":
       case "capture_to_inbox":
         return made;
       case "update_database_row": {
-        const at = `/databases/${encodeURIComponent(args.databaseId)}/rows/${encodeURIComponent(args.rowId)}`;
+        const at = rowPath(args);
         const { row, properties } = await nootion.request(userId, "GET", at);
         const named = Object.keys(args.values && typeof args.values === "object" ? args.values : {}).map((k) => k.trim().toLowerCase());
         const values = Object.fromEntries(
@@ -1392,6 +1445,12 @@ export function activate(nootion) {
             .map((p) => [p.id, p.type === "title" ? row.title : (row.values[p.id] ?? null)]),
         );
         return () => ({ kind: "changed", id: row.id, databaseId: String(args.databaseId), before: values });
+      }
+      case "attach_pictures": {
+        const { row, properties } = await nootion.request(userId, "GET", rowPath(args));
+        const prop = fileColumn(properties, args.column);
+        const before = { [prop.id]: row.values[prop.id] ?? null };
+        return () => ({ kind: "changed", id: row.id, databaseId: String(args.databaseId), before });
       }
       case "append_to_page":
       case "update_task": {
@@ -1405,6 +1464,7 @@ export function activate(nootion) {
         return (r) => ({ kind: "changed", id: r.pageId, note: String(args.text ?? ""), ...(before.length ? { undoId: keepUndo(userId, r.pageId, before) } : {}) });
       }
       case "add_database_column":
+      case "add_database_view":
         return () => ({ kind: "changed", id: String(args.databaseId) });
       default:
         return () => ({ kind: "changed", id: String(args.pageId ?? "") });

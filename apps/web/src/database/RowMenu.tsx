@@ -107,7 +107,7 @@ export function RowMenu({
   if (editable) {
     entries.push(
       { key: "duplicate", section: row ? undefined : t("rowMenu.rows", { count: rows.length }), icon: <Copy size={15} />, label: t("page.duplicate"), shortcut: `${MOD}D`, run: close(duplicate) },
-      { key: "trash", icon: <Trash2 size={15} />, label: t("page.trash"), shortcut: t("rowMenu.del"), danger: true, run: close(trash) },
+      { key: "trash", icon: <Trash2 size={15} />, label: rows.length > 1 ? t("rowMenu.delete", { count: rows.length }) : t("rowMenu.deleteRow"), shortcut: t("rowMenu.del"), danger: true, run: close(trash) },
     );
   }
 

@@ -51,6 +51,8 @@ const Selection = createContext<TreeSelection>({ ids: new Set(), toggle: () => {
 /** A starred page dragged from the favorites. */
 export const FAVORITE_TYPE = "application/x-nootion-favorite";
 
+/** How long a dragged page rests on another one before it goes inside. */
+const REST_MS = 600;
 type DropZone = "before" | "inside" | "after";
 
 interface TreeProps {
@@ -165,15 +167,27 @@ function PageTreeItem({ node, depth, workspaceId, editable, all }: TreeProps & {
     await refresh();
   }
 
+  // Since when the pointer rests on the middle of the row.
+  const resting = useRef(0);
+  /**
+   * Where the drop would go. Into a page only once the pointer has rested on it: a short slip while clicking, or a page
+   * let go while it is put in order, must not hide it in its neighbour (and go to the trash with it later).
+   */
   function zoneFor(e: DragEvent<HTMLElement>): DropZone {
     const rect = e.currentTarget.getBoundingClientRect();
     const y = (e.clientY - rect.top) / rect.height;
-    return y < 0.25 ? "before" : y > 0.75 ? "after" : "inside";
+    const middle = y >= 0.25 && y <= 0.75;
+    if (!middle) resting.current = 0;
+    else if (!resting.current) resting.current = performance.now();
+    if (middle && (folder || performance.now() - resting.current >= REST_MS)) return "inside";
+    return y < 0.5 ? "before" : "after";
   }
 
   async function onDrop(e: DragEvent<HTMLElement>) {
     e.preventDefault();
-    const zone = zoneFor(e);
+    // As it was shown.
+    const zone = drop ?? zoneFor(e);
+    resting.current = 0;
     setDrop(null);
     const draggedId = e.dataTransfer.getData(DRAG_TYPE);
     if (!draggedId) return;
@@ -267,7 +281,11 @@ function PageTreeItem({ node, depth, workspaceId, editable, all }: TreeProps & {
           e.preventDefault();
           setDrop(zoneFor(e));
         }}
-        onDragLeave={() => setDrop(null)}
+        onDragLeave={(e) => {
+          if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+          resting.current = 0;
+          setDrop(null);
+        }}
         onDrop={onDrop}
         onContextMenu={(e) => {
           e.preventDefault();

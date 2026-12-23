@@ -250,6 +250,51 @@ describe("the assistant's tools", () => {
     expect((await boris.get("/api/tasks")).json().tasks.some((x: any) => x.pageId === pageId)).toBe(false);
   });
 
+  it("puts the pictures of the conversation in a row's file column, which can be taken back", async () => {
+    await enable();
+    const png = (x: string) => `data:image/png;base64,${Buffer.from(x).toString("base64")}`;
+    const col = (await boris.post(`/api/databases/${bugs}/properties`, { name: "截图", type: "file" })).json().property.id;
+    const row = (await boris.post(`/api/databases/${bugs}/rows`, { title: "Bug", values: {} })).json().row.id;
+    const messages = [
+      { role: "user", content: "看", images: [png("one")] },
+      { role: "assistant", content: "好" },
+      { role: "user", content: "放进截图", images: [png("two"), png("three")] },
+    ];
+    script = (_b, n) => (n === 1 ? { calls: [{ name: "attach_pictures", args: { databaseId: bugs, rowId: row } }] } : { text: "好了。" });
+    const { acts } = await chat("", { messages });
+    const files = async () => (await rows()).rows[0].values[col] ?? null;
+    const two = (await files()) as { id: string; name: string }[];
+    expect(two.map((f) => /^image-\d{8}-\d{6}-\d\.png$/.test(f.name))).toEqual([true, true]);
+    expect((await boris.get(`/api/attachments/${two[1]!.id}`)).body).toBe("three");
+    expect(acts).toEqual([{ kind: "changed", id: row, databaseId: bugs, title: "Bug", before: { [col]: null } }]);
+
+    // An earlier one, by its number, after those there.
+    received = [];
+    script = (_b, n) => (n === 1 ? { calls: [{ name: "attach_pictures", args: { databaseId: bugs, rowId: row, column: "截图", pictures: [1] } }] } : { text: "好了。" });
+    await chat("", { messages });
+    const three = (await files()) as { id: string }[];
+    expect(three).toHaveLength(3);
+    expect((await boris.get(`/api/attachments/${three[2]!.id}`)).body).toBe("one");
+
+    expect((await boris.post(`${A}/undo-row`, { databaseId: bugs, rowId: row, values: acts[0].before })).statusCode).toBe(200);
+    expect(await files()).toBeNull();
+
+    // Without pictures, there is no such tool.
+    received = [];
+    script = () => ({ text: "你好" });
+    await chat("你好");
+    expect(received[0]!.body.tools.map((t: any) => t.function.name)).not.toContain("attach_pictures");
+  });
+
+  it("answers about an open database, without offering to rewrite it", async () => {
+    await enable();
+    script = () => ({ text: "空的。" });
+    await chat("有什么？", { pageId: bugs, title: "Bug 记录" });
+    const said = JSON.stringify(received[0]!.body.messages);
+    expect(said).toContain("The open page is a database");
+    expect(said).not.toContain("<page-edit>");
+  });
+
   it("asks before deleting, and only shows it at the end", async () => {
     await enable();
     const row = (await boris.post(`/api/databases/${bugs}/rows`, { title: "Doublon", values: {} })).json().row.id;

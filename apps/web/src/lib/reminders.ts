@@ -1,3 +1,4 @@
+import { IN_SPLIT } from "./split";
 import { useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { appName, dateFromString, intlLocale, t, type Reminder } from "@nootion/shared";
@@ -54,7 +55,8 @@ const SHOWN = "nootion-reminders-shown";
 export function useReminderNotifications() {
   const { data } = useReminders();
   useEffect(() => {
-    if (!data || typeof Notification === "undefined" || Notification.permission !== "granted") return;
+    // The left half of the window tells them.
+    if (IN_SPLIT || !data || typeof Notification === "undefined" || Notification.permission !== "granted") return;
     let shown: string[] = [];
     try {
       shown = JSON.parse(localStorage.getItem(SHOWN) ?? "[]");

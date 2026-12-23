@@ -2547,7 +2547,9 @@ export async function activate(nootion) {
       { key: "conclude", icon: icon("pencil", 18), label: T.s4, run: (extra) => ask(withExtra(T.s4, extra)) },
       ...(ctx.canEdit ? [{ key: "layout", icon: icon("layout", 18), label: T.s7, run: (extra) => ask(withExtra(T.s7, extra)) }] : []),
       // The same translation as the page's "…" menu, above the page; what follows is the language, when given.
-      { key: "translate", icon: icon("translate", 18), label: T.s5, run: (extra) => nootion.openPagePanel({ action: "translate", view: true, data: { into: extra } }), slashOnly: true },
+      ...(ctx.hasText === false
+        ? []
+        : [{ key: "translate", icon: icon("translate", 18), label: T.s5, run: (extra) => nootion.openPagePanel({ action: "translate", view: true, data: { into: extra } }), slashOnly: true }]),
     ];
     const suggestions = commands.filter((c) => !c.slashOnly).map((c) => ({ ...c, run: () => c.run("") }));
     // "/…" typed at the start, before a command is chosen: the commands it matches.

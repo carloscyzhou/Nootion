@@ -64,7 +64,7 @@ export function CommentsPanel({
   return (
     <aside
       aria-label={t("comments.title")}
-      className="nt-panel-right fixed inset-y-0 right-0 z-40 flex w-full flex-col border-l border-neutral-200 bg-white shadow-xl sm:w-96 dark:border-neutral-800 dark:bg-neutral-900"
+      className="nt-panel-right fixed inset-y-0 right-0 md:right-(--nt-split) z-40 flex w-full flex-col border-l border-neutral-200 bg-white shadow-xl sm:w-96 dark:border-neutral-800 dark:bg-neutral-900"
       data-closing={closing || undefined}
       data-comments-panel
     >

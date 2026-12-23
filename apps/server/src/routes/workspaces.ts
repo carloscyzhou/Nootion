@@ -16,7 +16,7 @@ import { effectiveWorkspaceMembers, groups, pages, users, workspaceGroupMembers,
 import { scopeAllows } from "../api-tokens.js";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
 import { getPageRole, getWorkspaceRole, requireWorkspaceRole } from "../permissions.js";
-import { listWorkspacePages, toSummary } from "../pages.js";
+import { listDescendants, listWorkspacePages, toSummary } from "../pages.js";
 import { t } from "@nootion/shared";
 import { homePageOf } from "../home.js";
 import { findGroup, memberCounts, requireGroup } from "../groups.js";
@@ -251,7 +251,11 @@ export const workspaceRoutes: FastifyPluginAsync = async (app) => {
       .all();
     const pagesOut: TrashedPage[] = rows
       .filter((p) => atLeast(getPageRole(db, user.id, p.id, { includeTrashed: true }), "full"))
-      .map((p) => ({ id: p.id, title: p.title, icon: p.icon, deletedAt: p.deletedAt!.toISOString() }));
+      .map((p) => {
+        // What went with it, which isn't in the trash on its own (a database: not its rows).
+        const inside = listDescendants(db, p.id).filter((d) => d.kind === "page" || d.kind === "database");
+        return { id: p.id, title: p.title, icon: p.icon, deletedAt: p.deletedAt!.toISOString(), ...(inside.length ? { subpages: inside.map((d) => d.title) } : {}) };
+      });
     return { pages: pagesOut };
   });
 };

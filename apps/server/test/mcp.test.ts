@@ -49,6 +49,74 @@ describe("MCP server", () => {
     expect(bad.headers.get("www-authenticate")).toContain('error="invalid_token"');
   });
 
+  it("makes folders, and asks before subpages go to the trash", async () => {
+    const mine = await connect(await token([personal], false));
+    const folder = (await call(mine, "create_folder", { spaceId: personal, title: "二稿" })).json().id;
+    const inside = (await call(mine, "create_page", { spaceId: personal, parentId: folder, title: "正文" })).json().id;
+    const listed = (await call(mine, "list_pages", { spaceId: personal })).json();
+    expect(listed.find((p: any) => p.id === folder).kind).toBe("folder");
+    expect(listed.find((p: any) => p.id === inside)).toMatchObject({ kind: "page", parentId: folder });
+
+    const refused = await call(mine, "trash_page", { pageId: folder });
+    expect(refused.error).toBe(true);
+    expect(refused.text).toContain("正文");
+    expect((await call(mine, "list_trash", { spaceId: personal })).json()).toEqual([]);
+    expect((await call(mine, "trash_page", { pageId: folder, withSubpages: true })).json().subpages).toEqual([{ id: inside, title: "正文" }]);
+    expect((await call(mine, "list_trash", { spaceId: personal })).json()).toEqual([expect.objectContaining({ id: folder, subpages: ["正文"] })]);
+    await call(mine, "restore_page", { pageId: folder });
+    expect((await call(mine, "list_pages", { spaceId: personal })).json().map((p: any) => p.id)).toEqual(expect.arrayContaining([folder, inside]));
+
+    await call(mine, "move_page", { pageId: inside, parentId: null, index: 0 });
+    expect((await call(mine, "trash_page", { pageId: folder })).error).toBe(false);
+    expect((await call(mine, "duplicate_page", { pageId: inside })).json().created).toBe(true);
+    expect((await call(mine, "update_page", { pageId: inside, fullWidth: true, favorite: true })).error).toBe(false);
+    expect((await boris.get("/api/favorites")).json().pages.map((p: any) => p.id)).toEqual([inside]);
+  });
+
+  it("comments, goes back to a version, and changes columns", async () => {
+    const mine = await connect(await token([personal], false));
+    const page = await boris.createPage(personal, "Projet");
+    const { threadId } = (await call(mine, "add_comment", { pageId: page, text: "À revoir" })).json();
+    expect((await call(mine, "add_comment", { threadId, text: "Fait", resolve: true })).error).toBe(false);
+    const threads = (await call(mine, "list_comments", { pageId: page })).json();
+    expect(threads[0].comments).toHaveLength(2);
+    expect(threads[0].resolvedAt).toBeTruthy();
+
+    await call(mine, "replace_page_content", { pageId: page, markdown: "Un" });
+    await call(mine, "replace_page_content", { pageId: page, markdown: "Deux" });
+    const versions = (await call(mine, "list_page_versions", { pageId: page })).json();
+    let first = "";
+    for (const v of versions) if ((await call(mine, "list_page_versions", { pageId: page, versionId: v.id })).text.includes('"Un"')) first = v.id;
+    expect((await call(mine, "restore_page_version", { pageId: page, versionId: first })).error).toBe(false);
+    expect((await call(mine, "read_page", { pageId: page })).text).toContain("Un");
+
+    const db = (await call(mine, "create_database", { spaceId: personal, title: "Bugs", columns: [{ name: "Etat", type: "select", options: ["Ouvert"] }] })).json().id;
+    const { columns } = (await call(mine, "update_database_column", { databaseId: db, column: "etat", name: "État", addOptions: ["Ouvert", "Clos"] })).json();
+    expect(columns.at(-1)).toMatchObject({ name: "État", options: ["Ouvert", "Clos"] });
+    expect((await call(mine, "add_database_view", { databaseId: db, name: "Tableau", type: "board" })).json().created).toBe(true);
+  });
+
+  it("attaches files and reads them", async () => {
+    const mine = await connect(await token([personal], false));
+    const db = (await call(mine, "create_database", { spaceId: personal, title: "Bugs", columns: [{ name: "截图", type: "file" }] })).json().id;
+    const row = (await boris.post(`/api/databases/${db}/rows`, { title: "Bug", values: {} })).json().row.id;
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+    const file = { filename: "截图.png", mimeType: "image/png", data: png.toString("base64") };
+    const added = (await call(mine, "attach_file", { pageId: row, column: "截图", ...file })).json();
+    const { rows } = (await call(mine, "query_database", { databaseId: db })).json();
+    expect(rows[0].values["截图"]).toEqual([{ id: added.id, name: "截图.png" }]);
+    const seen = (await mine.callTool({ name: "read_file", arguments: { fileId: added.id } })) as any;
+    expect(seen.content[0]).toEqual({ type: "image", mimeType: "image/png", data: file.data });
+
+    const page = await boris.createPage(personal, "Projet");
+    await call(mine, "attach_file", { pageId: page, ...file });
+    expect((await call(mine, "read_page", { pageId: page })).text).toContain("/api/attachments/");
+
+    const reader = await connect(await token([personal], true));
+    expect((await reader.listTools()).tools.map((x) => x.name)).not.toEqual(expect.arrayContaining(["attach_file"]));
+    expect((await call(reader, "create_folder", { spaceId: personal, title: "Non" })).error).toBe(true);
+  });
+
   it("looks after to-dos and the schedule, within the token's spaces", async () => {
     const mine = await connect(await token([personal], false));
     const page = await boris.createPage(personal, "Projet");

@@ -135,6 +135,8 @@ export interface TrashedPage {
   title: string;
   icon: string | null;
   deletedAt: string;
+  /** The titles of the pages inside it, which went with it and come back with it. */
+  subpages?: string[];
 }
 
 export const titleSchema = z.string().max(500);

@@ -7,6 +7,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Fixed
 
+- Pages were put inside their neighbour by a slip of the mouse in the sidebar, then went to the trash with it unseen. A
+  page now goes inside another one only after resting on it (folders take it at once); deleting a page that has subpages
+  asks first and names them; the trash shows what is inside each page.
+- Typing in a row opened beside a large table was slow: the table is no longer drawn again at each key.
+- The AI assistant can be opened on a database's page, and no longer comes up again when a row is opened beside it.
+- Markdown pasted as text (headings, lists, tables, code…) is laid out; Ctrl+Shift+V pastes it as it is.
+- Clearer words: "Delete row" rather than a page, and the switch that shares a GitHub token with a page's readers.
 - Dragging an image moves the image alone, no longer the text around it, and never leaves a second copy when the page
   changes during the drag.
 - Updates: the versions of this fork are announced, not only upstream's; "Update now" works when the service doesn't find
@@ -30,6 +37,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Added
 
+- Split view: two pages side by side, each half with its own tabs, history and panels. From the button at the end of the
+  tab bar, or "Open in the other half" in the menu of a page or a tab; a tab dragged to the other half opens there too.
+- Light, dark or as the system: buttons at the foot of the sidebar; other windows follow.
+- File columns take pasted and dropped files; the AI assistant can put the pictures of the chat in them.
+- MCP: `create_folder`, `duplicate_page`, `list_trash`, `restore_page`, `list_page_versions`, `restore_page_version`,
+  `list_comments`, `add_comment`, `attach_file`, `read_file`, `update_database_column`, `add_database_view`; folders are
+  told from pages; `move_page` moves to a place or to another space; `update_page` sets the width and favorites;
+  `trash_page` refuses to take subpages along until told to.
 - AI assistant: it does what it is asked, instead of only rewriting the page: finds databases, reads their columns, adds
   and changes rows; lists, adds, checks and moves to-dos, with reminders; tells what is planned on some days; makes,
   renames and moves pages. Each change shows as a card with a link and "Undo". Works with Anthropic, OpenAI-compatible

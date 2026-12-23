@@ -16,6 +16,8 @@ import {
   type SelectOption,
 } from "@nootion/shared";
 import { api } from "../lib/api";
+import type { DatabaseData } from "@nootion/shared";
+import { dbKey } from "./hooks";
 import { sendOrQueue, useOfflineQueue, withQueuedRow } from "../lib/offline";
 import { Cell } from "./Cell";
 import { PropertyIcon } from "./icons";
@@ -118,10 +120,23 @@ export function RowProperties({
       sendOrQueue<{ row: DatabaseRow; related: Record<string, RelatedRow>; people: Record<string, string> }>(`/databases/${databaseId}/rows/${rowId}`, { values: { [propId]: value } }),
     onMutate: ({ propId, value }) =>
       qc.setQueryData<RowData>(key, (d) => (d ? { ...d, row: { ...d.row, values: { ...d.row.values, [propId]: value } } } : d)),
-    onSuccess: (res) => res && qc.setQueryData<RowData>(key, (d) => (d ? { ...d, row: res.row, related: { ...d.related, ...res.related }, people: { ...d.people, ...res.people } } : d)),
-    onError: (err) => tell(err instanceof Error ? err.message : String(err)),
-    // Relations and rollups can show this row in other databases too.
-    onSettled: () => qc.invalidateQueries({ queryKey: ["database"] }),
+    // The database beside takes the row as it is now; read again only when the change can reach other rows (as in its
+    // own table, hooks.ts): reading and drawing every open database at each value made filling a row in slow.
+    onSuccess: (res, { propId }) => {
+      if (!res) return;
+      const { row: saved, related: theirs, people: named } = res;
+      const prop = q.data?.properties.find((p) => p.id === propId);
+      const touchesOtherRows = (prop?.type === "relation" && prop.config.databaseId === databaseId) || prop?.type === "date";
+      qc.setQueryData<RowData>(key, (d) => (d ? { ...d, row: saved, related: { ...d.related, ...theirs }, people: { ...d.people, ...named } } : d));
+      qc.setQueryData<DatabaseData>(dbKey(databaseId), (d) =>
+        d ? { ...d, related: { ...d.related, ...theirs }, people: { ...d.people, ...named }, rows: d.rows.map((r) => (r.id === saved.id ? saved : r)) } : d,
+      );
+      void qc.invalidateQueries({ predicate: (x) => x.queryKey[0] === "database" && (x.queryKey[1] !== databaseId || touchesOtherRows) });
+    },
+    onError: (err) => {
+      tell(err instanceof Error ? err.message : String(err));
+      void qc.invalidateQueries({ queryKey: key });
+    },
   });
 
   const setVisibility = useMutation({

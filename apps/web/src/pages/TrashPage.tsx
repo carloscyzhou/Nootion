@@ -45,6 +45,11 @@ export function TrashPage() {
               <li key={p.id} className="flex items-center justify-between gap-2 px-3 py-2 text-sm">
                 <span className="min-w-0 truncate">
                   {pageIcon(p.icon)} {pageTitle(p.title)} <span className="text-neutral-400">· {t("trash.deletedOn", { date: dateFmt().format(new Date(p.deletedAt)) })}</span>
+                  {!!p.subpages?.length && (
+                    <span className="block truncate text-xs text-neutral-400" title={p.subpages.map(pageTitle).join("\n")} data-trash-subpages>
+                      {t("trash.subpages", { count: p.subpages.length })} {p.subpages.map(pageTitle).join(", ")}
+                    </span>
+                  )}
                 </span>
                 <span className="flex shrink-0 gap-1">
                   <Button variant="ghost" onClick={() => restore(p.id)}>

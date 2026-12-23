@@ -31,6 +31,16 @@ export function setTheme(choice: ThemeChoice) {
   setColorTheme(null);
 }
 
+/** The choice in use, followed as it changes; null while a colour theme is. */
+export const useThemeChoice = () =>
+  useSyncExternalStore(
+    (l) => {
+      listeners.add(l);
+      return () => listeners.delete(l);
+    },
+    () => (colorTheme ? null : getTheme()),
+  );
+
 let colorTheme: CustomTheme | null = readColorTheme();
 /** A theme being changed in the editor: shown on the whole page until saved or given up. */
 let preview: Pick<CustomTheme, "base" | "colors"> | null = null;
@@ -120,4 +130,11 @@ export function applyTheme(choice = getTheme()) {
 export function initTheme() {
   applyTheme();
   prefersDark.addEventListener("change", () => applyTheme());
+  // Changed in another window, or in the other half of this one.
+  window.addEventListener("storage", (e) => {
+    if (e.key !== KEY && e.key !== COLOR_KEY) return;
+    colorTheme = readColorTheme();
+    listeners.forEach((l) => l());
+    applyTheme();
+  });
 }

@@ -421,6 +421,14 @@ Under them, filters narrow it down (they are kept in the page's address, so a fi
 The graph only shows the pages and rows you can open. The [API](API.md) gives the same graph with
 `GET /api/pages/graph` (`?rows=1` for the rows, each with its `tags`).
 
+## Two pages side by side
+
+The button at the end of the tab bar splits the window in two halves; each has its own tabs, its own history and its own
+panels, and comes back as it was. *Open in the other half*, in the "…" menu of a page or by right-clicking a tab, opens a
+page there; a tab dragged onto the other half's tab bar opens there too. The blue line at the top tells the half used last:
+links of the sidebar open in that one. Drag the edge between them to share the width; the cross at the end of the right
+tab bar closes that half. On phones there is only one page at a time.
+
 ## Command palette (Ctrl+K)
 
 **Ctrl+K** (⌘K on a Mac), or *Search* in the sidebar, opens one box for both finding pages and doing things.

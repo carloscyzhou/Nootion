@@ -1,4 +1,5 @@
 import { openAlone } from "./tabs";
+import { IN_SPLIT } from "./split";
 
 /**
  * Something dragged out of the window (a tab, a page of the sidebar), or a tab dragged down into the page, opens in a
@@ -11,6 +12,13 @@ import { openAlone } from "./tabs";
 export interface ScreenPoint {
   x: number;
   y: number;
+}
+
+/** In the other half (split.ts), whose drops aren't told here. */
+function overOtherHalf(e: DragEvent): boolean {
+  if (IN_SPLIT) return true;
+  const half = document.querySelector("[data-right-half]")?.getBoundingClientRect();
+  return !!half && half.width > 0 && e.clientX >= half.left - 8 && e.clientX < half.right - 1 && e.clientY > 0 && e.clientY < half.bottom - 1;
 }
 
 type Away = (at: ScreenPoint | null) => void;
@@ -58,7 +66,8 @@ if (typeof document !== "undefined") {
   });
   document.addEventListener("dragleave", (e) => {
     seen(e);
-    if (!e.relatedTarget) draggedOut = true;
+    // Over the other half of the window, a drag leaves this one without leaving the window.
+    if (!e.relatedTarget && !overOtherHalf(e)) draggedOut = true;
   });
   document.addEventListener(
     "dragover",

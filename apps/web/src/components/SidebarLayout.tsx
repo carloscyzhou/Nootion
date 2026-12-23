@@ -14,6 +14,7 @@ import { ChevronsLeft, ChevronsRight, Menu } from "lucide-react";
 import { isMac } from "./QuickCapture";
 import { t } from "@nootion/shared";
 import { getTabs } from "../lib/tabs";
+import { onLeftUsed, onSidebarClick, RightHalf, UsedLine } from "./SplitView";
 
 interface SidebarState {
   /** Opens the drawer on phones. */
@@ -309,6 +310,7 @@ export function SidebarLayout({
         <aside
           ref={drawer}
           onPointerDown={onDrawerDown}
+          onClickCapture={onSidebarClick}
           aria-label={t("sidebar.label")}
           inert={collapsed && !peeking && !open ? true : undefined}
           onMouseEnter={collapsed ? () => peek(true) : undefined}
@@ -355,7 +357,8 @@ export function SidebarLayout({
           aria-hidden
         />
         {/* A plugin's page panel (PagePanels.tsx) docked at the right takes its width from the page. */}
-        <div className="flex min-w-0 flex-1 flex-col md:mr-(--nt-page-panel) print:m-0 print:block">
+        <div onPointerDownCapture={onLeftUsed} className="flex min-w-0 flex-1 flex-col md:mr-(--nt-page-panel) print:m-0 print:block">
+          <UsedLine side="left" />
           {top}
           {/* Sideways, a finger on the page pulls the drawer (wide tables still scroll by themselves). */}
           <main
@@ -366,6 +369,7 @@ export function SidebarLayout({
             {children}
           </main>
         </div>
+        <RightHalf />
       </div>
     </SidebarContext.Provider>
   );

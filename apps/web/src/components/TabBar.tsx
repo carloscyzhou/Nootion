@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useQueries } from "@tanstack/react-query";
-import { Bell, Copy, Home, Inbox, Library, ListChecks, Pin, PinOff, Plus, RefreshCw, Settings, Trash2, User, Users, Waypoints, X } from "lucide-react";
+import { Bell, Columns2, Copy, PanelRight, Home, Inbox, Library, ListChecks, Pin, PinOff, Plus, RefreshCw, Settings, Trash2, User, Users, Waypoints, X } from "lucide-react";
 import { t, type PageSummary } from "@nootion/shared";
 import {
   activate,
@@ -19,6 +19,7 @@ import {
   useTabs,
   type Tab,
 } from "../lib/tabs";
+import { canSplit, closeSplit, IN_SPLIT, openOther, toggleSplit, useSplit } from "../lib/split";
 import { onLinkClick } from "../lib/externalLinks";
 import { dragEnded, dragMayGoAway, openWindow, type ScreenPoint } from "../lib/dragAway";
 import { fetchWorkspacePages, keys, usePage, useSharedPages, useWorkspaces } from "../lib/queries";
@@ -30,6 +31,8 @@ import { toElement, type MenuAnchor } from "./PageMenu";
 import { DRAG_TYPE, FAVORITE_TYPE } from "./PageTree";
 
 const TAB_TYPE = "application/x-nootion-tab";
+/** A tab's place, for a tab dragged to the other half of the window. */
+const TAB_PLACE_TYPE = "application/x-nootion-tab-place";
 
 /** The places of the app a tab can show (not the setup assistant, public links or the API). */
 const TAB_PATH = /^\/(page\/[^/]+|workspace\/[^/]+|trash|pages|graph|reminders|tasks|capture|account|sync|admin(\/(?!setup(\/|$))[^/]+)?)?\/?$/;
@@ -180,6 +183,7 @@ function usePlace(path: string, pages: Map<string, PageSummary>): { title: strin
  */
 export function TabBar() {
   const { enabled, tabs, active } = useTabs();
+  const split = useSplit().src !== null;
   const navigate = useNavigate();
   const pages = usePageSummaries();
   const [drop, setDrop] = useState<{ id: string | null; after: boolean } | null>(null);
@@ -227,7 +231,9 @@ export function TabBar() {
     e.stopPropagation();
     setDrop(null);
     const moved = e.dataTransfer.getData(TAB_TYPE);
-    if (moved) return updateTabs((s) => move(s, moved, target, after));
+    if (moved && getTabs().tabs.some((x) => x.id === moved)) return updateTabs((s) => move(s, moved, target, after));
+    const place = moved && e.dataTransfer.getData(TAB_PLACE_TYPE);
+    if (place && isTabPath(place.split("?")[0]!)) return show((s) => insertNear(s, place, target, after, here()));
     const pageId = e.dataTransfer.getData(DRAG_TYPE) || e.dataTransfer.getData(FAVORITE_TYPE);
     if (pageId) show((s) => insertNear(s, `/page/${pageId}`, target, after, here()));
   };
@@ -237,7 +243,7 @@ export function TabBar() {
       role="tablist"
       aria-label={t("tabs.label")}
       data-tab-bar
-      className="print:hidden hidden h-10 shrink-0 items-center gap-1 border-b border-neutral-200 bg-neutral-50 pr-2 pl-2 md:flex dark:border-neutral-800 dark:bg-neutral-950"
+      className={`print:hidden h-10 shrink-0 items-center gap-1 border-b border-neutral-200 bg-neutral-50 pr-2 pl-2 ${IN_SPLIT ? "flex" : "hidden md:flex"} dark:border-neutral-800 dark:bg-neutral-950`}
       onDragOver={(e) => {
         if (!accepts(e)) return;
         e.preventDefault();
@@ -283,6 +289,16 @@ export function TabBar() {
         className="shrink-0 rounded-md p-1 text-neutral-500 hover:bg-neutral-200/70 hover:text-neutral-800 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
       >
         <Plus size={16} />
+      </button>
+      <button
+        onClick={IN_SPLIT ? closeSplit : toggleSplit}
+        title={IN_SPLIT || split ? t("split.close") : t("split.open")}
+        aria-label={IN_SPLIT || split ? t("split.close") : t("split.open")}
+        aria-pressed={IN_SPLIT ? undefined : split}
+        data-split-toggle
+        className={`ml-auto shrink-0 rounded-md p-1 hover:bg-neutral-200/70 hover:text-neutral-800 dark:hover:bg-neutral-800 dark:hover:text-neutral-200 ${split ? "bg-neutral-200/70 text-neutral-800 dark:bg-neutral-800 dark:text-neutral-200" : "text-neutral-500"}`}
+      >
+        {IN_SPLIT ? <X size={16} /> : <Columns2 size={16} />}
       </button>
       {menu && <TabMenu tab={menu.tab} anchor={menu.anchor} onClose={() => setMenu(null)} show={show} />}
     </div>
@@ -347,6 +363,7 @@ function TabItem({
       }}
       onDragStart={(e) => {
         e.dataTransfer.setData(TAB_TYPE, tab.id);
+        e.dataTransfer.setData(TAB_PLACE_TYPE, tab.path);
         e.dataTransfer.effectAllowed = "move";
         const bar = e.currentTarget.closest('[role="tablist"]')?.getBoundingClientRect().bottom ?? Infinity;
         dragMayGoAway(onTearOff, { type: TAB_TYPE, below: bar + TEAR_DISTANCE });
@@ -425,6 +442,14 @@ function TabMenu({
           </span>
           {t("tabs.duplicate")}
         </button>
+        {canSplit() && (
+          <button role="menuitem" className={item} onClick={run(() => openOther(tab.path))} data-open-other-half>
+            <span className="flex w-4 justify-center text-neutral-500">
+              <PanelRight size={15} />
+            </span>
+            {t("split.openOther")}
+          </button>
+        )}
         <div className="my-1 h-px bg-neutral-200 dark:bg-neutral-800" />
         <button role="menuitem" className={item} onClick={run(() => show((st) => close(st, [tab.id])))}>
           <span className="flex w-4 justify-center text-neutral-500">

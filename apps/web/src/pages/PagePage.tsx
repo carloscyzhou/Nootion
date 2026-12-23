@@ -46,7 +46,7 @@ import { tell } from "../lib/confirm";
 import { useRegisterActions } from "../lib/actions";
 import { usePageActions } from "../lib/pageActions";
 import { MoveDialog } from "../components/PageMenu";
-import { offerUndo, restore } from "../lib/undo";
+import { confirmTrash, offerUndo, restore } from "../lib/undo";
 import { pageRoleLabel } from "../lib/labels";
 import { pageTitle } from "../lib/tree";
 import { Button } from "../components/ui";
@@ -58,7 +58,7 @@ import { Backlinks } from "../components/Backlinks";
 import { IconPicker } from "../components/IconPicker";
 import { AddCoverButton, PageCover } from "../components/PageCover";
 import { PageEditor } from "../editor/PageEditor";
-import { useViewTitle } from "../plugins/PagePanels";
+import { PagePanels, useViewTitle } from "../plugins/PagePanels";
 import { useShown } from "../lib/shown";
 import { DatabaseTable } from "../database/DatabaseTable";
 import { RowProperties } from "../database/RowProperties";
@@ -102,6 +102,9 @@ export function PagePage({ id: given }: { id?: string }) {
   if (page.data.kind === "block" && page.data.parentId) return <Navigate to={`/page/${page.data.parentId}`} replace />;
   return <PageView key={page.data.id} page={page.data} />;
 }
+
+/** Plugins have no view of their own of a database. */
+const noView = () => {};
 
 /** "Good morning" to "Good evening", by the time of day. */
 function greeting(name: string) {
@@ -215,10 +218,11 @@ function PageView({ page }: { page: PageDetail }) {
   }
 
   async function trash() {
+    if (!(await confirmTrash(page, qc.getQueryData<PageSummary[]>(keys.pages(page.workspaceId)) ?? []))) return;
     await api(`/pages/${page.id}`, { method: "DELETE" });
     await refresh();
     navigate("/");
-    offerUndo(t("undo.trashed", { title: pageTitle(page.title) }), restore(page.id));
+    offerUndo(t(page.kind === "row" ? "undo.rowDeleted" : "undo.trashed", { title: pageTitle(page.title) }), restore(page.id));
   }
 
   const toggleLock = () => save({ locked: !page.locked });
@@ -309,7 +313,7 @@ function PageView({ page }: { page: PageDetail }) {
               <Button variant="ghost" onClick={() => setSharing(true)} aria-label={t("share.button")}>
                 <Share2 size={16} /> <span className="hidden sm:inline">{t("share.button")}</span>
               </Button>
-              <Button variant="ghost" onClick={trash} title={t("page.trash")}>
+              <Button variant="ghost" onClick={trash} title={t(page.kind === "row" ? "rowMenu.deleteRow" : "page.trash")}>
                 <Trash2 size={16} />
               </Button>
             </>
@@ -365,7 +369,10 @@ function PageView({ page }: { page: PageDetail }) {
         {offerTemplates && empty && <TemplatePicker page={page} />}
         <div className="mt-4">
           {page.kind === "database" ? (
-            <DatabaseTable id={page.id} />
+            <>
+              <DatabaseTable id={page.id} />
+              {shown && <PagePanels editor={null} pageId={page.id} title={page.title} canEdit={canEdit} touch={false} ready onView={noView} />}
+            </>
           ) : (
             <PageEditor
               page={page}

@@ -2,7 +2,8 @@ import { useEffect, useSyncExternalStore } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { t, type PageSummary } from "@nootion/shared";
 import { api } from "./api";
-import { tell } from "./confirm";
+import { ask, tell } from "./confirm";
+import { pageTitle } from "./tree";
 import { useRefreshPages } from "./queries";
 
 /* Page operations (move, trash, create) can be taken back for a few seconds: a bar at the bottom with "Undo",
@@ -42,6 +43,19 @@ export function placeOf(page: Pick<PageSummary, "id" | "parentId" | "workspaceId
 export const moveBack = (pageId: string, place: ReturnType<typeof placeOf>) => () => api(`/pages/${pageId}/move`, { method: "POST", body: place });
 /** Undo for the trash: out of it again. */
 export const restore = (pageId: string) => () => api(`/pages/${pageId}/restore`, { method: "POST", body: {} });
+/** Asks before the trash takes subpages along, naming them; a page alone goes at once (it can be undone). */
+export async function confirmTrash(page: Pick<PageSummary, "id" | "title">, all: PageSummary[]): Promise<boolean> {
+  const inside: PageSummary[] = [];
+  const add = (id: string) => {
+    for (const p of all) if (p.parentId === id && p.id !== page.id && !inside.includes(p)) (inside.push(p), add(p.id));
+  };
+  add(page.id);
+  if (!inside.length) return true;
+  const names = inside.slice(0, 8).map((p) => `• ${pageTitle(p.title)}`);
+  if (inside.length > names.length) names.push("…");
+  return ask(`${t("page.trashSubpages", { title: pageTitle(page.title), count: inside.length })}\n\n${names.join("\n")}`);
+}
+
 /** Undo for a new page: to the trash (from where it can still come back). */
 export const trashAgain = (pageId: string) => () => api(`/pages/${pageId}`, { method: "DELETE" });
 

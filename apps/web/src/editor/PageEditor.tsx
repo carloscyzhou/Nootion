@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { EditorContent, useEditor, useEditorState, type Editor } from "@tiptap/react";
 import { BubbleMenu } from "@tiptap/react/menus";
 import Collaboration from "@tiptap/extension-collaboration";
@@ -10,7 +10,8 @@ import { PAGE_DB_PREFIX } from "../lib/offline";
 import { api, useOnline } from "../lib/api";
 import { githubBlockFor } from "./githubAddress";
 import { shareRepo } from "./githubShare";
-import { NodeSelection } from "@tiptap/pm/state";
+import type { JSONContent } from "@tiptap/core";
+import { NodeSelection, type Transaction } from "@tiptap/pm/state";
 import { useQueryClient } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "react-router-dom";
 import { Bold, Code, Filter, Italic, Link as LinkIcon, MessageSquarePlus, Radical, Strikethrough, Underline, X } from "lucide-react";
@@ -44,6 +45,8 @@ import { MoveToPage } from "./moveToPage";
 import { BlockFlash, EditTracking, findBlockById, findTaskByRank, flashBlock } from "./blockAttrs";
 import { useIsTouch } from "../lib/mobile";
 import { useShown } from "../lib/shown";
+import { pastedMarkdown } from "../lib/markdownPaste";
+import { inlineIfOne } from "./selectionPanel";
 import type { CommentThread } from "@nootion/shared";
 import { CommentHighlights, selectionAnchor, setCommentHighlights } from "../comments/highlights";
 import type { DraftAnchor } from "../comments/CommentsPanel";
@@ -85,7 +88,7 @@ interface Peer {
  * and the changes merge with everyone else's when the connection comes back.
  */
 /** `onEmpty` hears whether the page has no content yet (to offer templates). */
-export function PageEditor({
+export const PageEditor = memo(function PageEditor({
   page,
   canEdit,
   onEmpty,
@@ -125,7 +128,7 @@ export function PageEditor({
       plugins={plugins.data}
     />
   );
-}
+});
 
 function CollabEditor({
   page,
@@ -283,8 +286,16 @@ function CollabEditor({
               .run();
             return true;
           }
-          if (!files.length || !canEdit) return false;
-          void insertFiles(editorRef.current!, page.id, files);
+          if (!canEdit) return false;
+          if (files.length) {
+            void insertFiles(editorRef.current!, page.id, files);
+            return true;
+          }
+          // Markdown (an AI's answer copied from its chat) is drawn; Ctrl+Shift+V pastes it as plain text.
+          const plain = (view as unknown as { input?: { shiftKey?: boolean } }).input?.shiftKey === true;
+          const markdown = plain || $from.parent.type.spec.code ? null : pastedMarkdown(event.clipboardData);
+          if (!markdown) return false;
+          void pasteMarkdown(editorRef.current!, markdown);
           return true;
         },
         handleDrop: (view, event, _slice, moved) => {
@@ -418,6 +429,29 @@ function CollabEditor({
       <EditorContent editor={editor} className={waiting || pluginView ? "hidden" : "nt-fade"} />
     </div>
   );
+}
+
+/** Draws a pasted Markdown text where it was pasted (read by the server); as plain text when it can't be read. */
+async function pasteMarkdown(editor: Editor, markdown: string) {
+  let { from, to } = editor.state.selection;
+  const follow = ({ transaction: tr }: { transaction: Transaction }) => {
+    from = tr.mapping.map(from, -1);
+    to = Math.max(from, tr.mapping.map(to, 1));
+  };
+  editor.on("transaction", follow);
+  let blocks: JSONContent[] = [];
+  try {
+    blocks = (await api<{ content: JSONContent[] }>("/pages/markdown", { method: "POST", body: { markdown } })).content;
+  } catch {
+    // Offline…: the text itself, below.
+  } finally {
+    editor.off("transaction", follow);
+  }
+  if (editor.isDestroyed) return;
+  const content = inlineIfOne(blocks);
+  if (blocks.length && editor.chain().focus().insertContentAt({ from, to }, content).scrollIntoView().run()) return;
+  editor.commands.setTextSelection({ from, to });
+  editor.view.pasteText(markdown);
 }
 
 function startComment(editor: Editor, comments: EditorComments) {

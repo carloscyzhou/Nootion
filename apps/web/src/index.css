@@ -47,6 +47,9 @@ body {
    "backwards" leaves no transform once done, so fixed children stay fixed.
    With "reduce motion" asked by the system, nothing moves (see the end of this section). */
 :root {
+  /* The width a page's panel (PagePanels.tsx) and the right half (split.ts) take at the right of the page. */
+  --nt-page-panel: 0px;
+  --nt-split: 0px;
   --nt-dur-fast: 120ms;
   --nt-dur-base: 180ms;
   --nt-dur-slow: 240ms;

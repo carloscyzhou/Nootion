@@ -52,20 +52,27 @@ Agents that only know OAuth connect as Claude does above.
 | Tool | What it does |
 | --- | --- |
 | `search` | Searches titles, content, values of database rows and attached files (PDFs, scans); filters: space, kind, database, author, edited since. |
-| `list_spaces`, `list_pages` | The spaces it can reach, and the tree of pages and databases of one. |
+| `list_spaces`, `list_pages` | The spaces it can reach, and the tree of pages, folders and databases of one. |
 | `read_page` | A page as Markdown, with its place in the tree; for a database row, its cell values too. |
+| `list_comments`, `list_page_versions`, `list_trash` | The comments of a page, the versions kept of it, and what is in the trash of a space (with the subpages of each page). |
+| `read_file` | An attached file: a picture, or a text file. |
 | `list_databases`, `get_database` | Databases, and a database's columns, select options and views. |
 | `query_database` | Rows filtered and sorted, with their values by column name. |
 | `list_github_repositories` | The GitHub repositories your saved access tokens reach, private ones included. |
 | `read_github_repository`, `read_github_file` | A GitHub repository's files, and one file's text. |
 | `add_github_to_page` | Shows a GitHub repository, or one of its files, in a new page or at the end of an existing one. |
 | `update_github_file` | Commits a new version of a file to GitHub, with your own access token. |
-| `create_page` | A new page, with its content in Markdown. |
+| `create_page`, `create_folder` | A new page, with its content in Markdown; a new folder. |
+| `duplicate_page` | A copy of a page or a database. |
+| `attach_file` | Uploads a picture or a file (at most 20 MB): at the end of a page, or in a file column of a row. |
+| `add_comment` | Comments on a page, answers a thread, closes it. |
 | `capture_to_inbox` | Drops a quick note in your inbox, to file later. |
 | `append_to_page`, `replace_page_content` | Adds to a page, or rewrites it (the previous content stays in its history). |
-| `update_page`, `move_page`, `trash_page` | Renames, moves, or moves to the trash (from which you can restore it). |
+| `update_page`, `move_page`, `trash_page` | Renames, sets the width or favorites; moves (to a place among its siblings, or to another space); moves to the trash. A page with subpages is only trashed once the agent confirms them. |
+| `restore_page`, `restore_page_version` | Puts back a page from the trash, or an earlier version of its content. |
 | `create_database` | A new database with the columns asked for. |
 | `add_database_column` | A new column at the end of an existing database (text, number, date, select…). |
+| `update_database_column`, `add_database_view` | Renames or moves a column, adds options to it; adds a view. |
 | `add_database_row`, `update_database_row` | Adds a row (with its page content), or changes cells. |
 | `list_tasks`, `add_task`, `update_task` | The to-dos written in pages: lists them, adds one (to a page, or to your daily note) with a date, a repeat and a reminder, checks it, moves it or rewords it. |
 | `list_agenda` | What is planned from a day to another: dated rows of databases, dated to-dos and reminders. |

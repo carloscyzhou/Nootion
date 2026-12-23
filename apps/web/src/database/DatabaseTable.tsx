@@ -592,7 +592,7 @@ export function TableView({
             >
               {dropAt?.rowId === row.id && <div className={`pointer-events-none absolute inset-x-0 z-10 h-0.5 bg-blue-500 ${dropAt.before ? "-top-px" : "-bottom-px"}`} />}
               {actions && (
-                <div className="absolute right-full top-0 flex h-full items-start pr-0.5 pt-1.5 opacity-0 group-hover:opacity-100 has-[:focus-visible]:opacity-100" data-row-handle>
+                <div className="absolute right-full top-0 flex h-full items-start pr-0.5 pt-1.5 invisible group-hover:visible group-focus-within:visible" data-row-handle>
                   {editable && (
                     <button
                       type="button"
@@ -636,7 +636,7 @@ export function TableView({
                     type="checkbox"
                     aria-label={t("table.selectRow")}
                     tabIndex={-1}
-                    className={`h-3.5 w-3.5 accent-blue-600 ${selected.has(row.id) ? "" : "opacity-0 group-hover:opacity-60"}`}
+                    className={`h-3.5 w-3.5 accent-blue-600 ${selected.has(row.id) ? "" : "invisible group-hover:visible group-hover:opacity-60 group-focus-within:visible"}`}
                     checked={selected.has(row.id)}
                     onChange={() =>
                       setSelected((s) => {
@@ -711,7 +711,7 @@ export function TableView({
                       tabIndex={-1}
                       title={t("common.open")}
                       aria-label={t("table.openRow", { title: row.title || t("common.untitled") })}
-                      className="absolute right-1 top-1.5 z-[5] flex items-center gap-1 rounded border border-neutral-200 bg-white px-1.5 py-0.5 text-xs text-neutral-500 opacity-0 hover:bg-neutral-100 group-hover:opacity-100 dark:border-neutral-700 dark:bg-neutral-900"
+                      className="absolute right-1 top-1.5 z-[5] flex items-center gap-1 rounded border border-neutral-200 bg-white px-1.5 py-0.5 text-xs text-neutral-500 invisible hover:bg-neutral-100 group-hover:visible group-focus-within:visible dark:border-neutral-700 dark:bg-neutral-900"
                     >
                       <Maximize2 size={11} /> {t("common.open")}
                     </Link>
@@ -723,14 +723,16 @@ export function TableView({
                     />
                   )}
                   {editable && !node?.context && canFill(c.prop.type) && (!fill || (fill.from === row.id && fill.propId === c.prop.id)) && (
-                    // The handle that copies the cell to the ones it is pulled over, on the focused or hovered cell.
+                    // The handle that copies the cell to the ones it is pulled over, on the focused or hovered cell. Not
+                    // drawn elsewhere: hundreds of transparent ones made each repaint of the window slow (typing in a row
+                    // opened beside the table).
                     <div
                       onPointerDown={(e) => startFill(e, row.id, c.prop)}
                       title={t("table.fillHandle")}
                       aria-hidden
                       data-fill-handle
                       data-print-hide
-                      className={`absolute -bottom-px right-1 z-[6] h-2 w-2 cursor-ns-resize rounded-full border border-white bg-blue-500 shadow-sm transition-opacity dark:border-neutral-900 ${fill ? "opacity-100" : "opacity-0 group-hover/cell:opacity-100 group-focus-within/cell:opacity-100"}`}
+                      className={`absolute -bottom-px right-1 z-[6] h-2 w-2 cursor-ns-resize rounded-full border border-white bg-blue-500 shadow-sm dark:border-neutral-900 ${fill ? "" : "hidden group-hover/cell:block group-focus-within/cell:block"}`}
                     />
                   )}
                 </div>

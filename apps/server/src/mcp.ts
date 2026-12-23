@@ -4,14 +4,14 @@ import { z } from "zod";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { CallToolResult, ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
-import { OPTION_COLORS, SEARCH_KINDS, uniqueIdText, type AgendaItem, type CellValue, type DatabaseProperty, type RelatedRow, type TaskEntry, type TasksResponse, type WorkspaceSummary } from "@nootion/shared";
+import { OPTION_COLORS, SEARCH_KINDS, uniqueIdText, VIEW_TYPES, type AgendaItem, type CellValue, type DatabaseProperty, type RelatedRow, type TaskEntry, type TasksResponse, type WorkspaceSummary } from "@nootion/shared";
 import { findTokenUser, type TokenScope } from "./api-tokens.js";
 import { githubBlock } from "./github-address.js";
 
 const VERSION = "1.4.0";
 
 const INSTRUCTIONS = `Nootion is a self-hosted notes and databases app, like Notion. Content is organised in spaces; a space holds a tree of pages.
-A page can be a plain page, a database (a table whose rows are pages with cell values) or a database row.
+A page can be a plain page, a folder (create_folder: it only holds pages, without a text of its own), a database (a table whose rows are pages with cell values) or a database row.
 Find things with search or list_pages, read pages as Markdown with read_page, and query databases with query_database.
 Columns and select options are named by their names. Changes show at once to people who have the page open, and each version you write is kept in the page's history, marked with your name.
 To-dos written in pages: list_tasks, add_task, update_task. What is planned on some days (dated rows, to-dos, reminders): list_agenda.
@@ -39,6 +39,45 @@ function apiCaller(app: FastifyInstance, req: FastifyRequest): Call {
     const json = res.body ? JSON.parse(res.body) : {};
     if (res.statusCode >= 400) throw new ApiError(json.message ?? json.error ?? `HTTP ${res.statusCode}`);
     return json;
+  };
+}
+
+/** Files, which aren't JSON: sent and read as they are, as the token's user. */
+interface Files {
+  add: (pageId: string, name: string, mimeType: string, data: Buffer) => Promise<{ id: string; filename: string }>;
+  read: (id: string) => Promise<{ data: Buffer; mimeType: string }>;
+}
+
+function filesCaller(app: FastifyInstance, req: FastifyRequest): Files {
+  const authorization = req.headers.authorization!;
+  const failed = (res: { statusCode: number; body: string }) => {
+    let said = `HTTP ${res.statusCode}`;
+    try {
+      const answer = JSON.parse(res.body);
+      said = answer.message ?? answer.error ?? said;
+    } catch {
+      // Not an answer of the API.
+    }
+    return new ApiError(said);
+  };
+  return {
+    async add(pageId, name, mimeType, data) {
+      const boundary = `nootion-${randomUUID()}`;
+      const head = `--${boundary}\r\ncontent-disposition: form-data; name="file"; filename="${name.replace(/["\\\r\n]/g, "_")}"\r\ncontent-type: ${mimeType}\r\n\r\n`;
+      const res = await app.inject({
+        method: "POST",
+        url: `/api/pages/${encodeURIComponent(pageId)}/attachments`,
+        headers: { authorization, "content-type": `multipart/form-data; boundary=${boundary}` },
+        payload: Buffer.concat([Buffer.from(head), data, Buffer.from(`\r\n--${boundary}--\r\n`)]),
+      });
+      if (res.statusCode >= 400) throw failed(res);
+      return res.json().attachment;
+    },
+    async read(id) {
+      const res = await app.inject({ method: "GET", url: `/api/attachments/${encodeURIComponent(id)}`, headers: { authorization } });
+      if (res.statusCode >= 400) throw failed(res);
+      return { data: res.rawPayload, mimeType: String(res.headers["content-type"] ?? "").split(";")[0]! };
+    },
   };
 }
 
@@ -72,13 +111,20 @@ function readable(properties: DatabaseProperty[], values: Record<string, CellVal
         out[p.name] = (v as string[]).map((id) => ({ id, title: related[id]?.title ?? null }));
         break;
       case "file":
-        out[p.name] = (v as { name: string }[]).map((f) => f.name);
+        out[p.name] = (v as { id: string; name: string }[]).map((f) => ({ id: f.id, name: f.name }));
         break;
       default:
         out[p.name] = v;
     }
   }
   return out;
+}
+
+function propertyNamed(properties: DatabaseProperty[], name: string): DatabaseProperty {
+  const wanted = name.trim().toLowerCase();
+  const found = properties.find((p) => p.name.trim().toLowerCase() === wanted) ?? properties.find((p) => p.id === name);
+  if (!found) throw new ApiError(`There is no column "${name}": ${properties.map((p) => p.name).join(", ")}.`);
+  return found;
 }
 
 const columns = (properties: DatabaseProperty[]) =>
@@ -136,13 +182,13 @@ const filterSchema = z.object({
 const versions = new Map<boolean, string>();
 
 /** The tools a token gets: reading always, writing unless it is read-only. */
-function buildServer(call: Call, scope: TokenScope): { server: McpServer; toolsVersion: string } {
+function buildServer(call: Call, scope: TokenScope, files: Files): { server: McpServer; toolsVersion: string } {
   const defined: unknown[] = [];
   const server = new McpServer({ name: "nootion", version: VERSION }, { instructions: INSTRUCTIONS });
   defineTools(call, scope, (name, config, run) => {
     if (!versions.has(scope.readOnly)) defined.push([name, config.title, config.description, config.annotations, z.toJSONSchema(z.object(config.inputSchema))]);
     server.registerTool(name, config, run as never);
-  });
+  }, undefined, files);
   let toolsVersion = versions.get(scope.readOnly);
   if (!toolsVersion) {
     toolsVersion = createHash("sha256")
@@ -218,7 +264,7 @@ export function userTools(request: Call, timeZone?: string): UserTool[] {
   return tools;
 }
 
-function defineTools(call: Call, scope: TokenScope, define: (name: string, config: ToolConfig<z.ZodRawShape>, run: Run) => void, timeZone?: string) {
+function defineTools(call: Call, scope: TokenScope, define: (name: string, config: ToolConfig<z.ZodRawShape>, run: Run) => void, timeZone?: string, files?: Files) {
   const read: ToolAnnotations = { readOnlyHint: true, openWorldHint: false };
   const write: ToolAnnotations = { readOnlyHint: false, destructiveHint: false, openWorldHint: false };
   const tool = <A extends z.ZodRawShape>(name: string, config: ToolConfig<A>, run: (args: z.infer<z.ZodObject<A>>) => Promise<CallToolResult>) =>
@@ -274,16 +320,16 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     "list_pages",
     {
       title: "List pages",
-      description: "Every page and database of a space, as a tree (parentId null at the root). Database rows are not listed: use query_database.",
+      description: "Every page, folder and database of a space, as a tree (parentId null at the root). Database rows are not listed: use query_database.",
       inputSchema: { spaceId: id("space") },
       annotations: read,
     },
     async ({ spaceId }) => {
-      const { pages } = await call<{ pages: { id: string; parentId: string | null; kind: string; title: string; icon: string | null }[] }>(
+      const { pages } = await call<{ pages: { id: string; parentId: string | null; kind: string; folder?: boolean; title: string; icon: string | null }[] }>(
         "GET",
         `/workspaces/${encodeURIComponent(spaceId)}/pages`,
       );
-      return json(pages.map((p) => ({ id: p.id, parentId: p.parentId, kind: p.kind, title: p.title, ...(p.icon ? { icon: p.icon } : {}) })));
+      return json(pages.map((p) => ({ id: p.id, parentId: p.parentId, kind: p.folder ? "folder" : p.kind, title: p.title, ...(p.icon ? { icon: p.icon } : {}) })));
     },
   );
 
@@ -299,14 +345,14 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     async ({ pageId }) => {
       const pid = encodeURIComponent(pageId);
       const { page } = await call<{
-        page: { id: string; kind: string; title: string; parentId: string | null; breadcrumb: { title: string }[]; updatedAt: string };
+        page: { id: string; kind: string; folder?: boolean; title: string; parentId: string | null; breadcrumb: { title: string }[]; updatedAt: string };
       }>("GET", `/pages/${pid}`);
       if (page.kind === "database") return text(`"${page.title}" is a database: use get_database and query_database with id ${page.id}.`);
       const content = await call<{ markdown: string }>("GET", `/pages/${pid}/content`);
       const head: Record<string, unknown> = {
         id: page.id,
         title: page.title,
-        kind: page.kind,
+        kind: page.folder ? "folder" : page.kind,
         path: page.breadcrumb.map((b) => b.title).join(" / "),
         updatedAt: page.updatedAt,
       };
@@ -319,6 +365,55 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
       return text(`${JSON.stringify(head, null, 1)}\n\n${content.markdown}`);
     },
   );
+
+  tool(
+    "list_comments",
+    { title: "List comments", description: "The comment threads of a page or a row, with their answers.", inputSchema: { pageId: id("page") }, annotations: read },
+    async ({ pageId }) => json((await call<{ threads: unknown[] }>("GET", `/pages/${encodeURIComponent(pageId)}/comments`)).threads),
+  );
+
+  tool(
+    "list_page_versions",
+    {
+      title: "List a page's versions",
+      description: "The versions kept of a page's content, the latest first. With versionId, that version's content.",
+      inputSchema: { pageId: id("page"), versionId: z.string().optional() },
+      annotations: read,
+    },
+    async ({ pageId, versionId }) => {
+      const at = `/pages/${encodeURIComponent(pageId)}/history`;
+      return json(versionId ? await call("GET", `${at}/${encodeURIComponent(versionId)}`) : (await call<{ versions: unknown[] }>("GET", at)).versions);
+    },
+  );
+
+  tool(
+    "list_trash",
+    {
+      title: "List the trash",
+      description: "What is in the trash of a space and can be put back with restore_page, each with the subpages that went with it.",
+      inputSchema: { spaceId: id("space") },
+      annotations: read,
+    },
+    async ({ spaceId }) => json((await call<{ pages: unknown[] }>("GET", `/workspaces/${encodeURIComponent(spaceId)}/trash`)).pages),
+  );
+
+  if (files)
+    tool(
+      "read_file",
+      {
+        title: "Read a file",
+        description: "An attached file, by its id (a database's file cells give it; in a page's Markdown it is what follows /api/attachments/): pictures are shown, text files read.",
+        inputSchema: { fileId: id("file") },
+        annotations: read,
+      },
+      async ({ fileId }) => {
+        const { data, mimeType } = await files.read(fileId);
+        if (data.length > 5 * 1024 * 1024) throw new ApiError("This file is over 5 MB: too large to be read here.");
+        if (/^image\/(png|jpeg|gif|webp)$/.test(mimeType)) return { content: [{ type: "image", data: data.toString("base64"), mimeType }] };
+        if (mimeType.startsWith("text/") || /json|xml|csv/.test(mimeType)) return text(data.toString("utf8"));
+        throw new ApiError(`This file is ${mimeType || "of an unknown type"}: only pictures and text are read here.`);
+      },
+    );
 
   tool("list_databases", { title: "List databases", description: "The databases this connection can read.", inputSchema: {}, annotations: read }, async () =>
     json((await call<{ databases: unknown[] }>("GET", "/databases")).databases),
@@ -610,6 +705,127 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
   );
 
   tool(
+    "create_folder",
+    {
+      title: "Create a folder",
+      description: "Creates a folder in the sidebar, to file pages in: at the root of a space, or inside a page or another folder. Put pages in it with move_page, or create_page with its id as parentId.",
+      inputSchema: {
+        spaceId: id("space"),
+        parentId: z.string().nullable().optional().describe("The parent's id; none for the root of the space."),
+        title: z.string().max(500),
+        icon: z.string().max(16).optional().describe("An emoji."),
+      },
+      annotations: write,
+    },
+    async ({ spaceId, parentId, title, icon }) => {
+      const { page } = await call<{ page: { id: string } }>("POST", "/pages", { workspaceId: spaceId, parentId: parentId ?? null, title, folder: true, ...(icon ? { icon } : {}) });
+      return json({ id: page.id, created: true });
+    },
+  );
+
+  tool(
+    "duplicate_page",
+    { title: "Duplicate a page", description: "Makes a copy of a page or a database, next to it.", inputSchema: { pageId: id("page") }, annotations: write },
+    async ({ pageId }) => {
+      const { page } = await call<{ page: { id: string; title: string } }>("POST", `/pages/${encodeURIComponent(pageId)}/duplicate`, {});
+      return json({ id: page.id, title: page.title, created: true });
+    },
+  );
+
+  tool(
+    "restore_page",
+    {
+      title: "Restore from the trash",
+      description: "Puts back a page, a folder, a database or a row that is in the trash (see list_trash), with the subpages that went with it.",
+      inputSchema: { pageId: id("page") },
+      annotations: { ...write, idempotentHint: true },
+    },
+    async ({ pageId }) => {
+      await call("POST", `/pages/${encodeURIComponent(pageId)}/restore`, {});
+      return json({ ok: true });
+    },
+  );
+
+  tool(
+    "restore_page_version",
+    {
+      title: "Restore a version",
+      description: "Puts back an earlier version of a page's content (see list_page_versions). The content it has now is kept as a version first.",
+      inputSchema: { pageId: id("page"), versionId: id("version") },
+      annotations: { ...write, destructiveHint: true },
+    },
+    async ({ pageId, versionId }) => {
+      await call("POST", `/pages/${encodeURIComponent(pageId)}/history/${encodeURIComponent(versionId)}/restore`, {});
+      return json({ ok: true });
+    },
+  );
+
+  tool(
+    "add_comment",
+    {
+      title: "Comment",
+      description: "Comments on a page or a row, or answers a thread (threadId, see list_comments); with resolve, closes the thread. Give a pageId or a threadId.",
+      inputSchema: {
+        pageId: z.string().optional(),
+        threadId: z.string().optional(),
+        text: z.string().max(5000).optional().describe("What to say; may be left out when only resolving a thread."),
+        resolve: z.boolean().optional().describe("true closes the thread, false opens it again."),
+      },
+      annotations: write,
+    },
+    async ({ pageId, threadId, text: body, resolve }) => {
+      if (!!pageId === !!threadId) throw new ApiError("Give either pageId (a new comment) or threadId (an answer).");
+      if (!body?.trim() && !(threadId && resolve !== undefined)) throw new ApiError("Say something in text.");
+      let thread = threadId;
+      if (pageId) thread = (await call<{ thread: { id: string } }>("POST", `/pages/${encodeURIComponent(pageId)}/comments`, { body })).thread.id;
+      else if (body?.trim()) await call("POST", `/comments/threads/${encodeURIComponent(threadId!)}/replies`, { body });
+      if (resolve !== undefined) await call("POST", `/comments/threads/${encodeURIComponent(thread!)}/resolve`, { resolved: resolve });
+      return json({ threadId: thread, ok: true });
+    },
+  );
+
+  if (files)
+    tool(
+      "attach_file",
+      {
+        title: "Attach a file",
+        description:
+          "Uploads a picture or another file (base64): in a file column of a database row (give the row as pageId and the column's name; it goes after the files there), or at the end of a page. At most 20 MB.",
+        inputSchema: {
+          pageId: id("page or row"),
+          column: z.string().optional().describe("For a row: the name of its file column."),
+          filename: z.string().min(1).max(255),
+          mimeType: z.string().max(100).describe('Such as "image/png".'),
+          data: z.string().min(1).describe("The file's bytes, in base64."),
+        },
+        annotations: write,
+      },
+      async ({ pageId, column: name, filename, mimeType, data }) => {
+        const bytes = Buffer.from(data.replace(/^data:[^,]*,/, ""), "base64");
+        if (!bytes.length) throw new ApiError("The data isn't base64.");
+        if (!/^[\w.+-]+\/[\w.+-]+$/.test(mimeType)) throw new ApiError("Not a MIME type.");
+        if (!name) {
+          const file = await files.add(pageId, filename, mimeType, bytes);
+          const url = `/api/attachments/${file.id}`;
+          const block = mimeType.startsWith("image/")
+            ? { type: "image", attrs: { src: url, alt: file.filename } }
+            : { type: "fileAttachment", attrs: { url, name: file.filename, size: bytes.length, mimeType } };
+          await call("POST", `/pages/${encodeURIComponent(pageId)}/content`, { content: { type: "doc", content: [block] } });
+          return json({ id: file.id, name: file.filename });
+        }
+        const { page } = await call<{ page: { kind: string; parentId: string } }>("GET", `/pages/${encodeURIComponent(pageId)}`);
+        if (page.kind !== "row") throw new ApiError("This page isn't a database row: leave out column.");
+        const at = `/databases/${encodeURIComponent(page.parentId)}/rows/${encodeURIComponent(pageId)}`;
+        const { row, properties } = await call<{ row: { values: Record<string, CellValue> }; properties: DatabaseProperty[] }>("GET", at);
+        const prop = propertyNamed(properties, name);
+        if (prop.type !== "file") throw new ApiError(`"${prop.name}" isn't a file column.`);
+        const file = await files.add(pageId, filename, mimeType, bytes);
+        await call("PATCH", at, { values: { [prop.id]: [...((row.values[prop.id] as { id: string; name: string }[] | null) ?? []), { id: file.id, name: file.filename }] } });
+        return json({ id: file.id, name: file.filename, column: prop.name });
+      },
+    );
+
+  tool(
     "capture_to_inbox",
     {
       title: "Add to the inbox",
@@ -631,12 +847,20 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     "update_page",
     {
       title: "Rename a page",
-      description: "Changes a page's title or icon.",
-      inputSchema: { pageId: id("page"), title: z.string().max(500).optional(), icon: z.string().max(16).nullable().optional() },
+      description: "Changes the title or the icon of a page, a folder, a database or a row, or the width of its text.",
+      inputSchema: {
+        pageId: id("page"),
+        title: z.string().max(500).optional(),
+        icon: z.string().max(16).nullable().optional(),
+        fullWidth: z.boolean().optional().describe("The text takes the whole width."),
+        favorite: z.boolean().optional().describe("In the person's favorites, or out of them."),
+      },
       annotations: { ...write, idempotentHint: true },
     },
-    async ({ pageId, title, icon }) => {
-      await call("PATCH", `/pages/${encodeURIComponent(pageId)}`, { ...(title !== undefined ? { title } : {}), ...(icon !== undefined ? { icon } : {}) });
+    async ({ pageId, title, icon, fullWidth, favorite }) => {
+      const change = { ...(title !== undefined ? { title } : {}), ...(icon !== undefined ? { icon } : {}), ...(fullWidth !== undefined ? { fullWidth } : {}) };
+      if (Object.keys(change).length) await call("PATCH", `/pages/${encodeURIComponent(pageId)}`, change);
+      if (favorite !== undefined) await call(favorite ? "PUT" : "DELETE", `/favorites/${encodeURIComponent(pageId)}`);
       return json({ ok: true });
     },
   );
@@ -673,12 +897,17 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     "move_page",
     {
       title: "Move a page",
-      description: "Moves a page under another page of the same space, or to its root.",
-      inputSchema: { pageId: id("page"), parentId: z.string().nullable().describe("The new parent's id, or null for the root.") },
+      description: "Moves a page, a folder or a database, with its subpages: into another page or folder, to the root of its space, to another place among its siblings, or to another space.",
+      inputSchema: {
+        pageId: id("page"),
+        parentId: z.string().nullable().describe("The new parent's id, or null for the root."),
+        index: z.number().int().min(0).optional().describe("Its place among the new siblings, from 0; last when left out."),
+        spaceId: z.string().optional().describe("Another space to move it to: who can see it changes."),
+      },
       annotations: { ...write, idempotentHint: true },
     },
-    async ({ pageId, parentId }) => {
-      await call("POST", `/pages/${encodeURIComponent(pageId)}/move`, { parentId });
+    async ({ pageId, parentId, index, spaceId }) => {
+      await call("POST", `/pages/${encodeURIComponent(pageId)}/move`, { parentId, ...(index !== undefined ? { index } : {}), ...(spaceId ? { workspaceId: spaceId } : {}) });
       return json({ ok: true });
     },
   );
@@ -687,13 +916,23 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     "trash_page",
     {
       title: "Move to the trash",
-      description: "Moves a page, a database or a database row to the trash, with its subpages. People can restore it from the trash.",
-      inputSchema: { pageId: id("page") },
+      description: "Moves a page, a folder, a database or a database row to the trash; restore_page puts it back. Its subpages go with it: when there are some, they are listed and nothing is done until withSubpages is true.",
+      inputSchema: { pageId: id("page"), withSubpages: z.boolean().optional().describe("true to trash its subpages too, once you know which they are.") },
       annotations: { ...write, destructiveHint: true, idempotentHint: true },
     },
-    async ({ pageId }) => {
+    async ({ pageId, withSubpages }) => {
+      const { page } = await call<{ page: { workspaceId: string } }>("GET", `/pages/${encodeURIComponent(pageId)}`);
+      const { pages: all } = await call<{ pages: { id: string; parentId: string | null; title: string }[] }>("GET", `/workspaces/${encodeURIComponent(page.workspaceId)}/pages`).catch(() => ({ pages: [] }));
+      const gone = new Set([pageId]);
+      for (let size = 0; size !== gone.size; ) {
+        size = gone.size;
+        for (const p of all) if (p.parentId && gone.has(p.parentId)) gone.add(p.id);
+      }
+      const subpages = all.filter((p) => p.id !== pageId && gone.has(p.id)).map((p) => ({ id: p.id, title: p.title }));
+      if (subpages.length && !withSubpages)
+        throw new ApiError(`Nothing was done: ${subpages.length} subpage(s) would go to the trash too: ${JSON.stringify(subpages.slice(0, 50))}. Move those to keep with move_page, or call again with withSubpages: true.`);
       await call("DELETE", `/pages/${encodeURIComponent(pageId)}`);
-      return json({ ok: true });
+      return json({ ok: true, ...(subpages.length ? { subpages } : {}) });
     },
   );
 
@@ -819,6 +1058,58 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     },
   );
 
+  /** A column by its name (or its id). */
+  const columnOf = async (databaseId: string, name: string) => {
+    const { database } = await call<DatabaseAnswer>("GET", `/databases/${encodeURIComponent(databaseId)}`);
+    return propertyNamed(database.properties, name);
+  };
+
+  tool(
+    "update_database_column",
+    {
+      title: "Change a column",
+      description: "Renames a column, changes its place, or adds options to a select, multi-select or status.",
+      inputSchema: {
+        databaseId: id("database"),
+        column: z.string().describe("The column's name."),
+        name: z.string().min(1).max(100).optional().describe("Its new name."),
+        position: z.number().int().min(0).optional(),
+        addOptions: z.array(z.string().min(1).max(100)).max(100).optional().describe("Names of options to add to those it has."),
+      },
+      annotations: write,
+    },
+    async ({ databaseId, column: which, name, position, addOptions }) => {
+      const prop = await columnOf(databaseId, which);
+      const at = `/databases/${encodeURIComponent(databaseId)}/properties/${prop.id}`;
+      if (name !== undefined || position !== undefined) await call("PATCH", at, { name, position });
+      if (addOptions?.length) {
+        const now = await columnOf(databaseId, prop.id);
+        const have = now.config.options ?? [];
+        const added = addOptions
+          .filter((o) => !have.some((x) => x.name.toLowerCase() === o.toLowerCase()))
+          .map((o, i) => ({ id: randomUUID().slice(0, 8), name: o, color: OPTION_COLORS[(have.length + i + 1) % OPTION_COLORS.length], ...(now.type === "status" ? { group: "todo" as const } : {}) }));
+        if (!["select", "multi_select", "status"].includes(now.type)) throw new ApiError(`"${now.name}" has no options.`);
+        await call("PATCH", at, { config: { ...now.config, options: [...have, ...added] } });
+      }
+      const { database } = await call<DatabaseAnswer>("GET", `/databases/${encodeURIComponent(databaseId)}`);
+      return json({ id: database.id, columns: columns(database.properties) });
+    },
+  );
+
+  tool(
+    "add_database_view",
+    {
+      title: "Add a view",
+      description: "Adds a view to a database: a table, a board, a calendar… It starts with the default settings.",
+      inputSchema: { databaseId: id("database"), name: z.string().min(1).max(100), type: z.enum(VIEW_TYPES) },
+      annotations: write,
+    },
+    async ({ databaseId, name, type }) => {
+      const { view } = await call<{ view: { id: string } }>("POST", `/databases/${encodeURIComponent(databaseId)}/views`, { name, type });
+      return json({ id: view.id, created: true });
+    },
+  );
+
   tool(
     "add_database_row",
     {
@@ -881,7 +1172,8 @@ export const mcpRoutes: FastifyPluginAsync = async (app) => {
       .send(),
   );
 
-  app.post("/mcp", async (req, reply) => {
+  // Room for a file of 20 MB in base64 (attach_file).
+  app.post("/mcp", { bodyLimit: 28 * 1024 * 1024 }, async (req, reply) => {
     reply.headers(cors);
     const bearer = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization ?? "")?.[1];
     const found = bearer ? findTokenUser(app.db, bearer) : null;
@@ -892,7 +1184,7 @@ export const mcpRoutes: FastifyPluginAsync = async (app) => {
         .header("www-authenticate", `Bearer resource_metadata="${metadata}"${bearer ? ', error="invalid_token"' : ""}`)
         .send(rpcError(-32001, "Unauthorized"));
     }
-    const { server, toolsVersion } = buildServer(apiCaller(app, req), found.scope);
+    const { server, toolsVersion } = buildServer(apiCaller(app, req), found.scope, filesCaller(app, req));
     const messages = (Array.isArray(req.body) ? req.body : [req.body]) as ({ method?: unknown } | null | undefined)[];
     const asks = (method: string) => messages.some((m) => m?.method === method);
     const session = req.headers["mcp-session-id"];
