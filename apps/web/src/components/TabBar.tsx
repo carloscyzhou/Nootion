@@ -32,7 +32,7 @@ import { DRAG_TYPE, FAVORITE_TYPE } from "./PageTree";
 const TAB_TYPE = "application/x-nootion-tab";
 
 /** The places of the app a tab can show (not the setup assistant, public links or the API). */
-const TAB_PATH = /^\/(page\/[^/]+|workspace\/[^/]+|trash|pages|graph|reminders|tasks|capture|account|sync|admin)?\/?$/;
+const TAB_PATH = /^\/(page\/[^/]+|workspace\/[^/]+|trash|pages|graph|reminders|tasks|capture|account|sync|admin(\/(?!setup(\/|$))[^/]+)?)?\/?$/;
 export const isTabPath = (pathname: string) => TAB_PATH.test(pathname);
 
 const here = () => location.pathname + location.search;
@@ -167,7 +167,9 @@ function usePlace(path: string, pages: Map<string, PageSummary>): { title: strin
     "/sync": [t("sync.title"), <RefreshCw size={14} key="i" />],
     "/admin": [t("admin.title"), <Settings size={14} key="i" />],
   };
-  const [title, glyph] = places[pathname.replace(/(.)\/$/, "$1")] ?? [pathname, null];
+  // Each section of the administration has a page of its own (/admin/sso).
+  const place = pathname.replace(/(.)\/$/, "$1").replace(/^\/admin\/.*/, "/admin");
+  const [title, glyph] = places[place] ?? [pathname, null];
   return { title, icon: icon(glyph) };
 }
 

@@ -32,8 +32,10 @@ import {
   RefreshCw,
   FileUp,
   FolderPlus,
+  ArrowLeftRight,
 } from "lucide-react";
 import { createPortal } from "react-dom";
+import { switchServerAction } from "../lib/nativeApp";
 import { FileImportDialog } from "./FileImport";
 import {
   disablePush,
@@ -143,6 +145,8 @@ export function AppShell({ children }: { children: ReactNode }) {
     navigate("/login", { replace: true });
   }
 
+  // In the Android app, which has no menu bar to go back to its server picker.
+  const switchServer = switchServerAction();
   const syncLinks = useDesktopSync().data;
   const syncError = syncLinks?.find((l) => l.lastError)?.lastError;
   useAppActions({ capture: () => setCapturing(true), dailyNote: () => void openDailyNote(), newSpace: () => setCreatingWorkspace(true), hasSync: !!syncLinks });
@@ -305,6 +309,15 @@ export function AppShell({ children }: { children: ReactNode }) {
               </span>
             )}
           </NavLink>
+        )}
+        {switchServer && (
+          <button
+            onClick={switchServer}
+            className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-neutral-200/50 dark:hover:bg-neutral-800/60"
+            data-switch-server
+          >
+            <ArrowLeftRight size={16} /> {t("auth.switchServer")}
+          </button>
         )}
         <button
           onClick={logout}

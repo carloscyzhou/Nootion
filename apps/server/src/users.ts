@@ -36,10 +36,19 @@ export function toPublicUser(u: UserRow): PublicUser {
   };
 }
 
-/** Creates a user together with their private personal workspace (a guest has none: see guests.ts). */
-export async function createUser(db: Db, input: { name: string; email: string; password: string; role: UserRole; locale: Locale }): Promise<UserRow> {
+/**
+ * Creates a user together with their private personal workspace (a guest has none: see guests.ts). `check` runs in
+ * the same transaction, just before the account is written: throwing there creates nothing (the first account of the
+ * server, made only while there is none, even when two requests come at once).
+ */
+export async function createUser(
+  db: Db,
+  input: { name: string; email: string; password: string; role: UserRole; locale: Locale },
+  check?: (tx: DbLike) => void,
+): Promise<UserRow> {
   const passwordHash = await hashPassword(input.password);
   return db.transaction((tx) => {
+    check?.(tx);
     const user = tx
       .insert(users)
       .values({ id: randomUUID(), name: input.name, email: input.email, passwordHash, role: input.role, locale: input.locale })
