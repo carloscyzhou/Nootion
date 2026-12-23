@@ -1,41 +1,42 @@
 import { useEffect } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { keepLive } from "./liveStream";
 import { keys } from "./queries";
 
-type LiveEvent = { type: "pages"; workspaceId: string } | { type: "access" } | { type: "page"; pageId: string };
+type LiveEvent = { type: "pages"; workspaceId: string } | { type: "access" } | { type: "page"; pageId: string | null };
 
 /**
- * Listens to the server for changes made by others (a page added to a shared space, a new share…) and refetches
- * what they change, so the sidebar is up to date without reloading.
+ * Listens to the server for changes made elsewhere (a page added by someone or by an agent, a new title, a new
+ * share…) and refetches what they change, so the sidebar and the page open are up to date without reloading.
  */
 export function useLiveEvents(signedIn: boolean) {
   const qc = useQueryClient();
   useEffect(() => {
     if (!signedIn || typeof EventSource === "undefined") return;
-    const source = new EventSource("/api/events");
+    const refresh = (...queryKeys: (readonly unknown[])[]) => Promise.all(queryKeys.map((queryKey) => qc.invalidateQueries({ queryKey })));
     const refreshTree = (workspaceId?: string) =>
-      Promise.all([
-        qc.invalidateQueries({ queryKey: workspaceId ? keys.pages(workspaceId) : ["pages"] }),
-        qc.invalidateQueries({ queryKey: keys.shared }),
-        qc.invalidateQueries({ queryKey: keys.favorites }),
-        qc.invalidateQueries({ queryKey: ["trash"] }),
-        qc.invalidateQueries({ queryKey: ["library"] }),
-        qc.invalidateQueries({ queryKey: ["graph"] }),
-      ]);
-    let opened = false;
-    source.onopen = () => {
-      // After a lost connection, catch up on what was missed meanwhile.
-      if (opened) void Promise.all([refreshTree(), qc.invalidateQueries({ queryKey: keys.workspaces })]);
-      opened = true;
-    };
-    source.onmessage = (e) => {
-      const event = JSON.parse(e.data) as LiveEvent;
-      if (event.type === "pages") void refreshTree(event.workspaceId);
-      // Locked or unlocked elsewhere: the page (or database) shows read-only, or editable again, at once.
-      else if (event.type === "page")
-        void Promise.all([qc.invalidateQueries({ queryKey: keys.page(event.pageId) }), qc.invalidateQueries({ queryKey: ["database", event.pageId] })]);
-      else void Promise.all([qc.invalidateQueries({ queryKey: keys.workspaces }), refreshTree()]);
-    };
-    return () => source.close();
+      refresh(workspaceId ? keys.pages(workspaceId) : ["pages"], keys.shared, keys.favorites, ["trash"], ["library"], ["graph"]);
+    return keepLive("/api/events", {
+      onEvent(data) {
+        const event = JSON.parse(data) as LiveEvent;
+        if (event.type === "pages") void refreshTree(event.workspaceId);
+        // Its title, icon, cover, cells or lock changed: seen at once where it is open. Null: many pages at a time.
+        else if (event.type === "page")
+          void (event.pageId
+            ? refresh(keys.page(event.pageId), ["database", event.pageId], ["database-row", event.pageId])
+            : refresh(["page"], ["database"], ["database-row"]));
+        else void Promise.all([refresh(keys.workspaces), refreshTree()]);
+      },
+      onCatchUp: () =>
+        void Promise.all([
+          refreshTree(),
+          refresh(keys.workspaces, ["page"], ["database"], ["database-row"], ["databases"], ["home"], ["recent"], ["backlinks"], ["journal"]),
+        ]),
+      reachable: () =>
+        fetch("/api/health", { cache: "no-store" }).then(
+          (r) => r.ok,
+          () => false,
+        ),
+    });
   }, [signedIn, qc]);
 }

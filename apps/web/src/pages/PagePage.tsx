@@ -153,8 +153,10 @@ function PageView({ page }: { page: PageDetail }) {
   // An empty page can start from a template.
   const offerTemplates = canEdit && page.kind === "page" && !page.template && !page.home;
 
-  // The title can change elsewhere too (a template applied to the page).
-  useEffect(() => setTitle(page.title), [page.title]);
+  // The title can change elsewhere too (someone else, an agent, a template): shown, unless one is being typed here.
+  useEffect(() => {
+    if (saveTimer.current === undefined) setTitle(page.title);
+  }, [page.title]);
 
   useEffect(() => {
     if (canEdit && !page.title) titleRef.current?.focus();
@@ -202,7 +204,14 @@ function PageView({ page }: { page: PageDetail }) {
   function onTitleChange(value: string) {
     setTitle(value);
     window.clearTimeout(saveTimer.current);
-    saveTimer.current = window.setTimeout(() => save({ title: value }), 400);
+    const timer = window.setTimeout(
+      () =>
+        void save({ title: value }).finally(() => {
+          if (saveTimer.current === timer) saveTimer.current = undefined;
+        }),
+      400,
+    );
+    saveTimer.current = timer;
   }
 
   async function trash() {

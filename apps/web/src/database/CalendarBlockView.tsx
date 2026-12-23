@@ -44,7 +44,7 @@ export function useSourceDatabases(sources: CalendarSource[], token: string | nu
       queryFn: async () =>
         (await api<{ database: DatabaseData }>(token ? `/public/${token}/databases/${s.databaseId}` : `/databases/${s.databaseId}`)).database,
       retry: false,
-      refetchInterval: () => (document.visibilityState === "visible" && !token ? 5000 : false),
+      refetchInterval: token ? (false as const) : 5000,
     })),
   });
   const loaded: Loaded[] = sources.flatMap((source, i) => (queries[i]?.data ? [{ source, data: queries[i].data }] : []));

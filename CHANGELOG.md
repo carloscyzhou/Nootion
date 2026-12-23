@@ -7,6 +7,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Fixed
 
+- Pages added or changed elsewhere (another device, an agent) could stay unseen until the app was closed and opened
+  again: once the server had restarted behind a proxy, the app no longer listened to it. It now connects again, notices a
+  connection lost during sleep or a change of network, and asks for what it missed. The title, icon, cover and cells of
+  the page open are updated too, never over a title being typed.
+- Databases no longer stop refreshing after the window was hidden.
 - GitHub: a document's links to other files of its repository, and to its own sections, are followed in the page instead
   of leaving for GitHub; links written in HTML, with a title, or to files with spaces in their name work too.
 - GitHub: an image inside a table of a README led to an address that does not exist: it opens the image's file.

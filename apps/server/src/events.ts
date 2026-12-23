@@ -3,14 +3,18 @@ import type { ServerResponse } from "node:http";
 import type { Db } from "./db/index.js";
 import { requireUser } from "./http.js";
 
+/** Changed together, more pages than this make one message. */
+const MANY_PAGES = 20;
+
 /**
  * What the open tabs are told, so that they refetch it:
  * - "pages": the page tree of a space changed (a page added, renamed, moved, trashed…);
  * - "access": the spaces or the pages shared with you changed;
- * - "page": a page was locked or unlocked, so that open tabs show it read-only (or editable) at once.
+ * - "page": a page (or a row) was locked or unlocked, or its title, icon, cover or cells changed, so that open tabs
+ *   show it at once; without its id when many changed together.
  * Only the fact that something changed is sent, never what: the tab asks for it with its usual access checks.
  */
-export type LiveEvent = { type: "pages"; workspaceId: string } | { type: "access" } | { type: "page"; pageId: string };
+export type LiveEvent = { type: "pages"; workspaceId: string } | { type: "access" } | { type: "page"; pageId: string | null };
 
 /**
  * Tells the people concerned when the page tree changes. The changes are caught by triggers of the database itself,
@@ -29,7 +33,7 @@ export function createLiveEvents(db: Db) {
     timer = null;
     const spaces = [...changedSpaces];
     const renamed = [...renamedSpaces];
-    const lockedPages = [...changedPages];
+    const pages = [...changedPages];
     changedSpaces.clear();
     renamedSpaces.clear();
     changedPages.clear();
@@ -47,7 +51,16 @@ export function createLiveEvents(db: Db) {
     }
     for (const userId of users) send(userId, { type: "access" });
     const spaceOf = sqlite.prepare("SELECT workspace_id AS workspaceId FROM pages WHERE id = ?");
-    for (const pageId of lockedPages) {
+    if (pages.length > MANY_PAGES) {
+      // One by one, an import or an automation would have every tab ask for each page.
+      const spacesOf = sqlite.prepare("SELECT DISTINCT workspace_id AS workspaceId FROM pages WHERE id IN (SELECT value FROM json_each(?))");
+      const told = new Set<string>();
+      for (const { workspaceId } of spacesOf.all(JSON.stringify(pages)) as { workspaceId: string }[])
+        for (const { userId } of audience.all(workspaceId, workspaceId) as { userId: string }[]) told.add(userId);
+      for (const userId of told) send(userId, { type: "page", pageId: null });
+      return;
+    }
+    for (const pageId of pages) {
       const row = spaceOf.get(pageId) as { workspaceId: string } | undefined;
       if (!row) continue;
       for (const { userId } of audience.all(row.workspaceId, row.workspaceId) as { userId: string }[]) send(userId, { type: "page", pageId });
@@ -74,6 +87,10 @@ export function createLiveEvents(db: Db) {
     CREATE TEMP TRIGGER IF NOT EXISTS live_page_delete AFTER DELETE ON main.pages WHEN OLD.kind NOT IN ('row', 'block')
       BEGIN SELECT nootion_changed('space', OLD.workspace_id); END;
     CREATE TEMP TRIGGER IF NOT EXISTS live_page_lock AFTER UPDATE OF locked ON main.pages WHEN OLD.locked IS NOT NEW.locked
+      BEGIN SELECT nootion_changed('page', NEW.id); END;
+    CREATE TEMP TRIGGER IF NOT EXISTS live_page_shown AFTER UPDATE OF title, icon, cover, cover_position, props ON main.pages
+      WHEN NEW.kind != 'block' AND (OLD.title IS NOT NEW.title OR OLD.icon IS NOT NEW.icon OR OLD.cover IS NOT NEW.cover
+        OR OLD.cover_position IS NOT NEW.cover_position OR OLD.props IS NOT NEW.props)
       BEGIN SELECT nootion_changed('page', NEW.id); END;
     CREATE TEMP TRIGGER IF NOT EXISTS live_space_rename AFTER UPDATE OF name ON main.workspaces
       BEGIN SELECT nootion_changed('renamed', NEW.id); END;
@@ -128,6 +145,8 @@ export function createLiveEvents(db: Db) {
 
 export type LiveEvents = ReturnType<typeof createLiveEvents>;
 
+const PING = "event: ping\ndata: {}\n\n";
+
 /** GET /api/events: a stream of server-sent events for the signed-in person. */
 export const liveEventRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
   app.get("/events", (req, reply) => {
@@ -141,10 +160,10 @@ export const liveEventRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
       // Tells nginx not to hold the stream back.
       "x-accel-buffering": "no",
     });
-    res.write("retry: 5000\n\n");
+    res.write(`retry: 5000\n${PING}`);
     const disconnect = app.liveEvents.connect(user.id, res);
-    // Keeps proxies from closing a quiet connection.
-    const ping = setInterval(() => res.write(": ping\n\n"), 25_000);
+    // Keeps proxies from closing a quiet connection, and tells the tab it isn't dead (liveStream.ts).
+    const ping = setInterval(() => res.write(PING), 25_000);
     req.raw.on("close", () => {
       clearInterval(ping);
       disconnect();

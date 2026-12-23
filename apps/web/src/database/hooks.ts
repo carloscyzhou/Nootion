@@ -41,8 +41,9 @@ export function useDatabase(id: string, owner?: ViewOwner | null) {
     // Cells changed offline show their new value until the server has them.
     select: pending ? withQueuedChanges : undefined,
     enabled: !!id,
-    // Picks up changes made by other people.
-    refetchInterval: () => (document.visibilityState === "visible" ? 5000 : false),
+    // Picks up changes made by other people. It waits by itself while the window is hidden: turned off then by hand, it
+    // would never start again.
+    refetchInterval: 5000,
   });
 }
 

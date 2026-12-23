@@ -41,7 +41,10 @@ describe("live events", () => {
     await boris.patch(`/api/pages/${page}`, { title: "Vacances 2027" });
     await boris.delete(`/api/pages/${page}`);
     app.liveEvents.flush();
-    expect(aliceTab).toHaveLength(2);
+    expect(aliceTab.slice(1)).toEqual([
+      { type: "pages", workspaceId: space },
+      { type: "page", pageId: page },
+    ]);
   });
 
   it("doesn't speak of database rows, and tells people of new access", async () => {
@@ -55,6 +58,33 @@ describe("live events", () => {
     expect((await boris.post(`/api/databases/${db}/rows`, {})).statusCode).toBe(200);
     app.liveEvents.flush();
     expect(eveTab).toEqual([]);
+  });
+
+  it("tells of the title, icon and cells of a page or a row, in one message when many change", async () => {
+    const got = tab(await alice.id());
+    const pageOnly = () => got.filter((e) => (e as { type: string }).type === "page");
+    const page = await boris.createPage(space, "Plan");
+    const db = (await boris.post("/api/databases", { workspaceId: space, parentId: null, title: "Tâches" })).json().database.id;
+    const row = (await boris.post(`/api/databases/${db}/rows`, {})).json().row.id;
+    app.liveEvents.flush();
+    got.length = 0;
+    await boris.patch(`/api/pages/${page}`, { title: "Plan 2" });
+    app.liveEvents.flush();
+    expect(got).toContainEqual({ type: "page", pageId: page });
+    await boris.patch(`/api/pages/${row}`, { title: "Ligne" });
+    app.liveEvents.flush();
+    expect(got).toContainEqual({ type: "page", pageId: row });
+    // The same title again changes nothing.
+    got.length = 0;
+    await boris.patch(`/api/pages/${page}`, { title: "Plan 2" });
+    app.liveEvents.flush();
+    expect(pageOnly()).toEqual([]);
+    for (let i = 0; i < 25; i++) await boris.createPage(space, `P${i}`);
+    app.liveEvents.flush();
+    got.length = 0;
+    app.db.$client.exec("UPDATE pages SET icon = '⭐' WHERE title LIKE 'P%'");
+    app.liveEvents.flush();
+    expect(pageOnly()).toEqual([{ type: "page", pageId: null }]);
   });
 
   it("streams the events to the signed-in person", async () => {
