@@ -1,9 +1,11 @@
 import { memo, useLayoutEffect, useRef, type ComponentType } from "react";
 import { parsePath, useLocation, type Location } from "react-router-dom";
-import { keepPanes, useTabs } from "../lib/tabs";
+import { getTabs, keepPanes, useTabs } from "../lib/tabs";
+import { goToPlace, handedPlace, offerPlaces, placeOf, type Place } from "../lib/handoff";
 import { ShownContext } from "../lib/shown";
 import { isTabPath } from "./TabBar";
 
+const shownPane = (main: Element) => [...main.querySelectorAll("[data-tab-pane]")].find((el) => (el as HTMLElement).style.display !== "none");
 const pathOf = (l: { pathname: string; search: string }) => l.pathname + l.search;
 
 /**
@@ -31,19 +33,44 @@ export function TabPanes({ routes }: { routes: ComponentType<{ location: Locatio
 
   // The pages scroll in the same element: each tab finds its own height again.
   const start = useRef<HTMLSpanElement>(null);
-  const tops = useRef(new Map<string | null, number>());
+  const tops = useRef(new Map<string | null, Place>());
   const scrolling = useRef(shown);
   useLayoutEffect(() => {
     const main = start.current?.closest("main");
     if (!main) return;
-    const onScroll = () => tops.current.set(scrolling.current, main.scrollTop);
+    let timer = 0;
+    // The passage at the top, for the other half: once the scrolling rests.
+    const rest = () => tops.current.set(scrolling.current, placeOf(main, shownPane(main)));
+    const onScroll = () => {
+      tops.current.set(scrolling.current, { top: main.scrollTop });
+      clearTimeout(timer);
+      timer = window.setTimeout(rest, 150);
+    };
     main.addEventListener("scroll", onScroll, { passive: true });
-    return () => main.removeEventListener("scroll", onScroll);
+    offerPlaces((path) => {
+      const s = getTabs();
+      const its = s.tabs.find((x) => x.id === s.active && x.path === path) ?? s.tabs.find((x) => x.path === path);
+      if (!its) return null;
+      return its.id === scrolling.current ? placeOf(main, shownPane(main)) : (tops.current.get(its.id) ?? null);
+    });
+    return () => {
+      clearTimeout(timer);
+      main.removeEventListener("scroll", onScroll);
+      offerPlaces(null);
+    };
   }, []);
+  // A page come from the other half, shown for the first time: at the passage it was left on.
+  const path = tab?.path;
+  useLayoutEffect(() => {
+    const main = start.current?.closest("main");
+    const place = path && handedPlace(path);
+    if (main && place && !tops.current.has(shown)) return goToPlace(main, () => shownPane(main), place);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shown]);
   useLayoutEffect(() => {
     if (scrolling.current === shown) return;
     scrolling.current = shown;
-    start.current?.closest("main")?.scrollTo({ top: tops.current.get(shown) ?? 0, behavior: "instant" });
+    start.current?.closest("main")?.scrollTo({ top: tops.current.get(shown)?.top ?? 0, behavior: "instant" });
   }, [shown]);
 
   return (

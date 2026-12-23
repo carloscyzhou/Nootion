@@ -31,7 +31,7 @@ it("opens the sidebar's links in the half used last, and only listens to its own
   const opened: string[] = [];
   const took: string[] = [];
   const closed = vi.fn();
-  split.listenToSplit({ open: (path) => opened.push(path), took: (id) => took.push(id), closed });
+  split.listenToSplit({ open: (path) => opened.push(path), took: (id) => took.push(id), opening: () => {}, closing: () => {}, closed });
 
   expect(split.openInUsed("/page/a")).toBe(false);
   split.openOther("/page/a");

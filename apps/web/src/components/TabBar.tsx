@@ -29,6 +29,7 @@ import { PageGlyph } from "../lib/icons";
 import { Popover } from "../database/Popover";
 import { toElement, type MenuAnchor } from "./PageMenu";
 import { DRAG_TYPE, FAVORITE_TYPE } from "./PageTree";
+import { takeOver } from "../lib/handoff";
 import { closeTab, splitOff } from "./SplitView";
 
 const TAB_TYPE = "application/x-nootion-tab";
@@ -235,6 +236,7 @@ export function TabBar() {
     if (moved && getTabs().tabs.some((x) => x.id === moved)) return updateTabs((s) => move(s, moved, target, after));
     const place = moved && e.dataTransfer.getData(TAB_PLACE_TYPE);
     if (place && isTabPath(place.split("?")[0]!)) {
+      takeOver([place]);
       show((s) => insertNear(s, place, target, after, here()));
       return tookTab(moved);
     }

@@ -12,6 +12,7 @@ import { UndoHost } from "./lib/undo";
 import { App } from "./App";
 import "./index.css";
 
+import { startHandoff } from "./lib/handoff";
 import { initTheme } from "./lib/theme";
 import { installDragGuard } from "./lib/dragGuard";
 import { installExternalLinks } from "./lib/externalLinks";
@@ -33,6 +34,9 @@ if (import.meta.env.PROD && "serviceWorker" in navigator) {
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false, networkMode: "always" }, mutations: { networkMode: "always" } },
 });
+
+// A page moved to the other half of the window shows there as it was.
+startHandoff(queryClient);
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

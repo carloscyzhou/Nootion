@@ -41,7 +41,10 @@ interface Handlers {
   open: (path: string, tab: boolean) => void;
   /** The other half took this tab. */
   took: (tab: string) => void;
-  /** The right half went away (told to the left one). */
+  /** The right half is about to open on a page (told to the left one), or to go away. */
+  opening: (path: string) => void;
+  closing: () => void;
+  /** It went away. */
   closed: () => void;
 }
 let handlers: Handlers | null = null;
@@ -78,6 +81,7 @@ export function setSplitWidth(px: number, keep = false) {
 
 /** Shows the right half on a page. */
 export function openSplit(path: string) {
+  handlers?.opening(path);
   let width = 0;
   try {
     width = Number(localStorage.getItem(KEY));
@@ -98,6 +102,7 @@ export function closeSplit() {
     // Nothing was kept.
   }
   if (state.src === null) return;
+  handlers?.closing();
   frame = null;
   set({ src: null, side: "left" });
   handlers?.closed();
@@ -122,6 +127,9 @@ export function openInUsed(path: string): boolean {
 function send(message: Message) {
   (IN_SPLIT ? window.parent : frame?.contentWindow)?.postMessage(message, location.origin);
 }
+
+/** The window of the other half, when there is one. */
+export const otherHalf = (): Window | null => (IN_SPLIT ? window.parent : (frame?.contentWindow ?? null));
 
 export const setSplitFrame = (el: HTMLIFrameElement | null) => void (frame = el);
 export const usedLeft = () => state.src !== null && state.side !== "left" && set({ side: "left" });

@@ -309,6 +309,15 @@ export function updateTabs(change: (s: TabsState) => TabsState) {
 export const getTabs = () => state;
 /** The tab shown goes to the other half. */
 export const leaveTab = () => updateTabs((s) => leave(s, seen));
+/** The places of the tabs the right half has. */
+export function rightPaths(): string[] {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(RIGHT_KEY + user) ?? "null") as { tabs?: Tab[] } | null;
+    return (saved?.tabs ?? []).map((t) => t.path);
+  } catch {
+    return [];
+  }
+}
 /** The right half is put away. */
 export const rightClosed = () => {
   if (user) updateTabs((s) => bringBack(s, takeRight(user!)));

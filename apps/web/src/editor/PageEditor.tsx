@@ -25,6 +25,7 @@ import { mentionItems, slashItems, type CommandContext } from "./commands";
 import { insertFiles } from "./upload";
 import { copyImage } from "./imageViewer";
 import { tell } from "../lib/confirm";
+import { handedDoc, offerDoc } from "../lib/handoff";
 import { usePlugins } from "../plugins/registry";
 import type { ClientPluginInfo } from "@nootion/shared";
 import { t } from "@nootion/shared";
@@ -103,10 +104,14 @@ export const PageEditor = memo(function PageEditor({
   const plugins = usePlugins();
   useEffect(() => {
     const doc = new Y.Doc();
+    const handed = handedDoc(page.id);
+    if (handed) Y.applyUpdate(doc, handed);
+    const withdraw = offerDoc(page.id, () => Y.encodeStateAsUpdate(doc));
     const local = new IndexeddbPersistence(PAGE_DB_PREFIX + page.id, doc);
     const provider = new HocuspocusProvider({ url: collabUrl(), name: page.id, document: doc, token: "session" });
     setCollab({ doc, provider, local });
     return () => {
+      withdraw();
       provider.destroy();
       void local.destroy();
       doc.destroy();
@@ -186,7 +191,7 @@ function CollabEditor({
     return () => doc.off("update", onUpdate);
   }, [doc, provider, page.id]);
   // Whether this device already had the page: only then can it be edited before the server answers.
-  const [hasLocal, setHasLocal] = useState<boolean | null>(null);
+  const [hasLocal, setHasLocal] = useState<boolean | null>(() => doc.getXmlFragment("default").length > 0 || null);
   useEffect(() => {
     void local.whenSynced.then(() => setHasLocal(doc.getXmlFragment("default").length > 0));
   }, [local, doc]);
