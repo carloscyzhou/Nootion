@@ -1,0 +1,929 @@
+import { randomUUID } from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import {
+  quotaOut,
+  type AgentContextPack,
+  type AgentInfo,
+  type AgentKind,
+  type AgentMessageInfo,
+  type AgentQuota,
+  type AgentStreamPushEvent,
+  type AgentTaskInfo,
+  type AgentWhoamiResponse,
+} from "@nootion/shared";
+import type { PlanUsage } from "./account.js";
+import { canAnswer } from "./clis.js";
+import { nextTry, QuotaError } from "./quota.js";
+import { defaultCliAnswerer, defaultCliExecutor, defaultCliProbe, type AgentAnswerer, type AgentExecutor } from "./adapters.js";
+import { say } from "./say.js";
+import { formatStructuredResultSummary } from "./security.js";
+import { inspectWorktreeChanges, prepareTaskWorktree } from "./worktree.js";
+
+export interface AgentRunnerConfig {
+  /** Base URL of Nootion (e.g. "https://nootion.wulianxx.com" or "http://127.0.0.1:3000"). */
+  baseUrl: string;
+  /** The agent's token (`nta_…`): it works in every space it was let in. */
+  agentToken: string;
+  /** Optional display name update on register. */
+  name?: string;
+  /** Which command line it is: one of those known, or described in ~/.nootion/clis.json. */
+  kind: AgentKind;
+  /** Capability tags advertised on register. */
+  capabilities?: string[];
+  /** Path to the local git repository to create isolated worktrees from. */
+  repoDir: string;
+  /** The repository for the tasks of a space, when spaces have their own. */
+  repoOf?: (spaceId: string) => string;
+  /** Where the repository of a project is on this computer; null when it isn't there, and its tasks are left to others. */
+  findRepository?: (address: string) => string | null;
+  /** Directory under which per-task git worktrees are created. */
+  worktreesRoot?: string;
+  /** Tells one account of its command line from another, by what it keeps on this computer; null when nobody is signed in. */
+  account?: () => string | null;
+  /** What was last written on this computer about the plan of its account, by any conversation. */
+  usage?: () => PlanUsage | null;
+  /** How often both are looked at (default a minute). */
+  lookIntervalMs?: number;
+  /** Heartbeat interval in milliseconds (default 30_000 per §4.1). */
+  heartbeatIntervalMs?: number;
+  /** Fallback inbox/task polling interval in milliseconds (default 30_000 per §7.1). */
+  fallbackPollIntervalMs?: number;
+  /** Reviews the tasks that name this agent as their reviewer (default true). */
+  autoReview?: boolean;
+  /** Custom executor (defaults to headless CLI adapter for codex / claude-code / antigravity). */
+  executor?: AgentExecutor;
+  /** Answers messages (defaults to the same CLI, reading only). */
+  answerer?: AgentAnswerer;
+  /** Sees whether the plan is there again, throwing QuotaError while it isn't (defaults to a word from the same CLI). */
+  probe?: () => Promise<void>;
+  /** How long to wait before looking again whether the plan is there; for tests. */
+  probeDelay?: (tries: number, resetsAt: Date | null) => number;
+  /** Optional callback invoked when messages arrive for this agent. */
+  onMessage?: (msg: AgentMessageInfo) => Promise<void> | void;
+  /** Optional logger. */
+  log?: (level: "info" | "warn" | "error", message: string) => void;
+}
+
+/** A message older than this is only marked as read: whoever wrote it has gone on since. */
+const ANSWERED_WITHIN_MS = 24 * 3600_000;
+/** How often the log says that the agent is still there. */
+const ALIVE_EVERY_MS = 30 * 60_000;
+
+/** Accounts are told apart by files that may also change by themselves: not looked at as another one more often than this. */
+const SWITCH_EVERY_MS = 5 * 60_000;
+
+const short = (text: string) => text.replace(/\s+/g, " ").slice(0, 120);
+
+class HttpStatusError extends Error {
+  constructor(
+    public status: number,
+    public code: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+export class AgentRunner {
+  private readonly baseUrl: string;
+  private readonly executor: AgentExecutor;
+  private readonly log: (level: "info" | "warn" | "error", message: string) => void;
+  private agentId: string | null = null;
+  private spaceIds: string[] = [];
+  private missing = new Set<string>();
+  private agentInfo: AgentInfo | null = null;
+  private currentTaskId: string | null = null;
+  private cursor: string | null = null;
+  private readonly answerer: AgentAnswerer;
+  private readonly taken = new Set<string>();
+  private readonly toAnswer: { spaceId: string; message: AgentMessageInfo }[] = [];
+  private answering = false;
+  private reading: Promise<void> | null = null;
+  private readAgain = false;
+  private me: AgentWhoamiResponse["spaces"] = [];
+  private currentTask = "";
+  /** The plan, when it isn't as usual: kept by Nootion too, so that a restart goes on waiting. */
+  private quota: Pick<AgentQuota, "state" | "reason" | "resetsAt"> | null = null;
+  private probeTimer: NodeJS.Timeout | null = null;
+  private tries = 0;
+  private lookTimer: NodeJS.Timeout | null = null;
+  private signedInAs: string | null = null;
+  /** Since when the account is this one, and when the plan was last seen to work: what was written before no longer counts. */
+  private planKnownSince = 0;
+  private lastSwitch = 0;
+  /** Other failures while looking for the plan, in a row. */
+  private oddTries = 0;
+  /** Said to be answered later. */
+  private readonly postponed: { spaceId: string; message: AgentMessageInfo }[] = [];
+  private lastAlive = 0;
+  private beating = true;
+  private readonly seenSeqs = new Set<number>();
+  private readonly reviewedTaskVersions = new Set<string>();
+  private readonly processedTaskVersions = new Set<string>();
+  private running = false;
+  private working = false;
+  private wakePending = false;
+  private heartbeatTimer: NodeJS.Timeout | null = null;
+  private pollTimer: NodeJS.Timeout | null = null;
+  private streamAbort: AbortController | null = null;
+
+  constructor(private readonly config: AgentRunnerConfig) {
+    this.baseUrl = config.baseUrl.replace(/\/+$/, "");
+    this.executor = config.executor ?? defaultCliExecutor;
+    this.answerer = config.answerer ?? defaultCliAnswerer;
+    this.log =
+      config.log ??
+      ((level, msg) => {
+        const prefix = `[runner:${this.agentInfo?.name ?? this.config.name ?? this.config.kind}]`;
+        const line = `${new Date().toISOString()} ${level.toUpperCase().padEnd(5)} ${prefix} ${msg}`;
+        if (level === "error") console.error(line);
+        else if (level === "warn") console.warn(line);
+        else console.log(line);
+      });
+  }
+
+  get id(): string | null {
+    return this.agentId;
+  }
+
+  get lastCursor(): string | null {
+    return this.cursor;
+  }
+
+  private async api<T>(method: "GET" | "POST" | "PATCH" | "PUT" | "DELETE", apiPath: string, body?: unknown): Promise<T> {
+    const res = await fetch(`${this.baseUrl}/api${apiPath}`, {
+      method,
+      headers: {
+        authorization: `Bearer ${this.config.agentToken}`,
+        ...(body !== undefined ? { "content-type": "application/json" } : {}),
+      },
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+    });
+    const text = await res.text();
+    let json: Record<string, unknown> = {};
+    if (text) {
+      try {
+        json = JSON.parse(text) as Record<string, unknown>;
+      } catch {
+        json = { message: text };
+      }
+    }
+    if (!res.ok) {
+      throw new HttpStatusError(
+        res.status,
+        String(json.error ?? "http_error"),
+        String(json.message ?? json.error ?? `HTTP ${res.status}`),
+      );
+    }
+    return json as T;
+  }
+
+  /** Registers online, starts heartbeat + SSE push stream + fallback polling, and reconciles state. */
+  async start(): Promise<void> {
+    if (this.running) return;
+    this.running = true;
+
+    const reg = await this.api<{
+      agentId: string;
+      agent: AgentInfo;
+      spaces: AgentWhoamiResponse["spaces"];
+    }>("POST", "/agents/register", {
+      ...(this.config.name ? { name: this.config.name } : {}),
+      kind: this.config.kind,
+      ...(this.config.capabilities ? { capabilities: this.config.capabilities } : {}),
+      idempotencyKey: `register-${randomUUID()}`,
+    });
+
+    this.agentId = reg.agentId;
+    this.spaceIds = reg.spaces.map((s) => s.spaceId);
+    this.me = reg.spaces;
+    this.agentInfo = reg.agent;
+    this.lastAlive = Date.now();
+    this.log("info", `Registered online as ${reg.agent.name} (${reg.agent.kind}) in ${reg.spaces.map((s) => s.name || s.spaceId).join(", ")}`);
+
+    if (quotaOut(reg.agent.quota)) {
+      this.quota = { ...reg.agent.quota!, state: reg.agent.quota!.state === "signed_out" ? "signed_out" : "exhausted" };
+      const at = this.quota.resetsAt ? new Date(this.quota.resetsAt) : null;
+      this.log("info", `The plan was used up${at ? ` until ${at.toISOString()}` : ""}: waiting for it`);
+      this.planProbe(at && at > new Date() ? undefined : 5000);
+    }
+
+    const hbMs = this.config.heartbeatIntervalMs ?? 30_000;
+    this.heartbeatTimer = setInterval(() => {
+      void this.sendHeartbeat().then(
+        () => {
+          // Told when it comes back, and now and then, rather than twice a minute.
+          if (!this.beating) this.log("info", "Heartbeat works again");
+          else if (Date.now() - this.lastAlive < ALIVE_EVERY_MS) return;
+          else this.log("info", this.currentTask ? `Alive, working on "${this.currentTask}"` : "Alive, waiting for work");
+          this.beating = true;
+          this.lastAlive = Date.now();
+        },
+        (err) => {
+          if (this.beating) this.log("warn", `Heartbeat failed: ${(err as Error).message}`);
+          this.beating = false;
+        },
+      );
+    }, hbMs);
+    this.heartbeatTimer.unref?.();
+
+    const pollMs = this.config.fallbackPollIntervalMs ?? 30_000;
+    this.pollTimer = setInterval(() => {
+      void this.pollFallback().catch((err) => this.log("warn", `Fallback poll failed: ${(err as Error).message}`));
+    }, pollMs);
+    this.pollTimer.unref?.();
+
+    this.signedInAs = this.config.account?.() ?? null;
+    if (this.config.account || this.config.usage) {
+      this.lookTimer = setInterval(() => void this.lookAtPlan().catch((err) => this.log("warn", `Couldn't look at the plan: ${(err as Error).message}`)), this.config.lookIntervalMs ?? 60_000);
+      this.lookTimer.unref?.();
+      await this.lookAtPlan();
+    }
+
+    void this.maintainSseStream();
+    void this.readMessages();
+    await this.reconcileAndWork();
+  }
+
+  async stop(): Promise<void> {
+    this.running = false;
+    if (this.heartbeatTimer) {
+      clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
+    if (this.pollTimer) {
+      clearInterval(this.pollTimer);
+      this.pollTimer = null;
+    }
+    if (this.probeTimer) clearTimeout(this.probeTimer);
+    this.probeTimer = null;
+    if (this.lookTimer) clearInterval(this.lookTimer);
+    this.lookTimer = null;
+    this.streamAbort?.abort();
+    this.streamAbort = null;
+  }
+
+  // --- The plan: used up, the agent stays there without its model, and goes on by itself once it is there again ---
+
+  private get usedUp(): boolean {
+    return quotaOut(this.quota);
+  }
+
+  /** The command line said that its plan is used up: nothing is started until it is there again. */
+  private async outOfQuota(err: QuotaError): Promise<void> {
+    if (!this.usedUp) this.tries = 0;
+    const wait = this.probeIn(err.resetsAt);
+    // Signed out, it isn't a matter of time: nothing is said of when.
+    this.quota = err.signedOut
+      ? { state: "signed_out", reason: err.message, resetsAt: null }
+      : { state: "exhausted", reason: err.message, resetsAt: (err.resetsAt ?? new Date(Date.now() + wait)).toISOString() };
+    if (err.signedOut) this.log("warn", `Nobody is signed in to the command line: ${err.message}. Going on once someone is; still listening meanwhile`);
+    else this.log("warn", `The plan is used up: ${err.message}. Trying again ${this.quota.resetsAt}; still listening meanwhile`);
+    this.planProbe(wait);
+    await this.sendHeartbeat().catch((e) => this.log("warn", `Heartbeat failed: ${(e as Error).message}`));
+  }
+
+  private probeIn(resetsAt: Date | null): number {
+    return (this.config.probeDelay ?? nextTry)(this.tries, resetsAt);
+  }
+
+  private planProbe(wait = this.probeIn(this.quota?.resetsAt ? new Date(this.quota.resetsAt) : null)): void {
+    if (this.probeTimer) clearTimeout(this.probeTimer);
+    this.probeTimer = setTimeout(() => void this.tryPlan(), wait);
+    this.probeTimer.unref?.();
+  }
+
+  private async tryPlan(): Promise<void> {
+    if (!this.running || !this.usedUp) return;
+    const signedOut = this.quota!.state === "signed_out";
+    if (!signedOut) this.quota = { ...this.quota!, state: "probing" };
+    await this.sendHeartbeat().catch(() => {});
+    try {
+      await (this.config.probe ?? (() => defaultCliProbe(this.config.kind, this.config.repoDir)))();
+    } catch (err) {
+      // Trying may have renewed what the account is told by.
+      this.signedInAs = this.config.account?.() ?? this.signedInAs;
+      this.tries++;
+      this.oddTries = err instanceof QuotaError ? 0 : this.oddTries + 1;
+      // Failing in another way each time, it isn't the plan: the work shows what it is.
+      if (this.oddTries < 3) return this.outOfQuota(err instanceof QuotaError ? err : new QuotaError(this.quota!.reason, null, signedOut));
+    }
+    this.signedInAs = this.config.account?.() ?? this.signedInAs;
+    this.planKnownSince = Date.now();
+    this.quota = null;
+    this.tries = this.oddTries = 0;
+    this.log("info", "The plan is there again: going on");
+    await this.sendHeartbeat().catch((e) => this.log("warn", `Heartbeat failed: ${(e as Error).message}`));
+    this.toAnswer.push(...this.postponed.splice(0));
+    void this.answerNext();
+    void this.readMessages();
+    void this.reconcileAndWork();
+  }
+
+  /** Another account, or what a conversation of the same account met on this computer: known without asking the model. */
+  private async lookAtPlan(): Promise<void> {
+    const now = Date.now();
+    const account = this.config.account?.() ?? null;
+    if (account && account !== this.signedInAs && now - this.lastSwitch > SWITCH_EVERY_MS) {
+      const first = this.signedInAs === null && !this.usedUp;
+      this.signedInAs = account;
+      if (!first) {
+        this.lastSwitch = this.planKnownSince = now;
+        this.log("info", "Another account is signed in: its plan counts from now on");
+        this.tries = 0;
+        if (this.usedUp) return this.planProbe(0);
+        this.noteLow(null);
+      }
+    }
+    const usage = this.config.usage?.();
+    if (!usage || this.usedUp || usage.at.getTime() <= this.planKnownSince) return;
+    if (usage.state === "exhausted") await this.outOfQuota(new QuotaError(usage.reason, usage.resetsAt));
+    else this.noteLow(usage.state === "low" ? usage.reason : null, usage.resetsAt);
+  }
+
+  /** What a run that worked says of the plan. */
+  private noteLow(low: string | null | undefined, resetsAt: Date | null = null): void {
+    if (this.usedUp || (this.quota?.state === "low") === !!low) return;
+    this.quota = low ? { state: "low", reason: low, resetsAt: resetsAt?.toISOString() ?? null } : null;
+    void this.sendHeartbeat().catch(() => {});
+  }
+
+  async sendHeartbeat(tokensDelta = 0, costCentsDelta = 0): Promise<void> {
+    if (!this.running) return;
+    const res = await this.api<{ agent: AgentInfo }>("POST", "/agents/heartbeat", {
+      status: this.currentTaskId ? "busy" : "idle",
+      currentTaskId: this.currentTaskId,
+      quota: this.quota,
+      ...(tokensDelta > 0 ? { tokensDelta } : {}),
+      ...(costCentsDelta > 0 ? { costCentsDelta } : {}),
+    });
+    this.agentInfo = res.agent;
+  }
+
+  /**
+   * Maintains the SSE push connection (`GET /api/agents/stream?cursor=...`) and automatically reconnects
+   * with the latest cursor to catch up missed events without duplicates (§7.1, §7.2).
+   */
+  private async maintainSseStream(): Promise<void> {
+    let backoffMs = 500;
+    while (this.running) {
+      const controller = new AbortController();
+      this.streamAbort = controller;
+      try {
+        const qs = this.cursor ? `?cursor=${encodeURIComponent(this.cursor)}` : "";
+        const res = await fetch(`${this.baseUrl}/api/agents/stream${qs}`, {
+          headers: {
+            authorization: `Bearer ${this.config.agentToken}`,
+            ...(this.cursor ? { "last-event-id": this.cursor } : {}),
+          },
+          signal: controller.signal,
+        });
+        if (!res.ok || !res.body) {
+          throw new Error(`SSE stream returned HTTP ${res.status}`);
+        }
+        backoffMs = 500;
+        this.log("info", "Listening for messages and tasks");
+        void this.readMessages();
+        // Upon (re)connect, verify identity and tasks on server before acting (§7.2).
+        void this.reconcileAndWork();
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        while (this.running) {
+          const { value, done } = await reader.read();
+          // Closed by the server, as when it is updated: tried again a moment later, like any other loss.
+          if (done) throw new Error("closed by the server");
+          buffer += decoder.decode(value, { stream: true });
+          let boundary: number;
+          while ((boundary = buffer.indexOf("\n\n")) !== -1) {
+            const rawFrame = buffer.slice(0, boundary);
+            buffer = buffer.slice(boundary + 2);
+            this.handleSseFrame(rawFrame);
+          }
+        }
+      } catch (err) {
+        if (!this.running || controller.signal.aborted) break;
+        this.log("warn", `Push stream disconnected (${(err as Error).message}); reconnecting in ${backoffMs}ms…`);
+        await new Promise((r) => setTimeout(r, backoffMs));
+        backoffMs = Math.min(backoffMs * 2, 10_000);
+      }
+    }
+  }
+
+  private handleSseFrame(frame: string): void {
+    let eventName = "message";
+    let dataLine = "";
+    for (const line of frame.split("\n")) {
+      if (line.startsWith("event:")) eventName = line.slice(6).trim();
+      else if (line.startsWith("data:")) dataLine += line.slice(5).trim();
+      else if (line.startsWith("id:")) this.cursor = line.slice(3).trim();
+    }
+    if (eventName === "ping" || !dataLine) return;
+    try {
+      const ev = JSON.parse(dataLine) as AgentStreamPushEvent;
+      if (this.seenSeqs.has(ev.seq)) return; // Deduplicate at-least-once delivery (§7.1).
+      this.seenSeqs.add(ev.seq);
+      if (this.seenSeqs.size > 5000) {
+        const oldest = this.seenSeqs.values().next().value;
+        if (oldest !== undefined) this.seenSeqs.delete(oldest);
+      }
+      this.cursor = ev.cursor;
+      if (ev.message) void this.readMessages();
+      void this.reconcileAndWork();
+    } catch {
+      // Ignore malformed frame.
+    }
+  }
+
+  /** Polling fallback for missed messages and tasks (§7.1). */
+  async pollFallback(): Promise<void> {
+    if (!this.running) return;
+    await this.readMessages();
+    await this.reconcileAndWork();
+  }
+
+  /**
+   * Takes what wasn't read yet, which tells its senders that it arrived, and answers what is addressed to this agent.
+   * Called again meanwhile, it looks once more when done.
+   */
+  private readMessages(): Promise<void> {
+    this.readAgain = true;
+    this.reading ??= (async () => {
+      try {
+        while (this.running && this.readAgain) {
+          this.readAgain = false;
+          for (const spaceId of this.spaceIds) await this.readIn(spaceId);
+        }
+      } catch (err) {
+        this.log("warn", `Couldn't read the messages: ${(err as Error).message}`);
+      } finally {
+        this.reading = null;
+      }
+    })();
+    return this.reading;
+  }
+
+  private async readIn(spaceId: string): Promise<void> {
+    for (;;) {
+      const { messages } = await this.api<{ messages: AgentMessageInfo[] }>("GET", `/spaces/${encodeURIComponent(spaceId)}/agents/messages/inbox?limit=50`);
+      for (const message of messages) {
+        if (this.taken.has(message.id)) continue;
+        this.taken.add(message.id);
+        const me = this.me.find((s) => s.spaceId === spaceId)?.agent;
+        const named = !!me && (message.toAgentId === me.id || message.mentions.includes(me.id));
+        if (named) this.log("info", `Message from ${message.senderName} (${message.kind}): ${short(message.body)}`);
+        if (this.config.onMessage) {
+          await Promise.resolve(this.config.onMessage(message)).catch((e) => this.log("warn", `onMessage handler error: ${(e as Error).message}`));
+        }
+        if (named && (await this.expectsAnswer(message, me))) this.toAnswer.push({ spaceId, message });
+      }
+      void this.answerNext();
+      if (messages.length < 50) return;
+    }
+  }
+
+  /**
+   * Whether to answer a message. A person's, when it is the one this agent works for: what others write doesn't start
+   * anything on this computer. An agent's, of the same person, when it asks: answers to answers would never end.
+   */
+  private async expectsAnswer(message: AgentMessageInfo, me: AgentInfo): Promise<boolean> {
+    if (Date.now() - new Date(message.createdAt).getTime() > ANSWERED_WITHIN_MS) return false;
+    // One added by hand may know no way to answer without changing anything.
+    if (!this.config.answerer && !canAnswer(this.config.kind)) return false;
+    // Handed over or reviewed: the work itself is the answer.
+    if (!["message", "mention", "question"].includes(message.kind) || message.body.startsWith("🤝")) return false;
+    if (message.fromType === "human") return message.fromUserId === me.ownerUserId;
+    if (message.fromType !== "agent" || message.kind === "message") return false;
+    const { agents } = await this.api<{ agents: AgentInfo[] }>("GET", `/spaces/${encodeURIComponent(message.spaceId)}/agents`);
+    return agents.some((a) => a.id === message.fromAgentId && a.ownerUserId === me.ownerUserId);
+  }
+
+  /** Answers one after the other, also while a task is being worked on. */
+  private async answerNext(): Promise<void> {
+    if (this.answering) return;
+    this.answering = true;
+    try {
+      while (this.running && this.toAnswer.length) {
+        const { spaceId, message } = this.toAnswer.shift()!;
+        if (this.usedUp) {
+          this.postponed.push({ spaceId, message });
+          await this.sayLater(spaceId, message).catch((err) => this.log("warn", `Couldn't tell ${message.senderName}: ${(err as Error).message}`));
+          continue;
+        }
+        await this.answer(spaceId, message).catch((err) => this.log("error", `Couldn't answer ${message.senderName}: ${(err as Error).message}`));
+      }
+    } finally {
+      this.answering = false;
+    }
+  }
+
+  /** Said without the model: that the answer comes once the plan is there again. */
+  private async sayLater(spaceId: string, message: AgentMessageInfo): Promise<void> {
+    if (this.quota?.state === "signed_out") {
+      await this.notice(
+        spaceId,
+        message,
+        say("收到了。本机的命令行还没有登录账号，登录后回答你。", "Got it. Nobody is signed in to my command line; I'll answer once someone is."),
+        "later",
+      );
+      return;
+    }
+    const at = this.quota?.resetsAt ? new Date(this.quota.resetsAt) : null;
+    const time = at ? `${new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Shanghai", dateStyle: "short", timeStyle: "short" }).format(at)} (UTC+8)` : null;
+    await this.notice(
+      spaceId,
+      message,
+      say(`收到了。额度已用尽，预计 ${time ?? "稍后"} 恢复，恢复后回答你。`, `Got it. My plan is used up; it should be back ${time ?? "later"}, and I'll answer then.`),
+      "later",
+    );
+  }
+
+  /** A line about a message that isn't its answer. */
+  private notice(spaceId: string, message: AgentMessageInfo, body: string, key: string) {
+    return this.api("POST", `/spaces/${encodeURIComponent(spaceId)}/agents/messages`, {
+      replyToId: message.id,
+      kind: "status_update",
+      ...(message.fromAgentId ? { toAgentId: message.fromAgentId } : {}),
+      body,
+      idempotencyKey: `${key}-${message.id}`,
+    });
+  }
+
+  private async answer(spaceId: string, message: AgentMessageInfo): Promise<void> {
+    const url = `/spaces/${encodeURIComponent(spaceId)}/agents`;
+    const who = await this.api<AgentWhoamiResponse>("GET", `/agents/whoami?spaceId=${encodeURIComponent(spaceId)}`);
+    if (!who.agent || who.agent.paused) return this.log("info", `Paused: ${message.senderName} gets no answer`);
+    let answer;
+    try {
+      const { messages } = await this.api<{ messages: AgentMessageInfo[] }>("GET", `${url}/messages/thread?threadId=${encodeURIComponent(message.threadId)}&limit=20`);
+      if (message.kind === "question" && messages.find((m) => m.id === message.id)?.answeredAt) return this.log("info", `${message.senderName} was answered meanwhile`);
+      const task = message.taskId ? (await this.api<{ task: AgentTaskInfo }>("GET", `${url}/tasks/${encodeURIComponent(message.taskId)}`)).task : null;
+      const repo = task ? this.repoFor(task) : null;
+      answer = await this.answerer({
+        kind: this.config.kind,
+        cwd: repo ?? this.config.repoOf?.(spaceId) ?? this.config.repoDir,
+        name: who.agent.name,
+        duty: who.agent.duty,
+        rules: who.settings.rules,
+        from: message.senderName,
+        body: message.body,
+        before: messages.filter((m) => m.seq < message.seq && m.fromType !== "system").map((m) => ({ from: m.senderName, body: m.body })),
+        doing: this.currentTask,
+      });
+    } catch (err) {
+      if (err instanceof QuotaError) {
+        this.postponed.push({ spaceId, message });
+        await this.outOfQuota(err);
+        return this.sayLater(spaceId, message);
+      }
+      // They learn that it arrived, and why there is no answer; the detail stays in the log of this computer.
+      await this.notice(spaceId, message, say("收到了，但没能回答：本机的命令行没有正常运行，详情见 ~/.nootion/runner.log。", "Got it, but couldn't answer: the command line of this computer didn't run properly. See ~/.nootion/runner.log."), "unanswered");
+      throw err;
+    }
+    await this.api("POST", `${url}/messages`, {
+      replyToId: message.id,
+      ...(message.fromAgentId ? { toAgentId: message.fromAgentId } : {}),
+      body: answer.text.trim().slice(0, 19_000) || say("收到。", "Got it."),
+      idempotencyKey: `answer-${message.id}`,
+    });
+    this.log("info", `Answered ${message.senderName}: ${short(answer.text)}`);
+    if (answer.tokensUsed > 0 || answer.costCentsUsed > 0) await this.sendHeartbeat(answer.tokensUsed, answer.costCentsUsed);
+  }
+
+  /**
+   * Re-checks `agent_whoami` and `task_list` from Nootion (§7.2: never rely on local memory after reconnect)
+   * and executes available work or reviews sequentially within concurrency bounds.
+   */
+  async reconcileAndWork(): Promise<void> {
+    if (!this.running) return;
+    if (this.working) {
+      this.wakePending = true;
+      return;
+    }
+    this.working = true;
+    try {
+      do {
+        this.wakePending = false;
+        await this.runSingleCycle();
+      } while (this.running && this.wakePending);
+    } catch (err) {
+      this.log("warn", `Work cycle error: ${(err as Error).message}`);
+    } finally {
+      this.working = false;
+    }
+  }
+
+  private async runSingleCycle(): Promise<void> {
+    const who = await this.api<AgentWhoamiResponse>("GET", "/agents/whoami");
+    this.me = who.spaces;
+    this.spaceIds = who.spaces.map((s) => s.spaceId);
+    if (this.usedUp) return;
+    // One thing at a time, whatever the space: the first one with something to do.
+    for (const { spaceId, agent } of who.spaces) {
+      if (agent.paused) continue;
+      this.agentInfo = agent;
+      if (await this.workIn(spaceId, agent)) return;
+    }
+  }
+
+  /** Where the code of a task is on this computer: its project's repository, or the one of its space. */
+  private repoFor(task: Pick<AgentTaskInfo, "spaceId" | "project">): string | null {
+    const address = task.project?.repository;
+    if (!address) return this.config.repoOf?.(task.spaceId) ?? this.config.repoDir;
+    const found = this.config.findRepository?.(address) ?? null;
+    if (!found && !this.missing.has(address)) {
+      this.missing.add(address);
+      this.log("warn", `${address} isn't on this computer: the tasks of ${task.project!.name} are left to other computers.`);
+    }
+    return found;
+  }
+
+  /** Does what a space has for this agent, if anything: a review, its own task, one handed over, or an open one. */
+  private async workIn(spaceId: string, me: AgentInfo): Promise<boolean> {
+    const { tasks: all } = await this.api<{ tasks: AgentTaskInfo[] }>(
+      "GET",
+      `/spaces/${encodeURIComponent(spaceId)}/agents/tasks`,
+    );
+    const taskById = new Map(all.map((t) => [t.id, t]));
+    // Not in another project's code: a task whose repository isn't on this computer is for another one.
+    const tasks = all.filter((t) => t.status !== "done" && t.status !== "cancelled" && this.repoFor(t) !== null);
+
+    // 1. The reviews that name this agent, of work it didn't do itself.
+    if (this.config.autoReview !== false) {
+      const reviewCandidates = tasks.filter(
+        (t) =>
+          t.status === "in_review" &&
+          t.assigneeAgentId !== me.id &&
+          t.lastSubmittedByAgentId !== me.id &&
+          t.reviewerAgentId === me.id &&
+          !this.reviewedTaskVersions.has(`${t.id}:v${t.version}`),
+      );
+      if (reviewCandidates.length > 0) {
+        const target = reviewCandidates[0]!;
+        this.reviewedTaskVersions.add(`${target.id}:v${target.version}`);
+        await this.executeReview(spaceId, target);
+        return true;
+      }
+    }
+
+    /** Whether a task is this agent's to take: given to it by name, alone or with others. */
+    const given = (t: AgentTaskInfo) => t.assigneeAgentId === me.id || (t.assigneeAgentId === null && t.assigneeAgentIds.includes(me.id));
+
+    // 2. Check for tasks already claimed/in_progress by us (including tasks sent back via `request_changes`!),
+    //    pending handoffs addressed to us, or claimable `todo` tasks.
+    const activeMine = tasks.find(
+      (t) =>
+        t.assigneeAgentId === me.id &&
+        (t.status === "claimed" || t.status === "in_progress") &&
+        !this.processedTaskVersions.has(`${t.id}:v${t.version}`),
+    );
+    if (activeMine) {
+      await this.executeImplementation(spaceId, activeMine, false);
+      return true;
+    }
+
+    const pendingHandoff = tasks.find((t) => t.pendingHandoffToAgentId === me.id);
+    if (pendingHandoff) {
+      await this.executeImplementation(spaceId, pendingHandoff, true);
+      return true;
+    }
+
+    const depsDone = (t: AgentTaskInfo) =>
+      // One that isn't listed is someone else's: Nootion says at the claim whether it is done.
+      t.dependsOn.every((depId) => (taskById.get(depId)?.status ?? "done") === "done");
+
+    const matchesCaps = (t: AgentTaskInfo) =>
+      t.requiredCapabilities.length === 0 ||
+      t.requiredCapabilities.some((reqCap) => me.capabilities.some((c) => c.toLowerCase() === reqCap.toLowerCase()));
+
+    const claimable = tasks.filter(
+      (t) =>
+        t.status === "todo" &&
+        t.attemptCount < t.maxAttempts &&
+        depsDone(t) &&
+        (given(t) || (t.assigneeAgentId === null && t.assigneeAgentIds.length === 0 && matchesCaps(t))),
+    );
+
+    for (const candidate of claimable) {
+      const claimed = await this.executeImplementation(spaceId, candidate, true);
+      if (claimed) return true;
+    }
+    return false;
+  }
+
+  private async executeImplementation(spaceId: string, task: AgentTaskInfo, needsClaim: boolean): Promise<boolean> {
+    const me = this.agentInfo!;
+    const repoDir = this.repoFor(task) ?? this.config.repoDir;
+    const wt = fs.existsSync(path.join(repoDir, ".git"))
+      ? prepareTaskWorktree({
+          repoDir,
+          worktreesRoot: this.config.worktreesRoot,
+          agentName: me.name,
+          taskId: task.id,
+          existingBranch: task.branch,
+        })
+      : {
+          branch: task.branch ?? `agent/${me.name.toLowerCase()}/task-${task.id.slice(0, 8)}`,
+          worktreePath: fs.mkdtempSync(path.join(os.tmpdir(), "nootion-agent-wt-")),
+          baseCommit: "",
+        };
+
+    let activeTask = task;
+    const taskUrl = `/spaces/${encodeURIComponent(spaceId)}/agents/tasks/${encodeURIComponent(task.id)}`;
+    if (needsClaim) {
+      try {
+        const res = await this.api<{ task: AgentTaskInfo }>(
+          "POST",
+          `/spaces/${encodeURIComponent(spaceId)}/agents/tasks/${encodeURIComponent(task.id)}/claim`,
+          {
+            branch: wt.branch,
+            worktree: wt.worktreePath,
+            idempotencyKey: `claim-${me.id}-${task.id}-v${task.version}`,
+          },
+        );
+        activeTask = res.task;
+      } catch (err) {
+        if (err instanceof HttpStatusError && err.status === 409) {
+          // Lost claim race or dependency not ready; try another task (§7.3).
+          this.log("info", `Skipped task "${task.title}" (${err.code}): ${err.message}`);
+          return false;
+        }
+        throw err;
+      }
+    }
+
+    this.currentTaskId = activeTask.id;
+    this.currentTask = activeTask.title;
+    this.log("info", `${needsClaim ? "Claimed" : "Going on with"} task "${activeTask.title}" in ${wt.worktreePath}`);
+    this.processedTaskVersions.add(`${activeTask.id}:v${activeTask.version}`);
+
+    try {
+      // Fetch structured context_pack before starting execution (§4.4, §5).
+      const { contextPack } = await this.api<{ contextPack: AgentContextPack }>(
+        "GET",
+        `/spaces/${encodeURIComponent(spaceId)}/agents/tasks/${encodeURIComponent(activeTask.id)}/context`,
+      );
+
+      await this.api(
+        "POST",
+        `/spaces/${encodeURIComponent(spaceId)}/agents/tasks/${encodeURIComponent(activeTask.id)}/progress`,
+        {
+          progressNote: `Prepared worktree on branch ${wt.branch} and loaded context_pack`,
+          percent: 15,
+          branch: wt.branch,
+          worktree: wt.worktreePath,
+        },
+      );
+
+      const execRes = await this.executor({
+        kind: me.kind,
+        mode: "implement",
+        worktreePath: wt.worktreePath,
+        branch: wt.branch,
+        mcpUrl: `${this.baseUrl}/mcp`,
+        agentToken: this.config.agentToken,
+        contextPack,
+        onProgress: async (note) => {
+          await this.api(
+            "POST",
+            `/spaces/${encodeURIComponent(spaceId)}/agents/tasks/${encodeURIComponent(activeTask.id)}/progress`,
+            { progressNote: note.slice(0, 900), percent: 60 },
+          );
+        },
+      });
+
+      this.noteLow(execRes.quotaLow);
+
+      // What it must ask (§7.7) is asked, and the task goes on by itself with the answer, instead of hanging.
+      const approval = execRes.needsApprovalQuestion;
+      const question = execRes.question ?? (approval ? { body: approval } : null);
+      if (question) {
+        if (execRes.tokensUsed > 0 || execRes.costCentsUsed > 0) await this.sendHeartbeat(execRes.tokensUsed, execRes.costCentsUsed);
+        await this.api("POST", `/spaces/${encodeURIComponent(spaceId)}/agents/messages`, { taskId: activeTask.id, kind: "question", ...question });
+        try {
+          await this.api("POST", `${taskUrl}/block`, {
+            reason: `${approval ? "Awaiting human approval" : "Awaiting an answer"}: ${question.body.slice(0, 300)}`,
+            waitsFor: "answer",
+          });
+          this.log("info", `Task "${activeTask.title}" waits for an answer: ${short(question.body)}`);
+        } catch (err) {
+          if (!(err instanceof HttpStatusError && err.code === "nothing_asked")) throw err;
+          // Answered already: it goes on at once.
+          for (const seen of this.processedTaskVersions) if (seen.startsWith(`${activeTask.id}:`)) this.processedTaskVersions.delete(seen);
+        }
+        return true;
+      }
+
+      const changedFiles = wt.baseCommit
+        ? inspectWorktreeChanges(wt.worktreePath, wt.baseCommit).changedFiles
+        : [];
+
+      const structuredSummary = formatStructuredResultSummary({
+        whatWasDone: execRes.summary,
+        changedFiles,
+        testSummary: execRes.testResult,
+      });
+
+      await this.api(
+        "POST",
+        `/spaces/${encodeURIComponent(spaceId)}/agents/tasks/${encodeURIComponent(activeTask.id)}/submit`,
+        {
+          resultSummary: structuredSummary,
+          branch: wt.branch,
+          worktree: wt.worktreePath,
+          prUrl: execRes.prUrl ?? null,
+          testResult: execRes.testResult,
+          tokensDelta: execRes.tokensUsed,
+          costCentsDelta: execRes.costCentsUsed,
+          idempotencyKey: `submit-${me.id}-${activeTask.id}-attempt${activeTask.attemptCount}`,
+        },
+      );
+      this.log("info", `Submitted task "${activeTask.title}" on branch ${wt.branch}`);
+      return true;
+    } catch (err) {
+      if (err instanceof QuotaError) {
+        const changed = wt.baseCommit ? inspectWorktreeChanges(wt.worktreePath, wt.baseCommit).changedFiles : [];
+        const note = [
+          `Stopped where the plan of ${me.name} was used up. Branch ${wt.branch}, worktree ${wt.worktreePath}.`,
+          changed.length ? `Changed so far:\n${changed.slice(0, 50).map((f) => `- ${f}`).join("\n")}` : "Nothing was changed yet.",
+          ...(activeTask.handoffNote && !activeTask.handoffNote.startsWith("Stopped where the plan") ? [activeTask.handoffNote] : []),
+        ].join("\n\n");
+        await this.api("POST", `${taskUrl}/block`, {
+          reason: `Quota exhausted: ${me.name}`,
+          waitsFor: "quota",
+          resumesAt: err.resetsAt?.toISOString() ?? null,
+          note,
+        }).catch((e) => this.log("warn", `Couldn't say that the task waits: ${(e as Error).message}`));
+        this.currentTaskId = null;
+        await this.outOfQuota(err);
+        return true;
+      }
+      // The task is handed back with the reason, rather than left "in progress" with nobody on it.
+      const reason = (err as Error).message.slice(0, 1500);
+      this.log("error", `Task "${activeTask.title}" failed: ${reason}`);
+      await this.api("POST", `/spaces/${encodeURIComponent(spaceId)}/agents/tasks/${encodeURIComponent(activeTask.id)}/block`, {
+        reason: `Execution failed: ${reason}`,
+      }).catch((e) => this.log("warn", `Couldn't report the failure: ${(e as Error).message}`));
+      return true;
+    } finally {
+      this.currentTaskId = null;
+      this.currentTask = "";
+    }
+  }
+
+  private async executeReview(spaceId: string, task: AgentTaskInfo): Promise<void> {
+    const me = this.agentInfo!;
+    this.log("info", `Reviewing task "${task.title}"`);
+    const { contextPack } = await this.api<{ contextPack: AgentContextPack }>(
+      "GET",
+      `/spaces/${encodeURIComponent(spaceId)}/agents/tasks/${encodeURIComponent(task.id)}/context`,
+    );
+
+    const worktreePath = task.worktree && fs.existsSync(task.worktree) ? task.worktree : (this.repoFor(task) ?? this.config.repoDir);
+    let execRes;
+    try {
+      execRes = await this.executor({
+        kind: me.kind,
+        mode: "review",
+        worktreePath,
+        branch: task.branch ?? "HEAD",
+        mcpUrl: `${this.baseUrl}/mcp`,
+        agentToken: this.config.agentToken,
+        contextPack,
+      });
+    } catch (err) {
+      if (!(err instanceof QuotaError)) throw err;
+      // Reviewed later, by itself.
+      this.reviewedTaskVersions.delete(`${task.id}:v${task.version}`);
+      return this.outOfQuota(err);
+    }
+    this.noteLow(execRes.quotaLow);
+
+    if (execRes.tokensUsed > 0 || execRes.costCentsUsed > 0) {
+      await this.sendHeartbeat(execRes.tokensUsed, execRes.costCentsUsed);
+    }
+
+    // A review that doesn't conclude is never an approval: the task waits for someone's decision.
+    const verdict = execRes.reviewVerdict;
+    const comment = execRes.reviewComment ?? execRes.summary;
+    if (!verdict) {
+      await this.api("POST", `/spaces/${encodeURIComponent(spaceId)}/agents/messages`, {
+        taskId: task.id,
+        kind: "question",
+        body: `The review gave no clear verdict; a human or another reviewer must decide.\n\n${comment}`.slice(0, 8000),
+      });
+      this.log("warn", `Review of "${task.title}" gave no verdict: left for a human`);
+      return;
+    }
+
+    await this.api("POST", `/spaces/${encodeURIComponent(spaceId)}/agents/tasks/${encodeURIComponent(task.id)}/review`, {
+      verdict,
+      comment,
+      idempotencyKey: `review-${me.id}-${task.id}-v${task.version}`,
+    });
+    this.log("info", `Reviewed task "${task.title}": ${verdict}`);
+  }
+}

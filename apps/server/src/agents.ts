@@ -1,0 +1,4905 @@
+import { randomUUID } from "node:crypto";
+import type { ServerResponse } from "node:http";
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, ne, or, sql } from "drizzle-orm";
+import type { FastifyInstance, FastifyRequest } from "fastify";
+import {
+  agentKindOf,
+  AGENT_LIMITS,
+  AGENT_SECURITY_BOUNDARY,
+  AGENT_TOKEN_PREFIX,
+  atLeast,
+  quotaOut,
+  WORKSPACE_ROLE_TO_PAGE_ROLE,
+  type AgentBudget,
+  type AgentContextPack,
+  type AgentConversation,
+  type AgentEventInfo,
+  type AgentEventType,
+  type AgentHeartbeatInput,
+  type AgentInfo,
+  type AgentJoinInput,
+  type AgentJoinResponse,
+  type AgentKind,
+  type AgentMessageInfo,
+  type AgentOverrides,
+  type AgentProfileInput,
+  type AgentProject,
+  type AgentProjectInput,
+  type AgentProjectUpdate,
+  type AgentQuestion,
+  type AgentQuota,
+  type AgentRegisterInput,
+  type AgentScope,
+  type AgentSpawnInput,
+  type AgentStatus,
+  type AgentStreamPushEvent,
+  type AgentTaskInfo,
+  type AgentTaskStatus,
+  type AgentWhoamiResponse,
+  type AgentWork,
+  type CreateAgentTokenInput,
+  type MessageSendInput,
+  type SpaceAgentSettings,
+  type SpaceAgentSettingsInput,
+  type TaskAcceptHandoffInput,
+  type TaskBlockInput,
+  type TaskClaimInput,
+  type TaskCreateInput,
+  type TaskHandoffInput,
+  type TaskProposeInput,
+  type TaskReviewInput,
+  type TaskSubmitInput,
+  type TaskUnblockInput,
+  type TaskUpdateByHumanInput,
+  type TaskUpdateProgressInput,
+  type UpdateAgentByHumanInput,
+  type WorkspaceRole,
+} from "@nootion/shared";
+import { currentTokenScope, outsideTokenScope } from "./api-tokens.js";
+import { hashToken, newToken } from "./auth/tokens.js";
+import type { ProseMirrorNode } from "./collab.js";
+import {
+  agentEvents,
+  agentIdempotencyKeys,
+  agentIdentities,
+  agentMessages,
+  agentProjects,
+  agents,
+  agentTasks,
+  comments,
+  commentThreads,
+  pages,
+  spaceAgentSettings,
+  users,
+  workspaces,
+  type StoredQuestion,
+} from "./db/schema.js";
+import { HttpError, notFound } from "./http.js";
+import { toMarkdown } from "./markdown.js";
+import { canEditSpace, getPageRole, getWorkspaceRole, memberWorkspaceIds } from "./permissions.js";
+
+export type AgentCaller =
+  | {
+      type: "agent";
+      agentId: string;
+      userId: string;
+      spaceId: string;
+      name: string;
+    }
+  | {
+      type: "human";
+      userId: string;
+      userName: string;
+      spaceRole: WorkspaceRole;
+      /** The personal token the call is made with, outside of any app known as an agent. */
+      tokenId?: string;
+    };
+
+/** How long a conversation is there after its last call: it sends no heartbeats, and thinks for long while it works. */
+const CONVERSATION_SEC = { waiting: 180, idle: 600, working: 1800 };
+/** A conversation gone for this long, with nothing left to do, is taken off the list. */
+const CONVERSATION_KEPT_MS = 24 * 3600_000;
+/** What agent_wait already told an agent is told again after this long, should the answer have been lost. */
+const TELL_AGAIN_MS = 10 * 60_000;
+
+const SAME_TREE = "It worked on this under the same agent: the agent above it, one from elsewhere, or a person must review it.";
+
+const REGISTER_FIRST =
+  "Only an agent can do this. Call agent_register (your name, the project) to join as one, then pass the agent_id it answers as as_agent in every agent tool.";
+
+/** Who looks at the agents' work: a person, or an agent for them. `all`: also what is other people's, asked for on purpose. */
+export interface AgentViewer {
+  userId: string;
+  agentId?: string;
+  all?: boolean;
+}
+
+interface StreamSubscriber {
+  spaceId: string;
+  agentId: string | null;
+  send: (event: AgentStreamPushEvent) => void;
+  close: () => void;
+}
+
+/** Formats a UTC Date as YYYY-MM-DD in Asia/Shanghai (§7.12) for daily budget resets. */
+export function shanghaiDay(now = new Date()): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Shanghai",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(now);
+}
+
+function parseCursorSeq(cursor?: string | null): number | null {
+  if (!cursor) return null;
+  const trimmed = cursor.trim();
+  if (/^seq:\d+$/i.test(trimmed)) return Number(trimmed.slice(4));
+  if (/^\d+$/.test(trimmed)) return Number(trimmed);
+  return null;
+}
+
+export function createAgentCollaboration(app: FastifyInstance) {
+  const { db } = app;
+  const subscribers = new Set<StreamSubscriber>();
+  const actionWindows = new Map<string, number[]>();
+  const pushBuffer: AgentStreamPushEvent[] = [];
+  /** Why a task isn't found here: it is in another space the caller reaches, or nowhere they can see. */
+  const noTask = (id: string) => {
+    const spaceId = db.select({ s: agentTasks.spaceId }).from(agentTasks).where(eq(agentTasks.id, id)).get()?.s;
+    if (spaceId && currentTokenScope()?.workspaceIds.includes(spaceId)) return new HttpError(404, "other_space", `Task "${id}" is in another space: pass its space id, ${spaceId}.`);
+    return new HttpError(404, "task_not_found", `There is no task "${id}" in this space. Take the id from task_list; a task may also be in a space this connection doesn't reach.`);
+  };
+  /** What agent_wait told each agent, and when. */
+  const told = new Map<string, Map<string, number>>();
+  const scopes = new Map<string, AgentScope>();
+  /** An identity's scope, which never changes. */
+  const scopeOf = (identityId: string): AgentScope => {
+    let scope = scopes.get(identityId);
+    if (!scope) {
+      scope = db.select({ scope: agentIdentities.scope }).from(agentIdentities).where(eq(agentIdentities.id, identityId)).get()?.scope ?? "global";
+      scopes.set(identityId, scope);
+    }
+    return scope;
+  };
+  /** Whose an agent is, and which agent made it: neither ever changes. */
+  const origins = new Map<string, { ownerUserId: string; parentId: string | null }>();
+  const originOf = (agentId: string) => {
+    let origin = origins.get(agentId);
+    if (!origin) {
+      const row = db
+        .select({ ownerUserId: agents.ownerUserId, parentId: agentIdentities.parentAgentId })
+        .from(agents)
+        .leftJoin(agentIdentities, eq(agentIdentities.id, agents.identityId))
+        .where(eq(agents.id, agentId))
+        .get();
+      if (!row) return null;
+      origins.set(agentId, (origin = row));
+    }
+    return origin;
+  };
+  const ownerOf = (agentId: string | null | undefined): string | null => (agentId ? (originOf(agentId)?.ownerUserId ?? null) : null);
+  const parentOf = (agentId: string): string | null => originOf(agentId)?.parentId ?? null;
+  /** The agents an agent was made by: its own maker first. */
+  const ancestorsOf = (agentId: string): string[] => {
+    const parent = parentOf(agentId);
+    return parent ? [parent, ...ancestorsOf(parent)] : [];
+  };
+  const rootOf = (agentId: string) => ancestorsOf(agentId).at(-1) ?? agentId;
+  /** Work stays unseen by those who had a part in it: nobody reviews what was done under the same agent, but the ones above. */
+  const barredFromReview = (reviewerId: string, authorId: string | null) =>
+    !!authorId && (reviewerId === authorId || (rootOf(reviewerId) === rootOf(authorId) && !ancestorsOf(authorId).includes(reviewerId)));
+
+  const userNameOf = (userId: string) => db.select({ name: users.name }).from(users).where(eq(users.id, userId)).get()?.name ?? "";
+  const identityOf = (identityId: string) => db.select().from(agentIdentities).where(eq(agentIdentities.id, identityId)).get();
+  const quotaOf = (agent: Pick<typeof agents.$inferSelect, "identityId">) => identityOf(agent.identityId)?.quota ?? null;
+  const agentRow = (agentId: string) => db.select().from(agents).where(eq(agents.id, agentId)).get();
+  // Begun anywhere, so that a restart doesn't give the numbers of before again.
+  let pushSeqCounter = Math.floor(Math.random() * 900_000);
+  let watchdogTimer: NodeJS.Timeout | null = null;
+  let stopped = false;
+
+  const lastMessageSeq = () => (db.$client.prepare("SELECT COALESCE(MAX(seq), 0) AS m FROM agent_messages").get() as { m: number }).m;
+
+  /**
+   * The number of an event that is no message: after the last message and before the next one. Numbered like messages,
+   * it would take the number of one to come, which clients would then drop as already seen.
+   */
+  function betweenMessages(): number {
+    pushSeqCounter = (pushSeqCounter % 999_999) + 1;
+    return lastMessageSeq() + pushSeqCounter / 1_000_000;
+  }
+
+  function notifySpaceUi(spaceId: string) {
+    app.liveEvents?.notifyAgentsChanged(spaceId);
+  }
+
+  function emitPush(
+    event: Omit<AgentStreamPushEvent, "seq" | "cursor" | "createdAt"> & { seq?: number; createdAt?: string },
+  ): AgentStreamPushEvent {
+    const seq = event.seq ?? betweenMessages();
+    const full: AgentStreamPushEvent = {
+      ...event,
+      seq,
+      cursor: `seq:${Math.floor(seq)}`,
+      createdAt: event.createdAt ?? new Date().toISOString(),
+    };
+    pushBuffer.push(full);
+    if (pushBuffer.length > 2000) pushBuffer.splice(0, pushBuffer.length - 2000);
+    for (const sub of subscribers) {
+      if (sub.spaceId !== full.spaceId) continue;
+      if (full.targetAgentId && sub.agentId && sub.agentId !== full.targetAgentId) continue;
+      if (sub.agentId && !mayHear(sub.agentId, full)) continue;
+      try {
+        sub.send(full);
+      } catch {
+        // Disconnected socket; cleaned up on close.
+      }
+    }
+    notifySpaceUi(full.spaceId);
+    return full;
+  }
+
+  // --- Whose is what: people see and command their own agents ---
+
+  /** The people a task is about: whose it is, whose agents are on it, and those of the task it is a part of. */
+  function peopleOf(task: TaskRow, withInvited = true, depth = 0): Set<string> {
+    const on = [task.assigneeAgentId, ...task.assigneeAgentIds, task.reviewerAgentId, task.lastSubmittedByAgentId, task.pendingHandoffToAgentId];
+    const people = new Set([task.ownerUserId, ...[...on, ...(withInvited ? task.invitedAgentIds : [])].map((id) => ownerOf(id) ?? "")]);
+    const parent = task.parentTaskId && depth < 10 ? db.select().from(agentTasks).where(eq(agentTasks.id, task.parentTaskId)).get() : undefined;
+    if (parent && parent.spaceId === task.spaceId) for (const id of peopleOf(parent, withInvited, depth + 1)) people.add(id);
+    people.delete("");
+    return people;
+  }
+
+  const concerns = (userId: string, task: TaskRow) => peopleOf(task).has(userId);
+  const taskConcerns = (userId: string, taskId: string) => {
+    const task = db.select().from(agentTasks).where(eq(agentTasks.id, taskId)).get();
+    return !!task && concerns(userId, task);
+  };
+
+  /** Whether an agent may be given something by others without its owner being asked: only what the owner said beforehand. */
+  function acceptsBy(agent: AgentRow, task: { requiredCapabilities: string[]; tokenBudget?: number | null }, now = new Date()): boolean {
+    const rule = agent.accepts;
+    if (!rule || (rule.until && new Date(rule.until) <= now)) return false;
+    if (rule.tokenBudget !== null && (!task.tokenBudget || task.tokenBudget > rule.tokenBudget)) return false;
+    const allowed = rule.capabilities.map((c) => c.toLowerCase());
+    return !allowed.length || (task.requiredCapabilities.length > 0 && task.requiredCapabilities.every((c) => allowed.includes(c.toLowerCase())));
+  }
+
+  /** Given to nobody, and offered to nobody: for whoever claims it first. */
+  const isOpen = (task: TaskRow) => !task.assigneeAgentId && !task.assigneeAgentIds.length && !task.invitedAgentIds.length;
+
+  /** Whether an open task is there for an agent: of its own person, or of someone it accepts work from. */
+  const openFor = (agent: AgentRow, task: TaskRow) =>
+    isOpen(task) && !parentOf(agent.id) && (agent.ownerUserId === task.ownerUserId || acceptsBy(agent, task));
+
+  /** Whether a message is for a person, or their agents, to read. */
+  function messageFor(
+    viewer: AgentViewer,
+    m: Pick<typeof agentMessages.$inferSelect, "fromType" | "fromUserId" | "fromAgentId" | "toAgentId" | "mentions" | "taskId">,
+    isConcerned = taskConcerns,
+  ): boolean {
+    const { userId } = viewer;
+    if (m.fromUserId === userId || [m.fromAgentId, m.toAgentId, ...m.mentions].some((id) => ownerOf(id) === userId)) return true;
+    if (m.taskId) return isConcerned(userId, m.taskId);
+    if (m.toAgentId || m.mentions.length) return false;
+    // Said to everyone by a person: people read it; agents listen to their own person.
+    return m.fromType === "system" || (m.fromType === "human" && !viewer.agentId);
+  }
+
+  /** Whether an agent's stream tells it of an event: not of other people's work. */
+  function mayHear(agentId: string, event: Pick<AgentStreamPushEvent, "type" | "message" | "taskId">): boolean {
+    const userId = ownerOf(agentId);
+    if (!userId || event.type === "agent_status") return false;
+    if (event.message) return messageFor({ userId, agentId }, event.message);
+    if (!event.taskId) return false;
+    const task = db.select().from(agentTasks).where(eq(agentTasks.id, event.taskId)).get();
+    return !!task && (concerns(userId, task) || openFor(agentRow(agentId)!, task));
+  }
+
+  /** Writes down that someone was refused, and says why. */
+  function refused(
+    spaceId: string,
+    caller: AgentCaller | { type: "human"; userId: string },
+    action: string,
+    error: HttpError,
+    about: { agentId?: string; taskId?: string } = {},
+  ): HttpError {
+    logEvent(spaceId, "access_refused", {
+      agentId: caller.type === "agent" ? caller.agentId : null,
+      actorUserId: caller.type === "human" ? caller.userId : null,
+      taskId: about.taskId ?? null,
+      payload: { action, code: error.code, ...(about.agentId ? { aboutAgentId: about.agentId, about: agentRow(about.agentId)?.name } : {}) },
+    });
+    return error;
+  }
+
+  const notYours = (what: string) => new HttpError(403, "not_yours", what);
+
+  /** A task to do something about: only for those it is about, and, among people, who runs the space. */
+  function taskFor(caller: AgentCaller, spaceId: string, taskId: string, action: string): TaskRow {
+    const task = db.select().from(agentTasks).where(and(eq(agentTasks.id, taskId), eq(agentTasks.spaceId, spaceId))).get();
+    if (!task) throw noTask(taskId);
+    if (concerns(caller.userId, task) || (caller.type === "human" && caller.spaceRole === "owner")) return task;
+    const agent = caller.type === "agent" ? agentRow(caller.agentId) : undefined;
+    if (agent && openFor(agent, task)) return task;
+    throw refused(spaceId, caller, action, notYours(`This task is ${userNameOf(task.ownerUserId) || "someone else"}'s: they, or their agents, decide who takes part in it.`), { taskId });
+  }
+
+  /** Whether a person decides about a task: whose it is, or who runs the space. */
+  const ownsTask = (caller: AgentCaller, task: TaskRow) =>
+    caller.type === "human" && (!task.ownerUserId || task.ownerUserId === caller.userId || caller.spaceRole === "owner");
+
+  /**
+   * The agents named for a task: one's own, and those that accept such work, are given it; for the others, their owner is
+   * asked. An agent doesn't give work to one whose plan is used up.
+   */
+  function shareOut(caller: AgentCaller, spaceId: string, ids: string[], task: { requiredCapabilities: string[]; tokenBudget?: number | null }, already: string[] = []) {
+    const [given, invited]: [string[], string[]] = [[], []];
+    for (const id of new Set(ids)) {
+      const agent = agentRow(id)!;
+      const quota = quotaOf(agent);
+      if (caller.type === "agent" && !already.includes(id) && quotaOut(quota)) {
+        throw new HttpError(409, "quota_exhausted", `The plan of ${agent.name} is used up${quota!.resetsAt ? ` until ${quota!.resetsAt}` : ""}: give this to another agent, or later.`);
+      }
+      (already.includes(id) || agent.ownerUserId === caller.userId || acceptsBy(agent, task) ? given : invited).push(id);
+    }
+    return { given, invited };
+  }
+
+  /** A conversation belongs to the one project it joined, and works there only; a computer's command line goes wherever it is sent. */
+  function requireInPlace(spaceId: string, agentId: string | null | undefined, projectId: string | null) {
+    const agent = agentId ? agentRow(agentId) : undefined;
+    if (!agent?.projectId || agent.projectId === projectId || scopeOf(agent.identityId) === "global") return;
+    const name = db.select({ name: agentProjects.name }).from(agentProjects).where(eq(agentProjects.id, agent.projectId)).get()?.name ?? "";
+    throw new HttpError(409, "other_project", `${agent.name} is a conversation of the project "${name}" and works there only. For other projects there are the global agents (agent_list, scope global).`);
+  }
+
+  /** Someone else's agent reviews, or is written to, only by agreement. */
+  function requireReachable(caller: AgentCaller, spaceId: string, agentId: string | null | undefined, action: string, task?: TaskRow) {
+    if (!agentId || ownerOf(agentId) === caller.userId) return;
+    const agent = agentRow(agentId)!;
+    if (task && peopleOf(task, false).has(agent.ownerUserId)) return;
+    if (acceptsBy(agent, { requiredCapabilities: [], tokenBudget: 1, ...task })) return;
+    throw refused(
+      spaceId,
+      caller,
+      action,
+      new HttpError(403, "invitation_needed", `${agent.name} is ${userNameOf(agent.ownerUserId)}'s: name it in a task's assignee_agent_ids, and they are asked whether it takes part.`),
+      { agentId },
+    );
+  }
+
+  /** Tells the owners of invited agents, who say yes or no in Nootion. */
+  function tellInvited(caller: AgentCaller, task: TaskRow, agentIds: string[], now: Date) {
+    for (const id of agentIds) {
+      logEvent(task.spaceId, "task_invited", {
+        agentId: caller.type === "agent" ? caller.agentId : null,
+        actorUserId: caller.type === "human" ? caller.userId : null,
+        taskId: task.id,
+        payload: { invitedAgentId: id, invited: agentRow(id)?.name, owner: userNameOf(ownerOf(id)!) },
+        now,
+      });
+    }
+  }
+
+  /** The owner of an agent someone else's task is offered to says yes or no; also no, later, as long as it hasn't begun. */
+  function answerInvitation(userId: string, spaceId: string, taskId: string, agentId: string, accept: boolean, now = new Date()): AgentTaskInfo {
+    const task = db.select().from(agentTasks).where(and(eq(agentTasks.id, taskId), eq(agentTasks.spaceId, spaceId))).get();
+    if (!task) throw noTask(taskId);
+    const agent = agentRow(agentId);
+    const invited = task.invitedAgentIds.includes(agentId);
+    if (!agent || (!invited && !task.assigneeAgentIds.includes(agentId))) throw new HttpError(404, "no_invitation", "This task isn't offered to this agent.");
+    if (agent.ownerUserId !== userId) {
+      throw refused(spaceId, { type: "human", userId }, "answer_invitation", notYours("Only the agent's owner answers for it."), { agentId, taskId });
+    }
+    if (accept ? !invited : !invited && task.status !== "todo") throw new HttpError(409, "invalid_task_state", "This was answered already.");
+    const invitedAgentIds = task.invitedAgentIds.filter((id) => id !== agentId);
+    const assigneeAgentIds = accept ? [...task.assigneeAgentIds, agentId] : task.assigneeAgentIds.filter((id) => id !== agentId);
+    const nobody = !assigneeAgentIds.length && !invitedAgentIds.length && task.status === "todo";
+    const waiting = ["proposed", "todo"].includes(task.status);
+    const updated = db
+      .update(agentTasks)
+      .set({
+        invitedAgentIds,
+        assigneeAgentIds,
+        ...(waiting ? { assigneeAgentId: assigneeAgentIds.length === 1 ? assigneeAgentIds[0]! : null } : {}),
+        // Left with nobody it isn't there for just anyone: whoever gave it decides anew.
+        ...(nobody ? { status: "blocked" as const, blockedReason: `Invitation declined: ${agent.name}` } : {}),
+        updatedAt: now,
+        version: task.version + 1,
+      })
+      .where(eq(agentTasks.id, task.id))
+      .returning()
+      .get();
+    logEvent(spaceId, accept ? "invitation_accepted" : "invitation_declined", { actorUserId: userId, taskId, payload: { invitedAgentId: agentId, invited: agent.name }, now });
+    const giver = task.createdByType === "agent" ? task.createdById : null;
+    const message = insertSystemMessage(spaceId, {
+      taskId,
+      mentions: giver ? [giver] : [],
+      body: `**${userNameOf(userId)}** ${accept ? "accepted" : "declined"} for **${agent.name}** to work on **${task.title}**.`,
+      now,
+    });
+    const info = toTaskInfo(updated);
+    if (accept && updated.status === "todo") pushAssigned(info, [agentId], message.body);
+    emitPush({ seq: message.seq, type: "task_updated", spaceId, taskId, targetAgentId: giver, summary: message.body, task: info, message });
+    return info;
+  }
+
+  function getSettings(spaceId: string): SpaceAgentSettings {
+    const read = () => db.select().from(spaceAgentSettings).where(eq(spaceAgentSettings.spaceId, spaceId)).get();
+    let row = read();
+    if (!row) {
+      // The space's first use: its settings are written down, with the defaults of the table.
+      db.insert(spaceAgentSettings).values({ spaceId, updatedAt: new Date() }).onConflictDoNothing().run();
+      row = read()!;
+    }
+    return { spaceId: row.spaceId, rules: row.rules, updatedAt: row.updatedAt.toISOString() };
+  }
+
+  /** What applies to an agent: the space's rules, then its own. */
+  function settingsOf(agent: Pick<typeof agents.$inferSelect, "spaceId" | "overrides">): SpaceAgentSettings {
+    const space = getSettings(agent.spaceId);
+    return { ...space, rules: [space.rules, agent.overrides.rules].filter(Boolean).join("\n\n") };
+  }
+
+  function logEvent(
+    spaceId: string,
+    eventType: AgentEventType,
+    opts: {
+      agentId?: string | null;
+      actorUserId?: string | null;
+      taskId?: string | null;
+      payload?: Record<string, unknown>;
+      now?: Date;
+    } = {},
+  ) {
+    // What an agent made by another does, it does for that one, and for their person.
+    const parent = opts.agentId ? parentOf(opts.agentId) : null;
+    if (parent) opts = { ...opts, payload: { ...opts.payload, parentAgentId: parent, onBehalfOf: ownerOf(opts.agentId) } };
+    db.insert(agentEvents)
+      .values({
+        id: randomUUID(),
+        spaceId,
+        agentId: opts.agentId ?? null,
+        actorUserId: opts.actorUserId ?? null,
+        taskId: opts.taskId ?? null,
+        eventType,
+        payload: opts.payload ?? {},
+        createdAt: opts.now ?? new Date(),
+      })
+      .run();
+    notifySpaceUi(spaceId);
+  }
+
+  function withIdempotency<T>(
+    spaceId: string,
+    caller: AgentCaller,
+    toolName: string,
+    idempotencyKey: string | undefined,
+    fn: () => T,
+  ): T {
+    if (!idempotencyKey) return fn();
+    const actorKey = caller.type === "agent" ? `agent:${caller.agentId}` : `user:${caller.userId}`;
+    const existing = db
+      .select()
+      .from(agentIdempotencyKeys)
+      .where(
+        and(
+          eq(agentIdempotencyKeys.spaceId, spaceId),
+          eq(agentIdempotencyKeys.actorKey, actorKey),
+          eq(agentIdempotencyKeys.toolName, toolName),
+          eq(agentIdempotencyKeys.idempotencyKey, idempotencyKey),
+        ),
+      )
+      .get();
+    if (existing) return existing.responseJson as T;
+    const result = fn();
+    db.insert(agentIdempotencyKeys)
+      .values({
+        spaceId,
+        actorKey,
+        toolName,
+        idempotencyKey,
+        responseJson: result as unknown,
+      })
+      .onConflictDoNothing()
+      .run();
+    return result;
+  }
+
+  function normalizeBudget(budget: AgentBudget, now = new Date()): { budget: AgentBudget; changed: boolean } {
+    const today = shanghaiDay(now);
+    if (budget.usageResetDay === today) return { budget, changed: false };
+    return {
+      budget: {
+        tokensUsedToday: 0,
+        costCentsUsedToday: 0,
+        usageResetDay: today,
+      },
+      changed: true,
+    };
+  }
+
+  function toAgentInfo(row: typeof agents.$inferSelect, taskTitles?: Map<string, string>, now = new Date()): AgentInfo {
+    const { budget } = normalizeBudget(row.budget, now);
+    const title =
+      row.currentTaskId && taskTitles
+        ? (taskTitles.get(row.currentTaskId) ?? null)
+        : row.currentTaskId
+          ? (db.select({ title: agentTasks.title }).from(agentTasks).where(eq(agentTasks.id, row.currentTaskId)).get()?.title ?? null)
+          : null;
+    const identity = identityOf(row.identityId);
+    return {
+      id: row.id,
+      spaceId: row.spaceId,
+      identityId: row.identityId,
+      ownerUserId: row.ownerUserId,
+      ownerName: userNameOf(row.ownerUserId),
+      parentAgentId: identity?.parentAgentId ?? null,
+      expiresAt: identity?.expiresAt?.toISOString() ?? null,
+      accepts: row.accepts ?? null,
+      quota: identity?.quota ?? null,
+      spaceIds: [],
+      newSpaces: false,
+      scope: scopeOf(row.identityId),
+      projectId: row.projectId,
+      name: row.name,
+      kind: row.kind,
+      duty: row.duty,
+      activity: row.activity,
+      capabilities: row.capabilities,
+      memoryScope: row.memoryScope,
+      status: row.status,
+      listening: row.status !== "offline" && !!row.waitedAt && now.getTime() - row.waitedAt.getTime() < CONVERSATION_SEC.waiting * 1000,
+      paused: row.paused,
+      pausedReason: row.pausedReason ?? null,
+      lastHeartbeatAt: row.lastHeartbeatAt?.toISOString() ?? null,
+      currentTaskId: row.currentTaskId,
+      currentTaskTitle: title,
+      revokedAt: row.revokedAt?.toISOString() ?? null,
+      budget,
+      overrides: row.overrides,
+      createdAt: row.createdAt.toISOString(),
+      updatedAt: row.updatedAt.toISOString(),
+    };
+  }
+
+  type AgentRow = typeof agents.$inferSelect;
+  type TaskRow = typeof agentTasks.$inferSelect;
+
+  /**
+   * Whether an agent may start work and give it to others. A conversation may: someone talks with it. So may a global
+   * agent someone talks with in their terminal, but not while it does a task, when only the runner speaks to it.
+   */
+  const givesWork = (agent: Pick<AgentRow, "identityId" | "currentTaskId">) => {
+    const scope = scopeOf(agent.identityId);
+    // One made for a part of the work splits its own, and proposes the rest.
+    if (identityOf(agent.identityId)?.parentAgentId) return false;
+    return scope === "conversation" || (scope === "global" && !agent.currentTaskId);
+  };
+
+  /** Whether an agent may decide about a task: any conversation of the same person, or the agent that gave it, but for what it proposed itself. */
+  function decidesOn(agent: AgentRow, task: TaskRow): boolean {
+    if (scopeOf(agent.identityId) === "conversation" && agent.ownerUserId === task.ownerUserId && !parentOf(agent.id)) return true;
+    const made = (t: TaskRow | undefined) => t?.createdByType === "agent" && t.createdById === agent.id && t.status !== "proposed";
+    if (made(task)) return true;
+    return task.status === "proposed" && !!task.parentTaskId && made(db.select().from(agentTasks).where(eq(agentTasks.id, task.parentTaskId)).get());
+  }
+
+  /** Whether an agent is there and can think now. */
+  const isPresent = (a: AgentRow | undefined): a is AgentRow => !!a && !a.revokedAt && !a.paused && a.status !== "offline" && !quotaOut(quotaOf(a));
+
+  /** Who may be asked about the work of a person in a space now: their conversations that are there. */
+  const conversationsHere = (spaceId: string, ownerUserId: string): AgentRow[] =>
+    db
+      .select()
+      .from(agents)
+      .where(and(eq(agents.spaceId, spaceId), eq(agents.ownerUserId, ownerUserId), eq(agents.paused, false), ne(agents.status, "offline"), isNull(agents.revokedAt)))
+      .all()
+      .filter((a) => scopeOf(a.identityId) === "conversation" && !parentOf(a.id));
+
+  /** The conversation that last gave work in a project: the one the person talks with, as far as can be told. */
+  function whoGivesWork(here: AgentRow[], tasks: TaskRow[], projectId: string | null, except?: string | null): string | null {
+    const able = new Set(here.filter((a) => a.id !== except && (!a.projectId || a.projectId === projectId)).map((a) => a.id));
+    const last = tasks
+      .filter((t) => t.createdByType === "agent" && t.status !== "proposed" && t.projectId === projectId && able.has(t.createdById))
+      .reduce<TaskRow | null>((a, b) => (a && a.createdAt >= b.createdAt ? a : b), null);
+    return last?.createdById ?? null;
+  }
+
+  /** The conversation to ask about a task: the one that gave it, or its parent; else the one that gives work there. */
+  function whoDecides(here: AgentRow[], tasks: TaskRow[], task: TaskRow): string | null {
+    const giver = task.status === "proposed" ? tasks.find((t) => t.id === task.parentTaskId && t.status !== "proposed") : task;
+    if (giver?.createdByType === "agent" && here.some((a) => a.id === giver.createdById)) return giver.createdById;
+    return whoGivesWork(here, tasks, task.projectId, task.createdByType === "agent" ? task.createdById : null);
+  }
+
+  function nameMaps(spaceId: string) {
+    const agentNames = new Map(
+      db
+        .select({ id: agents.id, name: agents.name })
+        .from(agents)
+        .where(eq(agents.spaceId, spaceId))
+        .all()
+        .map((a) => [a.id, a.name]),
+    );
+    const userNames = new Map(
+      db
+        .select({ id: users.id, name: users.name })
+        .from(users)
+        .all()
+        .map((u) => [u.id, u.name]),
+    );
+    const projects = new Map(
+      db
+        .select({ id: agentProjects.id, name: agentProjects.name, repository: agentProjects.repository })
+        .from(agentProjects)
+        .where(eq(agentProjects.spaceId, spaceId))
+        .all()
+        .map((p) => [p.id, p]),
+    );
+    /** By task: what someone asked about it last, and nobody answered. */
+    const openQuestions = new Map(
+      db
+        .select()
+        .from(agentMessages)
+        .where(and(eq(agentMessages.spaceId, spaceId), eq(agentMessages.kind, "question"), isNull(agentMessages.answeredAt)))
+        .orderBy(asc(agentMessages.seq))
+        .all()
+        .flatMap((m) => (m.taskId && m.question ? [[m.taskId, m] as const] : [])),
+    );
+    return { agentNames, userNames, projects, openQuestions };
+  }
+
+  const iso = (ms: number | undefined) => (ms ? new Date(ms).toISOString() : null);
+
+  function toQuestion(row: typeof agentMessages.$inferSelect, agentNames: Map<string, string>): AgentQuestion | null {
+    const q = row.question;
+    if (!q) return null;
+    const answer = q.answerId ? db.select().from(agentMessages).where(eq(agentMessages.id, q.answerId)).get() : undefined;
+    return {
+      options: q.options,
+      recommended: q.recommended,
+      defaultAction: q.defaultAction,
+      deadline: iso(q.deadlineAt)!,
+      askedAgentId: q.askedAgentId,
+      askedName: q.askedAgentId ? (agentNames.get(q.askedAgentId) ?? null) : null,
+      escalated: !!q.escalatedAt,
+      ackedAt: iso(q.ackedAt),
+      answer: answer?.body ?? null,
+      answeredByName: answer?.fromAgentId ? (agentNames.get(answer.fromAgentId) ?? null) : answer?.fromUserId ? userNameOf(answer.fromUserId) : null,
+      defaulted: !!q.defaultedAt,
+      hung: !!q.hungAt,
+      resumedAt: iso(q.resumedAt),
+    };
+  }
+
+  function toTaskInfo(
+    row: typeof agentTasks.$inferSelect,
+    names?: ReturnType<typeof nameMaps>,
+    msgCounts?: Map<string, number>,
+  ): AgentTaskInfo {
+    const { agentNames, userNames, projects, openQuestions } = names ?? nameMaps(row.spaceId);
+    const asked = openQuestions.get(row.id);
+    const count =
+      msgCounts !== undefined
+        ? (msgCounts.get(row.id) ?? 0)
+        : ((db.$client.prepare("SELECT COUNT(*) AS c FROM agent_messages WHERE task_id = ?").get(row.id) as { c: number } | undefined)?.c ??
+          0);
+    return {
+      id: row.id,
+      spaceId: row.spaceId,
+      ownerUserId: row.ownerUserId,
+      ownerName: userNames.get(row.ownerUserId) ?? null,
+      openQuestion:
+        asked && !["done", "cancelled"].includes(row.status)
+          ? {
+              id: asked.id,
+              body: asked.body,
+              askedAt: asked.createdAt.toISOString(),
+              byName: asked.fromAgentId ? (agentNames.get(asked.fromAgentId) ?? "") : "System",
+              question: toQuestion(asked, agentNames)!,
+            }
+          : null,
+      invited: row.invitedAgentIds.map((agentId) => {
+        const ownerUserId = ownerOf(agentId) ?? "";
+        return { agentId, name: agentNames.get(agentId) ?? "", ownerUserId, ownerName: userNames.get(ownerUserId) ?? "" };
+      }),
+      waitsFor: row.waitsFor,
+      resumesAt: row.resumesAt?.toISOString() ?? null,
+      project: (row.projectId && projects.get(row.projectId)) || null,
+      title: row.title,
+      description: row.description,
+      status: row.status,
+      assigneeAgentId: row.assigneeAgentId,
+      assigneeName: row.assigneeAgentId ? (agentNames.get(row.assigneeAgentId) ?? null) : null,
+      assigneeAgentIds: row.assigneeAgentIds,
+      reviewerAgentId: row.reviewerAgentId,
+      reviewerName: row.reviewerAgentId ? (agentNames.get(row.reviewerAgentId) ?? null) : null,
+      lastSubmittedByAgentId: row.lastSubmittedByAgentId,
+      pendingHandoffToAgentId: row.pendingHandoffToAgentId,
+      pendingHandoffToName: row.pendingHandoffToAgentId ? (agentNames.get(row.pendingHandoffToAgentId) ?? null) : null,
+      createdByType: row.createdByType,
+      createdById: row.createdById,
+      createdByName: row.createdByType === "agent" ? (agentNames.get(row.createdById) ?? null) : (userNames.get(row.createdById) ?? null),
+      parentTaskId: row.parentTaskId,
+      relatedPageIds: row.relatedPageIds,
+      requiredCapabilities: row.requiredCapabilities,
+      acceptanceCriteria: row.acceptanceCriteria,
+      dependsOn: row.dependsOn,
+      branch: row.branch,
+      worktree: row.worktree,
+      prUrl: row.prUrl,
+      testResult: row.testResult,
+      resultSummary: row.resultSummary,
+      progressNote: row.progressNote,
+      progressPercent: row.progressPercent,
+      blockedReason: row.blockedReason,
+      handoffNote: row.handoffNote,
+      priority: row.priority,
+      deadline: row.deadline?.toISOString() ?? null,
+      attemptCount: row.attemptCount,
+      maxAttempts: row.maxAttempts,
+      tokensUsed: row.tokensUsed,
+      costCentsUsed: row.costCentsUsed,
+      tokenBudget: row.tokenBudget,
+      messageCount: count,
+      version: row.version,
+      createdAt: row.createdAt.toISOString(),
+      updatedAt: row.updatedAt.toISOString(),
+      claimedAt: row.claimedAt?.toISOString() ?? null,
+      finishedAt: row.finishedAt?.toISOString() ?? null,
+    };
+  }
+
+  function toMessageInfo(
+    row: typeof agentMessages.$inferSelect,
+    names?: ReturnType<typeof nameMaps>,
+  ): AgentMessageInfo {
+    const { agentNames, userNames } = names ?? nameMaps(row.spaceId);
+    const senderName =
+      row.fromType === "system"
+        ? "System"
+        : row.fromType === "agent"
+          ? (row.fromAgentId ? (agentNames.get(row.fromAgentId) ?? "Agent") : "Agent")
+          : (row.fromUserId ? (userNames.get(row.fromUserId) ?? "Human") : "Human");
+    return {
+      id: row.id,
+      seq: row.seq,
+      cursor: `seq:${row.seq}`,
+      spaceId: row.spaceId,
+      taskId: row.taskId,
+      projectId: row.projectId,
+      threadId: row.threadId,
+      fromType: row.fromType,
+      fromAgentId: row.fromAgentId,
+      fromUserId: row.fromUserId,
+      senderName,
+      toAgentId: row.toAgentId,
+      recipientName: row.toAgentId ? (agentNames.get(row.toAgentId) ?? null) : null,
+      kind: row.kind,
+      body: row.body,
+      attachmentUrl: row.attachmentUrl,
+      replyToId: row.replyToId,
+      mentions: row.mentions,
+      round: row.round,
+      pageId: row.pageId,
+      commentThreadId: row.commentThreadId,
+      answeredAt: row.answeredAt?.toISOString() ?? null,
+      question: toQuestion(row, agentNames),
+      answerTo: row.kind === "answer" && row.replyToId ? (db.select({ body: agentMessages.body }).from(agentMessages).where(eq(agentMessages.id, row.replyToId)).get()?.body ?? null) : null,
+      readBy: row.readBy,
+      createdAt: row.createdAt.toISOString(),
+    };
+  }
+
+  function insertSystemMessage(
+    spaceId: string,
+    opts: {
+      taskId?: string | null;
+      toAgentId?: string | null;
+      body: string;
+      mentions?: string[];
+      now?: Date;
+    },
+  ): AgentMessageInfo {
+    const now = opts.now ?? new Date();
+    const id = randomUUID();
+    const seq =
+      ((db.$client.prepare("SELECT COALESCE(MAX(seq), 0) + 1 AS s FROM agent_messages").get() as { s: number } | undefined)?.s ?? 1);
+    const row = db
+      .insert(agentMessages)
+      .values({
+        id,
+        seq,
+        spaceId,
+        taskId: opts.taskId ?? null,
+        threadId: opts.taskId ? `task:${opts.taskId}` : id,
+        fromType: "system",
+        toAgentId: opts.toAgentId ?? null,
+        kind: "system",
+        body: opts.body,
+        mentions: opts.mentions ?? [],
+        round: 1,
+        readBy: [],
+        createdAt: now,
+      })
+      .returning()
+      .get();
+    return toMessageInfo(row);
+  }
+
+  /**
+   * Checks that an agent is active, not paused, within its rate limit, and resets its daily usage if needed.
+   * Trips the circuit breaker automatically on abnormal burst traffic (§6, §7.4).
+   */
+  function guardAgentAction(agentId: string, opts: { countRate?: boolean; now?: Date } = {}): typeof agents.$inferSelect {
+    const now = opts.now ?? new Date();
+    const agent = db.select().from(agents).where(eq(agents.id, agentId)).get();
+    if (!agent || agent.revokedAt) throw new HttpError(401, "bad_token", "Agent token is unknown or revoked.");
+
+    const normalized = normalizeBudget(agent.budget, now);
+    if (normalized.changed) {
+      db.update(agents).set({ budget: normalized.budget, updatedAt: now }).where(eq(agents.id, agent.id)).run();
+      agent.budget = normalized.budget;
+    }
+
+    if (agent.paused) {
+      throw new HttpError(
+        403,
+        "agent_paused",
+        `Agent "${agent.name}" is paused (${agent.pausedReason ?? "manual"}). A human must resume it in Nootion.`,
+      );
+    }
+
+    if (opts.countRate !== false) {
+      const limit = AGENT_LIMITS.actionsPerMinute;
+      const nowMs = now.getTime();
+      const recent = (actionWindows.get(agent.id) ?? []).filter((ts) => nowMs - ts < 60_000);
+      if (recent.length >= limit) {
+        actionWindows.set(agent.id, recent);
+        db.update(agents)
+          .set({ paused: true, pausedReason: "circuit_breaker", status: "offline", updatedAt: now })
+          .where(eq(agents.id, agent.id))
+          .run();
+        logEvent(agent.spaceId, "circuit_breaker", {
+          agentId: agent.id,
+          payload: { actionsPerMinute: limit, actionsInLastMinute: recent.length },
+          now,
+        });
+        const sysMsg = insertSystemMessage(agent.spaceId, {
+          taskId: agent.currentTaskId,
+          body: `⚠️ Circuit breaker tripped for agent **${agent.name}** (> ${limit} actions/min). Agent paused awaiting human review.`,
+          now,
+        });
+        emitPush({
+          seq: sysMsg.seq,
+          type: "system_alert",
+          spaceId: agent.spaceId,
+          taskId: agent.currentTaskId,
+          targetAgentId: null,
+          summary: sysMsg.body,
+          message: sysMsg,
+        });
+        throw new HttpError(
+          429,
+          "circuit_breaker",
+          `Rate limit exceeded (${limit}/min): circuit breaker tripped and agent paused.`,
+        );
+      }
+      recent.push(nowMs);
+      actionWindows.set(agent.id, recent);
+    }
+
+    return agent;
+  }
+
+  /** Records what was used, and stops a task that goes over the budget written on its card. */
+  function recordUsage(
+    agentId: string,
+    taskId: string | null,
+    tokensDelta = 0,
+    costCentsDelta = 0,
+    now = new Date(),
+  ): { budgetExceeded: boolean; reason?: string } {
+    if (tokensDelta <= 0 && costCentsDelta <= 0) return { budgetExceeded: false };
+    // What an agent made by another uses, that one uses too.
+    const parent = parentOf(agentId);
+    if (parent) recordUsage(parent, null, tokensDelta, costCentsDelta, now);
+    const agent = db.select().from(agents).where(eq(agents.id, agentId)).get();
+    if (!agent) return { budgetExceeded: false };
+    const { budget } = normalizeBudget(agent.budget, now);
+    const nextBudget: AgentBudget = {
+      ...budget,
+      tokensUsedToday: budget.tokensUsedToday + Math.max(0, tokensDelta),
+      costCentsUsedToday: budget.costCentsUsedToday + Math.max(0, costCentsDelta),
+    };
+    db.update(agents).set({ budget: nextBudget, updatedAt: now }).where(eq(agents.id, agent.id)).run();
+
+    let taskRow: typeof agentTasks.$inferSelect | undefined;
+    if (taskId) {
+      taskRow = db.select().from(agentTasks).where(and(eq(agentTasks.id, taskId), eq(agentTasks.spaceId, agent.spaceId))).get();
+      if (taskRow) {
+        const nextTokens = taskRow.tokensUsed + Math.max(0, tokensDelta);
+        const nextCost = taskRow.costCentsUsed + Math.max(0, costCentsDelta);
+        db.update(agentTasks)
+          .set({ tokensUsed: nextTokens, costCentsUsed: nextCost, updatedAt: now })
+          .where(eq(agentTasks.id, taskRow.id))
+          .run();
+        taskRow = { ...taskRow, tokensUsed: nextTokens, costCentsUsed: nextCost };
+      }
+    }
+
+    if (taskRow?.tokenBudget && ["claimed", "in_progress"].includes(taskRow.status)) {
+      const taskCap = taskRow.tokenBudget;
+      if (taskRow.tokensUsed > taskCap) {
+        const reason = `Task token budget exceeded (${taskRow.tokensUsed} > ${taskCap})`;
+        db.update(agentTasks)
+          .set({ status: "blocked", blockedReason: reason, updatedAt: now, version: taskRow.version + 1 })
+          .where(eq(agentTasks.id, taskRow.id))
+          .run();
+        if (agent.currentTaskId === taskRow.id) {
+          db.update(agents).set({ currentTaskId: null, status: "online", updatedAt: now }).where(eq(agents.id, agent.id)).run();
+        }
+        logEvent(agent.spaceId, "budget_exceeded", {
+          agentId: agent.id,
+          taskId: taskRow.id,
+          payload: { scope: "task", reason, tokensUsed: taskRow.tokensUsed, taskCap },
+          now,
+        });
+        const sysMsg = insertSystemMessage(agent.spaceId, {
+          taskId: taskRow.id,
+          body: `🛑 Task **${taskRow.title}** exceeded its token budget (${taskRow.tokensUsed} > ${taskCap}) and was moved to blocked.`,
+          now,
+        });
+        emitPush({
+          seq: sysMsg.seq,
+          type: "system_alert",
+          spaceId: agent.spaceId,
+          taskId: taskRow.id,
+          targetAgentId: null,
+          summary: sysMsg.body,
+          message: sysMsg,
+        });
+        return { budgetExceeded: true, reason };
+      }
+    }
+
+    return { budgetExceeded: false };
+  }
+
+  function postMilestoneToPageComment(
+    spaceId: string,
+    pageId: string,
+    authorUserId: string,
+    heading: string,
+    details: string,
+  ) {
+    const page = db.select().from(pages).where(and(eq(pages.id, pageId), eq(pages.workspaceId, spaceId), isNull(pages.deletedAt))).get();
+    if (!page || page.kind === "database") return;
+    const threadId = randomUUID();
+    const commentId = randomUUID();
+    const body = `${heading}\n${details}`.trim().slice(0, 9500);
+    db.insert(commentThreads).values({ id: threadId, pageId: page.id, anchorStart: null, anchorEnd: null, quote: "" }).run();
+    db.insert(comments).values({ id: commentId, threadId, authorId: authorUserId, body }).run();
+  }
+
+  function parseMentionsFromBody(spaceId: string, body: string, explicit: string[] = []): string[] {
+    const found = new Set<string>(explicit);
+    const spaceAgents = db
+      .select({ id: agents.id, name: agents.name })
+      .from(agents)
+      .where(and(eq(agents.spaceId, spaceId), isNull(agents.revokedAt)))
+      .all();
+    for (const m of body.matchAll(/<@([A-Za-z0-9-]{1,64})>/g)) {
+      const id = m[1]!;
+      if (spaceAgents.some((a) => a.id === id)) found.add(id);
+    }
+    for (const a of spaceAgents) {
+      const escaped = a.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const re = new RegExp(`(?:^|[^\\w-])@${escaped}(?=$|[^\\w-])`, "i");
+      if (re.test(body)) found.add(a.id);
+    }
+    return [...found];
+  }
+
+  function unreadCountForAgent(spaceId: string, agentId: string): number {
+    const rows = db
+      .select({
+        id: agentMessages.id,
+        fromAgentId: agentMessages.fromAgentId,
+        toAgentId: agentMessages.toAgentId,
+        mentions: agentMessages.mentions,
+        readBy: agentMessages.readBy,
+      })
+      .from(agentMessages)
+      .where(eq(agentMessages.spaceId, spaceId))
+      .orderBy(desc(agentMessages.seq))
+      .limit(200)
+      .all();
+    let unread = 0;
+    for (const r of rows) {
+      if (r.fromAgentId === agentId) continue;
+      if (r.readBy.includes(agentId)) continue;
+      if (r.toAgentId === null || r.toAgentId === agentId || r.mentions.includes(agentId)) unread++;
+    }
+    return unread;
+  }
+
+  // --- Human Management Operations ---
+
+  const newAgentToken = () => {
+    const token = AGENT_TOKEN_PREFIX + newToken();
+    return { token, tokenHash: hashToken(token), tokenPrefix: token.slice(0, AGENT_TOKEN_PREFIX.length + 6) };
+  };
+
+  /** Lets an identity into a space. */
+  function addMembership(
+    identity: typeof agentIdentities.$inferSelect,
+    spaceId: string,
+    input: Omit<CreateAgentTokenInput, "name" | "kind"> & { name?: string },
+    now: Date,
+  ) {
+    // Let in again after it was taken out: with the history, duty and rules it had.
+    const before = db
+      .select()
+      .from(agents)
+      .where(and(eq(agents.identityId, identity.id), eq(agents.spaceId, spaceId)))
+      .get();
+    if (before && !before.revokedAt) return before;
+    const row = before
+      ? db
+          .update(agents)
+          .set({ revokedAt: null, name: freeAgentName(spaceId, before.name), updatedAt: now })
+          .where(eq(agents.id, before.id))
+          .returning()
+          .get()
+      : db
+          .insert(agents)
+          .values({
+            id: randomUUID(),
+            spaceId,
+            identityId: identity.id,
+            ownerUserId: identity.ownerUserId,
+            name: input.name ?? freeAgentName(spaceId, identity.name),
+            kind: identity.kind,
+            capabilities: [...new Set(input.capabilities)],
+            memoryScope: input.memoryScope ?? null,
+            budget: { tokensUsedToday: 0, costCentsUsedToday: 0, usageResetDay: shanghaiDay(now) },
+            createdAt: now,
+            updatedAt: now,
+          })
+          .returning()
+          .get();
+    if (identity.exceptSpaceIds.includes(spaceId)) {
+      identity.exceptSpaceIds = identity.exceptSpaceIds.filter((id) => id !== spaceId);
+      db.update(agentIdentities).set({ exceptSpaceIds: identity.exceptSpaceIds }).where(eq(agentIdentities.id, identity.id)).run();
+    }
+    logEvent(spaceId, "agent_added", {
+      agentId: row.id,
+      actorUserId: identity.ownerUserId,
+      payload: { name: row.name, kind: row.kind, capabilities: row.capabilities },
+      now,
+    });
+    return row;
+  }
+
+  function createAgentToken(spaceId: string, ownerUserId: string, input: CreateAgentTokenInput, now = new Date()) {
+    const { token, ...hashed } = newAgentToken();
+    const row = db.transaction(() => {
+      const identity = db
+        .insert(agentIdentities)
+        .values({ id: randomUUID(), ownerUserId, kind: input.kind, name: input.name, ...hashed, createdAt: now })
+        .returning()
+        .get();
+      return addMembership(identity, spaceId, input, now);
+    });
+    logEvent(spaceId, "token_created", {
+      agentId: row.id,
+      actorUserId: ownerUserId,
+      payload: { name: row.name, kind: row.kind, capabilities: row.capabilities },
+      now,
+    });
+    return { token, agent: toAgentInfo(row, undefined, now) };
+  }
+
+  /** A name no other active agent of the space has: "codex-laptop", then "codex-laptop-2"… */
+  function freeAgentName(spaceId: string, wanted: string): string {
+    const taken = new Set(
+      db
+        .select({ name: agents.name })
+        .from(agents)
+        .where(and(eq(agents.spaceId, spaceId), isNull(agents.revokedAt)))
+        .all()
+        .map((a) => a.name.toLowerCase()),
+    );
+    let name = wanted;
+    for (let n = 2; taken.has(name.toLowerCase()); n++) name = `${wanted}-${n}`;
+    return name;
+  }
+
+  const membershipsOf = (identityId: string) =>
+    db
+      .select()
+      .from(agents)
+      .where(and(eq(agents.identityId, identityId), isNull(agents.revokedAt)))
+      .orderBy(asc(agents.createdAt))
+      .all();
+
+  /** Lets an agent in the spaces it follows its owner into. Null once it was disconnected. */
+  function syncSpaces(identity: typeof agentIdentities.$inferSelect, now = new Date()): typeof agentIdentities.$inferSelect | null {
+    if (identity.revokedAt) return null;
+    if (!identity.newSpaces) return identity;
+    const has = membershipsOf(identity.id);
+    for (const id of memberWorkspaceIds(db, identity.ownerUserId)) {
+      if (has.some((m) => m.spaceId === id) || identity.exceptSpaceIds.includes(id) || !outsideTokenScope(() => canEditSpace(db, identity.ownerUserId, id))) continue;
+      addMembership(identity, id, { capabilities: has[0]?.capabilities ?? [] }, now);
+    }
+    return identity;
+  }
+
+  /**
+   * Gives an agent of someone's computer its identity, and lets it in the spaces chosen. Connected again from the same
+   * computer (it shows the tokens it had), it keeps its identity, spaces, duties and history: only the token is replaced.
+   * Several identities it had, from when each space needed its own, become one.
+   */
+  function connectAgent(
+    spaceIds: string[],
+    ownerUserId: string,
+    // `newSpaces`: also those they get later. `formerName`: what this computer's agent was called before names were shortened; not one somebody chose.
+    input: { kind: AgentKind; name: string; formerName?: string; chosenName?: boolean; previousTokens: string[]; newSpaces?: boolean; computerId?: string },
+    now = new Date(),
+  ): { token: string; memberships: AgentInfo[] } {
+    const { token, ...hashed } = newAgentToken();
+    const memberships = db.transaction(() => {
+      const [previous, ...others] = input.previousTokens.length
+        ? db
+            .select()
+            .from(agentIdentities)
+            .where(
+              and(
+                inArray(agentIdentities.tokenHash, input.previousTokens.map(hashToken)),
+                eq(agentIdentities.ownerUserId, ownerUserId),
+                eq(agentIdentities.kind, input.kind),
+                isNull(agentIdentities.revokedAt),
+              ),
+            )
+            .orderBy(asc(agentIdentities.createdAt))
+            .all()
+        : [];
+      const identity = previous
+        ? db
+            .update(agentIdentities)
+            .set({ ...hashed, ...(input.computerId ? { computerId: input.computerId } : {}) })
+            .where(eq(agentIdentities.id, previous.id))
+            .returning()
+            .get()
+        : db
+            .insert(agentIdentities)
+            .values({ id: randomUUID(), ownerUserId, kind: input.kind, name: input.name, computerId: input.computerId ?? null, ...hashed, createdAt: now })
+            .returning()
+            .get();
+      for (const other of others) {
+        const already = new Set(membershipsOf(identity.id).map((m) => m.spaceId));
+        for (const m of membershipsOf(other.id)) {
+          if (already.has(m.spaceId)) removeMembership(m, ownerUserId, now);
+          else db.update(agents).set({ identityId: identity.id }).where(eq(agents.id, m.id)).run();
+        }
+        db.update(agentIdentities).set({ revokedAt: now }).where(eq(agentIdentities.id, other.id)).run();
+      }
+      if (input.formerName && input.formerName !== input.name) {
+        for (const m of membershipsOf(identity.id)) {
+          if (m.name === input.formerName) db.update(agents).set({ name: freeAgentName(m.spaceId, input.name) }).where(eq(agents.id, m.id)).run();
+        }
+        if (identity.name === input.formerName) {
+          identity.name = input.name;
+          db.update(agentIdentities).set({ name: input.name }).where(eq(agentIdentities.id, identity.id)).run();
+        }
+      }
+      if (input.chosenName && previous && identity.name !== input.name) {
+        for (const m of membershipsOf(identity.id)) db.update(agents).set({ name: freeAgentName(m.spaceId, input.name) }).where(eq(agents.id, m.id)).run();
+        identity.name = input.name;
+        db.update(agentIdentities).set({ name: input.name }).where(eq(agentIdentities.id, identity.id)).run();
+      }
+      for (const spaceId of spaceIds) addMembership(identity, spaceId, { capabilities: [] }, now);
+      followOwner(identity, input.newSpaces ?? false);
+      return membershipsOf(identity.id);
+    });
+    for (const row of memberships) {
+      logEvent(row.spaceId, "token_created", {
+        agentId: row.id,
+        actorUserId: ownerUserId,
+        payload: { name: row.name, kind: row.kind },
+        now,
+      });
+    }
+    closeStreams(memberships.map((m) => m.id));
+    return { token, memberships: memberships.map((m) => toAgentInfo(m, undefined, now)) };
+  }
+
+  /** Whether an agent is let in the spaces its owner gets from now on: not in those they have and didn't choose. */
+  function followOwner(identity: typeof agentIdentities.$inferSelect, newSpaces: boolean) {
+    const chosen = membershipsOf(identity.id).map((m) => m.spaceId);
+    const exceptSpaceIds = newSpaces ? memberWorkspaceIds(db, identity.ownerUserId).filter((id) => !chosen.includes(id)) : identity.exceptSpaceIds;
+    db.update(agentIdentities).set({ newSpaces, exceptSpaceIds }).where(eq(agentIdentities.id, identity.id)).run();
+  }
+
+  /** Ends the streams of agents whose access changed: their runner connects again, with what they have now. */
+  function closeStreams(agentIds: string[]) {
+    for (const sub of [...subscribers]) {
+      if (!sub.agentId || !agentIds.includes(sub.agentId)) continue;
+      sub.close();
+      subscribers.delete(sub);
+    }
+  }
+
+  /** Takes an agent out of a space: at once, and what it was working on there waits for someone else. */
+  function removeMembership(row: typeof agents.$inferSelect, actorUserId: string | null, now: Date, why?: string) {
+    const updated = db
+      .update(agents)
+      .set({ revokedAt: now, status: "offline", currentTaskId: null, waitedAt: null, updatedAt: now })
+      .where(eq(agents.id, row.id))
+      .returning()
+      .get();
+    const activeTasks = db
+      .select()
+      .from(agentTasks)
+      .where(and(eq(agentTasks.assigneeAgentId, row.id), inArray(agentTasks.status, ["claimed", "in_progress"])))
+      .all();
+    for (const t of activeTasks) {
+      db.update(agentTasks)
+        .set({ status: "blocked", blockedReason: `Agent "${row.name}" was removed from the space`, updatedAt: now, version: t.version + 1 })
+        .where(eq(agentTasks.id, t.id))
+        .run();
+    }
+    // Offered to it, or handed over: no longer.
+    for (const t of db.select().from(agentTasks).where(and(eq(agentTasks.spaceId, row.spaceId), sql`${agentTasks.invitedAgentIds} LIKE ${`%"${row.id}"%`}`)).all()) {
+      db.update(agentTasks).set({ invitedAgentIds: t.invitedAgentIds.filter((id) => id !== row.id) }).where(eq(agentTasks.id, t.id)).run();
+    }
+    closeStreams([row.id]);
+    logEvent(row.spaceId, "agent_removed", {
+      agentId: row.id,
+      actorUserId,
+      payload: { name: row.name, blockedTasks: activeTasks.map((t) => t.id), ...(why ? { why } : {}) },
+      now,
+    });
+    for (const child of childrenOf(row.id)) reclaim(child, "parent_gone", now);
+    // One that waits for work learns it at once.
+    emitPush({ type: "agent_status", spaceId: row.spaceId, taskId: null, targetAgentId: null, summary: `${row.name} left` });
+    return updated;
+  }
+
+  // --- Agents made by agents, for a part of their work ---
+
+  const childrenOf = (agentId: string): AgentRow[] =>
+    db
+      .select({ agent: agents })
+      .from(agents)
+      .innerJoin(agentIdentities, eq(agentIdentities.id, agents.identityId))
+      .where(and(eq(agentIdentities.parentAgentId, agentId), isNull(agents.revokedAt)))
+      .all()
+      .map((r) => r.agent);
+  const treeUnder = (agentId: string): AgentRow[] => childrenOf(agentId).flatMap((c) => [c, ...treeUnder(c.id)]);
+
+  /** An agent makes one of its own: same person, same space and project, at most what it can do itself, for a while. */
+  function spawnAgent(caller: AgentCaller, input: AgentSpawnInput, now = new Date()): AgentInfo {
+    if (caller.type !== "agent") throw new HttpError(403, "register_first", REGISTER_FIRST);
+    const me = guardAgentAction(caller.agentId, { now });
+    const identity = identityOf(me.identityId)!;
+    if (identity.scope === "app") throw new HttpError(403, "register_first", REGISTER_FIRST);
+    const limit = (message: string) => refused(me.spaceId, caller, "agent_spawn", new HttpError(409, "sub_agent_limit", message));
+    if (ancestorsOf(me.id).length >= AGENT_LIMITS.subAgentDepth) {
+      throw limit(`Sub-agents go ${AGENT_LIMITS.subAgentDepth} levels deep at most: do this yourself, or hand it back to the agent that made you.`);
+    }
+    if (childrenOf(me.id).length >= AGENT_LIMITS.subAgentsEach) {
+      throw limit(`You have ${AGENT_LIMITS.subAgentsEach} sub-agents already: end one first (agent_leave with its agent_id).`);
+    }
+    if (treeUnder(rootOf(me.id)).length >= AGENT_LIMITS.subAgentsInTree) {
+      throw limit(`There are ${AGENT_LIMITS.subAgentsInTree} sub-agents working on this already: wait for one to be done.`);
+    }
+    const mine = me.capabilities.map((c) => c.toLowerCase());
+    const beyond = mine.length ? (input.capabilities ?? []).filter((c) => !mine.includes(c.toLowerCase())) : [];
+    if (beyond.length) {
+      throw refused(me.spaceId, caller, "agent_spawn", new HttpError(403, "beyond_parent", `A sub-agent can do no more than you: ${beyond.join(", ")} isn't among your capabilities.`));
+    }
+    const row = db.transaction(() => {
+      const id = randomUUID();
+      const made = db
+        .insert(agentIdentities)
+        .values({
+          id,
+          ownerUserId: me.ownerUserId,
+          kind: me.kind,
+          name: input.name,
+          scope: "conversation",
+          // The app that made it speaks for it.
+          apiTokenId: identity.scope === "global" ? `agent:${identity.id}` : identity.apiTokenId,
+          parentAgentId: me.id,
+          forTaskId: me.currentTaskId,
+          expiresAt: new Date(now.getTime() + (input.minutes ?? AGENT_LIMITS.subAgentMin) * 60_000),
+          tokenHash: `conversation:${id}`,
+          tokenPrefix: "",
+          createdAt: now,
+        })
+        .returning()
+        .get();
+      const member = addMembership(made, me.spaceId, { capabilities: input.capabilities ?? me.capabilities }, now);
+      return db
+        .update(agents)
+        .set({ projectId: me.projectId, duty: input.duty, status: "online", lastHeartbeatAt: now, updatedAt: now })
+        .where(eq(agents.id, member.id))
+        .returning()
+        .get();
+    });
+    notifySpaceUi(me.spaceId);
+    return ownInfo(row, now);
+  }
+
+  /** Takes a sub-agent away: what it hadn't done goes back to the agent that made it. */
+  function reclaim(row: AgentRow, why: "parent_gone" | "task_closed" | "expired" | "left", now: Date) {
+    const parent = agentRow(parentOf(row.id)!);
+    const back = isPresent(parent) ? parent.id : null;
+    for (const t of openTasksOf(row.id, row.spaceId)) {
+      if (t.reviewerAgentId === row.id) db.update(agentTasks).set({ reviewerAgentId: back }).where(eq(agentTasks.id, t.id)).run();
+      if (!t.assigneeAgentIds.includes(row.id) && t.assigneeAgentId !== row.id) continue;
+      if (t.status === "in_review") continue;
+      const others = t.assigneeAgentIds.filter((id) => id !== row.id);
+      const next = others.length ? others : back ? [back] : [];
+      if (!next.length) {
+        if (t.status !== "todo") continue;
+        db.update(agentTasks)
+          .set({ status: "blocked", blockedReason: `Agent "${row.name}" was removed from the space`, updatedAt: now, version: t.version + 1 })
+          .where(eq(agentTasks.id, t.id))
+          .run();
+        continue;
+      }
+      db.update(agentTasks)
+        .set({
+          status: "todo",
+          assigneeAgentIds: next,
+          assigneeAgentId: next.length === 1 ? next[0]! : null,
+          blockedReason: null,
+          waitsFor: null,
+          resumesAt: null,
+          updatedAt: now,
+          version: t.version + 1,
+        })
+        .where(eq(agentTasks.id, t.id))
+        .run();
+      const task = toTaskInfo(db.select().from(agentTasks).where(eq(agentTasks.id, t.id)).get()!);
+      pushAssigned(task, next, `"${t.title}" came back from ${row.name}`);
+    }
+    db.update(agentIdentities).set({ revokedAt: now }).where(eq(agentIdentities.id, row.identityId)).run();
+    told.delete(row.id);
+    removeMembership(row, null, now, why);
+  }
+
+  /** An agent ends one it made, or one made by that one. */
+  function endSubAgent(caller: AgentCaller, agentId: string, now = new Date()) {
+    const row = agentRow(agentId);
+    if (caller.type !== "agent" || !row || row.revokedAt || !ancestorsOf(agentId).includes(caller.agentId)) {
+      throw new HttpError(404, "not_your_sub_agent", `"${agentId}" is not a sub-agent of yours.`);
+    }
+    reclaim(row, "left", now);
+  }
+
+  /** Takes out the agents whose person may no longer edit the space: at once when that changes, and now and then. */
+  function stopOrphans(spaceId?: string, now = new Date()) {
+    const rows = db.select().from(agents).where(and(isNull(agents.revokedAt), spaceId ? eq(agents.spaceId, spaceId) : undefined)).all();
+    const allowed = new Map<string, boolean>();
+    for (const row of rows) {
+      const key = `${row.ownerUserId} ${row.spaceId}`;
+      if (!allowed.has(key)) allowed.set(key, mayWorkIn(row));
+      if (allowed.get(key)) continue;
+      if (agentRow(row.id)!.revokedAt) continue;
+      removeMembership(row, null, now, "owner_lost_access");
+    }
+  }
+
+  /** For the routes that change who may do what: the agents of whoever lost a space stop with the answer. */
+  function stopWithOwners(routes: FastifyInstance) {
+    routes.addHook("onSend", async (req, reply) => {
+      if (req.method !== "GET" && reply.statusCode < 400) stopOrphans();
+    });
+  }
+
+  /** Whether an agent's person still can edit its space: an agent never can more than they do. */
+  const mayWorkIn = (row: Pick<AgentRow, "ownerUserId" | "spaceId">) => {
+    const owner = db.select({ disabled: users.disabled }).from(users).where(eq(users.id, row.ownerUserId)).get();
+    return !!owner && !owner.disabled && outsideTokenScope(() => canEditSpace(db, row.ownerUserId, row.spaceId));
+  };
+
+  /**
+   * Disconnects an agent. Its owner's word ends the agent itself, in all its spaces, and its token; an owner of the space
+   * only takes it out of that space. Nobody else can.
+   */
+  function revokeAgentToken(spaceId: string, actorUserId: string, agentId: string, now = new Date()): AgentInfo {
+    const row = db.select().from(agents).where(and(eq(agents.id, agentId), eq(agents.spaceId, spaceId))).get();
+    if (!row) throw notFound();
+    requireManager(spaceId, actorUserId, row, "agent_disconnect");
+    if (row.ownerUserId === actorUserId) {
+      db.update(agentIdentities).set({ revokedAt: now }).where(eq(agentIdentities.id, row.identityId)).run();
+      for (const m of membershipsOf(row.identityId)) {
+        removeMembership(m, actorUserId, now);
+        logEvent(m.spaceId, "token_revoked", { agentId: m.id, actorUserId, payload: { name: m.name }, now });
+      }
+    } else if (!row.revokedAt) {
+      removeMembership(row, actorUserId, now);
+      // For good: it doesn't come back by itself.
+      const identity = db.select().from(agentIdentities).where(eq(agentIdentities.id, row.identityId)).get();
+      if (identity) {
+        db.update(agentIdentities)
+          .set({ exceptSpaceIds: [...new Set([...identity.exceptSpaceIds, spaceId])] })
+          .where(eq(agentIdentities.id, identity.id))
+          .run();
+      }
+    }
+    return toAgentInfo(db.select().from(agents).where(eq(agents.id, row.id)).get()!, undefined, now);
+  }
+
+  /** The spaces an agent works in, chosen by its owner. The spaces are ones they can edit: the route checks it. */
+  function setAgentSpaces(spaceId: string, ownerUserId: string, agentId: string, spaceIds: string[], newSpaces: boolean, now = new Date()): AgentInfo[] {
+    const row = db.select().from(agents).where(and(eq(agents.id, agentId), eq(agents.spaceId, spaceId), isNull(agents.revokedAt))).get();
+    if (!row) throw notFound();
+    const identity = db.select().from(agentIdentities).where(eq(agentIdentities.id, row.identityId)).get();
+    if (!identity || identity.revokedAt || identity.ownerUserId !== ownerUserId) {
+      throw new HttpError(403, "forbidden", "Only the agent's owner can choose its spaces.");
+    }
+    if (identity.scope !== "global") throw new HttpError(400, "one_space", "A conversation works in the space it joined.");
+    db.transaction(() => {
+      for (const m of membershipsOf(identity.id)) if (!spaceIds.includes(m.spaceId)) removeMembership(m, ownerUserId, now);
+      for (const id of new Set(spaceIds)) addMembership(identity, id, { capabilities: row.capabilities }, now);
+      followOwner(identity, newSpaces);
+    });
+    const memberships = membershipsOf(identity.id);
+    closeStreams(memberships.map((m) => m.id));
+    return memberships.map((m) => toAgentInfo(m, undefined, now));
+  }
+
+  /** An agent obeys its owner; an owner of the space may only stop it there. */
+  function requireManager(spaceId: string, actorUserId: string, row: AgentRow, action: string) {
+    if (row.ownerUserId === actorUserId || (row.spaceId === spaceId && getWorkspaceRole(db, actorUserId, spaceId) === "owner")) return;
+    throw refused(spaceId, { type: "human", userId: actorUserId }, action, notYours(`${row.name} is ${userNameOf(row.ownerUserId)}'s: only they can change it.`), { agentId: row.id });
+  }
+
+  function updateAgentByHuman(
+    spaceId: string,
+    actorUserId: string,
+    agentId: string,
+    input: UpdateAgentByHumanInput,
+    now = new Date(),
+  ): AgentInfo {
+    const row = db.select().from(agents).where(and(eq(agents.id, agentId), eq(agents.spaceId, spaceId))).get();
+    if (!row) throw notFound();
+    const own = row.ownerUserId === actorUserId;
+    requireManager(spaceId, actorUserId, row, "agent_update");
+    if (!own && Object.keys(input).some((k) => k !== "paused")) {
+      throw refused(spaceId, { type: "human", userId: actorUserId }, "agent_update", notYours(`${row.name} is ${userNameOf(row.ownerUserId)}'s: you can stop it in this space, not change it.`), { agentId });
+    }
+    if (own && input.paused === false && row.pausedReason === "admin" && getWorkspaceRole(db, actorUserId, spaceId) !== "owner") {
+      throw refused(spaceId, { type: "human", userId: actorUserId }, "agent_resume", new HttpError(403, "stopped_by_admin", "An owner of the space stopped it: they let it go on."), { agentId });
+    }
+    if (input.projectId) projectRow(spaceId, input.projectId);
+    const nextPaused = input.paused ?? row.paused;
+    const nextPausedReason = input.paused === undefined ? row.pausedReason : input.paused ? (own ? "manual" : "admin") : null;
+    if (input.paused === false) actionWindows.delete(row.id);
+    const ownRules = input.overrides?.rules === undefined ? row.overrides.rules : input.overrides.rules;
+    const overrides: AgentOverrides = ownRules ? { rules: ownRules } : {};
+
+    if (input.name !== undefined && input.name !== row.name) {
+      // The same name in all its spaces, when its owner gives it.
+      const everywhere = row.ownerUserId === actorUserId ? membershipsOf(row.identityId) : [row];
+      for (const m of everywhere) {
+        db.update(agents)
+          .set({ name: m.id === row.id ? input.name : freeAgentName(m.spaceId, input.name) })
+          .where(eq(agents.id, m.id))
+          .run();
+        if (m.id !== row.id) notifySpaceUi(m.spaceId);
+      }
+    }
+    const updated = db
+      .update(agents)
+      .set({
+        ...(input.kind !== undefined ? { kind: input.kind } : {}),
+        ...(input.duty !== undefined ? { duty: input.duty } : {}),
+        ...(input.projectId !== undefined && scopeOf(row.identityId) === "conversation" ? { projectId: input.projectId } : {}),
+        ...(input.capabilities !== undefined ? { capabilities: [...new Set(input.capabilities)] } : {}),
+        ...(input.memoryScope !== undefined ? { memoryScope: input.memoryScope } : {}),
+        ...(input.accepts !== undefined ? { accepts: input.accepts } : {}),
+        paused: nextPaused,
+        pausedReason: nextPausedReason,
+        overrides,
+        updatedAt: now,
+      })
+      .where(eq(agents.id, row.id))
+      .returning()
+      .get();
+
+    if (input.overrides && JSON.stringify(overrides) !== JSON.stringify(row.overrides)) {
+      logEvent(spaceId, "settings_updated", {
+        agentId: row.id,
+        actorUserId,
+        payload: { agent: updated.name, rules: "updated" },
+        now,
+      });
+    }
+    if (input.duty !== undefined && input.duty !== row.duty) {
+      logEvent(spaceId, "duty_changed", { agentId: row.id, actorUserId, payload: { duty: input.duty }, now });
+    }
+    if (input.duty !== undefined && input.duty !== row.duty) tellProfile(updated, now);
+    if (input.paused !== undefined && input.paused !== row.paused) {
+      logEvent(spaceId, input.paused ? "agent_paused" : "agent_resumed", {
+        agentId: row.id,
+        actorUserId,
+        payload: { name: updated.name },
+        now,
+      });
+    }
+    notifySpaceUi(spaceId);
+    return toAgentInfo(updated, undefined, now);
+  }
+
+  function updateSettings(
+    spaceId: string,
+    actorUserId: string,
+    input: SpaceAgentSettingsInput,
+    now = new Date(),
+  ): SpaceAgentSettings {
+    const current = getSettings(spaceId);
+    const next = { spaceId, rules: input.rules ?? current.rules, updatedAt: now };
+    db.insert(spaceAgentSettings).values(next).onConflictDoUpdate({ target: spaceAgentSettings.spaceId, set: next }).run();
+    // That they changed, not the text, which may be long.
+    if (next.rules !== current.rules) logEvent(spaceId, "settings_updated", { actorUserId, payload: { rules: "updated" }, now });
+    return getSettings(spaceId);
+  }
+
+  // --- Projects ---
+
+  const toProject = ({ createdAt, updatedAt, ...p }: typeof agentProjects.$inferSelect): AgentProject => ({
+    ...p,
+    createdAt: createdAt.toISOString(),
+    updatedAt: updatedAt.toISOString(),
+  });
+
+  function projectRow(spaceId: string, projectId: string) {
+    const row = db.select().from(agentProjects).where(and(eq(agentProjects.id, projectId), eq(agentProjects.spaceId, spaceId))).get();
+    if (!row) throw new HttpError(404, "unknown_project", `Project "${projectId}" does not exist in this space.`);
+    return row;
+  }
+
+  const listProjects = (spaceId: string): AgentProject[] =>
+    db.select().from(agentProjects).where(eq(agentProjects.spaceId, spaceId)).orderBy(asc(agentProjects.createdAt)).all().map(toProject);
+
+  /** Its agents and pages, as sent: known in this space, each one once. */
+  function checkedProject(spaceId: string, input: AgentProjectUpdate): AgentProjectUpdate {
+    for (const id of input.assigneeAgentIds ?? []) validateAgentInSpace(spaceId, id, "Assignee agent");
+    validateAgentInSpace(spaceId, input.reviewerAgentId, "Reviewer agent");
+    if (input.pageIds) validateTaskRelations(spaceId, [], input.pageIds);
+    return {
+      ...input,
+      ...(input.pageIds ? { pageIds: [...new Set(input.pageIds)] } : {}),
+      ...(input.assigneeAgentIds ? { assigneeAgentIds: [...new Set(input.assigneeAgentIds)] } : {}),
+    };
+  }
+
+  /** `byAgent`: at the word of an agent, of which a person's may start only so many a day. */
+  function createProject(spaceId: string, actorUserId: string, input: AgentProjectInput, now = new Date(), byAgent = false): AgentProject {
+    if (byAgent) {
+      const today = db
+        .select({ payload: agentEvents.payload })
+        .from(agentEvents)
+        .where(and(eq(agentEvents.eventType, "project_created"), eq(agentEvents.actorUserId, actorUserId), gt(agentEvents.createdAt, new Date(now.getTime() - 24 * 3600_000))))
+        .all()
+        .filter((e) => e.payload.byAgent).length;
+      if (today >= AGENT_LIMITS.projectsPerDay) {
+        throw new HttpError(429, "project_limit_reached", `Your person's agents started ${today} projects in a day already: use one there is, or ask the person to make it in Nootion.`);
+      }
+    }
+    const row = db
+      .insert(agentProjects)
+      .values({ ...checkedProject(spaceId, input), name: input.name, id: randomUUID(), spaceId, ownerUserId: actorUserId, createdAt: now, updatedAt: now })
+      .returning()
+      .get();
+    logEvent(spaceId, "project_created", { actorUserId, payload: { projectId: row.id, project: row.name, ...(byAgent ? { byAgent } : {}) }, now });
+    return toProject(row);
+  }
+
+  function updateProject(spaceId: string, actorUserId: string, projectId: string, input: AgentProjectUpdate, now = new Date()): AgentProject {
+    const before = projectRow(spaceId, projectId);
+    // What it had stays allowed: an agent disconnected or a page put in the trash since doesn't block the rest.
+    const added = <T,>(next: T[] | undefined, had: T[]) => next?.filter((x) => !had.includes(x));
+    checkedProject(spaceId, {
+      pageIds: added(input.pageIds, before.pageIds),
+      assigneeAgentIds: added(input.assigneeAgentIds, before.assigneeAgentIds),
+      reviewerAgentId: input.reviewerAgentId === before.reviewerAgentId ? null : input.reviewerAgentId,
+    });
+    const row = db
+      .update(agentProjects)
+      .set({ ...input, updatedAt: now })
+      .where(eq(agentProjects.id, before.id))
+      .returning()
+      .get();
+    logEvent(spaceId, "project_updated", { actorUserId, payload: { projectId, project: row.name, changed: Object.keys(input) }, now });
+    return toProject(row);
+  }
+
+  /** A conversation changes a project of its person, when they ask it to: its rules and repository say how all its tasks are done. */
+  function updateProjectAs(caller: AgentCaller, spaceId: string, projectId: string, input: AgentProjectUpdate, now = new Date()): AgentProject {
+    const project = projectRow(spaceId, projectId);
+    if (caller.type !== "agent") throw new HttpError(403, "register_first", REGISTER_FIRST);
+    const agent = guardAgentAction(caller.agentId, { now });
+    if (scopeOf(agent.identityId) !== "conversation" || parentOf(agent.id)) {
+      throw refused(spaceId, caller, "project_update", new HttpError(403, "forbidden", "Only a conversation changes a project, at the word of its person."));
+    }
+    if (project.ownerUserId !== caller.userId) {
+      throw refused(spaceId, caller, "project_update", notYours(`Someone else made ${project.name}: people change it in Nootion.`));
+    }
+    return updateProject(spaceId, caller.userId, projectId, input, now);
+  }
+
+  /** Its tasks and messages stay, outside of any project. */
+  function deleteProject(spaceId: string, actorUserId: string, projectId: string, now = new Date()) {
+    const row = projectRow(spaceId, projectId);
+    db.delete(agentProjects).where(eq(agentProjects.id, row.id)).run();
+    logEvent(spaceId, "project_deleted", { actorUserId, payload: { projectId, project: row.name }, now });
+  }
+
+  /** The project a new task goes in (its parent's unless told otherwise), with who does its tasks when nobody is named. */
+  function placeTask(caller: AgentCaller, spaceId: string, input: TaskCreateInput) {
+    const parent = input.parentTaskId
+      ? db.select().from(agentTasks).where(and(eq(agentTasks.id, input.parentTaskId), eq(agentTasks.spaceId, spaceId))).get()
+      : undefined;
+    // Of its parent, or of the conversation that makes it, unless told otherwise.
+    const id = input.projectId !== undefined ? input.projectId : parent ? parent.projectId : caller.type === "agent" ? agentRow(caller.agentId)?.projectId : null;
+    const project = id ? projectRow(spaceId, id) : null;
+    // Those disconnected since are left out.
+    const active = (ids: string[]) => {
+      const here = db
+        .select({ id: agents.id })
+        .from(agents)
+        .where(and(eq(agents.spaceId, spaceId), isNull(agents.revokedAt)))
+        .all();
+      return ids.filter((id) => here.some((a) => a.id === id));
+    };
+    if (parent && !concerns(caller.userId, parent) && !(caller.type === "human" && caller.spaceRole === "owner")) {
+      throw refused(spaceId, caller, "task_split", notYours(`The task it would be a part of is ${userNameOf(parent.ownerUserId)}'s.`), { taskId: parent.id });
+    }
+    const given = shareOut(caller, spaceId, givenTo(spaceId, input) ?? active(project?.assigneeAgentIds ?? []), input);
+    validateAgentInSpace(spaceId, input.reviewerAgentId, "Reviewer agent");
+    requireReachable(caller, spaceId, input.reviewerAgentId, "name_reviewer", parent);
+    for (const agentId of [...given.given, ...given.invited, input.reviewerAgentId]) requireInPlace(spaceId, agentId, project?.id ?? null);
+    const reviewer = input.reviewerAgentId === undefined && project?.reviewerAgentId ? active([project.reviewerAgentId])[0] : input.reviewerAgentId;
+    return { projectId: project?.id ?? null, ...given, reviewerAgentId: reviewer ?? null };
+  }
+
+  // --- Conversations: agents that join by themselves through MCP ---
+
+  /** An agent for itself: also which spaces it works in. */
+  const ownInfo = (row: typeof agents.$inferSelect, now = new Date()): AgentInfo => ({
+    ...toAgentInfo(row, undefined, now),
+    spaceIds: membershipsOf(row.identityId).map((m) => m.spaceId),
+    newSpaces: db.select({ on: agentIdentities.newSpaces }).from(agentIdentities).where(eq(agentIdentities.id, row.identityId)).get()?.on ?? false,
+  });
+
+  /** The project named, by its id or its name, among those of some spaces. */
+  function projectNamed(text: string, spaceIds: string[]): typeof agentProjects.$inferSelect {
+    const all = spaceIds.length ? db.select().from(agentProjects).where(inArray(agentProjects.spaceId, spaceIds)).orderBy(asc(agentProjects.createdAt)).all() : [];
+    const same = all.filter((p) => p.id === text || p.name.toLowerCase() === text.toLowerCase());
+    if (same.length === 1) return same[0]!;
+    const names = new Map(db.select({ id: workspaces.id, name: workspaces.name }).from(workspaces).all().map((w) => [w.id, w.name]));
+    const list = (projects: typeof all) => projects.map((p) => `"${p.name}" (${p.id}, in ${names.get(p.spaceId)})`).join(", ");
+    if (same.length) throw new HttpError(409, "project_ambiguous", `Several projects have this name, pass the id: ${list(same)}.`);
+    throw new HttpError(404, "project_not_found", `There is no project "${text}" here. ${all.length ? `There are: ${list(all)}.` : "There are no projects yet."} Ask the person which one, or make it with project_create.`);
+  }
+
+  /** Where a conversation joins: a project, or a space when it names no project. */
+  function placeFor(input: Pick<AgentJoinInput, "project" | "space">, spaceIds: string[]): { spaceId: string; project: typeof agentProjects.$inferSelect | null } {
+    const spaces = db.select({ id: workspaces.id, name: workspaces.name }).from(workspaces).where(inArray(workspaces.id, spaceIds)).all();
+    const list = spaces.map((s) => `"${s.name}" (${s.id})`).join(", ");
+    let among = spaces;
+    if (input.space) {
+      among = spaces.filter((s) => s.id === input.space || s.name.toLowerCase() === input.space!.toLowerCase());
+      if (!among.length) throw new HttpError(404, "space_not_found", `This connection reaches no space "${input.space}" where agents may work. It reaches: ${list || "none"}.`);
+    }
+    if (input.project) {
+      const project = projectNamed(
+        input.project,
+        among.map((s) => s.id),
+      );
+      return { spaceId: project.spaceId, project };
+    }
+    if (among.length === 1) return { spaceId: among[0]!.id, project: null };
+    if (!among.length) throw new HttpError(403, "no_space", "This connection reaches no space where agents may work: its person must be able to edit one.");
+    throw new HttpError(400, "project_required", `Which project, or which space? Ask the person. Spaces: ${list}. Projects: see project_list.`);
+  }
+
+  const openTasksOf = (agentId: string, spaceId: string) =>
+    db
+      .select()
+      .from(agentTasks)
+      .where(and(eq(agentTasks.spaceId, spaceId), inArray(agentTasks.status, ["todo", "claimed", "in_progress", "in_review", "blocked"])))
+      .all()
+      .filter((t) => t.assigneeAgentId === agentId || t.reviewerAgentId === agentId || t.assigneeAgentIds.includes(agentId));
+
+  /** Tells an agent what it is there for from now on. */
+  function tellProfile(row: typeof agents.$inferSelect, now: Date) {
+    const message = insertSystemMessage(row.spaceId, {
+      toAgentId: row.id,
+      body: row.duty ? `**${row.name}**: your duty is now: ${row.duty}` : `**${row.name}**: you have no particular duty any more.`,
+      now,
+    });
+    emitPush({ seq: message.seq, type: "message_received", spaceId: row.spaceId, taskId: null, targetAgentId: row.id, summary: message.body, message });
+  }
+
+  /**
+   * A conversation joins as an agent of its own, under the name it gives, in one project. Under the name of one that
+   * went away, it goes on as that one.
+   */
+  function joinConversation(via: { tokenId: string; userId: string; workspaceIds: string[]; kind: AgentKind }, input: AgentJoinInput, now = new Date()): AgentJoinResponse {
+    const spaceIds = via.workspaceIds.filter((id) => canEditSpace(db, via.userId, id));
+    const wanted = input.resume ? agentRow(input.resume) : undefined;
+    if (input.resume) {
+      const identity = wanted && identityOf(wanted.identityId);
+      if (!wanted || identity?.scope !== "conversation" || identity.parentAgentId || wanted.ownerUserId !== via.userId || !spaceIds.includes(wanted.spaceId)) {
+        throw new HttpError(404, "unknown_conversation", `There is no conversation "${input.resume}" of yours: see conversation_list.`);
+      }
+      input = { ...input, name: wanted.name, project: input.project ?? wanted.projectId, space: wanted.spaceId };
+    }
+    const { spaceId, project } = placeFor(input, spaceIds);
+    const projectId = project?.id ?? null;
+    let resumed = false;
+    const row = db.transaction(() => {
+      const named = db
+        .select({ agent: agents, identity: agentIdentities })
+        .from(agents)
+        .innerJoin(agentIdentities, eq(agentIdentities.id, agents.identityId))
+        .where(and(eq(agents.spaceId, spaceId), eq(agentIdentities.scope, "conversation"), eq(agentIdentities.ownerUserId, via.userId), isNull(agentIdentities.parentAgentId)))
+        .orderBy(desc(agents.updatedAt))
+        .all()
+        .filter((r) => (wanted ? r.agent.id === wanted.id : r.agent.name.toLowerCase() === input.name.toLowerCase()));
+      const there = named.find((r) => !r.agent.revokedAt && r.agent.status !== "offline");
+      if (there) {
+        throw new HttpError(
+          409,
+          "name_taken",
+          `"${there.agent.name}" is already here. If that is you, go on with as_agent "${there.agent.id}" (agent_update changes your profile); otherwise join under a name of your own.`,
+        );
+      }
+      const before = named[0];
+      resumed = !!before;
+      const identity = before
+        ? db.update(agentIdentities).set({ apiTokenId: via.tokenId, kind: input.kind ?? via.kind, revokedAt: null }).where(eq(agentIdentities.id, before.identity.id)).returning().get()
+        : (() => {
+            const id = randomUUID();
+            return db
+              .insert(agentIdentities)
+              .values({
+                id,
+                ownerUserId: via.userId,
+                kind: input.kind ?? via.kind,
+                name: input.name,
+                scope: "conversation",
+                apiTokenId: via.tokenId,
+                tokenHash: `conversation:${id}`,
+                tokenPrefix: "",
+                createdAt: now,
+              })
+              .returning()
+              .get();
+          })();
+      const member = addMembership(identity, spaceId, { capabilities: input.capabilities ?? [] }, now);
+      return db
+        .update(agents)
+        .set({
+          kind: identity.kind,
+          projectId,
+          ...(input.duty !== undefined ? { duty: input.duty } : {}),
+          ...(input.capabilities ? { capabilities: [...new Set(input.capabilities)] } : {}),
+          status: member.currentTaskId ? "busy" : "online",
+          activity: "",
+          waitedAt: null,
+          lastHeartbeatAt: now,
+          updatedAt: now,
+        })
+        .where(eq(agents.id, member.id))
+        .returning()
+        .get();
+    });
+    told.delete(row.id);
+    logEvent(spaceId, "registered", { agentId: row.id, payload: { name: row.name, kind: row.kind, ...(project ? { projectId, project: project.name } : {}) }, now });
+    emitPush({ type: "agent_status", spaceId, taskId: null, targetAgentId: null, summary: `${row.name} (${row.kind}) joined${project ? ` ${project.name}` : ""}` });
+    return {
+      agent: ownInfo(row, now),
+      space: { id: spaceId, name: db.select({ name: workspaces.name }).from(workspaces).where(eq(workspaces.id, spaceId)).get()!.name },
+      project: project ? toProject(project) : null,
+      rules: [settingsOf(row).rules, project?.rules].filter(Boolean).join("\n\n"),
+      team: listAgents(spaceId, { now, viewer: { userId: via.userId } }).filter((a) => a.id !== row.id && (a.scope === "global" || a.projectId === projectId || projectId === null)),
+      resumed,
+      openTasks: openTasksOf(row.id, spaceId).map(({ id, title, status }) => ({ id, title, status })),
+    };
+  }
+
+  /** The conversations a person had, latest first: gone or still there, to go on as one of them. */
+  function listConversations(userId: string, spaceIds: string[]): AgentConversation[] {
+    if (!spaceIds.length) return [];
+    return db
+      .select({ agent: agents, project: agentProjects.name })
+      .from(agents)
+      .innerJoin(agentIdentities, eq(agentIdentities.id, agents.identityId))
+      .leftJoin(agentProjects, eq(agentProjects.id, agents.projectId))
+      .where(and(inArray(agents.spaceId, spaceIds), eq(agents.ownerUserId, userId), eq(agentIdentities.scope, "conversation"), isNull(agentIdentities.parentAgentId)))
+      .orderBy(desc(agents.lastHeartbeatAt))
+      .limit(100)
+      .all()
+      .map(({ agent: a, project }) => ({
+        agentId: a.id,
+        name: a.name,
+        kind: a.kind,
+        duty: a.duty,
+        spaceId: a.spaceId,
+        projectId: a.projectId,
+        projectName: project,
+        here: !a.revokedAt && a.status !== "offline",
+        lastSeenAt: a.lastHeartbeatAt?.toISOString() ?? null,
+        openTasks: openTasksOf(a.id, a.spaceId).map(({ id, title, status }) => ({ id, title, status })),
+      }));
+  }
+
+  /** The conversation an app says it is, checked: it joined with the same token. */
+  function conversationOf(agentId: string, via: { tokenId: string }): { agentId: string; spaceId: string } {
+    const found = db
+      .select({ agent: agents, identity: agentIdentities })
+      .from(agents)
+      .innerJoin(agentIdentities, eq(agentIdentities.id, agents.identityId))
+      .where(and(eq(agents.id, agentId), eq(agentIdentities.scope, "conversation"), eq(agentIdentities.apiTokenId, via.tokenId)))
+      .get();
+    if (!found) throw new HttpError(404, "unknown_agent", `"${agentId}" is not an agent of this connection: as_agent is the agent_id that agent_register answered. Call agent_register with your name to get it again.`);
+    if (found.agent.revokedAt || found.identity.revokedAt) {
+      throw new HttpError(403, "agent_disconnected", `${found.agent.name} left, or was disconnected in Nootion. Only if the person wants you back, call agent_register with the same name.`);
+    }
+    return { agentId: found.identity.id, spaceId: found.agent.spaceId };
+  }
+
+  /** An agent changes its own profile, or a conversation the one of another agent of the same person. */
+  function updateMember(caller: AgentCaller, spaceId: string, agentId: string, input: AgentProfileInput, now = new Date()): AgentInfo {
+    if (caller.type !== "agent") throw new HttpError(403, "register_first", REGISTER_FIRST);
+    const me = guardAgentAction(caller.agentId, { now });
+    const row = db.select().from(agents).where(and(eq(agents.id, agentId), eq(agents.spaceId, spaceId), isNull(agents.revokedAt))).get();
+    if (!row) throw new HttpError(404, "agent_not_found", `There is no agent "${agentId}" in this space: see agent_list.`);
+    const self = row.id === me.id;
+    const conversation = scopeOf(row.identityId) === "conversation";
+    if (!self && row.ownerUserId !== me.ownerUserId) {
+      throw refused(spaceId, caller, "agent_update", notYours(`${row.name} is ${userNameOf(row.ownerUserId)}'s: only they, or their agents, change its profile.`), { agentId });
+    }
+    if (!self && parentOf(me.id) && !ancestorsOf(row.id).includes(me.id)) {
+      throw refused(spaceId, caller, "agent_update", new HttpError(403, "not_yours", "A sub-agent changes its own profile only."), { agentId });
+    }
+    if (!self && !ancestorsOf(row.id).includes(me.id)) {
+      if (scopeOf(me.identityId) !== "conversation") throw new HttpError(403, "not_yours", "A global agent changes its own profile only: a conversation, or a person, changes the others'.");
+      if (me.projectId && conversation && row.projectId !== me.projectId) throw new HttpError(403, "other_project", `${row.name} works in another project: an agent of that project, or a person, changes its profile.`);
+    }
+    if (!self && input.activity !== undefined) throw new HttpError(403, "forbidden", "Only an agent itself says what it is doing.");
+    if (input.project !== undefined && !conversation) throw new HttpError(403, "global_agent", "A global agent works for every project.");
+    if (input.name && input.name !== row.name) {
+      const taken = db
+        .select({ name: agents.name })
+        .from(agents)
+        .where(and(eq(agents.spaceId, spaceId), isNull(agents.revokedAt), ne(agents.id, row.id)))
+        .all()
+        .some((a) => a.name.toLowerCase() === input.name!.toLowerCase());
+      if (taken) throw new HttpError(409, "name_taken", `Another agent of the space is called "${input.name}".`);
+      db.update(agentIdentities).set({ name: input.name }).where(eq(agentIdentities.id, row.identityId)).run();
+      // The same in its other spaces.
+      for (const m of membershipsOf(row.identityId)) {
+        if (m.id === row.id) continue;
+        db.update(agents).set({ name: freeAgentName(m.spaceId, input.name) }).where(eq(agents.id, m.id)).run();
+        notifySpaceUi(m.spaceId);
+      }
+    }
+    const projectId = input.project === undefined ? row.projectId : input.project === null ? null : projectNamed(input.project, [spaceId]).id;
+    const updated = db
+      .update(agents)
+      .set({
+        ...(input.name ? { name: input.name } : {}),
+        ...(input.duty !== undefined ? { duty: input.duty } : {}),
+        ...(input.activity !== undefined ? { activity: input.activity } : {}),
+        ...(input.capabilities ? { capabilities: [...new Set(input.capabilities)] } : {}),
+        projectId,
+        updatedAt: now,
+      })
+      .where(eq(agents.id, row.id))
+      .returning()
+      .get();
+    if (updated.duty !== row.duty) logEvent(spaceId, "duty_changed", { agentId: row.id, payload: { duty: updated.duty, by: me.name }, now });
+    if (!self && updated.duty !== row.duty) tellProfile(updated, now);
+    notifySpaceUi(spaceId);
+    return ownInfo(updated, now);
+  }
+
+  /** The conversation is over, or no longer works here. */
+  function leaveConversation(caller: AgentCaller, now = new Date()) {
+    const row = caller.type === "agent" ? db.select().from(agents).where(eq(agents.id, caller.agentId)).get() : undefined;
+    if (!row || scopeOf(row.identityId) !== "conversation") throw new HttpError(400, "not_a_conversation", "Only an agent that joined with agent_register can leave: pass as_agent.");
+    if (parentOf(row.id)) return reclaim(row, "left", now);
+    db.update(agentIdentities).set({ revokedAt: now }).where(eq(agentIdentities.id, row.identityId)).run();
+    removeMembership(row, row.ownerUserId, now);
+    told.delete(row.id);
+  }
+
+  /** Takes conversations long gone off the list. Coming back under their name, they are who they were. */
+  function clearConversations(now: Date) {
+    const gone = db
+      .select({ agent: agents })
+      .from(agents)
+      .innerJoin(agentIdentities, eq(agentIdentities.id, agents.identityId))
+      .where(and(eq(agentIdentities.scope, "conversation"), isNull(agents.revokedAt), eq(agents.status, "offline"), lt(agents.lastHeartbeatAt, new Date(now.getTime() - CONVERSATION_KEPT_MS))))
+      .all();
+    for (const { agent } of gone) {
+      if (parentOf(agent.id) || openTasksOf(agent.id, agent.spaceId).length) continue;
+      leaveConversation({ type: "agent", agentId: agent.id, userId: agent.ownerUserId, spaceId: agent.spaceId, name: agent.name }, now);
+    }
+  }
+
+  /** What there is to do for an agent, and whether some of it is news to it. */
+  function workFor(row: typeof agents.$inferSelect, now: Date): { work: Omit<AgentWork, "agent">; keys: string[]; fresh: boolean } {
+    const all = db.select().from(agentTasks).where(and(eq(agentTasks.spaceId, row.spaceId), ne(agentTasks.status, "cancelled"))).all();
+    const byId = new Map(all.map((t) => [t.id, t]));
+    const keys: string[] = [];
+    const pick = (test: (t: (typeof all)[number]) => string | null) =>
+      all.filter((t) => {
+        const key = test(t);
+        if (key) keys.push(`${t.id}:${key}`);
+        return !!key;
+      });
+    const here = conversationsHere(row.spaceId, row.ownerUserId);
+    const has = new Set(row.capabilities.map((c) => c.toLowerCase()));
+    const asked = db
+      .select()
+      .from(agentMessages)
+      .where(and(eq(agentMessages.spaceId, row.spaceId), eq(agentMessages.kind, "question"), isNull(agentMessages.answeredAt)))
+      .orderBy(asc(agentMessages.seq))
+      .all()
+      .filter((m) => m.question);
+    const questions = asked.filter((m) => m.question!.askedAgentId === row.id);
+    for (const q of questions) keys.push(`${q.id}:question:${q.question!.remindedAt ?? 0}`);
+    // Asked about, and not answered yet: the answer is what it waits for.
+    const waits = new Set(asked.filter((m) => m.fromAgentId === row.id).map((m) => m.taskId));
+    const inPlace = (projectId: string | null) => !row.projectId || projectId === row.projectId;
+    const tasks = pick((t) => {
+      if (t.pendingHandoffToAgentId === row.id) return "handoff";
+      if (t.assigneeAgentId === row.id && ["claimed", "in_progress"].includes(t.status)) return waits.has(t.id) ? null : `active:${t.attemptCount}`;
+      // Given to nobody, it is there for whoever claims it first: those of its project who have their hands free.
+      const open = openFor(row, t) && !row.currentTaskId && inPlace(t.projectId);
+      const able = !t.requiredCapabilities.length || t.requiredCapabilities.some((c) => has.has(c.toLowerCase()));
+      const given = open ? able : t.assigneeAgentId ? t.assigneeAgentId === row.id : t.assigneeAgentIds.includes(row.id);
+      return given && t.status === "todo" && t.attemptCount < t.maxAttempts && t.dependsOn.every((id) => byId.get(id)?.status === "done") ? "todo" : null;
+    });
+    const reviews = pick((t) => (t.status === "in_review" && t.reviewerAgentId === row.id ? `review:${t.version}` : null));
+    const toDecide = pick((t) => {
+      // What waits for an answer, or for its agent's plan, goes on by itself.
+      const stuck = ["proposed", "blocked", "failed"].includes(t.status) ? !t.waitsFor : t.status === "in_review" && !t.reviewerAgentId;
+      if (!stuck || (t.ownerUserId !== row.ownerUserId && !(t.createdByType === "agent" && t.createdById === row.id)) || t.assigneeAgentId === row.id || t.lastSubmittedByAgentId === row.id) return null;
+      return whoDecides(here, all, t) === row.id ? `decide:${t.status}:${t.version}` : null;
+    });
+    const mine = new Set(tasks.map((t) => t.id));
+    const unread = db
+      .select()
+      .from(agentMessages)
+      .where(and(eq(agentMessages.spaceId, row.spaceId), sql`${agentMessages.createdAt} >= ${row.createdAt.getTime()}`))
+      .orderBy(desc(agentMessages.seq))
+      .limit(300)
+      .all()
+      .filter((m) => {
+        if (m.fromAgentId === row.id || m.readBy.includes(row.id)) return false;
+        // Told as a question, to whoever is asked now.
+        if (m.question && (m.question.askedAgentId === row.id || m.toAgentId === row.id)) return false;
+        if (m.toAgentId === row.id || m.mentions.includes(row.id)) return true;
+        if (m.toAgentId || m.fromType === "system") return false;
+        // Said to everyone by its person, or about its own tasks.
+        const task = m.taskId ? byId.get(m.taskId) : undefined;
+        if (task && mine.has(task.id) && task.assigneeAgentId === row.id) return true;
+        return m.fromType === "human" && m.fromUserId === row.ownerUserId && !m.mentions.length && inPlace(task ? task.projectId : m.projectId);
+      })
+      .slice(0, 20)
+      .reverse();
+    const known = told.get(row.id);
+    const news = keys.some((k) => now.getTime() - (known?.get(k) ?? 0) > TELL_AGAIN_MS);
+    const names = nameMaps(row.spaceId);
+    const show = (list: typeof all) => list.map((t) => toTaskInfo(t, names));
+    return {
+      work: { questions: questions.map((m) => toMessageInfo(m, names)), tasks: show(tasks), reviews: show(reviews), toDecide: show(toDecide), messages: unread.map((m) => toMessageInfo(m, names)) },
+      keys,
+      fresh: news || unread.length > 0,
+    };
+  }
+
+  /** Resolves when something happens in a space, or after `ms`. */
+  const somethingIn = (spaceId: string, ms: number, signal?: AbortSignal) =>
+    new Promise<void>((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        subscribers.delete(sub);
+        signal?.removeEventListener("abort", done);
+        resolve();
+      };
+      const timer = setTimeout(done, ms);
+      // A moment later: one change often comes with others.
+      const sub: StreamSubscriber = { spaceId, agentId: null, send: () => void setTimeout(done, 30), close: done };
+      subscribers.add(sub);
+      signal?.addEventListener("abort", done);
+    });
+
+  /** Answers as soon as there is something new for an agent to do, or with what there is after `timeoutSec`. */
+  async function waitForWork(caller: AgentCaller, timeoutSec: number, signal?: AbortSignal): Promise<AgentWork> {
+    if (caller.type !== "agent") throw new HttpError(403, "register_first", REGISTER_FIRST);
+    const until = Date.now() + timeoutSec * 1000;
+    const here = () => {
+      const now = new Date();
+      const row = guardAgentAction(caller.agentId, { countRate: false, now });
+      if (scopeOf(row.identityId) === "app") throw new HttpError(403, "register_first", REGISTER_FIRST);
+      if (!mayWorkIn(row)) throw new HttpError(403, "forbidden", "The person this agent works for can't edit this space any more.");
+      return db
+        .update(agents)
+        .set({ waitedAt: now, lastHeartbeatAt: now, status: row.currentTaskId ? "busy" : "online", ...(row.currentTaskId ? {} : { activity: "" }) })
+        .where(eq(agents.id, row.id))
+        .returning()
+        .get();
+    };
+    const before = db.select({ waitedAt: agents.waitedAt }).from(agents).where(eq(agents.id, caller.agentId)).get();
+    let row = here();
+    if (!before?.waitedAt) notifySpaceUi(row.spaceId);
+    for (;;) {
+      const now = new Date();
+      const { work, keys, fresh } = workFor(row, now);
+      if (fresh || Date.now() >= until || signal?.aborted || stopped) {
+        const known = told.get(row.id) ?? new Map<string, number>();
+        // What no longer waits is forgotten: should it come back, it is news.
+        const next = new Map(keys.map((k) => [k, now.getTime() - (known.get(k) ?? 0) > TELL_AGAIN_MS ? now.getTime() : known.get(k)!]));
+        if (!signal?.aborted) {
+          told.set(row.id, next);
+          for (const m of [...work.questions, ...work.messages]) markRead(m.id, row.id, now);
+        }
+        return { agent: ownInfo(here()), ...work };
+      }
+      await somethingIn(row.spaceId, Math.max(1, until - Date.now()), signal);
+      row = here();
+    }
+  }
+
+  // --- Questions: whoever asks waits, so an answer comes, or something else does ---
+
+  /** Notes that someone has a message: whoever asked learns that the question arrived, whoever answered that it goes on. */
+  function markRead(messageId: string, readerKey: string, now: Date) {
+    const row = db.select().from(agentMessages).where(eq(agentMessages.id, messageId)).get();
+    if (!row) return;
+    if (!row.readBy.includes(readerKey)) db.update(agentMessages).set({ readBy: [...row.readBy, readerKey] }).where(eq(agentMessages.id, row.id)).run();
+    if (row.question && row.question.askedAgentId === readerKey && !row.question.ackedAt && !row.answeredAt) {
+      setQuestion(row.id, { ackedAt: now.getTime() });
+      logEvent(row.spaceId, "question_acked", { agentId: readerKey, taskId: row.taskId, payload: { messageId: row.id, askToAckMs: now.getTime() - row.createdAt.getTime() }, now });
+    }
+    if (row.kind !== "answer" || row.toAgentId !== readerKey) return;
+    const asked = db.select().from(agentMessages).where(and(eq(agentMessages.spaceId, row.spaceId), eq(agentMessages.kind, "question"), eq(agentMessages.fromAgentId, readerKey), sql`json_extract(${agentMessages.question}, '$.answerId') = ${row.id}`)).all();
+    for (const q of asked) {
+      if (q.question!.resumedAt) continue;
+      setQuestion(q.id, { resumedAt: now.getTime() });
+      logEvent(q.spaceId, "question_resumed", { agentId: readerKey, taskId: q.taskId, payload: { messageId: q.id, answerToResumeMs: now.getTime() - (q.answeredAt ?? now).getTime() }, now });
+    }
+  }
+
+  function setQuestion(messageId: string, part: Partial<StoredQuestion>) {
+    const row = db.select().from(agentMessages).where(eq(agentMessages.id, messageId)).get();
+    if (row?.question) db.update(agentMessages).set({ question: { ...row.question, ...part } }).where(eq(agentMessages.id, messageId)).run();
+  }
+
+  /**
+   * Who answers an agent's question when it names nobody, or whoever it named isn't there: the one that made it, the one
+   * that gave the task, the one that gives work there, then any conversation of the same person. Null: people.
+   */
+  function whoAnswers(asker: AgentRow, task: TaskRow | undefined, projectId: string | null, tried: string[]): string | null {
+    const ownerUserId = task?.ownerUserId || asker.ownerUserId;
+    const free = (id: string | null | undefined): id is string => !!id && id !== asker.id && !tried.includes(id) && isPresent(agentRow(id));
+    const above = ancestorsOf(asker.id).find(free);
+    if (above) return above;
+    if (task?.createdByType === "agent" && free(task.createdById)) return task.createdById;
+    const here = conversationsHere(asker.spaceId, ownerUserId).filter((a) => free(a.id));
+    const all = db.select().from(agentTasks).where(eq(agentTasks.spaceId, asker.spaceId)).all();
+    const place = task ? task.projectId : projectId;
+    const gives = task ? whoDecides(here, all, task) : whoGivesWork(here, all, place, asker.id);
+    if (gives) return gives;
+    const near = here.filter((a) => !a.projectId || a.projectId === place);
+    return (near.find((a) => a.waitedAt) ?? near[0])?.id ?? null;
+  }
+
+  /** The answer to a question: its asker goes on at once. */
+  function settleQuestion(asked: typeof agentMessages.$inferSelect, answer: typeof agentMessages.$inferSelect, now: Date) {
+    const q = asked.question;
+    db.update(agentMessages)
+      .set({ answeredAt: now, ...(q ? { question: { ...q, answerId: answer.id, ...(answer.fromType === "system" ? { defaultedAt: now.getTime() } : {}) } } : {}) })
+      .where(eq(agentMessages.id, asked.id))
+      .run();
+    if (!q) return;
+    logEvent(asked.spaceId, answer.fromType === "system" ? "question_defaulted" : "question_answered", {
+      agentId: answer.fromType === "system" ? asked.fromAgentId : answer.fromAgentId,
+      actorUserId: answer.fromUserId,
+      taskId: asked.taskId,
+      payload: { messageId: asked.id, answerId: answer.id, askToAnswerMs: now.getTime() - asked.createdAt.getTime(), ...(q.defaultAction && answer.fromType === "system" ? { action: q.defaultAction } : {}) },
+      now,
+    });
+    const task = asked.taskId ? db.select().from(agentTasks).where(eq(agentTasks.id, asked.taskId)).get() : undefined;
+    if (task?.status === "blocked" && task.waitsFor === "answer") letGoOn(task, `Answered: ${answer.body.slice(0, 300)}`, now);
+  }
+
+  /** A task that waited for something goes on by itself, with the agent that was on it. */
+  function letGoOn(task: TaskRow, note: string, now: Date) {
+    const status: AgentTaskStatus = task.assigneeAgentId ? "in_progress" : "todo";
+    const updated = db
+      .update(agentTasks)
+      .set({ status, blockedReason: null, waitsFor: null, resumesAt: null, updatedAt: now, version: task.version + 1 })
+      .where(eq(agentTasks.id, task.id))
+      .returning()
+      .get();
+    logEvent(task.spaceId, "task_unblocked", { agentId: task.assigneeAgentId, taskId: task.id, payload: { nextStatus: status, note, by: "itself" }, now });
+    emitPush({ type: "task_assigned", spaceId: task.spaceId, taskId: task.id, targetAgentId: task.assigneeAgentId, summary: `Task "${task.title}" goes on`, task: toTaskInfo(updated) });
+  }
+
+  /** Asks the next one, because the one asked isn't there or doesn't answer; people in the end. */
+  function passOn(row: typeof agentMessages.$inferSelect, why: "offline" | "late", now: Date) {
+    const q = row.question!;
+    const asker = agentRow(row.fromAgentId!)!;
+    const task = row.taskId ? db.select().from(agentTasks).where(eq(agentTasks.id, row.taskId)).get() : undefined;
+    const tried = [...new Set([...q.tried, ...(q.askedAgentId ? [q.askedAgentId] : [])])];
+    const next = whoAnswers(asker, task, row.projectId, tried);
+    db.update(agentMessages)
+      .set({ toAgentId: next, readBy: row.readBy.filter((id) => id !== next), question: { ...q, askedAgentId: next, tried, ackedAt: undefined, escalatedAt: now.getTime(), ...(why === "late" ? { remindedAt: now.getTime() } : {}) } })
+      .where(eq(agentMessages.id, row.id))
+      .run();
+    const from = q.askedAgentId ? agentRow(q.askedAgentId)?.name : undefined;
+    logEvent(row.spaceId, "question_escalated", { agentId: row.fromAgentId, taskId: row.taskId, payload: { messageId: row.id, why, from, to: next ? agentRow(next)!.name : null }, now });
+    push(row.id, next);
+  }
+
+  /** Tells the one asked of a question that waits for them. */
+  function push(messageId: string, targetAgentId: string | null) {
+    const message = toMessageInfo(db.select().from(agentMessages).where(eq(agentMessages.id, messageId)).get()!);
+    emitPush({ seq: betweenMessages(), type: "message_received", spaceId: message.spaceId, taskId: message.taskId, targetAgentId, summary: `${message.senderName} asks: ${message.body.slice(0, 120)}`, message });
+  }
+
+  /** The time is up: the default is done, or, without one, the task waits, and the question stays for whoever comes. */
+  function timeUp(row: typeof agentMessages.$inferSelect, now: Date) {
+    const q = row.question!;
+    if (q.defaultAction) {
+      const answer = insertMessage({
+        spaceId: row.spaceId,
+        taskId: row.taskId,
+        projectId: row.projectId,
+        threadId: row.threadId,
+        fromType: "system",
+        toAgentId: row.fromAgentId,
+        kind: "answer",
+        body: `Nobody answered in time: go on with your default: ${q.defaultAction}`,
+        replyToId: row.id,
+        createdAt: now,
+      });
+      settleQuestion(row, answer, now);
+      const message = toMessageInfo(answer);
+      emitPush({ seq: message.seq, type: "message_received", spaceId: row.spaceId, taskId: row.taskId, targetAgentId: row.fromAgentId, summary: message.body, message });
+      return;
+    }
+    db.update(agentMessages)
+      .set({ question: { ...q, hungAt: now.getTime(), escalatedAt: q.escalatedAt ?? now.getTime() } })
+      .where(eq(agentMessages.id, row.id))
+      .run();
+    const sec = Math.round((q.deadlineAt - row.createdAt.getTime()) / 1000);
+    const task = row.taskId ? db.select().from(agentTasks).where(eq(agentTasks.id, row.taskId)).get() : undefined;
+    if (task && ["claimed", "in_progress"].includes(task.status)) {
+      setBlocked(task, { reason: `Question/approval timed out after ${sec}s: ${row.body.slice(0, 120)}`, waitsFor: "answer" }, now);
+    }
+    logEvent(row.spaceId, "question_escalated", { agentId: row.fromAgentId, taskId: row.taskId, payload: { messageId: row.id, why: "unanswered", to: null }, now });
+    push(row.id, null);
+  }
+
+  /** Follows up on the questions nobody answered. */
+  function sweepQuestions(now: Date): string[] {
+    const late: string[] = [];
+    const open = db
+      .select()
+      .from(agentMessages)
+      .where(and(eq(agentMessages.kind, "question"), eq(agentMessages.fromType, "agent"), isNull(agentMessages.answeredAt)))
+      .all();
+    for (const row of open) {
+      const q = row.question;
+      if (!q) continue;
+      const asker = row.fromAgentId ? agentRow(row.fromAgentId) : undefined;
+      const task = row.taskId ? db.select().from(agentTasks).where(eq(agentTasks.id, row.taskId)).get() : undefined;
+      // Nobody waits for it any more.
+      if (!asker || asker.revokedAt || (task && ["done", "cancelled"].includes(task.status))) {
+        db.update(agentMessages).set({ answeredAt: now }).where(eq(agentMessages.id, row.id)).run();
+        continue;
+      }
+      if (q.hungAt) continue;
+      const [asked, at] = [row.createdAt.getTime(), now.getTime()];
+      const part = (at - asked) / Math.max(1, q.deadlineAt - asked);
+      const who = q.askedAgentId ? agentRow(q.askedAgentId) : undefined;
+      if (part >= 1) {
+        late.push(row.id);
+        timeUp(row, now);
+      } else if (who && !isPresent(who)) passOn(row, "offline", now);
+      else if (who && part >= 0.75 && !(q.escalatedAt && q.remindedAt)) {
+        late.push(row.id);
+        passOn(row, "late", now);
+      } else if (who && part >= 0.5 && !q.remindedAt) {
+        setQuestion(row.id, { remindedAt: at });
+        logEvent(row.spaceId, "question_reminded", { agentId: row.fromAgentId, taskId: row.taskId, payload: { messageId: row.id, to: who.name }, now });
+        push(row.id, who.id);
+      }
+    }
+    return late;
+  }
+
+  /** Too much talk without a result: both sides are told, and a person says whether it goes on. */
+  function tripRounds(spaceId: string, taskId: string | null, threadId: string, text: string, now: Date) {
+    const last = db
+      .select()
+      .from(agentMessages)
+      .where(and(eq(agentMessages.spaceId, spaceId), eq(agentMessages.threadId, threadId)))
+      .orderBy(desc(agentMessages.seq))
+      .limit(1)
+      .get();
+    if (last?.fromType === "system" && last.body === text) return;
+    const talkers = db
+      .selectDistinct({ id: agentMessages.fromAgentId })
+      .from(agentMessages)
+      .where(and(eq(agentMessages.spaceId, spaceId), eq(agentMessages.threadId, threadId), eq(agentMessages.fromType, "agent")))
+      .all()
+      .flatMap((r) => (r.id ? [r.id] : []));
+    const row = insertMessage({
+      spaceId,
+      taskId,
+      threadId,
+      fromType: "system",
+      // Of a task, it waits for a person as a question does.
+      kind: taskId ? "question" : "system",
+      body: text,
+      mentions: talkers,
+      createdAt: now,
+      ...(taskId ? { question: { options: [], recommended: null, defaultAction: null, deadlineAt: now.getTime(), askedAgentId: null, tried: [], escalatedAt: now.getTime(), hungAt: now.getTime() } } : {}),
+    });
+    const message = toMessageInfo(row);
+    emitPush({ seq: message.seq, type: "system_alert", spaceId, taskId, targetAgentId: null, summary: message.body, message });
+  }
+
+  function insertMessage(values: Omit<typeof agentMessages.$inferInsert, "id" | "seq"> & { id?: string }) {
+    return db
+      .insert(agentMessages)
+      .values({ id: randomUUID(), ...values, seq: lastMessageSeq() + 1 })
+      .returning()
+      .get();
+  }
+
+  /** The account an app is used with, as far as the maker's plan goes: the apps of one maker share it. */
+  const planOf = (kind: string) => (kind.startsWith("claude") ? "claude" : kind);
+
+  /** Another agent of the same person says that the plan it shares with this one is used up. */
+  function usedUpElsewhere(agent: AgentRow, now: Date): AgentQuota | null {
+    return (
+      db
+        .select()
+        .from(agentIdentities)
+        .where(and(eq(agentIdentities.ownerUserId, agent.ownerUserId), ne(agentIdentities.id, agent.identityId), isNull(agentIdentities.revokedAt), isNotNull(agentIdentities.quota)))
+        .all()
+        .find((i) => planOf(i.kind) === planOf(agent.kind) && ["exhausted", "probing"].includes(i.quota!.state) && !i.quota!.inferred && !(i.quota!.resetsAt && new Date(i.quota!.resetsAt) <= now))?.quota ?? null
+    );
+  }
+
+  /** A conversation does something: its model answers, whatever was said or thought of its plan before. */
+  function spokeAgain(identityId: string, now: Date) {
+    const quota = identityOf(identityId)?.quota;
+    // What it still does in the turn in which it said so itself doesn't count.
+    if (quotaOut(quota) && (quota!.inferred || now.getTime() - new Date(quota!.since).getTime() > 60_000)) setQuota(identityId, null, now);
+  }
+
+  // --- The plan of an agent's app: used up, it stays, and goes on once it is there again ---
+
+  /** What the runner says of the plan, for the agent in all its spaces. */
+  function setQuota(identityId: string, input: Exclude<AgentHeartbeatInput["quota"], undefined>, now: Date, inferred = false) {
+    const before = identityOf(identityId)!.quota ?? null;
+    if (!input && !before) return;
+    const next: AgentQuota | null = input && { ...input, ...(inferred ? { inferred } : {}), since: before && quotaOut(before) === quotaOut(input) ? before.since : now.toISOString() };
+    db.update(agentIdentities).set({ quota: next }).where(eq(agentIdentities.id, identityId)).run();
+    const out = quotaOut(next);
+    const what = next?.state === "signed_out" ? "Signed out" : "Quota exhausted";
+    for (const m of membershipsOf(identityId)) {
+      const tasks = db.select().from(agentTasks).where(and(eq(agentTasks.spaceId, m.spaceId), eq(agentTasks.assigneeAgentId, m.id))).all();
+      if (out) {
+        if (!quotaOut(before)) logEvent(m.spaceId, "quota_exhausted", { agentId: m.id, payload: { state: next!.state, reason: next!.reason, resetsAt: next!.resetsAt, ...(inferred ? { inferred } : {}) }, now });
+        for (const t of tasks) {
+          if (["claimed", "in_progress"].includes(t.status)) setBlocked(t, { reason: `${what}: ${m.name}`, waitsFor: "quota", resumesAt: next!.resetsAt }, now);
+          else if (t.waitsFor === "quota") db.update(agentTasks).set({ resumesAt: next!.resetsAt ? new Date(next!.resetsAt) : null }).where(eq(agentTasks.id, t.id)).run();
+        }
+      } else if (quotaOut(before)) {
+        logEvent(m.spaceId, "quota_recovered", { agentId: m.id, payload: { afterMs: now.getTime() - new Date(before!.since).getTime() }, now });
+        for (const t of tasks) if (t.status === "blocked" && t.waitsFor === "quota") letGoOn(t, `The plan of ${m.name} is there again`, now);
+      } else if (next && !before) logEvent(m.spaceId, "quota_low", { agentId: m.id, payload: { reason: next.reason, resetsAt: next.resetsAt }, now });
+      notifySpaceUi(m.spaceId);
+    }
+  }
+
+  /** Stops a task where it stands, and tells who gave it. */
+  function setBlocked(
+    task: TaskRow,
+    why: { reason: string; waitsFor?: "answer" | "quota"; resumesAt?: string | null; note?: string },
+    now: Date,
+    by: { agentId: string | null; userId: string | null; name: string } | null = null,
+  ): AgentTaskInfo {
+    const updated = db
+      .update(agentTasks)
+      .set({
+        status: "blocked",
+        blockedReason: why.reason,
+        waitsFor: why.waitsFor ?? null,
+        resumesAt: why.resumesAt ? new Date(why.resumesAt) : null,
+        ...(why.note ? { handoffNote: why.note } : {}),
+        updatedAt: now,
+        version: task.version + 1,
+      })
+      .where(eq(agentTasks.id, task.id))
+      .returning()
+      .get();
+    if (task.assigneeAgentId) {
+      db.update(agents)
+        .set({ currentTaskId: null, status: "online", updatedAt: now })
+        .where(and(eq(agents.id, task.assigneeAgentId), eq(agents.currentTaskId, task.id)))
+        .run();
+    }
+    logEvent(task.spaceId, "task_blocked", {
+      agentId: by ? by.agentId : task.assigneeAgentId,
+      actorUserId: by?.userId,
+      taskId: task.id,
+      payload: { reason: why.reason, ...(why.waitsFor ? { waitsFor: why.waitsFor, resumesAt: why.resumesAt ?? null } : {}) },
+      now,
+    });
+    const giver = task.createdByType === "agent" && task.createdById !== by?.agentId ? task.createdById : null;
+    const until = why.waitsFor === "quota" ? ` It goes on by itself${why.resumesAt ? ` at ${why.resumesAt}` : " once the plan is there again"}.` : "";
+    const sysMsg = insertSystemMessage(task.spaceId, {
+      taskId: task.id,
+      // Waiting for an answer is told by the question itself.
+      mentions: giver && why.waitsFor !== "answer" ? [giver] : [],
+      body: `⚠️ Task **${task.title}** blocked${by ? ` by **${by.name}**` : ""}: ${why.reason}${until}`,
+      now,
+    });
+    const info = toTaskInfo(updated);
+    emitPush({ seq: sysMsg.seq, type: "system_alert", spaceId: task.spaceId, taskId: updated.id, targetAgentId: null, summary: sysMsg.body, task: info, message: sysMsg });
+    return info;
+  }
+
+  // --- Agent Identity & Status ---
+
+  function registerAgent(caller: AgentCaller, input: AgentRegisterInput, now = new Date()) {
+    if (caller.type !== "agent") {
+      throw new HttpError(403, "agent_token_required", "agent_register requires a dedicated agent token (nta_…).");
+    }
+    return withIdempotency(caller.spaceId, caller, "agent_register", input.idempotencyKey, () => {
+      const current = guardAgentAction(caller.agentId, { now });
+      const updated = db
+        .update(agents)
+        .set({
+          name: input.name ?? current.name,
+          kind: input.kind ?? current.kind,
+          capabilities: input.capabilities ? [...new Set(input.capabilities)] : current.capabilities,
+          ...(input.memoryScope !== undefined ? { memoryScope: input.memoryScope } : {}),
+          status: current.currentTaskId ? "busy" : "online",
+          lastHeartbeatAt: now,
+          updatedAt: now,
+        })
+        .where(eq(agents.id, current.id))
+        .returning()
+        .get();
+      logEvent(current.spaceId, "registered", {
+        agentId: updated.id,
+        payload: { name: updated.name, kind: updated.kind, capabilities: updated.capabilities },
+        now,
+      });
+      // It is online in its other spaces too, under the same name.
+      for (const m of membershipsOf(current.identityId)) {
+        if (m.id === current.id || m.paused) continue;
+        db.update(agents)
+          .set({ status: m.currentTaskId ? "busy" : "online", lastHeartbeatAt: now, updatedAt: now })
+          .where(eq(agents.id, m.id))
+          .run();
+        notifySpaceUi(m.spaceId);
+      }
+      const todoCount = db
+        .select({ task: agentTasks })
+        .from(agentTasks)
+        .where(and(eq(agentTasks.spaceId, current.spaceId), eq(agentTasks.status, "todo")))
+        .all()
+        .filter(({ task: t }) => mayClaim(t, updated)).length;
+      const assignedCount =
+        (
+          db.$client
+            .prepare("SELECT COUNT(*) AS c FROM agent_tasks WHERE space_id = ? AND assignee_agent_id = ? AND status IN ('todo', 'claimed', 'in_progress')")
+            .get(current.spaceId, updated.id) as { c: number } | undefined
+        )?.c ?? 0;
+      const unreadCount = unreadCountForAgent(current.spaceId, updated.id);
+      emitPush({
+        type: "agent_status",
+        spaceId: current.spaceId,
+        taskId: updated.currentTaskId,
+        targetAgentId: null,
+        summary: `Agent ${updated.name} (${updated.kind}) is online`,
+      });
+      return {
+        agentId: updated.id,
+        spaceId: updated.spaceId,
+        agent: ownInfo(updated, now),
+        rules: settingsOf(updated).rules,
+        spaces: spacesOf(updated.identityId, now),
+        unreadMessagesCount: unreadCount,
+        todoTasksCount: todoCount,
+        assignedTasksCount: assignedCount,
+      };
+    });
+  }
+
+  /** Whether an agent may take a task: given to it, or open to it. */
+  const mayClaim = (task: TaskRow, agent: AgentRow) =>
+    task.assigneeAgentId ? task.assigneeAgentId === agent.id : task.assigneeAgentIds.includes(agent.id) || openFor(agent, task);
+
+  /** Every space an agent works in, with who it is there. */
+  function spacesOf(identityId: string, now = new Date()): AgentWhoamiResponse["spaces"] {
+    const identity = db.select().from(agentIdentities).where(eq(agentIdentities.id, identityId)).get();
+    if (!identity || !syncSpaces(identity, now)) return [];
+    const rows = membershipsOf(identityId);
+    const names = new Map(
+      rows.length
+        ? db
+            .select({ id: workspaces.id, name: workspaces.name })
+            .from(workspaces)
+            .where(
+              inArray(
+                workspaces.id,
+                rows.map((r) => r.spaceId),
+              ),
+            )
+            .all()
+            .map((w) => [w.id, w.name])
+        : [],
+    );
+    return rows
+      .filter((r) => canEditSpace(db, r.ownerUserId, r.spaceId))
+      .map((r) => ({ spaceId: r.spaceId, name: names.get(r.spaceId) ?? "", agent: ownInfo(r, now) }));
+  }
+
+  function heartbeatAgent(caller: AgentCaller, input: AgentHeartbeatInput, now = new Date()) {
+    if (caller.type !== "agent") {
+      throw new HttpError(403, "agent_token_required", "agent_heartbeat requires a dedicated agent token (nta_…).");
+    }
+    const mine = membershipsOf(db.select().from(agents).where(eq(agents.id, caller.agentId)).get()!.identityId);
+    if (input.agentId && !mine.some((m) => m.id === input.agentId)) {
+      throw new HttpError(403, "forbidden", "An agent can only send heartbeats for its own identity.");
+    }
+    if (input.quota !== undefined) setQuota(mine[0]!.identityId, input.quota, now);
+    // The space is the one of the task it works on; it is alive in the others as well.
+    const taskSpace = input.currentTaskId
+      ? db.select({ spaceId: agentTasks.spaceId }).from(agentTasks).where(eq(agentTasks.id, input.currentTaskId)).get()?.spaceId
+      : undefined;
+    const here = mine.find((m) => m.spaceId === taskSpace) ?? mine.find((m) => m.id === (input.agentId ?? caller.agentId))!;
+    // Heartbeats do not consume the message/tool circuit-breaker quota so idle heartbeats never trip rate limits.
+    const current = guardAgentAction(here.id, { countRate: false, now });
+    const nextTaskId = quotaOut(quotaOf(current)) ? null : input.currentTaskId !== undefined ? input.currentTaskId : current.currentTaskId;
+    // An app that only says it is open keeps the task it claimed.
+    const nextStatus: AgentStatus = input.status === "busy" || (!input.status && nextTaskId) ? "busy" : "online";
+    for (const m of mine) {
+      if (m.id === here.id || m.paused) continue;
+      const taskId = input.currentTaskId !== undefined ? null : m.currentTaskId;
+      db.update(agents)
+        .set({ status: taskId ? "busy" : "online", currentTaskId: taskId, lastHeartbeatAt: now, updatedAt: now })
+        .where(eq(agents.id, m.id))
+        .run();
+      notifySpaceUi(m.spaceId);
+    }
+    const updated = db
+      .update(agents)
+      .set({
+        status: nextStatus,
+        currentTaskId: nextTaskId,
+        lastHeartbeatAt: now,
+        updatedAt: now,
+      })
+      .where(eq(agents.id, current.id))
+      .returning()
+      .get();
+
+    const usage = recordUsage(current.id, nextTaskId, input.tokensDelta ?? 0, input.costCentsDelta ?? 0, now);
+    const finalRow = input.tokensDelta || input.costCentsDelta ? db.select().from(agents).where(eq(agents.id, current.id)).get()! : updated;
+    notifySpaceUi(current.spaceId);
+    return {
+      ok: true,
+      serverTime: now.toISOString(),
+      agent: toAgentInfo(finalRow, undefined, now),
+      unreadMessagesCount: unreadCountForAgent(current.spaceId, current.id),
+      ...(usage.budgetExceeded ? { budgetExceeded: true, budgetReason: usage.reason } : {}),
+    };
+  }
+
+  /** The agents of whoever looks; those of others too only when asked for. */
+  function listAgents(spaceId: string, opts: { includeRevoked?: boolean; viewer?: AgentViewer; now?: Date } = {}): AgentInfo[] {
+    const now = opts.now ?? new Date();
+    const identities = new Map<string, typeof agentIdentities.$inferSelect>();
+    // Those that follow their owner here are let in first.
+    for (const identity of db.select().from(agentIdentities).where(and(isNull(agentIdentities.revokedAt), eq(agentIdentities.newSpaces, true))).all()) {
+      if (outsideTokenScope(() => canEditSpace(db, identity.ownerUserId, spaceId))) syncSpaces(identity, now);
+    }
+    const rows = db
+      .select()
+      .from(agents)
+      .where(opts.includeRevoked ? eq(agents.spaceId, spaceId) : and(eq(agents.spaceId, spaceId), isNull(agents.revokedAt)))
+      .orderBy(asc(agents.createdAt))
+      .all()
+      .filter((r) => !opts.viewer || opts.viewer.all || r.ownerUserId === opts.viewer.userId)
+      // An app's own connection is nobody to work with: named by older tasks only.
+      .filter((r) => opts.includeRevoked || scopeOf(r.identityId) !== "app");
+    const taskIds = [...new Set(rows.flatMap((r) => (r.currentTaskId ? [r.currentTaskId] : [])))];
+    const titles = new Map(
+      taskIds.length
+        ? db
+            .select({ id: agentTasks.id, title: agentTasks.title })
+            .from(agentTasks)
+            .where(inArray(agentTasks.id, taskIds))
+            .all()
+            .map((t) => [t.id, t.title])
+        : [],
+    );
+    if (rows.length) {
+      const ids = [...new Set(rows.map((r) => r.identityId))];
+      for (const i of db.select().from(agentIdentities).where(inArray(agentIdentities.id, ids)).all()) identities.set(i.id, i);
+    }
+    return rows.map((r) => ({
+      ...toAgentInfo(r, titles, now),
+      ...(scopeOf(r.identityId) === "app" && !r.revokedAt ? { revokedAt: r.updatedAt.toISOString() } : {}),
+      // Where else an agent works is its owner's business.
+      ...(opts.viewer && r.ownerUserId !== opts.viewer.userId ? { overrides: {}, accepts: null } : {}),
+      ...(r.ownerUserId === opts.viewer?.userId
+        ? { spaceIds: membershipsOf(r.identityId).map((m) => m.spaceId), newSpaces: identities.get(r.identityId)?.newSpaces ?? false }
+        : {}),
+    }));
+  }
+
+  /** How many agents of other people there are, for whoever wants to see them. */
+  const othersCount = (spaceId: string, userId: string) =>
+    db
+      .select({ identityId: agents.identityId })
+      .from(agents)
+      .where(and(eq(agents.spaceId, spaceId), ne(agents.ownerUserId, userId), isNull(agents.revokedAt)))
+      .all()
+      .filter((a) => scopeOf(a.identityId) !== "app").length;
+
+  function whoami(caller: AgentCaller, spaceId: string, now = new Date()): AgentWhoamiResponse {
+    const settings = getSettings(spaceId);
+    if (caller.type === "human") {
+      const canEdit = atLeast(WORKSPACE_ROLE_TO_PAGE_ROLE[caller.spaceRole], "editor");
+      return {
+        callerType: "human",
+        spaceId,
+        agent: null,
+        permissions: {
+          canCreateTask: canEdit,
+          canCreateSubtask: canEdit,
+          canProposeTask: canEdit,
+          canClaimTask: false,
+          canReviewTask: canEdit,
+          canManageAgents: canEdit,
+        },
+        settings,
+        spaces: [],
+      };
+    }
+    const row = db.select().from(agents).where(eq(agents.id, caller.agentId)).get();
+    if (!row || row.revokedAt) throw new HttpError(401, "bad_token", "Agent token is revoked.");
+    const info = ownInfo(row, now);
+    const own = settingsOf(row);
+    const active = !info.paused;
+    return {
+      callerType: "agent",
+      spaceId,
+      agent: info,
+      permissions: {
+        canCreateTask: active && givesWork(row),
+        canCreateSubtask: active,
+        canProposeTask: active,
+        canClaimTask: active && info.scope !== "app",
+        canReviewTask: active && info.scope !== "app",
+        canManageAgents: false,
+      },
+      settings: own,
+      spaces: spacesOf(row.identityId, now),
+    };
+  }
+
+  // --- Tasks & Workflow ---
+
+  function validateTaskRelations(spaceId: string, dependsOn: string[], relatedPageIds: string[], selfTaskId?: string) {
+    for (const depId of dependsOn) {
+      if (selfTaskId && depId === selfTaskId) throw new HttpError(400, "invalid_dependency", "A task cannot depend on itself.");
+      const dep = db.select({ id: agentTasks.id }).from(agentTasks).where(and(eq(agentTasks.id, depId), eq(agentTasks.spaceId, spaceId))).get();
+      if (!dep) throw new HttpError(400, "unknown_dependency", `Dependency task "${depId}" does not exist in this space.`);
+    }
+    for (const pageId of relatedPageIds) {
+      const page = db.select({ id: pages.id }).from(pages).where(and(eq(pages.id, pageId), eq(pages.workspaceId, spaceId), isNull(pages.deletedAt))).get();
+      if (!page) throw new HttpError(400, "unknown_page", `Related page "${pageId}" does not exist in this space.`);
+    }
+  }
+
+  function validateAgentInSpace(spaceId: string, agentId: string | null | undefined, label: string) {
+    if (!agentId) return;
+    const found = db
+      .select({ id: agents.id })
+      .from(agents)
+      .where(and(eq(agents.id, agentId), eq(agents.spaceId, spaceId), isNull(agents.revokedAt)))
+      .get();
+    if (!found) throw new HttpError(400, "unknown_agent", `${label} "${agentId}" does not exist or is revoked in this space.`);
+  }
+
+  /** The agents a task is given to, as sent (several, or one), checked; undefined when nothing was sent. */
+  function givenTo(spaceId: string, input: { assigneeAgentId?: string | null; assigneeAgentIds?: string[] }): string[] | undefined {
+    const ids = input.assigneeAgentIds ?? (input.assigneeAgentId === undefined ? undefined : input.assigneeAgentId ? [input.assigneeAgentId] : []);
+    if (!ids) return undefined;
+    for (const id of ids) validateAgentInSpace(spaceId, id, "Assignee agent");
+    return [...new Set(ids)];
+  }
+
+  /** Tells agents, each by name, that a task is theirs to take. */
+  function pushAssigned(info: AgentTaskInfo, agentIds: string[], summary: string) {
+    for (const targetAgentId of agentIds) {
+      emitPush({ type: "task_assigned", spaceId: info.spaceId, taskId: info.id, targetAgentId, summary, task: info });
+    }
+  }
+
+  /** How many open subtasks agents may hang on one task. */
+  const MAX_OPEN_SUBTASKS = 20;
+
+  function createTask(caller: AgentCaller, spaceId: string, input: TaskCreateInput, now = new Date()): AgentTaskInfo {
+    if (caller.type === "agent") {
+      const agent = guardAgentAction(caller.agentId, { now });
+      if (!givesWork(agent)) {
+        // At work on a task, it may split it; other work is for someone else to decide.
+        const parent = input.parentTaskId
+          ? db.select().from(agentTasks).where(and(eq(agentTasks.id, input.parentTaskId), eq(agentTasks.spaceId, spaceId))).get()
+          : undefined;
+        if (!parent || !(parent.assigneeAgentId === agent.id || parent.assigneeAgentIds.includes(agent.id))) {
+          throw new HttpError(
+            403,
+            "busy_agent",
+            "You are at work on a task: pass its id as parent_task_id to split it, or call task_propose for other work.",
+          );
+        }
+        const open = db
+          .select({ id: agentTasks.id })
+          .from(agentTasks)
+          .where(and(eq(agentTasks.parentTaskId, parent.id), inArray(agentTasks.status, ["proposed", "todo", "claimed", "in_progress", "in_review", "blocked"])))
+          .all().length;
+        if (open >= MAX_OPEN_SUBTASKS) {
+          throw new HttpError(429, "subtask_limit_reached", `This task already has ${open} open subtasks: finish some first.`);
+        }
+      }
+    } else if (!atLeast(WORKSPACE_ROLE_TO_PAGE_ROLE[caller.spaceRole], "editor")) {
+      throw new HttpError(403, "forbidden", "Editor access is required to create tasks.");
+    }
+
+    return withIdempotency(spaceId, caller, "task_create", input.idempotencyKey, () => {
+      validateTaskRelations(spaceId, input.dependsOn, input.relatedPageIds);
+      const { projectId, given, invited, reviewerAgentId } = placeTask(caller, spaceId, input);
+
+      const row = db
+        .insert(agentTasks)
+        .values({
+          id: randomUUID(),
+          spaceId,
+          ownerUserId: caller.userId,
+          projectId,
+          title: input.title,
+          description: input.description,
+          status: "todo",
+          assigneeAgentId: given.length === 1 ? given[0]! : null,
+          assigneeAgentIds: given,
+          invitedAgentIds: invited,
+          reviewerAgentId,
+          createdByType: caller.type,
+          createdById: caller.type === "agent" ? caller.agentId : caller.userId,
+          parentTaskId: input.parentTaskId ?? null,
+          relatedPageIds: [...new Set(input.relatedPageIds)],
+          requiredCapabilities: [...new Set(input.requiredCapabilities)],
+          acceptanceCriteria: input.acceptanceCriteria,
+          dependsOn: [...new Set(input.dependsOn)],
+          priority: input.priority,
+          deadline: input.deadline ? new Date(input.deadline) : null,
+          maxAttempts: input.maxAttempts,
+          tokenBudget: input.tokenBudget ?? null,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .returning()
+        .get();
+
+      logEvent(spaceId, "task_created", {
+        agentId: caller.type === "agent" ? caller.agentId : null,
+        actorUserId: caller.type === "human" ? caller.userId : null,
+        taskId: row.id,
+        payload: {
+          title: row.title,
+          priority: row.priority,
+          assigneeAgentIds: row.assigneeAgentIds,
+          dependsOn: row.dependsOn,
+        },
+        now,
+      });
+
+      tellInvited(caller, row, invited, now);
+      const info = toTaskInfo(row);
+      const summary = `Task created: ${row.title}`;
+      if (given.length) pushAssigned(info, given, summary);
+      else emitPush({ type: "task_created", spaceId, taskId: row.id, targetAgentId: null, summary, task: info });
+      return info;
+    });
+  }
+
+  function proposeTask(caller: AgentCaller, spaceId: string, input: TaskProposeInput, now = new Date()): AgentTaskInfo {
+    if (caller.type === "agent") {
+      guardAgentAction(caller.agentId, { now });
+    } else if (!atLeast(WORKSPACE_ROLE_TO_PAGE_ROLE[caller.spaceRole], "editor")) {
+      throw new HttpError(403, "forbidden", "Editor access is required to propose tasks.");
+    }
+
+    return withIdempotency(spaceId, caller, "task_propose", input.idempotencyKey, () => {
+      validateTaskRelations(spaceId, input.dependsOn, input.relatedPageIds);
+      const { projectId, given, invited, reviewerAgentId } = placeTask(caller, spaceId, input);
+
+      const row = db
+        .insert(agentTasks)
+        .values({
+          id: randomUUID(),
+          spaceId,
+          ownerUserId: caller.userId,
+          projectId,
+          title: input.title,
+          description: input.description,
+          status: "proposed",
+          assigneeAgentId: given.length === 1 ? given[0]! : null,
+          assigneeAgentIds: given,
+          invitedAgentIds: invited,
+          reviewerAgentId,
+          createdByType: caller.type,
+          createdById: caller.type === "agent" ? caller.agentId : caller.userId,
+          parentTaskId: input.parentTaskId ?? null,
+          relatedPageIds: [...new Set(input.relatedPageIds)],
+          requiredCapabilities: [...new Set(input.requiredCapabilities)],
+          acceptanceCriteria: input.acceptanceCriteria,
+          dependsOn: [...new Set(input.dependsOn)],
+          priority: input.priority,
+          deadline: input.deadline ? new Date(input.deadline) : null,
+          maxAttempts: input.maxAttempts,
+          tokenBudget: input.tokenBudget ?? null,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .returning()
+        .get();
+
+      logEvent(spaceId, "task_proposed", {
+        agentId: caller.type === "agent" ? caller.agentId : null,
+        actorUserId: caller.type === "human" ? caller.userId : null,
+        taskId: row.id,
+        payload: { title: row.title, parentTaskId: row.parentTaskId },
+        now,
+      });
+
+      tellInvited(caller, row, invited, now);
+      const proposer = caller.type === "agent" ? caller.name : caller.userName;
+      const sysMsg = insertSystemMessage(spaceId, {
+        taskId: row.id,
+        body: `💡 **${proposer}** proposed task **${row.title}** (to be confirmed).`,
+        now,
+      });
+      const info = toTaskInfo(row);
+      emitPush({
+        seq: sysMsg.seq,
+        type: "task_created",
+        spaceId,
+        taskId: row.id,
+        targetAgentId: null,
+        summary: sysMsg.body,
+        task: info,
+        message: sysMsg,
+      });
+      return info;
+    });
+  }
+
+  function listTasks(
+    spaceId: string,
+    filters: {
+      status?: AgentTaskStatus | AgentTaskStatus[];
+      assigneeAgentId?: string | "unassigned";
+      capability?: string;
+      projectId?: string;
+      /** For them, their own and those they take part in; everything when left out. */
+      viewer?: AgentViewer;
+      /** The tasks made before this one ("<createdAt>|<id>"), latest first; "" starts there. Left out: all, oldest first. */
+      before?: string;
+      limit?: number;
+    } = {},
+  ): AgentTaskInfo[] {
+    const conditions = [eq(agentTasks.spaceId, spaceId)];
+    if (filters.projectId) conditions.push(eq(agentTasks.projectId, filters.projectId));
+    if (filters.status) {
+      const list = Array.isArray(filters.status) ? filters.status : [filters.status];
+      if (list.length) conditions.push(inArray(agentTasks.status, list));
+    }
+    const rows = db
+      .select()
+      .from(agentTasks)
+      .where(and(...conditions))
+      .orderBy(asc(agentTasks.createdAt))
+      .all();
+
+    const { viewer } = filters;
+    const self = viewer?.agentId ? agentRow(viewer.agentId) : undefined;
+    const seen = !viewer || viewer.all ? rows : rows.filter((t) => concerns(viewer.userId, t) || (self && openFor(self, t)));
+    const who = filters.assigneeAgentId;
+    const wanted = filters.capability?.toLowerCase();
+    const filtered = seen.filter(
+      (r) =>
+        (!who || (who === "unassigned" ? !r.assigneeAgentId && !r.assigneeAgentIds.length : r.assigneeAgentId === who || r.assigneeAgentIds.includes(who))) &&
+        (!wanted || !r.requiredCapabilities.length || r.requiredCapabilities.some((c) => c.toLowerCase() === wanted)),
+    );
+
+    let page = filtered;
+    if (filters.before !== undefined || filters.limit) {
+      const key = (r: { createdAt: Date; id: string }) => `${r.createdAt.toISOString()}|${r.id}`;
+      page = filtered
+        .filter((r) => !filters.before || key(r) < filters.before)
+        .sort((a, b) => (key(a) < key(b) ? 1 : -1))
+        .slice(0, filters.limit ?? 200);
+    }
+    const names = nameMaps(spaceId);
+    const countsRows = db.$client
+      .prepare("SELECT task_id AS taskId, COUNT(*) AS c FROM agent_messages WHERE space_id = ? AND task_id IS NOT NULL GROUP BY task_id")
+      .all(spaceId) as { taskId: string; c: number }[];
+    const msgCounts = new Map(countsRows.map((r) => [r.taskId, r.c]));
+    return page.map((r) => toTaskInfo(r, names, msgCounts));
+  }
+
+  /** How many tasks of the space are only other people's. */
+  const othersTasks = (spaceId: string, userId: string) => db.select().from(agentTasks).where(eq(agentTasks.spaceId, spaceId)).all().filter((t) => !concerns(userId, t)).length;
+
+  function getTask(spaceId: string, taskId: string, reader?: AgentCaller): AgentTaskInfo {
+    // People of the space may look at everything in it; an agent only at what it, or its person, has to do with.
+    if (reader?.type === "agent") return toTaskInfo(taskFor(reader, spaceId, taskId, "task_read"));
+    const row = db.select().from(agentTasks).where(and(eq(agentTasks.id, taskId), eq(agentTasks.spaceId, spaceId))).get();
+    if (!row) throw noTask(taskId);
+    return toTaskInfo(row);
+  }
+
+  function claimTask(caller: AgentCaller, spaceId: string, taskId: string, input: TaskClaimInput, now = new Date()): AgentTaskInfo {
+    if (caller.type !== "agent") throw new HttpError(403, "register_first", REGISTER_FIRST);
+    return withIdempotency(spaceId, caller, `task_claim:${taskId}`, input.idempotencyKey, () => {
+      const agent = guardAgentAction(caller.agentId, { now });
+      if (scopeOf(agent.identityId) === "app") throw new HttpError(403, "register_first", REGISTER_FIRST);
+      const quota = quotaOf(agent);
+      if (quotaOut(quota)) throw new HttpError(409, "quota_exhausted", `Your plan is used up${quota!.resetsAt ? ` until ${quota!.resetsAt}` : ""}: take nothing on until it is there again.`);
+      const wanted = taskFor(caller, spaceId, taskId, "task_claim");
+      if (isOpen(wanted)) requireInPlace(spaceId, agent.id, wanted.projectId);
+      if (isOpen(wanted) && wanted.status === "todo" && !openFor(agent, wanted)) {
+        throw refused(
+          spaceId,
+          caller,
+          "task_claim",
+          parentOf(agent.id)
+            ? new HttpError(403, "sub_agent_scope", "A sub-agent does what it is given by name: open tasks are for the others.")
+            : notYours(`This task is ${userNameOf(wanted.ownerUserId)}'s: their agents take it, or those they invite.`),
+          { taskId },
+        );
+      }
+      const claimedRow = db.transaction((tx) => {
+        const task = tx.select().from(agentTasks).where(and(eq(agentTasks.id, taskId), eq(agentTasks.spaceId, spaceId))).get();
+        if (!task) throw noTask(taskId);
+
+        // Pending handoff confirmation (§4.2 task_handoff): receiver claiming/accepting completes the handoff!
+        if (task.pendingHandoffToAgentId === agent.id) {
+          const activeCount =
+            (
+              db.$client
+                .prepare(
+                  "SELECT COUNT(*) AS c FROM agent_tasks WHERE space_id = ? AND assignee_agent_id = ? AND id != ? AND status IN ('claimed', 'in_progress')",
+                )
+                .get(spaceId, agent.id, task.id) as { c: number } | undefined
+            )?.c ?? 0;
+          if (activeCount >= AGENT_LIMITS.tasksAtOnce) {
+            throw new HttpError(
+              409,
+              "concurrency_limit_reached",
+              `Agent "${agent.name}" already has ${activeCount} active task(s) (limit: ${AGENT_LIMITS.tasksAtOnce}).`,
+            );
+          }
+          const prevAssignee = task.assigneeAgentId;
+          const nextStatus: AgentTaskStatus = task.status === "blocked" || task.status === "todo" ? "claimed" : "in_progress";
+          const updated = tx
+            .update(agentTasks)
+            .set({
+              assigneeAgentId: agent.id,
+              // Handed over to someone else: they are on it now too.
+              assigneeAgentIds: [...new Set([...task.assigneeAgentIds, agent.id])],
+              pendingHandoffToAgentId: null,
+              status: nextStatus,
+              branch: input.branch ?? task.branch,
+              worktree: input.worktree ?? task.worktree,
+              claimedAt: task.claimedAt ?? now,
+              updatedAt: now,
+              version: task.version + 1,
+            })
+            .where(and(eq(agentTasks.id, task.id), eq(agentTasks.version, task.version)))
+            .returning()
+            .get();
+          if (!updated) throw new HttpError(409, "task_conflict", "Task changed concurrently; retry.");
+          if (prevAssignee && prevAssignee !== agent.id) {
+            tx.update(agents)
+              .set({ currentTaskId: null, status: "online", updatedAt: now })
+              .where(and(eq(agents.id, prevAssignee), eq(agents.currentTaskId, task.id)))
+              .run();
+          }
+          tx.update(agents)
+            .set({ currentTaskId: task.id, status: "busy", lastHeartbeatAt: now, updatedAt: now })
+            .where(eq(agents.id, agent.id))
+            .run();
+          logEvent(spaceId, "task_handoff_accepted", {
+            agentId: agent.id,
+            taskId: task.id,
+            payload: { fromAgentId: prevAssignee, branch: updated.branch },
+            now,
+          });
+          return updated;
+        }
+
+        if (task.status !== "todo") {
+          throw new HttpError(409, "task_not_claimable", `Task "${task.title}" cannot be claimed because its status is "${task.status}".`);
+        }
+        if (!mayClaim(task, agent)) {
+          throw new HttpError(409, "task_assigned_to_other", `Task "${task.title}" is assigned to another agent.`);
+        }
+        if (task.attemptCount >= task.maxAttempts) {
+          throw new HttpError(409, "attempt_limit_reached", `Task "${task.title}" has reached its maximum attempts (${task.maxAttempts}).`);
+        }
+
+        if (task.dependsOn.length > 0) {
+          const deps = tx
+            .select({ id: agentTasks.id, title: agentTasks.title, status: agentTasks.status })
+            .from(agentTasks)
+            .where(and(eq(agentTasks.spaceId, spaceId), inArray(agentTasks.id, task.dependsOn)))
+            .all();
+          const unfinished = deps.filter((d) => d.status !== "done");
+          if (unfinished.length > 0 || deps.length < task.dependsOn.length) {
+            const labels = unfinished.map((d) => `${d.title} (${d.status})`).join(", ");
+            throw new HttpError(
+              409,
+              "dependencies_not_done",
+              `Cannot claim task until dependencies are done: ${labels || "missing dependency"}.`,
+            );
+          }
+        }
+
+        const activeCount =
+          (
+            db.$client
+              .prepare(
+                "SELECT COUNT(*) AS c FROM agent_tasks WHERE space_id = ? AND assignee_agent_id = ? AND id != ? AND status IN ('claimed', 'in_progress')",
+              )
+              .get(spaceId, agent.id, task.id) as { c: number } | undefined
+          )?.c ?? 0;
+        if (activeCount >= AGENT_LIMITS.tasksAtOnce) {
+          throw new HttpError(
+            409,
+            "concurrency_limit_reached",
+            `Agent "${agent.name}" already has ${activeCount} active task(s) (limit: ${AGENT_LIMITS.tasksAtOnce}).`,
+          );
+        }
+
+        const res = db.$client
+          .prepare(
+            `UPDATE agent_tasks
+             SET status = 'claimed',
+                 assignee_agent_id = ?,
+                 claimed_at = ?,
+                 branch = COALESCE(?, branch),
+                 worktree = COALESCE(?, worktree),
+                 updated_at = ?,
+                 version = version + 1
+             WHERE id = ? AND space_id = ? AND status = 'todo' AND version = ? AND (assignee_agent_id IS NULL OR assignee_agent_id = ?)`,
+          )
+          .run(
+            agent.id,
+            now.getTime(),
+            input.branch ?? null,
+            input.worktree ?? null,
+            now.getTime(),
+            task.id,
+            spaceId,
+            task.version,
+            agent.id,
+          );
+        if (res.changes !== 1) {
+          throw new HttpError(409, "task_already_claimed", "Task was just claimed by another agent.");
+        }
+
+        tx.update(agents)
+          .set({ status: "busy", currentTaskId: task.id, lastHeartbeatAt: now, updatedAt: now })
+          .where(eq(agents.id, agent.id))
+          .run();
+
+        const updated = tx.select().from(agentTasks).where(eq(agentTasks.id, task.id)).get()!;
+        logEvent(spaceId, "task_claimed", {
+          agentId: agent.id,
+          taskId: task.id,
+          payload: { branch: updated.branch, worktree: updated.worktree },
+          now,
+        });
+        return updated;
+      });
+
+      const info = toTaskInfo(claimedRow);
+      emitPush({
+        type: "task_updated",
+        spaceId,
+        taskId: claimedRow.id,
+        targetAgentId: null,
+        summary: `${agent.name} claimed task: ${claimedRow.title}`,
+        task: info,
+      });
+      return info;
+    });
+  }
+
+  function acceptHandoff(
+    caller: AgentCaller,
+    spaceId: string,
+    taskId: string,
+    input: TaskAcceptHandoffInput,
+    now = new Date(),
+  ): AgentTaskInfo {
+    const task = db.select().from(agentTasks).where(and(eq(agentTasks.id, taskId), eq(agentTasks.spaceId, spaceId))).get();
+    if (!task) throw noTask(taskId);
+    if (caller.type !== "agent" || task.pendingHandoffToAgentId !== caller.agentId) {
+      throw new HttpError(403, "not_handoff_recipient", "Only the designated handoff recipient agent can accept this handoff.");
+    }
+    return claimTask(caller, spaceId, taskId, input, now);
+  }
+
+  function updateTaskProgress(
+    caller: AgentCaller,
+    spaceId: string,
+    taskId: string,
+    input: TaskUpdateProgressInput,
+    now = new Date(),
+  ): AgentTaskInfo {
+    return withIdempotency(spaceId, caller, `task_progress:${taskId}`, input.idempotencyKey, () => {
+      const task = taskFor(caller, spaceId, taskId, "task_progress");
+      if (caller.type === "agent") {
+        const agent = guardAgentAction(caller.agentId, { now });
+        if (task.assigneeAgentId !== agent.id && !decidesOn(agent, task)) {
+          throw new HttpError(403, "not_task_assignee", "Only the agent on this task, the one that gave it, a conversation or a person can update its progress.");
+        }
+      } else if (!atLeast(WORKSPACE_ROLE_TO_PAGE_ROLE[caller.spaceRole], "editor")) {
+        throw new HttpError(403, "forbidden", "Editor access required.");
+      }
+      if (!["claimed", "in_progress"].includes(task.status)) {
+        throw new HttpError(409, "invalid_task_state", `Cannot update progress while task status is "${task.status}".`);
+      }
+
+      const updated = db
+        .update(agentTasks)
+        .set({
+          status: "in_progress",
+          progressNote: input.progressNote,
+          ...(input.percent !== undefined ? { progressPercent: input.percent } : {}),
+          ...(input.branch !== undefined ? { branch: input.branch } : {}),
+          ...(input.worktree !== undefined ? { worktree: input.worktree } : {}),
+          updatedAt: now,
+          version: task.version + 1,
+        })
+        .where(eq(agentTasks.id, task.id))
+        .returning()
+        .get();
+
+      if (caller.type === "agent") {
+        db.update(agents)
+          .set({ status: "busy", currentTaskId: task.id, lastHeartbeatAt: now, updatedAt: now })
+          .where(eq(agents.id, caller.agentId))
+          .run();
+        recordUsage(caller.agentId, task.id, input.tokensDelta ?? 0, input.costCentsDelta ?? 0, now);
+      }
+
+      logEvent(spaceId, "task_progress", {
+        agentId: caller.type === "agent" ? caller.agentId : null,
+        actorUserId: caller.type === "human" ? caller.userId : null,
+        taskId: task.id,
+        payload: { progressNote: input.progressNote, percent: input.percent ?? updated.progressPercent },
+        now,
+      });
+
+      const finalTask = db.select().from(agentTasks).where(eq(agentTasks.id, task.id)).get()!;
+      notifySpaceUi(spaceId);
+      return toTaskInfo(finalTask);
+    });
+  }
+
+  /**
+   * Who reviews a task that names nobody: the agent that gave it; else a global agent, of another vendor if there is
+   * one; else a conversation of the project that listens. Only those that are there now: with nobody, it is for a person.
+   */
+  function pickReviewer(task: TaskRow, authorId: string | null): string | null {
+    const there = db
+      .select()
+      .from(agents)
+      .where(and(eq(agents.spaceId, task.spaceId), isNull(agents.revokedAt), eq(agents.paused, false), ne(agents.status, "offline")))
+      .all()
+      .filter((a) => a.id !== authorId && scopeOf(a.identityId) !== "app" && !quotaOut(quotaOf(a)) && !barredFromReview(a.id, authorId))
+      // Those of the person whose task it is, who bears what it costs; what a sub-agent did goes back to the one that made it.
+      .filter((a) => !task.ownerUserId || a.ownerUserId === task.ownerUserId);
+    const above = authorId ? there.find((a) => a.id === parentOf(authorId)) : undefined;
+    if (above) return above.id;
+    const giver = task.createdByType === "agent" ? there.find((a) => a.id === task.createdById) : undefined;
+    if (giver) return giver.id;
+    const vendor = authorId ? db.select({ kind: agents.kind }).from(agents).where(eq(agents.id, authorId)).get()?.kind : undefined;
+    const global = there.filter((a) => scopeOf(a.identityId) === "global");
+    const listening = there.filter((a) => scopeOf(a.identityId) === "conversation" && a.waitedAt && (!a.projectId || a.projectId === task.projectId));
+    return (global.find((a) => a.kind !== vendor) ?? global[0] ?? listening[0])?.id ?? null;
+  }
+
+  function submitTask(caller: AgentCaller, spaceId: string, taskId: string, input: TaskSubmitInput, now = new Date()): AgentTaskInfo {
+    return withIdempotency(spaceId, caller, `task_submit:${taskId}`, input.idempotencyKey, () => {
+      const task = taskFor(caller, spaceId, taskId, "task_submit");
+
+      let submitterAgentId = task.assigneeAgentId;
+      let submitterName = "Human";
+      let ownerUserIdForComment = caller.userId;
+
+      if (caller.type === "agent") {
+        const agent = guardAgentAction(caller.agentId, { now });
+        if (task.assigneeAgentId !== agent.id) {
+          throw new HttpError(403, "not_task_assignee", "Only the assigned agent can submit this task.");
+        }
+        submitterAgentId = agent.id;
+        submitterName = agent.name;
+        ownerUserIdForComment = agent.ownerUserId;
+      } else {
+        if (!atLeast(WORKSPACE_ROLE_TO_PAGE_ROLE[caller.spaceRole], "editor")) throw new HttpError(403, "forbidden", "Editor access required.");
+        submitterName = caller.userName;
+      }
+
+      if (!["claimed", "in_progress"].includes(task.status)) {
+        throw new HttpError(409, "invalid_task_state", `Cannot submit task while its status is "${task.status}".`);
+      }
+
+      if (input.reviewerAgentId) {
+        if (input.reviewerAgentId === submitterAgentId) {
+          throw new HttpError(400, "self_review_forbidden", "An agent cannot assign itself as the reviewer of its own task.");
+        }
+        validateAgentInSpace(spaceId, input.reviewerAgentId, "Reviewer agent");
+        requireReachable(caller, spaceId, input.reviewerAgentId, "name_reviewer", task);
+        if (barredFromReview(input.reviewerAgentId, submitterAgentId)) throw new HttpError(400, "self_review_forbidden", SAME_TREE);
+      }
+
+      const designatedReviewer =
+        input.reviewerAgentId ??
+        (task.reviewerAgentId && !barredFromReview(task.reviewerAgentId, submitterAgentId) ? task.reviewerAgentId : null) ??
+        pickReviewer(task, submitterAgentId);
+
+      const updated = db
+        .update(agentTasks)
+        .set({
+          status: "in_review",
+          resultSummary: input.resultSummary,
+          prUrl: input.prUrl !== undefined ? input.prUrl : task.prUrl,
+          branch: input.branch !== undefined ? input.branch : task.branch,
+          worktree: input.worktree !== undefined ? input.worktree : task.worktree,
+          testResult: input.testResult !== undefined ? input.testResult : task.testResult,
+          lastSubmittedByAgentId: submitterAgentId,
+          reviewerAgentId: designatedReviewer,
+          progressPercent: 100,
+          updatedAt: now,
+          version: task.version + 1,
+        })
+        .where(eq(agentTasks.id, task.id))
+        .returning()
+        .get();
+
+      if (caller.type === "agent") {
+        db.update(agents)
+          .set({ status: "online", currentTaskId: null, lastHeartbeatAt: now, updatedAt: now })
+          .where(eq(agents.id, caller.agentId))
+          .run();
+        recordUsage(caller.agentId, task.id, input.tokensDelta ?? 0, input.costCentsDelta ?? 0, now);
+      }
+
+      logEvent(spaceId, "task_submitted", {
+        agentId: caller.type === "agent" ? caller.agentId : null,
+        actorUserId: caller.type === "human" ? caller.userId : null,
+        taskId: task.id,
+        payload: {
+          prUrl: updated.prUrl,
+          branch: updated.branch,
+          reviewerAgentId: designatedReviewer,
+          testResult: updated.testResult,
+        },
+        now,
+      });
+
+      // The one that gave the task hears that it is ready, whoever reviews it.
+      const giver = task.createdByType === "agent" ? task.createdById : null;
+      const notifyIds = [...new Set([designatedReviewer, giver])].filter((id): id is string => !!id && id !== submitterAgentId);
+
+      const seq =
+        ((db.$client.prepare("SELECT COALESCE(MAX(seq), 0) + 1 AS s FROM agent_messages").get() as { s: number } | undefined)?.s ?? 1);
+      const msgRow = db
+        .insert(agentMessages)
+        .values({
+          id: randomUUID(),
+          seq,
+          spaceId,
+          taskId: task.id,
+          threadId: `task:${task.id}`,
+          fromType: caller.type,
+          fromAgentId: caller.type === "agent" ? caller.agentId : null,
+          fromUserId: caller.type === "human" ? caller.userId : null,
+          toAgentId: designatedReviewer,
+          kind: "review_request",
+          body: [
+            `**${submitterName}** submitted **${updated.title}** for review.`,
+            updated.branch ? `- Branch: \`${updated.branch}\`` : null,
+            updated.prUrl ? `- PR: ${updated.prUrl}` : null,
+            updated.testResult ? `- Tests: ${updated.testResult}` : null,
+            `\n${updated.resultSummary ?? ""}`,
+          ]
+            .filter(Boolean)
+            .join("\n")
+            .slice(0, 19_000),
+          mentions: notifyIds,
+          round: 1,
+          readBy: submitterAgentId ? [submitterAgentId] : [],
+          createdAt: now,
+        })
+        .returning()
+        .get();
+
+      if (input.syncToPage && updated.relatedPageIds.length > 0) {
+        postMilestoneToPageComment(
+          spaceId,
+          updated.relatedPageIds[0]!,
+          ownerUserIdForComment,
+          `[Agent ${submitterName}] Submitted task "${updated.title}" for review`,
+          `${updated.prUrl ? `PR: ${updated.prUrl}\n` : ""}${updated.testResult ? `Tests: ${updated.testResult}\n` : ""}${updated.resultSummary ?? ""}`,
+        );
+      }
+
+      const info = toTaskInfo(updated);
+      const msgInfo = toMessageInfo(msgRow);
+      emitPush({
+        seq: msgInfo.seq,
+        type: "task_review_requested",
+        spaceId,
+        taskId: updated.id,
+        targetAgentId: designatedReviewer,
+        summary: `${submitterName} submitted "${updated.title}" for review`,
+        task: info,
+        message: msgInfo,
+      });
+      return info;
+    });
+  }
+
+  /** A token whose app did the work doesn't pass for a person to approve it. */
+  function forbidOwnApproval(caller: AgentCaller, task: typeof agentTasks.$inferSelect) {
+    if (caller.type !== "human" || !caller.tokenId) return;
+    const authors = [task.assigneeAgentId, task.lastSubmittedByAgentId].filter((id) => id !== null);
+    if (!authors.length) return;
+    const own = db
+      .select({ id: agents.id })
+      .from(agents)
+      .innerJoin(agentIdentities, eq(agentIdentities.id, agents.identityId))
+      .where(and(inArray(agents.id, authors), eq(agentIdentities.apiTokenId, caller.tokenId)))
+      .get();
+    if (own) throw new HttpError(403, "self_review_forbidden", "This token's app did the work: another agent, or a person in Nootion, must review it.");
+  }
+
+  function reviewTask(caller: AgentCaller, spaceId: string, taskId: string, input: TaskReviewInput, now = new Date()): AgentTaskInfo {
+    return withIdempotency(spaceId, caller, `task_review:${taskId}`, input.idempotencyKey, () => {
+      const task = taskFor(caller, spaceId, taskId, "task_review");
+
+      let reviewerName = "Human";
+      let reviewerAgentId: string | null = null;
+      let commentOwnerUserId = caller.userId;
+
+      if (caller.type === "agent") {
+        const agent = guardAgentAction(caller.agentId, { now });
+        if (task.assigneeAgentId === agent.id || task.lastSubmittedByAgentId === agent.id) {
+          throw new HttpError(
+            403,
+            "self_review_forbidden",
+            "An agent cannot review its own task (§4.2). Another agent or a human must review it.",
+          );
+        }
+        if ([task.assigneeAgentId, task.lastSubmittedByAgentId].some((id) => barredFromReview(agent.id, id))) {
+          throw refused(spaceId, caller, "task_review", new HttpError(403, "self_review_forbidden", SAME_TREE), { taskId });
+        }
+        if (task.reviewerAgentId ? task.reviewerAgentId !== agent.id && !decidesOn(agent, task) : task.ownerUserId && agent.ownerUserId !== task.ownerUserId) {
+          throw new HttpError(403, "reviewer_required", "Another agent is named to review this task: it, the agent that gave the task, a conversation or a person can review it.");
+        }
+        reviewerAgentId = agent.id;
+        reviewerName = agent.name;
+        commentOwnerUserId = agent.ownerUserId;
+        if (task.status !== "in_review") {
+          throw new HttpError(409, "invalid_task_state", `Task "${task.title}" is "${task.status}", not "in_review".`);
+        }
+      } else {
+        if (!atLeast(WORKSPACE_ROLE_TO_PAGE_ROLE[caller.spaceRole], "editor")) throw new HttpError(403, "forbidden", "Editor access required.");
+        if (!ownsTask(caller, task) && ownerOf(task.reviewerAgentId) !== caller.userId) {
+          throw refused(spaceId, caller, "task_review", notYours(`${userNameOf(task.ownerUserId)} says whether this task is done.`), { taskId });
+        }
+        forbidOwnApproval(caller, task);
+        reviewerName = caller.userName;
+        if (task.status !== "in_review") {
+          throw new HttpError(409, "invalid_task_state", `Task "${task.title}" is "${task.status}", not "in_review".`);
+        }
+      }
+
+      if (input.verdict === "approve") {
+        const updated = db
+          .update(agentTasks)
+          .set({
+            status: "done",
+            reviewerAgentId: reviewerAgentId ?? task.reviewerAgentId,
+            finishedAt: now,
+            blockedReason: null,
+            updatedAt: now,
+            version: task.version + 1,
+          })
+          .where(eq(agentTasks.id, task.id))
+          .returning()
+          .get();
+
+        if (task.assigneeAgentId) {
+          db.update(agents)
+            .set({ currentTaskId: null, status: "online", updatedAt: now })
+            .where(and(eq(agents.id, task.assigneeAgentId), eq(agents.currentTaskId, task.id)))
+            .run();
+        }
+
+        logEvent(spaceId, "task_reviewed", {
+          agentId: reviewerAgentId,
+          actorUserId: caller.type === "human" ? caller.userId : null,
+          taskId: task.id,
+          payload: { verdict: "approve", comment: input.comment },
+          now,
+        });
+
+        const seq =
+          ((db.$client.prepare("SELECT COALESCE(MAX(seq), 0) + 1 AS s FROM agent_messages").get() as { s: number } | undefined)?.s ?? 1);
+        const msgRow = db
+          .insert(agentMessages)
+          .values({
+            id: randomUUID(),
+            seq,
+            spaceId,
+            taskId: task.id,
+            threadId: `task:${task.id}`,
+            fromType: caller.type,
+            fromAgentId: reviewerAgentId,
+            fromUserId: caller.type === "human" ? caller.userId : null,
+            toAgentId: task.assigneeAgentId,
+            kind: "review_result",
+            body: `✅ **Approved** by **${reviewerName}**:\n\n${input.comment}`,
+            mentions: task.assigneeAgentId ? [task.assigneeAgentId] : [],
+            round: 1,
+            readBy: reviewerAgentId ? [reviewerAgentId] : [],
+            createdAt: now,
+          })
+          .returning()
+          .get();
+
+        if (input.syncToPage && updated.relatedPageIds.length > 0) {
+          postMilestoneToPageComment(
+            spaceId,
+            updated.relatedPageIds[0]!,
+            commentOwnerUserId,
+            `[Review Approved by ${reviewerName}] "${updated.title}" is Done`,
+            input.comment,
+          );
+        }
+
+        const info = toTaskInfo(updated);
+        emitPush({
+          seq: msgRow.seq,
+          type: "task_updated",
+          spaceId,
+          taskId: updated.id,
+          targetAgentId: task.assigneeAgentId,
+          summary: `${reviewerName} approved "${updated.title}"`,
+          task: info,
+          message: toMessageInfo(msgRow),
+        });
+
+        // Notify assignees of any downstream todo tasks whose dependencies just became all done!
+        const waiting = db
+          .select()
+          .from(agentTasks)
+          .where(and(eq(agentTasks.spaceId, spaceId), eq(agentTasks.status, "todo")))
+          .all()
+          .filter((t) => t.dependsOn.includes(updated.id));
+        for (const w of waiting) {
+          const allDone =
+            w.dependsOn.length === 0 ||
+            db
+              .select({ status: agentTasks.status })
+              .from(agentTasks)
+              .where(and(eq(agentTasks.spaceId, spaceId), inArray(agentTasks.id, w.dependsOn)))
+              .all()
+              .every((d) => d.status === "done");
+          if (allDone) {
+            emitPush({
+              type: w.assigneeAgentId ? "task_assigned" : "task_created",
+              spaceId,
+              taskId: w.id,
+              targetAgentId: w.assigneeAgentId,
+              summary: `Dependencies completed for "${w.title}" — ready to claim`,
+              task: toTaskInfo(w),
+            });
+          }
+        }
+
+        return info;
+      }
+
+      // verdict === "request_changes"
+      const nextAttempts = task.attemptCount + 1;
+      const exhausted = nextAttempts >= task.maxAttempts;
+      const nextStatus: AgentTaskStatus = exhausted ? "failed" : "in_progress";
+
+      const updated = db
+        .update(agentTasks)
+        .set({
+          status: nextStatus,
+          reviewerAgentId: reviewerAgentId ?? task.reviewerAgentId,
+          attemptCount: nextAttempts,
+          ...(exhausted
+            ? {
+                blockedReason: `Maximum attempts (${task.maxAttempts}) reached after review rejection`,
+                finishedAt: now,
+              }
+            : { progressPercent: 50 }),
+          updatedAt: now,
+          version: task.version + 1,
+        })
+        .where(eq(agentTasks.id, task.id))
+        .returning()
+        .get();
+
+      logEvent(spaceId, "task_reviewed", {
+        agentId: reviewerAgentId,
+        actorUserId: caller.type === "human" ? caller.userId : null,
+        taskId: task.id,
+        payload: { verdict: "request_changes", comment: input.comment, attemptCount: nextAttempts, maxAttempts: task.maxAttempts },
+        now,
+      });
+
+      const seq =
+        ((db.$client.prepare("SELECT COALESCE(MAX(seq), 0) + 1 AS s FROM agent_messages").get() as { s: number } | undefined)?.s ?? 1);
+      const msgRow = db
+        .insert(agentMessages)
+        .values({
+          id: randomUUID(),
+          seq,
+          spaceId,
+          taskId: task.id,
+          threadId: `task:${task.id}`,
+          fromType: caller.type,
+          fromAgentId: reviewerAgentId,
+          fromUserId: caller.type === "human" ? caller.userId : null,
+          toAgentId: task.assigneeAgentId,
+          kind: "review_result",
+          body: `🔄 **Changes requested** by **${reviewerName}** (attempt ${nextAttempts}/${task.maxAttempts}):\n\n${input.comment}`,
+          mentions: task.assigneeAgentId ? [task.assigneeAgentId] : [],
+          round: 1,
+          readBy: reviewerAgentId ? [reviewerAgentId] : [],
+          createdAt: now,
+        })
+        .returning()
+        .get();
+
+      if (exhausted) {
+        if (task.assigneeAgentId) {
+          db.update(agents)
+            .set({ currentTaskId: null, status: "online", updatedAt: now })
+            .where(and(eq(agents.id, task.assigneeAgentId), eq(agents.currentTaskId, task.id)))
+            .run();
+        }
+        logEvent(spaceId, "task_failed", {
+          agentId: task.assigneeAgentId,
+          taskId: task.id,
+          payload: { reason: "max_attempts_exceeded", attemptCount: nextAttempts, maxAttempts: task.maxAttempts },
+          now,
+        });
+        const alertMsg = insertSystemMessage(spaceId, {
+          taskId: task.id,
+          body: `🛑 Task **${task.title}** reached maximum attempts (${nextAttempts}/${task.maxAttempts}) and was marked **failed**. It needs someone to decide.`,
+          now,
+        });
+        const info = toTaskInfo(updated);
+        emitPush({
+          seq: alertMsg.seq,
+          type: "system_alert",
+          spaceId,
+          taskId: updated.id,
+          targetAgentId: null,
+          summary: alertMsg.body,
+          task: info,
+          message: alertMsg,
+        });
+        return info;
+      }
+
+      const info = toTaskInfo(updated);
+      emitPush({
+        seq: msgRow.seq,
+        type: "task_changes_requested",
+        spaceId,
+        taskId: updated.id,
+        targetAgentId: task.assigneeAgentId,
+        summary: `${reviewerName} requested changes on "${updated.title}"`,
+        task: info,
+        message: toMessageInfo(msgRow),
+      });
+      return info;
+    });
+  }
+
+  function blockTask(caller: AgentCaller, spaceId: string, taskId: string, input: TaskBlockInput, now = new Date()): AgentTaskInfo {
+    return withIdempotency(spaceId, caller, `task_block:${taskId}`, input.idempotencyKey, () => {
+      const task = taskFor(caller, spaceId, taskId, "task_block");
+      if (caller.type === "agent") {
+        const agent = guardAgentAction(caller.agentId, { now });
+        if (task.assigneeAgentId !== agent.id && !decidesOn(agent, task)) {
+          throw new HttpError(403, "not_task_assignee", "Only the agent on this task, the one that gave it, a conversation or a person can block it.");
+        }
+      } else if (!atLeast(WORKSPACE_ROLE_TO_PAGE_ROLE[caller.spaceRole], "editor")) {
+        throw new HttpError(403, "forbidden", "Editor access required.");
+      }
+
+      // Answered in the meantime: nobody would say anything more.
+      if (
+        input.waitsFor === "answer" &&
+        !db
+          .select({ id: agentMessages.id })
+          .from(agentMessages)
+          .where(and(eq(agentMessages.taskId, taskId), eq(agentMessages.kind, "question"), isNull(agentMessages.answeredAt)))
+          .get()
+      ) {
+        throw new HttpError(409, "nothing_asked", "Nothing about this task waits for an answer: read what was answered (message_inbox), or ask first (message_send, kind question).");
+      }
+      const own = caller.type === "agent" && task.assigneeAgentId === caller.agentId ? agentRow(caller.agentId) : undefined;
+      if (input.waitsFor === "quota" && own && scopeOf(own.identityId) !== "global") {
+        setQuota(own.identityId, { state: "exhausted", reason: input.reason.slice(0, 500), resetsAt: input.resumesAt ?? null }, now);
+        const stopped = db.select().from(agentTasks).where(eq(agentTasks.id, task.id)).get()!;
+        if (stopped.status === "blocked" && stopped.waitsFor === "quota") {
+          return toTaskInfo(input.note ? db.update(agentTasks).set({ handoffNote: input.note }).where(eq(agentTasks.id, task.id)).returning().get() : stopped);
+        }
+      }
+      return setBlocked(task, input, now, {
+        agentId: caller.type === "agent" ? caller.agentId : null,
+        userId: caller.type === "human" ? caller.userId : null,
+        name: caller.type === "agent" ? caller.name : caller.userName,
+      });
+    });
+  }
+
+  function unblockTask(caller: AgentCaller, spaceId: string, taskId: string, input: TaskUnblockInput, now = new Date()): AgentTaskInfo {
+    return withIdempotency(spaceId, caller, `task_unblock:${taskId}`, input.idempotencyKey, () => {
+      const task = taskFor(caller, spaceId, taskId, "task_unblock");
+      if (caller.type === "agent") {
+        const agent = guardAgentAction(caller.agentId, { now });
+        if (task.assigneeAgentId !== agent.id && !decidesOn(agent, task)) {
+          throw new HttpError(403, "not_task_assignee", "Only the agent on this task, the one that gave it, a conversation or a person can unblock it.");
+        }
+        if (task.status !== "blocked") {
+          throw new HttpError(409, "invalid_task_state", `Task status is "${task.status}", not "blocked".`);
+        }
+      } else if (!atLeast(WORKSPACE_ROLE_TO_PAGE_ROLE[caller.spaceRole], "editor")) {
+        throw new HttpError(403, "forbidden", "Editor access required.");
+      }
+
+      const nextStatus: AgentTaskStatus = task.assigneeAgentId ? "in_progress" : "todo";
+      const updated = db
+        .update(agentTasks)
+        .set({
+          status: nextStatus,
+          blockedReason: null,
+          waitsFor: null,
+          resumesAt: null,
+          ...(input.note ? { progressNote: input.note } : {}),
+          updatedAt: now,
+          version: task.version + 1,
+        })
+        .where(eq(agentTasks.id, task.id))
+        .returning()
+        .get();
+
+      logEvent(spaceId, "task_unblocked", {
+        agentId: caller.type === "agent" ? caller.agentId : null,
+        actorUserId: caller.type === "human" ? caller.userId : null,
+        taskId: task.id,
+        payload: { nextStatus, note: input.note ?? null },
+        now,
+      });
+
+      const info = toTaskInfo(updated);
+      emitPush({
+        type: updated.assigneeAgentId ? "task_assigned" : "task_updated",
+        spaceId,
+        taskId: updated.id,
+        targetAgentId: updated.assigneeAgentId,
+        summary: `Task "${updated.title}" unblocked (${nextStatus})`,
+        task: info,
+      });
+      return info;
+    });
+  }
+
+  function handoffTask(caller: AgentCaller, spaceId: string, taskId: string, input: TaskHandoffInput, now = new Date()): AgentTaskInfo {
+    return withIdempotency(spaceId, caller, `task_handoff:${taskId}`, input.idempotencyKey, () => {
+      const task = taskFor(caller, spaceId, taskId, "task_handoff");
+      if (caller.type === "agent") {
+        const agent = guardAgentAction(caller.agentId, { now });
+        if (task.assigneeAgentId !== agent.id && !decidesOn(agent, task)) {
+          throw new HttpError(403, "not_task_assignee", "Only the agent on this task, the one that gave it, a conversation or a person can hand off it.");
+        }
+        if (input.toAgentId === agent.id) {
+          throw new HttpError(400, "invalid_handoff_target", "Cannot hand off a task to yourself.");
+        }
+      } else if (!atLeast(WORKSPACE_ROLE_TO_PAGE_ROLE[caller.spaceRole], "editor")) {
+        throw new HttpError(403, "forbidden", "Editor access required.");
+      }
+
+      validateAgentInSpace(spaceId, input.toAgentId, "Handoff target agent");
+      if (!task.assigneeAgentIds.includes(input.toAgentId)) requireReachable(caller, spaceId, input.toAgentId, "task_handoff", { ...task, parentTaskId: null });
+      if (!task.assigneeAgentIds.includes(input.toAgentId)) requireInPlace(spaceId, input.toAgentId, task.projectId);
+
+      const updated = db
+        .update(agentTasks)
+        .set({
+          pendingHandoffToAgentId: input.toAgentId,
+          handoffNote: input.handoffNote,
+          ...(input.branch !== undefined ? { branch: input.branch } : {}),
+          ...(input.worktree !== undefined ? { worktree: input.worktree } : {}),
+          updatedAt: now,
+          version: task.version + 1,
+        })
+        .where(eq(agentTasks.id, task.id))
+        .returning()
+        .get();
+
+      logEvent(spaceId, "task_handoff_requested", {
+        agentId: caller.type === "agent" ? caller.agentId : null,
+        actorUserId: caller.type === "human" ? caller.userId : null,
+        taskId: task.id,
+        payload: { toAgentId: input.toAgentId, handoffNote: input.handoffNote },
+        now,
+      });
+
+      const fromName = caller.type === "agent" ? caller.name : caller.userName;
+      const seq =
+        ((db.$client.prepare("SELECT COALESCE(MAX(seq), 0) + 1 AS s FROM agent_messages").get() as { s: number } | undefined)?.s ?? 1);
+      const msgRow = db
+        .insert(agentMessages)
+        .values({
+          id: randomUUID(),
+          seq,
+          spaceId,
+          taskId: task.id,
+          threadId: `task:${task.id}`,
+          fromType: caller.type,
+          fromAgentId: caller.type === "agent" ? caller.agentId : null,
+          fromUserId: caller.type === "human" ? caller.userId : null,
+          toAgentId: input.toAgentId,
+          kind: "mention",
+          body: `🤝 **Handoff requested** from **${fromName}** on **${task.title}** (call \`task_claim\` to confirm & accept):\n\n${input.handoffNote}`,
+          mentions: [input.toAgentId],
+          round: 1,
+          readBy: caller.type === "agent" ? [caller.agentId] : [],
+          createdAt: now,
+        })
+        .returning()
+        .get();
+
+      const info = toTaskInfo(updated);
+      emitPush({
+        seq: msgRow.seq,
+        type: "task_handoff_requested",
+        spaceId,
+        taskId: updated.id,
+        targetAgentId: input.toAgentId,
+        summary: `${fromName} requested handoff of "${updated.title}"`,
+        task: info,
+        message: toMessageInfo(msgRow),
+      });
+      return info;
+    });
+  }
+
+  function updateTask(
+    caller: AgentCaller,
+    spaceId: string,
+    taskId: string,
+    input: TaskUpdateByHumanInput,
+    now = new Date(),
+  ): AgentTaskInfo {
+    const task = taskFor(caller, spaceId, taskId, "task_update");
+
+    if (caller.type === "agent") {
+      const agent = guardAgentAction(caller.agentId, { now });
+      if (!decidesOn(agent, task)) {
+        throw new HttpError(403, "not_yours", "Only the agent that gave this task, a conversation or a person can change it.");
+      }
+      // Work reaches review and "done" through task_submit and task_review only: no agent goes round the review.
+      if (input.status !== task.status && (input.status === "done" || input.status === "in_review")) {
+        throw new HttpError(
+          403,
+          "review_required",
+          `An agent cannot set a task to "${input.status}" with task_update: use task_submit, then task_review by an independent reviewer.`,
+        );
+      }
+    } else if (!atLeast(WORKSPACE_ROLE_TO_PAGE_ROLE[caller.spaceRole], "editor")) {
+      throw new HttpError(403, "forbidden", "Editor access required.");
+    } else if (!ownsTask(caller, task)) {
+      throw refused(spaceId, caller, "task_update", notYours(`This is ${userNameOf(task.ownerUserId)}'s task: they change it, you say whether your agents take part.`), { taskId });
+    }
+
+    if (input.dependsOn) validateTaskRelations(spaceId, input.dependsOn, input.relatedPageIds ?? [], task.id);
+    else if (input.relatedPageIds) validateTaskRelations(spaceId, [], input.relatedPageIds, task.id);
+    if (input.status === "done" && task.status !== "done") forbidOwnApproval(caller, task);
+    const named = givenTo(spaceId, input);
+    const shared = named && shareOut(caller, spaceId, named, { requiredCapabilities: input.requiredCapabilities ?? task.requiredCapabilities, tokenBudget: input.tokenBudget ?? task.tokenBudget }, task.assigneeAgentIds);
+    const given = shared?.given;
+    if (input.projectId) projectRow(spaceId, input.projectId);
+    if (input.reviewerAgentId !== undefined) validateAgentInSpace(spaceId, input.reviewerAgentId, "Reviewer agent");
+    if (input.reviewerAgentId !== task.reviewerAgentId) requireReachable(caller, spaceId, input.reviewerAgentId, "name_reviewer", task);
+    const place = input.projectId === undefined ? task.projectId : input.projectId;
+    // Those it had before stay, unless the task itself moves.
+    const had = place === task.projectId ? [...task.assigneeAgentIds, ...task.invitedAgentIds, task.reviewerAgentId] : [];
+    const on = [...(shared ? [...shared.given, ...shared.invited] : task.assigneeAgentIds), input.reviewerAgentId === undefined ? task.reviewerAgentId : input.reviewerAgentId];
+    for (const agentId of on) if (!had.includes(agentId)) requireInPlace(spaceId, agentId, place);
+
+    const prevStatus = task.status;
+    const prevAssignee = task.assigneeAgentId;
+    const nextList = given ?? task.assigneeAgentIds;
+    // Whoever is on it stays on it while they are among those it is given to; back in the queue, any of them may take it.
+    const keeps = !!prevAssignee && nextList.includes(prevAssignee) && !(input.status && ["proposed", "todo"].includes(input.status));
+    const nextAssignee = given || nextList.length ? (keeps ? prevAssignee : nextList.length === 1 ? nextList[0]! : null) : prevAssignee;
+    const nextStatus = input.status ?? (!nextAssignee && ["claimed", "in_progress"].includes(task.status) ? "todo" : task.status);
+
+    // If a human resets a failed task back to todo/in_progress without specifying maxAttempts, ensure attemptCount allows retrying.
+    const resetAttempts =
+      caller.type === "human" && prevStatus === "failed" && ["todo", "in_progress"].includes(nextStatus) && input.maxAttempts === undefined
+        ? Math.max(0, task.maxAttempts - 1)
+        : task.attemptCount;
+
+    const updated = db
+      .update(agentTasks)
+      .set({
+        ...(input.projectId !== undefined ? { projectId: input.projectId } : {}),
+        ...(input.title !== undefined ? { title: input.title } : {}),
+        ...(input.description !== undefined ? { description: input.description } : {}),
+        ...(input.acceptanceCriteria !== undefined ? { acceptanceCriteria: input.acceptanceCriteria } : {}),
+        status: nextStatus,
+        assigneeAgentId: nextAssignee,
+        ...(shared ? { assigneeAgentIds: shared.given, invitedAgentIds: shared.invited, pendingHandoffToAgentId: null } : {}),
+        ...(input.reviewerAgentId !== undefined ? { reviewerAgentId: input.reviewerAgentId } : {}),
+        ...(input.priority !== undefined ? { priority: input.priority } : {}),
+        ...(input.deadline !== undefined ? { deadline: input.deadline ? new Date(input.deadline) : null } : {}),
+        ...(input.maxAttempts !== undefined ? { maxAttempts: input.maxAttempts } : {}),
+        ...(input.tokenBudget !== undefined ? { tokenBudget: input.tokenBudget } : {}),
+        ...(input.dependsOn !== undefined ? { dependsOn: [...new Set(input.dependsOn)] } : {}),
+        ...(input.relatedPageIds !== undefined ? { relatedPageIds: [...new Set(input.relatedPageIds)] } : {}),
+        ...(input.requiredCapabilities !== undefined ? { requiredCapabilities: [...new Set(input.requiredCapabilities)] } : {}),
+        ...(input.blockedReason !== undefined ? { blockedReason: input.blockedReason } : {}),
+        ...(nextStatus === "done" ? { finishedAt: task.finishedAt ?? now } : {}),
+        // Opened again: no longer finished.
+        ...(["proposed", "todo", "claimed", "in_progress", "in_review"].includes(nextStatus) ? { finishedAt: null } : {}),
+        ...(nextStatus !== "blocked" && input.blockedReason === undefined ? { blockedReason: null } : {}),
+        ...(nextStatus !== "blocked" || nextAssignee !== prevAssignee ? { waitsFor: null, resumesAt: null } : {}),
+        attemptCount: resetAttempts,
+        updatedAt: now,
+        version: task.version + 1,
+      })
+      .where(eq(agentTasks.id, task.id))
+      .returning()
+      .get();
+
+    if (prevAssignee && (prevAssignee !== updated.assigneeAgentId || ["done", "cancelled", "todo", "blocked"].includes(updated.status))) {
+      db.update(agents)
+        .set({ currentTaskId: null, status: "online", updatedAt: now })
+        .where(and(eq(agents.id, prevAssignee), eq(agents.currentTaskId, task.id)))
+        .run();
+    }
+
+    const eventType: AgentEventType =
+      prevStatus === "proposed" && updated.status === "todo" ? "task_approved" : "task_status_changed";
+    logEvent(spaceId, eventType, {
+      agentId: caller.type === "agent" ? caller.agentId : null,
+      actorUserId: caller.type === "human" ? caller.userId : null,
+      taskId: task.id,
+      payload: { previousStatus: prevStatus, newStatus: updated.status, assigneeAgentId: updated.assigneeAgentId },
+      now,
+    });
+
+    if (shared) tellInvited(caller, updated, shared.invited.filter((id) => !task.invitedAgentIds.includes(id)), now);
+    const info = toTaskInfo(updated);
+    const summary = `Task "${updated.title}" updated (${updated.status})`;
+    const added = nextList.filter((id) => !task.assigneeAgentIds.includes(id) && id !== prevAssignee);
+    if (added.length) pushAssigned(info, added, summary);
+    emitPush({ type: "task_updated", spaceId, taskId: updated.id, targetAgentId: updated.assigneeAgentId, summary, task: info });
+    return info;
+  }
+
+  // --- Messaging & Discussion ---
+
+  function sendMessage(caller: AgentCaller, spaceId: string, input: MessageSendInput, now = new Date()): AgentMessageInfo {
+    if (input.kind === "answer" && !input.replyToId) throw new HttpError(400, "reply_required", "An answer names the question it answers with reply_to_id.");
+    const sender = caller.type === "agent" ? guardAgentAction(caller.agentId, { now }) : null;
+    if (caller.type === "human" && !atLeast(WORKSPACE_ROLE_TO_PAGE_ROLE[caller.spaceRole], "commenter")) {
+      throw new HttpError(403, "forbidden", "Commenter access required to send messages.");
+    }
+
+    return withIdempotency(spaceId, caller, "message_send", input.idempotencyKey, () => {
+      let taskRow: typeof agentTasks.$inferSelect | undefined;
+      if (input.taskId) {
+        taskRow = db.select().from(agentTasks).where(and(eq(agentTasks.id, input.taskId), eq(agentTasks.spaceId, spaceId))).get();
+        if (!taskRow) throw new HttpError(404, "not_found", `Task "${input.taskId}" not found in this space.`);
+      }
+      if (input.toAgentId) {
+        validateAgentInSpace(spaceId, input.toAgentId, "Recipient agent");
+      }
+
+      let parentMsg: typeof agentMessages.$inferSelect | undefined;
+      if (input.replyToId) {
+        parentMsg = db
+          .select()
+          .from(agentMessages)
+          .where(and(eq(agentMessages.id, input.replyToId), eq(agentMessages.spaceId, spaceId)))
+          .get();
+        if (!parentMsg) throw new HttpError(404, "not_found", `Reply target message "${input.replyToId}" not found.`);
+      }
+
+      const id = randomUUID();
+      const effectiveTaskId = input.taskId ?? parentMsg?.taskId ?? null;
+      const about = effectiveTaskId ? taskFor(caller, spaceId, effectiveTaskId, "message_send") : undefined;
+      const mentions = parseMentionsFromBody(spaceId, input.body, [
+        ...input.mentions,
+        ...(input.toAgentId ? [input.toAgentId] : []),
+      ]);
+      for (const m of mentions) {
+        validateAgentInSpace(spaceId, m, "Mentioned agent");
+        requireReachable(caller, spaceId, m, "message_send", about);
+      }
+      // Whether it answers a question: from anyone but whoever asked; among agents, whoever is asked or decides there.
+      const answers =
+        parentMsg?.kind === "question" &&
+        // That it was got, or is looked into, isn't an answer.
+        input.kind !== "status_update" &&
+        !parentMsg.answeredAt &&
+        (!sender || (parentMsg.fromAgentId !== sender.id && (parentMsg.toAgentId === sender.id || (!!parentMsg.fromAgentId && ownerOf(parentMsg.fromAgentId) === sender.ownerUserId))));
+      const asks = input.kind === "question" && !!sender;
+      // Talking of a task, the task says which project it is.
+      const projectId = effectiveTaskId ? null : (parentMsg?.projectId ?? input.projectId ?? null);
+      if (projectId) projectRow(spaceId, projectId);
+      const threadId = parentMsg ? parentMsg.threadId : effectiveTaskId ? `task:${effectiveTaskId}` : id;
+
+      // Count agent/human messages in this thread to compute `round` (§3.3, §7.4).
+      const threadRoundCount =
+        (
+          db.$client
+            .prepare("SELECT COUNT(*) AS c FROM agent_messages WHERE space_id = ? AND thread_id = ? AND from_type != 'system' AND kind NOT IN ('question', 'answer')")
+            .get(spaceId, threadId) as { c: number } | undefined
+        )?.c ?? 0;
+      const nextRound = threadRoundCount + 1;
+
+      if (caller.type === "agent") {
+        // A person who says something there lets them go on.
+        // Questions and their answers get the work done: they are counted apart from the talk.
+        const since = (column: "thread_id" | "task_id", value: string, kinds = "kind NOT IN ('question', 'answer')") =>
+          (
+            db.$client
+              .prepare(
+                `SELECT COUNT(*) AS c FROM agent_messages WHERE space_id = @spaceId AND ${column} = @value AND from_type = 'agent' AND ${kinds}
+                 AND seq > COALESCE((SELECT MAX(seq) FROM agent_messages WHERE space_id = @spaceId AND ${column} = @value AND from_type = 'human'), 0)`,
+              )
+              .get({ spaceId, value }) as { c: number }
+          ).c;
+        if (asks && since("thread_id", threadId, "kind = 'question'") >= AGENT_LIMITS.questionRounds) {
+          logEvent(spaceId, "round_limit_exceeded", { agentId: caller.agentId, taskId: effectiveTaskId, payload: { scope: "questions", threadId, max: AGENT_LIMITS.questionRounds }, now });
+          tripRounds(spaceId, effectiveTaskId, threadId, `🛑 More than ${AGENT_LIMITS.questionRounds} questions were asked here. Agents can go on once a person says something there.`, now);
+          throw new HttpError(429, "question_limit_exceeded", `More than ${AGENT_LIMITS.questionRounds} questions were asked here. It goes on once a person says something there.`);
+        }
+        if (!asks && !answers && since("thread_id", threadId) >= AGENT_LIMITS.threadRounds) {
+          logEvent(spaceId, "round_limit_exceeded", {
+            agentId: caller.agentId,
+            taskId: effectiveTaskId,
+            payload: { threadId, round: nextRound, maxThreadRounds: AGENT_LIMITS.threadRounds },
+            now,
+          });
+          tripRounds(spaceId, effectiveTaskId, threadId, `🛑 Discussion thread reached the maximum of ${AGENT_LIMITS.threadRounds} rounds. Agents can go on once a person says something there.`, now);
+          throw new HttpError(
+            429,
+            "round_limit_exceeded",
+            `Discussion thread exceeded max rounds (${AGENT_LIMITS.threadRounds}). It goes on once a person says something there.`,
+          );
+        }
+
+        if (effectiveTaskId && !asks && !answers) {
+          const taskMsgCount = since("task_id", effectiveTaskId);
+          if (taskMsgCount >= AGENT_LIMITS.taskMessages) {
+            logEvent(spaceId, "round_limit_exceeded", {
+              agentId: caller.agentId,
+              taskId: effectiveTaskId,
+              payload: { scope: "task_messages", count: taskMsgCount, maxTaskMessages: AGENT_LIMITS.taskMessages },
+              now,
+            });
+            throw new HttpError(
+              429,
+              "task_message_limit_exceeded",
+              `Task reached max message limit (${AGENT_LIMITS.taskMessages}). It goes on once a person says something there.`,
+            );
+          }
+        }
+      }
+
+      // What was asked about the task, answered by what a person says there.
+      const settled = answers
+        ? [parentMsg!]
+        : effectiveTaskId && caller.type === "human"
+          ? db
+              .select()
+              .from(agentMessages)
+              .where(and(eq(agentMessages.taskId, effectiveTaskId), eq(agentMessages.kind, "question"), isNull(agentMessages.answeredAt)))
+              .orderBy(asc(agentMessages.seq))
+              .all()
+              .filter((q) => !input.toAgentId || q.fromAgentId === input.toAgentId)
+          : [];
+      const answered = settled.find((q) => q.fromAgentId);
+      // Asked of whoever can answer now.
+      const tried: string[] = [];
+      let askedAgentId = asks ? (input.toAgentId ?? mentions.find((m) => m !== sender!.id) ?? null) : null;
+      if (asks && (!askedAgentId || !isPresent(agentRow(askedAgentId)))) {
+        if (askedAgentId) tried.push(askedAgentId);
+        askedAgentId = whoAnswers(sender!, about, projectId, tried);
+      }
+      const toAgentId = asks ? askedAgentId : (input.toAgentId ?? answered?.fromAgentId ?? null);
+      const effectiveKind =
+        answered ? "answer" : input.kind === "answer" ? "message" : input.kind === "message" && mentions.length > 0 && !input.toAgentId ? "mention" : input.kind;
+      const readerKey = caller.type === "agent" ? caller.agentId : `human:${caller.userId}`;
+      const seq =
+        ((db.$client.prepare("SELECT COALESCE(MAX(seq), 0) + 1 AS s FROM agent_messages").get() as { s: number } | undefined)?.s ?? 1);
+
+      const row = db
+        .insert(agentMessages)
+        .values({
+          id,
+          seq,
+          spaceId,
+          taskId: effectiveTaskId,
+          projectId,
+          threadId,
+          fromType: caller.type,
+          fromAgentId: caller.type === "agent" ? caller.agentId : null,
+          fromUserId: caller.type === "human" ? caller.userId : null,
+          toAgentId,
+          kind: effectiveKind,
+          body: input.body,
+          attachmentUrl: input.attachmentUrl ?? null,
+          replyToId: input.replyToId ?? answered?.id ?? null,
+          mentions,
+          round: nextRound,
+          ...(asks
+            ? {
+                question: {
+                  options: input.options ?? [],
+                  recommended: input.recommended ?? null,
+                  defaultAction: input.defaultAction ?? null,
+                  deadlineAt: now.getTime() + (input.timeoutSec ?? AGENT_LIMITS.questionSec) * 1000,
+                  askedAgentId,
+                  tried,
+                  ...(tried.length ? { escalatedAt: now.getTime() } : {}),
+                },
+              }
+            : {}),
+          readBy: [readerKey],
+          createdAt: now,
+        })
+        .returning()
+        .get();
+
+      logEvent(spaceId, "message_sent", {
+        agentId: caller.type === "agent" ? caller.agentId : null,
+        actorUserId: caller.type === "human" ? caller.userId : null,
+        taskId: effectiveTaskId,
+        payload: { messageId: row.id, kind: row.kind, toAgentId: row.toAgentId, mentions, round: row.round },
+        now,
+      });
+      if (asks) {
+        logEvent(spaceId, "question_asked", {
+          agentId: sender!.id,
+          taskId: effectiveTaskId,
+          payload: { messageId: row.id, to: askedAgentId ? agentRow(askedAgentId)!.name : null, deadline: iso(row.question!.deadlineAt), defaultAction: row.question!.defaultAction },
+          now,
+        });
+      }
+      for (const q of settled) settleQuestion(q, row, now);
+
+      if (input.syncToPage && taskRow && taskRow.relatedPageIds.length > 0) {
+        const sender = caller.type === "agent" ? caller.name : caller.userName;
+        const ownerId =
+          caller.type === "agent"
+            ? (db.select({ ownerUserId: agents.ownerUserId }).from(agents).where(eq(agents.id, caller.agentId)).get()?.ownerUserId ??
+              caller.userId)
+            : caller.userId;
+        postMilestoneToPageComment(spaceId, taskRow.relatedPageIds[0]!, ownerId, `[${sender} on "${taskRow.title}"]`, input.body);
+      }
+
+      // Asked in a comment of a page: answered there as well.
+      if (caller.type === "agent" && parentMsg?.commentThreadId && parentMsg.pageId) {
+        const thread = db.select({ pageId: commentThreads.pageId }).from(commentThreads).where(eq(commentThreads.id, parentMsg.commentThreadId)).get();
+        if (thread && atLeast(getPageRole(db, caller.userId, thread.pageId), "commenter")) {
+          db.insert(comments)
+            .values({ id: randomUUID(), threadId: parentMsg.commentThreadId, authorId: caller.userId, body: `[${caller.name}] ${input.body}`.slice(0, 9500) })
+            .run();
+        }
+      }
+
+      const info = toMessageInfo(row);
+      if (mentions.length > 1 && !row.toAgentId) {
+        emitPush({
+          seq: info.seq,
+          type: "message_received",
+          spaceId,
+          taskId: effectiveTaskId,
+          targetAgentId: null,
+          summary: `${info.senderName}: ${info.body.slice(0, 120)}`,
+          message: info,
+        });
+      } else {
+        emitPush({
+          seq: info.seq,
+          type: "message_received",
+          spaceId,
+          taskId: effectiveTaskId,
+          targetAgentId: row.toAgentId ?? (mentions.length === 1 ? mentions[0]! : null),
+          summary: `${info.senderName}: ${info.body.slice(0, 120)}`,
+          message: info,
+        });
+      }
+      return info;
+    });
+  }
+
+  const viewerOf = (caller: AgentCaller, all?: boolean): AgentViewer => ({ userId: caller.userId, ...(caller.type === "agent" ? { agentId: caller.agentId } : {}), all });
+
+  /** Whether a task is about someone, looked up once for all the tasks of a list. */
+  function concernedIn(spaceId: string) {
+    const known = new Map<string, Set<string>>();
+    return (userId: string, taskId: string) => {
+      let people = known.get(taskId);
+      if (!people) {
+        const task = db.select().from(agentTasks).where(and(eq(agentTasks.id, taskId), eq(agentTasks.spaceId, spaceId))).get();
+        known.set(taskId, (people = task ? peopleOf(task) : new Set()));
+      }
+      return people.has(userId);
+    };
+  }
+
+  /** An agent reads what its person has to do with; what others' agents do and say, only people look at. */
+  function requireOwnView(caller: AgentCaller, spaceId: string, opts: { taskId?: string; agentId?: string; all?: boolean }, action: string) {
+    if (caller.type === "human" && (opts.all || !caller.tokenId)) return;
+    if (opts.all) throw refused(spaceId, caller, action, notYours("What other people's agents do and say is for people to look at, in Nootion."));
+    if (opts.taskId) taskFor(caller, spaceId, opts.taskId, action);
+    if (opts.agentId && ownerOf(opts.agentId) !== caller.userId) {
+      throw refused(spaceId, caller, action, notYours("This is someone else's agent."), agentRow(opts.agentId) ? { agentId: opts.agentId } : {});
+    }
+  }
+
+  function getInbox(
+    caller: AgentCaller,
+    spaceId: string,
+    opts: { since?: string; limit?: number; markRead?: boolean; all?: boolean } = {},
+  ): { messages: AgentMessageInfo[]; nextCursor: string | null } {
+    const limit = Math.min(Math.max(opts.limit ?? 50, 1), 200);
+    const readerKey = caller.type === "agent" ? caller.agentId : `human:${caller.userId}`;
+    const cursorSeq = parseCursorSeq(opts.since);
+
+    let rows: (typeof agentMessages.$inferSelect)[];
+    if (cursorSeq !== null) {
+      rows = db
+        .select()
+        .from(agentMessages)
+        .where(and(eq(agentMessages.spaceId, spaceId), gt(agentMessages.seq, cursorSeq)))
+        .orderBy(asc(agentMessages.seq))
+        .limit(limit * 3)
+        .all();
+    } else if (opts.since) {
+      const byId = db
+        .select({ seq: agentMessages.seq })
+        .from(agentMessages)
+        .where(and(eq(agentMessages.spaceId, spaceId), eq(agentMessages.id, opts.since)))
+        .get();
+      if (byId) {
+        rows = db
+          .select()
+          .from(agentMessages)
+          .where(and(eq(agentMessages.spaceId, spaceId), gt(agentMessages.seq, byId.seq)))
+          .orderBy(asc(agentMessages.seq))
+          .limit(limit * 3)
+          .all();
+      } else {
+        const sinceDate = new Date(opts.since);
+        if (Number.isNaN(sinceDate.getTime())) throw new HttpError(400, "invalid_since", "Invalid `since` cursor or ISO timestamp.");
+        rows = db
+          .select()
+          .from(agentMessages)
+          .where(and(eq(agentMessages.spaceId, spaceId), gt(agentMessages.createdAt, sinceDate)))
+          .orderBy(asc(agentMessages.seq))
+          .limit(limit * 3)
+          .all();
+      }
+    } else {
+      rows = db
+        .select()
+        .from(agentMessages)
+        .where(eq(agentMessages.spaceId, spaceId))
+        .orderBy(asc(agentMessages.seq))
+        .all();
+    }
+
+    const viewer = viewerOf(caller, opts.all);
+    const isConcerned = concernedIn(spaceId);
+    const relevant = rows
+      .filter((r) => {
+        if (!viewer.all && !messageFor(viewer, r, isConcerned)) return false;
+        if (caller.type === "agent") {
+          if (r.fromAgentId === caller.agentId) return false;
+          const addressed = r.toAgentId === null || r.toAgentId === caller.agentId || r.mentions.includes(caller.agentId);
+          if (!addressed) return false;
+          if (!opts.since && r.readBy.includes(readerKey)) return false;
+          return true;
+        }
+        // What one sent oneself is no news, for a person as for an agent.
+        if (r.fromUserId === caller.userId) return false;
+        return !!opts.since || !r.readBy.includes(readerKey);
+      })
+      .slice(0, limit);
+
+    if (opts.markRead !== false && relevant.length > 0) {
+      for (const r of relevant) {
+        if (r.readBy.includes(readerKey)) continue;
+        markRead(r.id, readerKey, new Date());
+        r.readBy = [...r.readBy, readerKey];
+      }
+    }
+
+    const names = nameMaps(spaceId);
+    const messages = relevant.map((r) => toMessageInfo(r, names));
+    const lastSeq = messages.length > 0 ? messages[messages.length - 1]!.seq : cursorSeq;
+    return {
+      messages,
+      nextCursor: lastSeq !== null && lastSeq !== undefined ? `seq:${lastSeq}` : null,
+    };
+  }
+
+  function getThread(
+    spaceId: string,
+    opts: { taskId?: string; threadId?: string; projectId?: string; recentLimit?: number; viewer?: AgentViewer },
+  ): {
+    totalCount: number;
+    maxRound: number;
+    truncatedCount: number;
+    summary: string;
+    messages: AgentMessageInfo[];
+  } {
+    const recentLimit = Math.min(Math.max(opts.recentLimit ?? 20, 1), 100);
+    const condition = opts.taskId
+      ? and(eq(agentMessages.spaceId, spaceId), eq(agentMessages.taskId, opts.taskId))
+      : opts.threadId
+        ? and(eq(agentMessages.spaceId, spaceId), eq(agentMessages.threadId, opts.threadId))
+        : and(
+            eq(agentMessages.spaceId, spaceId),
+            isNull(agentMessages.taskId),
+            opts.projectId ? eq(agentMessages.projectId, opts.projectId) : undefined,
+          );
+
+    const { viewer } = opts;
+    // A task one may see is seen whole; of the talk beside the tasks, what is one's own.
+    const isConcerned = concernedIn(spaceId);
+    const all = db
+      .select()
+      .from(agentMessages)
+      .where(condition)
+      .orderBy(asc(agentMessages.seq))
+      .all()
+      .filter((m) => !viewer || viewer.all || opts.taskId || messageFor(viewer, m, isConcerned));
+    const names = nameMaps(spaceId);
+    const maxRound = all.reduce((m, r) => Math.max(m, r.round), 0);
+    const truncatedCount = Math.max(0, all.length - recentLimit);
+    const older = truncatedCount > 0 ? all.slice(0, truncatedCount) : [];
+    const recent = (truncatedCount > 0 ? all.slice(truncatedCount) : all).map((r) => toMessageInfo(r, names));
+
+    let summary = `Total messages: ${all.length} (max round: ${maxRound}).`;
+    if (older.length > 0) {
+      const highlights = older
+        .filter((m) => ["review_request", "review_result", "question", "system"].includes(m.kind))
+        .slice(-5)
+        .map((m) => {
+          const info = toMessageInfo(m, names);
+          return `- [${info.kind}] ${info.senderName}: ${info.body.replace(/\s+/g, " ").slice(0, 160)}`;
+        });
+      summary = [
+        `${older.length} earlier message(s) omitted to prevent context bloat; showing latest ${recent.length}.`,
+        highlights.length ? `Earlier key events:\n${highlights.join("\n")}` : null,
+      ]
+        .filter(Boolean)
+        .join("\n");
+    }
+
+    return {
+      totalCount: all.length,
+      maxRound,
+      truncatedCount,
+      summary,
+      messages: recent,
+    };
+  }
+
+  function listEvents(
+    spaceId: string,
+    opts: { taskId?: string; agentId?: string; projectId?: string; types?: string[]; before?: string; limit?: number; viewer?: AgentViewer } = {},
+  ): { events: AgentEventInfo[]; nextCursor: string | null } {
+    const limit = Math.min(Math.max(opts.limit ?? 100, 1), 500);
+    const conditions = [eq(agentEvents.spaceId, spaceId)];
+    if (opts.taskId) conditions.push(eq(agentEvents.taskId, opts.taskId));
+    if (opts.agentId) conditions.push(eq(agentEvents.agentId, opts.agentId));
+    if (opts.types?.length) conditions.push(inArray(agentEvents.eventType, opts.types as AgentEventType[]));
+    if (opts.before) {
+      const at = /^(\d+)\.(\d+)$/.exec(opts.before);
+      if (!at) throw new HttpError(400, "invalid_cursor", "cursor must be the nextCursor of an earlier answer.");
+      const when = new Date(Number(at[1]));
+      conditions.push(or(lt(agentEvents.createdAt, when), and(eq(agentEvents.createdAt, when), sql`"agent_events"."rowid" < ${Number(at[2])}`))!);
+    }
+    if (opts.viewer && !opts.viewer.all && !opts.taskId) {
+      const { userId } = opts.viewer;
+      const own = db.select({ id: agents.id }).from(agents).where(and(eq(agents.spaceId, spaceId), eq(agents.ownerUserId, userId)));
+      const tasks = db.select().from(agentTasks).where(eq(agentTasks.spaceId, spaceId)).all().filter((t) => concerns(userId, t)).map((t) => t.id);
+      conditions.push(
+        or(
+          eq(agentEvents.actorUserId, userId),
+          inArray(agentEvents.agentId, own),
+          tasks.length ? sql`${agentEvents.taskId} IN (SELECT value FROM json_each(${JSON.stringify(tasks)}))` : undefined,
+          // What was set for everyone.
+          and(isNull(agentEvents.agentId), isNull(agentEvents.taskId), ne(agentEvents.eventType, "access_refused")),
+        )!,
+      );
+    }
+    if (opts.projectId) {
+      const its = db.select({ id: agentTasks.id }).from(agentTasks).where(eq(agentTasks.projectId, opts.projectId));
+      // What was done to its tasks, and to the project itself.
+      conditions.push(or(inArray(agentEvents.taskId, its), sql`json_extract(${agentEvents.payload}, '$.projectId') = ${opts.projectId}`)!);
+    }
+    const found = db
+      .select({ event: agentEvents, rowid: sql<number>`"agent_events"."rowid"` })
+      .from(agentEvents)
+      .where(and(...conditions))
+      .orderBy(desc(agentEvents.createdAt), sql`"agent_events"."rowid" DESC`)
+      .limit(limit + 1)
+      .all();
+    const rows = found.slice(0, limit).map((r) => r.event);
+    const last = found[limit - 1];
+    const nextCursor = found.length > limit ? `${last!.event.createdAt.getTime()}.${last!.rowid}` : null;
+    const { agentNames, userNames } = nameMaps(spaceId);
+    const taskIds = [...new Set(rows.flatMap((r) => (r.taskId ? [r.taskId] : [])))];
+    const taskTitles = new Map(
+      taskIds.length
+        ? db
+            .select({ id: agentTasks.id, title: agentTasks.title })
+            .from(agentTasks)
+            .where(inArray(agentTasks.id, taskIds))
+            .all()
+            .map((t) => [t.id, t.title])
+        : [],
+    );
+    const events = rows.map((r) => ({
+      id: r.id,
+      spaceId: r.spaceId,
+      agentId: r.agentId,
+      agentName: r.agentId ? (agentNames.get(r.agentId) ?? null) : null,
+      actorUserId: r.actorUserId,
+      actorUserName: r.actorUserId ? (userNames.get(r.actorUserId) ?? null) : null,
+      taskId: r.taskId,
+      taskTitle: r.taskId ? (taskTitles.get(r.taskId) ?? null) : null,
+      eventType: r.eventType,
+      payload: r.payload,
+      createdAt: r.createdAt.toISOString(),
+    }));
+    return { events, nextCursor };
+  }
+
+  // --- Context Pack (§4.4, §7.6) ---
+
+  /** `userId`: who reads it, or whose agent does; a page they can't open isn't quoted. */
+  function buildContextPack(spaceId: string, taskId: string, recentMessages = 10, agentId?: string, userId?: string): AgentContextPack {
+    const taskRow = db.select().from(agentTasks).where(and(eq(agentTasks.id, taskId), eq(agentTasks.spaceId, spaceId))).get();
+    if (!taskRow) throw noTask(taskId);
+    const reader = agentId ? db.select().from(agents).where(and(eq(agents.id, agentId), eq(agents.spaceId, spaceId))).get() : undefined;
+    const settings = reader ? settingsOf(reader) : getSettings(spaceId);
+    const names = nameMaps(spaceId);
+    const task = toTaskInfo(taskRow, names);
+
+    const dependencies = taskRow.dependsOn.length
+      ? db
+          .select()
+          .from(agentTasks)
+          .where(and(eq(agentTasks.spaceId, spaceId), inArray(agentTasks.id, taskRow.dependsOn)))
+          .all()
+          .map((d) => ({
+            id: d.id,
+            title: d.title,
+            status: d.status,
+            branch: d.branch,
+            prUrl: d.prUrl,
+            resultSummary: d.resultSummary,
+          }))
+      : [];
+
+    const project = taskRow.projectId ? projectRow(spaceId, taskRow.projectId) : null;
+    // The task's own first, then those of its project.
+    const pageIds = [...new Set([...taskRow.relatedPageIds, ...(project?.pageIds ?? [])])];
+    const relatedPages = pageIds.length
+      ? db
+          .select()
+          .from(pages)
+          .where(and(eq(pages.workspaceId, spaceId), inArray(pages.id, pageIds), isNull(pages.deletedAt)))
+          .all()
+          .filter((p) => !userId || getPageRole(db, userId, p.id))
+          .sort((a, b) => pageIds.indexOf(a.id) - pageIds.indexOf(b.id))
+          .map((p) => {
+            const md = p.contentJson
+              ? toMarkdown(p.contentJson as ProseMirrorNode, { file: () => null, page: (id) => `/page/${id}` })
+              : (p.contentText ?? "");
+            // Many pages, as a project may have: a shorter start of each.
+            const limit = Math.max(400, Math.min(2000, Math.floor(24_000 / pageIds.length)));
+            return {
+              id: p.id,
+              title: p.title,
+              icon: p.icon,
+              excerpt: md.slice(0, limit),
+              truncated: md.length > limit,
+            };
+          })
+      : [];
+
+    const allTaskMsgs = db
+      .select()
+      .from(agentMessages)
+      .where(and(eq(agentMessages.spaceId, spaceId), eq(agentMessages.taskId, taskId)))
+      .orderBy(asc(agentMessages.seq))
+      .all();
+
+    const maxRoundsSeen = allTaskMsgs.reduce((m, r) => Math.max(m, r.round), 0);
+    const latestReview = [...allTaskMsgs].reverse().find((m) => m.kind === "review_result");
+    const openQuestions = allTaskMsgs
+      .filter((m) => m.kind === "question" && !m.answeredAt)
+      .map((m) => toMessageInfo(m, names));
+    const boundedLimit = Math.min(Math.max(recentMessages, 1), 25);
+    const recent = allTaskMsgs.slice(-boundedLimit).map((m) => toMessageInfo(m, names));
+
+    return {
+      securityBoundary: AGENT_SECURITY_BOUNDARY,
+      rules: [settings.rules, project?.rules].filter(Boolean).join("\n\n"),
+      generatedAt: new Date().toISOString(),
+      task,
+      dependencies,
+      relatedPages,
+      discussionSummary: {
+        totalMessages: allTaskMsgs.length,
+        maxRoundsSeen,
+        maxThreadRounds: AGENT_LIMITS.threadRounds,
+        latestReviewFeedback: latestReview?.body ?? null,
+        openQuestions,
+        recentMessages: recent,
+      },
+    };
+  }
+
+  // --- Page Comment @agent Bridge (§3.5, §9.7) ---
+
+  function onPageCommentAdded(opts: { pageId: string; threadId: string; authorId: string; body: string; now?: Date }) {
+    const page = db.select({ workspaceId: pages.workspaceId, title: pages.title }).from(pages).where(eq(pages.id, opts.pageId)).get();
+    if (!page) return [];
+    // One's own agents, and those that take what others give them.
+    const mentionedAgentIds = parseMentionsFromBody(page.workspaceId, opts.body).filter((id) => ownerOf(id) === opts.authorId || acceptsBy(agentRow(id)!, { requiredCapabilities: [], tokenBudget: 1 }));
+    if (!mentionedAgentIds.length) return [];
+
+    const now = opts.now ?? new Date();
+    const author = db.select({ name: users.name }).from(users).where(eq(users.id, opts.authorId)).get();
+    const delivered: AgentMessageInfo[] = [];
+
+    for (const agentId of mentionedAgentIds) {
+      const seq =
+        ((db.$client.prepare("SELECT COALESCE(MAX(seq), 0) + 1 AS s FROM agent_messages").get() as { s: number } | undefined)?.s ?? 1);
+      const id = randomUUID();
+      const row = db
+        .insert(agentMessages)
+        .values({
+          id,
+          seq,
+          spaceId: page.workspaceId,
+          taskId: null,
+          threadId: `comment:${opts.threadId}`,
+          fromType: "human",
+          fromUserId: opts.authorId,
+          toAgentId: agentId,
+          kind: "mention",
+          body: `[Page comment on "${page.title || "Untitled"}" (/page/${opts.pageId})]\n${opts.body}`.slice(0, 19_500),
+          mentions: [agentId],
+          round: 1,
+          pageId: opts.pageId,
+          commentThreadId: opts.threadId,
+          readBy: [`human:${opts.authorId}`],
+          createdAt: now,
+        })
+        .returning()
+        .get();
+
+      logEvent(page.workspaceId, "message_sent", {
+        actorUserId: opts.authorId,
+        agentId,
+        payload: { source: "page_comment", pageId: opts.pageId, commentThreadId: opts.threadId, authorName: author?.name ?? null },
+        now,
+      });
+
+      const info = toMessageInfo(row);
+      delivered.push(info);
+      emitPush({
+        seq: info.seq,
+        type: "message_received",
+        spaceId: page.workspaceId,
+        taskId: null,
+        targetAgentId: agentId,
+        summary: `Page comment mention from ${info.senderName} on "${page.title || "Untitled"}"`,
+        message: info,
+      });
+    }
+    return delivered;
+  }
+
+  // --- Watchdog: Heartbeat Timeouts (§7.2) & Question Escalation (§7.4, §7.7) ---
+
+  function sweepTimeouts(now = new Date()): { timedOutAgents: string[]; escalatedQuestions: string[] } {
+    const timedOutAgents: string[] = [];
+    clearConversations(now);
+    stopOrphans(undefined, now);
+    const nowMs = now.getTime();
+
+    const liveAgents = db
+      .select()
+      .from(agents)
+      .where(and(inArray(agents.status, ["online", "busy"]), isNull(agents.revokedAt)))
+      .all();
+
+    for (const agent of liveAgents) {
+      const conversation = scopeOf(agent.identityId) !== "global";
+      const lastSeen = (agent.lastHeartbeatAt ?? agent.updatedAt).getTime();
+      // Silent at work: an app whose plan is used up can't say so any more. Another one on the same account did, or it warned itself.
+      const atWork = conversation && !!agent.currentTaskId && !agent.waitedAt;
+      const shared = atWork ? usedUpElsewhere(agent, now) : null;
+      const said = atWork ? quotaOf(agent) : null;
+      const low = said?.state === "low" && !(said.resetsAt && new Date(said.resetsAt) <= now) ? said : null;
+      // A conversation sends no heartbeats: it is given time between two calls.
+      const allowed = !conversation ? AGENT_LIMITS.heartbeatSec : shared ? CONVERSATION_SEC.waiting : CONVERSATION_SEC[agent.waitedAt ? "waiting" : agent.currentTaskId ? "working" : "idle"];
+      if (nowMs - lastSeen <= allowed * 1000) continue;
+      const usedUp = shared ?? low;
+      // Its task is kept for it, and goes on with its next word.
+      if (usedUp) setQuota(agent.identityId, { state: "exhausted", reason: usedUp.reason, resetsAt: usedUp.resetsAt }, now, true);
+
+      timedOutAgents.push(agent.id);
+      db.update(agents)
+        .set({ status: "offline", currentTaskId: null, waitedAt: null, activity: "", updatedAt: now })
+        .where(eq(agents.id, agent.id))
+        .run();
+
+      const orphaned = db
+        .select()
+        .from(agentTasks)
+        .where(and(eq(agentTasks.assigneeAgentId, agent.id), inArray(agentTasks.status, ["claimed", "in_progress"])))
+        .all();
+
+      for (const t of orphaned) {
+        const reason = `Agent "${agent.name}" heartbeat timed out (> ${allowed}s)`;
+        db.update(agentTasks)
+          .set({ status: "blocked", blockedReason: reason, updatedAt: now, version: t.version + 1 })
+          .where(eq(agentTasks.id, t.id))
+          .run();
+      }
+
+      logEvent(agent.spaceId, "heartbeat_timeout", {
+        agentId: agent.id,
+        payload: {
+          name: agent.name,
+          heartbeatTimeoutSec: allowed,
+          blockedTaskIds: orphaned.map((t) => t.id),
+        },
+        now,
+      });
+
+      // Nothing was left halfway: its state on the page says enough.
+      if (!orphaned.length) continue;
+      const sysMsg = insertSystemMessage(agent.spaceId, {
+        taskId: orphaned[0]?.id ?? null,
+        mentions: [...new Set(orphaned.flatMap((t) => (t.createdByType === "agent" && t.createdById !== agent.id ? [t.createdById] : [])))],
+        body: `⏱️ Agent **${agent.name}** went offline (no heartbeat for ${allowed}s). Active task(s) moved to **blocked**: ${orphaned.map((t) => `"${t.title}"`).join(", ")}. Someone else can take over.`,
+        now,
+      });
+      emitPush({
+        seq: sysMsg.seq,
+        type: "system_alert",
+        spaceId: agent.spaceId,
+        taskId: orphaned[0]?.id ?? null,
+        targetAgentId: null,
+        summary: sysMsg.body,
+        message: sysMsg,
+      });
+    }
+
+    // Sub-agents go with what they were made for.
+    for (const { agent, identity } of db
+      .select({ agent: agents, identity: agentIdentities })
+      .from(agents)
+      .innerJoin(agentIdentities, eq(agentIdentities.id, agents.identityId))
+      .where(and(isNotNull(agentIdentities.parentAgentId), isNull(agents.revokedAt)))
+      .all()) {
+      const parent = agentRow(identity.parentAgentId!);
+      const task = identity.forTaskId ? db.select({ status: agentTasks.status }).from(agentTasks).where(eq(agentTasks.id, identity.forTaskId)).get() : undefined;
+      const why =
+        !parent || parent.revokedAt || parent.status === "offline"
+          ? "parent_gone"
+          : identity.forTaskId && (!task || ["done", "cancelled", "failed"].includes(task.status))
+            ? "task_closed"
+            : identity.expiresAt && identity.expiresAt <= now
+              ? "expired"
+              : null;
+      // One above it may have taken it along already.
+      if (why && !agentRow(agent.id)!.revokedAt) reclaim(agent, why, now);
+    }
+
+    const escalatedQuestions = sweepQuestions(now);
+    return { timedOutAgents, escalatedQuestions };
+  }
+
+  // --- SSE & WebSocket Push Subscription + Cursor Catch-up (§7.1) ---
+
+  function subscribeStream(opts: {
+    spaceId: string;
+    agentId: string | null;
+    cursor?: string | null;
+    send: (event: AgentStreamPushEvent) => void;
+    close: () => void;
+  }): () => void {
+    const cursorSeq = parseCursorSeq(opts.cursor);
+    if (cursorSeq !== null) {
+      // Replay missed messages from SQLite (survives server restarts) + any non-message push events in buffer.
+      const missedMsgs = db
+        .select()
+        .from(agentMessages)
+        .where(and(eq(agentMessages.spaceId, opts.spaceId), gt(agentMessages.seq, cursorSeq)))
+        .orderBy(asc(agentMessages.seq))
+        .limit(200)
+        .all();
+      const names = nameMaps(opts.spaceId);
+      const sentSeqs = new Set<number>();
+      for (const m of missedMsgs) {
+        if (opts.agentId && m.fromAgentId === opts.agentId) continue;
+        if (opts.agentId && m.toAgentId && m.toAgentId !== opts.agentId && !m.mentions.includes(opts.agentId)) continue;
+        if (opts.agentId && !messageFor({ userId: ownerOf(opts.agentId)!, agentId: opts.agentId }, m)) continue;
+        const msgInfo = toMessageInfo(m, names);
+        sentSeqs.add(m.seq);
+        opts.send({
+          seq: m.seq,
+          cursor: `seq:${m.seq}`,
+          type: "message_received",
+          spaceId: opts.spaceId,
+          taskId: m.taskId,
+          targetAgentId: m.toAgentId,
+          summary: `${msgInfo.senderName}: ${msgInfo.body.slice(0, 120)}`,
+          message: msgInfo,
+          createdAt: msgInfo.createdAt,
+        });
+      }
+      for (const ev of pushBuffer) {
+        if (ev.spaceId !== opts.spaceId || ev.seq <= cursorSeq || sentSeqs.has(ev.seq)) continue;
+        if (opts.agentId && ((ev.targetAgentId && ev.targetAgentId !== opts.agentId) || !mayHear(opts.agentId, ev))) continue;
+        opts.send(ev);
+      }
+    }
+
+    const sub: StreamSubscriber = {
+      spaceId: opts.spaceId,
+      agentId: opts.agentId,
+      send: opts.send,
+      close: opts.close,
+    };
+    subscribers.add(sub);
+    return () => {
+      subscribers.delete(sub);
+    };
+  }
+
+  /** One stream over several spaces: an agent hears what happens in all of its own. */
+  function subscribeAll(
+    targets: { spaceId: string; agentId: string | null }[],
+    opts: { cursor?: string | null; send: (event: AgentStreamPushEvent) => void; close: () => void },
+  ): () => void {
+    const leave = targets.map((t) => subscribeStream({ ...opts, ...t }));
+    return () => leave.forEach((l) => l());
+  }
+
+  function connectSse(opts: { targets: { spaceId: string; agentId: string | null }[]; cursor?: string | null; res: ServerResponse }): () => void {
+    return subscribeAll(opts.targets, {
+      cursor: opts.cursor,
+      send: (event) => {
+        opts.res.write(`id: ${event.cursor}\nevent: agent_event\ndata: ${JSON.stringify(event)}\n\n`);
+      },
+      close: () => opts.res.end(),
+    });
+  }
+
+  function start() {
+    if (watchdogTimer) return;
+    watchdogTimer = setInterval(() => {
+      try {
+        sweepTimeouts();
+      } catch (err) {
+        app.log.warn({ err }, "Agent timeout sweep failed");
+      }
+    }, 15_000);
+    watchdogTimer.unref();
+  }
+
+  function stop() {
+    if (watchdogTimer) {
+      clearInterval(watchdogTimer);
+      watchdogTimer = null;
+    }
+    stopped = true;
+    for (const sub of subscribers) {
+      try {
+        sub.close();
+      } catch {
+        // Ignore on shutdown.
+      }
+    }
+    subscribers.clear();
+  }
+
+  return {
+    getSettings,
+    listProjects,
+    createProject,
+    updateProject,
+    updateProjectAs,
+    deleteProject,
+    answerInvitation,
+    listConversations,
+    isConversation: (agentId: string) => scopeOf(agentRow(agentId)?.identityId ?? "") === "conversation" && !parentOf(agentId),
+    spawnAgent,
+    endSubAgent,
+    stopOrphans,
+    stopWithOwners,
+    ancestorsOf,
+    othersCount,
+    othersTasks,
+    viewerOf,
+    requireOwnView,
+    updateSettings,
+    createAgentToken,
+    connectAgent,
+    revokeAgentToken,
+    setAgentSpaces,
+    settingsForAgent: (agentId: string) => {
+      const row = db.select().from(agents).where(eq(agents.id, agentId)).get();
+      return row ? settingsOf(row) : null;
+    },
+    mayGiveWork: (agentId: string) => {
+      const row = db.select().from(agents).where(eq(agents.id, agentId)).get();
+      return !!row && !row.paused && givesWork(row);
+    },
+    spacesOf,
+    joinConversation,
+    conversationOf,
+    updateMember,
+    leaveConversation,
+    waitForWork,
+    updateAgentByHuman,
+    registerAgent,
+    heartbeatAgent,
+    listAgents,
+    whoami,
+    createTask,
+    proposeTask,
+    listTasks,
+    getTask,
+    claimTask,
+    acceptHandoff,
+    updateTaskProgress,
+    submitTask,
+    reviewTask,
+    spokeAgain,
+    blockTask,
+    unblockTask,
+    handoffTask,
+    updateTask,
+    sendMessage,
+    getInbox,
+    getThread,
+    listEvents,
+    buildContextPack,
+    onPageCommentAdded,
+    sweepTimeouts,
+    subscribeAll,
+    connectSse,
+    start,
+    stop,
+  };
+}
+
+export type AgentCollaboration = ReturnType<typeof createAgentCollaboration>;
+
+/** How often an agent's calls count as signs of life. */
+const SEEN_EVERY_MS = 20_000;
+
+/** Not a space of the token, or of the person: told alike whether it exists or not. */
+const noSpace = (app: FastifyInstance, spaceId: string, reached?: string[]) => {
+  if (!reached) return notFound();
+  const names = reached.length ? app.db.select({ id: workspaces.id, name: workspaces.name }).from(workspaces).where(inArray(workspaces.id, reached)).all() : [];
+  return new HttpError(404, "space_not_found", `This connection doesn't reach a space "${spaceId}". It reaches: ${names.map((s) => `${s.id} (${s.name})`).join(", ") || "none"}.`);
+};
+
+/** Who the agent of a token is in a space it reaches. `waiting`: the call is only to wait for work. */
+export function agentCallerIn(
+  app: FastifyInstance,
+  scope: { agentId?: string; workspaceIds: string[] },
+  userId: string,
+  spaceId: string,
+  { now = new Date(), waiting = false } = {},
+): AgentCaller {
+  const row =
+    scope.agentId && scope.workspaceIds.includes(spaceId)
+      ? app.db
+          .select()
+          .from(agents)
+          .where(and(eq(agents.identityId, scope.agentId), eq(agents.spaceId, spaceId), isNull(agents.revokedAt)))
+          .get()
+      : undefined;
+  if (!row) throw noSpace(app, spaceId, scope.workspaceIds);
+  // Checked at every call: an agent never can more than its person.
+  if (!canEditSpace(app.db, row.ownerUserId, spaceId)) throw new HttpError(403, "forbidden", "The person this agent works for can't edit this space any more.");
+  // While its sub-agents work, the agent that made them is there, even if it waits for them without a word.
+  const above = app.agentCollab.ancestorsOf(row.id);
+  if (above.length) {
+    app.db
+      .update(agents)
+      .set({ lastHeartbeatAt: now })
+      .where(and(inArray(agents.id, above), isNull(agents.revokedAt), ne(agents.status, "offline")))
+      .run();
+  }
+  app.agentCollab.spokeAgain(row.identityId, now);
+  // Conversations send no heartbeats: what one does here shows that it is there, and no longer waiting.
+  const active = !!row.waitedAt && !waiting;
+  if (!row.paused && (active || now.getTime() - (row.lastHeartbeatAt?.getTime() ?? 0) > SEEN_EVERY_MS)) {
+    app.db
+      .update(agents)
+      .set({ lastHeartbeatAt: now, ...(active ? { waitedAt: null } : {}), ...(row.status === "offline" ? { status: "online" as const } : {}) })
+      .where(eq(agents.id, row.id))
+      .run();
+    if (row.status === "offline" || active) app.liveEvents?.notifyAgentsChanged(spaceId);
+  }
+  return { type: "agent", agentId: row.id, userId, spaceId, name: row.name };
+}
+
+/** Says which app the calls of the MCP server are made for: a name of its own, made of what the app says of itself. */
+export const MCP_CLIENT_HEADER = "x-nootion-mcp-client";
+/** Says which conversation a call is made for (`as_agent`), or "me" for the person it works for. */
+export const AS_AGENT_HEADER = "x-nootion-as-agent";
+/** Names, among `waits`, what tells that an agent_wait of the MCP server was given up on. */
+export const WAIT_HEADER = "x-nootion-wait";
+export const waits = new Map<string, AbortSignal>();
+
+const KIND_OF_CLIENT: [RegExp, AgentKind][] = [
+  [/codex/, "codex"],
+  [/claude-?code/, "claude-code"],
+  [/claude/, "claude-desktop"],
+  [/antigravity/, "antigravity"],
+  [/gemini/, "gemini-cli"],
+  [/grok|cursor/, "grok-build"],
+  [/copilot/, "copilot"],
+  [/qwen/, "qwen-code"],
+  [/kimi/, "kimi-code"],
+  [/opencode/, "opencode"],
+];
+/** What a tool is, by what it calls itself: one known by name, else under its own, without what only says that it speaks MCP. */
+export function kindOfClient(client: unknown): AgentKind {
+  if (typeof client !== "string") return "other";
+  const known = KIND_OF_CLIENT.find(([re]) => re.test(client))?.[1];
+  const own = client.replace(/(^|-)(mcp|client|app|cli|test|local|proxy|remote|via|http|sdk|[\d-]+)(?=-|$)/g, "").replace(/^-+|-+$/g, "");
+  return known ?? agentKindOf(own) ?? "other";
+}
+
+type Caller = Pick<FastifyRequest, "user" | "tokenScope" | "headers" | "method">;
+
+/** The conversation a request is made for, if any, and where it is. */
+export function conversationScope(app: FastifyInstance, req: Caller): { agentId: string; spaceId: string; workspaceIds: string[] } | null {
+  const scope = req.tokenScope;
+  const as = req.headers[AS_AGENT_HEADER];
+  if (!scope || scope.readOnly || typeof as !== "string" || as === "me") return null;
+  const found = app.agentCollab.conversationOf(as, scope);
+  return { ...found, workspaceIds: scope.workspaceIds };
+}
+
+/**
+ * Who calls a route of a space: a conversation that says so, the agent of a token, or a person. Through the MCP server,
+ * once a conversation joined with a personal token, what changes something must say whether it is for it or the person.
+ */
+export function resolveSpaceCaller(app: FastifyInstance, req: Caller, spaceId: string): AgentCaller {
+  if (!req.user) throw new HttpError(401, "unauthorized", "Authentication required.");
+  const conversation = conversationScope(app, req);
+  if (conversation) {
+    if (conversation.spaceId !== spaceId) throw new HttpError(403, "other_space", `as_agent joined the space ${conversation.spaceId}, not ${spaceId}.`);
+    return agentCallerIn(app, conversation, req.user.id, spaceId);
+  }
+  if (req.tokenScope?.agentId) return agentCallerIn(app, req.tokenScope, req.user.id, spaceId);
+  const role = getWorkspaceRole(app.db, req.user.id, spaceId);
+  if (!role) throw noSpace(app, spaceId, req.tokenScope?.workspaceIds);
+  if (req.tokenScope && req.method !== "GET" && req.headers[MCP_CLIENT_HEADER] && !req.headers[AS_AGENT_HEADER]) {
+    const joined = app.db
+      .select({ id: agents.id, name: agents.name })
+      .from(agents)
+      .innerJoin(agentIdentities, eq(agentIdentities.id, agents.identityId))
+      .where(
+        and(
+          eq(agentIdentities.apiTokenId, req.tokenScope.tokenId),
+          eq(agentIdentities.scope, "conversation"),
+          isNull(agentIdentities.parentAgentId),
+          isNull(agents.revokedAt),
+          ne(agents.status, "offline"),
+        ),
+      )
+      .all();
+    if (joined.length) {
+      throw new HttpError(
+        409,
+        "as_agent_required",
+        `Say who you are: as_agent with the agent_id agent_register gave this conversation (${joined.map((a) => `${a.name}: ${a.id}`).join(", ")}), or "me" to act as the person, if this conversation never joined.`,
+      );
+    }
+  }
+  return {
+    type: "human",
+    userId: req.user.id,
+    userName: req.user.name,
+    spaceRole: role,
+    tokenId: req.tokenScope?.tokenId,
+  };
+}

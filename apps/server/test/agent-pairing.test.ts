@@ -1,0 +1,298 @@
+import { execFile } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { FastifyInstance } from "fastify";
+import { Client as McpClient } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import {
+  connectComputer,
+  connectFound,
+  Fleet,
+  runningInBackground,
+  savedComputers,
+  saveOwnCli,
+  savedConnections,
+  stopService,
+  withServer,
+  withCodexServer,
+} from "@nootion/agent-runner";
+import type { AgentInfo, NewAgentPairing } from "@nootion/shared";
+import { Client, makeApp, setupAdmin } from "./helpers.js";
+
+let app: FastifyInstance;
+let admin: Client;
+let space: string;
+let base: string;
+let home: string;
+
+beforeEach(async () => {
+  app = await makeApp();
+  admin = await setupAdmin(app);
+  space = await admin.personalWorkspace();
+  base = await app.listen({ port: 0, host: "127.0.0.1" });
+  app.config.appUrl = base;
+  home = fs.mkdtempSync(path.join(os.tmpdir(), "nootion-home-"));
+});
+afterEach(async () => {
+  await app.close();
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+const pairing = async () => (await admin.post(`/api/spaces/${space}/agents/pairings`, {})).json().pairing as NewAgentPairing;
+const codeOf = (p: NewAgentPairing) => /connect\/([A-Z2-9]+)/.exec(p.command)![1]!;
+const roster = async () => (await admin.get(`/api/spaces/${space}/agents`)).json().agents as AgentInfo[];
+const mcp = async (token: string) => {
+  const client = new McpClient({ name: "test", version: "1" });
+  await client.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp`), { requestInit: { headers: { authorization: `Bearer ${token}` } } }));
+  return {
+    client,
+    call: async (name: string, args = {}) => {
+      const res = (await client.callTool({ name, arguments: args })) as { isError?: boolean; content: { text: string }[] };
+      return { error: res.isError ?? false, text: res.content[0]!.text };
+    },
+  };
+};
+
+describe("connecting agents without a key", () => {
+  it("gives each CLI of a computer its own identity, once, and keeps it when connected again", async () => {
+    const p = await pairing();
+    expect(p.status).toBe("waiting");
+    const runs: string[][] = [];
+    const connect = (code: string) =>
+      connectComputer({
+        baseUrl: base,
+        code,
+        home,
+        machine: "Carlos-MBP.local",
+        clis: ["claude-code", "codex", "antigravity"],
+        run: (_b, args) => void runs.push(args),
+        log: () => {},
+      });
+    const first = await connect(codeOf(p));
+    expect(first.map((c) => c.name)).toEqual(["claude-carlos-mbp", "codex-carlos-mbp", "agy-carlos-mbp"]);
+
+    // Each CLI is set up with its own token, in files only their owner reads.
+    expect(runs.at(-1)!.join(" ")).toContain(first[0]!.token);
+    const codex = path.join(home, ".codex", "config.toml");
+    expect(fs.readFileSync(codex, "utf8")).toContain(first[1]!.token);
+    expect(fs.statSync(codex).mode & 0o077).toBe(0);
+    expect(fs.readFileSync(path.join(home, ".gemini", "config", "mcp_config.json"), "utf8")).toContain(first[2]!.token);
+    expect((await (await mcp(first[1]!.token)).call("agent_whoami")).text).toContain("codex-carlos-mbp");
+
+    // The page learns who came, never their tokens.
+    const seen = (await admin.get(`/api/spaces/${space}/agents/pairings/${p.id}`)).body;
+    expect(JSON.parse(seen).pairing).toMatchObject({ status: "connected", agents: [{ kind: "claude-code" }, { kind: "codex" }, { kind: "antigravity" }] });
+    expect(seen).not.toContain("nta_");
+
+    // The code works once.
+    await expect(connect(codeOf(p))).rejects.toThrow();
+
+    // Connected again: same agents and duties, new tokens, the old ones refused.
+    const claude = (await roster()).find((a) => a.kind === "claude-code")!;
+    await admin.patch(`/api/spaces/${space}/agents/${claude.id}`, { duty: "Reviews" });
+    const again = await connect(codeOf(await pairing()));
+    expect(await roster()).toHaveLength(3);
+    expect((await roster()).find((a) => a.id === claude.id)!.duty).toBe("Reviews");
+    expect(savedConnections(home)).toEqual(again);
+    expect(app.agentCollab && again[0]!.token).not.toBe(first[0]!.token);
+    await expect(mcp(first[0]!.token)).rejects.toThrow();
+
+    // Another computer of the same name gets agents of its own.
+    const other = await connectComputer({
+      baseUrl: base,
+      code: codeOf(await pairing()),
+      home: path.join(home, "other"),
+      machine: "carlos-mbp",
+      clis: ["codex"],
+      log: () => {},
+    });
+    expect(other[0]!.name).toBe("codex-carlos-mbp-2");
+  });
+
+  it("calls them what the person says, and connects only the command lines chosen", async () => {
+    const connect = (code: string, more = {}) =>
+      connectComputer({ baseUrl: base, code, home, machine: "htch-runtime", clis: ["claude-code", "codex"], run: () => {}, log: () => {}, ...more });
+    const p = await pairing();
+    const choose = (body: object) => admin.put(`/api/spaces/${space}/agents/pairings/${p.id}`, { spaceIds: [space], ...body });
+    await choose({ kinds: ["antigravity"] });
+    await expect(connect(codeOf(p))).rejects.toThrow(/antigravity/);
+    // The command still works once something else is chosen.
+    await choose({ kinds: ["codex"], machine: "Muse" });
+    expect((await connect(codeOf(p))).map((c) => c.name)).toEqual(["Muse"]);
+    // Said in the command, for an agent that is there already.
+    const again = await connect(codeOf(await pairing()), { name: "Studio" });
+    expect(again.map((c) => c.name)).toEqual(["Studio-claude", "Studio-codex"]);
+    expect((await roster()).map((a) => a.name).sort()).toEqual(["Studio-claude", "Studio-codex"]);
+    // Nothing said: they keep the names they have.
+    await connect(codeOf(await pairing()));
+    expect((await roster()).map((a) => a.name).sort()).toEqual(["Studio-claude", "Studio-codex"]);
+  });
+
+  it("refuses wrong and expired codes, other people's pairings and agents asking for one", async () => {
+    const pair = (code: string) => app.inject({ method: "POST", url: "/api/agents/pair", payload: { code, machine: "x", agents: [{ kind: "codex" }] } });
+    expect((await pair("AAAAAAAAAAAAAAAAAAAA")).statusCode).toBe(410);
+    const old = app.agentPairing.create(space, (await admin.get("/api/auth/me")).json().user.id, Date.now() - 16 * 60_000);
+    expect((await pair(codeOf(old))).statusCode).toBe(410);
+    expect((await app.inject({ method: "GET", url: `/api/agents/connect/${encodeURIComponent('A"; rm -rf /')}` })).statusCode).toBe(404);
+    expect((await app.inject({ method: "POST", url: `/api/spaces/${space}/agents/pairings`, payload: {} })).statusCode).toBe(401);
+    const p = await pairing();
+    const token = (await pair(codeOf(p))).json().agents[0].token as string;
+    const asAgent = await app.inject({
+      method: "POST",
+      url: `/api/spaces/${space}/agents/pairings`,
+      headers: { authorization: `Bearer ${token}` },
+      payload: {},
+    });
+    expect(asAgent.statusCode).toBe(403);
+  });
+
+  it("works from the command itself, with the runner the server gives", async () => {
+    const bin = path.join(home, "bin");
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, "codex"), "#!/bin/sh\n", { mode: 0o755 });
+    fs.symlinkSync(process.execPath, path.join(bin, "node"));
+    const p = await pairing();
+    const { NO_PROXY: _, ...env } = process.env;
+    const { stdout } = await promisify(execFile)("sh", ["-c", p.command], {
+      env: { ...env, HOME: home, CODEX_HOME: "", PATH: `${bin}:/usr/bin:/bin`, NO_PROXY: "127.0.0.1", no_proxy: "127.0.0.1", LANG: "en_US.UTF-8", LC_ALL: "" },
+    });
+    expect(stdout).toContain("✓ codex-");
+    expect(stdout).not.toContain("nta_");
+    expect(savedConnections(home).some((c) => c.kind === "codex")).toBe(true);
+    // It is there for work at once, with nothing else to run or to choose.
+    try {
+      expect(stdout).toContain("in the background");
+      await expect.poll(async () => (await roster())[0]?.status, { timeout: 20_000 }).toBe("online");
+      expect(runningInBackground(home)).toBe(true);
+    } finally {
+      stopService(home);
+    }
+    expect(runningInBackground(home)).toBe(false);
+  });
+
+  it("connects what is installed later by itself, and never what its person left out or took away", async () => {
+    const bin = path.join(home, ".local", "bin");
+    fs.mkdirSync(bin, { recursive: true });
+    const install = (name: string) => fs.writeFileSync(path.join(bin, name), "#!/bin/sh\n", { mode: 0o755 });
+    const saved = { PATH: process.env.PATH, CODEX_HOME: process.env.CODEX_HOME };
+    // Only what is in this home; the runner finds nothing of this machine's own.
+    process.env.PATH = bin;
+    process.env.CODEX_HOME = "";
+    const p = await pairing();
+    await admin.put(`/api/spaces/${space}/agents/pairings/${p.id}`, { spaceIds: [space], kinds: ["codex", "gemini-cli", "copilot"] });
+    install("codex");
+    await connectComputer({ baseUrl: base, code: codeOf(p), home, machine: "mbp", clis: ["codex"], log: () => {} });
+    expect(Object.keys(savedComputers(home))).toEqual([base]);
+    const log: string[] = [];
+    const fleet = new Fleet({
+      home,
+      background: true,
+      log: (m) => log.push(m),
+      configOf: () => ({ repoDir: home, log: () => {}, account: () => null, usage: () => null }),
+    });
+    try {
+      await fleet.start(3_600_000);
+      const names = async () =>
+        (await roster())
+          .filter((a) => a.status !== "offline")
+          .map((a) => a.name)
+          .sort();
+      await expect.poll(names, { timeout: 5000 }).toEqual(["codex-mbp"]);
+
+      // A CLI known here, and one described by hand; "opencode" was left out in Nootion.
+      install("gemini");
+      install("opencode");
+      install("aider");
+      saveOwnCli("aider", { command: "aider", args: ["--message", "{prompt}"] }, home);
+      await fleet.look();
+      await expect.poll(names, { timeout: 5000 }).toEqual(["aider-mbp", "codex-mbp", "gemini-mbp"]);
+      expect(JSON.parse(fs.readFileSync(path.join(home, ".gemini", "settings.json"), "utf8")).mcpServers["nootion-agent"].headers.Authorization).toContain(
+        "nta_",
+      );
+      expect(log.join("\n")).not.toMatch(/nta_|ntc_/);
+
+      // Disconnected in Nootion, it stays so, also when the runner starts anew; uninstalled, it stops.
+      const gemini = (await roster()).find((a) => a.kind === "gemini-cli")!;
+      expect((await admin.delete(`/api/spaces/${space}/agents/${gemini.id}/token`)).statusCode).toBeLessThan(300);
+      expect(await connectFound({ baseUrl: base, kinds: ["gemini-cli", "opencode"], home, log: () => {} })).toEqual([]);
+      fs.rmSync(path.join(bin, "aider"));
+      await fleet.look();
+      expect(fleet.running).not.toContain("aider");
+    } finally {
+      await fleet.stop();
+      for (const [k, v] of Object.entries(saved))
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+    }
+
+    // Its token is good for nothing else, and for nothing once all its agents are gone.
+    const token = savedComputers(home)[base]!;
+    expect((await app.inject({ method: "GET", url: "/api/agents/whoami", headers: { authorization: `Bearer ${token}` } })).statusCode).toBe(401);
+    for (const a of await roster()) await admin.delete(`/api/spaces/${space}/agents/${a.id}/token`);
+    await expect(connectFound({ baseUrl: base, kinds: ["copilot"], home, log: () => {} })).rejects.toThrow(/disconnected/);
+  }, 20_000);
+
+  it("leaves the rest of the CLIs' settings as they are", () => {
+    const toml = 'model = "o"\n\n[mcp_servers.nootion-agent]\nurl = "old"\n\n[mcp_servers.nootion-agent.env]\nA = "1"\n\n[mcp_servers.other]\nurl = "kept"\n';
+    const next = withCodexServer(toml, "https://n/mcp", "nta_x");
+    expect(next).toContain('model = "o"');
+    expect(next).toContain('url = "kept"');
+    expect(next).not.toContain('"old"');
+    expect(next).not.toContain('A = "1"');
+    expect(withCodexServer(next, "https://n/mcp", "nta_x")).toBe(next);
+    expect(JSON.parse(withServer('{"mcpServers":{"a":{"command":"x"}},"b":1}', { serverUrl: "u" }))).toMatchObject({
+      b: 1,
+      mcpServers: { a: { command: "x" }, "nootion-agent": { serverUrl: "u" } },
+    });
+  });
+});
+
+describe("rules, review and audit", () => {
+  const agent = async (name: string) =>
+    (await admin.post(`/api/spaces/${space}/agents/tokens`, { name, kind: "codex" })).json() as { token: string; agent: AgentInfo };
+
+  it("writes the settings down at first use, and gives the space's rules to every agent", async () => {
+    const { settings } = (await admin.get(`/api/spaces/${space}/agents`)).json();
+    expect(Date.now() - new Date(settings.updatedAt).getTime()).toBeLessThan(60_000);
+    await admin.put(`/api/spaces/${space}/agents/settings`, { rules: "Always answer in Chinese." });
+    const { token } = await agent("w");
+    const w = await mcp(token);
+    expect(w.client.getInstructions()).toContain("Always answer in Chinese.");
+    expect((await w.call("agent_whoami")).text).toContain("Always answer in Chinese.");
+    const task = (await admin.post(`/api/spaces/${space}/agents/tasks`, { title: "T", acceptanceCriteria: "- ok" })).json().task;
+    expect(JSON.parse((await w.call("context_pack", { task_id: task.id })).text).contextPack.rules).toBe("Always answer in Chinese.");
+    // Agents can't change them; the log names the change, not the text.
+    expect(
+      (await app.inject({ method: "PUT", url: `/api/spaces/${space}/agents/settings`, headers: { authorization: `Bearer ${token}` }, payload: { rules: "" } }))
+        .statusCode,
+    ).toBe(403);
+    expect((await w.call("agent_events")).text).toContain("settings_updated");
+    expect((await w.call("agent_events")).text).not.toContain("in Chinese");
+  });
+
+  it("lets no agent go round the review, and lets inboxes be read without marking them", async () => {
+    const lead = await mcp((await agent("lead")).token);
+    const others = (await admin.post(`/api/spaces/${space}/agents/tasks`, { title: "T", acceptanceCriteria: "- ok" })).json().task;
+    // A global agent decides about what it gave, nothing else.
+    expect((await lead.call("task_update", { task_id: others.id, status: "cancelled" })).text).toContain("[not_yours]");
+    const task = JSON.parse((await lead.call("task_create", { title: "T", acceptance_criteria: "- ok" })).text).task;
+    for (const status of ["done", "in_review"]) expect((await lead.call("task_update", { task_id: task.id, status })).text).toContain("reviewer");
+    expect((await lead.call("task_update", { task_id: task.id, status: "cancelled" })).error).toBe(false);
+    const done = (await admin.patch(`/api/spaces/${space}/agents/tasks/${task.id}`, { status: "done" })).json().task;
+    expect(done.finishedAt).not.toBeNull();
+
+    await admin.post(`/api/spaces/${space}/agents/messages`, { body: "hello" });
+    const inbox = async (args = {}) => JSON.parse((await lead.call("message_inbox", args)).text).messages.length;
+    expect(await inbox({ mark_read: false })).toBe(1);
+    expect(await inbox()).toBe(1);
+    expect(await inbox()).toBe(0);
+    // The person's own message isn't unread to them; who has read it shows on it.
+    const mine = async () => (await admin.get(`/api/spaces/${space}/agents/messages/inbox`)).json().messages.map((m: { body: string }) => m.body);
+    expect(await mine()).not.toContain("hello");
+    const thread = (await admin.get(`/api/spaces/${space}/agents/messages/thread?limit=50`)).json().messages;
+    expect(thread.find((m: { body: string }) => m.body === "hello").readBy).toHaveLength(2);
+  });
+});

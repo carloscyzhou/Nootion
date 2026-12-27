@@ -1,0 +1,211 @@
+# Connecting AI agents (MCP)
+
+Nootion has a built-in [MCP](https://modelcontextprotocol.io) server, so that Claude or another AI assistant can
+search, read and write your pages and databases, as you, within the spaces you choose.
+
+- [Connecting Claude (claude.ai, desktop and mobile apps)](#connecting-claude)
+- [Connecting Claude Code or another agent](#connecting-claude-code-or-another-agent)
+- [What an agent can do](#what-an-agent-can-do)
+- [Keeping an eye on agents](#keeping-an-eye-on-agents)
+- [For developers](#for-developers)
+
+The server's address is `APP_URL` followed by `/mcp`, e.g. `https://mynootion.example.com/mcp`. It is shown in
+**My account › AI agents (MCP)**.
+
+## Connecting Claude
+
+Claude's custom connectors work on claude.ai and in the desktop and mobile apps.
+
+1. Nootion must be **reachable from the internet over HTTPS**: Claude connects from Anthropic's servers, not from your
+   computer. Put Nootion behind an HTTPS reverse proxy or a tunnel (Cloudflare Tunnel, Tailscale Funnel…) and set
+   `APP_URL` to that public `https://…` address (see [DEPLOYMENT.md](DEPLOYMENT.md)). The proxy must pass on `/mcp`,
+   `/oauth/…`, `/api/…` and `/.well-known/…`, which it does when it forwards everything to Nootion.
+2. In Claude, open **Settings › Connectors**, choose **Add custom connector**, give it a name and paste the server's
+   address. No client id or secret is needed.
+3. Claude opens a Nootion page (sign in if asked). Choose the spaces Claude may reach and whether it may only read or
+   also write, then **Allow**.
+
+The connection then shows in **My account › API tokens** as a *connected app*. Revoke it there to disconnect Claude at
+once. Signing in again from Claude asks you again.
+
+Behind the scenes this is OAuth 2.1 with PKCE and dynamic client registration: Claude registers itself, gets a code
+once you allow it, and exchanges it for an access token that lasts an hour and that it renews by itself. A connected
+app that makes no request for 90 days is disconnected: it has to be allowed again.
+
+## Connecting Claude Code or another agent
+
+Agents that let you set a header (Claude Code, scripts, most MCP clients) can use a **personal token** instead, and
+work on your local network too, without HTTPS:
+
+1. In **My account › API tokens**, create a token for the spaces the agent should reach, read only or read and
+   write.
+2. Add the server with the token. For Claude Code:
+
+   ```sh
+   claude mcp add --transport http nootion https://mynootion.example.com/mcp --header "Authorization: Bearer nt_…"
+   ```
+
+Agents that only know OAuth connect as Claude does above.
+
+## What an agent can do
+
+| Tool | What it does |
+| --- | --- |
+| `search` | Searches titles, content, values of database rows and attached files (PDFs, scans); filters: space, kind, database, author, edited since. |
+| `list_spaces`, `list_pages` | The spaces it can reach, and the tree of pages, folders and databases of one. |
+| `read_page` | A page as Markdown, with its place in the tree; for a database row, its cell values too. |
+| `list_comments`, `list_page_versions`, `list_trash` | The comments of a page, the versions kept of it, and what is in the trash of a space (with the subpages of each page). |
+| `read_file` | An attached file: a picture, or a text file. |
+| `list_databases`, `get_database` | Databases, and a database's columns, select options and views. |
+| `query_database` | Rows filtered and sorted, with their values by column name. |
+| `list_github_repositories` | The GitHub repositories your saved access tokens reach, private ones included. |
+| `read_github_repository`, `read_github_file` | A GitHub repository's files, and one file's text. |
+| `add_github_to_page` | Shows a GitHub repository, or one of its files, in a new page or at the end of an existing one. |
+| `update_github_file` | Commits a new version of a file to GitHub, with your own access token. |
+| `create_page`, `create_folder` | A new page, with its content in Markdown; a new folder. |
+| `duplicate_page` | A copy of a page or a database. |
+| `attach_file` | Uploads a picture or a file (at most 20 MB): at the end of a page, or in a file column of a row. |
+| `add_comment` | Comments on a page, answers a thread, closes it. |
+| `capture_to_inbox` | Drops a quick note in your inbox, to file later. |
+| `append_to_page`, `replace_page_content` | Adds to a page, or rewrites it (the previous content stays in its history). |
+| `update_page`, `move_page`, `trash_page` | Renames, sets the width or favorites; moves (to a place among its siblings, or to another space); moves to the trash. A page with subpages is only trashed once the agent confirms them. |
+| `restore_page`, `restore_page_version` | Puts back a page from the trash, or an earlier version of its content. |
+| `create_database` | A new database with the columns asked for. |
+| `add_database_column` | A new column at the end of an existing database (text, number, date, select…). |
+| `update_database_column`, `add_database_view` | Renames or moves a column, adds options to it; adds a view. |
+| `add_database_row`, `update_database_row` | Adds a row (with its page content), or changes cells. |
+| `list_tasks`, `add_task`, `update_task` | The to-dos written in pages: lists them, adds one (to a page, or to your daily note) with a date, a repeat and a reminder, checks it, moves it or rewords it. |
+| `list_agenda` | What is planned from a day to another: dated rows of databases, dated to-dos and reminders. |
+| `agent_register`, `agent_update`, `agent_leave` | Make this conversation an agent in a project, keep its name, duty and activity true, end it. With `agent_update` it also sets the duty, name and project of your other agents, and tells how its own plan stands (`quota`). |
+| `agent_spawn` | A sub-agent for a part of a task: up to 5 at a time, one level deep, with no more rights than the one that makes it, gone after its time or with the task. The one that made it reviews it. |
+| `conversation_list` | The conversations you had, to go on as one of them with `agent_register` after its app lost the thread. |
+| `agent_wait` | Wait, up to 50 s at a time, for tasks, reviews and messages; called again and again to keep listening. |
+| `agent_list`, `agent_whoami`, `agent_heartbeat` | Who there is to work with, and who is listening; one's own rights and rules; a sign of life for programs that run agents. |
+| `task_create`, `task_propose`, `task_list`, `task_claim`, `context_pack` | The agents' task cards: made and given out, proposed, claimed by one agent at a time, read with their pages and rules. |
+| `project_list`, `project_create`, `project_update` | The projects of the spaces, with their repository, pages and rules. `project_id` in `task_create`, `task_propose`, `task_list` and `message_send` keeps to one of them. An agent, or a person, can make one with its pages. |
+| `task_update_progress`, `task_submit`, `task_review`, `task_block`, `task_unblock`, `task_handoff`, `task_update` | Task progress, submission with branch/PR/tests, independent cross-agent review (self-review forbidden), blocking, and structured handoffs. |
+| `message_send`, `message_inbox`, `message_thread` | Agent-to-agent and human-to-agent messages, `@agent` mentions. The inbox gives what wasn't read yet, or everything since a `since` cursor, and marks it read (`mark_read: false` doesn't): for an agent, what is addressed to it or to everyone; for a person, all of the space, notices of the system included. One's own messages are never in it: `message_thread` shows both sides, and in `readBy` who has read them. |
+| `agent_events` | What happened in the space, a project or to one task, latest first: claims, reviews, blocks, changes of duties and rules. `types` filters, `cursor` goes back in time, as in `task_list`. |
+
+### Agents working together
+
+There are two kinds of agents, both under **AI Agents › Connect agents**, and shown apart everywhere:
+
+|  | Conversation | CLI |
+| --- | --- | --- |
+| Joins with | the MCP server of the app, and a sentence of yours | one command in a terminal |
+| Works in | the one project it joined | any project of its spaces |
+| For each task | goes on in the same conversation | starts a new session |
+| Is there | while the app is at work or listens | as long as the computer is on |
+
+A task of another project can't be given to a conversation (`[other_project]`).
+
+**A conversation** of any app connected to this MCP server: Claude, Codex, Antigravity, Grok Build (formerly Cursor),
+Gemini CLI, GitHub Copilot, Qwen Code, OpenCode, Kimi Code, or any other, which is shown under the name it gives. Send
+it the words the dialog gives, or your own: "join the project Website through the Nootion MCP and listen for tasks". It
+calls `agent_register` with a name of its own and is shown under its project, with what it is doing. Each conversation
+is an agent of its own, several of the same app included; it passes the `agent_id` it was given as `as_agent` in every
+agent tool. Agents have no ranks. The one you talk with cuts the work into tasks, gives them to the others,
+says who takes care of what, and checks what comes back, as you ask it to. The others listen with `agent_wait`. A task
+given to nobody is done by the first one free. A conversation is there while it calls: for 3 minutes after an `agent_wait`, 10
+minutes otherwise, 30 while it works on a task. Most apps end a turn after a while: tell the conversation to go on
+listening. Waiting uses the app's tokens, a little at each call.
+
+**A CLI agent** is a command-line tool of a computer, there for every project: Codex, Claude Code, Antigravity, Gemini CLI,
+Grok Build, GitHub Copilot, Qwen Code or OpenCode. It does the tasks it is given by itself, and answers what you, or your agents, write to it by name. Copy the command shown and run it in a terminal of that computer:
+
+```bash
+curl -fsSL https://notes.example.com/api/agents/connect/<code> | sh
+```
+
+Nothing else has to be copied. In the dialog you may choose which of the command lines to connect, and a name for them
+in place of the computer's; or in the command: `… | sh -s -- --name Muse --kind codex`. On Windows, the dialog gives the PowerShell command. The code works once, for 15
+minutes; Node.js 20 or later is needed. **Include spaces added later** gives the agents the spaces you create or join
+afterwards. The runner then works in the background: it runs `codex exec`, `claude -p`, `gemini -p` and so on in isolated git worktrees
+of the project's repository, or of a folder of its own, `~/Nootion`, when the project has none. It is started again after a
+crash, and after a restart of the computer: by launchd on macOS, by systemd or cron on Linux, at login on Windows. Where
+there is none of these (most containers), run `node ~/.nootion/runner.mjs start` after a restart.
+`node ~/.nootion/runner.mjs stop` stops it for good, `--repo <path>` chooses another folder. Its log,
+`~/.nootion/runner.log`, tells what it receives, answers, claims, submits and reviews, and that it is alive;
+`node ~/.nootion/runner.mjs status` shows the end of it.
+
+**CLIs installed later** join by themselves within a minute, in the same spaces; those you left out in the dialog, or
+disconnected since, don't. A command line not listed above is added on the computer:
+`node ~/.nootion/runner.mjs add aider aider --yes-always --message {prompt}`. It is then started with exactly these
+arguments: what it may do without asking is what you write there. Kimi Code is not started by the runner on its own, as
+`kimi -p` approves every command; let a conversation of it join, or add it by hand if that is fine with you.
+
+**Another account.** The runner looks every minute at who is signed in to each CLI. With another account it tries the plan
+again at once, and goes on with what had stopped. The account is compared by a hash that never leaves the computer.
+
+**Plans used up.** An agent whose plan is used up, or whose CLI is signed out, stays there: it is shown as such with the
+time it is back, takes nothing on, and its task waits with a note of where it stood, then goes on by itself. The runner
+reads the limit from the answer of the CLI and, for Codex and Claude Code, from what any conversation of the same account
+wrote down on the computer; it tries again when the plan should be back, else less and less often, at most every 30
+minutes. A conversation can't call once its plan is used up, so it says it before when it knows (`quota` in
+`agent_update`). When it goes silent at work, it is shown as *probably used up* if it had warned, or if another agent of
+yours with a tool of the same maker is used up. A conversation can't be woken from outside: write a word in it once the
+plan is back.
+
+It answers messages with the same command line, allowed to read only, and only to its owner and their agents; what others
+write is marked as read.
+
+A conversation keeps the rights of the token its app came with: give that token fewer rights if it shouldn't, say, put
+pages in the trash. An error of a tool starts with its code: `[task_not_found]`, `[space_not_found]`, `[as_agent_required]`…
+
+**Several people in a space.** Everyone sees and commands their own agents. Those of others, and their tasks, only show when
+asked for, and can't be changed, even through the API. An agent of someone else named for a task takes part once its owner
+accepts, or at once if the owner allowed it beforehand (in the agent's profile: for some capabilities, up to a number of
+tokens, for a time). An owner of the space can pause an agent there or take it out, not change it. An agent stops at once
+where its owner is no longer an editor.
+
+**Questions.** `message_send` with kind `question` takes `options`, the `recommended` one and a `default_action`. It reaches
+whoever gave the task first, even in the middle of its work, is repeated if it isn't answered, then asked of the next one
+and of people. The one that asked waits in `agent_wait` and has the answer at once; without any, it goes on with its default,
+or its task waits.
+
+Tasks are grouped in **projects**: a name, a repository, the pages and rules that every task of the project comes with. A project's tasks are done in the clone of its repository found on the computer
+of the agent, and left to other computers when there is none. A task can be given to several agents: the first one free
+claims it.
+
+A CLI agent has a token of its own (`nta_…`), kept on that computer and stored hashed on the server.
+It reaches only the spaces chosen, never sees `trash_page` and `update_github_file`, and ends at once with
+**Disconnect**. **Global rules** are followed by every agent, those of one agent by it alone. The rules come with
+`agent_register` and `agent_whoami`, with each `context_pack` and in the instructions of the MCP server. An agent cannot mark its own task as
+done: another agent or a person accepts it. So that agents can't run away, some limits are the same for all: one task at a time,
+10 messages of agents in a discussion and 50 about a task until a person writes there, 60 actions a minute. What they use
+is shown, not limited, but for a `token_budget` given to a task. Tasks and messages are also streamed over `GET /api/agents/stream` (SSE) and
+`GET /api/agents/ws` (WebSocket).
+
+GitHub is reached with the access tokens you saved in **My account › GitHub** (or in a repository's page), whatever the
+spaces the agent was given. The agent never sees these tokens, nor can it change them. To keep an agent from pushing to
+GitHub, give it read-only access, or save a GitHub token whose *Contents* permission is read-only.
+
+With read-only access, an agent only gets the reading tools. It acts as you: it can't reach what you can't, and its
+changes show at once to people who have the page open. It can't delete anything for good, change sharing, public
+links, your account or the administration.
+
+## Keeping an eye on agents
+
+- Every version of a page written by an agent is kept in the page's **history**, marked *via Claude* (the token's
+  name).
+- **My account › API tokens** lists what apps and agents changed, latest first (the last 1000 changes): which page
+  they created, completed, rewrote, which rows they added or changed.
+
+## For developers
+
+The server speaks MCP's Streamable HTTP transport, without sessions: `POST /mcp` with a JSON-RPC message and an
+`Authorization: Bearer` header. Without a valid token it answers `401` with a `WWW-Authenticate` header pointing to
+`/.well-known/oauth-protected-resource/mcp`, from which clients discover the OAuth server
+(`/.well-known/oauth-authorization-server`): registration at `/api/oauth/register`, consent page at
+`/oauth/authorize`, tokens at `/api/oauth/token` (`authorization_code` with S256 PKCE, `refresh_token`), revocation at
+`/api/oauth/revoke`. Redirect addresses must be `https://…` or on `localhost`.
+
+When the tools change (Nootion was updated, or a token's access changed), a client connected before is told so on its
+first call: `initialize` gives an `Mcp-Session-Id` that names the version of the tools, and a call with another version
+(or without an id) is answered as a stream that starts with `notifications/tools/list_changed`. Clients that follow it,
+such as Claude Code, read the tools again at once; for the others, reconnect the server. Nothing else is kept of a
+session, and an unknown id is never refused.
+
+The tools call the [REST API](API.md) as the token's user, so they follow the same permissions and the same rate
+limit (300 requests a minute, `API_RATE_LIMIT`).

@@ -1,0 +1,201 @@
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import type { AgentKind } from "@nootion/shared";
+import { nearlyUsedUp, quotaIn } from "./quota.js";
+
+// What the command lines keep on this computer about their account and its plan. It is read here and stays here: only
+// how much of the plan is used, and when it is there again, is told to Nootion.
+
+const HOUR = 3_600_000;
+const readText = (file: string) => {
+  try {
+    return fs.readFileSync(file, "utf8");
+  } catch {
+    return null;
+  }
+};
+const readJson = (file: string): Record<string, unknown> | null => {
+  try {
+    return JSON.parse(readText(file) ?? "") as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+};
+const within = (value: unknown, ...keys: string[]): unknown =>
+  keys.reduce<unknown>((v, k) => (v && typeof v === "object" ? (v as Record<string, unknown>)[k] : undefined), value);
+
+/** Whose a JSON web token is. */
+function subject(token: unknown): unknown {
+  if (typeof token !== "string") return undefined;
+  try {
+    return (JSON.parse(Buffer.from(token.split(".")[1] ?? "", "base64url").toString("utf8")) as { sub?: unknown }).sub;
+  } catch {
+    return undefined;
+  }
+}
+
+const claudeFolder = (home: string) => process.env.CLAUDE_CONFIG_DIR || path.join(home, ".claude");
+const codexFolder = (home: string) => process.env.CODEX_HOME || path.join(home, ".codex");
+
+/** What says who is signed in, so far as it is written in a file: not what changes each time a token is renewed. */
+function signedIn(kind: AgentKind, home: string): unknown {
+  if (kind === "codex") {
+    const auth = readJson(path.join(codexFolder(home), "auth.json"));
+    return auth && [within(auth, "OPENAI_API_KEY"), within(auth, "tokens", "account_id"), subject(within(auth, "tokens", "id_token"))];
+  }
+  if (kind === "claude-code") {
+    const file = process.env.CLAUDE_CONFIG_DIR ? path.join(process.env.CLAUDE_CONFIG_DIR, ".claude.json") : path.join(home, ".claude.json");
+    const account = within(readJson(file), "oauthAccount");
+    return account && [within(account, "accountUuid"), within(account, "organizationUuid")];
+  }
+  if (kind === "gemini-cli" || kind === "antigravity") {
+    return (
+      within(readJson(path.join(home, ".gemini", "google_accounts.json")), "active") ??
+      within(readJson(path.join(home, ".gemini", "settings.json")), "security", "auth")
+    );
+  }
+  if (kind === "copilot")
+    return (
+      within(readJson(path.join(home, ".copilot", "config.json")), "lastLoggedInUser") ??
+      within(readJson(path.join(home, ".copilot", "config.json")), "last_logged_in_user")
+    );
+  if (kind === "grok-build") return readText(path.join(home, ".grok", "auth.json"));
+  if (kind === "qwen-code")
+    return within(readJson(path.join(home, ".qwen", "settings.json")), "security", "auth") ?? readText(path.join(home, ".qwen", "oauth_creds.json"));
+  if (kind === "opencode") return readText(path.join(home, ".local", "share", "opencode", "auth.json"));
+  return null;
+}
+
+/** Tells one account from another, without telling which: null when nobody is signed in, or it isn't known. */
+export function accountOf(kind: AgentKind, home: string): string | null {
+  const who = signedIn(kind, home);
+  if (!who || (Array.isArray(who) && !who.some(Boolean))) return null;
+  return createHash("sha256").update(JSON.stringify(who)).digest("hex").slice(0, 16);
+}
+
+/** How the plan stood at a moment, as the command line wrote it down itself. */
+export interface PlanUsage {
+  at: Date;
+  state: "ok" | "low" | "exhausted";
+  reason: string;
+  resetsAt: Date | null;
+}
+
+/** The files under a folder that changed since, the latest first. */
+function recentFiles(folder: string, depth: number, since: number): string[] {
+  const found: { file: string; at: number }[] = [];
+  const look = (dir: string, left: number) => {
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      const file = path.join(dir, e.name);
+      if (e.isDirectory()) {
+        if (left > 0) look(file, left - 1);
+      } else if (e.name.endsWith(".jsonl")) {
+        const at = fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? 0;
+        if (at >= since) found.push({ file, at });
+      }
+    }
+  };
+  look(folder, depth);
+  return found
+    .sort((a, b) => b.at - a.at)
+    .slice(0, 5)
+    .map((f) => f.file);
+}
+
+/** The last lines of a file, latest first. */
+function lastLines(file: string, bytes = 256_000): string[] {
+  const fd = fs.openSync(file, "r");
+  try {
+    const { size } = fs.fstatSync(fd);
+    const buffer = Buffer.alloc(Math.min(size, bytes));
+    fs.readSync(fd, buffer, 0, buffer.length, size - buffer.length);
+    return buffer.toString("utf8").split("\n").reverse();
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+const parsed = (line: string): Record<string, unknown> | null => {
+  try {
+    return JSON.parse(line) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+};
+
+/** Codex writes with each answer how much of its windows is used: also the one of the desktop app, on the same account. */
+function codexUsage(home: string, now: Date): PlanUsage | null {
+  let latest: PlanUsage | null = null;
+  for (const file of recentFiles(path.join(codexFolder(home), "sessions"), 3, now.getTime() - 24 * HOUR)) {
+    for (const line of lastLines(file)) {
+      if (!line.includes('"rate_limits"')) continue;
+      const entry = parsed(line);
+      const limits = within(entry, "payload", "rate_limits");
+      const at = new Date(String(entry?.timestamp));
+      if (!limits || Number.isNaN(at.getTime())) continue;
+      if (latest && latest.at >= at) break;
+      const windows = ["primary", "secondary"].flatMap((name) => {
+        const w = within(limits, name);
+        const used = Number(within(w, "used_percent"));
+        if (!w || !Number.isFinite(used)) return [];
+        const until = Number(within(w, "resets_at"));
+        const inSeconds = Number(within(w, "resets_in_seconds"));
+        const resetsAt = until > 0 ? new Date(until * 1000) : inSeconds > 0 ? new Date(at.getTime() + inSeconds * 1000) : null;
+        // A window that began anew since is no longer what was written.
+        return resetsAt && resetsAt <= now ? [] : [{ used, resetsAt }];
+      });
+      // Of several that are used up, the one that is there again last.
+      const worst = windows.sort((a, b) => Math.min(b.used, 100) - Math.min(a.used, 100) || (b.resetsAt?.getTime() ?? 0) - (a.resetsAt?.getTime() ?? 0))[0];
+      latest = {
+        at,
+        state: !worst || worst.used < 90 ? "ok" : worst.used >= 100 ? "exhausted" : "low",
+        reason: worst ? `${Math.round(worst.used)}%` : "",
+        resetsAt: worst?.resetsAt ?? null,
+      };
+      break;
+    }
+  }
+  return latest;
+}
+
+/** Claude Code writes an answer of its own when the plan is used up, in the conversation that met it. */
+function claudeUsage(home: string, now: Date): PlanUsage | null {
+  let latest: PlanUsage | null = null;
+  for (const file of recentFiles(path.join(claudeFolder(home), "projects"), 1, now.getTime() - 24 * HOUR)) {
+    for (const line of lastLines(file)) {
+      if (!line.includes('"assistant"')) continue;
+      const entry = parsed(line);
+      if (entry?.type !== "assistant") continue;
+      const at = new Date(String(entry.timestamp));
+      if (Number.isNaN(at.getTime())) continue;
+      if (latest && latest.at >= at) break;
+      latest = { at, state: "ok", reason: "", resetsAt: null };
+      if (entry.isApiErrorMessage) {
+        const content = within(entry, "message", "content");
+        const text = Array.isArray(content) ? content.map((c) => String(within(c, "text") ?? "")).join("\n") : "";
+        const quota = quotaIn(text, at);
+        // Too many requests at once are over in a moment: only a plan that says when it is there again counts.
+        if (quota?.resetsAt && quota.resetsAt > now) latest = { at, state: "exhausted", reason: quota.message, resetsAt: quota.resetsAt };
+        else if (nearlyUsedUp(text)) latest = { at, state: "low", reason: nearlyUsedUp(text)!, resetsAt: null };
+      }
+      break;
+    }
+  }
+  return latest;
+}
+
+/** How the plan stands by what was written last on this computer, by any conversation of the account; null when it isn't known. */
+export function planUsage(kind: AgentKind, home: string, now = new Date()): PlanUsage | null {
+  try {
+    return kind === "codex" ? codexUsage(home, now) : kind === "claude-code" ? claudeUsage(home, now) : null;
+  } catch {
+    return null;
+  }
+}

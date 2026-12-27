@@ -1,0 +1,260 @@
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import type { AgentKind, AgentPairInput, AgentPairResponse } from "@nootion/shared";
+import { detectAvailableClis, findCli } from "./clis.js";
+import { say } from "./say.js";
+
+/** The name of the MCP server added to each CLI. Not "nootion": that one may be the person's own access. */
+export const MCP_NAME = "nootion-agent";
+
+/** An agent of this computer, kept in ~/.nootion/agents.json, that only its owner can read. */
+export interface SavedConnection {
+  baseUrl: string;
+  /** The spaces it was let in when it was connected. They may have changed since: the server knows. */
+  spaces: { id: string; name: string }[];
+  kind: AgentKind;
+  name: string;
+  token: string;
+}
+
+/** Connections as they were kept when each space needed its own. */
+type FormerConnection = Omit<SavedConnection, "spaces"> & { spaces?: SavedConnection["spaces"]; spaceId?: string; spaceName?: string };
+
+type Run = (binary: string, args: string[]) => void;
+
+const quietly: Run = (binary, args) => void execFileSync(binary, args, { stdio: "ignore", shell: process.platform === "win32" });
+
+const storePath = (home: string) => path.join(home, ".nootion", "agents.json");
+
+/** Writes a file that holds a token: whole or not at all, readable by its owner only. */
+function writePrivate(file: string, text: string) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  // A linked file (dotfiles kept elsewhere) is written where it is.
+  const target = fs.existsSync(file) ? fs.realpathSync(file) : file;
+  const temporary = `${target}.nootion-${process.pid}`;
+  fs.writeFileSync(temporary, text, { mode: 0o600 });
+  fs.renameSync(temporary, target);
+}
+
+interface Store {
+  connections?: FormerConnection[];
+  /** The token of this computer for each Nootion: it only connects what is installed here later. */
+  computers?: Record<string, string>;
+}
+
+function readStore(home: string): Store {
+  const file = storePath(home);
+  return fs.existsSync(file) ? (JSON.parse(fs.readFileSync(file, "utf8")) as Store) : {};
+}
+
+export const savedComputers = (home = os.homedir()): Record<string, string> => readStore(home).computers ?? {};
+
+export function savedConnections(home = os.homedir()): SavedConnection[] {
+  const { connections = [] } = readStore(home);
+  return connections.map(({ spaceId, spaceName, ...c }) => ({ ...c, spaces: c.spaces ?? (spaceId ? [{ id: spaceId, name: spaceName ?? "" }] : []) }));
+}
+
+export const runnerCommand = () => (process.platform === "win32" ? 'node "$HOME\\.nootion\\runner.mjs"' : "node ~/.nootion/runner.mjs");
+
+/** Codex's config.toml with our server in it: its own tables are replaced, the rest is left as it is. */
+export function withCodexServer(toml: string, url: string, token: string, headers = "http_headers"): string {
+  const ours = new RegExp(`^\\s*\\[\\s*mcp_servers\\s*\\.\\s*"?${MCP_NAME}"?\\s*(\\.[^\\]]*)?\\]`);
+  let skipping = false;
+  const kept = toml.split(/\r?\n/).filter((line) => {
+    if (/^\s*\[/.test(line)) skipping = ours.test(line);
+    return !skipping;
+  });
+  const before = kept.join("\n").trimEnd();
+  const table = `[mcp_servers.${MCP_NAME}]\nurl = ${JSON.stringify(url)}\n${headers} = { Authorization = ${JSON.stringify(`Bearer ${token}`)} }\n`;
+  return before ? `${before}\n\n${table}` : table;
+}
+
+/** A settings file in JSON with our server among its `mcpServers`; the rest is left as it is. */
+export function withServer(text: string, server: Record<string, unknown>, among = "mcpServers"): string {
+  const config = (text.trim() ? JSON.parse(text) : {}) as Record<string, Record<string, unknown> | undefined>;
+  config[among] = { ...config[among], [MCP_NAME]: server };
+  return `${JSON.stringify(config, null, 2)}\n`;
+}
+
+const codexFolder = (home: string) => process.env.CODEX_HOME || path.join(home, ".codex");
+
+/** Adds Nootion's MCP server to a command line, with its agent's identity. */
+function configureTool(c: SavedConnection, home: string, run: Run) {
+  const url = `${c.baseUrl}/mcp`;
+  const edit = (file: string, change: (text: string) => string) => writePrivate(file, change(fs.existsSync(file) ? fs.readFileSync(file, "utf8") : ""));
+  const headers = { Authorization: `Bearer ${c.token}` };
+  if (c.kind === "claude-code") {
+    const claude = findCli("claude-code", home) ?? "claude";
+    try {
+      run(claude, ["mcp", "remove", "--scope", "user", MCP_NAME]);
+    } catch {
+      // Not there yet.
+    }
+    const server = JSON.stringify({ type: "http", url, headers });
+    try {
+      run(claude, ["mcp", "add-json", "--scope", "user", MCP_NAME, process.platform === "win32" ? `"${server.replace(/"/g, '\\"')}"` : server]);
+    } catch {
+      // Never the command itself: it holds the token.
+      throw new Error("`claude mcp add-json` failed");
+    }
+  } else if (c.kind === "codex") {
+    edit(path.join(codexFolder(home), "config.toml"), (text) => withCodexServer(text, url, c.token));
+  } else if (c.kind === "antigravity") {
+    edit(path.join(home, ".gemini", "config", "mcp_config.json"), (text) => withServer(text, { serverUrl: url, headers }));
+  } else if (c.kind === "gemini-cli") {
+    edit(path.join(home, ".gemini", "settings.json"), (text) => withServer(text, { type: "http", url, headers }));
+  } else if (c.kind === "qwen-code") {
+    edit(path.join(home, ".qwen", "settings.json"), (text) => withServer(text, { httpUrl: url, headers }));
+  } else if (c.kind === "copilot") {
+    edit(path.join(home, ".copilot", "mcp-config.json"), (text) => withServer(text, { type: "http", url, headers, tools: ["*"] }));
+  } else if (c.kind === "grok-build") {
+    edit(path.join(home, ".grok", "config.toml"), (text) => withCodexServer(text, url, c.token, "headers"));
+  } else if (c.kind === "opencode") {
+    const folder = path.join(home, ".config", "opencode");
+    const file = ["opencode.jsonc", "opencode.json"].map((name) => path.join(folder, name)).find((name) => fs.existsSync(name));
+    edit(file ?? path.join(folder, "opencode.json"), (text) => withServer(text, { type: "remote", url, headers }, "mcp"));
+  }
+}
+
+/**
+ * Takes out what was written before in the settings of desktop apps: their conversations join by themselves, through
+ * MCP. Only our own entry goes; a file that can't be read is left alone.
+ */
+export function forgetApps(home: string) {
+  const claude =
+    process.platform === "darwin"
+      ? path.join(home, "Library", "Application Support", "Claude")
+      : process.platform === "win32"
+        ? path.join(process.env.APPDATA || path.join(home, "AppData", "Roaming"), "Claude")
+        : path.join(home, ".config", "Claude");
+  for (const file of [path.join(claude, "claude_desktop_config.json"), path.join(home, ".cursor", "mcp.json")]) {
+    try {
+      const config = JSON.parse(fs.readFileSync(file, "utf8")) as { mcpServers?: Record<string, unknown> };
+      if (!config.mcpServers?.[MCP_NAME]) continue;
+      delete config.mcpServers[MCP_NAME];
+      writePrivate(file, `${JSON.stringify(config, null, 2)}\n`);
+    } catch {
+      // Not there, or not ours to repair.
+    }
+  }
+}
+
+/**
+ * Exchanges the code of the command shown in Nootion for one identity per coding tool of this computer, and sets each
+ * of them up with its own. Nobody sees or copies a key.
+ */
+export async function connectComputer(opts: {
+  baseUrl: string;
+  code: string;
+  home?: string;
+  machine?: string;
+  clis?: AgentKind[];
+  /** What to call its agents, in place of the name of the computer. */
+  name?: string;
+  run?: Run;
+  log?: (message: string) => void;
+}): Promise<SavedConnection[]> {
+  const home = opts.home ?? os.homedir();
+  const log = opts.log ?? ((m) => console.log(m));
+  const clis = opts.clis ?? detectAvailableClis(home).map((c) => c.kind);
+  if (!clis.length) {
+    throw new Error(
+      say(
+        "这台电脑上没有找到可用的命令行（codex、claude、agy、gemini、grok、copilot、qwen、opencode），请先安装其中之一。桌面应用不用这条命令：在对话里通过 MCP 接入。",
+        "Found no command line to connect on this computer (codex, claude, agy, gemini, grok, copilot, qwen, opencode): install one first. Desktop apps don't need this command: their conversations join through MCP.",
+      ),
+    );
+  }
+
+  const saved = savedConnections(home);
+  const body: AgentPairInput = {
+    code: opts.code,
+    machine: opts.machine ?? os.hostname(),
+    ...(opts.name ? { name: opts.name } : {}),
+    ...(savedComputers(home)[opts.baseUrl] ? { computerToken: savedComputers(home)[opts.baseUrl] } : {}),
+    agents: clis.map((kind) => ({
+      kind,
+      previousTokens: saved.filter((c) => c.kind === kind && c.baseUrl === opts.baseUrl).map((c) => c.token),
+    })),
+  };
+  const res = await fetch(`${opts.baseUrl}/api/agents/pair`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const answer = (await res.json().catch(() => ({}))) as AgentPairResponse & { message?: string };
+  if (!res.ok) {
+    throw new Error(
+      res.status === 410
+        ? say("这条命令已经用过或已过期，请在 Nootion 里重新获取。", "This command was already used or has expired: get a new one in Nootion.")
+        : (answer.message ?? `HTTP ${res.status}`),
+    );
+  }
+
+  const connected = keep(answer, home);
+  forgetApps(home);
+  setUp(connected, home, opts.run ?? quietly, log);
+  const spaces = connected[0]?.spaces.map((s) => s.name).join(say("、", ", "));
+  log(say(`可用空间：${spaces}`, `Spaces: ${spaces}`));
+  return connected;
+}
+
+/** Keeps what was connected, before the CLIs are set up: a CLI that can't be must not lose its identity. */
+function keep(answer: AgentPairResponse, home: string): SavedConnection[] {
+  const connected: SavedConnection[] = answer.agents.map(({ token, agent, spaces }) => ({
+    baseUrl: answer.baseUrl,
+    spaces,
+    kind: agent.kind,
+    name: agent.name,
+    token,
+  }));
+  // Those of desktop apps, from before, are of no use any more.
+  const replaced = (c: SavedConnection) =>
+    c.baseUrl === answer.baseUrl && (connected.some((n) => n.kind === c.kind) || ["claude-desktop", "other"].includes(c.kind));
+  const store = {
+    computers: { ...savedComputers(home), ...(answer.computerToken ? { [answer.baseUrl]: answer.computerToken } : {}) },
+    connections: [...savedConnections(home).filter((c) => !replaced(c)), ...connected],
+  };
+  writePrivate(storePath(home), `${JSON.stringify(store, null, 2)}\n`);
+  return connected;
+}
+
+function setUp(connected: SavedConnection[], home: string, run: Run, log: (message: string) => void) {
+  for (const c of connected) {
+    try {
+      configureTool(c, home, run);
+      log(`✓ ${c.name}`);
+    } catch (err) {
+      log(say(`! ${c.name}：没能写入 MCP 配置（${(err as Error).message}）`, `! ${c.name}: couldn't set up MCP (${(err as Error).message})`));
+    }
+  }
+}
+
+/**
+ * Connects command lines installed on this computer since it was connected, with the computer's own token. Nootion says
+ * no to those its person left out or disconnected.
+ */
+export async function connectFound(opts: {
+  baseUrl: string;
+  kinds: AgentKind[];
+  home?: string;
+  run?: Run;
+  log?: (message: string) => void;
+}): Promise<SavedConnection[]> {
+  const home = opts.home ?? os.homedir();
+  const computerToken = savedComputers(home)[opts.baseUrl];
+  if (!computerToken || !opts.kinds.length) return [];
+  const res = await fetch(`${opts.baseUrl}/api/agents/pair/found`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ computerToken, kinds: opts.kinds }),
+  });
+  const answer = (await res.json().catch(() => ({}))) as AgentPairResponse & { message?: string };
+  if (!res.ok) throw Object.assign(new Error(answer.message ?? `HTTP ${res.status}`), { status: res.status });
+  if (!answer.agents.length) return [];
+  const connected = keep(answer, home);
+  setUp(connected, home, opts.run ?? quietly, opts.log ?? ((m) => console.log(m)));
+  return connected;
+}

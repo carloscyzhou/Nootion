@@ -1,0 +1,396 @@
+import { createHash, randomBytes } from "node:crypto";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { FastifyInstance } from "fastify";
+import { Client as McpClient } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { eq } from "drizzle-orm";
+import { apiTokens } from "../src/db/schema.js";
+import { Client, makeApp, setupAdmin } from "./helpers.js";
+
+let app: FastifyInstance;
+let boris: Client;
+let personal: string;
+let team: string;
+let base: string;
+
+beforeEach(async () => {
+  app = await makeApp();
+  boris = await setupAdmin(app);
+  personal = await boris.personalWorkspace();
+  team = (await boris.post("/api/workspaces", { name: "Équipe" })).json().workspace.id;
+  base = await app.listen({ port: 0, host: "127.0.0.1" });
+});
+
+afterEach(async () => {
+  await app.close();
+});
+
+async function token(workspaceIds: string[], readOnly: boolean) {
+  return (await boris.post("/api/tokens", { name: "Claude", workspaceIds, readOnly, expiresInDays: null })).json().token as string;
+}
+
+async function connect(bearer: string) {
+  const client = new McpClient({ name: "test", version: "1.0.0" });
+  await client.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp`), { requestInit: { headers: { authorization: `Bearer ${bearer}` } } }));
+  return client;
+}
+
+const call = async (client: McpClient, name: string, args: Record<string, unknown> = {}) => {
+  const res = (await client.callTool({ name, arguments: args })) as { isError?: boolean; content: { text: string }[] };
+  return { error: res.isError ?? false, text: res.content[0]!.text, json: () => JSON.parse(res.content[0]!.text) };
+};
+
+describe("MCP server", () => {
+  it("refuses requests without a valid token, pointing to OAuth discovery", async () => {
+    const res = await fetch(`${base}/mcp`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+    expect(res.status).toBe(401);
+    expect(res.headers.get("www-authenticate")).toBe('Bearer resource_metadata="http://localhost:3000/.well-known/oauth-protected-resource/mcp"');
+    const bad = await fetch(`${base}/mcp`, { method: "POST", headers: { authorization: "Bearer nt_nope" }, body: "{}" });
+    expect(bad.headers.get("www-authenticate")).toContain('error="invalid_token"');
+  });
+
+  it("makes folders, and asks before subpages go to the trash", async () => {
+    const mine = await connect(await token([personal], false));
+    const folder = (await call(mine, "create_folder", { spaceId: personal, title: "二稿" })).json().id;
+    const inside = (await call(mine, "create_page", { spaceId: personal, parentId: folder, title: "正文" })).json().id;
+    const listed = (await call(mine, "list_pages", { spaceId: personal })).json();
+    expect(listed.find((p: any) => p.id === folder).kind).toBe("folder");
+    expect(listed.find((p: any) => p.id === inside)).toMatchObject({ kind: "page", parentId: folder });
+
+    const refused = await call(mine, "trash_page", { pageId: folder });
+    expect(refused.error).toBe(true);
+    expect(refused.text).toContain("正文");
+    expect((await call(mine, "list_trash", { spaceId: personal })).json()).toEqual([]);
+    expect((await call(mine, "trash_page", { pageId: folder, withSubpages: true })).json().subpages).toEqual([{ id: inside, title: "正文" }]);
+    expect((await call(mine, "list_trash", { spaceId: personal })).json()).toEqual([expect.objectContaining({ id: folder, subpages: ["正文"] })]);
+    await call(mine, "restore_page", { pageId: folder });
+    expect((await call(mine, "list_pages", { spaceId: personal })).json().map((p: any) => p.id)).toEqual(expect.arrayContaining([folder, inside]));
+
+    await call(mine, "move_page", { pageId: inside, parentId: null, index: 0 });
+    expect((await call(mine, "trash_page", { pageId: folder })).error).toBe(false);
+    expect((await call(mine, "duplicate_page", { pageId: inside })).json().created).toBe(true);
+    expect((await call(mine, "update_page", { pageId: inside, fullWidth: true, favorite: true })).error).toBe(false);
+    expect((await boris.get("/api/favorites")).json().pages.map((p: any) => p.id)).toEqual([inside]);
+  });
+
+  it("comments, goes back to a version, and changes columns", async () => {
+    const mine = await connect(await token([personal], false));
+    const page = await boris.createPage(personal, "Projet");
+    const { threadId } = (await call(mine, "add_comment", { pageId: page, text: "À revoir" })).json();
+    expect((await call(mine, "add_comment", { threadId, text: "Fait", resolve: true })).error).toBe(false);
+    const threads = (await call(mine, "list_comments", { pageId: page })).json();
+    expect(threads[0].comments).toHaveLength(2);
+    expect(threads[0].resolvedAt).toBeTruthy();
+
+    await call(mine, "replace_page_content", { pageId: page, markdown: "Un" });
+    await call(mine, "replace_page_content", { pageId: page, markdown: "Deux" });
+    const versions = (await call(mine, "list_page_versions", { pageId: page })).json();
+    let first = "";
+    for (const v of versions) if ((await call(mine, "list_page_versions", { pageId: page, versionId: v.id })).text.includes('"Un"')) first = v.id;
+    expect((await call(mine, "restore_page_version", { pageId: page, versionId: first })).error).toBe(false);
+    expect((await call(mine, "read_page", { pageId: page })).text).toContain("Un");
+
+    const db = (await call(mine, "create_database", { spaceId: personal, title: "Bugs", columns: [{ name: "Etat", type: "select", options: ["Ouvert"] }] })).json().id;
+    const { columns } = (await call(mine, "update_database_column", { databaseId: db, column: "etat", name: "État", addOptions: ["Ouvert", "Clos"] })).json();
+    expect(columns.at(-1)).toMatchObject({ name: "État", options: ["Ouvert", "Clos"] });
+    expect((await call(mine, "add_database_view", { databaseId: db, name: "Tableau", type: "board" })).json().created).toBe(true);
+  });
+
+  it("attaches files and reads them", async () => {
+    const mine = await connect(await token([personal], false));
+    const db = (await call(mine, "create_database", { spaceId: personal, title: "Bugs", columns: [{ name: "截图", type: "file" }] })).json().id;
+    const row = (await boris.post(`/api/databases/${db}/rows`, { title: "Bug", values: {} })).json().row.id;
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+    const file = { filename: "截图.png", mimeType: "image/png", data: png.toString("base64") };
+    const added = (await call(mine, "attach_file", { pageId: row, column: "截图", ...file })).json();
+    const { rows } = (await call(mine, "query_database", { databaseId: db })).json();
+    expect(rows[0].values["截图"]).toEqual([{ id: added.id, name: "截图.png" }]);
+    const seen = (await mine.callTool({ name: "read_file", arguments: { fileId: added.id } })) as any;
+    expect(seen.content[0]).toEqual({ type: "image", mimeType: "image/png", data: file.data });
+
+    const page = await boris.createPage(personal, "Projet");
+    await call(mine, "attach_file", { pageId: page, ...file });
+    expect((await call(mine, "read_page", { pageId: page })).text).toContain("/api/attachments/");
+
+    const reader = await connect(await token([personal], true));
+    expect((await reader.listTools()).tools.map((x) => x.name)).not.toEqual(expect.arrayContaining(["attach_file"]));
+    expect((await call(reader, "create_folder", { spaceId: personal, title: "Non" })).error).toBe(true);
+  });
+
+  it("looks after to-dos and the schedule, within the token's spaces", async () => {
+    const mine = await connect(await token([personal], false));
+    const page = await boris.createPage(personal, "Projet");
+    await call(mine, "add_task", { text: "Écrire", date: "2026-12-30", pageId: page });
+    const { tasks } = (await call(mine, "list_tasks", { until: "2026-12-31" })).json();
+    expect(tasks).toEqual([expect.objectContaining({ pageId: page, text: "Écrire", date: "2026-12-30" })]);
+    expect((await call(mine, "update_task", { pageId: page, key: tasks[0].key, text: "Écrire", newText: "Relire", date: null })).error).toBe(false);
+    const after = (await call(mine, "list_tasks")).json().tasks[0];
+    expect(after).toMatchObject({ text: "Relire", date: null });
+    expect((await call(mine, "update_task", { pageId: page, key: after.key, text: "Autre", checked: true })).error).toBe(true);
+    await call(mine, "update_task", { pageId: page, key: after.key, text: "Relire", date: "2026-12-30", checked: true });
+    expect((await call(mine, "list_tasks", { done: true })).json()).toMatchObject({ total: 0, done: [{ text: "Relire", date: "2026-12-30" }] });
+    // No page given: the daily note, in the personal space, which this token doesn't reach.
+    const other = await connect(await token([team], false));
+    expect((await call(other, "add_task", { text: "Nulle part" })).error).toBe(true);
+    await call(mine, "add_task", { text: "Aujourd'hui", date: "2026-12-31" });
+    expect((await call(mine, "list_agenda", { from: "2026-12-31", to: "2026-12-31" })).json()).toHaveLength(1);
+    expect((await call(other, "list_agenda", { from: "2026-12-01", to: "2026-12-31" })).json()).toEqual([]);
+    const reader = await connect(await token([personal], true));
+    expect((await reader.listTools()).tools.map((t) => t.name)).not.toContain("add_task");
+  });
+
+  it("gives read-only tokens the reading tools only", async () => {
+    const client = await connect(await token([personal], true));
+    const names = (await client.listTools()).tools.map((t) => t.name);
+    expect(names).toEqual(expect.arrayContaining(["search", "list_spaces", "list_pages", "read_page", "list_databases", "get_database", "query_database"]));
+    expect(names).not.toContain("create_page");
+    const full = await connect(await token([personal], false));
+    expect((await full.listTools()).tools.map((t) => t.name)).toEqual(expect.arrayContaining(["create_page", "append_to_page", "add_database_row"]));
+  });
+
+  it("lists, creates, reads and writes pages within the token's spaces", async () => {
+    await boris.createPage(team, "Hors de portée");
+    const client = await connect(await token([personal], false));
+    const spaces = (await call(client, "list_spaces")).json();
+    expect(spaces).toEqual([{ id: personal, name: "Personal space", kind: "personal", role: "owner" }]);
+    expect((await call(client, "list_pages", { spaceId: team })).error).toBe(true);
+
+    const created = (await call(client, "create_page", { spaceId: personal, title: "Courses", markdown: "- [ ] Pain\n- [ ] Lait" })).json();
+    await call(client, "append_to_page", { pageId: created.id, markdown: "Penser au **fromage**." });
+    const read = await call(client, "read_page", { pageId: created.id });
+    expect(read.text).toContain('"title": "Courses"');
+    expect(read.text).toContain("- [ ] Pain");
+    expect(read.text).toContain("Penser au **fromage**.");
+    expect((await call(client, "list_pages", { spaceId: personal })).json().map((p: { title: string }) => p.title)).toContain("Courses");
+
+    await call(client, "replace_page_content", { pageId: created.id, markdown: "# Liste\nTout est acheté." });
+    expect((await boris.get(`/api/pages/${created.id}/content`)).json().markdown).toBe("# Liste\n\nTout est acheté.");
+
+    // The versions it wrote are marked with the token's name; the activity log lists what it did.
+    const versions = (await boris.get(`/api/pages/${created.id}/history`)).json().versions;
+    expect(versions[0]).toMatchObject({ agent: "Claude", authors: [{ name: "Boris" }] });
+    const activity = (await boris.get("/api/tokens/activity")).json().activity;
+    expect(activity.map((a: { action: string }) => a.action)).toEqual(["content.replace", "content.append", "page.create"]);
+    expect(activity[0]).toMatchObject({ agent: "Claude", pageId: created.id, pageTitle: "Courses" });
+  });
+
+  it("creates, fills and queries databases by column and option names", async () => {
+    const client = await connect(await token([personal], false));
+    const db = (
+      await call(client, "create_database", {
+        spaceId: personal,
+        title: "Tâches",
+        columns: [
+          { name: "Statut", type: "select", options: ["À faire", "Fait"] },
+          { name: "Échéance", type: "date" },
+        ],
+      })
+    ).json();
+    expect(db.columns.map((c: { name: string }) => c.name)).toEqual(["Nom", "Statut", "Échéance"]);
+    const row = (await call(client, "add_database_row", { databaseId: db.id, values: { Nom: "Filtre", Statut: "À faire" }, markdown: "Réf. F-12" })).json();
+    await call(client, "add_database_row", { databaseId: db.id, values: { Nom: "Pneus", Statut: "Fait" } });
+    await call(client, "update_database_row", { databaseId: db.id, rowId: row.id, values: { Échéance: { start: "2026-11-15" } } });
+
+    const open = (await call(client, "query_database", { databaseId: db.id, filters: [{ column: "Statut", operator: "is", value: "À faire" }] })).json();
+    expect(open.total).toBe(1);
+    expect(open.rows[0]).toMatchObject({ id: row.id, title: "Filtre", values: { Nom: "Filtre", Statut: "À faire", Échéance: { start: "2026-11-15" } } });
+
+    const page = await call(client, "read_page", { pageId: row.id });
+    expect(page.text).toContain('"Statut": "À faire"');
+    expect(page.text).toContain("Réf. F-12");
+    expect((await call(client, "get_database", { databaseId: db.id })).json()).toMatchObject({ rowCount: 2 });
+
+    // A column added later, then filled in an existing row.
+    const added = (await call(client, "add_database_column", { databaseId: db.id, name: "Priorité", type: "select", options: ["Haute", "Basse"] })).json();
+    expect(added.columns.map((c: { name: string }) => c.name)).toEqual(["Nom", "Statut", "Échéance", "Priorité"]);
+    await call(client, "update_database_row", { databaseId: db.id, rowId: row.id, values: { Priorité: "Haute" } });
+    const high = (await call(client, "query_database", { databaseId: db.id, filters: [{ column: "Priorité", operator: "is", value: "Haute" }] })).json();
+    expect(high.rows.map((r: { id: string }) => r.id)).toEqual([row.id]);
+  });
+
+  it("reports API errors to the agent", async () => {
+    const client = await connect(await token([personal], false));
+    const res = await call(client, "read_page", { pageId: "nope" });
+    expect(res.error).toBe(true);
+    expect(res.text).toMatch(/\[not_found\] No page "nope"/);
+  });
+});
+
+describe("Tools changed since the client connected", () => {
+  const rpc = (bearer: string, method: string, params: unknown, session?: string) =>
+    fetch(`${base}/mcp`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${bearer}`,
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        ...(session ? { "mcp-session-id": session } : {}),
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+    });
+  const spaces = { name: "list_spaces", arguments: {} };
+
+  it("tells a client of another version on its first call, before the answer, once", async () => {
+    const bearer = await token([personal], false);
+    for (const session of ["0123456789abcdef.old", undefined]) {
+      const first = await (await rpc(bearer, "tools/call", spaces, session)).text();
+      expect(first.indexOf("notifications/tools/list_changed")).toBeGreaterThan(-1);
+      expect(first.indexOf("Personal space")).toBeGreaterThan(first.indexOf("notifications/tools/list_changed"));
+      const second = await rpc(bearer, "tools/call", spaces, session);
+      expect(second.headers.get("content-type")).toContain("application/json");
+      expect(await second.text()).not.toContain("list_changed");
+    }
+    // A tool that is gone still brings the news.
+    expect(await (await rpc(bearer, "tools/call", { name: "gone", arguments: {} }, "0123456789abcdef.other")).text()).toContain("list_changed");
+  });
+
+  it("has nothing to tell a client that just connected, until its access changes", async () => {
+    const made = (await boris.post("/api/tokens", { name: "Claude", workspaceIds: [personal], readOnly: true, expiresInDays: null })).json();
+    const init = await rpc(made.token, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1" } });
+    const session = init.headers.get("mcp-session-id")!;
+    expect(session).toMatch(/^[0-9a-f]{16}\./);
+    expect(await (await rpc(made.token, "tools/call", spaces, session)).text()).not.toContain("list_changed");
+    await boris.patch(`/api/tokens/${made.apiToken.id}`, { name: "Claude", workspaceIds: [personal], readOnly: false });
+    expect(await (await rpc(made.token, "tools/call", spaces, session)).text()).toContain("list_changed");
+  });
+
+  it("makes a real client read the tools again", async () => {
+    const made = (await boris.post("/api/tokens", { name: "Claude", workspaceIds: [personal], readOnly: true, expiresInDays: null })).json();
+    const tools: string[][] = [];
+    const client = new McpClient(
+      { name: "test", version: "1.0.0" },
+      { listChanged: { tools: { onChanged: (_e, list) => void tools.push((list ?? []).map((x) => x.name)) } } },
+    );
+    await client.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp`), { requestInit: { headers: { authorization: `Bearer ${made.token}` } } }));
+    expect((await client.listTools()).tools.map((x) => x.name)).not.toContain("add_github_to_page");
+    await boris.patch(`/api/tokens/${made.apiToken.id}`, { name: "Claude", workspaceIds: [personal], readOnly: false });
+    expect((await call(client, "list_spaces")).error).toBe(false);
+    await vi.waitFor(() => expect(tools).toHaveLength(1), 3000);
+    expect(tools[0]).toContain("add_github_to_page");
+    await client.close();
+  });
+});
+
+describe("OAuth", () => {
+  const verifier = randomBytes(32).toString("base64url");
+  const challenge = createHash("sha256").update(verifier).digest("base64url");
+  const redirect = "https://claude.ai/api/mcp/auth_callback";
+
+  const form = (body: Record<string, string>) =>
+    app.inject({
+      method: "POST",
+      url: "/api/oauth/token",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      payload: new URLSearchParams(body).toString(),
+    });
+
+  async function authorize(readOnly: boolean) {
+    const reg = await app.inject({
+      method: "POST",
+      url: "/api/oauth/register",
+      headers: { origin: "https://claude.ai" },
+      payload: { client_name: "Claude", redirect_uris: [redirect] },
+    });
+    expect(reg.statusCode, reg.body).toBe(201);
+    const clientId = reg.json().client_id as string;
+    const info = await boris.get(`/api/oauth/clients/${clientId}?redirect_uri=${encodeURIComponent(redirect)}`);
+    expect(info.json()).toEqual({ name: "Claude", redirectHost: "claude.ai" });
+    const res = await boris.post("/api/oauth/authorize", {
+      clientId,
+      redirectUri: redirect,
+      codeChallenge: challenge,
+      state: "xyz",
+      workspaceIds: [personal],
+      readOnly,
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    const url = new URL(res.json().redirectUrl);
+    expect(url.origin + url.pathname).toBe(redirect);
+    expect(url.searchParams.get("state")).toBe("xyz");
+    return { clientId, code: url.searchParams.get("code")! };
+  }
+
+  it("publishes its metadata", async () => {
+    const resource = (await app.inject("/.well-known/oauth-protected-resource/mcp")).json();
+    expect(resource).toMatchObject({ resource: "http://localhost:3000/mcp", authorization_servers: ["http://localhost:3000"] });
+    const server = (await app.inject("/.well-known/oauth-authorization-server")).json();
+    expect(server).toMatchObject({
+      issuer: "http://localhost:3000",
+      authorization_endpoint: "http://localhost:3000/oauth/authorize",
+      token_endpoint: "http://localhost:3000/api/oauth/token",
+      registration_endpoint: "http://localhost:3000/api/oauth/register",
+      code_challenge_methods_supported: ["S256"],
+    });
+  });
+
+  it("refuses redirect addresses that are not https or local", async () => {
+    const res = await app.inject({ method: "POST", url: "/api/oauth/register", payload: { redirect_uris: ["http://evil.example.com/cb"] } });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error).toBe("invalid_redirect_uri");
+  });
+
+  it("exchanges a code (with PKCE) for tokens limited as the user chose, then renews them", async () => {
+    const { clientId, code } = await authorize(true);
+    expect(
+      (await form({ grant_type: "authorization_code", code, redirect_uri: redirect, client_id: clientId, code_verifier: "x".repeat(43) })).json().error,
+    ).toBe("invalid_grant");
+    // The code was spent by the failed attempt.
+    const again = await authorize(true);
+    const res = await form({ grant_type: "authorization_code", code: again.code, redirect_uri: redirect, client_id: again.clientId, code_verifier: verifier });
+    expect(res.statusCode, res.body).toBe(200);
+    const tokens = res.json();
+    expect(tokens).toMatchObject({ token_type: "Bearer", expires_in: 3600, scope: "read" });
+    expect(
+      (await form({ grant_type: "authorization_code", code: again.code, redirect_uri: redirect, client_id: again.clientId, code_verifier: verifier }))
+        .statusCode,
+    ).toBe(400);
+
+    const client = await connect(tokens.access_token);
+    expect((await client.listTools()).tools.map((t) => t.name)).not.toContain("create_page");
+    expect((await call(client, "list_spaces")).json()).toHaveLength(1);
+
+    const listed = (await boris.get("/api/tokens")).json().tokens;
+    expect(listed).toEqual([expect.objectContaining({ name: "Claude", app: true, readOnly: true, workspaceIds: [personal] })]);
+
+    const renewed = (await form({ grant_type: "refresh_token", refresh_token: tokens.refresh_token, client_id: again.clientId })).json();
+    expect(renewed.access_token).not.toBe(tokens.access_token);
+    expect((await app.inject({ url: "/api/auth/me", headers: { authorization: `Bearer ${tokens.access_token}` } })).statusCode).toBe(401);
+    expect((await app.inject({ url: "/api/auth/me", headers: { authorization: `Bearer ${renewed.access_token}` } })).statusCode).toBe(200);
+    expect((await form({ grant_type: "refresh_token", refresh_token: tokens.refresh_token, client_id: again.clientId })).json().error).toBe("invalid_grant");
+
+    // Revoking from "My account" disconnects the app.
+    await boris.delete(`/api/tokens/${listed[0].id}`);
+    expect((await form({ grant_type: "refresh_token", refresh_token: renewed.refresh_token, client_id: again.clientId })).statusCode).toBe(400);
+  });
+
+  it("forgets an app that hasn't used its access for 90 days", async () => {
+    const { clientId, code } = await authorize(true);
+    const tokens = (await form({ grant_type: "authorization_code", code, redirect_uri: redirect, client_id: clientId, code_verifier: verifier })).json();
+    const [listed] = (await boris.get("/api/tokens")).json().tokens;
+    const idle = (days: number) => {
+      const at = new Date(Date.now() - days * 86_400_000);
+      app.db
+        .update(apiTokens)
+        .set({ createdAt: at, lastUsedAt: at, expiresAt: new Date(at.getTime() + 3600_000) })
+        .where(eq(apiTokens.id, listed.id))
+        .run();
+    };
+    idle(89);
+    const renewed = await form({ grant_type: "refresh_token", refresh_token: tokens.refresh_token, client_id: clientId });
+    expect(renewed.statusCode, renewed.body).toBe(200);
+    idle(91);
+    const late = await form({ grant_type: "refresh_token", refresh_token: renewed.json().refresh_token, client_id: clientId });
+    expect(late.json().error).toBe("invalid_grant");
+    expect((await boris.get("/api/tokens")).json().tokens).toEqual([]);
+  });
+
+  it("is not reachable with a token", async () => {
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/oauth/authorize",
+      headers: { authorization: `Bearer ${await token([personal], false)}` },
+      payload: {},
+    });
+    expect(res.statusCode).toBe(403);
+  });
+});

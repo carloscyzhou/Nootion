@@ -1,0 +1,112 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { setLocaleResolver, type AgentInfo, type AgentQuota, type AgentTaskInfo } from "@nootion/shared";
+import { agentsOf, blockedText, common, criteriaOf, groupTasks, mayChange, stageOf, stepStates, type AgentSpace } from "../src/agents/data";
+import { agentState, clock, kindName, quotaText } from "../src/agents/parts";
+import { matching } from "../src/agents/PageTree";
+import { mentionedAgents } from "../src/agents/Timeline";
+
+const task = (id: string, status: AgentTaskInfo["status"], extra: Partial<AgentTaskInfo> = {}) =>
+  ({ id, status, priority: "medium", updatedAt: "2026-01-01T00:00:00Z", claimedAt: null, resultSummary: null, ...extra }) as AgentTaskInfo;
+
+describe("the agents' tasks", () => {
+  afterEach(() => setLocaleResolver(() => "en"));
+
+  it("are grouped by stage, a cancelled one never counted as open", () => {
+    const groups = groupTasks([
+      task("a", "cancelled"),
+      task("b", "todo"),
+      task("c", "blocked"),
+      task("d", "in_progress"),
+      task("e", "todo", { priority: "urgent" }),
+    ]);
+    expect(groups.closed.map((x) => x.id)).toEqual(["a"]);
+    expect(groups.attention.map((x) => x.id)).toEqual(["c"]);
+    expect(groups.active.map((x) => x.id)).toEqual(["d"]);
+    expect(groups.todo.map((x) => x.id)).toEqual(["e", "b"]);
+  });
+
+  it("show how far they are", () => {
+    expect(stepStates(task("a", "in_review"))).toEqual(["past", "past", "past", "current", "next"]);
+    expect(stepStates(task("a", "blocked", { claimedAt: "2026-01-01T00:00:00Z" }))).toEqual(["past", "past", "problem", "next", "next"]);
+    expect(stepStates(task("a", "done"))).toEqual(["past", "past", "past", "past", "past"]);
+    expect(stepStates(task("a", "cancelled"))).not.toContain("current");
+  });
+
+  it("wait for the one who can see to them, and for nobody else", () => {
+    const asked = (askedAgentId: string | null, hung = false) => ({ question: { askedAgentId, hung } }) as AgentTaskInfo["openQuestion"];
+    const mine = { ownerUserId: "me" };
+    expect(stageOf(task("a", "in_progress", { ...mine, openQuestion: asked(null) }), "me")).toBe("attention");
+    expect(stageOf(task("a", "in_progress", { ...mine, openQuestion: asked("lead") }), "me")).toBe("active");
+    expect(stageOf(task("a", "in_progress", { ...mine, openQuestion: asked("lead", true) }), "me")).toBe("attention");
+    // Goes on by itself.
+    expect(stageOf(task("a", "blocked", { ...mine, waitsFor: "quota" }), "me")).toBe("active");
+    expect(stageOf(task("a", "blocked", { ownerUserId: "lea" }), "me")).toBe("active");
+    expect(stageOf(task("a", "todo", { ownerUserId: "lea", invited: [{ agentId: "x", name: "x", ownerUserId: "me", ownerName: "Me" }] }), "me")).toBe(
+      "attention",
+    );
+    const space = { canEdit: true, isOwner: false, userId: "me" };
+    expect(mayChange(space, { ownerUserId: "lea" })).toBe(false);
+    expect(mayChange({ ...space, isOwner: true }, { ownerUserId: "lea" })).toBe(true);
+    expect(mayChange(space, mine)).toBe(true);
+  });
+
+  it("say why they are blocked in the reader's language", () => {
+    setLocaleResolver(() => "zh");
+    expect(blockedText('Agent "codex" heartbeat timed out (> 120s)')).toBe("Agent 失去连接");
+    expect(blockedText("Maximum attempts (3) reached after review rejection")).toBe("已打回 3 次，达到上限");
+    expect(blockedText("Awaiting human approval: npm i")).toBe("需要你批准：npm i");
+    expect(blockedText("Quota exhausted: codex-mbp")).toBe("codex-mbp 额度用尽");
+    expect(blockedText('Agent "codex" was removed from the space')).toBe("codex 已移出空间");
+    expect(blockedText("等待设计稿")).toBe("等待设计稿");
+  });
+
+  it("list their criteria without the marks", () => {
+    expect(criteriaOf("- [ ] one\n\n2. two\n* three\n3.5 seconds at most")).toEqual(["one", "two", "three", "3.5 seconds at most"]);
+  });
+});
+
+it("finds the agents named in a message, the longest name first", () => {
+  const agents = [
+    { id: "1", name: "codex" },
+    { id: "2", name: "codex-2" },
+    { id: "3", name: "claude" },
+  ];
+  expect(mentionedAgents("请@claude看一下 @codex-2 的改动", agents)).toEqual(["3", "2"]);
+  expect(mentionedAgents("codex, no one is named", agents)).toEqual([]);
+});
+
+it("says how the plan of an agent stands, and names tools it doesn't know", () => {
+  setLocaleResolver(() => "zh");
+  const at = (min: number) => new Date(Date.now() + min * 60_000).toISOString();
+  const quota = (part: Partial<AgentQuota>) => ({ state: "exhausted", reason: "", since: at(-5), resetsAt: null, ...part }) as AgentQuota;
+  const soon = at(1);
+  expect(quotaText(quota({ resetsAt: soon }))).toBe(`额度用尽 · ${clock(soon)} 恢复`);
+  expect(quotaText(quota({ inferred: true }))).toBe("可能额度用尽");
+  expect(quotaText(quota({ resetsAt: at(-1) }), true)).toContain("说一声");
+  expect(quotaText(null)).toBe("");
+  const agent = (part: Partial<AgentInfo>) => ({ status: "offline", scope: "global", paused: false, quota: quota({}), ...part }) as AgentInfo;
+  // Its runner is gone: that comes first. A conversation is silent because of it.
+  expect(agentState(agent({}))).toBe("离线");
+  expect(agentState(agent({ scope: "conversation" }))).toBe("额度用尽");
+  expect([kindName("claude-desktop"), kindName("roo-code")]).toEqual(["Claude 桌面版", "Roo Code"]);
+  setLocaleResolver(() => "en");
+});
+
+it("shows an agent of several spaces once", () => {
+  const space = (...agents: [string, string][]) => ({ agents: agents.map(([id, identityId]) => ({ id, identityId })) }) as Pick<AgentSpace, "agents">;
+  const found = agentsOf([space(["a1", "a"], ["b1", "b"]), space(["a2", "a"])]);
+  expect(found.map((a) => [a.id, a.members.map((m) => m.id)])).toEqual([
+    ["a", ["a1", "a2"]],
+    ["b", ["b1"]],
+  ]);
+  expect(common(["x", "x"])).toBe("x");
+  expect(common(["x", "y"])).toBeUndefined();
+});
+
+it("finds pages in the tree with the ones above them", () => {
+  const node = (id: string, title: string, children: unknown[] = []) => ({ page: { id, title }, children });
+  const tree = [node("1", "Site", [node("2", "API"), node("3", "Colours")]), node("4", "Other")] as unknown as Parameters<typeof matching>[0];
+  const found = matching(tree, "api");
+  expect(found).toHaveLength(1);
+  expect(found[0]!.children).toHaveLength(1);
+});

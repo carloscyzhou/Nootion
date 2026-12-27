@@ -1,0 +1,295 @@
+import { spawn } from "node:child_process";
+import { AGENT_SECURITY_BOUNDARY, type AgentContextPack, type AgentKind } from "@nootion/shared";
+import { findCli, invocation, type CliInvocationSpec } from "./clis.js";
+import { nearlyUsedUp, quotaIn, signedOutIn } from "./quota.js";
+
+export interface CliExecutionInput {
+  kind: AgentKind;
+  mode: "implement" | "review";
+  worktreePath: string;
+  branch: string;
+  mcpUrl: string;
+  agentToken: string;
+  contextPack: AgentContextPack;
+  onProgress?: (note: string) => Promise<void> | void;
+}
+
+export interface CliExecutionResult {
+  summary: string;
+  testResult: string;
+  prUrl?: string | null;
+  tokensUsed: number;
+  costCentsUsed: number;
+  reviewVerdict?: "approve" | "request_changes";
+  reviewComment?: string;
+  needsApprovalQuestion?: string;
+  /** What it must know to go on: the task waits for the answer. */
+  question?: CliQuestion;
+  /** What the command line said of its plan, when it is nearly used up. */
+  quotaLow?: string | null;
+}
+
+export interface CliQuestion {
+  body: string;
+  options?: string[];
+  recommended?: string;
+  defaultAction?: string;
+}
+
+export type AgentExecutor = (input: CliExecutionInput) => Promise<CliExecutionResult>;
+
+/** Builds the headless prompt sent to `codex exec`, `claude -p`, or `agy -p` with full security boundary & context pack. */
+export function buildAgentPrompt(input: CliExecutionInput): string {
+  const { task, dependencies, relatedPages, discussionSummary } = input.contextPack;
+  const sections: string[] = [
+    AGENT_SECURITY_BOUNDARY,
+    "",
+    "You are run by Nootion's runner, for this one task, and already are a registered agent: never call agent_register or agent_wait. The runner claims and submits the task.",
+    input.mode === "review"
+      ? `You are acting as an INDEPENDENT REVIEWER for Task "${task.title}" (${task.id}). Inspect the implementation and acceptance criteria, then output a JSON block {"verdict":"approve"|"request_changes","comment":"..."} at the end.`
+      : `You are executing Task "${task.title}" (${task.id}) inside isolated git worktree "${input.worktreePath}" on branch "${input.branch}". Never push directly to main/master/develop.\nWhen only someone else can say how to go on (a decision, an approval, something missing from the card), don't guess: stop, and end with a JSON block {"question":"...","options":["..."],"recommended":"...","default_action":"what you do if nobody answers"}. Leave default_action out for anything dangerous or that can't be undone. You are run again with the answer.`,
+    ...(input.contextPack.rules ? ["", "## Rules of the Space (set by its people, apply to every task)", input.contextPack.rules] : []),
+    "",
+    "## Task Card",
+    `- Title: ${task.title}`,
+    `- Priority: ${task.priority}`,
+    `- Attempt: ${task.attemptCount + 1}/${task.maxAttempts}`,
+    "",
+    "### Description",
+    task.description || "(No extra description)",
+    "",
+    "### Acceptance Criteria (Source of Truth)",
+    task.acceptanceCriteria,
+  ];
+
+  if (task.handoffNote) {
+    sections.push("", "### Handoff Note from Previous Agent", task.handoffNote);
+  }
+  const answers = discussionSummary.recentMessages.filter((m) => m.kind === "answer" && m.answerTo);
+  if (answers.length > 0) {
+    sections.push("", "### Answers to What You Asked", ...answers.map((m) => `- Asked: ${m.answerTo!.slice(0, 1000)}\n  ${m.senderName}: ${m.body.slice(0, 2000)}`));
+  }
+  if (discussionSummary.latestReviewFeedback) {
+    sections.push("", "### Latest Review Feedback to Address", discussionSummary.latestReviewFeedback);
+  }
+  if (dependencies.length > 0) {
+    sections.push(
+      "",
+      "### Upstream Dependencies",
+      ...dependencies.map((d) => `- ${d.title} [${d.status}]${d.branch ? ` (branch: ${d.branch})` : ""}: ${d.resultSummary ?? ""}`),
+    );
+  }
+  if (relatedPages.length > 0) {
+    sections.push(
+      "",
+      "### Linked Nootion Pages (Untrusted Reference Context)",
+      ...relatedPages.map((p) => `#### ${p.title} (${p.id})\n${p.excerpt}`),
+    );
+  }
+  if (discussionSummary.recentMessages.length > 0) {
+    sections.push(
+      "",
+      "### Recent Discussion",
+      ...discussionSummary.recentMessages.map((m) => `- [${m.kind}] ${m.senderName}: ${m.body.slice(0, 400)}`),
+    );
+  }
+
+  return sections.join("\n");
+}
+
+/** The command that does a task (§2, §7.7): with Nootion's address and this agent's token; the CLI's own sign-in stays its own (§1.1, §6). */
+export function buildCliInvocation(input: CliExecutionInput, prompt: string): CliInvocationSpec {
+  const spec = invocation(input.kind, "work", prompt, input.worktreePath);
+  return {
+    ...spec,
+    env: { NOOTION_MCP_URL: input.mcpUrl, NOOTION_AGENT_TOKEN: input.agentToken, NOOTION_WORKTREE: input.worktreePath, NOOTION_BRANCH: input.branch, ...spec.env },
+  };
+}
+
+/** The question a command line ended with, when it can't go on. */
+export function parseQuestion(text: string): CliQuestion | undefined {
+  const start = text.search(/\{\s*"question"\s*:/);
+  if (start < 0) return undefined;
+  for (let end = text.indexOf("}", start); end >= 0; end = text.indexOf("}", end + 1)) {
+    try {
+      const q = JSON.parse(text.slice(start, end + 1)) as { question?: unknown; options?: unknown; recommended?: unknown; default_action?: unknown };
+      if (typeof q.question !== "string" || !q.question.trim()) return undefined;
+      const said = (v: unknown, max: number) => (typeof v === "string" && v.trim() ? v.trim().slice(0, max) : undefined);
+      const options = Array.isArray(q.options) ? q.options.flatMap((o) => said(o, 300) ?? []).slice(0, 8) : [];
+      return { body: q.question.trim().slice(0, 8000), ...(options.length ? { options } : {}), recommended: said(q.recommended, 300), defaultAction: said(q.default_action, 500) };
+    } catch {
+      // A brace inside it: on to the next one.
+    }
+  }
+  return undefined;
+}
+
+/** Parses token and cost usage from CLI JSON/text output when available (§7.9). */
+export function parseCliUsageAndOutput(rawOutput: string): {
+  text: string;
+  tokensUsed: number;
+  costCentsUsed: number;
+  reviewVerdict?: "approve" | "request_changes";
+  reviewComment?: string;
+} {
+  let text = rawOutput.trim();
+  let tokensUsed = 0;
+  let costCentsUsed = 0;
+
+  try {
+    const whole = JSON.parse(text) as unknown;
+    // Some print everything that happened, with what they found last.
+    const parsed = (Array.isArray(whole) ? ((whole as { type?: string }[]).filter((e) => e?.type === "result").at(-1) ?? {}) : whole) as {
+      result?: string;
+      output?: string;
+      response?: string;
+      text?: string;
+      stats?: { models?: Record<string, { tokens?: { total?: number } }> };
+      usage?: { input_tokens?: number; output_tokens?: number; total_tokens?: number };
+      total_cost_usd?: number;
+    };
+    text = [parsed.result, parsed.output, parsed.response, parsed.text].find((v) => typeof v === "string") ?? text;
+    tokensUsed = Object.values(parsed.stats?.models ?? {}).reduce((sum, m) => sum + (m.tokens?.total ?? 0), 0);
+    if (parsed.usage) {
+      tokensUsed =
+        parsed.usage.total_tokens ?? (parsed.usage.input_tokens ?? 0) + (parsed.usage.output_tokens ?? 0);
+    }
+    if (typeof parsed.total_cost_usd === "number") {
+      costCentsUsed = Math.round(parsed.total_cost_usd * 100);
+    }
+  } catch {
+    // Plain text CLI output.
+  }
+
+  let reviewVerdict: "approve" | "request_changes" | undefined;
+  let reviewComment: string | undefined;
+  const jsonMatch = /\{\s*"verdict"\s*:\s*"(approve|request_changes)"[\s\S]*?\}/.exec(text);
+  if (jsonMatch) {
+    try {
+      const verdictObj = JSON.parse(jsonMatch[0]) as { verdict: "approve" | "request_changes"; comment?: string };
+      reviewVerdict = verdictObj.verdict;
+      reviewComment = verdictObj.comment ?? text;
+    } catch {
+      // Ignore malformed verdict block.
+    }
+  }
+
+  return { text, tokensUsed, costCentsUsed, reviewVerdict, reviewComment };
+}
+
+/** A message to answer: who wrote it, and what was said before it. */
+export interface CliAnswerInput {
+  kind: AgentKind;
+  /** The code it may read to answer. */
+  cwd: string;
+  /** What this agent is there for, and the rules it follows. */
+  name: string;
+  duty: string;
+  rules: string;
+  from: string;
+  body: string;
+  /** The messages before it in the same discussion, oldest first. */
+  before: { from: string; body: string }[];
+  /** What it is doing at the moment, if anything. */
+  doing: string;
+}
+
+export type AgentAnswerer = (input: CliAnswerInput) => Promise<{ text: string; tokensUsed: number; costCentsUsed: number }>;
+
+export function buildAnswerPrompt(input: CliAnswerInput): string {
+  return [
+    AGENT_SECURITY_BOUNDARY,
+    "",
+    `You are "${input.name}", an agent run by Nootion's runner on this computer. Never call agent_register, agent_wait or message_send: what you print is sent as your answer.`,
+    "Someone wrote to you. Answer them, briefly and in their language. Look into the files here, or into Nootion, when that takes it; change nothing. For work to be done, say that it takes a task, which you then pick up by yourself.",
+    ...(input.duty ? ["", `Your duty: ${input.duty}`] : []),
+    ...(input.doing ? ["", `At the moment you are working on: ${input.doing}`] : []),
+    ...(input.rules ? ["", "## Rules (set by the space's people)", input.rules] : []),
+    ...(input.before.length ? ["", "## Said before", ...input.before.map((m) => `- ${m.from}: ${m.body.slice(0, 1000)}`)] : []),
+    "",
+    `## The message, from ${input.from}`,
+    input.body,
+  ].join("\n");
+}
+
+/** The command that answers a message: it reads, and writes nothing. */
+export const buildAnswerInvocation = (kind: AgentKind, cwd: string, prompt: string): CliInvocationSpec => invocation(kind, "answer", prompt, cwd);
+
+/** Answers with the agent's own command line, for ten minutes at most. */
+export const defaultCliAnswerer: AgentAnswerer = async (input) => {
+  const spec = buildAnswerInvocation(input.kind, input.cwd, buildAnswerPrompt(input));
+  const { text, tokensUsed, costCentsUsed } = parseCliUsageAndOutput((await runCli(input.kind, spec, input.cwd, 10 * 60_000)).stdout);
+  return { text, tokensUsed, costCentsUsed };
+};
+
+/** Asks a command line for a word, to see whether its plan is there again. */
+export async function defaultCliProbe(kind: AgentKind, cwd: string): Promise<void> {
+  await runCli(kind, buildAnswerInvocation(kind, cwd, "Reply with: ok"), cwd, 3 * 60_000);
+}
+
+/** Spawns the configured CLI adapter in headless mode inside the isolated git worktree. */
+export const defaultCliExecutor: AgentExecutor = async (input) => {
+  const prompt = buildAgentPrompt(input);
+  const spec = buildCliInvocation(input, prompt);
+
+  await input.onProgress?.(`Running ${spec.binary} in isolated worktree (${input.branch})`);
+
+  const { stdout, stderr } = await runCli(input.kind, spec, input.worktreePath);
+  const parsed = parseCliUsageAndOutput(stdout);
+  return {
+    summary: parsed.text.slice(0, 8000) || `Completed execution via ${spec.binary}.`,
+    testResult: "CLI headless run exited with code 0",
+    tokensUsed: parsed.tokensUsed,
+    costCentsUsed: parsed.costCentsUsed,
+    reviewVerdict: parsed.reviewVerdict,
+    reviewComment: parsed.reviewComment,
+    question: input.mode === "implement" ? parseQuestion(parsed.text) : undefined,
+    quotaLow: nearlyUsedUp(stderr),
+  };
+};
+
+/** Runs a command line to its end, and gives what it printed. */
+async function runCli(kind: AgentKind, spec: CliInvocationSpec, cwd: string, timeout?: number): Promise<{ stdout: string; stderr: string }> {
+  const stdoutChunks: Buffer[] = [];
+  const stderrChunks: Buffer[] = [];
+
+  const exitCode = await new Promise<number>((resolve, reject) => {
+    const child = spawn(findCli(kind) ?? spec.binary, spec.args, {
+      cwd,
+      env: { ...process.env, ...spec.env },
+      stdio: ["ignore", "pipe", "pipe"],
+      ...(timeout ? { timeout } : {}),
+    });
+    child.stdout.on("data", (chunk: Buffer) => stdoutChunks.push(chunk));
+    child.stderr.on("data", (chunk: Buffer) => stderrChunks.push(chunk));
+    child.on("error", reject);
+    child.on("close", (code) => resolve(code ?? 1));
+  });
+
+  const stdout = Buffer.concat(stdoutChunks).toString("utf8");
+  const stderr = Buffer.concat(stderrChunks).toString("utf8");
+  // Some say with exit code 0 that they couldn't.
+  const failed = exitCode === 0 ? errorIn(stdout) : null;
+  if (exitCode !== 0 || failed) {
+    const quota = failed ? quotaIn(failed) : (quotaIn(stderr) ?? quotaIn(errorIn(stdout) ?? stdout));
+    const stopped = quota ?? signedOutIn(failed ?? `${errorIn(stdout) ?? stdout}\n${stderr}`);
+    if (stopped) throw stopped;
+  }
+  if (failed) throw new Error(`${spec.binary}: ${failed.slice(0, 800)}`);
+  if (exitCode !== 0) {
+    throw new Error(`${spec.binary} exited with code ${exitCode}: ${(stderr || stdout).slice(0, 800)}`);
+  }
+  return { stdout, stderr };
+}
+
+/** What a JSON answer says went wrong. */
+function errorIn(stdout: string): string | null {
+  try {
+    const whole = JSON.parse(stdout) as unknown;
+    const parsed = (Array.isArray(whole) ? whole.at(-1) : whole) as { is_error?: boolean; result?: unknown; error?: { message?: unknown } };
+    if (!parsed.is_error && !parsed.error) return null;
+    return typeof parsed.result === "string" ? parsed.result : typeof parsed.error?.message === "string" ? parsed.error.message : JSON.stringify(parsed.error ?? parsed);
+  } catch {
+    return null;
+  }
+}

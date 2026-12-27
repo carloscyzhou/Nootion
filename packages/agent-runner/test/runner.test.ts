@@ -1,0 +1,342 @@
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import type { AgentContextPack } from "@nootion/shared";
+import { chooseProject } from "../src/projects.js";
+import { launchAgent, systemdUnit, trimLog, withCron } from "../src/service.js";
+import {
+  buildAgentPrompt,
+  buildAnswerInvocation,
+  buildAnswerPrompt,
+  buildCliInvocation,
+  formatStructuredResultSummary,
+  inspectWorktreeChanges,
+  isPathInsideWorktree,
+  nextTry,
+  parseCliUsageAndOutput,
+  parseQuestion,
+  prepareTaskWorktree,
+  quotaIn,
+  removeTaskWorktree,
+  validateCommandPolicy,
+} from "../src/index.js";
+
+const sampleContextPack: AgentContextPack = {
+  securityBoundary: "SECURITY BOUNDARY",
+  rules: "",
+  generatedAt: new Date().toISOString(),
+  task: {
+    id: "11111111-2222-3333-4444-555555555555",
+    spaceId: "space-1",
+    ownerUserId: "user-1",
+    ownerName: "Anna",
+    openQuestion: null,
+    invited: [],
+    waitsFor: null,
+    resumesAt: null,
+    project: null,
+    title: "Export page to Markdown",
+    description: "Implement markdown export endpoint.",
+    status: "in_progress",
+    assigneeAgentIds: [],
+    assigneeAgentId: "agent-1",
+    assigneeName: "codex-1",
+    reviewerAgentId: null,
+    reviewerName: null,
+    lastSubmittedByAgentId: null,
+    pendingHandoffToAgentId: null,
+    pendingHandoffToName: null,
+    createdByType: "agent",
+    createdById: "lead-1",
+    createdByName: "claude-lead",
+    parentTaskId: null,
+    relatedPageIds: [],
+    requiredCapabilities: ["backend"],
+    acceptanceCriteria: "- [ ] Exports clean CommonMark\n- [ ] Passes unit tests",
+    dependsOn: [],
+    branch: "agent/codex-1/task-11111111",
+    worktree: "/tmp/wt",
+    prUrl: null,
+    testResult: null,
+    resultSummary: null,
+    progressNote: null,
+    progressPercent: 20,
+    blockedReason: null,
+    handoffNote: null,
+    priority: "high",
+    deadline: null,
+    attemptCount: 0,
+    maxAttempts: 3,
+    tokensUsed: 0,
+    costCentsUsed: 0,
+    tokenBudget: null,
+    messageCount: 0,
+    version: 1,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    claimedAt: new Date().toISOString(),
+    finishedAt: null,
+  },
+  dependencies: [],
+  relatedPages: [],
+  discussionSummary: {
+    totalMessages: 0,
+    maxRoundsSeen: 0,
+    maxThreadRounds: 10,
+    latestReviewFeedback: null,
+    openQuestions: [],
+    recentMessages: [],
+  },
+};
+
+describe("@nootion/agent-runner security, CLI adapters, and git worktree isolation", () => {
+  it("blocks dangerous commands and protected branch pushes, and flags unknown binaries for human approval", () => {
+    expect(validateCommandPolicy("rm -rf /")).toMatchObject({ allowed: false, needsHumanApproval: false });
+    expect(validateCommandPolicy("git push --force origin feat")).toMatchObject({ allowed: false, needsHumanApproval: false });
+    expect(validateCommandPolicy("git push origin main")).toMatchObject({ allowed: false, needsHumanApproval: false });
+    expect(validateCommandPolicy("sqlite3 app.db 'DROP TABLE pages'")).toMatchObject({
+      allowed: false,
+      needsHumanApproval: false,
+    });
+    expect(validateCommandPolicy("terraform apply")).toMatchObject({
+      allowed: false,
+      needsHumanApproval: true,
+    });
+    expect(validateCommandPolicy("pnpm test")).toEqual({ allowed: true, needsHumanApproval: false });
+    expect(validateCommandPolicy("git checkout -b agent/codex-1/task-1")).toEqual({ allowed: true, needsHumanApproval: false });
+  });
+
+  it("confines file paths strictly inside the assigned git worktree", () => {
+    expect(isPathInsideWorktree("/tmp/wt/agent-1", "src/index.ts")).toBe(true);
+    expect(isPathInsideWorktree("/tmp/wt/agent-1", "../other-agent/secret.txt")).toBe(false);
+    expect(isPathInsideWorktree("/tmp/wt/agent-1", "/etc/passwd")).toBe(false);
+  });
+
+  it("builds headless CLI invocations for Codex, Claude Code, and Antigravity (agy) and parses usage", () => {
+    const prompt = buildAgentPrompt({
+      kind: "codex",
+      mode: "implement",
+      worktreePath: "/tmp/wt",
+      branch: "agent/codex-1/task-1",
+      mcpUrl: "http://localhost:3000/mcp",
+      agentToken: "nta_secret",
+      contextPack: sampleContextPack,
+    });
+    expect(prompt).toContain("SECURITY BOUNDARY");
+    expect(prompt).toContain("Export page to Markdown");
+
+    const codexSpec = buildCliInvocation(
+      {
+        kind: "codex",
+        mode: "implement",
+        worktreePath: "/tmp/wt",
+        branch: "agent/codex-1/task-1",
+        mcpUrl: "http://localhost:3000/mcp",
+        agentToken: "nta_secret",
+        contextPack: sampleContextPack,
+      },
+      prompt,
+    );
+    expect(codexSpec.binary).toBe("codex");
+    expect(codexSpec.args.slice(0, 3)).toEqual(["exec", "--cd", "/tmp/wt"]);
+
+    const claudeSpec = buildCliInvocation(
+      {
+        kind: "claude-code",
+        mode: "implement",
+        worktreePath: "/tmp/wt",
+        branch: "agent/claude-1/task-1",
+        mcpUrl: "http://localhost:3000/mcp",
+        agentToken: "nta_secret",
+        contextPack: sampleContextPack,
+      },
+      prompt,
+    );
+    expect(claudeSpec.binary).toBe("claude");
+    expect(claudeSpec.args[0]).toBe("-p");
+    expect(claudeSpec.args).toContain("--allowedTools");
+
+    const agySpec = buildCliInvocation(
+      {
+        kind: "antigravity",
+        mode: "review",
+        worktreePath: "/tmp/wt",
+        branch: "agent/agy-1/task-1",
+        mcpUrl: "http://localhost:3000/mcp",
+        agentToken: "nta_secret",
+        contextPack: sampleContextPack,
+      },
+      prompt,
+    );
+    expect(agySpec.binary).toBe("agy");
+    expect(agySpec.args[0]).toBe("-p");
+
+    const parsed = parseCliUsageAndOutput(
+      JSON.stringify({
+        result: 'Reviewed diff carefully.\n{"verdict":"approve","comment":"Clean implementation and passing tests."}',
+        usage: { input_tokens: 1200, output_tokens: 350 },
+        total_cost_usd: 0.04,
+      }),
+    );
+    expect(parsed.tokensUsed).toBe(1550);
+    expect(parsed.costCentsUsed).toBe(4);
+    expect(parsed.reviewVerdict).toBe("approve");
+    expect(parsed.reviewComment).toBe("Clean implementation and passing tests.");
+  });
+
+  it("creates isolated git worktrees and branches per task and inspects changed files cleanly", () => {
+    const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), "nootion-wt-test-"));
+    execFileSync("git", ["init", "-b", "main"], { cwd: repoDir });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repoDir });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: repoDir });
+    fs.writeFileSync(path.join(repoDir, "README.md"), "# Demo\n");
+    execFileSync("git", ["add", "."], { cwd: repoDir });
+    execFileSync("git", ["commit", "-m", "init"], { cwd: repoDir });
+
+    expect(() =>
+      prepareTaskWorktree({
+        repoDir,
+        agentName: "codex-1",
+        taskId: "task-abc",
+        existingBranch: "main",
+      }),
+    ).toThrow(/protected branch/);
+
+    const wt1 = prepareTaskWorktree({ repoDir, agentName: "codex-1", taskId: "task-11111111" });
+    const wt2 = prepareTaskWorktree({ repoDir, agentName: "agy-1", taskId: "task-22222222" });
+    expect(wt1.branch).not.toBe(wt2.branch);
+    expect(wt1.worktreePath).not.toBe(wt2.worktreePath);
+
+    fs.writeFileSync(path.join(wt1.worktreePath, "export.ts"), "export const md = () => '';\n");
+    execFileSync("git", ["add", "export.ts"], { cwd: wt1.worktreePath });
+    execFileSync("git", ["commit", "-m", "add export"], { cwd: wt1.worktreePath });
+
+    const info = inspectWorktreeChanges(wt1.worktreePath, wt1.baseCommit);
+    expect(info.branch).toBe(wt1.branch);
+    expect(info.changedFiles).toEqual(["export.ts"]);
+
+    const summary = formatStructuredResultSummary({
+      whatWasDone: "Added Markdown export helper.",
+      changedFiles: info.changedFiles,
+      testSummary: "4 passed",
+    });
+    expect(summary).toContain("### What was done");
+    expect(summary).toContain("`export.ts`");
+
+    removeTaskWorktree(repoDir, wt1.worktreePath);
+    removeTaskWorktree(repoDir, wt2.worktreePath);
+  });
+
+  it("asks for no folder: the repository chosen, a space's own, else a folder of its own", () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "nootion-home-"));
+    try {
+      const own = path.join(home, "Nootion");
+      expect(chooseProject({ home })("space")).toBe(own);
+      expect(fs.existsSync(path.join(own, ".git"))).toBe(true);
+      const code = path.join(home, "code");
+      fs.mkdirSync(code);
+      expect(() => chooseProject({ home, repo: code })).toThrow();
+      execFileSync("git", ["init"], { cwd: code, stdio: "ignore" });
+      expect(chooseProject({ home, repo: code, space: "s" })("s")).toBe(code);
+      expect(chooseProject({ home })("other")).toBe(own);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("starts at login with paths and a PATH of any characters", () => {
+    const plist = launchAgent("/Users/a & b", "/opt/node", "/bin:/x<y");
+    expect(plist).toContain("<string>/Users/a &amp; b/.nootion/runner.mjs</string>");
+    expect(plist).toContain("/bin:/x&lt;y");
+    expect(systemdUnit("/home/a b", "/opt/node", '/bin:/50%"')).toContain('Environment="PATH=/bin:/50%%\\""');
+    expect(systemdUnit("/root", "/opt/node", "/bin", true)).toContain("WantedBy=multi-user.target");
+  });
+
+  it("starts with cron where there is no systemd, beside what the crontab has", () => {
+    const mine = "MAILTO=me\n0 3 * * * backup\n";
+    const next = withCron(mine, "/home/o'b", "/opt/node", "/bin:/50%");
+    expect(next.startsWith(mine)).toBe(true);
+    expect(next).toContain(`@reboot PATH='/bin:/50\\%' '/opt/node' '/home/o'\\''b/.nootion/runner.mjs' ensure`);
+    expect(next.trim().split("\n")).toHaveLength(4);
+    expect(withCron(next, "/home/o'b", "/opt/node", "/bin:/50%")).toBe(next);
+    expect(withCron(next, "/home/o'b", "", "")).toBe(mine);
+  });
+
+  it("keeps the end of a long log", () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "nootion-home-"));
+    try {
+      const log = path.join(home, ".nootion", "runner.log");
+      fs.mkdirSync(path.dirname(log));
+      fs.writeFileSync(log, `${"x".repeat(2000)}end`);
+      trimLog(home, 5000);
+      expect(fs.statSync(log).size).toBe(2003);
+      trimLog(home, 1000);
+      expect(fs.readFileSync(log, "utf8")).toBe(`${"x".repeat(197)}end`);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("answers messages without a way to change anything", () => {
+    expect(buildAnswerInvocation("codex", "/c", "p").args).toEqual(expect.arrayContaining(["--sandbox", "read-only"]));
+    const claude = buildAnswerInvocation("claude-code", "/c", "p").args.at(-1)!;
+    expect(claude).toContain("Read");
+    expect(claude).not.toMatch(/Bash|Edit|Write|task_create|update/);
+    const prompt = buildAnswerPrompt({
+      kind: "codex",
+      cwd: "/c",
+      name: "w",
+      duty: "Tests",
+      rules: "Be brief.",
+      from: "Carlos",
+      body: "Done?",
+      before: [],
+      doing: "Login",
+    });
+    for (const said of ["SECURITY BOUNDARY", "Tests", "Be brief.", "from Carlos", "Done?", "Login"]) expect(prompt).toContain(said);
+  });
+
+  it("knows a used-up plan from what the command lines print, and when it is there again", () => {
+    const now = new Date("2026-12-27T10:30:00Z");
+    const at = (said: string) => quotaIn(`Some output\n${said}`, now)?.resetsAt?.toISOString() ?? null;
+    expect(at("Claude AI usage limit reached|1798380000")).toBe(new Date(1798380000_000).toISOString());
+    expect(at("You've hit your limit · resets 3pm (America/New_York)")).toBe("2026-12-27T20:00:00.000Z");
+    expect(at("You've hit your session limit · resets 9:30am (UTC)")).toBe("2026-12-28T09:30:00.000Z");
+    expect(at("You've hit your weekly limit · resets Jan 2, 4pm (Asia/Shanghai)")).toBe("2027-01-02T08:00:00.000Z");
+    expect(at("You've hit your usage limit. Upgrade to Pro or try again in 2 days 3 hours 5 minutes.")).toBe("2026-12-29T13:35:00.000Z");
+    expect(at("You've hit your usage limit. Try again at 2:15 PM (UTC).")).toBe("2026-12-27T14:15:00.000Z");
+    expect(at("RESOURCE_EXHAUSTED: You have exhausted your capacity on this model. Your quota will reset after 3h25m10s.")).toBe("2026-12-27T13:55:10.000Z");
+    expect(at('{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","details":[{"retryDelay":"34s"}]}}')).toBe("2026-12-27T10:30:34.000Z");
+    // Used up, without a word on when.
+    expect(quotaIn("Error: insufficient_quota", now)).toMatchObject({ resetsAt: null });
+    // Not the plan.
+    for (const other of ["error TS2304: Cannot find name 'limit'", "429 tests passed, 1 failed", "command not found: codex"])
+      expect(quotaIn(other, now)).toBeNull();
+    // Said long before the end, it is about something else.
+    expect(quotaIn(`usage limit reached\n${"x".repeat(2000)}`, now)).toBeNull();
+  });
+
+  it("tries a used-up plan again when it is said to be there, or less and less often", () => {
+    const now = new Date();
+    const mid = () => 0.5;
+    expect([0, 1, 2, 3, 4, 9].map((n) => nextTry(n, null, now, mid) / 60_000)).toEqual([5, 10, 20, 40, 60, 60]);
+    const wait = nextTry(0, new Date(now.getTime() + 3600_000), now);
+    expect(wait).toBeGreaterThan(3600_000);
+    expect(wait).toBeLessThanOrEqual(3660_000);
+    expect(nextTry(0, new Date(now.getTime() + 7 * 86_400_000), now)).toBe(6 * 3600_000);
+  });
+
+  it("reads the question a command line ends with", () => {
+    expect(parseQuestion('Done so far.\n```json\n{"question":"Use {a} or {b}?","options":["a","b"],"recommended":"a","default_action":"Take a"}\n```')).toEqual(
+      {
+        body: "Use {a} or {b}?",
+        options: ["a", "b"],
+        recommended: "a",
+        defaultAction: "Take a",
+      },
+    );
+    expect(parseQuestion("No question here")).toBeUndefined();
+  });
+});

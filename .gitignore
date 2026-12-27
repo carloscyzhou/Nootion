@@ -1,0 +1,12 @@
+node_modules/
+dist/
+data/
+*.db
+*.db-*
+.env
+*.bundle
+PLAN.md
+
+# Local work folders (bundles, private notes): never published.
+/sync/
+/_prive/

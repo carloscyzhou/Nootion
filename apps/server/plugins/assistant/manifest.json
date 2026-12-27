@@ -1,0 +1,410 @@
+{
+  "id": "assistant",
+  "name": {
+    "en": "AI assistant",
+    "fr": "Assistant IA",
+    "de": "KI-Assistent",
+    "es": "Asistente de IA",
+    "it": "Assistente IA",
+    "zh": "AI 助手"
+  },
+  "version": "1.19.0",
+  "description": {
+    "en": "Summarise, translate, improve or continue a passage, or ask a question about it, from the menu of a selection. With your own key (Anthropic, OpenAI, Mistral) or a model on your network (Ollama). A ✨ button at the bottom right of pages opens a chat about the page. Nothing is sent without a click, and the menu says where the text goes.",
+    "fr": "Résumer, traduire, améliorer ou continuer un passage, ou poser une question à son sujet, depuis le menu d'une sélection. Avec votre propre clé (Anthropic, OpenAI, Mistral) ou un modèle de votre réseau (Ollama). Un bouton ✨ en bas à droite des pages ouvre un chat sur la page. Rien n'est envoyé sans un clic, et le menu dit où part le texte.",
+    "de": "Einen Abschnitt zusammenfassen, übersetzen, verbessern oder fortsetzen oder eine Frage dazu stellen, über das Menü einer Auswahl. Mit Ihrem eigenen Schlüssel (Anthropic, OpenAI, Mistral) oder einem Modell in Ihrem Netzwerk (Ollama). Eine ✨-Schaltfläche unten rechts auf den Seiten öffnet einen Chat zur Seite. Nichts wird ohne Klick gesendet, und das Menü zeigt, wohin der Text geht.",
+    "es": "Resumir, traducir, mejorar o continuar un pasaje, o hacer una pregunta sobre él, desde el menú de una selección. Con su propia clave (Anthropic, OpenAI, Mistral) o un modelo de su red (Ollama). Un botón ✨ abajo a la derecha de las páginas abre un chat sobre la página. No se envía nada sin un clic, y el menú indica adónde va el texto.",
+    "it": "Riassumere, tradurre, migliorare o continuare un passaggio, o fare una domanda su di esso, dal menu di una selezione. Con la propria chiave (Anthropic, OpenAI, Mistral) o un modello della propria rete (Ollama). Un pulsante ✨ in basso a destra delle pagine apre una chat sulla pagina. Nulla viene inviato senza un clic e il menu indica dove va il testo.",
+    "zh": "在选中文字的菜单中总结、翻译、润色或续写一段文字，或就它提问。使用你自己的密钥（Anthropic、OpenAI、Mistral）或你网络中的模型（Ollama）。页面右下角的 ✨ 按钮可打开关于此页面的对话。不点击就不会发送任何内容，菜单会说明文字发往何处。"
+  },
+  "author": "Nootion",
+  "server": "server.js",
+  "client": "client.js",
+  "settings": [
+    {
+      "key": "provider",
+      "label": {
+        "en": "Service",
+        "fr": "Service",
+        "de": "Dienst",
+        "es": "Servicio",
+        "it": "Servizio",
+        "zh": "服务"
+      },
+      "type": "select",
+      "default": "anthropic",
+      "options": [
+        {
+          "value": "anthropic",
+          "label": "Anthropic (Claude)"
+        },
+        {
+          "value": "openai",
+          "label": {
+            "en": "OpenAI, or a compatible server",
+            "fr": "OpenAI, ou un serveur compatible",
+            "de": "OpenAI oder ein kompatibler Server",
+            "es": "OpenAI, o un servidor compatible",
+            "it": "OpenAI, o un server compatibile",
+            "zh": "OpenAI，或兼容的服务器"
+          }
+        },
+        {
+          "value": "mistral",
+          "label": "Mistral AI"
+        },
+        {
+          "value": "ollama",
+          "label": {
+            "en": "Ollama (local model)",
+            "fr": "Ollama (modèle local)",
+            "de": "Ollama (lokales Modell)",
+            "es": "Ollama (modelo local)",
+            "it": "Ollama (modello locale)",
+            "zh": "Ollama（本地模型）"
+          }
+        }
+      ]
+    },
+    {
+      "key": "address",
+      "label": {
+        "en": "Address of the model",
+        "fr": "Adresse du modèle",
+        "de": "Adresse des Modells",
+        "es": "Dirección del modelo",
+        "it": "Indirizzo del modello",
+        "zh": "模型地址"
+      },
+      "type": "text",
+      "help": {
+        "en": "Ollama: its address (http://localhost:11434 when empty, or http://nas.local:11434…). OpenAI: the address of a compatible server (LM Studio, vLLM… e.g. http://192.168.1.20:1234/v1), or empty for OpenAI itself. Only this address may be on your local network.",
+        "fr": "Ollama : son adresse (http://localhost:11434 si vide, ou http://nas.local:11434…). OpenAI : l'adresse d'un serveur compatible (LM Studio, vLLM… par ex. http://192.168.1.20:1234/v1), ou vide pour OpenAI lui-même. Seule cette adresse peut être sur votre réseau local.",
+        "de": "Ollama: seine Adresse (http://localhost:11434 wenn leer, oder http://nas.local:11434…). OpenAI: die Adresse eines kompatiblen Servers (LM Studio, vLLM… z. B. http://192.168.1.20:1234/v1), oder leer für OpenAI selbst. Nur diese Adresse darf in Ihrem lokalen Netzwerk liegen.",
+        "es": "Ollama: su dirección (http://localhost:11434 si está vacío, o http://nas.local:11434…). OpenAI: la dirección de un servidor compatible (LM Studio, vLLM… p. ej. http://192.168.1.20:1234/v1), o vacío para el propio OpenAI. Solo esta dirección puede estar en su red local.",
+        "it": "Ollama: il suo indirizzo (http://localhost:11434 se vuoto, o http://nas.local:11434…). OpenAI: l'indirizzo di un server compatibile (LM Studio, vLLM… es. http://192.168.1.20:1234/v1), o vuoto per OpenAI stesso. Solo questo indirizzo può trovarsi nella rete locale.",
+        "zh": "Ollama：它的地址（留空为 http://localhost:11434，或 http://nas.local:11434…）。OpenAI：兼容服务器的地址（LM Studio、vLLM… 例如 http://192.168.1.20:1234/v1），留空则使用 OpenAI 本身。只有这个地址可以位于你的局域网中。"
+      }
+    },
+    {
+      "key": "apiKey",
+      "label": {
+        "en": "API key",
+        "fr": "Clé d'API",
+        "de": "API-Schlüssel",
+        "es": "Clave de API",
+        "it": "Chiave API",
+        "zh": "API 密钥"
+      },
+      "type": "password",
+      "help": {
+        "en": "Kept encrypted on the server and never shown again. Not needed for Ollama.",
+        "fr": "Gardée chiffrée sur le serveur et jamais réaffichée. Inutile pour Ollama.",
+        "de": "Verschlüsselt auf dem Server gespeichert und nie wieder angezeigt. Für Ollama nicht nötig.",
+        "es": "Se guarda cifrada en el servidor y no se vuelve a mostrar. No hace falta para Ollama.",
+        "it": "Conservata cifrata sul server e mai più mostrata. Non serve per Ollama.",
+        "zh": "加密保存在服务器上，不会再次显示。Ollama 不需要。"
+      }
+    },
+    {
+      "key": "model",
+      "label": {
+        "en": "Model",
+        "fr": "Modèle",
+        "de": "Modell",
+        "es": "Modelo",
+        "it": "Modello",
+        "zh": "模型"
+      },
+      "type": "text",
+      "help": {
+        "en": "Leave empty for the default: claude-opus-5-5 (Anthropic), gpt-5-mini (OpenAI), mistral-small-latest (Mistral), llama3.2 (Ollama). The models of the service are listed below once the key (and address) are typed; people may choose another of them when they use the assistant.",
+        "fr": "Laisser vide pour le modèle par défaut : claude-opus-5-5 (Anthropic), gpt-5-mini (OpenAI), mistral-small-latest (Mistral), llama3.2 (Ollama). Les modèles du service sont listés dessous une fois la clé (et l'adresse) tapées ; chacun peut en choisir un autre en utilisant l'assistant.",
+        "de": "Leer lassen für das Standardmodell: claude-opus-5-5 (Anthropic), gpt-5-mini (OpenAI), mistral-small-latest (Mistral), llama3.2 (Ollama). Die Modelle des Dienstes werden darunter aufgelistet, sobald Schlüssel (und Adresse) eingegeben sind; bei der Nutzung kann ein anderes davon gewählt werden.",
+        "es": "Déjelo vacío para el modelo predeterminado: claude-opus-5-5 (Anthropic), gpt-5-mini (OpenAI), mistral-small-latest (Mistral), llama3.2 (Ollama). Los modelos del servicio se listan debajo una vez escrita la clave (y la dirección); cada persona puede elegir otro al usar el asistente.",
+        "it": "Lasciare vuoto per il modello predefinito: claude-opus-5-5 (Anthropic), gpt-5-mini (OpenAI), mistral-small-latest (Mistral), llama3.2 (Ollama). I modelli del servizio sono elencati sotto una volta inserita la chiave (e l'indirizzo); ognuno può sceglierne un altro usando l'assistente.",
+        "zh": "留空使用默认模型：claude-opus-5-5（Anthropic）、gpt-5-mini（OpenAI）、mistral-small-latest（Mistral）、llama3.2（Ollama）。填入密钥（和地址）后，下方会列出该服务的模型；大家使用助手时可以选择其他模型。"
+      },
+      "suggest": "/models"
+    },
+    {
+      "key": "backupProvider",
+      "label": {
+        "en": "Backup service",
+        "fr": "Service de secours",
+        "de": "Ersatzdienst",
+        "es": "Servicio de respaldo",
+        "it": "Servizio di riserva",
+        "zh": "备用服务"
+      },
+      "type": "select",
+      "default": "none",
+      "options": [
+        {
+          "value": "none",
+          "label": {
+            "en": "None",
+            "fr": "Aucun",
+            "de": "Keiner",
+            "es": "Ninguno",
+            "it": "Nessuno",
+            "zh": "无"
+          }
+        },
+        {
+          "value": "anthropic",
+          "label": "Anthropic (Claude)"
+        },
+        {
+          "value": "openai",
+          "label": {
+            "en": "OpenAI, or a compatible server",
+            "fr": "OpenAI, ou un serveur compatible",
+            "de": "OpenAI oder ein kompatibler Server",
+            "es": "OpenAI, o un servidor compatible",
+            "it": "OpenAI, o un server compatibile",
+            "zh": "OpenAI，或兼容的服务器"
+          }
+        },
+        {
+          "value": "mistral",
+          "label": "Mistral AI"
+        },
+        {
+          "value": "ollama",
+          "label": {
+            "en": "Ollama (local model)",
+            "fr": "Ollama (modèle local)",
+            "de": "Ollama (lokales Modell)",
+            "es": "Ollama (modelo local)",
+            "it": "Ollama (modello locale)",
+            "zh": "Ollama（本地模型）"
+          }
+        }
+      ],
+      "help": {
+        "en": "Used when the service above can't be reached or fails (server error, too many requests). The service above is tried again after 2 minutes, and used again as soon as it answers.",
+        "fr": "Utilisé quand le service ci-dessus est injoignable ou en panne (erreur du serveur, trop de demandes). Le service ci-dessus est réessayé au bout de 2 minutes, et repris dès qu'il répond.",
+        "de": "Wird verwendet, wenn der Dienst oben nicht erreichbar ist oder ausfällt (Serverfehler, zu viele Anfragen). Der Dienst oben wird nach 2 Minuten erneut versucht und wieder genutzt, sobald er antwortet.",
+        "es": "Se usa cuando el servicio de arriba no responde o falla (error del servidor, demasiadas solicitudes). El servicio de arriba se vuelve a probar a los 2 minutos y se retoma en cuanto responde.",
+        "it": "Usato quando il servizio sopra non è raggiungibile o non funziona (errore del server, troppe richieste). Il servizio sopra viene riprovato dopo 2 minuti e ripreso appena risponde.",
+        "zh": "上面的服务无法连接或出错（服务器错误、请求过多）时使用。2 分钟后会重试上面的服务，一旦它响应就重新使用。"
+      }
+    },
+    {
+      "key": "backupAddress",
+      "label": {
+        "en": "Backup service: address",
+        "fr": "Service de secours : adresse",
+        "de": "Ersatzdienst: Adresse",
+        "es": "Servicio de respaldo: dirección",
+        "it": "Servizio di riserva: indirizzo",
+        "zh": "备用服务：地址"
+      },
+      "type": "text",
+      "help": {
+        "en": "As for the address above (Ollama, or a server compatible with OpenAI).",
+        "fr": "Comme pour l'adresse ci-dessus (Ollama, ou un serveur compatible avec OpenAI).",
+        "de": "Wie bei der Adresse oben (Ollama oder ein OpenAI-kompatibler Server).",
+        "es": "Como la dirección de arriba (Ollama, o un servidor compatible con OpenAI).",
+        "it": "Come per l'indirizzo sopra (Ollama, o un server compatibile con OpenAI).",
+        "zh": "与上面的地址相同（Ollama，或兼容 OpenAI 的服务器）。"
+      }
+    },
+    {
+      "key": "backupApiKey",
+      "label": {
+        "en": "Backup service: API key",
+        "fr": "Service de secours : clé d'API",
+        "de": "Ersatzdienst: API-Schlüssel",
+        "es": "Servicio de respaldo: clave de API",
+        "it": "Servizio di riserva: chiave API",
+        "zh": "备用服务：API 密钥"
+      },
+      "type": "password"
+    },
+    {
+      "key": "backupModel",
+      "label": {
+        "en": "Backup service: model",
+        "fr": "Service de secours : modèle",
+        "de": "Ersatzdienst: Modell",
+        "es": "Servicio de respaldo: modelo",
+        "it": "Servizio di riserva: modello",
+        "zh": "备用服务：模型"
+      },
+      "type": "text",
+      "help": {
+        "en": "Empty: the service's default model. Its models are listed below once the backup service, its address and key are filled in.",
+        "fr": "Vide : le modèle par défaut du service. Ses modèles sont listés dessous une fois le service de secours, son adresse et sa clé remplis.",
+        "de": "Leer: das Standardmodell des Dienstes. Seine Modelle werden darunter aufgelistet, sobald Ersatzdienst, Adresse und Schlüssel ausgefüllt sind.",
+        "es": "Vacío: el modelo predeterminado del servicio. Sus modelos se listan debajo una vez rellenados el servicio de respaldo, su dirección y su clave.",
+        "it": "Vuoto: il modello predefinito del servizio. I suoi modelli sono elencati sotto una volta compilati il servizio di riserva, il suo indirizzo e la chiave.",
+        "zh": "留空：使用该服务的默认模型。填好备用服务、地址和密钥后，下方会列出它的模型。"
+      },
+      "suggest": "/backup-models"
+    },
+    {
+      "key": "speech",
+      "label": {
+        "en": "Voice notes (speech to text)",
+        "fr": "Notes vocales (parole en texte)",
+        "de": "Sprachnotizen (Sprache zu Text)",
+        "es": "Notas de voz (voz a texto)",
+        "it": "Note vocali (voce in testo)",
+        "zh": "语音笔记（语音转文字）"
+      },
+      "type": "select",
+      "default": "service",
+      "options": [
+        {
+          "value": "service",
+          "label": {
+            "en": "With the service above (OpenAI or Mistral)",
+            "fr": "Avec le service ci-dessus (OpenAI ou Mistral)",
+            "de": "Mit dem Dienst oben (OpenAI oder Mistral)",
+            "es": "Con el servicio de arriba (OpenAI o Mistral)",
+            "it": "Con il servizio sopra (OpenAI o Mistral)",
+            "zh": "使用上面的服务（OpenAI 或 Mistral）"
+          }
+        },
+        {
+          "value": "openai",
+          "label": {
+            "en": "OpenAI, or a compatible server",
+            "fr": "OpenAI, ou un serveur compatible",
+            "de": "OpenAI oder ein kompatibler Server",
+            "es": "OpenAI, o un servidor compatible",
+            "it": "OpenAI, o un server compatibile",
+            "zh": "OpenAI，或兼容的服务器"
+          }
+        },
+        {
+          "value": "mistral",
+          "label": "Mistral AI"
+        },
+        {
+          "value": "off",
+          "label": {
+            "en": "Off",
+            "fr": "Désactivées",
+            "de": "Aus",
+            "es": "Desactivadas",
+            "it": "Disattivate",
+            "zh": "关闭"
+          }
+        }
+      ],
+      "help": {
+        "en": "A 🎤 button in the chat records a few minutes of speech: its text goes in the chat box, to ask the AI or to save in your Inbox. The recording is sent to the service and not kept.",
+        "fr": "Un bouton 🎤 dans le chat enregistre quelques minutes de parole : son texte va dans la zone du chat, pour interroger l'IA ou l'enregistrer dans votre Boîte de réception. L'enregistrement est envoyé au service et n'est pas conservé.",
+        "de": "Eine 🎤-Schaltfläche im Chat nimmt einige Minuten Sprache auf: ihr Text kommt in das Chatfeld, um die KI zu fragen oder ihn im Eingang zu speichern. Die Aufnahme wird an den Dienst gesendet und nicht aufbewahrt.",
+        "es": "Un botón 🎤 en el chat graba unos minutos de voz: su texto va al cuadro del chat, para preguntar a la IA o guardarlo en tu Bandeja de entrada. La grabación se envía al servicio y no se conserva.",
+        "it": "Un pulsante 🎤 nella chat registra qualche minuto di voce: il testo va nella casella della chat, per chiedere all'IA o salvarlo nella Posta in arrivo. La registrazione viene inviata al servizio e non conservata.",
+        "zh": "对话中的 🎤 按钮可录制几分钟语音：转成的文字放进对话框，可以问 AI，也可以存进收件箱。录音会发送给该服务，不会保存。"
+      }
+    },
+    {
+      "key": "speechAddress",
+      "label": {
+        "en": "Voice notes: address",
+        "fr": "Notes vocales : adresse",
+        "de": "Sprachnotizen: Adresse",
+        "es": "Notas de voz: dirección",
+        "it": "Note vocali: indirizzo",
+        "zh": "语音笔记：地址"
+      },
+      "type": "text",
+      "help": {
+        "en": "For OpenAI: empty, or a compatible server (a Whisper server on your network, e.g. http://192.168.1.20:8000/v1).",
+        "fr": "Pour OpenAI : vide, ou un serveur compatible (un serveur Whisper de votre réseau, par ex. http://192.168.1.20:8000/v1).",
+        "de": "Für OpenAI: leer oder ein kompatibler Server (ein Whisper-Server in Ihrem Netzwerk, z. B. http://192.168.1.20:8000/v1).",
+        "es": "Para OpenAI: vacío, o un servidor compatible (un servidor Whisper de tu red, p. ej. http://192.168.1.20:8000/v1).",
+        "it": "Per OpenAI: vuoto, o un server compatibile (un server Whisper della tua rete, ad es. http://192.168.1.20:8000/v1).",
+        "zh": "OpenAI：留空，或兼容的服务器（你网络中的 Whisper 服务器，例如 http://192.168.1.20:8000/v1）。"
+      }
+    },
+    {
+      "key": "speechApiKey",
+      "label": {
+        "en": "Voice notes: API key",
+        "fr": "Notes vocales : clé d'API",
+        "de": "Sprachnotizen: API-Schlüssel",
+        "es": "Notas de voz: clave de API",
+        "it": "Note vocali: chiave API",
+        "zh": "语音笔记：API 密钥"
+      },
+      "type": "password",
+      "help": {
+        "en": "Empty: the key of the service above, when it is the same service.",
+        "fr": "Vide : la clé du service ci-dessus, s'il s'agit du même service.",
+        "de": "Leer: der Schlüssel des Dienstes oben, wenn es derselbe Dienst ist.",
+        "es": "Vacío: la clave del servicio de arriba, si es el mismo servicio.",
+        "it": "Vuoto: la chiave del servizio sopra, se è lo stesso servizio.",
+        "zh": "留空：如果是同一个服务，则使用上面服务的密钥。"
+      }
+    },
+    {
+      "key": "speechModel",
+      "label": {
+        "en": "Voice notes: model",
+        "fr": "Notes vocales : modèle",
+        "de": "Sprachnotizen: Modell",
+        "es": "Notas de voz: modelo",
+        "it": "Note vocali: modello",
+        "zh": "语音笔记：模型"
+      },
+      "type": "text",
+      "help": {
+        "en": "Empty for the default: gpt-4o-mini-transcribe (OpenAI), voxtral-mini-latest (Mistral).",
+        "fr": "Vide pour celui par défaut : gpt-4o-mini-transcribe (OpenAI), voxtral-mini-latest (Mistral).",
+        "de": "Leer für den Standard: gpt-4o-mini-transcribe (OpenAI), voxtral-mini-latest (Mistral).",
+        "es": "Vacío para el predeterminado: gpt-4o-mini-transcribe (OpenAI), voxtral-mini-latest (Mistral).",
+        "it": "Vuoto per quello predefinito: gpt-4o-mini-transcribe (OpenAI), voxtral-mini-latest (Mistral).",
+        "zh": "留空使用默认模型：gpt-4o-mini-transcribe（OpenAI）、voxtral-mini-latest（Mistral）。"
+      }
+    },
+    {
+      "key": "dailyLimit",
+      "label": {
+        "en": "Requests per person per day",
+        "fr": "Demandes par personne et par jour",
+        "de": "Anfragen pro Person und Tag",
+        "es": "Solicitudes por persona y día",
+        "it": "Richieste per persona al giorno",
+        "zh": "每人每天请求次数"
+      },
+      "type": "number",
+      "default": 0,
+      "help": {
+        "en": "0: no limit. The count starts again at midnight (time of the server).",
+        "fr": "0 : pas de limite. Le compte repart à zéro à minuit (heure du serveur).",
+        "de": "0: keine Grenze. Die Zählung beginnt um Mitternacht neu (Zeit des Servers).",
+        "es": "0: sin límite. La cuenta vuelve a cero a medianoche (hora del servidor).",
+        "it": "0: nessun limite. Il conteggio riparte a mezzanotte (ora del server).",
+        "zh": "0：不限。计数在午夜（服务器时间）重置。"
+      }
+    },
+    {
+      "key": "allowGuests",
+      "label": {
+        "en": "Guests may use it too",
+        "fr": "Les invités peuvent aussi l'utiliser",
+        "de": "Auch Gäste dürfen ihn nutzen",
+        "es": "Los invitados también pueden usarlo",
+        "it": "Anche gli ospiti possono usarlo",
+        "zh": "访客也可以使用"
+      },
+      "type": "boolean",
+      "default": false,
+      "help": {
+        "en": "Off: only members of this Nootion, not people invited from outside on a page.",
+        "fr": "Désactivé : seulement les membres de ce Nootion, pas les personnes invitées de l'extérieur sur une page.",
+        "de": "Aus: nur Mitglieder dieses Nootion, nicht von außen auf eine Seite eingeladene Personen.",
+        "es": "Desactivado: solo los miembros de este Nootion, no las personas invitadas desde fuera a una página.",
+        "it": "Disattivato: solo i membri di questo Nootion, non le persone invitate dall'esterno su una pagina.",
+        "zh": "关闭时：只有此 Nootion 的成员可以使用，被邀请查看单个页面的外部人员不行。"
+      }
+    }
+  ]
+}

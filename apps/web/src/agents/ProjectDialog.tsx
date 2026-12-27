@@ -1,0 +1,190 @@
+import { useRef, useState } from "react";
+import { Folder, GitBranch } from "lucide-react";
+import { AGENT_MAX_BODY_CHARS, repositoryKey, t, type AgentProject } from "@nootion/shared";
+import { Button, ErrorText, Modal } from "../components/ui";
+import { ask } from "../lib/confirm";
+import { AgentSpaceProvider, useAgentAction, useAgentBoard, useAgentSpace } from "./data";
+import { PageTree } from "./PageTree";
+import { areaClass, Picker } from "./parts";
+import { Pane, PaneFoot, Section } from "./Split";
+
+/** A project made, or changed: what all its tasks will have without being told again. */
+export function ProjectDialog({
+  project,
+  onClose,
+  onSaved,
+  onDeleted,
+}: {
+  project?: AgentProject;
+  onClose: () => void;
+  onSaved: (project: AgentProject) => void;
+  onDeleted?: () => void;
+}) {
+  const spaces = useAgentBoard().filter((s) => (project ? s.spaceId === project.spaceId : s.canEdit));
+  const [spaceId, setSpaceId] = useState(() => (spaces.find((s) => s.agents.length) ?? spaces[0])?.spaceId);
+  const [name, setName] = useState(project?.name ?? "");
+  const space = spaces.find((s) => s.spaceId === spaceId) ?? spaces[0];
+  const close = useRef<(() => void) | null>(null);
+  if (!space) return null;
+  return (
+    <Modal title={project ? project.name : t("agents.project.new")} onClose={onClose} flush="form" closeRef={close}>
+      <AgentSpaceProvider value={space}>
+        <ProjectForm
+          key={space.spaceId}
+          project={project}
+          name={name}
+          setName={setName}
+          onClose={onClose}
+          onSaved={(saved) => {
+            onSaved(saved);
+            close.current?.();
+          }}
+          onDeleted={() => {
+            onDeleted?.();
+            close.current?.();
+          }}
+        >
+          {spaces.length > 1 && (
+            <Picker
+              pill
+              className="max-w-full"
+              label={t("agents.space")}
+              options={spaces.map((s) => ({ value: s.spaceId, label: s.name }))}
+              value={space.spaceId}
+              onChange={([id]) => setSpaceId(id!)}
+            />
+          )}
+        </ProjectForm>
+      </AgentSpaceProvider>
+    </Modal>
+  );
+}
+
+function ProjectForm({
+  project,
+  name,
+  setName,
+  onClose,
+  onSaved,
+  onDeleted,
+  children,
+}: {
+  project?: AgentProject;
+  name: string;
+  setName: (name: string) => void;
+  onClose: () => void;
+  onSaved: (project: AgentProject) => void;
+  onDeleted: () => void;
+  children: React.ReactNode;
+}) {
+  const { spaceId, canEdit } = useAgentSpace();
+  const save = useAgentAction<{ project: AgentProject }>(spaceId);
+  const remove = useAgentAction(spaceId);
+  const [draft, setDraft] = useState({
+    pageIds: project?.pageIds ?? [],
+    rules: project?.rules ?? "",
+    repository: project?.repository ?? "",
+  });
+  const [badRepository, setBadRepository] = useState(false);
+  const set = (part: Partial<typeof draft>) => setDraft((d) => ({ ...d, ...part }));
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        const known = !draft.repository.trim() || repositoryKey(draft.repository) !== null;
+        setBadRepository(!known);
+        if (!known) return;
+        save.mutate(
+          {
+            path: project ? `/projects/${project.id}` : "/projects",
+            method: project ? "PATCH" : "POST",
+            body: { ...draft, name, ...(project ? { assigneeAgentIds: [], reviewerAgentId: null } : {}) },
+          },
+          { onSuccess: ({ project: saved }) => onSaved(saved) },
+        );
+      }}
+      className="flex min-h-0 flex-1 flex-col"
+      data-project-form
+    >
+      <Pane onClose={onClose}>
+        <div className="flex min-h-0 flex-1 flex-col gap-5 px-5 pt-5 pb-5 max-md:overflow-y-auto md:px-7 md:pt-6">
+          <fieldset disabled={!canEdit} className="flex min-w-0 shrink-0 items-center gap-3 pr-9">
+            <Folder size={24} className="shrink-0 text-blue-600 dark:text-blue-400" fill="currentColor" fillOpacity={0.15} />
+            <input
+              data-focus-first
+              value={name}
+              maxLength={120}
+              onChange={(e) => setName(e.target.value)}
+              placeholder={t("agents.connect.name")}
+              aria-label={t("agents.connect.name")}
+              className="w-full min-w-0 flex-1 bg-transparent text-xl font-semibold outline-none placeholder:text-neutral-300 dark:placeholder:text-neutral-600"
+              data-project-name
+            />
+          </fieldset>
+          <fieldset disabled={!canEdit} className="grid min-h-0 min-w-0 flex-1 gap-5 md:grid-cols-2 md:gap-7">
+            <PageTree className="max-md:h-64" value={draft.pageIds} onChange={(pageIds) => set({ pageIds })} />
+            <div className="flex min-h-0 min-w-0 flex-col gap-5">
+              <Section title={t("agents.project.repository")}>
+                <label className="flex min-w-0 items-center gap-2.5 rounded-md border border-neutral-200 px-3 focus-within:border-neutral-400 dark:border-neutral-700">
+                  <GitBranch size={15} className="shrink-0 text-neutral-400" />
+                  <input
+                    value={draft.repository}
+                    maxLength={500}
+                    onChange={(e) => {
+                      setBadRepository(false);
+                      set({ repository: e.target.value });
+                    }}
+                    placeholder="owner/name"
+                    aria-label={t("agents.project.repository")}
+                    aria-invalid={badRepository || undefined}
+                    className="w-full min-w-0 bg-transparent py-1.5 text-sm outline-none placeholder:text-neutral-400"
+                    data-project-repository
+                  />
+                </label>
+                {badRepository && (
+                  <p role="alert" className="mt-1.5 text-sm text-red-600 dark:text-red-400">
+                    {t("agents.project.badRepository")}
+                  </p>
+                )}
+              </Section>
+              <label className="flex min-h-0 flex-1 flex-col">
+                <span className="mb-2 text-xs font-medium text-neutral-500">{t("agents.project.rules")}</span>
+                <textarea
+                  value={draft.rules}
+                  maxLength={AGENT_MAX_BODY_CHARS}
+                  onChange={(e) => set({ rules: e.target.value })}
+                  placeholder={t("agents.rules.placeholder")}
+                  className={`${areaClass} min-h-40 flex-1`}
+                  data-project-rules
+                />
+              </label>
+            </div>
+          </fieldset>
+          <ErrorText error={save.error ?? remove.error} />
+        </div>
+        <PaneFoot>
+          {children}
+          <span className="flex-1" />
+          {project && canEdit && (
+            <Button
+              type="button"
+              variant="danger"
+              onClick={async () => {
+                if (await ask(t("agents.project.confirmDelete", { name: project.name })))
+                  remove.mutate({ path: `/projects/${project.id}`, method: "DELETE" }, { onSuccess: onDeleted });
+              }}
+              data-project-delete
+            >
+              {t("common.delete")}
+            </Button>
+          )}
+          {canEdit && (
+            <Button type="submit" disabled={!name.trim() || save.isPending}>
+              {project ? t("common.save") : t("common.create")}
+            </Button>
+          )}
+        </PaneFoot>
+      </Pane>
+    </form>
+  );
+}
