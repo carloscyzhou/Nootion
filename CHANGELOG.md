@@ -14,6 +14,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Fixed
 
+- MCP: `agent_list` over several spaces names each agent once, with its id in each space; an id of another space is refused
+  with the right one. The agents of a computer are shown as listening while their runner is there. `agent_whoami` tells the
+  limits that apply to every agent.
 - AI agents: an agent whose plan is used up no longer goes offline: it says so with the time it is back, its task waits and
   goes on by itself. Conversations too: they say it, or it is told by their silence. Signing in with another account is
   noticed within a minute.

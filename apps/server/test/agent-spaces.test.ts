@@ -10,7 +10,7 @@ import type { FastifyInstance } from "fastify";
 import { Client as McpClient } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { AgentRunner, connectComputer, repositoryFinder, savedConnections } from "@nootion/agent-runner";
-import { repositoryKey, type AgentInfo, type AgentMessageInfo, type AgentProject, type AgentTaskInfo, type NewAgentPairing } from "@nootion/shared";
+import { AGENT_LIMITS, repositoryKey, type AgentInfo, type AgentMessageInfo, type AgentProject, type AgentTaskInfo, type NewAgentPairing } from "@nootion/shared";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 
 let app: FastifyInstance;
@@ -96,6 +96,46 @@ describe("one agent in several spaces", () => {
         .spaces.map((s: { agent: AgentInfo }) => s.agent.duty)
         .sort(),
     ).toEqual(["", "Tests"]);
+  });
+
+  it("is listed once over its spaces, with the id to give it work by in each, and whether it takes any", async () => {
+    const [codex] = await connect({ spaceIds: [personal, team] });
+    const beat = (payload: object) => app.inject({ method: "POST", url: "/api/agents/heartbeat", headers: { authorization: `Bearer ${codex!.token}` }, payload });
+    await beat({ status: "idle" });
+    const { token } = (await admin.post("/api/tokens", { name: "App", workspaceIds: [personal, team, third], readOnly: false, expiresInDays: null })).json();
+    const { call } = await mcp(token);
+    const list = async (args = {}) => (await call("agent_list", args)).json().agents;
+    const [a, b] = [(await roster(personal))[0]!, (await roster(team))[0]!];
+
+    const all = await list();
+    expect(all).toMatchObject([{ identityId: a.identityId, ownerName: "Boris", status: "online" }]);
+    expect(all[0].id).toBeUndefined();
+    expect(all[0].spaces).toHaveLength(2);
+    expect(all[0].spaces).toEqual(
+      expect.arrayContaining([expect.objectContaining({ spaceId: personal, id: a.id, listening: true }), expect.objectContaining({ spaceId: team, id: b.id, listening: true })]),
+    );
+    expect(await list({ space_id: team })).toMatchObject([{ id: b.id, spaceId: team, listening: true }]);
+
+    // Work is given by the id of the task's space; another one of its ids tells which.
+    const give = (id: string) => call("task_create", { space_id: team, title: "T", acceptance_criteria: "- ok", assignee_agent_ids: [id] });
+    for (const wrong of [a.id, a.identityId]) expect((await give(wrong)).text).toContain(`that agent's id is "${b.id}"`);
+    const task = (await give(b.id)).json().task as AgentTaskInfo;
+    expect(task.assigneeAgentIds).toEqual([b.id]);
+
+    // Busy in one space, it is busy; it still takes what it is given, until it is stopped or gone.
+    await beat({ status: "busy", currentTaskId: task.id });
+    expect((await list())[0].status).toBe("busy");
+    expect(await list({ space_id: team })).toMatchObject([{ status: "busy", listening: true }]);
+    await beat({ status: "idle", currentTaskId: null, quota: { state: "exhausted", reason: "used up", resetsAt: null } });
+    expect(await list({ space_id: team })).toMatchObject([{ status: "quota_exhausted", listening: false }]);
+    await beat({ status: "idle", quota: null });
+    await admin.patch(`/api/spaces/${team}/agents/${b.id}`, { paused: true });
+    expect(await list({ space_id: team })).toMatchObject([{ listening: false }]);
+    await admin.patch(`/api/spaces/${team}/agents/${b.id}`, { paused: false });
+    app.agentCollab.sweepTimeouts(new Date(Date.now() + 10 * 60_000));
+    expect(await list({ space_id: team })).toMatchObject([{ status: "offline", listening: false }]);
+
+    expect((await call("agent_whoami", { space_id: team })).json().limits).toEqual(AGENT_LIMITS);
   });
 
   it("follows its owner into new spaces when asked to, but not into those left out", async () => {

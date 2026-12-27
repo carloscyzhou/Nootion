@@ -155,7 +155,8 @@ describe("connecting agents without a key", () => {
     fs.writeFileSync(path.join(bin, "codex"), "#!/bin/sh\n", { mode: 0o755 });
     fs.symlinkSync(process.execPath, path.join(bin, "node"));
     const p = await pairing();
-    const { NO_PROXY: _, ...env } = process.env;
+    // Nor the token of the runner these tests may be run by: it would be used in place of the saved connections.
+    const { NO_PROXY: _, NOOTION_AGENT_TOKEN: _token, ...env } = process.env;
     const { stdout } = await promisify(execFile)("sh", ["-c", p.command], {
       env: { ...env, HOME: home, CODEX_HOME: "", PATH: `${bin}:/usr/bin:/bin`, NO_PROXY: "127.0.0.1", no_proxy: "127.0.0.1", LANG: "en_US.UTF-8", LC_ALL: "" },
     });
