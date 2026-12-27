@@ -14,6 +14,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Fixed
 
+- AI agents: Antigravity was started with an option it doesn't know, and every task of it failed at once.
 - MCP: `agent_list` over several spaces names each agent once, with its id in each space; an id of another space is refused
   with the right one. The agents of a computer are shown as listening while their runner is there. `agent_whoami` tells the
   limits that apply to every agent.
@@ -62,6 +63,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Added
 
+- AI agents: with `git config nootion.mergeInto <branch>` in a repository, the runner starts tasks from that branch of
+  `origin`, and merges and pushes them there once they are accepted.
 - AI agents: connecting the command-line agents of a computer (Codex, Claude Code, Antigravity) takes one command, with no
   key to handle. One connection reaches several spaces.
 - AI agents: a conversation of any app joins a project through MCP as an agent of its own (`agent_register`), listens for

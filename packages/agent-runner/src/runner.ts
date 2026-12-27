@@ -19,7 +19,7 @@ import { nextTry, QuotaError } from "./quota.js";
 import { defaultCliAnswerer, defaultCliExecutor, defaultCliProbe, type AgentAnswerer, type AgentExecutor } from "./adapters.js";
 import { say } from "./say.js";
 import { formatStructuredResultSummary } from "./security.js";
-import { inspectWorktreeChanges, prepareTaskWorktree } from "./worktree.js";
+import { inspectWorktreeChanges, markSubmitted, mergeSubmitted, mergeTarget, prepareTaskWorktree } from "./worktree.js";
 
 export interface AgentRunnerConfig {
   /** Base URL of Nootion (e.g. "https://nootion.wulianxx.com" or "http://127.0.0.1:3000"). */
@@ -74,6 +74,9 @@ const ALIVE_EVERY_MS = 30 * 60_000;
 /** Accounts are told apart by files that may also change by themselves: not looked at as another one more often than this. */
 const SWITCH_EVERY_MS = 5 * 60_000;
 
+/** How long an accepted task that couldn't be merged waits before it is tried again. */
+const MERGE_AGAIN_MS = 10 * 60_000;
+
 const short = (text: string) => text.replace(/\s+/g, " ").slice(0, 120);
 
 class HttpStatusError extends Error {
@@ -122,6 +125,8 @@ export class AgentRunner {
   private readonly seenSeqs = new Set<number>();
   private readonly reviewedTaskVersions = new Set<string>();
   private readonly processedTaskVersions = new Set<string>();
+  /** When the merge of an accepted task failed. */
+  private readonly mergeFailed = new Map<string, number>();
   private running = false;
   private working = false;
   private wakePending = false;
@@ -647,6 +652,7 @@ export class AgentRunner {
       "GET",
       `/spaces/${encodeURIComponent(spaceId)}/agents/tasks`,
     );
+    for (const t of all) if (t.status === "done" && t.lastSubmittedByAgentId === me.id) await this.mergeAccepted(t);
     const taskById = new Map(all.map((t) => [t.id, t]));
     // Not in another project's code: a task whose repository isn't on this computer is for another one.
     const tasks = all.filter((t) => t.status !== "done" && t.status !== "cancelled" && this.repoFor(t) !== null);
@@ -712,6 +718,41 @@ export class AgentRunner {
       if (claimed) return true;
     }
     return false;
+  }
+
+  /** Accepted work goes into the branch its repository names on this computer (`nootion.mergeInto`), if any. */
+  private async mergeAccepted(task: AgentTaskInfo): Promise<void> {
+    if (Date.now() - (this.mergeFailed.get(task.id) ?? 0) < MERGE_AGAIN_MS) return;
+    const repoDir = this.repoFor(task);
+    const target = repoDir && mergeTarget(repoDir);
+    if (!target) return;
+    let body: string;
+    let key: string;
+    try {
+      const commit = mergeSubmitted(repoDir, task.id, target);
+      if (!commit) return;
+      this.mergeFailed.delete(task.id);
+      const left = task.worktree && fs.existsSync(task.worktree) ? inspectWorktreeChanges(task.worktree).changedFiles : [];
+      body = say(`已合入 ${target}：${commit}`, `Merged into ${target}: ${commit}`);
+      if (left.length) body += `\n\n${say("未提交，没有合入：", "Not committed, so left out:")}\n${left.slice(0, 50).map((f) => `- ${f}`).join("\n")}`;
+      key = "merged";
+      this.log("info", `Merged "${task.title}" into ${target}: ${commit}`);
+    } catch (err) {
+      this.mergeFailed.set(task.id, Date.now());
+      // What git printed may name addresses with a password: it stays in the log of this computer.
+      this.log("warn", `Couldn't merge "${task.title}" into ${target}: ${(err as Error).message}`);
+      body = say(
+        `没能合入 ${target}（可能有冲突或没有推送权限），每 10 分钟重试；详情见 ~/.nootion/runner.log。`,
+        `Couldn't merge into ${target} (a conflict, or no right to push?). Trying again every 10 minutes; see ~/.nootion/runner.log.`,
+      );
+      key = "unmerged";
+    }
+    await this.api("POST", `/spaces/${encodeURIComponent(task.spaceId)}/agents/messages`, {
+      taskId: task.id,
+      kind: "status_update",
+      body,
+      idempotencyKey: `${key}-${task.id}`,
+    }).catch((e) => this.log("warn", `Couldn't tell about the merge: ${(e as Error).message}`));
   }
 
   private async executeImplementation(spaceId: string, task: AgentTaskInfo, needsClaim: boolean): Promise<boolean> {
@@ -821,7 +862,9 @@ export class AgentRunner {
         ? inspectWorktreeChanges(wt.worktreePath, wt.baseCommit).changedFiles
         : [];
 
-      const structuredSummary = formatStructuredResultSummary({
+      if (wt.baseCommit && mergeTarget(repoDir)) markSubmitted(wt.worktreePath, activeTask.id);
+
+      const structuredSummary =formatStructuredResultSummary({
         whatWasDone: execRes.summary,
         changedFiles,
         testSummary: execRes.testResult,

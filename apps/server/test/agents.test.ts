@@ -423,6 +423,12 @@ describe("Nootion Multi-Agent Collaboration Layer", () => {
     fs.writeFileSync(path.join(repoDir, "package.json"), JSON.stringify({ name: "demo-app", version: "1.0.0" }, null, 2));
     execFileSync("git", ["add", "."], { cwd: repoDir });
     execFileSync("git", ["commit", "-m", "initial commit"], { cwd: repoDir });
+    // Accepted work goes into the develop branch of its origin.
+    const originDir = fs.mkdtempSync(path.join(os.tmpdir(), "nootion-playbook-origin-"));
+    execFileSync("git", ["init", "--bare", "-b", "develop"], { cwd: originDir });
+    execFileSync("git", ["remote", "add", "origin", originDir], { cwd: repoDir });
+    execFileSync("git", ["push", "origin", "main:develop"], { cwd: repoDir });
+    execFileSync("git", ["config", "nootion.mergeInto", "develop"], { cwd: repoDir });
 
     // Create a shared Nootion project page where Carlos tracks the feature & Lead writes the final summary.
     const projectPageId = await carlos.createPage(spaceA, "Feature: Export Markdown");
@@ -603,6 +609,19 @@ describe("Nootion Multi-Agent Collaboration Layer", () => {
     expect(doneBackend.branch).not.toBe(doneFrontend.branch);
     expect(doneBackend.prUrl).toBe("https://github.com/carloscyzhou/Nootion/pull/102");
     expect(doneBackend.tokensUsed).toBe(4800);
+
+    // Both are merged and pushed once accepted, the backend as fixed after its review, and it is told in the discussion.
+    const onDevelop = (...args: string[]) => execFileSync("git", args, { cwd: originDir, encoding: "utf8" });
+    await waitFor(async () => {
+      await Promise.all([codexRunner.pollFallback(), agyRunner.pollFallback()]);
+      return ["ExportButton.tsx", "markdown-exporter.ts"].every((f) => onDevelop("ls-tree", "--name-only", "develop").includes(f));
+    }, 10_000);
+    expect(onDevelop("show", "develop:markdown-exporter.ts")).toContain("# ${title}");
+    for (const { id } of [backendTask, frontendTask])
+      await waitFor(async () => {
+        const { messages } = (await carlos.get(`/api/spaces/${spaceA}/agents/messages/thread?taskId=${id}`)).json();
+        return messages.some((m: AgentMessageInfo) => /Merged into develop|已合入 develop/.test(m.body));
+      }, 10_000);
 
     // Step 6: Lead appends final delivery summary to the Nootion project page!
     await mcpCall(leadMcp, "append_to_page", {

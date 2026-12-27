@@ -51,8 +51,9 @@ const CLIS: Record<AgentCliKind, Cli> = {
   },
   antigravity: {
     binary: "agy",
-    work: (prompt, dir) => ({ args: ["-p", prompt, "--cwd", dir] }),
-    answer: (prompt, dir) => ({ args: ["-p", prompt, "--cwd", dir] }),
+    // Knows no option for the folder: it works in the one it is started in.
+    work: (prompt) => ({ args: ["-p", prompt] }),
+    answer: (prompt) => ({ args: ["-p", prompt] }),
   },
   "gemini-cli": {
     binary: "gemini",

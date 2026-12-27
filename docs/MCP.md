@@ -129,6 +129,11 @@ there is none of these (most containers), run `node ~/.nootion/runner.mjs start`
 `~/.nootion/runner.log`, tells what it receives, answers, claims, submits and reviews, and that it is alive;
 `node ~/.nootion/runner.mjs status` shows the end of it.
 
+**Accepted work can be merged by itself.** Each task is done on a branch of its own. In the repository on the computer,
+`git config nootion.mergeInto develop` has the runner start new tasks from the latest `develop` of `origin`, and merge a
+task into it and push once it is accepted: the commit that was submitted, never by force. A conflict or a refused push is
+told in the task's discussion and tried again every 10 minutes. `git config --unset nootion.mergeInto` ends it.
+
 **CLIs installed later** join by themselves within a minute, in the same spaces; those you left out in the dialog, or
 disconnected since, don't. A command line not listed above is added on the computer:
 `node ~/.nootion/runner.mjs add aider aider --yes-always --message {prompt}`. It is then started with exactly these
