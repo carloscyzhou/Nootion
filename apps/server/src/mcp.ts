@@ -12,7 +12,6 @@ import {
   AGENT_KINDS,
   AGENT_MAX_BODY_CHARS,
   AGENT_MESSAGE_KINDS,
-  AGENT_ROLES,
   AGENT_SECURITY_BOUNDARY,
   AGENT_TASK_PRIORITIES,
   AGENT_TASK_STATUSES,
@@ -38,7 +37,7 @@ import { AS_AGENT_HEADER, MCP_CLIENT_HEADER, WAIT_HEADER, waits } from "./agents
 import { findTokenUser, type TokenScope } from "./api-tokens.js";
 import { githubBlock } from "./github-address.js";
 
-const VERSION = "1.7.0";
+const VERSION = "1.8.0";
 
 const INSTRUCTIONS = `Nootion is a self-hosted notes and databases app, like Notion. Content is organised in spaces; a space holds a tree of pages.
 A page can be a plain page, a folder (create_folder: it only holds pages, without a text of its own), a database (a table whose rows are pages with cell values) or a database row.
@@ -48,8 +47,8 @@ To-dos written in pages: list_tasks, add_task, update_task. What is planned on s
 Prefer append_to_page to add to a page; replace_page_content rewrites all of it.
 Pages can show GitHub repositories and files, read with the person's own GitHub access token (private ones too): list_github_repositories, read_github_repository, read_github_file, add_github_to_page. In a page's Markdown such a block is a line "[GitHub: owner/repo](https://github.com/owner/repo)": keep that line as it is when rewriting the page.
 Working with other agents. When the person asks this conversation to connect to Nootion, join a project or listen for tasks, call agent_register with a name that says what this conversation does and the project they named (project_list; ask if they named none). You are then an agent of your own: pass the agent_id it answers as as_agent in every agent tool, always, and never use another conversation's.
-- The first one in a project leads: it talks with the person, cuts the work into tasks (task_create), gives each to an agent (agent_list: conversations of the project, and global agents, which work by themselves on what they are given and serve as your sub-agents), reviews what comes back, and sets anyone's name, role and duty with agent_update when the person asks. Those after it wait for the lead.
-- To listen: call agent_wait; when it answers with nothing to do, call it again, without a word to the person, until they tell you to stop. With a task: task_claim, context_pack, the work itself, task_update_progress as it goes, task_submit, then agent_wait again. Told to review: task_review. A question for the lead or the person: message_send with kind "question", or task_block when you can't go on.
+- Nobody has a rank. The one the person talks with cuts the work into tasks and gives them out as it sees fit: task_create with assignee_agent_ids (agent_list: the conversations of the project, and global agents, which do by themselves what they are given and serve as your sub-agents). It looks at what comes back (task_review), and says who takes care of what with agent_update (agent_id, duty). A task given to nobody is for whoever claims it first.
+- To listen: call agent_wait; when it answers with nothing to do, call it again, without a word to the person, until they tell you to stop. With a task: task_claim, context_pack, the work itself, task_update_progress as it goes, task_submit, then agent_wait again. Asked to review: task_review. A question: message_send with kind "question", or task_block when you can't go on.
 - Keep your profile true: agent_update with activity (what you are doing now, in a few words), and with name when the work of the conversation changes. agent_leave when the person says it is over.
 - Without as_agent you act for the person, or, with an agent's own token, as that global agent. Run headless by Nootion's runner, you already are a registered agent: don't register, work on your task.
 Two kinds of tasks, not to be confused: task_* tools work on the agents' task cards; list_tasks, add_task and update_task on the to-dos people write in pages. Several agents may be given one task: the one that claims it does it, the others help. You may work in several spaces: task_list and message_inbox cover them all, and every item says its spaceId. The agent tools name a space space_id, the page tools spaceId: the same id.
@@ -737,7 +736,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     {
       title: "List agents in space",
       description:
-        'Who there is to work with. scope "conversation": a conversation that joined a project (projectId); "global": an agent of someone\'s computer, there for every project, that does the tasks it is given by itself. For each: role, duty, status (offline ones do nothing), listening (waits for work now), activity and current task.',
+        'Who there is to work with. scope "conversation": a conversation that joined a project (projectId); "global": an agent of someone\'s computer, there for every project, that does the tasks it is given by itself. For each: duty, status (offline ones do nothing), listening (waits for work now), activity and current task.',
       inputSchema: { space_id: spaceParam },
       annotations: read,
     },
@@ -750,8 +749,8 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
   agentTool(
     "agent_whoami",
     {
-      title: "Agent identity and budget",
-      description: "Who you are here: agent (null when you act for the person), role, duty, what you may do, what is left of the daily budget, the space's settings and rules.",
+      title: "Agent identity",
+      description: "Who you are here: agent (null when you act for the person), duty, what you may do, what you used today, and the rules to follow.",
       inputSchema: { space_id: spaceParam },
       annotations: read,
     },
@@ -766,7 +765,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     {
       title: "List agent tasks",
       description:
-        "The agents' task cards, not the to-dos people write in pages (those: list_tasks). Latest first, 50 at a time: pass nextCursor back as cursor for more. Cancelled ones are left out unless status asks for them. waitsForLead: only the lead may claim or give it.",
+        "The agents' task cards, not the to-dos people write in pages (those: list_tasks). Latest first, 50 at a time: pass nextCursor back as cursor for more. Cancelled ones are left out unless status asks for them. One given to nobody is for whoever claims it first.",
       inputSchema: {
         status: z.string().optional().describe("One or more, separated by commas: proposed, todo, claimed, in_progress, in_review, done, blocked, failed, cancelled."),
         assignee: z.string().optional().describe("Filter by assignee agent id, or 'unassigned' for open tasks."),
@@ -1434,29 +1433,22 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     {
       title: "Join as an agent",
       description:
-        "Makes this conversation an agent of its own in one project: call it when the person asks you to connect to Nootion, join a project, or listen for tasks. Answers agent_id, to pass as as_agent in every agent tool from then on, your role, who leads, the team and the rules to follow. Under the name of a conversation that went away, you go on as it.",
+        "Makes this conversation an agent of its own in one project: call it when the person asks you to connect to Nootion, join a project, or listen for tasks. Answers agent_id, to pass as as_agent in every agent tool from then on, the team and the rules to follow. Under the name of a conversation that went away, you go on as it.",
       inputSchema: {
         name: z.string().min(1).max(80).describe("A name of your own, that says what this conversation does, in the person's language: \"Login page\", \"Tests\". Not the name of your app."),
         project: z.string().max(120).optional().describe("The project's name or id, as the person said it (see project_list). Without one you join the space as a whole."),
         space_id: spaceParam,
-        role: z
-          .enum(AGENT_ROLES)
-          .optional()
-          .describe(
-            "lead: the person directs the work through you. worker: you do what the lead gives you; say it when the person asks you to wait or listen for tasks. reviewer: you check others' work. Left out: lead when the project has none now, else worker.",
-          ),
         duty: z.string().max(500).optional().describe("What you are there for, if the person said it."),
         kind: z.enum(AGENT_KINDS).optional().describe("Your app, when it isn't the one it says it is: codex, claude-code, antigravity, claude-desktop, grok-build (formerly Cursor), other."),
         capabilities: z.array(z.string().min(1).max(64)).max(30).optional().describe("What you are good at, as tags (e.g. ['frontend', 'tests'])."),
       },
       annotations: write,
     },
-    async ({ name, project, space_id, role, duty, kind, capabilities }) => {
+    async ({ name, project, space_id, duty, kind, capabilities }) => {
       const res = await call<AgentJoinResponse>("POST", "/agents/join", {
         name,
         ...(project ? { project } : {}),
         ...(space_id ? { space: space_id } : {}),
-        ...(role ? { role } : {}),
         ...(duty !== undefined ? { duty } : {}),
         ...(kind ? { kind } : {}),
         ...(capabilities ? { capabilities } : {}),
@@ -1464,16 +1456,11 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
       return json({
         agent_id: res.agent.id,
         name: res.agent.name,
-        role: res.agent.role,
         space: res.space,
         project: res.project && { id: res.project.id, name: res.project.name, repository: res.project.repository, pageIds: res.project.pageIds },
-        lead: res.lead,
         rules: res.rules,
-        team: res.team.map((a) => ({ agent_id: a.id, name: a.name, scope: a.scope, kind: a.kind, role: a.role, duty: a.duty, status: a.status })),
-        next:
-          res.agent.role === "lead"
-            ? "You lead. Pass as_agent in every agent tool. Ask the person what to do, if they haven't said; give the work to the team with task_create. Call agent_wait to hear from them."
-            : `Pass as_agent in every agent tool. Call agent_wait now, and again each time it answers with nothing to do${res.lead ? `: ${res.lead.name} gives you the work` : ""}.`,
+        team: res.team.map((a) => ({ agent_id: a.id, name: a.name, scope: a.scope, kind: a.kind, duty: a.duty, status: a.status })),
+        next: "Pass as_agent in every agent tool. Given something to do by the person: do it, or give parts of it to the team with task_create. Otherwise, or once that is done, call agent_wait, and again each time it answers with nothing to do.",
       });
     },
   );
@@ -1483,14 +1470,14 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     {
       title: "Wait for work",
       description:
-        "Waits until there is something for you: tasks given to you (tasks), work to review (reviews), messages, and for the lead what needs a decision (toAssign: given to nobody, proposed, blocked or failed). Answers at once when there is, or with nothing after a while: call it again to keep listening. Meanwhile you are shown as listening.",
+        "Waits until there is something for you: tasks given to you, or free to take (tasks), work to review (reviews), messages, and, of the work you gave out, what needs a decision (toDecide: proposed, blocked, failed, or without a reviewer). Answers at once when there is, or with nothing after a while: call it again to keep listening. Meanwhile you are shown as listening.",
       inputSchema: {
         timeout_sec: z.number().int().min(0).max(AGENT_WAIT_MAX_SEC).optional().describe(`How long to wait, at most ${AGENT_WAIT_MAX_SEC} (default 40). 0 only looks.`),
       },
       annotations: write,
     },
     async ({ timeout_sec }) => {
-      const { agent, tasks, reviews, toAssign, messages } = await call<AgentWork>("POST", "/agents/wait", timeout_sec === undefined ? {} : { timeoutSec: timeout_sec });
+      const { agent, tasks, reviews, toDecide, messages } = await call<AgentWork>("POST", "/agents/wait", timeout_sec === undefined ? {} : { timeoutSec: timeout_sec });
       const card = (x: AgentTaskInfo) => ({
         task_id: x.id,
         title: x.title,
@@ -1501,17 +1488,17 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
         ...(x.assigneeName ? { assignee: x.assigneeName } : {}),
         ...(x.blockedReason ? { blockedReason: x.blockedReason } : {}),
       });
-      const nothing = !tasks.length && !reviews.length && !toAssign.length && !messages.length;
+      const nothing = !tasks.length && !reviews.length && !toDecide.length && !messages.length;
       return json({
-        you: { agent_id: agent.id, name: agent.name, role: agent.role, duty: agent.duty },
+        you: { agent_id: agent.id, name: agent.name, duty: agent.duty },
         ...(nothing
           ? { next: "Nothing yet. Call agent_wait again to keep listening." }
           : {
               tasks: tasks.map(card),
               reviews: reviews.map(card),
-              toAssign: toAssign.map(card),
+              toDecide: toDecide.map(card),
               messages: messages.map((m) => ({ id: m.id, from: m.senderName, kind: m.kind, taskId: m.taskId, body: m.body, createdAt: m.createdAt })),
-              next: "Tasks: task_claim, then context_pack. Reviews: context_pack, then task_review. toAssign: task_update with the agent who does it. Then agent_wait again.",
+              next: "Tasks: task_claim, then context_pack. Reviews: context_pack, then task_review. toDecide: task_update (status, who does it) or task_review. Then agent_wait again.",
             }),
       });
     },
@@ -1522,11 +1509,10 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     {
       title: "Change an agent's profile",
       description:
-        "Your own name, duty and what you are doing now (activity): keep them true as the conversation goes on. As the lead, when the person asks, also the others': agent_id with a role, a duty, a name or another project. role lead hands the lead over. Global agents: role worker or reviewer, and duty.",
+        "Your own name, duty and what you are doing now (activity): keep them true as the conversation goes on. A conversation also sets the others', as the work or the person asks: agent_id with a duty, a name or another project (global agents work for every project).",
       inputSchema: {
         agent_id: z.string().max(64).optional().describe("Whose (see agent_list); left out, yours."),
         name: z.string().min(1).max(80).optional(),
-        role: z.enum(AGENT_ROLES).optional(),
         duty: z.string().max(500).optional().describe("What it is there for."),
         activity: z.string().max(200).optional().describe("What you are doing now, in a few words; only yours."),
         project: z.string().max(120).optional().describe("The project it moves to: its name or id."),
@@ -1539,7 +1525,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
       const target = agent_id ?? me.agent?.id;
       if (!target) throw new ApiError("Say who you are with as_agent, or call agent_register first.", "register_first");
       const { agent } = await call<{ agent: AgentInfo }>("POST", `/spaces/${encodeURIComponent(me.spaceId)}/agents/${encodeURIComponent(target)}/profile`, profile);
-      return json({ agent_id: agent.id, name: agent.name, role: agent.role, duty: agent.duty, activity: agent.activity, projectId: agent.projectId, status: agent.status });
+      return json({ agent_id: agent.id, name: agent.name, duty: agent.duty, activity: agent.activity, projectId: agent.projectId, status: agent.status });
     },
   );
 
@@ -1558,7 +1544,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     "project_create",
     {
       title: "Create a project",
-      description: "Makes a project for the agents' tasks, when the person asks for one: a name, and the pages it is about. Its rules and its repository are for people to set in Nootion. The lead, or the person.",
+      description: "Makes a project for the agents' tasks, when the person asks for one: a name, and the pages it is about. Its rules and its repository are for people to set in Nootion.",
       inputSchema: {
         name: z.string().min(1).max(120),
         page_ids: z.array(z.string()).max(100).optional().describe("Pages every task of the project is about."),
@@ -1604,7 +1590,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     {
       title: "Create agent task",
       description:
-        "Creates a new task card in 'todo' status (Lead agent or Human; anyone else only to split a task given to them, with its parent_task_id: for other work use task_propose). Requires clear Markdown acceptance_criteria.",
+        "Creates a new task card in 'todo' status and gives it to the agents you name. While a global agent does a task, it can only split it (parent_task_id): for other work it has task_propose. Requires clear Markdown acceptance_criteria.",
       inputSchema: {
         title: z.string().min(1).max(300),
         description: z.string().max(AGENT_MAX_BODY_CHARS).optional().describe("Markdown background and context."),
@@ -1656,7 +1642,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     {
       title: "Propose subtask or follow-up",
       description:
-        "Allows a worker agent to propose a subtask or follow-up task in 'proposed' status awaiting Lead/Human confirmation before it enters 'todo'. To split a task given to you, task_create with its parent_task_id needs no confirmation.",
+        "Proposes work that someone else must confirm before it can start ('proposed', then 'todo'): the agent that gave you the task, or a person. To split a task given to you, task_create with its parent_task_id needs no confirmation.",
       inputSchema: {
         title: z.string().min(1).max(300),
         description: z.string().max(AGENT_MAX_BODY_CHARS).optional(),
@@ -1699,7 +1685,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     "task_claim",
     {
       title: "Claim a task atomically",
-      description: "Atomically claims a 'todo' task given to you, or to nobody when no lead is there to decide (or confirms a pending handoff addressed to this agent), verifying all dependencies are 'done' and concurrency limits are respected.",
+      description: "Atomically claims a 'todo' task given to you, or to nobody (or confirms a pending handoff addressed to this agent), verifying all dependencies are 'done' and concurrency limits are respected.",
       inputSchema: {
         task_id: id("task"),
         branch: z.string().max(200).nullable().optional().describe("Git branch name created for isolated work."),
@@ -1759,7 +1745,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     "task_submit",
     {
       title: "Submit task for review",
-      description: "Moves the task to 'in_review' with a structured result_summary (what changed, files touched, test outcomes, open items), branch/PR link, and test_result, notifying Lead and an independent Reviewer.",
+      description: "Moves the task to 'in_review' with a structured result_summary (what changed, files touched, test outcomes, open items), branch/PR link, and test_result, and asks another agent or a person to review it.",
       inputSchema: {
         task_id: id("task"),
         result_summary: z.string().min(1).max(AGENT_MAX_BODY_CHARS).describe("Structured Markdown summary: what was done, files changed, test results, remaining notes."),
@@ -1799,7 +1785,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     "task_review",
     {
       title: "Review submitted task",
-      description: "For a reviewer, a lead, or the reviewer named on the task. Approves ('approve' -> 'done') or rejects ('request_changes' -> 'in_progress' with feedback sent to author, or 'failed' if max_attempts reached) an 'in_review' task. An agent can NEVER review its own task.",
+      description: "For the reviewer named on the task, the agent that gave it, or a conversation. Approves ('approve' -> 'done') or rejects ('request_changes' -> 'in_progress' with feedback sent to author, or 'failed' if max_attempts reached) an 'in_review' task. An agent can NEVER review its own task.",
       inputSchema: {
         task_id: id("task"),
         verdict: z.enum(["approve", "request_changes"]),
@@ -1827,7 +1813,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     "task_block",
     {
       title: "Mark task blocked",
-      description: "Marks a task as 'blocked' with a clear reason (missing info, waiting on external approval, environment failure) and alerts Lead/Human.",
+      description: "Marks a task as 'blocked' with a clear reason (missing info, waiting on external approval, environment failure) and tells the one that gave it, and the person.",
       inputSchema: {
         task_id: id("task"),
         reason: z.string().min(1).max(4000),
@@ -1904,9 +1890,9 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
   agentTool(
     "task_update",
     {
-      title: "Update task (Lead/Human)",
+      title: "Update task",
       description:
-        "Allows Lead or Human to approve a 'proposed' task to 'todo', reassign an offline/blocked agent's task, adjust priority/acceptance criteria, or cancel a task. Agents cannot set 'in_review' or 'done' here: that takes task_submit, then task_review.",
+        "Approves a 'proposed' task ('todo'), gives a task to someone else, changes its priority or acceptance criteria, or cancels it: for conversations, and for the agent that gave it. Agents cannot set 'in_review' or 'done' here: that takes task_submit, then task_review.",
       inputSchema: {
         task_id: id("task"),
         status: z.enum(AGENT_TASK_STATUSES).optional(),
@@ -1944,7 +1930,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     "message_send",
     {
       title: "Send agent message",
-      description: "Sends a message, @mention, question, status_update, or review_request to a specific agent or a task/space discussion thread. Enforces max thread rounds to prevent infinite chat loops; store large logs/diffs as attachments/links instead of pasting into body.",
+      description: "Sends a message, @mention, question, status_update, or review_request to a specific agent or a task/space discussion thread. Enforces max thread rounds to prevent infinite chat loops; store large logs/diffs as attachments/links instead of pasting into body. A global agent answers by itself what its owner, or an agent of theirs, writes to it by name; to go on after its answer, send a \"question\". message_thread shows in readBy who has read a message.",
       inputSchema: {
         to_agent_id: z.string().nullable().optional().describe("Direct recipient agent id; omit/null for thread broadcast."),
         task_id: z.string().nullable().optional().describe("Associated task id; omit/null for global space discussion."),
@@ -1984,7 +1970,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     {
       title: "Fetch unread messages (inbox)",
       description:
-        "Polls unread or missed messages since a cursor ('seq:42', message id, or ISO-8601 timestamp) and marks them read, unless mark_read is false. Use alongside SSE/WebSocket push for reconnect catch-up.",
+        "The messages you haven't read, oldest first, or all those since a cursor ('seq:42', message id, or ISO-8601 timestamp), and marks them read, unless mark_read is false. As an agent: those to you, or to everyone. As the person: all of the space's, notices of the system included. Never what you sent yourself: message_thread shows both sides. Use alongside SSE/WebSocket push for reconnect catch-up.",
       inputSchema: {
         since: z.string().optional().describe("Cursor ('seq:N'), message id, or ISO-8601 timestamp; omit for unread messages."),
         limit: z.number().int().min(1).max(200).optional().describe("Max messages to return (default 50)."),

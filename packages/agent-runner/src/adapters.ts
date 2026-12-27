@@ -219,6 +219,69 @@ export function parseCliUsageAndOutput(rawOutput: string): {
   return { text, tokensUsed, costCentsUsed, reviewVerdict, reviewComment };
 }
 
+/** A message to answer: who wrote it, and what was said before it. */
+export interface CliAnswerInput {
+  kind: AgentKind;
+  /** The code it may read to answer. */
+  cwd: string;
+  /** What this agent is there for, and the rules it follows. */
+  name: string;
+  duty: string;
+  rules: string;
+  from: string;
+  body: string;
+  /** The messages before it in the same discussion, oldest first. */
+  before: { from: string; body: string }[];
+  /** What it is doing at the moment, if anything. */
+  doing: string;
+}
+
+export type AgentAnswerer = (input: CliAnswerInput) => Promise<{ text: string; tokensUsed: number; costCentsUsed: number }>;
+
+/** The tools of Nootion that change nothing, which an answer may use. */
+const READING = ["read_page", "search", "list_pages", "task_list", "context_pack", "agent_list", "agent_events", "message_thread", "project_list"];
+
+export function buildAnswerPrompt(input: CliAnswerInput): string {
+  return [
+    AGENT_SECURITY_BOUNDARY,
+    "",
+    `You are "${input.name}", an agent run by Nootion's runner on this computer. Never call agent_register, agent_wait or message_send: what you print is sent as your answer.`,
+    "Someone wrote to you. Answer them, briefly and in their language. Look into the files here, or into Nootion, when that takes it; change nothing. For work to be done, say that it takes a task, which you then pick up by yourself.",
+    ...(input.duty ? ["", `Your duty: ${input.duty}`] : []),
+    ...(input.doing ? ["", `At the moment you are working on: ${input.doing}`] : []),
+    ...(input.rules ? ["", "## Rules (set by the space's people)", input.rules] : []),
+    ...(input.before.length ? ["", "## Said before", ...input.before.map((m) => `- ${m.from}: ${m.body.slice(0, 1000)}`)] : []),
+    "",
+    `## The message, from ${input.from}`,
+    input.body,
+  ].join("\n");
+}
+
+/** The command that answers a message: it reads, and writes nothing. */
+export function buildAnswerInvocation(kind: AgentKind, cwd: string, prompt: string): CliInvocationSpec {
+  switch (kind) {
+    case "codex":
+      return { binary: "codex", args: ["exec", "--cd", cwd, "--skip-git-repo-check", "--sandbox", "read-only", prompt], env: {} };
+    case "claude-code":
+      return {
+        binary: "claude",
+        args: ["-p", prompt, "--output-format", "json", "--allowedTools", ["Read", "Glob", "Grep", ...READING.map((t) => `mcp__nootion-agent__${t}`)].join(",")],
+        env: {},
+      };
+    case "antigravity":
+      return { binary: "agy", args: ["-p", prompt, "--cwd", cwd], env: {} };
+    default:
+      throw new Error(`No command line answers for kind "${kind}".`);
+  }
+}
+
+/** Answers with the agent's own command line, for ten minutes at most. */
+export const defaultCliAnswerer: AgentAnswerer = async (input) => {
+  const spec = buildAnswerInvocation(input.kind, input.cwd, buildAnswerPrompt(input));
+  const { text, tokensUsed, costCentsUsed } = parseCliUsageAndOutput(await runCli(input.kind, spec, input.cwd, 10 * 60_000));
+  return { text, tokensUsed, costCentsUsed };
+};
+
 /** Spawns the configured CLI adapter in headless mode inside the isolated git worktree. */
 export const defaultCliExecutor: AgentExecutor = async (input) => {
   const prompt = buildAgentPrompt(input);
@@ -226,14 +289,29 @@ export const defaultCliExecutor: AgentExecutor = async (input) => {
 
   await input.onProgress?.(`Running ${spec.binary} in isolated worktree (${input.branch})`);
 
+  const stdout = await runCli(input.kind, spec, input.worktreePath);
+  const parsed = parseCliUsageAndOutput(stdout);
+  return {
+    summary: parsed.text.slice(0, 8000) || `Completed execution via ${spec.binary}.`,
+    testResult: "CLI headless run exited with code 0",
+    tokensUsed: parsed.tokensUsed,
+    costCentsUsed: parsed.costCentsUsed,
+    reviewVerdict: parsed.reviewVerdict,
+    reviewComment: parsed.reviewComment,
+  };
+};
+
+/** Runs a command line to its end, and gives what it printed. */
+async function runCli(kind: AgentKind, spec: CliInvocationSpec, cwd: string, timeout?: number): Promise<string> {
   const stdoutChunks: Buffer[] = [];
   const stderrChunks: Buffer[] = [];
 
   const exitCode = await new Promise<number>((resolve, reject) => {
-    const child = spawn(findCli(input.kind as AgentCliKind) ?? spec.binary, spec.args, {
-      cwd: input.worktreePath,
+    const child = spawn(findCli(kind as AgentCliKind) ?? spec.binary, spec.args, {
+      cwd,
       env: { ...process.env, ...spec.env },
       stdio: ["ignore", "pipe", "pipe"],
+      ...(timeout ? { timeout } : {}),
     });
     child.stdout.on("data", (chunk: Buffer) => stdoutChunks.push(chunk));
     child.stderr.on("data", (chunk: Buffer) => stderrChunks.push(chunk));
@@ -246,14 +324,5 @@ export const defaultCliExecutor: AgentExecutor = async (input) => {
   if (exitCode !== 0) {
     throw new Error(`${spec.binary} exited with code ${exitCode}: ${(stderr || stdout).slice(0, 800)}`);
   }
-
-  const parsed = parseCliUsageAndOutput(stdout);
-  return {
-    summary: parsed.text.slice(0, 8000) || `Completed execution via ${spec.binary}.`,
-    testResult: "CLI headless run exited with code 0",
-    tokensUsed: parsed.tokensUsed,
-    costCentsUsed: parsed.costCentsUsed,
-    reviewVerdict: parsed.reviewVerdict,
-    reviewComment: parsed.reviewComment,
-  };
-};
+  return stdout;
+}

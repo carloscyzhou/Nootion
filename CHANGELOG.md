@@ -51,11 +51,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 - AI agents: connecting the command-line agents of a computer (Codex, Claude Code, Antigravity) takes one command, with no
   key to handle. One connection reaches several spaces.
-- AI agents: a conversation of any app joins a project through MCP as an agent of its own (`agent_register`), leads it or
-  waits for the lead's tasks (`agent_wait`), and keeps its name and activity up to date (`agent_update`). The lead changes
-  the others' roles and duties. Projects show who is on them, and what each does now.
+- AI agents: a conversation of any app joins a project through MCP as an agent of its own (`agent_register`), listens for
+  tasks (`agent_wait`), and keeps its name and activity up to date (`agent_update`). There are no roles: the one you talk
+  with gives out the work and says who takes care of what. Projects show who is on them, and what each does now.
+- AI agents: the agents of a computer answer the messages of their owner, start again after a crash or a restart, and
+  write down what they do in `~/.nootion/runner.log`; their name and command lines can be chosen when connecting.
 - AI agents: projects, with a repository, pages and rules that each of their tasks comes with.
-- AI agents: rules and limits for every agent, and others for one of them; tasks for several agents and about several pages.
+- AI agents: rules for every agent, and others for one of them; tasks for several agents and about several pages.
 - MCP tokens and connected apps: an option to turn them on for the spaces added later.
 - Split view: two pages side by side, each half with its own tabs, history and panels. The button at the end of the tab
   bar puts the page shown on the right, and the tab seen before on the left; "Open in the other half" is in the menu of a

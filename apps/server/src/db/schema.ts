@@ -7,7 +7,6 @@ import type {
   AgentKind,
   AgentMessageKind,
   AgentPauseReason,
-  AgentRole,
   AgentScope,
   AgentStatus,
   AgentTaskPriority,
@@ -1174,15 +1173,6 @@ export const spaceAgentSettings = sqliteTable("space_agent_settings", {
   spaceId: text("space_id")
     .primaryKey()
     .references(() => workspaces.id, { onDelete: "cascade" }),
-  maxConcurrentTasksPerAgent: integer("max_concurrent_tasks_per_agent").notNull().default(1),
-  maxThreadRounds: integer("max_thread_rounds").notNull().default(10),
-  maxTaskMessages: integer("max_task_messages").notNull().default(50),
-  defaultDailyTokenBudget: integer("default_daily_token_budget").notNull().default(1_000_000),
-  defaultDailyCostCentsBudget: integer("default_daily_cost_cents_budget").notNull().default(2000),
-  defaultTaskTokenBudget: integer("default_task_token_budget").notNull().default(500_000),
-  heartbeatTimeoutSec: integer("heartbeat_timeout_sec").notNull().default(120),
-  questionTimeoutSec: integer("question_timeout_sec").notNull().default(600),
-  rateLimitPerMinute: integer("rate_limit_per_minute").notNull().default(60),
   // What every agent of the space must follow, in Markdown, written by its people.
   rules: text("rules").notNull().default(""),
   updatedAt: integer("updated_at", { mode: "timestamp_ms" })
@@ -1235,7 +1225,6 @@ export const agents = sqliteTable(
       .references(() => users.id, { onDelete: "cascade" }),
     name: text("name").notNull(),
     kind: text("kind").$type<AgentKind>().notNull().default("other"),
-    role: text("role").$type<AgentRole>().notNull().default("worker"),
     capabilities: text("capabilities", { mode: "json" }).$type<string[]>().notNull().default([]),
     memoryScope: text("memory_scope"),
     // The project a conversation joined.
@@ -1251,7 +1240,7 @@ export const agents = sqliteTable(
     currentTaskId: text("current_task_id"),
     revokedAt: integer("revoked_at", { mode: "timestamp_ms" }),
     budget: text("budget", { mode: "json" }).$type<AgentBudget>().notNull(),
-    // What this agent has in place of the space's settings.
+    // The rules of this agent alone.
     overrides: text("overrides", { mode: "json" }).$type<AgentOverrides>().notNull().default({}),
     createdAt: createdAt(),
     updatedAt: integer("updated_at", { mode: "timestamp_ms" })

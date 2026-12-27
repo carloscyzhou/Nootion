@@ -32,6 +32,10 @@ interface Pairing {
   /** The spaces the agents are let in, and whether also in those the person gets later. */
   spaceIds: string[];
   newSpaces: boolean;
+  /** What to call the computer, when the person said it. */
+  machine: string;
+  /** The command lines to connect; none named: all those found. */
+  kinds: AgentKind[];
   userId: string;
   expiresAt: number;
   agents: AgentPairing["agents"] | null;
@@ -73,7 +77,12 @@ export function createAgentPairing(app: FastifyInstance) {
     agents: p.agents ?? [],
   });
 
-  function create(spaceId: string, userId: string, now = Date.now(), chosen: { spaceIds?: string[]; newSpaces?: boolean } = {}): NewAgentPairing {
+  function create(
+    spaceId: string,
+    userId: string,
+    now = Date.now(),
+    chosen: { spaceIds?: string[]; newSpaces?: boolean; machine?: string; kinds?: AgentKind[] } = {},
+  ): NewAgentPairing {
     forgetOld(now);
     const code = [...randomBytes(20)].map((b) => ALPHABET[b % 32]).join("");
     const pairing: Pairing = {
@@ -82,6 +91,8 @@ export function createAgentPairing(app: FastifyInstance) {
       spaceId,
       spaceIds: chosen.spaceIds ?? [spaceId],
       newSpaces: chosen.newSpaces ?? false,
+      machine: chosen.machine ?? "",
+      kinds: chosen.kinds ?? [],
       userId,
       expiresAt: now + PAIRING_MS,
       agents: null,
@@ -97,15 +108,24 @@ export function createAgentPairing(app: FastifyInstance) {
     return view(p, now);
   }
 
-  /** Other spaces, chosen while the command is on the screen: it stays the same. */
-  function choose(spaceId: string, userId: string, id: string, chosen: { spaceIds: string[]; newSpaces: boolean }, now = Date.now()): AgentPairing {
+  /** Other spaces, or a name for the computer, chosen while the command is on the screen: it stays the same. */
+  function choose(
+    spaceId: string,
+    userId: string,
+    id: string,
+    chosen: { spaceIds: string[]; newSpaces: boolean; machine?: string; kinds?: AgentKind[] },
+    now = Date.now(),
+  ): AgentPairing {
     const p = pairings.get(id);
     if (!p || p.spaceId !== spaceId || p.userId !== userId) throw notFound();
     if (!p.agents) Object.assign(p, chosen);
     return view(p, now);
   }
 
-  function redeem(input: { code: string; machine: string; agents: { kind: AgentKind; previousTokens: string[] }[] }, now = Date.now()): AgentPairResponse {
+  function redeem(
+    input: { code: string; machine: string; name?: string; agents: { kind: AgentKind; previousTokens: string[] }[] },
+    now = Date.now(),
+  ): AgentPairResponse {
     const hash = hashToken(input.code);
     const p = [...pairings.values()].find((x) => x.codeHash === hash);
     if (!p || p.agents || now >= p.expiresAt) {
@@ -115,8 +135,16 @@ export function createAgentPairing(app: FastifyInstance) {
     const user = db.select({ disabled: users.disabled }).from(users).where(eq(users.id, p.userId)).get();
     const spaceIds = p.spaceIds.filter((id) => canEditSpace(db, p.userId, id));
     if (!user || user.disabled || !spaceIds.length) throw new HttpError(403, "forbidden", "Editor or owner role in this space is required.");
-    const kinds = new Map(input.agents.map((a) => [a.kind, a]));
-    const machine = machineName(input.machine);
+    const kinds = new Map(input.agents.filter((a) => !p.kinds.length || p.kinds.includes(a.kind)).map((a) => [a.kind, a]));
+    // Told in the terminal; the command still works once it is installed, or chosen otherwise.
+    if (!kinds.size)
+      throw new HttpError(
+        400,
+        "not_found_here",
+        `Not found on this computer: ${p.kinds.join(", ")}. Install it, or choose another one in Nootion, then run the command again.`,
+      );
+    const said = p.machine || input.name;
+    const machine = said ? "" : machineName(input.machine);
     const former = formerMachineName(input.machine);
     const nameOf = new Map(
       db
@@ -128,7 +156,9 @@ export function createAgentPairing(app: FastifyInstance) {
     const connected = [...kinds.values()].map((a) => {
       const { token, memberships } = app.agentCollab.connectAgent(spaceIds, p.userId, {
         kind: a.kind,
-        name: machine ? `${SHORT[a.kind]}-${machine}` : SHORT[a.kind],
+        // A name somebody chose stays as they wrote it, and is given also to an agent that had another one.
+        name: said ? (kinds.size > 1 ? `${said}-${SHORT[a.kind]}` : said) : machine ? `${SHORT[a.kind]}-${machine}` : SHORT[a.kind],
+        chosenName: !!said,
         formerName: former ? `${SHORT[a.kind]}-${former}` : undefined,
         previousTokens: a.previousTokens,
         newSpaces: p.newSpaces,
@@ -169,7 +199,7 @@ dir="$HOME/.nootion"
 mkdir -p "$dir"
 curl -fsSL "${appUrl}/api/agents/runner.mjs" -o "$dir/runner.mjs.new"
 mv "$dir/runner.mjs.new" "$dir/runner.mjs"
-node "$dir/runner.mjs" connect --url "${appUrl}" --code "${code}"
+node "$dir/runner.mjs" connect --url "${appUrl}" --code "${code}" "$@"
 `;
 }
 

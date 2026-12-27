@@ -128,6 +128,8 @@ export async function connectComputer(opts: {
   home?: string;
   machine?: string;
   clis?: AgentKind[];
+  /** What to call its agents, in place of the name of the computer. */
+  name?: string;
   run?: Run;
   log?: (message: string) => void;
 }): Promise<SavedConnection[]> {
@@ -147,6 +149,7 @@ export async function connectComputer(opts: {
   const body: AgentPairInput = {
     code: opts.code,
     machine: opts.machine ?? os.hostname(),
+    ...(opts.name ? { name: opts.name } : {}),
     agents: clis.map((kind) => ({
       kind,
       previousTokens: saved.filter((c) => c.kind === kind && c.baseUrl === opts.baseUrl).map((c) => c.token),

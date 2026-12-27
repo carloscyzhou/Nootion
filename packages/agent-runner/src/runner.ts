@@ -7,12 +7,12 @@ import type {
   AgentInfo,
   AgentKind,
   AgentMessageInfo,
-  AgentRole,
   AgentStreamPushEvent,
   AgentTaskInfo,
   AgentWhoamiResponse,
 } from "@nootion/shared";
-import { defaultCliExecutor, type AgentExecutor } from "./adapters.js";
+import { defaultCliAnswerer, defaultCliExecutor, type AgentAnswerer, type AgentExecutor } from "./adapters.js";
+import { say } from "./say.js";
 import { formatStructuredResultSummary } from "./security.js";
 import { inspectWorktreeChanges, prepareTaskWorktree } from "./worktree.js";
 
@@ -25,8 +25,6 @@ export interface AgentRunnerConfig {
   name?: string;
   /** CLI vendor kind (`codex`, `claude-code`, `antigravity`, `other`). */
   kind: AgentKind;
-  /** Role within the token's authorized bound. */
-  role?: AgentRole;
   /** Capability tags advertised on register. */
   capabilities?: string[];
   /** Path to the local git repository to create isolated worktrees from. */
@@ -41,15 +39,24 @@ export interface AgentRunnerConfig {
   heartbeatIntervalMs?: number;
   /** Fallback inbox/task polling interval in milliseconds (default 30_000 per §7.1). */
   fallbackPollIntervalMs?: number;
-  /** Automatically review `in_review` tasks when this agent's role is `reviewer` (default true). */
+  /** Reviews the tasks that name this agent as their reviewer (default true). */
   autoReview?: boolean;
   /** Custom executor (defaults to headless CLI adapter for codex / claude-code / antigravity). */
   executor?: AgentExecutor;
+  /** Answers messages (defaults to the same CLI, reading only). */
+  answerer?: AgentAnswerer;
   /** Optional callback invoked when messages arrive for this agent. */
   onMessage?: (msg: AgentMessageInfo) => Promise<void> | void;
   /** Optional logger. */
   log?: (level: "info" | "warn" | "error", message: string) => void;
 }
+
+/** A message older than this is only marked as read: whoever wrote it has gone on since. */
+const ANSWERED_WITHIN_MS = 24 * 3600_000;
+/** How often the log says that the agent is still there. */
+const ALIVE_EVERY_MS = 30 * 60_000;
+
+const short = (text: string) => text.replace(/\s+/g, " ").slice(0, 120);
 
 class HttpStatusError extends Error {
   constructor(
@@ -71,6 +78,16 @@ export class AgentRunner {
   private agentInfo: AgentInfo | null = null;
   private currentTaskId: string | null = null;
   private cursor: string | null = null;
+  private readonly answerer: AgentAnswerer;
+  private readonly taken = new Set<string>();
+  private readonly toAnswer: { spaceId: string; message: AgentMessageInfo }[] = [];
+  private answering = false;
+  private reading: Promise<void> | null = null;
+  private readAgain = false;
+  private me: AgentWhoamiResponse["spaces"] = [];
+  private currentTask = "";
+  private lastAlive = 0;
+  private beating = true;
   private readonly seenSeqs = new Set<number>();
   private readonly reviewedTaskVersions = new Set<string>();
   private readonly processedTaskVersions = new Set<string>();
@@ -84,13 +101,15 @@ export class AgentRunner {
   constructor(private readonly config: AgentRunnerConfig) {
     this.baseUrl = config.baseUrl.replace(/\/+$/, "");
     this.executor = config.executor ?? defaultCliExecutor;
+    this.answerer = config.answerer ?? defaultCliAnswerer;
     this.log =
       config.log ??
       ((level, msg) => {
         const prefix = `[runner:${this.agentInfo?.name ?? this.config.name ?? this.config.kind}]`;
-        if (level === "error") console.error(prefix, msg);
-        else if (level === "warn") console.warn(prefix, msg);
-        else console.log(prefix, msg);
+        const line = `${new Date().toISOString()} ${level.toUpperCase().padEnd(5)} ${prefix} ${msg}`;
+        if (level === "error") console.error(line);
+        else if (level === "warn") console.warn(line);
+        else console.log(line);
       });
   }
 
@@ -142,19 +161,33 @@ export class AgentRunner {
     }>("POST", "/agents/register", {
       ...(this.config.name ? { name: this.config.name } : {}),
       kind: this.config.kind,
-      ...(this.config.role ? { role: this.config.role } : {}),
       ...(this.config.capabilities ? { capabilities: this.config.capabilities } : {}),
       idempotencyKey: `register-${randomUUID()}`,
     });
 
     this.agentId = reg.agentId;
     this.spaceIds = reg.spaces.map((s) => s.spaceId);
+    this.me = reg.spaces;
     this.agentInfo = reg.agent;
-    this.log("info", `Registered online as ${reg.agent.name} (${reg.agent.kind}/${reg.agent.role}) in ${reg.spaces.map((s) => s.name || s.spaceId).join(", ")}`);
+    this.lastAlive = Date.now();
+    this.log("info", `Registered online as ${reg.agent.name} (${reg.agent.kind}) in ${reg.spaces.map((s) => s.name || s.spaceId).join(", ")}`);
 
     const hbMs = this.config.heartbeatIntervalMs ?? 30_000;
     this.heartbeatTimer = setInterval(() => {
-      void this.sendHeartbeat().catch((err) => this.log("warn", `Heartbeat failed: ${(err as Error).message}`));
+      void this.sendHeartbeat().then(
+        () => {
+          // Told when it comes back, and now and then, rather than twice a minute.
+          if (!this.beating) this.log("info", "Heartbeat works again");
+          else if (Date.now() - this.lastAlive < ALIVE_EVERY_MS) return;
+          else this.log("info", this.currentTask ? `Alive, working on "${this.currentTask}"` : "Alive, waiting for work");
+          this.beating = true;
+          this.lastAlive = Date.now();
+        },
+        (err) => {
+          if (this.beating) this.log("warn", `Heartbeat failed: ${(err as Error).message}`);
+          this.beating = false;
+        },
+      );
     }, hbMs);
     this.heartbeatTimer.unref?.();
 
@@ -165,6 +198,7 @@ export class AgentRunner {
     this.pollTimer.unref?.();
 
     void this.maintainSseStream();
+    void this.readMessages();
     await this.reconcileAndWork();
   }
 
@@ -215,6 +249,8 @@ export class AgentRunner {
           throw new Error(`SSE stream returned HTTP ${res.status}`);
         }
         backoffMs = 500;
+        this.log("info", "Listening for messages and tasks");
+        void this.readMessages();
         // Upon (re)connect, verify identity and tasks on server before acting (§7.2).
         void this.reconcileAndWork();
 
@@ -223,7 +259,8 @@ export class AgentRunner {
         let buffer = "";
         while (this.running) {
           const { value, done } = await reader.read();
-          if (done) break;
+          // Closed by the server, as when it is updated: tried again a moment later, like any other loss.
+          if (done) throw new Error("closed by the server");
           buffer += decoder.decode(value, { stream: true });
           let boundary: number;
           while ((boundary = buffer.indexOf("\n\n")) !== -1) {
@@ -259,11 +296,7 @@ export class AgentRunner {
         if (oldest !== undefined) this.seenSeqs.delete(oldest);
       }
       this.cursor = ev.cursor;
-      if (ev.message && this.config.onMessage) {
-        void Promise.resolve(this.config.onMessage(ev.message)).catch((e) =>
-          this.log("warn", `onMessage handler error: ${(e as Error).message}`),
-        );
-      }
+      if (ev.message) void this.readMessages();
       void this.reconcileAndWork();
     } catch {
       // Ignore malformed frame.
@@ -273,21 +306,113 @@ export class AgentRunner {
   /** Polling fallback for missed messages and tasks (§7.1). */
   async pollFallback(): Promise<void> {
     if (!this.running) return;
-    const qs = this.cursor ? `?since=${encodeURIComponent(this.cursor)}&limit=50` : "?limit=50";
-    for (const spaceId of this.spaceIds) {
-      const inbox = await this.api<{ messages: AgentMessageInfo[]; nextCursor: string | null }>(
-        "GET",
-        `/spaces/${encodeURIComponent(spaceId)}/agents/messages/inbox${qs}`,
-      );
-      for (const msg of inbox.messages) {
-        if (this.seenSeqs.has(msg.seq)) continue;
-        this.seenSeqs.add(msg.seq);
-        if (msg.seq > Number(this.cursor?.replace("seq:", "") ?? 0)) this.cursor = msg.cursor;
-        if (this.config.onMessage) await this.config.onMessage(msg);
-      }
-      if (inbox.nextCursor && !this.cursor) this.cursor = inbox.nextCursor;
-    }
+    await this.readMessages();
     await this.reconcileAndWork();
+  }
+
+  /**
+   * Takes what wasn't read yet, which tells its senders that it arrived, and answers what is addressed to this agent.
+   * Called again meanwhile, it looks once more when done.
+   */
+  private readMessages(): Promise<void> {
+    this.readAgain = true;
+    this.reading ??= (async () => {
+      try {
+        while (this.running && this.readAgain) {
+          this.readAgain = false;
+          for (const spaceId of this.spaceIds) await this.readIn(spaceId);
+        }
+      } catch (err) {
+        this.log("warn", `Couldn't read the messages: ${(err as Error).message}`);
+      } finally {
+        this.reading = null;
+      }
+    })();
+    return this.reading;
+  }
+
+  private async readIn(spaceId: string): Promise<void> {
+    for (;;) {
+      const { messages } = await this.api<{ messages: AgentMessageInfo[] }>("GET", `/spaces/${encodeURIComponent(spaceId)}/agents/messages/inbox?limit=50`);
+      for (const message of messages) {
+        if (this.taken.has(message.id)) continue;
+        this.taken.add(message.id);
+        const me = this.me.find((s) => s.spaceId === spaceId)?.agent;
+        const named = !!me && (message.toAgentId === me.id || message.mentions.includes(me.id));
+        if (named) this.log("info", `Message from ${message.senderName} (${message.kind}): ${short(message.body)}`);
+        if (this.config.onMessage) {
+          await Promise.resolve(this.config.onMessage(message)).catch((e) => this.log("warn", `onMessage handler error: ${(e as Error).message}`));
+        }
+        if (named && (await this.expectsAnswer(message, me))) this.toAnswer.push({ spaceId, message });
+      }
+      void this.answerNext();
+      if (messages.length < 50) return;
+    }
+  }
+
+  /**
+   * Whether to answer a message. A person's, when it is the one this agent works for: what others write doesn't start
+   * anything on this computer. An agent's, of the same person, when it asks: answers to answers would never end.
+   */
+  private async expectsAnswer(message: AgentMessageInfo, me: AgentInfo): Promise<boolean> {
+    if (Date.now() - new Date(message.createdAt).getTime() > ANSWERED_WITHIN_MS) return false;
+    // Handed over or reviewed: the work itself is the answer.
+    if (!["message", "mention", "question"].includes(message.kind) || message.body.startsWith("🤝")) return false;
+    if (message.fromType === "human") return message.fromUserId === me.ownerUserId;
+    if (message.fromType !== "agent" || message.kind === "message") return false;
+    const { agents } = await this.api<{ agents: AgentInfo[] }>("GET", `/spaces/${encodeURIComponent(message.spaceId)}/agents`);
+    return agents.some((a) => a.id === message.fromAgentId && a.ownerUserId === me.ownerUserId);
+  }
+
+  /** Answers one after the other, also while a task is being worked on. */
+  private async answerNext(): Promise<void> {
+    if (this.answering) return;
+    this.answering = true;
+    try {
+      while (this.running && this.toAnswer.length) {
+        const { spaceId, message } = this.toAnswer.shift()!;
+        await this.answer(spaceId, message).catch((err) => this.log("error", `Couldn't answer ${message.senderName}: ${(err as Error).message}`));
+      }
+    } finally {
+      this.answering = false;
+    }
+  }
+
+  private async answer(spaceId: string, message: AgentMessageInfo): Promise<void> {
+    const url = `/spaces/${encodeURIComponent(spaceId)}/agents`;
+    const who = await this.api<AgentWhoamiResponse>("GET", `/agents/whoami?spaceId=${encodeURIComponent(spaceId)}`);
+    if (!who.agent || who.agent.paused) return this.log("info", `Paused: ${message.senderName} gets no answer`);
+    const send = (body: string, key: string) =>
+      this.api("POST", `${url}/messages`, {
+        replyToId: message.id,
+        ...(message.fromAgentId ? { toAgentId: message.fromAgentId } : {}),
+        body,
+        idempotencyKey: `${key}-${message.id}`,
+      });
+    let answer;
+    try {
+      const { messages } = await this.api<{ messages: AgentMessageInfo[] }>("GET", `${url}/messages/thread?threadId=${encodeURIComponent(message.threadId)}&limit=20`);
+      const task = message.taskId ? (await this.api<{ task: AgentTaskInfo }>("GET", `${url}/tasks/${encodeURIComponent(message.taskId)}`)).task : null;
+      const repo = task ? this.repoFor(task) : null;
+      answer = await this.answerer({
+        kind: this.config.kind,
+        cwd: repo ?? this.config.repoOf?.(spaceId) ?? this.config.repoDir,
+        name: who.agent.name,
+        duty: who.agent.duty,
+        rules: who.settings.rules,
+        from: message.senderName,
+        body: message.body,
+        before: messages.filter((m) => m.seq < message.seq && m.fromType !== "system").map((m) => ({ from: m.senderName, body: m.body })),
+        doing: this.currentTask,
+      });
+    } catch (err) {
+      // They learn that it arrived, and why there is no answer; the detail stays in the log of this computer.
+      await send(say("收到了，但没能回答：本机的命令行没有正常运行，详情见 ~/.nootion/runner.log。", "Got it, but couldn't answer: the command line of this computer didn't run properly. See ~/.nootion/runner.log."), "unanswered");
+      throw err;
+    }
+    await send(answer.text.trim().slice(0, 19_000) || say("收到。", "Got it."), "answer");
+    this.log("info", `Answered ${message.senderName}: ${short(answer.text)}`);
+    if (answer.tokensUsed > 0 || answer.costCentsUsed > 0) await this.sendHeartbeat(answer.tokensUsed, answer.costCentsUsed);
   }
 
   /**
@@ -315,6 +440,7 @@ export class AgentRunner {
 
   private async runSingleCycle(): Promise<void> {
     const who = await this.api<AgentWhoamiResponse>("GET", "/agents/whoami");
+    this.me = who.spaces;
     this.spaceIds = who.spaces.map((s) => s.spaceId);
     // One thing at a time, whatever the space: the first one with something to do.
     for (const { spaceId, agent } of who.spaces) {
@@ -346,15 +472,14 @@ export class AgentRunner {
     // Not in another project's code: a task whose repository isn't on this computer is for another one.
     const tasks = all.filter((t) => t.status !== "done" && t.status !== "cancelled" && this.repoFor(t) !== null);
 
-    // 1. If we are a reviewer (and autoReview !== false), check for `in_review` tasks we didn't author (§4.2, §9.3).
-    //    A worker reviews only what names it.
+    // 1. The reviews that name this agent, of work it didn't do itself.
     if (this.config.autoReview !== false) {
       const reviewCandidates = tasks.filter(
         (t) =>
           t.status === "in_review" &&
           t.assigneeAgentId !== me.id &&
           t.lastSubmittedByAgentId !== me.id &&
-          (t.reviewerAgentId === me.id || (!t.reviewerAgentId && (me.role === "reviewer" || (this.config.autoReview === true && me.role === "lead")))) &&
+          t.reviewerAgentId === me.id &&
           !this.reviewedTaskVersions.has(`${t.id}:v${t.version}`),
       );
       if (reviewCandidates.length > 0) {
@@ -370,11 +495,6 @@ export class AgentRunner {
 
     // 2. Check for tasks already claimed/in_progress by us (including tasks sent back via `request_changes`!),
     //    pending handoffs addressed to us, or claimable `todo` tasks.
-    if (me.role === "reviewer" && !tasks.some((t) => given(t) || t.pendingHandoffToAgentId === me.id)) {
-      // Dedicated reviewers don't steal unassigned worker tasks unless assigned to them.
-      return false;
-    }
-
     const activeMine = tasks.find(
       (t) =>
         t.assigneeAgentId === me.id &&
@@ -404,7 +524,7 @@ export class AgentRunner {
         t.status === "todo" &&
         t.attemptCount < t.maxAttempts &&
         depsDone(t) &&
-        (given(t) || (!t.waitsForLead && t.assigneeAgentId === null && t.assigneeAgentIds.length === 0 && me.role !== "lead" && matchesCaps(t))),
+        (given(t) || (t.assigneeAgentId === null && t.assigneeAgentIds.length === 0 && matchesCaps(t))),
     );
 
     for (const candidate of claimable) {
@@ -455,6 +575,8 @@ export class AgentRunner {
     }
 
     this.currentTaskId = activeTask.id;
+    this.currentTask = activeTask.title;
+    this.log("info", `${needsClaim ? "Claimed" : "Going on with"} task "${activeTask.title}" in ${wt.worktreePath}`);
     this.processedTaskVersions.add(`${activeTask.id}:v${activeTask.version}`);
 
     try {
@@ -504,6 +626,7 @@ export class AgentRunner {
           `/spaces/${encodeURIComponent(spaceId)}/agents/tasks/${encodeURIComponent(activeTask.id)}/block`,
           { reason: `Awaiting human approval: ${execRes.needsApprovalQuestion.slice(0, 300)}` },
         );
+        this.log("info", `Task "${activeTask.title}" waits for someone's approval`);
         return true;
       }
 
@@ -543,11 +666,13 @@ export class AgentRunner {
       return true;
     } finally {
       this.currentTaskId = null;
+      this.currentTask = "";
     }
   }
 
   private async executeReview(spaceId: string, task: AgentTaskInfo): Promise<void> {
     const me = this.agentInfo!;
+    this.log("info", `Reviewing task "${task.title}"`);
     const { contextPack } = await this.api<{ contextPack: AgentContextPack }>(
       "GET",
       `/spaces/${encodeURIComponent(spaceId)}/agents/tasks/${encodeURIComponent(task.id)}/context`,

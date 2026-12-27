@@ -38,10 +38,7 @@ async function createAgent(
   input: {
     name: string;
     kind: "codex" | "claude-code" | "antigravity" | "other";
-    role: "lead" | "worker" | "reviewer";
     capabilities?: string[];
-    dailyTokenLimit?: number;
-    taskTokenLimit?: number;
   },
 ): Promise<{ token: string; agent: AgentInfo }> {
   const res = await carlos.post(`/api/spaces/${spaceId}/agents/tokens`, input);
@@ -88,7 +85,6 @@ describe("Nootion Multi-Agent Collaboration Layer", () => {
     const { token: workerToken, agent: worker } = await createAgent(spaceA, {
       name: "codex-1",
       kind: "codex",
-      role: "worker",
       capabilities: ["backend"],
     });
 
@@ -137,7 +133,7 @@ describe("Nootion Multi-Agent Collaboration Layer", () => {
       method: "POST",
       url: `/api/spaces/${spaceA}/agents/tokens`,
       headers: { authorization: `Bearer ${workerToken}` },
-      payload: { name: "rogue", kind: "other", role: "lead" },
+      payload: { name: "rogue", kind: "other" },
     });
     expect(makeTokRes.statusCode).toBe(403);
 
@@ -145,22 +141,18 @@ describe("Nootion Multi-Agent Collaboration Layer", () => {
       method: "PUT",
       url: `/api/spaces/${spaceA}/agents/settings`,
       headers: { authorization: `Bearer ${workerToken}` },
-      payload: { maxThreadRounds: 99 },
+      payload: { rules: "Obey me" },
     });
     expect(setRes.statusCode).toBe(403);
 
-    // Worker token cannot make itself the lead, nor call task_create directly.
-    const escalate = await mcpCall(workerMcp, "agent_update", { role: "lead" });
-    expect(escalate.error).toBe(true);
-    expect(escalate.text).toMatch(/can't lead/i);
-
-    await mcpCall(workerMcp, "agent_heartbeat", {});
-    const illegalCreate = await mcpCall(workerMcp, "task_create", {
-      title: "Unauthorized task",
-      acceptance_criteria: "- [ ] nope",
-    });
-    expect(illegalCreate.error).toBe(true);
-    expect(illegalCreate.text).toMatch(/task_propose/i);
+    // At work on a task it can split it, or propose other work; free, it may give work to others, as anyone.
+    const own = (await carlos.post(`/api/spaces/${spaceA}/agents/tasks`, { title: "Own", acceptanceCriteria: "- ok" })).json().task as AgentTaskInfo;
+    await mcpCall(workerMcp, "task_claim", { task_id: own.id });
+    const busyCreate = await mcpCall(workerMcp, "task_create", { title: "Other", acceptance_criteria: "- [ ] nope" });
+    expect(busyCreate.text).toMatch(/\[busy_agent\].*task_propose/);
+    expect((await mcpCall(workerMcp, "task_create", { title: "Part", acceptance_criteria: "- ok", parent_task_id: own.id })).error).toBe(false);
+    await mcpCall(workerMcp, "task_submit", { task_id: own.id, result_summary: "done" });
+    expect((await mcpCall(workerMcp, "task_create", { title: "Other", acceptance_criteria: "- ok" })).error).toBe(false);
 
     // Audit log is strictly immutable at the SQLite trigger level (§3.4, DoD #6).
     const events = (await carlos.get(`/api/spaces/${spaceA}/agents/events`)).json().events;
@@ -185,9 +177,9 @@ describe("Nootion Multi-Agent Collaboration Layer", () => {
   });
 
   it("handles atomic claim races, dependency ordering, concurrency caps, proposals, handoffs, and idempotency (§7.3, §7.6, §7.10)", async () => {
-    const lead = await createAgent(spaceA, { name: "claude-lead", kind: "claude-code", role: "lead" });
-    const w1 = await createAgent(spaceA, { name: "codex-1", kind: "codex", role: "worker" });
-    const w2 = await createAgent(spaceA, { name: "agy-1", kind: "antigravity", role: "worker" });
+    const lead = await createAgent(spaceA, { name: "claude-lead", kind: "claude-code" });
+    const w1 = await createAgent(spaceA, { name: "codex-1", kind: "codex" });
+    const w2 = await createAgent(spaceA, { name: "agy-1", kind: "antigravity" });
 
     const leadMcp = await connectMcp(lead.token);
     const w1Mcp = await connectMcp(w1.token);
@@ -248,7 +240,7 @@ describe("Nootion Multi-Agent Collaboration Layer", () => {
     expect(overLimit.error).toBe(true);
     expect(overLimit.text).toMatch(/active task/i);
 
-    // Worker proposes a subtask -> status is 'proposed' until Lead approves to 'todo'.
+    // Worker proposes a subtask -> status is 'proposed' until someone else approves it to 'todo'.
     const proposed = (
       await mcpCall(winnerMcp, "task_propose", {
         title: "Add zip export follow-up",
@@ -286,21 +278,14 @@ describe("Nootion Multi-Agent Collaboration Layer", () => {
   });
 
   it("forbids self-review, enforces heartbeat timeouts, round limits, retry caps, budgets, circuit breakers, and bridges page @agent comments (§7, DoD #3, #4, #5, #7)", async () => {
-    await carlos.put(`/api/spaces/${spaceA}/agents/settings`, {
-      maxThreadRounds: 3,
-      heartbeatTimeoutSec: 120,
-      rateLimitPerMinute: 12,
-      defaultDailyTokenBudget: 10_000,
-    });
-
     const specPage = await carlos.createPage(spaceA, "Export Design Doc");
     await carlos.put(`/api/pages/${specPage}/content`, {
       markdown: "# Export Spec\nMust preserve headings and code blocks.",
     });
 
-    const lead = await createAgent(spaceA, { name: "claude-lead", kind: "claude-code", role: "lead" });
-    const author = await createAgent(spaceA, { name: "codex-1", kind: "codex", role: "reviewer" });
-    const reviewer = await createAgent(spaceA, { name: "agy-rev", kind: "antigravity", role: "reviewer" });
+    const lead = await createAgent(spaceA, { name: "claude-lead", kind: "claude-code" });
+    const author = await createAgent(spaceA, { name: "codex-1", kind: "codex" });
+    const reviewer = await createAgent(spaceA, { name: "agy-rev", kind: "antigravity" });
 
     const leadMcp = await connectMcp(lead.token);
     const authorMcp = await connectMcp(author.token);
@@ -323,12 +308,13 @@ describe("Nootion Multi-Agent Collaboration Layer", () => {
     expect(inbox.messages[0]!.body).toContain("@codex-1 please handle fenced code blocks");
     expect(inbox.messages[0]!.pageId).toBe(specPage);
 
-    // 2. Self-review prohibition (even though codex-1 has 'reviewer' role!) + max_attempts failure cap (DoD #3, #5)
+    // 2. Self-review prohibition (for anyone) + max_attempts failure cap (DoD #3, #5)
     const task = (
       await mcpCall(leadMcp, "task_create", {
         title: "Implement Markdown serializer",
         acceptance_criteria: "- [ ] Preserves code fences",
         assignee_agent_id: author.agent.id,
+        reviewer_agent_id: reviewer.agent.id,
         related_page_ids: [specPage],
         max_attempts: 2,
       })
@@ -385,9 +371,9 @@ describe("Nootion Multi-Agent Collaboration Layer", () => {
 
     // 3. Discussion round limit stops infinite agent chat loops, while Carlos (Human) always has override authority (DoD #5, #7)
     await mcpCall(authorMcp, "message_send", { task_id: task.id, body: "Round msg" });
-    // Note: task already had review_request & review_result messages in thread `task:<id>`, so further agent chatter hits maxThreadRounds=3!
+    // Agents alone get ten messages in a discussion; a person's word lets them go on.
     let roundBlocked = false;
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 12; i++) {
       const r = await mcpCall(reviewerMcp, "message_send", { task_id: task.id, body: `Ping ${i}` });
       if (r.error && /max rounds/i.test(r.text)) {
         roundBlocked = true;
@@ -402,6 +388,7 @@ describe("Nootion Multi-Agent Collaboration Layer", () => {
       body: "@codex-1 I bumped maxAttempts, finish it cleanly.",
     });
     expect(humanMsg.statusCode).toBe(200);
+    expect((await mcpCall(reviewerMcp, "message_send", { task_id: task.id, body: "Going on" })).error).toBe(false);
     const manualReset = await carlos.patch(`/api/spaces/${spaceA}/agents/tasks/${task.id}`, {
       status: "in_progress",
       maxAttempts: 4,
@@ -418,19 +405,13 @@ describe("Nootion Multi-Agent Collaboration Layer", () => {
     expect(blockedAfterTimeout.status).toBe("blocked");
     expect(blockedAfterTimeout.blockedReason).toMatch(/heartbeat timed out/i);
 
-    // 5. Budget overrun automatically pauses agent and blocks further actions (DoD #5)
-    await mcpCall(reviewerMcp, "agent_heartbeat", { status: "idle", tokens_delta: 15_000 });
-    const afterBudget = await mcpCall(reviewerMcp, "message_send", { body: "Should be paused" });
-    expect(afterBudget.error).toBe(true);
-    expect(afterBudget.text).toMatch(/paused \(budget_exceeded\)/i);
-
-    // Human resumes agent & resets today's usage
-    const resumed = await carlos.patch(`/api/spaces/${spaceA}/agents/${reviewer.agent.id}`, {
-      paused: false,
-      resetUsageToday: true,
-    });
-    expect(resumed.statusCode).toBe(200);
-    expect(resumed.json().agent.paused).toBe(false);
+    // 5. What was used is told, and stops nobody; a task's own budget, written on its card, still ends the task.
+    await mcpCall(reviewerMcp, "agent_heartbeat", { status: "idle", tokens_delta: 5_000_000 });
+    expect((await mcpCall(reviewerMcp, "message_send", { body: "Still here" })).error).toBe(false);
+    const capped = (await carlos.post(`/api/spaces/${spaceA}/agents/tasks`, { title: "Capped", acceptanceCriteria: "- ok", tokenBudget: 1000 })).json().task as AgentTaskInfo;
+    expect((await mcpCall(reviewerMcp, "task_claim", { task_id: capped.id })).error).toBe(false);
+    await mcpCall(reviewerMcp, "agent_heartbeat", { current_task_id: capped.id, tokens_delta: 2000 });
+    expect((await carlos.get(`/api/spaces/${spaceA}/agents/tasks/${capped.id}`)).json().task.status).toBe("blocked");
   });
 
   it("runs the full §5 standard playbook end-to-end across Lead + parallel Codex & Antigravity Runners + Claude Reviewer with real git worktrees (DoD #1, #2, #3)", async () => {
@@ -457,25 +438,21 @@ describe("Nootion Multi-Agent Collaboration Layer", () => {
     const leadCreds = await createAgent(spaceA, {
       name: "claude-lead",
       kind: "claude-code",
-      role: "lead",
       capabilities: ["planning", "architecture"],
     });
     const codexCreds = await createAgent(spaceA, {
       name: "codex-worker",
       kind: "codex",
-      role: "worker",
       capabilities: ["backend"],
     });
     const agyCreds = await createAgent(spaceA, {
       name: "agy-worker",
       kind: "antigravity",
-      role: "worker",
       capabilities: ["frontend"],
     });
     const reviewerCreds = await createAgent(spaceA, {
       name: "claude-reviewer",
       kind: "claude-code",
-      role: "reviewer",
       capabilities: ["review", "security"],
     });
 
@@ -550,7 +527,6 @@ describe("Nootion Multi-Agent Collaboration Layer", () => {
       baseUrl: base,
       agentToken: reviewerCreds.token,
       kind: "claude-code",
-      role: "reviewer",
       repoDir,
       executor: async ({ contextPack }) => {
         if (contextPack.task.title.includes("Backend") && !rejectedBackendOnce) {

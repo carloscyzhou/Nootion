@@ -79,12 +79,12 @@ describe("connecting agents without a key", () => {
     // The code works once.
     await expect(connect(codeOf(p))).rejects.toThrow();
 
-    // Connected again: same agents and roles, new tokens, the old ones refused.
+    // Connected again: same agents and duties, new tokens, the old ones refused.
     const claude = (await roster()).find((a) => a.kind === "claude-code")!;
-    await admin.patch(`/api/spaces/${space}/agents/${claude.id}`, { role: "lead" });
+    await admin.patch(`/api/spaces/${space}/agents/${claude.id}`, { duty: "Reviews" });
     const again = await connect(codeOf(await pairing()));
     expect(await roster()).toHaveLength(3);
-    expect((await roster()).find((a) => a.id === claude.id)!.role).toBe("lead");
+    expect((await roster()).find((a) => a.id === claude.id)!.duty).toBe("Reviews");
     expect(savedConnections(home)).toEqual(again);
     expect(app.agentCollab && again[0]!.token).not.toBe(first[0]!.token);
     await expect(mcp(first[0]!.token)).rejects.toThrow();
@@ -99,6 +99,25 @@ describe("connecting agents without a key", () => {
       log: () => {},
     });
     expect(other[0]!.name).toBe("codex-carlos-mbp-2");
+  });
+
+  it("calls them what the person says, and connects only the command lines chosen", async () => {
+    const connect = (code: string, more = {}) =>
+      connectComputer({ baseUrl: base, code, home, machine: "htch-runtime", clis: ["claude-code", "codex"], run: () => {}, log: () => {}, ...more });
+    const p = await pairing();
+    const choose = (body: object) => admin.put(`/api/spaces/${space}/agents/pairings/${p.id}`, { spaceIds: [space], ...body });
+    await choose({ kinds: ["antigravity"] });
+    await expect(connect(codeOf(p))).rejects.toThrow(/antigravity/);
+    // The command still works once something else is chosen.
+    await choose({ kinds: ["codex"], machine: "Muse" });
+    expect((await connect(codeOf(p))).map((c) => c.name)).toEqual(["Muse"]);
+    // Said in the command, for an agent that is there already.
+    const again = await connect(codeOf(await pairing()), { name: "Studio" });
+    expect(again.map((c) => c.name)).toEqual(["Studio-claude", "Studio-codex"]);
+    expect((await roster()).map((a) => a.name).sort()).toEqual(["Studio-claude", "Studio-codex"]);
+    // Nothing said: they keep the names they have.
+    await connect(codeOf(await pairing()));
+    expect((await roster()).map((a) => a.name).sort()).toEqual(["Studio-claude", "Studio-codex"]);
   });
 
   it("refuses wrong and expired codes, other people's pairings and agents asking for one", async () => {
@@ -159,14 +178,14 @@ describe("connecting agents without a key", () => {
 });
 
 describe("rules, review and audit", () => {
-  const agent = async (name: string, role: "lead" | "worker" | "reviewer") =>
-    (await admin.post(`/api/spaces/${space}/agents/tokens`, { name, kind: "codex", role })).json() as { token: string; agent: AgentInfo };
+  const agent = async (name: string) =>
+    (await admin.post(`/api/spaces/${space}/agents/tokens`, { name, kind: "codex" })).json() as { token: string; agent: AgentInfo };
 
   it("writes the settings down at first use, and gives the space's rules to every agent", async () => {
     const { settings } = (await admin.get(`/api/spaces/${space}/agents`)).json();
     expect(Date.now() - new Date(settings.updatedAt).getTime()).toBeLessThan(60_000);
     await admin.put(`/api/spaces/${space}/agents/settings`, { rules: "Always answer in Chinese." });
-    const { token } = await agent("w", "worker");
+    const { token } = await agent("w");
     const w = await mcp(token);
     expect(w.client.getInstructions()).toContain("Always answer in Chinese.");
     expect((await w.call("agent_whoami")).text).toContain("Always answer in Chinese.");
@@ -182,9 +201,12 @@ describe("rules, review and audit", () => {
   });
 
   it("lets no agent go round the review, and lets inboxes be read without marking them", async () => {
-    const lead = await mcp((await agent("lead", "lead")).token);
-    const task = (await admin.post(`/api/spaces/${space}/agents/tasks`, { title: "T", acceptanceCriteria: "- ok" })).json().task;
-    for (const status of ["done", "in_review"]) expect(await lead.call("task_update", { task_id: task.id, status })).toMatchObject({ error: true });
+    const lead = await mcp((await agent("lead")).token);
+    const others = (await admin.post(`/api/spaces/${space}/agents/tasks`, { title: "T", acceptanceCriteria: "- ok" })).json().task;
+    // A global agent decides about what it gave, nothing else.
+    expect((await lead.call("task_update", { task_id: others.id, status: "cancelled" })).text).toContain("[not_yours]");
+    const task = JSON.parse((await lead.call("task_create", { title: "T", acceptance_criteria: "- ok" })).text).task;
+    for (const status of ["done", "in_review"]) expect((await lead.call("task_update", { task_id: task.id, status })).text).toContain("reviewer");
     expect((await lead.call("task_update", { task_id: task.id, status: "cancelled" })).error).toBe(false);
     const done = (await admin.patch(`/api/spaces/${space}/agents/tasks/${task.id}`, { status: "done" })).json().task;
     expect(done.finishedAt).not.toBeNull();
@@ -194,5 +216,10 @@ describe("rules, review and audit", () => {
     expect(await inbox({ mark_read: false })).toBe(1);
     expect(await inbox()).toBe(1);
     expect(await inbox()).toBe(0);
+    // The person's own message isn't unread to them; who has read it shows on it.
+    const mine = async () => (await admin.get(`/api/spaces/${space}/agents/messages/inbox`)).json().messages.map((m: { body: string }) => m.body);
+    expect(await mine()).not.toContain("hello");
+    const thread = (await admin.get(`/api/spaces/${space}/agents/messages/thread?limit=50`)).json().messages;
+    expect(thread.find((m: { body: string }) => m.body === "hello").readBy).toHaveLength(2);
   });
 });

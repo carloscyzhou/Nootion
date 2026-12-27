@@ -14,7 +14,7 @@ const agentOption = (a: AgentInfo, projects: AgentProject[]): PickerOption => ({
   value: a.id,
   label: a.name,
   icon: <AgentMark kind={a.kind} size={20} agent={a.revokedAt ? undefined : a} />,
-  hint: a.revokedAt ? undefined : [projects.find((p) => p.id === a.projectId)?.name, t(`agents.role.${a.role}`), agentState(a)].filter(Boolean).join(" · "),
+  hint: a.revokedAt ? undefined : [projects.find((p) => p.id === a.projectId)?.name, agentState(a)].filter(Boolean).join(" · "),
 });
 
 export function AgentPicker({

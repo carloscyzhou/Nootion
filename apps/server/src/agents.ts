@@ -3,6 +3,7 @@ import type { ServerResponse } from "node:http";
 import { and, asc, desc, eq, gt, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import {
+  AGENT_LIMITS,
   AGENT_SECURITY_BOUNDARY,
   AGENT_TOKEN_PREFIX,
   atLeast,
@@ -23,7 +24,6 @@ import {
   type AgentProjectInput,
   type AgentProjectUpdate,
   type AgentRegisterInput,
-  type AgentRole,
   type AgentScope,
   type AgentStatus,
   type AgentStreamPushEvent,
@@ -69,7 +69,7 @@ import {
 } from "./db/schema.js";
 import { HttpError, notFound } from "./http.js";
 import { toMarkdown } from "./markdown.js";
-import { canEditSpace, getWorkspaceRole, memberWorkspaceIds } from "./permissions.js";
+import { canEditSpace, getPageRole, getWorkspaceRole, memberWorkspaceIds } from "./permissions.js";
 
 export type AgentCaller =
   | {
@@ -77,7 +77,6 @@ export type AgentCaller =
       agentId: string;
       userId: string;
       spaceId: string;
-      role: AgentRole;
       name: string;
     }
   | {
@@ -98,12 +97,6 @@ const TELL_AGAIN_MS = 10 * 60_000;
 
 const REGISTER_FIRST =
   "Only an agent can do this. Call agent_register (your name, the project) to join as one, then pass the agent_id it answers as as_agent in every agent tool.";
-
-const ROLE_RANK: Record<AgentRole, number> = {
-  worker: 1,
-  reviewer: 2,
-  lead: 3,
-};
 
 interface StreamSubscriber {
   spaceId: string;
@@ -187,13 +180,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
     if (pushBuffer.length > 2000) pushBuffer.splice(0, pushBuffer.length - 2000);
     for (const sub of subscribers) {
       if (sub.spaceId !== full.spaceId) continue;
-      if (full.targetAgentId && sub.agentId && sub.agentId !== full.targetAgentId) {
-        // Leads also receive review requests and alerts in their space.
-        const subAgent = db.select({ role: agents.role }).from(agents).where(eq(agents.id, sub.agentId)).get();
-        if (subAgent?.role !== "lead" || (full.type !== "system_alert" && full.type !== "task_review_requested")) {
-          continue;
-        }
-      }
+      if (full.targetAgentId && sub.agentId && sub.agentId !== full.targetAgentId) continue;
       try {
         sub.send(full);
       } catch {
@@ -212,35 +199,13 @@ export function createAgentCollaboration(app: FastifyInstance) {
       db.insert(spaceAgentSettings).values({ spaceId, updatedAt: new Date() }).onConflictDoNothing().run();
       row = read()!;
     }
-    return {
-      spaceId: row.spaceId,
-      maxConcurrentTasksPerAgent: row.maxConcurrentTasksPerAgent,
-      maxThreadRounds: row.maxThreadRounds,
-      maxTaskMessages: row.maxTaskMessages,
-      defaultDailyTokenBudget: row.defaultDailyTokenBudget,
-      defaultDailyCostCentsBudget: row.defaultDailyCostCentsBudget,
-      defaultTaskTokenBudget: row.defaultTaskTokenBudget,
-      heartbeatTimeoutSec: row.heartbeatTimeoutSec,
-      questionTimeoutSec: row.questionTimeoutSec,
-      rateLimitPerMinute: row.rateLimitPerMinute,
-      rules: row.rules,
-      updatedAt: row.updatedAt.toISOString(),
-    };
+    return { spaceId: row.spaceId, rules: row.rules, updatedAt: row.updatedAt.toISOString() };
   }
 
-  /** What applies to an agent: the space's settings, with what is set for this agent in their place. */
-  function settingsOf(agent: Pick<typeof agents.$inferSelect, "spaceId" | "overrides" | "budget">): SpaceAgentSettings {
+  /** What applies to an agent: the space's rules, then its own. */
+  function settingsOf(agent: Pick<typeof agents.$inferSelect, "spaceId" | "overrides">): SpaceAgentSettings {
     const space = getSettings(agent.spaceId);
-    const { rules, ...limits } = agent.overrides;
-    return {
-      ...space,
-      ...limits,
-      defaultDailyTokenBudget: agent.budget.dailyTokenLimit ?? space.defaultDailyTokenBudget,
-      defaultDailyCostCentsBudget: agent.budget.dailyCostCentsLimit ?? space.defaultDailyCostCentsBudget,
-      defaultTaskTokenBudget: agent.budget.taskTokenLimit ?? space.defaultTaskTokenBudget,
-      // Its own rules come on top of the space's.
-      rules: [space.rules, rules].filter(Boolean).join("\n\n"),
-    };
+    return { ...space, rules: [space.rules, agent.overrides.rules].filter(Boolean).join("\n\n") };
   }
 
   function logEvent(
@@ -310,7 +275,6 @@ export function createAgentCollaboration(app: FastifyInstance) {
     if (budget.usageResetDay === today) return { budget, changed: false };
     return {
       budget: {
-        ...budget,
         tokensUsedToday: 0,
         costCentsUsedToday: 0,
         usageResetDay: today,
@@ -338,7 +302,6 @@ export function createAgentCollaboration(app: FastifyInstance) {
       projectId: row.projectId,
       name: row.name,
       kind: row.kind,
-      role: row.role,
       duty: row.duty,
       activity: row.activity,
       capabilities: row.capabilities,
@@ -358,25 +321,50 @@ export function createAgentCollaboration(app: FastifyInstance) {
     };
   }
 
-  /** The conversations leading in a space, among those there now. */
-  const leadsHere = (spaceId: string) =>
+  type AgentRow = typeof agents.$inferSelect;
+  type TaskRow = typeof agentTasks.$inferSelect;
+
+  /**
+   * Whether an agent may start work and give it to others. A conversation may: someone talks with it. So may a global
+   * agent someone talks with in their terminal, but not while it does a task, when only the runner speaks to it.
+   */
+  const givesWork = (agent: Pick<AgentRow, "identityId" | "currentTaskId">) => {
+    const scope = scopeOf(agent.identityId);
+    return scope === "conversation" || (scope === "global" && !agent.currentTaskId);
+  };
+
+  /** Whether an agent may decide about a task: any conversation, or the agent that gave it, but for what it proposed itself. */
+  function decidesOn(agent: AgentRow, task: TaskRow): boolean {
+    if (scopeOf(agent.identityId) === "conversation") return true;
+    const made = (t: TaskRow | undefined) => t?.createdByType === "agent" && t.createdById === agent.id && t.status !== "proposed";
+    if (made(task)) return true;
+    return task.status === "proposed" && !!task.parentTaskId && made(db.select().from(agentTasks).where(eq(agentTasks.id, task.parentTaskId)).get());
+  }
+
+  /** Who may be asked about the work of a space now: its conversations that are there. */
+  const conversationsHere = (spaceId: string): AgentRow[] =>
     db
-      .select({ id: agents.id, name: agents.name, projectId: agents.projectId })
+      .select()
       .from(agents)
-      .innerJoin(agentIdentities, eq(agentIdentities.id, agents.identityId))
-      .where(
-        and(
-          eq(agents.spaceId, spaceId),
-          eq(agents.role, "lead"),
-          eq(agents.paused, false),
-          ne(agents.status, "offline"),
-          isNull(agents.revokedAt),
-          eq(agentIdentities.scope, "conversation"),
-        ),
-      )
-      .all();
-  /** Who leads a project: its own lead, or the one of the whole space. */
-  const leadIn = (leads: ReturnType<typeof leadsHere>, projectId: string | null) => leads.find((l) => l.projectId === projectId) ?? leads.find((l) => l.projectId === null);
+      .where(and(eq(agents.spaceId, spaceId), eq(agents.paused, false), ne(agents.status, "offline"), isNull(agents.revokedAt)))
+      .all()
+      .filter((a) => scopeOf(a.identityId) === "conversation");
+
+  /** The conversation that last gave work in a project: the one the person talks with, as far as can be told. */
+  function whoGivesWork(here: AgentRow[], tasks: TaskRow[], projectId: string | null, except?: string | null): string | null {
+    const able = new Set(here.filter((a) => a.id !== except && (!a.projectId || a.projectId === projectId)).map((a) => a.id));
+    const last = tasks
+      .filter((t) => t.createdByType === "agent" && t.status !== "proposed" && t.projectId === projectId && able.has(t.createdById))
+      .reduce<TaskRow | null>((a, b) => (a && a.createdAt >= b.createdAt ? a : b), null);
+    return last?.createdById ?? null;
+  }
+
+  /** The conversation to ask about a task: the one that gave it, or its parent; else the one that gives work there. */
+  function whoDecides(here: AgentRow[], tasks: TaskRow[], task: TaskRow): string | null {
+    const giver = task.status === "proposed" ? tasks.find((t) => t.id === task.parentTaskId && t.status !== "proposed") : task;
+    if (giver?.createdByType === "agent" && here.some((a) => a.id === giver.createdById)) return giver.createdById;
+    return whoGivesWork(here, tasks, task.projectId, task.createdByType === "agent" ? task.createdById : null);
+  }
 
   function nameMaps(spaceId: string) {
     const agentNames = new Map(
@@ -402,7 +390,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         .all()
         .map((p) => [p.id, p]),
     );
-    return { agentNames, userNames, projects, leads: leadsHere(spaceId) };
+    return { agentNames, userNames, projects };
   }
 
   function toTaskInfo(
@@ -410,7 +398,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
     names?: ReturnType<typeof nameMaps>,
     msgCounts?: Map<string, number>,
   ): AgentTaskInfo {
-    const { agentNames, userNames, projects, leads } = names ?? nameMaps(row.spaceId);
+    const { agentNames, userNames, projects } = names ?? nameMaps(row.spaceId);
     const count =
       msgCounts !== undefined
         ? (msgCounts.get(row.id) ?? 0)
@@ -428,7 +416,6 @@ export function createAgentCollaboration(app: FastifyInstance) {
       assigneeAgentIds: row.assigneeAgentIds,
       reviewerAgentId: row.reviewerAgentId,
       reviewerName: row.reviewerAgentId ? (agentNames.get(row.reviewerAgentId) ?? null) : null,
-      waitsForLead: row.status === "todo" && !row.assigneeAgentId && !row.assigneeAgentIds.length && !!leadIn(leads, row.projectId),
       lastSubmittedByAgentId: row.lastSubmittedByAgentId,
       pendingHandoffToAgentId: row.pendingHandoffToAgentId,
       pendingHandoffToName: row.pendingHandoffToAgentId ? (agentNames.get(row.pendingHandoffToAgentId) ?? null) : null,
@@ -564,10 +551,10 @@ export function createAgentCollaboration(app: FastifyInstance) {
     }
 
     if (opts.countRate !== false) {
-      const settings = settingsOf(agent);
+      const limit = AGENT_LIMITS.actionsPerMinute;
       const nowMs = now.getTime();
       const recent = (actionWindows.get(agent.id) ?? []).filter((ts) => nowMs - ts < 60_000);
-      if (recent.length >= settings.rateLimitPerMinute) {
+      if (recent.length >= limit) {
         actionWindows.set(agent.id, recent);
         db.update(agents)
           .set({ paused: true, pausedReason: "circuit_breaker", status: "offline", updatedAt: now })
@@ -575,12 +562,12 @@ export function createAgentCollaboration(app: FastifyInstance) {
           .run();
         logEvent(agent.spaceId, "circuit_breaker", {
           agentId: agent.id,
-          payload: { rateLimitPerMinute: settings.rateLimitPerMinute, actionsInLastMinute: recent.length },
+          payload: { actionsPerMinute: limit, actionsInLastMinute: recent.length },
           now,
         });
         const sysMsg = insertSystemMessage(agent.spaceId, {
           taskId: agent.currentTaskId,
-          body: `⚠️ Circuit breaker tripped for agent **${agent.name}** (> ${settings.rateLimitPerMinute} actions/min). Agent paused awaiting human review.`,
+          body: `⚠️ Circuit breaker tripped for agent **${agent.name}** (> ${limit} actions/min). Agent paused awaiting human review.`,
           now,
         });
         emitPush({
@@ -595,7 +582,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         throw new HttpError(
           429,
           "circuit_breaker",
-          `Rate limit exceeded (${settings.rateLimitPerMinute}/min): circuit breaker tripped and agent paused.`,
+          `Rate limit exceeded (${limit}/min): circuit breaker tripped and agent paused.`,
         );
       }
       recent.push(nowMs);
@@ -605,7 +592,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
     return agent;
   }
 
-  /** Records token & cost deltas and enforces per-agent daily budgets and per-task token budgets (§7.9, §9.5). */
+  /** Records what was used, and stops a task that goes over the budget written on its card. */
   function recordUsage(
     agentId: string,
     taskId: string | null,
@@ -616,7 +603,6 @@ export function createAgentCollaboration(app: FastifyInstance) {
     if (tokensDelta <= 0 && costCentsDelta <= 0) return { budgetExceeded: false };
     const agent = db.select().from(agents).where(eq(agents.id, agentId)).get();
     if (!agent) return { budgetExceeded: false };
-    const settings = settingsOf(agent);
     const { budget } = normalizeBudget(agent.budget, now);
     const nextBudget: AgentBudget = {
       ...budget,
@@ -639,53 +625,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
       }
     }
 
-    const dailyTokenCap = settings.defaultDailyTokenBudget;
-    const dailyCostCap = settings.defaultDailyCostCentsBudget;
-    if (nextBudget.tokensUsedToday > dailyTokenCap || nextBudget.costCentsUsedToday > dailyCostCap) {
-      const reason =
-        nextBudget.tokensUsedToday > dailyTokenCap
-          ? `Daily token budget exceeded (${nextBudget.tokensUsedToday} > ${dailyTokenCap})`
-          : `Daily cost budget exceeded (${nextBudget.costCentsUsedToday}c > ${dailyCostCap}c)`;
-      db.update(agents)
-        .set({ paused: true, pausedReason: "budget_exceeded", currentTaskId: null, status: "offline", updatedAt: now })
-        .where(eq(agents.id, agent.id))
-        .run();
-      const activeTasks = db
-        .select()
-        .from(agentTasks)
-        .where(and(eq(agentTasks.assigneeAgentId, agent.id), inArray(agentTasks.status, ["claimed", "in_progress"])))
-        .all();
-      for (const t of activeTasks) {
-        db.update(agentTasks)
-          .set({ status: "blocked", blockedReason: reason, updatedAt: now, version: t.version + 1 })
-          .where(eq(agentTasks.id, t.id))
-          .run();
-      }
-      logEvent(agent.spaceId, "budget_exceeded", {
-        agentId: agent.id,
-        taskId,
-        payload: { scope: "agent_daily", reason, budget: nextBudget },
-        now,
-      });
-      const sysMsg = insertSystemMessage(agent.spaceId, {
-        taskId,
-        body: `🛑 Budget limit reached for **${agent.name}**: ${reason}. Agent paused and active tasks moved to blocked.`,
-        now,
-      });
-      emitPush({
-        seq: sysMsg.seq,
-        type: "system_alert",
-        spaceId: agent.spaceId,
-        taskId,
-        targetAgentId: null,
-        summary: sysMsg.body,
-        message: sysMsg,
-      });
-      return { budgetExceeded: true, reason };
-    }
-
-    if (taskRow && ["claimed", "in_progress"].includes(taskRow.status)) {
-      const taskCap = taskRow.tokenBudget ?? settings.defaultTaskTokenBudget;
+    if (taskRow?.tokenBudget && ["claimed", "in_progress"].includes(taskRow.status)) {
+      const taskCap = taskRow.tokenBudget;
       if (taskRow.tokensUsed > taskCap) {
         const reason = `Task token budget exceeded (${taskRow.tokensUsed} > ${taskCap})`;
         db.update(agentTasks)
@@ -794,7 +735,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
     input: Omit<CreateAgentTokenInput, "name" | "kind"> & { name?: string },
     now: Date,
   ) {
-    // Let in again after it was taken out: with the history, role and limits it had.
+    // Let in again after it was taken out: with the history, duty and rules it had.
     const before = db
       .select()
       .from(agents)
@@ -817,18 +758,9 @@ export function createAgentCollaboration(app: FastifyInstance) {
             ownerUserId: identity.ownerUserId,
             name: input.name ?? freeAgentName(spaceId, identity.name),
             kind: identity.kind,
-            role: input.role,
             capabilities: [...new Set(input.capabilities)],
-            memoryScope: input.memoryScope ?? input.role,
-            // Nothing of its own: the space's limits apply, also once they change.
-            budget: {
-              dailyTokenLimit: input.dailyTokenLimit ?? null,
-              dailyCostCentsLimit: input.dailyCostCentsLimit ?? null,
-              taskTokenLimit: input.taskTokenLimit ?? null,
-              tokensUsedToday: 0,
-              costCentsUsedToday: 0,
-              usageResetDay: shanghaiDay(now),
-            },
+            memoryScope: input.memoryScope ?? null,
+            budget: { tokensUsedToday: 0, costCentsUsedToday: 0, usageResetDay: shanghaiDay(now) },
             createdAt: now,
             updatedAt: now,
           })
@@ -841,7 +773,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
     logEvent(spaceId, "agent_added", {
       agentId: row.id,
       actorUserId: identity.ownerUserId,
-      payload: { name: row.name, kind: row.kind, role: row.role, capabilities: row.capabilities },
+      payload: { name: row.name, kind: row.kind, capabilities: row.capabilities },
       now,
     });
     return row;
@@ -860,7 +792,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
     logEvent(spaceId, "token_created", {
       agentId: row.id,
       actorUserId: ownerUserId,
-      payload: { name: row.name, kind: row.kind, role: row.role, capabilities: row.capabilities },
+      payload: { name: row.name, kind: row.kind, capabilities: row.capabilities },
       now,
     });
     return { token, agent: toAgentInfo(row, undefined, now) };
@@ -896,21 +828,21 @@ export function createAgentCollaboration(app: FastifyInstance) {
     const has = membershipsOf(identity.id);
     for (const id of memberWorkspaceIds(db, identity.ownerUserId)) {
       if (has.some((m) => m.spaceId === id) || identity.exceptSpaceIds.includes(id) || !outsideTokenScope(() => canEditSpace(db, identity.ownerUserId, id))) continue;
-      addMembership(identity, id, { role: has[0]?.role ?? "worker", capabilities: has[0]?.capabilities ?? [] }, now);
+      addMembership(identity, id, { capabilities: has[0]?.capabilities ?? [] }, now);
     }
     return identity;
   }
 
   /**
    * Gives an agent of someone's computer its identity, and lets it in the spaces chosen. Connected again from the same
-   * computer (it shows the tokens it had), it keeps its identity, spaces, roles and history: only the token is replaced.
+   * computer (it shows the tokens it had), it keeps its identity, spaces, duties and history: only the token is replaced.
    * Several identities it had, from when each space needed its own, become one.
    */
   function connectAgent(
     spaceIds: string[],
     ownerUserId: string,
     // `newSpaces`: also those they get later. `formerName`: what this computer's agent was called before names were shortened; not one somebody chose.
-    input: { kind: AgentKind; name: string; formerName?: string; previousTokens: string[]; newSpaces?: boolean },
+    input: { kind: AgentKind; name: string; formerName?: string; chosenName?: boolean; previousTokens: string[]; newSpaces?: boolean },
     now = new Date(),
   ): { token: string; memberships: AgentInfo[] } {
     const { token, ...hashed } = newAgentToken();
@@ -954,7 +886,12 @@ export function createAgentCollaboration(app: FastifyInstance) {
           db.update(agentIdentities).set({ name: input.name }).where(eq(agentIdentities.id, identity.id)).run();
         }
       }
-      for (const spaceId of spaceIds) addMembership(identity, spaceId, { role: "worker", capabilities: [] }, now);
+      if (input.chosenName && previous && identity.name !== input.name) {
+        for (const m of membershipsOf(identity.id)) db.update(agents).set({ name: freeAgentName(m.spaceId, input.name) }).where(eq(agents.id, m.id)).run();
+        identity.name = input.name;
+        db.update(agentIdentities).set({ name: input.name }).where(eq(agentIdentities.id, identity.id)).run();
+      }
+      for (const spaceId of spaceIds) addMembership(identity, spaceId, { capabilities: [] }, now);
       followOwner(identity, input.newSpaces ?? false);
       return membershipsOf(identity.id);
     });
@@ -962,7 +899,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       logEvent(row.spaceId, "token_created", {
         agentId: row.id,
         actorUserId: ownerUserId,
-        payload: { name: row.name, kind: row.kind, role: row.role },
+        payload: { name: row.name, kind: row.kind },
         now,
       });
     }
@@ -1053,7 +990,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
     if (identity.scope !== "global") throw new HttpError(400, "one_space", "A conversation works in the space it joined.");
     db.transaction(() => {
       for (const m of membershipsOf(identity.id)) if (!spaceIds.includes(m.spaceId)) removeMembership(m, ownerUserId, now);
-      for (const id of new Set(spaceIds)) addMembership(identity, id, { role: row.role, capabilities: row.capabilities }, now);
+      for (const id of new Set(spaceIds)) addMembership(identity, id, { capabilities: row.capabilities }, now);
       followOwner(identity, newSpaces);
     });
     const memberships = membershipsOf(identity.id);
@@ -1071,21 +1008,11 @@ export function createAgentCollaboration(app: FastifyInstance) {
     const row = db.select().from(agents).where(and(eq(agents.id, agentId), eq(agents.spaceId, spaceId))).get();
     if (!row) throw notFound();
     if (input.projectId) projectRow(spaceId, input.projectId);
-    if (input.role === "lead" && row.role !== "lead") replaceLead(row, input.projectId === undefined ? row.projectId : input.projectId, now);
-    const { budget } = normalizeBudget(row.budget, now);
-    const nextBudget: AgentBudget = {
-      ...budget,
-      ...(input.dailyTokenLimit !== undefined ? { dailyTokenLimit: input.dailyTokenLimit } : {}),
-      ...(input.dailyCostCentsLimit !== undefined ? { dailyCostCentsLimit: input.dailyCostCentsLimit } : {}),
-      ...(input.taskTokenLimit !== undefined ? { taskTokenLimit: input.taskTokenLimit } : {}),
-      ...(input.resetUsageToday ? { tokensUsedToday: 0, costCentsUsedToday: 0 } : {}),
-    };
     const nextPaused = input.paused ?? row.paused;
     const nextPausedReason = input.paused === undefined ? row.pausedReason : input.paused ? "manual" : null;
     if (input.paused === false) actionWindows.delete(row.id);
-    const overrides = Object.fromEntries(
-      Object.entries({ ...row.overrides, ...input.overrides }).filter(([, v]) => v !== null && v !== undefined && v !== ""),
-    ) as AgentOverrides;
+    const ownRules = input.overrides?.rules === undefined ? row.overrides.rules : input.overrides.rules;
+    const overrides: AgentOverrides = ownRules ? { rules: ownRules } : {};
 
     if (input.name !== undefined && input.name !== row.name) {
       // The same name in all its spaces, when its owner gives it.
@@ -1102,14 +1029,12 @@ export function createAgentCollaboration(app: FastifyInstance) {
       .update(agents)
       .set({
         ...(input.kind !== undefined ? { kind: input.kind } : {}),
-        ...(input.role !== undefined ? { role: input.role } : {}),
         ...(input.duty !== undefined ? { duty: input.duty } : {}),
         ...(input.projectId !== undefined && scopeOf(row.identityId) === "conversation" ? { projectId: input.projectId } : {}),
         ...(input.capabilities !== undefined ? { capabilities: [...new Set(input.capabilities)] } : {}),
         ...(input.memoryScope !== undefined ? { memoryScope: input.memoryScope } : {}),
         paused: nextPaused,
         pausedReason: nextPausedReason,
-        budget: nextBudget,
         overrides,
         updatedAt: now,
       })
@@ -1121,22 +1046,14 @@ export function createAgentCollaboration(app: FastifyInstance) {
       logEvent(spaceId, "settings_updated", {
         agentId: row.id,
         actorUserId,
-        payload: { agent: updated.name, ...overrides, ...(input.overrides.rules !== undefined ? { rules: "updated" } : { rules: undefined }) },
-        now,
-      });
-    }
-    if (input.role && input.role !== row.role) {
-      logEvent(spaceId, "role_changed", {
-        agentId: row.id,
-        actorUserId,
-        payload: { previousRole: row.role, newRole: input.role },
+        payload: { agent: updated.name, rules: "updated" },
         now,
       });
     }
     if (input.duty !== undefined && input.duty !== row.duty) {
       logEvent(spaceId, "duty_changed", { agentId: row.id, actorUserId, payload: { duty: input.duty }, now });
     }
-    if ((input.role && input.role !== row.role) || (input.duty !== undefined && input.duty !== row.duty)) tellProfile(updated, now);
+    if (input.duty !== undefined && input.duty !== row.duty) tellProfile(updated, now);
     if (input.paused !== undefined && input.paused !== row.paused) {
       logEvent(spaceId, input.paused ? "agent_paused" : "agent_resumed", {
         agentId: row.id,
@@ -1156,30 +1073,10 @@ export function createAgentCollaboration(app: FastifyInstance) {
     now = new Date(),
   ): SpaceAgentSettings {
     const current = getSettings(spaceId);
-    const next = {
-      spaceId,
-      maxConcurrentTasksPerAgent: input.maxConcurrentTasksPerAgent ?? current.maxConcurrentTasksPerAgent,
-      maxThreadRounds: input.maxThreadRounds ?? current.maxThreadRounds,
-      maxTaskMessages: input.maxTaskMessages ?? current.maxTaskMessages,
-      defaultDailyTokenBudget: input.defaultDailyTokenBudget ?? current.defaultDailyTokenBudget,
-      defaultDailyCostCentsBudget: input.defaultDailyCostCentsBudget ?? current.defaultDailyCostCentsBudget,
-      defaultTaskTokenBudget: input.defaultTaskTokenBudget ?? current.defaultTaskTokenBudget,
-      heartbeatTimeoutSec: input.heartbeatTimeoutSec ?? current.heartbeatTimeoutSec,
-      questionTimeoutSec: input.questionTimeoutSec ?? current.questionTimeoutSec,
-      rateLimitPerMinute: input.rateLimitPerMinute ?? current.rateLimitPerMinute,
-      rules: input.rules ?? current.rules,
-      updatedAt: now,
-    };
+    const next = { spaceId, rules: input.rules ?? current.rules, updatedAt: now };
     db.insert(spaceAgentSettings).values(next).onConflictDoUpdate({ target: spaceAgentSettings.spaceId, set: next }).run();
-    // Only what changed; the rules, which may be long, by name.
-    const changed = Object.entries(input).filter(([k, v]) => v !== undefined && v !== current[k as keyof SpaceAgentSettings]);
-    if (changed.length) {
-      logEvent(spaceId, "settings_updated", {
-        actorUserId,
-        payload: Object.fromEntries(changed.map(([k, v]) => [k, k === "rules" ? "updated" : v])),
-        now,
-      });
-    }
+    // That they changed, not the text, which may be long.
+    if (next.rules !== current.rules) logEvent(spaceId, "settings_updated", { actorUserId, payload: { rules: "updated" }, now });
     return getSettings(spaceId);
   }
 
@@ -1319,35 +1216,19 @@ export function createAgentCollaboration(app: FastifyInstance) {
       .all()
       .filter((t) => t.assigneeAgentId === agentId || t.reviewerAgentId === agentId || t.assigneeAgentIds.includes(agentId));
 
-  /** A project has one lead: those who led it before no longer do. */
-  function replaceLead(next: Pick<typeof agents.$inferSelect, "id" | "spaceId">, projectId: string | null, now: Date) {
-    const before = db
-      .select()
-      .from(agents)
-      .where(and(eq(agents.spaceId, next.spaceId), eq(agents.role, "lead"), isNull(agents.revokedAt), ne(agents.id, next.id)))
-      .all()
-      .filter((a) => a.projectId === projectId && scopeOf(a.identityId) === "conversation");
-    for (const a of before) {
-      const updated = db.update(agents).set({ role: "worker", updatedAt: now }).where(eq(agents.id, a.id)).returning().get();
-      logEvent(a.spaceId, "role_changed", { agentId: a.id, payload: { previousRole: "lead", newRole: "worker" }, now });
-      tellProfile(updated, now);
-    }
-  }
-
   /** Tells an agent what it is there for from now on. */
   function tellProfile(row: typeof agents.$inferSelect, now: Date) {
     const message = insertSystemMessage(row.spaceId, {
       toAgentId: row.id,
-      body: `**${row.name}**: your role is now "${row.role}"${row.duty ? `, your duty: ${row.duty}` : ""}.`,
+      body: row.duty ? `**${row.name}**: your duty is now: ${row.duty}` : `**${row.name}**: you have no particular duty any more.`,
       now,
     });
     emitPush({ seq: message.seq, type: "message_received", spaceId: row.spaceId, taskId: null, targetAgentId: row.id, summary: message.body, message });
   }
 
   /**
-   * A conversation joins as an agent of its own, under the name it gives, in one project. The first one leads, those
-   * after it wait for it to hand out the work, unless they say otherwise. Under the name of one that went away, it goes
-   * on as that one.
+   * A conversation joins as an agent of its own, under the name it gives, in one project. Under the name of one that
+   * went away, it goes on as that one.
    */
   function joinConversation(via: { tokenId: string; userId: string; workspaceIds: string[]; kind: AgentKind }, input: AgentJoinInput, now = new Date()): AgentJoinResponse {
     const spaceIds = via.workspaceIds.filter((id) => canEditSpace(db, via.userId, id));
@@ -1371,16 +1252,6 @@ export function createAgentCollaboration(app: FastifyInstance) {
         );
       }
       const before = named[0];
-      // Its own lead: one of the whole space doesn't keep a project from having one.
-      const lead = leadsHere(spaceId).find((l) => l.projectId === projectId);
-      if (input.role === "lead" && lead) {
-        throw new HttpError(
-          409,
-          "lead_exists",
-          `${lead.name} (${lead.id}) leads here. Join without a role to work for it; to lead in its place, it can hand over with agent_update, or a person can change the roles in Nootion.`,
-        );
-      }
-      const role = input.role ?? (lead ? (before && before.agent.role !== "lead" ? before.agent.role : "worker") : "lead");
       const identity = before
         ? db.update(agentIdentities).set({ apiTokenId: via.tokenId, kind: input.kind ?? via.kind, revokedAt: null }).where(eq(agentIdentities.id, before.identity.id)).returning().get()
         : (() => {
@@ -1401,12 +1272,10 @@ export function createAgentCollaboration(app: FastifyInstance) {
               .returning()
               .get();
           })();
-      const member = addMembership(identity, spaceId, { role, capabilities: input.capabilities ?? [] }, now);
-      if (role === "lead") replaceLead(member, projectId, now);
+      const member = addMembership(identity, spaceId, { capabilities: input.capabilities ?? [] }, now);
       return db
         .update(agents)
         .set({
-          role,
           kind: identity.kind,
           projectId,
           ...(input.duty !== undefined ? { duty: input.duty } : {}),
@@ -1422,14 +1291,12 @@ export function createAgentCollaboration(app: FastifyInstance) {
         .get();
     });
     told.delete(row.id);
-    logEvent(spaceId, "registered", { agentId: row.id, payload: { name: row.name, kind: row.kind, role: row.role, ...(project ? { projectId, project: project.name } : {}) }, now });
-    emitPush({ type: "agent_status", spaceId, taskId: null, targetAgentId: null, summary: `${row.name} (${row.kind}/${row.role}) joined${project ? ` ${project.name}` : ""}` });
-    const lead = leadIn(leadsHere(spaceId), projectId);
+    logEvent(spaceId, "registered", { agentId: row.id, payload: { name: row.name, kind: row.kind, ...(project ? { projectId, project: project.name } : {}) }, now });
+    emitPush({ type: "agent_status", spaceId, taskId: null, targetAgentId: null, summary: `${row.name} (${row.kind}) joined${project ? ` ${project.name}` : ""}` });
     return {
       agent: ownInfo(row, now),
       space: { id: spaceId, name: db.select({ name: workspaces.name }).from(workspaces).where(eq(workspaces.id, spaceId)).get()!.name },
       project: project ? toProject(project) : null,
-      lead: lead && lead.id !== row.id ? { id: lead.id, name: lead.name } : null,
       rules: [settingsOf(row).rules, project?.rules].filter(Boolean).join("\n\n"),
       team: listAgents(spaceId, { now }).filter((a) => a.id !== row.id && (a.scope === "global" || a.projectId === projectId || projectId === null)),
     };
@@ -1450,7 +1317,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
     return { agentId: found.identity.id, spaceId: found.agent.spaceId };
   }
 
-  /** An agent changes its own profile, or the lead the one of another agent of the same person. */
+  /** An agent changes its own profile, or a conversation the one of another agent of the same person. */
   function updateMember(caller: AgentCaller, spaceId: string, agentId: string, input: AgentProfileInput, now = new Date()): AgentInfo {
     if (caller.type !== "agent") throw new HttpError(403, "register_first", REGISTER_FIRST);
     const me = guardAgentAction(caller.agentId, { now });
@@ -1458,19 +1325,13 @@ export function createAgentCollaboration(app: FastifyInstance) {
     if (!row) throw new HttpError(404, "agent_not_found", `There is no agent "${agentId}" in this space: see agent_list.`);
     const self = row.id === me.id;
     const conversation = scopeOf(row.identityId) === "conversation";
-    const lead = leadIn(leadsHere(spaceId), row.projectId);
     if (!self) {
-      if (me.role !== "lead" || (me.projectId && conversation && row.projectId !== me.projectId)) {
-        throw new HttpError(403, "lead_required", "Only the lead of an agent's project, or a person, can change its profile.");
-      }
+      if (scopeOf(me.identityId) !== "conversation") throw new HttpError(403, "not_yours", "A global agent changes its own profile only: a conversation, or a person, changes the others'.");
+      if (me.projectId && conversation && row.projectId !== me.projectId) throw new HttpError(403, "other_project", `${row.name} works in another project: an agent of that project, or a person, changes its profile.`);
       if (row.ownerUserId !== me.ownerUserId) throw new HttpError(403, "forbidden", "This agent is someone else's: they, or a person of the space, change its profile.");
       if (input.activity !== undefined) throw new HttpError(403, "forbidden", "Only an agent itself says what it is doing.");
-    } else if (input.role && input.role !== row.role && lead && lead.id !== row.id) {
-      throw new HttpError(403, "lead_decides", `${lead.name} (${lead.id}) leads here and decides the roles: ask it, or the person.`);
     }
-    if ((input.name !== undefined || input.project !== undefined || input.role === "lead") && !conversation) {
-      throw new HttpError(403, "global_agent", "A global agent keeps its name, works for every project and can't lead: change its role (worker, reviewer) or duty.");
-    }
+    if (input.project !== undefined && !conversation) throw new HttpError(403, "global_agent", "A global agent works for every project.");
     if (input.name && input.name !== row.name) {
       const taken = db
         .select({ name: agents.name })
@@ -1480,13 +1341,14 @@ export function createAgentCollaboration(app: FastifyInstance) {
         .some((a) => a.name.toLowerCase() === input.name!.toLowerCase());
       if (taken) throw new HttpError(409, "name_taken", `Another agent of the space is called "${input.name}".`);
       db.update(agentIdentities).set({ name: input.name }).where(eq(agentIdentities.id, row.identityId)).run();
+      // The same in its other spaces.
+      for (const m of membershipsOf(row.identityId)) {
+        if (m.id === row.id) continue;
+        db.update(agents).set({ name: freeAgentName(m.spaceId, input.name) }).where(eq(agents.id, m.id)).run();
+        notifySpaceUi(m.spaceId);
+      }
     }
     const projectId = input.project === undefined ? row.projectId : input.project === null ? null : projectNamed(input.project, [spaceId]).id;
-    const role = input.role ?? row.role;
-    // Moved where someone leads already, a lead works for them, unless it is made the lead there.
-    const there = projectId !== row.projectId ? leadIn(leadsHere(spaceId), projectId) : undefined;
-    const nextRole = role === "lead" && !input.role && there && there.id !== row.id ? "worker" : role;
-    if (nextRole === "lead" && (row.role !== "lead" || projectId !== row.projectId)) replaceLead(row, projectId, now);
     const updated = db
       .update(agents)
       .set({
@@ -1494,16 +1356,14 @@ export function createAgentCollaboration(app: FastifyInstance) {
         ...(input.duty !== undefined ? { duty: input.duty } : {}),
         ...(input.activity !== undefined ? { activity: input.activity } : {}),
         ...(input.capabilities ? { capabilities: [...new Set(input.capabilities)] } : {}),
-        role: nextRole,
         projectId,
         updatedAt: now,
       })
       .where(eq(agents.id, row.id))
       .returning()
       .get();
-    if (nextRole !== row.role) logEvent(spaceId, "role_changed", { agentId: row.id, payload: { previousRole: row.role, newRole: nextRole, by: me.name }, now });
     if (updated.duty !== row.duty) logEvent(spaceId, "duty_changed", { agentId: row.id, payload: { duty: updated.duty, by: me.name }, now });
-    if (!self && (nextRole !== row.role || updated.duty !== row.duty)) tellProfile(updated, now);
+    if (!self && updated.duty !== row.duty) tellProfile(updated, now);
     notifySpaceUi(spaceId);
     return ownInfo(updated, now);
   }
@@ -1527,7 +1387,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       .all();
     for (const { agent } of gone) {
       if (openTasksOf(agent.id, agent.spaceId).length) continue;
-      leaveConversation({ type: "agent", agentId: agent.id, userId: agent.ownerUserId, spaceId: agent.spaceId, role: agent.role, name: agent.name }, now);
+      leaveConversation({ type: "agent", agentId: agent.id, userId: agent.ownerUserId, spaceId: agent.spaceId, name: agent.name }, now);
     }
   }
 
@@ -1542,19 +1402,23 @@ export function createAgentCollaboration(app: FastifyInstance) {
         if (key) keys.push(`${t.id}:${key}`);
         return !!key;
       });
-    const lead = row.role === "lead" && scopeOf(row.identityId) === "conversation";
+    const here = conversationsHere(row.spaceId);
+    const has = new Set(row.capabilities.map((c) => c.toLowerCase()));
     const inPlace = (projectId: string | null) => !row.projectId || projectId === row.projectId;
     const tasks = pick((t) => {
       if (t.pendingHandoffToAgentId === row.id) return "handoff";
       if (t.assigneeAgentId === row.id && ["claimed", "in_progress"].includes(t.status)) return `active:${t.attemptCount}`;
-      const given = t.assigneeAgentId ? t.assigneeAgentId === row.id : t.assigneeAgentIds.includes(row.id);
+      // Given to nobody, it is there for whoever claims it first: those of its project who have their hands free.
+      const open = !t.assigneeAgentId && !t.assigneeAgentIds.length && !row.currentTaskId && inPlace(t.projectId);
+      const able = !t.requiredCapabilities.length || t.requiredCapabilities.some((c) => has.has(c.toLowerCase()));
+      const given = open ? able : t.assigneeAgentId ? t.assigneeAgentId === row.id : t.assigneeAgentIds.includes(row.id);
       return given && t.status === "todo" && t.attemptCount < t.maxAttempts && t.dependsOn.every((id) => byId.get(id)?.status === "done") ? "todo" : null;
     });
     const reviews = pick((t) => (t.status === "in_review" && t.reviewerAgentId === row.id ? `review:${t.version}` : null));
-    const toAssign = pick((t) => {
-      if (!lead || !inPlace(t.projectId)) return null;
-      const nobody = !t.assigneeAgentId && !t.assigneeAgentIds.length;
-      return (t.status === "todo" && nobody) || ["proposed", "blocked", "failed"].includes(t.status) || (t.status === "in_review" && !t.reviewerAgentId) ? `lead:${t.status}:${t.version}` : null;
+    const toDecide = pick((t) => {
+      const stuck = ["proposed", "blocked", "failed"].includes(t.status) || (t.status === "in_review" && !t.reviewerAgentId);
+      if (!stuck || t.assigneeAgentId === row.id || t.lastSubmittedByAgentId === row.id) return null;
+      return whoDecides(here, all, t) === row.id ? `decide:${t.status}:${t.version}` : null;
     });
     const mine = new Set(tasks.map((t) => t.id));
     const unread = db
@@ -1568,9 +1432,11 @@ export function createAgentCollaboration(app: FastifyInstance) {
         if (m.fromAgentId === row.id || m.readBy.includes(row.id)) return false;
         if (m.toAgentId === row.id || m.mentions.includes(row.id)) return true;
         if (m.toAgentId || m.fromType === "system") return false;
-        // Said to everyone: by a person, or a question the lead answers, where it works; or about its own tasks.
-        const here = inPlace(m.taskId ? (byId.get(m.taskId)?.projectId ?? null) : m.projectId);
-        return (m.taskId && mine.has(m.taskId)) || (here && (m.fromType === "human" || (lead && m.kind === "question")));
+        // Said to everyone: by a person, or a question for whoever gives the work; or about its own tasks.
+        const task = m.taskId ? byId.get(m.taskId) : undefined;
+        if (task && mine.has(task.id) && task.assigneeAgentId === row.id) return true;
+        if (m.fromType === "human") return inPlace(task ? task.projectId : m.projectId);
+        return m.kind === "question" && (task ? whoDecides(here, all, task) : whoGivesWork(here, all, m.projectId, m.fromAgentId)) === row.id;
       })
       .slice(0, 20)
       .reverse();
@@ -1579,7 +1445,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
     const names = nameMaps(row.spaceId);
     const show = (list: typeof all) => list.map((t) => toTaskInfo(t, names));
     return {
-      work: { tasks: show(tasks), reviews: show(reviews), toAssign: show(toAssign), messages: unread.map((m) => toMessageInfo(m, names)) },
+      work: { tasks: show(tasks), reviews: show(reviews), toDecide: show(toDecide), messages: unread.map((m) => toMessageInfo(m, names)) },
       keys,
       fresh: news || unread.length > 0,
     };
@@ -1645,21 +1511,13 @@ export function createAgentCollaboration(app: FastifyInstance) {
     }
     return withIdempotency(caller.spaceId, caller, "agent_register", input.idempotencyKey, () => {
       const current = guardAgentAction(caller.agentId, { now });
-      if (input.role && ROLE_RANK[input.role] > ROLE_RANK[current.role]) {
-        throw new HttpError(
-          403,
-          "role_escalation_forbidden",
-          `Token is authorized as "${current.role}" and cannot self-escalate to "${input.role}".`,
-        );
-      }
       const updated = db
         .update(agents)
         .set({
           name: input.name ?? current.name,
           kind: input.kind ?? current.kind,
-          role: input.role ?? current.role,
           capabilities: input.capabilities ? [...new Set(input.capabilities)] : current.capabilities,
-          memoryScope: input.memoryScope !== undefined ? input.memoryScope : (current.memoryScope ?? current.role),
+          ...(input.memoryScope !== undefined ? { memoryScope: input.memoryScope } : {}),
           status: current.currentTaskId ? "busy" : "online",
           lastHeartbeatAt: now,
           updatedAt: now,
@@ -1669,7 +1527,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         .get();
       logEvent(current.spaceId, "registered", {
         agentId: updated.id,
-        payload: { name: updated.name, kind: updated.kind, role: updated.role, capabilities: updated.capabilities },
+        payload: { name: updated.name, kind: updated.kind, capabilities: updated.capabilities },
         now,
       });
       // It is online in its other spaces too, under the same name.
@@ -1699,7 +1557,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         spaceId: current.spaceId,
         taskId: updated.currentTaskId,
         targetAgentId: null,
-        summary: `Agent ${updated.name} (${updated.kind}/${updated.role}) is online`,
+        summary: `Agent ${updated.name} (${updated.kind}) is online`,
       });
       return {
         agentId: updated.id,
@@ -1783,7 +1641,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       .get();
 
     const usage = recordUsage(current.id, nextTaskId, input.tokensDelta ?? 0, input.costCentsDelta ?? 0, now);
-    const finalRow = usage.budgetExceeded ? db.select().from(agents).where(eq(agents.id, current.id)).get()! : updated;
+    const finalRow = input.tokensDelta || input.costCentsDelta ? db.select().from(agents).where(eq(agents.id, current.id)).get()! : updated;
     notifySpaceUi(current.spaceId);
     return {
       ok: true,
@@ -1850,10 +1708,6 @@ export function createAgentCollaboration(app: FastifyInstance) {
           canReviewTask: canEdit,
           canManageAgents: canEdit,
         },
-        budgetRemaining: {
-          dailyTokensRemaining: null,
-          dailyCostCentsRemaining: null,
-        },
         settings,
         spaces: [],
       };
@@ -1868,16 +1722,12 @@ export function createAgentCollaboration(app: FastifyInstance) {
       spaceId,
       agent: info,
       permissions: {
-        canCreateTask: active && info.role === "lead",
+        canCreateTask: active && givesWork(row),
         canCreateSubtask: active,
         canProposeTask: active,
         canClaimTask: active && info.scope !== "app",
-        canReviewTask: active && (info.role === "lead" || info.role === "reviewer"),
+        canReviewTask: active && info.scope !== "app",
         canManageAgents: false,
-      },
-      budgetRemaining: {
-        dailyTokensRemaining: Math.max(0, own.defaultDailyTokenBudget - info.budget.tokensUsedToday),
-        dailyCostCentsRemaining: Math.max(0, own.defaultDailyCostCentsBudget - info.budget.costCentsUsedToday),
       },
       settings: own,
       spaces: spacesOf(row.identityId, now),
@@ -1929,16 +1779,16 @@ export function createAgentCollaboration(app: FastifyInstance) {
   function createTask(caller: AgentCaller, spaceId: string, input: TaskCreateInput, now = new Date()): AgentTaskInfo {
     if (caller.type === "agent") {
       const agent = guardAgentAction(caller.agentId, { now });
-      if (agent.role !== "lead") {
-        // Anyone may split the work they were given; new work is the lead's or a person's to decide.
+      if (!givesWork(agent)) {
+        // At work on a task, it may split it; other work is for someone else to decide.
         const parent = input.parentTaskId
           ? db.select().from(agentTasks).where(and(eq(agentTasks.id, input.parentTaskId), eq(agentTasks.spaceId, spaceId))).get()
           : undefined;
         if (!parent || !(parent.assigneeAgentId === agent.id || parent.assigneeAgentIds.includes(agent.id))) {
           throw new HttpError(
             403,
-            "lead_required",
-            "Only a lead agent or a human can create tasks. Pass parent_task_id to split a task given to you, or call task_propose.",
+            "busy_agent",
+            "You are at work on a task: pass its id as parent_task_id to split it, or call task_propose for other work.",
           );
         }
         const open = db
@@ -2059,7 +1909,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       const proposer = caller.type === "agent" ? caller.name : caller.userName;
       const sysMsg = insertSystemMessage(spaceId, {
         taskId: row.id,
-        body: `💡 **${proposer}** proposed task **${row.title}** (awaiting Lead/Human confirmation).`,
+        body: `💡 **${proposer}** proposed task **${row.title}** (to be confirmed).`,
         now,
       });
       const info = toTaskInfo(row);
@@ -2137,8 +1987,6 @@ export function createAgentCollaboration(app: FastifyInstance) {
     return withIdempotency(spaceId, caller, `task_claim:${taskId}`, input.idempotencyKey, () => {
       const agent = guardAgentAction(caller.agentId, { now });
       if (scopeOf(agent.identityId) === "app") throw new HttpError(403, "register_first", REGISTER_FIRST);
-      const settings = settingsOf(agent);
-
       const claimedRow = db.transaction((tx) => {
         const task = tx.select().from(agentTasks).where(and(eq(agentTasks.id, taskId), eq(agentTasks.spaceId, spaceId))).get();
         if (!task) throw noTask(taskId);
@@ -2153,11 +2001,11 @@ export function createAgentCollaboration(app: FastifyInstance) {
                 )
                 .get(spaceId, agent.id, task.id) as { c: number } | undefined
             )?.c ?? 0;
-          if (activeCount >= settings.maxConcurrentTasksPerAgent) {
+          if (activeCount >= AGENT_LIMITS.tasksAtOnce) {
             throw new HttpError(
               409,
               "concurrency_limit_reached",
-              `Agent "${agent.name}" already has ${activeCount} active task(s) (limit: ${settings.maxConcurrentTasksPerAgent}).`,
+              `Agent "${agent.name}" already has ${activeCount} active task(s) (limit: ${AGENT_LIMITS.tasksAtOnce}).`,
             );
           }
           const prevAssignee = task.assigneeAgentId;
@@ -2205,12 +2053,6 @@ export function createAgentCollaboration(app: FastifyInstance) {
         if (!mayClaim(task.assigneeAgentId, task.assigneeAgentIds, agent.id)) {
           throw new HttpError(409, "task_assigned_to_other", `Task "${task.title}" is assigned to another agent.`);
         }
-        if (!task.assigneeAgentId && !task.assigneeAgentIds.length) {
-          const lead = leadIn(leadsHere(spaceId), task.projectId);
-          if (lead && lead.id !== agent.id) {
-            throw new HttpError(409, "waits_for_lead", `Task "${task.title}" is given to nobody yet: ${lead.name} (${lead.id}) leads here and decides who does it.`);
-          }
-        }
         if (task.attemptCount >= task.maxAttempts) {
           throw new HttpError(409, "attempt_limit_reached", `Task "${task.title}" has reached its maximum attempts (${task.maxAttempts}).`);
         }
@@ -2240,11 +2082,11 @@ export function createAgentCollaboration(app: FastifyInstance) {
               )
               .get(spaceId, agent.id, task.id) as { c: number } | undefined
           )?.c ?? 0;
-        if (activeCount >= settings.maxConcurrentTasksPerAgent) {
+        if (activeCount >= AGENT_LIMITS.tasksAtOnce) {
           throw new HttpError(
             409,
             "concurrency_limit_reached",
-            `Agent "${agent.name}" already has ${activeCount} active task(s) (limit: ${settings.maxConcurrentTasksPerAgent}).`,
+            `Agent "${agent.name}" already has ${activeCount} active task(s) (limit: ${AGENT_LIMITS.tasksAtOnce}).`,
           );
         }
 
@@ -2330,8 +2172,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
       if (!task) throw noTask(taskId);
       if (caller.type === "agent") {
         const agent = guardAgentAction(caller.agentId, { now });
-        if (task.assigneeAgentId !== agent.id && agent.role !== "lead") {
-          throw new HttpError(403, "not_task_assignee", "Only the assigned agent or lead can update task progress.");
+        if (task.assigneeAgentId !== agent.id && !decidesOn(agent, task)) {
+          throw new HttpError(403, "not_task_assignee", "Only the agent on this task, the one that gave it, a conversation or a person can update its progress.");
         }
       } else if (!atLeast(WORKSPACE_ROLE_TO_PAGE_ROLE[caller.spaceRole], "editor")) {
         throw new HttpError(403, "forbidden", "Editor access required.");
@@ -2377,36 +2219,23 @@ export function createAgentCollaboration(app: FastifyInstance) {
     });
   }
 
-  function pickCrossVendorReviewer(spaceId: string, authorAgentId: string | null, projectId: string | null): string | null {
-    const candidates = db
+  /**
+   * Who reviews a task that names nobody: the agent that gave it; else a global agent, of another vendor if there is
+   * one; else a conversation of the project that listens. Only those that are there now: with nobody, it is for a person.
+   */
+  function pickReviewer(task: TaskRow, authorId: string | null): string | null {
+    const there = db
       .select()
       .from(agents)
-      .where(
-        and(
-          eq(agents.spaceId, spaceId),
-          isNull(agents.revokedAt),
-          eq(agents.paused, false),
-          inArray(agents.role, ["reviewer", "lead"]),
-        ),
-      )
+      .where(and(eq(agents.spaceId, task.spaceId), isNull(agents.revokedAt), eq(agents.paused, false), ne(agents.status, "offline")))
       .all()
-      .filter((a) => a.id !== authorAgentId)
-      // A conversation reviews what is of its project, while it is there; an app's connection never does.
-      .filter((a) => {
-        const scope = scopeOf(a.identityId);
-        return scope === "global" || (scope === "conversation" && a.status !== "offline" && (a.projectId === null || a.projectId === projectId));
-      });
-    if (!candidates.length) return null;
-    const author = authorAgentId ? db.select().from(agents).where(eq(agents.id, authorAgentId)).get() : null;
-    const online = candidates.filter((c) => c.status !== "offline");
-    const pool = online.length ? online : candidates;
-    // Prefer a reviewer role from a different vendor (e.g. Codex wrote -> Claude Code reviews, §4.2).
-    const crossReviewer = pool.find((c) => c.role === "reviewer" && (!author || c.kind !== author.kind));
-    if (crossReviewer) return crossReviewer.id;
-    const anyReviewer = pool.find((c) => c.role === "reviewer");
-    if (anyReviewer) return anyReviewer.id;
-    const crossLead = pool.find((c) => !author || c.kind !== author.kind);
-    return (crossLead ?? pool[0])!.id;
+      .filter((a) => a.id !== authorId && scopeOf(a.identityId) !== "app");
+    const giver = task.createdByType === "agent" ? there.find((a) => a.id === task.createdById) : undefined;
+    if (giver) return giver.id;
+    const vendor = authorId ? db.select({ kind: agents.kind }).from(agents).where(eq(agents.id, authorId)).get()?.kind : undefined;
+    const global = there.filter((a) => scopeOf(a.identityId) === "global");
+    const listening = there.filter((a) => scopeOf(a.identityId) === "conversation" && a.waitedAt && (!a.projectId || a.projectId === task.projectId));
+    return (global.find((a) => a.kind !== vendor) ?? global[0] ?? listening[0])?.id ?? null;
   }
 
   function submitTask(caller: AgentCaller, spaceId: string, taskId: string, input: TaskSubmitInput, now = new Date()): AgentTaskInfo {
@@ -2445,7 +2274,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       const designatedReviewer =
         input.reviewerAgentId ??
         (task.reviewerAgentId && task.reviewerAgentId !== submitterAgentId ? task.reviewerAgentId : null) ??
-        pickCrossVendorReviewer(spaceId, submitterAgentId, task.projectId);
+        pickReviewer(task, submitterAgentId);
 
       const updated = db
         .update(agentTasks)
@@ -2487,15 +2316,9 @@ export function createAgentCollaboration(app: FastifyInstance) {
         now,
       });
 
-      const leadIds = db
-        .select({ id: agents.id })
-        .from(agents)
-        .where(and(eq(agents.spaceId, spaceId), eq(agents.role, "lead"), isNull(agents.revokedAt)))
-        .all()
-        .map((a) => a.id);
-      const notifyIds = [...new Set([...(designatedReviewer ? [designatedReviewer] : []), ...leadIds])].filter(
-        (id) => id !== submitterAgentId,
-      );
+      // The one that gave the task hears that it is ready, whoever reviews it.
+      const giver = task.createdByType === "agent" ? task.createdById : null;
+      const notifyIds = [...new Set([designatedReviewer, giver])].filter((id): id is string => !!id && id !== submitterAgentId);
 
       const seq =
         ((db.$client.prepare("SELECT COALESCE(MAX(seq), 0) + 1 AS s FROM agent_messages").get() as { s: number } | undefined)?.s ?? 1);
@@ -2581,15 +2404,15 @@ export function createAgentCollaboration(app: FastifyInstance) {
 
       if (caller.type === "agent") {
         const agent = guardAgentAction(caller.agentId, { now });
-        if (agent.role !== "reviewer" && agent.role !== "lead" && task.reviewerAgentId !== agent.id) {
-          throw new HttpError(403, "reviewer_required", "Only a reviewer, a lead, the reviewer named on the task, or a person can review it.");
-        }
         if (task.assigneeAgentId === agent.id || task.lastSubmittedByAgentId === agent.id) {
           throw new HttpError(
             403,
             "self_review_forbidden",
             "An agent cannot review its own task (§4.2). Another agent or a human must review it.",
           );
+        }
+        if (task.reviewerAgentId && task.reviewerAgentId !== agent.id && !decidesOn(agent, task)) {
+          throw new HttpError(403, "reviewer_required", "Another agent is named to review this task: it, the agent that gave the task, a conversation or a person can review it.");
         }
         reviewerAgentId = agent.id;
         reviewerName = agent.name;
@@ -2784,7 +2607,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         });
         const alertMsg = insertSystemMessage(spaceId, {
           taskId: task.id,
-          body: `🛑 Task **${task.title}** reached maximum attempts (${nextAttempts}/${task.maxAttempts}) and was marked **failed**. Lead or human intervention required.`,
+          body: `🛑 Task **${task.title}** reached maximum attempts (${nextAttempts}/${task.maxAttempts}) and was marked **failed**. It needs someone to decide.`,
           now,
         });
         const info = toTaskInfo(updated);
@@ -2822,8 +2645,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
       if (!task) throw noTask(taskId);
       if (caller.type === "agent") {
         const agent = guardAgentAction(caller.agentId, { now });
-        if (task.assigneeAgentId !== agent.id && agent.role !== "lead") {
-          throw new HttpError(403, "not_task_assignee", "Only the assigned agent, lead, or human can block this task.");
+        if (task.assigneeAgentId !== agent.id && !decidesOn(agent, task)) {
+          throw new HttpError(403, "not_task_assignee", "Only the agent on this task, the one that gave it, a conversation or a person can block it.");
         }
       } else if (!atLeast(WORKSPACE_ROLE_TO_PAGE_ROLE[caller.spaceRole], "editor")) {
         throw new HttpError(403, "forbidden", "Editor access required.");
@@ -2883,8 +2706,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
       if (!task) throw noTask(taskId);
       if (caller.type === "agent") {
         const agent = guardAgentAction(caller.agentId, { now });
-        if (task.assigneeAgentId !== agent.id && agent.role !== "lead") {
-          throw new HttpError(403, "not_task_assignee", "Only the assigned agent, lead, or human can unblock this task.");
+        if (task.assigneeAgentId !== agent.id && !decidesOn(agent, task)) {
+          throw new HttpError(403, "not_task_assignee", "Only the agent on this task, the one that gave it, a conversation or a person can unblock it.");
         }
         if (task.status !== "blocked") {
           throw new HttpError(409, "invalid_task_state", `Task status is "${task.status}", not "blocked".`);
@@ -2934,8 +2757,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
       if (!task) throw noTask(taskId);
       if (caller.type === "agent") {
         const agent = guardAgentAction(caller.agentId, { now });
-        if (task.assigneeAgentId !== agent.id && agent.role !== "lead") {
-          throw new HttpError(403, "not_task_assignee", "Only the assigned agent, lead, or human can hand off this task.");
+        if (task.assigneeAgentId !== agent.id && !decidesOn(agent, task)) {
+          throw new HttpError(403, "not_task_assignee", "Only the agent on this task, the one that gave it, a conversation or a person can hand off it.");
         }
         if (input.toAgentId === agent.id) {
           throw new HttpError(400, "invalid_handoff_target", "Cannot hand off a task to yourself.");
@@ -3008,7 +2831,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
     });
   }
 
-  function updateTaskByHumanOrLead(
+  function updateTask(
     caller: AgentCaller,
     spaceId: string,
     taskId: string,
@@ -3020,8 +2843,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
 
     if (caller.type === "agent") {
       const agent = guardAgentAction(caller.agentId, { now });
-      if (agent.role !== "lead") {
-        throw new HttpError(403, "lead_required", "Only a lead agent or a human can modify task fields or status directly.");
+      if (!decidesOn(agent, task)) {
+        throw new HttpError(403, "not_yours", "Only the agent that gave this task, a conversation or a person can change it.");
       }
       // Work reaches review and "done" through task_submit and task_review only: no agent goes round the review.
       if (input.status !== task.status && (input.status === "done" || input.status === "in_review")) {
@@ -3115,9 +2938,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
   // --- Messaging & Discussion ---
 
   function sendMessage(caller: AgentCaller, spaceId: string, input: MessageSendInput, now = new Date()): AgentMessageInfo {
-    let settings = getSettings(spaceId);
     if (caller.type === "agent") {
-      settings = settingsOf(guardAgentAction(caller.agentId, { now }));
+      guardAgentAction(caller.agentId, { now });
     } else if (!atLeast(WORKSPACE_ROLE_TO_PAGE_ROLE[caller.spaceRole], "commenter")) {
       throw new HttpError(403, "forbidden", "Commenter access required to send messages.");
     }
@@ -3159,16 +2981,26 @@ export function createAgentCollaboration(app: FastifyInstance) {
       const nextRound = threadRoundCount + 1;
 
       if (caller.type === "agent") {
-        if (nextRound > settings.maxThreadRounds) {
+        // A person who says something there lets them go on.
+        const since = (column: "thread_id" | "task_id", value: string) =>
+          (
+            db.$client
+              .prepare(
+                `SELECT COUNT(*) AS c FROM agent_messages WHERE space_id = @spaceId AND ${column} = @value AND from_type = 'agent'
+                 AND seq > COALESCE((SELECT MAX(seq) FROM agent_messages WHERE space_id = @spaceId AND ${column} = @value AND from_type = 'human'), 0)`,
+              )
+              .get({ spaceId, value }) as { c: number }
+          ).c;
+        if (since("thread_id", threadId) >= AGENT_LIMITS.threadRounds) {
           logEvent(spaceId, "round_limit_exceeded", {
             agentId: caller.agentId,
             taskId: effectiveTaskId,
-            payload: { threadId, round: nextRound, maxThreadRounds: settings.maxThreadRounds },
+            payload: { threadId, round: nextRound, maxThreadRounds: AGENT_LIMITS.threadRounds },
             now,
           });
           const sysMsg = insertSystemMessage(spaceId, {
             taskId: effectiveTaskId,
-            body: `🛑 Discussion thread reached the maximum of ${settings.maxThreadRounds} rounds. Automatic agent replies are paused awaiting Lead/Human decision.`,
+            body: `🛑 Discussion thread reached the maximum of ${AGENT_LIMITS.threadRounds} rounds. Agents can go on once a person says something there.`,
             now,
           });
           emitPush({
@@ -3183,28 +3015,23 @@ export function createAgentCollaboration(app: FastifyInstance) {
           throw new HttpError(
             429,
             "round_limit_exceeded",
-            `Discussion thread exceeded max rounds (${settings.maxThreadRounds}). Escalated to Lead/Human for decision.`,
+            `Discussion thread exceeded max rounds (${AGENT_LIMITS.threadRounds}). It goes on once a person says something there.`,
           );
         }
 
         if (effectiveTaskId) {
-          const taskMsgCount =
-            (
-              db.$client
-                .prepare("SELECT COUNT(*) AS c FROM agent_messages WHERE space_id = ? AND task_id = ? AND from_type != 'system'")
-                .get(spaceId, effectiveTaskId) as { c: number } | undefined
-            )?.c ?? 0;
-          if (taskMsgCount >= settings.maxTaskMessages) {
+          const taskMsgCount = since("task_id", effectiveTaskId);
+          if (taskMsgCount >= AGENT_LIMITS.taskMessages) {
             logEvent(spaceId, "round_limit_exceeded", {
               agentId: caller.agentId,
               taskId: effectiveTaskId,
-              payload: { scope: "task_messages", count: taskMsgCount, maxTaskMessages: settings.maxTaskMessages },
+              payload: { scope: "task_messages", count: taskMsgCount, maxTaskMessages: AGENT_LIMITS.taskMessages },
               now,
             });
             throw new HttpError(
               429,
               "task_message_limit_exceeded",
-              `Task reached max message limit (${settings.maxTaskMessages}). Escalated to Lead/Human.`,
+              `Task reached max message limit (${AGENT_LIMITS.taskMessages}). It goes on once a person says something there.`,
             );
           }
         }
@@ -3271,6 +3098,16 @@ export function createAgentCollaboration(app: FastifyInstance) {
               caller.userId)
             : caller.userId;
         postMilestoneToPageComment(spaceId, taskRow.relatedPageIds[0]!, ownerId, `[${sender} on "${taskRow.title}"]`, input.body);
+      }
+
+      // Asked in a comment of a page: answered there as well.
+      if (caller.type === "agent" && parentMsg?.commentThreadId && parentMsg.pageId) {
+        const thread = db.select({ pageId: commentThreads.pageId }).from(commentThreads).where(eq(commentThreads.id, parentMsg.commentThreadId)).get();
+        if (thread && atLeast(getPageRole(db, caller.userId, thread.pageId), "commenter")) {
+          db.insert(comments)
+            .values({ id: randomUUID(), threadId: parentMsg.commentThreadId, authorId: caller.userId, body: `[${caller.name}] ${input.body}`.slice(0, 9500) })
+            .run();
+        }
       }
 
       const info = toMessageInfo(row);
@@ -3360,8 +3197,9 @@ export function createAgentCollaboration(app: FastifyInstance) {
           if (!opts.since && r.readBy.includes(readerKey)) return false;
           return true;
         }
-        if (!opts.since && r.readBy.includes(readerKey)) return false;
-        return true;
+        // What one sent oneself is no news, for a person as for an agent.
+        if (r.fromUserId === caller.userId) return false;
+        return !!opts.since || !r.readBy.includes(readerKey);
       })
       .slice(0, limit);
 
@@ -3575,7 +3413,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       discussionSummary: {
         totalMessages: allTaskMsgs.length,
         maxRoundsSeen,
-        maxThreadRounds: settings.maxThreadRounds,
+        maxThreadRounds: AGENT_LIMITS.threadRounds,
         latestReviewFeedback: latestReview?.body ?? null,
         openQuestions,
         recentMessages: recent,
@@ -3659,13 +3497,10 @@ export function createAgentCollaboration(app: FastifyInstance) {
       .all();
 
     for (const agent of liveAgents) {
-      const space = settingsOf(agent);
-      // A conversation sends no heartbeats: it is given time between two calls, unless a limit is set for it.
-      const allowed = CONVERSATION_SEC[agent.waitedAt ? "waiting" : agent.currentTaskId ? "working" : "idle"];
-      const settings =
-        scopeOf(agent.identityId) !== "global" && agent.overrides.heartbeatTimeoutSec === undefined ? { ...space, heartbeatTimeoutSec: allowed } : space;
+      // A conversation sends no heartbeats: it is given time between two calls.
+      const allowed = scopeOf(agent.identityId) === "global" ? AGENT_LIMITS.heartbeatSec : CONVERSATION_SEC[agent.waitedAt ? "waiting" : agent.currentTaskId ? "working" : "idle"];
       const lastSeen = (agent.lastHeartbeatAt ?? agent.updatedAt).getTime();
-      if (nowMs - lastSeen <= settings.heartbeatTimeoutSec * 1000) continue;
+      if (nowMs - lastSeen <= allowed * 1000) continue;
 
       timedOutAgents.push(agent.id);
       db.update(agents)
@@ -3680,7 +3515,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         .all();
 
       for (const t of orphaned) {
-        const reason = `Agent "${agent.name}" heartbeat timed out (> ${settings.heartbeatTimeoutSec}s)`;
+        const reason = `Agent "${agent.name}" heartbeat timed out (> ${allowed}s)`;
         db.update(agentTasks)
           .set({ status: "blocked", blockedReason: reason, updatedAt: now, version: t.version + 1 })
           .where(eq(agentTasks.id, t.id))
@@ -3691,7 +3526,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         agentId: agent.id,
         payload: {
           name: agent.name,
-          heartbeatTimeoutSec: settings.heartbeatTimeoutSec,
+          heartbeatTimeoutSec: allowed,
           blockedTaskIds: orphaned.map((t) => t.id),
         },
         now,
@@ -3699,17 +3534,10 @@ export function createAgentCollaboration(app: FastifyInstance) {
 
       // Nothing was left halfway: its state on the page says enough.
       if (!orphaned.length) continue;
-      const leadIds = db
-        .select({ id: agents.id })
-        .from(agents)
-        .where(and(eq(agents.spaceId, agent.spaceId), eq(agents.role, "lead"), isNull(agents.revokedAt)))
-        .all()
-        .map((a) => a.id);
-
       const sysMsg = insertSystemMessage(agent.spaceId, {
         taskId: orphaned[0]?.id ?? null,
-        mentions: leadIds,
-        body: `⏱️ Agent **${agent.name}** went offline (no heartbeat for ${settings.heartbeatTimeoutSec}s). Active task(s) moved to **blocked**: ${orphaned.map((t) => `"${t.title}"`).join(", ")}. Lead may reassign.`,
+        mentions: [...new Set(orphaned.flatMap((t) => (t.createdByType === "agent" && t.createdById !== agent.id ? [t.createdById] : [])))],
+        body: `⏱️ Agent **${agent.name}** went offline (no heartbeat for ${allowed}s). Active task(s) moved to **blocked**: ${orphaned.map((t) => `"${t.title}"`).join(", ")}. Someone else can take over.`,
         now,
       });
       emitPush({
@@ -3731,9 +3559,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       .all();
 
     for (const q of openQuestions) {
-      const asker = q.fromAgentId ? db.select().from(agents).where(eq(agents.id, q.fromAgentId)).get() : undefined;
-      const settings = asker ? settingsOf(asker) : getSettings(q.spaceId);
-      if (nowMs - q.createdAt.getTime() <= settings.questionTimeoutSec * 1000) continue;
+      if (nowMs - q.createdAt.getTime() <= AGENT_LIMITS.questionSec * 1000) continue;
 
       escalatedQuestions.push(q.id);
       db.update(agentMessages).set({ answeredAt: now }).where(eq(agentMessages.id, q.id)).run();
@@ -3743,7 +3569,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
           db.update(agentTasks)
             .set({
               status: "blocked",
-              blockedReason: `Question/approval timed out after ${settings.questionTimeoutSec}s: ${q.body.slice(0, 120)}`,
+              blockedReason: `Question/approval timed out after ${AGENT_LIMITS.questionSec}s: ${q.body.slice(0, 120)}`,
               updatedAt: now,
               version: t.version + 1,
             })
@@ -3754,12 +3580,12 @@ export function createAgentCollaboration(app: FastifyInstance) {
       logEvent(q.spaceId, "question_escalated", {
         agentId: q.fromAgentId,
         taskId: q.taskId,
-        payload: { messageId: q.id, questionTimeoutSec: settings.questionTimeoutSec },
+        payload: { messageId: q.id, questionTimeoutSec: AGENT_LIMITS.questionSec },
         now,
       });
       const sysMsg = insertSystemMessage(q.spaceId, {
         taskId: q.taskId,
-        body: `⏰ Unanswered question timed out after ${settings.questionTimeoutSec}s and was escalated${q.taskId ? " (task moved to blocked)" : ""}.`,
+        body: `⏰ Unanswered question timed out after ${AGENT_LIMITS.questionSec}s and was escalated${q.taskId ? " (task moved to blocked)" : ""}.`,
         now,
       });
       emitPush({
@@ -3895,6 +3721,10 @@ export function createAgentCollaboration(app: FastifyInstance) {
       const row = db.select().from(agents).where(eq(agents.id, agentId)).get();
       return row ? settingsOf(row) : null;
     },
+    mayGiveWork: (agentId: string) => {
+      const row = db.select().from(agents).where(eq(agents.id, agentId)).get();
+      return !!row && !row.paused && givesWork(row);
+    },
     spacesOf,
     joinConversation,
     conversationOf,
@@ -3918,7 +3748,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
     blockTask,
     unblockTask,
     handoffTask,
-    updateTaskByHumanOrLead,
+    updateTask,
     sendMessage,
     getInbox,
     getThread,
@@ -3972,7 +3802,7 @@ export function agentCallerIn(
       .run();
     if (row.status === "offline" || active) app.liveEvents?.notifyAgentsChanged(spaceId);
   }
-  return { type: "agent", agentId: row.id, userId, spaceId, role: row.role, name: row.name };
+  return { type: "agent", agentId: row.id, userId, spaceId, name: row.name };
 }
 
 /** Says which app the calls of the MCP server are made for: a name of its own, made of what the app says of itself. */

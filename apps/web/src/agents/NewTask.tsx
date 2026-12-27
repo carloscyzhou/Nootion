@@ -164,7 +164,7 @@ export function AgentChoices({ projectId, value, onChange }: { projectId: string
             type="button"
             role="checkbox"
             aria-checked={chosen}
-            title={`${t(`agents.role.${agent.role}`)} · ${agentState(agent)}`}
+            title={[agent.duty, agentState(agent)].filter(Boolean).join(" · ")}
             onClick={() => onChange(chosen ? value.filter((id) => id !== agent.id) : [...value, agent.id])}
             data-agent-choice={agent.name}
             className={`flex h-10 max-w-full items-center gap-2 rounded-lg border px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-neutral-400/60 ${

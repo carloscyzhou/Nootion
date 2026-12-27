@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import { setLocaleResolver, type AgentTaskInfo } from "@nootion/shared";
 import { agentsOf, blockedText, common, criteriaOf, groupTasks, stepStates, type AgentSpace } from "../src/agents/data";
 import { matching } from "../src/agents/PageTree";
-import { ownChange } from "../src/agents/RulesDialog";
 import { mentionedAgents } from "../src/agents/Timeline";
 
 const task = (id: string, status: AgentTaskInfo["status"], extra: Partial<AgentTaskInfo> = {}) =>
@@ -64,12 +63,6 @@ it("shows an agent of several spaces once", () => {
   ]);
   expect(common(["x", "x"])).toBe("x");
   expect(common(["x", "y"])).toBeUndefined();
-});
-
-it("sends only the limits set for one agent; an emptied one goes back to the space's", () => {
-  expect(ownChange({ maxThreadRounds: "5", maxTaskMessages: "" })).toEqual({ overrides: { maxThreadRounds: 5, maxTaskMessages: null } });
-  expect(ownChange({ rules: "  " })).toEqual({ overrides: { rules: null } });
-  expect(ownChange({})).toEqual({});
 });
 
 it("finds pages in the tree with the ones above them", () => {

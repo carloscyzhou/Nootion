@@ -1,6 +1,6 @@
 import { Fragment, useState } from "react";
 import { Check, Pause, Play, Plus, ScrollText, Unplug } from "lucide-react";
-import { AGENT_ROLES, t, type AgentInfo, type WorkspaceSummary } from "@nootion/shared";
+import { t, type AgentInfo, type WorkspaceSummary } from "@nootion/shared";
 import { ErrorText, Modal } from "../components/ui";
 import { ask } from "../lib/confirm";
 import { workspaceName } from "../lib/labels";
@@ -106,9 +106,6 @@ function Profile({ id, agent, members }: AgentInSpaces) {
   const sum = (of: (m: AgentInfo) => number) => members.reduce((n, m) => n + of(m), 0);
   const [tokens, cents] = [sum((m) => m.budget.tokensUsedToday), sum((m) => m.budget.costCentsUsedToday)];
   const shown = mostTelling({ id, agent, members });
-  // One paused for going over its budget starts the day again.
-  const resume = () => update({ paused: false, ...(members.some((m) => m.pausedReason === "budget_exceeded") ? { resetUsageToday: true } : {}) });
-  const role = common(members.map((m) => m.role));
   const duty = common(members.map((m) => m.duty));
   const conversation = agent.scope === "conversation";
   const projects = board.find((s) => s.spaceId === agent.spaceId)?.projects ?? [];
@@ -132,7 +129,7 @@ function Profile({ id, agent, members }: AgentInSpaces) {
         </div>
         {canEdit && (
           <div className="flex shrink-0 gap-2">
-            <SmallButton onClick={() => (shown.paused ? resume() : update({ paused: true }))}>
+            <SmallButton onClick={() => update({ paused: !shown.paused })}>
               {shown.paused ? <Play size={15} /> : <Pause size={15} />}
               {t(shown.paused ? "agents.team.resume" : "agents.team.pause")}
             </SmallButton>
@@ -148,26 +145,6 @@ function Profile({ id, agent, members }: AgentInSpaces) {
             </SmallButton>
           </div>
         )}
-      </div>
-      <div className="grid gap-2 sm:grid-cols-3" role="radiogroup" aria-label={t("agents.team.title")}>
-        {AGENT_ROLES.map((r) => (
-          <button
-            key={r}
-            type="button"
-            role="radio"
-            aria-checked={r === role}
-            disabled={!canEdit}
-            onClick={() => r !== role && update({ role: r })}
-            className={`rounded-xl border px-4 py-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-neutral-400/60 ${
-              r === role
-                ? "border-blue-600 bg-blue-50 dark:border-blue-500 dark:bg-blue-950/40"
-                : "border-neutral-200 enabled:hover:bg-neutral-50 dark:border-neutral-700 dark:enabled:hover:bg-neutral-800"
-            }`}
-          >
-            <span className="block text-sm font-medium">{t(`agents.role.${r}`)}</span>
-            <span className="mt-0.5 block text-xs text-neutral-500">{t(`agents.role.${r}.hint`)}</span>
-          </button>
-        ))}
       </div>
       <div className={`grid min-w-0 gap-5 ${conversation && projects.length ? "sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]" : ""}`}>
         <Section title={t("agents.team.duty")}>

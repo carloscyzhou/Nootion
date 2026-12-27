@@ -1,16 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowUp, CornerUpLeft, X } from "lucide-react";
-import {
-  AGENT_ROLES,
-  AGENT_TASK_STATUSES,
-  t,
-  type AgentEventInfo,
-  type AgentInfo,
-  type AgentMessageInfo,
-  type AgentRole,
-  type AgentTaskStatus,
-} from "@nootion/shared";
+import { ArrowUp, CheckCheck, CornerUpLeft, X } from "lucide-react";
+import { AGENT_TASK_STATUSES, t, type AgentEventInfo, type AgentInfo, type AgentMessageInfo, type AgentTaskStatus } from "@nootion/shared";
 import { Avatar } from "../components/Avatar";
 import { ErrorText } from "../components/ui";
 import { api } from "../lib/api";
@@ -31,7 +22,7 @@ function sentence(e: AgentEventInfo): Sentence | null {
   const p = e.payload;
   const agent = e.agentName ?? text(p.name);
   const who = e.actorUserName ?? (agent || t("agents.someone"));
-  /** The lead who changed another's profile, when no person did. */
+  /** The agent that changed another's profile, when no person did. */
   const by = e.actorUserName ?? (text(p.by) || who);
   const plain = (
     key: Exclude<
@@ -74,10 +65,9 @@ function sentence(e: AgentEventInfo): Sentence | null {
     case "project_updated":
     case "project_deleted":
       return { who, what: t(`agents.event.${e.eventType}`, { name: text(p.project) }), more: "" };
-    case "role_changed": {
-      const role = AGENT_ROLES.find((r) => r === p.newRole) as AgentRole | undefined;
-      return { who: by, what: t("agents.event.role_changed", { name: agent, role: role ? t(`agents.role.${role}`) : "" }), more: "" };
-    }
+    // Of before, when agents had roles.
+    case "role_changed":
+      return null;
     case "duty_changed":
       return { who: by, what: t("agents.event.duty_changed", { name: agent }), more: text(p.duty) };
     case "task_reviewed":
@@ -195,6 +185,9 @@ function MessageItem({ message: m, onReply }: { message: AgentMessageInfo; onRep
   const { allAgents } = useAgentSpace();
   const users = useUserDirectory();
   const agent = m.fromAgentId ? allAgents.find((a) => a.id === m.fromAgentId) : undefined;
+  // Those it is addressed to have it: said by name when only some do.
+  const to = m.toAgentId ? [m.toAgentId] : m.mentions;
+  const got = to.filter((id) => m.readBy.includes(id));
   const openQuestion = m.kind === "question" && !m.answeredAt;
   return (
     <li className="flex gap-3" data-agent-message={m.kind}>
@@ -213,6 +206,13 @@ function MessageItem({ message: m, onReply }: { message: AgentMessageInfo; onRep
             </span>
           )}
           <Ago at={m.createdAt} className="text-xs text-neutral-400" />
+          {got.length > 0 && (
+            <span className="inline-flex items-center gap-1 text-xs text-neutral-400" data-received>
+              <CheckCheck size={13} />
+              {got.length === to.length ? "" : `${got.map((id) => allAgents.find((a) => a.id === id)?.name ?? "").join(" ")} `}
+              {t("agents.message.received")}
+            </span>
+          )}
         </div>
         <RichText text={m.body} className="mt-0.5" />
         {m.attachmentUrl && /^https?:/.test(m.attachmentUrl) && (

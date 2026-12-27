@@ -352,9 +352,9 @@ function RailSection({ title, add, children }: { title: string; add: { label: st
   );
 }
 
-/** The agents there now before the others, a lead before those it leads. */
+/** The agents there now before the others. */
 const presentFirst = (a: AgentInSpaces, b: AgentInSpaces) => {
-  const rank = ({ agent, members }: AgentInSpaces) => (members.every((m) => m.status === "offline") ? 2 : 0) + (agent.role === "lead" ? 0 : 1);
+  const rank = ({ members }: AgentInSpaces) => (members.every((m) => m.status === "offline") ? 1 : 0);
   return rank(a) - rank(b) || a.agent.name.localeCompare(b.agent.name);
 };
 
@@ -375,10 +375,7 @@ function AgentRow({ agent, doing, onClick }: { agent: AgentInfo; doing?: string 
     <RailRow onClick={onClick} data={{ "data-agent": agent.name }}>
       <AgentMark kind={agent.kind} size={20} agent={agent} />
       <span className={`min-w-0 flex-1 ${away ? "opacity-60" : ""}`}>
-        <span className="flex min-w-0 items-baseline gap-2">
-          <span className="min-w-0 truncate">{agent.name}</span>
-          {agent.role !== "worker" && <span className="shrink-0 text-xs text-neutral-500">{t(`agents.role.${agent.role}`)}</span>}
-        </span>
+        <span className="block truncate">{agent.name}</span>
         <span className="block truncate text-xs text-neutral-500">{doing || agentDoing(agent)}</span>
       </span>
     </RailRow>
@@ -503,12 +500,7 @@ function TaskCard({ task, space, place }: { task: AgentTaskInfo; space: AgentSpa
   const waits = stage === "attention";
   const reason = task.blockedReason && waits ? blockedText(task.blockedReason) : "";
   const color = stage === "todo" || task.status === "cancelled" ? "text-neutral-500" : `font-medium ${LANE[stage].text}`;
-  const says = (
-    reason ||
-    (stage === "active" && task.progressNote) ||
-    (task.waitsForLead ? t("agents.task.waitsForLead") : "") ||
-    t(`agents.status.${task.status}`)
-  ).replace(/`|\*\*/g, "");
+  const says = (reason || (stage === "active" && task.progressNote) || t(`agents.status.${task.status}`)).replace(/`|\*\*/g, "");
   const pr = task.prUrl?.match(/\/(?:pull|merge_requests)\/(\d+)/)?.[1];
   return (
     <button

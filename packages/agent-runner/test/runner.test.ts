@@ -5,9 +5,11 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import type { AgentContextPack } from "@nootion/shared";
 import { chooseProject } from "../src/projects.js";
-import { launchAgent, systemdUnit } from "../src/service.js";
+import { launchAgent, systemdUnit, trimLog, withCron } from "../src/service.js";
 import {
   buildAgentPrompt,
+  buildAnswerInvocation,
+  buildAnswerPrompt,
   buildCliInvocation,
   formatStructuredResultSummary,
   inspectWorktreeChanges,
@@ -34,7 +36,6 @@ const sampleContextPack: AgentContextPack = {
     assigneeName: "codex-1",
     reviewerAgentId: null,
     reviewerName: null,
-    waitsForLead: false,
     lastSubmittedByAgentId: null,
     pendingHandoffToAgentId: null,
     pendingHandoffToName: null,
@@ -241,5 +242,50 @@ describe("@nootion/agent-runner security, CLI adapters, and git worktree isolati
     expect(plist).toContain("<string>/Users/a &amp; b/.nootion/runner.mjs</string>");
     expect(plist).toContain("/bin:/x&lt;y");
     expect(systemdUnit("/home/a b", "/opt/node", '/bin:/50%"')).toContain('Environment="PATH=/bin:/50%%\\""');
+    expect(systemdUnit("/root", "/opt/node", "/bin", true)).toContain("WantedBy=multi-user.target");
+  });
+
+  it("starts with cron where there is no systemd, beside what the crontab has", () => {
+    const mine = "MAILTO=me\n0 3 * * * backup\n";
+    const next = withCron(mine, "/home/o'b", "/opt/node", "/bin:/50%");
+    expect(next.startsWith(mine)).toBe(true);
+    expect(next).toContain(`@reboot PATH='/bin:/50\\%' '/opt/node' '/home/o'\\''b/.nootion/runner.mjs' ensure`);
+    expect(next.trim().split("\n")).toHaveLength(4);
+    expect(withCron(next, "/home/o'b", "/opt/node", "/bin:/50%")).toBe(next);
+    expect(withCron(next, "/home/o'b", "", "")).toBe(mine);
+  });
+
+  it("keeps the end of a long log", () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "nootion-home-"));
+    try {
+      const log = path.join(home, ".nootion", "runner.log");
+      fs.mkdirSync(path.dirname(log));
+      fs.writeFileSync(log, `${"x".repeat(2000)}end`);
+      trimLog(home, 5000);
+      expect(fs.statSync(log).size).toBe(2003);
+      trimLog(home, 1000);
+      expect(fs.readFileSync(log, "utf8")).toBe(`${"x".repeat(197)}end`);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("answers messages without a way to change anything", () => {
+    expect(buildAnswerInvocation("codex", "/c", "p").args).toEqual(expect.arrayContaining(["--sandbox", "read-only"]));
+    const claude = buildAnswerInvocation("claude-code", "/c", "p").args.at(-1)!;
+    expect(claude).toContain("Read");
+    expect(claude).not.toMatch(/Bash|Edit|Write|task_create|update/);
+    const prompt = buildAnswerPrompt({
+      kind: "codex",
+      cwd: "/c",
+      name: "w",
+      duty: "Tests",
+      rules: "Be brief.",
+      from: "Carlos",
+      body: "Done?",
+      before: [],
+      doing: "Login",
+    });
+    for (const said of ["SECURITY BOUNDARY", "Tests", "Be brief.", "from Carlos", "Done?", "Login"]) expect(prompt).toContain(said);
   });
 });

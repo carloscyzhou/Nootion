@@ -1,13 +1,13 @@
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { CheckCircle2, Folder, Layers, LoaderCircle, MessageSquareText, SquareTerminal, type LucideIcon } from "lucide-react";
-import { AGENT_CLI_KINDS, AGENT_KINDS, t, type AgentInfo, type AgentPairing, type NewAgentPairing } from "@nootion/shared";
+import { Check, CheckCircle2, Folder, Layers, LoaderCircle, MessageSquareText, SquareTerminal, type LucideIcon } from "lucide-react";
+import { AGENT_CLI_KINDS, AGENT_KINDS, t, type AgentCliKind, type AgentInfo, type AgentPairing, type NewAgentPairing } from "@nootion/shared";
 import { ErrorText, Modal } from "../components/ui";
 import { api } from "../lib/api";
 import { useWorkspaces } from "../lib/queries";
 import { SpaceChoices } from "./AgentsDialog";
 import { agentsOf, spacePath, useAgentBoard, useAgentChanges } from "./data";
-import { AgentMark, CopyLine, Picker, Segments, Switch } from "./parts";
+import { AgentMark, CopyLine, inputClass, Picker, Segments, Switch } from "./parts";
 import { Pane, PaneBody, Section, Side } from "./Split";
 
 const onWindows = () => /win/i.test(navigator.platform) && !/darwin/i.test(navigator.platform);
@@ -23,7 +23,12 @@ export function ConnectAgentsDialog({ first, projectId, onClose }: { first: Conn
   const editable = (workspaces.data ?? []).filter((w) => w.role === "owner" || w.role === "editor");
   // The pairing belongs to one space, whichever; the agents get those checked.
   const [spaceId] = useState(() => board.find((s) => s.canEdit)!.spaceId);
-  const [reach, setReach] = useState(() => ({ spaceIds: editable.map((w) => w.id), newSpaces: true }));
+  const [reach, setReach] = useState(() => ({
+    spaceIds: editable.map((w) => w.id),
+    newSpaces: true,
+    machine: "",
+    kinds: [...AGENT_CLI_KINDS] as AgentCliKind[],
+  }));
   const choose = useAgentChanges();
   const qc = useQueryClient();
   const [windows, setWindows] = useState(onWindows);
@@ -48,8 +53,8 @@ export function ConnectAgentsDialog({ first, projectId, onClose }: { first: Conn
   const status = live.data?.status ?? "waiting";
   const change = (part: Partial<typeof reach>) => {
     const next = { ...reach, ...part };
-    // The last space stays: there is nothing to connect to without one.
-    if (!next.spaceIds.length) return;
+    // The last one stays: there is nothing to connect without a space, or a command line.
+    if (!next.spaceIds.length || !next.kinds.length) return;
     setReach(next);
     if (id) choose.mutate([{ spaceId, path: `/pairings/${id}`, method: "PUT", body: next }]);
   };
@@ -73,14 +78,18 @@ export function ConnectAgentsDialog({ first, projectId, onClose }: { first: Conn
         </Side>
         <Pane onClose={onClose}>
           <PaneBody>
-            <div className="flex flex-wrap gap-x-7 gap-y-4 pr-8">
-              {(way === "terminal" ? AGENT_CLI_KINDS : AGENT_KINDS.filter((k) => k !== "other")).map((kind) => (
-                <span key={kind} className="flex flex-col items-center gap-2 text-xs text-neutral-600 dark:text-neutral-400">
-                  <AgentMark kind={kind} size={44} />
-                  {t(`agents.kind.${kind}`)}
-                </span>
-              ))}
-            </div>
+            {way === "terminal" ? (
+              <Clis value={reach.kinds} onChange={status === "connected" ? undefined : (kinds) => change({ kinds })} />
+            ) : (
+              <div className="flex flex-wrap gap-x-7 gap-y-4 pr-8">
+                {AGENT_KINDS.filter((k) => k !== "other").map((kind) => (
+                  <span key={kind} className="flex flex-col items-center gap-2 text-xs text-neutral-600 dark:text-neutral-400">
+                    <AgentMark kind={kind} size={44} />
+                    {t(`agents.kind.${kind}`)}
+                  </span>
+                ))}
+              </div>
+            )}
             {way === "chat" ? (
               <>
                 <JoinByChat projectId={projectId} />
@@ -88,6 +97,20 @@ export function ConnectAgentsDialog({ first, projectId, onClose }: { first: Conn
               </>
             ) : (
               <>
+                {status !== "connected" && (
+                  <Section title={t("agents.connect.name")}>
+                    <input
+                      defaultValue={reach.machine}
+                      maxLength={40}
+                      placeholder={t("agents.connect.name.auto")}
+                      aria-label={t("agents.connect.name")}
+                      onBlur={(e) => e.target.value.trim() !== reach.machine && change({ machine: e.target.value.trim() })}
+                      onKeyDown={(e) => e.key === "Enter" && !e.nativeEvent.isComposing && e.currentTarget.blur()}
+                      className={inputClass}
+                      data-connect-name
+                    />
+                  </Section>
+                )}
                 <Section title={t("agents.connect.spaces")}>
                   <div data-connect-spaces>
                     <SpaceChoices spaces={editable} value={reach.spaceIds} onChange={status === "connected" ? undefined : (spaceIds) => change({ spaceIds })} />
@@ -157,6 +180,39 @@ function Way({ icon: Icon, way, chosen, onChoose }: { icon: LucideIcon; way: Con
   );
 }
 
+/** Which command lines of the computer to connect: those chosen that are found there. */
+function Clis({ value, onChange }: { value: AgentCliKind[]; onChange?: (kinds: AgentCliKind[]) => void }) {
+  return (
+    <div className="flex gap-3 max-md:flex-col md:pr-8">
+      {AGENT_CLI_KINDS.map((kind) => {
+        const on = value.includes(kind);
+        return (
+          <button
+            key={kind}
+            type="button"
+            role="checkbox"
+            aria-checked={on}
+            disabled={!onChange}
+            onClick={() => onChange?.(on ? value.filter((k) => k !== kind) : [...value, kind])}
+            data-connect-cli={kind}
+            className={`flex items-center gap-2.5 rounded-xl border py-2 pr-4 pl-2.5 text-sm outline-none focus-visible:ring-2 focus-visible:ring-neutral-400/60 ${
+              on
+                ? "border-blue-600 bg-blue-50 font-medium dark:border-blue-500 dark:bg-blue-950/40"
+                : "border-neutral-200 text-neutral-500 enabled:hover:bg-neutral-50 dark:border-neutral-700 dark:enabled:hover:bg-neutral-800"
+            }`}
+          >
+            <span className={on ? "" : "opacity-50 grayscale"}>
+              <AgentMark kind={kind} size={36} />
+            </span>
+            {t(`agents.kind.${kind}`)}
+            {on && <Check size={15} className="text-blue-600 max-md:ml-auto dark:text-blue-400" />}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 /** The server to add to an app, and what to tell a conversation for it to join where it is wanted. */
 function JoinByChat({ projectId }: { projectId: string | null }) {
   const board = useAgentBoard();
@@ -175,37 +231,18 @@ function JoinByChat({ projectId }: { projectId: string | null }) {
       .map((s) => ({ value: s.spaceId, label: s.name, icon: <Layers size={15} />, hint: t("agents.space"), place: "inSpace" as const })),
   ];
   const [chosen, setChosen] = useState(projectId);
-  const [role, setRole] = useState<"lead" | "worker" | null>(null);
   const to = places.find((p) => p.value === chosen) ?? places[0];
   if (!to) return null;
-  // The first one leads, those after it work for it, unless told otherwise.
-  const led = board.some((s) =>
-    s.agents.some((a) => a.scope === "conversation" && a.role === "lead" && a.status !== "offline" && (a.projectId ?? s.spaceId) === to.value),
-  );
-  const as = role ?? (led ? "worker" : "lead");
   return (
     <>
       <Section title={t("agents.connect.server")}>
         <CopyLine label={t("agents.connect.server")} text={`${location.origin}/mcp`} />
       </Section>
       <Section title={t("agents.connect.send")}>
-        <div className="mb-2.5 flex flex-wrap items-center gap-2">
+        <div className="mb-2.5 flex">
           <Picker pill className="max-w-full" label={t("agents.connect.place")} options={places} value={to.value} onChange={([id]) => setChosen(id!)} />
-          <Segments
-            label={t("agents.team.title")}
-            options={[
-              { value: "lead", label: t("agents.role.lead") },
-              { value: "worker", label: t("agents.role.worker") },
-            ]}
-            value={as}
-            onChange={setRole}
-          />
         </div>
-        <CopyLine
-          prose
-          label={t("agents.connect.send")}
-          text={t(`agents.connect.send.${as}`, { place: t(`agents.connect.${to.place}`, { name: to.label }) })}
-        />
+        <CopyLine prose label={t("agents.connect.send")} text={t("agents.connect.send.text", { place: t(`agents.connect.${to.place}`, { name: to.label }) })} />
       </Section>
     </>
   );

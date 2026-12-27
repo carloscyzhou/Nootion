@@ -9,6 +9,7 @@ import {
   agentProjectInput,
   agentProjectUpdate,
   agentPairingInput,
+  agentPairingUpdate,
   agentRegisterInput,
   agentSpacesInput,
   agentWaitInput,
@@ -42,7 +43,7 @@ const PING = "event: ping\ndata: {}\n\n";
 /** Ensures the request is made directly by a signed-in human in the web UI (never via any API or agent token, §6). */
 function requireHumanSessionEditor(app: FastifyInstance, req: FastifyRequest, spaceId: string) {
   if (req.tokenScope) {
-    throw new HttpError(403, "token_not_allowed", "Managing agent tokens, roles, or space safety settings is restricted to humans.");
+    throw new HttpError(403, "token_not_allowed", "Managing agent tokens, or the space's settings, is restricted to humans.");
   }
   const user = requireUser(req);
   const role = getWorkspaceRole(app.db, user.id, spaceId);
@@ -106,14 +107,14 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
     const user = requireHumanSessionEditor(app, req, req.params.spaceId);
     const input = parseBody(agentPairingInput, req.body ?? {});
     const spaceIds = requireEditableSpaces(app, user.id, input.spaceIds ?? [req.params.spaceId]);
-    return { pairing: app.agentPairing.create(req.params.spaceId, user.id, Date.now(), { spaceIds, newSpaces: input.newSpaces }) };
+    return { pairing: app.agentPairing.create(req.params.spaceId, user.id, Date.now(), { ...input, spaceIds }) };
   });
 
   app.put<{ Params: { spaceId: string; pairingId: string } }>("/spaces/:spaceId/agents/pairings/:pairingId", async (req) => {
     const user = requireHumanSessionEditor(app, req, req.params.spaceId);
-    const input = parseBody(agentSpacesInput, req.body);
-    const spaceIds = requireEditableSpaces(app, user.id, input.spaceIds);
-    return { pairing: app.agentPairing.choose(req.params.spaceId, user.id, req.params.pairingId, { spaceIds, newSpaces: input.newSpaces }) };
+    const { spaceIds: wanted, ...input } = parseBody(agentPairingUpdate, req.body);
+    const spaceIds = requireEditableSpaces(app, user.id, wanted);
+    return { pairing: app.agentPairing.choose(req.params.spaceId, user.id, req.params.pairingId, { spaceIds, ...input }) };
   });
 
   app.get<{ Params: { spaceId: string; pairingId: string } }>("/spaces/:spaceId/agents/pairings/:pairingId", async (req) => {
@@ -273,7 +274,7 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
     return app.agentCollab.createAgentToken(req.params.spaceId, user.id, input);
   });
 
-  // An agent's own profile, or another's changed by its lead.
+  // An agent's own profile, or another's changed by a conversation.
   app.post<{ Params: { spaceId: string; agentId: string } }>("/spaces/:spaceId/agents/:agentId/profile", async (req) => {
     const caller = resolveSpaceCaller(app, req, req.params.spaceId);
     return { agent: app.agentCollab.updateMember(caller, req.params.spaceId, req.params.agentId, parseBody(agentProfileInput, req.body)) };
@@ -319,10 +320,14 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
   // Its rules and its repository say how agents work: people's to set, as the space's settings.
   app.post<{ Params: { spaceId: string } }>("/spaces/:spaceId/agents/projects", async (req) => {
     if (req.tokenScope) {
-      // Someone's app, or a lead, may start one: its name and pages. Its rules and repository stay for people to set.
+      // Someone's app, or a conversation, may start one: its name and pages. Its rules and repository stay for people to set.
       const caller = resolveSpaceCaller(app, req, req.params.spaceId);
-      if (caller.type === "agent" ? caller.role !== "lead" : !atLeast(WORKSPACE_ROLE_TO_PAGE_ROLE[caller.spaceRole], "editor")) {
-        throw new HttpError(403, "lead_required", "Only a lead, or a person who can edit the space, can make a project.");
+      if (caller.type === "agent" ? !app.agentCollab.mayGiveWork(caller.agentId) : !atLeast(WORKSPACE_ROLE_TO_PAGE_ROLE[caller.spaceRole], "editor")) {
+        throw new HttpError(
+          403,
+          "busy_agent",
+          "A global agent at work on a task can't make a project: a conversation, or a person who can edit the space, can.",
+        );
       }
       const { name, pageIds } = parseBody(agentProjectInput, req.body);
       return { project: app.agentCollab.createProject(req.params.spaceId, caller.userId, { name, ...(pageIds ? { pageIds } : {}) }) };
@@ -382,7 +387,7 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
   app.patch<{ Params: { spaceId: string; taskId: string } }>("/spaces/:spaceId/agents/tasks/:taskId", async (req) => {
     const caller = resolveSpaceCaller(app, req, req.params.spaceId);
     const input = parseBody(taskUpdateByHumanInput, req.body);
-    return { task: app.agentCollab.updateTaskByHumanOrLead(caller, req.params.spaceId, req.params.taskId, input) };
+    return { task: app.agentCollab.updateTask(caller, req.params.spaceId, req.params.taskId, input) };
   });
 
   app.post<{ Params: { spaceId: string; taskId: string } }>("/spaces/:spaceId/agents/tasks/:taskId/claim", async (req) => {
