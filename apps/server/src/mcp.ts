@@ -17,6 +17,7 @@ import {
   uniqueIdText,
   VIEW_TYPES,
   type AgendaItem,
+  type AgentMessageInfo,
   type CellValue,
   type DatabaseProperty,
   type RelatedRow,
@@ -24,6 +25,7 @@ import {
   type TasksResponse,
   type WorkspaceSummary,
 } from "@nootion/shared";
+import { MCP_CLIENT_HEADER } from "./agents.js";
 import { findTokenUser, type TokenScope } from "./api-tokens.js";
 import { githubBlock } from "./github-address.js";
 
@@ -36,8 +38,8 @@ Columns and select options are named by their names. Changes show at once to peo
 To-dos written in pages: list_tasks, add_task, update_task. What is planned on some days (dated rows, to-dos, reminders): list_agenda.
 Prefer append_to_page to add to a page; replace_page_content rewrites all of it.
 Pages can show GitHub repositories and files, read with the person's own GitHub access token (private ones too): list_github_repositories, read_github_repository, read_github_file, add_github_to_page. In a page's Markdown such a block is a line "[GitHub: owner/repo](https://github.com/owner/repo)": keep that line as it is when rewriting the page.
-Multi-agent collaboration layer: register online with agent_register, send periodic agent_heartbeat, inspect identity/budget with agent_whoami, list teammates with agent_list, manage tasks (task_create for lead, task_propose for workers, task_list, task_claim, context_pack before coding, task_update_progress, task_submit, task_review by an independent reviewer, task_block/task_unblock, task_handoff), coordinate via message_send, message_inbox and message_thread, and read what happened with agent_events.
-Two kinds of tasks, not to be confused: task_* tools work on the agents' task cards; list_tasks, add_task and update_task on the to-dos people write in pages. The agent tools name a space space_id, the page tools spaceId: the same id.
+Multi-agent collaboration layer: register online with agent_register, send periodic agent_heartbeat, inspect identity/budget with agent_whoami, list teammates with agent_list, manage tasks (task_create for lead, task_propose for workers, who may also split their own task with task_create and parent_task_id, project_list for the projects tasks are sorted in, task_list, task_claim, context_pack before coding, task_update_progress, task_submit, task_review by an independent reviewer, task_block/task_unblock, task_handoff), coordinate via message_send, message_inbox and message_thread, and read what happened with agent_events.
+Two kinds of tasks, not to be confused: task_* tools work on the agents' task cards; list_tasks, add_task and update_task on the to-dos people write in pages. Several agents may be given one task: the one that claims it does it, the others help. You may work in several spaces: task_list and message_inbox cover them all, and every item says its spaceId. The agent tools name a space space_id, the page tools spaceId: the same id.
 ${AGENT_SECURITY_BOUNDARY}`;
 
 /** An error to show the agent: what the API answered. */
@@ -46,13 +48,14 @@ class ApiError extends Error {}
 type Call = <T>(method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE", url: string, body?: unknown) => Promise<T>;
 
 /** Calls the API as the token's user: the same checks, limits and logs as any request made with the token. */
-function apiCaller(app: FastifyInstance, req: FastifyRequest): Call {
+function apiCaller(app: FastifyInstance, req: FastifyRequest, client: string): Call {
   return async (method, url, body) => {
     const res = await app.inject({
       method,
       url: `/api${url}`,
       headers: {
         authorization: req.headers.authorization!,
+        [MCP_CLIENT_HEADER]: client,
         ...(req.headers["accept-language"] ? { "accept-language": req.headers["accept-language"] } : {}),
         ...(body === undefined ? {} : { "content-type": "application/json" }),
       },
@@ -209,7 +212,7 @@ function buildServer(call: Call, scope: TokenScope, files: Files, rules = ""): {
   const defined: unknown[] = [];
   const server = new McpServer(
     { name: "nootion", version: VERSION },
-    { instructions: rules ? `${INSTRUCTIONS}\n\nRULES OF THIS SPACE, set by its people, for every task:\n${rules}` : INSTRUCTIONS },
+    { instructions: rules ? `${INSTRUCTIONS}\n\nRULES, set by the people of each space, for every task there:\n${rules}` : INSTRUCTIONS },
   );
   defineTools(
     call,
@@ -632,24 +635,39 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     },
   );
 
-  const resolveAgentSpace = async (given?: string): Promise<string> => {
-    if (scope.agentId && scope.workspaceIds[0]) {
-      if (given && given !== scope.workspaceIds[0]) {
-        throw new ApiError("This agent token is restricted to its single authorized space.");
-      }
-      return scope.workspaceIds[0];
-    }
+  const reachable = async (): Promise<{ id: string; name: string }[]> =>
+    (await call<{ workspaces: WorkspaceSummary[] }>("GET", "/workspaces")).workspaces.map((w) => ({ id: w.id, name: w.name }));
+
+  /** The space of a call: the one named, the only one there is, or the one of the task it is about. */
+  const resolveAgentSpace = async (given?: string, taskId?: string | null): Promise<string> => {
     if (given) return given;
     if (scope.workspaceIds.length === 1) return scope.workspaceIds[0]!;
-    const { workspaces } = await call<{ workspaces: WorkspaceSummary[] }>("GET", "/workspaces");
-    if (workspaces.length === 1) return workspaces[0]!.id;
-    throw new ApiError("Specify space_id (call list_spaces to see available spaces).");
+    const spaces = await reachable();
+    if (spaces.length === 1) return spaces[0]!.id;
+    if (taskId) {
+      for (const { id: sid } of spaces) {
+        try {
+          await call("GET", `/spaces/${encodeURIComponent(sid)}/agents/tasks/${encodeURIComponent(taskId)}`);
+          return sid;
+        } catch (err) {
+          if (!(err instanceof ApiError)) throw err;
+        }
+      }
+      throw new ApiError(`No task "${taskId}" in the spaces you reach.`);
+    }
+    throw new ApiError(`Specify space_id, one of: ${spaces.map((s) => `${s.id} (${s.name})`).join(", ")}.`);
+  };
+
+  /** What a list has in the space named, or in every space when none is. */
+  const inSpaces = async <T,>(given: string | undefined, read: (spaceId: string) => Promise<T>): Promise<T[]> => {
+    if (given || scope.workspaceIds.length === 1) return [await read(await resolveAgentSpace(given))];
+    return Promise.all((await reachable()).map((s) => read(s.id)));
   };
 
   const spaceParam = z
     .string()
     .optional()
-    .describe("The space id, the same one the page tools call spaceId (optional when authenticated with a single-space agent token).");
+    .describe("The space id, the same one the page tools call spaceId. Optional with a task's id, or when you reach a single space; lists without it cover all your spaces.");
   const idempotencyParam = z.string().max(128).optional().describe("Optional idempotency key so network retries never duplicate writes.");
 
   tool(
@@ -661,8 +679,8 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
       annotations: read,
     },
     async ({ space_id }) => {
-      const sid = await resolveAgentSpace(space_id);
-      return json(await call("GET", `/spaces/${encodeURIComponent(sid)}/agents`));
+      const lists = await inSpaces(space_id, (sid) => call<{ agents: unknown[]; settings: unknown }>("GET", `/spaces/${encodeURIComponent(sid)}/agents`));
+      return json(lists.length === 1 ? lists[0] : { agents: lists.flatMap((l) => l.agents) });
     },
   );
 
@@ -690,18 +708,35 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
         status: z.string().optional().describe("Filter by task status (proposed, todo, claimed, in_progress, in_review, done, blocked, failed, cancelled)."),
         assignee: z.string().optional().describe("Filter by assignee agent id, or 'unassigned' for open tasks."),
         capability: z.string().optional().describe("Filter tasks matching a capability tag (e.g. 'frontend', 'tests')."),
+        project_id: z.string().optional().describe("Only the tasks of this project (see project_list)."),
         space_id: spaceParam,
       },
       annotations: read,
     },
-    async ({ status, assignee, capability, space_id }) => {
-      const sid = await resolveAgentSpace(space_id);
+    async ({ status, assignee, capability, project_id, space_id }) => {
       const params = new URLSearchParams();
       if (status) params.set("status", status);
       if (assignee) params.set("assignee", assignee);
       if (capability) params.set("capability", capability);
+      if (project_id) params.set("project", project_id);
       const qs = params.toString();
-      return json(await call("GET", `/spaces/${encodeURIComponent(sid)}/agents/tasks${qs ? `?${qs}` : ""}`));
+      const lists = await inSpaces(space_id, (sid) => call<{ tasks: unknown[] }>("GET", `/spaces/${encodeURIComponent(sid)}/agents/tasks${qs ? `?${qs}` : ""}`));
+      return json({ tasks: lists.flatMap((l) => l.tasks) });
+    },
+  );
+
+  tool(
+    "project_list",
+    {
+      title: "List projects",
+      description:
+        "The projects the agents' tasks are sorted in, with what every task of one follows: its pages, rules, repository and usual agents. A task made in a project (project_id) needs none of them repeated.",
+      inputSchema: { space_id: spaceParam },
+      annotations: read,
+    },
+    async ({ space_id }) => {
+      const lists = await inSpaces(space_id, (sid) => call<{ projects: unknown[] }>("GET", `/spaces/${encodeURIComponent(sid)}/agents/projects`));
+      return json({ projects: lists.flatMap((l) => l.projects) });
     },
   );
 
@@ -719,7 +754,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
       annotations: read,
     },
     async ({ task_id, thread_id, limit, space_id }) => {
-      const sid = await resolveAgentSpace(space_id);
+      const sid = await resolveAgentSpace(space_id, task_id);
       const params = new URLSearchParams();
       if (task_id) params.set("taskId", task_id);
       if (thread_id) params.set("threadId", thread_id);
@@ -744,7 +779,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
       annotations: read,
     },
     async ({ task_id, agent_id, limit, space_id }) => {
-      const sid = await resolveAgentSpace(space_id);
+      const sid = await resolveAgentSpace(space_id, task_id);
       const params = new URLSearchParams();
       if (task_id) params.set("taskId", task_id);
       if (agent_id) params.set("agentId", agent_id);
@@ -759,7 +794,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     {
       title: "Pack task context",
       description:
-        "Bundles the space's rules, a task's description, acceptance criteria, security boundary, dependency outcomes, handoff notes, linked Nootion page excerpts, open questions, and recent discussion summary in one call before starting work.",
+        "Bundles the rules of the space and of the task's project, the task's description, acceptance criteria, security boundary, dependency outcomes, handoff notes, excerpts of the Nootion pages linked to it and to its project, open questions, and recent discussion summary in one call before starting work.",
       inputSchema: {
         task_id: id("task"),
         recent_messages: z.number().int().min(1).max(25).optional().describe("Number of recent messages to include (default 10)."),
@@ -768,7 +803,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
       annotations: read,
     },
     async ({ task_id, recent_messages, space_id }) => {
-      const sid = await resolveAgentSpace(space_id);
+      const sid = await resolveAgentSpace(space_id, task_id);
       const qs = recent_messages !== undefined ? `?recentMessages=${recent_messages}` : "";
       return json(await call("GET", `/spaces/${encodeURIComponent(sid)}/agents/tasks/${encodeURIComponent(task_id)}/context${qs}`));
     },
@@ -1398,12 +1433,13 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     {
       title: "Create agent task",
       description:
-        "Creates a new task card in 'todo' status (Lead agent or Human; a worker only when the space's allowWorkerSubtasks setting is on, and with a parent_task_id: otherwise use task_propose). Requires clear Markdown acceptance_criteria.",
+        "Creates a new task card in 'todo' status (Lead agent or Human; anyone else only to split a task given to them, with its parent_task_id: for other work use task_propose). Requires clear Markdown acceptance_criteria.",
       inputSchema: {
         title: z.string().min(1).max(300),
         description: z.string().max(AGENT_MAX_BODY_CHARS).optional().describe("Markdown background and context."),
         acceptance_criteria: z.string().min(1).max(AGENT_MAX_BODY_CHARS).describe("Mandatory Markdown checklist of acceptance criteria."),
         assignee_agent_id: z.string().nullable().optional().describe("Agent id to assign to, or omit/null to leave open for claiming."),
+        assignee_agent_ids: z.array(z.string()).max(20).optional().describe("Several agents the task is given to: any of them may claim it, the others can help or take over."),
         reviewer_agent_id: z.string().nullable().optional().describe("Optional designated reviewer agent id (must differ from assignee)."),
         depends_on: z.array(z.string()).max(50).optional().describe("Task ids that must be 'done' before this task can be claimed."),
         priority: z.enum(AGENT_TASK_PRIORITIES).optional().describe("low, medium, high, or urgent."),
@@ -1413,19 +1449,21 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
         related_page_ids: z.array(z.string()).max(30).optional().describe("Linked Nootion page ids for context_pack and milestone comments."),
         required_capabilities: z.array(z.string()).max(30).optional().describe("Capability tags required for this task."),
         parent_task_id: z.string().nullable().optional(),
+        project_id: z.string().nullable().optional().describe("The project it belongs to (see project_list): its pages, rules, repository and agents apply. A subtask is in its parent's unless said otherwise."),
         space_id: spaceParam,
         idempotency_key: idempotencyParam,
       },
       annotations: write,
     },
     async (args) => {
-      const sid = await resolveAgentSpace(args.space_id);
+      const sid = await resolveAgentSpace(args.space_id, args.parent_task_id);
       return json(
         await call("POST", `/spaces/${encodeURIComponent(sid)}/agents/tasks`, {
           title: args.title,
           description: args.description ?? "",
           acceptanceCriteria: args.acceptance_criteria,
           ...(args.assignee_agent_id !== undefined ? { assigneeAgentId: args.assignee_agent_id } : {}),
+          ...(args.assignee_agent_ids ? { assigneeAgentIds: args.assignee_agent_ids } : {}),
           ...(args.reviewer_agent_id !== undefined ? { reviewerAgentId: args.reviewer_agent_id } : {}),
           ...(args.depends_on ? { dependsOn: args.depends_on } : {}),
           ...(args.priority ? { priority: args.priority } : {}),
@@ -1435,6 +1473,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
           ...(args.related_page_ids ? { relatedPageIds: args.related_page_ids } : {}),
           ...(args.required_capabilities ? { requiredCapabilities: args.required_capabilities } : {}),
           ...(args.parent_task_id !== undefined ? { parentTaskId: args.parent_task_id } : {}),
+          ...(args.project_id !== undefined ? { projectId: args.project_id } : {}),
           ...(args.idempotency_key ? { idempotencyKey: args.idempotency_key } : {}),
         }),
       );
@@ -1446,35 +1485,39 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     {
       title: "Propose subtask or follow-up",
       description:
-        "Allows a worker agent to propose a subtask or follow-up task in 'proposed' status awaiting Lead/Human confirmation before it enters 'todo'. Always allowed, whatever the space's allowWorkerSubtasks setting: that one only decides whether workers may create subtasks directly with task_create.",
+        "Allows a worker agent to propose a subtask or follow-up task in 'proposed' status awaiting Lead/Human confirmation before it enters 'todo'. To split a task given to you, task_create with its parent_task_id needs no confirmation.",
       inputSchema: {
         title: z.string().min(1).max(300),
         description: z.string().max(AGENT_MAX_BODY_CHARS).optional(),
         acceptance_criteria: z.string().min(1).max(AGENT_MAX_BODY_CHARS),
         assignee_agent_id: z.string().nullable().optional(),
+        assignee_agent_ids: z.array(z.string()).max(20).optional().describe("Several agents the task is given to: any of them may claim it."),
         depends_on: z.array(z.string()).max(50).optional(),
         priority: z.enum(AGENT_TASK_PRIORITIES).optional(),
         related_page_ids: z.array(z.string()).max(30).optional(),
         required_capabilities: z.array(z.string()).max(30).optional(),
         parent_task_id: z.string().nullable().optional(),
+        project_id: z.string().nullable().optional().describe("The project it belongs to (see project_list): its pages, rules, repository and agents apply. A subtask is in its parent's unless said otherwise."),
         space_id: spaceParam,
         idempotency_key: idempotencyParam,
       },
       annotations: write,
     },
     async (args) => {
-      const sid = await resolveAgentSpace(args.space_id);
+      const sid = await resolveAgentSpace(args.space_id, args.parent_task_id);
       return json(
         await call("POST", `/spaces/${encodeURIComponent(sid)}/agents/tasks/propose`, {
           title: args.title,
           description: args.description ?? "",
           acceptanceCriteria: args.acceptance_criteria,
           ...(args.assignee_agent_id !== undefined ? { assigneeAgentId: args.assignee_agent_id } : {}),
+          ...(args.assignee_agent_ids ? { assigneeAgentIds: args.assignee_agent_ids } : {}),
           ...(args.depends_on ? { dependsOn: args.depends_on } : {}),
           ...(args.priority ? { priority: args.priority } : {}),
           ...(args.related_page_ids ? { relatedPageIds: args.related_page_ids } : {}),
           ...(args.required_capabilities ? { requiredCapabilities: args.required_capabilities } : {}),
           ...(args.parent_task_id !== undefined ? { parentTaskId: args.parent_task_id } : {}),
+          ...(args.project_id !== undefined ? { projectId: args.project_id } : {}),
           ...(args.idempotency_key ? { idempotencyKey: args.idempotency_key } : {}),
         }),
       );
@@ -1496,7 +1539,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
       annotations: write,
     },
     async ({ task_id, branch, worktree, space_id, idempotency_key }) => {
-      const sid = await resolveAgentSpace(space_id);
+      const sid = await resolveAgentSpace(space_id, task_id);
       return json(
         await call("POST", `/spaces/${encodeURIComponent(sid)}/agents/tasks/${encodeURIComponent(task_id)}/claim`, {
           ...(branch !== undefined ? { branch } : {}),
@@ -1526,7 +1569,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
       annotations: { ...write, idempotentHint: true },
     },
     async ({ task_id, progress_note, percent, branch, worktree, tokens_delta, cost_cents_delta, space_id, idempotency_key }) => {
-      const sid = await resolveAgentSpace(space_id);
+      const sid = await resolveAgentSpace(space_id, task_id);
       return json(
         await call("POST", `/spaces/${encodeURIComponent(sid)}/agents/tasks/${encodeURIComponent(task_id)}/progress`, {
           progressNote: progress_note,
@@ -1563,7 +1606,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
       annotations: write,
     },
     async (args) => {
-      const sid = await resolveAgentSpace(args.space_id);
+      const sid = await resolveAgentSpace(args.space_id, args.task_id);
       return json(
         await call("POST", `/spaces/${encodeURIComponent(sid)}/agents/tasks/${encodeURIComponent(args.task_id)}/submit`, {
           resultSummary: args.result_summary,
@@ -1597,7 +1640,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
       annotations: write,
     },
     async ({ task_id, verdict, comment, sync_to_page, space_id, idempotency_key }) => {
-      const sid = await resolveAgentSpace(space_id);
+      const sid = await resolveAgentSpace(space_id, task_id);
       return json(
         await call("POST", `/spaces/${encodeURIComponent(sid)}/agents/tasks/${encodeURIComponent(task_id)}/review`, {
           verdict,
@@ -1623,7 +1666,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
       annotations: write,
     },
     async ({ task_id, reason, space_id, idempotency_key }) => {
-      const sid = await resolveAgentSpace(space_id);
+      const sid = await resolveAgentSpace(space_id, task_id);
       return json(
         await call("POST", `/spaces/${encodeURIComponent(sid)}/agents/tasks/${encodeURIComponent(task_id)}/block`, {
           reason,
@@ -1647,7 +1690,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
       annotations: write,
     },
     async ({ task_id, note, space_id, idempotency_key }) => {
-      const sid = await resolveAgentSpace(space_id);
+      const sid = await resolveAgentSpace(space_id, task_id);
       return json(
         await call("POST", `/spaces/${encodeURIComponent(sid)}/agents/tasks/${encodeURIComponent(task_id)}/unblock`, {
           ...(note !== undefined ? { note } : {}),
@@ -1674,7 +1717,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
       annotations: write,
     },
     async ({ task_id, to_agent_id, handoff_note, branch, worktree, space_id, idempotency_key }) => {
-      const sid = await resolveAgentSpace(space_id);
+      const sid = await resolveAgentSpace(space_id, task_id);
       return json(
         await call("POST", `/spaces/${encodeURIComponent(sid)}/agents/tasks/${encodeURIComponent(task_id)}/handoff`, {
           toAgentId: to_agent_id,
@@ -1697,7 +1740,9 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
         task_id: id("task"),
         status: z.enum(AGENT_TASK_STATUSES).optional(),
         assignee_agent_id: z.string().nullable().optional(),
+        assignee_agent_ids: z.array(z.string()).max(20).optional().describe("Several agents the task is given to: any of them may claim it."),
         reviewer_agent_id: z.string().nullable().optional(),
+        project_id: z.string().nullable().optional().describe("Moves the task to this project; null takes it out."),
         priority: z.enum(AGENT_TASK_PRIORITIES).optional(),
         title: z.string().min(1).max(300).optional(),
         description: z.string().max(AGENT_MAX_BODY_CHARS).optional(),
@@ -1707,12 +1752,14 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
       annotations: write,
     },
     async (args) => {
-      const sid = await resolveAgentSpace(args.space_id);
+      const sid = await resolveAgentSpace(args.space_id, args.task_id);
       return json(
         await call("PATCH", `/spaces/${encodeURIComponent(sid)}/agents/tasks/${encodeURIComponent(args.task_id)}`, {
           ...(args.status !== undefined ? { status: args.status } : {}),
           ...(args.assignee_agent_id !== undefined ? { assigneeAgentId: args.assignee_agent_id } : {}),
+          ...(args.assignee_agent_ids ? { assigneeAgentIds: args.assignee_agent_ids } : {}),
           ...(args.reviewer_agent_id !== undefined ? { reviewerAgentId: args.reviewer_agent_id } : {}),
+          ...(args.project_id !== undefined ? { projectId: args.project_id } : {}),
           ...(args.priority !== undefined ? { priority: args.priority } : {}),
           ...(args.title !== undefined ? { title: args.title } : {}),
           ...(args.description !== undefined ? { description: args.description } : {}),
@@ -1730,6 +1777,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
       inputSchema: {
         to_agent_id: z.string().nullable().optional().describe("Direct recipient agent id; omit/null for thread broadcast."),
         task_id: z.string().nullable().optional().describe("Associated task id; omit/null for global space discussion."),
+        project_id: z.string().nullable().optional().describe("Without a task: the project the message is about."),
         reply_to_id: z.string().nullable().optional().describe("Message id being replied to (marks open questions answered)."),
         kind: z.enum(AGENT_MESSAGE_KINDS).optional().describe("message, mention, question, review_request, review_result, or status_update."),
         body: z.string().min(1).max(AGENT_MAX_BODY_CHARS).describe("Concise Markdown body (max 20k chars)."),
@@ -1742,11 +1790,12 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
       annotations: write,
     },
     async (args) => {
-      const sid = await resolveAgentSpace(args.space_id);
+      const sid = await resolveAgentSpace(args.space_id, args.task_id);
       return json(
         await call("POST", `/spaces/${encodeURIComponent(sid)}/agents/messages`, {
           ...(args.to_agent_id !== undefined ? { toAgentId: args.to_agent_id } : {}),
           ...(args.task_id !== undefined ? { taskId: args.task_id } : {}),
+          ...(args.project_id !== undefined ? { projectId: args.project_id } : {}),
           ...(args.reply_to_id !== undefined ? { replyToId: args.reply_to_id } : {}),
           ...(args.kind ? { kind: args.kind } : {}),
           body: args.body,
@@ -1774,15 +1823,41 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
       annotations: write,
     },
     async ({ since, limit, mark_read, space_id }) => {
-      const sid = await resolveAgentSpace(space_id);
       const params = new URLSearchParams();
       if (since) params.set("since", since);
       if (limit !== undefined) params.set("limit", String(limit));
       if (mark_read === false) params.set("markRead", "0");
       const qs = params.toString();
-      return json(await call("GET", `/spaces/${encodeURIComponent(sid)}/agents/messages/inbox${qs ? `?${qs}` : ""}`));
+      const inboxes = await inSpaces(space_id, (sid) =>
+        call<{ messages: AgentMessageInfo[]; nextCursor: string | null }>("GET", `/spaces/${encodeURIComponent(sid)}/agents/messages/inbox${qs ? `?${qs}` : ""}`),
+      );
+      if (inboxes.length === 1) return json(inboxes[0]);
+      const messages = inboxes.flatMap((i) => i.messages).sort((a, b) => a.seq - b.seq);
+      // A space with more to give holds the cursor back: what others gave after it may come again, nothing is missed.
+      const full = inboxes.filter((i) => i.messages.length >= (limit ?? 50)).map((i) => i.messages.at(-1)!.seq);
+      const last = full.length ? Math.min(...full) : messages.at(-1)?.seq;
+      return json({ messages, nextCursor: last === undefined ? null : `seq:${last}` });
     },
   );
+}
+
+/** An app's name as part of an agent's. */
+function clientSlug(name: unknown): string | null {
+  if (typeof name !== "string") return null;
+  const slug = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 40);
+  return slug || null;
+}
+
+/** What an agent must follow, in each of its spaces: read as it connects. */
+function rulesFor(app: FastifyInstance, agentId: string): string {
+  const spaces = app.agentCollab.spacesOf(agentId).map((s) => ({ ...s, rules: app.agentCollab.settingsForAgent(s.agent.id)?.rules ?? "" }));
+  const [first] = spaces;
+  if (first && spaces.every((s) => s.rules === first.rules)) return first.rules;
+  return spaces.flatMap((s) => (s.rules ? [`## ${s.name} (${s.spaceId})\n${s.rules}`] : [])).join("\n\n");
 }
 
 /**
@@ -1827,16 +1902,17 @@ export const mcpRoutes: FastifyPluginAsync = async (app) => {
         .header("www-authenticate", `Bearer resource_metadata="${metadata}"${bearer ? ', error="invalid_token"' : ""}`)
         .send(rpcError(-32001, "Unauthorized"));
     }
-    const { server, toolsVersion } = buildServer(
-      apiCaller(app, req),
-      found.scope,
-      filesCaller(app, req),
-      // An agent reads its space's rules as it connects.
-      found.scope.agentId ? app.agentCollab.getSettings(found.scope.workspaceIds[0]!).rules : "",
-    );
     const messages = (Array.isArray(req.body) ? req.body : [req.body]) as ({ method?: unknown } | null | undefined)[];
     const asks = (method: string) => messages.some((m) => m?.method === method);
     const session = req.headers["mcp-session-id"];
+    // The app: named as it connects, then by its session's id ("<version>.<random>.<app>").
+    const initialize = messages.find((m) => m?.method === "initialize") as { params?: { clientInfo?: { name?: unknown } } } | undefined;
+    const clientName = clientSlug(initialize?.params?.clientInfo?.name) ?? (typeof session === "string" ? clientSlug(session.split(".")[2]) : null) ?? clientSlug(found.scope.name) ?? "app";
+    // Whoever connects here is one of the agents, whether with a token of its own or with someone's.
+    const agentId =
+      found.scope.agentId ??
+      (found.scope.readOnly ? null : app.agentCollab.agentOfToken({ tokenId: found.scope.tokenId, userId: found.user.id, client: clientName }));
+    const { server, toolsVersion } = buildServer(apiCaller(app, req, clientName), found.scope, filesCaller(app, req), agentId ? rulesFor(app, agentId) : "");
     const client = `${typeof session === "string" ? session.slice(0, 100) : `token:${found.scope.tokenId}`} ${toolsVersion}`;
     const outdated = asks("tools/call") && !(typeof session === "string" && session.startsWith(`${toolsVersion}.`)) && !upToDate.has(client);
     if (outdated || asks("tools/list")) seen(client);
@@ -1860,7 +1936,7 @@ export const mcpRoutes: FastifyPluginAsync = async (app) => {
     }
     reply.hijack();
     for (const [k, v] of Object.entries(cors)) reply.raw.setHeader(k, v);
-    if (asks("initialize")) reply.raw.setHeader("mcp-session-id", `${toolsVersion}.${randomUUID()}`);
+    if (asks("initialize")) reply.raw.setHeader("mcp-session-id", `${toolsVersion}.${randomUUID()}.${clientName}`);
     await transport.handleRequest(req.raw, reply.raw, req.body);
   });
 

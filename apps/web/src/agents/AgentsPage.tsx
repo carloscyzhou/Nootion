@@ -1,252 +1,463 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { useSearchParams } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
-import { Activity, ChevronRight, Plug, Plus, ScrollText } from "lucide-react";
-import { atLeast, t, WORKSPACE_ROLE_TO_PAGE_ROLE, type AgentInfo, type AgentTaskInfo, type SpaceAgentSettings, type WorkspaceSummary } from "@nootion/shared";
+import { useQueries } from "@tanstack/react-query";
+import { Bot, ChevronLeft, Folder, GitBranch, GitPullRequest, Layers, Plus, ScrollText, Settings2 } from "lucide-react";
+import { atLeast, t, WORKSPACE_ROLE_TO_PAGE_ROLE, type AgentInfo, type AgentProject, type AgentTaskInfo, type SpaceAgentSettings } from "@nootion/shared";
 import { MenuButton } from "../components/SidebarLayout";
 import { SyncStatus } from "../components/SyncStatus";
 import { Button, ErrorText } from "../components/ui";
 import { api } from "../lib/api";
 import { workspaceName } from "../lib/labels";
 import { useWorkspaces } from "../lib/queries";
-import { AgentsDialog } from "./AgentsDialog";
+import { AgentsDialog, mostTelling } from "./AgentsDialog";
 import { ConnectAgentsDialog } from "./ConnectAgents";
-import { AgentSpaceProvider, groupTasks, spacePath, STAGES, useAgentSpace, type AgentSpace, type Stage } from "./data";
+import { AgentBoardProvider, agentsOf, AgentSpaceProvider, blockedText, groupTasks, spacePath, stageOf, STAGES, type AgentSpace, type Stage } from "./data";
 import { NewTaskDialog } from "./NewTask";
-import { AgentMark, agentState, Ago, MiniTrack, Picker, PriorityMark, StatusText } from "./parts";
-import { RulesDialog } from "./RulesDialog";
+import { AgentMark, agentState, Ago, Picker, PriorityMark, Segments } from "./parts";
+import { ProjectDialog } from "./ProjectDialog";
 import { TaskView } from "./TaskView";
 import { Timeline } from "./Timeline";
 
 /** The address of what happens in the space outside of a task. */
 const ACTIVITY = "activity";
+const CLOSED = "closed";
 
-/** The work of the agents of a space: its tasks on the left, the one chosen, all along its way, on the right. */
+/** The work of the agents, in all spaces or one: projects and agents on the left, the board of tasks, or one of them, on the right. */
 export function AgentsPage() {
   const workspaces = useWorkspaces();
   const [params, setParams] = useSearchParams();
+  const [dialog, setDialog] = useState<"task" | "connect" | "agents" | "project" | AgentProject | { agent: string } | null>(null);
   const list = workspaces.data ?? [];
-  const space = list.find((w) => w.id === params.get("space")) ?? list.find((w) => w.kind === "personal") ?? list[0];
-  if (!space) return <ErrorText error={workspaces.error} />;
-  return (
-    <SpacePage
-      key={space.id}
-      space={space}
-      spaces={list}
-      selected={params.get("task")}
-      select={(task, spaceId = space.id) => setParams({ space: spaceId, ...(task ? { task } : {}) })}
-    />
-  );
-}
-
-function SpacePage({
-  space,
-  spaces,
-  selected,
-  select,
-}: {
-  space: WorkspaceSummary;
-  spaces: WorkspaceSummary[];
-  selected: string | null;
-  select: (task: string | null, spaceId?: string) => void;
-}) {
-  const [dialog, setDialog] = useState<"task" | "connect" | "agents" | "rules" | null>(null);
-  const agents = useQuery({
-    queryKey: ["agents", space.id],
-    queryFn: () => api<{ agents: AgentInfo[]; settings: SpaceAgentSettings }>(spacePath(space.id, "?includeRevoked=1")),
+  const only = list.find((w) => w.id === params.get("space")) ?? (list.length === 1 ? list[0] : undefined);
+  const wanted = only ? [only] : list;
+  const agents = useQueries({
+    queries: wanted.map((w) => ({
+      queryKey: ["agents", w.id],
+      queryFn: () => api<{ agents: AgentInfo[]; settings: SpaceAgentSettings }>(spacePath(w.id, "?includeRevoked=1")),
+    })),
   });
-  const tasks = useQuery({
-    queryKey: ["agents", space.id, "tasks"],
-    queryFn: async () => (await api<{ tasks: AgentTaskInfo[] }>(spacePath(space.id, "/tasks"))).tasks,
+  const tasks = useQueries({
+    queries: wanted.map((w) => ({
+      queryKey: ["agents", w.id, "tasks"],
+      queryFn: async () => (await api<{ tasks: AgentTaskInfo[] }>(spacePath(w.id, "/tasks"))).tasks,
+    })),
   });
-  const groups = useMemo(() => groupTasks(tasks.data ?? []), [tasks.data]);
-  const role = WORKSPACE_ROLE_TO_PAGE_ROLE[space.role];
+  const projects = useQueries({
+    queries: wanted.map((w) => ({
+      queryKey: ["agents", w.id, "projects"],
+      queryFn: async () => (await api<{ projects: AgentProject[] }>(spacePath(w.id, "/projects"))).projects,
+    })),
+  });
+  const selected = params.get("task");
+  const project = projects.flatMap((q) => q.data ?? []).find((p) => p.id === params.get("project")) ?? null;
+  const select = (task: string | null, to: { space?: string; project?: string | null } = {}) => {
+    const space = to.space ?? only?.id;
+    const inProject = to.project === undefined ? project?.id : to.project;
+    setParams({ ...(space ? { space } : {}), ...(inProject ? { project: inProject } : {}), ...(task ? { task } : {}) });
+  };
   const closeDialog = () => setDialog(null);
 
-  // On a wide screen something is always open: the most pressing task, or else what happens in the space.
-  const first = STAGES.filter((s) => s !== "closed").flatMap((s) => groups[s])[0]?.id;
-  const shown = selected === ACTIVITY || tasks.data?.some((task) => task.id === selected) ? selected! : (first ?? ACTIVITY);
-  const task = tasks.data?.find((x) => x.id === shown);
+  // A space that can't be read doesn't hide the others.
+  const waiting = wanted.some((_, i) => (!agents[i]!.data && !agents[i]!.error) || (!tasks[i]!.data && !tasks[i]!.error) || projects[i]!.isLoading);
+  const spaces = wanted.flatMap((w, i): AgentSpace[] => {
+    const [team, work] = [agents[i]!.data, tasks[i]!.data];
+    if (!team || !work) return [];
+    const role = WORKSPACE_ROLE_TO_PAGE_ROLE[w.role];
+    return [
+      {
+        spaceId: w.id,
+        name: workspaceName(w),
+        agents: team.agents.filter((a) => !a.revokedAt),
+        allAgents: team.agents,
+        tasks: work,
+        projects: projects[i]!.data ?? [],
+        settings: team.settings,
+        canEdit: atLeast(role, "editor"),
+        canComment: atLeast(role, "commenter"),
+        openTask: (id) => {
+          setDialog(null);
+          // A task of another project is shown among its own.
+          const its = work.find((x) => x.id === id)?.project?.id ?? null;
+          select(id, id && project && its !== project.id ? { project: its } : {});
+        },
+      },
+    ];
+  });
+  if (!list.length || waiting || !spaces.length) {
+    return <ErrorText error={workspaces.error ?? agents.find((q) => q.error)?.error ?? tasks.find((q) => q.error)?.error} />;
+  }
 
-  if (!agents.data || !tasks.data) return <ErrorText error={agents.error ?? tasks.error} />;
-  const value: AgentSpace = {
-    spaceId: space.id,
-    agents: agents.data.agents.filter((a) => !a.revokedAt),
-    allAgents: agents.data.agents,
-    tasks: tasks.data,
-    settings: agents.data.settings,
-    canEdit: atLeast(role, "editor"),
-    canComment: atLeast(role, "commenter"),
-    openTask: (id) => {
-      setDialog((d) => (d === "agents" ? null : d));
-      select(id);
-    },
-  };
+  const every = spaces.flatMap((s) => s.tasks);
+  const all = project ? every.filter((x) => x.project?.id === project.id) : every;
+  const team = agentsOf(spaces);
+  const canEdit = spaces.some((s) => s.canEdit);
+  const task = every.find((x) => x.id === selected);
+  const taskSpace = spaces.find((s) => s.spaceId === task?.spaceId);
+  const view = selected === ACTIVITY || selected === CLOSED ? selected : "board";
+  const closed = all.filter((x) => stageOf(x) === "closed");
+  const projectList = spaces.flatMap((s) => s.projects.map((p) => ({ project: p, tasks: s.tasks.filter((x) => x.project?.id === p.id) })));
+  const place = project?.name ?? t("agents.back");
   return (
-    <AgentSpaceProvider value={value}>
-      <div className="flex h-full flex-col" data-agents-page>
-        <header className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-neutral-200 px-3 py-2 md:px-4 dark:border-neutral-800">
-          <div className="flex min-w-0 items-center gap-1">
-            <MenuButton />
-            <h1 className="truncate px-1 text-base font-semibold">{t("agents.title")}</h1>
-          </div>
-          {spaces.length > 1 && (
+    <AgentBoardProvider value={spaces}>
+      <div className="flex h-full" data-agents-page>
+        <nav
+          className="flex w-60 shrink-0 flex-col gap-5 overflow-y-auto border-r border-neutral-200 bg-neutral-50/70 p-3 max-md:hidden 2xl:w-68 dark:border-neutral-800 dark:bg-neutral-950/30"
+          aria-label={t("agents.title")}
+          data-agents-list
+        >
+          {list.length > 1 && (
             <Picker
-              bare
-              arrow
               label={t("agents.space")}
-              options={spaces.map((w) => ({ value: w.id, label: workspaceName(w) }))}
-              value={space.id}
-              onChange={([id]) => select(null, id)}
-              className="mx-0 max-w-56"
+              options={[{ value: "", label: t("tokens.allSpaces") }, ...list.map((w) => ({ value: w.id, label: workspaceName(w) }))]}
+              value={only?.id ?? ""}
+              onChange={([id]) => select(null, { space: id, project: null })}
+              className="w-full"
             />
           )}
-          {value.agents.length > 0 && (
-            <button
-              type="button"
-              onClick={() => setDialog("agents")}
-              aria-label={t("agents.team.title")}
-              className="flex items-center gap-1.5 rounded-md px-1.5 py-1 outline-none hover:bg-neutral-100 focus-visible:ring-2 focus-visible:ring-neutral-400/60 dark:hover:bg-neutral-800"
-              data-open-agents
-            >
-              {value.agents.slice(0, 6).map((a) => (
-                <span key={a.id} title={`${a.name} · ${agentState(a)}`} className="flex">
-                  <AgentMark kind={a.kind} agent={a} size={24} />
-                </span>
-              ))}
-              {value.agents.length > 6 && <span className="text-sm text-neutral-500">+{value.agents.length - 6}</span>}
-            </button>
-          )}
-          <span className="flex-1" />
-          <SyncStatus />
-          <div className="flex items-center gap-1">
-            <Button variant="ghost" onClick={() => setDialog("rules")} title={t("agents.rules.title")} data-open-rules>
-              <ScrollText size={16} /> <span className="max-lg:hidden">{t("agents.rules.title")}</span>
-            </Button>
-            {value.canEdit && (
+          <RailSection
+            title={t("agents.projects")}
+            add={canEdit ? { label: t("agents.project.new"), onClick: () => setDialog("project"), data: "new-project" } : null}
+          >
+            <RailRow active={!project} onClick={() => select(null, { project: null })} data={{ "data-project": "all" }}>
+              <Layers size={17} className="shrink-0 text-neutral-500" />
+              <span className="min-w-0 flex-1 truncate">{t("agents.back")}</span>
+              <Open tasks={every} />
+            </RailRow>
+            {projectList.map(({ project: p, tasks: its }) => (
+              <RailRow key={p.id} active={p.id === project?.id} onClick={() => select(null, { project: p.id })} data={{ "data-project": p.name }}>
+                <Folder size={17} className="shrink-0" style={{ color: projectColor(p.id) }} fill="currentColor" fillOpacity={0.2} />
+                <span className="min-w-0 flex-1 truncate">{p.name}</span>
+                <Open tasks={its} />
+              </RailRow>
+            ))}
+          </RailSection>
+          <RailSection
+            title={t("agents.team.title")}
+            add={canEdit ? { label: t("agents.connect.title"), onClick: () => setDialog("connect"), data: "open-connect" } : null}
+          >
+            {team.map((a) => {
+              const shown = mostTelling(a);
+              const working = a.members.find((m) => m.currentTaskTitle);
+              return (
+                <RailRow key={a.id} onClick={() => setDialog({ agent: a.id })} data={{ "data-agent": a.agent.name }}>
+                  <AgentMark kind={a.agent.kind} size={24} agent={shown} />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate">{a.agent.name}</span>
+                    <span className="block truncate text-xs text-neutral-500">{working?.currentTaskTitle ?? agentState(shown)}</span>
+                  </span>
+                </RailRow>
+              );
+            })}
+            {!team.length && canEdit && (
+              <RailRow onClick={() => setDialog("connect")} data={{ "data-first-agent": "" }}>
+                <Plus size={17} className="mx-[3.5px] shrink-0 text-neutral-500" />
+                <span className="min-w-0 flex-1 truncate">{t("agents.connect.title")}</span>
+              </RailRow>
+            )}
+            <RailRow onClick={() => setDialog("agents")} data={{ "data-open-rules": "" }}>
+              <ScrollText size={17} className="mx-[3.5px] shrink-0 text-neutral-500" />
+              <span className="min-w-0 flex-1 truncate">{t("agents.rules.title")}</span>
+            </RailRow>
+          </RailSection>
+        </nav>
+
+        <div className="flex min-w-0 flex-1 flex-col">
+          <header className="flex min-h-14 shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-neutral-200 px-3 py-2 md:px-5 dark:border-neutral-800">
+            <MenuButton />
+            {task ? (
+              <button
+                type="button"
+                onClick={() => select(null)}
+                className="-ml-2 flex min-w-0 items-center gap-1.5 rounded-md px-2 py-1 text-sm text-neutral-500 outline-none hover:bg-neutral-100 hover:text-neutral-900 focus-visible:ring-2 focus-visible:ring-neutral-400/60 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
+                data-back
+              >
+                <ChevronLeft size={17} className="shrink-0" />
+                <span className="truncate">{place}</span>
+              </button>
+            ) : (
               <>
-                <Button variant="ghost" onClick={() => setDialog("connect")} title={t("agents.connect.title")} data-open-connect>
-                  <Plug size={16} /> <span className="max-lg:hidden">{t("agents.connect.title")}</span>
-                </Button>
-                <Button onClick={() => setDialog("task")} title={t("agents.newTask")} data-open-new-task>
-                  <Plus size={16} /> <span className="max-sm:hidden">{t("agents.newTask")}</span>
-                </Button>
+                <h1 className="min-w-0 truncate text-lg font-semibold max-md:hidden">{place}</h1>
+                {/* The rail in little, on a phone. */}
+                <Picker
+                  bare
+                  arrow
+                  label={t("agents.project")}
+                  options={[{ value: "", label: t("agents.back") }, ...projectList.map(({ project: p }) => ({ value: p.id, label: p.name }))]}
+                  value={project?.id ?? ""}
+                  onChange={([id]) => select(null, { project: id || null })}
+                  className="mx-0 font-semibold md:hidden"
+                />
+                {project && (
+                  <button
+                    type="button"
+                    onClick={() => setDialog(project)}
+                    aria-label={t("agents.project.settings")}
+                    title={t("agents.project.settings")}
+                    className="flex min-w-0 items-center gap-1.5 rounded-md px-2 py-1 text-sm text-neutral-500 outline-none hover:bg-neutral-100 hover:text-neutral-900 focus-visible:ring-2 focus-visible:ring-neutral-400/60 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
+                    data-edit-project={project.name}
+                  >
+                    <Settings2 size={16} className="shrink-0" />
+                    {project.repository && <span className="truncate max-lg:hidden">{project.repository.replace(/^https?:\/\/(github\.com\/)?/, "")}</span>}
+                  </button>
+                )}
+                <Segments
+                  className="max-md:order-last max-md:w-full"
+                  label={place}
+                  options={[
+                    { value: "board", label: t("agents.board"), data: "board" },
+                    { value: CLOSED, label: closed.length ? `${t("agents.group.closed")} ${closed.length}` : t("agents.group.closed"), data: CLOSED },
+                    { value: ACTIVITY, label: t("agents.activity"), data: ACTIVITY },
+                  ]}
+                  value={view}
+                  onChange={(v) => select(v === "board" ? null : v)}
+                />
               </>
             )}
-          </div>
-        </header>
-
-        <div className="flex min-h-0 flex-1">
-          <nav
-            className={`w-full shrink-0 overflow-y-auto border-neutral-200 p-2 md:block md:w-72 md:border-r xl:w-84 dark:border-neutral-800 ${selected ? "max-md:hidden" : ""}`}
-            aria-label={t("agents.title")}
-            data-agents-list
-          >
-            <ListItem active={shown === ACTIVITY} onClick={() => select(ACTIVITY)} data={ACTIVITY}>
-              <span className="flex items-center gap-2 text-sm font-medium">
-                <Activity size={15} className="text-neutral-500" /> {t("agents.activity")}
-              </span>
-            </ListItem>
-            {STAGES.map((stage) => (
-              <Group key={stage} stage={stage} tasks={groups[stage]} shown={shown} />
-            ))}
-          </nav>
-          <section className={`min-w-0 flex-1 overflow-y-auto ${selected ? "" : "max-md:hidden"}`} data-agents-detail>
-            {task ? <TaskView key={task.id} task={task} /> : <ActivityView onBack={() => select(null)} />}
+            <span className="flex-1" />
+            <SyncStatus />
+            <Button variant="ghost" className="md:hidden" onClick={() => setDialog("agents")} title={t("agents.team.title")}>
+              <Bot size={18} />
+            </Button>
+            {canEdit && (
+              <Button onClick={() => setDialog("task")} title={t("agents.newTask")} data-open-new-task>
+                <Plus size={16} /> <span className="max-sm:hidden">{t("agents.newTask")}</span>
+              </Button>
+            )}
+          </header>
+          <section className="min-h-0 flex-1 overflow-y-auto" data-agents-detail>
+            {task && taskSpace ? (
+              <AgentSpaceProvider value={taskSpace}>
+                <TaskView key={task.id} task={task} />
+              </AgentSpaceProvider>
+            ) : view === ACTIVITY ? (
+              <ActivityView spaces={spaces} project={project} />
+            ) : view === CLOSED ? (
+              <div className="grid grid-cols-[repeat(auto-fill,minmax(min(17rem,100%),1fr))] items-start gap-3 p-3 md:p-4">
+                {closed.map((x) => (
+                  <TaskCard key={x.id} task={x} space={spaces.find((s) => s.spaceId === x.spaceId)!} place={!project} />
+                ))}
+              </div>
+            ) : (
+              <Board tasks={all} spaces={spaces} inProject={!!project} />
+            )}
           </section>
         </div>
       </div>
-      {dialog === "task" && <NewTaskDialog onClose={closeDialog} />}
-      {dialog === "connect" && <ConnectAgentsDialog onClose={closeDialog} />}
-      {dialog === "agents" && <AgentsDialog onClose={closeDialog} onConnect={() => setDialog("connect")} />}
-      {dialog === "rules" && <RulesDialog onClose={closeDialog} />}
-    </AgentSpaceProvider>
-  );
-}
-
-function ActivityView({ onBack }: { onBack: () => void }) {
-  return (
-    <div className="flex min-h-full flex-col px-4 pt-4 md:px-6">
-      <button type="button" onClick={onBack} className="mb-2 inline-flex items-center gap-1.5 self-start text-sm text-neutral-500 md:hidden">
-        <ChevronRight size={15} className="rotate-180" /> {t("agents.back")}
-      </button>
-      <h2 className="mb-4 text-xl font-semibold">{t("agents.activity")}</h2>
-      <Timeline taskId={null} />
-    </div>
-  );
-}
-
-const STAGE_DOT: Record<Stage, string> = { attention: "bg-amber-500", active: "bg-blue-500", todo: "bg-neutral-400", closed: "bg-emerald-500" };
-
-/** The tasks at one stage. Those closed stay folded, and an empty stage takes no room. */
-function Group({ stage, tasks, shown }: { stage: Stage; tasks: AgentTaskInfo[]; shown: string }) {
-  const [open, setOpen] = useState(stage !== "closed");
-  const unfolded = open || tasks.some((task) => task.id === shown);
-  if (!tasks.length) return null;
-  return (
-    <div className="mt-3" data-stage={stage} data-count={tasks.length}>
-      <button
-        type="button"
-        aria-expanded={unfolded}
-        onClick={() => setOpen(!unfolded)}
-        className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-sm text-neutral-600 hover:bg-neutral-100 dark:text-neutral-400 dark:hover:bg-neutral-800"
-      >
-        <span className={`size-2 rounded-full ${STAGE_DOT[stage]}`} />
-        <span className="font-medium">{t(`agents.group.${stage}`)}</span>
-        <span className="tabular-nums">{tasks.length}</span>
-        <ChevronRight size={14} className={`ml-auto text-neutral-400 transition-transform ${unfolded ? "rotate-90" : ""}`} />
-      </button>
-      {unfolded && tasks.map((task) => <TaskItem key={task.id} task={task} active={task.id === shown} />)}
-    </div>
-  );
-}
-
-function TaskItem({ task, active }: { task: AgentTaskInfo; active: boolean }) {
-  const { allAgents, openTask } = useAgentSpace();
-  const assignee = allAgents.find((a) => a.id === task.assigneeAgentId);
-  return (
-    <ListItem active={active} onClick={() => openTask(task.id)} data={task.id}>
-      <span className="flex items-start gap-2">
-        <span
-          className={`line-clamp-2 min-w-0 flex-1 text-sm font-medium [overflow-wrap:anywhere] ${task.status === "cancelled" ? "text-neutral-500 line-through" : ""}`}
-        >
-          {task.title}
-        </span>
-        <span className="flex pt-1">
-          <PriorityMark priority={task.priority} />
-        </span>
-      </span>
-      <span className="mt-1.5 flex items-center gap-2 text-xs text-neutral-500">
-        <StatusText status={task.status} />
-        {assignee && (
-          <span className="flex min-w-0 items-center gap-1">
-            <AgentMark kind={assignee.kind} size={14} />
-            <span className="truncate">{assignee.name}</span>
-          </span>
-        )}
-        <Ago at={task.updatedAt} className="ml-auto" />
-      </span>
-      {task.status !== "done" && task.status !== "cancelled" && (
-        <span className="mt-1.5 flex">
-          <MiniTrack task={task} />
-        </span>
+      {dialog === "task" && (
+        <NewTaskDialog
+          project={project ?? projectList.find(({ project: p }) => p.id === task?.project?.id)?.project ?? null}
+          onClose={closeDialog}
+          onCreated={(made) => select(null, project ? { project: made.project?.id ?? null } : {})}
+        />
       )}
-    </ListItem>
+      {dialog === "connect" && <ConnectAgentsDialog onClose={closeDialog} />}
+      {(dialog === "agents" || (typeof dialog === "object" && dialog && "agent" in dialog)) && (
+        <AgentsDialog first={dialog === "agents" ? null : dialog.agent} onClose={closeDialog} onConnect={() => setDialog("connect")} />
+      )}
+      {(dialog === "project" || (typeof dialog === "object" && dialog && "pageIds" in dialog)) && (
+        <ProjectDialog
+          project={dialog === "project" ? undefined : dialog}
+          onClose={closeDialog}
+          onSaved={(saved) => select(null, { project: saved.id })}
+          onDeleted={() => select(null, { project: null })}
+        />
+      )}
+    </AgentBoardProvider>
   );
 }
 
-function ListItem({ active, onClick, data, children }: { active: boolean; onClick: () => void; data: string; children: ReactNode }) {
+function RailSection({ title, add, children }: { title: string; add: { label: string; onClick: () => void; data: string } | null; children: ReactNode }) {
+  return (
+    <div>
+      <div className="mb-1 flex h-7 items-center pl-2">
+        <span className="flex-1 text-xs font-medium text-neutral-500">{title}</span>
+        {add && (
+          <button
+            type="button"
+            onClick={add.onClick}
+            aria-label={add.label}
+            title={add.label}
+            className="rounded-md p-1.5 text-neutral-500 outline-none hover:bg-neutral-200/60 hover:text-neutral-900 focus-visible:ring-2 focus-visible:ring-neutral-400/60 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
+            {...{ [`data-${add.data}`]: "" }}
+          >
+            <Plus size={16} />
+          </button>
+        )}
+      </div>
+      <div className="space-y-0.5">{children}</div>
+    </div>
+  );
+}
+
+function RailRow({ active, onClick, data, children }: { active?: boolean; onClick: () => void; data: Record<string, string>; children: ReactNode }) {
   return (
     <button
       type="button"
       onClick={onClick}
       aria-current={active || undefined}
-      data-list-item={data}
-      className={`block w-full rounded-md px-2 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-neutral-400/60 ${
-        active ? "bg-neutral-100 max-md:bg-transparent dark:bg-neutral-800 dark:max-md:bg-transparent" : "hover:bg-neutral-50 dark:hover:bg-neutral-800/50"
+      {...data}
+      className={`flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-neutral-400/60 ${
+        active ? "bg-white font-medium shadow-xs dark:bg-neutral-800" : "hover:bg-neutral-200/50 dark:hover:bg-neutral-800/50"
       }`}
     >
       {children}
+    </button>
+  );
+}
+
+/** How many of the tasks are open, marked when some wait for a person. */
+function Open({ tasks }: { tasks: AgentTaskInfo[] }) {
+  const open = tasks.filter((x) => stageOf(x) !== "closed");
+  if (!open.length) return null;
+  return (
+    <span className="flex shrink-0 items-center gap-1.5 text-xs font-normal text-neutral-500 tabular-nums">
+      {open.some((x) => stageOf(x) === "attention") && <span className="size-1.5 rounded-full bg-red-500" title={t("agents.group.attention")} />}
+      {open.length}
+    </span>
+  );
+}
+
+const PROJECT_COLORS = ["#2563eb", "#0d9488", "#c2410c", "#7c3aed", "#be185d", "#4d7c0f", "#0369a1", "#a16207"];
+/** Always the same one for a project, so that it is told at a glance among others. */
+export const projectColor = (id: string) => PROJECT_COLORS[[...id].reduce((n, c) => (n * 31 + c.charCodeAt(0)) >>> 0, 7) % PROJECT_COLORS.length]!;
+
+function ActivityView({ spaces, project }: { spaces: AgentSpace[]; project: AgentProject | null }) {
+  const [chosen, setChosen] = useState<string | null>(null);
+  // Where agents work, rather than a space without any.
+  const space = spaces.find((s) => s.spaceId === (project?.spaceId ?? chosen)) ?? spaces.find((s) => s.agents.length) ?? spaces[0]!;
+  return (
+    <div className="flex min-h-full flex-col px-4 pt-5 md:px-8">
+      <div className="mb-4 empty:hidden">
+        {spaces.length > 1 && !project && (
+          <Picker
+            bare
+            arrow
+            label={t("agents.space")}
+            options={spaces.map((s) => ({ value: s.spaceId, label: s.name }))}
+            value={space.spaceId}
+            onChange={([id]) => setChosen(id!)}
+            className="mx-0"
+          />
+        )}
+      </div>
+      <AgentSpaceProvider value={space}>
+        <Timeline key={project?.id ?? space.spaceId} taskId={null} projectId={project?.id} />
+      </AgentSpaceProvider>
+    </div>
+  );
+}
+
+const LANE: Record<Stage, { dot: string; text: string }> = {
+  todo: { dot: "bg-neutral-400", text: "text-neutral-700 dark:text-neutral-300" },
+  active: { dot: "bg-blue-500", text: "text-blue-700 dark:text-blue-300" },
+  attention: { dot: "bg-red-500", text: "text-red-700 dark:text-red-300" },
+  review: { dot: "bg-amber-500", text: "text-amber-700 dark:text-amber-300" },
+  closed: { dot: "bg-emerald-500", text: "text-emerald-700 dark:text-emerald-300" },
+};
+
+/** The tasks still open in lanes, by who has to move next. */
+function Board({ tasks, spaces, inProject }: { tasks: AgentTaskInfo[]; spaces: AgentSpace[]; inProject: boolean }) {
+  const groups = groupTasks(tasks);
+  return (
+    <div className="flex gap-3 p-3 max-md:flex-col md:h-full md:overflow-x-auto md:p-4" data-board>
+      {STAGES.filter((stage) => stage !== "closed").map((stage) => (
+        <section
+          key={stage}
+          aria-label={t(`agents.group.${stage}`)}
+          className={`flex min-w-0 flex-col rounded-xl bg-neutral-100/70 md:min-w-52 md:flex-1 dark:bg-neutral-800/30 ${groups[stage].length ? "" : "max-md:hidden"}`}
+          data-stage={stage}
+          data-count={groups[stage].length}
+        >
+          <div className="flex h-11 shrink-0 items-center gap-2 px-3.5 text-sm">
+            <span className={`size-2 rounded-full ${LANE[stage].dot}`} />
+            <span className={`font-medium ${LANE[stage].text}`}>{t(`agents.group.${stage}`)}</span>
+            <span className="ml-auto text-neutral-500 tabular-nums">{groups[stage].length}</span>
+          </div>
+          <div className="space-y-2 px-2 pb-2 md:min-h-0 md:flex-1 md:overflow-y-auto">
+            {groups[stage].map((task) => (
+              <TaskCard key={task.id} task={task} space={spaces.find((s) => s.spaceId === task.spaceId)!} place={!inProject} />
+            ))}
+          </div>
+        </section>
+      ))}
+    </div>
+  );
+}
+
+function TaskCard({ task, space, place }: { task: AgentTaskInfo; space: AgentSpace; place: boolean }) {
+  const { allAgents, openTask } = space;
+  const stage = stageOf(task);
+  const reviewer = stage === "review" ? allAgents.find((a) => a.id === task.reviewerAgentId) : undefined;
+  const assignee = allAgents.find((a) => a.id === task.assigneeAgentId);
+  // Given to several, taken by none yet.
+  const on = reviewer ? [reviewer] : assignee ? [assignee] : allAgents.filter((a) => task.assigneeAgentIds.includes(a.id));
+  const waits = stage === "attention";
+  const reason = task.blockedReason && waits ? blockedText(task.blockedReason) : "";
+  const color = stage === "todo" || task.status === "cancelled" ? "text-neutral-500" : `font-medium ${LANE[stage].text}`;
+  const says = (reason || (stage === "active" && task.progressNote) || t(`agents.status.${task.status}`)).replace(/`|\*\*/g, "");
+  const pr = task.prUrl?.match(/\/(?:pull|merge_requests)\/(\d+)/)?.[1];
+  return (
+    <button
+      type="button"
+      onClick={() => openTask(task.id)}
+      data-list-item={task.id}
+      className={`block w-full overflow-hidden rounded-lg border text-left shadow-xs outline-none transition-shadow hover:shadow-md focus-visible:ring-2 focus-visible:ring-blue-500/60 ${
+        waits ? "border-red-300 bg-red-50 dark:border-red-900 dark:bg-red-950/40" : "border-neutral-200 bg-white dark:border-neutral-700 dark:bg-neutral-900"
+      }`}
+    >
+      <span className="block px-3.5 pt-3 pb-3">
+        {place && (
+          <span className="mb-1.5 flex items-center gap-1.5 text-xs text-neutral-500">
+            {task.project && <span className="size-2 shrink-0 rounded-xs" style={{ background: projectColor(task.project.id) }} />}
+            <span className="truncate">{task.project?.name ?? space.name}</span>
+          </span>
+        )}
+        <span className="flex items-start gap-2">
+          <span
+            className={`line-clamp-3 min-w-0 flex-1 text-sm leading-snug font-semibold [overflow-wrap:anywhere] ${task.status === "cancelled" ? "text-neutral-500 line-through" : ""}`}
+          >
+            {task.title}
+          </span>
+          {(task.priority === "urgent" || task.priority === "high") && (
+            <span className="flex pt-0.5">
+              <PriorityMark priority={task.priority} />
+            </span>
+          )}
+        </span>
+        {(task.branch || pr) && (
+          <span className="mt-2 flex items-center gap-3 font-mono text-xs text-neutral-500">
+            {task.branch && (
+              <span className="flex min-w-0 items-center gap-1.5">
+                <GitBranch size={13} className="shrink-0" />
+                <span className="truncate">{task.branch}</span>
+              </span>
+            )}
+            {pr && (
+              <span className="flex shrink-0 items-center gap-1 text-neutral-700 dark:text-neutral-300">
+                <GitPullRequest size={13} className="text-emerald-600 dark:text-emerald-400" />#{pr}
+              </span>
+            )}
+          </span>
+        )}
+      </span>
+      <span
+        className={`flex items-start gap-2 border-t px-3.5 py-2.5 text-xs ${waits ? "border-red-200 dark:border-red-900" : "border-neutral-100 dark:border-neutral-800"}`}
+      >
+        {on.length > 0 && (
+          <span className="flex shrink-0 gap-1" title={on.map((a) => a.name).join(", ")}>
+            {on.slice(0, 4).map((a) => (
+              <AgentMark key={a.id} kind={a.kind} size={16} />
+            ))}
+          </span>
+        )}
+        <span className={`line-clamp-2 min-w-0 flex-1 [overflow-wrap:anywhere] ${color}`}>{says}</span>
+        <Ago at={task.updatedAt} className="shrink-0 text-neutral-500" />
+      </span>
+      {stage === "active" && task.progressPercent !== null && (
+        <span className="block h-0.5 bg-neutral-100 dark:bg-neutral-800" title={`${task.progressPercent}%`}>
+          <span className="block h-full bg-blue-500" style={{ width: `${task.progressPercent}%` }} />
+        </span>
+      )}
     </button>
   );
 }

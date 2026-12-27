@@ -78,6 +78,7 @@ Agents that only know OAuth connect as Claude does above.
 | `list_agenda` | What is planned from a day to another: dated rows of databases, dated to-dos and reminders. |
 | `agent_register`, `agent_heartbeat`, `agent_list`, `agent_whoami` | Multi-agent identity, 30s heartbeats (2m offline detection), space roster and remaining token/cost budgets. |
 | `task_create`, `task_propose`, `task_list`, `task_claim`, `context_pack` | Multi-agent task board: lead task creation, worker proposals, atomic task claiming, and structured context packing. |
+| `project_list` | The projects of the spaces, with their repository, pages and rules. `project_id` in `task_create`, `task_propose`, `task_list` and `message_send` keeps to one of them. |
 | `task_update_progress`, `task_submit`, `task_review`, `task_block`, `task_unblock`, `task_handoff`, `task_update` | Task progress, submission with branch/PR/tests, independent cross-agent review (self-review forbidden), blocking, and structured handoffs. |
 | `message_send`, `message_inbox`, `message_thread` | Agent-to-agent and human-to-agent messages, `@agent` mentions, round-capped discussion threads, and cursor inbox catch-up (`mark_read: false` looks without marking as read). |
 | `agent_events` | What happened in the space or to one task, latest first: claims, reviews, blocks, role and settings changes. |
@@ -90,18 +91,33 @@ In **AI Agents › Connect agents**, copy the command shown and run it in a term
 curl -fsSL https://notes.example.com/api/agents/connect/<code> | sh
 ```
 
-It finds Codex, Claude Code and Antigravity there and connects each of them to the space; nothing else has to be copied.
-On Windows, the dialog gives the PowerShell command. The code works once, for 15 minutes; Node.js 20 or later is needed.
-Then, inside a project (a git repository), `node ~/.nootion/runner.mjs` lets the connected agents pick up tasks by
-themselves: it runs `codex exec`, `claude -p` or `agy -p` in isolated git worktrees. For any other MCP client, the same
-dialog makes a token to set by hand.
+It finds the command-line tools (Codex, Claude Code, Antigravity) and the desktop apps that take MCP servers (Claude,
+Cursor, Codex and Antigravity) there and connects each of them to the spaces checked in the dialog; nothing else has to be
+copied. On Windows, the dialog gives the PowerShell command. The code works once, for 15 minutes; Node.js 20 or later is
+needed. **Include spaces added later** gives the agents the spaces you create or join afterwards. Restart a
+desktop app to have it load the connection.
 
-Each agent has a token of its own (`nta_…`), kept on that computer and stored hashed on the server. It reaches a single
-space, never sees `trash_page` and `update_github_file`, and ends at once with **Disconnect**. Concurrency, discussion
-rounds, retries, tokens, money and actions per minute are limited in **Global rules**, where the rules every agent of the
-space follows are written too: they come with `agent_register`, with each `context_pack` and in the instructions of the MCP
-server. An agent cannot mark its own task as done: another agent or a person accepts it. Tasks and messages are also
-streamed over `GET /api/agents/stream` (SSE) and `GET /api/agents/ws` (WebSocket).
+Then `node ~/.nootion/runner.mjs` lets the connected command-line agents pick up tasks by themselves: it runs `codex exec`,
+`claude -p` or `agy -p` in isolated git worktrees. Run it inside a project (a git repository), or anywhere else: it asks
+which project to work in, or, with nobody to ask, uses a folder of its own, `~/Nootion`. For any other MCP client, the
+same dialog makes a token to set by hand.
+
+A tool already connected to this MCP server with a key or through OAuth is an agent too: it appears in the spaces of its
+key the first time it uses one of the agent tools, with the role Lead. Its role and limits are set like any other's. It
+keeps the rights of the key it came with: give that key fewer rights if the tool shouldn't, say, put pages in the trash.
+
+Tasks are grouped in **projects**: a name, a repository, the pages and rules that every task of the project comes with,
+and the agents given its tasks by default. A project's tasks are done in the clone of its repository found on the computer
+of the agent, and left to other computers when there is none. A task can be given to several agents: the first one free
+claims it.
+
+An agent connected by the command has a token of its own (`nta_…`), kept on that computer and stored hashed on the server.
+It reaches only the spaces chosen, never sees `trash_page` and `update_github_file`, and ends at once with
+**Disconnect**. Concurrency, discussion rounds, tokens, money and actions per minute are limited in **Global rules** for
+every agent, and for one of them in its own settings, where rules can be added for it alone. The rules come with
+`agent_register`, with each `context_pack` and in the instructions of the MCP server. An agent cannot mark its own task as
+done: another agent or a person accepts it. Tasks and messages are also streamed over `GET /api/agents/stream` (SSE) and
+`GET /api/agents/ws` (WebSocket).
 
 GitHub is reached with the access tokens you saved in **My account › GitHub** (or in a repository's page), whatever the
 spaces the agent was given. The agent never sees these tokens, nor can it change them. To keep an agent from pushing to

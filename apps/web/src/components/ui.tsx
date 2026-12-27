@@ -112,14 +112,18 @@ export function Modal({
   children,
   wide,
   contained,
+  flush,
   closeRef,
 }: {
   title: string;
   onClose: () => void;
   children: ReactNode;
-  wide?: boolean;
+  /** Wider than usual, or `"full"`: as wide as a dialog with two columns needs. */
+  wide?: boolean | "full";
   /** Keeps the dialog within the window: its content scrolls inside it, under a fixed title. */
   contained?: boolean;
+  /** A dialog in two halves, edge to edge and always as tall: its content draws the title and scrolls by itself. */
+  flush?: boolean | "low";
   /** Filled with the animated close, to close from outside (after a submit). */
   closeRef?: React.MutableRefObject<(() => void) | null>;
 }) {
@@ -130,7 +134,7 @@ export function Modal({
   useEffect(() => {
     const el = dialog.current;
     // Not on touch screens, where it would pop the keyboard up.
-    if (el && !el.contains(document.activeElement) && window.matchMedia?.("(hover: hover)").matches) el.querySelector<HTMLElement>("input, textarea, select")?.focus();
+    if (el && !el.contains(document.activeElement) && window.matchMedia?.("(hover: hover)").matches) (el.querySelector<HTMLElement>("[data-focus-first]") ?? el.querySelector<HTMLElement>("input, textarea, select"))?.focus();
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && !e.defaultPrevented && close();
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -138,7 +142,7 @@ export function Modal({
   return (
     <div
       // A dialog taller than the window scrolls with the backdrop (its menus are not cut as inside a scrolling box).
-      className="nt-backdrop fixed inset-0 z-50 flex items-start justify-center overflow-y-auto overscroll-contain bg-black/30 p-4 pt-[10vh]"
+      className={`nt-backdrop fixed inset-0 z-50 flex justify-center overflow-y-auto overscroll-contain bg-black/30 p-4 ${flush ? "items-center" : "items-start pt-[10vh]"}`}
       data-closing={closing || undefined}
       onMouseDown={(e) => e.target === e.currentTarget && close()}
     >
@@ -146,11 +150,15 @@ export function Modal({
         ref={dialog}
         role="dialog"
         aria-label={title}
-        className={`nt-dialog w-full ${wide ? "max-w-xl" : "max-w-md"} rounded-xl border border-neutral-200 bg-white p-5 shadow-xl dark:border-neutral-800 dark:bg-neutral-900 ${contained ? "flex max-h-[calc(90vh-1rem)] flex-col" : ""}`}
+        className={
+          flush
+            ? `nt-dialog relative flex w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-neutral-200 bg-white shadow-2xl max-md:max-h-[calc(100dvh-2rem)] dark:border-neutral-800 dark:bg-neutral-900 ${flush === "low" ? "md:h-[min(31rem,calc(100dvh-4rem))]" : "md:h-[min(43rem,calc(100dvh-4rem))]"}`
+            : `nt-dialog w-full ${wide === "full" ? "max-w-5xl" : wide ? "max-w-xl" : "max-w-md"} rounded-xl border border-neutral-200 bg-white p-5 shadow-xl dark:border-neutral-800 dark:bg-neutral-900 ${contained ? "flex max-h-[calc(90vh-1rem)] flex-col" : ""}`
+        }
       >
-        <h2 className="mb-4 shrink-0 text-lg font-semibold">{title}</h2>
+        {!flush && <h2 className="mb-4 shrink-0 text-lg font-semibold">{title}</h2>}
         <ModalCloseContext.Provider value={close}>
-          {contained ? <div className="-mx-5 min-h-0 flex-1 overflow-y-auto overscroll-contain px-5">{children}</div> : children}
+          {contained && !flush ? <div className="-mx-5 min-h-0 flex-1 overflow-y-auto overscroll-contain px-5">{children}</div> : children}
         </ModalCloseContext.Provider>
       </div>
     </div>

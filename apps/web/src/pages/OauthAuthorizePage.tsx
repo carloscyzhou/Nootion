@@ -36,6 +36,7 @@ export function OauthAuthorizePage() {
   const workspaces = useWorkspaces();
   const [spaces, setSpaces] = useState<string[] | null>(null);
   const [readOnly, setReadOnly] = useState(!(params.get("scope") ?? "").split(" ").includes("write"));
+  const [newSpaces, setNewSpaces] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
 
@@ -69,7 +70,7 @@ export function OauthAuthorizePage() {
     try {
       const res = await api<{ redirectUrl: string }>("/oauth/authorize", {
         method: "POST",
-        body: { clientId, redirectUri, codeChallenge: challenge, ...(state ? { state } : {}), workspaceIds: spaces, readOnly },
+        body: { clientId, redirectUri, codeChallenge: challenge, ...(state ? { state } : {}), workspaceIds: spaces, newSpaces, readOnly },
       });
       window.location.assign(res.redirectUrl);
     } catch (err) {
@@ -95,6 +96,16 @@ export function OauthAuthorizePage() {
               {workspaceName(w)}
             </label>
           ))}
+          <label className="mt-2 flex items-center gap-2 border-t border-neutral-200 pt-2.5 text-sm dark:border-neutral-800">
+            <input
+              type="checkbox"
+              className="h-4 w-4 accent-blue-600"
+              checked={newSpaces}
+              onChange={(e) => setNewSpaces(e.target.checked)}
+              data-new-spaces
+            />
+            {t("tokens.newSpaces")}
+          </label>
         </fieldset>
         <fieldset>
           <legend className="mb-1 text-sm font-medium">{t("tokens.access")}</legend>

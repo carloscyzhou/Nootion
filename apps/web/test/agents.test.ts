@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { setLocaleResolver, type AgentTaskInfo } from "@nootion/shared";
-import { blockedText, criteriaOf, groupTasks, stepStates } from "../src/agents/data";
+import { agentsOf, blockedText, common, criteriaOf, groupTasks, stepStates, type AgentSpace } from "../src/agents/data";
+import { matching } from "../src/agents/PageTree";
+import { ownChange } from "../src/agents/RulesDialog";
 import { mentionedAgents } from "../src/agents/Timeline";
 
 const task = (id: string, status: AgentTaskInfo["status"], extra: Partial<AgentTaskInfo> = {}) =>
@@ -51,4 +53,29 @@ it("finds the agents named in a message, the longest name first", () => {
   ];
   expect(mentionedAgents("请@claude看一下 @codex-2 的改动", agents)).toEqual(["3", "2"]);
   expect(mentionedAgents("codex, no one is named", agents)).toEqual([]);
+});
+
+it("shows an agent of several spaces once", () => {
+  const space = (...agents: [string, string][]) => ({ agents: agents.map(([id, identityId]) => ({ id, identityId })) }) as Pick<AgentSpace, "agents">;
+  const found = agentsOf([space(["a1", "a"], ["b1", "b"]), space(["a2", "a"])]);
+  expect(found.map((a) => [a.id, a.members.map((m) => m.id)])).toEqual([
+    ["a", ["a1", "a2"]],
+    ["b", ["b1"]],
+  ]);
+  expect(common(["x", "x"])).toBe("x");
+  expect(common(["x", "y"])).toBeUndefined();
+});
+
+it("sends only the limits set for one agent; an emptied one goes back to the space's", () => {
+  expect(ownChange({ maxThreadRounds: "5", maxTaskMessages: "" })).toEqual({ overrides: { maxThreadRounds: 5, maxTaskMessages: null } });
+  expect(ownChange({ rules: "  " })).toEqual({ overrides: { rules: null } });
+  expect(ownChange({})).toEqual({});
+});
+
+it("finds pages in the tree with the ones above them", () => {
+  const node = (id: string, title: string, children: unknown[] = []) => ({ page: { id, title }, children });
+  const tree = [node("1", "Site", [node("2", "API"), node("3", "Colours")]), node("4", "Other")] as unknown as Parameters<typeof matching>[0];
+  const found = matching(tree, "api");
+  expect(found).toHaveLength(1);
+  expect(found[0]!.children).toHaveLength(1);
 });

@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import type { AgentContextPack } from "@nootion/shared";
+import { chooseProject } from "../src/projects.js";
 import {
   buildAgentPrompt,
   buildCliInvocation,
@@ -23,9 +24,11 @@ const sampleContextPack: AgentContextPack = {
   task: {
     id: "11111111-2222-3333-4444-555555555555",
     spaceId: "space-1",
+    project: null,
     title: "Export page to Markdown",
     description: "Implement markdown export endpoint.",
     status: "in_progress",
+    assigneeAgentIds: [],
     assigneeAgentId: "agent-1",
     assigneeName: "codex-1",
     reviewerAgentId: null,
@@ -212,5 +215,18 @@ describe("@nootion/agent-runner security, CLI adapters, and git worktree isolati
 
     removeTaskWorktree(repoDir, wt1.worktreePath);
     removeTaskWorktree(repoDir, wt2.worktreePath);
+  });
+
+  it("starts outside any project with nobody to ask: a space's own project, else a folder of its own", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "nootion-home-"));
+    try {
+      const projectOf = await chooseProject({ home, cwd: home, interactive: false });
+      expect(projectOf("space")).toBe(path.join(home, "Nootion"));
+      expect(fs.existsSync(path.join(home, "Nootion", ".git"))).toBe(true);
+      // Someone there later is still asked: nothing was chosen.
+      expect(fs.existsSync(path.join(home, ".nootion", "projects.json"))).toBe(false);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
   });
 });

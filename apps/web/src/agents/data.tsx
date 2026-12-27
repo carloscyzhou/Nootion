@@ -1,16 +1,18 @@
 import { createContext, useContext, type ReactNode } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { t, type AgentInfo, type AgentTaskInfo, type AgentTaskStatus, type SpaceAgentSettings } from "@nootion/shared";
+import { t, type AgentInfo, type AgentProject, type AgentTaskInfo, type AgentTaskStatus, type SpaceAgentSettings } from "@nootion/shared";
 import { api } from "../lib/api";
 
 /** What every part of the page needs about the space shown. */
 export interface AgentSpace {
   spaceId: string;
+  name: string;
   /** Connected agents. */
   agents: AgentInfo[];
   /** Also the ones disconnected since, named by older tasks. */
   allAgents: AgentInfo[];
   tasks: AgentTaskInfo[];
+  projects: AgentProject[];
   settings: SpaceAgentSettings;
   /** Editors act on tasks; the others read. */
   canEdit: boolean;
@@ -30,6 +32,35 @@ export function useAgentSpace(): AgentSpace {
   return space;
 }
 
+/** The spaces the page shows: one, or all of them. */
+const Board = createContext<AgentSpace[]>([]);
+export const AgentBoardProvider = Board.Provider;
+export const useAgentBoard = () => useContext(Board);
+
+/** An agent with what it is in each space shown: the same agent has a role, limits and tasks in each. */
+export interface AgentInSpaces {
+  id: string;
+  /** Any of its memberships, for what is the same in all of them. */
+  agent: AgentInfo;
+  members: AgentInfo[];
+}
+
+/** The agents of several spaces, each one once. */
+export function agentsOf(spaces: Pick<AgentSpace, "agents">[]): AgentInSpaces[] {
+  const found = new Map<string, AgentInSpaces>();
+  for (const agent of spaces.flatMap((s) => s.agents)) {
+    const known = found.get(agent.identityId);
+    if (known) known.members.push(agent);
+    else found.set(agent.identityId, { id: agent.identityId, agent, members: [agent] });
+  }
+  return [...found.values()];
+}
+
+/** The value all of them have, or undefined when they differ. */
+export function common<T>(values: T[]): T | undefined {
+  return values.every((v) => v === values[0]) ? values[0] : undefined;
+}
+
 export const spacePath = (spaceId: string, path = "") => `/spaces/${encodeURIComponent(spaceId)}/agents${path}`;
 
 /** A change to the space's agents, tasks or messages: what is shown follows at once. */
@@ -42,12 +73,31 @@ export function useAgentAction<T = unknown>(spaceId: string) {
   });
 }
 
-export type Stage = "attention" | "active" | "todo" | "closed";
-export const STAGES: Stage[] = ["attention", "active", "todo", "closed"];
+export interface AgentChange {
+  spaceId: string;
+  path: string;
+  method: string;
+  body?: unknown;
+}
+
+/** The same change in several spaces, one after the other. */
+export function useAgentChanges() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (changes: AgentChange[]) => {
+      for (const { spaceId, path, method, body } of changes) await api(spacePath(spaceId, path), { method, body: body ?? {} });
+    },
+    onSettled: () => qc.invalidateQueries({ queryKey: ["agents"] }),
+  });
+}
+
+/** The lanes of the board, in the order of the work; what waits for a person stands in the middle of it. */
+export type Stage = "todo" | "active" | "attention" | "review" | "closed";
+export const STAGES: Stage[] = ["todo", "active", "attention", "review", "closed"];
 
 const STAGE_OF: Record<AgentTaskStatus, Stage> = {
   proposed: "attention",
-  in_review: "attention",
+  in_review: "review",
   blocked: "attention",
   failed: "attention",
   claimed: "active",
@@ -62,7 +112,7 @@ const PRIORITY_RANK = { urgent: 0, high: 1, medium: 2, low: 3 };
 
 /** The tasks of each stage: open ones by priority, closed ones latest first. */
 export function groupTasks(tasks: AgentTaskInfo[]): Record<Stage, AgentTaskInfo[]> {
-  const groups: Record<Stage, AgentTaskInfo[]> = { attention: [], active: [], todo: [], closed: [] };
+  const groups: Record<Stage, AgentTaskInfo[]> = { todo: [], active: [], attention: [], review: [], closed: [] };
   for (const task of tasks) groups[stageOf(task)].push(task);
   const latest = (a: AgentTaskInfo, b: AgentTaskInfo) => b.updatedAt.localeCompare(a.updatedAt);
   for (const stage of STAGES) groups[stage].sort(stage === "closed" ? latest : (a, b) => PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority] || latest(a, b));

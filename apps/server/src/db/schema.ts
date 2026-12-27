@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import { blob, index, type AnySQLiteColumn, integer, primaryKey, sqliteTable, sqliteView, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 import type {
   AgentBudget,
+  AgentOverrides,
   AgentEventType,
   AgentKind,
   AgentMessageKind,
@@ -660,6 +661,8 @@ export const apiTokens = sqliteTable(
     // Its first characters, to tell tokens apart in the list.
     prefix: text("prefix").notNull(),
     workspaceIds: text("workspace_ids", { mode: "json" }).$type<string[]>().notNull(),
+    // Set when the token also reaches the spaces its user gets later: all of theirs, except these.
+    exceptWorkspaceIds: text("except_workspace_ids", { mode: "json" }).$type<string[]>(),
     readOnly: integer("read_only", { mode: "boolean" }).notNull().default(true),
     expiresAt: integer("expires_at", { mode: "timestamp_ms" }),
     lastUsedAt: integer("last_used_at", { mode: "timestamp_ms" }),
@@ -696,6 +699,7 @@ export const oauthCodes = sqliteTable("oauth_codes", {
   // PKCE: the S256 hash of the secret the app proves it holds.
   codeChallenge: text("code_challenge").notNull(),
   workspaceIds: text("workspace_ids", { mode: "json" }).$type<string[]>().notNull(),
+  exceptWorkspaceIds: text("except_workspace_ids", { mode: "json" }).$type<string[]>(),
   readOnly: integer("read_only", { mode: "boolean" }).notNull(),
   expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
 });
@@ -1175,7 +1179,6 @@ export const spaceAgentSettings = sqliteTable("space_agent_settings", {
   defaultDailyTokenBudget: integer("default_daily_token_budget").notNull().default(1_000_000),
   defaultDailyCostCentsBudget: integer("default_daily_cost_cents_budget").notNull().default(2000),
   defaultTaskTokenBudget: integer("default_task_token_budget").notNull().default(500_000),
-  allowWorkerSubtasks: integer("allow_worker_subtasks", { mode: "boolean" }).notNull().default(false),
   heartbeatTimeoutSec: integer("heartbeat_timeout_sec").notNull().default(120),
   questionTimeoutSec: integer("question_timeout_sec").notNull().default(600),
   rateLimitPerMinute: integer("rate_limit_per_minute").notNull().default(60),
@@ -1186,7 +1189,32 @@ export const spaceAgentSettings = sqliteTable("space_agent_settings", {
     .default(sql`(unixepoch('subsec') * 1000)`),
 });
 
-/** Registered coding agents (Codex, Claude Code, Antigravity/agy, etc.) bound to a single space (§3.1, §6). */
+/** An agent of someone (Codex on their laptop…) with its token: one identity, whatever the spaces it works in. */
+export const agentIdentities = sqliteTable(
+  "agent_identities",
+  {
+    id: text("id").primaryKey(),
+    ownerUserId: text("owner_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    kind: text("kind").$type<AgentKind>().notNull().default("other"),
+    name: text("name").notNull(),
+    tokenHash: text("token_hash").notNull(),
+    tokenPrefix: text("token_prefix").notNull(),
+    // An app connected to the MCP server with a personal token or OAuth: that token, whose spaces are the agent's. It has
+    // none of its own (token_hash is then a name nothing hashes to).
+    apiTokenId: text("api_token_id"),
+    // Whether it is let in the spaces its owner gets later.
+    newSpaces: integer("new_spaces", { mode: "boolean" }).notNull().default(false),
+    // The spaces it was kept or taken out of: never let in by itself.
+    exceptSpaceIds: text("except_space_ids", { mode: "json" }).$type<string[]>().notNull().default([]),
+    revokedAt: integer("revoked_at", { mode: "timestamp_ms" }),
+    createdAt: createdAt(),
+  },
+  (t) => [uniqueIndex("agent_identities_token_hash_unique").on(t.tokenHash), index("agent_identities_owner_idx").on(t.ownerUserId), index("agent_identities_api_token_idx").on(t.apiTokenId)],
+);
+
+/** An agent as a member of a space: its role, capabilities, limits and state there (§3.1, §6, §8). */
 export const agents = sqliteTable(
   "agents",
   {
@@ -1194,6 +1222,8 @@ export const agents = sqliteTable(
     spaceId: text("space_id")
       .notNull()
       .references(() => workspaces.id, { onDelete: "cascade" }),
+    // An id of agent_identities.
+    identityId: text("identity_id").notNull().default(""),
     ownerUserId: text("owner_user_id")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
@@ -1207,23 +1237,45 @@ export const agents = sqliteTable(
     pausedReason: text("paused_reason").$type<AgentPauseReason>(),
     lastHeartbeatAt: integer("last_heartbeat_at", { mode: "timestamp_ms" }),
     currentTaskId: text("current_task_id"),
-    tokenHash: text("token_hash").notNull(),
-    tokenPrefix: text("token_prefix").notNull(),
     revokedAt: integer("revoked_at", { mode: "timestamp_ms" }),
     budget: text("budget", { mode: "json" }).$type<AgentBudget>().notNull(),
+    // What this agent has in place of the space's settings.
+    overrides: text("overrides", { mode: "json" }).$type<AgentOverrides>().notNull().default({}),
     createdAt: createdAt(),
     updatedAt: integer("updated_at", { mode: "timestamp_ms" })
       .notNull()
       .default(sql`(unixepoch('subsec') * 1000)`),
   },
   (t) => [
-    uniqueIndex("agents_token_hash_unique").on(t.tokenHash),
+    index("agents_identity_idx").on(t.identityId, t.spaceId),
     index("agents_space_idx").on(t.spaceId, t.status),
     index("agents_owner_idx").on(t.ownerUserId),
   ],
 );
 
 /** Multi-agent task cards, state machine, isolation branches/PRs, and handoff metadata (§3.2). */
+/** What a line of work has for all its tasks: its pages, rules, agents and repository. */
+export const agentProjects = sqliteTable(
+  "agent_projects",
+  {
+    id: text("id").primaryKey(),
+    spaceId: text("space_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    pageIds: text("page_ids", { mode: "json" }).$type<string[]>().notNull().default([]),
+    rules: text("rules").notNull().default(""),
+    repository: text("repository").notNull().default(""),
+    assigneeAgentIds: text("assignee_agent_ids", { mode: "json" }).$type<string[]>().notNull().default([]),
+    reviewerAgentId: text("reviewer_agent_id").references(() => agents.id, { onDelete: "set null" }),
+    createdAt: createdAt(),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(unixepoch('subsec') * 1000)`),
+  },
+  (t) => [index("agent_projects_space_idx").on(t.spaceId)],
+);
+
 export const agentTasks = sqliteTable(
   "agent_tasks",
   {
@@ -1231,10 +1283,13 @@ export const agentTasks = sqliteTable(
     spaceId: text("space_id")
       .notNull()
       .references(() => workspaces.id, { onDelete: "cascade" }),
+    projectId: text("project_id").references(() => agentProjects.id, { onDelete: "set null" }),
     title: text("title").notNull(),
     description: text("description").notNull().default(""),
     status: text("status").$type<AgentTaskStatus>().notNull().default("todo"),
     assigneeAgentId: text("assignee_agent_id").references(() => agents.id, { onDelete: "set null" }),
+    // Every agent the task was given to: any of them may claim it.
+    assigneeAgentIds: text("assignee_agent_ids", { mode: "json" }).$type<string[]>().notNull().default([]),
     reviewerAgentId: text("reviewer_agent_id").references(() => agents.id, { onDelete: "set null" }),
     lastSubmittedByAgentId: text("last_submitted_by_agent_id").references(() => agents.id, { onDelete: "set null" }),
     pendingHandoffToAgentId: text("pending_handoff_to_agent_id").references(() => agents.id, { onDelete: "set null" }),
@@ -1285,6 +1340,7 @@ export const agentMessages = sqliteTable(
       .notNull()
       .references(() => workspaces.id, { onDelete: "cascade" }),
     taskId: text("task_id").references(() => agentTasks.id, { onDelete: "cascade" }),
+    projectId: text("project_id").references(() => agentProjects.id, { onDelete: "set null" }),
     threadId: text("thread_id").notNull(),
     fromType: text("from_type", { enum: ["agent", "human", "system"] }).notNull(),
     fromAgentId: text("from_agent_id").references(() => agents.id, { onDelete: "set null" }),

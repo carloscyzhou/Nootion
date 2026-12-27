@@ -7,9 +7,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Fixed
 
-- AI agents: the page is redrawn around tasks, on the whole width: each task shows its way from creation to acceptance,
-  what can be done next, and one timeline of steps and messages. Cancelled tasks are no longer counted, everything
-  updates by itself, and statuses, reasons and events are translated.
+- AI agents: the page is redrawn: projects and agents at the side, the tasks on a board by who has to move next, and each
+  task on a page of its own with its way from creation to acceptance and one timeline of steps and messages. Cancelled
+  tasks are no longer counted, everything updates by itself, and statuses, reasons and events are translated.
+- AI agents: the runner no longer stops with "not a git repository" when it is started outside a project.
 - AI agents: an agent can no longer mark a task as done without a review, a review without a verdict no longer approves,
   and a failed run blocks its task with the reason.
 - Pages were put inside their neighbour by a slip of the mouse in the sidebar, then went to the trash with it unseen. A
@@ -43,8 +44,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ### Added
 
 - AI agents: connecting the agents of a computer takes one command, with no key to handle; Codex, Claude Code and
-  Antigravity are found and set up by themselves.
-- AI agents: global rules, written once and followed by every agent of the space.
+  Antigravity are found and set up by themselves, and the desktop apps that take MCP servers too. One connection reaches
+  several spaces, and tools already connected to the MCP server are agents as they are.
+- AI agents: projects, with a repository, pages, rules and agents that each of their tasks comes with.
+- AI agents: rules and limits for every agent, and others for one of them; tasks for several agents and about several pages.
+- MCP tokens and connected apps: an option to turn them on for the spaces added later.
 - Split view: two pages side by side, each half with its own tabs, history and panels. The button at the end of the tab
   bar puts the page shown on the right, and the tab seen before on the left; "Open in the other half" is in the menu of a
   page or a tab. A tab dragged to the other half moves there. A page that

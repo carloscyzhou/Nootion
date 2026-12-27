@@ -8,6 +8,8 @@ export interface ApiToken {
   prefix: string;
   /** The spaces it can reach. */
   workspaceIds: string[];
+  /** Whether it also reaches the spaces its user gets later. */
+  newSpaces: boolean;
   readOnly: boolean;
   /** Given to an app connected with OAuth (such as a Claude connector), which renews it by itself. */
   app: boolean;
@@ -22,6 +24,8 @@ export const API_TOKEN_PREFIX = "nt_";
 export const createApiTokenInput = z.object({
   name: z.string().trim().min(1).max(100),
   workspaceIds: z.array(z.string().min(1)).min(1).max(100),
+  /** Also reaches the spaces its user gets later. */
+  newSpaces: z.boolean().default(false),
   readOnly: z.boolean(),
   /** Days before it stops working, or null for never. */
   expiresInDays: z.number().int().min(1).max(3650).nullable(),
@@ -77,6 +81,8 @@ export const oauthAuthorizeInput = z.object({
   codeChallenge: z.string().min(43).max(128),
   state: z.string().max(2000).optional(),
   workspaceIds: z.array(z.string().min(1)).min(1).max(100),
+  /** Also reaches the spaces its user gets later. */
+  newSpaces: z.boolean().default(false),
   readOnly: z.boolean(),
 });
 export type OauthAuthorizeInput = z.infer<typeof oauthAuthorizeInput>;

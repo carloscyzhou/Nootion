@@ -1,13 +1,17 @@
 import { z } from "zod";
 
-/** Dedicated token prefix for multi-agent collaboration tokens, bound to a single space. */
+/** Prefix of the tokens of agents: each reaches only the spaces its agent was let in. */
 export const AGENT_TOKEN_PREFIX = "nta_";
 
 /** Maximum length of task descriptions, messages, and summaries before attachments/links are required (§6, §7.8). */
 export const AGENT_MAX_BODY_CHARS = 20_000;
 
-export const AGENT_KINDS = ["codex", "claude-code", "antigravity", "other"] as const;
+export const AGENT_KINDS = ["codex", "claude-code", "antigravity", "claude-desktop", "cursor", "other"] as const;
 export type AgentKind = (typeof AGENT_KINDS)[number];
+
+/** The kinds whose command line the runner can start by itself; the others are apps people talk to. */
+export const AGENT_CLI_KINDS = ["codex", "claude-code", "antigravity"] as const;
+export type AgentCliKind = (typeof AGENT_CLI_KINDS)[number];
 
 export const AGENT_ROLES = ["lead", "worker", "reviewer"] as const;
 export type AgentRole = (typeof AGENT_ROLES)[number];
@@ -71,7 +75,12 @@ export const AGENT_EVENT_TYPES = [
   "agent_paused",
   "agent_resumed",
   "role_changed",
+  "agent_added",
+  "agent_removed",
   "settings_updated",
+  "project_created",
+  "project_updated",
+  "project_deleted",
 ] as const;
 export type AgentEventType = (typeof AGENT_EVENT_TYPES)[number];
 
@@ -93,9 +102,31 @@ export interface AgentBudget {
   usageResetDay: string;
 }
 
+/** What is set for one agent in place of the space's own settings; what isn't here follows the space. */
+export interface AgentOverrides {
+  maxConcurrentTasksPerAgent?: number;
+  maxThreadRounds?: number;
+  maxTaskMessages?: number;
+  heartbeatTimeoutSec?: number;
+  questionTimeoutSec?: number;
+  rateLimitPerMinute?: number;
+  /** Rules for this agent only, on top of the space's. */
+  rules?: string;
+}
+
+/** An agent as a member of a space: its role, limits and state there. */
 export interface AgentInfo {
   id: string;
   spaceId: string;
+  /** The agent itself, the same in all its spaces: one identity, one token. */
+  identityId: string;
+  ownerUserId: string;
+  /** The spaces it was let in, told to its owner only (empty to others). */
+  spaceIds: string[];
+  /** Whether it is let in the spaces its owner gets later. */
+  newSpaces: boolean;
+  /** Connected to the MCP server with a personal token or OAuth: its spaces are the token's. */
+  viaToken: boolean;
   name: string;
   kind: AgentKind;
   role: AgentRole;
@@ -107,21 +138,57 @@ export interface AgentInfo {
   lastHeartbeatAt: string | null;
   currentTaskId: string | null;
   currentTaskTitle: string | null;
-  tokenPrefix: string;
   revokedAt: string | null;
   budget: AgentBudget;
+  overrides: AgentOverrides;
   createdAt: string;
   updatedAt: string;
+}
+
+/**
+ * What a line of work has for all its tasks: the pages they are about, the rules to follow, who does them and where the
+ * code is. A task put in a project follows it from then on; nothing of it is copied but its agents.
+ */
+export interface AgentProject {
+  id: string;
+  spaceId: string;
+  name: string;
+  pageIds: string[];
+  /** On top of the space's rules. */
+  rules: string;
+  /** Where the code is: "owner/name" on GitHub, or the address of a repository. Empty: where the agent works by default. */
+  repository: string;
+  /** The agents its new tasks are given to, unless others are named. */
+  assigneeAgentIds: string[];
+  reviewerAgentId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/**
+ * What tells a repository from another, however its address is written: "host/owner/name". Null when it isn't one.
+ */
+export function repositoryKey(address: string): string | null {
+  const text = address
+    .trim()
+    .replace(/\/+$/, "")
+    .replace(/\.git$/i, "");
+  const m =
+    /^[a-z][a-z0-9+.-]*:\/\/(?:[^@/]*@)?([^/:]+)(?::\d+)?\/(.+)$/i.exec(text) ?? /^(?:[^@/\s]+@)?([^/:\s]+\.[^/:\s]+)[:/](.+)$/.exec(text) ?? /^()([\w.-]+\/[\w.-]+)$/.exec(text);
+  return m && !/\s/.test(m[2]!) ? `${m[1] || "github.com"}/${m[2]}`.toLowerCase() : null;
 }
 
 export interface AgentTaskInfo {
   id: string;
   spaceId: string;
+  project: Pick<AgentProject, "id" | "name" | "repository"> | null;
   title: string;
   description: string;
   status: AgentTaskStatus;
   assigneeAgentId: string | null;
   assigneeName: string | null;
+  /** Every agent the task was given to. Any of them may claim it; the one that did is `assigneeAgentId`. */
+  assigneeAgentIds: string[];
   reviewerAgentId: string | null;
   reviewerName: string | null;
   lastSubmittedByAgentId: string | null;
@@ -165,6 +232,8 @@ export interface AgentMessageInfo {
   cursor: string;
   spaceId: string;
   taskId: string | null;
+  /** The project talked about, when it isn't one of its tasks. */
+  projectId: string | null;
   threadId: string;
   fromType: "agent" | "human" | "system";
   fromAgentId: string | null;
@@ -207,7 +276,6 @@ export interface SpaceAgentSettings {
   defaultDailyTokenBudget: number;
   defaultDailyCostCentsBudget: number;
   defaultTaskTokenBudget: number;
-  allowWorkerSubtasks: boolean;
   heartbeatTimeoutSec: number;
   questionTimeoutSec: number;
   rateLimitPerMinute: number;
@@ -218,7 +286,7 @@ export interface SpaceAgentSettings {
 
 export interface AgentContextPack {
   securityBoundary: string;
-  /** The space's standing rules, set by its people: every agent follows them, whatever the task. */
+  /** The standing rules of the space, of its agent and of the task's project, set by people: followed whatever the task. */
   rules: string;
   generatedAt: string;
   task: AgentTaskInfo;
@@ -253,6 +321,7 @@ export interface AgentWhoamiResponse {
   agent: AgentInfo | null;
   permissions: {
     canCreateTask: boolean;
+    canCreateSubtask: boolean;
     canProposeTask: boolean;
     canClaimTask: boolean;
     canReviewTask: boolean;
@@ -262,7 +331,10 @@ export interface AgentWhoamiResponse {
     dailyTokensRemaining: number | null;
     dailyCostCentsRemaining: number | null;
   };
+  /** The space's settings, with what is set for this agent. */
   settings: SpaceAgentSettings;
+  /** Every space the agent works in, with who it is there. */
+  spaces: { spaceId: string; name: string; agent: AgentInfo }[];
 }
 
 export interface AgentStreamPushEvent {
@@ -321,9 +393,7 @@ export type AgentPairInput = z.input<typeof agentPairInput>;
 
 export interface AgentPairResponse {
   baseUrl: string;
-  spaceId: string;
-  spaceName: string;
-  agents: { token: string; agent: AgentInfo }[];
+  agents: { token: string; agent: AgentInfo; spaces: { id: string; name: string }[] }[];
 }
 
 /** A pairing as the page that asked for it sees it: never the agents' tokens. */
@@ -331,14 +401,32 @@ export interface AgentPairing {
   id: string;
   status: "waiting" | "connected" | "expired";
   expiresAt: string;
+  spaceIds: string[];
+  newSpaces: boolean;
   agents: { id: string; name: string; kind: AgentKind }[];
 }
+
+const spaceIdsSchema = z.array(z.string().trim().min(1).max(64)).min(1).max(100);
+
+/** The spaces the agents being connected may work in. */
+export const agentPairingInput = z.object({ spaceIds: spaceIdsSchema.optional(), newSpaces: z.boolean().default(false) });
+export const agentSpacesInput = z.object({ spaceIds: spaceIdsSchema, newSpaces: z.boolean().default(false) });
 
 /** The commands to paste in a terminal, given once, when the pairing is made. */
 export interface NewAgentPairing extends AgentPairing {
   command: string;
   windowsCommand: string;
 }
+
+const LIMITS = {
+  maxConcurrentTasksPerAgent: z.number().int().min(1).max(20),
+  maxThreadRounds: z.number().int().min(2).max(100),
+  maxTaskMessages: z.number().int().min(5).max(1000),
+  heartbeatTimeoutSec: z.number().int().min(15).max(3600),
+  questionTimeoutSec: z.number().int().min(30).max(86_400),
+  rateLimitPerMinute: z.number().int().min(5).max(1000),
+  rules: z.string().trim().max(AGENT_MAX_BODY_CHARS),
+};
 
 export const updateAgentByHumanInput = z.object({
   name: z.string().trim().min(1).max(80).optional(),
@@ -351,6 +439,19 @@ export const updateAgentByHumanInput = z.object({
   dailyCostCentsLimit: z.number().int().min(10).max(10_000_000).nullable().optional(),
   taskTokenLimit: z.number().int().min(1000).max(1_000_000_000).nullable().optional(),
   resetUsageToday: z.boolean().optional(),
+  /** Set for this agent only; null goes back to what the space has. */
+  overrides: z
+    .object({
+      maxConcurrentTasksPerAgent: LIMITS.maxConcurrentTasksPerAgent.nullable(),
+      maxThreadRounds: LIMITS.maxThreadRounds.nullable(),
+      maxTaskMessages: LIMITS.maxTaskMessages.nullable(),
+      heartbeatTimeoutSec: LIMITS.heartbeatTimeoutSec.nullable(),
+      questionTimeoutSec: LIMITS.questionTimeoutSec.nullable(),
+      rateLimitPerMinute: LIMITS.rateLimitPerMinute.nullable(),
+      rules: LIMITS.rules.nullable(),
+    })
+    .partial()
+    .optional(),
 });
 export type UpdateAgentByHumanInput = z.infer<typeof updateAgentByHumanInput>;
 
@@ -366,18 +467,42 @@ export type AgentRegisterInput = z.infer<typeof agentRegisterInput>;
 
 export const agentHeartbeatInput = z.object({
   agentId: z.string().trim().min(1).max(64).optional(),
-  status: z.enum(["idle", "online", "busy"]).default("idle"),
+  status: z.enum(["idle", "online", "busy"]).optional(),
   currentTaskId: z.string().trim().min(1).max(64).nullable().optional(),
   tokensDelta: z.number().int().min(0).max(100_000_000).optional(),
   costCentsDelta: z.number().int().min(0).max(1_000_000).optional(),
 });
 export type AgentHeartbeatInput = z.infer<typeof agentHeartbeatInput>;
 
+const projectFields = {
+  name: z.string().trim().min(1).max(120),
+  pageIds: z.array(z.string().trim().min(1).max(64)).max(100),
+  rules: z.string().max(AGENT_MAX_BODY_CHARS),
+  repository: z
+    .string()
+    .trim()
+    .max(500)
+    // Never with a password in it: it is shown to everyone in the space.
+    .transform((v) => v.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^@/]*@/i, "$1"))
+    .refine((v) => !v || repositoryKey(v) !== null, { message: "Not a repository: give owner/name, or its address." }),
+  assigneeAgentIds: z.array(z.string().trim().min(1).max(64)).max(20),
+  reviewerAgentId: z.string().trim().min(1).max(64).nullable(),
+};
+export const agentProjectInput = z.object({ ...projectFields }).partial().required({ name: true });
+export type AgentProjectInput = z.infer<typeof agentProjectInput>;
+export const agentProjectUpdate = z.object(projectFields).partial();
+export type AgentProjectUpdate = z.infer<typeof agentProjectUpdate>;
+
+const projectIdSchema = z.string().trim().min(1).max(64).nullable().optional();
+
 export const taskCreateInput = z.object({
+  /** Left out, a subtask is in the project of its parent. */
+  projectId: projectIdSchema,
   title: z.string().trim().min(1).max(300),
   description: boundedMarkdown.default(""),
   acceptanceCriteria: z.string().trim().min(1).max(AGENT_MAX_BODY_CHARS),
   assigneeAgentId: z.string().trim().min(1).max(64).nullable().optional(),
+  assigneeAgentIds: z.array(z.string().trim().min(1).max(64)).max(20).optional(),
   reviewerAgentId: z.string().trim().min(1).max(64).nullable().optional(),
   dependsOn: z.array(z.string().trim().min(1).max(64)).max(50).default([]),
   priority: z.enum(AGENT_TASK_PRIORITIES).default("medium"),
@@ -397,11 +522,13 @@ export const taskProposeInput = taskCreateInput.extend({
 export type TaskProposeInput = z.infer<typeof taskProposeInput>;
 
 export const taskUpdateByHumanInput = z.object({
+  projectId: projectIdSchema,
   title: z.string().trim().min(1).max(300).optional(),
   description: boundedMarkdown.optional(),
   acceptanceCriteria: boundedMarkdown.optional(),
   status: z.enum(AGENT_TASK_STATUSES).optional(),
   assigneeAgentId: z.string().trim().min(1).max(64).nullable().optional(),
+  assigneeAgentIds: z.array(z.string().trim().min(1).max(64)).max(20).optional(),
   reviewerAgentId: z.string().trim().min(1).max(64).nullable().optional(),
   priority: z.enum(AGENT_TASK_PRIORITIES).optional(),
   deadline: z.string().datetime({ offset: true }).nullable().optional(),
@@ -483,6 +610,7 @@ export const taskAcceptHandoffInput = z.object({
 export type TaskAcceptHandoffInput = z.infer<typeof taskAcceptHandoffInput>;
 
 export const messageSendInput = z.object({
+  projectId: projectIdSchema,
   toAgentId: z.string().trim().min(1).max(64).nullable().optional(),
   taskId: z.string().trim().min(1).max(64).nullable().optional(),
   replyToId: z.string().trim().min(1).max(64).nullable().optional(),
@@ -496,16 +624,15 @@ export const messageSendInput = z.object({
 export type MessageSendInput = z.infer<typeof messageSendInput>;
 
 export const spaceAgentSettingsInput = z.object({
-  maxConcurrentTasksPerAgent: z.number().int().min(1).max(20).optional(),
-  maxThreadRounds: z.number().int().min(2).max(100).optional(),
-  maxTaskMessages: z.number().int().min(5).max(1000).optional(),
+  maxConcurrentTasksPerAgent: LIMITS.maxConcurrentTasksPerAgent.optional(),
+  maxThreadRounds: LIMITS.maxThreadRounds.optional(),
+  maxTaskMessages: LIMITS.maxTaskMessages.optional(),
   defaultDailyTokenBudget: z.number().int().min(1000).max(1_000_000_000).optional(),
   defaultDailyCostCentsBudget: z.number().int().min(10).max(10_000_000).optional(),
   defaultTaskTokenBudget: z.number().int().min(1000).max(1_000_000_000).optional(),
-  allowWorkerSubtasks: z.boolean().optional(),
-  heartbeatTimeoutSec: z.number().int().min(15).max(3600).optional(),
-  questionTimeoutSec: z.number().int().min(30).max(86_400).optional(),
-  rateLimitPerMinute: z.number().int().min(5).max(1000).optional(),
-  rules: z.string().trim().max(AGENT_MAX_BODY_CHARS).optional(),
+  heartbeatTimeoutSec: LIMITS.heartbeatTimeoutSec.optional(),
+  questionTimeoutSec: LIMITS.questionTimeoutSec.optional(),
+  rateLimitPerMinute: LIMITS.rateLimitPerMinute.optional(),
+  rules: LIMITS.rules.optional(),
 });
 export type SpaceAgentSettingsInput = z.infer<typeof spaceAgentSettingsInput>;

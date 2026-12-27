@@ -1,21 +1,23 @@
 import { useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { AlertTriangle, ArrowLeft, Check, CheckCircle2, Circle, ExternalLink, FileText } from "lucide-react";
+import { AlertTriangle, Check, CheckCircle2, ChevronDown, Circle, ExternalLink, FileText } from "lucide-react";
 import { t, type AgentTaskInfo } from "@nootion/shared";
 import { Button, ErrorText } from "../components/ui";
 import { ask } from "../lib/confirm";
 import { useWorkspacePages } from "../lib/queries";
 import { pageTitle } from "../lib/tree";
 import { blockedText, criteriaOf, STEPS, stepStates, useAgentAction, useAgentSpace } from "./data";
-import { Ago, inputClass, RichText, StatusText } from "./parts";
-import { AgentPicker, PagesPicker, PriorityPicker, TasksPicker } from "./pickers";
+import { PageTree } from "./PageTree";
+import { Ago, areaClass, inputClass, RichText, StatusText, titleClass } from "./parts";
+import { AgentPicker, AgentsPicker, PriorityPicker, ProjectPicker, TasksPicker } from "./pickers";
+import { Section } from "./Split";
 import { Timeline } from "./Timeline";
 
-const heading = "mb-1.5 text-sm font-semibold";
-
 export function TaskView({ task }: { task: AgentTaskInfo }) {
-  const { spaceId, canEdit, openTask, tasks } = useAgentSpace();
+  const { spaceId, canEdit, openTask, tasks, projects } = useAgentSpace();
   const [editing, setEditing] = useState(false);
+  // On a narrow screen the task's details fold away above its text.
+  const [allShown, setAllShown] = useState(false);
   const patch = useAgentAction(spaceId);
   const update = (body: Record<string, unknown>) => patch.mutate({ path: `/tasks/${task.id}`, method: "PATCH", body });
   const parent = task.parentTaskId ? tasks.find((x) => x.id === task.parentTaskId) : undefined;
@@ -23,80 +25,102 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
   const closed = task.status === "done" || task.status === "cancelled";
 
   return (
-    <div className="flex min-h-full flex-col" data-agent-task-view={task.id}>
-      <div className="border-b border-neutral-200 px-4 pt-4 pb-5 md:px-6 dark:border-neutral-800">
-        <button type="button" onClick={() => openTask(null)} className="mb-2 inline-flex items-center gap-1.5 text-sm text-neutral-500 md:hidden">
-          <ArrowLeft size={15} /> {t("agents.back")}
-        </button>
-        {parent && (
-          <button type="button" onClick={() => openTask(parent.id)} className="mb-1 block max-w-full truncate text-sm text-neutral-500 hover:underline">
-            {parent.title}
-          </button>
-        )}
-        <div className="flex flex-wrap items-start gap-x-4 gap-y-2">
-          <h2 className="min-w-60 flex-1 text-xl font-semibold text-balance [overflow-wrap:anywhere]">{task.title}</h2>
-          {canEdit && !editing && <TaskActions task={task} onEdit={() => setEditing(true)} />}
-        </div>
-        <Track task={task} />
-        <ErrorText error={patch.error} />
-        {task.blockedReason && (task.status === "blocked" || task.status === "failed") && (
-          <div className="mt-4 flex items-start gap-2 rounded-md bg-red-50 px-3 py-2 text-red-800 dark:bg-red-950/50 dark:text-red-200" data-blocked-reason>
-            <AlertTriangle size={16} className="mt-0.5 shrink-0" />
-            <RichText text={blockedText(task.blockedReason)} className="min-w-0 flex-1" />
+    <div className="flex min-h-full flex-col lg:h-full lg:min-h-0 lg:flex-row" data-agent-task-view={task.id}>
+      <div className="flex min-w-0 flex-1 flex-col lg:overflow-y-auto" data-agents-scroll>
+        <div className="flex-1 space-y-6 px-4 pt-6 md:px-8">
+          <div>
+            {parent && (
+              <button type="button" onClick={() => openTask(parent.id)} className="mb-1 block max-w-full truncate text-sm text-neutral-500 hover:underline">
+                {parent.title}
+              </button>
+            )}
+            <div className="flex flex-wrap items-start gap-x-6 gap-y-3">
+              {!editing && <h2 className="min-w-60 flex-1 text-2xl font-semibold text-balance [overflow-wrap:anywhere]">{task.title}</h2>}
+              {canEdit && !editing && <TaskActions task={task} onEdit={() => setEditing(true)} />}
+            </div>
+            <ErrorText error={patch.error} />
           </div>
-        )}
-      </div>
-
-      <div className="flex flex-1 flex-col lg:flex-row">
-        <div className="min-w-0 flex-1 space-y-6 px-4 pt-5 md:px-6">
+          {task.blockedReason && (task.status === "blocked" || task.status === "failed") && (
+            <div
+              className="flex items-start gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-red-900 dark:border-red-900 dark:bg-red-950/40 dark:text-red-100"
+              data-blocked-reason
+            >
+              <AlertTriangle size={18} className="mt-0.5 shrink-0 text-red-600 dark:text-red-400" />
+              <RichText text={blockedText(task.blockedReason)} className="min-w-0 flex-1" />
+            </div>
+          )}
           {editing ? (
             <EditTask task={task} onClose={() => setEditing(false)} />
           ) : (
             <>
               {task.description && <RichText text={task.description} />}
               {criteria.length > 0 && (
-                <section>
-                  <h3 className={heading}>{t("agents.task.acceptance")}</h3>
-                  <ul className="space-y-1.5">
+                <Section title={t("agents.task.acceptance")}>
+                  <ul className="divide-y divide-neutral-200 rounded-xl border border-neutral-200 dark:divide-neutral-800 dark:border-neutral-800">
                     {criteria.map((line, i) => (
-                      <li key={i} className="flex gap-2">
+                      <li key={i} className="flex gap-3 px-4 py-2.5">
                         {task.status === "done" ? (
-                          <CheckCircle2 size={16} className="mt-0.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                          <CheckCircle2 size={17} className="mt-0.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
                         ) : (
-                          <Circle size={16} className="mt-0.5 shrink-0 text-neutral-400" />
+                          <Circle size={17} className="mt-0.5 shrink-0 text-neutral-300 dark:text-neutral-600" />
                         )}
                         <RichText text={line} className="min-w-0 flex-1" />
                       </li>
                     ))}
                   </ul>
-                </section>
+                </Section>
               )}
               {(task.resultSummary || task.testResult) && (
-                <section>
-                  <h3 className={heading}>{t("agents.task.result")}</h3>
-                  {task.resultSummary && <RichText text={task.resultSummary} />}
-                  {task.testResult && (
-                    <RichText text={`${t("agents.task.testResult")}: ${task.testResult}`} className="mt-1 text-neutral-600 dark:text-neutral-400" />
-                  )}
-                </section>
+                <Section title={t("agents.task.result")}>
+                  <div className="rounded-xl border border-neutral-200 px-4 py-3 dark:border-neutral-800">
+                    {task.resultSummary && <RichText text={task.resultSummary} />}
+                    {task.testResult && (
+                      <RichText text={`${t("agents.task.testResult")}: ${task.testResult}`} className="mt-1 text-neutral-600 dark:text-neutral-400" />
+                    )}
+                  </div>
+                </Section>
               )}
             </>
           )}
-          <section className="border-t border-neutral-200 pt-5 dark:border-neutral-800">
+          <Section title={t("agents.activity")}>
             <Timeline key={task.id} taskId={task.id} />
-          </section>
+          </Section>
         </div>
-        <aside className="shrink-0 border-neutral-200 px-4 py-5 max-lg:order-first max-lg:border-b md:px-6 lg:w-72 lg:border-l xl:w-80 dark:border-neutral-800">
+      </div>
+      <aside className="shrink-0 space-y-6 border-neutral-200 bg-neutral-50/70 px-4 py-6 max-lg:order-first max-lg:border-b max-lg:py-3 md:px-6 lg:w-80 lg:overflow-y-auto lg:border-l xl:w-96 dark:border-neutral-800 dark:bg-neutral-950/30">
+        <button
+          type="button"
+          onClick={() => setAllShown((x) => !x)}
+          aria-expanded={allShown}
+          className="flex w-full items-center gap-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-neutral-400/60 lg:hidden"
+          data-task-details
+        >
+          <StatusText status={task.status} />
+          <ChevronDown size={16} className={`ml-auto text-neutral-500 transition-transform ${allShown ? "rotate-180" : ""}`} />
+        </button>
+        <div className={allShown ? "" : "max-lg:hidden"}>
+          <Track task={task} />
+        </div>
+        <div className={`border-t border-neutral-200 pt-5 dark:border-neutral-800 ${allShown ? "" : "max-lg:hidden"}`}>
           <dl className="grid grid-cols-[5.5rem_minmax(0,1fr)] items-start gap-x-2 gap-y-1.5 text-sm">
-            <Row label={t("agents.task.assignee")}>
-              <AgentPicker
+            {projects.length > 0 && (
+              <Row label={t("agents.project")}>
+                <ProjectPicker
+                  bare
+                  className="w-full"
+                  disabled={!canEdit || closed}
+                  value={task.project?.id ?? null}
+                  onChange={(projectId) => update({ projectId })}
+                />
+              </Row>
+            )}
+            <Row label={t("agents.task.assignees")}>
+              <AgentsPicker
                 bare
                 className="w-full"
                 disabled={!canEdit || closed}
-                label={t("agents.task.assignee")}
-                none={t("agents.task.unassigned")}
-                value={task.assigneeAgentId}
-                onChange={(id) => update({ assigneeAgentId: id })}
+                value={task.assigneeAgentIds}
+                onChange={(assigneeAgentIds) => update({ assigneeAgentIds })}
               />
             </Row>
             <Row label={t("agents.task.reviewer")}>
@@ -157,8 +181,8 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
             )}
           </dl>
           <TaskLinks task={task} />
-        </aside>
-      </div>
+        </div>
+      </aside>
     </div>
   );
 }
@@ -179,21 +203,22 @@ export const usageText = (tokens: number, cents: number) =>
 
 /** The tasks before and under this one, and the pages it is about. */
 function TaskLinks({ task }: { task: AgentTaskInfo }) {
-  const { spaceId, tasks, openTask } = useAgentSpace();
+  const { spaceId, tasks, projects, openTask } = useAgentSpace();
   const pages = useWorkspacePages(spaceId);
   const before = tasks.filter((x) => task.dependsOn.includes(x.id));
   const under = tasks.filter((x) => x.parentTaskId === task.id);
-  const linked = (pages.data ?? []).filter((p) => task.relatedPageIds.includes(p.id));
+  const ofProject = projects.find((p) => p.id === task.project?.id)?.pageIds ?? [];
+  const linked = (pages.data ?? []).filter((p) => task.relatedPageIds.includes(p.id) || ofProject.includes(p.id));
   const list = (title: string, items: AgentTaskInfo[]) =>
     items.length > 0 && (
       <section className="mt-5">
-        <h3 className="mb-1 text-sm text-neutral-500">{title}</h3>
+        <h3 className="mb-1 text-xs font-medium text-neutral-500">{title}</h3>
         {items.map((x) => (
           <button
             key={x.id}
             type="button"
             onClick={() => openTask(x.id)}
-            className="-mx-2 flex w-[calc(100%+1rem)] items-center gap-2 rounded-md px-2 py-1 text-left text-sm hover:bg-neutral-100 dark:hover:bg-neutral-800"
+            className="-mx-2 flex w-[calc(100%+1rem)] items-center gap-2 rounded-md px-2 py-1 text-left text-sm hover:bg-neutral-200/50 dark:hover:bg-neutral-800"
           >
             <span className="min-w-0 flex-1 truncate">{x.title}</span>
             <StatusText status={x.status} className="text-xs" />
@@ -207,12 +232,12 @@ function TaskLinks({ task }: { task: AgentTaskInfo }) {
       {list(t("agents.task.subtasks"), under)}
       {linked.length > 0 && (
         <section className="mt-5">
-          <h3 className="mb-1 text-sm text-neutral-500">{t("agents.task.relatedPages")}</h3>
+          <h3 className="mb-1 text-xs font-medium text-neutral-500">{t("agents.task.relatedPages")}</h3>
           {linked.map((p) => (
             <Link
               key={p.id}
               to={`/page/${p.id}`}
-              className="-mx-2 flex items-center gap-2 rounded-md px-2 py-1 text-sm hover:bg-neutral-100 dark:hover:bg-neutral-800"
+              className="-mx-2 flex items-center gap-2 rounded-md px-2 py-1 text-sm hover:bg-neutral-200/50 dark:hover:bg-neutral-800"
             >
               <FileText size={14} className="shrink-0 text-neutral-400" />
               <span className="truncate">{pageTitle(p.title)}</span>
@@ -228,46 +253,42 @@ const DOT = {
   past: "bg-emerald-500 text-white",
   current: "bg-blue-600 text-white",
   problem: "bg-red-600 text-white",
-  next: "border border-neutral-300 bg-white text-neutral-400 dark:border-neutral-600 dark:bg-neutral-900",
+  next: "border-2 border-neutral-200 dark:border-neutral-700",
 };
 
 /** The way of the task from its creation to its end, with who did each step. */
 function Track({ task }: { task: AgentTaskInfo }) {
   const states = stepStates(task);
-  const who = [
-    task.createdByName,
-    task.assigneeName,
-    task.status === "in_progress" && task.progressPercent !== null ? `${task.progressPercent}%` : null,
-    task.reviewerName,
-    null,
-  ];
+  const who = [task.createdByName, task.assigneeName, null, task.reviewerName, null];
   const when = [task.createdAt, task.claimedAt, null, null, task.finishedAt];
   const status = t(`agents.status.${task.status}`);
   return (
-    <ol className="mt-5 flex" aria-label={status}>
+    <ol aria-label={status}>
       {STEPS.map((step, i) => {
         const state = states[i]!;
         const here = state === "current" || state === "problem";
         // The end of the way says how it ended.
         const label = here || (step === "done" && task.status === "cancelled") ? status : t(`agents.step.${step}`);
+        const by = state === "next" ? null : who[i];
         return (
-          <li key={step} className="min-w-0 flex-1 last:flex-none last:pr-2" aria-current={here ? "step" : undefined} data-step={state}>
-            <div className="flex items-center">
-              <span className={`flex size-6 shrink-0 items-center justify-center rounded-full text-xs font-semibold ${DOT[state]}`}>
-                {state === "past" ? <Check size={14} strokeWidth={3} /> : state === "problem" ? "!" : i + 1}
-              </span>
-              {i < STEPS.length - 1 && (
-                <span className={`mx-2 h-0.5 flex-1 rounded-full ${state === "past" ? "bg-emerald-500" : "bg-neutral-200 dark:bg-neutral-700"}`} />
-              )}
-            </div>
-            <div className="mt-1.5 pr-2 text-sm">
-              <div className={`truncate ${here ? "font-semibold" : state === "next" ? "text-neutral-500" : ""}`}>{label}</div>
-              <div className="truncate text-xs text-neutral-500 max-sm:hidden">
-                {state !== "next" && who[i]}
-                {state !== "next" && who[i] && when[i] && " · "}
-                {state !== "next" && when[i] && <Ago at={when[i]!} />}
-              </div>
-            </div>
+          <li key={step} className="relative flex gap-3 pb-4 last:pb-0" aria-current={here ? "step" : undefined} data-step={state}>
+            {i < STEPS.length - 1 && (
+              <span className={`absolute top-5 bottom-0 left-[9px] w-0.5 ${state === "past" ? "bg-emerald-500" : "bg-neutral-200 dark:bg-neutral-700"}`} />
+            )}
+            <span className={`relative flex size-5 shrink-0 items-center justify-center rounded-full text-xs font-bold ${DOT[state]}`}>
+              {state === "past" ? (
+                <Check size={12} strokeWidth={3.5} />
+              ) : state === "problem" ? (
+                "!"
+              ) : state === "current" ? (
+                <span className="size-1.5 rounded-full bg-white" />
+              ) : null}
+            </span>
+            <span className={`flex min-w-0 flex-1 items-baseline gap-2 text-sm ${state === "next" ? "text-neutral-400" : ""}`}>
+              <span className={`shrink-0 ${here ? "font-semibold" : ""}`}>{label}</span>
+              {by && <span className="min-w-0 truncate text-neutral-500">{by}</span>}
+              {state !== "next" && when[i] && <Ago at={when[i]!} className="ml-auto text-xs text-neutral-400" />}
+            </span>
           </li>
         );
       })}
@@ -367,7 +388,7 @@ function TaskActions({ task, onEdit }: { task: AgentTaskInfo; onEdit: () => void
 }
 
 function EditTask({ task, onClose }: { task: AgentTaskInfo; onClose: () => void }) {
-  const { spaceId } = useAgentSpace();
+  const { spaceId, projects } = useAgentSpace();
   const save = useAgentAction(spaceId);
   const [draft, setDraft] = useState({
     title: task.title,
@@ -386,20 +407,25 @@ function EditTask({ task, onClose }: { task: AgentTaskInfo; onClose: () => void 
       }}
       data-task-edit-form
     >
-      <TaskFields draft={draft} set={set} />
-      <div className="grid gap-4 sm:grid-cols-2">
-        <Labelled label={t("agents.task.dependsOn")}>
-          <TasksPicker
-            label={t("agents.task.dependsOn")}
-            except={task.id}
-            className="w-full"
-            value={draft.dependsOn}
-            onChange={(dependsOn) => set({ dependsOn })}
-          />
-        </Labelled>
-        <Labelled label={t("agents.task.relatedPages")}>
-          <PagesPicker className="w-full" value={draft.relatedPageIds} onChange={(relatedPageIds) => set({ relatedPageIds })} />
-        </Labelled>
+      <div className="grid gap-x-6 gap-y-4 xl:grid-cols-[17rem_minmax(0,1fr)]">
+        <PageTree
+          className="h-80 max-xl:order-last xl:h-auto"
+          fixed={projects.find((p) => p.id === task.project?.id)?.pageIds}
+          value={draft.relatedPageIds}
+          onChange={(relatedPageIds) => set({ relatedPageIds })}
+        />
+        <div className="space-y-4">
+          <TaskFields draft={draft} set={set} />
+          <Labelled label={t("agents.task.dependsOn")}>
+            <TasksPicker
+              label={t("agents.task.dependsOn")}
+              except={task.id}
+              className="w-full"
+              value={draft.dependsOn}
+              onChange={(dependsOn) => set({ dependsOn })}
+            />
+          </Labelled>
+        </div>
       </div>
       <ErrorText error={save.error} />
       <div className="flex justify-end gap-2">
@@ -433,37 +459,38 @@ interface TaskDraft {
 export function TaskFields({ draft, set }: { draft: TaskDraft; set: (part: Partial<TaskDraft>) => void }) {
   return (
     <>
-      <Labelled label={t("agents.task.title")}>
+      <div className="space-y-3">
         <input
+          data-focus-first
           value={draft.title}
           maxLength={300}
           onChange={(e) => set({ title: e.target.value })}
+          placeholder={t("agents.task.title")}
           aria-label={t("agents.task.title")}
-          className={inputClass}
+          className={titleClass}
           data-task-title
         />
-      </Labelled>
-      <Labelled label={t("agents.task.description")}>
         <textarea
-          rows={4}
+          rows={7}
           value={draft.description}
           onChange={(e) => set({ description: e.target.value })}
+          placeholder={t("agents.task.description")}
           aria-label={t("agents.task.description")}
-          className={inputClass}
+          className="w-full resize-none bg-transparent text-sm leading-relaxed outline-none placeholder:text-neutral-400"
           data-task-description
         />
-      </Labelled>
-      <Labelled label={t("agents.task.acceptance")}>
+      </div>
+      <Section title={t("agents.task.acceptance")}>
         <textarea
-          rows={3}
+          rows={4}
           value={draft.acceptanceCriteria}
           onChange={(e) => set({ acceptanceCriteria: e.target.value })}
           placeholder={t("agents.task.acceptance.hint")}
           aria-label={t("agents.task.acceptance")}
-          className={inputClass}
+          className={areaClass}
           data-task-acceptance
         />
-      </Labelled>
+      </Section>
     </>
   );
 }

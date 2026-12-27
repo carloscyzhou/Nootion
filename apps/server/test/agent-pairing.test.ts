@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { Client as McpClient } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { connectComputer, savedConnections, withAntigravityServer, withCodexServer } from "@nootion/agent-runner";
+import { connectComputer, savedConnections, withServer, withCodexServer } from "@nootion/agent-runner";
 import type { AgentInfo, NewAgentPairing } from "@nootion/shared";
 import { Client, makeApp, setupAdmin } from "./helpers.js";
 
@@ -142,7 +142,7 @@ describe("connecting agents without a key", () => {
     expect(next).not.toContain('"old"');
     expect(next).not.toContain('A = "1"');
     expect(withCodexServer(next, "https://n/mcp", "nta_x")).toBe(next);
-    expect(JSON.parse(withAntigravityServer('{"mcpServers":{"a":{"command":"x"}},"b":1}', "u", "t"))).toMatchObject({
+    expect(JSON.parse(withServer('{"mcpServers":{"a":{"command":"x"}},"b":1}', { serverUrl: "u" }))).toMatchObject({
       b: 1,
       mcpServers: { a: { command: "x" }, "nootion-agent": { serverUrl: "u" } },
     });

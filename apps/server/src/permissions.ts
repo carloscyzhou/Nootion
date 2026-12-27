@@ -64,6 +64,12 @@ export function getWorkspaceRole(db: Db, userId: string, workspaceId: string): W
   return role;
 }
 
+/** Whether someone can edit in a space: what it takes to let agents work there, and what these never exceed. */
+export function canEditSpace(db: Db, userId: string, workspaceId: string): boolean {
+  const role = getWorkspaceRole(db, userId, workspaceId);
+  return !!role && atLeast(WORKSPACE_ROLE_TO_PAGE_ROLE[role], "editor");
+}
+
 /** The spaces a user is in, by themselves or through a group. */
 export function memberWorkspaceIds(db: Db, userId: string): string[] {
   return db

@@ -32,7 +32,19 @@ function sentence(e: AgentEventInfo): Sentence | null {
   const agent = e.agentName ?? text(p.name);
   const who = e.actorUserName ?? (agent || t("agents.someone"));
   const plain = (
-    key: Exclude<AgentEventInfo["eventType"], "task_reviewed" | "task_status_changed" | "agent_paused" | "agent_resumed" | "role_changed">,
+    key: Exclude<
+      AgentEventInfo["eventType"],
+      | "task_reviewed"
+      | "task_status_changed"
+      | "agent_paused"
+      | "agent_resumed"
+      | "agent_added"
+      | "agent_removed"
+      | "role_changed"
+      | "project_created"
+      | "project_updated"
+      | "project_deleted"
+    >,
     more = "",
     subject = who,
   ) => ({
@@ -52,7 +64,13 @@ function sentence(e: AgentEventInfo): Sentence | null {
       return plain(e.eventType, "", agent || who);
     case "agent_paused":
     case "agent_resumed":
+    case "agent_added":
+    case "agent_removed":
       return { who, what: t(`agents.event.${e.eventType}`, { name: agent }), more: "" };
+    case "project_created":
+    case "project_updated":
+    case "project_deleted":
+      return { who, what: t(`agents.event.${e.eventType}`, { name: text(p.project) }), more: "" };
     case "role_changed": {
       const role = AGENT_ROLES.find((r) => r === p.newRole) as AgentRole | undefined;
       return { who, what: t("agents.event.role_changed", { name: agent, role: role ? t(`agents.role.${role}`) : "" }), more: "" };
@@ -82,17 +100,17 @@ function sentence(e: AgentEventInfo): Sentence | null {
   }
 }
 
-/** What happened to a task, or in the space when no task is given: the steps and the messages, in one line of time. */
-export function Timeline({ taskId }: { taskId: string | null }) {
+/** What happened to a task, or in the project or the space when no task is given: the steps and the messages, in one line of time. */
+export function Timeline({ taskId, projectId = null }: { taskId: string | null; projectId?: string | null }) {
   const { spaceId, canComment } = useAgentSpace();
   const [replyTo, setReplyTo] = useState<AgentMessageInfo | null>(null);
-  const suffix = taskId ? `&taskId=${encodeURIComponent(taskId)}` : "";
+  const suffix = taskId ? `&taskId=${encodeURIComponent(taskId)}` : projectId ? `&project=${encodeURIComponent(projectId)}` : "";
   const thread = useQuery({
-    queryKey: ["agents", spaceId, "thread", taskId],
+    queryKey: ["agents", spaceId, "thread", taskId, projectId],
     queryFn: () => api<{ messages: AgentMessageInfo[] }>(spacePath(spaceId, `/messages/thread?limit=100${suffix}`)),
   });
   const events = useQuery({
-    queryKey: ["agents", spaceId, "events", taskId],
+    queryKey: ["agents", spaceId, "events", taskId, projectId],
     queryFn: () => api<{ events: AgentEventInfo[] }>(spacePath(spaceId, `/events?limit=200${suffix}`)),
   });
   const items = useMemo(() => {
@@ -108,7 +126,9 @@ export function Timeline({ taskId }: { taskId: string | null }) {
   // Follows what arrives, unless one is reading further up.
   const end = useRef<HTMLDivElement>(null);
   const count = useRef(0);
+  const loaded = !!thread.data && !!events.data;
   useEffect(() => {
+    if (!loaded) return;
     const before = count.current;
     count.current = items.length;
     if (items.length <= before) return;
@@ -117,9 +137,9 @@ export function Timeline({ taskId }: { taskId: string | null }) {
       if (!taskId) end.current?.scrollIntoView({ block: "end" });
       return;
     }
-    const box = end.current?.closest<HTMLElement>("[data-agents-detail]");
+    const box = end.current?.closest<HTMLElement>("[data-agents-scroll], [data-agents-detail]");
     if (box && box.scrollHeight - box.scrollTop - box.clientHeight < 240) end.current?.scrollIntoView({ block: "end" });
-  }, [items, taskId]);
+  }, [items, taskId, loaded]);
 
   return (
     <div data-agents-timeline>
@@ -134,7 +154,7 @@ export function Timeline({ taskId }: { taskId: string | null }) {
         )}
       </ol>
       <div ref={end} />
-      {canComment && <Composer key={taskId ?? ""} taskId={taskId} replyTo={replyTo} onReplied={() => setReplyTo(null)} />}
+      {canComment && <Composer key={taskId ?? projectId ?? ""} taskId={taskId} projectId={projectId} replyTo={replyTo} onReplied={() => setReplyTo(null)} />}
     </div>
   );
 }
@@ -224,7 +244,17 @@ export function mentionedAgents(body: string, agents: Pick<AgentInfo, "id" | "na
   return found.sort((x, y) => x.at - y.at).map((f) => f.id);
 }
 
-function Composer({ taskId, replyTo, onReplied }: { taskId: string | null; replyTo: AgentMessageInfo | null; onReplied: () => void }) {
+function Composer({
+  taskId,
+  projectId,
+  replyTo,
+  onReplied,
+}: {
+  taskId: string | null;
+  projectId: string | null;
+  replyTo: AgentMessageInfo | null;
+  onReplied: () => void;
+}) {
   const { spaceId, agents } = useAgentSpace();
   const [body, setBody] = useState("");
   const [caret, setCaret] = useState(0);
@@ -267,6 +297,7 @@ function Composer({ taskId, replyTo, onReplied }: { taskId: string | null; reply
         path: "/messages",
         body: {
           taskId,
+          projectId,
           replyToId: replyTo?.id ?? null,
           toAgentId: replyTo?.fromAgentId && agents.some((a) => a.id === replyTo.fromAgentId) ? replyTo.fromAgentId : (mentions[0] ?? null),
           kind: mentions.length ? "mention" : "message",

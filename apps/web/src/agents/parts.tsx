@@ -1,42 +1,60 @@
 import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { Check, ChevronDown, Copy } from "lucide-react";
-import { intlLocale, t, type AgentInfo, type AgentKind, type AgentTaskInfo, type AgentTaskPriority, type AgentTaskStatus } from "@nootion/shared";
+import { Bot, Check, ChevronDown, Copy } from "lucide-react";
+import { intlLocale, t, type AgentInfo, type AgentKind, type AgentTaskPriority, type AgentTaskStatus } from "@nootion/shared";
 import { Popover } from "../database/Popover";
 import { copyText } from "../lib/browser";
-import { STEPS, stepStates, type StepState } from "./data";
+import antigravityLogo from "./logos/antigravity.svg";
+import claudeCodeLogo from "./logos/claude-code.svg";
+import claudeLogo from "./logos/claude-desktop.svg";
+import codexLogo from "./logos/codex.svg";
+import cursorLogo from "./logos/cursor.svg";
 
 export const inputClass =
   "w-full rounded-md border border-neutral-300 bg-white px-3 py-2 text-sm outline-none placeholder:text-neutral-400 focus:border-neutral-500 focus:ring-2 focus:ring-neutral-200 dark:border-neutral-700 dark:bg-neutral-800 dark:focus:ring-neutral-700";
 
-const KIND_COLOR: Record<AgentKind, string> = {
-  codex: "bg-neutral-800 text-white dark:bg-neutral-200 dark:text-neutral-900",
-  "claude-code": "bg-[#c8623f] text-white",
-  antigravity: "bg-[#3f6fd1] text-white",
-  other: "bg-neutral-500 text-white",
+/** The name of what is being written, as large as it will be read. */
+export const titleClass = "w-full bg-transparent pr-8 text-2xl font-semibold outline-none placeholder:text-neutral-300 dark:placeholder:text-neutral-600";
+export const areaClass =
+  "w-full resize-none rounded-lg border border-neutral-200 bg-transparent px-3.5 py-3 text-sm leading-relaxed outline-none placeholder:text-neutral-400 focus:border-neutral-400 dark:border-neutral-700";
+
+const LOGOS: Partial<Record<AgentKind, string>> = {
+  codex: codexLogo,
+  "claude-code": claudeCodeLogo,
+  "claude-desktop": claudeLogo,
+  antigravity: antigravityLogo,
+  cursor: cursorLogo,
 };
-const KIND_LETTERS: Record<AgentKind, string> = { codex: "Cx", "claude-code": "Cl", antigravity: "Ag", other: "AI" };
 
 export const agentState = (agent: AgentInfo): string => (agent.paused ? t(`agents.pausedWhy.${agent.pausedReason ?? "manual"}`) : t(`agents.${agent.status}`));
 
-/** An agent: a square, so that it is never taken for a person. */
+/** An agent by the logo of its tool, with how it is; the larger ones stand on a tile. */
 export function AgentMark({ kind, size = 22, agent }: { kind: AgentKind; size?: number; agent?: AgentInfo }) {
-  const dot = agent && (agent.paused ? "bg-red-500" : { online: "bg-emerald-500", busy: "bg-amber-500", offline: "bg-neutral-400" }[agent.status]);
+  const dot = agent && (agent.paused ? "bg-red-500" : { online: "bg-emerald-500", busy: "bg-blue-500", offline: "bg-neutral-400" }[agent.status]);
+  const tile = size >= 32;
+  const logo = LOGOS[kind];
   return (
     <span className="relative inline-flex shrink-0" style={{ width: size, height: size }}>
       <span
         aria-hidden
-        style={{ fontSize: Math.round(size * 0.44) }}
-        className={`flex h-full w-full items-center justify-center rounded-md font-semibold ${KIND_COLOR[kind]}`}
+        className={`flex h-full w-full items-center justify-center ${tile ? "rounded-xl border border-neutral-200 bg-white p-[18%] dark:border-neutral-700 dark:bg-neutral-800" : ""}`}
       >
-        {KIND_LETTERS[kind]}
+        {logo ? (
+          <img src={logo} alt="" draggable={false} className={`h-full w-full object-contain ${kind === "cursor" ? "dark:invert" : ""}`} />
+        ) : (
+          <Bot className="h-full w-full text-neutral-600 dark:text-neutral-300" strokeWidth={1.75} />
+        )}
       </span>
-      {dot && <span className={`absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full border-2 border-white dark:border-neutral-900 ${dot}`} />}
+      {dot && (
+        <span
+          className={`absolute rounded-full ring-2 ring-white dark:ring-neutral-900 ${tile ? "-right-0.5 -bottom-0.5 size-2.5" : "-right-0.5 -bottom-0.5 size-1.5"} ${dot}`}
+        />
+      )}
     </span>
   );
 }
 
 const STATUS_COLOR: Record<AgentTaskStatus, string> = {
-  proposed: "text-violet-700 dark:text-violet-300",
+  proposed: "text-red-700 dark:text-red-300",
   todo: "text-neutral-600 dark:text-neutral-400",
   claimed: "text-blue-700 dark:text-blue-300",
   in_progress: "text-blue-700 dark:text-blue-300",
@@ -67,24 +85,6 @@ export function PriorityMark({ priority }: { priority: AgentTaskPriority }) {
           style={{ height: 2 + n * 3 }}
           className={`w-[3px] rounded-xs ${n > level ? "bg-neutral-200 dark:bg-neutral-700" : priority === "urgent" ? "bg-red-500" : priority === "high" ? "bg-orange-500" : "bg-neutral-500"}`}
         />
-      ))}
-    </span>
-  );
-}
-
-const STEP_BAR: Record<StepState, string> = {
-  past: "bg-emerald-500",
-  current: "bg-blue-500",
-  problem: "bg-red-500",
-  next: "bg-neutral-200 dark:bg-neutral-700",
-};
-
-/** The way of a task in little, for the list. */
-export function MiniTrack({ task }: { task: AgentTaskInfo }) {
-  return (
-    <span className="flex w-16 shrink-0 gap-0.5" aria-hidden>
-      {stepStates(task).map((state, i) => (
-        <span key={STEPS[i]} className={`h-1 flex-1 rounded-full ${STEP_BAR[state]}`} />
       ))}
     </span>
   );
@@ -138,6 +138,7 @@ export function Picker({
   label,
   disabled,
   bare,
+  pill,
   arrow = !bare,
   className = "",
 }: {
@@ -151,6 +152,8 @@ export function Picker({
   disabled?: boolean;
   /** Without its frame, for a row of properties. */
   bare?: boolean;
+  /** A small rounded button that names what it sets, for a row of them. */
+  pill?: boolean;
   /** Its arrow stays shown, not only under the pointer. */
   arrow?: boolean;
   className?: string;
@@ -180,12 +183,15 @@ export function Picker({
           setOpen(true);
         }}
         className={`group flex min-w-0 items-center gap-2 rounded-md text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-neutral-400/60 disabled:cursor-default ${
-          bare
-            ? "-mx-2 px-2 py-1 enabled:hover:bg-neutral-100 dark:enabled:hover:bg-neutral-800"
-            : "border border-neutral-300 bg-white px-3 py-2 enabled:hover:border-neutral-400 dark:border-neutral-700 dark:bg-neutral-800 dark:enabled:hover:border-neutral-600"
+          pill
+            ? "h-9 border border-neutral-200 bg-white px-3 enabled:hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-900 dark:enabled:hover:bg-neutral-800"
+            : bare
+              ? "-mx-2 px-2 py-1 enabled:hover:bg-neutral-100 dark:enabled:hover:bg-neutral-800"
+              : "border border-neutral-300 bg-white px-3 py-2 enabled:hover:border-neutral-400 dark:border-neutral-700 dark:bg-neutral-800 dark:enabled:hover:border-neutral-600"
         } ${className}`}
       >
-        <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1">
+        {pill && <span className="shrink-0 text-neutral-500">{label}</span>}
+        <span className={`flex min-w-0 flex-1 items-center gap-x-3 gap-y-1 ${pill ? "" : "flex-wrap"}`}>
           {shown.length ? (
             shown.map((o) => (
               <span key={o.value} className="flex max-w-full min-w-0 items-center gap-2">
@@ -338,12 +344,12 @@ export function Switch({ checked, onChange, label, disabled }: { checked: boolea
       aria-checked={checked}
       disabled={disabled}
       onClick={() => onChange(!checked)}
-      className="flex w-full items-center justify-between gap-3 rounded-md py-1 text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-neutral-400/60"
+      className={`flex items-center gap-3 rounded-md py-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-neutral-400/60 text-sm`}
     >
-      {label}
       <span className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${checked ? "bg-blue-600" : "bg-neutral-300 dark:bg-neutral-600"}`}>
         <span className={`absolute top-0.5 left-0.5 size-4 rounded-full bg-white shadow transition-transform ${checked ? "translate-x-4" : ""}`} />
       </span>
+      {label}
     </button>
   );
 }
@@ -357,17 +363,56 @@ export function CopyLine({ text, label }: { text: string; label: string }) {
     return () => window.clearTimeout(timer);
   }, [copied]);
   return (
-    <div className="flex items-center gap-2 rounded-md bg-neutral-100 py-1.5 pr-1.5 pl-3 dark:bg-neutral-800" data-copy-line={label}>
-      <code className="min-w-0 flex-1 py-1 text-[13px] break-all">{text}</code>
+    <div className="flex items-center gap-3 rounded-lg bg-neutral-900 py-2 pr-2 pl-4 text-neutral-100 dark:bg-black" data-copy-line={label}>
+      <code className="min-w-0 flex-1 py-1 text-[13px] leading-relaxed break-all">{text}</code>
       <button
         type="button"
         onClick={() => void copyText(text).then(setCopied)}
-        className="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-white px-2.5 py-1.5 text-sm font-medium shadow-xs outline-none hover:bg-neutral-50 focus-visible:ring-2 focus-visible:ring-neutral-400/60 dark:bg-neutral-700 dark:hover:bg-neutral-600"
+        className="inline-flex shrink-0 items-center gap-1.5 self-start rounded-md bg-white px-3 py-1.5 text-sm font-medium text-neutral-900 outline-none hover:bg-neutral-200 focus-visible:ring-2 focus-visible:ring-blue-400"
         aria-label={`${t("common.copy")}: ${label}`}
       >
         {copied ? <Check size={14} /> : <Copy size={14} />}
         {copied ? t("common.copied") : t("common.copy")}
       </button>
+    </div>
+  );
+}
+
+/** One of a few, all in sight. */
+export function Segments<T extends string>({
+  options,
+  value,
+  onChange,
+  label,
+  disabled,
+  className = "",
+}: {
+  options: { value: T; label: string; data?: string }[];
+  value: T | undefined;
+  onChange: (value: T) => void;
+  label: string;
+  disabled?: boolean;
+  className?: string;
+}) {
+  return (
+    <div className={`inline-flex rounded-lg bg-neutral-100 p-0.5 text-sm dark:bg-neutral-800 ${className}`} role="group" aria-label={label}>
+      {options.map((o) => (
+        <button
+          key={o.value}
+          type="button"
+          disabled={disabled}
+          aria-pressed={o.value === value}
+          onClick={() => onChange(o.value)}
+          data-list-item={o.data}
+          className={`flex-1 rounded-md px-3 py-1 whitespace-nowrap outline-none focus-visible:ring-2 focus-visible:ring-neutral-400/60 ${
+            o.value === value
+              ? "bg-white font-medium shadow-xs dark:bg-neutral-600"
+              : "text-neutral-500 enabled:hover:text-neutral-800 dark:enabled:hover:text-neutral-200"
+          }`}
+        >
+          {o.label}
+        </button>
+      ))}
     </div>
   );
 }

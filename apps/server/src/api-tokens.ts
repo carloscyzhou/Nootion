@@ -1,20 +1,19 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
-import { and, desc, eq, inArray, isNull } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull } from "drizzle-orm";
 import {
   AGENT_TOKEN_PREFIX,
   API_TOKEN_PREFIX,
   atLeast,
   type AgentAction,
   type AgentActivity,
-  type AgentRole,
   type ApiToken,
   type CreateApiTokenInput,
   type UpdateApiTokenInput,
 } from "@nootion/shared";
 import type { Db } from "./db/index.js";
-import { agentActivity, agents, apiTokens, effectiveWorkspaceMembers, pages, users } from "./db/schema.js";
-import { getPageRole } from "./permissions.js";
+import { agentActivity, agentIdentities, agents, apiTokens, pages, users } from "./db/schema.js";
+import { canEditSpace, getPageRole, memberWorkspaceIds } from "./permissions.js";
 import { hashToken, newToken } from "./auth/tokens.js";
 
 /** What a request made with a personal token or an agent token may reach. */
@@ -24,9 +23,8 @@ export interface TokenScope {
   name: string;
   workspaceIds: string[];
   readOnly: boolean;
-  /** Set when authenticated with a dedicated single-space agent token (`nta_…`). */
+  /** Set when authenticated with an agent's token (`nta_…`): its identity. Who it is in a space, `agentCallerIn` says. */
   agentId?: string;
-  agentRole?: AgentRole;
 }
 
 // The scope of the token the current request was made with; nothing for the app's own requests.
@@ -37,6 +35,9 @@ export function withTokenScope<T>(scope: TokenScope | null, fn: () => T): T {
   return scope ? storage.run(scope, fn) : fn();
 }
 
+/** Runs `fn` with the permission checks of the person, not of the token the request is made with. */
+export const outsideTokenScope = <T>(fn: () => T): T => storage.exit(fn);
+
 export const currentTokenScope = (): TokenScope | undefined => storage.getStore();
 
 /** Whether the current request may reach this space: always, unless made with a token limited to other spaces. */
@@ -45,11 +46,22 @@ export function scopeAllows(workspaceId: string): boolean {
   return !scope || scope.workspaceIds.includes(workspaceId);
 }
 
-const toApiToken = (r: typeof apiTokens.$inferSelect): ApiToken => ({
+/** The spaces a token reaches: those listed or, when it follows its user into new ones, all of theirs but the ones left out. */
+export const tokenSpaces = (db: Db, r: Pick<typeof apiTokens.$inferSelect, "userId" | "workspaceIds" | "exceptWorkspaceIds">): string[] =>
+  r.exceptWorkspaceIds ? memberWorkspaceIds(db, r.userId).filter((id) => !r.exceptWorkspaceIds!.includes(id)) : r.workspaceIds;
+
+/** What is kept of the spaces chosen for a token. */
+export const chosenSpaces = (db: Db, userId: string, input: { workspaceIds: string[]; newSpaces: boolean }) => ({
+  workspaceIds: [...new Set(input.workspaceIds)],
+  exceptWorkspaceIds: input.newSpaces ? memberWorkspaceIds(db, userId).filter((id) => !input.workspaceIds.includes(id)) : null,
+});
+
+const toApiToken = (db: Db, r: typeof apiTokens.$inferSelect): ApiToken => ({
   id: r.id,
   name: r.name,
   prefix: r.prefix,
-  workspaceIds: r.workspaceIds,
+  workspaceIds: tokenSpaces(db, r),
+  newSpaces: r.exceptWorkspaceIds !== null,
   readOnly: r.readOnly,
   app: r.clientId !== null,
   expiresAt: r.expiresAt?.toISOString() ?? null,
@@ -58,7 +70,7 @@ const toApiToken = (r: typeof apiTokens.$inferSelect): ApiToken => ({
 });
 
 export function listApiTokens(db: Db, userId: string): ApiToken[] {
-  return db.select().from(apiTokens).where(eq(apiTokens.userId, userId)).orderBy(desc(apiTokens.createdAt)).all().map(toApiToken);
+  return db.select().from(apiTokens).where(eq(apiTokens.userId, userId)).orderBy(desc(apiTokens.createdAt)).all().map((row) => toApiToken(db, row));
 }
 
 /** Makes a token; the value returned is the only time it is seen. */
@@ -72,13 +84,13 @@ export function createApiToken(db: Db, userId: string, input: CreateApiTokenInpu
       name: input.name,
       tokenHash: hashToken(token),
       prefix: token.slice(0, API_TOKEN_PREFIX.length + 6),
-      workspaceIds: [...new Set(input.workspaceIds)],
+      ...chosenSpaces(db, userId, input),
       readOnly: input.readOnly,
       expiresAt: input.expiresInDays ? new Date(Date.now() + input.expiresInDays * 86_400_000) : null,
     })
     .returning()
     .get();
-  return { token, apiToken: toApiToken(row) };
+  return { token, apiToken: toApiToken(db, row) };
 }
 
 /** Changes a token's name, spaces, access or expiry; null when it isn't the user's. */
@@ -87,14 +99,14 @@ export function updateApiToken(db: Db, userId: string, id: string, input: Update
     .update(apiTokens)
     .set({
       name: input.name,
-      workspaceIds: [...new Set(input.workspaceIds)],
+      ...chosenSpaces(db, userId, input),
       readOnly: input.readOnly,
       ...(input.expiresInDays !== undefined ? { expiresAt: input.expiresInDays ? new Date(Date.now() + input.expiresInDays * 86_400_000) : null } : {}),
     })
     .where(and(eq(apiTokens.id, id), eq(apiTokens.userId, userId)))
     .returning()
     .get();
-  return row ? toApiToken(row) : null;
+  return row ? toApiToken(db, row) : null;
 }
 
 export function deleteApiToken(db: Db, userId: string, id: string): boolean {
@@ -110,26 +122,23 @@ export function deleteApiToken(db: Db, userId: string, id: string): boolean {
 export function findTokenUser(db: Db, token: string, now = new Date()) {
   if (token.startsWith(AGENT_TOKEN_PREFIX)) {
     const row = db
-      .select({ a: agents, user: users })
-      .from(agents)
-      .innerJoin(users, eq(users.id, agents.ownerUserId))
-      .where(and(eq(agents.tokenHash, hashToken(token)), isNull(agents.revokedAt)))
+      .select({ a: agentIdentities, user: users })
+      .from(agentIdentities)
+      .innerJoin(users, eq(users.id, agentIdentities.ownerUserId))
+      .where(and(eq(agentIdentities.tokenHash, hashToken(token)), isNull(agentIdentities.revokedAt)))
       .get();
     if (!row || row.user.disabled) return null;
-    const member = db
-      .select({ role: effectiveWorkspaceMembers.role })
-      .from(effectiveWorkspaceMembers)
-      .where(and(eq(effectiveWorkspaceMembers.workspaceId, row.a.spaceId), eq(effectiveWorkspaceMembers.userId, row.user.id)))
-      .get();
-    if (!member) return null;
-    const scope: TokenScope = {
-      tokenId: `agent:${row.a.id}`,
-      name: row.a.name,
-      workspaceIds: [row.a.spaceId],
-      readOnly: false,
-      agentId: row.a.id,
-      agentRole: row.a.role,
-    };
+    // Checked at every call: the spaces it was let in, where its owner can still edit. It never reaches more than they do.
+    const workspaceIds = db
+      .select({ spaceId: agents.spaceId })
+      .from(agents)
+      .where(and(eq(agents.identityId, row.a.id), isNull(agents.revokedAt)))
+      .orderBy(asc(agents.createdAt))
+      .all()
+      .map((m) => m.spaceId)
+      .filter((id) => canEditSpace(db, row.user.id, id));
+    if (!workspaceIds.length) return null;
+    const scope: TokenScope = { tokenId: `agent:${row.a.id}`, name: row.a.name, workspaceIds, readOnly: false, agentId: row.a.id };
     return { user: row.user, scope };
   }
   if (!token.startsWith(API_TOKEN_PREFIX)) return null;
@@ -144,7 +153,7 @@ export function findTokenUser(db: Db, token: string, now = new Date()) {
   if (!row.t.lastUsedAt || now.getTime() - row.t.lastUsedAt.getTime() > 60_000) {
     db.update(apiTokens).set({ lastUsedAt: now }).where(eq(apiTokens.id, row.t.id)).run();
   }
-  const scope: TokenScope = { tokenId: row.t.id, name: row.t.name, workspaceIds: row.t.workspaceIds, readOnly: row.t.readOnly };
+  const scope: TokenScope = { tokenId: row.t.id, name: row.t.name, workspaceIds: tokenSpaces(db, row.t), readOnly: row.t.readOnly };
   return { user: row.user, scope };
 }
 
@@ -190,7 +199,7 @@ const ALLOWED: [methods: string, path: RegExp][] = [
   ["GET POST PUT PATCH DELETE", /^\/api\/databases\/[^/]+(\/.*)?$/],
   // Multi-agent collaboration endpoints (token management & space safety settings mutations stay human-only).
   ["GET POST", /^\/api\/agents\/(register|heartbeat|whoami|stream|ws)$/],
-  ["GET", /^\/api\/spaces\/[^/]+\/agents(\/(settings|events|tasks(\/[^/]+(\/context)?)?|messages(\/(inbox|thread))?))?$/],
+  ["GET", /^\/api\/spaces\/[^/]+\/agents(\/(settings|events|projects|tasks(\/[^/]+(\/context)?)?|messages(\/(inbox|thread))?))?$/],
   ["POST", /^\/api\/spaces\/[^/]+\/agents\/(tasks(\/propose|\/[^/]+\/(claim|progress|submit|review|block|unblock|handoff|accept-handoff))?|messages)$/],
   ["PATCH", /^\/api\/spaces\/[^/]+\/agents\/tasks\/[^/]+$/],
 ];

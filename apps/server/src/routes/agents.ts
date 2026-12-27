@@ -1,10 +1,13 @@
 import type { FastifyInstance, FastifyPluginAsync, FastifyRequest } from "fastify";
-import { and, eq, isNull } from "drizzle-orm";
 import {
   AGENT_TASK_STATUSES,
   agentHeartbeatInput,
   agentPairInput,
+  agentProjectInput,
+  agentProjectUpdate,
+  agentPairingInput,
   agentRegisterInput,
+  agentSpacesInput,
   atLeast,
   createAgentTokenInput,
   messageSendInput,
@@ -24,12 +27,11 @@ import {
   WORKSPACE_ROLE_TO_PAGE_ROLE,
   type AgentTaskStatus,
 } from "@nootion/shared";
-import { resolveSpaceCaller, type AgentCaller } from "../agents.js";
+import { agentCallerIn, agentScopeOf, resolveSpaceCaller, type AgentCaller } from "../agents.js";
 import { connectScript, PAIRING_CODE, runnerSource } from "../agent-pairing.js";
 import { findTokenUser } from "../api-tokens.js";
-import { agents } from "../db/schema.js";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
-import { getWorkspaceRole } from "../permissions.js";
+import { canEditSpace, getWorkspaceRole } from "../permissions.js";
 
 const PING = "event: ping\ndata: {}\n\n";
 
@@ -47,29 +49,37 @@ function requireHumanSessionEditor(app: FastifyInstance, req: FastifyRequest, sp
   return user;
 }
 
-/** Resolves an agent caller from a dedicated `nta_…` token on non-space-prefixed endpoints (`/api/agents/*`). */
+/** Every space asked for is one the person can edit. */
+function requireEditableSpaces(app: FastifyInstance, userId: string, spaceIds: string[]) {
+  for (const id of spaceIds) if (!canEditSpace(app.db, userId, id)) throw new HttpError(403, "forbidden", "Editor or owner role in each of these spaces is required.");
+  return [...new Set(spaceIds)];
+}
+
+/** Who calls an endpoint that names no space (`/api/agents/*`): an agent in one of its spaces, the one asked for or the first where it isn't paused. */
 function resolveDirectAgentCaller(app: FastifyInstance, req: FastifyRequest, querySpaceId?: string): { caller: AgentCaller; spaceId: string } {
   const user = requireUser(req);
-  if (req.tokenScope?.agentId) {
-    const row = app.db.select().from(agents).where(and(eq(agents.id, req.tokenScope.agentId), isNull(agents.revokedAt))).get();
-    if (!row) throw new HttpError(401, "bad_token", "Agent token is revoked.");
-    return {
-      spaceId: row.spaceId,
-      caller: {
-        type: "agent",
-        agentId: row.id,
-        userId: user.id,
-        spaceId: row.spaceId,
-        role: row.role,
-        name: row.name,
-      },
-    };
+  const agent = req.tokenScope?.agentId ? { agentId: req.tokenScope.agentId, workspaceIds: req.tokenScope.workspaceIds } : agentScopeOf(app, req);
+  if (agent) {
+    const spaces = app.agentCollab.spacesOf(agent.agentId);
+    const spaceId = querySpaceId ?? (spaces.find((s) => !s.agent.paused) ?? spaces[0])?.spaceId;
+    if (!spaceId) throw new HttpError(401, "bad_token", "This agent is in no space any more.");
+    return { spaceId, caller: agentCallerIn(app, agent, user.id, spaceId) };
   }
   const spaceId = querySpaceId ?? req.tokenScope?.workspaceIds[0];
   if (!spaceId) {
-    throw new HttpError(400, "space_required", "Specify `spaceId` when calling without a single-space agent token.");
+    throw new HttpError(400, "space_required", "Specify `spaceId` when calling without an agent token.");
   }
   return { spaceId, caller: resolveSpaceCaller(app, req, spaceId) };
+}
+
+/** What a stream listens to: the space asked for, or all those of the agent. */
+function streamTargets(app: FastifyInstance, req: FastifyRequest, querySpaceId?: string): { spaceId: string; agentId: string | null }[] {
+  if (req.tokenScope?.agentId && !querySpaceId) {
+    const targets = app.agentCollab.spacesOf(req.tokenScope.agentId).map((s) => ({ spaceId: s.spaceId, agentId: s.agent.id }));
+    if (targets.length) return targets;
+  }
+  const { caller, spaceId } = resolveDirectAgentCaller(app, req, querySpaceId);
+  return [{ spaceId, agentId: caller.type === "agent" ? caller.agentId : null }];
 }
 
 export const agentRoutes: FastifyPluginAsync = async (app) => {
@@ -77,7 +87,16 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
 
   app.post<{ Params: { spaceId: string } }>("/spaces/:spaceId/agents/pairings", async (req) => {
     const user = requireHumanSessionEditor(app, req, req.params.spaceId);
-    return { pairing: app.agentPairing.create(req.params.spaceId, user.id) };
+    const input = parseBody(agentPairingInput, req.body ?? {});
+    const spaceIds = requireEditableSpaces(app, user.id, input.spaceIds ?? [req.params.spaceId]);
+    return { pairing: app.agentPairing.create(req.params.spaceId, user.id, Date.now(), { spaceIds, newSpaces: input.newSpaces }) };
+  });
+
+  app.put<{ Params: { spaceId: string; pairingId: string } }>("/spaces/:spaceId/agents/pairings/:pairingId", async (req) => {
+    const user = requireHumanSessionEditor(app, req, req.params.spaceId);
+    const input = parseBody(agentSpacesInput, req.body);
+    const spaceIds = requireEditableSpaces(app, user.id, input.spaceIds);
+    return { pairing: app.agentPairing.choose(req.params.spaceId, user.id, req.params.pairingId, { spaceIds, newSpaces: input.newSpaces }) };
   });
 
   app.get<{ Params: { spaceId: string; pairingId: string } }>("/spaces/:spaceId/agents/pairings/:pairingId", async (req) => {
@@ -129,7 +148,7 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
 
   // SSE Push Stream with cursor catch-up (§7.1).
   app.get<{ Querystring: { cursor?: string; spaceId?: string } }>("/agents/stream", (req, reply) => {
-    const { caller, spaceId } = resolveDirectAgentCaller(app, req, req.query.spaceId);
+    const targets = streamTargets(app, req, req.query.spaceId);
     const lastEventHeader = typeof req.headers["last-event-id"] === "string" ? req.headers["last-event-id"] : undefined;
     const cursor = req.query.cursor ?? lastEventHeader ?? null;
     reply.hijack();
@@ -142,8 +161,7 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
     });
     res.write(`retry: 3000\n${PING}`);
     const disconnect = app.agentCollab.connectSse({
-      spaceId,
-      agentId: caller.type === "agent" ? caller.agentId : null,
+      targets,
       cursor,
       res,
     });
@@ -159,8 +177,7 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
     "/agents/ws",
     { websocket: true },
     (socket, req) => {
-      let spaceId: string;
-      let agentId: string | null = null;
+      let targets: { spaceId: string; agentId: string | null }[];
       try {
         if (!req.user && req.query.token) {
           const found = findTokenUser(app.db, req.query.token);
@@ -171,17 +188,13 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
           req.user = found.user;
           req.tokenScope = found.scope;
         }
-        const resolved = resolveDirectAgentCaller(app, req, req.query.spaceId);
-        spaceId = resolved.spaceId;
-        agentId = resolved.caller.type === "agent" ? resolved.caller.agentId : null;
+        targets = streamTargets(app, req, req.query.spaceId);
       } catch {
         socket.close(4401, "Unauthorized");
         return;
       }
 
-      const disconnect = app.agentCollab.subscribeStream({
-        spaceId,
-        agentId,
+      const disconnect = app.agentCollab.subscribeAll(targets, {
         cursor: req.query.cursor ?? null,
         send: (ev) => {
           if (socket.readyState === 1) socket.send(JSON.stringify(ev));
@@ -206,7 +219,7 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
       const caller = resolveSpaceCaller(app, req, req.params.spaceId);
       const includeRevoked = req.query.includeRevoked === "1" && caller.type === "human";
       return {
-        agents: app.agentCollab.listAgents(req.params.spaceId, { includeRevoked }),
+        agents: app.agentCollab.listAgents(req.params.spaceId, { includeRevoked, viewerUserId: req.user?.id }),
         settings: app.agentCollab.getSettings(req.params.spaceId),
       };
     },
@@ -222,6 +235,14 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
     const user = requireHumanSessionEditor(app, req, req.params.spaceId);
     const input = parseBody(updateAgentByHumanInput, req.body);
     return { agent: app.agentCollab.updateAgentByHuman(req.params.spaceId, user.id, req.params.agentId, input) };
+  });
+
+  // The spaces an agent works in, by its owner.
+  app.put<{ Params: { spaceId: string; agentId: string } }>("/spaces/:spaceId/agents/:agentId/spaces", async (req) => {
+    const user = requireHumanSessionEditor(app, req, req.params.spaceId);
+    const input = parseBody(agentSpacesInput, req.body);
+    const spaceIds = requireEditableSpaces(app, user.id, input.spaceIds);
+    return { agents: app.agentCollab.setAgentSpaces(req.params.spaceId, user.id, req.params.agentId, spaceIds, input.newSpaces) };
   });
 
   app.delete<{ Params: { spaceId: string; agentId: string } }>("/spaces/:spaceId/agents/:agentId/token", async (req) => {
@@ -240,11 +261,35 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
     return { settings: app.agentCollab.updateSettings(req.params.spaceId, user.id, input) };
   });
 
+  // --- Projects ---
+
+  app.get<{ Params: { spaceId: string } }>("/spaces/:spaceId/agents/projects", async (req) => {
+    resolveSpaceCaller(app, req, req.params.spaceId);
+    return { projects: app.agentCollab.listProjects(req.params.spaceId) };
+  });
+
+  // Its rules and its repository say how agents work: people's to set, as the space's settings.
+  app.post<{ Params: { spaceId: string } }>("/spaces/:spaceId/agents/projects", async (req) => {
+    const user = requireHumanSessionEditor(app, req, req.params.spaceId);
+    return { project: app.agentCollab.createProject(req.params.spaceId, user.id, parseBody(agentProjectInput, req.body)) };
+  });
+
+  app.patch<{ Params: { spaceId: string; projectId: string } }>("/spaces/:spaceId/agents/projects/:projectId", async (req) => {
+    const user = requireHumanSessionEditor(app, req, req.params.spaceId);
+    return { project: app.agentCollab.updateProject(req.params.spaceId, user.id, req.params.projectId, parseBody(agentProjectUpdate, req.body)) };
+  });
+
+  app.delete<{ Params: { spaceId: string; projectId: string } }>("/spaces/:spaceId/agents/projects/:projectId", async (req) => {
+    const user = requireHumanSessionEditor(app, req, req.params.spaceId);
+    app.agentCollab.deleteProject(req.params.spaceId, user.id, req.params.projectId);
+    return { ok: true };
+  });
+
   // --- Tasks ---
 
   app.get<{
     Params: { spaceId: string };
-    Querystring: { status?: string; assignee?: string; capability?: string };
+    Querystring: { status?: string; assignee?: string; capability?: string; project?: string };
   }>("/spaces/:spaceId/agents/tasks", async (req) => {
     resolveSpaceCaller(app, req, req.params.spaceId);
     const statuses = req.query.status
@@ -258,6 +303,7 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
         status: statuses?.length ? statuses : undefined,
         assigneeAgentId: req.query.assignee || undefined,
         capability: req.query.capability || undefined,
+        projectId: req.query.project || undefined,
       }),
     };
   });
@@ -339,13 +385,14 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
   app.get<{ Params: { spaceId: string; taskId: string }; Querystring: { recentMessages?: string } }>(
     "/spaces/:spaceId/agents/tasks/:taskId/context",
     async (req) => {
-      resolveSpaceCaller(app, req, req.params.spaceId);
+      const caller = resolveSpaceCaller(app, req, req.params.spaceId);
       const recent = req.query.recentMessages ? Number(req.query.recentMessages) : 10;
       return {
         contextPack: app.agentCollab.buildContextPack(
           req.params.spaceId,
           req.params.taskId,
           Number.isFinite(recent) ? recent : 10,
+          caller.type === "agent" ? caller.agentId : undefined,
         ),
       };
     },
@@ -372,7 +419,7 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
     },
   );
 
-  app.get<{ Params: { spaceId: string }; Querystring: { taskId?: string; threadId?: string; limit?: string } }>(
+  app.get<{ Params: { spaceId: string }; Querystring: { taskId?: string; threadId?: string; project?: string; limit?: string } }>(
     "/spaces/:spaceId/agents/messages/thread",
     async (req) => {
       resolveSpaceCaller(app, req, req.params.spaceId);
@@ -380,12 +427,13 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
       return app.agentCollab.getThread(req.params.spaceId, {
         taskId: req.query.taskId || undefined,
         threadId: req.query.threadId || undefined,
+        projectId: req.query.project || undefined,
         recentLimit: Number.isFinite(limit) ? limit : 30,
       });
     },
   );
 
-  app.get<{ Params: { spaceId: string }; Querystring: { taskId?: string; agentId?: string; limit?: string } }>(
+  app.get<{ Params: { spaceId: string }; Querystring: { taskId?: string; agentId?: string; project?: string; limit?: string } }>(
     "/spaces/:spaceId/agents/events",
     async (req) => {
       resolveSpaceCaller(app, req, req.params.spaceId);
@@ -394,6 +442,7 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
         events: app.agentCollab.listEvents(req.params.spaceId, {
           taskId: req.query.taskId || undefined,
           agentId: req.query.agentId || undefined,
+          projectId: req.query.project || undefined,
           limit: Number.isFinite(limit) ? limit : 100,
         }),
       };

@@ -1,5 +1,8 @@
 import { execFileSync, spawn } from "node:child_process";
-import { AGENT_SECURITY_BOUNDARY, type AgentContextPack, type AgentKind } from "@nootion/shared";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { AGENT_CLI_KINDS, AGENT_SECURITY_BOUNDARY, type AgentCliKind, type AgentContextPack, type AgentKind } from "@nootion/shared";
 import { DEFAULT_ALLOWED_COMMANDS } from "./security.js";
 
 export interface CliInvocationSpec {
@@ -32,24 +35,40 @@ export interface CliExecutionResult {
 
 export type AgentExecutor = (input: CliExecutionInput) => Promise<CliExecutionResult>;
 
-const CLI_BINARIES: Record<Exclude<AgentKind, "other">, string> = {
+const CLI_BINARIES: Record<AgentCliKind, string> = {
   codex: "codex",
   "claude-code": "claude",
   antigravity: "agy",
 };
 
-/** Detects which coding agent CLIs (`codex`, `claude`, `agy`) are installed on this runner machine (§2). */
-export function detectAvailableClis(): { kind: Exclude<AgentKind, "other">; binary: string }[] {
-  const available: { kind: Exclude<AgentKind, "other">; binary: string }[] = [];
-  for (const [kind, bin] of Object.entries(CLI_BINARIES) as [Exclude<AgentKind, "other">, string][]) {
-    try {
-      execFileSync(process.platform === "win32" ? "where" : "which", [bin], { stdio: "ignore" });
-      available.push({ kind, binary: bin });
-    } catch {
-      // Binary not installed on this machine.
-    }
+/** Where command lines are when they aren't in the PATH: installed by their own installer, or inside their app. */
+const elsewhere = (binary: string, home: string): string[] =>
+  process.platform === "win32"
+    ? [path.join(home, ".local", "bin", `${binary}.exe`), path.join(home, "AppData", "Roaming", "npm", `${binary}.cmd`)]
+    : [
+        ...[path.join(home, ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin", path.join(home, ".claude", "local"), path.join(home, ".npm-global", "bin")].map((dir) =>
+          path.join(dir, binary),
+        ),
+        ...(binary === "codex" ? ["/Applications/Codex.app/Contents/Resources/codex", path.join(home, "Applications/Codex.app/Contents/Resources/codex")] : []),
+      ];
+
+/** The command of a CLI, or null when it isn't on this computer. */
+export function findCli(kind: AgentCliKind, home = os.homedir()): string | null {
+  const binary = CLI_BINARIES[kind];
+  try {
+    execFileSync(process.platform === "win32" ? "where" : "which", [binary], { stdio: "ignore" });
+    return binary;
+  } catch {
+    return elsewhere(binary, home).find((file) => fs.existsSync(file)) ?? null;
   }
-  return available;
+}
+
+/** Detects which coding agent CLIs (`codex`, `claude`, `agy`) are installed on this runner machine (§2). */
+export function detectAvailableClis(home = os.homedir()): { kind: AgentCliKind; binary: string }[] {
+  return AGENT_CLI_KINDS.flatMap((kind) => {
+    const binary = findCli(kind, home);
+    return binary ? [{ kind, binary }] : [];
+  });
 }
 
 /** Builds the headless prompt sent to `codex exec`, `claude -p`, or `agy -p` with full security boundary & context pack. */
@@ -210,7 +229,7 @@ export const defaultCliExecutor: AgentExecutor = async (input) => {
   const stderrChunks: Buffer[] = [];
 
   const exitCode = await new Promise<number>((resolve, reject) => {
-    const child = spawn(spec.binary, spec.args, {
+    const child = spawn(findCli(input.kind as AgentCliKind) ?? spec.binary, spec.args, {
       cwd: input.worktreePath,
       env: { ...process.env, ...spec.env },
       stdio: ["ignore", "pipe", "pipe"],

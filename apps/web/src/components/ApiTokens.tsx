@@ -87,6 +87,7 @@ export function ApiTokens() {
                   </div>
                   <div className="text-xs text-neutral-500">
                     {tk.readOnly ? t("tokens.readOnly") : t("tokens.readWrite")} · {tk.workspaceIds.map((id) => names.get(id) ?? "?").join(", ")}
+                    {tk.newSpaces && ` · ${t("tokens.newSpaces")}`}
                   </div>
                   <div className={`text-xs ${expired ? "text-red-600 dark:text-red-400" : "text-neutral-500"}`}>
                     {tk.lastUsedAt ? t("tokens.lastUsed", { date: day(tk.lastUsedAt) }) : t("tokens.neverUsed")}
@@ -115,6 +116,7 @@ function TokenForm({ token, onCancel, onCreated }: { token?: ApiToken; onCancel:
   const [name, setName] = useState(token?.name ?? "");
   const [spaces, setSpaces] = useState<string[]>(token?.workspaceIds ?? []);
   const [readOnly, setReadOnly] = useState(token?.readOnly ?? true);
+  const [newSpaces, setNewSpaces] = useState(token?.newSpaces ?? false);
   const [expires, setExpires] = useState<string>(token ? "keep" : "90");
   const [error, setError] = useState<unknown>(null);
 
@@ -125,10 +127,10 @@ function TokenForm({ token, onCancel, onCreated }: { token?: ApiToken; onCancel:
     try {
       const expiresInDays = expires === "keep" ? undefined : expires === "never" ? null : Number(expires);
       if (token) {
-        await api(`/tokens/${token.id}`, { method: "PATCH", body: { name, workspaceIds: spaces, readOnly, expiresInDays } });
+        await api(`/tokens/${token.id}`, { method: "PATCH", body: { name, workspaceIds: spaces, newSpaces, readOnly, expiresInDays } });
         return onCreated("");
       }
-      const res = await api<{ token: string }>("/tokens", { method: "POST", body: { name, workspaceIds: spaces, readOnly, expiresInDays } });
+      const res = await api<{ token: string }>("/tokens", { method: "POST", body: { name, workspaceIds: spaces, newSpaces, readOnly, expiresInDays } });
       onCreated(res.token);
     } catch (err) {
       setError(err);
@@ -148,6 +150,16 @@ function TokenForm({ token, onCancel, onCreated }: { token?: ApiToken; onCancel:
       <div>
         <span className="mb-1 block text-sm font-medium">{t("tokens.spaces")}</span>
         <SpacePicker spaces={(workspaces.data ?? []).map((w) => ({ id: w.id, name: workspaceName(w) }))} value={spaces} onChange={setSpaces} />
+        <label className="mt-2 flex items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            className="h-4 w-4 accent-blue-600"
+            checked={newSpaces}
+            onChange={(e) => setNewSpaces(e.target.checked)}
+            data-token-new-spaces
+          />
+          {t("tokens.newSpaces")}
+        </label>
       </div>
       <fieldset>
         <legend className="mb-1 text-sm font-medium">{t("tokens.access")}</legend>

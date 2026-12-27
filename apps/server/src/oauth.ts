@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { and, eq, isNotNull, lt, notExists, or } from "drizzle-orm";
 import { API_TOKEN_PREFIX, type OauthAuthorizeInput } from "@nootion/shared";
+import { chosenSpaces } from "./api-tokens.js";
 import type { Db } from "./db/index.js";
 import { apiTokens, oauthClients, oauthCodes, users } from "./db/schema.js";
 import { hashToken, newToken } from "./auth/tokens.js";
@@ -64,7 +65,7 @@ export function createCode(db: Db, userId: string, input: OauthAuthorizeInput): 
       userId,
       redirectUri: input.redirectUri,
       codeChallenge: input.codeChallenge,
-      workspaceIds: [...new Set(input.workspaceIds)],
+      ...chosenSpaces(db, userId, input),
       readOnly: input.readOnly,
       expiresAt: new Date(Date.now() + CODE_MS),
     })
@@ -120,7 +121,7 @@ export function exchangeCode(db: Db, input: { code: string; clientId: string; re
   if (!client) throw new OauthError("invalid_client", "Unknown client.", 401);
   const t = issue(row.readOnly);
   db.insert(apiTokens)
-    .values({ id: randomUUID(), userId: row.userId, name: client.name, workspaceIds: row.workspaceIds, readOnly: row.readOnly, clientId: client.id, ...t.set })
+    .values({ id: randomUUID(), userId: row.userId, name: client.name, workspaceIds: row.workspaceIds, exceptWorkspaceIds: row.exceptWorkspaceIds, readOnly: row.readOnly, clientId: client.id, ...t.set })
     .run();
   return t.response();
 }
