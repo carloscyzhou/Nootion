@@ -61,6 +61,7 @@ export function buildAgentPrompt(input: CliExecutionInput): string {
     input.mode === "review"
       ? `You are acting as an INDEPENDENT REVIEWER for Task "${task.title}" (${task.id}). Inspect the implementation and acceptance criteria, then output a JSON block {"verdict":"approve"|"request_changes","comment":"..."} at the end.`
       : `You are executing Task "${task.title}" (${task.id}) inside isolated git worktree "${input.worktreePath}" on branch "${input.branch}". Never push directly to main/master/develop.`,
+    ...(input.contextPack.rules ? ["", "## Rules of the Space (set by its people, apply to every task)", input.contextPack.rules] : []),
     "",
     "## Task Card",
     `- Title: ${task.title}`,

@@ -111,11 +111,11 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [searching, setSearching] = useState(false);
   const [capturing, setCapturing] = useState(false);
   const touch = useIsTouch();
-  // Pages have their own header, with the menu button.
-  // Pages (and the home page) have their own header with the menu button.
+  // Pages, the home page and the agents' page have their own header with the menu button.
   const onPageRoute = useMatch("/page/:id");
   const onHome = useMatch({ path: "/", end: true });
-  const onPage = onPageRoute || onHome;
+  const onAgents = useMatch("/agents");
+  const onPage = onPageRoute || onHome || onAgents;
   useSearchShortcut(useCallback(() => setSearching(true), []));
   useCaptureShortcut(useCallback(() => setCapturing(true), []));
   const openDailyNote = useOpenDailyNote();

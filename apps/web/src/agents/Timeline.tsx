@@ -1,0 +1,380 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { ArrowUp, CornerUpLeft, X } from "lucide-react";
+import {
+  AGENT_ROLES,
+  AGENT_TASK_STATUSES,
+  t,
+  type AgentEventInfo,
+  type AgentInfo,
+  type AgentMessageInfo,
+  type AgentRole,
+  type AgentTaskStatus,
+} from "@nootion/shared";
+import { Avatar } from "../components/Avatar";
+import { ErrorText } from "../components/ui";
+import { api } from "../lib/api";
+import { useUserDirectory } from "../lib/queries";
+import { blockedText, spacePath, useAgentAction, useAgentSpace } from "./data";
+import { AgentMark, Ago, RichText } from "./parts";
+
+const text = (value: unknown): string => (typeof value === "string" ? value : "");
+
+/** Shown by the events already: the copy written for the agents is left out. */
+const isEcho = (m: AgentMessageInfo) =>
+  m.fromType === "system" || ["system", "review_request", "review_result"].includes(m.kind) || m.body.startsWith("🤝 **Handoff requested**");
+
+type Sentence = { who: string | null; what: string; more: string };
+
+/** An event as a sentence: who, what they did, and what they wrote with it. */
+function sentence(e: AgentEventInfo): Sentence | null {
+  const p = e.payload;
+  const agent = e.agentName ?? text(p.name);
+  const who = e.actorUserName ?? (agent || t("agents.someone"));
+  const plain = (
+    key: Exclude<AgentEventInfo["eventType"], "task_reviewed" | "task_status_changed" | "agent_paused" | "agent_resumed" | "role_changed">,
+    more = "",
+    subject = who,
+  ) => ({
+    who: subject,
+    what: t(`agents.event.${key}` as "agents.event.task_created"),
+    more,
+  });
+  switch (e.eventType) {
+    case "message_sent":
+      return null;
+    case "token_created":
+    case "token_revoked":
+    case "registered":
+    case "heartbeat_timeout":
+    case "budget_exceeded":
+    case "circuit_breaker":
+      return plain(e.eventType, "", agent || who);
+    case "agent_paused":
+    case "agent_resumed":
+      return { who, what: t(`agents.event.${e.eventType}`, { name: agent }), more: "" };
+    case "role_changed": {
+      const role = AGENT_ROLES.find((r) => r === p.newRole) as AgentRole | undefined;
+      return { who, what: t("agents.event.role_changed", { name: agent, role: role ? t(`agents.role.${role}`) : "" }), more: "" };
+    }
+    case "task_reviewed":
+      return { who, what: t(p.verdict === "approve" ? "agents.event.task_accepted" : "agents.event.task_sent_back"), more: text(p.comment) };
+    case "task_status_changed": {
+      const status = AGENT_TASK_STATUSES.find((s) => s === p.newStatus) as AgentTaskStatus | undefined;
+      return status && p.newStatus !== p.previousStatus
+        ? { who, what: t("agents.event.task_status_changed", { status: t(`agents.status.${status}`) }), more: "" }
+        : { who, what: t("agents.event.task_updated"), more: "" };
+    }
+    case "task_progress":
+      return plain(e.eventType, [typeof p.percent === "number" ? `${p.percent}%` : "", text(p.progressNote)].filter(Boolean).join(" · "));
+    case "task_submitted":
+      return plain(e.eventType, text(p.testResult));
+    case "task_blocked":
+      return plain(e.eventType, blockedText(text(p.reason)));
+    case "task_unblocked":
+      return plain(e.eventType, text(p.note));
+    case "task_handoff_requested":
+      return plain(e.eventType, text(p.handoffNote));
+    case "question_escalated":
+      return { who: null, what: t("agents.event.question_escalated"), more: "" };
+    default:
+      return plain(e.eventType);
+  }
+}
+
+/** What happened to a task, or in the space when no task is given: the steps and the messages, in one line of time. */
+export function Timeline({ taskId }: { taskId: string | null }) {
+  const { spaceId, canComment } = useAgentSpace();
+  const [replyTo, setReplyTo] = useState<AgentMessageInfo | null>(null);
+  const suffix = taskId ? `&taskId=${encodeURIComponent(taskId)}` : "";
+  const thread = useQuery({
+    queryKey: ["agents", spaceId, "thread", taskId],
+    queryFn: () => api<{ messages: AgentMessageInfo[] }>(spacePath(spaceId, `/messages/thread?limit=100${suffix}`)),
+  });
+  const events = useQuery({
+    queryKey: ["agents", spaceId, "events", taskId],
+    queryFn: () => api<{ events: AgentEventInfo[] }>(spacePath(spaceId, `/events?limit=200${suffix}`)),
+  });
+  const items = useMemo(() => {
+    const list = [
+      ...(thread.data?.messages ?? []).filter((m) => !isEcho(m)).map((message) => ({ id: message.id, at: message.createdAt, message, event: null })),
+      ...(events.data?.events ?? [])
+        .filter((e) => e.eventType !== "message_sent")
+        .map((event) => ({ id: event.id, at: event.createdAt, message: null, event })),
+    ];
+    return list.sort((a, b) => a.at.localeCompare(b.at));
+  }, [thread.data, events.data]);
+
+  // Follows what arrives, unless one is reading further up.
+  const end = useRef<HTMLDivElement>(null);
+  const count = useRef(0);
+  useEffect(() => {
+    const before = count.current;
+    count.current = items.length;
+    if (items.length <= before) return;
+    // What happens in the space opens on its latest; a task opens on what it is about.
+    if (!before) {
+      if (!taskId) end.current?.scrollIntoView({ block: "end" });
+      return;
+    }
+    const box = end.current?.closest<HTMLElement>("[data-agents-detail]");
+    if (box && box.scrollHeight - box.scrollTop - box.clientHeight < 240) end.current?.scrollIntoView({ block: "end" });
+  }, [items, taskId]);
+
+  return (
+    <div data-agents-timeline>
+      <ErrorText error={thread.error ?? events.error} />
+      <ol className="space-y-3">
+        {items.map(({ id, message, event }) =>
+          message ? (
+            <MessageItem key={id} message={message} onReply={canComment ? () => setReplyTo(message) : undefined} />
+          ) : (
+            <EventItem key={id} event={event!} showTask={!taskId} />
+          ),
+        )}
+      </ol>
+      <div ref={end} />
+      {canComment && <Composer key={taskId ?? ""} taskId={taskId} replyTo={replyTo} onReplied={() => setReplyTo(null)} />}
+    </div>
+  );
+}
+
+function EventItem({ event, showTask }: { event: AgentEventInfo; showTask: boolean }) {
+  const { openTask, tasks } = useAgentSpace();
+  const s = sentence(event);
+  if (!s) return null;
+  return (
+    <li className="flex gap-3 text-sm" data-agent-event={event.eventType}>
+      <span className="flex w-7 shrink-0 justify-center pt-2" aria-hidden>
+        <span className="size-1.5 rounded-full bg-neutral-300 dark:bg-neutral-600" />
+      </span>
+      <div className="min-w-0 flex-1 text-neutral-600 dark:text-neutral-400">
+        {s.who && <span className="font-medium text-neutral-800 dark:text-neutral-200">{s.who} </span>}
+        {s.what}
+        {showTask && event.taskId && event.taskTitle && tasks.some((task) => task.id === event.taskId) && (
+          <>
+            {" "}
+            <button type="button" onClick={() => openTask(event.taskId)} className="font-medium text-blue-600 hover:underline dark:text-blue-400">
+              {event.taskTitle}
+            </button>
+          </>
+        )}
+        <Ago at={event.createdAt} className="ml-2 text-xs text-neutral-400" />
+        {s.more && <RichText text={s.more} className="mt-0.5 text-neutral-700 dark:text-neutral-300" />}
+      </div>
+    </li>
+  );
+}
+
+function MessageItem({ message: m, onReply }: { message: AgentMessageInfo; onReply?: () => void }) {
+  const { allAgents } = useAgentSpace();
+  const users = useUserDirectory();
+  const agent = m.fromAgentId ? allAgents.find((a) => a.id === m.fromAgentId) : undefined;
+  const openQuestion = m.kind === "question" && !m.answeredAt;
+  return (
+    <li className="flex gap-3" data-agent-message={m.kind}>
+      {m.fromType === "agent" ? (
+        <AgentMark kind={agent?.kind ?? "other"} size={28} />
+      ) : (
+        <Avatar name={m.senderName} url={users.data?.find((u) => u.id === m.fromUserId)?.avatarUrl} size={28} />
+      )}
+      <div className={`min-w-0 flex-1 ${openQuestion ? "rounded-md bg-amber-50 px-3 py-2 dark:bg-amber-950/40" : ""}`}>
+        <div className="flex flex-wrap items-baseline gap-x-2 text-sm">
+          <span className="font-semibold">{m.senderName}</span>
+          {m.recipientName && <span className="text-neutral-500">→ {m.recipientName}</span>}
+          {m.kind === "question" && (
+            <span className={`text-xs font-medium ${openQuestion ? "text-amber-700 dark:text-amber-300" : "text-neutral-500"}`}>
+              {openQuestion ? t("agents.message.question") : t("agents.message.answered")}
+            </span>
+          )}
+          <Ago at={m.createdAt} className="text-xs text-neutral-400" />
+        </div>
+        <RichText text={m.body} className="mt-0.5" />
+        {m.attachmentUrl && /^https?:/.test(m.attachmentUrl) && (
+          <a href={m.attachmentUrl} target="_blank" rel="noopener noreferrer" className="text-sm text-blue-600 hover:underline dark:text-blue-400">
+            {t("agents.message.attachment")}
+          </a>
+        )}
+        {openQuestion && onReply && (
+          <button
+            type="button"
+            onClick={onReply}
+            className="mt-1.5 inline-flex items-center gap-1.5 text-sm font-medium text-blue-600 hover:underline dark:text-blue-400"
+            data-reply
+          >
+            <CornerUpLeft size={14} /> {t("agents.message.reply")}
+          </button>
+        )}
+      </div>
+    </li>
+  );
+}
+
+/** The agents named in a text by "@name", longest names first: "@codex-2" is not "@codex". */
+export function mentionedAgents(body: string, agents: Pick<AgentInfo, "id" | "name">[]): string[] {
+  let rest = body;
+  const found: { id: string; at: number }[] = [];
+  for (const a of [...agents].sort((x, y) => y.name.length - x.name.length)) {
+    const at = rest.indexOf(`@${a.name}`);
+    if (at < 0) continue;
+    found.push({ id: a.id, at });
+    // Blanked, not removed: the places of the others stay true.
+    rest = rest.split(`@${a.name}`).join(" ".repeat(a.name.length + 1));
+  }
+  return found.sort((x, y) => x.at - y.at).map((f) => f.id);
+}
+
+function Composer({ taskId, replyTo, onReplied }: { taskId: string | null; replyTo: AgentMessageInfo | null; onReplied: () => void }) {
+  const { spaceId, agents } = useAgentSpace();
+  const [body, setBody] = useState("");
+  const [caret, setCaret] = useState(0);
+  const [active, setActive] = useState(0);
+  const [dismissed, setDismissed] = useState(false);
+  const box = useRef<HTMLTextAreaElement>(null);
+  const send = useAgentAction(spaceId);
+
+  // After anything but a letter of an e-mail address: Chinese puts no space before the "@".
+  const typed = body.slice(0, caret).match(/(?:^|[^\w.-])@([^\s@]*)$/);
+  const choices = typed && !dismissed ? agents.filter((a) => a.name.toLocaleLowerCase().includes(typed[1]!.toLocaleLowerCase())) : [];
+  const query = typed?.[1];
+  useEffect(() => setActive(0), [query]);
+  useEffect(() => {
+    if (replyTo) box.current?.focus();
+  }, [replyTo]);
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 240)}px`;
+  }, [body]);
+
+  const mention = (agent: AgentInfo) => {
+    const start = caret - (typed?.[1]?.length ?? 0);
+    const next = `${body.slice(0, start)}${agent.name} ${body.slice(caret)}`;
+    const at = start + agent.name.length + 1;
+    setBody(next);
+    setCaret(at);
+    requestAnimationFrame(() => {
+      box.current?.focus();
+      box.current?.setSelectionRange(at, at);
+    });
+  };
+  const submit = () => {
+    if (!body.trim() || send.isPending) return;
+    const mentions = mentionedAgents(body, agents);
+    send.mutate(
+      {
+        path: "/messages",
+        body: {
+          taskId,
+          replyToId: replyTo?.id ?? null,
+          toAgentId: replyTo?.fromAgentId && agents.some((a) => a.id === replyTo.fromAgentId) ? replyTo.fromAgentId : (mentions[0] ?? null),
+          kind: mentions.length ? "mention" : "message",
+          mentions,
+          body: body.trim(),
+        },
+      },
+      {
+        onSuccess: () => {
+          setBody("");
+          onReplied();
+        },
+      },
+    );
+  };
+
+  return (
+    <div className="sticky bottom-0 mt-5 bg-white pb-4 dark:bg-neutral-900">
+      <div className="relative rounded-lg border border-neutral-300 focus-within:border-neutral-500 dark:border-neutral-700 dark:focus-within:border-neutral-500">
+        {choices.length > 0 && (
+          <div
+            role="listbox"
+            className="absolute bottom-full left-0 z-10 mb-1 max-h-64 w-64 overflow-y-auto rounded-lg border border-neutral-200 bg-white p-1 shadow-xl dark:border-neutral-700 dark:bg-neutral-900"
+            data-mention-list
+          >
+            {choices.map((a, i) => (
+              <div
+                key={a.id}
+                role="option"
+                aria-selected={i === active}
+                onMouseEnter={() => setActive(i)}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  mention(a);
+                }}
+                className={`flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm ${i === active ? "bg-neutral-100 dark:bg-neutral-800" : ""}`}
+              >
+                <AgentMark kind={a.kind} size={20} agent={a} />
+                <span className="truncate">{a.name}</span>
+              </div>
+            ))}
+          </div>
+        )}
+        {replyTo && (
+          <div className="flex items-center gap-2 border-b border-neutral-200 px-3 py-1.5 text-sm text-neutral-500 dark:border-neutral-700">
+            <CornerUpLeft size={14} className="shrink-0" />
+            <span className="min-w-0 flex-1 truncate">
+              {replyTo.senderName}: {replyTo.body}
+            </span>
+            <button type="button" onClick={onReplied} aria-label={t("common.cancel")} className="rounded p-0.5 hover:bg-neutral-100 dark:hover:bg-neutral-800">
+              <X size={14} />
+            </button>
+          </div>
+        )}
+        <div className="flex items-end gap-2 p-1.5 pl-3">
+          <textarea
+            ref={box}
+            rows={1}
+            value={body}
+            placeholder={t("agents.message.placeholder")}
+            aria-label={t("agents.message.placeholder")}
+            onChange={(e) => {
+              setBody(e.target.value);
+              setCaret(e.target.selectionStart);
+              setDismissed(false);
+            }}
+            onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
+            onKeyDown={(e) => {
+              // The Enter that accepts a word of an input method (Chinese, Japanese…) sends nothing.
+              if (e.nativeEvent.isComposing) return;
+              if (choices.length) {
+                if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                  e.preventDefault();
+                  setActive((i) => (i + (e.key === "ArrowDown" ? 1 : -1) + choices.length) % choices.length);
+                  return;
+                }
+                if (e.key === "Enter" || e.key === "Tab") {
+                  e.preventDefault();
+                  mention(choices[Math.min(active, choices.length - 1)]!);
+                  return;
+                }
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  setDismissed(true);
+                  return;
+                }
+              }
+              if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault();
+                submit();
+              }
+            }}
+            className="min-h-8 flex-1 resize-none bg-transparent py-1.5 text-sm outline-none placeholder:text-neutral-400"
+            data-agents-composer
+          />
+          <button
+            type="button"
+            onClick={submit}
+            disabled={!body.trim() || send.isPending}
+            aria-label={t("agents.message.send")}
+            title={t("agents.message.send")}
+            className="flex size-8 shrink-0 items-center justify-center rounded-md bg-blue-600 text-white outline-none hover:bg-blue-700 focus-visible:ring-2 focus-visible:ring-neutral-400/60 disabled:bg-neutral-200 disabled:text-neutral-400 dark:disabled:bg-neutral-800 dark:disabled:text-neutral-600"
+          >
+            <ArrowUp size={16} />
+          </button>
+        </div>
+      </div>
+      <ErrorText error={send.error} />
+    </div>
+  );
+}

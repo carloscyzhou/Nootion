@@ -500,6 +500,14 @@ export class AgentRunner {
       );
       this.log("info", `Submitted task "${activeTask.title}" on branch ${wt.branch}`);
       return true;
+    } catch (err) {
+      // The task is handed back with the reason, rather than left "in progress" with nobody on it.
+      const reason = (err as Error).message.slice(0, 1500);
+      this.log("error", `Task "${activeTask.title}" failed: ${reason}`);
+      await this.api("POST", `/spaces/${encodeURIComponent(spaceId)}/agents/tasks/${encodeURIComponent(activeTask.id)}/block`, {
+        reason: `Execution failed: ${reason}`,
+      }).catch((e) => this.log("warn", `Couldn't report the failure: ${(e as Error).message}`));
+      return true;
     } finally {
       this.currentTaskId = null;
     }
@@ -523,22 +531,28 @@ export class AgentRunner {
       contextPack,
     });
 
-    const verdict = execRes.reviewVerdict ?? "approve";
-    const comment = execRes.reviewComment ?? execRes.summary;
-
     if (execRes.tokensUsed > 0 || execRes.costCentsUsed > 0) {
       await this.sendHeartbeat(execRes.tokensUsed, execRes.costCentsUsed);
     }
 
-    await this.api(
-      "POST",
-      `/spaces/${encodeURIComponent(spaceId)}/agents/tasks/${encodeURIComponent(task.id)}/review`,
-      {
-        verdict,
-        comment,
-        idempotencyKey: `review-${me.id}-${task.id}-v${task.version}`,
-      },
-    );
+    // A review that doesn't conclude is never an approval: the task waits for someone's decision.
+    const verdict = execRes.reviewVerdict;
+    const comment = execRes.reviewComment ?? execRes.summary;
+    if (!verdict) {
+      await this.api("POST", `/spaces/${encodeURIComponent(spaceId)}/agents/messages`, {
+        taskId: task.id,
+        kind: "question",
+        body: `The review gave no clear verdict; a human or another reviewer must decide.\n\n${comment}`.slice(0, 8000),
+      });
+      this.log("warn", `Review of "${task.title}" gave no verdict: left for a human`);
+      return;
+    }
+
+    await this.api("POST", `/spaces/${encodeURIComponent(spaceId)}/agents/tasks/${encodeURIComponent(task.id)}/review`, {
+      verdict,
+      comment,
+      idempotencyKey: `review-${me.id}-${task.id}-v${task.version}`,
+    });
     this.log("info", `Reviewed task "${task.title}": ${verdict}`);
   }
 }

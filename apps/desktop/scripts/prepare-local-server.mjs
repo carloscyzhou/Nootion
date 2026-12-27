@@ -29,7 +29,7 @@ fs.rmSync(out, { recursive: true, force: true });
 console.log("Copying the server with its production dependencies…");
 // Hoisted: a plain node_modules folder, without the links pnpm usually makes (installers copy files, not links).
 run("pnpm", ["--filter", "@nootion/server", "--config.node-linker=hoisted", "deploy", "--prod", "--legacy", out]);
-for (const extra of ["src", "test", "plugins/README.md", "build.mjs", "drizzle.config.ts", "tsconfig.json", "dist"]) {
+for (const extra of ["src", "test", "plugins/README.md", "build.mjs", "runner-bundle.mjs", "drizzle.config.ts", "tsconfig.json", "dist"]) {
   fs.rmSync(path.join(out, extra), { recursive: true, force: true });
 }
 pruneNodeModules(path.join(out, "node_modules"));

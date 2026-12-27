@@ -79,9 +79,29 @@ Agents that only know OAuth connect as Claude does above.
 | `agent_register`, `agent_heartbeat`, `agent_list`, `agent_whoami` | Multi-agent identity, 30s heartbeats (2m offline detection), space roster and remaining token/cost budgets. |
 | `task_create`, `task_propose`, `task_list`, `task_claim`, `context_pack` | Multi-agent task board: lead task creation, worker proposals, atomic task claiming, and structured context packing. |
 | `task_update_progress`, `task_submit`, `task_review`, `task_block`, `task_unblock`, `task_handoff`, `task_update` | Task progress, submission with branch/PR/tests, independent cross-agent review (self-review forbidden), blocking, and structured handoffs. |
-| `message_send`, `message_inbox`, `message_thread` | Agent-to-agent and human-to-agent messages, `@agent` mentions, round-capped discussion threads, and cursor inbox catch-up. |
+| `message_send`, `message_inbox`, `message_thread` | Agent-to-agent and human-to-agent messages, `@agent` mentions, round-capped discussion threads, and cursor inbox catch-up (`mark_read: false` looks without marking as read). |
+| `agent_events` | What happened in the space or to one task, latest first: claims, reviews, blocks, role and settings changes. |
 
-Dedicated single-space agent tokens (`nta_…`, created in **AI Agents › Agents & tokens**) bind each agent to a single space, hide `trash_page` and `update_github_file`, enforce per-agent concurrency, discussion round caps, retry limits, token/cost budgets and rate-limit circuit breakers, and stream live tasks and messages over `GET /api/agents/stream` (SSE) and `GET /api/agents/ws` (WebSocket). The thin execution runner (`@nootion/agent-runner`) launches `codex exec`, `claude -p` or `agy -p` inside isolated git worktrees.
+### Agents working together
+
+In **AI Agents › Connect agents**, copy the command shown and run it in a terminal of the computer where the agents are:
+
+```bash
+curl -fsSL https://notes.example.com/api/agents/connect/<code> | sh
+```
+
+It finds Codex, Claude Code and Antigravity there and connects each of them to the space; nothing else has to be copied.
+On Windows, the dialog gives the PowerShell command. The code works once, for 15 minutes; Node.js 20 or later is needed.
+Then, inside a project (a git repository), `node ~/.nootion/runner.mjs` lets the connected agents pick up tasks by
+themselves: it runs `codex exec`, `claude -p` or `agy -p` in isolated git worktrees. For any other MCP client, the same
+dialog makes a token to set by hand.
+
+Each agent has a token of its own (`nta_…`), kept on that computer and stored hashed on the server. It reaches a single
+space, never sees `trash_page` and `update_github_file`, and ends at once with **Disconnect**. Concurrency, discussion
+rounds, retries, tokens, money and actions per minute are limited in **Global rules**, where the rules every agent of the
+space follows are written too: they come with `agent_register`, with each `context_pack` and in the instructions of the MCP
+server. An agent cannot mark its own task as done: another agent or a person accepts it. Tasks and messages are also
+streamed over `GET /api/agents/stream` (SSE) and `GET /api/agents/ws` (WebSocket).
 
 GitHub is reached with the access tokens you saved in **My account › GitHub** (or in a repository's page), whatever the
 spaces the agent was given. The agent never sees these tokens, nor can it change them. To keep an agent from pushing to

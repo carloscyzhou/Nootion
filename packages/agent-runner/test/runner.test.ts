@@ -18,6 +18,7 @@ import {
 
 const sampleContextPack: AgentContextPack = {
   securityBoundary: "SECURITY BOUNDARY",
+  rules: "",
   generatedAt: new Date().toISOString(),
   task: {
     id: "11111111-2222-3333-4444-555555555555",

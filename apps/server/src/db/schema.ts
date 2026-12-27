@@ -1179,6 +1179,8 @@ export const spaceAgentSettings = sqliteTable("space_agent_settings", {
   heartbeatTimeoutSec: integer("heartbeat_timeout_sec").notNull().default(120),
   questionTimeoutSec: integer("question_timeout_sec").notNull().default(600),
   rateLimitPerMinute: integer("rate_limit_per_minute").notNull().default(60),
+  // What every agent of the space must follow, in Markdown, written by its people.
+  rules: text("rules").notNull().default(""),
   updatedAt: integer("updated_at", { mode: "timestamp_ms" })
     .notNull()
     .default(sql`(unixepoch('subsec') * 1000)`),

@@ -1,0 +1,1 @@
+ALTER TABLE `space_agent_settings` ADD `rules` text DEFAULT '' NOT NULL;

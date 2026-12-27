@@ -3,6 +3,7 @@ import { and, eq, isNull } from "drizzle-orm";
 import {
   AGENT_TASK_STATUSES,
   agentHeartbeatInput,
+  agentPairInput,
   agentRegisterInput,
   atLeast,
   createAgentTokenInput,
@@ -24,6 +25,7 @@ import {
   type AgentTaskStatus,
 } from "@nootion/shared";
 import { resolveSpaceCaller, type AgentCaller } from "../agents.js";
+import { connectScript, PAIRING_CODE, runnerSource } from "../agent-pairing.js";
 import { findTokenUser } from "../api-tokens.js";
 import { agents } from "../db/schema.js";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
@@ -71,6 +73,41 @@ function resolveDirectAgentCaller(app: FastifyInstance, req: FastifyRequest, que
 }
 
 export const agentRoutes: FastifyPluginAsync = async (app) => {
+  // --- Connecting the agents of a computer (agent-pairing.ts) ---
+
+  app.post<{ Params: { spaceId: string } }>("/spaces/:spaceId/agents/pairings", async (req) => {
+    const user = requireHumanSessionEditor(app, req, req.params.spaceId);
+    return { pairing: app.agentPairing.create(req.params.spaceId, user.id) };
+  });
+
+  app.get<{ Params: { spaceId: string; pairingId: string } }>("/spaces/:spaceId/agents/pairings/:pairingId", async (req) => {
+    const user = requireHumanSessionEditor(app, req, req.params.spaceId);
+    return { pairing: app.agentPairing.get(req.params.spaceId, user.id, req.params.pairingId) };
+  });
+
+  // The next three are called from a terminal, by someone who isn't signed in there: the code is what lets them in.
+  app.get<{ Params: { file: string } }>("/agents/connect/:file", async (req, reply) => {
+    const windows = req.params.file.endsWith(".ps1");
+    const code = windows ? req.params.file.slice(0, -4) : req.params.file;
+    if (!PAIRING_CODE.test(code)) throw notFound();
+    return reply
+      .type("text/plain; charset=utf-8")
+      .header("cache-control", "no-store")
+      .send(connectScript(app.config.appUrl, code, windows ? "ps1" : "sh"));
+  });
+
+  app.get("/agents/runner.mjs", async (_req, reply) =>
+    reply
+      .type("text/javascript; charset=utf-8")
+      .header("cache-control", "no-cache")
+      .send(await runnerSource()),
+  );
+
+  app.post("/agents/pair", { config: { rateLimit: { max: 20, timeWindow: "1 minute" } } }, async (req, reply) => {
+    reply.header("cache-control", "no-store");
+    return app.agentPairing.redeem(parseBody(agentPairInput, req.body));
+  });
+
   // --- Direct Agent Endpoints (/api/agents/*) ---
 
   app.post("/agents/register", async (req) => {

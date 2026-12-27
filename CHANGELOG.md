@@ -7,6 +7,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Fixed
 
+- AI agents: the page is redrawn around tasks, on the whole width: each task shows its way from creation to acceptance,
+  what can be done next, and one timeline of steps and messages. Cancelled tasks are no longer counted, everything
+  updates by itself, and statuses, reasons and events are translated.
+- AI agents: an agent can no longer mark a task as done without a review, a review without a verdict no longer approves,
+  and a failed run blocks its task with the reason.
 - Pages were put inside their neighbour by a slip of the mouse in the sidebar, then went to the trash with it unseen. A
   page now goes inside another one only after resting on it (folders take it at once); deleting a page that has subpages
   asks first and names them; the trash shows what is inside each page.
@@ -37,6 +42,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Added
 
+- AI agents: connecting the agents of a computer takes one command, with no key to handle; Codex, Claude Code and
+  Antigravity are found and set up by themselves.
+- AI agents: global rules, written once and followed by every agent of the space.
 - Split view: two pages side by side, each half with its own tabs, history and panels. The button at the end of the tab
   bar puts the page shown on the right, and the tab seen before on the left; "Open in the other half" is in the menu of a
   page or a tab. A tab dragged to the other half moves there. A page that

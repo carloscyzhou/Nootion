@@ -1,0 +1,419 @@
+import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { Check, ChevronDown, Copy } from "lucide-react";
+import { intlLocale, t, type AgentInfo, type AgentKind, type AgentTaskInfo, type AgentTaskPriority, type AgentTaskStatus } from "@nootion/shared";
+import { Popover } from "../database/Popover";
+import { copyText } from "../lib/browser";
+import { STEPS, stepStates, type StepState } from "./data";
+
+export const inputClass =
+  "w-full rounded-md border border-neutral-300 bg-white px-3 py-2 text-sm outline-none placeholder:text-neutral-400 focus:border-neutral-500 focus:ring-2 focus:ring-neutral-200 dark:border-neutral-700 dark:bg-neutral-800 dark:focus:ring-neutral-700";
+
+const KIND_COLOR: Record<AgentKind, string> = {
+  codex: "bg-neutral-800 text-white dark:bg-neutral-200 dark:text-neutral-900",
+  "claude-code": "bg-[#c8623f] text-white",
+  antigravity: "bg-[#3f6fd1] text-white",
+  other: "bg-neutral-500 text-white",
+};
+const KIND_LETTERS: Record<AgentKind, string> = { codex: "Cx", "claude-code": "Cl", antigravity: "Ag", other: "AI" };
+
+export const agentState = (agent: AgentInfo): string => (agent.paused ? t(`agents.pausedWhy.${agent.pausedReason ?? "manual"}`) : t(`agents.${agent.status}`));
+
+/** An agent: a square, so that it is never taken for a person. */
+export function AgentMark({ kind, size = 22, agent }: { kind: AgentKind; size?: number; agent?: AgentInfo }) {
+  const dot = agent && (agent.paused ? "bg-red-500" : { online: "bg-emerald-500", busy: "bg-amber-500", offline: "bg-neutral-400" }[agent.status]);
+  return (
+    <span className="relative inline-flex shrink-0" style={{ width: size, height: size }}>
+      <span
+        aria-hidden
+        style={{ fontSize: Math.round(size * 0.44) }}
+        className={`flex h-full w-full items-center justify-center rounded-md font-semibold ${KIND_COLOR[kind]}`}
+      >
+        {KIND_LETTERS[kind]}
+      </span>
+      {dot && <span className={`absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full border-2 border-white dark:border-neutral-900 ${dot}`} />}
+    </span>
+  );
+}
+
+const STATUS_COLOR: Record<AgentTaskStatus, string> = {
+  proposed: "text-violet-700 dark:text-violet-300",
+  todo: "text-neutral-600 dark:text-neutral-400",
+  claimed: "text-blue-700 dark:text-blue-300",
+  in_progress: "text-blue-700 dark:text-blue-300",
+  in_review: "text-amber-700 dark:text-amber-300",
+  done: "text-emerald-700 dark:text-emerald-300",
+  blocked: "text-red-700 dark:text-red-300",
+  failed: "text-red-700 dark:text-red-300",
+  cancelled: "text-neutral-500",
+};
+
+export function StatusText({ status, className = "" }: { status: AgentTaskStatus; className?: string }) {
+  return <span className={`font-medium whitespace-nowrap ${STATUS_COLOR[status]} ${className}`}>{t(`agents.status.${status}`)}</span>;
+}
+
+/** Bars of a signal: more of them for a higher priority. */
+export function PriorityMark({ priority }: { priority: AgentTaskPriority }) {
+  const level = { low: 1, medium: 2, high: 3, urgent: 3 }[priority];
+  return (
+    <span
+      className="inline-flex h-3 shrink-0 items-end gap-0.5"
+      title={t(`agents.priority.${priority}`)}
+      aria-label={t(`agents.priority.${priority}`)}
+      role="img"
+    >
+      {[1, 2, 3].map((n) => (
+        <span
+          key={n}
+          style={{ height: 2 + n * 3 }}
+          className={`w-[3px] rounded-xs ${n > level ? "bg-neutral-200 dark:bg-neutral-700" : priority === "urgent" ? "bg-red-500" : priority === "high" ? "bg-orange-500" : "bg-neutral-500"}`}
+        />
+      ))}
+    </span>
+  );
+}
+
+const STEP_BAR: Record<StepState, string> = {
+  past: "bg-emerald-500",
+  current: "bg-blue-500",
+  problem: "bg-red-500",
+  next: "bg-neutral-200 dark:bg-neutral-700",
+};
+
+/** The way of a task in little, for the list. */
+export function MiniTrack({ task }: { task: AgentTaskInfo }) {
+  return (
+    <span className="flex w-16 shrink-0 gap-0.5" aria-hidden>
+      {stepStates(task).map((state, i) => (
+        <span key={STEPS[i]} className={`h-1 flex-1 rounded-full ${STEP_BAR[state]}`} />
+      ))}
+    </span>
+  );
+}
+
+const UNITS: [Intl.RelativeTimeFormatUnit, number][] = [
+  ["day", 86_400],
+  ["hour", 3600],
+  ["minute", 60],
+];
+
+/** "5 min ago", kept true while it stays on screen; the full date on hover. */
+export function Ago({ at, className = "" }: { at: string; className?: string }) {
+  const [, tick] = useState(0);
+  useEffect(() => {
+    const timer = window.setInterval(() => tick((n) => n + 1), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const date = new Date(at);
+  const seconds = Math.min(0, Math.round((date.getTime() - Date.now()) / 1000));
+  const [unit, size] = UNITS.find(([, s]) => -seconds >= s) ?? ["second", 1];
+  const text =
+    -seconds >= 7 * 86_400
+      ? new Intl.DateTimeFormat(intlLocale(), { month: "short", day: "numeric" }).format(date)
+      : new Intl.RelativeTimeFormat(intlLocale(), { numeric: "auto", style: "short" }).format(unit === "second" ? 0 : Math.ceil(seconds / size), unit);
+  return (
+    <time
+      dateTime={at}
+      title={new Intl.DateTimeFormat(intlLocale(), { dateStyle: "medium", timeStyle: "medium" }).format(date)}
+      className={`whitespace-nowrap ${className}`}
+    >
+      {text}
+    </time>
+  );
+}
+
+export interface PickerOption {
+  value: string;
+  label: string;
+  icon?: ReactNode;
+  hint?: string;
+}
+
+/** A choice in a list that opens under its button; with `multiple`, several of them. */
+export function Picker({
+  options,
+  value,
+  onChange,
+  multiple,
+  placeholder,
+  label,
+  disabled,
+  bare,
+  arrow = !bare,
+  className = "",
+}: {
+  options: PickerOption[];
+  value: string | string[];
+  onChange: (value: string[]) => void;
+  multiple?: boolean;
+  placeholder?: string;
+  /** What is chosen, for screen readers. */
+  label: string;
+  disabled?: boolean;
+  /** Without its frame, for a row of properties. */
+  bare?: boolean;
+  /** Its arrow stays shown, not only under the pointer. */
+  arrow?: boolean;
+  className?: string;
+}) {
+  const button = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  const chosen = Array.isArray(value) ? value : [value];
+  const shown = options.filter((o) => chosen.includes(o.value));
+  const close = () => {
+    setOpen(false);
+    button.current?.focus();
+  };
+  return (
+    <>
+      <button
+        ref={button}
+        type="button"
+        disabled={disabled}
+        aria-label={`${label}: ${shown.map((o) => o.label).join(", ") || placeholder || ""}`}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        data-picker={label}
+        onClick={() => setOpen((o) => !o)}
+        onKeyDown={(e) => {
+          if (e.key !== "ArrowDown" || open) return;
+          e.preventDefault();
+          setOpen(true);
+        }}
+        className={`group flex min-w-0 items-center gap-2 rounded-md text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-neutral-400/60 disabled:cursor-default ${
+          bare
+            ? "-mx-2 px-2 py-1 enabled:hover:bg-neutral-100 dark:enabled:hover:bg-neutral-800"
+            : "border border-neutral-300 bg-white px-3 py-2 enabled:hover:border-neutral-400 dark:border-neutral-700 dark:bg-neutral-800 dark:enabled:hover:border-neutral-600"
+        } ${className}`}
+      >
+        <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1">
+          {shown.length ? (
+            shown.map((o) => (
+              <span key={o.value} className="flex max-w-full min-w-0 items-center gap-2">
+                {o.icon}
+                <span className="truncate">{o.label}</span>
+              </span>
+            ))
+          ) : (
+            <span className="truncate text-neutral-500">{placeholder}</span>
+          )}
+        </span>
+        {!disabled && (
+          <ChevronDown
+            size={14}
+            className={`shrink-0 text-neutral-400 ${!arrow ? "opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 group-aria-expanded:opacity-100 touch:opacity-100" : ""}`}
+          />
+        )}
+      </button>
+      {open && (
+        <Popover anchor={button.current} onClose={close} width={Math.max(240, Math.min(button.current?.offsetWidth ?? 0, 480))}>
+          <PickerList
+            options={options}
+            chosen={chosen}
+            label={label}
+            multiple={multiple}
+            onPick={(v) => {
+              if (multiple) onChange(chosen.includes(v) ? chosen.filter((c) => c !== v) : [...chosen, v]);
+              else {
+                onChange([v]);
+                close();
+              }
+            }}
+          />
+        </Popover>
+      )}
+    </>
+  );
+}
+
+const SEARCH_FROM = 8;
+const MAX_SHOWN = 60;
+
+function PickerList({
+  options,
+  chosen,
+  label,
+  multiple,
+  onPick,
+}: {
+  options: PickerOption[];
+  chosen: string[];
+  label: string;
+  multiple?: boolean;
+  onPick: (value: string) => void;
+}) {
+  const id = useId();
+  const [query, setQuery] = useState("");
+  const needle = query.trim().toLocaleLowerCase();
+  const list = options.filter((o) => !needle || o.label.toLocaleLowerCase().includes(needle)).slice(0, MAX_SHOWN);
+  const [active, setActive] = useState(() =>
+    Math.max(
+      0,
+      options.findIndex((o) => chosen.includes(o.value)),
+    ),
+  );
+  const box = useRef<HTMLDivElement>(null);
+  const searchable = options.length >= SEARCH_FROM;
+  useEffect(() => {
+    // Once the popover is placed: focusing it off screen would scroll the page.
+    const frame = requestAnimationFrame(() => box.current?.querySelector<HTMLElement>("[data-focus]")?.focus({ preventScroll: true }));
+    return () => cancelAnimationFrame(frame);
+  }, []);
+  useEffect(() => {
+    box.current?.querySelector(`[data-index="${active}"]`)?.scrollIntoView({ block: "nearest" });
+  }, [active]);
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    if (e.nativeEvent.isComposing) return;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      if (list.length) setActive((i) => (i + (e.key === "ArrowDown" ? 1 : -1) + list.length) % list.length);
+    } else if (e.key === "Enter" || (e.key === " " && !searchable)) {
+      e.preventDefault();
+      const option = list[active];
+      if (option) onPick(option.value);
+    }
+  };
+  const focusable = {
+    "data-focus": true,
+    onKeyDown,
+    "aria-activedescendant": list[active] ? `${id}-${active}` : undefined,
+  };
+  return (
+    <div ref={box}>
+      {searchable && (
+        <input
+          {...focusable}
+          value={query}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            setActive(0);
+          }}
+          placeholder={t("agents.task.search")}
+          aria-label={t("agents.task.search")}
+          aria-controls={id}
+          className="mb-1 w-full rounded-md bg-neutral-100 px-2 py-1.5 text-sm outline-none dark:bg-neutral-800"
+        />
+      )}
+      <div
+        id={id}
+        role="listbox"
+        aria-label={label}
+        aria-multiselectable={multiple}
+        {...(searchable ? {} : { ...focusable, tabIndex: 0 })}
+        className="max-h-72 overflow-y-auto outline-none"
+      >
+        {list.map((o, i) => {
+          const selected = chosen.includes(o.value);
+          return (
+            <div
+              key={o.value}
+              id={`${id}-${i}`}
+              role="option"
+              aria-selected={selected}
+              data-index={i}
+              data-value={o.value}
+              onMouseMove={() => i !== active && setActive(i)}
+              onClick={() => onPick(o.value)}
+              className={`flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 ${i === active ? "bg-neutral-100 dark:bg-neutral-800" : ""}`}
+            >
+              {o.icon}
+              <span className="min-w-0 flex-1">
+                <span className="block truncate">{o.label}</span>
+                {o.hint && <span className="block text-xs text-neutral-500">{o.hint}</span>}
+              </span>
+              {selected && <Check size={14} className="shrink-0 text-blue-600 dark:text-blue-400" />}
+            </div>
+          );
+        })}
+        {!list.length && <div className="px-2 py-1.5 text-neutral-500">{t("agents.task.none")}</div>}
+      </div>
+    </div>
+  );
+}
+
+export function Switch({ checked, onChange, label, disabled }: { checked: boolean; onChange: (checked: boolean) => void; label: string; disabled?: boolean }) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      disabled={disabled}
+      onClick={() => onChange(!checked)}
+      className="flex w-full items-center justify-between gap-3 rounded-md py-1 text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-neutral-400/60"
+    >
+      {label}
+      <span className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${checked ? "bg-blue-600" : "bg-neutral-300 dark:bg-neutral-600"}`}>
+        <span className={`absolute top-0.5 left-0.5 size-4 rounded-full bg-white shadow transition-transform ${checked ? "translate-x-4" : ""}`} />
+      </span>
+    </button>
+  );
+}
+
+/** A command or a value to paste elsewhere, with its copy button. */
+export function CopyLine({ text, label }: { text: string; label: string }) {
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(false), 1500);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
+  return (
+    <div className="flex items-center gap-2 rounded-md bg-neutral-100 py-1.5 pr-1.5 pl-3 dark:bg-neutral-800" data-copy-line={label}>
+      <code className="min-w-0 flex-1 py-1 text-[13px] break-all">{text}</code>
+      <button
+        type="button"
+        onClick={() => void copyText(text).then(setCopied)}
+        className="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-white px-2.5 py-1.5 text-sm font-medium shadow-xs outline-none hover:bg-neutral-50 focus-visible:ring-2 focus-visible:ring-neutral-400/60 dark:bg-neutral-700 dark:hover:bg-neutral-600"
+        aria-label={`${t("common.copy")}: ${label}`}
+      >
+        {copied ? <Check size={14} /> : <Copy size={14} />}
+        {copied ? t("common.copied") : t("common.copy")}
+      </button>
+    </div>
+  );
+}
+
+const INLINE = /(`[^`\n]+`|\*\*[^*\n]+\*\*|https?:\/\/[^\s<>()"'`，。；）]+)/g;
+
+/** What agents write, with its code, bold words and links drawn; anything else stays plain text. */
+export function RichText({ text, className = "" }: { text: string; className?: string }) {
+  return (
+    <div className={`text-sm leading-relaxed [overflow-wrap:anywhere] ${className}`}>
+      {text.split(/```[^\n]*\n([\s\S]*?)(?:```|$)/).map((block, i) =>
+        i % 2 ? (
+          <pre key={i} className="my-1.5 overflow-x-auto rounded-md bg-neutral-100 p-3 text-[13px] dark:bg-neutral-800">
+            {block.trimEnd()}
+          </pre>
+        ) : (
+          block.trim() && (
+            <div key={i} className="whitespace-pre-wrap">
+              {block
+                .trim()
+                .split(INLINE)
+                .map((part, j) => {
+                  if (!(j % 2)) return <Fragment key={j}>{part.replace(/^#{1,6} +/gm, "").replace(/^(\s*)[-*] +/gm, "$1• ")}</Fragment>;
+                  if (part.startsWith("`"))
+                    return (
+                      <code key={j} className="rounded bg-neutral-100 px-1 py-0.5 text-[13px] dark:bg-neutral-800">
+                        {part.slice(1, -1)}
+                      </code>
+                    );
+                  if (part.startsWith("**")) return <strong key={j}>{part.slice(2, -2)}</strong>;
+                  return (
+                    <a
+                      key={j}
+                      href={part}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-blue-600 underline-offset-2 hover:underline dark:text-blue-400"
+                    >
+                      {part}
+                    </a>
+                  );
+                })}
+            </div>
+          )
+        ),
+      )}
+    </div>
+  );
+}

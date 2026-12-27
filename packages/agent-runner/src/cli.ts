@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import fs from "node:fs";
 import path from "node:path";
+import { connectComputer, runnerCommand, savedConnections } from "./connect.js";
 import { AGENT_KINDS, AGENT_ROLES, type AgentKind, type AgentRole } from "@nootion/shared";
 import { detectAvailableClis } from "./adapters.js";
 import { AgentRunner, type AgentRunnerConfig } from "./runner.js";
@@ -33,8 +34,17 @@ async function main() {
     return;
   }
 
+  if (args[0] === "connect") {
+    const url = readArg(args, "--url");
+    const code = readArg(args, "--code");
+    if (!url || !code) throw new Error("Missing --url or --code: copy the whole command shown in Nootion.");
+    await connectComputer({ baseUrl: url, code });
+    return;
+  }
+
   if (args.includes("--help") || args.includes("-h")) {
     console.log(`Usage:
+  node ~/.nootion/runner.mjs [--repo </path/to/repo>] [--kind <codex|claude-code|antigravity>]   (agents connected with the command shown in Nootion)
   nootion-runner --url <https://nootion.example.com> --token <nta_...> --kind <codex|claude-code|antigravity> --repo </path/to/repo> [--name <name>] [--role <worker|reviewer|lead>] [--capabilities <a,b>]
   nootion-runner --config <runner.json>
   nootion-runner --detect`);
@@ -44,7 +54,16 @@ async function main() {
   const configPath = readArg(args, "--config");
   const configs: AgentRunnerConfig[] = [];
 
-  if (configPath) {
+  const saved = configPath || readArg(args, "--token") || process.env.NOOTION_AGENT_TOKEN ? [] : savedConnections();
+
+  if (saved.length) {
+    // The agents of this computer, connected from Nootion: they work in the repository the command is run in.
+    const kind = readArg(args, "--kind");
+    const repoDir = path.resolve(readArg(args, "--repo") ?? process.cwd());
+    if (!fs.existsSync(path.join(repoDir, ".git"))) throw new Error(`${repoDir} is not a git repository. Run this in your project: ${runnerCommand()}`);
+    for (const c of saved) if (!kind || c.kind === kind) configs.push({ baseUrl: c.baseUrl, agentToken: c.token, kind: c.kind, repoDir });
+    if (!configs.length) throw new Error(`No connected agent of kind "${kind}".`);
+  } else if (configPath) {
     const parsed = JSON.parse(fs.readFileSync(path.resolve(configPath), "utf8")) as RunnerConfigFile;
     const defaultUrl = parsed.baseUrl ?? process.env.NOOTION_URL;
     if (!defaultUrl) throw new Error("baseUrl is required in config file or NOOTION_URL.");

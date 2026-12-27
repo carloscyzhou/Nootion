@@ -9,11 +9,12 @@ RUN npm install -g "$(node -p "require('./package.json').packageManager")"
 COPY apps/server/package.json apps/server/
 COPY apps/web/package.json apps/web/
 COPY packages/shared/package.json packages/shared/
+COPY packages/agent-runner/package.json packages/agent-runner/
 RUN pnpm install --frozen-lockfile
 COPY . .
 RUN pnpm build \
  && pnpm --filter @nootion/server deploy --prod --legacy /out \
- && rm -rf /out/src /out/test /out/build.mjs /out/drizzle.config.ts /out/tsconfig.json /out/dist \
+ && rm -rf /out/src /out/test /out/build.mjs /out/runner-bundle.mjs /out/drizzle.config.ts /out/tsconfig.json /out/dist \
  && cp -r apps/server/dist apps/server/migrations CHANGELOG.md changelog /out/ \
  && cp -r apps/web/dist /out/web \
  && sed 's/\r$//' docker/entrypoint.sh > /out/entrypoint.sh

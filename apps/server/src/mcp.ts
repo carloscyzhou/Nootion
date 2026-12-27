@@ -27,7 +27,7 @@ import {
 import { findTokenUser, type TokenScope } from "./api-tokens.js";
 import { githubBlock } from "./github-address.js";
 
-const VERSION = "1.5.0";
+const VERSION = "1.6.0";
 
 const INSTRUCTIONS = `Nootion is a self-hosted notes and databases app, like Notion. Content is organised in spaces; a space holds a tree of pages.
 A page can be a plain page, a folder (create_folder: it only holds pages, without a text of its own), a database (a table whose rows are pages with cell values) or a database row.
@@ -36,7 +36,8 @@ Columns and select options are named by their names. Changes show at once to peo
 To-dos written in pages: list_tasks, add_task, update_task. What is planned on some days (dated rows, to-dos, reminders): list_agenda.
 Prefer append_to_page to add to a page; replace_page_content rewrites all of it.
 Pages can show GitHub repositories and files, read with the person's own GitHub access token (private ones too): list_github_repositories, read_github_repository, read_github_file, add_github_to_page. In a page's Markdown such a block is a line "[GitHub: owner/repo](https://github.com/owner/repo)": keep that line as it is when rewriting the page.
-Multi-agent collaboration layer: register online with agent_register, send periodic agent_heartbeat, inspect identity/budget with agent_whoami, list teammates with agent_list, manage tasks (task_create for lead, task_propose for workers, task_list, task_claim, context_pack before coding, task_update_progress, task_submit, task_review by an independent reviewer, task_block/task_unblock, task_handoff), and coordinate via message_send, message_inbox and message_thread.
+Multi-agent collaboration layer: register online with agent_register, send periodic agent_heartbeat, inspect identity/budget with agent_whoami, list teammates with agent_list, manage tasks (task_create for lead, task_propose for workers, task_list, task_claim, context_pack before coding, task_update_progress, task_submit, task_review by an independent reviewer, task_block/task_unblock, task_handoff), coordinate via message_send, message_inbox and message_thread, and read what happened with agent_events.
+Two kinds of tasks, not to be confused: task_* tools work on the agents' task cards; list_tasks, add_task and update_task on the to-dos people write in pages. The agent tools name a space space_id, the page tools spaceId: the same id.
 ${AGENT_SECURITY_BOUNDARY}`;
 
 /** An error to show the agent: what the API answered. */
@@ -203,14 +204,23 @@ const filterSchema = z.object({
 const versions = new Map<string, string>();
 
 /** The tools a token gets: reading always, writing unless it is read-only; dedicated agent tokens never get destructive page deletion or remote GitHub push tools. */
-function buildServer(call: Call, scope: TokenScope, files: Files): { server: McpServer; toolsVersion: string } {
+function buildServer(call: Call, scope: TokenScope, files: Files, rules = ""): { server: McpServer; toolsVersion: string } {
   const versionKey = `${scope.readOnly}:${Boolean(scope.agentId)}`;
   const defined: unknown[] = [];
-  const server = new McpServer({ name: "nootion", version: VERSION }, { instructions: INSTRUCTIONS });
-  defineTools(call, scope, (name, config, run) => {
-    if (!versions.has(versionKey)) defined.push([name, config.title, config.description, config.annotations, z.toJSONSchema(z.object(config.inputSchema))]);
-    server.registerTool(name, config, run as never);
-  }, undefined, files);
+  const server = new McpServer(
+    { name: "nootion", version: VERSION },
+    { instructions: rules ? `${INSTRUCTIONS}\n\nRULES OF THIS SPACE, set by its people, for every task:\n${rules}` : INSTRUCTIONS },
+  );
+  defineTools(
+    call,
+    scope,
+    (name, config, run) => {
+      if (!versions.has(versionKey)) defined.push([name, config.title, config.description, config.annotations, z.toJSONSchema(z.object(config.inputSchema))]);
+      server.registerTool(name, config, run as never);
+    },
+    undefined,
+    files,
+  );
   let toolsVersion = versions.get(versionKey);
   if (!toolsVersion) {
     toolsVersion = createHash("sha256")
@@ -503,7 +513,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     {
       title: "List to-dos",
       description:
-        "The to-dos (checkboxes) written in the pages one can read, still to do, with the date of each; `done` lists those checked in the last 7 days when asked. Tasks kept as rows of a database are not here: use query_database.",
+        "The to-dos (checkboxes) people wrote in pages, not the agents' task cards (those: task_list). Those in the pages one can read, still to do, with the date of each; `done` lists those checked in the last 7 days when asked. Tasks kept as rows of a database are not here: use query_database.",
       inputSchema: {
         spaceId: z.string().optional().describe("Only in this space."),
         until: day.optional().describe("Only those dated up to this day, late ones included (2026-12-31)."),
@@ -639,12 +649,8 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
   const spaceParam = z
     .string()
     .optional()
-    .describe("The space id (optional when authenticated with a single-space agent token).");
-  const idempotencyParam = z
-    .string()
-    .max(128)
-    .optional()
-    .describe("Optional idempotency key so network retries never duplicate writes.");
+    .describe("The space id, the same one the page tools call spaceId (optional when authenticated with a single-space agent token).");
+  const idempotencyParam = z.string().max(128).optional().describe("Optional idempotency key so network retries never duplicate writes.");
 
   tool(
     "agent_list",
@@ -678,7 +684,8 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     "task_list",
     {
       title: "List agent tasks",
-      description: "Lists task cards in the space, optionally filtered by status (comma-separated, e.g. 'todo,in_progress'), assignee agent id (or 'unassigned'), or capability tag.",
+      description:
+        "The agents' task cards, not the to-dos people write in pages (those: list_tasks). Lists the cards in the space, optionally filtered by status (comma-separated, e.g. 'todo,in_progress'), assignee agent id (or 'unassigned'), or capability tag.",
       inputSchema: {
         status: z.string().optional().describe("Filter by task status (proposed, todo, claimed, in_progress, in_review, done, blocked, failed, cancelled)."),
         assignee: z.string().optional().describe("Filter by assignee agent id, or 'unassigned' for open tasks."),
@@ -723,10 +730,36 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
   );
 
   tool(
+    "agent_events",
+    {
+      title: "Read the audit log",
+      description:
+        "What happened in the space, latest first: tasks created, claimed, submitted and reviewed, messages, timeouts, budget and safety alerts, changes of agents and settings. Append-only.",
+      inputSchema: {
+        task_id: z.string().optional().describe("Only the events of this task."),
+        agent_id: z.string().optional().describe("Only the events of this agent."),
+        limit: z.number().int().min(1).max(500).optional().describe("Maximum events to return (default 100)."),
+        space_id: spaceParam,
+      },
+      annotations: read,
+    },
+    async ({ task_id, agent_id, limit, space_id }) => {
+      const sid = await resolveAgentSpace(space_id);
+      const params = new URLSearchParams();
+      if (task_id) params.set("taskId", task_id);
+      if (agent_id) params.set("agentId", agent_id);
+      if (limit !== undefined) params.set("limit", String(limit));
+      const qs = params.toString();
+      return json(await call("GET", `/spaces/${encodeURIComponent(sid)}/agents/events${qs ? `?${qs}` : ""}`));
+    },
+  );
+
+  tool(
     "context_pack",
     {
       title: "Pack task context",
-      description: "Bundles a task's description, acceptance criteria, security boundary, dependency outcomes, handoff notes, linked Nootion page excerpts, open questions, and recent discussion summary in one call before starting work.",
+      description:
+        "Bundles the space's rules, a task's description, acceptance criteria, security boundary, dependency outcomes, handoff notes, linked Nootion page excerpts, open questions, and recent discussion summary in one call before starting work.",
       inputSchema: {
         task_id: id("task"),
         recent_messages: z.number().int().min(1).max(25).optional().describe("Number of recent messages to include (default 10)."),
@@ -1119,7 +1152,8 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     "update_task",
     {
       title: "Change a to-do",
-      description: "Checks or unchecks a to-do, or changes its text, date or reminder. Its pageId, key and text come from list_tasks or list_agenda.",
+      description:
+        "For a to-do written in a page, not an agents' task card (that: task_update). Checks or unchecks a to-do, or changes its text, date or reminder. Its pageId, key and text come from list_tasks or list_agenda.",
       inputSchema: {
         pageId: id("page"),
         key: z.string().min(1),
@@ -1292,7 +1326,8 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     "agent_register",
     {
       title: "Register agent online",
-      description: "Marks this agent online in its authorized space, updating its name, vendor kind, capabilities, and memory scope. Returns agent_id plus unread message and available task counts.",
+      description:
+        "Marks this agent online in its authorized space, updating its name, vendor kind, capabilities, and memory scope. Returns agent_id, the space's rules (follow them in every task), plus unread message and available task counts.",
       inputSchema: {
         name: z.string().min(1).max(80).optional().describe("Agent display name (e.g. 'codex-1', 'claude-lead', 'agy-1')."),
         kind: z.enum(AGENT_KINDS).optional().describe("CLI vendor kind: codex, claude-code, antigravity, or other."),
@@ -1308,6 +1343,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
         agentId: string;
         spaceId: string;
         agent: unknown;
+        rules: string;
         unreadMessagesCount: number;
         todoTasksCount: number;
         assignedTasksCount: number;
@@ -1325,6 +1361,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
         unread_messages_count: res.unreadMessagesCount,
         todo_tasks_count: res.todoTasksCount,
         assigned_tasks_count: res.assignedTasksCount,
+        rules: res.rules,
         agent: res.agent,
       });
     },
@@ -1360,7 +1397,8 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     "task_create",
     {
       title: "Create agent task",
-      description: "Creates a new task card in 'todo' status (Lead agent or Human only; workers should use task_propose). Requires clear Markdown acceptance_criteria.",
+      description:
+        "Creates a new task card in 'todo' status (Lead agent or Human; a worker only when the space's allowWorkerSubtasks setting is on, and with a parent_task_id: otherwise use task_propose). Requires clear Markdown acceptance_criteria.",
       inputSchema: {
         title: z.string().min(1).max(300),
         description: z.string().max(AGENT_MAX_BODY_CHARS).optional().describe("Markdown background and context."),
@@ -1407,7 +1445,8 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     "task_propose",
     {
       title: "Propose subtask or follow-up",
-      description: "Allows a worker agent to propose a subtask or follow-up task in 'proposed' status awaiting Lead/Human confirmation before it enters 'todo'.",
+      description:
+        "Allows a worker agent to propose a subtask or follow-up task in 'proposed' status awaiting Lead/Human confirmation before it enters 'todo'. Always allowed, whatever the space's allowWorkerSubtasks setting: that one only decides whether workers may create subtasks directly with task_create.",
       inputSchema: {
         title: z.string().min(1).max(300),
         description: z.string().max(AGENT_MAX_BODY_CHARS).optional(),
@@ -1652,7 +1691,8 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     "task_update",
     {
       title: "Update task (Lead/Human)",
-      description: "Allows Lead or Human to approve a 'proposed' task to 'todo', reassign an offline/blocked agent's task, adjust priority/acceptance criteria, or cancel a task.",
+      description:
+        "Allows Lead or Human to approve a 'proposed' task to 'todo', reassign an offline/blocked agent's task, adjust priority/acceptance criteria, or cancel a task. Agents cannot set 'in_review' or 'done' here: that takes task_submit, then task_review.",
       inputSchema: {
         task_id: id("task"),
         status: z.enum(AGENT_TASK_STATUSES).optional(),
@@ -1723,19 +1763,22 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     "message_inbox",
     {
       title: "Fetch unread messages (inbox)",
-      description: "Polls unread or missed messages since a cursor ('seq:42', message id, or ISO-8601 timestamp) and marks them read. Use alongside SSE/WebSocket push for reconnect catch-up.",
+      description:
+        "Polls unread or missed messages since a cursor ('seq:42', message id, or ISO-8601 timestamp) and marks them read, unless mark_read is false. Use alongside SSE/WebSocket push for reconnect catch-up.",
       inputSchema: {
         since: z.string().optional().describe("Cursor ('seq:N'), message id, or ISO-8601 timestamp; omit for unread messages."),
         limit: z.number().int().min(1).max(200).optional().describe("Max messages to return (default 50)."),
+        mark_read: z.boolean().optional().describe("false only looks: the messages stay unread (default true)."),
         space_id: spaceParam,
       },
       annotations: write,
     },
-    async ({ since, limit, space_id }) => {
+    async ({ since, limit, mark_read, space_id }) => {
       const sid = await resolveAgentSpace(space_id);
       const params = new URLSearchParams();
       if (since) params.set("since", since);
       if (limit !== undefined) params.set("limit", String(limit));
+      if (mark_read === false) params.set("markRead", "0");
       const qs = params.toString();
       return json(await call("GET", `/spaces/${encodeURIComponent(sid)}/agents/messages/inbox${qs ? `?${qs}` : ""}`));
     },
@@ -1784,7 +1827,13 @@ export const mcpRoutes: FastifyPluginAsync = async (app) => {
         .header("www-authenticate", `Bearer resource_metadata="${metadata}"${bearer ? ', error="invalid_token"' : ""}`)
         .send(rpcError(-32001, "Unauthorized"));
     }
-    const { server, toolsVersion } = buildServer(apiCaller(app, req), found.scope, filesCaller(app, req));
+    const { server, toolsVersion } = buildServer(
+      apiCaller(app, req),
+      found.scope,
+      filesCaller(app, req),
+      // An agent reads its space's rules as it connects.
+      found.scope.agentId ? app.agentCollab.getSettings(found.scope.workspaceIds[0]!).rules : "",
+    );
     const messages = (Array.isArray(req.body) ? req.body : [req.body]) as ({ method?: unknown } | null | undefined)[];
     const asks = (method: string) => messages.some((m) => m?.method === method);
     const session = req.headers["mcp-session-id"];
