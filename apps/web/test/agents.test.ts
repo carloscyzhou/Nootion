@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { setLocaleResolver, type AgentTaskInfo } from "@nootion/shared";
-import { agentsOf, blockedText, common, criteriaOf, groupTasks, stepStates, type AgentSpace } from "../src/agents/data";
+import { setLocaleResolver, type AgentInfo, type AgentQuota, type AgentTaskInfo } from "@nootion/shared";
+import { agentsOf, blockedText, common, criteriaOf, groupTasks, mayChange, stageOf, stepStates, type AgentSpace } from "../src/agents/data";
+import { agentState, clock, kindName, quotaText } from "../src/agents/parts";
 import { matching } from "../src/agents/PageTree";
 import { mentionedAgents } from "../src/agents/Timeline";
 
@@ -31,11 +32,31 @@ describe("the agents' tasks", () => {
     expect(stepStates(task("a", "cancelled"))).not.toContain("current");
   });
 
+  it("wait for the one who can see to them, and for nobody else", () => {
+    const asked = (askedAgentId: string | null, hung = false) => ({ question: { askedAgentId, hung } }) as AgentTaskInfo["openQuestion"];
+    const mine = { ownerUserId: "me" };
+    expect(stageOf(task("a", "in_progress", { ...mine, openQuestion: asked(null) }), "me")).toBe("attention");
+    expect(stageOf(task("a", "in_progress", { ...mine, openQuestion: asked("lead") }), "me")).toBe("active");
+    expect(stageOf(task("a", "in_progress", { ...mine, openQuestion: asked("lead", true) }), "me")).toBe("attention");
+    // Goes on by itself.
+    expect(stageOf(task("a", "blocked", { ...mine, waitsFor: "quota" }), "me")).toBe("active");
+    expect(stageOf(task("a", "blocked", { ownerUserId: "lea" }), "me")).toBe("active");
+    expect(stageOf(task("a", "todo", { ownerUserId: "lea", invited: [{ agentId: "x", name: "x", ownerUserId: "me", ownerName: "Me" }] }), "me")).toBe(
+      "attention",
+    );
+    const space = { canEdit: true, isOwner: false, userId: "me" };
+    expect(mayChange(space, { ownerUserId: "lea" })).toBe(false);
+    expect(mayChange({ ...space, isOwner: true }, { ownerUserId: "lea" })).toBe(true);
+    expect(mayChange(space, mine)).toBe(true);
+  });
+
   it("say why they are blocked in the reader's language", () => {
     setLocaleResolver(() => "zh");
     expect(blockedText('Agent "codex" heartbeat timed out (> 120s)')).toBe("Agent 失去连接");
     expect(blockedText("Maximum attempts (3) reached after review rejection")).toBe("已打回 3 次，达到上限");
     expect(blockedText("Awaiting human approval: npm i")).toBe("需要你批准：npm i");
+    expect(blockedText("Quota exhausted: codex-mbp")).toBe("codex-mbp 额度用尽");
+    expect(blockedText('Agent "codex" was removed from the space')).toBe("codex 已移出空间");
     expect(blockedText("等待设计稿")).toBe("等待设计稿");
   });
 
@@ -52,6 +73,23 @@ it("finds the agents named in a message, the longest name first", () => {
   ];
   expect(mentionedAgents("请@claude看一下 @codex-2 的改动", agents)).toEqual(["3", "2"]);
   expect(mentionedAgents("codex, no one is named", agents)).toEqual([]);
+});
+
+it("says how the plan of an agent stands, and names tools it doesn't know", () => {
+  setLocaleResolver(() => "zh");
+  const at = (min: number) => new Date(Date.now() + min * 60_000).toISOString();
+  const quota = (part: Partial<AgentQuota>) => ({ state: "exhausted", reason: "", since: at(-5), resetsAt: null, ...part }) as AgentQuota;
+  const soon = at(1);
+  expect(quotaText(quota({ resetsAt: soon }))).toBe(`额度用尽 · ${clock(soon)} 恢复`);
+  expect(quotaText(quota({ inferred: true }))).toBe("可能额度用尽");
+  expect(quotaText(quota({ resetsAt: at(-1) }), true)).toContain("说一声");
+  expect(quotaText(null)).toBe("");
+  const agent = (part: Partial<AgentInfo>) => ({ status: "offline", scope: "global", paused: false, quota: quota({}), ...part }) as AgentInfo;
+  // Its runner is gone: that comes first. A conversation is silent because of it.
+  expect(agentState(agent({}))).toBe("离线");
+  expect(agentState(agent({ scope: "conversation" }))).toBe("额度用尽");
+  expect([kindName("claude-desktop"), kindName("roo-code")]).toEqual(["Claude 桌面版", "Roo Code"]);
+  setLocaleResolver(() => "en");
 });
 
 it("shows an agent of several spaces once", () => {

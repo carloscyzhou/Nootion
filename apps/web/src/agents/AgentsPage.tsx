@@ -1,14 +1,24 @@
 import { useState, type ReactNode } from "react";
 import { useSearchParams } from "react-router-dom";
-import { useQueries } from "@tanstack/react-query";
-import { Bot, ChevronLeft, ChevronRight, Folder, GitBranch, GitPullRequest, Layers, Plus, ScrollText, Settings2 } from "lucide-react";
-import { atLeast, t, WORKSPACE_ROLE_TO_PAGE_ROLE, type AgentInfo, type AgentProject, type AgentTaskInfo, type SpaceAgentSettings } from "@nootion/shared";
+import { keepPreviousData, useQueries } from "@tanstack/react-query";
+import { Bot, ChevronLeft, ChevronRight, Folder, GitBranch, GitPullRequest, Layers, Plus, ScrollText, Settings2, Users } from "lucide-react";
+import {
+  atLeast,
+  quotaOut,
+  t,
+  WORKSPACE_ROLE_TO_PAGE_ROLE,
+  type AgentInfo,
+  type AgentProject,
+  type AgentTaskInfo,
+  type SpaceAgentSettings,
+} from "@nootion/shared";
 import { MenuButton } from "../components/SidebarLayout";
 import { SyncStatus } from "../components/SyncStatus";
 import { Button, ErrorText } from "../components/ui";
 import { api } from "../lib/api";
 import { workspaceName } from "../lib/labels";
 import { useWorkspaces } from "../lib/queries";
+import { useSession } from "../lib/session";
 import { AgentsDialog, mostTelling } from "./AgentsDialog";
 import { ConnectAgentsDialog, type ConnectWay } from "./ConnectAgents";
 import {
@@ -17,6 +27,8 @@ import {
   AgentSpaceProvider,
   blockedText,
   groupTasks,
+  forPeople,
+  isRounds,
   spacePath,
   stageOf,
   STAGES,
@@ -25,7 +37,7 @@ import {
   type Stage,
 } from "./data";
 import { NewTaskDialog } from "./NewTask";
-import { AgentMark, agentDoing, Ago, Picker, PriorityMark, Segments } from "./parts";
+import { AgentMark, agentDoing, Ago, clock, Picker, PriorityMark, Segments } from "./parts";
 import { ProjectDialog } from "./ProjectDialog";
 import { TaskView } from "./TaskView";
 import { Timeline } from "./Timeline";
@@ -43,19 +55,22 @@ export function AgentsPage() {
   );
   // The projects opened or closed by hand; the one shown is open.
   const [opened, setOpened] = useState<Record<string, boolean>>({});
+  const [showOthers, setShowOthers] = useState(false);
+  const userId = useSession().user?.id ?? "";
   const list = workspaces.data ?? [];
   const only = list.find((w) => w.id === params.get("space")) ?? (list.length === 1 ? list[0] : undefined);
   const wanted = only ? [only] : list;
   const agents = useQueries({
     queries: wanted.map((w) => ({
       queryKey: ["agents", w.id],
-      queryFn: () => api<{ agents: AgentInfo[]; settings: SpaceAgentSettings }>(spacePath(w.id, "?includeRevoked=1")),
+      queryFn: () => api<{ agents: AgentInfo[]; settings: SpaceAgentSettings }>(spacePath(w.id, "?includeRevoked=1&others=1")),
     })),
   });
   const tasks = useQueries({
     queries: wanted.map((w) => ({
-      queryKey: ["agents", w.id, "tasks"],
-      queryFn: async () => (await api<{ tasks: AgentTaskInfo[] }>(spacePath(w.id, "/tasks"))).tasks,
+      queryKey: ["agents", w.id, "tasks", showOthers],
+      queryFn: async () => (await api<{ tasks: AgentTaskInfo[] }>(spacePath(w.id, showOthers ? "/tasks?others=1" : "/tasks"))).tasks,
+      placeholderData: keepPreviousData,
     })),
   });
   const projects = useQueries({
@@ -83,11 +98,16 @@ export function AgentsPage() {
       {
         spaceId: w.id,
         name: workspaceName(w),
-        agents: team.agents.filter((a) => !a.revokedAt),
+        agents: team.agents.filter((a) => !a.revokedAt && a.ownerUserId === userId),
+        others: team.agents.filter((a) => !a.revokedAt && a.ownerUserId !== userId),
+        showOthers,
         allAgents: team.agents,
         tasks: work,
         projects: projects[i]!.data ?? [],
         settings: team.settings,
+        userId,
+        isOwner: w.role === "owner",
+        personal: w.kind === "personal",
         canEdit: atLeast(role, "editor"),
         canComment: atLeast(role, "commenter"),
         openTask: (id) => {
@@ -106,8 +126,23 @@ export function AgentsPage() {
   const every = spaces.flatMap((s) => s.tasks);
   const all = project ? every.filter((x) => x.project?.id === project.id) : every;
   const team = agentsOf(spaces);
-  const global = team.filter((a) => a.agent.scope !== "conversation").sort(presentFirst);
-  const loose = team.filter((a) => a.agent.scope === "conversation" && !a.agent.projectId).sort(presentFirst);
+  const theirs = agentsOf(spaces.map((s) => ({ agents: s.others })));
+  const owners = [...new Map(theirs.map((a) => [a.agent.ownerUserId, a.agent.ownerName]))].sort(([, a], [, b]) => a.localeCompare(b));
+  // Those made by another stand under it.
+  const top = team.filter((a) => !a.agent.parentAgentId);
+  const subsOf = (of: AgentInSpaces, among: AgentInSpaces[]) => among.filter((a) => of.members.some((m) => m.id === a.agent.parentAgentId)).sort(presentFirst);
+  const row = (a: AgentInSpaces, among: AgentInSpaces[], agent = a.agent, doing?: string | null) => (
+    <div key={a.id}>
+      <AgentRow agent={agent} doing={doing} onClick={() => setDialog({ agent: a.id })} />
+      {subsOf(a, among).map((sub) => (
+        <div key={sub.id} className="ml-[18px] border-l border-neutral-200 pl-1.5 dark:border-neutral-800" data-sub-agent>
+          <AgentRow agent={sub.agent} onClick={() => setDialog({ agent: sub.id })} />
+        </div>
+      ))}
+    </div>
+  );
+  const global = top.filter((a) => a.agent.scope !== "conversation").sort(presentFirst);
+  const loose = top.filter((a) => a.agent.scope === "conversation" && !a.agent.projectId).sort(presentFirst);
   const canEdit = spaces.some((s) => s.canEdit);
   const task = every.find((x) => x.id === selected);
   const taskSpace = spaces.find((s) => s.spaceId === task?.spaceId);
@@ -136,7 +171,7 @@ export function AgentsPage() {
             <RailRow active={!project} onClick={() => select(null, { project: null })} data={{ "data-project": "all" }}>
               <Layers size={17} className="shrink-0 text-neutral-500" />
               <span className="min-w-0 flex-1 truncate">{t("agents.back")}</span>
-              <Open tasks={every} />
+              <Open tasks={every} userId={userId} />
             </RailRow>
             <RailRow onClick={() => setDialog("agents")} data={{ "data-open-rules": "" }}>
               <ScrollText size={17} className="shrink-0 text-neutral-500" />
@@ -150,7 +185,7 @@ export function AgentsPage() {
             {projectList.map(({ project: p, tasks: its }) => {
               const here = p.id === project?.id;
               const open = opened[p.id] ?? here;
-              const members = inProject(p, team, its);
+              const members = inProject(p, top, its);
               return (
                 <div key={p.id}>
                   <RailRow
@@ -164,14 +199,12 @@ export function AgentsPage() {
                   >
                     <Folder size={17} className="shrink-0" style={{ color: projectColor(p.id) }} fill="currentColor" fillOpacity={0.2} />
                     <span className="min-w-0 flex-1 truncate">{p.name}</span>
-                    <Open tasks={its} />
+                    <Open tasks={its} userId={userId} />
                     <ChevronRight size={14} className={`shrink-0 text-neutral-400 transition-transform ${open ? "rotate-90" : ""}`} />
                   </RailRow>
                   {open && (
                     <div className="mt-0.5 mb-1.5 ml-4 space-y-0.5 border-l border-neutral-200 pl-1.5 dark:border-neutral-800" data-project-agents={p.name}>
-                      {members.map((a) => (
-                        <AgentRow key={a.id} agent={a.agent} onClick={() => setDialog({ agent: a.id })} />
-                      ))}
+                      {members.map((a) => row(a, a.agent.scope === "conversation" ? team : []))}
                       {canEdit && (
                         <RailRow onClick={() => setDialog({ connect: "chat", to: p.id })} data={{ "data-join": p.name }}>
                           <Plus size={15} className="mx-[2.5px] shrink-0 text-neutral-400" />
@@ -192,23 +225,16 @@ export function AgentsPage() {
           </RailSection>
           {loose.length > 0 && (
             <RailSection title={t("agents.team.loose")} add={null}>
-              {loose.map((a) => (
-                <AgentRow key={a.id} agent={a.agent} onClick={() => setDialog({ agent: a.id })} />
-              ))}
+              {loose.map((a) => row(a, team))}
             </RailSection>
           )}
           <RailSection
             title={t("agents.team.global")}
             add={canEdit ? { label: t("agents.connect.title"), onClick: () => setDialog({ connect: "terminal", to: null }), data: "open-connect" } : null}
           >
-            {global.map((a) => (
-              <AgentRow
-                key={a.id}
-                agent={mostTelling(a)}
-                doing={a.members.find((m) => m.status !== "offline" && m.currentTaskTitle)?.currentTaskTitle}
-                onClick={() => setDialog({ agent: a.id })}
-              />
-            ))}
+            {global.map((a) =>
+              row(a, team, mostTelling(a), a.members.find((m) => m.status === "busy" && m.currentTaskTitle && !quotaOut(m.quota))?.currentTaskTitle),
+            )}
             {!global.length && canEdit && (
               <RailRow onClick={() => setDialog({ connect: "terminal", to: null })} data={{ "data-first-agent": "" }}>
                 <Plus size={17} className="shrink-0 text-neutral-500" />
@@ -216,6 +242,25 @@ export function AgentsPage() {
               </RailRow>
             )}
           </RailSection>
+          {theirs.length > 0 && (
+            <div className="mt-auto space-y-5 border-t border-neutral-200 pt-3 dark:border-neutral-800">
+              <RailRow expanded={showOthers} onClick={() => setShowOthers((on) => !on)} data={{ "data-others": "" }}>
+                <Users size={17} className="shrink-0 text-neutral-500" />
+                <span className="min-w-0 flex-1 truncate">{t("agents.others")}</span>
+                <span className="text-xs text-neutral-500 tabular-nums">{theirs.length}</span>
+                <ChevronRight size={14} className={`shrink-0 text-neutral-400 transition-transform ${showOthers ? "rotate-90" : ""}`} />
+              </RailRow>
+              {showOthers &&
+                owners.map(([id, name]) => (
+                  <RailSection key={id} title={name} add={null}>
+                    {theirs
+                      .filter((a) => a.agent.ownerUserId === id && !a.agent.parentAgentId)
+                      .sort(presentFirst)
+                      .map((a) => row(a, theirs, mostTelling(a)))}
+                  </RailSection>
+                ))}
+            </div>
+          )}
         </nav>
 
         <div className="flex min-w-0 flex-1 flex-col">
@@ -412,12 +457,12 @@ function RailRow({
 }
 
 /** How many of the tasks are open, marked when some wait for a person. */
-function Open({ tasks }: { tasks: AgentTaskInfo[] }) {
+function Open({ tasks, userId }: { tasks: AgentTaskInfo[]; userId: string }) {
   const open = tasks.filter((x) => stageOf(x) !== "closed");
   if (!open.length) return null;
   return (
     <span className="flex shrink-0 items-center gap-1.5 text-xs font-normal text-neutral-500 tabular-nums">
-      {open.some((x) => stageOf(x) === "attention") && <span className="size-1.5 rounded-full bg-red-500" title={t("agents.group.attention")} />}
+      {open.some((x) => stageOf(x, userId) === "attention") && <span className="size-1.5 rounded-full bg-red-500" title={t("agents.group.attention")} />}
       {open.length}
     </span>
   );
@@ -463,7 +508,7 @@ const LANE: Record<Stage, { dot: string; text: string }> = {
 
 /** The tasks still open in lanes, by who has to move next. */
 function Board({ tasks, spaces, inProject }: { tasks: AgentTaskInfo[]; spaces: AgentSpace[]; inProject: boolean }) {
-  const groups = groupTasks(tasks);
+  const groups = groupTasks(tasks, spaces[0]?.userId);
   return (
     <div className="flex gap-3 p-3 max-md:flex-col md:h-full md:overflow-x-auto md:p-4" data-board>
       {STAGES.filter((stage) => stage !== "closed").map((stage) => (
@@ -490,16 +535,38 @@ function Board({ tasks, spaces, inProject }: { tasks: AgentTaskInfo[]; spaces: A
   );
 }
 
+/** What a task waits for, whoever it is; empty while it goes its way. */
+function whyWaiting(task: AgentTaskInfo, userId: string): string {
+  const mine = task.invited.find((i) => i.ownerUserId === userId);
+  if (mine) return t("agents.invite.yours", { owner: task.ownerName ?? task.createdByName ?? "", agent: mine.name });
+  const { openQuestion: asked } = task;
+  if (asked && !["done", "cancelled"].includes(task.status)) {
+    if (!forPeople(asked)) return t("agents.question.asked", { name: asked.question.askedName ?? "" });
+    return isRounds(asked.body) ? t("agents.question.rounds") : asked.body;
+  }
+  if (task.blockedReason && ["blocked", "failed"].includes(task.status)) {
+    const back =
+      task.waitsFor === "quota" && task.resumesAt && new Date(task.resumesAt) > new Date() ? t("agents.quota.until", { time: clock(task.resumesAt) }) : "";
+    return [blockedText(task.blockedReason), back].filter(Boolean).join(" · ");
+  }
+  const other = !task.assigneeAgentIds.length && task.invited[0];
+  return other ? t("agents.invite.waiting", { owner: other.ownerName, agent: other.name }) : "";
+}
+
 function TaskCard({ task, space, place }: { task: AgentTaskInfo; space: AgentSpace; place: boolean }) {
-  const { allAgents, openTask } = space;
-  const stage = stageOf(task);
+  const { allAgents, openTask, userId } = space;
+  const stage = stageOf(task, userId);
+  const theirs = !!task.ownerUserId && task.ownerUserId !== userId;
   const reviewer = stage === "review" ? allAgents.find((a) => a.id === task.reviewerAgentId) : undefined;
   const assignee = allAgents.find((a) => a.id === task.assigneeAgentId);
   // Given to several, taken by none yet.
   const on = reviewer ? [reviewer] : assignee ? [assignee] : allAgents.filter((a) => task.assigneeAgentIds.includes(a.id));
   const waits = stage === "attention";
-  const reason = task.blockedReason && waits ? blockedText(task.blockedReason) : "";
-  const color = stage === "todo" || task.status === "cancelled" ? "text-neutral-500" : `font-medium ${LANE[stage].text}`;
+  const reason = whyWaiting(task, userId);
+  const color =
+    stage === "todo" || task.status === "cancelled"
+      ? "text-neutral-500"
+      : `font-medium ${LANE[task.status === "blocked" && !waits ? (task.waitsFor === "quota" ? "review" : "attention") : stage].text}`;
   const says = (reason || (stage === "active" && task.progressNote) || t(`agents.status.${task.status}`)).replace(/`|\*\*/g, "");
   const pr = task.prUrl?.match(/\/(?:pull|merge_requests)\/(\d+)/)?.[1];
   return (
@@ -512,10 +579,15 @@ function TaskCard({ task, space, place }: { task: AgentTaskInfo; space: AgentSpa
       }`}
     >
       <span className="block px-3.5 pt-3 pb-3">
-        {place && (
+        {(place || theirs) && (
           <span className="mb-1.5 flex items-center gap-1.5 text-xs text-neutral-500">
-            {task.project && <span className="size-2 shrink-0 rounded-xs" style={{ background: projectColor(task.project.id) }} />}
-            <span className="truncate">{task.project?.name ?? space.name}</span>
+            {place && (
+              <>
+                {task.project && <span className="size-2 shrink-0 rounded-xs" style={{ background: projectColor(task.project.id) }} />}
+                <span className="truncate">{task.project?.name ?? space.name}</span>
+              </>
+            )}
+            {theirs && task.ownerName && <span className={`truncate ${place ? "ml-auto" : ""}`}>{task.ownerName}</span>}
           </span>
         )}
         <span className="flex items-start gap-2">

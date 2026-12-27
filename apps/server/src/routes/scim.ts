@@ -55,6 +55,7 @@ const nameOf = (u: ScimUser) =>
   undefined;
 
 export const scimRoutes: FastifyPluginAsync = async (app) => {
+  app.agentCollab.stopWithOwners(app);
   const { db, sso } = app;
   // Providers send "application/scim+json".
   app.addContentTypeParser(

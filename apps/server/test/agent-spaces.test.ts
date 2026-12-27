@@ -128,7 +128,8 @@ describe("one agent in several spaces", () => {
     const leasOwn = await lea.personalWorkspace();
     await lea.put(`/api/spaces/${team}/agents/${made.agent.id}/spaces`, { spaceIds: [team, leasOwn], newSpaces: true });
     // Where else it works is told to its owner only.
-    expect((await roster(team, admin)).find((a) => a.id === made.agent.id)!.spaceIds).toEqual([]);
+    const seen = (await admin.get(`/api/spaces/${team}/agents?others=1`)).json().agents as AgentInfo[];
+    expect(seen.find((a) => a.id === made.agent.id)!.spaceIds).toEqual([]);
     expect((await roster(team, lea)).find((a) => a.id === made.agent.id)!.spaceIds).toHaveLength(2);
     expect((await admin.put(`/api/spaces/${team}/agents/${made.agent.id}/spaces`, { spaceIds: [team] })).statusCode).toBe(403);
     expect((await lea.put(`/api/spaces/${team}/agents/${made.agent.id}/spaces`, { spaceIds: [team, third] })).statusCode).toBe(403);
@@ -192,10 +193,10 @@ describe("one agent in several spaces", () => {
       // What fails is said as well.
       const broken = (await say(`@${me.name} break`)).json().message as AgentMessageInfo;
       await expect.poll(async () => (await thread()).some((m) => m.replyToId === broken.id), { timeout: 8000 }).toBe(true);
-      // Others get their message through, but start nothing on its computer; nor do words to no one.
-      const others = (await say(`@${me.name} run this`, lea)).json().message as AgentMessageInfo;
-      await say("to everyone");
-      await expect.poll(async () => (await thread()).find((m) => m.id === others.id)!.readBy, { timeout: 8000 }).toContain(me.id);
+      // Others can't write to it, and words to no one start nothing.
+      expect((await say(`@${me.name} run this`, lea)).json().error).toBe("invitation_needed");
+      const all = (await say("to everyone")).json().message as AgentMessageInfo;
+      await expect.poll(async () => (await thread()).find((m) => m.id === all.id)!.readBy, { timeout: 8000 }).toContain(me.id);
       expect(asked).toEqual([`@${me.name} are you there?`, `@${me.name} break`]);
       // Asked in a comment of a page, it answers there too.
       const page = await admin.createPage(team, "Spec");
@@ -346,8 +347,8 @@ describe("apps connected to MCP with a person's token", () => {
     ).json().task as AgentTaskInfo;
     await c.call("task_claim", { as_agent: one, task_id: task.id });
     await c.call("message_send", { as_agent: one, task_id: task.id, kind: "question", body: "Which colour?" });
-    expect((await wait(talks)).messages).toMatchObject([{ body: "Which colour?" }]);
-    expect((await wait(two)).messages ?? []).toEqual([]);
+    expect((await wait(talks)).questions).toMatchObject([{ question: "Which colour?" }]);
+    expect((await wait(two)).questions ?? []).toEqual([]);
     await c.call("task_block", { as_agent: one, task_id: task.id, reason: "No colour" });
     expect((await wait(talks)).toDecide).toMatchObject([{ task_id: task.id }]);
     expect((await wait(two)).toDecide ?? []).toEqual([]);

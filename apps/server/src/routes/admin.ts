@@ -27,6 +27,7 @@ function toInvitationInfo(i: typeof invitations.$inferSelect, pageTitle?: string
 }
 
 export const adminRoutes: FastifyPluginAsync = async (app) => {
+  app.agentCollab.stopWithOwners(app);
   app.addHook("preHandler", async (req) => {
     requireAdmin(req);
   });

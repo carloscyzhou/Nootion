@@ -1,13 +1,30 @@
 import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Bot, Check, ChevronDown, Copy } from "lucide-react";
-import { intlLocale, t, type AgentInfo, type AgentKind, type AgentTaskPriority, type AgentTaskStatus } from "@nootion/shared";
+import {
+  agentKindTitle,
+  intlLocale,
+  isKnownKind,
+  quotaOut,
+  t,
+  type AgentInfo,
+  type AgentKind,
+  type AgentQuota,
+  type KnownAgentKind,
+  type AgentTaskPriority,
+  type AgentTaskStatus,
+} from "@nootion/shared";
 import { Popover } from "../database/Popover";
 import { copyText } from "../lib/browser";
 import antigravityLogo from "./logos/antigravity.svg";
 import claudeCodeLogo from "./logos/claude-code.svg";
 import claudeLogo from "./logos/claude-desktop.svg";
 import codexLogo from "./logos/codex.svg";
+import copilotLogo from "./logos/copilot.svg";
+import geminiCliLogo from "./logos/gemini-cli.svg";
 import grokBuildLogo from "./logos/grok-build.svg";
+import kimiCodeLogo from "./logos/kimi-code.svg";
+import opencodeLogo from "./logos/opencode.svg";
+import qwenCodeLogo from "./logos/qwen-code.svg";
 
 export const inputClass =
   "w-full rounded-md border border-neutral-300 bg-white px-3 py-2 text-sm outline-none placeholder:text-neutral-400 focus:border-neutral-500 focus:ring-2 focus:ring-neutral-200 dark:border-neutral-700 dark:bg-neutral-800 dark:focus:ring-neutral-700";
@@ -17,30 +34,66 @@ export const titleClass = "w-full bg-transparent pr-8 text-2xl font-semibold out
 export const areaClass =
   "w-full resize-none rounded-lg border border-neutral-200 bg-transparent px-3.5 py-3 text-sm leading-relaxed outline-none placeholder:text-neutral-400 focus:border-neutral-400 dark:border-neutral-700";
 
-const LOGOS: Partial<Record<AgentKind, string>> = {
+const LOGOS: Partial<Record<KnownAgentKind, string>> = {
   codex: codexLogo,
   "claude-code": claudeCodeLogo,
   "claude-desktop": claudeLogo,
   antigravity: antigravityLogo,
+  "gemini-cli": geminiCliLogo,
   "grok-build": grokBuildLogo,
+  copilot: copilotLogo,
+  "qwen-code": qwenCodeLogo,
+  opencode: opencodeLogo,
+  "kimi-code": kimiCodeLogo,
 };
+/** Drawn in black only. */
+const BLACK: AgentKind[] = ["grok-build", "copilot", "opencode", "kimi-code"];
+
+/** The name of an agent's tool, one of those known here or any other. */
+export const kindName = (kind: AgentKind) => (isKnownKind(kind) ? t(`agents.kind.${kind}`) : agentKindTitle(kind));
+
+/** A time as people say it: only the hour when it is today. */
+export function clock(at: string): string {
+  const date = new Date(at);
+  const today = date.toDateString() === new Date().toDateString();
+  return new Intl.DateTimeFormat(intlLocale(), { ...(today ? {} : { month: "short", day: "numeric" }), hour: "2-digit", minute: "2-digit" }).format(date);
+}
+
+/** How the plan of an agent stands; empty as long as it answers as usual. */
+export function quotaText(quota: AgentQuota | null, conversation = false): string {
+  if (!quota) return "";
+  if (quota.state === "low") return t("agents.quota.low");
+  if (quota.state === "signed_out") return t("agents.quota.signedOut");
+  // Nothing tries for a conversation: a person writes in it.
+  const past = quota.resetsAt && new Date(quota.resetsAt) <= new Date();
+  if (conversation && past) return t("agents.quota.back");
+  const when = quota.resetsAt && !past ? t(quota.state === "probing" ? "agents.quota.retry" : "agents.quota.until", { time: clock(quota.resetsAt) }) : "";
+  return [t(quota.inferred ? "agents.quota.maybe" : "agents.quota.exhausted"), when].filter(Boolean).join(" · ");
+}
+
+/** Its plan is used up; a runner that isn't there says nothing about it. */
+const outOf = (agent: AgentInfo) => quotaOut(agent.quota) && (agent.status !== "offline" || agent.scope === "conversation");
 
 export const agentState = (agent: AgentInfo): string =>
   agent.paused
     ? t(`agents.pausedWhy.${agent.pausedReason ?? "manual"}`)
-    : agent.listening && agent.status === "online"
-      ? t("agents.listening")
-      : t(`agents.${agent.status}`);
+    : outOf(agent)
+      ? quotaText(agent.quota, agent.scope === "conversation")
+      : agent.listening && agent.status === "online"
+        ? t("agents.listening")
+        : t(`agents.${agent.status}`);
 
 /** What an agent does now: in its own words, else the task it works on, else whether it is there. */
 export const agentDoing = (agent: AgentInfo): string =>
-  (!agent.paused && agent.status !== "offline" && (agent.activity || agent.currentTaskTitle)) || agentState(agent);
+  (!agent.paused && !outOf(agent) && agent.status !== "offline" && (agent.activity || agent.currentTaskTitle)) || agentState(agent);
 
 /** An agent by the logo of its tool, with how it is; the larger ones stand on a tile. */
 export function AgentMark({ kind, size = 22, agent }: { kind: AgentKind; size?: number; agent?: AgentInfo }) {
-  const dot = agent && (agent.paused ? "bg-red-500" : { online: "bg-emerald-500", busy: "bg-blue-500", offline: "bg-neutral-400" }[agent.status]);
+  const dot =
+    agent &&
+    (agent.paused ? "bg-red-500" : outOf(agent) ? "bg-amber-500" : { online: "bg-emerald-500", busy: "bg-blue-500", offline: "bg-neutral-400" }[agent.status]);
   const tile = size >= 32;
-  const logo = LOGOS[kind];
+  const logo = isKnownKind(kind) ? LOGOS[kind] : undefined;
   return (
     <span className="relative inline-flex shrink-0" style={{ width: size, height: size }}>
       <span
@@ -48,7 +101,19 @@ export function AgentMark({ kind, size = 22, agent }: { kind: AgentKind; size?: 
         className={`flex h-full w-full items-center justify-center ${tile ? "rounded-xl border border-neutral-200 bg-white p-[18%] dark:border-neutral-700 dark:bg-neutral-800" : ""}`}
       >
         {logo ? (
-          <img src={logo} alt="" draggable={false} className={`h-full w-full object-contain ${kind === "grok-build" ? "dark:invert" : ""}`} />
+          <img
+            src={logo}
+            alt=""
+            draggable={false}
+            className={`h-full w-full object-contain ${BLACK.includes(kind) ? "dark:hue-rotate-180 dark:invert" : ""}`}
+          />
+        ) : !isKnownKind(kind) ? (
+          <span
+            className="flex h-full w-full items-center justify-center rounded-[28%] bg-neutral-700 font-semibold text-white uppercase dark:bg-neutral-300 dark:text-neutral-900"
+            style={{ fontSize: size * (tile ? 0.36 : 0.58), lineHeight: 1 }}
+          >
+            {kind[0]}
+          </span>
         ) : (
           <Bot className="h-full w-full text-neutral-600 dark:text-neutral-300" strokeWidth={1.75} />
         )}
@@ -135,6 +200,8 @@ export interface PickerOption {
   label: string;
   icon?: ReactNode;
   hint?: string;
+  /** Under this heading; those of one stand together. */
+  group?: string;
 }
 
 /** A choice in a list that opens under its button; with `multiple`, several of them. */
@@ -319,24 +386,30 @@ function PickerList({
         {list.map((o, i) => {
           const selected = chosen.includes(o.value);
           return (
-            <div
-              key={o.value}
-              id={`${id}-${i}`}
-              role="option"
-              aria-selected={selected}
-              data-index={i}
-              data-value={o.value}
-              onMouseMove={() => i !== active && setActive(i)}
-              onClick={() => onPick(o.value)}
-              className={`flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 ${i === active ? "bg-neutral-100 dark:bg-neutral-800" : ""}`}
-            >
-              {o.icon}
-              <span className="min-w-0 flex-1">
-                <span className="block truncate">{o.label}</span>
-                {o.hint && <span className="block text-xs text-neutral-500">{o.hint}</span>}
-              </span>
-              {selected && <Check size={14} className="shrink-0 text-blue-600 dark:text-blue-400" />}
-            </div>
+            <Fragment key={o.value}>
+              {o.group && o.group !== list[i - 1]?.group && (
+                <div role="presentation" className="px-2 pt-2 pb-1 text-xs font-medium text-neutral-500">
+                  {o.group}
+                </div>
+              )}
+              <div
+                id={`${id}-${i}`}
+                role="option"
+                aria-selected={selected}
+                data-index={i}
+                data-value={o.value}
+                onMouseMove={() => i !== active && setActive(i)}
+                onClick={() => onPick(o.value)}
+                className={`flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 ${i === active ? "bg-neutral-100 dark:bg-neutral-800" : ""}`}
+              >
+                {o.icon}
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate">{o.label}</span>
+                  {o.hint && <span className="block text-xs text-neutral-500">{o.hint}</span>}
+                </span>
+                {selected && <Check size={14} className="shrink-0 text-blue-600 dark:text-blue-400" />}
+              </div>
+            </Fragment>
           );
         })}
         {!list.length && <div className="px-2 py-1.5 text-neutral-500">{t("agents.task.none")}</div>}

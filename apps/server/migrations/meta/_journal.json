@@ -512,6 +512,20 @@
       "when": 1798376610321,
       "tag": "0074_agents_without_roles",
       "breakpoints": true
+    },
+    {
+      "idx": 73,
+      "version": "6",
+      "when": 1798386676063,
+      "tag": "0075_agent_isolation",
+      "breakpoints": true
+    },
+    {
+      "idx": 74,
+      "version": "6",
+      "when": 1798387998105,
+      "tag": "0076_agent_computers",
+      "breakpoints": true
     }
   ]
 }

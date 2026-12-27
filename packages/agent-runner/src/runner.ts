@@ -2,16 +2,21 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type {
-  AgentContextPack,
-  AgentInfo,
-  AgentKind,
-  AgentMessageInfo,
-  AgentStreamPushEvent,
-  AgentTaskInfo,
-  AgentWhoamiResponse,
+import {
+  quotaOut,
+  type AgentContextPack,
+  type AgentInfo,
+  type AgentKind,
+  type AgentMessageInfo,
+  type AgentQuota,
+  type AgentStreamPushEvent,
+  type AgentTaskInfo,
+  type AgentWhoamiResponse,
 } from "@nootion/shared";
-import { defaultCliAnswerer, defaultCliExecutor, type AgentAnswerer, type AgentExecutor } from "./adapters.js";
+import type { PlanUsage } from "./account.js";
+import { canAnswer } from "./clis.js";
+import { nextTry, QuotaError } from "./quota.js";
+import { defaultCliAnswerer, defaultCliExecutor, defaultCliProbe, type AgentAnswerer, type AgentExecutor } from "./adapters.js";
 import { say } from "./say.js";
 import { formatStructuredResultSummary } from "./security.js";
 import { inspectWorktreeChanges, prepareTaskWorktree } from "./worktree.js";
@@ -23,7 +28,7 @@ export interface AgentRunnerConfig {
   agentToken: string;
   /** Optional display name update on register. */
   name?: string;
-  /** CLI vendor kind (`codex`, `claude-code`, `antigravity`, `other`). */
+  /** Which command line it is: one of those known, or described in ~/.nootion/clis.json. */
   kind: AgentKind;
   /** Capability tags advertised on register. */
   capabilities?: string[];
@@ -35,6 +40,12 @@ export interface AgentRunnerConfig {
   findRepository?: (address: string) => string | null;
   /** Directory under which per-task git worktrees are created. */
   worktreesRoot?: string;
+  /** Tells one account of its command line from another, by what it keeps on this computer; null when nobody is signed in. */
+  account?: () => string | null;
+  /** What was last written on this computer about the plan of its account, by any conversation. */
+  usage?: () => PlanUsage | null;
+  /** How often both are looked at (default a minute). */
+  lookIntervalMs?: number;
   /** Heartbeat interval in milliseconds (default 30_000 per §4.1). */
   heartbeatIntervalMs?: number;
   /** Fallback inbox/task polling interval in milliseconds (default 30_000 per §7.1). */
@@ -45,6 +56,10 @@ export interface AgentRunnerConfig {
   executor?: AgentExecutor;
   /** Answers messages (defaults to the same CLI, reading only). */
   answerer?: AgentAnswerer;
+  /** Sees whether the plan is there again, throwing QuotaError while it isn't (defaults to a word from the same CLI). */
+  probe?: () => Promise<void>;
+  /** How long to wait before looking again whether the plan is there; for tests. */
+  probeDelay?: (tries: number, resetsAt: Date | null) => number;
   /** Optional callback invoked when messages arrive for this agent. */
   onMessage?: (msg: AgentMessageInfo) => Promise<void> | void;
   /** Optional logger. */
@@ -55,6 +70,9 @@ export interface AgentRunnerConfig {
 const ANSWERED_WITHIN_MS = 24 * 3600_000;
 /** How often the log says that the agent is still there. */
 const ALIVE_EVERY_MS = 30 * 60_000;
+
+/** Accounts are told apart by files that may also change by themselves: not looked at as another one more often than this. */
+const SWITCH_EVERY_MS = 5 * 60_000;
 
 const short = (text: string) => text.replace(/\s+/g, " ").slice(0, 120);
 
@@ -86,6 +104,19 @@ export class AgentRunner {
   private readAgain = false;
   private me: AgentWhoamiResponse["spaces"] = [];
   private currentTask = "";
+  /** The plan, when it isn't as usual: kept by Nootion too, so that a restart goes on waiting. */
+  private quota: Pick<AgentQuota, "state" | "reason" | "resetsAt"> | null = null;
+  private probeTimer: NodeJS.Timeout | null = null;
+  private tries = 0;
+  private lookTimer: NodeJS.Timeout | null = null;
+  private signedInAs: string | null = null;
+  /** Since when the account is this one, and when the plan was last seen to work: what was written before no longer counts. */
+  private planKnownSince = 0;
+  private lastSwitch = 0;
+  /** Other failures while looking for the plan, in a row. */
+  private oddTries = 0;
+  /** Said to be answered later. */
+  private readonly postponed: { spaceId: string; message: AgentMessageInfo }[] = [];
   private lastAlive = 0;
   private beating = true;
   private readonly seenSeqs = new Set<number>();
@@ -172,6 +203,13 @@ export class AgentRunner {
     this.lastAlive = Date.now();
     this.log("info", `Registered online as ${reg.agent.name} (${reg.agent.kind}) in ${reg.spaces.map((s) => s.name || s.spaceId).join(", ")}`);
 
+    if (quotaOut(reg.agent.quota)) {
+      this.quota = { ...reg.agent.quota!, state: reg.agent.quota!.state === "signed_out" ? "signed_out" : "exhausted" };
+      const at = this.quota.resetsAt ? new Date(this.quota.resetsAt) : null;
+      this.log("info", `The plan was used up${at ? ` until ${at.toISOString()}` : ""}: waiting for it`);
+      this.planProbe(at && at > new Date() ? undefined : 5000);
+    }
+
     const hbMs = this.config.heartbeatIntervalMs ?? 30_000;
     this.heartbeatTimer = setInterval(() => {
       void this.sendHeartbeat().then(
@@ -197,6 +235,13 @@ export class AgentRunner {
     }, pollMs);
     this.pollTimer.unref?.();
 
+    this.signedInAs = this.config.account?.() ?? null;
+    if (this.config.account || this.config.usage) {
+      this.lookTimer = setInterval(() => void this.lookAtPlan().catch((err) => this.log("warn", `Couldn't look at the plan: ${(err as Error).message}`)), this.config.lookIntervalMs ?? 60_000);
+      this.lookTimer.unref?.();
+      await this.lookAtPlan();
+    }
+
     void this.maintainSseStream();
     void this.readMessages();
     await this.reconcileAndWork();
@@ -212,8 +257,97 @@ export class AgentRunner {
       clearInterval(this.pollTimer);
       this.pollTimer = null;
     }
+    if (this.probeTimer) clearTimeout(this.probeTimer);
+    this.probeTimer = null;
+    if (this.lookTimer) clearInterval(this.lookTimer);
+    this.lookTimer = null;
     this.streamAbort?.abort();
     this.streamAbort = null;
+  }
+
+  // --- The plan: used up, the agent stays there without its model, and goes on by itself once it is there again ---
+
+  private get usedUp(): boolean {
+    return quotaOut(this.quota);
+  }
+
+  /** The command line said that its plan is used up: nothing is started until it is there again. */
+  private async outOfQuota(err: QuotaError): Promise<void> {
+    if (!this.usedUp) this.tries = 0;
+    const wait = this.probeIn(err.resetsAt);
+    // Signed out, it isn't a matter of time: nothing is said of when.
+    this.quota = err.signedOut
+      ? { state: "signed_out", reason: err.message, resetsAt: null }
+      : { state: "exhausted", reason: err.message, resetsAt: (err.resetsAt ?? new Date(Date.now() + wait)).toISOString() };
+    if (err.signedOut) this.log("warn", `Nobody is signed in to the command line: ${err.message}. Going on once someone is; still listening meanwhile`);
+    else this.log("warn", `The plan is used up: ${err.message}. Trying again ${this.quota.resetsAt}; still listening meanwhile`);
+    this.planProbe(wait);
+    await this.sendHeartbeat().catch((e) => this.log("warn", `Heartbeat failed: ${(e as Error).message}`));
+  }
+
+  private probeIn(resetsAt: Date | null): number {
+    return (this.config.probeDelay ?? nextTry)(this.tries, resetsAt);
+  }
+
+  private planProbe(wait = this.probeIn(this.quota?.resetsAt ? new Date(this.quota.resetsAt) : null)): void {
+    if (this.probeTimer) clearTimeout(this.probeTimer);
+    this.probeTimer = setTimeout(() => void this.tryPlan(), wait);
+    this.probeTimer.unref?.();
+  }
+
+  private async tryPlan(): Promise<void> {
+    if (!this.running || !this.usedUp) return;
+    const signedOut = this.quota!.state === "signed_out";
+    if (!signedOut) this.quota = { ...this.quota!, state: "probing" };
+    await this.sendHeartbeat().catch(() => {});
+    try {
+      await (this.config.probe ?? (() => defaultCliProbe(this.config.kind, this.config.repoDir)))();
+    } catch (err) {
+      // Trying may have renewed what the account is told by.
+      this.signedInAs = this.config.account?.() ?? this.signedInAs;
+      this.tries++;
+      this.oddTries = err instanceof QuotaError ? 0 : this.oddTries + 1;
+      // Failing in another way each time, it isn't the plan: the work shows what it is.
+      if (this.oddTries < 3) return this.outOfQuota(err instanceof QuotaError ? err : new QuotaError(this.quota!.reason, null, signedOut));
+    }
+    this.signedInAs = this.config.account?.() ?? this.signedInAs;
+    this.planKnownSince = Date.now();
+    this.quota = null;
+    this.tries = this.oddTries = 0;
+    this.log("info", "The plan is there again: going on");
+    await this.sendHeartbeat().catch((e) => this.log("warn", `Heartbeat failed: ${(e as Error).message}`));
+    this.toAnswer.push(...this.postponed.splice(0));
+    void this.answerNext();
+    void this.readMessages();
+    void this.reconcileAndWork();
+  }
+
+  /** Another account, or what a conversation of the same account met on this computer: known without asking the model. */
+  private async lookAtPlan(): Promise<void> {
+    const now = Date.now();
+    const account = this.config.account?.() ?? null;
+    if (account && account !== this.signedInAs && now - this.lastSwitch > SWITCH_EVERY_MS) {
+      const first = this.signedInAs === null && !this.usedUp;
+      this.signedInAs = account;
+      if (!first) {
+        this.lastSwitch = this.planKnownSince = now;
+        this.log("info", "Another account is signed in: its plan counts from now on");
+        this.tries = 0;
+        if (this.usedUp) return this.planProbe(0);
+        this.noteLow(null);
+      }
+    }
+    const usage = this.config.usage?.();
+    if (!usage || this.usedUp || usage.at.getTime() <= this.planKnownSince) return;
+    if (usage.state === "exhausted") await this.outOfQuota(new QuotaError(usage.reason, usage.resetsAt));
+    else this.noteLow(usage.state === "low" ? usage.reason : null, usage.resetsAt);
+  }
+
+  /** What a run that worked says of the plan. */
+  private noteLow(low: string | null | undefined, resetsAt: Date | null = null): void {
+    if (this.usedUp || (this.quota?.state === "low") === !!low) return;
+    this.quota = low ? { state: "low", reason: low, resetsAt: resetsAt?.toISOString() ?? null } : null;
+    void this.sendHeartbeat().catch(() => {});
   }
 
   async sendHeartbeat(tokensDelta = 0, costCentsDelta = 0): Promise<void> {
@@ -221,6 +355,7 @@ export class AgentRunner {
     const res = await this.api<{ agent: AgentInfo }>("POST", "/agents/heartbeat", {
       status: this.currentTaskId ? "busy" : "idle",
       currentTaskId: this.currentTaskId,
+      quota: this.quota,
       ...(tokensDelta > 0 ? { tokensDelta } : {}),
       ...(costCentsDelta > 0 ? { costCentsDelta } : {}),
     });
@@ -356,6 +491,8 @@ export class AgentRunner {
    */
   private async expectsAnswer(message: AgentMessageInfo, me: AgentInfo): Promise<boolean> {
     if (Date.now() - new Date(message.createdAt).getTime() > ANSWERED_WITHIN_MS) return false;
+    // One added by hand may know no way to answer without changing anything.
+    if (!this.config.answerer && !canAnswer(this.config.kind)) return false;
     // Handed over or reviewed: the work itself is the answer.
     if (!["message", "mention", "question"].includes(message.kind) || message.body.startsWith("🤝")) return false;
     if (message.fromType === "human") return message.fromUserId === me.ownerUserId;
@@ -371,6 +508,11 @@ export class AgentRunner {
     try {
       while (this.running && this.toAnswer.length) {
         const { spaceId, message } = this.toAnswer.shift()!;
+        if (this.usedUp) {
+          this.postponed.push({ spaceId, message });
+          await this.sayLater(spaceId, message).catch((err) => this.log("warn", `Couldn't tell ${message.senderName}: ${(err as Error).message}`));
+          continue;
+        }
         await this.answer(spaceId, message).catch((err) => this.log("error", `Couldn't answer ${message.senderName}: ${(err as Error).message}`));
       }
     } finally {
@@ -378,20 +520,46 @@ export class AgentRunner {
     }
   }
 
+  /** Said without the model: that the answer comes once the plan is there again. */
+  private async sayLater(spaceId: string, message: AgentMessageInfo): Promise<void> {
+    if (this.quota?.state === "signed_out") {
+      await this.notice(
+        spaceId,
+        message,
+        say("收到了。本机的命令行还没有登录账号，登录后回答你。", "Got it. Nobody is signed in to my command line; I'll answer once someone is."),
+        "later",
+      );
+      return;
+    }
+    const at = this.quota?.resetsAt ? new Date(this.quota.resetsAt) : null;
+    const time = at ? `${new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Shanghai", dateStyle: "short", timeStyle: "short" }).format(at)} (UTC+8)` : null;
+    await this.notice(
+      spaceId,
+      message,
+      say(`收到了。额度已用尽，预计 ${time ?? "稍后"} 恢复，恢复后回答你。`, `Got it. My plan is used up; it should be back ${time ?? "later"}, and I'll answer then.`),
+      "later",
+    );
+  }
+
+  /** A line about a message that isn't its answer. */
+  private notice(spaceId: string, message: AgentMessageInfo, body: string, key: string) {
+    return this.api("POST", `/spaces/${encodeURIComponent(spaceId)}/agents/messages`, {
+      replyToId: message.id,
+      kind: "status_update",
+      ...(message.fromAgentId ? { toAgentId: message.fromAgentId } : {}),
+      body,
+      idempotencyKey: `${key}-${message.id}`,
+    });
+  }
+
   private async answer(spaceId: string, message: AgentMessageInfo): Promise<void> {
     const url = `/spaces/${encodeURIComponent(spaceId)}/agents`;
     const who = await this.api<AgentWhoamiResponse>("GET", `/agents/whoami?spaceId=${encodeURIComponent(spaceId)}`);
     if (!who.agent || who.agent.paused) return this.log("info", `Paused: ${message.senderName} gets no answer`);
-    const send = (body: string, key: string) =>
-      this.api("POST", `${url}/messages`, {
-        replyToId: message.id,
-        ...(message.fromAgentId ? { toAgentId: message.fromAgentId } : {}),
-        body,
-        idempotencyKey: `${key}-${message.id}`,
-      });
     let answer;
     try {
       const { messages } = await this.api<{ messages: AgentMessageInfo[] }>("GET", `${url}/messages/thread?threadId=${encodeURIComponent(message.threadId)}&limit=20`);
+      if (message.kind === "question" && messages.find((m) => m.id === message.id)?.answeredAt) return this.log("info", `${message.senderName} was answered meanwhile`);
       const task = message.taskId ? (await this.api<{ task: AgentTaskInfo }>("GET", `${url}/tasks/${encodeURIComponent(message.taskId)}`)).task : null;
       const repo = task ? this.repoFor(task) : null;
       answer = await this.answerer({
@@ -406,11 +574,21 @@ export class AgentRunner {
         doing: this.currentTask,
       });
     } catch (err) {
+      if (err instanceof QuotaError) {
+        this.postponed.push({ spaceId, message });
+        await this.outOfQuota(err);
+        return this.sayLater(spaceId, message);
+      }
       // They learn that it arrived, and why there is no answer; the detail stays in the log of this computer.
-      await send(say("收到了，但没能回答：本机的命令行没有正常运行，详情见 ~/.nootion/runner.log。", "Got it, but couldn't answer: the command line of this computer didn't run properly. See ~/.nootion/runner.log."), "unanswered");
+      await this.notice(spaceId, message, say("收到了，但没能回答：本机的命令行没有正常运行，详情见 ~/.nootion/runner.log。", "Got it, but couldn't answer: the command line of this computer didn't run properly. See ~/.nootion/runner.log."), "unanswered");
       throw err;
     }
-    await send(answer.text.trim().slice(0, 19_000) || say("收到。", "Got it."), "answer");
+    await this.api("POST", `${url}/messages`, {
+      replyToId: message.id,
+      ...(message.fromAgentId ? { toAgentId: message.fromAgentId } : {}),
+      body: answer.text.trim().slice(0, 19_000) || say("收到。", "Got it."),
+      idempotencyKey: `answer-${message.id}`,
+    });
     this.log("info", `Answered ${message.senderName}: ${short(answer.text)}`);
     if (answer.tokensUsed > 0 || answer.costCentsUsed > 0) await this.sendHeartbeat(answer.tokensUsed, answer.costCentsUsed);
   }
@@ -442,6 +620,7 @@ export class AgentRunner {
     const who = await this.api<AgentWhoamiResponse>("GET", "/agents/whoami");
     this.me = who.spaces;
     this.spaceIds = who.spaces.map((s) => s.spaceId);
+    if (this.usedUp) return;
     // One thing at a time, whatever the space: the first one with something to do.
     for (const { spaceId, agent } of who.spaces) {
       if (agent.paused) continue;
@@ -513,7 +692,8 @@ export class AgentRunner {
     }
 
     const depsDone = (t: AgentTaskInfo) =>
-      t.dependsOn.every((depId) => taskById.get(depId)?.status === "done");
+      // One that isn't listed is someone else's: Nootion says at the claim whether it is done.
+      t.dependsOn.every((depId) => (taskById.get(depId)?.status ?? "done") === "done");
 
     const matchesCaps = (t: AgentTaskInfo) =>
       t.requiredCapabilities.length === 0 ||
@@ -552,6 +732,7 @@ export class AgentRunner {
         };
 
     let activeTask = task;
+    const taskUrl = `/spaces/${encodeURIComponent(spaceId)}/agents/tasks/${encodeURIComponent(task.id)}`;
     if (needsClaim) {
       try {
         const res = await this.api<{ task: AgentTaskInfo }>(
@@ -614,19 +795,25 @@ export class AgentRunner {
         },
       });
 
-      // If execution requires human permission approval (§7.7), send a `question` and block instead of hanging!
-      if (execRes.needsApprovalQuestion) {
-        await this.api("POST", `/spaces/${encodeURIComponent(spaceId)}/agents/messages`, {
-          taskId: activeTask.id,
-          kind: "question",
-          body: execRes.needsApprovalQuestion,
-        });
-        await this.api(
-          "POST",
-          `/spaces/${encodeURIComponent(spaceId)}/agents/tasks/${encodeURIComponent(activeTask.id)}/block`,
-          { reason: `Awaiting human approval: ${execRes.needsApprovalQuestion.slice(0, 300)}` },
-        );
-        this.log("info", `Task "${activeTask.title}" waits for someone's approval`);
+      this.noteLow(execRes.quotaLow);
+
+      // What it must ask (§7.7) is asked, and the task goes on by itself with the answer, instead of hanging.
+      const approval = execRes.needsApprovalQuestion;
+      const question = execRes.question ?? (approval ? { body: approval } : null);
+      if (question) {
+        if (execRes.tokensUsed > 0 || execRes.costCentsUsed > 0) await this.sendHeartbeat(execRes.tokensUsed, execRes.costCentsUsed);
+        await this.api("POST", `/spaces/${encodeURIComponent(spaceId)}/agents/messages`, { taskId: activeTask.id, kind: "question", ...question });
+        try {
+          await this.api("POST", `${taskUrl}/block`, {
+            reason: `${approval ? "Awaiting human approval" : "Awaiting an answer"}: ${question.body.slice(0, 300)}`,
+            waitsFor: "answer",
+          });
+          this.log("info", `Task "${activeTask.title}" waits for an answer: ${short(question.body)}`);
+        } catch (err) {
+          if (!(err instanceof HttpStatusError && err.code === "nothing_asked")) throw err;
+          // Answered already: it goes on at once.
+          for (const seen of this.processedTaskVersions) if (seen.startsWith(`${activeTask.id}:`)) this.processedTaskVersions.delete(seen);
+        }
         return true;
       }
 
@@ -657,6 +844,23 @@ export class AgentRunner {
       this.log("info", `Submitted task "${activeTask.title}" on branch ${wt.branch}`);
       return true;
     } catch (err) {
+      if (err instanceof QuotaError) {
+        const changed = wt.baseCommit ? inspectWorktreeChanges(wt.worktreePath, wt.baseCommit).changedFiles : [];
+        const note = [
+          `Stopped where the plan of ${me.name} was used up. Branch ${wt.branch}, worktree ${wt.worktreePath}.`,
+          changed.length ? `Changed so far:\n${changed.slice(0, 50).map((f) => `- ${f}`).join("\n")}` : "Nothing was changed yet.",
+          ...(activeTask.handoffNote && !activeTask.handoffNote.startsWith("Stopped where the plan") ? [activeTask.handoffNote] : []),
+        ].join("\n\n");
+        await this.api("POST", `${taskUrl}/block`, {
+          reason: `Quota exhausted: ${me.name}`,
+          waitsFor: "quota",
+          resumesAt: err.resetsAt?.toISOString() ?? null,
+          note,
+        }).catch((e) => this.log("warn", `Couldn't say that the task waits: ${(e as Error).message}`));
+        this.currentTaskId = null;
+        await this.outOfQuota(err);
+        return true;
+      }
       // The task is handed back with the reason, rather than left "in progress" with nobody on it.
       const reason = (err as Error).message.slice(0, 1500);
       this.log("error", `Task "${activeTask.title}" failed: ${reason}`);
@@ -679,15 +883,24 @@ export class AgentRunner {
     );
 
     const worktreePath = task.worktree && fs.existsSync(task.worktree) ? task.worktree : (this.repoFor(task) ?? this.config.repoDir);
-    const execRes = await this.executor({
-      kind: me.kind,
-      mode: "review",
-      worktreePath,
-      branch: task.branch ?? "HEAD",
-      mcpUrl: `${this.baseUrl}/mcp`,
-      agentToken: this.config.agentToken,
-      contextPack,
-    });
+    let execRes;
+    try {
+      execRes = await this.executor({
+        kind: me.kind,
+        mode: "review",
+        worktreePath,
+        branch: task.branch ?? "HEAD",
+        mcpUrl: `${this.baseUrl}/mcp`,
+        agentToken: this.config.agentToken,
+        contextPack,
+      });
+    } catch (err) {
+      if (!(err instanceof QuotaError)) throw err;
+      // Reviewed later, by itself.
+      this.reviewedTaskVersions.delete(`${task.id}:v${task.version}`);
+      return this.outOfQuota(err);
+    }
+    this.noteLow(execRes.quotaLow);
 
     if (execRes.tokensUsed > 0 || execRes.costCentsUsed > 0) {
       await this.sendHeartbeat(execRes.tokensUsed, execRes.costCentsUsed);

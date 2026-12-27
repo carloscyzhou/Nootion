@@ -27,6 +27,7 @@ const spaceTarget = (w: { id: string; name: string }) => ({ type: "workspace" as
 const ANY_ROLE = ["owner", "editor", "commenter", "viewer"] as const;
 
 export const workspaceRoutes: FastifyPluginAsync = async (app) => {
+  app.agentCollab.stopWithOwners(app);
   const db = app.db;
 
   const getWorkspace = (id: string) => db.select().from(workspaces).where(eq(workspaces.id, id)).get();

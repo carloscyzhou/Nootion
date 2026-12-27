@@ -1,0 +1,620 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { FastifyInstance } from "fastify";
+import { Client as McpClient } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { AgentRunner, QuotaError } from "@nootion/agent-runner";
+import {
+  AGENT_LIMITS,
+  type AgentConversation,
+  type AgentEventInfo,
+  type AgentInfo,
+  type AgentMessageInfo,
+  type AgentProject,
+  type AgentTaskInfo,
+} from "@nootion/shared";
+import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
+
+let app: FastifyInstance;
+let admin: Client;
+let lea: Client;
+let leaId: string;
+let team: string;
+let base: string;
+
+beforeEach(async () => {
+  app = await makeApp();
+  admin = await setupAdmin(app);
+  team = (await admin.post("/api/workspaces", { name: "Team" })).json().workspace.id;
+  lea = await inviteUser(app, admin, { name: "Lea", email: "lea@example.com", password: "a-long-password-1" });
+  leaId = (await lea.get("/api/auth/me")).json().user.id;
+  await admin.put(`/api/workspaces/${team}/members`, { userId: leaId, role: "editor" });
+  base = await app.listen({ port: 0, host: "127.0.0.1" });
+  app.config.appUrl = base;
+});
+afterEach(() => app.close());
+
+const url = (rest = "") => `/api/spaces/${team}/agents${rest}`;
+const roster = async (who = admin, q = "") => (await who.get(url(q))).json() as { agents: AgentInfo[]; others: number };
+const events = async (types: string, who = admin, q = "") => (await who.get(url(`/events?types=${types}${q}`))).json().events as AgentEventInfo[];
+const taskOf = async (id: string, who = admin) => (await who.get(url(`/tasks/${id}`))).json().task as AgentTaskInfo;
+const newTask = async (who: Client, body: Record<string, unknown> = {}) =>
+  (await who.post(url("/tasks"), { title: "T", acceptanceCriteria: "- ok", ...body })).json().task as AgentTaskInfo;
+const later = (sec: number) => app.agentCollab.sweepTimeouts(new Date(Date.now() + sec * 1000));
+
+async function mcp(token: string) {
+  const client = new McpClient({ name: "codex", version: "1" });
+  await client.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp`), { requestInit: { headers: { authorization: `Bearer ${token}` } } }));
+  return async (tool: string, args = {}) => {
+    const res = (await client.callTool({ name: tool, arguments: args })) as { isError?: boolean; content: { text: string }[] };
+    const text = res.content[0]!.text;
+    return { error: res.isError ?? false, text, json: () => JSON.parse(text) };
+  };
+}
+type Call = Awaited<ReturnType<typeof mcp>>;
+
+/** A person's app, and conversations in it. */
+async function talks(who: Client) {
+  const { token } = (await who.post("/api/tokens", { name: "App", workspaceIds: [team], readOnly: false, expiresInDays: null })).json() as { token: string };
+  const call = await mcp(token);
+  const join = async (name: string, more = {}) => (await call("agent_register", { name, space_id: team, ...more })).json().agent_id as string;
+  return { call, join };
+}
+/** A global agent, online. */
+async function globalAgent(who: Client, name: string) {
+  const { token, agent } = (await who.post(url("/tokens"), { name, kind: "codex" })).json() as { token: string; agent: AgentInfo };
+  await app.inject({ method: "POST", url: "/api/agents/heartbeat", headers: { authorization: `Bearer ${token}` }, payload: { status: "idle" } });
+  return { token, id: agent.id, call: await mcp(token) };
+}
+const wait = async (call: Call, as: string) => (await call("agent_wait", { as_agent: as, timeout_sec: 0 })).json();
+
+describe("agents of several people in one space", () => {
+  it("are seen by their own person, and by others only when they ask", async () => {
+    const [mine, hers] = [await globalAgent(admin, "codex-a"), await globalAgent(lea, "codex-l")];
+    const task = await newTask(admin, { title: "Private plan", assigneeAgentIds: [mine.id] });
+    expect((await roster(lea)).agents.map((a) => a.name)).toEqual(["codex-l"]);
+    expect(await roster(lea)).toMatchObject({ others: 1 });
+    expect((await roster(lea, "?others=1")).agents.map((a) => [a.name, a.ownerName])).toEqual(
+      expect.arrayContaining([
+        ["codex-a", "Boris"],
+        ["codex-l", "Lea"],
+      ]),
+    );
+
+    // Tasks, events and messages likewise; in the hands of an agent, not even when asked for by id.
+    expect((await lea.get(url("/tasks"))).json()).toMatchObject({ tasks: [], others: 1 });
+    expect((await lea.get(url("/tasks?others=1"))).json().tasks).toHaveLength(1);
+    await admin.post(url("/messages"), { taskId: task.id, body: "Only between us" });
+    expect((await lea.get(url("/messages/thread"))).json().messages.map((m: AgentMessageInfo) => m.body)).not.toContain("Only between us");
+    expect((await lea.get(url("/messages/inbox"))).json().messages.map((m: AgentMessageInfo) => m.body)).not.toContain("Only between us");
+    expect((await lea.get(url("/events"))).json().events.filter((e: AgentEventInfo) => e.taskId === task.id)).toEqual([]);
+    expect((await hers.call("task_list")).json().tasks).toEqual([]);
+    expect((await hers.call("agent_list")).json()).toMatchObject({ agents: [{ name: "codex-l" }], othersAgents: 1 });
+    for (const [tool, args] of [
+      ["context_pack", { task_id: task.id }],
+      ["message_thread", { task_id: task.id }],
+      ["agent_events", { task_id: task.id }],
+      ["agent_events", { agent_id: mine.id }],
+      ["task_claim", { task_id: task.id }],
+      ["message_send", { task_id: task.id, body: "Hi" }],
+    ] as const) {
+      expect((await hers.call(tool, args)).text, tool).toContain("[not_yours]");
+    }
+    // Written down, for whom it concerns.
+    expect((await events("access_refused", lea)).length).toBeGreaterThanOrEqual(6);
+  });
+
+  it("are changed and given work by their own person only", async () => {
+    const [mine, hers] = [await globalAgent(admin, "codex-a"), await globalAgent(lea, "codex-l")];
+    // Lea edits the space, and is no owner of it.
+    for (const change of [{ name: "x" }, { duty: "x" }, { paused: true }]) expect((await lea.patch(url(`/${mine.id}`), change)).statusCode).toBe(403);
+    expect((await lea.delete(url(`/${mine.id}/token`))).statusCode).toBe(403);
+    expect((await events("access_refused", lea)).map((e) => [e.payload.action, e.payload.about])).toContainEqual(["agent_disconnect", "codex-a"]);
+    // An owner of the space stops hers there, and lets it go on; no more than that.
+    expect((await admin.patch(url(`/${hers.id}`), { duty: "x" })).statusCode).toBe(403);
+    expect((await admin.patch(url(`/${hers.id}`), { paused: true })).json().agent.pausedReason).toBe("admin");
+    expect((await lea.patch(url(`/${hers.id}`), { paused: false })).json().error).toBe("stopped_by_admin");
+    expect((await admin.patch(url(`/${hers.id}`), { paused: false })).json().agent.paused).toBe(false);
+
+    // Lea's conversation can't command them, write to them, or have them review.
+    const { call, join } = await talks(lea);
+    const as_agent = await join("Lea's");
+    expect((await call("agent_update", { as_agent, agent_id: mine.id, duty: "x" })).text).toContain("[not_yours]");
+    expect((await call("message_send", { as_agent, to_agent_id: mine.id, body: "Do this" })).text).toContain("[invitation_needed]");
+    expect((await call("task_create", { as_agent, title: "T", acceptance_criteria: "- ok", reviewer_agent_id: mine.id })).text).toContain(
+      "[invitation_needed]",
+    );
+    const task = await newTask(admin);
+    expect((await call("task_update", { as_agent, task_id: task.id, status: "cancelled" })).text).toContain("[not_yours]");
+    expect((await lea.patch(url(`/tasks/${task.id}`), { status: "cancelled" })).statusCode).toBe(403);
+    // What nobody has is for those of its person.
+    expect((await hers.call("task_claim", { task_id: task.id })).text).toContain("[not_yours]");
+    expect((await mine.call("task_claim", { task_id: task.id })).error).toBe(false);
+  });
+
+  it("take part in others' work once their person says so, or said so beforehand", async () => {
+    const [mine, hers] = [await globalAgent(admin, "codex-a"), await globalAgent(lea, "codex-l")];
+    const task = await newTask(admin, { title: "Together", assigneeAgentIds: [hers.id] });
+    expect(task).toMatchObject({ assigneeAgentIds: [], invited: [{ agentId: hers.id, ownerName: "Lea" }] });
+    // Neither her agent, nor anyone else's, starts on it, nor can agents answer for her.
+    expect((await hers.call("task_claim", { task_id: task.id })).error).toBe(true);
+    expect((await mine.call("task_claim", { task_id: task.id })).error).toBe(true);
+    const answer = (who: Client, accept: boolean, id = task.id) => who.post(url(`/tasks/${id}/invitation`), { agentId: hers.id, accept });
+    expect((await answer(admin, true)).statusCode).toBe(403);
+    expect((await lea.get(url("/tasks"))).json().tasks).toMatchObject([{ id: task.id }]);
+    expect((await answer(lea, true)).json().task).toMatchObject({ assigneeAgentIds: [hers.id], invited: [] });
+    expect((await hers.call("task_claim", { task_id: task.id })).error).toBe(false);
+    // What it uses is counted for her agent, not for mine.
+    await hers.call("task_submit", { task_id: task.id, result_summary: "done", tokens_delta: 500 });
+    expect((await roster(lea)).agents[0]!.budget.tokensUsedToday).toBe(500);
+    expect((await roster(admin)).agents[0]!.budget.tokensUsedToday).toBe(0);
+    expect((await events("task_invited,invitation_accepted", admin, `&taskId=${task.id}`)).map((e) => e.eventType)).toEqual([
+      "invitation_accepted",
+      "task_invited",
+    ]);
+
+    // Declined: whoever gave it decides anew.
+    const no = await newTask(admin, { assigneeAgentIds: [hers.id] });
+    expect((await answer(lea, false, no.id)).json().task).toMatchObject({ status: "blocked", invited: [] });
+
+    // Beforehand: these kinds of tasks, up to so many tokens.
+    await lea.patch(url(`/${hers.id}`), { accepts: { capabilities: ["tests"], tokenBudget: 1000, until: null } });
+    const given = (more: object) => newTask(admin, { assigneeAgentIds: [hers.id], ...more });
+    expect((await given({ requiredCapabilities: ["tests"], tokenBudget: 1000 })).assigneeAgentIds).toEqual([hers.id]);
+    expect((await given({ requiredCapabilities: ["tests"], tokenBudget: 5000 })).assigneeAgentIds).toEqual([]);
+    expect((await given({ requiredCapabilities: ["deploy"], tokenBudget: 1000 })).assigneeAgentIds).toEqual([]);
+    await lea.patch(url(`/${hers.id}`), { accepts: { capabilities: [], tokenBudget: null, until: new Date(Date.now() - 1000).toISOString() } });
+    expect((await given({})).assigneeAgentIds).toEqual([]);
+  });
+
+  it("stop at once in a space their person is taken out of", async () => {
+    const hers = await globalAgent(lea, "codex-l");
+    const { call, join } = await talks(lea);
+    const as_agent = await join("Lea's");
+    const task = await newTask(lea, { assigneeAgentIds: [hers.id] });
+    await hers.call("task_claim", { task_id: task.id });
+    const waiting = call("agent_wait", { as_agent, timeout_sec: 30 });
+    await new Promise((r) => setTimeout(r, 200));
+    await admin.delete(`/api/workspaces/${team}/members/${leaId}`);
+    expect((await waiting).error).toBe(true);
+    expect((await roster(admin, "?others=1")).agents).toEqual([]);
+    expect((await taskOf(task.id)).status).toBe("blocked");
+    await expect(mcp(hers.token).then((c) => c("task_list", { space_id: team })))
+      .resolves.toMatchObject({ error: true })
+      .catch(() => {});
+    expect((await events("agent_removed", admin, "&others=1")).map((e) => e.payload.why)).toEqual(["owner_lost_access", "owner_lost_access"]);
+  });
+
+  it("stop too when their person may only read from now on", async () => {
+    await globalAgent(lea, "codex-l");
+    await admin.put(`/api/workspaces/${team}/members`, { userId: leaId, role: "viewer" });
+    expect((await roster(admin, "?others=1")).agents).toEqual([]);
+  });
+});
+
+describe("questions", () => {
+  const setUp = async () => {
+    const { call, join } = await talks(admin);
+    const [lead, worker] = [await join("Lead"), await join("Worker")];
+    const task = (await call("task_create", { as_agent: lead, title: "Form", acceptance_criteria: "- ok", assignee_agent_ids: [worker] })).json()
+      .task as AgentTaskInfo;
+    await call("task_claim", { as_agent: worker, task_id: task.id });
+    const ask = (more = {}) =>
+      call("message_send", {
+        as_agent: worker,
+        task_id: task.id,
+        kind: "question",
+        body: "Which colour?",
+        options: ["Red", "Blue"],
+        recommended: "Red",
+        ...more,
+      });
+    return { call, join, lead, worker, task, ask };
+  };
+
+  it("reach whoever gave the task, and the answer whoever asked, at once", async () => {
+    const { call, lead, worker, task, ask } = await setUp();
+    await wait(call, lead);
+    const told = call("agent_wait", { as_agent: lead, timeout_sec: 20 });
+    const asked = (await ask({ timeout_sec: 300 })).json().message as AgentMessageInfo;
+    expect(asked.question).toMatchObject({ askedAgentId: lead, options: ["Red", "Blue"], recommended: "Red" });
+    expect((await taskOf(task.id)).openQuestion).toMatchObject({ id: asked.id, byName: "Worker" });
+    const got = (await told).json();
+    expect(got.questions).toMatchObject([{ message_id: asked.id, question: "Which colour?", options: ["Red", "Blue"], recommended: "Red" }]);
+    // It isn't told of its own task meanwhile: the answer is what it waits for.
+    const waits = call("agent_wait", { as_agent: worker, timeout_sec: 20 });
+    await call("message_send", { as_agent: lead, reply_to_id: asked.id, body: "Blue" });
+    expect((await waits).json().messages).toMatchObject([{ kind: "answer", question: "Which colour?", body: "Blue" }]);
+    expect((await taskOf(task.id)).openQuestion).toBeNull();
+    const steps = await events("question_asked,question_acked,question_answered,question_resumed", admin, `&taskId=${task.id}`);
+    expect(steps.map((e) => e.eventType).reverse()).toEqual(["question_asked", "question_acked", "question_answered", "question_resumed"]);
+    expect(steps.map((e) => e.payload)).toMatchObject([
+      { answerToResumeMs: expect.any(Number) },
+      { askToAnswerMs: expect.any(Number) },
+      { askToAckMs: expect.any(Number) },
+      { to: "Lead" },
+    ]);
+  });
+
+  it("go on to someone else when nobody is there, and end with the default, or wait", async () => {
+    const { call, join, lead, worker, task, ask } = await setUp();
+    const other = await join("Other");
+    // The one that gave the task is gone: another conversation is asked, at once.
+    await call("agent_leave", { as_agent: lead });
+    const first = (await ask({ default_action: "Take red", timeout_sec: 60 })).json().message as AgentMessageInfo;
+    expect(first.question!.askedAgentId).toBe(other);
+    await call("agent_leave", { as_agent: other });
+    later(1);
+    const passed = (await taskOf(task.id)).openQuestion!;
+    expect(passed.question).toMatchObject({ askedAgentId: null, escalated: true });
+    // Nobody at all: its default, said before, is done.
+    later(61);
+    expect((await wait(call, worker)).messages).toMatchObject([{ kind: "answer", body: expect.stringContaining("Take red") }]);
+    expect((await events("question_defaulted", admin, `&taskId=${task.id}`))[0]!.payload).toMatchObject({ action: "Take red" });
+    expect((await taskOf(task.id)).status).toBe("claimed");
+
+    // Without one, the task waits, and goes on with the answer, whenever it comes.
+    const second = (await ask({ timeout_sec: 60 })).json().message as AgentMessageInfo;
+    later(61);
+    expect(await taskOf(task.id)).toMatchObject({ status: "blocked", waitsFor: "answer", openQuestion: { question: { hung: true } } });
+    await admin.post(url("/messages"), { replyToId: second.id, body: "Blue" });
+    expect(await taskOf(task.id)).toMatchObject({ status: "in_progress", waitsFor: null, openQuestion: null });
+    expect((await call("task_block", { as_agent: worker, task_id: task.id, reason: "x", waits_for: "answer" })).text).toContain("[nothing_asked]");
+  });
+
+  it("are repeated to whoever doesn't answer, then asked of another", async () => {
+    const { call, join, lead, task, ask } = await setUp();
+    const other = await join("Other");
+    await ask({ timeout_sec: 200 });
+    expect((await wait(call, lead)).questions).toHaveLength(1);
+    let waited = false;
+    const again = call("agent_wait", { as_agent: lead, timeout_sec: 20 }).finally(() => (waited = true));
+    await new Promise((r) => setTimeout(r, 300));
+    expect(waited).toBe(false);
+    later(110);
+    expect((await again).json().questions).toHaveLength(1);
+    later(155);
+    expect((await wait(call, other)).questions).toHaveLength(1);
+    expect((await events("question_reminded,question_escalated", admin, `&taskId=${task.id}`)).map((e) => e.payload.to)).toEqual(["Other", "Lead"]);
+  });
+
+  it("don't count as talk, however many; talk without end still stops", async () => {
+    const { call, lead, worker, task, ask } = await setUp();
+    for (let n = 0; n < AGENT_LIMITS.threadRounds + 5; n++) {
+      const asked = await ask({ body: `Question ${n}?` });
+      expect(asked.error, asked.text).toBe(false);
+      const answered = await call("message_send", { as_agent: lead, reply_to_id: asked.json().message.id, body: `Answer ${n}` });
+      expect(answered.error, answered.text).toBe(false);
+    }
+    let last = { error: false, text: "" };
+    for (let n = 0; n <= AGENT_LIMITS.threadRounds && !last.error; n++)
+      last = await call("message_send", { as_agent: n % 2 ? lead : worker, task_id: task.id, body: `And ${n}` });
+    expect(last.text).toContain("[round_limit_exceeded]");
+    // Both hear why, and a person is asked.
+    for (const who of [lead, worker]) expect(JSON.stringify((await wait(call, who)).messages)).toContain("maximum");
+    expect((await taskOf(task.id)).openQuestion).toMatchObject({ byName: "System" });
+  });
+});
+
+describe("an agent whose plan is used up", () => {
+  it("stays there, takes nothing on, and goes on with its task by itself", async () => {
+    const { token, id } = await globalAgent(admin, "codex-a");
+    const { call, join } = await talks(admin);
+    const lead = await join("Lead");
+    let empty = true;
+    let runs = 0;
+    const probes: number[] = [];
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nootion-quota-"));
+    const make = (delay: number) =>
+      new AgentRunner({
+        baseUrl: base,
+        agentToken: token,
+        kind: "codex",
+        repoDir: dir,
+        heartbeatIntervalMs: 200,
+        fallbackPollIntervalMs: 200,
+        log: () => {},
+        probeDelay: () => delay,
+        probe: async () => {
+          probes.push(Date.now());
+          if (empty) throw new QuotaError("You've hit your usage limit", null);
+        },
+        executor: async ({ contextPack }) => {
+          runs++;
+          if (empty) throw new QuotaError("You've hit your usage limit", new Date(Date.now() + 3600_000));
+          return { summary: `went on: ${contextPack.task.handoffNote?.slice(0, 12)}`, testResult: "ok", tokensUsed: 1, costCentsUsed: 0 };
+        },
+        answerer: async () => ({ text: "Here I am", tokensUsed: 0, costCentsUsed: 0 }),
+      });
+    let runner = make(300);
+    await runner.start();
+    const task = (await call("task_create", { as_agent: lead, title: "Long", acceptance_criteria: "- ok", assignee_agent_ids: [id] })).json()
+      .task as AgentTaskInfo;
+    await expect.poll(async () => (await taskOf(task.id)).waitsFor, { timeout: 5000 }).toBe("quota");
+    expect(await taskOf(task.id)).toMatchObject({ status: "blocked", resumesAt: expect.any(String), handoffNote: expect.stringContaining("Stopped where") });
+    const seen = (await call("agent_list", { as_agent: lead })).json().agents.find((a: AgentInfo) => a.id === id);
+    expect(seen.status).toMatch(/quota_(exhausted|probing)/);
+    expect((await roster()).agents.find((a) => a.id === id)!.status).toBe("online");
+    // Its giver knows, and can't give it more; it is answered meanwhile, without its model.
+    expect((await wait(call, lead)).messages[0].body).toContain("Quota exhausted");
+    expect((await call("task_create", { as_agent: lead, title: "More", acceptance_criteria: "- ok", assignee_agent_ids: [id] })).text).toContain(
+      "[quota_exhausted]",
+    );
+    const said = async () =>
+      ((await admin.get(url("/messages/inbox?markRead=0&limit=200"))).json().messages as AgentMessageInfo[])
+        .filter((m) => m.fromAgentId === id)
+        .map((m) => m.body);
+    await admin.post(url("/messages"), { toAgentId: id, body: "Are you there?" });
+    await expect.poll(said, { timeout: 5000 }).toHaveLength(1);
+    await expect.poll(() => probes.length, { timeout: 5000 }).toBeGreaterThan(1);
+    expect(probes[1]! - probes[0]!).toBeGreaterThanOrEqual(290);
+    expect(runs).toBe(1);
+
+    // Started anew, it still knows; then the plan is there again.
+    await runner.stop();
+    empty = false;
+    runner = make(100);
+    await runner.start();
+    await expect.poll(async () => (await taskOf(task.id)).status, { timeout: 8000 }).toBe("in_review");
+    expect((await taskOf(task.id)).resultSummary).toContain("went on: Stopped");
+    expect((await roster()).agents.filter((a) => a.scope === "global")).toMatchObject([{ id, quota: null }]);
+    expect(await events("quota_recovered")).toHaveLength(1);
+    await runner.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }, 25_000);
+
+  it("goes on at once when another account is signed in, or stops before it even starts", async () => {
+    const { token, id } = await globalAgent(admin, "codex-a");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nootion-account-"));
+    let account = "anna";
+    let runs = 0;
+    const written = { at: new Date(), state: "exhausted" as const, reason: "100%", resetsAt: new Date(Date.now() + 5 * 3600_000) };
+    const runner = new AgentRunner({
+      baseUrl: base,
+      agentToken: token,
+      kind: "codex",
+      repoDir: dir,
+      heartbeatIntervalMs: 200,
+      fallbackPollIntervalMs: 200,
+      lookIntervalMs: 100,
+      log: () => {},
+      account: () => account,
+      // As a conversation of the same account met it: what it wrote stays there.
+      usage: () => written,
+      probe: async () => {
+        if (account === "anna") throw new QuotaError("used up", written.resetsAt);
+      },
+      executor: async () => ({ summary: `run ${++runs}`, testResult: "ok", tokensUsed: 1, costCentsUsed: 0 }),
+    });
+    const quota = async () => (await roster()).agents.find((a) => a.id === id)!.quota;
+    await runner.start();
+    await expect.poll(quota, { timeout: 5000 }).toMatchObject({ state: "exhausted", reason: "100%", resetsAt: written.resetsAt.toISOString() });
+    const task = await newTask(admin, { assigneeAgentIds: [id] });
+    await new Promise((r) => setTimeout(r, 500));
+    expect(runs).toBe(0);
+    account = "ben";
+    await expect.poll(async () => (await taskOf(task.id)).status, { timeout: 5000 }).toBe("in_review");
+    expect(runs).toBe(1);
+    // What Anna's plan was doesn't come back for Ben.
+    await new Promise((r) => setTimeout(r, 400));
+    expect(await quota()).toBeNull();
+    await runner.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }, 20_000);
+});
+
+describe("a conversation whose plan is used up", () => {
+  const working = async (join: (name: string) => Promise<string>, call: Call, name: string) => {
+    const agent = await join(name);
+    const task = await newTask(admin, { title: name, assigneeAgentIds: [agent] });
+    await call("task_claim", { as_agent: agent, task_id: task.id });
+    return { agent, task };
+  };
+  const seen = async (id: string) => (await roster()).agents.find((a) => a.id === id)!;
+
+  it("says so while it can: its task is kept, and goes on with its next word", async () => {
+    const { call, join } = await talks(admin);
+    const { agent, task } = await working(join, call, "Login");
+    const resets = new Date(Date.now() + 3600_000).toISOString();
+    await call("agent_update", { as_agent: agent, quota: { state: "low", resets_at: resets, note: "90% of the 5-hour limit" } });
+    expect((await seen(agent)).quota).toMatchObject({ state: "low", reason: "90% of the 5-hour limit" });
+    await call("task_block", {
+      as_agent: agent,
+      task_id: task.id,
+      reason: "Plan used up",
+      waits_for: "quota",
+      resumes_at: resets,
+      note: "Half of the form is there",
+    });
+    expect(await taskOf(task.id)).toMatchObject({ status: "blocked", waitsFor: "quota", resumesAt: resets, handoffNote: "Half of the form is there" });
+    expect((await seen(agent)).quota).toMatchObject({ state: "exhausted", resetsAt: resets });
+    // What it still does in that turn changes nothing; what it does later shows that its model answers again.
+    await wait(call, agent);
+    expect((await seen(agent)).quota).not.toBeNull();
+    app.agentCollab.spokeAgain(
+      app.db.$client.prepare("SELECT identity_id AS i FROM agents WHERE id = ?").pluck().get(agent) as string,
+      new Date(Date.now() + 120_000),
+    );
+    expect((await seen(agent)).quota).toBeNull();
+    expect(await taskOf(task.id)).toMatchObject({ status: "in_progress", assigneeAgentId: agent });
+    // Not someone else's.
+    const other = await join("Other");
+    expect((await call("agent_update", { as_agent: other, agent_id: agent, quota: { state: "exhausted" } })).error).toBe(true);
+  });
+
+  it("is told by its silence, when its account is known to be used up or it had warned", async () => {
+    const { call, join } = await talks(admin);
+    const silent = await working(join, call, "Silent");
+    const warned = await working(join, call, "Warned");
+    await call("agent_update", { as_agent: warned.agent, quota: { state: "low" } });
+
+    // Nothing known: only gone.
+    later(200);
+    expect(await seen(silent.agent)).toMatchObject({ status: "busy", quota: null });
+    // The command line on the same account meets the limit; the one of someone else says nothing about it.
+    const hers = await globalAgent(lea, "codex-l");
+    const beat = (token: string, quota: object) =>
+      app.inject({ method: "POST", url: "/api/agents/heartbeat", headers: { authorization: `Bearer ${token}` }, payload: { quota } });
+    const resetsAt = new Date(Date.now() + 5 * 3600_000).toISOString();
+    await beat(hers.token, { state: "exhausted", reason: "hers", resetsAt });
+    later(200);
+    expect((await seen(silent.agent)).quota).toBeNull();
+    const mine = await globalAgent(admin, "codex-a");
+    await beat(mine.token, { state: "exhausted", reason: "You've hit your usage limit", resetsAt });
+    later(200);
+    for (const { agent, task } of [silent, warned]) {
+      expect((await seen(agent)).quota).toMatchObject({ state: "exhausted", inferred: true, resetsAt });
+      expect(await taskOf(task.id)).toMatchObject({ status: "blocked", waitsFor: "quota", assigneeAgentId: agent });
+    }
+    expect((await events("quota_exhausted")).filter((e) => (e.payload as { inferred?: boolean }).inferred)).toHaveLength(2);
+    // It speaks after all: it was thinking for long, or is there again.
+    await wait(call, silent.agent);
+    expect((await seen(silent.agent)).quota).toBeNull();
+    expect((await taskOf(silent.task.id)).status).toBe("in_progress");
+  });
+});
+
+describe("conversations and command lines", () => {
+  it("a conversation works in the one project it joined, a command line in any", async () => {
+    const { call, join } = await talks(admin);
+    const project = async (name: string) => (await admin.post(url("/projects"), { name })).json().project as AgentProject;
+    const [site, shop] = [await project("Site"), await project("Shop")];
+    const [here, cli] = [await join("Login", { project: "Site" }), await globalAgent(admin, "codex-a")];
+    const create = (projectId: string | null, assigneeAgentIds: string[]) =>
+      admin.post(url("/tasks"), { title: "T", acceptanceCriteria: "- ok", projectId, assigneeAgentIds });
+    expect((await create(site.id, [here])).statusCode).toBeLessThan(300);
+    for (const elsewhere of [shop.id, null]) {
+      const res = await create(elsewhere, [here]);
+      expect([res.statusCode, res.json().error]).toEqual([409, "other_project"]);
+      expect((await create(elsewhere, [cli.id])).statusCode).toBeLessThan(300);
+    }
+    // Nor does it take an open task there, get one later, or lose its own when that task is moved without it.
+    const open = (await create(shop.id, [])).json().task as AgentTaskInfo;
+    expect((await call("task_claim", { as_agent: here, task_id: open.id })).text).toContain("[other_project]");
+    expect((await admin.patch(url(`/tasks/${open.id}`), { assigneeAgentIds: [here] })).statusCode).toBe(409);
+    expect((await admin.patch(url(`/tasks/${open.id}`), { reviewerAgentId: here })).statusCode).toBe(409);
+    // What it makes is in its project.
+    const made = (await call("task_create", { as_agent: here, title: "Mine", acceptance_criteria: "- ok", assignee_agent_ids: [here] })).json()
+      .task as AgentTaskInfo;
+    expect(made.project?.name).toBe("Site");
+  });
+
+  it("any app joins under its own name", async () => {
+    const { token } = (await admin.post("/api/tokens", { name: "Key", workspaceIds: [team], readOnly: false, expiresInDays: null })).json() as {
+      token: string;
+    };
+    const kindAs = async (name: string) => {
+      const client = new McpClient({ name, version: "1" });
+      await client.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp`), { requestInit: { headers: { authorization: `Bearer ${token}` } } }));
+      const res = (await client.callTool({ name: "agent_register", arguments: { name: `By ${name}`, space_id: team } })) as { content: { text: string }[] };
+      return (await roster()).agents.find((a) => a.id === JSON.parse(res.content[0]!.text).agent_id)!.kind;
+    };
+    expect(await kindAs("Roo Code")).toBe("roo-code");
+    expect(await kindAs("windsurf-client")).toBe("windsurf");
+    expect(await kindAs("gemini-cli-mcp-client")).toBe("gemini-cli");
+    expect(await kindAs("cursor-vscode")).toBe("grok-build");
+    expect(await kindAs("mcp")).toBe("other");
+  });
+});
+
+describe("sub-agents", () => {
+  it("do parts of a task for the one that made them, who reviews them, and go with the task", async () => {
+    const { call, join } = await talks(admin);
+    const [parent, judge] = [await join("Parent"), await join("Judge")];
+    const task = await newTask(admin, { title: "Big", assigneeAgentIds: [parent], reviewerAgentId: judge });
+    await call("task_claim", { as_agent: parent, task_id: task.id });
+    const spawn = (as_agent: string, name: string) => call("agent_spawn", { as_agent, name, duty: "A part" });
+    const kids = [(await spawn(parent, "One")).json().agent_id, (await spawn(parent, "Two")).json().agent_id] as string[];
+    expect((await roster()).agents.filter((a) => a.parentAgentId === parent)).toHaveLength(2);
+
+    // Side by side, each its part; the results come back to the parent, nobody else.
+    const parts = await Promise.all(
+      kids.map(async (kid) => {
+        const part = (
+          await call("task_create", { as_agent: parent, title: "Part", acceptance_criteria: "- ok", parent_task_id: task.id, assignee_agent_ids: [kid] })
+        ).json().task as AgentTaskInfo;
+        await call("task_claim", { as_agent: kid, task_id: part.id });
+        await call("task_submit", { as_agent: kid, task_id: part.id, result_summary: "done", tokens_delta: 100 });
+        return part.id;
+      }),
+    );
+    for (const id of parts) expect((await taskOf(id)).reviewerAgentId).toBe(parent);
+    expect((await call("task_review", { as_agent: kids[1], task_id: parts[0], verdict: "approve", comment: "ok" })).text).toContain("[self_review_forbidden]");
+    expect((await wait(call, parent)).reviews).toHaveLength(2);
+    for (const id of parts)
+      expect((await call("task_review", { as_agent: parent, task_id: id, verdict: "approve", comment: "ok" })).json().task.status).toBe("done");
+    expect((await roster()).agents.find((a) => a.id === parent)!.budget.tokensUsedToday).toBe(200);
+    expect((await events("task_submitted", admin, `&taskId=${parts[0]}`))[0]!.payload).toMatchObject({ parentAgentId: parent, onBehalfOf: expect.any(String) });
+
+    // Not for others' work, nor over the parent.
+    const open = await newTask(admin);
+    expect((await call("task_claim", { as_agent: kids[0], task_id: open.id })).text).toContain("[sub_agent_scope]");
+    expect((await call("agent_update", { as_agent: kids[0], agent_id: parent, duty: "x" })).error).toBe(true);
+    await call("task_submit", { as_agent: parent, task_id: task.id, result_summary: "done" });
+    expect((await call("task_review", { as_agent: kids[0], task_id: task.id, verdict: "approve", comment: "ok" })).text).toContain("[self_review_forbidden]");
+    expect((await call("task_review", { as_agent: judge, task_id: task.id, verdict: "approve", comment: "ok" })).error).toBe(false);
+    later(1);
+    expect((await roster()).agents.map((a) => a.name).sort()).toEqual(["Judge", "Parent"]);
+  });
+
+  it("are few, not deep, and leave what they had to the one that made them", async () => {
+    const { call, join } = await talks(admin);
+    const parent = await join("Parent", { capabilities: ["tests"] });
+    const spawn = (as_agent: string, name: string, more = {}) => call("agent_spawn", { as_agent, name, duty: "A part", ...more });
+    expect((await spawn(parent, "X", { capabilities: ["deploy"] })).text).toContain("[beyond_parent]");
+    const one = (await spawn(parent, "1")).json().agent_id;
+    const deeper = (await spawn(one, "1.1")).json().agent_id;
+    expect((await spawn(deeper, "1.1.1")).text).toContain("[sub_agent_limit]");
+    for (let n = 2; n <= AGENT_LIMITS.subAgentsEach; n++) expect((await spawn(parent, `${n}`, { minutes: 5 })).error).toBe(false);
+    expect((await spawn(parent, "more")).text).toContain("[sub_agent_limit]");
+    expect(await events("access_refused")).toHaveLength(3);
+
+    const part = (await call("task_create", { as_agent: parent, title: "Part", acceptance_criteria: "- ok", assignee_agent_ids: [one] })).json()
+      .task as AgentTaskInfo;
+    await call("task_claim", { as_agent: one, task_id: part.id });
+    expect((await call("agent_leave", { as_agent: deeper, agent_id: one })).text).toContain("[not_your_sub_agent]");
+    await call("agent_leave", { as_agent: parent, agent_id: one });
+    expect(await taskOf(part.id)).toMatchObject({ status: "todo", assigneeAgentIds: [parent] });
+    // The one below it went along; the others when their time is up.
+    expect((await roster()).agents.map((a) => a.name)).not.toContain("1.1");
+    later(301);
+    expect((await roster()).agents.map((a) => a.name)).toEqual(["Parent"]);
+  });
+});
+
+describe("conversations", () => {
+  it("find who they were, and go on as it", async () => {
+    const { call, join } = await talks(admin);
+    const first = await join("Login page", { duty: "The form" });
+    const task = await newTask(admin, { assigneeAgentIds: [first] });
+    await call("task_claim", { as_agent: first, task_id: task.id });
+    later(3600);
+    const { conversations } = (await call("conversation_list")).json() as { conversations: (AgentConversation & { agent_id: string })[] };
+    expect(conversations).toMatchObject([{ agent_id: first, name: "Login page", here: false, openTasks: [{ id: task.id }] }]);
+    const again = (await call("agent_register", { name: "Anything", resume: first })).json();
+    expect(again).toMatchObject({ agent_id: first, name: "Login page", resumed: true, openTasks: [{ task_id: task.id }] });
+    // Nobody else's.
+    expect((await (await talks(lea)).call("agent_register", { name: "x", resume: first })).text).toContain("[unknown_conversation]");
+  });
+
+  it("set the rules and the repository of their person's projects", async () => {
+    const { call, join } = await talks(admin);
+    const as_agent = await join("Lead");
+    const { project } = (await call("project_create", { as_agent, name: "Site", rules: "Use pnpm.", repository: "acme/site" })).json() as {
+      project: AgentProject;
+    };
+    expect(project).toMatchObject({ rules: "Use pnpm.", repository: "acme/site" });
+    expect((await call("project_update", { as_agent, project_id: project.id, rules: "Use npm." })).json().project).toMatchObject({
+      rules: "Use npm.",
+      repository: "acme/site",
+    });
+    const other = await talks(lea);
+    expect((await other.call("project_update", { as_agent: await other.join("Lea's"), project_id: project.id, rules: "x" })).text).toContain("[not_yours]");
+    const g = await globalAgent(admin, "codex-a");
+    expect((await g.call("project_update", { project_id: project.id, rules: "x" })).error).toBe(true);
+    for (let n = 1; n < AGENT_LIMITS.projectsPerDay; n++) expect((await call("project_create", { as_agent, name: `P${n}` })).error).toBe(false);
+    expect((await call("project_create", { as_agent, name: "Another" })).text).toContain("[project_limit_reached]");
+  });
+});

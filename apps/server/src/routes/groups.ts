@@ -16,6 +16,7 @@ export const groupRoutes: FastifyPluginAsync = async (app) => {
 
 /** /api/admin/groups: administrators make groups and choose who is in them. */
 export const groupAdminRoutes: FastifyPluginAsync = async (app) => {
+  app.agentCollab.stopWithOwners(app);
   const { db } = app;
   app.addHook("preHandler", async (req) => {
     requireAdmin(req);

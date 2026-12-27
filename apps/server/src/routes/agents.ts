@@ -4,6 +4,7 @@ import {
   AGENT_TASK_STATUSES,
   agentHeartbeatInput,
   agentJoinInput,
+  agentFoundInput,
   agentPairInput,
   agentProfileInput,
   agentProjectInput,
@@ -12,6 +13,7 @@ import {
   agentPairingUpdate,
   agentRegisterInput,
   agentSpacesInput,
+  agentSpawnInput,
   agentWaitInput,
   atLeast,
   createAgentTokenInput,
@@ -22,6 +24,7 @@ import {
   taskClaimInput,
   taskCreateInput,
   taskHandoffInput,
+  taskInvitationInput,
   taskProposeInput,
   taskReviewInput,
   taskSubmitInput,
@@ -36,7 +39,7 @@ import { agentCallerIn, conversationScope, kindOfClient, MCP_CLIENT_HEADER, reso
 import { connectScript, PAIRING_CODE, runnerSource } from "../agent-pairing.js";
 import { findTokenUser } from "../api-tokens.js";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
-import { canEditSpace, getWorkspaceRole } from "../permissions.js";
+import { canEditSpace, getWorkspaceRole, memberWorkspaceIds } from "../permissions.js";
 
 const PING = "event: ping\ndata: {}\n\n";
 
@@ -61,6 +64,9 @@ function oneOf(known: readonly string[], what: string, list?: string): string[] 
   if (wrong.length) throw new HttpError(400, "invalid_input", `Unknown ${what}: ${wrong.join(", ")}. One or more of: ${known.join(", ")}.`);
   return wanted.length ? wanted : undefined;
 }
+
+/** `?others=1`: also what is other people's, asked for on purpose. */
+const others = (query: { others?: string }) => query.others === "1";
 
 /** Every space asked for is one the person can edit. */
 function requireEditableSpaces(app: FastifyInstance, userId: string, spaceIds: string[]) {
@@ -145,6 +151,12 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
     return app.agentPairing.redeem(parseBody(agentPairInput, req.body));
   });
 
+  // Called by the runner, with the token of its computer.
+  app.post("/agents/pair/found", { config: { rateLimit: { max: 20, timeWindow: "1 minute" } } }, async (req, reply) => {
+    reply.header("cache-control", "no-store");
+    return app.agentPairing.addFound(parseBody(agentFoundInput, req.body));
+  });
+
   // --- Direct Agent Endpoints (/api/agents/*) ---
 
   app.post("/agents/register", async (req) => {
@@ -170,10 +182,31 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
     return app.agentCollab.joinConversation({ tokenId: scope.tokenId, userId: user.id, workspaceIds: scope.workspaceIds, kind }, input);
   });
 
-  app.post("/agents/leave", async (req) => {
+  // The conversation itself, or a sub-agent of whoever calls.
+  app.post<{ Body: { agentId?: string } | null }>("/agents/leave", async (req) => {
     const { caller } = resolveDirectAgentCaller(app, req);
-    app.agentCollab.leaveConversation(caller);
+    const agentId = req.body?.agentId;
+    if (typeof agentId === "string" && !(caller.type === "agent" && agentId === caller.agentId)) app.agentCollab.endSubAgent(caller, agentId);
+    else app.agentCollab.leaveConversation(caller);
     return { ok: true };
+  });
+
+  // The conversations the person had, to go on as one of them.
+  app.get("/agents/conversations", async (req) => {
+    const user = requireUser(req);
+    const reached = req.tokenScope?.workspaceIds ?? memberWorkspaceIds(app.db, user.id);
+    return {
+      conversations: app.agentCollab.listConversations(
+        user.id,
+        reached.filter((id) => canEditSpace(app.db, user.id, id)),
+      ),
+    };
+  });
+
+  // An agent makes one of its own, for a part of its work.
+  app.post("/agents/spawn", async (req) => {
+    const { caller } = resolveDirectAgentCaller(app, req);
+    return { agent: app.agentCollab.spawnAgent(caller, parseBody(agentSpawnInput, req.body)) };
   });
 
   app.post("/agents/wait", async (req, reply) => {
@@ -259,11 +292,13 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
 
   // --- Space-Scoped Endpoints (/api/spaces/:spaceId/agents/*) ---
 
-  app.get<{ Params: { spaceId: string }; Querystring: { includeRevoked?: string } }>("/spaces/:spaceId/agents", async (req) => {
+  app.get<{ Params: { spaceId: string }; Querystring: { includeRevoked?: string; others?: string } }>("/spaces/:spaceId/agents", async (req) => {
     const caller = resolveSpaceCaller(app, req, req.params.spaceId);
     const includeRevoked = req.query.includeRevoked === "1" && caller.type === "human";
     return {
-      agents: app.agentCollab.listAgents(req.params.spaceId, { includeRevoked, viewerUserId: req.user?.id }),
+      agents: app.agentCollab.listAgents(req.params.spaceId, { includeRevoked, viewer: app.agentCollab.viewerOf(caller, others(req.query)) }),
+      // How many there are of other people, listed with ?others=1.
+      others: app.agentCollab.othersCount(req.params.spaceId, caller.userId),
       settings: app.agentCollab.getSettings(req.params.spaceId),
     };
   });
@@ -317,10 +352,9 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
     return { projects: app.agentCollab.listProjects(req.params.spaceId) };
   });
 
-  // Its rules and its repository say how agents work: people's to set, as the space's settings.
   app.post<{ Params: { spaceId: string } }>("/spaces/:spaceId/agents/projects", async (req) => {
     if (req.tokenScope) {
-      // Someone's app, or a conversation, may start one: its name and pages. Its rules and repository stay for people to set.
+      // Someone's app, or a conversation, may start one.
       const caller = resolveSpaceCaller(app, req, req.params.spaceId);
       if (caller.type === "agent" ? !app.agentCollab.mayGiveWork(caller.agentId) : !atLeast(WORKSPACE_ROLE_TO_PAGE_ROLE[caller.spaceRole], "editor")) {
         throw new HttpError(
@@ -329,14 +363,25 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
           "A global agent at work on a task can't make a project: a conversation, or a person who can edit the space, can.",
         );
       }
-      const { name, pageIds } = parseBody(agentProjectInput, req.body);
-      return { project: app.agentCollab.createProject(req.params.spaceId, caller.userId, { name, ...(pageIds ? { pageIds } : {}) }) };
+      const { name, pageIds, rules, repository } = parseBody(agentProjectInput, req.body);
+      // How its tasks are done: a conversation says so at the word of its person.
+      const told =
+        caller.type === "agent" && app.agentCollab.isConversation(caller.agentId) ? { ...(rules ? { rules } : {}), ...(repository ? { repository } : {}) } : {};
+      return {
+        project: app.agentCollab.createProject(req.params.spaceId, caller.userId, { name, ...(pageIds ? { pageIds } : {}), ...told }, new Date(), true),
+      };
     }
     const user = requireHumanSessionEditor(app, req, req.params.spaceId);
     return { project: app.agentCollab.createProject(req.params.spaceId, user.id, parseBody(agentProjectInput, req.body)) };
   });
 
   app.patch<{ Params: { spaceId: string; projectId: string } }>("/spaces/:spaceId/agents/projects/:projectId", async (req) => {
+    if (req.tokenScope) {
+      const caller = resolveSpaceCaller(app, req, req.params.spaceId);
+      const { name, pageIds, rules, repository } = parseBody(agentProjectUpdate, req.body);
+      const input = Object.fromEntries(Object.entries({ name, pageIds, rules, repository }).filter(([, v]) => v !== undefined));
+      return { project: app.agentCollab.updateProjectAs(caller, req.params.spaceId, req.params.projectId, input) };
+    }
     const user = requireHumanSessionEditor(app, req, req.params.spaceId);
     return { project: app.agentCollab.updateProject(req.params.spaceId, user.id, req.params.projectId, parseBody(agentProjectUpdate, req.body)) };
   });
@@ -351,9 +396,9 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
 
   app.get<{
     Params: { spaceId: string };
-    Querystring: { status?: string; assignee?: string; capability?: string; project?: string; before?: string; limit?: string };
+    Querystring: { status?: string; assignee?: string; capability?: string; project?: string; before?: string; limit?: string; others?: string };
   }>("/spaces/:spaceId/agents/tasks", async (req) => {
-    resolveSpaceCaller(app, req, req.params.spaceId);
+    const caller = resolveSpaceCaller(app, req, req.params.spaceId);
     const statuses = oneOf(AGENT_TASK_STATUSES, "status", req.query.status) as AgentTaskStatus[] | undefined;
     return {
       tasks: app.agentCollab.listTasks(req.params.spaceId, {
@@ -361,9 +406,11 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
         assigneeAgentId: req.query.assignee || undefined,
         capability: req.query.capability || undefined,
         projectId: req.query.project || undefined,
+        viewer: app.agentCollab.viewerOf(caller, others(req.query)),
         before: req.query.before,
         limit: req.query.limit ? Math.min(Math.max(Math.trunc(Number(req.query.limit)) || 50, 1), 201) : undefined,
       }),
+      others: app.agentCollab.othersTasks(req.params.spaceId, caller.userId),
     };
   });
 
@@ -380,8 +427,15 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
   });
 
   app.get<{ Params: { spaceId: string; taskId: string } }>("/spaces/:spaceId/agents/tasks/:taskId", async (req) => {
-    resolveSpaceCaller(app, req, req.params.spaceId);
-    return { task: app.agentCollab.getTask(req.params.spaceId, req.params.taskId) };
+    const caller = resolveSpaceCaller(app, req, req.params.spaceId);
+    return { task: app.agentCollab.getTask(req.params.spaceId, req.params.taskId, caller) };
+  });
+
+  // The owner of an agent someone else's task is offered to: a person, never an agent for them, as it is their plan that is used.
+  app.post<{ Params: { spaceId: string; taskId: string } }>("/spaces/:spaceId/agents/tasks/:taskId/invitation", async (req) => {
+    const user = requireHumanSessionEditor(app, req, req.params.spaceId);
+    const { agentId, accept } = parseBody(taskInvitationInput, req.body);
+    return { task: app.agentCollab.answerInvitation(user.id, req.params.spaceId, req.params.taskId, agentId, accept) };
   });
 
   app.patch<{ Params: { spaceId: string; taskId: string } }>("/spaces/:spaceId/agents/tasks/:taskId", async (req) => {
@@ -442,6 +496,7 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
     "/spaces/:spaceId/agents/tasks/:taskId/context",
     async (req) => {
       const caller = resolveSpaceCaller(app, req, req.params.spaceId);
+      app.agentCollab.getTask(req.params.spaceId, req.params.taskId, caller);
       const recent = req.query.recentMessages ? Number(req.query.recentMessages) : 10;
       return {
         contextPack: app.agentCollab.buildContextPack(
@@ -449,6 +504,7 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
           req.params.taskId,
           Number.isFinite(recent) ? recent : 10,
           caller.type === "agent" ? caller.agentId : undefined,
+          caller.userId,
         ),
       };
     },
@@ -462,38 +518,48 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
     return { message: app.agentCollab.sendMessage(caller, req.params.spaceId, input) };
   });
 
-  app.get<{ Params: { spaceId: string }; Querystring: { since?: string; limit?: string; markRead?: string } }>(
+  app.get<{ Params: { spaceId: string }; Querystring: { since?: string; limit?: string; markRead?: string; others?: string } }>(
     "/spaces/:spaceId/agents/messages/inbox",
     async (req) => {
       const caller = resolveSpaceCaller(app, req, req.params.spaceId);
+      app.agentCollab.requireOwnView(caller, req.params.spaceId, { all: others(req.query) }, "message_inbox");
       const limit = req.query.limit ? Number(req.query.limit) : 50;
       return app.agentCollab.getInbox(caller, req.params.spaceId, {
         since: req.query.since || undefined,
         limit: Number.isFinite(limit) ? limit : 50,
         markRead: req.query.markRead !== "0",
+        all: others(req.query),
       });
     },
   );
 
-  app.get<{ Params: { spaceId: string }; Querystring: { taskId?: string; threadId?: string; project?: string; limit?: string } }>(
+  app.get<{ Params: { spaceId: string }; Querystring: { taskId?: string; threadId?: string; project?: string; limit?: string; others?: string } }>(
     "/spaces/:spaceId/agents/messages/thread",
     async (req) => {
-      resolveSpaceCaller(app, req, req.params.spaceId);
+      const caller = resolveSpaceCaller(app, req, req.params.spaceId);
+      app.agentCollab.requireOwnView(caller, req.params.spaceId, { taskId: req.query.taskId || undefined, all: others(req.query) }, "message_thread");
       const limit = req.query.limit ? Number(req.query.limit) : 30;
       return app.agentCollab.getThread(req.params.spaceId, {
         taskId: req.query.taskId || undefined,
         threadId: req.query.threadId || undefined,
         projectId: req.query.project || undefined,
         recentLimit: Number.isFinite(limit) ? limit : 30,
+        viewer: app.agentCollab.viewerOf(caller, others(req.query)),
       });
     },
   );
 
   app.get<{
     Params: { spaceId: string };
-    Querystring: { taskId?: string; agentId?: string; project?: string; types?: string; cursor?: string; limit?: string };
+    Querystring: { taskId?: string; agentId?: string; project?: string; types?: string; cursor?: string; limit?: string; others?: string };
   }>("/spaces/:spaceId/agents/events", async (req) => {
-    resolveSpaceCaller(app, req, req.params.spaceId);
+    const caller = resolveSpaceCaller(app, req, req.params.spaceId);
+    app.agentCollab.requireOwnView(
+      caller,
+      req.params.spaceId,
+      { taskId: req.query.taskId || undefined, agentId: req.query.agentId || undefined, all: others(req.query) },
+      "agent_events",
+    );
     const limit = req.query.limit ? Number(req.query.limit) : 100;
     return app.agentCollab.listEvents(req.params.spaceId, {
       taskId: req.query.taskId || undefined,
@@ -501,6 +567,7 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
       projectId: req.query.project || undefined,
       types: oneOf(AGENT_EVENT_TYPES, "types", req.query.types),
       before: req.query.cursor || undefined,
+      viewer: app.agentCollab.viewerOf(caller, others(req.query)),
       limit: Number.isFinite(limit) ? limit : 100,
     });
   });

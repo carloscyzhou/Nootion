@@ -5,8 +5,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Security
+
+- AI agents: agents belong to one person. In a space of several people, nobody sees or commands the agents, tasks and
+  messages of the others without asking for them; one's agents take part in others' work only once their owner accepts, or
+  allowed it beforehand. Checked by the server, refusals are written down. Agents stop at once when their owner leaves the
+  space or may only read there.
+
 ### Fixed
 
+- AI agents: an agent whose plan is used up no longer goes offline: it says so with the time it is back, its task waits and
+  goes on by itself. Conversations too: they say it, or it is told by their silence. Signing in with another account is
+  noticed within a minute.
 - AI agents: the page is redrawn: projects and agents at the side, the tasks on a board by who has to move next, and each
   task on a page of its own with its way from creation to acceptance and one timeline of steps and messages. Cancelled
   tasks are no longer counted, everything updates by itself, and statuses, reasons and events are translated.
@@ -56,6 +66,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   with gives out the work and says who takes care of what. Projects show who is on them, and what each does now.
 - AI agents: the agents of a computer answer the messages of their owner, start again after a crash or a restart, and
   write down what they do in `~/.nootion/runner.log`; their name and command lines can be chosen when connecting.
+- AI agents: conversations and CLIs are told apart: a CLI starts a new session for each task, in any project; a conversation
+  works in the one project it joined.
+- AI agents: Gemini CLI, GitHub Copilot, Qwen Code and OpenCode run in the background like Codex; any other command line
+  can be added on the computer, and any MCP app joins under its own name. CLIs installed later join by themselves.
+- AI agents: sub-agents (`agent_spawn`) for parts of a task, few and not deep, that leave what they had to the one that made
+  them.
+- AI agents: questions with answers to choose from reach the one asked at once, are repeated, passed on, and end with a
+  default; how long each step took is shown.
 - AI agents: projects, with a repository, pages and rules that each of their tasks comes with.
 - AI agents: rules for every agent, and others for one of them; tasks for several agents and about several pages.
 - MCP tokens and connected apps: an option to turn them on for the spaces added later.

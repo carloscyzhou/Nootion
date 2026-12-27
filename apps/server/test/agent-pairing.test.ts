@@ -7,7 +7,18 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { Client as McpClient } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { connectComputer, runningInBackground, savedConnections, stopService, withServer, withCodexServer } from "@nootion/agent-runner";
+import {
+  connectComputer,
+  connectFound,
+  Fleet,
+  runningInBackground,
+  savedComputers,
+  saveOwnCli,
+  savedConnections,
+  stopService,
+  withServer,
+  withCodexServer,
+} from "@nootion/agent-runner";
 import type { AgentInfo, NewAgentPairing } from "@nootion/shared";
 import { Client, makeApp, setupAdmin } from "./helpers.js";
 
@@ -161,6 +172,68 @@ describe("connecting agents without a key", () => {
     }
     expect(runningInBackground(home)).toBe(false);
   });
+
+  it("connects what is installed later by itself, and never what its person left out or took away", async () => {
+    const bin = path.join(home, ".local", "bin");
+    fs.mkdirSync(bin, { recursive: true });
+    const install = (name: string) => fs.writeFileSync(path.join(bin, name), "#!/bin/sh\n", { mode: 0o755 });
+    const saved = { PATH: process.env.PATH, CODEX_HOME: process.env.CODEX_HOME };
+    // Only what is in this home; the runner finds nothing of this machine's own.
+    process.env.PATH = bin;
+    process.env.CODEX_HOME = "";
+    const p = await pairing();
+    await admin.put(`/api/spaces/${space}/agents/pairings/${p.id}`, { spaceIds: [space], kinds: ["codex", "gemini-cli", "copilot"] });
+    install("codex");
+    await connectComputer({ baseUrl: base, code: codeOf(p), home, machine: "mbp", clis: ["codex"], log: () => {} });
+    expect(Object.keys(savedComputers(home))).toEqual([base]);
+    const log: string[] = [];
+    const fleet = new Fleet({
+      home,
+      background: true,
+      log: (m) => log.push(m),
+      configOf: () => ({ repoDir: home, log: () => {}, account: () => null, usage: () => null }),
+    });
+    try {
+      await fleet.start(3_600_000);
+      const names = async () =>
+        (await roster())
+          .filter((a) => a.status !== "offline")
+          .map((a) => a.name)
+          .sort();
+      await expect.poll(names, { timeout: 5000 }).toEqual(["codex-mbp"]);
+
+      // A CLI known here, and one described by hand; "opencode" was left out in Nootion.
+      install("gemini");
+      install("opencode");
+      install("aider");
+      saveOwnCli("aider", { command: "aider", args: ["--message", "{prompt}"] }, home);
+      await fleet.look();
+      await expect.poll(names, { timeout: 5000 }).toEqual(["aider-mbp", "codex-mbp", "gemini-mbp"]);
+      expect(JSON.parse(fs.readFileSync(path.join(home, ".gemini", "settings.json"), "utf8")).mcpServers["nootion-agent"].headers.Authorization).toContain(
+        "nta_",
+      );
+      expect(log.join("\n")).not.toMatch(/nta_|ntc_/);
+
+      // Disconnected in Nootion, it stays so, also when the runner starts anew; uninstalled, it stops.
+      const gemini = (await roster()).find((a) => a.kind === "gemini-cli")!;
+      expect((await admin.delete(`/api/spaces/${space}/agents/${gemini.id}/token`)).statusCode).toBeLessThan(300);
+      expect(await connectFound({ baseUrl: base, kinds: ["gemini-cli", "opencode"], home, log: () => {} })).toEqual([]);
+      fs.rmSync(path.join(bin, "aider"));
+      await fleet.look();
+      expect(fleet.running).not.toContain("aider");
+    } finally {
+      await fleet.stop();
+      for (const [k, v] of Object.entries(saved))
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+    }
+
+    // Its token is good for nothing else, and for nothing once all its agents are gone.
+    const token = savedComputers(home)[base]!;
+    expect((await app.inject({ method: "GET", url: "/api/agents/whoami", headers: { authorization: `Bearer ${token}` } })).statusCode).toBe(401);
+    for (const a of await roster()) await admin.delete(`/api/spaces/${space}/agents/${a.id}/token`);
+    await expect(connectFound({ baseUrl: base, kinds: ["copilot"], home, log: () => {} })).rejects.toThrow(/disconnected/);
+  }, 20_000);
 
   it("leaves the rest of the CLIs' settings as they are", () => {
     const toml = 'model = "o"\n\n[mcp_servers.nootion-agent]\nurl = "old"\n\n[mcp_servers.nootion-agent.env]\nA = "1"\n\n[mcp_servers.other]\nurl = "kept"\n';

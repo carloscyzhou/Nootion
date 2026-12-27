@@ -14,8 +14,11 @@ import {
   formatStructuredResultSummary,
   inspectWorktreeChanges,
   isPathInsideWorktree,
+  nextTry,
   parseCliUsageAndOutput,
+  parseQuestion,
   prepareTaskWorktree,
+  quotaIn,
   removeTaskWorktree,
   validateCommandPolicy,
 } from "../src/index.js";
@@ -27,6 +30,12 @@ const sampleContextPack: AgentContextPack = {
   task: {
     id: "11111111-2222-3333-4444-555555555555",
     spaceId: "space-1",
+    ownerUserId: "user-1",
+    ownerName: "Anna",
+    openQuestion: null,
+    invited: [],
+    waitsFor: null,
+    resumesAt: null,
     project: null,
     title: "Export page to Markdown",
     description: "Implement markdown export endpoint.",
@@ -287,5 +296,47 @@ describe("@nootion/agent-runner security, CLI adapters, and git worktree isolati
       doing: "Login",
     });
     for (const said of ["SECURITY BOUNDARY", "Tests", "Be brief.", "from Carlos", "Done?", "Login"]) expect(prompt).toContain(said);
+  });
+
+  it("knows a used-up plan from what the command lines print, and when it is there again", () => {
+    const now = new Date("2026-12-27T10:30:00Z");
+    const at = (said: string) => quotaIn(`Some output\n${said}`, now)?.resetsAt?.toISOString() ?? null;
+    expect(at("Claude AI usage limit reached|1798380000")).toBe(new Date(1798380000_000).toISOString());
+    expect(at("You've hit your limit · resets 3pm (America/New_York)")).toBe("2026-12-27T20:00:00.000Z");
+    expect(at("You've hit your session limit · resets 9:30am (UTC)")).toBe("2026-12-28T09:30:00.000Z");
+    expect(at("You've hit your weekly limit · resets Jan 2, 4pm (Asia/Shanghai)")).toBe("2027-01-02T08:00:00.000Z");
+    expect(at("You've hit your usage limit. Upgrade to Pro or try again in 2 days 3 hours 5 minutes.")).toBe("2026-12-29T13:35:00.000Z");
+    expect(at("You've hit your usage limit. Try again at 2:15 PM (UTC).")).toBe("2026-12-27T14:15:00.000Z");
+    expect(at("RESOURCE_EXHAUSTED: You have exhausted your capacity on this model. Your quota will reset after 3h25m10s.")).toBe("2026-12-27T13:55:10.000Z");
+    expect(at('{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","details":[{"retryDelay":"34s"}]}}')).toBe("2026-12-27T10:30:34.000Z");
+    // Used up, without a word on when.
+    expect(quotaIn("Error: insufficient_quota", now)).toMatchObject({ resetsAt: null });
+    // Not the plan.
+    for (const other of ["error TS2304: Cannot find name 'limit'", "429 tests passed, 1 failed", "command not found: codex"])
+      expect(quotaIn(other, now)).toBeNull();
+    // Said long before the end, it is about something else.
+    expect(quotaIn(`usage limit reached\n${"x".repeat(2000)}`, now)).toBeNull();
+  });
+
+  it("tries a used-up plan again when it is said to be there, or less and less often", () => {
+    const now = new Date();
+    const mid = () => 0.5;
+    expect([0, 1, 2, 3, 4, 9].map((n) => nextTry(n, null, now, mid) / 60_000)).toEqual([5, 10, 20, 40, 60, 60]);
+    const wait = nextTry(0, new Date(now.getTime() + 3600_000), now);
+    expect(wait).toBeGreaterThan(3600_000);
+    expect(wait).toBeLessThanOrEqual(3660_000);
+    expect(nextTry(0, new Date(now.getTime() + 7 * 86_400_000), now)).toBe(6 * 3600_000);
+  });
+
+  it("reads the question a command line ends with", () => {
+    expect(parseQuestion('Done so far.\n```json\n{"question":"Use {a} or {b}?","options":["a","b"],"recommended":"a","default_action":"Take a"}\n```')).toEqual(
+      {
+        body: "Use {a} or {b}?",
+        options: ["a", "b"],
+        recommended: "a",
+        defaultAction: "Take a",
+      },
+    );
+    expect(parseQuestion("No question here")).toBeUndefined();
   });
 });

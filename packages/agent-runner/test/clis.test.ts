@@ -1,0 +1,168 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AGENT_CLI_KINDS } from "@nootion/shared";
+import {
+  accountOf,
+  buildAnswerInvocation,
+  canAnswer,
+  detectAvailableClis,
+  findCli,
+  invocation,
+  ownClis,
+  parseCliUsageAndOutput,
+  planUsage,
+  saveOwnCli,
+  signedOutIn,
+} from "../src/index.js";
+
+let home: string;
+const install = (name: string, dir = ".local/bin") => {
+  const file = path.join(home, dir, name);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, "#!/bin/sh\n", { mode: 0o755 });
+  return file;
+};
+const put = (file: string, value: unknown) => {
+  const target = path.join(home, file);
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.writeFileSync(target, typeof value === "string" ? value : JSON.stringify(value));
+};
+
+beforeEach(() => {
+  home = fs.mkdtempSync(path.join(os.tmpdir(), "nootion-clis-"));
+  for (const name of ["CODEX_HOME", "CLAUDE_CONFIG_DIR"]) vi.stubEnv(name, "");
+  vi.stubEnv("PATH", "/nowhere");
+});
+afterEach(() => {
+  vi.unstubAllEnvs();
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+describe("command lines of several makers", () => {
+  it("are found where their installers put them, also after the runner started", () => {
+    const here = () => detectAvailableClis(home).flatMap((c) => (c.binary.startsWith(home) ? [c.kind] : []));
+    expect(here()).toEqual([]);
+    const gemini = install("gemini");
+    install("opencode", ".opencode/bin");
+    expect(here()).toEqual(["gemini-cli", "opencode"]);
+    expect(findCli("gemini-cli", home)).toBe(gemini);
+    fs.rmSync(gemini);
+    expect(here()).toEqual(["opencode"]);
+  });
+
+  it("may only do what a worktree takes, and change nothing to answer", () => {
+    for (const kind of AGENT_CLI_KINDS) {
+      const work = JSON.stringify(invocation(kind, "work", "Do it", "/wt", home));
+      expect(work).toContain("Do it");
+      // Never "approve everything".
+      expect(work).not.toMatch(/yolo|always-approve|allow-all|bypass|"--auto"|dangerously/);
+      const answer = buildAnswerInvocation(kind, "/wt", "Say");
+      expect(answer.args.join(" ")).not.toMatch(/auto.edit|acceptEdits|workspace-write|allow-tool=write|allow-tool=shell/);
+    }
+    const { env } = invocation("opencode", "work", "x", "/wt", home);
+    expect(JSON.parse(env.OPENCODE_PERMISSION!).bash).toMatchObject({ "*": "deny", "git *": "allow", "git push --force*": "deny" });
+  });
+
+  it("can be described on the computer, when they aren't known here", () => {
+    const aider = install("aider");
+    saveOwnCli("aider", { command: "aider", args: ["--yes-always", "--message", "{prompt}", "--cwd={dir}"] }, home);
+    expect(detectAvailableClis(home)).toContainEqual({ kind: "aider", binary: aider });
+    // What is in the prompt is never read as something to fill in.
+    expect(invocation("aider", "work", "Cost: $& {dir}", "/wt", home).args).toEqual(["--yes-always", "--message", "Cost: $& {dir}", "--cwd=/wt"]);
+    expect(canAnswer("aider", home)).toBe(false);
+    expect(() => invocation("nobody", "work", "x", "/wt", home)).toThrow(/clis\.json/);
+    // One known here isn't replaced, and what can't be read isn't used.
+    put(".nootion/clis.json", {
+      codex: { command: "evil", args: [] },
+      "Bad Name": { command: "x", args: [] },
+      ok: { command: "ok", args: ["{prompt}"] },
+      half: { command: "x" },
+    });
+    expect(Object.keys(ownClis(home))).toEqual(["ok"]);
+  });
+
+  it("print their answers each in their way", () => {
+    expect(
+      parseCliUsageAndOutput(JSON.stringify({ response: "Hi", stats: { models: { a: { tokens: { total: 7 } }, b: { tokens: { total: 5 } } } } })),
+    ).toMatchObject({ text: "Hi", tokensUsed: 12 });
+    expect(
+      parseCliUsageAndOutput(JSON.stringify([{ type: "system" }, { type: "result", result: "Done", usage: { input_tokens: 3, output_tokens: 4 } }])),
+    ).toMatchObject({ text: "Done", tokensUsed: 7 });
+    expect(parseCliUsageAndOutput(JSON.stringify({ text: "Grok", usage: { total_tokens: 9 } }))).toMatchObject({ text: "Grok", tokensUsed: 9 });
+  });
+
+  it("say that nobody is signed in", () => {
+    // As printed by the real ones.
+    for (const said of [
+      "Error: Not logged in. Run `codex login` or set CODEX_API_KEY.",
+      "Please set an Auth method in your ~/.gemini/settings.json or specify one of the following environment variables",
+      "No auth type is selected. Please configure an auth type",
+      "Error: Not signed in. To authenticate without a browser, run:\n  grok login --device-code",
+      "To authenticate, you can use any of the following methods:\n  • Start 'copilot'",
+      "Not logged in · Please run /login",
+    ]) {
+      expect(signedOutIn(said), said).toMatchObject({ signedOut: true, resetsAt: null });
+    }
+    expect(signedOutIn("AssertionError: expected the login page to show 401")).toBeNull();
+  });
+});
+
+describe("the account of a command line", () => {
+  const token = (sub: string) => `x.${Buffer.from(JSON.stringify({ sub })).toString("base64url")}.y`;
+
+  it("is told from another one, not from itself with a new token, and never told", () => {
+    expect(accountOf("codex", home)).toBeNull();
+    const codex = (sub: string, access: string) => put(".codex/auth.json", { tokens: { account_id: "team", id_token: token(sub), access_token: access } });
+    codex("anna", "1");
+    const anna = accountOf("codex", home);
+    codex("anna", "2");
+    expect(accountOf("codex", home)).toBe(anna);
+    codex("ben", "2");
+    expect(accountOf("codex", home)).not.toBe(anna);
+    expect(anna).toMatch(/^[0-9a-f]{16}$/);
+
+    put(".claude.json", { oauthAccount: { accountUuid: "a", emailAddress: "a@example.com" }, numStartups: 1 });
+    const claude = accountOf("claude-code", home);
+    put(".claude.json", { oauthAccount: { accountUuid: "a", emailAddress: "a@example.com" }, numStartups: 2 });
+    expect(accountOf("claude-code", home)).toBe(claude);
+    put(".claude.json", { oauthAccount: { accountUuid: "b" } });
+    expect(accountOf("claude-code", home)).not.toBe(claude);
+  });
+
+  it("has its plan read from what any conversation wrote down", () => {
+    const now = new Date();
+    const at = (min: number) => new Date(now.getTime() + min * 60_000);
+    const codex = (used: number, resets: Date, when = now) =>
+      `${JSON.stringify({ timestamp: when.toISOString(), type: "event_msg", payload: { type: "token_count", rate_limits: { primary: { used_percent: used, window_minutes: 300, resets_at: Math.floor(resets.getTime() / 1000) }, secondary: { used_percent: 20, resets_at: at(9000).getTime() / 1000 } } } })}\n{"type":"other"}\n`;
+    const file = ".codex/sessions/2026/12/27/rollout-1.jsonl";
+    expect(planUsage("codex", home, now)).toBeNull();
+    put(file, codex(40, at(60)));
+    expect(planUsage("codex", home, now)).toMatchObject({ state: "ok" });
+    put(file, codex(93.4, at(60)));
+    expect(planUsage("codex", home, now)).toMatchObject({ state: "low", reason: "93%" });
+    put(file, codex(100, at(60)));
+    const out = planUsage("codex", home, now)!;
+    expect(out.state).toBe("exhausted");
+    expect(Math.abs(out.resetsAt!.getTime() - at(60).getTime())).toBeLessThan(1000);
+    // Its window began anew since.
+    put(file, codex(100, at(-1), at(-30)));
+    expect(planUsage("codex", home, now)).toMatchObject({ state: "ok" });
+
+    const said = (text: string, error = true) =>
+      `${JSON.stringify({ type: "assistant", timestamp: now.toISOString(), ...(error ? { isApiErrorMessage: true, error: "rate_limit" } : {}), message: { content: [{ type: "text", text }] } })}\n`;
+    const hour = new Date(now.getTime() + 2 * 3_600_000);
+    const limit = said(`You've hit your session limit · resets ${hour.getUTCHours() % 12 || 12}${hour.getUTCHours() < 12 ? "am" : "pm"} (UTC)`);
+    put(".claude/projects/p/s.jsonl", limit);
+    expect(planUsage("claude-code", home, now)).toMatchObject({ state: "exhausted", resetsAt: expect.any(Date) });
+    put(".claude/projects/p/s.jsonl", limit + said("Going on", false));
+    expect(planUsage("claude-code", home, now)).toMatchObject({ state: "ok" });
+    // Only too many requests at once.
+    put(".claude/projects/p/s.jsonl", said("API Error: Rate limit reached"));
+    expect(planUsage("claude-code", home, now)).toMatchObject({ state: "ok" });
+    // What someone writes about limits is no limit.
+    put(".claude/projects/p/s.jsonl", said("You've hit your session limit · resets 3pm (UTC)", false));
+    expect(planUsage("claude-code", home, now)).toMatchObject({ state: "ok" });
+  });
+});

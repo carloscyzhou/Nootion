@@ -1,19 +1,21 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowUp, CheckCheck, CornerUpLeft, X } from "lucide-react";
-import { AGENT_TASK_STATUSES, t, type AgentEventInfo, type AgentInfo, type AgentMessageInfo, type AgentTaskStatus } from "@nootion/shared";
+import { AGENT_TASK_STATUSES, intlLocale, t, type AgentEventInfo, type AgentInfo, type AgentMessageInfo, type AgentTaskStatus } from "@nootion/shared";
 import { Avatar } from "../components/Avatar";
 import { ErrorText } from "../components/ui";
 import { api } from "../lib/api";
 import { useUserDirectory } from "../lib/queries";
-import { blockedText, spacePath, useAgentAction, useAgentSpace } from "./data";
-import { AgentMark, Ago, RichText } from "./parts";
+import { blockedText, isRounds, spacePath, useAgentAction, useAgentSpace } from "./data";
+import { AgentMark, Ago, clock, RichText } from "./parts";
 
 const text = (value: unknown): string => (typeof value === "string" ? value : "");
 
 /** Shown by the events already: the copy written for the agents is left out. */
 const isEcho = (m: AgentMessageInfo) =>
-  m.fromType === "system" || ["system", "review_request", "review_result"].includes(m.kind) || m.body.startsWith("🤝 **Handoff requested**");
+  (m.fromType === "system" && m.kind !== "question") ||
+  ["system", "review_request", "review_result"].includes(m.kind) ||
+  m.body.startsWith("🤝 **Handoff requested**");
 
 type Sentence = { who: string | null; what: string; more: string };
 
@@ -38,6 +40,16 @@ function sentence(e: AgentEventInfo): Sentence | null {
       | "project_created"
       | "project_updated"
       | "project_deleted"
+      | "question_asked"
+      | "question_acked"
+      | "question_answered"
+      | "question_resumed"
+      | "question_reminded"
+      | "question_escalated"
+      | "quota_recovered"
+      | "task_invited"
+      | "invitation_accepted"
+      | "invitation_declined"
     >,
     more = "",
     subject = who,
@@ -88,30 +100,76 @@ function sentence(e: AgentEventInfo): Sentence | null {
       return plain(e.eventType, text(p.note));
     case "task_handoff_requested":
       return plain(e.eventType, text(p.handoffNote));
+    // The question itself tells it.
+    case "question_asked":
+    case "question_acked":
+    case "question_answered":
+    case "question_resumed":
+      return null;
+    case "question_reminded":
+      return { who: t("agents.someone"), what: t("agents.event.question_reminded", { name: text(p.to) }), more: "" };
     case "question_escalated":
-      return { who: null, what: t("agents.event.question_escalated"), more: "" };
+      return { who, what: p.to ? t("agents.event.question_passed", { name: text(p.to) }) : t("agents.event.question_to_people"), more: "" };
+    case "question_defaulted":
+      return plain(e.eventType, text(p.action));
+    case "quota_low":
+    case "quota_exhausted": {
+      const key = p.state === "signed_out" ? "quota_signed_out" : p.inferred ? "quota_maybe" : e.eventType;
+      const back = text(p.resetsAt);
+      return { who, what: t(`agents.event.${key}`), more: back && t("agents.quota.until", { time: clock(back) }) };
+    }
+    case "quota_recovered":
+      return { who, what: t("agents.quota.recovered"), more: "" };
+    case "task_invited":
+      return { who, what: t("agents.event.task_invited", { name: text(p.invited), owner: text(p.owner) }), more: "" };
+    case "invitation_accepted":
+    case "invitation_declined":
+      return { who, what: t(`agents.event.${e.eventType}`, { name: text(p.invited) }), more: "" };
     default:
       return plain(e.eventType);
   }
 }
 
+/** "8 s", "3 min": how long something took. */
+const took = (ms: number) => {
+  const sec = Math.max(1, Math.round(ms / 1000));
+  const [value, unit] = sec < 100 ? [sec, "second"] : sec < 5400 ? [Math.round(sec / 60), "minute"] : [Math.round(sec / 3600), "hour"];
+  return new Intl.NumberFormat(intlLocale(), { style: "unit", unit: unit as string, unitDisplay: "short" }).format(value as number);
+};
+
+/** How fast a question went its way: seen, answered, and the one that asked at work again. */
+function pace(m: AgentMessageInfo): string {
+  const [q, at] = [m.question!, (iso: string | null) => (iso ? new Date(iso).getTime() : 0)];
+  const [asked, answered] = [at(m.createdAt), at(m.answeredAt)];
+  return [
+    q.ackedAt && t("agents.question.acked", { time: took(at(q.ackedAt) - asked) }),
+    answered && !q.defaulted && t("agents.question.answered", { time: took(answered - asked) }),
+    answered && q.resumedAt && t("agents.question.resumed", { time: took(at(q.resumedAt) - answered) }),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
 /** What happened to a task, or in the project or the space when no task is given: the steps and the messages, in one line of time. */
 export function Timeline({ taskId, projectId = null }: { taskId: string | null; projectId?: string | null }) {
-  const { spaceId, canComment } = useAgentSpace();
+  const { spaceId, canComment, showOthers } = useAgentSpace();
   const [replyTo, setReplyTo] = useState<AgentMessageInfo | null>(null);
-  const suffix = taskId ? `&taskId=${encodeURIComponent(taskId)}` : projectId ? `&project=${encodeURIComponent(projectId)}` : "";
+  const about = taskId ? `&taskId=${encodeURIComponent(taskId)}` : projectId ? `&project=${encodeURIComponent(projectId)}` : "";
+  const suffix = `${about}${showOthers ? "&others=1" : ""}`;
   const thread = useQuery({
-    queryKey: ["agents", spaceId, "thread", taskId, projectId],
+    queryKey: ["agents", spaceId, "thread", taskId, projectId, showOthers],
     queryFn: () => api<{ messages: AgentMessageInfo[] }>(spacePath(spaceId, `/messages/thread?limit=100${suffix}`)),
   });
   const events = useQuery({
-    queryKey: ["agents", spaceId, "events", taskId, projectId],
+    queryKey: ["agents", spaceId, "events", taskId, projectId, showOthers],
     queryFn: () => api<{ events: AgentEventInfo[] }>(spacePath(spaceId, `/events?limit=200${suffix}`)),
   });
   const items = useMemo(() => {
     const list = [
       ...(thread.data?.messages ?? []).filter((m) => !isEcho(m)).map((message) => ({ id: message.id, at: message.createdAt, message, event: null })),
-      ...(events.data?.events ?? [])
+      // Latest first as they come: turned round, those of one moment keep their order.
+      ...[...(events.data?.events ?? [])]
+        .reverse()
         .filter((e) => e.eventType !== "message_sent")
         .map((event) => ({ id: event.id, at: event.createdAt, message: null, event })),
     ];
@@ -156,7 +214,9 @@ export function Timeline({ taskId, projectId = null }: { taskId: string | null; 
 
 function EventItem({ event, showTask }: { event: AgentEventInfo; showTask: boolean }) {
   const { openTask, tasks } = useAgentSpace();
-  const s = sentence(event);
+  // Among all that happens, the agent's own line says that its plan is used up.
+  const twice = showTask && event.eventType === "task_blocked" && /^(Quota exhausted|Signed out): /.test(text(event.payload.reason));
+  const s = twice ? null : sentence(event);
   if (!s) return null;
   return (
     <li className="flex gap-3 text-sm" data-agent-event={event.eventType}>
@@ -214,7 +274,8 @@ function MessageItem({ message: m, onReply }: { message: AgentMessageInfo; onRep
             </span>
           )}
         </div>
-        <RichText text={m.body} className="mt-0.5" />
+        <RichText text={isRounds(m.body) ? t("agents.question.rounds") : m.body} className="mt-0.5" />
+        {m.question && pace(m) && <div className="mt-1 text-xs text-neutral-500">{pace(m)}</div>}
         {m.attachmentUrl && /^https?:/.test(m.attachmentUrl) && (
           <a href={m.attachmentUrl} target="_blank" rel="noopener noreferrer" className="text-sm text-blue-600 hover:underline dark:text-blue-400">
             {t("agents.message.attachment")}
@@ -260,7 +321,10 @@ function Composer({
   replyTo: AgentMessageInfo | null;
   onReplied: () => void;
 }) {
-  const { spaceId, agents } = useAgentSpace();
+  const { spaceId, agents: own, others, tasks } = useAgentSpace();
+  // Those of others can be named where they take part.
+  const on = tasks.find((x) => x.id === taskId);
+  const agents = [...own, ...others.filter((a) => on && [...on.assigneeAgentIds, on.reviewerAgentId].includes(a.id))];
   const [body, setBody] = useState("");
   const [caret, setCaret] = useState(0);
   const [active, setActive] = useState(0);

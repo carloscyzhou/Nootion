@@ -2,9 +2,9 @@ import { randomBytes, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import type { FastifyInstance } from "fastify";
 import { eq } from "drizzle-orm";
-import type { AgentKind, AgentPairing, AgentPairResponse, NewAgentPairing } from "@nootion/shared";
+import { AGENT_CLI_KINDS, isBuiltInCli, type AgentKind, type AgentPairing, type AgentPairResponse, type NewAgentPairing } from "@nootion/shared";
 import { hashToken } from "./auth/tokens.js";
-import { users, workspaces } from "./db/schema.js";
+import { agentComputers, agentIdentities, agents, users, workspaces } from "./db/schema.js";
 import { HttpError, notFound } from "./http.js";
 import { canEditSpace } from "./permissions.js";
 
@@ -15,14 +15,18 @@ const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 export const PAIRING_CODE = /^[A-Z2-9]{20}$/;
 
 /** What agents of each kind are called: "claude-laptop". */
-const SHORT: Record<AgentKind, string> = {
+const SHORT: Record<string, string> = {
   "claude-code": "claude",
-  codex: "codex",
   antigravity: "agy",
-  "claude-desktop": "claude-desktop",
+  "gemini-cli": "gemini",
   "grok-build": "grok",
+  "qwen-code": "qwen",
+  "kimi-code": "kimi",
   other: "agent",
 };
+const shortOf = (kind: AgentKind) => SHORT[kind] ?? kind;
+/** The most command lines of one computer. */
+const PER_COMPUTER = 20;
 
 interface Pairing {
   id: string;
@@ -122,8 +126,19 @@ export function createAgentPairing(app: FastifyInstance) {
     return view(p, now);
   }
 
+  const connectError = () => new HttpError(403, "forbidden", "Editor or owner role in this space is required.");
+  const spaceNames = () =>
+    new Map(
+      db
+        .select({ id: workspaces.id, name: workspaces.name })
+        .from(workspaces)
+        .all()
+        .map((w) => [w.id, w.name]),
+    );
+  const newComputerToken = () => `ntc_${randomBytes(32).toString("base64url")}`;
+
   function redeem(
-    input: { code: string; machine: string; name?: string; agents: { kind: AgentKind; previousTokens: string[] }[] },
+    input: { code: string; machine: string; name?: string; agents: { kind: AgentKind; previousTokens: string[] }[]; computerToken?: string },
     now = Date.now(),
   ): AgentPairResponse {
     const hash = hashToken(input.code);
@@ -134,8 +149,9 @@ export function createAgentPairing(app: FastifyInstance) {
     // The person may have lost their access since they asked for the command.
     const user = db.select({ disabled: users.disabled }).from(users).where(eq(users.id, p.userId)).get();
     const spaceIds = p.spaceIds.filter((id) => canEditSpace(db, p.userId, id));
-    if (!user || user.disabled || !spaceIds.length) throw new HttpError(403, "forbidden", "Editor or owner role in this space is required.");
-    const kinds = new Map(input.agents.filter((a) => !p.kinds.length || p.kinds.includes(a.kind)).map((a) => [a.kind, a]));
+    if (!user || user.disabled || !spaceIds.length) throw connectError();
+    // Those added by hand on the computer were chosen there.
+    const kinds = new Map(input.agents.filter((a) => !p.kinds.length || p.kinds.includes(a.kind) || !isBuiltInCli(a.kind)).map((a) => [a.kind, a]));
     // Told in the terminal; the command still works once it is installed, or chosen otherwise.
     if (!kinds.size)
       throw new HttpError(
@@ -146,22 +162,39 @@ export function createAgentPairing(app: FastifyInstance) {
     const said = p.machine || input.name;
     const machine = said ? "" : machineName(input.machine);
     const former = formerMachineName(input.machine);
-    const nameOf = new Map(
-      db
-        .select({ id: workspaces.id, name: workspaces.name })
-        .from(workspaces)
-        .all()
-        .map((w) => [w.id, w.name]),
-    );
+    const nameOf = spaceNames();
+    const computerToken = newComputerToken();
+    const about = {
+      tokenHash: hashToken(computerToken),
+      machine: input.machine,
+      name: said ?? "",
+      skippedKinds: p.kinds.length ? AGENT_CLI_KINDS.filter((k) => !p.kinds.includes(k)) : [],
+    };
+    const known = input.computerToken
+      ? db
+          .select()
+          .from(agentComputers)
+          .where(eq(agentComputers.tokenHash, hashToken(input.computerToken)))
+          .get()
+      : undefined;
+    const computer =
+      known?.ownerUserId === p.userId
+        ? db.update(agentComputers).set(about).where(eq(agentComputers.id, known.id)).returning().get()
+        : db
+            .insert(agentComputers)
+            .values({ id: randomUUID(), ownerUserId: p.userId, ...about, createdAt: new Date(now) })
+            .returning()
+            .get();
     const connected = [...kinds.values()].map((a) => {
       const { token, memberships } = app.agentCollab.connectAgent(spaceIds, p.userId, {
         kind: a.kind,
         // A name somebody chose stays as they wrote it, and is given also to an agent that had another one.
-        name: said ? (kinds.size > 1 ? `${said}-${SHORT[a.kind]}` : said) : machine ? `${SHORT[a.kind]}-${machine}` : SHORT[a.kind],
+        name: said ? (kinds.size > 1 ? `${said}-${shortOf(a.kind)}` : said) : machine ? `${shortOf(a.kind)}-${machine}` : shortOf(a.kind),
         chosenName: !!said,
-        formerName: former ? `${SHORT[a.kind]}-${former}` : undefined,
+        formerName: former ? `${shortOf(a.kind)}-${former}` : undefined,
         previousTokens: a.previousTokens,
         newSpaces: p.newSpaces,
+        computerId: computer.id,
       });
       return {
         token,
@@ -171,10 +204,55 @@ export function createAgentPairing(app: FastifyInstance) {
     });
     p.agents = connected.map(({ agent }) => ({ id: agent.id, name: agent.name, kind: agent.kind }));
     for (const id of new Set([p.spaceId, ...connected.flatMap((c) => c.spaces.map((x) => x.id))])) app.liveEvents.notifyAgentsChanged(id);
-    return { baseUrl: app.config.appUrl, agents: connected };
+    return { baseUrl: app.config.appUrl, computerToken, agents: connected };
   }
 
-  return { create, get, choose, redeem };
+  /**
+   * Command lines installed on a connected computer since: agents like those it has, in the same spaces. Never one the
+   * person left out, or disconnected: only they bring it back, by connecting the computer again.
+   */
+  function addFound(input: { computerToken: string; kinds: AgentKind[] }): AgentPairResponse {
+    const computer = db
+      .select()
+      .from(agentComputers)
+      .where(eq(agentComputers.tokenHash, hashToken(input.computerToken)))
+      .get();
+    const its = computer ? db.select().from(agentIdentities).where(eq(agentIdentities.computerId, computer.id)).all() : [];
+    const there = its.filter((i) => !i.revokedAt);
+    if (!computer || !there.length) throw new HttpError(410, "computer_disconnected", "This computer was disconnected in Nootion: connect it again there.");
+    const user = db.select({ disabled: users.disabled }).from(users).where(eq(users.id, computer.ownerUserId)).get();
+    const spaceIds = [
+      ...new Set(
+        there.flatMap((i) =>
+          db
+            .select()
+            .from(agents)
+            .where(eq(agents.identityId, i.id))
+            .all()
+            .flatMap((m) => (m.revokedAt ? [] : [m.spaceId])),
+        ),
+      ),
+    ].filter((id) => canEditSpace(db, computer.ownerUserId, id));
+    if (!user || user.disabled || !spaceIds.length) throw connectError();
+    const had = new Set(its.map((i) => i.kind));
+    const kinds = [...new Set(input.kinds)].filter((k) => !had.has(k) && !computer.skippedKinds.includes(k)).slice(0, Math.max(0, PER_COMPUTER - there.length));
+    const nameOf = spaceNames();
+    const machine = machineName(computer.machine);
+    const connected = kinds.map((kind) => {
+      const { token, memberships } = app.agentCollab.connectAgent(spaceIds, computer.ownerUserId, {
+        kind,
+        name: computer.name ? `${computer.name}-${shortOf(kind)}` : machine ? `${shortOf(kind)}-${machine}` : shortOf(kind),
+        previousTokens: [],
+        newSpaces: there.some((i) => i.newSpaces),
+        computerId: computer.id,
+      });
+      return { token, agent: memberships[0]!, spaces: memberships.map((m) => ({ id: m.spaceId, name: nameOf.get(m.spaceId) ?? "" })) };
+    });
+    if (connected.length) for (const id of spaceIds) app.liveEvents.notifyAgentsChanged(id);
+    return { baseUrl: app.config.appUrl, computerToken: input.computerToken, agents: connected };
+  }
+
+  return { create, get, choose, redeem, addFound };
 }
 
 export type AgentPairingService = ReturnType<typeof createAgentPairing>;

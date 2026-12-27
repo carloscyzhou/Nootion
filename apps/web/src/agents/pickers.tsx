@@ -1,5 +1,5 @@
 import { Folder } from "lucide-react";
-import { AGENT_TASK_PRIORITIES, t, type AgentInfo, type AgentProject, type AgentTaskPriority } from "@nootion/shared";
+import { AGENT_TASK_PRIORITIES, t, type AgentInfo, type AgentTaskPriority } from "@nootion/shared";
 import { useAgentSpace } from "./data";
 import { AgentMark, agentState, Picker, PriorityMark, type PickerOption } from "./parts";
 
@@ -10,38 +10,69 @@ interface Common {
   className?: string;
 }
 
-const agentOption = (a: AgentInfo, projects: AgentProject[]): PickerOption => ({
-  value: a.id,
-  label: a.name,
-  icon: <AgentMark kind={a.kind} size={20} agent={a.revokedAt ? undefined : a} />,
-  hint: a.revokedAt ? undefined : [projects.find((p) => p.id === a.projectId)?.name, agentState(a)].filter(Boolean).join(" · "),
-});
+/**
+ * Who may be given a task of a project: command lines, whatever it is, and the conversations that joined it. Then the
+ * agents of others, whose owner is asked first. Whoever is chosen already stays in the list.
+ */
+export function useCandidates(projectId: string | null, chosen: string[], withOthers = true) {
+  const { agents, others, allAgents } = useAgentSpace();
+  const fits = (a: AgentInfo) => chosen.includes(a.id) || (!a.parentAgentId && (a.scope !== "conversation" || !a.projectId || a.projectId === projectId));
+  const own = agents.filter(fits);
+  return {
+    cli: own.filter((a) => a.scope !== "conversation"),
+    // Away and not chosen, a conversation can be given nothing: no one is there to take it.
+    chats: own.filter((a) => a.scope === "conversation" && (a.status !== "offline" || chosen.includes(a.id))),
+    others: withOthers
+      ? others.filter((a) => fits(a) && (a.scope !== "conversation" || a.status !== "offline" || chosen.includes(a.id)))
+      : others.filter((a) => chosen.includes(a.id)),
+    gone: allAgents.filter((a) => a.revokedAt && chosen.includes(a.id)),
+  };
+}
+
+function useAgentOptions(projectId: string | null, chosen: string[], withOthers: boolean): PickerOption[] {
+  const { cli, chats, others, gone } = useCandidates(projectId, chosen, withOthers);
+  const option = (group: string, hint: (a: AgentInfo) => string | undefined) => (a: AgentInfo) => ({
+    value: a.id,
+    label: a.name,
+    icon: <AgentMark kind={a.kind} size={20} agent={a.revokedAt ? undefined : a} />,
+    hint: hint(a),
+    group,
+  });
+  return [
+    ...cli.map(option(t("agents.connect.terminal"), agentState)),
+    ...chats.map(option(t("agents.connect.chat"), agentState)),
+    ...others.map(option(t("agents.others"), (a) => t("agents.invite.needed", { name: a.ownerName }))),
+    ...gone.map(option("", () => undefined)),
+  ];
+}
 
 export function AgentPicker({
+  projectId,
   value,
   onChange,
   label,
   none,
   ...rest
-}: Common & { value: string | null; onChange: (id: string | null) => void; label: string; none: string }) {
-  const { agents, allAgents, projects } = useAgentSpace();
-  // One disconnected since stays named where it was chosen.
-  const gone = allAgents.filter((a) => a.revokedAt && a.id === value);
-  const options: PickerOption[] = [{ value: "", label: none }, ...[...agents, ...gone].map((a) => agentOption(a, projects))];
-  return <Picker {...rest} label={label} options={options} value={value ?? ""} onChange={([id]) => onChange(id || null)} />;
+}: Common & { projectId: string | null; value: string | null; onChange: (id: string | null) => void; label: string; none: string }) {
+  const options = useAgentOptions(projectId, value ? [value] : [], false);
+  return <Picker {...rest} label={label} options={[{ value: "", label: none }, ...options]} value={value ?? ""} onChange={([id]) => onChange(id || null)} />;
 }
 
 /** The agents a task is given to: any of them may take it. */
-export function AgentsPicker({ value, onChange, ...rest }: Common & { value: string[]; onChange: (ids: string[]) => void }) {
-  const { agents, allAgents, projects } = useAgentSpace();
-  const gone = allAgents.filter((a) => a.revokedAt && value.includes(a.id));
+export function AgentsPicker({
+  projectId,
+  value,
+  onChange,
+  ...rest
+}: Common & { projectId: string | null; value: string[]; onChange: (ids: string[]) => void }) {
+  const options = useAgentOptions(projectId, value, true);
   return (
     <Picker
       {...rest}
       multiple
       label={t("agents.task.assignees")}
       placeholder={t("agents.task.unassigned")}
-      options={[...agents, ...gone].map((a) => agentOption(a, projects))}
+      options={options}
       value={value}
       onChange={onChange}
     />

@@ -1,12 +1,14 @@
 import { sql } from "drizzle-orm";
 import { blob, index, type AnySQLiteColumn, integer, primaryKey, sqliteTable, sqliteView, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 import type {
+  AgentAccepts,
   AgentBudget,
   AgentOverrides,
   AgentEventType,
   AgentKind,
   AgentMessageKind,
   AgentPauseReason,
+  AgentQuota,
   AgentScope,
   AgentStatus,
   AgentTaskPriority,
@@ -1196,8 +1198,16 @@ export const agentIdentities = sqliteTable(
     // A conversation has no token (token_hash is then a name nothing hashes to): the one it joined with, a personal
     // token's id or "agent:<id of an identity>".
     apiTokenId: text("api_token_id"),
+    // Made by another agent (an id of agents), for a part of its work: until then, or until the task it was made for ends.
+    parentAgentId: text("parent_agent_id"),
+    forTaskId: text("for_task_id"),
+    expiresAt: integer("expires_at", { mode: "timestamp_ms" }),
+    // The plan of its app, while it isn't as usual.
+    quota: text("quota", { mode: "json" }).$type<AgentQuota>(),
     // Whether it is let in the spaces its owner gets later.
     newSpaces: integer("new_spaces", { mode: "boolean" }).notNull().default(false),
+    // The computer whose command line it is.
+    computerId: text("computer_id"),
     // The spaces it was kept or taken out of: never let in by itself.
     exceptSpaceIds: text("except_space_ids", { mode: "json" }).$type<string[]>().notNull().default([]),
     revokedAt: integer("revoked_at", { mode: "timestamp_ms" }),
@@ -1208,6 +1218,28 @@ export const agentIdentities = sqliteTable(
     index("agent_identities_owner_idx").on(t.ownerUserId),
     index("agent_identities_api_token_idx").on(t.apiTokenId),
   ],
+);
+
+/**
+ * A computer that was connected: its token connects the command lines installed on it later, as agents like those it has.
+ * It does nothing else, and nothing any more once all of its agents were disconnected.
+ */
+export const agentComputers = sqliteTable(
+  "agent_computers",
+  {
+    id: text("id").primaryKey(),
+    ownerUserId: text("owner_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    tokenHash: text("token_hash").notNull(),
+    machine: text("machine").notNull().default(""),
+    // What the person called it, if they did.
+    name: text("name").notNull().default(""),
+    // The command lines the person left out when connecting it.
+    skippedKinds: text("skipped_kinds", { mode: "json" }).$type<string[]>().notNull().default([]),
+    createdAt: createdAt(),
+  },
+  (t) => [uniqueIndex("agent_computers_token_hash_unique").on(t.tokenHash), index("agent_computers_owner_idx").on(t.ownerUserId)],
 );
 
 /** An agent as a member of a space: its role, capabilities, limits and state there (§3.1, §6, §8). */
@@ -1240,6 +1272,8 @@ export const agents = sqliteTable(
     currentTaskId: text("current_task_id"),
     revokedAt: integer("revoked_at", { mode: "timestamp_ms" }),
     budget: text("budget", { mode: "json" }).$type<AgentBudget>().notNull(),
+    // What other people may give it without its owner being asked.
+    accepts: text("accepts", { mode: "json" }).$type<AgentAccepts>(),
     // The rules of this agent alone.
     overrides: text("overrides", { mode: "json" }).$type<AgentOverrides>().notNull().default({}),
     createdAt: createdAt(),
@@ -1263,6 +1297,7 @@ export const agentProjects = sqliteTable(
     spaceId: text("space_id")
       .notNull()
       .references(() => workspaces.id, { onDelete: "cascade" }),
+    ownerUserId: text("owner_user_id").references(() => users.id, { onDelete: "set null" }),
     name: text("name").notNull(),
     pageIds: text("page_ids", { mode: "json" }).$type<string[]>().notNull().default([]),
     rules: text("rules").notNull().default(""),
@@ -1284,6 +1319,8 @@ export const agentTasks = sqliteTable(
     spaceId: text("space_id")
       .notNull()
       .references(() => workspaces.id, { onDelete: "cascade" }),
+    // Whose it is: the person who made it, or whose agent did.
+    ownerUserId: text("owner_user_id").notNull().default(""),
     projectId: text("project_id").references(() => agentProjects.id, { onDelete: "set null" }),
     title: text("title").notNull(),
     description: text("description").notNull().default(""),
@@ -1291,6 +1328,8 @@ export const agentTasks = sqliteTable(
     assigneeAgentId: text("assignee_agent_id").references(() => agents.id, { onDelete: "set null" }),
     // Every agent the task was given to: any of them may claim it.
     assigneeAgentIds: text("assignee_agent_ids", { mode: "json" }).$type<string[]>().notNull().default([]),
+    // Agents of other people it is offered to, until their owner says yes.
+    invitedAgentIds: text("invited_agent_ids", { mode: "json" }).$type<string[]>().notNull().default([]),
     reviewerAgentId: text("reviewer_agent_id").references(() => agents.id, { onDelete: "set null" }),
     lastSubmittedByAgentId: text("last_submitted_by_agent_id").references(() => agents.id, { onDelete: "set null" }),
     pendingHandoffToAgentId: text("pending_handoff_to_agent_id").references(() => agents.id, { onDelete: "set null" }),
@@ -1309,6 +1348,9 @@ export const agentTasks = sqliteTable(
     progressNote: text("progress_note"),
     progressPercent: integer("progress_percent"),
     blockedReason: text("blocked_reason"),
+    // What it waits for, when it goes on by itself.
+    waitsFor: text("waits_for", { enum: ["quota", "answer"] }),
+    resumesAt: integer("resumes_at", { mode: "timestamp_ms" }),
     handoffNote: text("handoff_note"),
     priority: text("priority").$type<AgentTaskPriority>().notNull().default("medium"),
     deadline: integer("deadline", { mode: "timestamp_ms" }),
@@ -1327,6 +1369,26 @@ export const agentTasks = sqliteTable(
   },
   (t) => [index("agent_tasks_space_status_idx").on(t.spaceId, t.status), index("agent_tasks_assignee_idx").on(t.assigneeAgentId, t.status)],
 );
+
+/** What a question offers, and how far it got (times in milliseconds). */
+export interface StoredQuestion {
+  options: string[];
+  recommended: string | null;
+  defaultAction: string | null;
+  deadlineAt: number;
+  /** Who is asked now; null: people. */
+  askedAgentId: string | null;
+  /** The agents asked so far. */
+  tried: string[];
+  ackedAt?: number;
+  remindedAt?: number;
+  escalatedAt?: number;
+  hungAt?: number;
+  defaultedAt?: number;
+  /** The message that answered. */
+  answerId?: string;
+  resumedAt?: number;
+}
 
 /** Messages, mentions, review requests/results, questions, and discussion threads between agents and humans (§3.3). */
 export const agentMessages = sqliteTable(
@@ -1353,6 +1415,7 @@ export const agentMessages = sqliteTable(
     pageId: text("page_id").references(() => pages.id, { onDelete: "set null" }),
     commentThreadId: text("comment_thread_id"),
     answeredAt: integer("answered_at", { mode: "timestamp_ms" }),
+    question: text("question", { mode: "json" }).$type<StoredQuestion>(),
     readBy: text("read_by", { mode: "json" }).$type<string[]>().notNull().default([]),
     createdAt: createdAt(),
   },

@@ -1,11 +1,11 @@
 import { useRef, useState } from "react";
 import { Check } from "lucide-react";
-import { t, type AgentProject, type AgentTaskInfo, type AgentTaskPriority } from "@nootion/shared";
+import { t, type AgentInfo, type AgentProject, type AgentTaskInfo, type AgentTaskPriority } from "@nootion/shared";
 import { Button, ErrorText, Modal } from "../components/ui";
 import { AgentSpaceProvider, useAgentAction, useAgentBoard, useAgentSpace } from "./data";
 import { PageTree } from "./PageTree";
 import { AgentMark, agentState, Picker } from "./parts";
-import { AgentPicker, PriorityPicker, ProjectPicker, TasksPicker } from "./pickers";
+import { AgentPicker, PriorityPicker, ProjectPicker, TasksPicker, useCandidates } from "./pickers";
 import { Pane, PaneBody, PaneFoot, Section, Side } from "./Split";
 import { TaskFields } from "./TaskView";
 
@@ -116,11 +116,7 @@ function NewTaskForm({
       <Pane onClose={onClose}>
         <PaneBody>
           <TaskFields draft={text} set={setText} />
-          {agents.length > 0 && (
-            <Section title={t("agents.task.assignees")}>
-              <AgentChoices projectId={draft.projectId} value={draft.assigneeAgentIds} onChange={(assigneeAgentIds) => set({ assigneeAgentIds })} />
-            </Section>
-          )}
+          <AgentChoices projectId={draft.projectId} value={draft.assigneeAgentIds} onChange={(assigneeAgentIds) => set({ assigneeAgentIds })} />
           <ErrorText error={create.error} />
         </PaneBody>
         <PaneFoot>
@@ -130,6 +126,7 @@ function NewTaskForm({
               pill
               label={t("agents.task.reviewer")}
               none={t("agents.task.anyReviewer")}
+              projectId={draft.projectId}
               value={draft.reviewerAgentId}
               onChange={(reviewerAgentId) => set({ reviewerAgentId })}
             />
@@ -147,38 +144,56 @@ function NewTaskForm({
   );
 }
 
-/** Every agent of the space in sight, to pick the ones that may take the task. */
-export function AgentChoices({ projectId, value, onChange }: { projectId: string | null; value: string[]; onChange: (ids: string[]) => void }) {
-  const { agents: all } = useAgentSpace();
-  // Conversations work in their own project, while they are there.
-  const agents = all.filter(
-    (a) => value.includes(a.id) || a.scope !== "conversation" || (a.status !== "offline" && (!a.projectId || a.projectId === projectId)),
-  );
+/** Everyone who may take the task in sight, by what they are. */
+function AgentChoices({ projectId, value, onChange }: { projectId: string | null; value: string[]; onChange: (ids: string[]) => void }) {
+  const { cli, chats, others } = useCandidates(projectId, value);
   return (
-    <div className="flex flex-wrap gap-2" role="group" aria-label={t("agents.task.assignees")}>
-      {agents.map((agent) => {
-        const chosen = value.includes(agent.id);
-        return (
-          <button
-            key={agent.id}
-            type="button"
-            role="checkbox"
-            aria-checked={chosen}
-            title={[agent.duty, agentState(agent)].filter(Boolean).join(" · ")}
-            onClick={() => onChange(chosen ? value.filter((id) => id !== agent.id) : [...value, agent.id])}
-            data-agent-choice={agent.name}
-            className={`flex h-10 max-w-full items-center gap-2 rounded-lg border px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-neutral-400/60 ${
-              chosen
-                ? "border-blue-600 bg-blue-50 font-medium dark:border-blue-500 dark:bg-blue-950/40"
-                : "border-neutral-200 hover:bg-neutral-50 dark:border-neutral-700 dark:hover:bg-neutral-800"
-            }`}
-          >
-            <AgentMark kind={agent.kind} size={20} agent={agent} />
-            <span className="truncate">{agent.name}</span>
-            {chosen && <Check size={15} className="shrink-0 text-blue-600 dark:text-blue-400" />}
-          </button>
-        );
-      })}
+    <div className="space-y-4" role="group" aria-label={t("agents.task.assignees")}>
+      {[
+        { title: t("agents.connect.terminal"), agents: cli },
+        { title: t("agents.connect.chat"), agents: chats },
+        { title: t("agents.others"), agents: others },
+      ].map(
+        ({ title, agents }) =>
+          agents.length > 0 && (
+            <Section key={title} title={title}>
+              <div className="flex flex-wrap gap-2">
+                {agents.map((agent) => (
+                  <AgentChoice
+                    key={agent.id}
+                    agent={agent}
+                    theirs={agents === others}
+                    chosen={value.includes(agent.id)}
+                    onToggle={() => onChange(value.includes(agent.id) ? value.filter((id) => id !== agent.id) : [...value, agent.id])}
+                  />
+                ))}
+              </div>
+            </Section>
+          ),
+      )}
     </div>
+  );
+}
+
+function AgentChoice({ agent, theirs, chosen, onToggle }: { agent: AgentInfo; theirs: boolean; chosen: boolean; onToggle: () => void }) {
+  return (
+    <button
+      type="button"
+      role="checkbox"
+      aria-checked={chosen}
+      title={[theirs ? t("agents.invite.needed", { name: agent.ownerName }) : "", agent.duty, agentState(agent)].filter(Boolean).join(" · ")}
+      onClick={onToggle}
+      data-agent-choice={agent.name}
+      className={`flex h-10 max-w-full items-center gap-2 rounded-lg border px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-neutral-400/60 ${
+        chosen
+          ? "border-blue-600 bg-blue-50 font-medium dark:border-blue-500 dark:bg-blue-950/40"
+          : "border-neutral-200 hover:bg-neutral-50 dark:border-neutral-700 dark:hover:bg-neutral-800"
+      }`}
+    >
+      <AgentMark kind={agent.kind} size={20} agent={agent} />
+      <span className="truncate">{agent.name}</span>
+      {theirs && <span className="truncate font-normal text-neutral-500">{agent.ownerName}</span>}
+      {chosen && <Check size={15} className="shrink-0 text-blue-600 dark:text-blue-400" />}
+    </button>
   );
 }

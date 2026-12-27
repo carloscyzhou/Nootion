@@ -6,22 +6,72 @@ export const AGENT_TOKEN_PREFIX = "nta_";
 /** Maximum length of task descriptions, messages, and summaries before attachments/links are required (§6, §7.8). */
 export const AGENT_MAX_BODY_CHARS = 20_000;
 
-export const AGENT_KINDS = ["codex", "claude-code", "antigravity", "claude-desktop", "grok-build", "other"] as const;
-export type AgentKind = (typeof AGENT_KINDS)[number];
+/** The makers' tools that are known by name here. Any other joins as well, under the name it gives itself. */
+export const AGENT_KINDS = [
+  "codex",
+  "claude-code",
+  "claude-desktop",
+  "antigravity",
+  "gemini-cli",
+  "grok-build",
+  "copilot",
+  "qwen-code",
+  "opencode",
+  "kimi-code",
+  "other",
+] as const;
+export type KnownAgentKind = (typeof AGENT_KINDS)[number];
+export type AgentKind = KnownAgentKind | (string & {});
+export const isKnownKind = (kind: string): kind is KnownAgentKind => (AGENT_KINDS as readonly string[]).includes(kind);
 
-/** Grok Build was called Cursor until the end of 2026: the former name is still understood. */
-const kindSchema = z.preprocess((v) => (v === "cursor" ? "grok-build" : v), z.enum(AGENT_KINDS));
+/** A tool's name as a kind: "Roo Code" is "roo-code". Grok Build was called Cursor until the end of 2026. */
+export function agentKindOf(name: string): AgentKind | null {
+  const slug = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 40)
+    .replace(/-+$/, "");
+  return slug === "cursor" ? "grok-build" : slug || null;
+}
+/** How a tool that isn't known here is called: "Roo Code". */
+export const agentKindTitle = (kind: AgentKind) => kind.replace(/(^|-)([a-z])/g, (_, dash: string, letter: string) => `${dash && " "}${letter.toUpperCase()}`);
 
-/** The kinds whose command line the runner can start by itself; the others are apps people talk to. */
-export const AGENT_CLI_KINDS = ["codex", "claude-code", "antigravity"] as const;
+const kindSchema = z
+  .string()
+  .max(80)
+  .transform((v, ctx): AgentKind => {
+    const kind = agentKindOf(v);
+    if (!kind) ctx.addIssue({ code: "custom", message: "Not the name of a tool: letters and digits, as in roo-code." });
+    return kind ?? "other";
+  });
+
+/** The kinds whose command line the runner starts without being told how; others are added on the computer itself. */
+export const AGENT_CLI_KINDS = ["codex", "claude-code", "antigravity", "gemini-cli", "grok-build", "copilot", "qwen-code", "opencode"] as const;
 export type AgentCliKind = (typeof AGENT_CLI_KINDS)[number];
-
+export const isBuiltInCli = (kind: string): kind is AgentCliKind => (AGENT_CLI_KINDS as readonly string[]).includes(kind);
 
 export const AGENT_STATUSES = ["online", "busy", "offline"] as const;
 export type AgentStatus = (typeof AGENT_STATUSES)[number];
 
-export const AGENT_PAUSE_REASONS = ["budget_exceeded", "circuit_breaker", "manual"] as const;
+/** "admin": by an owner of the space, for someone else's agent; only an owner of the space lets it go on. */
+export const AGENT_PAUSE_REASONS = ["budget_exceeded", "circuit_breaker", "manual", "admin"] as const;
 export type AgentPauseReason = (typeof AGENT_PAUSE_REASONS)[number];
+
+/** How the plan of an agent's app stands, when it isn't as usual: nearly used up, used up, being tried again, or nobody signed in. */
+export const AGENT_QUOTA_STATES = ["low", "exhausted", "probing", "signed_out"] as const;
+export interface AgentQuota {
+  state: (typeof AGENT_QUOTA_STATES)[number];
+  /** What the app said. */
+  reason: string;
+  since: string;
+  /** When it is there again: as the app said, or when the runner tries next. */
+  resetsAt: string | null;
+  /** It didn't say so itself: it went silent at work while its account is known to be used up. */
+  inferred?: boolean;
+}
+/** Whether an agent takes nothing on for now: it is there, but its model answers no more. */
+export const quotaOut = (quota: Pick<AgentQuota, "state"> | null | undefined) => !!quota && quota.state !== "low";
 
 export const AGENT_TASK_STATUSES = [
   "proposed",
@@ -45,6 +95,7 @@ export const AGENT_MESSAGE_KINDS = [
   "review_request",
   "review_result",
   "question",
+  "answer",
   "status_update",
   "system",
 ] as const;
@@ -69,7 +120,20 @@ export const AGENT_EVENT_TYPES = [
   "task_status_changed",
   "task_failed",
   "message_sent",
+  "question_asked",
+  "question_acked",
+  "question_reminded",
   "question_escalated",
+  "question_answered",
+  "question_defaulted",
+  "question_resumed",
+  "quota_low",
+  "quota_exhausted",
+  "quota_recovered",
+  "task_invited",
+  "invitation_accepted",
+  "invitation_declined",
+  "access_refused",
   "round_limit_exceeded",
   "budget_exceeded",
   "circuit_breaker",
@@ -105,8 +169,19 @@ export const AGENT_LIMITS = {
   actionsPerMinute: 60,
   /** Without a sign of life for this long, a global agent is gone. */
   heartbeatSec: 120,
-  /** A question nobody answers in this time blocks its task. */
+  /** The time a question has to be answered, unless it says otherwise. */
   questionSec: 600,
+  /** Questions about one task, or in one discussion, until a person says something there: counted apart from the messages. */
+  questionRounds: 30,
+  /** Sub-agents: how deep they go under the one the person talks with, how many each may have, and how many in all. */
+  subAgentDepth: 2,
+  subAgentsEach: 5,
+  subAgentsInTree: 10,
+  /** How long one is kept, in minutes, unless told otherwise, and at most. */
+  subAgentMin: 120,
+  subAgentMaxMin: 24 * 60,
+  /** Projects the agents of a person may start in a day. */
+  projectsPerDay: 10,
 } as const;
 
 /** What an agent used today. */
@@ -120,6 +195,15 @@ export interface AgentBudget {
 export interface AgentOverrides {
   /** Rules for this agent only, on top of the space's. */
   rules?: string;
+}
+
+/** What an agent may be given by other people of the space without its owner being asked each time. */
+export interface AgentAccepts {
+  /** Only tasks that ask for nothing but these; empty: any. */
+  capabilities: string[];
+  /** Only tasks whose own budget is at most this many tokens; null: any. */
+  tokenBudget: number | null;
+  until: string | null;
 }
 
 /**
@@ -137,6 +221,15 @@ export interface AgentInfo {
   /** The agent itself, the same in all its spaces: one identity, one token. */
   identityId: string;
   ownerUserId: string;
+  ownerName: string;
+  /** The agent it was made by, for a part of its work: it is there on behalf of that one, and goes with it. */
+  parentAgentId: string | null;
+  /** When it is taken away by itself. */
+  expiresAt: string | null;
+  /** What others may give it by themselves; null: they invite, and its owner says yes or no. */
+  accepts: AgentAccepts | null;
+  /** Null as long as its app answers as usual. */
+  quota: AgentQuota | null;
   /** The spaces it was let in, told to its owner only (empty to others). */
   spaceIds: string[];
   /** Whether it is let in the spaces its owner gets later. */
@@ -180,6 +273,8 @@ export interface AgentProject {
   rules: string;
   /** Where the code is: "owner/name" on GitHub, or the address of a repository. Empty: where the agent works by default. */
   repository: string;
+  /** Who made it: their agents may change it when asked to. */
+  ownerUserId: string | null;
   /** The agents its new tasks are given to, unless others are named. */
   assigneeAgentIds: string[];
   reviewerAgentId: string | null;
@@ -200,9 +295,46 @@ export function repositoryKey(address: string): string | null {
   return m && !/\s/.test(m[2]!) ? `${m[1] || "github.com"}/${m[2]}`.toLowerCase() : null;
 }
 
+/**
+ * What makes a message a question: what can be answered, and what happens until it is. The agent that asked waits; the
+ * one asked is told first of all it has to do, then again, then someone else is, up to the deadline.
+ */
+export interface AgentQuestion {
+  /** Answers to choose from; one may always answer otherwise. */
+  options: string[];
+  recommended: string | null;
+  /** What the asker does if nobody answers in time; null: it waits. */
+  defaultAction: string | null;
+  deadline: string;
+  /** Who is asked now; null: people. */
+  askedAgentId: string | null;
+  askedName: string | null;
+  /** Whether people are asked too, after an agent didn't answer. */
+  escalated: boolean;
+  ackedAt: string | null;
+  answer: string | null;
+  answeredByName: string | null;
+  /** Nobody answered: the default was done. */
+  defaulted: boolean;
+  /** Nobody answered, and there is no default: its task waits. */
+  hung: boolean;
+  /** When the asker got the answer. */
+  resumedAt: string | null;
+}
+
 export interface AgentTaskInfo {
   id: string;
   spaceId: string;
+  /** Whose task it is: the person who made it, or whose agent did. */
+  ownerUserId: string;
+  ownerName: string | null;
+  /** The latest question about it that nobody answered yet: whoever works on it waits. */
+  openQuestion: { id: string; body: string; askedAt: string; byName: string; question: AgentQuestion } | null;
+  /** Agents of other people it is offered to, until their owner says yes. */
+  invited: { agentId: string; name: string; ownerUserId: string; ownerName: string }[];
+  /** What a blocked task waits for, when it goes on by itself. */
+  waitsFor: "quota" | "answer" | null;
+  resumesAt: string | null;
   project: Pick<AgentProject, "id" | "name" | "repository"> | null;
   title: string;
   description: string;
@@ -272,6 +404,10 @@ export interface AgentMessageInfo {
   pageId: string | null;
   commentThreadId: string | null;
   answeredAt: string | null;
+  /** For a question. */
+  question: AgentQuestion | null;
+  /** Of an answer: what was asked. */
+  answerTo: string | null;
   readBy: string[];
   createdAt: string;
 }
@@ -370,6 +506,7 @@ export interface AgentStreamPushEvent {
 
 const capabilityTag = z.string().trim().min(1).max(64);
 const capabilitiesSchema = z.array(capabilityTag).max(30).default([]);
+const isoDate = z.string().datetime({ offset: true });
 const idempotencyKeySchema = z.string().trim().min(1).max(128).optional();
 const boundedMarkdown = z
   .string()
@@ -394,12 +531,19 @@ export const agentPairInput = z.object({
   agents: z
     .array(z.object({ kind: kindSchema, previousTokens: z.array(z.string().max(200)).max(50).default([]) }))
     .min(1)
-    .max(AGENT_KINDS.length),
+    .max(30),
+  /** Of the computer itself, from when it was connected before. */
+  computerToken: z.string().max(200).optional(),
 });
 export type AgentPairInput = z.input<typeof agentPairInput>;
 
+/** Command lines found on a connected computer later on: installed since. */
+export const agentFoundInput = z.object({ computerToken: z.string().min(1).max(200), kinds: z.array(kindSchema).min(1).max(30) });
+
 export interface AgentPairResponse {
   baseUrl: string;
+  /** Lets the computer, and nothing else, connect a command line installed later. */
+  computerToken: string;
   agents: { token: string; agent: AgentInfo; spaces: { id: string; name: string }[] }[];
 }
 
@@ -440,6 +584,15 @@ export const updateAgentByHumanInput = z.object({
   capabilities: z.array(capabilityTag).max(30).optional(),
   memoryScope: z.string().trim().min(1).max(80).nullable().optional(),
   paused: z.boolean().optional(),
+  /** What others may give it without asking; null: nothing. */
+  accepts: z
+    .object({
+      capabilities: z.array(capabilityTag).max(30).default([]),
+      tokenBudget: z.number().int().min(1000).max(1_000_000_000).nullable().default(null),
+      until: isoDate.nullable().default(null),
+    })
+    .nullable()
+    .optional(),
   /** Set for this agent only; null takes it away. */
   overrides: z.object({ rules: rulesSchema.nullable() }).partial().optional(),
 });
@@ -464,6 +617,8 @@ export const agentJoinInput = z.object({
   duty: dutySchema.optional(),
   kind: kindSchema.optional(),
   capabilities: z.array(capabilityTag).max(30).optional(),
+  /** A conversation of before to go on as, rather than to find by its name. */
+  resume: z.string().trim().min(1).max(64).optional(),
 });
 export type AgentJoinInput = z.infer<typeof agentJoinInput>;
 
@@ -475,6 +630,33 @@ export interface AgentJoinResponse {
   rules: string;
   /** The others there, to work with. */
   team: AgentInfo[];
+  /** It goes on as a conversation of before, with these tasks still open. */
+  resumed: boolean;
+  openTasks: Pick<AgentTaskInfo, "id" | "title" | "status">[];
+}
+
+/** An agent makes one of its own, for a part of its work. */
+export const agentSpawnInput = z.object({
+  name: z.string().trim().min(1).max(80),
+  duty: dutySchema.default(""),
+  capabilities: z.array(capabilityTag).max(30).optional(),
+  minutes: z.number().int().min(5).max(AGENT_LIMITS.subAgentMaxMin).optional(),
+});
+export type AgentSpawnInput = z.infer<typeof agentSpawnInput>;
+
+/** A conversation a person had, to go on as with agent_register. */
+export interface AgentConversation {
+  agentId: string;
+  name: string;
+  kind: AgentKind;
+  duty: string;
+  spaceId: string;
+  projectId: string | null;
+  projectName: string | null;
+  /** Still there: another conversation is it now. */
+  here: boolean;
+  lastSeenAt: string | null;
+  openTasks: Pick<AgentTaskInfo, "id" | "title" | "status">[];
 }
 
 /** What an agent changes of itself, or a conversation of another. */
@@ -494,6 +676,8 @@ export const agentWaitInput = z.object({ timeoutSec: z.number().int().min(0).max
 /** What there is to do for an agent that waits. */
 export interface AgentWork {
   agent: AgentInfo;
+  /** Asked of it, before all else: someone waits for each answer. */
+  questions: AgentMessageInfo[];
   /** Given to it, ready to claim or to go on with. */
   tasks: AgentTaskInfo[];
   /** For it to review. */
@@ -509,6 +693,11 @@ export const agentHeartbeatInput = z.object({
   currentTaskId: z.string().trim().min(1).max(64).nullable().optional(),
   tokensDelta: z.number().int().min(0).max(100_000_000).optional(),
   costCentsDelta: z.number().int().min(0).max(1_000_000).optional(),
+  /** Null: the app answers as usual again. Left out: as before. */
+  quota: z
+    .object({ state: z.enum(AGENT_QUOTA_STATES), reason: z.string().trim().max(500).default(""), resetsAt: isoDate.nullable().default(null) })
+    .nullable()
+    .optional(),
 });
 export type AgentHeartbeatInput = z.infer<typeof agentHeartbeatInput>;
 
@@ -621,6 +810,11 @@ export type TaskReviewInput = z.infer<typeof taskReviewInput>;
 
 export const taskBlockInput = z.object({
   reason: z.string().trim().min(1).max(4000),
+  /** It goes on by itself once its question is answered, or once its agent's plan is there again. */
+  waitsFor: z.enum(["answer", "quota"]).optional(),
+  resumesAt: isoDate.nullable().optional(),
+  /** Where the work stands, for whoever goes on with it. */
+  note: z.string().trim().max(AGENT_MAX_BODY_CHARS).optional(),
   idempotencyKey: idempotencyKeySchema,
 });
 export type TaskBlockInput = z.infer<typeof taskBlockInput>;
@@ -647,6 +841,9 @@ export const taskAcceptHandoffInput = z.object({
 });
 export type TaskAcceptHandoffInput = z.infer<typeof taskAcceptHandoffInput>;
 
+/** The owner of an agent someone else's task is offered to says yes or no. */
+export const taskInvitationInput = z.object({ agentId: z.string().trim().min(1).max(64), accept: z.boolean() });
+
 export const messageSendInput = z.object({
   projectId: projectIdSchema,
   toAgentId: z.string().trim().min(1).max(64).nullable().optional(),
@@ -657,6 +854,11 @@ export const messageSendInput = z.object({
   attachmentUrl: z.string().trim().max(1000).nullable().optional(),
   mentions: z.array(z.string().trim().min(1).max(64)).max(30).default([]),
   syncToPage: z.boolean().default(false),
+  /** With kind "question". */
+  options: z.array(z.string().trim().min(1).max(300)).max(8).optional(),
+  recommended: z.string().trim().min(1).max(300).optional(),
+  defaultAction: z.string().trim().min(1).max(500).optional(),
+  timeoutSec: z.number().int().min(30).max(7 * 86_400).optional(),
   idempotencyKey: idempotencyKeySchema,
 });
 export type MessageSendInput = z.infer<typeof messageSendInput>;

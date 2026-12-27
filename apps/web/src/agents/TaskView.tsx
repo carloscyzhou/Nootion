@@ -1,20 +1,22 @@
 import { useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { AlertTriangle, Check, CheckCircle2, ChevronDown, Circle, ExternalLink, FileText } from "lucide-react";
+import { AlertTriangle, Check, CheckCircle2, ChevronDown, Circle, Clock, ExternalLink, FileText, HelpCircle, UserPlus, type LucideIcon } from "lucide-react";
 import { t, type AgentTaskInfo } from "@nootion/shared";
 import { Button, ErrorText } from "../components/ui";
 import { ask } from "../lib/confirm";
 import { useWorkspacePages } from "../lib/queries";
 import { pageTitle } from "../lib/tree";
-import { blockedText, criteriaOf, STEPS, stepStates, useAgentAction, useAgentSpace } from "./data";
+import { blockedText, criteriaOf, forPeople, isRounds, mayChange, STEPS, stepStates, useAgentAction, useAgentSpace } from "./data";
 import { PageTree } from "./PageTree";
-import { Ago, areaClass, inputClass, RichText, StatusText, titleClass } from "./parts";
+import { Ago, areaClass, clock, inputClass, RichText, StatusText, titleClass } from "./parts";
 import { AgentPicker, AgentsPicker, PriorityPicker, ProjectPicker, TasksPicker } from "./pickers";
 import { Section } from "./Split";
 import { Timeline } from "./Timeline";
 
 export function TaskView({ task }: { task: AgentTaskInfo }) {
-  const { spaceId, canEdit, openTask, tasks, projects } = useAgentSpace();
+  const space = useAgentSpace();
+  const { spaceId, openTask, tasks, projects } = space;
+  const canEdit = mayChange(space, task);
   const [editing, setEditing] = useState(false);
   // On a narrow screen the task's details fold away above its text.
   const [allShown, setAllShown] = useState(false);
@@ -23,6 +25,10 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
   const parent = task.parentTaskId ? tasks.find((x) => x.id === task.parentTaskId) : undefined;
   const criteria = criteriaOf(task.acceptanceCriteria);
   const closed = task.status === "done" || task.status === "cancelled";
+  const asked = closed ? null : task.openQuestion;
+  // What was asked says it better.
+  const waiting = task.status === "blocked" && task.waitsFor === "quota";
+  const stopped = task.blockedReason && (task.status === "blocked" || task.status === "failed") && !(asked && task.waitsFor === "answer");
 
   return (
     <div className="flex min-h-full flex-col lg:h-full lg:min-h-0 lg:flex-row" data-agent-task-view={task.id}>
@@ -40,14 +46,16 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
             </div>
             <ErrorText error={patch.error} />
           </div>
-          {task.blockedReason && (task.status === "blocked" || task.status === "failed") && (
-            <div
-              className="flex items-start gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-red-900 dark:border-red-900 dark:bg-red-950/40 dark:text-red-100"
-              data-blocked-reason
-            >
-              <AlertTriangle size={18} className="mt-0.5 shrink-0 text-red-600 dark:text-red-400" />
-              <RichText text={blockedText(task.blockedReason)} className="min-w-0 flex-1" />
-            </div>
+          <Invitations task={task} />
+          {asked && <QuestionCard key={asked.id} task={task} asked={asked} />}
+          {stopped && (
+            <Notice tone={waiting ? "amber" : "red"} icon={waiting ? Clock : AlertTriangle} data={{ "data-blocked-reason": "" }}>
+              <RichText
+                text={[blockedText(task.blockedReason!), waiting && task.resumesAt && t("agents.quota.until", { time: clock(task.resumesAt) })]
+                  .filter(Boolean)
+                  .join(" · ")}
+              />
+            </Notice>
           )}
           {editing ? (
             <EditTask task={task} onClose={() => setEditing(false)} />
@@ -87,7 +95,7 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
           </Section>
         </div>
       </div>
-      <aside className="shrink-0 space-y-6 border-neutral-200 bg-neutral-50/70 px-4 py-6 max-lg:order-first max-lg:border-b max-lg:py-3 md:px-6 lg:w-80 lg:overflow-y-auto lg:border-l xl:w-96 dark:border-neutral-800 dark:bg-neutral-950/30">
+      <aside className="flex shrink-0 flex-col gap-6 border-neutral-200 bg-neutral-50/70 px-4 py-6 max-lg:order-first max-lg:border-b max-lg:py-3 md:px-6 lg:w-80 lg:overflow-y-auto lg:border-l xl:w-96 dark:border-neutral-800 dark:bg-neutral-950/30">
         <button
           type="button"
           onClick={() => setAllShown((x) => !x)}
@@ -119,7 +127,8 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
                 bare
                 className="w-full"
                 disabled={!canEdit || closed}
-                value={task.assigneeAgentIds}
+                projectId={task.project?.id ?? null}
+                value={[...task.assigneeAgentIds, ...task.invited.map((i) => i.agentId)]}
                 onChange={(assigneeAgentIds) => update({ assigneeAgentIds })}
               />
             </Row>
@@ -130,6 +139,7 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
                 disabled={!canEdit || closed}
                 label={t("agents.task.reviewer")}
                 none={t("agents.task.anyReviewer")}
+                projectId={task.project?.id ?? null}
                 value={task.reviewerAgentId}
                 onChange={(id) => update({ reviewerAgentId: id })}
               />
@@ -184,6 +194,136 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
         </div>
       </aside>
     </div>
+  );
+}
+
+const TONES = {
+  red: ["border-red-200 bg-red-50 text-red-900 dark:border-red-900 dark:bg-red-950/40 dark:text-red-100", "text-red-600 dark:text-red-400"],
+  amber: ["border-amber-200 bg-amber-50 text-amber-950 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-100", "text-amber-600 dark:text-amber-400"],
+  blue: ["border-blue-200 bg-blue-50 text-blue-950 dark:border-blue-900 dark:bg-blue-950/40 dark:text-blue-100", "text-blue-600 dark:text-blue-400"],
+} as const;
+
+function Notice({
+  tone,
+  icon: Icon,
+  center,
+  data,
+  children,
+}: {
+  tone: keyof typeof TONES;
+  icon: LucideIcon;
+  center?: boolean;
+  data?: Record<string, string>;
+  children: ReactNode;
+}) {
+  return (
+    <div className={`flex gap-3 rounded-xl border px-4 py-3 ${center ? "items-center" : "items-start"} ${TONES[tone][0]}`} {...data}>
+      <Icon size={18} className={`shrink-0 ${center ? "" : "mt-0.5"} ${TONES[tone][1]}`} />
+      <div className="min-w-0 flex-1">{children}</div>
+    </div>
+  );
+}
+
+/** Agents of other people offered this task: one's own to answer for, and those still waited for. */
+function Invitations({ task }: { task: AgentTaskInfo }) {
+  const { spaceId, userId } = useAgentSpace();
+  const act = useAgentAction(spaceId);
+  return task.invited.map((i) =>
+    i.ownerUserId === userId ? (
+      <Notice key={i.agentId} tone="blue" icon={UserPlus} center data={{ "data-invitation": i.name }}>
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
+          <span className="min-w-40 flex-1">{t("agents.invite.yours", { owner: task.ownerName ?? "", agent: i.name })}</span>
+          <span className="flex gap-2">
+            {[false, true].map((accept) => (
+              <Button
+                key={String(accept)}
+                variant={accept ? "primary" : "ghost"}
+                disabled={act.isPending}
+                onClick={() => act.mutate({ path: `/tasks/${task.id}/invitation`, body: { agentId: i.agentId, accept } })}
+                data-invitation-answer={accept ? "accept" : "decline"}
+              >
+                {t(accept ? "agents.invite.accept" : "agents.invite.decline")}
+              </Button>
+            ))}
+          </span>
+        </div>
+        <ErrorText error={act.error} />
+      </Notice>
+    ) : (
+      <Notice key={i.agentId} tone="amber" icon={UserPlus}>
+        <span className="text-sm">{t("agents.invite.waiting", { owner: i.ownerName, agent: i.name })}</span>
+      </Notice>
+    ),
+  );
+}
+
+/** What whoever works on the task asked, with its answers a click away. */
+function QuestionCard({ task, asked }: { task: AgentTaskInfo; asked: NonNullable<AgentTaskInfo["openQuestion"]> }) {
+  const { spaceId, canComment } = useAgentSpace();
+  const send = useAgentAction(spaceId);
+  const [text, setText] = useState("");
+  const { question: q } = asked;
+  const people = forPeople(asked);
+  const rounds = isRounds(asked.body);
+  const answer = (body: string) => body.trim() && send.mutate({ path: "/messages", body: { taskId: task.id, replyToId: asked.id, body: body.trim() } });
+  const time = clock(q.deadline);
+  return (
+    <Notice tone={people ? "amber" : "blue"} icon={HelpCircle} data={{ "data-question": asked.id }}>
+      <div className="flex flex-wrap items-baseline gap-x-2 text-sm">
+        <span className="font-semibold">{people ? t("agents.question.yours") : t("agents.question.asked", { name: q.askedName ?? "" })}</span>
+        {!rounds && <span className="opacity-70">{asked.byName}</span>}
+        <Ago at={asked.askedAt} className="text-xs opacity-60" />
+      </div>
+      <RichText text={rounds ? t("agents.question.rounds") : asked.body} className="mt-1" />
+      {canComment && (
+        <>
+          {(q.options.length > 0 || rounds) && (
+            <div className="mt-3 flex flex-wrap gap-2">
+              {(rounds ? [t("agents.question.goOn")] : q.options).map((option) => (
+                <button
+                  key={option}
+                  type="button"
+                  disabled={send.isPending}
+                  onClick={() => answer(option)}
+                  className="flex min-h-9 max-w-full items-center gap-2 rounded-lg border border-neutral-300 bg-white px-3.5 py-1.5 text-left text-sm font-medium text-neutral-900 outline-none enabled:hover:border-blue-500 enabled:hover:bg-blue-50 focus-visible:ring-2 focus-visible:ring-blue-500/60 dark:border-neutral-600 dark:bg-neutral-800 dark:text-neutral-100 dark:enabled:hover:bg-neutral-700"
+                  data-question-option
+                >
+                  <span className="[overflow-wrap:anywhere]">{option}</span>
+                  {option === q.recommended && (
+                    <span className="shrink-0 text-xs font-normal text-blue-600 dark:text-blue-400">{t("agents.question.recommended")}</span>
+                  )}
+                </button>
+              ))}
+            </div>
+          )}
+          <form
+            className="mt-2.5 flex gap-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              answer(text);
+            }}
+          >
+            <input
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              placeholder={t("agents.question.answer")}
+              aria-label={t("agents.question.answer")}
+              className={`${inputClass} min-w-0 text-neutral-900 dark:text-neutral-100`}
+              data-question-answer
+            />
+            <Button type="submit" disabled={!text.trim() || send.isPending}>
+              {t("agents.message.send")}
+            </Button>
+          </form>
+        </>
+      )}
+      {!q.hung && (
+        <p className="mt-2 text-xs opacity-70">
+          {q.defaultAction ? t("agents.question.default", { time, action: q.defaultAction }) : t("agents.question.waits", { time })}
+        </p>
+      )}
+      <ErrorText error={send.error} />
+    </Notice>
   );
 }
 

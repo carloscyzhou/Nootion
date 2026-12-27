@@ -6,8 +6,9 @@ import { connectComputer, runnerCommand, savedConnections } from "./connect.js";
 import { chooseProject, repositoryFinder } from "./projects.js";
 import { say } from "./say.js";
 import { installService, runningInBackground, startProcess, stopService, trimLog, watch, type Kept } from "./service.js";
-import { AGENT_CLI_KINDS, AGENT_KINDS, type AgentCliKind, type AgentKind } from "@nootion/shared";
-import { detectAvailableClis, findCli } from "./adapters.js";
+import { AGENT_CLI_KINDS, agentKindOf, isBuiltInCli, type AgentKind } from "@nootion/shared";
+import { detectAvailableClis, findCli, ownClis, saveOwnCli } from "./clis.js";
+import { Fleet } from "./fleet.js";
 import { AgentRunner, type AgentRunnerConfig } from "./runner.js";
 
 interface RunnerConfigFile {
@@ -52,8 +53,9 @@ async function main() {
     const kinds = readArg(args, "--kind")
       ?.split(",")
       .map((k) => k.trim());
-    const wrong = kinds?.filter((k) => !(AGENT_CLI_KINDS as readonly string[]).includes(k));
-    if (wrong?.length) throw new Error(`Invalid --kind "${wrong.join(", ")}". Expected one or more of: ${AGENT_CLI_KINDS.join(", ")}`);
+    const known = [...AGENT_CLI_KINDS, ...Object.keys(ownClis())];
+    const wrong = kinds?.filter((k) => !known.includes(k));
+    if (wrong?.length) throw new Error(`Invalid --kind "${wrong.join(", ")}". Expected one or more of: ${known.join(", ")}`);
     const clis =
       kinds &&
       detectAvailableClis()
@@ -71,6 +73,28 @@ async function main() {
       console.log(say("要让它们领取任务，运行：", "To have them pick up tasks, run:"));
       console.log(`  ${runnerCommand()}`);
     }
+    return;
+  }
+
+  // A command line this runner doesn't know: what to run is told here, on the computer itself.
+  if (args[0] === "add") {
+    const [, name = "", command, ...rest] = args;
+    const kind = agentKindOf(name);
+    if (!kind || !command || !rest.some((a) => a.includes("{prompt}"))) {
+      throw new Error(
+        `Usage: ${runnerCommand()} add <name> <command> <arguments, with {prompt} where the task goes>\n  e.g. ${runnerCommand()} add aider aider --yes-always --message {prompt}`,
+      );
+    }
+    if (isBuiltInCli(kind)) throw new Error(say(`${name} 已内置，不用添加。`, `${name} is known already: nothing to add.`));
+    saveOwnCli(kind, { command, args: rest });
+    console.log(
+      findCli(kind)
+        ? say(
+            "已添加：后台运行的 runner 一分钟内会接入它。它按你写的参数运行，能做什么由这些参数决定。",
+            "Added: the runner in the background connects it within a minute. It runs with the arguments you gave, which decide what it may do.",
+          )
+        : say(`已保存，但这台电脑上没有找到 ${command}。`, `Saved, but ${command} wasn't found on this computer.`),
+    );
     return;
   }
 
@@ -107,8 +131,9 @@ async function main() {
   if (args.includes("--help") || args.includes("-h")) {
     console.log(`Usage:
   node ~/.nootion/runner.mjs start | stop | status   (in the background, with the agents of this computer)
-  node ~/.nootion/runner.mjs [--repo </path/to/repo> [--space <name>]] [--kind <codex|claude-code|antigravity>]   (agents connected with the command shown in Nootion)
-  nootion-runner --url <https://nootion.example.com> --token <nta_...> --kind <codex|claude-code|antigravity> --repo </path/to/repo> [--name <name>] [--capabilities <a,b>]
+  node ~/.nootion/runner.mjs add <name> <command> <arguments with {prompt}>   (a command line not listed below)
+  node ~/.nootion/runner.mjs [--repo </path/to/repo> [--space <name>]] [--kind <kind>]   (agents connected with the command shown in Nootion)
+  nootion-runner --url <https://nootion.example.com> --token <nta_...> --kind <${AGENT_CLI_KINDS.join("|")}> --repo </path/to/repo> [--name <name>] [--capabilities <a,b>]
   nootion-runner --config <runner.json>
   nootion-runner --detect`);
     return;
@@ -116,6 +141,7 @@ async function main() {
 
   const configPath = readArg(args, "--config");
   const configs: AgentRunnerConfig[] = [];
+  let fleet: Fleet | null = null;
 
   const saved = configPath || readArg(args, "--token") || process.env.NOOTION_AGENT_TOKEN ? [] : savedConnections();
 
@@ -129,24 +155,29 @@ async function main() {
         return;
       }
     }
-    // The agents of this computer, connected from Nootion: those with a command line work by themselves.
+    // The agents of this computer, connected from Nootion.
     const kind = readArg(args, "--kind");
     const home = os.homedir();
-    const mine = saved.filter((c) => (!kind || c.kind === kind) && (AGENT_CLI_KINDS as readonly string[]).includes(c.kind) && findCli(c.kind as AgentCliKind));
-    if (!mine.length) {
-      throw new Error(
-        say(
-          "没有找到已接入的 codex、claude 或 agy 命令行，请安装后在 Nootion 里重新接入。",
-          "None of the codex, claude and agy command lines connected here was found: install one, then connect it again from Nootion.",
-        ),
-      );
-    }
     const wanted = readArg(args, "--space");
-    const space = wanted ? mine.flatMap((c) => c.spaces).find((s) => s.id === wanted || s.name === wanted) : undefined;
+    const space = wanted ? saved.flatMap((c) => c.spaces).find((s) => s.id === wanted || s.name === wanted) : undefined;
     if (wanted && !space) throw new Error(say(`没有接入名为「${wanted}」的空间。`, `Not connected to a space named "${wanted}".`));
     const projectOf = chooseProject({ home, repo: readArg(args, "--repo"), space: space?.id });
     const findRepository = repositoryFinder(home, [projectOf("")]);
-    for (const c of mine) configs.push({ baseUrl: c.baseUrl, agentToken: c.token, kind: c.kind, repoDir: projectOf(""), repoOf: projectOf, findRepository });
+    fleet = new Fleet({
+      home,
+      background,
+      ...(kind ? { only: (c) => c.kind === kind } : {}),
+      configOf: () => ({ repoDir: projectOf(""), repoOf: projectOf, findRepository }),
+    });
+    // In the background, one may still be installed.
+    if (!background && !fleet.present().length) {
+      throw new Error(
+        say(
+          "没有找到已接入的命令行，请安装后在 Nootion 里重新接入。",
+          "None of the command lines connected here was found: install one, then connect it again from Nootion.",
+        ),
+      );
+    }
   } else if (configPath) {
     const parsed = JSON.parse(fs.readFileSync(path.resolve(configPath), "utf8")) as RunnerConfigFile;
     const defaultUrl = parsed.baseUrl ?? process.env.NOOTION_URL;
@@ -178,9 +209,6 @@ async function main() {
     if (!baseUrl || !agentToken) {
       throw new Error("Missing --url (or NOOTION_URL) and --token (or NOOTION_AGENT_TOKEN). Pass --help for usage.");
     }
-    if (!(AGENT_KINDS as readonly string[]).includes(kindRaw)) {
-      throw new Error(`Invalid --kind "${kindRaw}". Expected one of: ${AGENT_KINDS.join(", ")}`);
-    }
     configs.push({
       baseUrl,
       agentToken,
@@ -192,32 +220,14 @@ async function main() {
     });
   }
 
-  const runners: AgentRunner[] = [];
-  const start = async (config: AgentRunnerConfig) => {
-    for (;;) {
-      const runner = new AgentRunner(config);
-      try {
-        await runner.start();
-        runners.push(runner);
-        return;
-      } catch (err) {
-        await runner.stop();
-        if (!args.includes("--background")) throw err;
-        // Disconnected in Nootion: nothing to wait for. Otherwise the network, or Nootion, isn't there yet.
-        console.error((err as Error).message);
-        if ((err as { status?: number }).status === 401) return;
-        await new Promise((r) => setTimeout(r, 30_000));
-      }
-    }
-  };
-
+  const runners = configs.map((config) => new AgentRunner(config));
   const shutdown = async () => {
-    await Promise.all(runners.map((r) => r.stop()));
+    await Promise.all([fleet?.stop(), ...runners.map((r) => r.stop())]);
     process.exit(0);
   };
   process.on("SIGINT", () => void shutdown());
   process.on("SIGTERM", () => void shutdown());
-  await Promise.all(configs.map(start));
+  await Promise.all([fleet?.start(), ...runners.map((r) => r.start())]);
 }
 
 main().catch((err) => {

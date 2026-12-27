@@ -1,14 +1,14 @@
 import { Fragment, useState } from "react";
 import { Check, Pause, Play, Plus, ScrollText, Unplug } from "lucide-react";
-import { t, type AgentInfo, type WorkspaceSummary } from "@nootion/shared";
+import { t, type AgentAccepts, type AgentInfo, type WorkspaceSummary } from "@nootion/shared";
 import { ErrorText, Modal } from "../components/ui";
 import { ask } from "../lib/confirm";
 import { workspaceName } from "../lib/labels";
 import { useWorkspaces } from "../lib/queries";
 import { agentsOf, common, useAgentBoard, useAgentChanges, type AgentInSpaces } from "./data";
-import { AgentMark, agentDoing, agentState, Ago, inputClass, Picker, Switch } from "./parts";
+import { AgentMark, agentDoing, agentState, Ago, clock, inputClass, kindName, Picker, Switch } from "./parts";
 import { hasOwn, RulesForm } from "./RulesDialog";
-import { Pane, Section, Side } from "./Split";
+import { Pane, PaneBody, Section, Side } from "./Split";
 import { usageText } from "./TaskView";
 
 const ALL = "";
@@ -18,15 +18,22 @@ export function AgentsDialog({ first, onClose, onConnect }: { first: string | nu
   const board = useAgentBoard();
   const [spaceId, setSpaceId] = useState(board.length === 1 ? board[0]!.spaceId : ALL);
   const spaces = spaceId === ALL ? board : board.filter((s) => s.spaceId === spaceId);
-  const agents = agentsOf(spaces);
+  const mine = agentsOf(spaces);
+  const theirs = agentsOf(spaces.map((s) => ({ agents: s.others })));
+  const agents = [...mine, ...theirs];
   const [chosen, setChosen] = useState(first);
   const agent = agents.find((a) => a.id === chosen) ?? null;
   const projects = spaces.flatMap((s) => s.projects);
-  const conversations = agents.filter((a) => a.agent.scope === "conversation");
+  // One of the others' that was opened stays in sight.
+  const shownOthers = board.some((s) => s.showOthers) ? theirs : theirs.filter((a) => a.id === first);
+  const conversations = mine.filter((a) => a.agent.scope === "conversation");
   const groups = [
-    { title: t("agents.team.global"), agents: agents.filter((a) => a.agent.scope !== "conversation") },
+    { title: t("agents.team.global"), agents: mine.filter((a) => a.agent.scope !== "conversation") },
     ...projects.map((p) => ({ title: p.name, agents: conversations.filter((a) => a.agent.projectId === p.id) })),
     { title: t("agents.team.loose"), agents: conversations.filter((a) => !projects.some((p) => p.id === a.agent.projectId)) },
+    ...[...new Set(shownOthers.map((a) => a.agent.ownerName))]
+      .sort()
+      .map((name) => ({ title: name, agents: shownOthers.filter((a) => a.agent.ownerName === name) })),
   ].filter((g) => g.agents.length);
   const look = (active: boolean) =>
     `flex w-full items-center gap-2.5 rounded-lg px-2 py-2 text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-neutral-400/60 ${
@@ -85,9 +92,15 @@ export function AgentsDialog({ first, onClose, onConnect }: { first: string | nu
           )}
         </Side>
         <Pane onClose={onClose}>
-          <RulesForm key={`${spaceId}:${agent?.id ?? ""}`} spaces={spaces} agent={agent}>
-            {agent && <Profile {...agent} />}
-          </RulesForm>
+          {agent && !mine.includes(agent) ? (
+            <PaneBody>
+              <Profile key={agent.id} {...agent} />
+            </PaneBody>
+          ) : (
+            <RulesForm key={`${spaceId}:${agent?.id ?? ""}`} spaces={spaces} agent={agent}>
+              {agent && <Profile {...agent} />}
+            </RulesForm>
+          )}
         </Pane>
       </div>
     </Modal>
@@ -100,15 +113,24 @@ export const mostTelling = ({ agent, members }: AgentInSpaces) => members.find((
 function Profile({ id, agent, members }: AgentInSpaces) {
   const board = useAgentBoard();
   const act = useAgentChanges();
-  const editable = members.filter((m) => board.find((s) => s.spaceId === m.spaceId)?.canEdit);
-  const canEdit = editable.length > 0;
+  const spaceOf = (m: AgentInfo) => board.find((s) => s.spaceId === m.spaceId);
+  const own = members.some((m) => spaceOf(m)?.userId === m.ownerUserId);
+  // An owner of the space may stop someone else's agent there, and nothing more.
+  const editable = members.filter((m) => (own ? spaceOf(m)?.canEdit : spaceOf(m)?.isOwner));
+  const canEdit = own && editable.length > 0;
   const update = (body: Record<string, unknown>) => act.mutate(editable.map((m) => ({ spaceId: m.spaceId, path: `/${m.id}`, method: "PATCH", body })));
   const sum = (of: (m: AgentInfo) => number) => members.reduce((n, m) => n + of(m), 0);
   const [tokens, cents] = [sum((m) => m.budget.tokensUsedToday), sum((m) => m.budget.costCentsUsedToday)];
   const shown = mostTelling({ id, agent, members });
   const duty = common(members.map((m) => m.duty));
   const conversation = agent.scope === "conversation";
-  const projects = board.find((s) => s.spaceId === agent.spaceId)?.projects ?? [];
+  const projects = spaceOf(agent)?.projects ?? [];
+  const parent = agent.parentAgentId ? board.flatMap((s) => s.allAgents).find((a) => a.id === agent.parentAgentId) : undefined;
+  const project = projects.find((p) => p.id === agent.projectId);
+  const sort = parent
+    ? t("agents.sort.sub", { name: parent.name })
+    : t(conversation ? (project ? "agents.sort.chat" : "agents.sort.loose") : "agents.sort.cli");
+  const shared = editable.filter((m) => !spaceOf(m)?.personal);
   return (
     <>
       <div className="flex items-center gap-4 pr-8" data-agent-row={agent.name}>
@@ -116,7 +138,8 @@ function Profile({ id, agent, members }: AgentInSpaces) {
         <div className="min-w-0 flex-1">
           <AgentName key={agent.name} agent={agent} onRename={canEdit ? (name) => update({ name }) : undefined} />
           <div className="truncate text-sm text-neutral-500">
-            {t(`agents.kind.${agent.kind}`)} · {agentState(shown)}
+            {!own && `${agent.ownerName} · `}
+            {kindName(agent.kind)} · {agentState(shown)}
             {shown.status === "offline" && shown.lastHeartbeatAt && (
               <>
                 {" · "}
@@ -126,31 +149,39 @@ function Profile({ id, agent, members }: AgentInSpaces) {
             {(tokens > 0 || cents > 0) && ` · ${t("agents.team.today")} ${usageText(tokens, cents)}`}
           </div>
           {agentDoing(shown) !== agentState(shown) && <div className="truncate text-sm">{agentDoing(shown)}</div>}
+          <div className="text-sm text-neutral-500" data-agent-sort={agent.scope}>
+            {sort}
+          </div>
         </div>
-        {canEdit && (
-          <div className="flex shrink-0 gap-2">
+        {editable.length > 0 && (
+          <div className="flex shrink-0 gap-2 max-sm:flex-col">
             <SmallButton onClick={() => update({ paused: !shown.paused })}>
               {shown.paused ? <Play size={15} /> : <Pause size={15} />}
               {t(shown.paused ? "agents.team.resume" : "agents.team.pause")}
             </SmallButton>
             <SmallButton
               onClick={async () => {
-                if (!(await ask(t("agents.team.confirmDisconnect", { name: agent.name })))) return;
+                const sure = own
+                  ? t("agents.team.confirmDisconnect", { name: agent.name })
+                  : t("agents.team.confirmRemove", { name: agent.name, owner: agent.ownerName });
+                if (!(await ask(sure))) return;
                 // Its owner's word ends it everywhere at once; others take it out of each of their spaces.
-                const from = agent.spaceIds.length ? editable.slice(0, 1) : editable;
+                const from = own ? editable.slice(0, 1) : editable;
                 act.mutate(from.map((m) => ({ spaceId: m.spaceId, path: `/${m.id}/token`, method: "DELETE" })));
               }}
             >
-              <Unplug size={15} /> {t("agents.team.disconnect")}
+              <Unplug size={15} /> {t(own ? "agents.team.disconnect" : "agents.team.remove")}
             </SmallButton>
           </div>
         )}
       </div>
-      <div className={`grid min-w-0 gap-5 ${conversation && projects.length ? "sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]" : ""}`}>
-        <Section title={t("agents.team.duty")}>
-          <Duty key={duty ?? ""} value={duty ?? ""} disabled={!canEdit} onSave={(next) => update({ duty: next })} />
-        </Section>
-        {conversation && projects.length > 0 && (
+      <div className={`grid min-w-0 gap-5 ${conversation && !parent && projects.length ? "sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]" : ""}`}>
+        {(canEdit || duty) && (
+          <Section title={t("agents.team.duty")}>
+            <Duty key={duty ?? ""} value={duty ?? ""} disabled={!canEdit} onSave={(next) => update({ duty: next })} />
+          </Section>
+        )}
+        {conversation && !parent && projects.length > 0 && (
           <Section title={t("agents.project")}>
             <Picker
               className="w-full"
@@ -164,8 +195,75 @@ function Profile({ id, agent, members }: AgentInSpaces) {
         )}
       </div>
       {!conversation && <AgentSpaces agent={agent} members={members} />}
+      {canEdit && !agent.parentAgentId && shared.length > 0 && <Accepts key={id} members={shared} />}
       <ErrorText error={act.error} />
     </>
+  );
+}
+
+const DAY = 86_400_000;
+
+/** Whether the other people of its spaces may give it work without its owner being asked each time, and which. */
+function Accepts({ members }: { members: AgentInfo[] }) {
+  const act = useAgentChanges();
+  const now = common(members.map((m) => JSON.stringify(m.accepts))) !== undefined ? members[0]!.accepts : (members.find((m) => m.accepts)?.accepts ?? null);
+  const set = (accepts: AgentAccepts | null) => act.mutate(members.map((m) => ({ spaceId: m.spaceId, path: `/${m.id}`, method: "PATCH", body: { accepts } })));
+  const field = (label: string, value: string, save: (text: string) => void) => (
+    <input
+      key={value}
+      defaultValue={value}
+      placeholder={label}
+      aria-label={label}
+      title={label}
+      onKeyDown={(e) => {
+        if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
+        e.preventDefault();
+        e.currentTarget.blur();
+      }}
+      onBlur={(e) => e.target.value.trim() !== value && save(e.target.value.trim())}
+      className={inputClass}
+    />
+  );
+  return (
+    <Section title={t("agents.accepts.title")}>
+      <div data-agent-accepts>
+        <Switch label={t("agents.accepts.switch")} checked={!!now} onChange={(on) => set(on ? { capabilities: [], tokenBudget: null, until: null } : null)} />
+        {now && (
+          <div className="mt-3 grid gap-2.5 sm:grid-cols-2">
+            <div className="sm:col-span-2">
+              {field(t("agents.accepts.capabilities"), now.capabilities.join(", "), (text) =>
+                set({
+                  ...now,
+                  capabilities: [
+                    ...new Set(
+                      text
+                        .split(/[,，、]/)
+                        .map((c) => c.trim())
+                        .filter(Boolean),
+                    ),
+                  ],
+                }),
+              )}
+            </div>
+            {field(t("agents.accepts.budget"), now.tokenBudget?.toLocaleString("en") ?? "", (text) => {
+              const most = Number(text.replace(/[^\d]/g, ""));
+              set({ ...now, tokenBudget: most ? Math.max(1000, most) : null });
+            })}
+            <Picker
+              label={t("agents.accepts.until")}
+              options={[
+                { value: "", label: t("agents.accepts.forever") },
+                ...(now.until ? [{ value: "set", label: `${t("agents.accepts.until")} ${clock(now.until)}` }] : []),
+                ...[1, 7, 30].map((n) => ({ value: String(n), label: t("agents.accepts.days", { count: n }) })),
+              ]}
+              value={now.until ? "set" : ""}
+              onChange={([v]) => v !== "set" && set({ ...now, until: v ? new Date(Date.now() + Number(v) * DAY).toISOString() : null })}
+            />
+          </div>
+        )}
+        <ErrorText error={act.error} />
+      </div>
+    </Section>
   );
 }
 

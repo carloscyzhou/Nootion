@@ -7,7 +7,7 @@ import { api } from "../lib/api";
 import { useWorkspaces } from "../lib/queries";
 import { SpaceChoices } from "./AgentsDialog";
 import { agentsOf, spacePath, useAgentBoard, useAgentChanges } from "./data";
-import { AgentMark, CopyLine, inputClass, Picker, Segments, Switch } from "./parts";
+import { AgentMark, CopyLine, inputClass, kindName, Picker, Segments, Switch } from "./parts";
 import { Pane, PaneBody, Section, Side } from "./Split";
 
 const onWindows = () => /win/i.test(navigator.platform) && !/darwin/i.test(navigator.platform);
@@ -25,7 +25,7 @@ export function ConnectAgentsDialog({ first, projectId, onClose }: { first: Conn
   const [spaceId] = useState(() => board.find((s) => s.canEdit)!.spaceId);
   const [reach, setReach] = useState(() => ({
     spaceIds: editable.map((w) => w.id),
-    newSpaces: true,
+    newSpaces: false,
     machine: "",
     kinds: [...AGENT_CLI_KINDS] as AgentCliKind[],
   }));
@@ -81,11 +81,11 @@ export function ConnectAgentsDialog({ first, projectId, onClose }: { first: Conn
             {way === "terminal" ? (
               <Clis value={reach.kinds} onChange={status === "connected" ? undefined : (kinds) => change({ kinds })} />
             ) : (
-              <div className="flex flex-wrap gap-x-7 gap-y-4 pr-8">
-                {AGENT_KINDS.filter((k) => k !== "other").map((kind) => (
-                  <span key={kind} className="flex flex-col items-center gap-2 text-xs text-neutral-600 dark:text-neutral-400">
+              <div className="grid grid-cols-[repeat(auto-fill,minmax(5.5rem,1fr))] gap-x-2 gap-y-4 pr-8">
+                {AGENT_KINDS.map((kind) => (
+                  <span key={kind} className="flex flex-col items-center gap-2 text-center text-xs text-neutral-600 dark:text-neutral-400">
                     <AgentMark kind={kind} size={44} />
-                    {t(`agents.kind.${kind}`)}
+                    {kind === "other" ? t("agents.connect.any") : kindName(kind)}
                   </span>
                 ))}
               </div>
@@ -183,7 +183,7 @@ function Way({ icon: Icon, way, chosen, onChoose }: { icon: LucideIcon; way: Con
 /** Which command lines of the computer to connect: those chosen that are found there. */
 function Clis({ value, onChange }: { value: AgentCliKind[]; onChange?: (kinds: AgentCliKind[]) => void }) {
   return (
-    <div className="flex gap-3 max-md:flex-col md:pr-8">
+    <div className="grid grid-cols-[repeat(auto-fill,minmax(11rem,1fr))] gap-2.5 md:pr-8">
       {AGENT_CLI_KINDS.map((kind) => {
         const on = value.includes(kind);
         return (
@@ -195,7 +195,7 @@ function Clis({ value, onChange }: { value: AgentCliKind[]; onChange?: (kinds: A
             disabled={!onChange}
             onClick={() => onChange?.(on ? value.filter((k) => k !== kind) : [...value, kind])}
             data-connect-cli={kind}
-            className={`flex items-center gap-2.5 rounded-xl border py-2 pr-4 pl-2.5 text-sm outline-none focus-visible:ring-2 focus-visible:ring-neutral-400/60 ${
+            className={`flex items-center gap-2.5 rounded-xl border py-2 pr-3 pl-2.5 text-sm outline-none focus-visible:ring-2 focus-visible:ring-neutral-400/60 ${
               on
                 ? "border-blue-600 bg-blue-50 font-medium dark:border-blue-500 dark:bg-blue-950/40"
                 : "border-neutral-200 text-neutral-500 enabled:hover:bg-neutral-50 dark:border-neutral-700 dark:enabled:hover:bg-neutral-800"
@@ -204,8 +204,8 @@ function Clis({ value, onChange }: { value: AgentCliKind[]; onChange?: (kinds: A
             <span className={on ? "" : "opacity-50 grayscale"}>
               <AgentMark kind={kind} size={36} />
             </span>
-            {t(`agents.kind.${kind}`)}
-            {on && <Check size={15} className="text-blue-600 max-md:ml-auto dark:text-blue-400" />}
+            <span className="min-w-0 truncate">{kindName(kind)}</span>
+            {on && <Check size={15} className="ml-auto shrink-0 text-blue-600 dark:text-blue-400" />}
           </button>
         );
       })}

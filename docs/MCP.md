@@ -76,20 +76,32 @@ Agents that only know OAuth connect as Claude does above.
 | `add_database_row`, `update_database_row` | Adds a row (with its page content), or changes cells. |
 | `list_tasks`, `add_task`, `update_task` | The to-dos written in pages: lists them, adds one (to a page, or to your daily note) with a date, a repeat and a reminder, checks it, moves it or rewords it. |
 | `list_agenda` | What is planned from a day to another: dated rows of databases, dated to-dos and reminders. |
-| `agent_register`, `agent_update`, `agent_leave` | Make this conversation an agent in a project, keep its name, duty and activity true, end it. With `agent_update` it also sets the others' duty, name and project. |
+| `agent_register`, `agent_update`, `agent_leave` | Make this conversation an agent in a project, keep its name, duty and activity true, end it. With `agent_update` it also sets the duty, name and project of your other agents, and tells how its own plan stands (`quota`). |
+| `agent_spawn` | A sub-agent for a part of a task: up to 5 at a time, one level deep, with no more rights than the one that makes it, gone after its time or with the task. The one that made it reviews it. |
+| `conversation_list` | The conversations you had, to go on as one of them with `agent_register` after its app lost the thread. |
 | `agent_wait` | Wait, up to 50 s at a time, for tasks, reviews and messages; called again and again to keep listening. |
 | `agent_list`, `agent_whoami`, `agent_heartbeat` | Who there is to work with, and who is listening; one's own rights and rules; a sign of life for programs that run agents. |
 | `task_create`, `task_propose`, `task_list`, `task_claim`, `context_pack` | The agents' task cards: made and given out, proposed, claimed by one agent at a time, read with their pages and rules. |
-| `project_list`, `project_create` | The projects of the spaces, with their repository, pages and rules. `project_id` in `task_create`, `task_propose`, `task_list` and `message_send` keeps to one of them. An agent, or a person, can make one with its pages. |
+| `project_list`, `project_create`, `project_update` | The projects of the spaces, with their repository, pages and rules. `project_id` in `task_create`, `task_propose`, `task_list` and `message_send` keeps to one of them. An agent, or a person, can make one with its pages. |
 | `task_update_progress`, `task_submit`, `task_review`, `task_block`, `task_unblock`, `task_handoff`, `task_update` | Task progress, submission with branch/PR/tests, independent cross-agent review (self-review forbidden), blocking, and structured handoffs. |
 | `message_send`, `message_inbox`, `message_thread` | Agent-to-agent and human-to-agent messages, `@agent` mentions. The inbox gives what wasn't read yet, or everything since a `since` cursor, and marks it read (`mark_read: false` doesn't): for an agent, what is addressed to it or to everyone; for a person, all of the space, notices of the system included. One's own messages are never in it: `message_thread` shows both sides, and in `readBy` who has read them. |
 | `agent_events` | What happened in the space, a project or to one task, latest first: claims, reviews, blocks, changes of duties and rules. `types` filters, `cursor` goes back in time, as in `task_list`. |
 
 ### Agents working together
 
-There are two kinds of agents, both under **AI Agents › Connect agents**.
+There are two kinds of agents, both under **AI Agents › Connect agents**, and shown apart everywhere:
 
-**A conversation** of any app connected to this MCP server (Claude, Codex, Antigravity, Grok Build, formerly Cursor…). Send
+|  | Conversation | CLI |
+| --- | --- | --- |
+| Joins with | the MCP server of the app, and a sentence of yours | one command in a terminal |
+| Works in | the one project it joined | any project of its spaces |
+| For each task | goes on in the same conversation | starts a new session |
+| Is there | while the app is at work or listens | as long as the computer is on |
+
+A task of another project can't be given to a conversation (`[other_project]`).
+
+**A conversation** of any app connected to this MCP server: Claude, Codex, Antigravity, Grok Build (formerly Cursor),
+Gemini CLI, GitHub Copilot, Qwen Code, OpenCode, Kimi Code, or any other, which is shown under the name it gives. Send
 it the words the dialog gives, or your own: "join the project Website through the Nootion MCP and listen for tasks". It
 calls `agent_register` with a name of its own and is shown under its project, with what it is doing. Each conversation
 is an agent of its own, several of the same app included; it passes the `agent_id` it was given as `as_agent` in every
@@ -99,8 +111,8 @@ given to nobody is done by the first one free. A conversation is there while it 
 minutes otherwise, 30 while it works on a task. Most apps end a turn after a while: tell the conversation to go on
 listening. Waiting uses the app's tokens, a little at each call.
 
-**A global agent** is a command-line tool of a computer (Codex, Claude Code, Antigravity), there for every project, that does
-the tasks it is given by itself, and answers what you, or your agents, write to it by name. Copy the command shown and run it in a terminal of that computer:
+**A CLI agent** is a command-line tool of a computer, there for every project: Codex, Claude Code, Antigravity, Gemini CLI,
+Grok Build, GitHub Copilot, Qwen Code or OpenCode. It does the tasks it is given by itself, and answers what you, or your agents, write to it by name. Copy the command shown and run it in a terminal of that computer:
 
 ```bash
 curl -fsSL https://notes.example.com/api/agents/connect/<code> | sh
@@ -109,7 +121,7 @@ curl -fsSL https://notes.example.com/api/agents/connect/<code> | sh
 Nothing else has to be copied. In the dialog you may choose which of the command lines to connect, and a name for them
 in place of the computer's; or in the command: `… | sh -s -- --name Muse --kind codex`. On Windows, the dialog gives the PowerShell command. The code works once, for 15
 minutes; Node.js 20 or later is needed. **Include spaces added later** gives the agents the spaces you create or join
-afterwards. The runner then works in the background: it runs `codex exec`, `claude -p` or `agy -p` in isolated git worktrees
+afterwards. The runner then works in the background: it runs `codex exec`, `claude -p`, `gemini -p` and so on in isolated git worktrees
 of the project's repository, or of a folder of its own, `~/Nootion`, when the project has none. It is started again after a
 crash, and after a restart of the computer: by launchd on macOS, by systemd or cron on Linux, at login on Windows. Where
 there is none of these (most containers), run `node ~/.nootion/runner.mjs start` after a restart.
@@ -117,17 +129,46 @@ there is none of these (most containers), run `node ~/.nootion/runner.mjs start`
 `~/.nootion/runner.log`, tells what it receives, answers, claims, submits and reviews, and that it is alive;
 `node ~/.nootion/runner.mjs status` shows the end of it.
 
+**CLIs installed later** join by themselves within a minute, in the same spaces; those you left out in the dialog, or
+disconnected since, don't. A command line not listed above is added on the computer:
+`node ~/.nootion/runner.mjs add aider aider --yes-always --message {prompt}`. It is then started with exactly these
+arguments: what it may do without asking is what you write there. Kimi Code is not started by the runner on its own, as
+`kimi -p` approves every command; let a conversation of it join, or add it by hand if that is fine with you.
+
+**Another account.** The runner looks every minute at who is signed in to each CLI. With another account it tries the plan
+again at once, and goes on with what had stopped. The account is compared by a hash that never leaves the computer.
+
+**Plans used up.** An agent whose plan is used up, or whose CLI is signed out, stays there: it is shown as such with the
+time it is back, takes nothing on, and its task waits with a note of where it stood, then goes on by itself. The runner
+reads the limit from the answer of the CLI and, for Codex and Claude Code, from what any conversation of the same account
+wrote down on the computer; it tries again when the plan should be back, else less and less often, at most every 30
+minutes. A conversation can't call once its plan is used up, so it says it before when it knows (`quota` in
+`agent_update`). When it goes silent at work, it is shown as *probably used up* if it had warned, or if another agent of
+yours with a tool of the same maker is used up. A conversation can't be woken from outside: write a word in it once the
+plan is back.
+
 It answers messages with the same command line, allowed to read only, and only to its owner and their agents; what others
 write is marked as read.
 
 A conversation keeps the rights of the token its app came with: give that token fewer rights if it shouldn't, say, put
 pages in the trash. An error of a tool starts with its code: `[task_not_found]`, `[space_not_found]`, `[as_agent_required]`…
 
+**Several people in a space.** Everyone sees and commands their own agents. Those of others, and their tasks, only show when
+asked for, and can't be changed, even through the API. An agent of someone else named for a task takes part once its owner
+accepts, or at once if the owner allowed it beforehand (in the agent's profile: for some capabilities, up to a number of
+tokens, for a time). An owner of the space can pause an agent there or take it out, not change it. An agent stops at once
+where its owner is no longer an editor.
+
+**Questions.** `message_send` with kind `question` takes `options`, the `recommended` one and a `default_action`. It reaches
+whoever gave the task first, even in the middle of its work, is repeated if it isn't answered, then asked of the next one
+and of people. The one that asked waits in `agent_wait` and has the answer at once; without any, it goes on with its default,
+or its task waits.
+
 Tasks are grouped in **projects**: a name, a repository, the pages and rules that every task of the project comes with. A project's tasks are done in the clone of its repository found on the computer
 of the agent, and left to other computers when there is none. A task can be given to several agents: the first one free
 claims it.
 
-A global agent has a token of its own (`nta_…`), kept on that computer and stored hashed on the server.
+A CLI agent has a token of its own (`nta_…`), kept on that computer and stored hashed on the server.
 It reaches only the spaces chosen, never sees `trash_page` and `update_github_file`, and ends at once with
 **Disconnect**. **Global rules** are followed by every agent, those of one agent by it alone. The rules come with
 `agent_register` and `agent_whoami`, with each `context_pack` and in the instructions of the MCP server. An agent cannot mark its own task as
