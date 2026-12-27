@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useQueries } from "@tanstack/react-query";
-import { Bell, Columns2, Copy, PanelRight, Home, Inbox, Library, ListChecks, Pin, PinOff, Plus, RefreshCw, Settings, Trash2, User, Users, Waypoints, X } from "lucide-react";
+import { Bell, Bot, Columns2, Copy, PanelRight, Home, Inbox, Library, ListChecks, Pin, PinOff, Plus, RefreshCw, Settings, Trash2, User, Users, Waypoints, X } from "lucide-react";
 import { t, type PageSummary } from "@nootion/shared";
 import {
   activate,
@@ -37,7 +37,7 @@ const TAB_TYPE = "application/x-nootion-tab";
 const TAB_PLACE_TYPE = "application/x-nootion-tab-place";
 
 /** The places of the app a tab can show (not the setup assistant, public links or the API). */
-const TAB_PATH = /^\/(page\/[^/]+|workspace\/[^/]+|trash|pages|graph|reminders|tasks|capture|account|sync|admin(\/(?!setup(\/|$))[^/]+)?)?\/?$/;
+const TAB_PATH = /^\/(page\/[^/]+|workspace\/[^/]+|trash|pages|graph|reminders|tasks|agents|capture|account|sync|admin(\/(?!setup(\/|$))[^/]+)?)?\/?$/;
 export const isTabPath = (pathname: string) => TAB_PATH.test(pathname);
 
 const here = () => location.pathname + location.search;
@@ -163,6 +163,7 @@ function usePlace(path: string, pages: Map<string, PageSummary>): { title: strin
   const places: Record<string, [string, ReactNode]> = {
     "/": [t("home.title"), <Home size={14} key="i" />],
     "/tasks": [t("tasks.title"), <ListChecks size={14} key="i" />],
+    "/agents": [t("agents.title"), <Bot size={14} key="i" />],
     "/pages": [t("library.title"), <Library size={14} key="i" />],
     "/graph": [t("graph.title"), <Waypoints size={14} key="i" />],
     "/reminders": [t("reminders.title"), <Bell size={14} key="i" />],

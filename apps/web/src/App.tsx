@@ -24,6 +24,7 @@ import { t } from "@nootion/shared";
 import { LibraryPage } from "./pages/LibraryPage";
 import { SyncPage } from "./pages/SyncPage";
 import { TasksPage } from "./tasks/TasksPage";
+import { AgentsPage } from "./agents/AgentsPage";
 import { WidgetPage } from "./pages/WidgetPage";
 import { lazy, Suspense } from "react";
 
@@ -135,6 +136,7 @@ function ShellRoutes({ location }: { location: Location }) {
       />
       <Route path="/reminders" element={<RemindersPage />} />
       <Route path="/tasks" element={<TasksPage />} />
+      <Route path="/agents" element={<AgentsPage />} />
       <Route path="/capture" element={<CapturePage />} />
       <Route path="/account" element={<AccountPage />} />
       <Route path="/sync" element={<SyncPage />} />

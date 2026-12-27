@@ -93,6 +93,8 @@ import { getInstanceSettings, loadAppName } from "./settings.js";
 import { brandIndexHtml, brandManifest, getBranding, logoType } from "./branding.js";
 import { domainUrl, previewTags, siteForHost, sitePageHtml } from "./sites.js";
 import { agentAction, findTokenUser, recordActivity, tokenRefusal, withTokenScope, type TokenScope } from "./api-tokens.js";
+import { createAgentCollaboration, type AgentCollaboration } from "./agents.js";
+import { agentRoutes } from "./routes/agents.js";
 
 declare module "fastify" {
   interface FastifyInstance {
@@ -111,6 +113,7 @@ declare module "fastify" {
     updates: Updates;
     liveEvents: LiveEvents;
     coverSearch: CoverSearch;
+    agentCollab: AgentCollaboration;
   }
   interface FastifyRequest {
     user: UserRow | null;
@@ -248,6 +251,10 @@ export async function buildApp(opts: {
   const liveEvents = createLiveEvents(opts.db);
   app.decorate("liveEvents", liveEvents);
   app.addHook("preClose", async () => liveEvents.stop());
+  const agentCollab = createAgentCollaboration(app);
+  app.decorate("agentCollab", agentCollab);
+  app.addHook("onReady", async () => agentCollab.start());
+  app.addHook("preClose", async () => agentCollab.stop());
 
   await app.register(cookie, { secret: opts.config.appSecret });
   await app.register(rateLimit, { global: false });
@@ -438,6 +445,7 @@ export async function buildApp(opts: {
   await app.register(iconRoutes, { prefix: "/api/icons" });
   await app.register(reminderRoutes, { prefix: "/api/reminders" });
   await app.register(apiTokenRoutes, { prefix: "/api/tokens" });
+  await app.register(agentRoutes, { prefix: "/api" });
   await app.register(buttonRoutes, { prefix: "/api/buttons" });
   await app.register(publicFormRoutes, { prefix: "/api/forms" });
   await app.register(databaseFormRoutes, { prefix: "/api" });

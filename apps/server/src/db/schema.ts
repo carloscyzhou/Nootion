@@ -1,6 +1,21 @@
 import { sql } from "drizzle-orm";
 import { blob, index, type AnySQLiteColumn, integer, primaryKey, sqliteTable, sqliteView, text, uniqueIndex } from "drizzle-orm/sqlite-core";
-import type { CoverCredit, CustomTheme, DatabaseFormConfig, PdfHighlightColor, PdfRect } from "@nootion/shared";
+import type {
+  AgentBudget,
+  AgentEventType,
+  AgentKind,
+  AgentMessageKind,
+  AgentPauseReason,
+  AgentRole,
+  AgentStatus,
+  AgentTaskPriority,
+  AgentTaskStatus,
+  CoverCredit,
+  CustomTheme,
+  DatabaseFormConfig,
+  PdfHighlightColor,
+  PdfRect,
+} from "@nootion/shared";
 
 const createdAt = () =>
   integer("created_at", { mode: "timestamp_ms" })
@@ -1148,3 +1163,189 @@ export const serverTemplates = sqliteTable("server_templates", {
     .notNull()
     .$defaultFn(() => new Date()),
 });
+
+/** Per-space safety, concurrency, rate-limit and budget defaults for multi-agent collaboration (§4.5, §7). */
+export const spaceAgentSettings = sqliteTable("space_agent_settings", {
+  spaceId: text("space_id")
+    .primaryKey()
+    .references(() => workspaces.id, { onDelete: "cascade" }),
+  maxConcurrentTasksPerAgent: integer("max_concurrent_tasks_per_agent").notNull().default(1),
+  maxThreadRounds: integer("max_thread_rounds").notNull().default(10),
+  maxTaskMessages: integer("max_task_messages").notNull().default(50),
+  defaultDailyTokenBudget: integer("default_daily_token_budget").notNull().default(1_000_000),
+  defaultDailyCostCentsBudget: integer("default_daily_cost_cents_budget").notNull().default(2000),
+  defaultTaskTokenBudget: integer("default_task_token_budget").notNull().default(500_000),
+  allowWorkerSubtasks: integer("allow_worker_subtasks", { mode: "boolean" }).notNull().default(false),
+  heartbeatTimeoutSec: integer("heartbeat_timeout_sec").notNull().default(120),
+  questionTimeoutSec: integer("question_timeout_sec").notNull().default(600),
+  rateLimitPerMinute: integer("rate_limit_per_minute").notNull().default(60),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .default(sql`(unixepoch('subsec') * 1000)`),
+});
+
+/** Registered coding agents (Codex, Claude Code, Antigravity/agy, etc.) bound to a single space (§3.1, §6). */
+export const agents = sqliteTable(
+  "agents",
+  {
+    id: text("id").primaryKey(),
+    spaceId: text("space_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    ownerUserId: text("owner_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    kind: text("kind").$type<AgentKind>().notNull().default("other"),
+    role: text("role").$type<AgentRole>().notNull().default("worker"),
+    capabilities: text("capabilities", { mode: "json" }).$type<string[]>().notNull().default([]),
+    memoryScope: text("memory_scope"),
+    status: text("status").$type<AgentStatus>().notNull().default("offline"),
+    paused: integer("paused", { mode: "boolean" }).notNull().default(false),
+    pausedReason: text("paused_reason").$type<AgentPauseReason>(),
+    lastHeartbeatAt: integer("last_heartbeat_at", { mode: "timestamp_ms" }),
+    currentTaskId: text("current_task_id"),
+    tokenHash: text("token_hash").notNull(),
+    tokenPrefix: text("token_prefix").notNull(),
+    revokedAt: integer("revoked_at", { mode: "timestamp_ms" }),
+    budget: text("budget", { mode: "json" }).$type<AgentBudget>().notNull(),
+    createdAt: createdAt(),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(unixepoch('subsec') * 1000)`),
+  },
+  (t) => [
+    uniqueIndex("agents_token_hash_unique").on(t.tokenHash),
+    index("agents_space_idx").on(t.spaceId, t.status),
+    index("agents_owner_idx").on(t.ownerUserId),
+  ],
+);
+
+/** Multi-agent task cards, state machine, isolation branches/PRs, and handoff metadata (§3.2). */
+export const agentTasks = sqliteTable(
+  "agent_tasks",
+  {
+    id: text("id").primaryKey(),
+    spaceId: text("space_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    title: text("title").notNull(),
+    description: text("description").notNull().default(""),
+    status: text("status").$type<AgentTaskStatus>().notNull().default("todo"),
+    assigneeAgentId: text("assignee_agent_id").references(() => agents.id, { onDelete: "set null" }),
+    reviewerAgentId: text("reviewer_agent_id").references(() => agents.id, { onDelete: "set null" }),
+    lastSubmittedByAgentId: text("last_submitted_by_agent_id").references(() => agents.id, { onDelete: "set null" }),
+    pendingHandoffToAgentId: text("pending_handoff_to_agent_id").references(() => agents.id, { onDelete: "set null" }),
+    createdByType: text("created_by_type", { enum: ["human", "agent"] }).notNull(),
+    createdById: text("created_by_id").notNull(),
+    parentTaskId: text("parent_task_id"),
+    relatedPageIds: text("related_page_ids", { mode: "json" }).$type<string[]>().notNull().default([]),
+    requiredCapabilities: text("required_capabilities", { mode: "json" }).$type<string[]>().notNull().default([]),
+    acceptanceCriteria: text("acceptance_criteria").notNull().default(""),
+    dependsOn: text("depends_on", { mode: "json" }).$type<string[]>().notNull().default([]),
+    branch: text("branch"),
+    worktree: text("worktree"),
+    prUrl: text("pr_url"),
+    testResult: text("test_result"),
+    resultSummary: text("result_summary"),
+    progressNote: text("progress_note"),
+    progressPercent: integer("progress_percent"),
+    blockedReason: text("blocked_reason"),
+    handoffNote: text("handoff_note"),
+    priority: text("priority").$type<AgentTaskPriority>().notNull().default("medium"),
+    deadline: integer("deadline", { mode: "timestamp_ms" }),
+    attemptCount: integer("attempt_count").notNull().default(0),
+    maxAttempts: integer("max_attempts").notNull().default(3),
+    tokensUsed: integer("tokens_used").notNull().default(0),
+    costCentsUsed: integer("cost_cents_used").notNull().default(0),
+    tokenBudget: integer("token_budget"),
+    version: integer("version").notNull().default(1),
+    createdAt: createdAt(),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(unixepoch('subsec') * 1000)`),
+    claimedAt: integer("claimed_at", { mode: "timestamp_ms" }),
+    finishedAt: integer("finished_at", { mode: "timestamp_ms" }),
+  },
+  (t) => [
+    index("agent_tasks_space_status_idx").on(t.spaceId, t.status),
+    index("agent_tasks_assignee_idx").on(t.assigneeAgentId, t.status),
+  ],
+);
+
+/** Messages, mentions, review requests/results, questions, and discussion threads between agents and humans (§3.3). */
+export const agentMessages = sqliteTable(
+  "agent_messages",
+  {
+    id: text("id").primaryKey(),
+    seq: integer("seq").notNull(),
+    spaceId: text("space_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    taskId: text("task_id").references(() => agentTasks.id, { onDelete: "cascade" }),
+    threadId: text("thread_id").notNull(),
+    fromType: text("from_type", { enum: ["agent", "human", "system"] }).notNull(),
+    fromAgentId: text("from_agent_id").references(() => agents.id, { onDelete: "set null" }),
+    fromUserId: text("from_user_id").references(() => users.id, { onDelete: "set null" }),
+    toAgentId: text("to_agent_id").references(() => agents.id, { onDelete: "set null" }),
+    kind: text("kind").$type<AgentMessageKind>().notNull().default("message"),
+    body: text("body").notNull(),
+    attachmentUrl: text("attachment_url"),
+    replyToId: text("reply_to_id"),
+    mentions: text("mentions", { mode: "json" }).$type<string[]>().notNull().default([]),
+    round: integer("round").notNull().default(1),
+    pageId: text("page_id").references(() => pages.id, { onDelete: "set null" }),
+    commentThreadId: text("comment_thread_id"),
+    answeredAt: integer("answered_at", { mode: "timestamp_ms" }),
+    readBy: text("read_by", { mode: "json" }).$type<string[]>().notNull().default([]),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("agent_messages_seq_unique").on(t.seq),
+    index("agent_messages_space_seq_idx").on(t.spaceId, t.seq),
+    index("agent_messages_task_idx").on(t.taskId, t.seq),
+    index("agent_messages_thread_idx").on(t.threadId, t.seq),
+    index("agent_messages_to_idx").on(t.toAgentId, t.seq),
+  ],
+);
+
+/** Append-only immutable audit log of all agent actions, transitions, messages, and safety trips (§3.4). */
+export const agentEvents = sqliteTable(
+  "agent_events",
+  {
+    id: text("id").primaryKey(),
+    spaceId: text("space_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    agentId: text("agent_id"),
+    actorUserId: text("actor_user_id"),
+    taskId: text("task_id"),
+    eventType: text("event_type").$type<AgentEventType>().notNull(),
+    payload: text("payload", { mode: "json" }).$type<Record<string, unknown>>().notNull().default({}),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("agent_events_space_created_idx").on(t.spaceId, t.createdAt),
+    index("agent_events_task_idx").on(t.taskId, t.createdAt),
+    index("agent_events_agent_idx").on(t.agentId, t.createdAt),
+  ],
+);
+
+/** Idempotency keys for agent & runner write operations to guarantee safe retries (§7.10). */
+export const agentIdempotencyKeys = sqliteTable(
+  "agent_idempotency_keys",
+  {
+    spaceId: text("space_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    actorKey: text("actor_key").notNull(),
+    toolName: text("tool_name").notNull(),
+    idempotencyKey: text("idempotency_key").notNull(),
+    responseJson: text("response_json", { mode: "json" }).notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.spaceId, t.actorKey, t.toolName, t.idempotencyKey] }),
+    index("agent_idempotency_created_idx").on(t.createdAt),
+  ],
+);

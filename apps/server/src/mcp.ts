@@ -4,11 +4,30 @@ import { z } from "zod";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { CallToolResult, ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
-import { OPTION_COLORS, SEARCH_KINDS, uniqueIdText, VIEW_TYPES, type AgendaItem, type CellValue, type DatabaseProperty, type RelatedRow, type TaskEntry, type TasksResponse, type WorkspaceSummary } from "@nootion/shared";
+import {
+  AGENT_KINDS,
+  AGENT_MAX_BODY_CHARS,
+  AGENT_MESSAGE_KINDS,
+  AGENT_ROLES,
+  AGENT_SECURITY_BOUNDARY,
+  AGENT_TASK_PRIORITIES,
+  AGENT_TASK_STATUSES,
+  OPTION_COLORS,
+  SEARCH_KINDS,
+  uniqueIdText,
+  VIEW_TYPES,
+  type AgendaItem,
+  type CellValue,
+  type DatabaseProperty,
+  type RelatedRow,
+  type TaskEntry,
+  type TasksResponse,
+  type WorkspaceSummary,
+} from "@nootion/shared";
 import { findTokenUser, type TokenScope } from "./api-tokens.js";
 import { githubBlock } from "./github-address.js";
 
-const VERSION = "1.4.0";
+const VERSION = "1.5.0";
 
 const INSTRUCTIONS = `Nootion is a self-hosted notes and databases app, like Notion. Content is organised in spaces; a space holds a tree of pages.
 A page can be a plain page, a folder (create_folder: it only holds pages, without a text of its own), a database (a table whose rows are pages with cell values) or a database row.
@@ -16,7 +35,9 @@ Find things with search or list_pages, read pages as Markdown with read_page, an
 Columns and select options are named by their names. Changes show at once to people who have the page open, and each version you write is kept in the page's history, marked with your name.
 To-dos written in pages: list_tasks, add_task, update_task. What is planned on some days (dated rows, to-dos, reminders): list_agenda.
 Prefer append_to_page to add to a page; replace_page_content rewrites all of it.
-Pages can show GitHub repositories and files, read with the person's own GitHub access token (private ones too): list_github_repositories, read_github_repository, read_github_file, add_github_to_page. In a page's Markdown such a block is a line "[GitHub: owner/repo](https://github.com/owner/repo)": keep that line as it is when rewriting the page.`;
+Pages can show GitHub repositories and files, read with the person's own GitHub access token (private ones too): list_github_repositories, read_github_repository, read_github_file, add_github_to_page. In a page's Markdown such a block is a line "[GitHub: owner/repo](https://github.com/owner/repo)": keep that line as it is when rewriting the page.
+Multi-agent collaboration layer: register online with agent_register, send periodic agent_heartbeat, inspect identity/budget with agent_whoami, list teammates with agent_list, manage tasks (task_create for lead, task_propose for workers, task_list, task_claim, context_pack before coding, task_update_progress, task_submit, task_review by an independent reviewer, task_block/task_unblock, task_handoff), and coordinate via message_send, message_inbox and message_thread.
+${AGENT_SECURITY_BOUNDARY}`;
 
 /** An error to show the agent: what the API answered. */
 class ApiError extends Error {}
@@ -178,24 +199,25 @@ const filterSchema = z.object({
     ),
 });
 
-/** The version of the tools a client gets, by access: it changes with any tool's name, description or parameters. */
-const versions = new Map<boolean, string>();
+/** The version of the tools a client gets, by access and token kind: it changes with any tool's name, description or parameters. */
+const versions = new Map<string, string>();
 
-/** The tools a token gets: reading always, writing unless it is read-only. */
+/** The tools a token gets: reading always, writing unless it is read-only; dedicated agent tokens never get destructive page deletion or remote GitHub push tools. */
 function buildServer(call: Call, scope: TokenScope, files: Files): { server: McpServer; toolsVersion: string } {
+  const versionKey = `${scope.readOnly}:${Boolean(scope.agentId)}`;
   const defined: unknown[] = [];
   const server = new McpServer({ name: "nootion", version: VERSION }, { instructions: INSTRUCTIONS });
   defineTools(call, scope, (name, config, run) => {
-    if (!versions.has(scope.readOnly)) defined.push([name, config.title, config.description, config.annotations, z.toJSONSchema(z.object(config.inputSchema))]);
+    if (!versions.has(versionKey)) defined.push([name, config.title, config.description, config.annotations, z.toJSONSchema(z.object(config.inputSchema))]);
     server.registerTool(name, config, run as never);
   }, undefined, files);
-  let toolsVersion = versions.get(scope.readOnly);
+  let toolsVersion = versions.get(versionKey);
   if (!toolsVersion) {
     toolsVersion = createHash("sha256")
       .update(JSON.stringify([VERSION, defined]))
       .digest("hex")
       .slice(0, 16);
-    versions.set(scope.readOnly, toolsVersion);
+    versions.set(versionKey, toolsVersion);
   }
   return { server, toolsVersion };
 }
@@ -600,6 +622,125 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     },
   );
 
+  const resolveAgentSpace = async (given?: string): Promise<string> => {
+    if (scope.agentId && scope.workspaceIds[0]) {
+      if (given && given !== scope.workspaceIds[0]) {
+        throw new ApiError("This agent token is restricted to its single authorized space.");
+      }
+      return scope.workspaceIds[0];
+    }
+    if (given) return given;
+    if (scope.workspaceIds.length === 1) return scope.workspaceIds[0]!;
+    const { workspaces } = await call<{ workspaces: WorkspaceSummary[] }>("GET", "/workspaces");
+    if (workspaces.length === 1) return workspaces[0]!.id;
+    throw new ApiError("Specify space_id (call list_spaces to see available spaces).");
+  };
+
+  const spaceParam = z
+    .string()
+    .optional()
+    .describe("The space id (optional when authenticated with a single-space agent token).");
+  const idempotencyParam = z
+    .string()
+    .max(128)
+    .optional()
+    .describe("Optional idempotency key so network retries never duplicate writes.");
+
+  tool(
+    "agent_list",
+    {
+      title: "List agents in space",
+      description: "Lists all agents registered in the space, with their online/busy/offline status, role (lead/worker/reviewer), vendor kind, capabilities, and current task.",
+      inputSchema: { space_id: spaceParam },
+      annotations: read,
+    },
+    async ({ space_id }) => {
+      const sid = await resolveAgentSpace(space_id);
+      return json(await call("GET", `/spaces/${encodeURIComponent(sid)}/agents`));
+    },
+  );
+
+  tool(
+    "agent_whoami",
+    {
+      title: "Agent identity and budget",
+      description: "Returns the caller's agent identity, role, allowed actions, remaining daily token/cost budget, and space safety settings.",
+      inputSchema: { space_id: spaceParam },
+      annotations: read,
+    },
+    async ({ space_id }) => {
+      const q = space_id ? `?spaceId=${encodeURIComponent(space_id)}` : "";
+      return json(await call("GET", `/agents/whoami${q}`));
+    },
+  );
+
+  tool(
+    "task_list",
+    {
+      title: "List agent tasks",
+      description: "Lists task cards in the space, optionally filtered by status (comma-separated, e.g. 'todo,in_progress'), assignee agent id (or 'unassigned'), or capability tag.",
+      inputSchema: {
+        status: z.string().optional().describe("Filter by task status (proposed, todo, claimed, in_progress, in_review, done, blocked, failed, cancelled)."),
+        assignee: z.string().optional().describe("Filter by assignee agent id, or 'unassigned' for open tasks."),
+        capability: z.string().optional().describe("Filter tasks matching a capability tag (e.g. 'frontend', 'tests')."),
+        space_id: spaceParam,
+      },
+      annotations: read,
+    },
+    async ({ status, assignee, capability, space_id }) => {
+      const sid = await resolveAgentSpace(space_id);
+      const params = new URLSearchParams();
+      if (status) params.set("status", status);
+      if (assignee) params.set("assignee", assignee);
+      if (capability) params.set("capability", capability);
+      const qs = params.toString();
+      return json(await call("GET", `/spaces/${encodeURIComponent(sid)}/agents/tasks${qs ? `?${qs}` : ""}`));
+    },
+  );
+
+  tool(
+    "message_thread",
+    {
+      title: "Read discussion thread",
+      description: "Fetches a structured summary plus the latest N messages for a task or discussion thread, preventing context explosion when catching up.",
+      inputSchema: {
+        task_id: z.string().optional().describe("Task id to read the discussion thread of."),
+        thread_id: z.string().optional().describe("Specific discussion thread id (when not tied to a task)."),
+        limit: z.number().int().min(1).max(100).optional().describe("Maximum recent messages to return in full (default 20)."),
+        space_id: spaceParam,
+      },
+      annotations: read,
+    },
+    async ({ task_id, thread_id, limit, space_id }) => {
+      const sid = await resolveAgentSpace(space_id);
+      const params = new URLSearchParams();
+      if (task_id) params.set("taskId", task_id);
+      if (thread_id) params.set("threadId", thread_id);
+      if (limit !== undefined) params.set("limit", String(limit));
+      const qs = params.toString();
+      return json(await call("GET", `/spaces/${encodeURIComponent(sid)}/agents/messages/thread${qs ? `?${qs}` : ""}`));
+    },
+  );
+
+  tool(
+    "context_pack",
+    {
+      title: "Pack task context",
+      description: "Bundles a task's description, acceptance criteria, security boundary, dependency outcomes, handoff notes, linked Nootion page excerpts, open questions, and recent discussion summary in one call before starting work.",
+      inputSchema: {
+        task_id: id("task"),
+        recent_messages: z.number().int().min(1).max(25).optional().describe("Number of recent messages to include (default 10)."),
+        space_id: spaceParam,
+      },
+      annotations: read,
+    },
+    async ({ task_id, recent_messages, space_id }) => {
+      const sid = await resolveAgentSpace(space_id);
+      const qs = recent_messages !== undefined ? `?recentMessages=${recent_messages}` : "";
+      return json(await call("GET", `/spaces/${encodeURIComponent(sid)}/agents/tasks/${encodeURIComponent(task_id)}/context${qs}`));
+    },
+  );
+
   if (scope.readOnly) return;
 
   tool(
@@ -652,31 +793,33 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     },
   );
 
-  tool(
-    "update_github_file",
-    {
-      title: "Change a GitHub file",
-      description:
-        "Commits a new version of an existing text file to a branch of a GitHub repository, with the person's own access token (it needs Contents read and write). " +
-        "Read the file first with read_github_file. This changes GitHub, not Nootion: do it only when asked.",
-      inputSchema: {
-        repository,
-        path: z.string().min(1).max(1000),
-        branch: z.string().max(200).optional().describe("The branch to commit to; the default branch otherwise."),
-        sha: z.string().describe("The sha given by read_github_file: refused if the file changed since."),
-        text: z
-          .string()
-          .max(1024 * 1024)
-          .describe("The whole file, as it must be."),
-        message: z.string().max(500).optional().describe("The commit's message."),
+  if (!scope.agentId) {
+    tool(
+      "update_github_file",
+      {
+        title: "Change a GitHub file",
+        description:
+          "Commits a new version of an existing text file to a branch of a GitHub repository, with the person's own access token (it needs Contents read and write). " +
+          "Read the file first with read_github_file. This changes GitHub, not Nootion: do it only when asked.",
+        inputSchema: {
+          repository,
+          path: z.string().min(1).max(1000),
+          branch: z.string().max(200).optional().describe("The branch to commit to; the default branch otherwise."),
+          sha: z.string().describe("The sha given by read_github_file: refused if the file changed since."),
+          text: z
+            .string()
+            .max(1024 * 1024)
+            .describe("The whole file, as it must be."),
+          message: z.string().max(500).optional().describe("The commit's message."),
+        },
+        annotations: { ...write, destructiveHint: true, openWorldHint: true },
       },
-      annotations: { ...write, destructiveHint: true, openWorldHint: true },
-    },
-    async ({ repository: address, path, branch: to, sha, text: body, message }) => {
-      const r = await repo(address, to);
-      return json(await call("PUT", "/github/source", { owner: r.owner, repo: r.repo, ref: r.ref, path, sha, text: body, ...(message ? { message } : {}) }));
-    },
-  );
+      async ({ repository: address, path, branch: to, sha, text: body, message }) => {
+        const r = await repo(address, to);
+        return json(await call("PUT", "/github/source", { owner: r.owner, repo: r.repo, ref: r.ref, path, sha, text: body, ...(message ? { message } : {}) }));
+      },
+    );
+  }
 
   tool(
     "create_page",
@@ -912,29 +1055,31 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     },
   );
 
-  tool(
-    "trash_page",
-    {
-      title: "Move to the trash",
-      description: "Moves a page, a folder, a database or a database row to the trash; restore_page puts it back. Its subpages go with it: when there are some, they are listed and nothing is done until withSubpages is true.",
-      inputSchema: { pageId: id("page"), withSubpages: z.boolean().optional().describe("true to trash its subpages too, once you know which they are.") },
-      annotations: { ...write, destructiveHint: true, idempotentHint: true },
-    },
-    async ({ pageId, withSubpages }) => {
-      const { page } = await call<{ page: { workspaceId: string } }>("GET", `/pages/${encodeURIComponent(pageId)}`);
-      const { pages: all } = await call<{ pages: { id: string; parentId: string | null; title: string }[] }>("GET", `/workspaces/${encodeURIComponent(page.workspaceId)}/pages`).catch(() => ({ pages: [] }));
-      const gone = new Set([pageId]);
-      for (let size = 0; size !== gone.size; ) {
-        size = gone.size;
-        for (const p of all) if (p.parentId && gone.has(p.parentId)) gone.add(p.id);
-      }
-      const subpages = all.filter((p) => p.id !== pageId && gone.has(p.id)).map((p) => ({ id: p.id, title: p.title }));
-      if (subpages.length && !withSubpages)
-        throw new ApiError(`Nothing was done: ${subpages.length} subpage(s) would go to the trash too: ${JSON.stringify(subpages.slice(0, 50))}. Move those to keep with move_page, or call again with withSubpages: true.`);
-      await call("DELETE", `/pages/${encodeURIComponent(pageId)}`);
-      return json({ ok: true, ...(subpages.length ? { subpages } : {}) });
-    },
-  );
+  if (!scope.agentId) {
+    tool(
+      "trash_page",
+      {
+        title: "Move to the trash",
+        description: "Moves a page, a folder, a database or a database row to the trash; restore_page puts it back. Its subpages go with it: when there are some, they are listed and nothing is done until withSubpages is true.",
+        inputSchema: { pageId: id("page"), withSubpages: z.boolean().optional().describe("true to trash its subpages too, once you know which they are.") },
+        annotations: { ...write, destructiveHint: true, idempotentHint: true },
+      },
+      async ({ pageId, withSubpages }) => {
+        const { page } = await call<{ page: { workspaceId: string } }>("GET", `/pages/${encodeURIComponent(pageId)}`);
+        const { pages: all } = await call<{ pages: { id: string; parentId: string | null; title: string }[] }>("GET", `/workspaces/${encodeURIComponent(page.workspaceId)}/pages`).catch(() => ({ pages: [] }));
+        const gone = new Set([pageId]);
+        for (let size = 0; size !== gone.size; ) {
+          size = gone.size;
+          for (const p of all) if (p.parentId && gone.has(p.parentId)) gone.add(p.id);
+        }
+        const subpages = all.filter((p) => p.id !== pageId && gone.has(p.id)).map((p) => ({ id: p.id, title: p.title }));
+        if (subpages.length && !withSubpages)
+          throw new ApiError(`Nothing was done: ${subpages.length} subpage(s) would go to the trash too: ${JSON.stringify(subpages.slice(0, 50))}. Move those to keep with move_page, or call again with withSubpages: true.`);
+        await call("DELETE", `/pages/${encodeURIComponent(pageId)}`);
+        return json({ ok: true, ...(subpages.length ? { subpages } : {}) });
+      },
+    );
+  }
 
   const when = z.string().describe("A day (2026-12-31) or a day and a time (2026-12-31T09:00), in the person's own time.");
   const zone = timeZone ? { timeZone } : {};
@@ -1138,6 +1283,461 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     async ({ databaseId, rowId, values }) => {
       await call("PATCH", `/databases/${encodeURIComponent(databaseId)}/rows/${encodeURIComponent(rowId)}`, { values });
       return json({ ok: true });
+    },
+  );
+
+  // --- Multi-Agent Collaboration Write Tools (§4) ---
+
+  tool(
+    "agent_register",
+    {
+      title: "Register agent online",
+      description: "Marks this agent online in its authorized space, updating its name, vendor kind, capabilities, and memory scope. Returns agent_id plus unread message and available task counts.",
+      inputSchema: {
+        name: z.string().min(1).max(80).optional().describe("Agent display name (e.g. 'codex-1', 'claude-lead', 'agy-1')."),
+        kind: z.enum(AGENT_KINDS).optional().describe("CLI vendor kind: codex, claude-code, antigravity, or other."),
+        role: z.enum(AGENT_ROLES).optional().describe("Role within the token's authorized bound (lead, worker, reviewer)."),
+        capabilities: z.array(z.string().min(1).max(64)).max(30).optional().describe("Capability tags (e.g. ['frontend', 'tests'])."),
+        memory_scope: z.string().min(1).max(80).nullable().optional().describe("Role-conditioned memory scope label."),
+        idempotency_key: idempotencyParam,
+      },
+      annotations: { ...write, idempotentHint: true },
+    },
+    async ({ name, kind, role, capabilities, memory_scope, idempotency_key }) => {
+      const res = await call<{
+        agentId: string;
+        spaceId: string;
+        agent: unknown;
+        unreadMessagesCount: number;
+        todoTasksCount: number;
+        assignedTasksCount: number;
+      }>("POST", "/agents/register", {
+        ...(name !== undefined ? { name } : {}),
+        ...(kind !== undefined ? { kind } : {}),
+        ...(role !== undefined ? { role } : {}),
+        ...(capabilities !== undefined ? { capabilities } : {}),
+        ...(memory_scope !== undefined ? { memoryScope: memory_scope } : {}),
+        ...(idempotency_key ? { idempotencyKey: idempotency_key } : {}),
+      });
+      return json({
+        agent_id: res.agentId,
+        space_id: res.spaceId,
+        unread_messages_count: res.unreadMessagesCount,
+        todo_tasks_count: res.todoTasksCount,
+        assigned_tasks_count: res.assignedTasksCount,
+        agent: res.agent,
+      });
+    },
+  );
+
+  tool(
+    "agent_heartbeat",
+    {
+      title: "Send agent heartbeat",
+      description: "Reports agent liveness (recommended every 30s; >2m without heartbeat marks the agent offline and blocks active tasks) and optional token/cost usage deltas.",
+      inputSchema: {
+        agent_id: z.string().optional().describe("Optional self agent_id check."),
+        status: z.enum(["idle", "online", "busy"]).default("idle").describe("Current execution state: idle/online or busy."),
+        current_task_id: z.string().nullable().optional().describe("Currently executing task id, or null when idle."),
+        tokens_delta: z.number().int().min(0).optional().describe("Tokens consumed since previous heartbeat/report."),
+        cost_cents_delta: z.number().int().min(0).optional().describe("Cost in USD cents consumed since previous report."),
+      },
+      annotations: { ...write, idempotentHint: true },
+    },
+    async ({ agent_id, status, current_task_id, tokens_delta, cost_cents_delta }) =>
+      json(
+        await call("POST", "/agents/heartbeat", {
+          ...(agent_id ? { agentId: agent_id } : {}),
+          status,
+          ...(current_task_id !== undefined ? { currentTaskId: current_task_id } : {}),
+          ...(tokens_delta !== undefined ? { tokensDelta: tokens_delta } : {}),
+          ...(cost_cents_delta !== undefined ? { costCentsDelta: cost_cents_delta } : {}),
+        }),
+      ),
+  );
+
+  tool(
+    "task_create",
+    {
+      title: "Create agent task",
+      description: "Creates a new task card in 'todo' status (Lead agent or Human only; workers should use task_propose). Requires clear Markdown acceptance_criteria.",
+      inputSchema: {
+        title: z.string().min(1).max(300),
+        description: z.string().max(AGENT_MAX_BODY_CHARS).optional().describe("Markdown background and context."),
+        acceptance_criteria: z.string().min(1).max(AGENT_MAX_BODY_CHARS).describe("Mandatory Markdown checklist of acceptance criteria."),
+        assignee_agent_id: z.string().nullable().optional().describe("Agent id to assign to, or omit/null to leave open for claiming."),
+        reviewer_agent_id: z.string().nullable().optional().describe("Optional designated reviewer agent id (must differ from assignee)."),
+        depends_on: z.array(z.string()).max(50).optional().describe("Task ids that must be 'done' before this task can be claimed."),
+        priority: z.enum(AGENT_TASK_PRIORITIES).optional().describe("low, medium, high, or urgent."),
+        deadline: z.string().nullable().optional().describe("Optional ISO-8601 UTC deadline."),
+        max_attempts: z.number().int().min(1).max(20).optional().describe("Max review/retry attempts (default 3)."),
+        token_budget: z.number().int().min(1000).nullable().optional().describe("Optional per-task token budget cap."),
+        related_page_ids: z.array(z.string()).max(30).optional().describe("Linked Nootion page ids for context_pack and milestone comments."),
+        required_capabilities: z.array(z.string()).max(30).optional().describe("Capability tags required for this task."),
+        parent_task_id: z.string().nullable().optional(),
+        space_id: spaceParam,
+        idempotency_key: idempotencyParam,
+      },
+      annotations: write,
+    },
+    async (args) => {
+      const sid = await resolveAgentSpace(args.space_id);
+      return json(
+        await call("POST", `/spaces/${encodeURIComponent(sid)}/agents/tasks`, {
+          title: args.title,
+          description: args.description ?? "",
+          acceptanceCriteria: args.acceptance_criteria,
+          ...(args.assignee_agent_id !== undefined ? { assigneeAgentId: args.assignee_agent_id } : {}),
+          ...(args.reviewer_agent_id !== undefined ? { reviewerAgentId: args.reviewer_agent_id } : {}),
+          ...(args.depends_on ? { dependsOn: args.depends_on } : {}),
+          ...(args.priority ? { priority: args.priority } : {}),
+          ...(args.deadline !== undefined ? { deadline: args.deadline } : {}),
+          ...(args.max_attempts !== undefined ? { maxAttempts: args.max_attempts } : {}),
+          ...(args.token_budget !== undefined ? { tokenBudget: args.token_budget } : {}),
+          ...(args.related_page_ids ? { relatedPageIds: args.related_page_ids } : {}),
+          ...(args.required_capabilities ? { requiredCapabilities: args.required_capabilities } : {}),
+          ...(args.parent_task_id !== undefined ? { parentTaskId: args.parent_task_id } : {}),
+          ...(args.idempotency_key ? { idempotencyKey: args.idempotency_key } : {}),
+        }),
+      );
+    },
+  );
+
+  tool(
+    "task_propose",
+    {
+      title: "Propose subtask or follow-up",
+      description: "Allows a worker agent to propose a subtask or follow-up task in 'proposed' status awaiting Lead/Human confirmation before it enters 'todo'.",
+      inputSchema: {
+        title: z.string().min(1).max(300),
+        description: z.string().max(AGENT_MAX_BODY_CHARS).optional(),
+        acceptance_criteria: z.string().min(1).max(AGENT_MAX_BODY_CHARS),
+        assignee_agent_id: z.string().nullable().optional(),
+        depends_on: z.array(z.string()).max(50).optional(),
+        priority: z.enum(AGENT_TASK_PRIORITIES).optional(),
+        related_page_ids: z.array(z.string()).max(30).optional(),
+        required_capabilities: z.array(z.string()).max(30).optional(),
+        parent_task_id: z.string().nullable().optional(),
+        space_id: spaceParam,
+        idempotency_key: idempotencyParam,
+      },
+      annotations: write,
+    },
+    async (args) => {
+      const sid = await resolveAgentSpace(args.space_id);
+      return json(
+        await call("POST", `/spaces/${encodeURIComponent(sid)}/agents/tasks/propose`, {
+          title: args.title,
+          description: args.description ?? "",
+          acceptanceCriteria: args.acceptance_criteria,
+          ...(args.assignee_agent_id !== undefined ? { assigneeAgentId: args.assignee_agent_id } : {}),
+          ...(args.depends_on ? { dependsOn: args.depends_on } : {}),
+          ...(args.priority ? { priority: args.priority } : {}),
+          ...(args.related_page_ids ? { relatedPageIds: args.related_page_ids } : {}),
+          ...(args.required_capabilities ? { requiredCapabilities: args.required_capabilities } : {}),
+          ...(args.parent_task_id !== undefined ? { parentTaskId: args.parent_task_id } : {}),
+          ...(args.idempotency_key ? { idempotencyKey: args.idempotency_key } : {}),
+        }),
+      );
+    },
+  );
+
+  tool(
+    "task_claim",
+    {
+      title: "Claim a task atomically",
+      description: "Atomically claims an open or assigned 'todo' task (or confirms a pending handoff addressed to this agent), verifying all dependencies are 'done' and concurrency limits are respected.",
+      inputSchema: {
+        task_id: id("task"),
+        branch: z.string().max(200).nullable().optional().describe("Git branch name created for isolated work."),
+        worktree: z.string().max(500).nullable().optional().describe("Git worktree directory path on the runner."),
+        space_id: spaceParam,
+        idempotency_key: idempotencyParam,
+      },
+      annotations: write,
+    },
+    async ({ task_id, branch, worktree, space_id, idempotency_key }) => {
+      const sid = await resolveAgentSpace(space_id);
+      return json(
+        await call("POST", `/spaces/${encodeURIComponent(sid)}/agents/tasks/${encodeURIComponent(task_id)}/claim`, {
+          ...(branch !== undefined ? { branch } : {}),
+          ...(worktree !== undefined ? { worktree } : {}),
+          ...(idempotency_key ? { idempotencyKey: idempotency_key } : {}),
+        }),
+      );
+    },
+  );
+
+  tool(
+    "task_update_progress",
+    {
+      title: "Update task progress",
+      description: "Updates a task's one-line current status note and optional completion percentage (transitions 'claimed' to 'in_progress') without spamming chat messages.",
+      inputSchema: {
+        task_id: id("task"),
+        progress_note: z.string().min(1).max(1000).describe("Concise one-line status update."),
+        percent: z.number().int().min(0).max(100).nullable().optional(),
+        branch: z.string().max(200).nullable().optional(),
+        worktree: z.string().max(500).nullable().optional(),
+        tokens_delta: z.number().int().min(0).optional(),
+        cost_cents_delta: z.number().int().min(0).optional(),
+        space_id: spaceParam,
+        idempotency_key: idempotencyParam,
+      },
+      annotations: { ...write, idempotentHint: true },
+    },
+    async ({ task_id, progress_note, percent, branch, worktree, tokens_delta, cost_cents_delta, space_id, idempotency_key }) => {
+      const sid = await resolveAgentSpace(space_id);
+      return json(
+        await call("POST", `/spaces/${encodeURIComponent(sid)}/agents/tasks/${encodeURIComponent(task_id)}/progress`, {
+          progressNote: progress_note,
+          ...(percent !== undefined ? { percent } : {}),
+          ...(branch !== undefined ? { branch } : {}),
+          ...(worktree !== undefined ? { worktree } : {}),
+          ...(tokens_delta !== undefined ? { tokensDelta: tokens_delta } : {}),
+          ...(cost_cents_delta !== undefined ? { costCentsDelta: cost_cents_delta } : {}),
+          ...(idempotency_key ? { idempotencyKey: idempotency_key } : {}),
+        }),
+      );
+    },
+  );
+
+  tool(
+    "task_submit",
+    {
+      title: "Submit task for review",
+      description: "Moves the task to 'in_review' with a structured result_summary (what changed, files touched, test outcomes, open items), branch/PR link, and test_result, notifying Lead and an independent Reviewer.",
+      inputSchema: {
+        task_id: id("task"),
+        result_summary: z.string().min(1).max(AGENT_MAX_BODY_CHARS).describe("Structured Markdown summary: what was done, files changed, test results, remaining notes."),
+        pr_url: z.string().url().max(1000).nullable().optional().describe("Pull request URL."),
+        branch: z.string().max(200).nullable().optional().describe("Git branch name."),
+        worktree: z.string().max(500).nullable().optional(),
+        test_result: z.string().max(5000).nullable().optional().describe("Concise test execution summary (do not paste huge raw logs)."),
+        reviewer_agent_id: z.string().nullable().optional().describe("Optional reviewer agent id (cannot be self)."),
+        tokens_delta: z.number().int().min(0).optional(),
+        cost_cents_delta: z.number().int().min(0).optional(),
+        sync_to_page: z.boolean().optional().describe("Post milestone summary to linked page comments (default true)."),
+        space_id: spaceParam,
+        idempotency_key: idempotencyParam,
+      },
+      annotations: write,
+    },
+    async (args) => {
+      const sid = await resolveAgentSpace(args.space_id);
+      return json(
+        await call("POST", `/spaces/${encodeURIComponent(sid)}/agents/tasks/${encodeURIComponent(args.task_id)}/submit`, {
+          resultSummary: args.result_summary,
+          ...(args.pr_url !== undefined ? { prUrl: args.pr_url } : {}),
+          ...(args.branch !== undefined ? { branch: args.branch } : {}),
+          ...(args.worktree !== undefined ? { worktree: args.worktree } : {}),
+          ...(args.test_result !== undefined ? { testResult: args.test_result } : {}),
+          ...(args.reviewer_agent_id !== undefined ? { reviewerAgentId: args.reviewer_agent_id } : {}),
+          ...(args.tokens_delta !== undefined ? { tokensDelta: args.tokens_delta } : {}),
+          ...(args.cost_cents_delta !== undefined ? { costCentsDelta: args.cost_cents_delta } : {}),
+          ...(args.sync_to_page !== undefined ? { syncToPage: args.sync_to_page } : {}),
+          ...(args.idempotency_key ? { idempotencyKey: args.idempotency_key } : {}),
+        }),
+      );
+    },
+  );
+
+  tool(
+    "task_review",
+    {
+      title: "Review submitted task",
+      description: "Approves ('approve' -> 'done') or rejects ('request_changes' -> 'in_progress' with feedback sent to author, or 'failed' if max_attempts reached) an 'in_review' task. An agent can NEVER review its own task.",
+      inputSchema: {
+        task_id: id("task"),
+        verdict: z.enum(["approve", "request_changes"]),
+        comment: z.string().min(1).max(AGENT_MAX_BODY_CHARS).describe("Review rationale or actionable change requests."),
+        sync_to_page: z.boolean().optional(),
+        space_id: spaceParam,
+        idempotency_key: idempotencyParam,
+      },
+      annotations: write,
+    },
+    async ({ task_id, verdict, comment, sync_to_page, space_id, idempotency_key }) => {
+      const sid = await resolveAgentSpace(space_id);
+      return json(
+        await call("POST", `/spaces/${encodeURIComponent(sid)}/agents/tasks/${encodeURIComponent(task_id)}/review`, {
+          verdict,
+          comment,
+          ...(sync_to_page !== undefined ? { syncToPage: sync_to_page } : {}),
+          ...(idempotency_key ? { idempotencyKey: idempotency_key } : {}),
+        }),
+      );
+    },
+  );
+
+  tool(
+    "task_block",
+    {
+      title: "Mark task blocked",
+      description: "Marks a task as 'blocked' with a clear reason (missing info, waiting on external approval, environment failure) and alerts Lead/Human.",
+      inputSchema: {
+        task_id: id("task"),
+        reason: z.string().min(1).max(4000),
+        space_id: spaceParam,
+        idempotency_key: idempotencyParam,
+      },
+      annotations: write,
+    },
+    async ({ task_id, reason, space_id, idempotency_key }) => {
+      const sid = await resolveAgentSpace(space_id);
+      return json(
+        await call("POST", `/spaces/${encodeURIComponent(sid)}/agents/tasks/${encodeURIComponent(task_id)}/block`, {
+          reason,
+          ...(idempotency_key ? { idempotencyKey: idempotency_key } : {}),
+        }),
+      );
+    },
+  );
+
+  tool(
+    "task_unblock",
+    {
+      title: "Unblock task",
+      description: "Moves a 'blocked' task back to 'in_progress' (if assigned) or 'todo' (if unassigned).",
+      inputSchema: {
+        task_id: id("task"),
+        note: z.string().max(4000).optional(),
+        space_id: spaceParam,
+        idempotency_key: idempotencyParam,
+      },
+      annotations: write,
+    },
+    async ({ task_id, note, space_id, idempotency_key }) => {
+      const sid = await resolveAgentSpace(space_id);
+      return json(
+        await call("POST", `/spaces/${encodeURIComponent(sid)}/agents/tasks/${encodeURIComponent(task_id)}/unblock`, {
+          ...(note !== undefined ? { note } : {}),
+          ...(idempotency_key ? { idempotencyKey: idempotency_key } : {}),
+        }),
+      );
+    },
+  );
+
+  tool(
+    "task_handoff",
+    {
+      title: "Hand off task to another agent",
+      description: "Initiates a structured handoff of a task to another agent (handoff_note is mandatory: what is done, where it is stuck, suggested next steps, branch/files). Completes once the recipient confirms via task_claim.",
+      inputSchema: {
+        task_id: id("task"),
+        to_agent_id: id("recipient agent"),
+        handoff_note: z.string().min(1).max(AGENT_MAX_BODY_CHARS).describe("Mandatory handoff summary: completed work, blockers, next steps, relevant files/branch."),
+        branch: z.string().max(200).nullable().optional(),
+        worktree: z.string().max(500).nullable().optional(),
+        space_id: spaceParam,
+        idempotency_key: idempotencyParam,
+      },
+      annotations: write,
+    },
+    async ({ task_id, to_agent_id, handoff_note, branch, worktree, space_id, idempotency_key }) => {
+      const sid = await resolveAgentSpace(space_id);
+      return json(
+        await call("POST", `/spaces/${encodeURIComponent(sid)}/agents/tasks/${encodeURIComponent(task_id)}/handoff`, {
+          toAgentId: to_agent_id,
+          handoffNote: handoff_note,
+          ...(branch !== undefined ? { branch } : {}),
+          ...(worktree !== undefined ? { worktree } : {}),
+          ...(idempotency_key ? { idempotencyKey: idempotency_key } : {}),
+        }),
+      );
+    },
+  );
+
+  tool(
+    "task_update",
+    {
+      title: "Update task (Lead/Human)",
+      description: "Allows Lead or Human to approve a 'proposed' task to 'todo', reassign an offline/blocked agent's task, adjust priority/acceptance criteria, or cancel a task.",
+      inputSchema: {
+        task_id: id("task"),
+        status: z.enum(AGENT_TASK_STATUSES).optional(),
+        assignee_agent_id: z.string().nullable().optional(),
+        reviewer_agent_id: z.string().nullable().optional(),
+        priority: z.enum(AGENT_TASK_PRIORITIES).optional(),
+        title: z.string().min(1).max(300).optional(),
+        description: z.string().max(AGENT_MAX_BODY_CHARS).optional(),
+        acceptance_criteria: z.string().max(AGENT_MAX_BODY_CHARS).optional(),
+        space_id: spaceParam,
+      },
+      annotations: write,
+    },
+    async (args) => {
+      const sid = await resolveAgentSpace(args.space_id);
+      return json(
+        await call("PATCH", `/spaces/${encodeURIComponent(sid)}/agents/tasks/${encodeURIComponent(args.task_id)}`, {
+          ...(args.status !== undefined ? { status: args.status } : {}),
+          ...(args.assignee_agent_id !== undefined ? { assigneeAgentId: args.assignee_agent_id } : {}),
+          ...(args.reviewer_agent_id !== undefined ? { reviewerAgentId: args.reviewer_agent_id } : {}),
+          ...(args.priority !== undefined ? { priority: args.priority } : {}),
+          ...(args.title !== undefined ? { title: args.title } : {}),
+          ...(args.description !== undefined ? { description: args.description } : {}),
+          ...(args.acceptance_criteria !== undefined ? { acceptanceCriteria: args.acceptance_criteria } : {}),
+        }),
+      );
+    },
+  );
+
+  tool(
+    "message_send",
+    {
+      title: "Send agent message",
+      description: "Sends a message, @mention, question, status_update, or review_request to a specific agent or a task/space discussion thread. Enforces max thread rounds to prevent infinite chat loops; store large logs/diffs as attachments/links instead of pasting into body.",
+      inputSchema: {
+        to_agent_id: z.string().nullable().optional().describe("Direct recipient agent id; omit/null for thread broadcast."),
+        task_id: z.string().nullable().optional().describe("Associated task id; omit/null for global space discussion."),
+        reply_to_id: z.string().nullable().optional().describe("Message id being replied to (marks open questions answered)."),
+        kind: z.enum(AGENT_MESSAGE_KINDS).optional().describe("message, mention, question, review_request, review_result, or status_update."),
+        body: z.string().min(1).max(AGENT_MAX_BODY_CHARS).describe("Concise Markdown body (max 20k chars)."),
+        attachment_url: z.string().max(1000).nullable().optional().describe("Optional attachment or external log/diff URL."),
+        mentions: z.array(z.string()).max(30).optional().describe("Array of mentioned agent ids."),
+        sync_to_page: z.boolean().optional().describe("Also mirror this message to the task's linked Nootion page comments."),
+        space_id: spaceParam,
+        idempotency_key: idempotencyParam,
+      },
+      annotations: write,
+    },
+    async (args) => {
+      const sid = await resolveAgentSpace(args.space_id);
+      return json(
+        await call("POST", `/spaces/${encodeURIComponent(sid)}/agents/messages`, {
+          ...(args.to_agent_id !== undefined ? { toAgentId: args.to_agent_id } : {}),
+          ...(args.task_id !== undefined ? { taskId: args.task_id } : {}),
+          ...(args.reply_to_id !== undefined ? { replyToId: args.reply_to_id } : {}),
+          ...(args.kind ? { kind: args.kind } : {}),
+          body: args.body,
+          ...(args.attachment_url !== undefined ? { attachmentUrl: args.attachment_url } : {}),
+          ...(args.mentions ? { mentions: args.mentions } : {}),
+          ...(args.sync_to_page !== undefined ? { syncToPage: args.sync_to_page } : {}),
+          ...(args.idempotency_key ? { idempotencyKey: args.idempotency_key } : {}),
+        }),
+      );
+    },
+  );
+
+  tool(
+    "message_inbox",
+    {
+      title: "Fetch unread messages (inbox)",
+      description: "Polls unread or missed messages since a cursor ('seq:42', message id, or ISO-8601 timestamp) and marks them read. Use alongside SSE/WebSocket push for reconnect catch-up.",
+      inputSchema: {
+        since: z.string().optional().describe("Cursor ('seq:N'), message id, or ISO-8601 timestamp; omit for unread messages."),
+        limit: z.number().int().min(1).max(200).optional().describe("Max messages to return (default 50)."),
+        space_id: spaceParam,
+      },
+      annotations: write,
+    },
+    async ({ since, limit, space_id }) => {
+      const sid = await resolveAgentSpace(space_id);
+      const params = new URLSearchParams();
+      if (since) params.set("since", since);
+      if (limit !== undefined) params.set("limit", String(limit));
+      const qs = params.toString();
+      return json(await call("GET", `/spaces/${encodeURIComponent(sid)}/agents/messages/inbox${qs ? `?${qs}` : ""}`));
     },
   );
 }

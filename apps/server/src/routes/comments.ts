@@ -72,6 +72,9 @@ export const commentRoutes: FastifyPluginAsync = async (app) => {
       .run();
     if (highlight) db.update(pdfHighlights).set({ threadId: id }).where(eq(pdfHighlights.id, highlight.id)).run();
     await addComment(id, user.id, input.body);
+    if (!req.tokenScope?.agentId) {
+      app.agentCollab.onPageCommentAdded({ pageId: page.id, threadId: id, authorId: user.id, body: input.body });
+    }
     return { thread: listThreads(db, page.id, id)[0] };
   });
 
@@ -83,6 +86,9 @@ export const commentRoutes: FastifyPluginAsync = async (app) => {
     // Answering a resolved thread opens it again.
     if (thread.resolvedAt) db.update(commentThreads).set({ resolvedAt: null, resolvedBy: null }).where(eq(commentThreads.id, thread.id)).run();
     await addComment(thread.id, user.id, body);
+    if (!req.tokenScope?.agentId) {
+      app.agentCollab.onPageCommentAdded({ pageId: thread.pageId, threadId: thread.id, authorId: user.id, body });
+    }
     return { thread: listThreads(db, thread.pageId, thread.id)[0] };
   });
 
@@ -115,6 +121,9 @@ export const commentRoutes: FastifyPluginAsync = async (app) => {
     db.update(comments).set({ body, editedAt: new Date() }).where(eq(comments.id, comment.id)).run();
     // Only the people newly mentioned hear about it.
     await notify(comment.id, user.id, body, thread.id, { reply: false, skip: commentMentions(comment.body) });
+    if (!req.tokenScope?.agentId) {
+      app.agentCollab.onPageCommentAdded({ pageId: thread.pageId, threadId: thread.id, authorId: user.id, body });
+    }
     return { thread: listThreads(db, thread.pageId, thread.id)[0] };
   });
 

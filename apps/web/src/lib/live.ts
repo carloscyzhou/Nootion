@@ -3,7 +3,11 @@ import { useQueryClient } from "@tanstack/react-query";
 import { keepLive } from "./liveStream";
 import { keys } from "./queries";
 
-type LiveEvent = { type: "pages"; workspaceId: string } | { type: "access" } | { type: "page"; pageId: string | null };
+type LiveEvent =
+  | { type: "pages"; workspaceId: string }
+  | { type: "access" }
+  | { type: "page"; pageId: string | null }
+  | { type: "agents"; workspaceId: string };
 
 /**
  * Listens to the server for changes made elsewhere (a page added by someone or by an agent, a new title, a new
@@ -20,6 +24,7 @@ export function useLiveEvents(signedIn: boolean) {
       onEvent(data) {
         const event = JSON.parse(data) as LiveEvent;
         if (event.type === "pages") void refreshTree(event.workspaceId);
+        else if (event.type === "agents") void refresh(["agents", event.workspaceId]);
         // Its title, icon, cover, cells or lock changed: seen at once where it is open. Null: many pages at a time.
         else if (event.type === "page")
           void (event.pageId
@@ -30,7 +35,7 @@ export function useLiveEvents(signedIn: boolean) {
       onCatchUp: () =>
         void Promise.all([
           refreshTree(),
-          refresh(keys.workspaces, ["page"], ["database"], ["database-row"], ["databases"], ["home"], ["recent"], ["backlinks"], ["journal"]),
+          refresh(keys.workspaces, ["page"], ["database"], ["database-row"], ["databases"], ["home"], ["recent"], ["backlinks"], ["journal"], ["agents"]),
         ]),
       reachable: () =>
         fetch("/api/health", { cache: "no-store" }).then(

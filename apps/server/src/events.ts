@@ -14,7 +14,11 @@ const MANY_PAGES = 20;
  *   show it at once; without its id when many changed together.
  * Only the fact that something changed is sent, never what: the tab asks for it with its usual access checks.
  */
-export type LiveEvent = { type: "pages"; workspaceId: string } | { type: "access" } | { type: "page"; pageId: string | null };
+export type LiveEvent =
+  | { type: "pages"; workspaceId: string }
+  | { type: "access" }
+  | { type: "page"; pageId: string | null }
+  | { type: "agents"; workspaceId: string };
 
 /**
  * Tells the people concerned when the page tree changes. The changes are caught by triggers of the database itself,
@@ -134,13 +138,21 @@ export function createLiveEvents(db: Db) {
     };
   }
 
+  function notifyAgentsChanged(workspaceId: string) {
+    if (!clients.size) return;
+    const members = sqlite.prepare("SELECT DISTINCT user_id AS userId FROM effective_workspace_members WHERE workspace_id = ?");
+    for (const { userId } of members.all(workspaceId) as { userId: string }[]) {
+      send(userId, { type: "agents", workspaceId });
+    }
+  }
+
   function stop() {
     if (timer) clearTimeout(timer);
     for (const set of clients.values()) for (const res of set) res.end();
     clients.clear();
   }
 
-  return { connect, stop, flush };
+  return { connect, stop, flush, notifyAgentsChanged };
 }
 
 export type LiveEvents = ReturnType<typeof createLiveEvents>;

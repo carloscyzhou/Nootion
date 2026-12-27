@@ -1,19 +1,32 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
-import { and, desc, eq, inArray } from "drizzle-orm";
-import { API_TOKEN_PREFIX, atLeast, type AgentAction, type AgentActivity, type ApiToken, type CreateApiTokenInput, type UpdateApiTokenInput } from "@nootion/shared";
+import { and, desc, eq, inArray, isNull } from "drizzle-orm";
+import {
+  AGENT_TOKEN_PREFIX,
+  API_TOKEN_PREFIX,
+  atLeast,
+  type AgentAction,
+  type AgentActivity,
+  type AgentRole,
+  type ApiToken,
+  type CreateApiTokenInput,
+  type UpdateApiTokenInput,
+} from "@nootion/shared";
 import type { Db } from "./db/index.js";
-import { agentActivity, apiTokens, pages, users } from "./db/schema.js";
+import { agentActivity, agents, apiTokens, effectiveWorkspaceMembers, pages, users } from "./db/schema.js";
 import { getPageRole } from "./permissions.js";
 import { hashToken, newToken } from "./auth/tokens.js";
 
-/** What a request made with a personal token may reach. */
+/** What a request made with a personal token or an agent token may reach. */
 export interface TokenScope {
   tokenId: string;
-  /** The token's name, shown on what it changed. */
+  /** The token's or agent's name, shown on what it changed. */
   name: string;
   workspaceIds: string[];
   readOnly: boolean;
+  /** Set when authenticated with a dedicated single-space agent token (`nta_…`). */
+  agentId?: string;
+  agentRole?: AgentRole;
 }
 
 // The scope of the token the current request was made with; nothing for the app's own requests.
@@ -93,8 +106,32 @@ export function deleteApiToken(db: Db, userId: string, id: string): boolean {
   );
 }
 
-/** The user and scope of a token, or null when it is unknown, expired, or its user disabled. */
+/** The user and scope of a token, or null when it is unknown, revoked, expired, or its user disabled. */
 export function findTokenUser(db: Db, token: string, now = new Date()) {
+  if (token.startsWith(AGENT_TOKEN_PREFIX)) {
+    const row = db
+      .select({ a: agents, user: users })
+      .from(agents)
+      .innerJoin(users, eq(users.id, agents.ownerUserId))
+      .where(and(eq(agents.tokenHash, hashToken(token)), isNull(agents.revokedAt)))
+      .get();
+    if (!row || row.user.disabled) return null;
+    const member = db
+      .select({ role: effectiveWorkspaceMembers.role })
+      .from(effectiveWorkspaceMembers)
+      .where(and(eq(effectiveWorkspaceMembers.workspaceId, row.a.spaceId), eq(effectiveWorkspaceMembers.userId, row.user.id)))
+      .get();
+    if (!member) return null;
+    const scope: TokenScope = {
+      tokenId: `agent:${row.a.id}`,
+      name: row.a.name,
+      workspaceIds: [row.a.spaceId],
+      readOnly: false,
+      agentId: row.a.id,
+      agentRole: row.a.role,
+    };
+    return { user: row.user, scope };
+  }
   if (!token.startsWith(API_TOKEN_PREFIX)) return null;
   const row = db
     .select({ t: apiTokens, user: users })
@@ -111,8 +148,8 @@ export function findTokenUser(db: Db, token: string, now = new Date()) {
   return { user: row.user, scope };
 }
 
-// What a token can do: work with pages, databases, files, comments, recurring templates and search. Not: the account, sharing, public links,
-// deleting for good, administration, other tokens.
+// What a token can do: work with pages, databases, files, comments, recurring templates, agent collaboration and search.
+// Not: the account, sharing, public links, deleting for good, administration, managing tokens or space settings.
 const ALLOWED: [methods: string, path: RegExp][] = [
   ["GET", /^\/api\/auth\/me$/],
   // Sync with the desktop app (routes/sync.ts).
@@ -151,14 +188,32 @@ const ALLOWED: [methods: string, path: RegExp][] = [
   ["GET", /^\/api\/github\/(repos|repo|file|source|raw)$/],
   ["PUT", /^\/api\/github\/(source|page)$/],
   ["GET POST PUT PATCH DELETE", /^\/api\/databases\/[^/]+(\/.*)?$/],
+  // Multi-agent collaboration endpoints (token management & space safety settings mutations stay human-only).
+  ["GET POST", /^\/api\/agents\/(register|heartbeat|whoami|stream|ws)$/],
+  ["GET", /^\/api\/spaces\/[^/]+\/agents(\/(settings|events|tasks(\/[^/]+(\/context)?)?|messages(\/(inbox|thread))?))?$/],
+  ["POST", /^\/api\/spaces\/[^/]+\/agents\/(tasks(\/propose|\/[^/]+\/(claim|progress|submit|review|block|unblock|handoff|accept-handoff))?|messages)$/],
+  ["PATCH", /^\/api\/spaces\/[^/]+\/agents\/tasks\/[^/]+$/],
 ];
 // Reading with a request body: allowed to read-only tokens.
 const READS = [/^\/api\/databases\/[^/]+\/query$/];
+
+// Operations strictly forbidden to dedicated agent tokens (§6: no deleting pages/rows, changing automations/GitHub/settings, or managing tokens).
+const AGENT_TOKEN_FORBIDDEN: [methods: string, path: RegExp][] = [
+  ["DELETE", /^\/api\/pages\/[^/]+$/],
+  ["DELETE", /^\/api\/databases\/[^/]+(\/.*)?$/],
+  ["POST", /^\/api\/databases\/[^/]+\/rows\/delete$/],
+  ["PUT DELETE POST", /^\/api\/automations\/[^/]+(\/.*)?$/],
+  ["PUT", /^\/api\/github\/source$/],
+  ["DELETE", /^\/api\/comments\/[^/]+$/],
+];
 
 /** Why a token can't make this request, or null when it can. */
 export function tokenRefusal(scope: TokenScope, method: string, url: string): "not_allowed" | "read_only" | null {
   const path = url.split("?")[0]!;
   const m = method === "HEAD" ? "GET" : method;
+  if (scope.agentId && AGENT_TOKEN_FORBIDDEN.some(([methods, re]) => methods.split(" ").includes(m) && re.test(path))) {
+    return "not_allowed";
+  }
   if (!ALLOWED.some(([methods, re]) => methods.split(" ").includes(m) && re.test(path))) return "not_allowed";
   if (scope.readOnly && m !== "GET" && !READS.some((re) => re.test(path))) return "read_only";
   return null;

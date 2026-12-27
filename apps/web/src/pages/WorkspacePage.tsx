@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Users, X } from "lucide-react";
+import { Bot, Users, X } from "lucide-react";
 import { GROUP_WORKSPACE_ROLES, WORKSPACE_ROLES, type GroupWorkspaceRole, type WorkspaceGroupMember, type WorkspaceMember, type WorkspaceRole } from "@nootion/shared";
 import { PersonChooser, pickedGroup } from "../components/PersonChooser";
 import { api } from "../lib/api";
@@ -85,9 +85,14 @@ export function WorkspacePage() {
 
   return (
     <div className="mx-auto max-w-3xl space-y-10 px-5 py-8 sm:px-8 sm:py-12">
-      <div>
-        <p className="text-sm text-neutral-500">{t("workspace.shared")}</p>
-        <h1 className="text-2xl font-bold">{ws.name}</h1>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <p className="text-sm text-neutral-500">{t("workspace.shared")}</p>
+          <h1 className="text-2xl font-bold">{ws.name}</h1>
+        </div>
+        <Button variant="ghost" onClick={() => navigate(`/agents?space=${encodeURIComponent(ws.id)}`)}>
+          <Bot size={16} /> {t("agents.openBoard")}
+        </Button>
       </div>
 
       {isOwner && (

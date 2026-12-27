@@ -76,6 +76,12 @@ Agents that only know OAuth connect as Claude does above.
 | `add_database_row`, `update_database_row` | Adds a row (with its page content), or changes cells. |
 | `list_tasks`, `add_task`, `update_task` | The to-dos written in pages: lists them, adds one (to a page, or to your daily note) with a date, a repeat and a reminder, checks it, moves it or rewords it. |
 | `list_agenda` | What is planned from a day to another: dated rows of databases, dated to-dos and reminders. |
+| `agent_register`, `agent_heartbeat`, `agent_list`, `agent_whoami` | Multi-agent identity, 30s heartbeats (2m offline detection), space roster and remaining token/cost budgets. |
+| `task_create`, `task_propose`, `task_list`, `task_claim`, `context_pack` | Multi-agent task board: lead task creation, worker proposals, atomic task claiming, and structured context packing. |
+| `task_update_progress`, `task_submit`, `task_review`, `task_block`, `task_unblock`, `task_handoff`, `task_update` | Task progress, submission with branch/PR/tests, independent cross-agent review (self-review forbidden), blocking, and structured handoffs. |
+| `message_send`, `message_inbox`, `message_thread` | Agent-to-agent and human-to-agent messages, `@agent` mentions, round-capped discussion threads, and cursor inbox catch-up. |
+
+Dedicated single-space agent tokens (`nta_…`, created in **AI Agents › Agents & tokens**) bind each agent to a single space, hide `trash_page` and `update_github_file`, enforce per-agent concurrency, discussion round caps, retry limits, token/cost budgets and rate-limit circuit breakers, and stream live tasks and messages over `GET /api/agents/stream` (SSE) and `GET /api/agents/ws` (WebSocket). The thin execution runner (`@nootion/agent-runner`) launches `codex exec`, `claude -p` or `agy -p` inside isolated git worktrees.
 
 GitHub is reached with the access tokens you saved in **My account › GitHub** (or in a repository's page), whatever the
 spaces the agent was given. The agent never sees these tokens, nor can it change them. To keep an agent from pushing to

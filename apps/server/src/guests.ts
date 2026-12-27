@@ -35,6 +35,7 @@ const GUEST_DENIED: { methods: string[] | "*"; path: RegExp }[] = [
   { methods: ["PUT", "DELETE"], path: /^\/api\/pages\/[^/]+\/(shares|group-shares|public-link)(\/|$)/ },
   { methods: "*", path: /^\/api\/pages\/[^/]+\/guests(\/|$)/ },
   { methods: "*", path: /^\/api\/import\// },
+  { methods: "*", path: /^\/api\/(agents|spaces\/[^/]+\/agents)(\/|$)/ },
 ];
 
 /** Whether a guest is refused this request. */

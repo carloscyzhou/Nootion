@@ -33,6 +33,7 @@ import {
   FileUp,
   FolderPlus,
   ArrowLeftRight,
+  Bot,
 } from "lucide-react";
 import { createPortal } from "react-dom";
 import { switchServerAction } from "../lib/nativeApp";
@@ -245,6 +246,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       {!guest && (
         [
           ["/tasks", <ListChecks size={16} key="i" />, t("tasks.title")],
+          ["/agents", <Bot size={16} key="i" />, t("agents.title")],
           ["/pages", <Library size={16} key="i" />, t("library.title")],
           ["/graph", <Waypoints size={16} key="i" />, t("graph.title")],
         ] as const
