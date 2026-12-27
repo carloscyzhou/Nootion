@@ -52,7 +52,7 @@ export function PageTree({
   const row = ({ page, children }: TreeNode, depth: number) => (
     <li key={page.id}>
       <div
-        className="flex items-center gap-1 rounded-md pr-2 hover:bg-neutral-200/50 dark:hover:bg-neutral-800"
+        className="flex min-w-0 items-center gap-1 rounded-md pr-2 hover:bg-neutral-200/50 dark:hover:bg-neutral-800"
         style={{ paddingLeft: depth * 16 }}
         data-page-choice={page.id}
       >
@@ -88,13 +88,13 @@ export function PageTree({
   );
 
   return (
-    <div className={`flex min-h-0 flex-col ${className}`} data-page-tree>
+    <div className={`flex min-h-0 min-w-0 flex-col ${className}`} data-page-tree>
       <div className="mb-2 flex items-center justify-between gap-2 px-1 text-xs font-medium text-neutral-500">
         {t("agents.task.relatedPages")}
         {count > 0 && <span className="tabular-nums">{count}</span>}
       </div>
-      <div className="flex min-h-0 flex-1 flex-col">
-        <label className="mb-1 flex shrink-0 items-center gap-2 rounded-md border border-neutral-200 bg-white px-2.5 focus-within:border-neutral-400 dark:border-neutral-700 dark:bg-neutral-900">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <label className="mb-1 flex min-w-0 shrink-0 items-center gap-2 rounded-md border border-neutral-200 bg-white px-2.5 focus-within:border-neutral-400 dark:border-neutral-700 dark:bg-neutral-900">
           <Search size={14} className="shrink-0 text-neutral-400" />
           <input
             value={query}
@@ -102,7 +102,7 @@ export function PageTree({
             onKeyDown={(e) => e.key === "Enter" && e.preventDefault()}
             placeholder={t("agents.task.search")}
             aria-label={t("agents.task.search")}
-            className="w-full bg-transparent py-1.5 text-sm outline-none placeholder:text-neutral-400"
+            className="w-full min-w-0 bg-transparent py-1.5 text-sm outline-none placeholder:text-neutral-400"
           />
         </label>
         <ul className="min-h-0 flex-1 overflow-y-auto overscroll-contain">

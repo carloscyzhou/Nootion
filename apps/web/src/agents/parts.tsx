@@ -7,7 +7,7 @@ import antigravityLogo from "./logos/antigravity.svg";
 import claudeCodeLogo from "./logos/claude-code.svg";
 import claudeLogo from "./logos/claude-desktop.svg";
 import codexLogo from "./logos/codex.svg";
-import cursorLogo from "./logos/cursor.svg";
+import grokBuildLogo from "./logos/grok-build.svg";
 
 export const inputClass =
   "w-full rounded-md border border-neutral-300 bg-white px-3 py-2 text-sm outline-none placeholder:text-neutral-400 focus:border-neutral-500 focus:ring-2 focus:ring-neutral-200 dark:border-neutral-700 dark:bg-neutral-800 dark:focus:ring-neutral-700";
@@ -22,10 +22,19 @@ const LOGOS: Partial<Record<AgentKind, string>> = {
   "claude-code": claudeCodeLogo,
   "claude-desktop": claudeLogo,
   antigravity: antigravityLogo,
-  cursor: cursorLogo,
+  "grok-build": grokBuildLogo,
 };
 
-export const agentState = (agent: AgentInfo): string => (agent.paused ? t(`agents.pausedWhy.${agent.pausedReason ?? "manual"}`) : t(`agents.${agent.status}`));
+export const agentState = (agent: AgentInfo): string =>
+  agent.paused
+    ? t(`agents.pausedWhy.${agent.pausedReason ?? "manual"}`)
+    : agent.listening && agent.status === "online"
+      ? t("agents.listening")
+      : t(`agents.${agent.status}`);
+
+/** What an agent does now: in its own words, else the task it works on, else whether it is there. */
+export const agentDoing = (agent: AgentInfo): string =>
+  (!agent.paused && agent.status !== "offline" && (agent.activity || agent.currentTaskTitle)) || agentState(agent);
 
 /** An agent by the logo of its tool, with how it is; the larger ones stand on a tile. */
 export function AgentMark({ kind, size = 22, agent }: { kind: AgentKind; size?: number; agent?: AgentInfo }) {
@@ -39,7 +48,7 @@ export function AgentMark({ kind, size = 22, agent }: { kind: AgentKind; size?: 
         className={`flex h-full w-full items-center justify-center ${tile ? "rounded-xl border border-neutral-200 bg-white p-[18%] dark:border-neutral-700 dark:bg-neutral-800" : ""}`}
       >
         {logo ? (
-          <img src={logo} alt="" draggable={false} className={`h-full w-full object-contain ${kind === "cursor" ? "dark:invert" : ""}`} />
+          <img src={logo} alt="" draggable={false} className={`h-full w-full object-contain ${kind === "grok-build" ? "dark:invert" : ""}`} />
         ) : (
           <Bot className="h-full w-full text-neutral-600 dark:text-neutral-300" strokeWidth={1.75} />
         )}
@@ -355,7 +364,7 @@ export function Switch({ checked, onChange, label, disabled }: { checked: boolea
 }
 
 /** A command or a value to paste elsewhere, with its copy button. */
-export function CopyLine({ text, label }: { text: string; label: string }) {
+export function CopyLine({ text, label, prose }: { text: string; label: string; /** Words rather than a command. */ prose?: boolean }) {
   const [copied, setCopied] = useState(false);
   useEffect(() => {
     if (!copied) return;
@@ -364,7 +373,9 @@ export function CopyLine({ text, label }: { text: string; label: string }) {
   }, [copied]);
   return (
     <div className="flex items-center gap-3 rounded-lg bg-neutral-900 py-2 pr-2 pl-4 text-neutral-100 dark:bg-black" data-copy-line={label}>
-      <code className="min-w-0 flex-1 py-1 text-[13px] leading-relaxed break-all">{text}</code>
+      <code className={`min-w-0 flex-1 py-1 text-[13px] leading-relaxed ${prose ? "font-sans [overflow-wrap:anywhere] select-text" : "break-all"}`}>
+        {text}
+      </code>
       <button
         type="button"
         onClick={() => void copyText(text).then(setCopied)}

@@ -77,6 +77,7 @@ export function buildAgentPrompt(input: CliExecutionInput): string {
   const sections: string[] = [
     AGENT_SECURITY_BOUNDARY,
     "",
+    "You are run by Nootion's runner, for this one task, and already are a registered agent: never call agent_register or agent_wait. The runner claims and submits the task.",
     input.mode === "review"
       ? `You are acting as an INDEPENDENT REVIEWER for Task "${task.title}" (${task.id}). Inspect the implementation and acceptance criteria, then output a JSON block {"verdict":"approve"|"request_changes","comment":"..."} at the end.`
       : `You are executing Task "${task.title}" (${task.id}) inside isolated git worktree "${input.worktreePath}" on branch "${input.branch}". Never push directly to main/master/develop.`,

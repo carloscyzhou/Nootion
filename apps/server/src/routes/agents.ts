@@ -1,13 +1,17 @@
 import type { FastifyInstance, FastifyPluginAsync, FastifyRequest } from "fastify";
 import {
+  AGENT_EVENT_TYPES,
   AGENT_TASK_STATUSES,
   agentHeartbeatInput,
+  agentJoinInput,
   agentPairInput,
+  agentProfileInput,
   agentProjectInput,
   agentProjectUpdate,
   agentPairingInput,
   agentRegisterInput,
   agentSpacesInput,
+  agentWaitInput,
   atLeast,
   createAgentTokenInput,
   messageSendInput,
@@ -27,7 +31,7 @@ import {
   WORKSPACE_ROLE_TO_PAGE_ROLE,
   type AgentTaskStatus,
 } from "@nootion/shared";
-import { agentCallerIn, agentScopeOf, resolveSpaceCaller, type AgentCaller } from "../agents.js";
+import { agentCallerIn, conversationScope, kindOfClient, MCP_CLIENT_HEADER, resolveSpaceCaller, WAIT_HEADER, waits, type AgentCaller } from "../agents.js";
 import { connectScript, PAIRING_CODE, runnerSource } from "../agent-pairing.js";
 import { findTokenUser } from "../api-tokens.js";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
@@ -49,21 +53,34 @@ function requireHumanSessionEditor(app: FastifyInstance, req: FastifyRequest, sp
   return user;
 }
 
+/** The values of a list in a query ("a,b"), refused when one is unknown rather than left out. */
+function oneOf(known: readonly string[], what: string, list?: string): string[] | undefined {
+  const wanted = (list ?? "").split(",").flatMap((v) => v.trim() || []);
+  const wrong = wanted.filter((v) => !known.includes(v));
+  if (wrong.length) throw new HttpError(400, "invalid_input", `Unknown ${what}: ${wrong.join(", ")}. One or more of: ${known.join(", ")}.`);
+  return wanted.length ? wanted : undefined;
+}
+
 /** Every space asked for is one the person can edit. */
 function requireEditableSpaces(app: FastifyInstance, userId: string, spaceIds: string[]) {
-  for (const id of spaceIds) if (!canEditSpace(app.db, userId, id)) throw new HttpError(403, "forbidden", "Editor or owner role in each of these spaces is required.");
+  for (const id of spaceIds)
+    if (!canEditSpace(app.db, userId, id)) throw new HttpError(403, "forbidden", "Editor or owner role in each of these spaces is required.");
   return [...new Set(spaceIds)];
 }
 
 /** Who calls an endpoint that names no space (`/api/agents/*`): an agent in one of its spaces, the one asked for or the first where it isn't paused. */
 function resolveDirectAgentCaller(app: FastifyInstance, req: FastifyRequest, querySpaceId?: string): { caller: AgentCaller; spaceId: string } {
-  const user = requireUser(req);
-  const agent = req.tokenScope?.agentId ? { agentId: req.tokenScope.agentId, workspaceIds: req.tokenScope.workspaceIds } : agentScopeOf(app, req);
-  if (agent) {
-    const spaces = app.agentCollab.spacesOf(agent.agentId);
+  requireUser(req);
+  const conversation = conversationScope(app, req);
+  if (conversation) {
+    const spaceId = querySpaceId ?? conversation.spaceId;
+    return { spaceId, caller: resolveSpaceCaller(app, req, spaceId) };
+  }
+  if (req.tokenScope?.agentId) {
+    const spaces = app.agentCollab.spacesOf(req.tokenScope.agentId);
     const spaceId = querySpaceId ?? (spaces.find((s) => !s.agent.paused) ?? spaces[0])?.spaceId;
     if (!spaceId) throw new HttpError(401, "bad_token", "This agent is in no space any more.");
-    return { spaceId, caller: agentCallerIn(app, agent, user.id, spaceId) };
+    return { spaceId, caller: resolveSpaceCaller(app, req, spaceId) };
   }
   const spaceId = querySpaceId ?? req.tokenScope?.workspaceIds[0];
   if (!spaceId) {
@@ -141,6 +158,38 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
     return app.agentCollab.heartbeatAgent(caller, input);
   });
 
+  // --- Conversations: agents that join through MCP, one per conversation ---
+
+  app.post("/agents/join", async (req) => {
+    const user = requireUser(req);
+    const scope = req.tokenScope;
+    if (!scope) throw new HttpError(400, "token_required", "Conversations join with the token of their app.");
+    const input = parseBody(agentJoinInput, req.body);
+    const kind = kindOfClient(req.headers[MCP_CLIENT_HEADER]);
+    return app.agentCollab.joinConversation({ tokenId: scope.tokenId, userId: user.id, workspaceIds: scope.workspaceIds, kind }, input);
+  });
+
+  app.post("/agents/leave", async (req) => {
+    const { caller } = resolveDirectAgentCaller(app, req);
+    app.agentCollab.leaveConversation(caller);
+    return { ok: true };
+  });
+
+  app.post("/agents/wait", async (req, reply) => {
+    const user = requireUser(req);
+    const { timeoutSec } = parseBody(agentWaitInput, req.body ?? {});
+    const conversation = conversationScope(app, req);
+    const caller = conversation
+      ? agentCallerIn(app, conversation, user.id, conversation.spaceId, { waiting: true })
+      : resolveDirectAgentCaller(app, req).caller;
+    // Given up on: what it would have been told is kept for the next time.
+    const gone = new AbortController();
+    reply.raw.on("close", () => !reply.raw.writableEnded && gone.abort());
+    const from = req.headers[WAIT_HEADER];
+    const signal = (typeof from === "string" && waits.get(from)) || gone.signal;
+    return app.agentCollab.waitForWork(caller, timeoutSec, signal);
+  });
+
   app.get<{ Querystring: { spaceId?: string } }>("/agents/whoami", async (req) => {
     const { caller, spaceId } = resolveDirectAgentCaller(app, req, req.query.spaceId);
     return app.agentCollab.whoami(caller, spaceId);
@@ -173,62 +222,61 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
   });
 
   // WebSocket Push Stream with cursor catch-up (§7.1).
-  app.get<{ Querystring: { cursor?: string; spaceId?: string; token?: string } }>(
-    "/agents/ws",
-    { websocket: true },
-    (socket, req) => {
-      let targets: { spaceId: string; agentId: string | null }[];
-      try {
-        if (!req.user && req.query.token) {
-          const found = findTokenUser(app.db, req.query.token);
-          if (!found) {
-            socket.close(4401, "Unauthorized");
-            return;
-          }
-          req.user = found.user;
-          req.tokenScope = found.scope;
+  app.get<{ Querystring: { cursor?: string; spaceId?: string; token?: string } }>("/agents/ws", { websocket: true }, (socket, req) => {
+    let targets: { spaceId: string; agentId: string | null }[];
+    try {
+      if (!req.user && req.query.token) {
+        const found = findTokenUser(app.db, req.query.token);
+        if (!found) {
+          socket.close(4401, "Unauthorized");
+          return;
         }
-        targets = streamTargets(app, req, req.query.spaceId);
-      } catch {
-        socket.close(4401, "Unauthorized");
-        return;
+        req.user = found.user;
+        req.tokenScope = found.scope;
       }
+      targets = streamTargets(app, req, req.query.spaceId);
+    } catch {
+      socket.close(4401, "Unauthorized");
+      return;
+    }
 
-      const disconnect = app.agentCollab.subscribeAll(targets, {
-        cursor: req.query.cursor ?? null,
-        send: (ev) => {
-          if (socket.readyState === 1) socket.send(JSON.stringify(ev));
-        },
-        close: () => {
-          try {
-            socket.close(1000, "Closed");
-          } catch {
-            // Ignore.
-          }
-        },
-      });
-      socket.on("close", () => disconnect());
-    },
-  );
+    const disconnect = app.agentCollab.subscribeAll(targets, {
+      cursor: req.query.cursor ?? null,
+      send: (ev) => {
+        if (socket.readyState === 1) socket.send(JSON.stringify(ev));
+      },
+      close: () => {
+        try {
+          socket.close(1000, "Closed");
+        } catch {
+          // Ignore.
+        }
+      },
+    });
+    socket.on("close", () => disconnect());
+  });
 
   // --- Space-Scoped Endpoints (/api/spaces/:spaceId/agents/*) ---
 
-  app.get<{ Params: { spaceId: string }; Querystring: { includeRevoked?: string } }>(
-    "/spaces/:spaceId/agents",
-    async (req) => {
-      const caller = resolveSpaceCaller(app, req, req.params.spaceId);
-      const includeRevoked = req.query.includeRevoked === "1" && caller.type === "human";
-      return {
-        agents: app.agentCollab.listAgents(req.params.spaceId, { includeRevoked, viewerUserId: req.user?.id }),
-        settings: app.agentCollab.getSettings(req.params.spaceId),
-      };
-    },
-  );
+  app.get<{ Params: { spaceId: string }; Querystring: { includeRevoked?: string } }>("/spaces/:spaceId/agents", async (req) => {
+    const caller = resolveSpaceCaller(app, req, req.params.spaceId);
+    const includeRevoked = req.query.includeRevoked === "1" && caller.type === "human";
+    return {
+      agents: app.agentCollab.listAgents(req.params.spaceId, { includeRevoked, viewerUserId: req.user?.id }),
+      settings: app.agentCollab.getSettings(req.params.spaceId),
+    };
+  });
 
   app.post<{ Params: { spaceId: string } }>("/spaces/:spaceId/agents/tokens", async (req) => {
     const user = requireHumanSessionEditor(app, req, req.params.spaceId);
     const input = parseBody(createAgentTokenInput, req.body);
     return app.agentCollab.createAgentToken(req.params.spaceId, user.id, input);
+  });
+
+  // An agent's own profile, or another's changed by its lead.
+  app.post<{ Params: { spaceId: string; agentId: string } }>("/spaces/:spaceId/agents/:agentId/profile", async (req) => {
+    const caller = resolveSpaceCaller(app, req, req.params.spaceId);
+    return { agent: app.agentCollab.updateMember(caller, req.params.spaceId, req.params.agentId, parseBody(agentProfileInput, req.body)) };
   });
 
   app.patch<{ Params: { spaceId: string; agentId: string } }>("/spaces/:spaceId/agents/:agentId", async (req) => {
@@ -270,6 +318,15 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
 
   // Its rules and its repository say how agents work: people's to set, as the space's settings.
   app.post<{ Params: { spaceId: string } }>("/spaces/:spaceId/agents/projects", async (req) => {
+    if (req.tokenScope) {
+      // Someone's app, or a lead, may start one: its name and pages. Its rules and repository stay for people to set.
+      const caller = resolveSpaceCaller(app, req, req.params.spaceId);
+      if (caller.type === "agent" ? caller.role !== "lead" : !atLeast(WORKSPACE_ROLE_TO_PAGE_ROLE[caller.spaceRole], "editor")) {
+        throw new HttpError(403, "lead_required", "Only a lead, or a person who can edit the space, can make a project.");
+      }
+      const { name, pageIds } = parseBody(agentProjectInput, req.body);
+      return { project: app.agentCollab.createProject(req.params.spaceId, caller.userId, { name, ...(pageIds ? { pageIds } : {}) }) };
+    }
     const user = requireHumanSessionEditor(app, req, req.params.spaceId);
     return { project: app.agentCollab.createProject(req.params.spaceId, user.id, parseBody(agentProjectInput, req.body)) };
   });
@@ -289,21 +346,18 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
 
   app.get<{
     Params: { spaceId: string };
-    Querystring: { status?: string; assignee?: string; capability?: string; project?: string };
+    Querystring: { status?: string; assignee?: string; capability?: string; project?: string; before?: string; limit?: string };
   }>("/spaces/:spaceId/agents/tasks", async (req) => {
     resolveSpaceCaller(app, req, req.params.spaceId);
-    const statuses = req.query.status
-      ? req.query.status
-          .split(",")
-          .map((s) => s.trim())
-          .filter((s): s is AgentTaskStatus => (AGENT_TASK_STATUSES as readonly string[]).includes(s))
-      : undefined;
+    const statuses = oneOf(AGENT_TASK_STATUSES, "status", req.query.status) as AgentTaskStatus[] | undefined;
     return {
       tasks: app.agentCollab.listTasks(req.params.spaceId, {
         status: statuses?.length ? statuses : undefined,
         assigneeAgentId: req.query.assignee || undefined,
         capability: req.query.capability || undefined,
         projectId: req.query.project || undefined,
+        before: req.query.before,
+        limit: req.query.limit ? Math.min(Math.max(Math.trunc(Number(req.query.limit)) || 50, 1), 201) : undefined,
       }),
     };
   });
@@ -373,14 +427,11 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
     return { task: app.agentCollab.handoffTask(caller, req.params.spaceId, req.params.taskId, input) };
   });
 
-  app.post<{ Params: { spaceId: string; taskId: string } }>(
-    "/spaces/:spaceId/agents/tasks/:taskId/accept-handoff",
-    async (req) => {
-      const caller = resolveSpaceCaller(app, req, req.params.spaceId);
-      const input = parseBody(taskAcceptHandoffInput, req.body ?? {});
-      return { task: app.agentCollab.acceptHandoff(caller, req.params.spaceId, req.params.taskId, input) };
-    },
-  );
+  app.post<{ Params: { spaceId: string; taskId: string } }>("/spaces/:spaceId/agents/tasks/:taskId/accept-handoff", async (req) => {
+    const caller = resolveSpaceCaller(app, req, req.params.spaceId);
+    const input = parseBody(taskAcceptHandoffInput, req.body ?? {});
+    return { task: app.agentCollab.acceptHandoff(caller, req.params.spaceId, req.params.taskId, input) };
+  });
 
   app.get<{ Params: { spaceId: string; taskId: string }; Querystring: { recentMessages?: string } }>(
     "/spaces/:spaceId/agents/tasks/:taskId/context",
@@ -433,19 +484,19 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
     },
   );
 
-  app.get<{ Params: { spaceId: string }; Querystring: { taskId?: string; agentId?: string; project?: string; limit?: string } }>(
-    "/spaces/:spaceId/agents/events",
-    async (req) => {
-      resolveSpaceCaller(app, req, req.params.spaceId);
-      const limit = req.query.limit ? Number(req.query.limit) : 100;
-      return {
-        events: app.agentCollab.listEvents(req.params.spaceId, {
-          taskId: req.query.taskId || undefined,
-          agentId: req.query.agentId || undefined,
-          projectId: req.query.project || undefined,
-          limit: Number.isFinite(limit) ? limit : 100,
-        }),
-      };
-    },
-  );
+  app.get<{
+    Params: { spaceId: string };
+    Querystring: { taskId?: string; agentId?: string; project?: string; types?: string; cursor?: string; limit?: string };
+  }>("/spaces/:spaceId/agents/events", async (req) => {
+    resolveSpaceCaller(app, req, req.params.spaceId);
+    const limit = req.query.limit ? Number(req.query.limit) : 100;
+    return app.agentCollab.listEvents(req.params.spaceId, {
+      taskId: req.query.taskId || undefined,
+      agentId: req.query.agentId || undefined,
+      projectId: req.query.project || undefined,
+      types: oneOf(AGENT_EVENT_TYPES, "types", req.query.types),
+      before: req.query.cursor || undefined,
+      limit: Number.isFinite(limit) ? limit : 100,
+    });
+  });
 };

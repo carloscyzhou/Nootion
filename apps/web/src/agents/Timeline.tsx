@@ -31,6 +31,8 @@ function sentence(e: AgentEventInfo): Sentence | null {
   const p = e.payload;
   const agent = e.agentName ?? text(p.name);
   const who = e.actorUserName ?? (agent || t("agents.someone"));
+  /** The lead who changed another's profile, when no person did. */
+  const by = e.actorUserName ?? (text(p.by) || who);
   const plain = (
     key: Exclude<
       AgentEventInfo["eventType"],
@@ -41,6 +43,7 @@ function sentence(e: AgentEventInfo): Sentence | null {
       | "agent_added"
       | "agent_removed"
       | "role_changed"
+      | "duty_changed"
       | "project_created"
       | "project_updated"
       | "project_deleted"
@@ -73,8 +76,10 @@ function sentence(e: AgentEventInfo): Sentence | null {
       return { who, what: t(`agents.event.${e.eventType}`, { name: text(p.project) }), more: "" };
     case "role_changed": {
       const role = AGENT_ROLES.find((r) => r === p.newRole) as AgentRole | undefined;
-      return { who, what: t("agents.event.role_changed", { name: agent, role: role ? t(`agents.role.${role}`) : "" }), more: "" };
+      return { who: by, what: t("agents.event.role_changed", { name: agent, role: role ? t(`agents.role.${role}`) : "" }), more: "" };
     }
+    case "duty_changed":
+      return { who: by, what: t("agents.event.duty_changed", { name: agent }), more: text(p.duty) };
     case "task_reviewed":
       return { who, what: t(p.verdict === "approve" ? "agents.event.task_accepted" : "agents.event.task_sent_back"), more: text(p.comment) };
     case "task_status_changed": {

@@ -6,8 +6,11 @@ export const AGENT_TOKEN_PREFIX = "nta_";
 /** Maximum length of task descriptions, messages, and summaries before attachments/links are required (§6, §7.8). */
 export const AGENT_MAX_BODY_CHARS = 20_000;
 
-export const AGENT_KINDS = ["codex", "claude-code", "antigravity", "claude-desktop", "cursor", "other"] as const;
+export const AGENT_KINDS = ["codex", "claude-code", "antigravity", "claude-desktop", "grok-build", "other"] as const;
 export type AgentKind = (typeof AGENT_KINDS)[number];
+
+/** Grok Build was called Cursor until the end of 2026: the former name is still understood. */
+const kindSchema = z.preprocess((v) => (v === "cursor" ? "grok-build" : v), z.enum(AGENT_KINDS));
 
 /** The kinds whose command line the runner can start by itself; the others are apps people talk to. */
 export const AGENT_CLI_KINDS = ["codex", "claude-code", "antigravity"] as const;
@@ -77,6 +80,7 @@ export const AGENT_EVENT_TYPES = [
   "role_changed",
   "agent_added",
   "agent_removed",
+  "duty_changed",
   "settings_updated",
   "project_created",
   "project_updated",
@@ -114,6 +118,14 @@ export interface AgentOverrides {
   rules?: string;
 }
 
+/**
+ * What an agent is. "global": connected from a terminal, there for every project, run by the runner of its computer.
+ * "conversation": one conversation with an AI app that joined through MCP, in one project. "app": the connection of an
+ * app as it was before conversations joined by themselves; it only lets them in, and is shown to nobody.
+ */
+export const AGENT_SCOPES = ["global", "conversation", "app"] as const;
+export type AgentScope = (typeof AGENT_SCOPES)[number];
+
 /** An agent as a member of a space: its role, limits and state there. */
 export interface AgentInfo {
   id: string;
@@ -125,14 +137,21 @@ export interface AgentInfo {
   spaceIds: string[];
   /** Whether it is let in the spaces its owner gets later. */
   newSpaces: boolean;
-  /** Connected to the MCP server with a personal token or OAuth: its spaces are the token's. */
-  viaToken: boolean;
+  scope: AgentScope;
+  /** The project a conversation joined; null for one that joined the space, and for global agents. */
+  projectId: string | null;
   name: string;
   kind: AgentKind;
   role: AgentRole;
+  /** What it is there for, as the lead or a person set it. */
+  duty: string;
+  /** What it says it is doing now, in a few words. */
+  activity: string;
   capabilities: string[];
   memoryScope: string | null;
   status: AgentStatus;
+  /** Waiting for work with agent_wait: it gets what is assigned to it at once. */
+  listening: boolean;
   paused: boolean;
   pausedReason: AgentPauseReason | null;
   lastHeartbeatAt: string | null;
@@ -191,6 +210,8 @@ export interface AgentTaskInfo {
   assigneeAgentIds: string[];
   reviewerAgentId: string | null;
   reviewerName: string | null;
+  /** Given to nobody, while a lead is there to decide who does it: only the lead may claim it. */
+  waitsForLead: boolean;
   lastSubmittedByAgentId: string | null;
   pendingHandoffToAgentId: string | null;
   pendingHandoffToName: string | null;
@@ -370,7 +391,7 @@ const boundedMarkdown = z
 
 export const createAgentTokenInput = z.object({
   name: z.string().trim().min(1).max(80),
-  kind: z.enum(AGENT_KINDS).default("other"),
+  kind: kindSchema.default("other"),
   role: z.enum(AGENT_ROLES).default("worker"),
   capabilities: capabilitiesSchema,
   memoryScope: z.string().trim().min(1).max(80).nullable().optional(),
@@ -385,7 +406,7 @@ export const agentPairInput = z.object({
   code: z.string().trim().min(8).max(64),
   machine: z.string().trim().min(1).max(200),
   agents: z
-    .array(z.object({ kind: z.enum(AGENT_KINDS), previousTokens: z.array(z.string().max(200)).max(50).default([]) }))
+    .array(z.object({ kind: kindSchema, previousTokens: z.array(z.string().max(200)).max(50).default([]) }))
     .min(1)
     .max(AGENT_KINDS.length),
 });
@@ -428,9 +449,14 @@ const LIMITS = {
   rules: z.string().trim().max(AGENT_MAX_BODY_CHARS),
 };
 
+const dutySchema = z.string().trim().max(500);
+
 export const updateAgentByHumanInput = z.object({
   name: z.string().trim().min(1).max(80).optional(),
-  kind: z.enum(AGENT_KINDS).optional(),
+  duty: dutySchema.optional(),
+  /** Moves a conversation to another project of its space. */
+  projectId: z.string().trim().min(1).max(64).nullable().optional(),
+  kind: kindSchema.optional(),
   role: z.enum(AGENT_ROLES).optional(),
   capabilities: z.array(capabilityTag).max(30).optional(),
   memoryScope: z.string().trim().min(1).max(80).nullable().optional(),
@@ -457,13 +483,66 @@ export type UpdateAgentByHumanInput = z.infer<typeof updateAgentByHumanInput>;
 
 export const agentRegisterInput = z.object({
   name: z.string().trim().min(1).max(80).optional(),
-  kind: z.enum(AGENT_KINDS).optional(),
+  kind: kindSchema.optional(),
   role: z.enum(AGENT_ROLES).optional(),
   capabilities: z.array(capabilityTag).max(30).optional(),
   memoryScope: z.string().trim().min(1).max(80).nullable().optional(),
   idempotencyKey: idempotencyKeySchema,
 });
 export type AgentRegisterInput = z.infer<typeof agentRegisterInput>;
+
+/** A conversation joins as an agent of its own. */
+export const agentJoinInput = z.object({
+  name: z.string().trim().min(1).max(80),
+  /** The project's name or id. */
+  project: z.string().trim().min(1).max(120).nullable().optional(),
+  /** The space's name or id, when the project alone doesn't tell. */
+  space: z.string().trim().min(1).max(120).nullable().optional(),
+  role: z.enum(AGENT_ROLES).optional(),
+  duty: dutySchema.optional(),
+  kind: kindSchema.optional(),
+  capabilities: z.array(capabilityTag).max(30).optional(),
+});
+export type AgentJoinInput = z.infer<typeof agentJoinInput>;
+
+export interface AgentJoinResponse {
+  agent: AgentInfo;
+  space: { id: string; name: string };
+  project: AgentProject | null;
+  /** Who leads here; null when it is this agent, or nobody. */
+  lead: { id: string; name: string } | null;
+  /** The rules of the space and of the project. */
+  rules: string;
+  /** The others there, to work with. */
+  team: AgentInfo[];
+}
+
+/** What an agent changes of itself, or the lead of another. */
+export const agentProfileInput = z.object({
+  name: z.string().trim().min(1).max(80).optional(),
+  role: z.enum(AGENT_ROLES).optional(),
+  duty: dutySchema.optional(),
+  activity: z.string().trim().max(200).optional(),
+  project: z.string().trim().min(1).max(120).nullable().optional(),
+  capabilities: z.array(capabilityTag).max(30).optional(),
+});
+export type AgentProfileInput = z.infer<typeof agentProfileInput>;
+
+/** The longest agent_wait stays open: apps and proxies give up on an answer after a minute. */
+export const AGENT_WAIT_MAX_SEC = 50;
+export const agentWaitInput = z.object({ timeoutSec: z.number().int().min(0).max(AGENT_WAIT_MAX_SEC).default(40) });
+
+/** What there is to do for an agent that waits. */
+export interface AgentWork {
+  agent: AgentInfo;
+  /** Given to it, ready to claim or to go on with. */
+  tasks: AgentTaskInfo[];
+  /** For it to review. */
+  reviews: AgentTaskInfo[];
+  /** For the lead: given to nobody, proposed, or stuck. */
+  toAssign: AgentTaskInfo[];
+  messages: AgentMessageInfo[];
+}
 
 export const agentHeartbeatInput = z.object({
   agentId: z.string().trim().min(1).max(64).optional(),

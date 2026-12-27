@@ -5,6 +5,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import type { AgentContextPack } from "@nootion/shared";
 import { chooseProject } from "../src/projects.js";
+import { launchAgent, systemdUnit } from "../src/service.js";
 import {
   buildAgentPrompt,
   buildCliInvocation,
@@ -33,6 +34,7 @@ const sampleContextPack: AgentContextPack = {
     assigneeName: "codex-1",
     reviewerAgentId: null,
     reviewerName: null,
+    waitsForLead: false,
     lastSubmittedByAgentId: null,
     pendingHandoffToAgentId: null,
     pendingHandoffToName: null,
@@ -217,16 +219,27 @@ describe("@nootion/agent-runner security, CLI adapters, and git worktree isolati
     removeTaskWorktree(repoDir, wt2.worktreePath);
   });
 
-  it("starts outside any project with nobody to ask: a space's own project, else a folder of its own", async () => {
+  it("asks for no folder: the repository chosen, a space's own, else a folder of its own", () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "nootion-home-"));
     try {
-      const projectOf = await chooseProject({ home, cwd: home, interactive: false });
-      expect(projectOf("space")).toBe(path.join(home, "Nootion"));
-      expect(fs.existsSync(path.join(home, "Nootion", ".git"))).toBe(true);
-      // Someone there later is still asked: nothing was chosen.
-      expect(fs.existsSync(path.join(home, ".nootion", "projects.json"))).toBe(false);
+      const own = path.join(home, "Nootion");
+      expect(chooseProject({ home })("space")).toBe(own);
+      expect(fs.existsSync(path.join(own, ".git"))).toBe(true);
+      const code = path.join(home, "code");
+      fs.mkdirSync(code);
+      expect(() => chooseProject({ home, repo: code })).toThrow();
+      execFileSync("git", ["init"], { cwd: code, stdio: "ignore" });
+      expect(chooseProject({ home, repo: code, space: "s" })("s")).toBe(code);
+      expect(chooseProject({ home })("other")).toBe(own);
     } finally {
       fs.rmSync(home, { recursive: true, force: true });
     }
+  });
+
+  it("starts at login with paths and a PATH of any characters", () => {
+    const plist = launchAgent("/Users/a & b", "/opt/node", "/bin:/x<y");
+    expect(plist).toContain("<string>/Users/a &amp; b/.nootion/runner.mjs</string>");
+    expect(plist).toContain("/bin:/x&lt;y");
+    expect(systemdUnit("/home/a b", "/opt/node", '/bin:/50%"')).toContain('Environment="PATH=/bin:/50%%\\""');
   });
 });

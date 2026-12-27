@@ -1,12 +1,12 @@
-import { useState } from "react";
-import { Check, KeyRound, Pause, Play, Plus, ScrollText, Unplug } from "lucide-react";
+import { Fragment, useState } from "react";
+import { Check, Pause, Play, Plus, ScrollText, Unplug } from "lucide-react";
 import { AGENT_ROLES, t, type AgentInfo, type WorkspaceSummary } from "@nootion/shared";
 import { ErrorText, Modal } from "../components/ui";
 import { ask } from "../lib/confirm";
 import { workspaceName } from "../lib/labels";
 import { useWorkspaces } from "../lib/queries";
 import { agentsOf, common, useAgentBoard, useAgentChanges, type AgentInSpaces } from "./data";
-import { AgentMark, agentState, Ago, Picker, Switch } from "./parts";
+import { AgentMark, agentDoing, agentState, Ago, inputClass, Picker, Switch } from "./parts";
 import { hasOwn, RulesForm } from "./RulesDialog";
 import { Pane, Section, Side } from "./Split";
 import { usageText } from "./TaskView";
@@ -21,6 +21,13 @@ export function AgentsDialog({ first, onClose, onConnect }: { first: string | nu
   const agents = agentsOf(spaces);
   const [chosen, setChosen] = useState(first);
   const agent = agents.find((a) => a.id === chosen) ?? null;
+  const projects = spaces.flatMap((s) => s.projects);
+  const conversations = agents.filter((a) => a.agent.scope === "conversation");
+  const groups = [
+    { title: t("agents.team.global"), agents: agents.filter((a) => a.agent.scope !== "conversation") },
+    ...projects.map((p) => ({ title: p.name, agents: conversations.filter((a) => a.agent.projectId === p.id) })),
+    { title: t("agents.team.loose"), agents: conversations.filter((a) => !projects.some((p) => p.id === a.agent.projectId)) },
+  ].filter((g) => g.agents.length);
   const look = (active: boolean) =>
     `flex w-full items-center gap-2.5 rounded-lg px-2 py-2 text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-neutral-400/60 ${
       active ? "bg-white font-medium shadow-xs dark:bg-neutral-800" : "hover:bg-neutral-200/50 dark:hover:bg-neutral-800/50"
@@ -39,23 +46,36 @@ export function AgentsDialog({ first, onClose, onConnect }: { first: string | nu
             />
           )}
           <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto">
-            <button type="button" className={look(!agent)} aria-current={!agent || undefined} onClick={() => setChosen(null)} data-rules-of="all">
+            <button
+              type="button"
+              className={look(!agent)}
+              data-focus-first={!agent || undefined}
+              aria-current={!agent || undefined}
+              onClick={() => setChosen(null)}
+              data-rules-of="all"
+            >
               <ScrollText size={20} strokeWidth={1.75} className="shrink-0 text-neutral-500" />
               {t("agents.rules.title")}
             </button>
-            {agents.map((a) => (
-              <button
-                key={a.id}
-                type="button"
-                className={look(a.id === agent?.id)}
-                aria-current={a.id === agent?.id || undefined}
-                onClick={() => setChosen(a.id)}
-                data-rules-of={a.agent.name}
-              >
-                <AgentMark kind={a.agent.kind} size={20} agent={mostTelling(a)} />
-                <span className="min-w-0 flex-1 truncate">{a.agent.name}</span>
-                {a.members.some(hasOwn) && <span className="size-1.5 shrink-0 rounded-full bg-blue-600" title={t("agents.rules.own")} />}
-              </button>
+            {groups.map(({ title, agents: its }) => (
+              <Fragment key={title}>
+                <h3 className="truncate px-2 pt-3 pb-1 text-xs font-medium text-neutral-500">{title}</h3>
+                {its.map((a) => (
+                  <button
+                    key={a.id}
+                    type="button"
+                    className={look(a.id === agent?.id)}
+                    data-focus-first={a.id === agent?.id || undefined}
+                    aria-current={a.id === agent?.id || undefined}
+                    onClick={() => setChosen(a.id)}
+                    data-rules-of={a.agent.name}
+                  >
+                    <AgentMark kind={a.agent.kind} size={20} agent={mostTelling(a)} />
+                    <span className="min-w-0 flex-1 truncate">{a.agent.name}</span>
+                    {a.members.some(hasOwn) && <span className="size-1.5 shrink-0 rounded-full bg-blue-600" title={t("agents.rules.own")} />}
+                  </button>
+                ))}
+              </Fragment>
             ))}
           </div>
           {board.some((s) => s.canEdit) && (
@@ -89,6 +109,9 @@ function Profile({ id, agent, members }: AgentInSpaces) {
   // One paused for going over its budget starts the day again.
   const resume = () => update({ paused: false, ...(members.some((m) => m.pausedReason === "budget_exceeded") ? { resetUsageToday: true } : {}) });
   const role = common(members.map((m) => m.role));
+  const duty = common(members.map((m) => m.duty));
+  const conversation = agent.scope === "conversation";
+  const projects = board.find((s) => s.spaceId === agent.spaceId)?.projects ?? [];
   return (
     <>
       <div className="flex items-center gap-4 pr-8" data-agent-row={agent.name}>
@@ -105,6 +128,7 @@ function Profile({ id, agent, members }: AgentInSpaces) {
             )}
             {(tokens > 0 || cents > 0) && ` · ${t("agents.team.today")} ${usageText(tokens, cents)}`}
           </div>
+          {agentDoing(shown) !== agentState(shown) && <div className="truncate text-sm">{agentDoing(shown)}</div>}
         </div>
         {canEdit && (
           <div className="flex shrink-0 gap-2">
@@ -145,9 +169,46 @@ function Profile({ id, agent, members }: AgentInSpaces) {
           </button>
         ))}
       </div>
-      <AgentSpaces agent={agent} members={members} />
+      <div className={`grid min-w-0 gap-5 ${conversation && projects.length ? "sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]" : ""}`}>
+        <Section title={t("agents.team.duty")}>
+          <Duty key={duty ?? ""} value={duty ?? ""} disabled={!canEdit} onSave={(next) => update({ duty: next })} />
+        </Section>
+        {conversation && projects.length > 0 && (
+          <Section title={t("agents.project")}>
+            <Picker
+              className="w-full"
+              disabled={!canEdit}
+              label={t("agents.project")}
+              options={[{ value: "", label: t("agents.project.none") }, ...projects.map((p) => ({ value: p.id, label: p.name }))]}
+              value={agent.projectId ?? ""}
+              onChange={([projectId]) => update({ projectId: projectId || null })}
+            />
+          </Section>
+        )}
+      </div>
+      {!conversation && <AgentSpaces agent={agent} members={members} />}
       <ErrorText error={act.error} />
     </>
+  );
+}
+
+/** What an agent is there for, in a line; kept when left. */
+function Duty({ value, disabled, onSave }: { value: string; disabled: boolean; onSave: (duty: string) => void }) {
+  return (
+    <input
+      defaultValue={value}
+      disabled={disabled}
+      maxLength={500}
+      aria-label={t("agents.team.duty")}
+      onKeyDown={(e) => {
+        if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
+        e.preventDefault();
+        e.currentTarget.blur();
+      }}
+      onBlur={(e) => e.target.value.trim() !== value && onSave(e.target.value.trim())}
+      className={inputClass}
+      data-agent-duty
+    />
   );
 }
 
@@ -161,7 +222,7 @@ const SmallButton = ({ onClick, children }: { onClick: () => void; children: Rea
   </button>
 );
 
-/** Where an agent works: chosen by its owner, or by the access of the app when it came with a personal token. */
+/** Where a global agent works, chosen by its owner. */
 function AgentSpaces({ agent, members }: { agent: AgentInfo; members: AgentInfo[] }) {
   const workspaces = useWorkspaces();
   const act = useAgentChanges();
@@ -169,19 +230,10 @@ function AgentSpaces({ agent, members }: { agent: AgentInfo; members: AgentInfo[
   const list = workspaces.data ?? [];
   const set = (spaceIds: string[], newSpaces: boolean) =>
     act.mutate([{ spaceId: agent.spaceId, path: `/${agent.id}/spaces`, method: "PUT", body: { spaceIds, newSpaces } }]);
-  if (!mine || agent.viaToken) {
-    const ids = mine ? agent.spaceIds : members.map((m) => m.spaceId);
+  if (!mine) {
+    const ids = members.map((m) => m.spaceId);
     return (
-      <Section
-        title={t("agents.connect.spaces")}
-        aside={
-          agent.viaToken && (
-            <span className="flex items-center gap-1.5 text-xs text-neutral-500">
-              <KeyRound size={13} /> {t("agents.team.viaToken")}
-            </span>
-          )
-        }
-      >
+      <Section title={t("agents.connect.spaces")}>
         <SpaceChoices spaces={list.filter((w) => ids.includes(w.id))} value={ids} />
       </Section>
     );
@@ -205,7 +257,7 @@ function AgentSpaces({ agent, members }: { agent: AgentInfo; members: AgentInfo[
 }
 
 /** Spaces to pick, all in sight; without `onChange`, only told. */
-function SpaceChoices({ spaces, value, onChange }: { spaces: WorkspaceSummary[]; value: string[]; onChange?: (ids: string[]) => void }) {
+export function SpaceChoices({ spaces, value, onChange }: { spaces: WorkspaceSummary[]; value: string[]; onChange?: (ids: string[]) => void }) {
   return (
     <div className="flex flex-wrap gap-2">
       {spaces.map((w) => {

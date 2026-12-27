@@ -1,7 +1,6 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { createInterface } from "node:readline/promises";
 import { repositoryKey } from "@nootion/shared";
 import { say } from "./say.js";
 
@@ -104,61 +103,21 @@ function emptyProject(home: string): string {
   return dir;
 }
 
-/** Asks which project to work in, among those found; anything else typed is a path. */
-async function askProject(home: string): Promise<string> {
-  const repositories = findRepositories(home);
-  const short = (dir: string) => (dir.startsWith(home) ? `~${dir.slice(home.length)}` : dir);
-  console.log(say("Agent 在哪个项目里干活？", "Which project should the agents work in?"));
-  repositories.forEach((dir, i) => console.log(`  ${i + 1}. ${short(dir)}`));
-  console.log(`  0. ${say("不针对某个项目，新建 ~/Nootion 文件夹", "None in particular: a new folder, ~/Nootion")}`);
-  const rl = createInterface({ input: process.stdin, output: process.stdout });
-  try {
-    for (;;) {
-      const answer = (await rl.question(say(`输入编号或路径 [${repositories.length ? 1 : 0}]：`, `Number or path [${repositories.length ? 1 : 0}]: `))).trim();
-      const n = answer === "" ? (repositories.length ? 1 : 0) : Number(answer);
-      if (n === 0) return emptyProject(home);
-      if (repositories[n - 1]) return repositories[n - 1]!;
-      const typed = path.resolve(answer.replace(/^~(?=\/|\\|$)/, home));
-      const repository = fs.existsSync(typed) ? repositoryOf(typed) : null;
-      if (repository) return repository;
-      console.log(say(`${answer} 不是 git 仓库。`, `${answer} is not a git repository.`));
-    }
-  } finally {
-    rl.close();
-  }
-}
-
 /**
- * The project agents work in: the one given, the one the command is run in, the one chosen before, or the one picked now.
- * A space can have its own.
+ * The repository agents work in for tasks whose project has none: the one given, the one chosen before, or a folder of
+ * their own. Nothing is asked. A space can have its own.
  */
-export async function chooseProject(opts: {
-  home: string;
-  cwd: string;
-  repo?: string;
-  space?: string;
-  interactive: boolean;
-}): Promise<(spaceId: string) => string> {
+export function chooseProject(opts: { home: string; repo?: string; space?: string }): (spaceId: string) => string {
   const { home } = opts;
   if (opts.repo) {
     const given = path.resolve(opts.repo);
     const repository = fs.existsSync(given) ? repositoryOf(given) : null;
     if (!repository) throw new Error(say(`${given} 不是 git 仓库。`, `${given} is not a git repository.`));
+    // Kept: the runner in the background works there too.
+    saveProject(home, opts.space ?? "*", repository);
     if (!opts.space) return () => repository;
-    saveProject(home, opts.space, repository);
   }
   const saved = Object.fromEntries(Object.entries(savedProjects(home)).filter(([, dir]) => fs.existsSync(dir)));
-  const here = repositoryOf(opts.cwd);
-  let main = (here !== home ? here : null) ?? saved["*"];
-  if (!main) {
-    // Nobody to ask: what belongs to a project still goes to its repository, the rest to a folder of its own.
-    // Not kept, so that the question comes the next time someone is there to answer it.
-    if (!opts.interactive) {
-      const folder = emptyProject(home);
-      return (spaceId) => saved[spaceId] ?? folder;
-    }
-    main = await askProject(home);
-    saveProject(home, "*", main);
-  }
+  const main = saved["*"] ?? emptyProject(home);
   return (spaceId) => saved[spaceId] ?? main;
 }

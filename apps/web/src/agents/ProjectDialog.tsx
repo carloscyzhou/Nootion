@@ -1,14 +1,12 @@
 import { useRef, useState } from "react";
-import { GitBranch } from "lucide-react";
+import { Folder, GitBranch } from "lucide-react";
 import { AGENT_MAX_BODY_CHARS, repositoryKey, t, type AgentProject } from "@nootion/shared";
 import { Button, ErrorText, Modal } from "../components/ui";
 import { ask } from "../lib/confirm";
 import { AgentSpaceProvider, useAgentAction, useAgentBoard, useAgentSpace } from "./data";
-import { AgentChoices } from "./NewTask";
 import { PageTree } from "./PageTree";
-import { areaClass, Picker, titleClass } from "./parts";
-import { AgentPicker } from "./pickers";
-import { Pane, PaneBody, PaneFoot, Section, Side } from "./Split";
+import { areaClass, Picker } from "./parts";
+import { Pane, PaneFoot, Section } from "./Split";
 
 /** A project made, or changed: what all its tasks will have without being told again. */
 export function ProjectDialog({
@@ -29,7 +27,7 @@ export function ProjectDialog({
   const close = useRef<(() => void) | null>(null);
   if (!space) return null;
   return (
-    <Modal title={project ? project.name : t("agents.project.new")} onClose={onClose} flush closeRef={close}>
+    <Modal title={project ? project.name : t("agents.project.new")} onClose={onClose} flush="form" closeRef={close}>
       <AgentSpaceProvider value={space}>
         <ProjectForm
           key={space.spaceId}
@@ -48,7 +46,8 @@ export function ProjectDialog({
         >
           {spaces.length > 1 && (
             <Picker
-              className="w-full"
+              pill
+              className="max-w-full"
               label={t("agents.space")}
               options={spaces.map((s) => ({ value: s.spaceId, label: s.name }))}
               value={space.spaceId}
@@ -78,16 +77,13 @@ function ProjectForm({
   onDeleted: () => void;
   children: React.ReactNode;
 }) {
-  const { spaceId, agents, canEdit } = useAgentSpace();
+  const { spaceId, canEdit } = useAgentSpace();
   const save = useAgentAction<{ project: AgentProject }>(spaceId);
   const remove = useAgentAction(spaceId);
   const [draft, setDraft] = useState({
     pageIds: project?.pageIds ?? [],
     rules: project?.rules ?? "",
     repository: project?.repository ?? "",
-    // One disconnected since is no longer among those to choose.
-    assigneeAgentIds: (project?.assigneeAgentIds ?? []).filter((id) => agents.some((a) => a.id === id)),
-    reviewerAgentId: agents.some((a) => a.id === project?.reviewerAgentId) ? project!.reviewerAgentId : null,
   });
   const [badRepository, setBadRepository] = useState(false);
   const set = (part: Partial<typeof draft>) => setDraft((d) => ({ ...d, ...part }));
@@ -99,22 +95,21 @@ function ProjectForm({
         setBadRepository(!known);
         if (!known) return;
         save.mutate(
-          { path: project ? `/projects/${project.id}` : "/projects", method: project ? "PATCH" : "POST", body: { ...draft, name } },
+          {
+            path: project ? `/projects/${project.id}` : "/projects",
+            method: project ? "PATCH" : "POST",
+            body: { ...draft, name, ...(project ? { assigneeAgentIds: [], reviewerAgentId: null } : {}) },
+          },
           { onSuccess: ({ project: saved }) => onSaved(saved) },
         );
       }}
-      className="flex min-h-0 flex-1 flex-col max-md:overflow-y-auto md:flex-row"
+      className="flex min-h-0 flex-1 flex-col"
       data-project-form
     >
-      <Side title={project ? t("agents.project.settings") : t("agents.project.new")}>
-        {children}
-        <fieldset disabled={!canEdit} className="flex min-h-0 flex-1 flex-col">
-          <PageTree className="flex-1 max-md:max-h-56" value={draft.pageIds} onChange={(pageIds) => set({ pageIds })} />
-        </fieldset>
-      </Side>
       <Pane onClose={onClose}>
-        <PaneBody>
-          <fieldset disabled={!canEdit} className="space-y-6">
+        <div className="flex min-h-0 flex-1 flex-col gap-5 px-5 pt-5 pb-5 max-md:overflow-y-auto md:px-7 md:pt-6">
+          <fieldset disabled={!canEdit} className="flex min-w-0 shrink-0 items-center gap-3 pr-9">
+            <Folder size={24} className="shrink-0 text-blue-600 dark:text-blue-400" fill="currentColor" fillOpacity={0.15} />
             <input
               data-focus-first
               value={name}
@@ -122,63 +117,53 @@ function ProjectForm({
               onChange={(e) => setName(e.target.value)}
               placeholder={t("agents.connect.name")}
               aria-label={t("agents.connect.name")}
-              className={titleClass}
+              className="w-full min-w-0 flex-1 bg-transparent text-xl font-semibold outline-none placeholder:text-neutral-300 dark:placeholder:text-neutral-600"
               data-project-name
             />
-            <Section title={t("agents.project.repository")}>
-              <label className="flex items-center gap-2.5 rounded-lg border border-neutral-200 px-3 focus-within:border-neutral-400 dark:border-neutral-700">
-                <GitBranch size={16} className="shrink-0 text-neutral-400" />
-                <input
-                  value={draft.repository}
-                  maxLength={500}
-                  onChange={(e) => {
-                    setBadRepository(false);
-                    set({ repository: e.target.value });
-                  }}
-                  placeholder="owner/name"
-                  aria-label={t("agents.project.repository")}
-                  aria-invalid={badRepository || undefined}
-                  className="w-full bg-transparent py-2.5 text-sm outline-none placeholder:text-neutral-400"
-                  data-project-repository
+          </fieldset>
+          <fieldset disabled={!canEdit} className="grid min-h-0 min-w-0 flex-1 gap-5 md:grid-cols-2 md:gap-7">
+            <PageTree className="max-md:h-64" value={draft.pageIds} onChange={(pageIds) => set({ pageIds })} />
+            <div className="flex min-h-0 min-w-0 flex-col gap-5">
+              <Section title={t("agents.project.repository")}>
+                <label className="flex min-w-0 items-center gap-2.5 rounded-md border border-neutral-200 px-3 focus-within:border-neutral-400 dark:border-neutral-700">
+                  <GitBranch size={15} className="shrink-0 text-neutral-400" />
+                  <input
+                    value={draft.repository}
+                    maxLength={500}
+                    onChange={(e) => {
+                      setBadRepository(false);
+                      set({ repository: e.target.value });
+                    }}
+                    placeholder="owner/name"
+                    aria-label={t("agents.project.repository")}
+                    aria-invalid={badRepository || undefined}
+                    className="w-full min-w-0 bg-transparent py-1.5 text-sm outline-none placeholder:text-neutral-400"
+                    data-project-repository
+                  />
+                </label>
+                {badRepository && (
+                  <p role="alert" className="mt-1.5 text-sm text-red-600 dark:text-red-400">
+                    {t("agents.project.badRepository")}
+                  </p>
+                )}
+              </Section>
+              <label className="flex min-h-0 flex-1 flex-col">
+                <span className="mb-2 text-xs font-medium text-neutral-500">{t("agents.project.rules")}</span>
+                <textarea
+                  value={draft.rules}
+                  maxLength={AGENT_MAX_BODY_CHARS}
+                  onChange={(e) => set({ rules: e.target.value })}
+                  placeholder={t("agents.rules.placeholder")}
+                  className={`${areaClass} min-h-40 flex-1`}
+                  data-project-rules
                 />
               </label>
-              {badRepository && (
-                <p role="alert" className="mt-1.5 text-sm text-red-600 dark:text-red-400">
-                  {t("agents.project.badRepository")}
-                </p>
-              )}
-            </Section>
-            {agents.length > 0 && (
-              <Section title={t("agents.task.assignees")}>
-                <AgentChoices value={draft.assigneeAgentIds} onChange={(assigneeAgentIds) => set({ assigneeAgentIds })} />
-              </Section>
-            )}
-            <Section title={t("agents.project.rules")}>
-              <textarea
-                rows={8}
-                value={draft.rules}
-                maxLength={AGENT_MAX_BODY_CHARS}
-                onChange={(e) => set({ rules: e.target.value })}
-                placeholder={t("agents.rules.placeholder")}
-                aria-label={t("agents.project.rules")}
-                className={areaClass}
-                data-project-rules
-              />
-            </Section>
+            </div>
           </fieldset>
           <ErrorText error={save.error ?? remove.error} />
-        </PaneBody>
+        </div>
         <PaneFoot>
-          {agents.length > 0 && (
-            <AgentPicker
-              pill
-              disabled={!canEdit}
-              label={t("agents.task.reviewer")}
-              none={t("agents.task.anyReviewer")}
-              value={draft.reviewerAgentId}
-              onChange={(reviewerAgentId) => set({ reviewerAgentId })}
-            />
-          )}
+          {children}
           <span className="flex-1" />
           {project && canEdit && (
             <Button

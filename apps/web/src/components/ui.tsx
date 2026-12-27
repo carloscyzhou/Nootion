@@ -122,8 +122,8 @@ export function Modal({
   wide?: boolean | "full";
   /** Keeps the dialog within the window: its content scrolls inside it, under a fixed title. */
   contained?: boolean;
-  /** A dialog in two halves, edge to edge and always as tall: its content draws the title and scrolls by itself. */
-  flush?: boolean | "low";
+  /** A dialog edge to edge and always as tall: its content draws the title and scrolls by itself. `"form"` is narrower. */
+  flush?: boolean | "low" | "form";
   /** Filled with the animated close, to close from outside (after a submit). */
   closeRef?: React.MutableRefObject<(() => void) | null>;
 }) {
@@ -152,7 +152,7 @@ export function Modal({
         aria-label={title}
         className={
           flush
-            ? `nt-dialog relative flex w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-neutral-200 bg-white shadow-2xl max-md:max-h-[calc(100dvh-2rem)] dark:border-neutral-800 dark:bg-neutral-900 ${flush === "low" ? "md:h-[min(31rem,calc(100dvh-4rem))]" : "md:h-[min(43rem,calc(100dvh-4rem))]"}`
+            ? `nt-dialog relative flex w-full ${flush === "form" ? "max-w-4xl" : flush === "low" ? "max-w-5xl" : "max-w-6xl"} flex-col overflow-hidden rounded-2xl border border-neutral-200 bg-white shadow-2xl max-md:max-h-[calc(100dvh-2rem)] dark:border-neutral-800 dark:bg-neutral-900 ${flush === "form" ? "md:h-[min(36rem,calc(100dvh-4rem))]" : flush === "low" ? "md:h-[min(31rem,calc(100dvh-4rem))]" : "md:h-[min(43rem,calc(100dvh-4rem))]"}`
             : `nt-dialog w-full ${wide === "full" ? "max-w-5xl" : wide ? "max-w-xl" : "max-w-md"} rounded-xl border border-neutral-200 bg-white p-5 shadow-xl dark:border-neutral-800 dark:bg-neutral-900 ${contained ? "flex max-h-[calc(90vh-1rem)] flex-col" : ""}`
         }
       >

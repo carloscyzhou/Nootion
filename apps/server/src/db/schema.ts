@@ -8,6 +8,7 @@ import type {
   AgentMessageKind,
   AgentPauseReason,
   AgentRole,
+  AgentScope,
   AgentStatus,
   AgentTaskPriority,
   AgentTaskStatus,
@@ -1201,8 +1202,9 @@ export const agentIdentities = sqliteTable(
     name: text("name").notNull(),
     tokenHash: text("token_hash").notNull(),
     tokenPrefix: text("token_prefix").notNull(),
-    // An app connected to the MCP server with a personal token or OAuth: that token, whose spaces are the agent's. It has
-    // none of its own (token_hash is then a name nothing hashes to).
+    scope: text("scope").$type<AgentScope>().notNull().default("global"),
+    // A conversation has no token (token_hash is then a name nothing hashes to): the one it joined with, a personal
+    // token's id or "agent:<id of an identity>".
     apiTokenId: text("api_token_id"),
     // Whether it is let in the spaces its owner gets later.
     newSpaces: integer("new_spaces", { mode: "boolean" }).notNull().default(false),
@@ -1211,7 +1213,11 @@ export const agentIdentities = sqliteTable(
     revokedAt: integer("revoked_at", { mode: "timestamp_ms" }),
     createdAt: createdAt(),
   },
-  (t) => [uniqueIndex("agent_identities_token_hash_unique").on(t.tokenHash), index("agent_identities_owner_idx").on(t.ownerUserId), index("agent_identities_api_token_idx").on(t.apiTokenId)],
+  (t) => [
+    uniqueIndex("agent_identities_token_hash_unique").on(t.tokenHash),
+    index("agent_identities_owner_idx").on(t.ownerUserId),
+    index("agent_identities_api_token_idx").on(t.apiTokenId),
+  ],
 );
 
 /** An agent as a member of a space: its role, capabilities, limits and state there (§3.1, §6, §8). */
@@ -1232,6 +1238,12 @@ export const agents = sqliteTable(
     role: text("role").$type<AgentRole>().notNull().default("worker"),
     capabilities: text("capabilities", { mode: "json" }).$type<string[]>().notNull().default([]),
     memoryScope: text("memory_scope"),
+    // The project a conversation joined.
+    projectId: text("project_id").references((): AnySQLiteColumn => agentProjects.id, { onDelete: "set null" }),
+    duty: text("duty").notNull().default(""),
+    activity: text("activity").notNull().default(""),
+    // When it last waited for work; empty again once it does something else.
+    waitedAt: integer("waited_at", { mode: "timestamp_ms" }),
     status: text("status").$type<AgentStatus>().notNull().default("offline"),
     paused: integer("paused", { mode: "boolean" }).notNull().default(false),
     pausedReason: text("paused_reason").$type<AgentPauseReason>(),
@@ -1324,10 +1336,7 @@ export const agentTasks = sqliteTable(
     claimedAt: integer("claimed_at", { mode: "timestamp_ms" }),
     finishedAt: integer("finished_at", { mode: "timestamp_ms" }),
   },
-  (t) => [
-    index("agent_tasks_space_status_idx").on(t.spaceId, t.status),
-    index("agent_tasks_assignee_idx").on(t.assigneeAgentId, t.status),
-  ],
+  (t) => [index("agent_tasks_space_status_idx").on(t.spaceId, t.status), index("agent_tasks_assignee_idx").on(t.assigneeAgentId, t.status)],
 );
 
 /** Messages, mentions, review requests/results, questions, and discussion threads between agents and humans (§3.3). */
@@ -1402,8 +1411,5 @@ export const agentIdempotencyKeys = sqliteTable(
     responseJson: text("response_json", { mode: "json" }).notNull(),
     createdAt: createdAt(),
   },
-  (t) => [
-    primaryKey({ columns: [t.spaceId, t.actorKey, t.toolName, t.idempotencyKey] }),
-    index("agent_idempotency_created_idx").on(t.createdAt),
-  ],
+  (t) => [primaryKey({ columns: [t.spaceId, t.actorKey, t.toolName, t.idempotencyKey] }), index("agent_idempotency_created_idx").on(t.createdAt)],
 );

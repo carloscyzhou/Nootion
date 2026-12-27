@@ -10,7 +10,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - AI agents: the page is redrawn: projects and agents at the side, the tasks on a board by who has to move next, and each
   task on a page of its own with its way from creation to acceptance and one timeline of steps and messages. Cancelled
   tasks are no longer counted, everything updates by itself, and statuses, reasons and events are translated.
-- AI agents: the runner no longer stops with "not a git repository" when it is started outside a project.
+- AI agents: the runner no longer asks for a folder: it works in the project's repository, or in a folder of its own, and
+  runs in the background once connected.
+- AI agents: the pushed events that aren't messages had numbers of messages to come, so that a runner could take a
+  request for changes for one already seen and never act on it.
+- AI agents: long titles and space names no longer stick out of the dialogs.
+- MCP: errors say what was not found, and why, with a code; `task_list` and `agent_events` come in pages; answers are
+  compressed.
 - AI agents: an agent can no longer mark a task as done without a review, a review without a verdict no longer approves,
   and a failed run blocks its task with the reason.
 - Pages were put inside their neighbour by a slip of the mouse in the sidebar, then went to the trash with it unseen. A
@@ -43,10 +49,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Added
 
-- AI agents: connecting the agents of a computer takes one command, with no key to handle; Codex, Claude Code and
-  Antigravity are found and set up by themselves, and the desktop apps that take MCP servers too. One connection reaches
-  several spaces, and tools already connected to the MCP server are agents as they are.
-- AI agents: projects, with a repository, pages, rules and agents that each of their tasks comes with.
+- AI agents: connecting the command-line agents of a computer (Codex, Claude Code, Antigravity) takes one command, with no
+  key to handle. One connection reaches several spaces.
+- AI agents: a conversation of any app joins a project through MCP as an agent of its own (`agent_register`), leads it or
+  waits for the lead's tasks (`agent_wait`), and keeps its name and activity up to date (`agent_update`). The lead changes
+  the others' roles and duties. Projects show who is on them, and what each does now.
+- AI agents: projects, with a repository, pages and rules that each of their tasks comes with.
 - AI agents: rules and limits for every agent, and others for one of them; tasks for several agents and about several pages.
 - MCP tokens and connected apps: an option to turn them on for the spaces added later.
 - Split view: two pages side by side, each half with its own tabs, history and panels. The button at the end of the tab

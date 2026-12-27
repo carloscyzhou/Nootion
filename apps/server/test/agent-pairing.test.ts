@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { Client as McpClient } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { connectComputer, savedConnections, withServer, withCodexServer } from "@nootion/agent-runner";
+import { connectComputer, runningInBackground, savedConnections, stopService, withServer, withCodexServer } from "@nootion/agent-runner";
 import type { AgentInfo, NewAgentPairing } from "@nootion/shared";
 import { Client, makeApp, setupAdmin } from "./helpers.js";
 
@@ -132,6 +132,15 @@ describe("connecting agents without a key", () => {
     expect(stdout).toContain("✓ codex-");
     expect(stdout).not.toContain("nta_");
     expect(savedConnections(home).some((c) => c.kind === "codex")).toBe(true);
+    // It is there for work at once, with nothing else to run or to choose.
+    try {
+      expect(stdout).toContain("in the background");
+      await expect.poll(async () => (await roster())[0]?.status, { timeout: 20_000 }).toBe("online");
+      expect(runningInBackground(home)).toBe(true);
+    } finally {
+      stopService(home);
+    }
+    expect(runningInBackground(home)).toBe(false);
   });
 
   it("leaves the rest of the CLIs' settings as they are", () => {
@@ -160,7 +169,7 @@ describe("rules, review and audit", () => {
     const { token } = await agent("w", "worker");
     const w = await mcp(token);
     expect(w.client.getInstructions()).toContain("Always answer in Chinese.");
-    expect((await w.call("agent_register")).text).toContain("Always answer in Chinese.");
+    expect((await w.call("agent_whoami")).text).toContain("Always answer in Chinese.");
     const task = (await admin.post(`/api/spaces/${space}/agents/tasks`, { title: "T", acceptanceCriteria: "- ok" })).json().task;
     expect(JSON.parse((await w.call("context_pack", { task_id: task.id })).text).contextPack.rules).toBe("Always answer in Chinese.");
     // Agents can't change them; the log names the change, not the text.

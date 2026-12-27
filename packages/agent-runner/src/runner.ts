@@ -347,13 +347,14 @@ export class AgentRunner {
     const tasks = all.filter((t) => t.status !== "done" && t.status !== "cancelled" && this.repoFor(t) !== null);
 
     // 1. If we are a reviewer (and autoReview !== false), check for `in_review` tasks we didn't author (§4.2, §9.3).
-    if ((me.role === "reviewer" || this.config.autoReview === true) && this.config.autoReview !== false && me.role !== "worker") {
+    //    A worker reviews only what names it.
+    if (this.config.autoReview !== false) {
       const reviewCandidates = tasks.filter(
         (t) =>
           t.status === "in_review" &&
           t.assigneeAgentId !== me.id &&
           t.lastSubmittedByAgentId !== me.id &&
-          (!t.reviewerAgentId || t.reviewerAgentId === me.id) &&
+          (t.reviewerAgentId === me.id || (!t.reviewerAgentId && (me.role === "reviewer" || (this.config.autoReview === true && me.role === "lead")))) &&
           !this.reviewedTaskVersions.has(`${t.id}:v${t.version}`),
       );
       if (reviewCandidates.length > 0) {
@@ -403,7 +404,7 @@ export class AgentRunner {
         t.status === "todo" &&
         t.attemptCount < t.maxAttempts &&
         depsDone(t) &&
-        (given(t) || (t.assigneeAgentId === null && t.assigneeAgentIds.length === 0 && me.role !== "lead" && matchesCaps(t))),
+        (given(t) || (!t.waitsForLead && t.assigneeAgentId === null && t.assigneeAgentIds.length === 0 && me.role !== "lead" && matchesCaps(t))),
     );
 
     for (const candidate of claimable) {

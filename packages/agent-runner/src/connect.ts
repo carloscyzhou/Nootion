@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { AgentKind, AgentPairInput, AgentPairResponse } from "@nootion/shared";
+import { AGENT_CLI_KINDS, type AgentKind, type AgentPairInput, type AgentPairResponse } from "@nootion/shared";
 import { detectAvailableClis, findCli } from "./adapters.js";
 import { say } from "./say.js";
 
@@ -67,40 +67,15 @@ export function withServer(text: string, server: Record<string, unknown>): strin
   return `${JSON.stringify(config, null, 2)}\n`;
 }
 
-/** Where Claude's desktop app keeps its settings. */
-export function claudeDesktopFolder(home: string): string {
-  if (process.platform === "darwin") return path.join(home, "Library", "Application Support", "Claude");
-  if (process.platform === "win32") return path.join(process.env.APPDATA || path.join(home, "AppData", "Roaming"), "Claude");
-  return path.join(home, ".config", "Claude");
-}
-
 const codexFolder = (home: string) => process.env.CODEX_HOME || path.join(home, ".codex");
 
-/** The coding tools of this computer: command lines, and apps, which share their settings with them. */
-export function detectTools(home = os.homedir()): AgentKind[] {
-  const there = (...paths: string[]) => paths.some((p) => fs.existsSync(p));
-  const app = (name: string) => [`/Applications/${name}.app`, path.join(home, "Applications", `${name}.app`)];
-  const clis = new Set<AgentKind>(detectAvailableClis(home).map((c) => c.kind));
-  const tools: [AgentKind, boolean][] = [
-    ["codex", clis.has("codex") || there(codexFolder(home), ...app("Codex"))],
-    ["claude-code", clis.has("claude-code") || there(path.join(home, ".claude.json"))],
-    ["antigravity", clis.has("antigravity") || there(path.join(home, ".gemini", "antigravity"), path.join(home, ".antigravity"), ...app("Antigravity"))],
-    ["claude-desktop", there(claudeDesktopFolder(home), ...app("Claude"))],
-    ["cursor", there(path.join(home, ".cursor"), ...app("Cursor"))],
-  ];
-  return tools.flatMap(([kind, found]) => (found ? [kind] : []));
-}
-
-/** Adds Nootion's MCP server to a tool, with its agent's identity. */
+/** Adds Nootion's MCP server to a command line, with its agent's identity. */
 function configureTool(c: SavedConnection, home: string, run: Run) {
   const url = `${c.baseUrl}/mcp`;
   const edit = (file: string, change: (text: string) => string) => writePrivate(file, change(fs.existsSync(file) ? fs.readFileSync(file, "utf8") : ""));
   const headers = { Authorization: `Bearer ${c.token}` };
-  const claude = c.kind === "claude-code" ? (findCli("claude-code", home) ?? (run === quietly ? null : "claude")) : null;
-  if (c.kind === "claude-code" && !claude) {
-    // Only its app: it keeps its servers here.
-    edit(path.join(home, ".claude.json"), (text) => withServer(text, { type: "http", url, headers }));
-  } else if (claude) {
+  if (c.kind === "claude-code") {
+    const claude = findCli("claude-code", home) ?? "claude";
     try {
       run(claude, ["mcp", "remove", "--scope", "user", MCP_NAME]);
     } catch {
@@ -117,12 +92,29 @@ function configureTool(c: SavedConnection, home: string, run: Run) {
     edit(path.join(codexFolder(home), "config.toml"), (text) => withCodexServer(text, url, c.token));
   } else if (c.kind === "antigravity") {
     edit(path.join(home, ".gemini", "config", "mcp_config.json"), (text) => withServer(text, { serverUrl: url, headers }));
-  } else if (c.kind === "cursor") {
-    edit(path.join(home, ".cursor", "mcp.json"), (text) => withServer(text, { url, headers }));
-  } else if (c.kind === "claude-desktop") {
-    // It only starts servers of its own: the runner passes on what it says, and its settings hold no key.
-    const command = { command: process.execPath, args: [path.join(home, ".nootion", "runner.mjs"), "mcp", "--kind", c.kind] };
-    edit(path.join(claudeDesktopFolder(home), "claude_desktop_config.json"), (text) => withServer(text, command));
+  }
+}
+
+/**
+ * Takes out what was written before in the settings of desktop apps: their conversations join by themselves, through
+ * MCP. Only our own entry goes; a file that can't be read is left alone.
+ */
+export function forgetApps(home: string) {
+  const claude =
+    process.platform === "darwin"
+      ? path.join(home, "Library", "Application Support", "Claude")
+      : process.platform === "win32"
+        ? path.join(process.env.APPDATA || path.join(home, "AppData", "Roaming"), "Claude")
+        : path.join(home, ".config", "Claude");
+  for (const file of [path.join(claude, "claude_desktop_config.json"), path.join(home, ".cursor", "mcp.json")]) {
+    try {
+      const config = JSON.parse(fs.readFileSync(file, "utf8")) as { mcpServers?: Record<string, unknown> };
+      if (!config.mcpServers?.[MCP_NAME]) continue;
+      delete config.mcpServers[MCP_NAME];
+      writePrivate(file, `${JSON.stringify(config, null, 2)}\n`);
+    } catch {
+      // Not there, or not ours to repair.
+    }
   }
 }
 
@@ -141,12 +133,12 @@ export async function connectComputer(opts: {
 }): Promise<SavedConnection[]> {
   const home = opts.home ?? os.homedir();
   const log = opts.log ?? ((m) => console.log(m));
-  const clis = opts.clis ?? detectTools(home);
+  const clis = opts.clis ?? detectAvailableClis(home).map((c) => c.kind);
   if (!clis.length) {
     throw new Error(
       say(
-        "这台电脑上没有找到 Codex、Claude、Antigravity 或 Cursor，请先安装其中之一。",
-        "Found none of Codex, Claude, Antigravity or Cursor on this computer: install one first.",
+        "这台电脑上没有找到 codex、claude 或 agy 命令行，请先安装其中之一。桌面应用不用这条命令：在对话里通过 MCP 接入。",
+        "Found none of the codex, claude and agy command lines on this computer: install one first. Desktop apps don't need this command: their conversations join through MCP.",
       ),
     );
   }
@@ -181,26 +173,22 @@ export async function connectComputer(opts: {
     name: agent.name,
     token,
   }));
-  const replaced = (c: SavedConnection) => connected.some((n) => n.baseUrl === c.baseUrl && n.kind === c.kind);
+  // Those of desktop apps, from before, are of no use any more.
+  const replaced = (c: SavedConnection) =>
+    c.baseUrl === answer.baseUrl && (connected.some((n) => n.kind === c.kind) || !(AGENT_CLI_KINDS as readonly string[]).includes(c.kind));
   // Kept before the CLIs are set up: a CLI that can't be must not lose its identity.
   writePrivate(storePath(home), `${JSON.stringify({ connections: [...saved.filter((c) => !replaced(c)), ...connected] }, null, 2)}\n`);
 
-  const clisHere = new Set<AgentKind>(opts.clis ?? detectAvailableClis(home).map((c) => c.kind));
+  forgetApps(home);
   for (const c of connected) {
     try {
       configureTool(c, home, opts.run ?? quietly);
-      const inApp = !clisHere.has(c.kind);
-      log(`✓ ${c.name}${inApp ? say("（重启应用后，在应用里直接用）", " (restart the app, then use it there)") : ""}`);
+      log(`✓ ${c.name}`);
     } catch (err) {
       log(say(`! ${c.name}：没能写入 MCP 配置（${(err as Error).message}）`, `! ${c.name}: couldn't set up MCP (${(err as Error).message})`));
     }
   }
   const spaces = connected[0]?.spaces.map((s) => s.name).join(say("、", ", "));
-  log("");
-  log(say(`已接入，可用空间：${spaces}`, `Connected, in: ${spaces}`));
-  if (connected.some((c) => clisHere.has(c.kind))) {
-    log(say("要让它们自动领取任务，运行：", "To have them pick up tasks by themselves, run:"));
-    log(`  ${runnerCommand()}`);
-  }
+  log(say(`可用空间：${spaces}`, `Spaces: ${spaces}`));
   return connected;
 }

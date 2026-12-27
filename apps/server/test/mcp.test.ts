@@ -212,7 +212,7 @@ describe("MCP server", () => {
     const client = await connect(await token([personal], false));
     const res = await call(client, "read_page", { pageId: "nope" });
     expect(res.error).toBe(true);
-    expect(res.text).toMatch(/introuvable|not found/i);
+    expect(res.text).toMatch(/\[not_found\] No page "nope"/);
   });
 });
 

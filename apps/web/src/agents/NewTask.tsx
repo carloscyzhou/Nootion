@@ -118,7 +118,7 @@ function NewTaskForm({
           <TaskFields draft={text} set={setText} />
           {agents.length > 0 && (
             <Section title={t("agents.task.assignees")}>
-              <AgentChoices value={draft.assigneeAgentIds} onChange={(assigneeAgentIds) => set({ assigneeAgentIds })} />
+              <AgentChoices projectId={draft.projectId} value={draft.assigneeAgentIds} onChange={(assigneeAgentIds) => set({ assigneeAgentIds })} />
             </Section>
           )}
           <ErrorText error={create.error} />
@@ -148,8 +148,12 @@ function NewTaskForm({
 }
 
 /** Every agent of the space in sight, to pick the ones that may take the task. */
-export function AgentChoices({ value, onChange }: { value: string[]; onChange: (ids: string[]) => void }) {
-  const { agents } = useAgentSpace();
+export function AgentChoices({ projectId, value, onChange }: { projectId: string | null; value: string[]; onChange: (ids: string[]) => void }) {
+  const { agents: all } = useAgentSpace();
+  // Conversations work in their own project, while they are there.
+  const agents = all.filter(
+    (a) => value.includes(a.id) || a.scope !== "conversation" || (a.status !== "offline" && (!a.projectId || a.projectId === projectId)),
+  );
   return (
     <div className="flex flex-wrap gap-2" role="group" aria-label={t("agents.task.assignees")}>
       {agents.map((agent) => {

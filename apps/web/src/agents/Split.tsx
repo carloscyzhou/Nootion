@@ -5,7 +5,7 @@ import { t } from "@nootion/shared";
 /** The two halves of a wide dialog (`<Modal flush>`): what one chooses from on the left, what it is about on the right. */
 export function Side({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <aside className="flex shrink-0 flex-col gap-4 border-neutral-200 bg-neutral-50 p-4 max-md:border-b md:min-h-0 md:w-72 md:border-r dark:border-neutral-800 dark:bg-neutral-950/40">
+    <aside className="flex shrink-0 flex-col gap-4 border-neutral-200 bg-neutral-50 p-4 max-md:border-b md:min-h-0 md:w-72 *:min-w-0 md:border-r dark:border-neutral-800 dark:bg-neutral-950/40">
       <h2 className="px-1 text-base font-semibold max-md:pr-10">{title}</h2>
       {children}
     </aside>

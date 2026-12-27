@@ -149,12 +149,12 @@ describe("Nootion Multi-Agent Collaboration Layer", () => {
     });
     expect(setRes.statusCode).toBe(403);
 
-    // Worker token cannot self-escalate to lead via agent_register, nor call task_create directly.
-    const escalate = await mcpCall(workerMcp, "agent_register", { name: "codex-1", role: "lead" });
+    // Worker token cannot make itself the lead, nor call task_create directly.
+    const escalate = await mcpCall(workerMcp, "agent_update", { role: "lead" });
     expect(escalate.error).toBe(true);
-    expect(escalate.text).toMatch(/cannot self-escalate/i);
+    expect(escalate.text).toMatch(/can't lead/i);
 
-    await mcpCall(workerMcp, "agent_register", { name: "codex-1", kind: "codex" });
+    await mcpCall(workerMcp, "agent_heartbeat", {});
     const illegalCreate = await mcpCall(workerMcp, "task_create", {
       title: "Unauthorized task",
       acceptance_criteria: "- [ ] nope",
@@ -192,9 +192,9 @@ describe("Nootion Multi-Agent Collaboration Layer", () => {
     const leadMcp = await connectMcp(lead.token);
     const w1Mcp = await connectMcp(w1.token);
     const w2Mcp = await connectMcp(w2.token);
-    await mcpCall(leadMcp, "agent_register", {});
-    await mcpCall(w1Mcp, "agent_register", {});
-    await mcpCall(w2Mcp, "agent_register", {});
+    await mcpCall(leadMcp, "agent_heartbeat", {});
+    await mcpCall(w1Mcp, "agent_heartbeat", {});
+    await mcpCall(w2Mcp, "agent_heartbeat", {});
 
     // Idempotent task_create: repeating with same idempotency_key returns the exact same task ID.
     const t1a = (
@@ -305,9 +305,9 @@ describe("Nootion Multi-Agent Collaboration Layer", () => {
     const leadMcp = await connectMcp(lead.token);
     const authorMcp = await connectMcp(author.token);
     const reviewerMcp = await connectMcp(reviewer.token);
-    await mcpCall(leadMcp, "agent_register", {});
-    await mcpCall(authorMcp, "agent_register", {});
-    await mcpCall(reviewerMcp, "agent_register", {});
+    await mcpCall(leadMcp, "agent_heartbeat", {});
+    await mcpCall(authorMcp, "agent_heartbeat", {});
+    await mcpCall(reviewerMcp, "agent_heartbeat", {});
 
     // 1. Page comment @codex-1 bridge + SSE cursor catch-up (§3.5, §7.1, DoD #7)
     const commentRes = await carlos.post(`/api/pages/${specPage}/comments`, {
@@ -487,7 +487,7 @@ describe("Nootion Multi-Agent Collaboration Layer", () => {
     });
 
     const leadMcp = await connectMcp(leadCreds.token);
-    await mcpCall(leadMcp, "agent_register", {});
+    await mcpCall(leadMcp, "agent_heartbeat", {});
 
     // Start the 3 Runners (Codex Worker, Antigravity Worker, Claude Reviewer) connected via SSE + HTTP!
     let codexAttempt = 0;

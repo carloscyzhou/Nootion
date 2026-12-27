@@ -198,9 +198,9 @@ const ALLOWED: [methods: string, path: RegExp][] = [
   ["PUT", /^\/api\/github\/(source|page)$/],
   ["GET POST PUT PATCH DELETE", /^\/api\/databases\/[^/]+(\/.*)?$/],
   // Multi-agent collaboration endpoints (token management & space safety settings mutations stay human-only).
-  ["GET POST", /^\/api\/agents\/(register|heartbeat|whoami|stream|ws)$/],
+  ["GET POST", /^\/api\/agents\/(register|heartbeat|whoami|stream|ws|join|leave|wait)$/],
   ["GET", /^\/api\/spaces\/[^/]+\/agents(\/(settings|events|projects|tasks(\/[^/]+(\/context)?)?|messages(\/(inbox|thread))?))?$/],
-  ["POST", /^\/api\/spaces\/[^/]+\/agents\/(tasks(\/propose|\/[^/]+\/(claim|progress|submit|review|block|unblock|handoff|accept-handoff))?|messages)$/],
+  ["POST", /^\/api\/spaces\/[^/]+\/agents\/([^/]+\/profile|projects|tasks(\/propose|\/[^/]+\/(claim|progress|submit|review|block|unblock|handoff|accept-handoff))?|messages)$/],
   ["PATCH", /^\/api\/spaces\/[^/]+\/agents\/tasks\/[^/]+$/],
 ];
 // Reading with a request body: allowed to read-only tokens.

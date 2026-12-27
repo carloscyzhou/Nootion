@@ -20,7 +20,7 @@ const SHORT: Record<AgentKind, string> = {
   codex: "codex",
   antigravity: "agy",
   "claude-desktop": "claude-desktop",
-  cursor: "cursor",
+  "grok-build": "grok",
   other: "agent",
 };
 
@@ -118,7 +118,13 @@ export function createAgentPairing(app: FastifyInstance) {
     const kinds = new Map(input.agents.map((a) => [a.kind, a]));
     const machine = machineName(input.machine);
     const former = formerMachineName(input.machine);
-    const nameOf = new Map(db.select({ id: workspaces.id, name: workspaces.name }).from(workspaces).all().map((w) => [w.id, w.name]));
+    const nameOf = new Map(
+      db
+        .select({ id: workspaces.id, name: workspaces.name })
+        .from(workspaces)
+        .all()
+        .map((w) => [w.id, w.name]),
+    );
     const connected = [...kinds.values()].map((a) => {
       const { token, memberships } = app.agentCollab.connectAgent(spaceIds, p.userId, {
         kind: a.kind,

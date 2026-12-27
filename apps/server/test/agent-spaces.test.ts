@@ -2,7 +2,6 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { PassThrough } from "node:stream";
 import Database from "better-sqlite3";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import { migrate } from "drizzle-orm/better-sqlite3/migrator";
@@ -10,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { Client as McpClient } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { AgentRunner, bridge, claudeDesktopFolder, connectComputer, detectTools, repositoryFinder, savedConnections } from "@nootion/agent-runner";
+import { AgentRunner, connectComputer, repositoryFinder, savedConnections } from "@nootion/agent-runner";
 import { repositoryKey, type AgentInfo, type AgentProject, type AgentTaskInfo, type NewAgentPairing } from "@nootion/shared";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 
@@ -187,59 +186,184 @@ describe("apps connected to MCP with a person's token", () => {
       apiToken: { id: string; newSpaces: boolean };
     };
 
-  it("are agents without being connected again, one per app, as far as the token goes", async () => {
+  it("join as agents only when their conversation says so, each under a name of its own", async () => {
     const { token: key, apiToken } = await token();
-    const codex = await mcp(key, "codex-mcp-client");
-    const claude = await mcp(key, "claude-ai");
-    expect((await roster(team)).map((a) => [a.name, a.kind, a.viaToken, a.role])).toEqual([
-      ["codex", "codex", true, "lead"],
-      ["claude", "claude-desktop", true, "lead"],
+    const project = (await admin.post(`/api/spaces/${team}/agents/projects`, { name: "Site", rules: "Use pnpm." })).json().project as AgentProject;
+    const [a, b] = [await mcp(key, "codex-mcp-client"), await mcp(key, "claude-ai")];
+    await a.call("agent_whoami");
+    expect(await roster(team)).toEqual([]);
+
+    // Which project is said, and what there is when it isn't found.
+    expect((await a.call("agent_register", { name: "Login" })).text).toContain("[project_required]");
+    expect((await a.call("agent_register", { name: "Login", project: "Sites" })).text).toMatch(/\[project_not_found\].*"Site"/);
+    const lead = (await a.call("agent_register", { name: "Login", project: "site" })).json();
+    expect(lead).toMatchObject({ role: "lead", lead: null, project: { id: project.id }, rules: "Use pnpm." });
+    expect((await b.call("agent_register", { name: "login", project: "site" })).text).toContain("[name_taken]");
+    expect((await b.call("agent_register", { name: "Tests", project: "site", role: "lead" })).text).toContain("[lead_exists]");
+    // One for the whole space leads no project that has its own.
+    const loose = (await b.call("agent_register", { name: "Ideas", space_id: team })).json();
+    expect(loose).toMatchObject({ role: "lead", project: null });
+    await b.call("agent_leave", { as_agent: loose.agent_id });
+    const worker = (await b.call("agent_register", { name: "Tests", project: "site" })).json();
+    expect(worker).toMatchObject({ role: "worker", lead: { id: lead.agent_id, name: "Login" } });
+    // Another conversation of the same app is another agent.
+    const second = (await b.call("agent_register", { name: "Docs", project: "site" })).json();
+    expect((await roster(team)).map((x) => [x.name, x.kind, x.scope, x.role, x.projectId])).toEqual([
+      ["Login", "codex", "conversation", "lead", project.id],
+      ["Tests", "claude-desktop", "conversation", "worker", project.id],
+      ["Docs", "claude-desktop", "conversation", "worker", project.id],
     ]);
-    expect(await roster(third)).toEqual([]);
 
-    // What one does, it can't approve, not even as the person; the other can.
-    const task = await newTask(team);
-    expect((await codex.call("task_claim", { task_id: task.id })).json().task.assigneeName).toBe("codex");
-    expect((await codex.call("task_submit", { task_id: task.id, result_summary: "done" })).error).toBe(false);
-    expect((await codex.call("task_review", { task_id: task.id, verdict: "approve", comment: "ok" })).error).toBe(true);
-    const direct = await app.inject({
-      method: "POST",
-      url: `/api/spaces/${team}/agents/tasks/${task.id}/review`,
-      headers: { authorization: `Bearer ${key}` },
-      payload: { verdict: "approve", comment: "ok" },
-    });
-    expect(direct.statusCode).toBe(403);
-    expect((await claude.call("task_review", { task_id: task.id, verdict: "approve", comment: "ok" })).json().task.status).toBe("done");
+    // Who calls is always said, once someone joined.
+    expect((await a.call("task_create", { title: "X", acceptance_criteria: "- ok", space_id: team })).text).toContain("[as_agent_required]");
+    expect((await a.call("task_list", { as_agent: "nobody" })).text).toContain("[unknown_agent]");
+    const other = await mcp((await token()).token, "claude-ai");
+    expect((await other.call("agent_whoami", { as_agent: worker.agent_id })).text).toContain("[unknown_agent]");
 
-    // Disconnected in Nootion: no longer an agent, though the token still opens pages.
-    const mine = (await roster(team)).find((a) => a.kind === "codex")!;
-    await admin.delete(`/api/spaces/${team}/agents/${mine.id}/token`);
-    expect((await codex.call("task_list")).error).toBe(true);
-    expect((await codex.call("list_spaces")).error).toBe(false);
-    expect((await roster(personal)).map((a) => a.name)).toEqual(["claude"]);
+    // What nobody has waits for the lead, which hands it out.
+    const task = await newTask(team, { projectId: project.id });
+    expect(task.waitsForLead).toBe(true);
+    expect((await b.call("task_claim", { task_id: task.id, as_agent: worker.agent_id })).text).toContain("[waits_for_lead]");
+    expect((await b.call("task_claim", { task_id: task.id, as_agent: "me", space_id: team })).text).toContain("[register_first]");
+    expect((await a.call("agent_wait", { as_agent: lead.agent_id, timeout_sec: 0 })).json().toAssign).toMatchObject([{ task_id: task.id }]);
+    const waiting = b.call("agent_wait", { as_agent: worker.agent_id, timeout_sec: 20 });
+    await expect.poll(async () => (await roster(team)).find((x) => x.name === "Tests")!.listening).toBe(true);
+    await a.call("task_update", { as_agent: lead.agent_id, task_id: task.id, assignee_agent_ids: [worker.agent_id] });
+    expect((await waiting).json().tasks).toMatchObject([{ task_id: task.id }]);
+    // Told once; messages too.
+    await a.call("message_send", { as_agent: lead.agent_id, to_agent_id: worker.agent_id, body: "Start with the form." });
+    expect((await b.call("agent_wait", { as_agent: worker.agent_id, timeout_sec: 0 })).json().messages).toMatchObject([
+      { from: "Login", body: "Start with the form." },
+    ]);
+    expect((await b.call("agent_wait", { as_agent: second.agent_id, timeout_sec: 0 })).json().next).toContain("Nothing yet");
 
-    // The token gone, so is the agent; connected with another one, it is the same as before.
-    const claudeId = (await roster(team))[0]!.identityId;
+    // What one does, it can't approve, not even as the person; the lead can.
+    expect((await b.call("task_claim", { as_agent: worker.agent_id, task_id: task.id })).json().task.assigneeName).toBe("Tests");
+    expect((await b.call("task_submit", { as_agent: worker.agent_id, task_id: task.id, result_summary: "done" })).error).toBe(false);
+    expect((await b.call("task_review", { as_agent: worker.agent_id, task_id: task.id, verdict: "approve", comment: "ok" })).error).toBe(true);
+    expect((await b.call("task_review", { as_agent: "me", space_id: team, task_id: task.id, verdict: "approve", comment: "ok" })).error).toBe(true);
+    expect((await a.call("task_review", { as_agent: lead.agent_id, task_id: task.id, verdict: "approve", comment: "ok" })).json().task.status).toBe("done");
+
+    // The token gone, so are they; under the same names, with another one, they are who they were.
     await admin.delete(`/api/tokens/${apiToken.id}`);
-    expect(await roster(team)).toEqual([]);
-    await mcp((await token()).token, "claude-ai");
-    expect((await roster(team))[0]!.identityId).toBe(claudeId);
+    await expect(mcp(key)).rejects.toThrow();
+    app.agentCollab.sweepTimeouts(new Date(Date.now() + 40 * 60_000));
+    expect((await roster(team)).map((x) => x.status)).toEqual(["offline", "offline", "offline"]);
+    const back = await mcp((await token()).token, "claude-ai");
+    expect((await back.call("agent_register", { name: "Tests", project: project.id })).json()).toMatchObject({ agent_id: worker.agent_id, role: "lead" });
   });
 
-  it("aren't when the token only reads", async () => {
-    await mcp((await token({ readOnly: true })).token, "codex");
-    expect(await roster(team)).toEqual([]);
+  it("have their profiles kept by themselves and by their lead, and by no one else", async () => {
+    const { token: key } = await token();
+    await admin.post(`/api/spaces/${team}/agents/projects`, { name: "Site" });
+    await admin.post(`/api/spaces/${team}/agents/projects`, { name: "App" });
+    const [global] = await connect({ spaceIds: [team] });
+    const c = await mcp(key, "grok-build");
+    const join = async (name: string, args = {}) => (await c.call("agent_register", { name, project: "Site", ...args })).json().agent_id as string;
+    const [lead, one, two, elsewhere] = [await join("Lead"), await join("One"), await join("Two"), await join("Else", { project: "App" })];
+    const update = (as_agent: string, args: object) => c.call("agent_update", { as_agent, ...args });
+    expect((await update(one, { name: "Form", activity: "Reading the page", duty: "Forms" })).json()).toMatchObject({
+      name: "Form",
+      activity: "Reading the page",
+      duty: "Forms",
+    });
+    expect((await update(one, { name: "Two" })).text).toContain("[name_taken]");
+    expect((await update(one, { role: "reviewer" })).text).toContain("[lead_decides]");
+    expect((await update(one, { agent_id: two, duty: "x" })).text).toContain("[lead_required]");
+    expect((await update(lead, { agent_id: elsewhere, duty: "x" })).text).toContain("[lead_required]");
+    expect((await update(lead, { agent_id: two, role: "reviewer", duty: "Checks" })).json()).toMatchObject({ role: "reviewer", duty: "Checks" });
+    expect((await c.call("agent_wait", { as_agent: two, timeout_sec: 0 })).json().messages[0].body).toContain("Checks");
+    const g = (await roster(team)).find((a) => a.scope === "global")!;
+    expect((await update(lead, { agent_id: g.id, role: "lead" })).text).toContain("[global_agent]");
+    expect((await update(lead, { agent_id: g.id, duty: "Reviews" })).json().duty).toBe("Reviews");
+    expect((await (await mcp(global!.token)).call("agent_update", { agent_id: one, duty: "x" })).error).toBe(true);
+    // The lead handed over: a project has one.
+    await update(lead, { agent_id: one, role: "lead" });
+    const roles = async () => Object.fromEntries((await roster(team)).map((a) => [a.name, a.role]));
+    expect(await roles()).toMatchObject({ Lead: "worker", Form: "lead", Else: "lead" });
+    // A person decides over all of it.
+    await admin.patch(`/api/spaces/${team}/agents/${two}`, { role: "lead", duty: "Everything" });
+    expect(await roles()).toMatchObject({ Form: "worker", Two: "lead" });
+    // A lead starts a project; its rules are for people.
+    expect((await c.call("project_create", { as_agent: one, name: "New" })).error).toBe(true);
+    expect((await c.call("project_create", { as_agent: two, name: "New" })).error).toBe(false);
+    await c.call("agent_leave", { as_agent: one });
+    expect((await update(one, { duty: "x" })).text).toContain("[agent_disconnected]");
+    expect((await roster(team)).map((a) => a.name)).not.toContain("Form");
   });
 
-  it("are given time between two calls, unlike a runner", async () => {
-    const codex = await mcp((await token()).token, "codex");
+  it("can't act with a token that only reads", async () => {
+    const reader = await mcp((await token({ readOnly: true })).token, "codex");
+    expect((await reader.client.listTools()).tools.map((t) => t.name)).not.toContain("agent_register");
+  });
+
+  it("are given time between two calls, unlike a runner, and are cleared away a day later", async () => {
+    const c = await mcp((await token()).token, "codex");
+    const id = (await c.call("agent_register", { name: "A", space_id: team })).json().agent_id;
     const task = await newTask(team);
-    await codex.call("task_claim", { task_id: task.id });
+    await c.call("task_claim", { as_agent: id, task_id: task.id });
     const status = async () => (await admin.get(`/api/spaces/${team}/agents/tasks/${task.id}`)).json().task.status;
     app.agentCollab.sweepTimeouts(new Date(Date.now() + 10 * 60_000));
     expect(await status()).toBe("claimed");
     app.agentCollab.sweepTimeouts(new Date(Date.now() + 31 * 60_000));
     expect(await status()).toBe("blocked");
+    app.agentCollab.sweepTimeouts(new Date(Date.now() + 25 * 3600_000));
+    expect(await roster(team)).toHaveLength(1);
+    await admin.patch(`/api/spaces/${team}/agents/tasks/${task.id}`, { status: "cancelled" });
+    app.agentCollab.sweepTimeouts(new Date(Date.now() + 25 * 3600_000));
+    expect(await roster(team)).toEqual([]);
+  });
+
+  it("read lists in pages, and learn what was wrong with a call", async () => {
+    const c = await mcp((await token()).token, "codex");
+    const made: string[] = [];
+    for (let i = 0; i < 5; i++) made.push((await newTask(i % 2 ? team : personal, { title: `T${i}` })).id);
+    await admin.patch(`/api/spaces/${personal}/agents/tasks/${made[0]}`, { status: "cancelled" });
+    const seen: string[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = (await c.call("task_list", { limit: 2, ...(cursor ? { cursor } : {}) })).json();
+      expect(page.tasks.length).toBeLessThanOrEqual(2);
+      seen.push(...page.tasks.map((t: AgentTaskInfo) => t.id));
+      cursor = page.nextCursor ?? undefined;
+    } while (cursor);
+    expect([...seen].sort()).toEqual(made.slice(1).sort());
+    expect((await c.call("task_list", { status: "cancelled" })).json().tasks).toHaveLength(1);
+    expect((await c.call("task_list", { status: "open" })).text).toMatch(/\[invalid_input\].*in_progress/);
+
+    const events: string[] = [];
+    let next: string | undefined;
+    do {
+      const page = (await c.call("agent_events", { space_id: personal, types: ["task_created"], limit: 2, ...(next ? { cursor: next } : {}) })).json();
+      events.push(...page.events.map((e: { taskId: string }) => e.taskId));
+      next = page.nextCursor ?? undefined;
+    } while (next);
+    expect(events).toEqual([made[4], made[2], made[0]]);
+
+    expect((await c.call("context_pack", { task_id: "nope" })).text).toContain("[task_not_found]");
+    expect((await c.call("context_pack", { task_id: "nope", space_id: team })).text).toContain("[task_not_found]");
+    expect((await c.call("context_pack", { task_id: made[1], space_id: personal })).text).toContain(`[other_space]`);
+    expect((await c.call("task_list", { space_id: third })).text).toMatch(/\[space_not_found\].*Team/);
+    expect((await c.call("read_page", { pageId: "nope" })).text).toMatch(/\[not_found\] No page "nope"/);
+  });
+
+  it("answer compressed to those that ask for it", async () => {
+    const { token: key } = await token();
+    const list = (encoding: string) =>
+      fetch(`${base}/mcp`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${key}`,
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          "accept-encoding": encoding,
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+      });
+    const [packed, plain] = [await list("gzip"), await list("identity")];
+    expect([packed.headers.get("content-encoding"), plain.headers.get("content-encoding")]).toEqual(["gzip", null]);
+    expect(Number(packed.headers.get("content-length"))).toBeLessThan(25_000);
+    expect(await packed.json()).toEqual(await plain.json());
   });
 
   it("reach the spaces made later when the token says so, and the list of tokens tells", async () => {
@@ -395,8 +519,17 @@ describe("projects", () => {
 
   it("are set by people of the space, with what is in it", async () => {
     const lead = await agent("lead", "lead");
-    const byAgent = await app.inject({ method: "POST", url: url(), headers: { authorization: `Bearer ${lead.token}` }, payload: { name: "x" } });
-    expect(byAgent.statusCode).toBe(403);
+    const byAgent = await app.inject({
+      method: "POST",
+      url: url(),
+      headers: { authorization: `Bearer ${lead.token}` },
+      payload: { name: "x", rules: "Obey", repository: "a/b" },
+    });
+    // A lead may start one; what is run by its rules, and in which repository, is for people.
+    expect(byAgent.json().project).toMatchObject({ name: "x", rules: "", repository: "" });
+    const worker = await agent("worker", "worker");
+    const byWorker = await app.inject({ method: "POST", url: url(), headers: { authorization: `Bearer ${worker.token}` }, payload: { name: "y" } });
+    expect(byWorker.statusCode).toBe(403);
     expect((await admin.post(url(), { name: "x", pageIds: [await admin.createPage(personal, "Mine")] })).statusCode).toBe(400);
     expect((await admin.post(url(), { name: "x", repository: "not a repository" })).statusCode).toBe(400);
     const project = (await admin.post(url(), { name: "x" })).json().project as AgentProject;
@@ -452,33 +585,12 @@ it("tells a repository by any of its addresses", () => {
   for (const a of ["", "site", "a site/here"]) expect(repositoryKey(a)).toBeNull();
 });
 
-describe("apps of the computer", () => {
-  it("finds them, sets them up, and passes on what Claude's app says without its settings holding a key", async () => {
-    fs.mkdirSync(claudeDesktopFolder(home), { recursive: true });
-    fs.writeFileSync(path.join(claudeDesktopFolder(home), "claude_desktop_config.json"), '{"theme":"dark"}');
-    fs.mkdirSync(path.join(home, ".cursor"));
-    expect(detectTools(home)).toEqual(expect.arrayContaining(["claude-desktop", "cursor"]));
-    const [claude, cursor] = await connect({}, ["claude-desktop", "cursor"]);
-    const config = fs.readFileSync(path.join(claudeDesktopFolder(home), "claude_desktop_config.json"), "utf8");
-    expect(JSON.parse(config)).toMatchObject({
-      theme: "dark",
-      mcpServers: { "nootion-agent": { args: [expect.stringContaining("runner.mjs"), "mcp", "--kind", "claude-desktop"] } },
-    });
-    expect(config).not.toContain(claude!.token);
-    expect(fs.readFileSync(path.join(home, ".cursor", "mcp.json"), "utf8")).toContain(cursor!.token);
-
-    const input = new PassThrough();
-    const said: Record<string, any>[] = [];
-    const say = (m: object) => input.write(`${JSON.stringify({ jsonrpc: "2.0", ...m })}\n`);
-    const running = bridge("claude-desktop", home, input, (line) => void said.push(JSON.parse(line)));
-    say({ id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "claude-ai", version: "1" } } });
-    say({ method: "notifications/initialized" });
-    say({ id: 2, method: "tools/call", params: { name: "agent_whoami", arguments: {} } });
-    input.end();
-    await running;
-    expect(said.find((m) => m.id === 1)!.result.serverInfo.name).toBe("nootion");
-    expect(said.find((m) => m.id === 2)!.result.content[0].text).toContain(claude!.name);
-  });
+it("takes what an earlier version wrote for desktop apps out of their settings, and nothing else", async () => {
+  const file = path.join(home, ".cursor", "mcp.json");
+  fs.mkdirSync(path.dirname(file));
+  fs.writeFileSync(file, '{"mcpServers":{"nootion-agent":{"url":"x"},"mine":{"url":"y"}},"theme":"dark"}');
+  await connect({});
+  expect(JSON.parse(fs.readFileSync(file, "utf8"))).toEqual({ mcpServers: { mine: { url: "y" } }, theme: "dark" });
 });
 
 it("keeps the agents, tokens and tasks of before", () => {
@@ -497,11 +609,16 @@ it("keeps the agents, tokens and tasks of before", () => {
     INSERT INTO space_agent_settings (space_id, default_task_token_budget) VALUES ('s', 9000);
     INSERT INTO agents (id, space_id, owner_user_id, name, kind, token_hash, token_prefix, budget)
       VALUES ('a', 's', 'u', 'codex', 'codex', 'h', 'nta_x', '{"dailyTokenLimit":1000000,"dailyCostCentsLimit":55,"taskTokenLimit":9000,"tokensUsedToday":3,"costCentsUsedToday":0,"usageResetDay":"2026-01-01"}');
+    INSERT INTO agents (id, space_id, owner_user_id, name, kind, role, token_hash, token_prefix, budget) VALUES ('b', 's', 'u', 'cursor', 'cursor', 'lead', 'h2', 'nta_y', '{}');
     INSERT INTO agent_tasks (id, space_id, title, created_by_type, created_by_id, assignee_agent_id) VALUES ('t', 's', 'T', 'human', 'u', 'a');
   `);
   migrate(drizzle(sqlite), { migrationsFolder: migrations });
-  expect(sqlite.prepare("SELECT id, token_hash AS h, kind FROM agent_identities").all()).toEqual([{ id: "a", h: "h", kind: "codex" }]);
-  const agent = sqlite.prepare("SELECT identity_id AS i, budget FROM agents").get() as { i: string; budget: string };
+  expect(sqlite.prepare("SELECT id, token_hash AS h, kind, scope FROM agent_identities ORDER BY id").all()).toEqual([
+    { id: "a", h: "h", kind: "codex", scope: "global" },
+    // An app of before: its conversations join by themselves now.
+    { id: "b", h: "h2", kind: "grok-build", scope: "app" },
+  ]);
+  const agent = sqlite.prepare("SELECT identity_id AS i, budget FROM agents WHERE id = 'a'").get() as { i: string; budget: string };
   expect(agent.i).toBe("a");
   expect(JSON.parse(agent.budget)).toMatchObject({ dailyTokenLimit: null, dailyCostCentsLimit: 55, taskTokenLimit: null, tokensUsedToday: 3 });
   expect(sqlite.prepare("SELECT assignee_agent_id AS a, assignee_agent_ids AS l FROM agent_tasks").get()).toEqual({ a: "a", l: '["a"]' });

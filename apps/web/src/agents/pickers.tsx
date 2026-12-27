@@ -1,5 +1,5 @@
 import { Folder } from "lucide-react";
-import { AGENT_TASK_PRIORITIES, t, type AgentInfo, type AgentTaskPriority } from "@nootion/shared";
+import { AGENT_TASK_PRIORITIES, t, type AgentInfo, type AgentProject, type AgentTaskPriority } from "@nootion/shared";
 import { useAgentSpace } from "./data";
 import { AgentMark, agentState, Picker, PriorityMark, type PickerOption } from "./parts";
 
@@ -10,11 +10,11 @@ interface Common {
   className?: string;
 }
 
-const agentOption = (a: AgentInfo): PickerOption => ({
+const agentOption = (a: AgentInfo, projects: AgentProject[]): PickerOption => ({
   value: a.id,
   label: a.name,
   icon: <AgentMark kind={a.kind} size={20} agent={a.revokedAt ? undefined : a} />,
-  hint: a.revokedAt ? undefined : `${t(`agents.role.${a.role}`)} · ${agentState(a)}`,
+  hint: a.revokedAt ? undefined : [projects.find((p) => p.id === a.projectId)?.name, t(`agents.role.${a.role}`), agentState(a)].filter(Boolean).join(" · "),
 });
 
 export function AgentPicker({
@@ -24,16 +24,16 @@ export function AgentPicker({
   none,
   ...rest
 }: Common & { value: string | null; onChange: (id: string | null) => void; label: string; none: string }) {
-  const { agents, allAgents } = useAgentSpace();
+  const { agents, allAgents, projects } = useAgentSpace();
   // One disconnected since stays named where it was chosen.
   const gone = allAgents.filter((a) => a.revokedAt && a.id === value);
-  const options: PickerOption[] = [{ value: "", label: none }, ...[...agents, ...gone].map(agentOption)];
+  const options: PickerOption[] = [{ value: "", label: none }, ...[...agents, ...gone].map((a) => agentOption(a, projects))];
   return <Picker {...rest} label={label} options={options} value={value ?? ""} onChange={([id]) => onChange(id || null)} />;
 }
 
 /** The agents a task is given to: any of them may take it. */
 export function AgentsPicker({ value, onChange, ...rest }: Common & { value: string[]; onChange: (ids: string[]) => void }) {
-  const { agents, allAgents } = useAgentSpace();
+  const { agents, allAgents, projects } = useAgentSpace();
   const gone = allAgents.filter((a) => a.revokedAt && value.includes(a.id));
   return (
     <Picker
@@ -41,7 +41,7 @@ export function AgentsPicker({ value, onChange, ...rest }: Common & { value: str
       multiple
       label={t("agents.task.assignees")}
       placeholder={t("agents.task.unassigned")}
-      options={[...agents, ...gone].map(agentOption)}
+      options={[...agents, ...gone].map((a) => agentOption(a, projects))}
       value={value}
       onChange={onChange}
     />

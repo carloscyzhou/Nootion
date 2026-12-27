@@ -1,10 +1,14 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
+import type { ServerResponse } from "node:http";
+import { gzip } from "node:zlib";
 import type { FastifyInstance, FastifyPluginAsync, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { CallToolResult, ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import {
+  AGENT_EVENT_TYPES,
   AGENT_KINDS,
   AGENT_MAX_BODY_CHARS,
   AGENT_MESSAGE_KINDS,
@@ -12,12 +16,17 @@ import {
   AGENT_SECURITY_BOUNDARY,
   AGENT_TASK_PRIORITIES,
   AGENT_TASK_STATUSES,
+  AGENT_WAIT_MAX_SEC,
   OPTION_COLORS,
   SEARCH_KINDS,
   uniqueIdText,
   VIEW_TYPES,
   type AgendaItem,
+  type AgentInfo,
+  type AgentJoinResponse,
   type AgentMessageInfo,
+  type AgentTaskInfo,
+  type AgentWork,
   type CellValue,
   type DatabaseProperty,
   type RelatedRow,
@@ -25,11 +34,11 @@ import {
   type TasksResponse,
   type WorkspaceSummary,
 } from "@nootion/shared";
-import { MCP_CLIENT_HEADER } from "./agents.js";
+import { AS_AGENT_HEADER, MCP_CLIENT_HEADER, WAIT_HEADER, waits } from "./agents.js";
 import { findTokenUser, type TokenScope } from "./api-tokens.js";
 import { githubBlock } from "./github-address.js";
 
-const VERSION = "1.6.0";
+const VERSION = "1.7.0";
 
 const INSTRUCTIONS = `Nootion is a self-hosted notes and databases app, like Notion. Content is organised in spaces; a space holds a tree of pages.
 A page can be a plain page, a folder (create_folder: it only holds pages, without a text of its own), a database (a table whose rows are pages with cell values) or a database row.
@@ -38,17 +47,48 @@ Columns and select options are named by their names. Changes show at once to peo
 To-dos written in pages: list_tasks, add_task, update_task. What is planned on some days (dated rows, to-dos, reminders): list_agenda.
 Prefer append_to_page to add to a page; replace_page_content rewrites all of it.
 Pages can show GitHub repositories and files, read with the person's own GitHub access token (private ones too): list_github_repositories, read_github_repository, read_github_file, add_github_to_page. In a page's Markdown such a block is a line "[GitHub: owner/repo](https://github.com/owner/repo)": keep that line as it is when rewriting the page.
-Multi-agent collaboration layer: register online with agent_register, send periodic agent_heartbeat, inspect identity/budget with agent_whoami, list teammates with agent_list, manage tasks (task_create for lead, task_propose for workers, who may also split their own task with task_create and parent_task_id, project_list for the projects tasks are sorted in, task_list, task_claim, context_pack before coding, task_update_progress, task_submit, task_review by an independent reviewer, task_block/task_unblock, task_handoff), coordinate via message_send, message_inbox and message_thread, and read what happened with agent_events.
+Working with other agents. When the person asks this conversation to connect to Nootion, join a project or listen for tasks, call agent_register with a name that says what this conversation does and the project they named (project_list; ask if they named none). You are then an agent of your own: pass the agent_id it answers as as_agent in every agent tool, always, and never use another conversation's.
+- The first one in a project leads: it talks with the person, cuts the work into tasks (task_create), gives each to an agent (agent_list: conversations of the project, and global agents, which work by themselves on what they are given and serve as your sub-agents), reviews what comes back, and sets anyone's name, role and duty with agent_update when the person asks. Those after it wait for the lead.
+- To listen: call agent_wait; when it answers with nothing to do, call it again, without a word to the person, until they tell you to stop. With a task: task_claim, context_pack, the work itself, task_update_progress as it goes, task_submit, then agent_wait again. Told to review: task_review. A question for the lead or the person: message_send with kind "question", or task_block when you can't go on.
+- Keep your profile true: agent_update with activity (what you are doing now, in a few words), and with name when the work of the conversation changes. agent_leave when the person says it is over.
+- Without as_agent you act for the person, or, with an agent's own token, as that global agent. Run headless by Nootion's runner, you already are a registered agent: don't register, work on your task.
 Two kinds of tasks, not to be confused: task_* tools work on the agents' task cards; list_tasks, add_task and update_task on the to-dos people write in pages. Several agents may be given one task: the one that claims it does it, the others help. You may work in several spaces: task_list and message_inbox cover them all, and every item says its spaceId. The agent tools name a space space_id, the page tools spaceId: the same id.
 ${AGENT_SECURITY_BOUNDARY}`;
 
-/** An error to show the agent: what the API answered. */
-class ApiError extends Error {}
+/** An error to show the agent: what the API answered, with its code. */
+class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly code?: string,
+  ) {
+    super(code ? `[${code}] ${message}` : message);
+  }
+}
+
+/** What is at an address of the API, to say what was not found. */
+const KINDS_OF_ADDRESS: Record<string, string> = { pages: "page", databases: "database", attachments: "file", comments: "comment", automations: "automation", workspaces: "space" };
+
+/** An answer of the API as an error: "not found" says of what, and why that may be. */
+function apiError(status: number, url: string, said: { error?: unknown; message?: unknown }): ApiError {
+  const code = typeof said.error === "string" ? said.error : `http_${status}`;
+  const [, kind, name] = url.split("?")[0]!.split("/");
+  const what = KINDS_OF_ADDRESS[kind ?? ""];
+  if (code === "not_found" && what && name) {
+    return new ApiError(
+      `No ${what} "${decodeURIComponent(name)}" for this connection: the id is wrong, it was deleted for good, or it is in a space this connection or its person doesn't reach (see list_spaces).`,
+      code,
+    );
+  }
+  return new ApiError(typeof said.message === "string" ? said.message : `HTTP ${status}`, code);
+}
+
+/** The conversation a tool is called for: its `as_agent`. */
+const acting = new AsyncLocalStorage<string>();
 
 type Call = <T>(method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE", url: string, body?: unknown) => Promise<T>;
 
 /** Calls the API as the token's user: the same checks, limits and logs as any request made with the token. */
-function apiCaller(app: FastifyInstance, req: FastifyRequest, client: string): Call {
+function apiCaller(app: FastifyInstance, req: FastifyRequest, client: string, waitId: string): Call {
   return async (method, url, body) => {
     const res = await app.inject({
       method,
@@ -56,13 +96,15 @@ function apiCaller(app: FastifyInstance, req: FastifyRequest, client: string): C
       headers: {
         authorization: req.headers.authorization!,
         [MCP_CLIENT_HEADER]: client,
+        [WAIT_HEADER]: waitId,
+        ...(acting.getStore() ? { [AS_AGENT_HEADER]: acting.getStore() } : {}),
         ...(req.headers["accept-language"] ? { "accept-language": req.headers["accept-language"] } : {}),
         ...(body === undefined ? {} : { "content-type": "application/json" }),
       },
       ...(body === undefined ? {} : { payload: JSON.stringify(body) }),
     });
     const json = res.body ? JSON.parse(res.body) : {};
-    if (res.statusCode >= 400) throw new ApiError(json.message ?? json.error ?? `HTTP ${res.statusCode}`);
+    if (res.statusCode >= 400) throw apiError(res.statusCode, url, json);
     return json;
   };
 }
@@ -75,15 +117,14 @@ interface Files {
 
 function filesCaller(app: FastifyInstance, req: FastifyRequest): Files {
   const authorization = req.headers.authorization!;
-  const failed = (res: { statusCode: number; body: string }) => {
-    let said = `HTTP ${res.statusCode}`;
+  const failed = (res: { statusCode: number; body: string }, url: string) => {
+    let said = {};
     try {
-      const answer = JSON.parse(res.body);
-      said = answer.message ?? answer.error ?? said;
+      said = JSON.parse(res.body);
     } catch {
       // Not an answer of the API.
     }
-    return new ApiError(said);
+    return apiError(res.statusCode, url, said);
   };
   return {
     async add(pageId, name, mimeType, data) {
@@ -95,12 +136,12 @@ function filesCaller(app: FastifyInstance, req: FastifyRequest): Files {
         headers: { authorization, "content-type": `multipart/form-data; boundary=${boundary}` },
         payload: Buffer.concat([Buffer.from(head), data, Buffer.from(`\r\n--${boundary}--\r\n`)]),
       });
-      if (res.statusCode >= 400) throw failed(res);
+      if (res.statusCode >= 400) throw failed(res, `/pages/${encodeURIComponent(pageId)}`);
       return res.json().attachment;
     },
     async read(id) {
       const res = await app.inject({ method: "GET", url: `/api/attachments/${encodeURIComponent(id)}`, headers: { authorization } });
-      if (res.statusCode >= 400) throw failed(res);
+      if (res.statusCode >= 400) throw failed(res, `/attachments/${encodeURIComponent(id)}`);
       return { data: res.rawPayload, mimeType: String(res.headers["content-type"] ?? "").split(";")[0]! };
     },
   };
@@ -638,9 +679,17 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
   const reachable = async (): Promise<{ id: string; name: string }[]> =>
     (await call<{ workspaces: WorkspaceSummary[] }>("GET", "/workspaces")).workspaces.map((w) => ({ id: w.id, name: w.name }));
 
+  /** The space of the conversation a tool is called for: it works in one. */
+  const joinedSpace = async (): Promise<string | null> => {
+    const as = acting.getStore();
+    return as && as !== "me" ? (await call<{ spaceId: string }>("GET", "/agents/whoami")).spaceId : null;
+  };
+
   /** The space of a call: the one named, the only one there is, or the one of the task it is about. */
   const resolveAgentSpace = async (given?: string, taskId?: string | null): Promise<string> => {
     if (given) return given;
+    const joined = await joinedSpace();
+    if (joined) return joined;
     if (scope.workspaceIds.length === 1) return scope.workspaceIds[0]!;
     const spaces = await reachable();
     if (spaces.length === 1) return spaces[0]!.id;
@@ -653,14 +702,15 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
           if (!(err instanceof ApiError)) throw err;
         }
       }
-      throw new ApiError(`No task "${taskId}" in the spaces you reach.`);
+      throw new ApiError(`There is no task "${taskId}" in the spaces this connection reaches: ${spaces.map((s) => s.name).join(", ")}. Take the id from task_list.`, "task_not_found");
     }
-    throw new ApiError(`Specify space_id, one of: ${spaces.map((s) => `${s.id} (${s.name})`).join(", ")}.`);
+    throw new ApiError(`Say which space with space_id, one of: ${spaces.map((s) => `${s.id} (${s.name})`).join(", ")}.`);
   };
 
   /** What a list has in the space named, or in every space when none is. */
   const inSpaces = async <T,>(given: string | undefined, read: (spaceId: string) => Promise<T>): Promise<T[]> => {
-    if (given || scope.workspaceIds.length === 1) return [await read(await resolveAgentSpace(given))];
+    const only = given ?? (await joinedSpace());
+    if (only || scope.workspaceIds.length === 1) return [await read(await resolveAgentSpace(only ?? undefined))];
     return Promise.all((await reachable()).map((s) => read(s.id)));
   };
 
@@ -668,13 +718,26 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     .string()
     .optional()
     .describe("The space id, the same one the page tools call spaceId. Optional with a task's id, or when you reach a single space; lists without it cover all your spaces.");
+  const asAgentParam = z
+    .string()
+    .max(64)
+    .optional()
+    .describe('Who you are: the agent_id agent_register gave this conversation. "me": the person you work for, not an agent.');
+  /** A tool of the agents: called for the conversation that says so. */
+  const agentTool = <A extends z.ZodRawShape>(name: string, config: ToolConfig<A>, run: (args: z.infer<z.ZodObject<A>>) => Promise<CallToolResult>) =>
+    tool(name, { ...config, inputSchema: { ...config.inputSchema, as_agent: asAgentParam } }, ((args: Record<string, unknown>) => {
+      const { as_agent, ...rest } = args;
+      return acting.run((as_agent as string | undefined) ?? "", () => run(rest as never));
+    }) as never);
+
   const idempotencyParam = z.string().max(128).optional().describe("Optional idempotency key so network retries never duplicate writes.");
 
-  tool(
+  agentTool(
     "agent_list",
     {
       title: "List agents in space",
-      description: "Lists all agents registered in the space, with their online/busy/offline status, role (lead/worker/reviewer), vendor kind, capabilities, and current task.",
+      description:
+        'Who there is to work with. scope "conversation": a conversation that joined a project (projectId); "global": an agent of someone\'s computer, there for every project, that does the tasks it is given by itself. For each: role, duty, status (offline ones do nothing), listening (waits for work now), activity and current task.',
       inputSchema: { space_id: spaceParam },
       annotations: read,
     },
@@ -684,11 +747,11 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     },
   );
 
-  tool(
+  agentTool(
     "agent_whoami",
     {
       title: "Agent identity and budget",
-      description: "Returns the caller's agent identity, role, allowed actions, remaining daily token/cost budget, and space safety settings.",
+      description: "Who you are here: agent (null when you act for the person), role, duty, what you may do, what is left of the daily budget, the space's settings and rules.",
       inputSchema: { space_id: spaceParam },
       annotations: read,
     },
@@ -698,34 +761,37 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     },
   );
 
-  tool(
+  agentTool(
     "task_list",
     {
       title: "List agent tasks",
       description:
-        "The agents' task cards, not the to-dos people write in pages (those: list_tasks). Lists the cards in the space, optionally filtered by status (comma-separated, e.g. 'todo,in_progress'), assignee agent id (or 'unassigned'), or capability tag.",
+        "The agents' task cards, not the to-dos people write in pages (those: list_tasks). Latest first, 50 at a time: pass nextCursor back as cursor for more. Cancelled ones are left out unless status asks for them. waitsForLead: only the lead may claim or give it.",
       inputSchema: {
-        status: z.string().optional().describe("Filter by task status (proposed, todo, claimed, in_progress, in_review, done, blocked, failed, cancelled)."),
+        status: z.string().optional().describe("One or more, separated by commas: proposed, todo, claimed, in_progress, in_review, done, blocked, failed, cancelled."),
         assignee: z.string().optional().describe("Filter by assignee agent id, or 'unassigned' for open tasks."),
         capability: z.string().optional().describe("Filter tasks matching a capability tag (e.g. 'frontend', 'tests')."),
         project_id: z.string().optional().describe("Only the tasks of this project (see project_list)."),
+        limit: z.number().int().min(1).max(200).optional().describe("How many at most (default 50)."),
+        cursor: z.string().max(100).optional().describe("nextCursor of the answer before."),
         space_id: spaceParam,
       },
       annotations: read,
     },
-    async ({ status, assignee, capability, project_id, space_id }) => {
-      const params = new URLSearchParams();
-      if (status) params.set("status", status);
+    async ({ status, assignee, capability, project_id, limit = 50, cursor, space_id }) => {
+      // One more than asked tells whether there are others.
+      const params = new URLSearchParams({ status: status || AGENT_TASK_STATUSES.filter((s) => s !== "cancelled").join(","), limit: String(limit + 1), before: cursor ?? "" });
       if (assignee) params.set("assignee", assignee);
       if (capability) params.set("capability", capability);
       if (project_id) params.set("project", project_id);
-      const qs = params.toString();
-      const lists = await inSpaces(space_id, (sid) => call<{ tasks: unknown[] }>("GET", `/spaces/${encodeURIComponent(sid)}/agents/tasks${qs ? `?${qs}` : ""}`));
-      return json({ tasks: lists.flatMap((l) => l.tasks) });
+      const lists = await inSpaces(space_id, (sid) => call<{ tasks: AgentTaskInfo[] }>("GET", `/spaces/${encodeURIComponent(sid)}/agents/tasks?${params}`));
+      const key = (x: AgentTaskInfo) => `${x.createdAt}|${x.id}`;
+      const all = lists.flatMap((l) => l.tasks).sort((a, b) => (key(a) < key(b) ? 1 : -1));
+      return json({ tasks: all.slice(0, limit), nextCursor: all.length > limit ? key(all[limit - 1]!) : null });
     },
   );
 
-  tool(
+  agentTool(
     "project_list",
     {
       title: "List projects",
@@ -740,7 +806,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     },
   );
 
-  tool(
+  agentTool(
     "message_thread",
     {
       title: "Read discussion thread",
@@ -764,32 +830,38 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     },
   );
 
-  tool(
+  agentTool(
     "agent_events",
     {
       title: "Read the audit log",
       description:
-        "What happened in the space, latest first: tasks created, claimed, submitted and reviewed, messages, timeouts, budget and safety alerts, changes of agents and settings. Append-only.",
+        "What happened in the space, latest first: tasks created, claimed, submitted and reviewed, messages, timeouts, budget and safety alerts, changes of agents and settings. Append-only. nextCursor, passed back as cursor, gives the ones before.",
       inputSchema: {
         task_id: z.string().optional().describe("Only the events of this task."),
         agent_id: z.string().optional().describe("Only the events of this agent."),
+        project_id: z.string().optional().describe("Only the events of this project."),
+        types: z.array(z.enum(AGENT_EVENT_TYPES)).max(AGENT_EVENT_TYPES.length).optional().describe("Only events of these types."),
+        cursor: z.string().max(60).optional().describe("nextCursor of the answer before."),
         limit: z.number().int().min(1).max(500).optional().describe("Maximum events to return (default 100)."),
         space_id: spaceParam,
       },
       annotations: read,
     },
-    async ({ task_id, agent_id, limit, space_id }) => {
+    async ({ task_id, agent_id, project_id, types, cursor, limit, space_id }) => {
       const sid = await resolveAgentSpace(space_id, task_id);
       const params = new URLSearchParams();
       if (task_id) params.set("taskId", task_id);
       if (agent_id) params.set("agentId", agent_id);
+      if (project_id) params.set("project", project_id);
+      if (types?.length) params.set("types", types.join(","));
+      if (cursor) params.set("cursor", cursor);
       if (limit !== undefined) params.set("limit", String(limit));
       const qs = params.toString();
       return json(await call("GET", `/spaces/${encodeURIComponent(sid)}/agents/events${qs ? `?${qs}` : ""}`));
     },
   );
 
-  tool(
+  agentTool(
     "context_pack",
     {
       title: "Pack task context",
@@ -1360,53 +1432,152 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
   tool(
     "agent_register",
     {
-      title: "Register agent online",
+      title: "Join as an agent",
       description:
-        "Marks this agent online in its authorized space, updating its name, vendor kind, capabilities, and memory scope. Returns agent_id, the space's rules (follow them in every task), plus unread message and available task counts.",
+        "Makes this conversation an agent of its own in one project: call it when the person asks you to connect to Nootion, join a project, or listen for tasks. Answers agent_id, to pass as as_agent in every agent tool from then on, your role, who leads, the team and the rules to follow. Under the name of a conversation that went away, you go on as it.",
       inputSchema: {
-        name: z.string().min(1).max(80).optional().describe("Agent display name (e.g. 'codex-1', 'claude-lead', 'agy-1')."),
-        kind: z.enum(AGENT_KINDS).optional().describe("CLI vendor kind: codex, claude-code, antigravity, or other."),
-        role: z.enum(AGENT_ROLES).optional().describe("Role within the token's authorized bound (lead, worker, reviewer)."),
-        capabilities: z.array(z.string().min(1).max(64)).max(30).optional().describe("Capability tags (e.g. ['frontend', 'tests'])."),
-        memory_scope: z.string().min(1).max(80).nullable().optional().describe("Role-conditioned memory scope label."),
-        idempotency_key: idempotencyParam,
+        name: z.string().min(1).max(80).describe("A name of your own, that says what this conversation does, in the person's language: \"Login page\", \"Tests\". Not the name of your app."),
+        project: z.string().max(120).optional().describe("The project's name or id, as the person said it (see project_list). Without one you join the space as a whole."),
+        space_id: spaceParam,
+        role: z
+          .enum(AGENT_ROLES)
+          .optional()
+          .describe(
+            "lead: the person directs the work through you. worker: you do what the lead gives you; say it when the person asks you to wait or listen for tasks. reviewer: you check others' work. Left out: lead when the project has none now, else worker.",
+          ),
+        duty: z.string().max(500).optional().describe("What you are there for, if the person said it."),
+        kind: z.enum(AGENT_KINDS).optional().describe("Your app, when it isn't the one it says it is: codex, claude-code, antigravity, claude-desktop, grok-build (formerly Cursor), other."),
+        capabilities: z.array(z.string().min(1).max(64)).max(30).optional().describe("What you are good at, as tags (e.g. ['frontend', 'tests'])."),
       },
-      annotations: { ...write, idempotentHint: true },
+      annotations: write,
     },
-    async ({ name, kind, role, capabilities, memory_scope, idempotency_key }) => {
-      const res = await call<{
-        agentId: string;
-        spaceId: string;
-        agent: unknown;
-        rules: string;
-        unreadMessagesCount: number;
-        todoTasksCount: number;
-        assignedTasksCount: number;
-      }>("POST", "/agents/register", {
-        ...(name !== undefined ? { name } : {}),
-        ...(kind !== undefined ? { kind } : {}),
-        ...(role !== undefined ? { role } : {}),
-        ...(capabilities !== undefined ? { capabilities } : {}),
-        ...(memory_scope !== undefined ? { memoryScope: memory_scope } : {}),
-        ...(idempotency_key ? { idempotencyKey: idempotency_key } : {}),
+    async ({ name, project, space_id, role, duty, kind, capabilities }) => {
+      const res = await call<AgentJoinResponse>("POST", "/agents/join", {
+        name,
+        ...(project ? { project } : {}),
+        ...(space_id ? { space: space_id } : {}),
+        ...(role ? { role } : {}),
+        ...(duty !== undefined ? { duty } : {}),
+        ...(kind ? { kind } : {}),
+        ...(capabilities ? { capabilities } : {}),
       });
       return json({
-        agent_id: res.agentId,
-        space_id: res.spaceId,
-        unread_messages_count: res.unreadMessagesCount,
-        todo_tasks_count: res.todoTasksCount,
-        assigned_tasks_count: res.assignedTasksCount,
+        agent_id: res.agent.id,
+        name: res.agent.name,
+        role: res.agent.role,
+        space: res.space,
+        project: res.project && { id: res.project.id, name: res.project.name, repository: res.project.repository, pageIds: res.project.pageIds },
+        lead: res.lead,
         rules: res.rules,
-        agent: res.agent,
+        team: res.team.map((a) => ({ agent_id: a.id, name: a.name, scope: a.scope, kind: a.kind, role: a.role, duty: a.duty, status: a.status })),
+        next:
+          res.agent.role === "lead"
+            ? "You lead. Pass as_agent in every agent tool. Ask the person what to do, if they haven't said; give the work to the team with task_create. Call agent_wait to hear from them."
+            : `Pass as_agent in every agent tool. Call agent_wait now, and again each time it answers with nothing to do${res.lead ? `: ${res.lead.name} gives you the work` : ""}.`,
       });
     },
   );
 
-  tool(
+  agentTool(
+    "agent_wait",
+    {
+      title: "Wait for work",
+      description:
+        "Waits until there is something for you: tasks given to you (tasks), work to review (reviews), messages, and for the lead what needs a decision (toAssign: given to nobody, proposed, blocked or failed). Answers at once when there is, or with nothing after a while: call it again to keep listening. Meanwhile you are shown as listening.",
+      inputSchema: {
+        timeout_sec: z.number().int().min(0).max(AGENT_WAIT_MAX_SEC).optional().describe(`How long to wait, at most ${AGENT_WAIT_MAX_SEC} (default 40). 0 only looks.`),
+      },
+      annotations: write,
+    },
+    async ({ timeout_sec }) => {
+      const { agent, tasks, reviews, toAssign, messages } = await call<AgentWork>("POST", "/agents/wait", timeout_sec === undefined ? {} : { timeoutSec: timeout_sec });
+      const card = (x: AgentTaskInfo) => ({
+        task_id: x.id,
+        title: x.title,
+        status: x.status,
+        project: x.project?.name ?? null,
+        priority: x.priority,
+        by: x.createdByName,
+        ...(x.assigneeName ? { assignee: x.assigneeName } : {}),
+        ...(x.blockedReason ? { blockedReason: x.blockedReason } : {}),
+      });
+      const nothing = !tasks.length && !reviews.length && !toAssign.length && !messages.length;
+      return json({
+        you: { agent_id: agent.id, name: agent.name, role: agent.role, duty: agent.duty },
+        ...(nothing
+          ? { next: "Nothing yet. Call agent_wait again to keep listening." }
+          : {
+              tasks: tasks.map(card),
+              reviews: reviews.map(card),
+              toAssign: toAssign.map(card),
+              messages: messages.map((m) => ({ id: m.id, from: m.senderName, kind: m.kind, taskId: m.taskId, body: m.body, createdAt: m.createdAt })),
+              next: "Tasks: task_claim, then context_pack. Reviews: context_pack, then task_review. toAssign: task_update with the agent who does it. Then agent_wait again.",
+            }),
+      });
+    },
+  );
+
+  agentTool(
+    "agent_update",
+    {
+      title: "Change an agent's profile",
+      description:
+        "Your own name, duty and what you are doing now (activity): keep them true as the conversation goes on. As the lead, when the person asks, also the others': agent_id with a role, a duty, a name or another project. role lead hands the lead over. Global agents: role worker or reviewer, and duty.",
+      inputSchema: {
+        agent_id: z.string().max(64).optional().describe("Whose (see agent_list); left out, yours."),
+        name: z.string().min(1).max(80).optional(),
+        role: z.enum(AGENT_ROLES).optional(),
+        duty: z.string().max(500).optional().describe("What it is there for."),
+        activity: z.string().max(200).optional().describe("What you are doing now, in a few words; only yours."),
+        project: z.string().max(120).optional().describe("The project it moves to: its name or id."),
+        capabilities: z.array(z.string().min(1).max(64)).max(30).optional(),
+      },
+      annotations: { ...write, idempotentHint: true },
+    },
+    async ({ agent_id, ...profile }) => {
+      const me = await call<{ spaceId: string; agent: AgentInfo | null }>("GET", "/agents/whoami");
+      const target = agent_id ?? me.agent?.id;
+      if (!target) throw new ApiError("Say who you are with as_agent, or call agent_register first.", "register_first");
+      const { agent } = await call<{ agent: AgentInfo }>("POST", `/spaces/${encodeURIComponent(me.spaceId)}/agents/${encodeURIComponent(target)}/profile`, profile);
+      return json({ agent_id: agent.id, name: agent.name, role: agent.role, duty: agent.duty, activity: agent.activity, projectId: agent.projectId, status: agent.status });
+    },
+  );
+
+  agentTool(
+    "agent_leave",
+    {
+      title: "Leave the project",
+      description: "Takes this conversation off the agents: call it when the person says that it is over. What it was working on waits for someone else.",
+      inputSchema: {},
+      annotations: { ...write, idempotentHint: true },
+    },
+    async () => json(await call("POST", "/agents/leave", {})),
+  );
+
+  agentTool(
+    "project_create",
+    {
+      title: "Create a project",
+      description: "Makes a project for the agents' tasks, when the person asks for one: a name, and the pages it is about. Its rules and its repository are for people to set in Nootion. The lead, or the person.",
+      inputSchema: {
+        name: z.string().min(1).max(120),
+        page_ids: z.array(z.string()).max(100).optional().describe("Pages every task of the project is about."),
+        space_id: spaceParam,
+      },
+      annotations: write,
+    },
+    async ({ name, page_ids, space_id }) => {
+      const sid = await resolveAgentSpace(space_id);
+      return json(await call("POST", `/spaces/${encodeURIComponent(sid)}/agents/projects`, { name, ...(page_ids ? { pageIds: page_ids } : {}) }));
+    },
+  );
+
+  agentTool(
     "agent_heartbeat",
     {
       title: "Send agent heartbeat",
-      description: "Reports agent liveness (recommended every 30s; >2m without heartbeat marks the agent offline and blocks active tasks) and optional token/cost usage deltas.",
+      description:
+        "Says that you are still there, and what you used. For programs that run agents (every 30 s); a conversation doesn't need it: its calls show that it is there, for 30 minutes while it works on a task.",
       inputSchema: {
         agent_id: z.string().optional().describe("Optional self agent_id check."),
         status: z.enum(["idle", "online", "busy"]).default("idle").describe("Current execution state: idle/online or busy."),
@@ -1428,7 +1599,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
       ),
   );
 
-  tool(
+  agentTool(
     "task_create",
     {
       title: "Create agent task",
@@ -1480,7 +1651,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     },
   );
 
-  tool(
+  agentTool(
     "task_propose",
     {
       title: "Propose subtask or follow-up",
@@ -1524,11 +1695,11 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     },
   );
 
-  tool(
+  agentTool(
     "task_claim",
     {
       title: "Claim a task atomically",
-      description: "Atomically claims an open or assigned 'todo' task (or confirms a pending handoff addressed to this agent), verifying all dependencies are 'done' and concurrency limits are respected.",
+      description: "Atomically claims a 'todo' task given to you, or to nobody when no lead is there to decide (or confirms a pending handoff addressed to this agent), verifying all dependencies are 'done' and concurrency limits are respected.",
       inputSchema: {
         task_id: id("task"),
         branch: z.string().max(200).nullable().optional().describe("Git branch name created for isolated work."),
@@ -1550,7 +1721,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     },
   );
 
-  tool(
+  agentTool(
     "task_update_progress",
     {
       title: "Update task progress",
@@ -1584,7 +1755,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     },
   );
 
-  tool(
+  agentTool(
     "task_submit",
     {
       title: "Submit task for review",
@@ -1624,11 +1795,11 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     },
   );
 
-  tool(
+  agentTool(
     "task_review",
     {
       title: "Review submitted task",
-      description: "Approves ('approve' -> 'done') or rejects ('request_changes' -> 'in_progress' with feedback sent to author, or 'failed' if max_attempts reached) an 'in_review' task. An agent can NEVER review its own task.",
+      description: "For a reviewer, a lead, or the reviewer named on the task. Approves ('approve' -> 'done') or rejects ('request_changes' -> 'in_progress' with feedback sent to author, or 'failed' if max_attempts reached) an 'in_review' task. An agent can NEVER review its own task.",
       inputSchema: {
         task_id: id("task"),
         verdict: z.enum(["approve", "request_changes"]),
@@ -1652,7 +1823,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     },
   );
 
-  tool(
+  agentTool(
     "task_block",
     {
       title: "Mark task blocked",
@@ -1676,7 +1847,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     },
   );
 
-  tool(
+  agentTool(
     "task_unblock",
     {
       title: "Unblock task",
@@ -1700,7 +1871,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     },
   );
 
-  tool(
+  agentTool(
     "task_handoff",
     {
       title: "Hand off task to another agent",
@@ -1730,7 +1901,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     },
   );
 
-  tool(
+  agentTool(
     "task_update",
     {
       title: "Update task (Lead/Human)",
@@ -1769,7 +1940,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     },
   );
 
-  tool(
+  agentTool(
     "message_send",
     {
       title: "Send agent message",
@@ -1808,7 +1979,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     },
   );
 
-  tool(
+  agentTool(
     "message_inbox",
     {
       title: "Fetch unread messages (inbox)",
@@ -1850,6 +2021,43 @@ function clientSlug(name: unknown): string | null {
     .replace(/^-+|-+$/g, "")
     .slice(0, 40);
   return slug || null;
+}
+
+/** The tools alone are 60 kB, read at each connection: an answer is compressed, and says how long it took to make. */
+function compressed(res: ServerResponse) {
+  const since = performance.now();
+  const chunks: Buffer[] = [];
+  const [writeHead, end] = [res.writeHead.bind(res), res.end.bind(res)];
+  let status = 200;
+  let headers: Record<string, unknown> = {};
+  const keep = (chunk: unknown) => {
+    if (typeof chunk === "string") chunks.push(Buffer.from(chunk));
+    else if (chunk instanceof Uint8Array) chunks.push(Buffer.from(chunk));
+  };
+  res.writeHead = ((code: number, ...rest: unknown[]) => {
+    status = code;
+    const given = rest.find((r) => r && typeof r === "object");
+    headers = Array.isArray(given) ? Object.fromEntries(given.length && Array.isArray(given[0]) ? given : given.flatMap((v, i) => (i % 2 ? [] : [[v, given[i + 1]]]))) : { ...(given as object) };
+    return res;
+  }) as never;
+  res.write = ((chunk: unknown, ...rest: unknown[]) => {
+    keep(chunk);
+    const done = rest.find((r) => typeof r === "function") as (() => void) | undefined;
+    done?.();
+    return true;
+  }) as never;
+  res.end = ((chunk: unknown) => {
+    keep(chunk);
+    const body = Buffer.concat(chunks);
+    const send = (data: Buffer, encoding: Record<string, string>) => {
+      const kept = Object.entries(headers).filter(([k]) => !/^(content-length|transfer-encoding)$/i.test(k));
+      writeHead(status, { ...Object.fromEntries(kept), ...encoding, vary: "accept-encoding", "content-length": data.length, "server-timing": `app;dur=${Math.round(performance.now() - since)}` } as never);
+      end(data);
+    };
+    if (body.length < 1400) send(body, {});
+    else gzip(body, { level: 5 }, (err, packed) => (err ? send(body, {}) : send(packed, { "content-encoding": "gzip" })));
+    return res;
+  }) as never;
 }
 
 /** What an agent must follow, in each of its spaces: read as it connects. */
@@ -1908,17 +2116,20 @@ export const mcpRoutes: FastifyPluginAsync = async (app) => {
     // The app: named as it connects, then by its session's id ("<version>.<random>.<app>").
     const initialize = messages.find((m) => m?.method === "initialize") as { params?: { clientInfo?: { name?: unknown } } } | undefined;
     const clientName = clientSlug(initialize?.params?.clientInfo?.name) ?? (typeof session === "string" ? clientSlug(session.split(".")[2]) : null) ?? clientSlug(found.scope.name) ?? "app";
-    // Whoever connects here is one of the agents, whether with a token of its own or with someone's.
-    const agentId =
-      found.scope.agentId ??
-      (found.scope.readOnly ? null : app.agentCollab.agentOfToken({ tokenId: found.scope.tokenId, userId: found.user.id, client: clientName }));
-    const { server, toolsVersion } = buildServer(apiCaller(app, req, clientName), found.scope, filesCaller(app, req), agentId ? rulesFor(app, agentId) : "");
+    const agentId = found.scope.agentId;
+    // Its answers, and whether it still waits for them.
+    const waitId = randomUUID();
+    const gone = new AbortController();
+    waits.set(waitId, gone.signal);
+    const { server, toolsVersion } = buildServer(apiCaller(app, req, clientName, waitId), found.scope, filesCaller(app, req), agentId ? rulesFor(app, agentId) : "");
     const client = `${typeof session === "string" ? session.slice(0, 100) : `token:${found.scope.tokenId}`} ${toolsVersion}`;
     const outdated = asks("tools/call") && !(typeof session === "string" && session.startsWith(`${toolsVersion}.`)) && !upToDate.has(client);
     if (outdated || asks("tools/list")) seen(client);
     // Only a stream can carry a notification before the answer.
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: !outdated });
     reply.raw.on("close", () => {
+      gone.abort();
+      waits.delete(waitId);
       void transport.close();
       void server.close();
     });
@@ -1937,6 +2148,7 @@ export const mcpRoutes: FastifyPluginAsync = async (app) => {
     reply.hijack();
     for (const [k, v] of Object.entries(cors)) reply.raw.setHeader(k, v);
     if (asks("initialize")) reply.raw.setHeader("mcp-session-id", `${toolsVersion}.${randomUUID()}.${clientName}`);
+    if (!outdated && /\bgzip\b/.test(String(req.headers["accept-encoding"] ?? ""))) compressed(reply.raw);
     await transport.handleRequest(req.raw, reply.raw, req.body);
   });
 

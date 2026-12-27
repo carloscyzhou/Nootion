@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useQueries } from "@tanstack/react-query";
-import { Bot, ChevronLeft, Folder, GitBranch, GitPullRequest, Layers, Plus, ScrollText, Settings2 } from "lucide-react";
+import { Bot, ChevronLeft, ChevronRight, Folder, GitBranch, GitPullRequest, Layers, Plus, ScrollText, Settings2 } from "lucide-react";
 import { atLeast, t, WORKSPACE_ROLE_TO_PAGE_ROLE, type AgentInfo, type AgentProject, type AgentTaskInfo, type SpaceAgentSettings } from "@nootion/shared";
 import { MenuButton } from "../components/SidebarLayout";
 import { SyncStatus } from "../components/SyncStatus";
@@ -10,10 +10,22 @@ import { api } from "../lib/api";
 import { workspaceName } from "../lib/labels";
 import { useWorkspaces } from "../lib/queries";
 import { AgentsDialog, mostTelling } from "./AgentsDialog";
-import { ConnectAgentsDialog } from "./ConnectAgents";
-import { AgentBoardProvider, agentsOf, AgentSpaceProvider, blockedText, groupTasks, spacePath, stageOf, STAGES, type AgentSpace, type Stage } from "./data";
+import { ConnectAgentsDialog, type ConnectWay } from "./ConnectAgents";
+import {
+  AgentBoardProvider,
+  agentsOf,
+  AgentSpaceProvider,
+  blockedText,
+  groupTasks,
+  spacePath,
+  stageOf,
+  STAGES,
+  type AgentInSpaces,
+  type AgentSpace,
+  type Stage,
+} from "./data";
 import { NewTaskDialog } from "./NewTask";
-import { AgentMark, agentState, Ago, Picker, PriorityMark, Segments } from "./parts";
+import { AgentMark, agentDoing, Ago, Picker, PriorityMark, Segments } from "./parts";
 import { ProjectDialog } from "./ProjectDialog";
 import { TaskView } from "./TaskView";
 import { Timeline } from "./Timeline";
@@ -26,7 +38,11 @@ const CLOSED = "closed";
 export function AgentsPage() {
   const workspaces = useWorkspaces();
   const [params, setParams] = useSearchParams();
-  const [dialog, setDialog] = useState<"task" | "connect" | "agents" | "project" | AgentProject | { agent: string } | null>(null);
+  const [dialog, setDialog] = useState<"task" | "agents" | "project" | AgentProject | { agent: string } | { connect: ConnectWay; to: string | null } | null>(
+    null,
+  );
+  // The projects opened or closed by hand; the one shown is open.
+  const [opened, setOpened] = useState<Record<string, boolean>>({});
   const list = workspaces.data ?? [];
   const only = list.find((w) => w.id === params.get("space")) ?? (list.length === 1 ? list[0] : undefined);
   const wanted = only ? [only] : list;
@@ -90,6 +106,8 @@ export function AgentsPage() {
   const every = spaces.flatMap((s) => s.tasks);
   const all = project ? every.filter((x) => x.project?.id === project.id) : every;
   const team = agentsOf(spaces);
+  const global = team.filter((a) => a.agent.scope !== "conversation").sort(presentFirst);
+  const loose = team.filter((a) => a.agent.scope === "conversation" && !a.agent.projectId).sort(presentFirst);
   const canEdit = spaces.some((s) => s.canEdit);
   const task = every.find((x) => x.id === selected);
   const taskSpace = spaces.find((s) => s.spaceId === task?.spaceId);
@@ -114,50 +132,89 @@ export function AgentsPage() {
               className="w-full"
             />
           )}
-          <RailSection
-            title={t("agents.projects")}
-            add={canEdit ? { label: t("agents.project.new"), onClick: () => setDialog("project"), data: "new-project" } : null}
-          >
+          <div className="space-y-0.5">
             <RailRow active={!project} onClick={() => select(null, { project: null })} data={{ "data-project": "all" }}>
               <Layers size={17} className="shrink-0 text-neutral-500" />
               <span className="min-w-0 flex-1 truncate">{t("agents.back")}</span>
               <Open tasks={every} />
             </RailRow>
-            {projectList.map(({ project: p, tasks: its }) => (
-              <RailRow key={p.id} active={p.id === project?.id} onClick={() => select(null, { project: p.id })} data={{ "data-project": p.name }}>
-                <Folder size={17} className="shrink-0" style={{ color: projectColor(p.id) }} fill="currentColor" fillOpacity={0.2} />
-                <span className="min-w-0 flex-1 truncate">{p.name}</span>
-                <Open tasks={its} />
-              </RailRow>
-            ))}
-          </RailSection>
+            <RailRow onClick={() => setDialog("agents")} data={{ "data-open-rules": "" }}>
+              <ScrollText size={17} className="shrink-0 text-neutral-500" />
+              <span className="min-w-0 flex-1 truncate">{t("agents.rules.title")}</span>
+            </RailRow>
+          </div>
           <RailSection
-            title={t("agents.team.title")}
-            add={canEdit ? { label: t("agents.connect.title"), onClick: () => setDialog("connect"), data: "open-connect" } : null}
+            title={t("agents.projects")}
+            add={canEdit ? { label: t("agents.project.new"), onClick: () => setDialog("project"), data: "new-project" } : null}
           >
-            {team.map((a) => {
-              const shown = mostTelling(a);
-              const working = a.members.find((m) => m.currentTaskTitle);
+            {projectList.map(({ project: p, tasks: its }) => {
+              const here = p.id === project?.id;
+              const open = opened[p.id] ?? here;
+              const members = inProject(p, team, its);
               return (
-                <RailRow key={a.id} onClick={() => setDialog({ agent: a.id })} data={{ "data-agent": a.agent.name }}>
-                  <AgentMark kind={a.agent.kind} size={24} agent={shown} />
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate">{a.agent.name}</span>
-                    <span className="block truncate text-xs text-neutral-500">{working?.currentTaskTitle ?? agentState(shown)}</span>
-                  </span>
-                </RailRow>
+                <div key={p.id}>
+                  <RailRow
+                    active={here}
+                    expanded={open}
+                    onClick={() => {
+                      setOpened((o) => ({ ...o, [p.id]: here && !selected ? !open : true }));
+                      select(null, { project: p.id });
+                    }}
+                    data={{ "data-project": p.name }}
+                  >
+                    <Folder size={17} className="shrink-0" style={{ color: projectColor(p.id) }} fill="currentColor" fillOpacity={0.2} />
+                    <span className="min-w-0 flex-1 truncate">{p.name}</span>
+                    <Open tasks={its} />
+                    <ChevronRight size={14} className={`shrink-0 text-neutral-400 transition-transform ${open ? "rotate-90" : ""}`} />
+                  </RailRow>
+                  {open && (
+                    <div className="mt-0.5 mb-1.5 ml-4 space-y-0.5 border-l border-neutral-200 pl-1.5 dark:border-neutral-800" data-project-agents={p.name}>
+                      {members.map((a) => (
+                        <AgentRow key={a.id} agent={a.agent} onClick={() => setDialog({ agent: a.id })} />
+                      ))}
+                      {canEdit && (
+                        <RailRow onClick={() => setDialog({ connect: "chat", to: p.id })} data={{ "data-join": p.name }}>
+                          <Plus size={15} className="mx-[2.5px] shrink-0 text-neutral-400" />
+                          <span className="min-w-0 flex-1 truncate text-neutral-500">{t("agents.connect.title")}</span>
+                        </RailRow>
+                      )}
+                    </div>
+                  )}
+                </div>
               );
             })}
-            {!team.length && canEdit && (
-              <RailRow onClick={() => setDialog("connect")} data={{ "data-first-agent": "" }}>
-                <Plus size={17} className="mx-[3.5px] shrink-0 text-neutral-500" />
+            {!projectList.length && canEdit && (
+              <RailRow onClick={() => setDialog("project")} data={{ "data-first-project": "" }}>
+                <Plus size={17} className="shrink-0 text-neutral-500" />
+                <span className="min-w-0 flex-1 truncate">{t("agents.project.new")}</span>
+              </RailRow>
+            )}
+          </RailSection>
+          {loose.length > 0 && (
+            <RailSection title={t("agents.team.loose")} add={null}>
+              {loose.map((a) => (
+                <AgentRow key={a.id} agent={a.agent} onClick={() => setDialog({ agent: a.id })} />
+              ))}
+            </RailSection>
+          )}
+          <RailSection
+            title={t("agents.team.global")}
+            add={canEdit ? { label: t("agents.connect.title"), onClick: () => setDialog({ connect: "terminal", to: null }), data: "open-connect" } : null}
+          >
+            {global.map((a) => (
+              <AgentRow
+                key={a.id}
+                agent={mostTelling(a)}
+                doing={a.members.find((m) => m.status !== "offline" && m.currentTaskTitle)?.currentTaskTitle}
+                onClick={() => setDialog({ agent: a.id })}
+              />
+            ))}
+            {!global.length && canEdit && (
+              <RailRow onClick={() => setDialog({ connect: "terminal", to: null })} data={{ "data-first-agent": "" }}>
+                <Plus size={17} className="shrink-0 text-neutral-500" />
                 <span className="min-w-0 flex-1 truncate">{t("agents.connect.title")}</span>
               </RailRow>
             )}
-            <RailRow onClick={() => setDialog("agents")} data={{ "data-open-rules": "" }}>
-              <ScrollText size={17} className="mx-[3.5px] shrink-0 text-neutral-500" />
-              <span className="min-w-0 flex-1 truncate">{t("agents.rules.title")}</span>
-            </RailRow>
           </RailSection>
         </nav>
 
@@ -250,9 +307,15 @@ export function AgentsPage() {
           onCreated={(made) => select(null, project ? { project: made.project?.id ?? null } : {})}
         />
       )}
-      {dialog === "connect" && <ConnectAgentsDialog onClose={closeDialog} />}
+      {typeof dialog === "object" && dialog && "connect" in dialog && (
+        <ConnectAgentsDialog first={dialog.connect} projectId={dialog.to} onClose={closeDialog} />
+      )}
       {(dialog === "agents" || (typeof dialog === "object" && dialog && "agent" in dialog)) && (
-        <AgentsDialog first={dialog === "agents" ? null : dialog.agent} onClose={closeDialog} onConnect={() => setDialog("connect")} />
+        <AgentsDialog
+          first={dialog === "agents" ? null : dialog.agent}
+          onClose={closeDialog}
+          onConnect={() => setDialog({ connect: project ? "chat" : "terminal", to: project?.id ?? null })}
+        />
       )}
       {(dialog === "project" || (typeof dialog === "object" && dialog && "pageIds" in dialog)) && (
         <ProjectDialog
@@ -289,12 +352,58 @@ function RailSection({ title, add, children }: { title: string; add: { label: st
   );
 }
 
-function RailRow({ active, onClick, data, children }: { active?: boolean; onClick: () => void; data: Record<string, string>; children: ReactNode }) {
+/** The agents there now before the others, a lead before those it leads. */
+const presentFirst = (a: AgentInSpaces, b: AgentInSpaces) => {
+  const rank = ({ agent, members }: AgentInSpaces) => (members.every((m) => m.status === "offline") ? 2 : 0) + (agent.role === "lead" ? 0 : 1);
+  return rank(a) - rank(b) || a.agent.name.localeCompare(b.agent.name);
+};
+
+/** Who is on a project: the conversations that joined it, and the global agents working on one of its tasks. */
+export const inProject = (project: Pick<AgentProject, "id" | "spaceId">, team: AgentInSpaces[], tasks: Pick<AgentTaskInfo, "id">[]): AgentInSpaces[] =>
+  team
+    .flatMap((a) => {
+      const member = a.members.find((m) => m.spaceId === project.spaceId);
+      if (!member) return [];
+      const here = member.scope === "conversation" ? member.projectId === project.id : tasks.some((x) => x.id === member.currentTaskId);
+      return here ? [{ ...a, agent: member }] : [];
+    })
+    .sort(presentFirst);
+
+function AgentRow({ agent, doing, onClick }: { agent: AgentInfo; doing?: string | null; onClick: () => void }) {
+  const away = agent.status === "offline";
+  return (
+    <RailRow onClick={onClick} data={{ "data-agent": agent.name }}>
+      <AgentMark kind={agent.kind} size={20} agent={agent} />
+      <span className={`min-w-0 flex-1 ${away ? "opacity-60" : ""}`}>
+        <span className="flex min-w-0 items-baseline gap-2">
+          <span className="min-w-0 truncate">{agent.name}</span>
+          {agent.role !== "worker" && <span className="shrink-0 text-xs text-neutral-500">{t(`agents.role.${agent.role}`)}</span>}
+        </span>
+        <span className="block truncate text-xs text-neutral-500">{doing || agentDoing(agent)}</span>
+      </span>
+    </RailRow>
+  );
+}
+
+function RailRow({
+  active,
+  expanded,
+  onClick,
+  data,
+  children,
+}: {
+  active?: boolean;
+  expanded?: boolean;
+  onClick: () => void;
+  data: Record<string, string>;
+  children: ReactNode;
+}) {
   return (
     <button
       type="button"
       onClick={onClick}
       aria-current={active || undefined}
+      aria-expanded={expanded}
       {...data}
       className={`flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-neutral-400/60 ${
         active ? "bg-white font-medium shadow-xs dark:bg-neutral-800" : "hover:bg-neutral-200/50 dark:hover:bg-neutral-800/50"
@@ -394,7 +503,12 @@ function TaskCard({ task, space, place }: { task: AgentTaskInfo; space: AgentSpa
   const waits = stage === "attention";
   const reason = task.blockedReason && waits ? blockedText(task.blockedReason) : "";
   const color = stage === "todo" || task.status === "cancelled" ? "text-neutral-500" : `font-medium ${LANE[stage].text}`;
-  const says = (reason || (stage === "active" && task.progressNote) || t(`agents.status.${task.status}`)).replace(/`|\*\*/g, "");
+  const says = (
+    reason ||
+    (stage === "active" && task.progressNote) ||
+    (task.waitsForLead ? t("agents.task.waitsForLead") : "") ||
+    t(`agents.status.${task.status}`)
+  ).replace(/`|\*\*/g, "");
   const pr = task.prUrl?.match(/\/(?:pull|merge_requests)\/(\d+)/)?.[1];
   return (
     <button
