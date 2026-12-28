@@ -7,6 +7,7 @@ import { ask } from "../lib/confirm";
 import { useWorkspacePages } from "../lib/queries";
 import { pageTitle } from "../lib/tree";
 import { blockedText, criteriaOf, forPeople, isRounds, mayChange, STEPS, stepStates, useAgentAction, useAgentSpace } from "./data";
+import { AttachButton, ChosenFiles, FileList, useFiles, type Files } from "./Files";
 import { PageTree } from "./PageTree";
 import { Ago, areaClass, clock, inputClass, RichText, StatusText, titleClass } from "./parts";
 import { AgentPicker, AgentsPicker, PriorityPicker, ProjectPicker, TasksPicker } from "./pickers";
@@ -61,7 +62,12 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
             <EditTask task={task} onClose={() => setEditing(false)} />
           ) : (
             <>
-              {task.description && <RichText text={task.description} />}
+              {(task.description || task.files.length > 0) && (
+                <div className="space-y-3">
+                  {task.description && <RichText text={task.description} />}
+                  <FileList files={task.files} />
+                </div>
+              )}
               {criteria.length > 0 && (
                 <Section title={t("agents.task.acceptance")}>
                   <ul className="divide-y divide-neutral-200 rounded-xl border border-neutral-200 dark:divide-neutral-800 dark:border-neutral-800">
@@ -78,13 +84,14 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
                   </ul>
                 </Section>
               )}
-              {(task.resultSummary || task.testResult) && (
+              {(task.resultSummary || task.testResult || task.resultFiles.length > 0) && (
                 <Section title={t("agents.task.result")}>
                   <div className="rounded-xl border border-neutral-200 px-4 py-3 dark:border-neutral-800">
                     {task.resultSummary && <RichText text={task.resultSummary} />}
                     {task.testResult && (
                       <RichText text={`${t("agents.task.testResult")}: ${task.testResult}`} className="mt-1 text-neutral-600 dark:text-neutral-400" />
                     )}
+                    <FileList files={task.resultFiles} className={task.resultSummary || task.testResult ? "mt-3" : ""} />
                   </div>
                 </Section>
               )}
@@ -262,10 +269,14 @@ function QuestionCard({ task, asked }: { task: AgentTaskInfo; asked: NonNullable
   const { spaceId, canComment } = useAgentSpace();
   const send = useAgentAction(spaceId);
   const [text, setText] = useState("");
+  const files = useFiles(spaceId);
   const { question: q } = asked;
   const people = forPeople(asked);
   const rounds = isRounds(asked.body);
-  const answer = (body: string) => body.trim() && send.mutate({ path: "/messages", body: { taskId: task.id, replyToId: asked.id, body: body.trim() } });
+  const answer = (body: string) =>
+    (body.trim() || files.ids.length > 0) &&
+    !files.pending &&
+    send.mutate({ path: "/messages", body: { taskId: task.id, replyToId: asked.id, body: body.trim(), fileIds: files.ids } });
   const time = clock(q.deadline);
   return (
     <Notice tone={people ? "amber" : "blue"} icon={HelpCircle} data={{ "data-question": asked.id }}>
@@ -297,23 +308,28 @@ function QuestionCard({ task, asked }: { task: AgentTaskInfo; asked: NonNullable
             </div>
           )}
           <form
-            className="mt-2.5 flex gap-2"
+            {...files.target}
+            className={`mt-3 space-y-2.5 rounded-md ${files.over ? "ring-2 ring-blue-500/60" : ""}`}
             onSubmit={(e) => {
               e.preventDefault();
               answer(text);
             }}
           >
-            <input
-              value={text}
-              onChange={(e) => setText(e.target.value)}
-              placeholder={t("agents.question.answer")}
-              aria-label={t("agents.question.answer")}
-              className={`${inputClass} min-w-0 text-neutral-900 dark:text-neutral-100`}
-              data-question-answer
-            />
-            <Button type="submit" disabled={!text.trim() || send.isPending}>
-              {t("agents.message.send")}
-            </Button>
+            <ChosenFiles files={files} />
+            <div className="flex items-center gap-2">
+              <input
+                value={text}
+                onChange={(e) => setText(e.target.value)}
+                placeholder={t("agents.question.answer")}
+                aria-label={t("agents.question.answer")}
+                className={`${inputClass} min-w-0 text-neutral-900 dark:text-neutral-100`}
+                data-question-answer
+              />
+              <AttachButton files={files} />
+              <Button type="submit" disabled={(!text.trim() && !files.ids.length) || files.pending || send.isPending}>
+                {t("agents.message.send")}
+              </Button>
+            </div>
           </form>
         </>
       )}
@@ -441,9 +457,13 @@ function TaskActions({ task, onEdit }: { task: AgentTaskInfo; onEdit: () => void
   const { spaceId } = useAgentSpace();
   const act = useAgentAction(spaceId);
   const [changes, setChanges] = useState<string | null>(null);
+  const files = useFiles(spaceId);
   const setStatus = (status: string) => act.mutate({ path: `/tasks/${task.id}`, method: "PATCH", body: { status } });
   const review = (verdict: "approve" | "request_changes", comment: string) =>
-    act.mutate({ path: `/tasks/${task.id}/review`, body: { verdict, comment } }, { onSuccess: () => setChanges(null) });
+    act.mutate(
+      { path: `/tasks/${task.id}/review`, body: { verdict, comment, ...(verdict === "approve" ? {} : { fileIds: files.ids }) } },
+      { onSuccess: () => setChanges(null) },
+    );
   const closed = task.status === "done" || task.status === "cancelled";
 
   return (
@@ -497,10 +517,11 @@ function TaskActions({ task, onEdit }: { task: AgentTaskInfo; onEdit: () => void
       </div>
       {changes !== null && task.status === "in_review" && (
         <form
-          className="flex w-full flex-col gap-2 sm:w-96"
+          {...files.target}
+          className={`flex w-full flex-col gap-2 rounded-md sm:w-96 ${files.over ? "ring-2 ring-blue-500/60" : ""}`}
           onSubmit={(e) => {
             e.preventDefault();
-            if (changes.trim()) review("request_changes", changes.trim());
+            if (changes.trim() && !files.pending) review("request_changes", changes.trim());
           }}
         >
           <textarea
@@ -512,11 +533,13 @@ function TaskActions({ task, onEdit }: { task: AgentTaskInfo; onEdit: () => void
             aria-label={t("agents.task.changesNeeded")}
             className={inputClass}
           />
+          <ChosenFiles files={files} />
           <div className="flex justify-end gap-2">
+            <AttachButton files={files} className="mr-auto" />
             <Button type="button" variant="ghost" onClick={() => setChanges(null)}>
               {t("common.cancel")}
             </Button>
-            <Button type="submit" disabled={!changes.trim() || act.isPending}>
+            <Button type="submit" disabled={!changes.trim() || files.pending || act.isPending}>
               {t("agents.task.requestChanges")}
             </Button>
           </div>
@@ -538,12 +561,14 @@ function EditTask({ task, onClose }: { task: AgentTaskInfo; onClose: () => void 
     relatedPageIds: task.relatedPageIds,
   });
   const set = (part: Partial<typeof draft>) => setDraft((d) => ({ ...d, ...part }));
+  const files = useFiles(spaceId, task.files);
   return (
     <form
+      {...files.target}
       className="space-y-4"
       onSubmit={(e) => {
         e.preventDefault();
-        save.mutate({ path: `/tasks/${task.id}`, method: "PATCH", body: draft }, { onSuccess: onClose });
+        save.mutate({ path: `/tasks/${task.id}`, method: "PATCH", body: { ...draft, fileIds: files.ids } }, { onSuccess: onClose });
       }}
       data-task-edit-form
     >
@@ -555,7 +580,7 @@ function EditTask({ task, onClose }: { task: AgentTaskInfo; onClose: () => void 
           onChange={(relatedPageIds) => set({ relatedPageIds })}
         />
         <div className="space-y-4">
-          <TaskFields draft={draft} set={set} />
+          <TaskFields draft={draft} set={set} files={files} />
           <Labelled label={t("agents.task.dependsOn")}>
             <TasksPicker
               label={t("agents.task.dependsOn")}
@@ -572,7 +597,7 @@ function EditTask({ task, onClose }: { task: AgentTaskInfo; onClose: () => void 
         <Button type="button" variant="ghost" onClick={onClose}>
           {t("common.cancel")}
         </Button>
-        <Button type="submit" disabled={!draft.title.trim() || !draft.acceptanceCriteria.trim() || save.isPending}>
+        <Button type="submit" disabled={!draft.title.trim() || !draft.acceptanceCriteria.trim() || files.pending || save.isPending}>
           {t("common.save")}
         </Button>
       </div>
@@ -596,7 +621,7 @@ interface TaskDraft {
 }
 
 /** The text of a task: what to do, and how one will know that it is done. */
-export function TaskFields({ draft, set }: { draft: TaskDraft; set: (part: Partial<TaskDraft>) => void }) {
+export function TaskFields({ draft, set, files }: { draft: TaskDraft; set: (part: Partial<TaskDraft>) => void; files: Files }) {
   return (
     <>
       <div className="space-y-3">
@@ -611,14 +636,16 @@ export function TaskFields({ draft, set }: { draft: TaskDraft; set: (part: Parti
           data-task-title
         />
         <textarea
-          rows={7}
+          rows={files.items.length ? 3 : 7}
           value={draft.description}
           onChange={(e) => set({ description: e.target.value })}
           placeholder={t("agents.task.description")}
           aria-label={t("agents.task.description")}
-          className="w-full resize-none bg-transparent text-sm leading-relaxed outline-none placeholder:text-neutral-400"
+          className={`field-sizing-content w-full resize-none bg-transparent text-sm leading-relaxed outline-none placeholder:text-neutral-400 ${files.items.length ? "min-h-16" : "min-h-36"}`}
           data-task-description
         />
+        <ChosenFiles files={files} />
+        <AttachButton files={files} label className="-ml-2" />
       </div>
       <Section title={t("agents.task.acceptance")}>
         <textarea

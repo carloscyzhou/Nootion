@@ -3,6 +3,7 @@ import { buildApp } from "./app.js";
 import { purgeExpiredSessions } from "./auth/sessions.js";
 import { purgeOldAuditEvents } from "./audit.js";
 import { cleanOrphanFiles } from "./attachments.js";
+import { sweepAgentFiles } from "./agent-files.js";
 import { sweepUnusedAttachments } from "./attachment-uses.js";
 import { fileStore } from "./files.js";
 import { purgeOrphanViews } from "./databases.js";
@@ -29,7 +30,8 @@ purgeOrphanViews(db);
 purgeOldAuditEvents(db);
 // Files nothing shows any more (deleted blocks, emptied cells): noted at each pass, deleted after a grace period.
 const sweepFiles = () =>
-  void sweepUnusedAttachments(db, app.collab, config.dataDir)
+  void Promise.all([sweepUnusedAttachments(db, app.collab, config.dataDir), sweepAgentFiles(db, config.dataDir)])
+    .then(([a, b]) => a + b)
     .then((n) => n && app.log.info(`Deleted ${n} attached file(s) no longer used`))
     .catch((err) => app.log.warn({ err }, "Couldn't delete unused attached files"));
 setTimeout(sweepFiles, 60_000).unref();

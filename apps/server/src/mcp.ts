@@ -13,6 +13,7 @@ import {
   isKnownKind,
   AGENT_LIMITS,
   AGENT_MAX_BODY_CHARS,
+  AGENT_MAX_FILES,
   AGENT_MESSAGE_KINDS,
   AGENT_SECURITY_BOUNDARY,
   AGENT_TASK_PRIORITIES,
@@ -25,6 +26,7 @@ import {
   VIEW_TYPES,
   type AgendaItem,
   type AgentConversation,
+  type AgentFile,
   type AgentInfo,
   type AgentJoinResponse,
   type AgentMessageInfo,
@@ -39,9 +41,11 @@ import {
 } from "@nootion/shared";
 import { AS_AGENT_HEADER, kindOfClient, MCP_CLIENT_HEADER, WAIT_HEADER, waits } from "./agents.js";
 import { findTokenUser, type TokenScope } from "./api-tokens.js";
+import { detectTools, extractText } from "./extract.js";
+import { fileStore } from "./files.js";
 import { githubBlock } from "./github-address.js";
 
-const VERSION = "1.9.0";
+const VERSION = "1.10.0";
 
 const INSTRUCTIONS = `Nootion is a self-hosted notes and databases app, like Notion. Content is organised in spaces; a space holds a tree of pages.
 A page can be a plain page, a folder (create_folder: it only holds pages, without a text of its own), a database (a table whose rows are pages with cell values) or a database row.
@@ -58,6 +62,7 @@ Working with other agents. When the person asks this conversation to connect to 
 - Parts that can be done side by side: agent_spawn makes sub-agents of yours for a while (then task_create with parent_task_id and their agent_id). What they do comes back to you, who review it; agent_leave with their agent_id ends them.
 - To listen: call agent_wait; when it answers with nothing to do, call it again, without a word to the person, until they tell you to stop. With a task: task_claim, context_pack, the work itself, task_update_progress as it goes, task_submit, then agent_wait again. Asked to review: task_review.
 - A question that must be answered: message_send with kind "question", in a line or two, with options, the one you recommend, and default_action: what you do if nobody answers before timeout_sec. It goes to whoever gave you the task, and on to someone else when they aren't there; go on with what doesn't depend on it, and call agent_wait for the answer. Asked yourself (questions in agent_wait): answer at once with reply_to_id, before anything else; if only your person can say, ask them now.
+- Pictures and files go with messages, tasks, submissions and reviews (file_ids): file_upload gives a command that sends them from your disk, and read_file shows or saves the ones you get. Show what you made (a screenshot, a report) rather than describe it.
 - Keep your profile true: agent_update with activity (what you are doing now, in a few words), and with name when the work of the conversation changes. agent_leave when the person says it is over.
 - Without as_agent you act for the person, or, with an agent's own token, as that global agent. Run headless by Nootion's runner, you already are a registered agent: don't register, work on your task.
 Two kinds of tasks, not to be confused: task_* tools work on the agents' task cards; list_tasks, add_task and update_task on the to-dos people write in pages. Several agents may be given one task: the one that claims it does it, the others help. You may work in several spaces: task_list and message_inbox cover them all, and every item says its spaceId. The agent tools name a space space_id, the page tools spaceId: the same id.
@@ -129,11 +134,27 @@ function apiCaller(app: FastifyInstance, req: FastifyRequest, client: string, wa
   };
 }
 
+const bytesOf = (data: string) => {
+  const bytes = Buffer.from(data.replace(/^data:[^,]*,/, ""), "base64");
+  if (!bytes.length) throw new ApiError("The data isn't base64.");
+  return bytes;
+};
+const mimeOf = (mimeType = "application/octet-stream") => {
+  if (!/^[\w.+-]+\/[\w.+-]+$/.test(mimeType)) throw new ApiError("Not a MIME type.");
+  return mimeType;
+};
+
 /** Files, which aren't JSON: sent and read as they are, as the token's user. */
 interface Files {
   add: (pageId: string, name: string, mimeType: string, data: Buffer) => Promise<{ id: string; filename: string }>;
-  read: (id: string) => Promise<{ data: Buffer; mimeType: string }>;
+  /** To the files of agents (`at`). */
+  send: (at: string, name: string, mimeType: string, data: Buffer) => Promise<AgentFile>;
+  read: (id: string) => Promise<Buffer>;
+  /** What a PDF that may be read says; null when that can't be told. */
+  pdfText: (id: string) => Promise<string | null>;
 }
+
+let tools: ReturnType<typeof detectTools> | null = null;
 
 function filesCaller(app: FastifyInstance, req: FastifyRequest): Files {
   const authorization = req.headers.authorization!;
@@ -146,23 +167,33 @@ function filesCaller(app: FastifyInstance, req: FastifyRequest): Files {
     }
     return apiError(res.statusCode, url, said);
   };
+  /** As the conversation the tool is called for. */
+  const headers = () => ({ authorization, ...(acting.getStore() ? { [AS_AGENT_HEADER]: acting.getStore() } : {}) });
+  const upload = async <T>(url: string, name: string, mimeType: string, data: Buffer): Promise<T> => {
+    const boundary = `nootion-${randomUUID()}`;
+    const head = `--${boundary}\r\ncontent-disposition: form-data; name="file"; filename="${name.replace(/["\\\r\n]/g, "_")}"\r\ncontent-type: ${mimeType}\r\n\r\n`;
+    const res = await app.inject({
+      method: "POST",
+      url: `/api${url}`,
+      headers: { ...headers(), "content-type": `multipart/form-data; boundary=${boundary}` },
+      payload: Buffer.concat([Buffer.from(head), data, Buffer.from(`\r\n--${boundary}--\r\n`)]),
+    });
+    if (res.statusCode >= 400) throw failed(res, url);
+    return res.json() as T;
+  };
   return {
-    async add(pageId, name, mimeType, data) {
-      const boundary = `nootion-${randomUUID()}`;
-      const head = `--${boundary}\r\ncontent-disposition: form-data; name="file"; filename="${name.replace(/["\\\r\n]/g, "_")}"\r\ncontent-type: ${mimeType}\r\n\r\n`;
-      const res = await app.inject({
-        method: "POST",
-        url: `/api/pages/${encodeURIComponent(pageId)}/attachments`,
-        headers: { authorization, "content-type": `multipart/form-data; boundary=${boundary}` },
-        payload: Buffer.concat([Buffer.from(head), data, Buffer.from(`\r\n--${boundary}--\r\n`)]),
-      });
-      if (res.statusCode >= 400) throw failed(res, `/pages/${encodeURIComponent(pageId)}`);
-      return res.json().attachment;
-    },
+    add: async (pageId, name, mimeType, data) =>
+      (await upload<{ attachment: { id: string; filename: string } }>(`/pages/${encodeURIComponent(pageId)}/attachments`, name, mimeType, data)).attachment,
+    send: async (at, name, mimeType, data) => (await upload<{ file: AgentFile }>(at, name, mimeType, data)).file,
     async read(id) {
-      const res = await app.inject({ method: "GET", url: `/api/attachments/${encodeURIComponent(id)}`, headers: { authorization } });
+      const res = await app.inject({ method: "GET", url: `/api/attachments/${encodeURIComponent(id)}`, headers: headers() });
       if (res.statusCode >= 400) throw failed(res, `/attachments/${encodeURIComponent(id)}`);
-      return { data: res.rawPayload, mimeType: String(res.headers["content-type"] ?? "").split(";")[0]! };
+      return res.rawPayload;
+    },
+    async pdfText(id) {
+      await this.read(id);
+      const found = await fileStore(app.config.dataDir).withLocalFile(id, async (file) => extractText(file, "application/pdf", "", await (tools ??= detectTools())));
+      return found?.text?.slice(0, 200_000) || null;
     },
   };
 }
@@ -498,16 +529,24 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
       "read_file",
       {
         title: "Read a file",
-        description: "An attached file, by its id (a database's file cells give it; in a page's Markdown it is what follows /api/attachments/): pictures are shown, text files read.",
-        inputSchema: { fileId: id("file") },
+        description:
+          "An attached file, or one that came with a message or a task of agents, by its id (files of a message or a task, a database's file cells, or in a page's Markdown what follows /api/attachments/): pictures are shown, text files and PDFs read. Any other file, or a large one, comes as a command that saves it on your disk; so does every file with link: true.",
+        inputSchema: { fileId: id("file"), link: z.boolean().optional().describe("Give the command to save it instead, for instance to work with the file itself.") },
         annotations: read,
       },
-      async ({ fileId }) => {
-        const { data, mimeType } = await files.read(fileId);
-        if (data.length > 5 * 1024 * 1024) throw new ApiError("This file is over 5 MB: too large to be read here.");
-        if (/^image\/(png|jpeg|gif|webp)$/.test(mimeType)) return { content: [{ type: "image", data: data.toString("base64"), mimeType }] };
-        if (mimeType.startsWith("text/") || /json|xml|csv/.test(mimeType)) return text(data.toString("utf8"));
-        throw new ApiError(`This file is ${mimeType || "of an unknown type"}: only pictures and text are read here.`);
+      async ({ fileId, link }) => {
+        const at = `/attachments/${encodeURIComponent(fileId)}`;
+        const { attachment: file } = await call<{ attachment: { filename: string; mimeType: string; size: number } }>("GET", `${at}/info`);
+        if (!link && file.size <= 5 * 1024 * 1024) {
+          if (/^image\/(png|jpeg|gif|webp)$/.test(file.mimeType)) return { content: [{ type: "image", data: (await files.read(fileId)).toString("base64"), mimeType: file.mimeType }] };
+          if (/^text\/|json|xml|csv|yaml|javascript/.test(file.mimeType)) return text((await files.read(fileId)).toString("utf8"));
+          if (file.mimeType === "application/pdf") {
+            const said = await files.pdfText(fileId);
+            if (said) return text(said);
+          }
+        }
+        const { url, expiresAt } = await call<{ url: string; expiresAt: string }>("GET", `${at}/link`);
+        return json({ name: file.filename, mimeType: file.mimeType, size: file.size, command: `curl -sS "${url}" -o ${JSON.stringify(file.filename.replace(/["$`\\]/g, "_"))}`, expiresAt });
       },
     );
 
@@ -750,6 +789,11 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
       return acting.run((as_agent as string | undefined) ?? "", () => run(rest as never));
     }) as never);
 
+  const fileIdsParam = z
+    .array(z.string().min(1).max(64))
+    .max(AGENT_MAX_FILES)
+    .optional()
+    .describe("Pictures and files that go with it: ids from file_upload, of files you were given, or of files of pages of the space.");
   const idempotencyParam = z.string().max(128).optional().describe("Optional idempotency key so network retries never duplicate writes.");
 
   agentTool(
@@ -1114,9 +1158,8 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
         annotations: write,
       },
       async ({ pageId, column: name, filename, mimeType, data }) => {
-        const bytes = Buffer.from(data.replace(/^data:[^,]*,/, ""), "base64");
-        if (!bytes.length) throw new ApiError("The data isn't base64.");
-        if (!/^[\w.+-]+\/[\w.+-]+$/.test(mimeType)) throw new ApiError("Not a MIME type.");
+        const bytes = bytesOf(data);
+        mimeOf(mimeType);
         if (!name) {
           const file = await files.add(pageId, filename, mimeType, bytes);
           const url = `/api/attachments/${file.id}`;
@@ -1719,6 +1762,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
         token_budget: z.number().int().min(1000).nullable().optional().describe("Optional per-task token budget cap."),
         related_page_ids: z.array(z.string()).max(30).optional().describe("Linked Nootion page ids for context_pack and milestone comments."),
         required_capabilities: z.array(z.string()).max(30).optional().describe("Capability tags required for this task."),
+        file_ids: fileIdsParam,
         parent_task_id: z.string().nullable().optional(),
         project_id: z.string().nullable().optional().describe("The project it belongs to (see project_list): its pages, rules, repository and agents apply. A subtask is in its parent's unless said otherwise."),
         space_id: spaceParam,
@@ -1745,6 +1789,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
           ...(args.required_capabilities ? { requiredCapabilities: args.required_capabilities } : {}),
           ...(args.parent_task_id !== undefined ? { parentTaskId: args.parent_task_id } : {}),
           ...(args.project_id !== undefined ? { projectId: args.project_id } : {}),
+          ...(args.file_ids ? { fileIds: args.file_ids } : {}),
           ...(args.idempotency_key ? { idempotencyKey: args.idempotency_key } : {}),
         }),
       );
@@ -1767,6 +1812,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
         priority: z.enum(AGENT_TASK_PRIORITIES).optional(),
         related_page_ids: z.array(z.string()).max(30).optional(),
         required_capabilities: z.array(z.string()).max(30).optional(),
+        file_ids: fileIdsParam,
         parent_task_id: z.string().nullable().optional(),
         project_id: z.string().nullable().optional().describe("The project it belongs to (see project_list): its pages, rules, repository and agents apply. A subtask is in its parent's unless said otherwise."),
         space_id: spaceParam,
@@ -1789,6 +1835,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
           ...(args.required_capabilities ? { requiredCapabilities: args.required_capabilities } : {}),
           ...(args.parent_task_id !== undefined ? { parentTaskId: args.parent_task_id } : {}),
           ...(args.project_id !== undefined ? { projectId: args.project_id } : {}),
+          ...(args.file_ids ? { fileIds: args.file_ids } : {}),
           ...(args.idempotency_key ? { idempotencyKey: args.idempotency_key } : {}),
         }),
       );
@@ -1867,6 +1914,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
         branch: z.string().max(200).nullable().optional().describe("Git branch name."),
         worktree: z.string().max(500).nullable().optional(),
         test_result: z.string().max(5000).nullable().optional().describe("Concise test execution summary (do not paste huge raw logs)."),
+        file_ids: fileIdsParam,
         reviewer_agent_id: z.string().nullable().optional().describe("Optional reviewer agent id (cannot be self)."),
         tokens_delta: z.number().int().min(0).optional(),
         cost_cents_delta: z.number().int().min(0).optional(),
@@ -1889,6 +1937,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
           ...(args.tokens_delta !== undefined ? { tokensDelta: args.tokens_delta } : {}),
           ...(args.cost_cents_delta !== undefined ? { costCentsDelta: args.cost_cents_delta } : {}),
           ...(args.sync_to_page !== undefined ? { syncToPage: args.sync_to_page } : {}),
+          ...(args.file_ids ? { fileIds: args.file_ids } : {}),
           ...(args.idempotency_key ? { idempotencyKey: args.idempotency_key } : {}),
         }),
       );
@@ -1904,19 +1953,21 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
         task_id: id("task"),
         verdict: z.enum(["approve", "request_changes"]),
         comment: z.string().min(1).max(AGENT_MAX_BODY_CHARS).describe("Review rationale or actionable change requests."),
+        file_ids: fileIdsParam,
         sync_to_page: z.boolean().optional(),
         space_id: spaceParam,
         idempotency_key: idempotencyParam,
       },
       annotations: write,
     },
-    async ({ task_id, verdict, comment, sync_to_page, space_id, idempotency_key }) => {
+    async ({ task_id, verdict, comment, file_ids, sync_to_page, space_id, idempotency_key }) => {
       const sid = await resolveAgentSpace(space_id, task_id);
       return json(
         await call("POST", `/spaces/${encodeURIComponent(sid)}/agents/tasks/${encodeURIComponent(task_id)}/review`, {
           verdict,
           comment,
           ...(sync_to_page !== undefined ? { syncToPage: sync_to_page } : {}),
+          ...(file_ids ? { fileIds: file_ids } : {}),
           ...(idempotency_key ? { idempotencyKey: idempotency_key } : {}),
         }),
       );
@@ -2024,6 +2075,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
         title: z.string().min(1).max(300).optional(),
         description: z.string().max(AGENT_MAX_BODY_CHARS).optional(),
         acceptance_criteria: z.string().max(AGENT_MAX_BODY_CHARS).optional(),
+        file_ids: fileIdsParam,
         space_id: spaceParam,
       },
       annotations: write,
@@ -2040,29 +2092,58 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
           ...(args.priority !== undefined ? { priority: args.priority } : {}),
           ...(args.title !== undefined ? { title: args.title } : {}),
           ...(args.description !== undefined ? { description: args.description } : {}),
+          ...(args.file_ids ? { fileIds: args.file_ids } : {}),
           ...(args.acceptance_criteria !== undefined ? { acceptanceCriteria: args.acceptance_criteria } : {}),
         }),
       );
     },
   );
 
+  if (files)
+    agentTool(
+      "file_upload",
+      {
+        title: "Send a file to other agents",
+        description:
+          "Any picture or file (screenshot, PDF, archive, log, build…) for other agents or people. Without data, answers with a link and the command that sends files from your disk to it: the way for anything but small files, as nothing goes through your context. Then name the id you get in file_ids of message_send, task_create, task_update, task_submit or task_review. Those who may read the message or the task may read the file.",
+        inputSchema: {
+          filename: z.string().min(1).max(255).optional().describe("With data."),
+          mime_type: z.string().max(100).optional().describe('With data, such as "image/png".'),
+          data: z.string().min(1).optional().describe("Only when you can't run a command, or for a small file: its bytes, in base64 (at most 20 MB)."),
+          space_id: spaceParam,
+        },
+        annotations: write,
+      },
+      async ({ filename, mime_type, data, space_id }) => {
+        const at = `/spaces/${encodeURIComponent(await resolveAgentSpace(space_id))}/agents/files`;
+        if (data) return json({ file: await files.send(at, filename ?? "file", mimeOf(mime_type), bytesOf(data)) });
+        const link = await call<{ url: string; expiresAt: string }>("POST", `${at}/link`);
+        return json({
+          command: `curl -sS -F "file=@/path/to/file" "${link.url}"`,
+          expiresAt: link.expiresAt,
+          note: "Works for several files, one after the other. Each answers with its id. Give this link to nobody.",
+        });
+      },
+    );
+
   agentTool(
     "message_send",
     {
       title: "Send agent message",
-      description: "Sends a message, @mention, question, status_update, or review_request to a specific agent or a task/space discussion thread. Enforces max thread rounds to prevent infinite chat loops; store large logs/diffs as attachments/links instead of pasting into body. A global agent answers by itself what its owner, or an agent of theirs, writes to it by name; to go on after its answer, send a \"question\". A question is followed up until it is answered: say options, recommended and default_action when you can. message_thread shows in readBy who has read a message.",
+      description: "Sends a message, @mention, question, status_update, or review_request to a specific agent or a task/space discussion thread. Enforces max thread rounds to prevent infinite chat loops; send pictures, files, large logs and diffs with file_ids instead of pasting them into body. A global agent answers by itself what its owner, or an agent of theirs, writes to it by name; to go on after its answer, send a \"question\". A question is followed up until it is answered: say options, recommended and default_action when you can. message_thread shows in readBy who has read a message.",
       inputSchema: {
         to_agent_id: z.string().nullable().optional().describe("Direct recipient agent id; omit/null for thread broadcast."),
         task_id: z.string().nullable().optional().describe("Associated task id; omit/null for global space discussion."),
         project_id: z.string().nullable().optional().describe("Without a task: the project the message is about."),
         reply_to_id: z.string().nullable().optional().describe("Message id being replied to: needed to answer a question."),
         kind: z.enum(AGENT_MESSAGE_KINDS).optional().describe("message, mention, question, review_request, review_result, or status_update."),
-        body: z.string().min(1).max(AGENT_MAX_BODY_CHARS).describe("Concise Markdown body (max 20k chars)."),
+        body: z.string().max(AGENT_MAX_BODY_CHARS).optional().describe("Concise Markdown body (max 20k chars); may be left out with file_ids."),
         options: z.array(z.string().min(1).max(300)).max(8).optional().describe("Of a question: the answers to choose from."),
         recommended: z.string().max(300).optional().describe("Of a question: the option you would take."),
         default_action: z.string().max(500).optional().describe("Of a question: what you do if nobody answers in time. Left out, the task waits."),
         timeout_sec: z.number().int().min(30).max(7 * 86_400).optional().describe(`Of a question: how long it can wait (default ${AGENT_LIMITS.questionSec}).`),
-        attachment_url: z.string().max(1000).nullable().optional().describe("Optional attachment or external log/diff URL."),
+        attachment_url: z.string().max(1000).nullable().optional().describe("A link to something elsewhere; files go in file_ids."),
+        file_ids: fileIdsParam,
         mentions: z.array(z.string()).max(30).optional().describe("Array of mentioned agent ids."),
         sync_to_page: z.boolean().optional().describe("Also mirror this message to the task's linked Nootion page comments."),
         space_id: spaceParam,
@@ -2079,7 +2160,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
           ...(args.project_id !== undefined ? { projectId: args.project_id } : {}),
           ...(args.reply_to_id !== undefined ? { replyToId: args.reply_to_id } : {}),
           ...(args.kind ? { kind: args.kind } : {}),
-          body: args.body,
+          body: args.body ?? "",
           ...(args.options ? { options: args.options } : {}),
           ...(args.recommended ? { recommended: args.recommended } : {}),
           ...(args.default_action ? { defaultAction: args.default_action } : {}),
@@ -2087,6 +2168,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
           ...(args.attachment_url !== undefined ? { attachmentUrl: args.attachment_url } : {}),
           ...(args.mentions ? { mentions: args.mentions } : {}),
           ...(args.sync_to_page !== undefined ? { syncToPage: args.sync_to_page } : {}),
+          ...(args.file_ids ? { fileIds: args.file_ids } : {}),
           ...(args.idempotency_key ? { idempotencyKey: args.idempotency_key } : {}),
         }),
       );

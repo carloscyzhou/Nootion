@@ -3,6 +3,7 @@ import { TextSelection } from "@tiptap/pm/state";
 import { Details } from "@tiptap/extension-details";
 import { ReactNodeViewRenderer } from "@tiptap/react";
 import { PageLinkView } from "./PageLinkView";
+import { formatSize } from "../lib/size";
 import { pageIdFromElement, titleFromElement } from "./pageLinks";
 import { DatabaseBlockView } from "../database/DatabaseBlockView";
 import { CalendarBlockView } from "../database/CalendarBlockView";
@@ -24,7 +25,7 @@ import { ChartView } from "./widgets/Chart";
 import { MetricView } from "./widgets/Metric";
 import { ClockView, CountdownView, PomodoroView, ProgressView } from "./widgets/Time";
 import { CarouselView, HabitView, QuoteView, WeatherView } from "./widgets/Extra";
-import { DRAWING_DEFAULT_HEIGHT, drawingHeight, intlLocale, reminderTime, t, videoSource } from "@nootion/shared";
+import { DRAWING_DEFAULT_HEIGHT, drawingHeight, reminderTime, t, videoSource } from "@nootion/shared";
 import { formatMentionDate } from "../lib/reminders";
 import { randomId } from "../lib/browser";
 
@@ -78,11 +79,6 @@ export const Callout = Node.create({
     };
   },
 });
-
-export function formatSize(bytes: number): string {
-  const [value, unit, digits] = bytes < 1024 ? [bytes, "byte", 0] : bytes < 1024 * 1024 ? [bytes / 1024, "kilobyte", 0] : [bytes / 1024 / 1024, "megabyte", 1];
-  return new Intl.NumberFormat(intlLocale(), { style: "unit", unit, unitDisplay: "short", maximumFractionDigits: digits }).format(value);
-}
 
 /** A downloadable file (PDF of an invoice, etc.). In the app, a PDF shows its pages (see PdfBlockView). */
 export const FileAttachment = Node.create<{ preview: boolean }>({

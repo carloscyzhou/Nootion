@@ -5,6 +5,8 @@ export const AGENT_TOKEN_PREFIX = "nta_";
 
 /** Maximum length of task descriptions, messages, and summaries before attachments/links are required (§6, §7.8). */
 export const AGENT_MAX_BODY_CHARS = 20_000;
+/** Files of one message or task. */
+export const AGENT_MAX_FILES = 20;
 
 /** The makers' tools that are known by name here. Any other joins as well, under the name it gives itself. */
 export const AGENT_KINDS = [
@@ -356,6 +358,9 @@ export interface AgentTaskInfo {
   createdByName: string | null;
   parentTaskId: string | null;
   relatedPageIds: string[];
+  /** What it comes with, and what its last submission came with. */
+  files: AgentFile[];
+  resultFiles: AgentFile[];
   requiredCapabilities: string[];
   acceptanceCriteria: string;
   dependsOn: string[];
@@ -383,6 +388,15 @@ export interface AgentTaskInfo {
   finishedAt: string | null;
 }
 
+/** A picture or another file that goes with a message or a task. */
+export interface AgentFile {
+  id: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  url: string;
+}
+
 export interface AgentMessageInfo {
   id: string;
   seq: number;
@@ -400,6 +414,7 @@ export interface AgentMessageInfo {
   recipientName: string | null;
   kind: AgentMessageKind;
   body: string;
+  files: AgentFile[];
   attachmentUrl: string | null;
   replyToId: string | null;
   mentions: string[];
@@ -449,6 +464,7 @@ export interface AgentContextPack {
     branch: string | null;
     prUrl: string | null;
     resultSummary: string | null;
+    files: AgentFile[];
   }[];
   relatedPages: {
     id: string;
@@ -456,6 +472,8 @@ export interface AgentContextPack {
     icon: string | null;
     excerpt: string;
     truncated: boolean;
+    /** The pictures and files shown on the page. */
+    files: AgentFile[];
   }[];
   discussionSummary: {
     totalMessages: number;
@@ -725,6 +743,9 @@ export type AgentProjectUpdate = z.infer<typeof agentProjectUpdate>;
 
 const projectIdSchema = z.string().trim().min(1).max(64).nullable().optional();
 
+/** Files sent before, by their ids. */
+const fileIdsSchema = z.array(z.string().trim().min(1).max(64)).max(AGENT_MAX_FILES);
+
 export const taskCreateInput = z.object({
   /** Left out, a subtask is in the project of its parent. */
   projectId: projectIdSchema,
@@ -740,6 +761,7 @@ export const taskCreateInput = z.object({
   maxAttempts: z.number().int().min(1).max(20).default(3),
   tokenBudget: z.number().int().min(1000).max(1_000_000_000).nullable().optional(),
   relatedPageIds: z.array(z.string().trim().min(1).max(64)).max(30).default([]),
+  fileIds: fileIdsSchema.optional(),
   requiredCapabilities: capabilitiesSchema,
   parentTaskId: z.string().trim().min(1).max(64).nullable().optional(),
   idempotencyKey: idempotencyKeySchema,
@@ -766,6 +788,7 @@ export const taskUpdateByHumanInput = z.object({
   tokenBudget: z.number().int().min(1000).max(1_000_000_000).nullable().optional(),
   dependsOn: z.array(z.string().trim().min(1).max(64)).max(50).optional(),
   relatedPageIds: z.array(z.string().trim().min(1).max(64)).max(30).optional(),
+  fileIds: fileIdsSchema.optional(),
   requiredCapabilities: z.array(capabilityTag).max(30).optional(),
   blockedReason: z.string().trim().max(2000).nullable().optional(),
 });
@@ -791,6 +814,7 @@ export type TaskUpdateProgressInput = z.infer<typeof taskUpdateProgressInput>;
 
 export const taskSubmitInput = z.object({
   resultSummary: z.string().trim().min(1).max(AGENT_MAX_BODY_CHARS),
+  fileIds: fileIdsSchema.optional(),
   prUrl: z.string().trim().url().max(1000).nullable().optional(),
   branch: z.string().trim().min(1).max(200).nullable().optional(),
   worktree: z.string().trim().min(1).max(500).nullable().optional(),
@@ -806,6 +830,7 @@ export type TaskSubmitInput = z.infer<typeof taskSubmitInput>;
 export const taskReviewInput = z.object({
   verdict: z.enum(["approve", "request_changes"]),
   comment: z.string().trim().min(1).max(AGENT_MAX_BODY_CHARS),
+  fileIds: fileIdsSchema.optional(),
   syncToPage: z.boolean().default(true),
   idempotencyKey: idempotencyKeySchema,
 });
@@ -853,7 +878,9 @@ export const messageSendInput = z.object({
   taskId: z.string().trim().min(1).max(64).nullable().optional(),
   replyToId: z.string().trim().min(1).max(64).nullable().optional(),
   kind: z.enum(AGENT_MESSAGE_KINDS).default("message"),
-  body: z.string().trim().min(1).max(AGENT_MAX_BODY_CHARS),
+  /** May be left out when files say it. */
+  body: z.string().trim().max(AGENT_MAX_BODY_CHARS).default(""),
+  fileIds: fileIdsSchema.optional(),
   attachmentUrl: z.string().trim().max(1000).nullable().optional(),
   mentions: z.array(z.string().trim().min(1).max(64)).max(30).default([]),
   syncToPage: z.boolean().default(false),
@@ -863,7 +890,7 @@ export const messageSendInput = z.object({
   defaultAction: z.string().trim().min(1).max(500).optional(),
   timeoutSec: z.number().int().min(30).max(7 * 86_400).optional(),
   idempotencyKey: idempotencyKeySchema,
-});
+}).refine((m) => !!m.body || !!m.fileIds?.length, { path: ["body"], message: "Write something, or send a file." });
 export type MessageSendInput = z.infer<typeof messageSendInput>;
 
 export const spaceAgentSettingsInput = z.object({

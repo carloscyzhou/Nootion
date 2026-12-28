@@ -53,6 +53,8 @@ const sampleContextPack: AgentContextPack = {
     createdByName: "claude-lead",
     parentTaskId: null,
     relatedPageIds: [],
+    files: [],
+    resultFiles: [],
     requiredCapabilities: ["backend"],
     acceptanceCriteria: "- [ ] Exports clean CommonMark\n- [ ] Passes unit tests",
     dependsOn: [],

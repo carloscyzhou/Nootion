@@ -526,6 +526,13 @@
       "when": 1798387998105,
       "tag": "0076_agent_computers",
       "breakpoints": true
+    },
+    {
+      "idx": 75,
+      "version": "6",
+      "when": 1798423833164,
+      "tag": "0077_agent_files",
+      "breakpoints": true
     }
   ]
 }

@@ -4,7 +4,7 @@ import { AlertCircle, Check } from "lucide-react";
 import { intlLocale, t, type BackupSchedule, type BackupScheduleInput } from "@nootion/shared";
 import { api } from "../lib/api";
 import { Button, Select } from "../components/ui";
-import { formatSize } from "../editor/nodes";
+import { formatSize } from "../lib/size";
 
 const key = ["admin", "backup-schedule"];
 const input =

@@ -3413,6 +3413,7 @@ export const en = {
   "agents.message.question": "Question",
   "agents.message.answered": "Answered",
   "agents.message.attachment": "Attachment",
+  "agents.files.add": "Add pictures or files",
   "agents.message.received": "Received",
   "agents.connect.title": "Connect agents",
   "agents.connect.spaces": "Spaces",

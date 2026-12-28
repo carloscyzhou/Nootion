@@ -3,9 +3,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
+  AGENT_MAX_FILES,
   quotaLow,
   quotaOut,
   type AgentContextPack,
+  type AgentFile,
   type AgentInfo,
   type AgentKind,
   type AgentMessageInfo,
@@ -16,6 +18,7 @@ import {
 } from "@nootion/shared";
 import type { PlanUsage } from "./account.js";
 import { canAnswer } from "./clis.js";
+import { fetchFiles, filesFolder, filesOf, filesToSend, removeFolder, type LocalFile } from "./files.js";
 import { nextTry, QuotaError } from "./quota.js";
 import { defaultCliAnswerer, defaultCliExecutor, defaultCliProbe, type AgentAnswerer, type AgentExecutor } from "./adapters.js";
 import { say } from "./say.js";
@@ -74,6 +77,32 @@ const ALIVE_EVERY_MS = 30 * 60_000;
 
 /** Accounts are told apart by files that may also change by themselves: not looked at as another one more often than this. */
 const SWITCH_EVERY_MS = 5 * 60_000;
+
+/** The types of what is usually sent, for those who look at it. */
+const MIME_TYPES: Record<string, string> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".avif": "image/avif",
+  ".svg": "image/svg+xml",
+  ".pdf": "application/pdf",
+  ".mp4": "video/mp4",
+  ".webm": "video/webm",
+  ".mp3": "audio/mpeg",
+  ".wav": "audio/wav",
+  ".txt": "text/plain",
+  ".log": "text/plain",
+  ".diff": "text/plain",
+  ".patch": "text/plain",
+  ".md": "text/markdown",
+  ".csv": "text/csv",
+  ".html": "text/html",
+  ".json": "application/json",
+  ".xml": "application/xml",
+  ".zip": "application/zip",
+};
 
 const short = (text: string) => text.replace(/\s+/g, " ").slice(0, 120);
 
@@ -180,6 +209,39 @@ export class AgentRunner {
       );
     }
     return json as T;
+  }
+
+  /** Brings files to a folder of this computer. */
+  private fetchFiles(files: { file: AgentFile; from: string }[], dir: string): Promise<LocalFile[]> {
+    return fetchFiles(
+      files,
+      dir,
+      (file) => fetch(`${this.baseUrl}/api/attachments/${encodeURIComponent(file.id)}?download`, { headers: { authorization: `Bearer ${this.config.agentToken}` } }),
+      (file, err) => this.log("warn", `Couldn't fetch "${file.name}": ${err.message}`),
+    );
+  }
+
+  /** Sends what a command line left in a folder for others, and empties it: one that can't be sent holds nothing up. */
+  private async sendFiles(spaceId: string, dir: string): Promise<{ fileIds?: string[] }> {
+    const fileIds: string[] = [];
+    for (const file of filesToSend(dir, AGENT_MAX_FILES)) {
+      try {
+        const form = new FormData();
+        form.append("file", await fs.openAsBlob(file, { type: MIME_TYPES[path.extname(file).toLowerCase()] ?? "application/octet-stream" }), path.basename(file));
+        const res = await fetch(`${this.baseUrl}/api/spaces/${encodeURIComponent(spaceId)}/agents/files`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${this.config.agentToken}` },
+          body: form,
+        });
+        const said = (await res.json().catch(() => ({}))) as { file?: AgentFile; message?: string };
+        if (!res.ok || !said.file) throw new Error(said.message ?? `HTTP ${res.status}`);
+        fileIds.push(said.file.id);
+        fs.rmSync(file, { force: true });
+      } catch (err) {
+        this.log("warn", `Couldn't send "${path.basename(file)}": ${(err as Error).message}`);
+      }
+    }
+    return fileIds.length ? { fileIds } : {};
   }
 
   /** Registers online, starts heartbeat + SSE push stream + fallback polling, and reconciles state. */
@@ -575,20 +637,26 @@ export class AgentRunner {
     const who = await this.api<AgentWhoamiResponse>("GET", `/agents/whoami?spaceId=${encodeURIComponent(spaceId)}`);
     if (!who.agent || who.agent.paused) return this.log("info", `Paused: ${message.senderName} gets no answer`);
     let answer;
+    let folder: string | null = null;
     try {
       const { messages } = await this.api<{ messages: AgentMessageInfo[] }>("GET", `${url}/messages/thread?threadId=${encodeURIComponent(message.threadId)}&limit=20`);
       if (message.kind === "question" && messages.find((m) => m.id === message.id)?.answeredAt) return this.log("info", `${message.senderName} was answered meanwhile`);
       const task = message.taskId ? (await this.api<{ task: AgentTaskInfo }>("GET", `${url}/tasks/${encodeURIComponent(message.taskId)}`)).task : null;
       const repo = task ? this.repoFor(task) : null;
+      const cwd = repo ?? this.config.repoOf?.(spaceId) ?? this.config.repoDir;
+      const before = messages.filter((m) => m.seq < message.seq && m.fromType !== "system");
+      const files = [message, ...before.slice(-5)].flatMap((m) => (m.files ?? []).map((file) => ({ file, from: `a message of ${m.senderName}` })));
+      if (files.length) folder = filesFolder(cwd, message.id);
       answer = await this.answerer({
         kind: this.config.kind,
-        cwd: repo ?? this.config.repoOf?.(spaceId) ?? this.config.repoDir,
+        cwd,
         name: who.agent.name,
         duty: who.agent.duty,
         rules: who.settings.rules,
         from: message.senderName,
         body: message.body,
-        before: messages.filter((m) => m.seq < message.seq && m.fromType !== "system").map((m) => ({ from: m.senderName, body: m.body })),
+        ...(folder ? { files: await this.fetchFiles(files, folder) } : {}),
+        before: before.map((m) => ({ from: m.senderName, body: m.body })),
         doing: this.currentTask,
       });
     } catch (err) {
@@ -600,6 +668,8 @@ export class AgentRunner {
       // They learn that it arrived, and why there is no answer; the detail stays in the log of this computer.
       await this.notice(spaceId, message, say("收到了，但没能回答：本机的命令行没有正常运行，详情见 ~/.nootion/runner.log。", "Got it, but couldn't answer: the command line of this computer didn't run properly. See ~/.nootion/runner.log."), "unanswered");
       throw err;
+    } finally {
+      if (folder) removeFolder(folder);
     }
     await this.api("POST", `${url}/messages`, {
       replyToId: message.id,
@@ -800,9 +870,16 @@ export class AgentRunner {
         },
       );
 
+      const folder = filesFolder(wt.worktreePath, `task-${activeTask.id.slice(0, 8)}`);
+      const sendDir = path.join(folder, "send");
+      const files = await this.fetchFiles(filesOf(contextPack), folder);
+      fs.mkdirSync(sendDir, { recursive: true });
+
       const execRes = await this.executor({
         kind: me.kind,
         mode: "implement",
+        files,
+        sendDir,
         worktreePath: wt.worktreePath,
         branch: wt.branch,
         mcpUrl: `${this.baseUrl}/mcp`,
@@ -824,7 +901,12 @@ export class AgentRunner {
       const question = execRes.question ?? (approval ? { body: approval } : null);
       if (question) {
         if (execRes.tokensUsed > 0 || execRes.costCentsUsed > 0) await this.sendHeartbeat(execRes.tokensUsed, execRes.costCentsUsed);
-        await this.api("POST", `/spaces/${encodeURIComponent(spaceId)}/agents/messages`, { taskId: activeTask.id, kind: "question", ...question });
+        await this.api("POST", `/spaces/${encodeURIComponent(spaceId)}/agents/messages`, {
+          taskId: activeTask.id,
+          kind: "question",
+          ...question,
+          ...(await this.sendFiles(spaceId, sendDir)),
+        });
         try {
           await this.api("POST", `${taskUrl}/block`, {
             reason: `${approval ? "Awaiting human approval" : "Awaiting an answer"}: ${question.body.slice(0, 300)}`,
@@ -854,6 +936,7 @@ export class AgentRunner {
         `/spaces/${encodeURIComponent(spaceId)}/agents/tasks/${encodeURIComponent(activeTask.id)}/submit`,
         {
           resultSummary: structuredSummary,
+          ...(await this.sendFiles(spaceId, sendDir)),
           branch: wt.branch,
           worktree: wt.worktreePath,
           prUrl: execRes.prUrl ?? null,
@@ -905,22 +988,32 @@ export class AgentRunner {
     );
 
     const worktreePath = task.worktree && fs.existsSync(task.worktree) ? task.worktree : (this.repoFor(task) ?? this.config.repoDir);
+    const folder = filesFolder(worktreePath, `review-${task.id.slice(0, 8)}`);
+    const sendDir = path.join(folder, "send");
     let execRes;
+    let sent: { fileIds?: string[] };
     try {
+      const files = await this.fetchFiles(filesOf(contextPack), folder);
+      fs.mkdirSync(sendDir, { recursive: true });
       execRes = await this.executor({
         kind: me.kind,
         mode: "review",
+        files,
+        sendDir,
         worktreePath,
         branch: task.branch ?? "HEAD",
         mcpUrl: `${this.baseUrl}/mcp`,
         agentToken: this.config.agentToken,
         contextPack,
       });
+      sent = await this.sendFiles(spaceId, sendDir);
     } catch (err) {
       if (!(err instanceof QuotaError)) throw err;
       // Reviewed later, by itself.
       this.reviewedTaskVersions.delete(`${task.id}:v${task.version}`);
       return this.outOfQuota(err);
+    } finally {
+      removeFolder(folder);
     }
     this.planAfterRun(execRes.quotaLow);
 
@@ -936,6 +1029,7 @@ export class AgentRunner {
         taskId: task.id,
         kind: "question",
         body: `The review gave no clear verdict; a human or another reviewer must decide.\n\n${comment}`.slice(0, 8000),
+        ...sent,
       });
       this.log("warn", `Review of "${task.title}" gave no verdict: left for a human`);
       return;
@@ -944,6 +1038,7 @@ export class AgentRunner {
     await this.api("POST", `/spaces/${encodeURIComponent(spaceId)}/agents/tasks/${encodeURIComponent(task.id)}/review`, {
       verdict,
       comment,
+      ...sent,
       idempotencyKey: `review-${me.id}-${task.id}-v${task.version}`,
     });
     this.log("info", `Reviewed task "${task.title}": ${verdict}`);

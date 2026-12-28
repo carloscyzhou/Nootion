@@ -3,7 +3,7 @@ import { NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
 import { AudioLines, Download, Upload } from "lucide-react";
 import { AUDIO_ACCEPT, intlLocale, isPlayableAudio, nextAudioSpeed, t } from "@nootion/shared";
 import { fileSources, type PluginFileSource } from "../plugins/registry";
-import { formatSize } from "./nodes";
+import { formatSize } from "../lib/size";
 import { pickFiles, uploadFile } from "./upload";
 
 /** Files of this server, or the same through a public link: what a player may load. */

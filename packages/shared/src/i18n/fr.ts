@@ -3441,6 +3441,7 @@ export const fr: Messages = {
   "agents.message.question": "Question",
   "agents.message.answered": "Répondu",
   "agents.message.attachment": "Pièce jointe",
+  "agents.files.add": "Ajouter des images ou des fichiers",
   "agents.message.received": "Reçu",
   "agents.connect.title": "Connecter des agents",
   "agents.connect.spaces": "Espaces",

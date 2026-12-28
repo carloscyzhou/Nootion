@@ -3442,6 +3442,7 @@ export const de: Catalogue = {
   "agents.message.question": "Frage",
   "agents.message.answered": "Beantwortet",
   "agents.message.attachment": "Anhang",
+  "agents.files.add": "Bilder oder Dateien hinzufügen",
   "agents.message.received": "Empfangen",
   "agents.connect.title": "Agenten verbinden",
   "agents.connect.spaces": "Bereiche",

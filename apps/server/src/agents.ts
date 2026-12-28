@@ -15,6 +15,7 @@ import {
   type AgentContextPack,
   type AgentConversation,
   type AgentEventInfo,
+  type AgentFile,
   type AgentEventType,
   type AgentHeartbeatInput,
   type AgentInfo,
@@ -56,6 +57,7 @@ import {
   type UpdateAgentByHumanInput,
   type WorkspaceRole,
 } from "@nootion/shared";
+import { agentFilesOf, toAgentFile } from "./agent-files.js";
 import { currentTokenScope, outsideTokenScope } from "./api-tokens.js";
 import { hashToken, newToken } from "./auth/tokens.js";
 import type { ProseMirrorNode } from "./collab.js";
@@ -67,6 +69,7 @@ import {
   agentProjects,
   agents,
   agentTasks,
+  attachments,
   comments,
   commentThreads,
   pages,
@@ -738,6 +741,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
       createdByName: row.createdByType === "agent" ? (agentNames.get(row.createdById) ?? null) : (userNames.get(row.createdById) ?? null),
       parentTaskId: row.parentTaskId,
       relatedPageIds: row.relatedPageIds,
+      files: agentFilesOf(db, row.fileIds),
+      resultFiles: agentFilesOf(db, row.resultFileIds),
       requiredCapabilities: row.requiredCapabilities,
       acceptanceCriteria: row.acceptanceCriteria,
       dependsOn: row.dependsOn,
@@ -793,6 +798,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       recipientName: row.toAgentId ? (agentNames.get(row.toAgentId) ?? null) : null,
       kind: row.kind,
       body: row.body,
+      files: agentFilesOf(db, row.fileIds),
       attachmentUrl: row.attachmentUrl,
       replyToId: row.replyToId,
       mentions: row.mentions,
@@ -2727,6 +2733,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
           createdById: caller.type === "agent" ? caller.agentId : caller.userId,
           parentTaskId: input.parentTaskId ?? null,
           relatedPageIds: [...new Set(input.relatedPageIds)],
+          fileIds: input.fileIds ?? [],
           requiredCapabilities: [...new Set(input.requiredCapabilities)],
           acceptanceCriteria: input.acceptanceCriteria,
           dependsOn: [...new Set(input.dependsOn)],
@@ -2791,6 +2798,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
           createdById: caller.type === "agent" ? caller.agentId : caller.userId,
           parentTaskId: input.parentTaskId ?? null,
           relatedPageIds: [...new Set(input.relatedPageIds)],
+          fileIds: input.fileIds ?? [],
           requiredCapabilities: [...new Set(input.requiredCapabilities)],
           acceptanceCriteria: input.acceptanceCriteria,
           dependsOn: [...new Set(input.dependsOn)],
@@ -3220,6 +3228,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         .set({
           status: "in_review",
           resultSummary: input.resultSummary,
+          ...(input.fileIds ? { resultFileIds: input.fileIds } : {}),
           prUrl: input.prUrl !== undefined ? input.prUrl : task.prUrl,
           branch: input.branch !== undefined ? input.branch : task.branch,
           worktree: input.worktree !== undefined ? input.worktree : task.worktree,
@@ -3251,6 +3260,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
           branch: updated.branch,
           reviewerAgentId: designatedReviewer,
           testResult: updated.testResult,
+          ...(input.fileIds?.length ? { files: agentFilesOf(db, input.fileIds) } : {}),
         },
         now,
       });
@@ -3284,6 +3294,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
             .filter(Boolean)
             .join("\n")
             .slice(0, 19_000),
+          fileIds: input.fileIds ?? [],
           mentions: notifyIds,
           round: 1,
           readBy: submitterAgentId ? [submitterAgentId] : [],
@@ -3399,7 +3410,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
           agentId: reviewerAgentId,
           actorUserId: caller.type === "human" ? caller.userId : null,
           taskId: task.id,
-          payload: { verdict: "approve", comment: input.comment },
+          payload: { verdict: "approve", comment: input.comment, ...(input.fileIds?.length ? { files: agentFilesOf(db, input.fileIds) } : {}) },
           now,
         });
 
@@ -3419,6 +3430,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
             toAgentId: task.assigneeAgentId,
             kind: "review_result",
             body: `✅ **Approved** by **${reviewerName}**:\n\n${input.comment}`,
+            fileIds: input.fileIds ?? [],
             mentions: task.assigneeAgentId ? [task.assigneeAgentId] : [],
             round: 1,
             readBy: reviewerAgentId ? [reviewerAgentId] : [],
@@ -3508,7 +3520,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         agentId: reviewerAgentId,
         actorUserId: caller.type === "human" ? caller.userId : null,
         taskId: task.id,
-        payload: { verdict: "request_changes", comment: input.comment, attemptCount: nextAttempts, maxAttempts: task.maxAttempts },
+        payload: { verdict: "request_changes", comment: input.comment, attemptCount: nextAttempts, maxAttempts: task.maxAttempts, ...(input.fileIds?.length ? { files: agentFilesOf(db, input.fileIds) } : {}) },
         now,
       });
 
@@ -3528,6 +3540,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
           toAgentId: task.assigneeAgentId,
           kind: "review_result",
           body: `🔄 **Changes requested** by **${reviewerName}** (attempt ${nextAttempts}/${task.maxAttempts}):\n\n${input.comment}`,
+          fileIds: input.fileIds ?? [],
           mentions: task.assigneeAgentId ? [task.assigneeAgentId] : [],
           round: 1,
           readBy: reviewerAgentId ? [reviewerAgentId] : [],
@@ -3831,6 +3844,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         ...(input.tokenBudget !== undefined ? { tokenBudget: input.tokenBudget } : {}),
         ...(input.dependsOn !== undefined ? { dependsOn: [...new Set(input.dependsOn)] } : {}),
         ...(input.relatedPageIds !== undefined ? { relatedPageIds: [...new Set(input.relatedPageIds)] } : {}),
+        ...(input.fileIds !== undefined ? { fileIds: input.fileIds } : {}),
         ...(input.requiredCapabilities !== undefined ? { requiredCapabilities: [...new Set(input.requiredCapabilities)] } : {}),
         ...(input.blockedReason !== undefined ? { blockedReason: input.blockedReason } : {}),
         ...(nextStatus === "done" ? { finishedAt: task.finishedAt ?? now } : {}),
@@ -4026,6 +4040,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
           toAgentId,
           kind: effectiveKind,
           body: input.body,
+          fileIds: input.fileIds ?? [],
           attachmentUrl: input.attachmentUrl ?? null,
           replyToId: input.replyToId ?? answered?.id ?? null,
           mentions,
@@ -4094,7 +4109,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
           spaceId,
           taskId: effectiveTaskId,
           targetAgentId: null,
-          summary: `${info.senderName}: ${info.body.slice(0, 120)}`,
+          summary: `${info.senderName}: ${(info.body || info.files.map((f) => f.name).join(", ")).slice(0, 120)}`,
           message: info,
         });
       } else {
@@ -4104,7 +4119,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
           spaceId,
           taskId: effectiveTaskId,
           targetAgentId: row.toAgentId ?? (mentions.length === 1 ? mentions[0]! : null),
-          summary: `${info.senderName}: ${info.body.slice(0, 120)}`,
+          summary: `${info.senderName}: ${(info.body || info.files.map((f) => f.name).join(", ")).slice(0, 120)}`,
           message: info,
         });
       }
@@ -4359,6 +4374,41 @@ export function createAgentCollaboration(app: FastifyInstance) {
     return { events, nextCursor };
   }
 
+  /** Whether a file was sent by someone's agents or themselves, or goes with a message or a task they may read. */
+  function mayReadFile(caller: AgentCaller, file: { id: string; spaceId: string; ownerUserId: string | null }): boolean {
+    // People look at everything of their space, in Nootion itself.
+    if (file.ownerUserId === caller.userId || (caller.type === "human" && !caller.tokenId)) return true;
+    const names = (column: typeof agentTasks.fileIds | typeof agentTasks.resultFileIds | typeof agentMessages.fileIds) =>
+      sql`EXISTS (SELECT 1 FROM json_each(${column}) WHERE value = ${file.id})`;
+    const agent = caller.type === "agent" ? agentRow(caller.agentId) : undefined;
+    return (
+      db
+        .select()
+        .from(agentTasks)
+        .where(and(eq(agentTasks.spaceId, file.spaceId), or(names(agentTasks.fileIds), names(agentTasks.resultFileIds))))
+        .all()
+        .some((task) => concerns(caller.userId, task) || (!!agent && openFor(agent, task))) ||
+      db
+        .select()
+        .from(agentMessages)
+        .where(and(eq(agentMessages.spaceId, file.spaceId), names(agentMessages.fileIds)))
+        .all()
+        .some((m) => messageFor(viewerOf(caller), m))
+    );
+  }
+
+  /** The pictures and files a page shows. */
+  function filesShownOn(page: { id: string; contentJson: unknown }): AgentFile[] {
+    const ids = [...new Set([...JSON.stringify(page.contentJson ?? "").matchAll(/\/api\/attachments\/([0-9a-f-]{36})/g)].map((m) => m[1]!))].slice(0, 30);
+    if (!ids.length) return [];
+    const rows = db
+      .select()
+      .from(attachments)
+      .where(and(eq(attachments.pageId, page.id), inArray(attachments.id, ids)))
+      .all();
+    return ids.flatMap((id) => rows.filter((r) => r.id === id).map(toAgentFile));
+  }
+
   // --- Context Pack (§4.4, §7.6) ---
 
   /** `userId`: who reads it, or whose agent does; a page they can't open isn't quoted. */
@@ -4383,6 +4433,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
             branch: d.branch,
             prUrl: d.prUrl,
             resultSummary: d.resultSummary,
+            files: agentFilesOf(db, d.resultFileIds),
           }))
       : [];
 
@@ -4409,6 +4460,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
               icon: p.icon,
               excerpt: md.slice(0, limit),
               truncated: md.length > limit,
+              files: filesShownOn(p),
             };
           })
       : [];
@@ -4779,6 +4831,9 @@ export function createAgentCollaboration(app: FastifyInstance) {
     handoffTask,
     updateTask,
     sendMessage,
+    mayReadFile,
+    /** Refuses an agent that is stopped or paused. */
+    requireActive: (agentId: string) => void guardAgentAction(agentId, { countRate: false }),
     getInbox,
     getThread,
     listEvents,

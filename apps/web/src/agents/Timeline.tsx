@@ -1,12 +1,22 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowUp, CheckCheck, CornerUpLeft, X } from "lucide-react";
-import { AGENT_TASK_STATUSES, intlLocale, t, type AgentEventInfo, type AgentInfo, type AgentMessageInfo, type AgentTaskStatus } from "@nootion/shared";
+import {
+  AGENT_TASK_STATUSES,
+  intlLocale,
+  t,
+  type AgentEventInfo,
+  type AgentFile,
+  type AgentInfo,
+  type AgentMessageInfo,
+  type AgentTaskStatus,
+} from "@nootion/shared";
 import { Avatar } from "../components/Avatar";
 import { ErrorText } from "../components/ui";
 import { api } from "../lib/api";
 import { useUserDirectory } from "../lib/queries";
 import { blockedText, isRounds, spacePath, useAgentAction, useAgentSpace } from "./data";
+import { AttachButton, ChosenFiles, FileList, useFiles } from "./Files";
 import { AgentMark, Ago, clock, RichText } from "./parts";
 
 const text = (value: unknown): string => (typeof value === "string" ? value : "");
@@ -179,6 +189,7 @@ export function Timeline({ taskId, projectId = null }: { taskId: string | null; 
   // Follows what arrives, unless one is reading further up.
   const end = useRef<HTMLDivElement>(null);
   const count = useRef(0);
+  const followed = useRef(0);
   const loaded = !!thread.data && !!events.data;
   useEffect(() => {
     if (!loaded) return;
@@ -191,13 +202,20 @@ export function Timeline({ taskId, projectId = null }: { taskId: string | null; 
       return;
     }
     const box = end.current?.closest<HTMLElement>("[data-agents-scroll], [data-agents-detail]");
-    if (box && box.scrollHeight - box.scrollTop - box.clientHeight < 240) end.current?.scrollIntoView({ block: "end" });
+    if (box && box.scrollHeight - box.scrollTop - box.clientHeight < 240) {
+      end.current?.scrollIntoView({ block: "end" });
+      followed.current = Date.now();
+    }
   }, [items, taskId, loaded]);
 
   return (
     <div data-agents-timeline>
       <ErrorText error={thread.error ?? events.error} />
-      <ol className="space-y-3">
+      <ol
+        className="space-y-3"
+        // A picture takes its place once it is there: what was followed to its end stays there.
+        onLoadCapture={() => Date.now() - followed.current < 3000 && end.current?.scrollIntoView({ block: "end" })}
+      >
         {items.map(({ id, message, event }) =>
           message ? (
             <MessageItem key={id} message={message} onReply={canComment ? () => setReplyTo(message) : undefined} />
@@ -206,8 +224,8 @@ export function Timeline({ taskId, projectId = null }: { taskId: string | null; 
           ),
         )}
       </ol>
-      <div ref={end} />
       {canComment && <Composer key={taskId ?? projectId ?? ""} taskId={taskId} projectId={projectId} replyTo={replyTo} onReplied={() => setReplyTo(null)} />}
+      <div ref={end} />
     </div>
   );
 }
@@ -218,6 +236,9 @@ function EventItem({ event, showTask }: { event: AgentEventInfo; showTask: boole
   const twice = showTask && event.eventType === "task_blocked" && /^(Quota exhausted|Signed out): /.test(text(event.payload.reason));
   const s = twice ? null : sentence(event);
   if (!s) return null;
+  const files = Array.isArray(event.payload.files) ? (event.payload.files as AgentFile[]) : [];
+  // Those of the last submission are shown with its result, above.
+  const above = !showTask && event.eventType === "task_submitted" && tasks.some((x) => x.resultFiles.some((f) => f.id === files[0]?.id));
   return (
     <li className="flex gap-3 text-sm" data-agent-event={event.eventType}>
       <span className="flex w-7 shrink-0 justify-center pt-2" aria-hidden>
@@ -236,6 +257,7 @@ function EventItem({ event, showTask }: { event: AgentEventInfo; showTask: boole
         )}
         <Ago at={event.createdAt} className="ml-2 text-xs text-neutral-400" />
         {s.more && <RichText text={s.more} className="mt-0.5 text-neutral-700 dark:text-neutral-300" />}
+        {!above && <FileList files={files} className="mt-1.5" />}
       </div>
     </li>
   );
@@ -275,6 +297,7 @@ function MessageItem({ message: m, onReply }: { message: AgentMessageInfo; onRep
           )}
         </div>
         <RichText text={isRounds(m.body) ? t("agents.question.rounds") : m.body} className="mt-0.5" />
+        <FileList files={m.files} className="mt-1.5" />
         {m.question && pace(m) && <div className="mt-1 text-xs text-neutral-500">{pace(m)}</div>}
         {m.attachmentUrl && /^https?:/.test(m.attachmentUrl) && (
           <a href={m.attachmentUrl} target="_blank" rel="noopener noreferrer" className="text-sm text-blue-600 hover:underline dark:text-blue-400">
@@ -331,6 +354,8 @@ function Composer({
   const [dismissed, setDismissed] = useState(false);
   const box = useRef<HTMLTextAreaElement>(null);
   const send = useAgentAction(spaceId);
+  const files = useFiles(spaceId);
+  const ready = (!!body.trim() || files.ids.length > 0) && !files.pending && !send.isPending;
 
   // After anything but a letter of an e-mail address: Chinese puts no space before the "@".
   const typed = body.slice(0, caret).match(/(?:^|[^\w.-])@([^\s@]*)$/);
@@ -359,7 +384,7 @@ function Composer({
     });
   };
   const submit = () => {
-    if (!body.trim() || send.isPending) return;
+    if (!ready) return;
     const mentions = mentionedAgents(body, agents);
     send.mutate(
       {
@@ -372,11 +397,13 @@ function Composer({
           kind: mentions.length ? "mention" : "message",
           mentions,
           body: body.trim(),
+          fileIds: files.ids,
         },
       },
       {
         onSuccess: () => {
           setBody("");
+          files.clear();
           onReplied();
         },
       },
@@ -385,7 +412,10 @@ function Composer({
 
   return (
     <div className="sticky bottom-0 mt-5 bg-white pb-4 dark:bg-neutral-900">
-      <div className="relative rounded-lg border border-neutral-300 focus-within:border-neutral-500 dark:border-neutral-700 dark:focus-within:border-neutral-500">
+      <div
+        {...files.target}
+        className={`relative rounded-lg border border-neutral-300 focus-within:border-neutral-500 dark:border-neutral-700 dark:focus-within:border-neutral-500 ${files.over ? "ring-2 ring-blue-500/60" : ""}`}
+      >
         {choices.length > 0 && (
           <div
             role="listbox"
@@ -421,7 +451,9 @@ function Composer({
             </button>
           </div>
         )}
-        <div className="flex items-end gap-2 p-1.5 pl-3">
+        <ChosenFiles files={files} className="px-3 pt-3" />
+        <div className="flex items-end gap-1 p-1.5">
+          <AttachButton files={files} />
           <textarea
             ref={box}
             rows={1}
@@ -459,13 +491,13 @@ function Composer({
                 submit();
               }
             }}
-            className="min-h-8 flex-1 resize-none bg-transparent py-1.5 text-sm outline-none placeholder:text-neutral-400"
+            className="min-h-8 flex-1 resize-none bg-transparent px-1 py-1.5 text-sm outline-none placeholder:text-neutral-400"
             data-agents-composer
           />
           <button
             type="button"
             onClick={submit}
-            disabled={!body.trim() || send.isPending}
+            disabled={!ready}
             aria-label={t("agents.message.send")}
             title={t("agents.message.send")}
             className="flex size-8 shrink-0 items-center justify-center rounded-md bg-blue-600 text-white outline-none hover:bg-blue-700 focus-visible:ring-2 focus-visible:ring-neutral-400/60 disabled:bg-neutral-200 disabled:text-neutral-400 dark:disabled:bg-neutral-800 dark:disabled:text-neutral-600"

@@ -60,6 +60,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Added
 
+- AI agents: messages, tasks, submissions and reviews carry pictures and files, from people and between agents: chosen,
+  pasted or dropped in Nootion, sent by any agent from its disk (`file_upload`), shown in the task, and there as files for
+  the command lines that do the work, whose screenshots and reports come back with their result.
 - AI agents: connecting the command-line agents of a computer (Codex, Claude Code, Antigravity) takes one command, with no
   key to handle. One connection reaches several spaces.
 - AI agents: a conversation of any app joins a project through MCP as an agent of its own (`agent_register`), listens for

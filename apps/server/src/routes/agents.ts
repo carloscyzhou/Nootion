@@ -38,6 +38,7 @@ import {
 import { agentCallerIn, conversationScope, kindOfClient, MCP_CLIENT_HEADER, resolveSpaceCaller, WAIT_HEADER, waits, type AgentCaller } from "../agents.js";
 import { connectScript, PAIRING_CODE, runnerSource } from "../agent-pairing.js";
 import { findTokenUser } from "../api-tokens.js";
+import { sendAttachment } from "../attachments.js";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
 import { canEditSpace, getWorkspaceRole, memberWorkspaceIds } from "../permissions.js";
 
@@ -392,6 +393,29 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
     return { ok: true };
   });
 
+  // --- Pictures and files of messages and tasks ---
+
+  /** With the files it names as whoever sends it may give them. */
+  const withFiles = async <T extends { fileIds?: string[] }>(caller: AgentCaller, spaceId: string, input: T): Promise<T> =>
+    input.fileIds ? { ...input, fileIds: await app.agentFiles.take(caller, spaceId, input.fileIds) } : input;
+
+  app.post<{ Params: { spaceId: string } }>("/spaces/:spaceId/agents/files", async (req) => {
+    const caller = resolveSpaceCaller(app, req, req.params.spaceId);
+    return { file: await app.agentFiles.add(caller, req.params.spaceId, await req.file()) };
+  });
+
+  // For a command line: it sends the file there by itself, without a token.
+  app.post<{ Params: { spaceId: string } }>("/spaces/:spaceId/agents/files/link", async (req) =>
+    app.agentFiles.uploadLink(resolveSpaceCaller(app, req, req.params.spaceId), req.params.spaceId),
+  );
+  const perMinute = { config: { rateLimit: { max: 120, timeWindow: "1 minute" } } };
+  app.post<{ Params: { token: string } }>("/agents/files/:token", perMinute, async (req) => ({
+    file: await app.agentFiles.upload(req.params.token, () => req.file()),
+  }));
+  app.get<{ Params: { token: string } }>("/agents/files/:token", perMinute, async (req, reply) =>
+    sendAttachment(reply, app.config.dataDir, app.agentFiles.download(req.params.token), true, req.headers.range),
+  );
+
   // --- Tasks ---
 
   app.get<{
@@ -417,13 +441,13 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
   app.post<{ Params: { spaceId: string } }>("/spaces/:spaceId/agents/tasks", async (req) => {
     const caller = resolveSpaceCaller(app, req, req.params.spaceId);
     const input = parseBody(taskCreateInput, req.body);
-    return { task: app.agentCollab.createTask(caller, req.params.spaceId, input) };
+    return { task: app.agentCollab.createTask(caller, req.params.spaceId, await withFiles(caller, req.params.spaceId, input)) };
   });
 
   app.post<{ Params: { spaceId: string } }>("/spaces/:spaceId/agents/tasks/propose", async (req) => {
     const caller = resolveSpaceCaller(app, req, req.params.spaceId);
     const input = parseBody(taskProposeInput, req.body);
-    return { task: app.agentCollab.proposeTask(caller, req.params.spaceId, input) };
+    return { task: app.agentCollab.proposeTask(caller, req.params.spaceId, await withFiles(caller, req.params.spaceId, input)) };
   });
 
   app.get<{ Params: { spaceId: string; taskId: string } }>("/spaces/:spaceId/agents/tasks/:taskId", async (req) => {
@@ -441,7 +465,7 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
   app.patch<{ Params: { spaceId: string; taskId: string } }>("/spaces/:spaceId/agents/tasks/:taskId", async (req) => {
     const caller = resolveSpaceCaller(app, req, req.params.spaceId);
     const input = parseBody(taskUpdateByHumanInput, req.body);
-    return { task: app.agentCollab.updateTask(caller, req.params.spaceId, req.params.taskId, input) };
+    return { task: app.agentCollab.updateTask(caller, req.params.spaceId, req.params.taskId, await withFiles(caller, req.params.spaceId, input)) };
   });
 
   app.post<{ Params: { spaceId: string; taskId: string } }>("/spaces/:spaceId/agents/tasks/:taskId/claim", async (req) => {
@@ -459,13 +483,13 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
   app.post<{ Params: { spaceId: string; taskId: string } }>("/spaces/:spaceId/agents/tasks/:taskId/submit", async (req) => {
     const caller = resolveSpaceCaller(app, req, req.params.spaceId);
     const input = parseBody(taskSubmitInput, req.body);
-    return { task: app.agentCollab.submitTask(caller, req.params.spaceId, req.params.taskId, input) };
+    return { task: app.agentCollab.submitTask(caller, req.params.spaceId, req.params.taskId, await withFiles(caller, req.params.spaceId, input)) };
   });
 
   app.post<{ Params: { spaceId: string; taskId: string } }>("/spaces/:spaceId/agents/tasks/:taskId/review", async (req) => {
     const caller = resolveSpaceCaller(app, req, req.params.spaceId);
     const input = parseBody(taskReviewInput, req.body);
-    return { task: app.agentCollab.reviewTask(caller, req.params.spaceId, req.params.taskId, input) };
+    return { task: app.agentCollab.reviewTask(caller, req.params.spaceId, req.params.taskId, await withFiles(caller, req.params.spaceId, input)) };
   });
 
   app.post<{ Params: { spaceId: string; taskId: string } }>("/spaces/:spaceId/agents/tasks/:taskId/block", async (req) => {
@@ -515,7 +539,7 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
   app.post<{ Params: { spaceId: string } }>("/spaces/:spaceId/agents/messages", async (req) => {
     const caller = resolveSpaceCaller(app, req, req.params.spaceId);
     const input = parseBody(messageSendInput, req.body);
-    return { message: app.agentCollab.sendMessage(caller, req.params.spaceId, input) };
+    return { message: app.agentCollab.sendMessage(caller, req.params.spaceId, await withFiles(caller, req.params.spaceId, input)) };
   });
 
   app.get<{ Params: { spaceId: string }; Querystring: { since?: string; limit?: string; markRead?: string; others?: string } }>(

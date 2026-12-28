@@ -3350,6 +3350,7 @@ export const zh: Catalogue = {
   "agents.message.question": "提问",
   "agents.message.answered": "已答复",
   "agents.message.attachment": "附件",
+  "agents.files.add": "添加图片或文件",
   "agents.message.received": "已收到",
   "agents.connect.title": "接入 Agent",
   "agents.connect.spaces": "可用空间",

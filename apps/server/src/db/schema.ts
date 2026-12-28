@@ -1336,6 +1336,9 @@ export const agentTasks = sqliteTable(
     createdByType: text("created_by_type", { enum: ["human", "agent"] }).notNull(),
     createdById: text("created_by_id").notNull(),
     parentTaskId: text("parent_task_id"),
+    /** What it comes with, and what came of it (agent_files). */
+    fileIds: text("file_ids", { mode: "json" }).$type<string[]>().notNull().default([]),
+    resultFileIds: text("result_file_ids", { mode: "json" }).$type<string[]>().notNull().default([]),
     relatedPageIds: text("related_page_ids", { mode: "json" }).$type<string[]>().notNull().default([]),
     requiredCapabilities: text("required_capabilities", { mode: "json" }).$type<string[]>().notNull().default([]),
     acceptanceCriteria: text("acceptance_criteria").notNull().default(""),
@@ -1408,6 +1411,7 @@ export const agentMessages = sqliteTable(
     toAgentId: text("to_agent_id").references(() => agents.id, { onDelete: "set null" }),
     kind: text("kind").$type<AgentMessageKind>().notNull().default("message"),
     body: text("body").notNull(),
+    fileIds: text("file_ids", { mode: "json" }).$type<string[]>().notNull().default([]),
     attachmentUrl: text("attachment_url"),
     replyToId: text("reply_to_id"),
     mentions: text("mentions", { mode: "json" }).$type<string[]>().notNull().default([]),
@@ -1426,6 +1430,27 @@ export const agentMessages = sqliteTable(
     index("agent_messages_thread_idx").on(t.threadId, t.seq),
     index("agent_messages_to_idx").on(t.toAgentId, t.seq),
   ],
+);
+
+/**
+ * Pictures and files that people and agents send each other with messages and tasks: of a space, not of a page. Who
+ * may read the message or the task may read them. One that none of them names is deleted after a while.
+ */
+export const agentFiles = sqliteTable(
+  "agent_files",
+  {
+    id: text("id").primaryKey(),
+    spaceId: text("space_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    /** Who sent it, or whose agent did. */
+    ownerUserId: text("owner_user_id").references(() => users.id, { onDelete: "set null" }),
+    filename: text("filename").notNull(),
+    mimeType: text("mime_type").notNull(),
+    size: integer("size").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [index("agent_files_space_idx").on(t.spaceId)],
 );
 
 /** Append-only immutable audit log of all agent actions, transitions, messages, and safety trips (§3.4). */

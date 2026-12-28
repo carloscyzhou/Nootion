@@ -94,6 +94,7 @@ import { brandIndexHtml, brandManifest, getBranding, logoType } from "./branding
 import { domainUrl, previewTags, siteForHost, sitePageHtml } from "./sites.js";
 import { agentAction, findTokenUser, recordActivity, tokenRefusal, withTokenScope, type TokenScope } from "./api-tokens.js";
 import { createAgentCollaboration, type AgentCollaboration } from "./agents.js";
+import { createAgentFiles, type AgentFiles } from "./agent-files.js";
 import { createAgentPairing, type AgentPairingService } from "./agent-pairing.js";
 import { agentRoutes } from "./routes/agents.js";
 
@@ -115,6 +116,7 @@ declare module "fastify" {
     liveEvents: LiveEvents;
     coverSearch: CoverSearch;
     agentCollab: AgentCollaboration;
+    agentFiles: AgentFiles;
     agentPairing: AgentPairingService;
   }
   interface FastifyRequest {
@@ -255,6 +257,7 @@ export async function buildApp(opts: {
   app.addHook("preClose", async () => liveEvents.stop());
   const agentCollab = createAgentCollaboration(app);
   app.decorate("agentCollab", agentCollab);
+  app.decorate("agentFiles", createAgentFiles(app));
   app.decorate("agentPairing", createAgentPairing(app));
   app.addHook("onReady", async () => agentCollab.start());
   app.addHook("preClose", async () => agentCollab.stop());

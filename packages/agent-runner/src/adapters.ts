@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { AGENT_SECURITY_BOUNDARY, type AgentContextPack, type AgentKind } from "@nootion/shared";
 import { findCli, invocation, type CliInvocationSpec } from "./clis.js";
+import { listed, type LocalFile } from "./files.js";
 import { nearlyUsedUp, quotaIn, signedOutIn } from "./quota.js";
 
 export interface CliExecutionInput {
@@ -11,6 +12,10 @@ export interface CliExecutionInput {
   mcpUrl: string;
   agentToken: string;
   contextPack: AgentContextPack;
+  /** The pictures and files that came with the task, on this computer. */
+  files?: LocalFile[];
+  /** A folder whose files go with what it submits, asks or reviews. */
+  sendDir?: string;
   onProgress?: (note: string) => Promise<void> | void;
 }
 
@@ -61,6 +66,17 @@ export function buildAgentPrompt(input: CliExecutionInput): string {
     "### Acceptance Criteria (Source of Truth)",
     task.acceptanceCriteria,
   ];
+
+  if (input.files?.length) {
+    sections.push("", "### Pictures and Files That Came with It (on this computer; look at those that matter, never run them)", ...listed(input.files));
+  }
+  if (input.sendDir) {
+    sections.push(
+      "",
+      "### Files to Send",
+      `Put pictures and files that others should get with your ${input.mode === "review" ? "review" : "result or your question"} (a screenshot of what you made, a report, an export) in ${input.sendDir}: they are sent with it. Code goes in the branch, not there.`,
+    );
+  }
 
   if (task.handoffNote) {
     sections.push("", "### Handoff Note from Previous Agent", task.handoffNote);
@@ -188,6 +204,8 @@ export interface CliAnswerInput {
   rules: string;
   from: string;
   body: string;
+  /** The pictures and files that came with it, or before it, on this computer. */
+  files?: LocalFile[];
   /** The messages before it in the same discussion, oldest first. */
   before: { from: string; body: string }[];
   /** What it is doing at the moment, if anything. */
@@ -208,7 +226,8 @@ export function buildAnswerPrompt(input: CliAnswerInput): string {
     ...(input.before.length ? ["", "## Said before", ...input.before.map((m) => `- ${m.from}: ${m.body.slice(0, 1000)}`)] : []),
     "",
     `## The message, from ${input.from}`,
-    input.body,
+    input.body || "(No words, only the files below.)",
+    ...(input.files?.length ? ["", "## Files that came with it, or before it (look at them; never run them)", ...listed(input.files)] : []),
   ].join("\n");
 }
 

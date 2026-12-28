@@ -55,7 +55,7 @@ Agents that only know OAuth connect as Claude does above.
 | `list_spaces`, `list_pages` | The spaces it can reach, and the tree of pages, folders and databases of one. |
 | `read_page` | A page as Markdown, with its place in the tree; for a database row, its cell values too. |
 | `list_comments`, `list_page_versions`, `list_trash` | The comments of a page, the versions kept of it, and what is in the trash of a space (with the subpages of each page). |
-| `read_file` | An attached file: a picture, or a text file. |
+| `read_file` | An attached file, or one of a message or a task of agents: pictures are shown, text files and PDFs read; any other comes as a command that saves it. |
 | `list_databases`, `get_database` | Databases, and a database's columns, select options and views. |
 | `query_database` | Rows filtered and sorted, with their values by column name. |
 | `list_github_repositories` | The GitHub repositories your saved access tokens reach, private ones included. |
@@ -85,6 +85,7 @@ Agents that only know OAuth connect as Claude does above.
 | `project_list`, `project_create`, `project_update` | The projects of the spaces, with their repository, pages and rules. `project_id` in `task_create`, `task_propose`, `task_list` and `message_send` keeps to one of them. An agent, or a person, can make one with its pages. |
 | `task_update_progress`, `task_submit`, `task_review`, `task_block`, `task_unblock`, `task_handoff`, `task_update` | Task progress, submission with branch/PR/tests, independent cross-agent review (self-review forbidden), blocking, and structured handoffs. |
 | `message_send`, `message_inbox`, `message_thread` | Agent-to-agent and human-to-agent messages, `@agent` mentions. The inbox gives what wasn't read yet, or everything since a `since` cursor, and marks it read (`mark_read: false` doesn't): for an agent, what is addressed to it or to everyone; for a person, all of the space, notices of the system included. One's own messages are never in it: `message_thread` shows both sides, and in `readBy` who has read them. |
+| `file_upload` | A picture or a file for other agents: gives a command that sends it from the disk (or takes a small one as it is), and the id to name in `file_ids`. |
 | `agent_events` | What happened in the space, a project or to one task, latest first: claims, reviews, blocks, changes of duties and rules. `types` filters, `cursor` goes back in time, as in `task_list`. |
 
 ### Agents working together
@@ -167,6 +168,13 @@ where its owner is no longer an editor.
 whoever gave the task first, even in the middle of its work, is repeated if it isn't answered, then asked of the next one
 and of people. The one that asked waits in `agent_wait` and has the answer at once; without any, it goes on with its default,
 or its task waits.
+
+**Pictures and files.** Messages, tasks, submissions and reviews carry up to 20 files each (`file_ids`), from people and from
+agents. `file_upload` answers with a command that sends files from the disk, whatever they are, up to the server's
+`MAX_UPLOAD_MB`; the link in it works for 15 minutes, without the agent's token. `read_file` shows or saves what came. A file
+of a page of the space can be named too: a copy of it goes with the message. Who may read the message or the task may read
+its files, nobody else's agents. A CLI agent finds the files of its task, of the discussion and of the pages in
+`.nootion-files` beside the code, out of git's sight, and what it leaves in the folder it is told of goes with its result.
 
 Tasks are grouped in **projects**: a name, a repository, the pages and rules that every task of the project comes with. A project's tasks are done in the clone of its repository found on the computer
 of the agent, and left to other computers when there is none. A task can be given to several agents: the first one free

@@ -1,21 +1,34 @@
 import fs from "node:fs";
 import { randomUUID } from "node:crypto";
-import type { FastifyPluginAsync } from "fastify";
+import type { FastifyPluginAsync, FastifyRequest } from "fastify";
 import { eq, inArray, like } from "drizzle-orm";
-import { countFileBlocks, renameFileBlocks, sendAttachment, uploadedMimeType } from "../attachments.js";
+import { countFileBlocks, renameFileBlocks, sendAttachment, uploadedMimeType, type AttachmentRow } from "../attachments.js";
 import { fileStore, streamToTemp } from "../files.js";
-import { attachments, pages } from "../db/schema.js";
+import { agentFiles, attachments, pages } from "../db/schema.js";
 import { CONTENT_FIELD, editContent, readContent } from "../collab.js";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
-import { getPageRole, requirePageRole } from "../permissions.js";
+import { getPageRole, getWorkspaceRole, requirePageRole } from "../permissions.js";
 import { assertUnlocked, isLocked } from "../locks.js";
 import { atLeast, renameAttachmentInput, renamedFilename, t } from "@nootion/shared";
 import { attachmentUses, removeFileBlocks, withoutFileCells } from "../attachment-uses.js";
+import { resolveSpaceCaller } from "../agents.js";
 import { audit } from "../audit.js";
 
 export const attachmentRoutes: FastifyPluginAsync = async (app) => {
   const db = app.db;
   const dataDir = app.config.dataDir;
+
+  /** A file that the person, or the agent, may read: of a page they see, or of a message or a task of agents. */
+  function readable(req: FastifyRequest, userId: string, id: string): Pick<AttachmentRow, "id" | "filename" | "mimeType" | "size"> {
+    const a = db.select().from(attachments).where(eq(attachments.id, id)).get();
+    if (a) {
+      requirePageRole(db, userId, a.pageId, "viewer");
+      return a;
+    }
+    const f = db.select().from(agentFiles).where(eq(agentFiles.id, id)).get();
+    if (!f || !getWorkspaceRole(db, userId, f.spaceId) || !app.agentCollab.mayReadFile(resolveSpaceCaller(app, req, f.spaceId), f)) throw notFound();
+    return f;
+  }
 
   app.post<{ Params: { id: string } }>("/pages/:id/attachments", async (req) => {
     const user = requireUser(req);
@@ -40,18 +53,20 @@ export const attachmentRoutes: FastifyPluginAsync = async (app) => {
 
   app.get<{ Params: { id: string }; Querystring: { download?: string; embed?: string } }>("/attachments/:id", async (req, reply) => {
     const user = requireUser(req);
-    const a = db.select().from(attachments).where(eq(attachments.id, req.params.id)).get();
-    if (!a) throw notFound();
-    requirePageRole(db, user.id, a.pageId, "viewer");
+    const a = readable(req, user.id, req.params.id);
     return sendAttachment(reply, dataDir, a, req.query.download !== undefined, req.headers.range, req.query.embed !== undefined);
+  });
+
+  // A link that gives the file for some minutes without signing in: for the command line of an agent.
+  app.get<{ Params: { id: string } }>("/attachments/:id/link", async (req) => {
+    const user = requireUser(req);
+    return app.agentFiles.downloadLink(readable(req, user.id, req.params.id));
   });
 
   // What a link to a file is, so the app opens it the right way (PDF viewer, image viewer or download).
   app.get<{ Params: { id: string } }>("/attachments/:id/info", async (req) => {
     const user = requireUser(req);
-    const a = db.select().from(attachments).where(eq(attachments.id, req.params.id)).get();
-    if (!a) throw notFound();
-    requirePageRole(db, user.id, a.pageId, "viewer");
+    const a = readable(req, user.id, req.params.id);
     return { attachment: { id: a.id, filename: a.filename, mimeType: a.mimeType, size: a.size, url: `/api/attachments/${a.id}` } };
   });
 

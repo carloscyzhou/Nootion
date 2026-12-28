@@ -3,6 +3,7 @@ import { Check } from "lucide-react";
 import { t, type AgentInfo, type AgentProject, type AgentTaskInfo, type AgentTaskPriority } from "@nootion/shared";
 import { Button, ErrorText, Modal } from "../components/ui";
 import { AgentSpaceProvider, useAgentAction, useAgentBoard, useAgentSpace } from "./data";
+import { useFiles } from "./Files";
 import { PageTree } from "./PageTree";
 import { AgentMark, agentState, Picker } from "./parts";
 import { AgentPicker, PriorityPicker, ProjectPicker, TasksPicker, useCandidates } from "./pickers";
@@ -85,6 +86,7 @@ function NewTaskForm({
 }) {
   const { spaceId, agents, tasks, projects } = useAgentSpace();
   const create = useAgentAction<{ task: AgentTaskInfo }>(spaceId);
+  const files = useFiles(spaceId);
   const [draft, setDraft] = useState({
     ...agentsFor(initialProject, agents),
     priority: "medium" as AgentTaskPriority,
@@ -94,9 +96,10 @@ function NewTaskForm({
   const set = (part: Partial<typeof draft>) => setDraft((d) => ({ ...d, ...part }));
   return (
     <form
+      {...files.target}
       onSubmit={(e) => {
         e.preventDefault();
-        create.mutate({ path: "/tasks", body: { ...text, ...draft } }, { onSuccess: ({ task }) => onCreated(task) });
+        create.mutate({ path: "/tasks", body: { ...text, ...draft, fileIds: files.ids } }, { onSuccess: ({ task }) => onCreated(task) });
       }}
       className="flex min-h-0 flex-1 flex-col max-md:overflow-y-auto md:flex-row"
       data-new-task
@@ -115,7 +118,7 @@ function NewTaskForm({
       </Side>
       <Pane onClose={onClose}>
         <PaneBody>
-          <TaskFields draft={text} set={setText} />
+          <TaskFields draft={text} set={setText} files={files} />
           <AgentChoices projectId={draft.projectId} value={draft.assigneeAgentIds} onChange={(assigneeAgentIds) => set({ assigneeAgentIds })} />
           <ErrorText error={create.error} />
         </PaneBody>
@@ -135,7 +138,7 @@ function NewTaskForm({
             <TasksPicker pill className="max-w-64" label={t("agents.task.dependsOn")} value={draft.dependsOn} onChange={(dependsOn) => set({ dependsOn })} />
           )}
           <span className="flex-1" />
-          <Button type="submit" disabled={!text.title.trim() || !text.acceptanceCriteria.trim() || create.isPending}>
+          <Button type="submit" disabled={!text.title.trim() || !text.acceptanceCriteria.trim() || files.pending || create.isPending}>
             {t("common.create")}
           </Button>
         </PaneFoot>

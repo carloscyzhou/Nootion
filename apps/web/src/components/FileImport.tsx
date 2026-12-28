@@ -6,7 +6,7 @@ import { api, ApiError } from "../lib/api";
 import { useRefreshPages, useWorkspaces } from "../lib/queries";
 import { workspaceName } from "../lib/labels";
 import { pageTitle } from "../lib/tree";
-import { formatSize } from "../editor/nodes";
+import { formatSize } from "../lib/size";
 import { Button, ErrorText, Modal, Select } from "./ui";
 import { ask } from "../lib/confirm";
 
