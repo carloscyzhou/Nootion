@@ -3,7 +3,7 @@ import { quotaLow, quotaOut, t, type AgentInfo, type AgentTaskInfo } from "@noot
 import { mostTelling } from "./AgentView";
 import { type AgentInSpaces, type AgentSpace } from "./data";
 import { AgentMark, cardClass, clock, kindName, quotaText, StatusText } from "./parts";
-import { PlanUsage } from "./PlanUsage";
+import { leastLeft, leftText, PlanUsage } from "./PlanUsage";
 import { usageText } from "./TaskView";
 
 const fmtTokens = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(2)}M` : n >= 1_000 ? `${(n / 1_000).toFixed(1)}K` : String(n));
@@ -25,7 +25,7 @@ const HEALTH_BADGE: Record<QuotaHealth, { bg: string; label: string }> = {
   offline: { bg: "bg-fill text-dim", label: "agents.offline" },
 };
 
-/** Overview of all connected agents' quota health, reset timers, today's token/cost spend, and top-spending tasks. */
+/** What is left of the plans first, then the agents' quota health, reset timers, today's token/cost spend, and top-spending tasks. */
 export function QuotaView({
   team,
   tasks,
@@ -54,7 +54,6 @@ export function QuotaView({
   const totalCents = rows.reduce((s, r) => s + r.cents, 0);
   const healthyCount = rows.filter((r) => r.health === "ok").length;
   const limitedCount = rows.filter((r) => r.health === "low" || r.health === "out").length;
-  const maxTokens = Math.max(1, ...rows.map((r) => r.tokens));
 
   const topTasks = [...tasks]
     .filter((x) => x.tokensUsed > 0 || x.costCentsUsed > 0)
@@ -64,6 +63,12 @@ export function QuotaView({
   return (
     <div className="ag-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 @3xl:p-6" data-quota-view>
       <div className="mx-auto max-w-5xl space-y-6">
+        {/* What is left of the plans, which only the agents of one's computers tell */}
+        <section>
+          <h2 className="mb-2.5 px-0.5 text-[13.5px] font-semibold text-dim">{t("agents.plan")}</h2>
+          <PlanUsage agents={team.filter((a) => a.agent.scope !== "conversation")} />
+        </section>
+
         {/* Top KPI Strip */}
         <dl className="grid grid-cols-2 gap-3 @3xl:grid-cols-4">
           <MetricCard
@@ -81,12 +86,6 @@ export function QuotaView({
           <MetricCard icon={<Coins size={16} className="text-warn" />} label={t("agents.quota.panel.costToday")} value={fmtCost(totalCents)} />
         </dl>
 
-        {/* What is left of the plans, which only the agents of one's computers tell */}
-        <section>
-          <h2 className="mb-2.5 px-0.5 text-[13.5px] font-semibold text-dim">{t("agents.plan")}</h2>
-          <PlanUsage agents={team.filter((a) => a.agent.scope !== "conversation")} />
-        </section>
-
         {/* Per-Agent Quota & Usage List */}
         <section>
           <div className="mb-2.5 flex items-center justify-between px-0.5">
@@ -99,7 +98,8 @@ export function QuotaView({
                 const badge = HEALTH_BADGE[health];
                 const qText = quotaText(shown.quota, shown.scope === "conversation");
                 const reason = shown.quota?.reason?.trim();
-                const pct = Math.min(100, Math.round((tokens / maxTokens) * 100));
+                // Used up, what was told before that no longer holds.
+                const left = health === "out" ? null : leastLeft(shown);
                 return (
                   <li key={id}>
                     <button
@@ -131,16 +131,19 @@ export function QuotaView({
                       </div>
                       <div className="flex shrink-0 items-center gap-4 max-sm:w-full max-sm:justify-between">
                         <div className="w-36 sm:w-44">
-                          <div className="flex items-baseline justify-between gap-2 text-[12.5px] tabular-nums">
-                            <span className="font-medium text-ink">{tokens > 0 ? `${fmtTokens(tokens)} tokens` : "0 tokens"}</span>
-                            <span className="text-dim">{cents > 0 ? fmtCost(cents) : "$0.00"}</span>
-                          </div>
-                          <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-fill">
-                            <div
-                              className={`h-full rounded-full transition-[width] ${health === "out" ? "bg-bad" : health === "low" ? "bg-warn" : "bg-accent"}`}
-                              style={{ width: tokens > 0 ? `${Math.max(4, pct)}%` : "0%" }}
-                            />
-                          </div>
+                          {left !== null && (
+                            <>
+                              <p className="text-[12.5px] font-medium text-ink tabular-nums" data-left>
+                                {leftText(left)}
+                              </p>
+                              <div className="my-1.5 h-1.5 overflow-hidden rounded-full bg-fill" aria-hidden>
+                                <div className={`h-full rounded-full ${left > 10 ? "bg-accent" : "bg-bad"}`} style={{ width: `${left}%` }} />
+                              </div>
+                            </>
+                          )}
+                          <p className="text-[12px] text-dim tabular-nums">
+                            {t("agents.quota.panel.spentToday", { tokens: fmtTokens(tokens), cost: fmtCost(cents) })}
+                          </p>
                         </div>
                         <ChevronRight size={15} className="shrink-0 text-dim/60 max-sm:hidden" />
                       </div>

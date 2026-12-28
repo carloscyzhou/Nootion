@@ -23,6 +23,16 @@ export function leftOf(w: AgentPlanWindow, now = new Date()): { percent: number 
   return { begun, percent: begun || w.usedPercent === null ? null : Math.round(Math.min(100, Math.max(0, 100 - w.usedPercent))) };
 }
 
+/** What is left of the limit that is reached first, in percent; null when nothing is known. */
+export function leastLeft({ plan }: Pick<AgentInfo, "plan">, now = new Date()): number | null {
+  const known = (plan?.windows ?? []).flatMap((w) => leftOf(w, now).percent ?? []);
+  return known.length ? Math.min(...known) : null;
+}
+
+/** "60% left". */
+export const leftText = (percent: number) =>
+  t("agents.plan.left", { percent: new Intl.NumberFormat(intlLocale(), { style: "percent" }).format(percent / 100) });
+
 /** Why nothing is shown of an agent's plan; empty when there is something. */
 export function whyNoPlan({ kind, plan }: Pick<AgentInfo, "kind" | "plan">): string {
   if (plan?.windows.length) return "";
@@ -75,10 +85,7 @@ export function PlanUsage({ agents }: { agents: AgentInSpaces[] }) {
 function Limit({ window: w }: { window: AgentPlanWindow }) {
   const { percent, begun } = leftOf(w);
   const name = windowName(w);
-  const left =
-    percent !== null
-      ? t("agents.plan.left", { percent: new Intl.NumberFormat(intlLocale(), { style: "percent" }).format(percent / 100) })
-      : t(begun ? "agents.plan.begun" : "agents.plan.unsaid");
+  const left = percent !== null ? leftText(percent) : t(begun ? "agents.plan.begun" : "agents.plan.unsaid");
   return (
     <li>
       <div className="flex flex-wrap items-baseline justify-between gap-x-3">

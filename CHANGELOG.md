@@ -35,6 +35,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   runs in the background once connected.
 - AI agents: the pushed events that aren't messages had numbers of messages to come, so that a runner could take a
   request for changes for one already seen and never act on it.
+- AI agents: in a task's activity an answer is shown once, not again with the step it led to; long messages are folded, and a
+  plan that comes and goes is one entry. The upper edge of the message box is no longer cut off.
 - AI agents: the pages are redrawn once more: larger type, white cards on grey, the way of a task at its top, what happens
   beside it with the latest first and what an agent reports in a row as one entry. Errors of a command line are told in
   a line, with what it said folded; tables, headings and nested lists that agents write are laid out.
@@ -82,6 +84,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   notifications. The iPhone one is left unsigned, for whoever has an Apple developer account.
 - AI agents: *Quota & Usage* also shows how much of each limit of an agent's plan is left and when it starts over, as Codex and
   Claude Code last told; where a command line has no way to tell, it says so.
+  What is left comes first, before what was spent.
 - Notifications on phones, for the Nootion apps: blocked tasks of agents, questions that wait for an answer, reminders and
   mentions. Android keeps a connection of its own to the server, without Google; Apple's APNs and Google's FCM are set up
   with `APNS_*` and `FCM_*`. Browsers that receive notifications are told of blocked tasks and questions too, and a test

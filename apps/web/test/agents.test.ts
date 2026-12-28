@@ -19,7 +19,7 @@ import {
 } from "../src/agents/data";
 import { agentState, clock, kindName, quotaText } from "../src/agents/parts";
 import { matching } from "../src/agents/PageTree";
-import { leftOf, whyNoPlan, windowName } from "../src/agents/PlanUsage";
+import { leastLeft, leftOf, whyNoPlan, windowName } from "../src/agents/PlanUsage";
 import { blocksOf } from "../src/agents/RichText";
 import { mentionedAgents, newestFirst } from "../src/agents/Timeline";
 
@@ -35,6 +35,13 @@ describe("the plans of the agents", () => {
     expect(leftOf({ ...limit, usedPercent: 130 }, now).percent).toBe(0);
     expect(leftOf({ ...limit, usedPercent: null }, now)).toEqual({ percent: null, begun: false });
     expect(leftOf({ ...limit, resetsAt: "2026-12-28T09:00:00Z" }, now)).toEqual({ percent: null, begun: true });
+  });
+
+  it("count by the limit that is reached first", () => {
+    const plan = (...usedPercent: (number | null)[]) => ({ plan: { at: now.toISOString(), windows: usedPercent.map((u) => ({ ...limit, usedPercent: u })) } });
+    expect(leastLeft(plan(35, 96, null), now)).toBe(4);
+    expect(leastLeft(plan(null), now)).toBeNull();
+    expect(leastLeft({ plan: null }, now)).toBeNull();
   });
 
   it("are named by their length", () => {
@@ -133,6 +140,25 @@ describe("the agents' tasks", () => {
       ["other", []],
       ["p2", ["p1"]],
       ["made", []],
+    ]);
+  });
+
+  it("show a plan that comes and goes as one", () => {
+    const event = (id: string, eventType: string, payload: object) =>
+      ({ id, at: id, message: null, event: { id, eventType, agentId: "a", taskId: "t", payload } }) as unknown as Parameters<typeof newestFirst>[0][number];
+    const out = { reason: "Quota exhausted: a", waitsFor: "quota" };
+    const back = { note: "The plan of a is there again", by: "itself" };
+    const shown = newestFirst([
+      event("1", "task_blocked", { reason: "Awaiting an answer: x", waitsFor: "answer" }),
+      event("2", "task_unblocked", { note: "Answered: y", by: "itself" }),
+      event("3", "task_blocked", out),
+      event("4", "task_unblocked", back),
+      event("5", "task_blocked", out),
+    ]);
+    expect(shown.map((x) => [x.id, x.more.map((e) => e.id)])).toEqual([
+      ["5", ["4", "3"]],
+      ["2", []],
+      ["1", []],
     ]);
   });
 

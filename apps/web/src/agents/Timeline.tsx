@@ -28,6 +28,11 @@ const isEcho = (m: AgentMessageInfo) =>
   ["system", "review_request", "review_result"].includes(m.kind) ||
   m.body.startsWith("🤝 **Handoff requested**");
 
+/** Stopped by the plan, or going on because it is there again: near its end that may go back and forth. */
+const isQuotaStep = ({ eventType, payload: p }: AgentEventInfo) =>
+  (eventType === "task_blocked" && p.waitsFor === "quota") ||
+  (eventType === "task_unblocked" && p.by === "itself" && /^The plan of .* is there again$/.test(text(p.note)));
+
 type Sentence = { who: string | null; what: string; more: string };
 
 /** An event as a sentence: who, what they did, and what they wrote with it. */
@@ -111,8 +116,12 @@ function sentence(e: AgentEventInfo): Sentence | null {
       const redundant = p.waitsFor === "answer" || /^(等待答复|Waiting for answer)[：:]/i.test(reason);
       return plain(e.eventType, redundant ? "" : reason);
     }
-    case "task_unblocked":
-      return plain(e.eventType, text(p.note));
+    case "task_unblocked": {
+      const note = text(p.note);
+      // The answer itself is a message of its own, right beside this.
+      if (p.by === "itself" && note.startsWith("Answered: ")) return plain(e.eventType);
+      return plain(e.eventType, isQuotaStep(e) ? t("agents.quota.recovered") : note);
+    }
     case "task_handoff_requested":
       return plain(e.eventType, text(p.handoffNote));
     // The question itself tells it.
@@ -194,7 +203,7 @@ export function Timeline({ taskId, projectId = null }: { taskId: string | null; 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-agents-timeline>
       {canComment && (
-        <div className="shrink-0 px-4 pb-3">
+        <div className="shrink-0 px-4 pt-1 pb-3">
           <Composer key={taskId ?? projectId ?? ""} taskId={taskId} projectId={projectId} replyTo={replyTo} onReplied={() => setReplyTo(null)} />
         </div>
       )}
@@ -223,7 +232,7 @@ interface Item {
   event: AgentEventInfo | null;
 }
 
-/** The latest first. Of what an agent reported in a row, the last stands for all, with those before it folded. */
+/** The latest first. Of what an agent reported in a row, or its plan did to a task, the last stands for all, with those before it folded. */
 export function newestFirst<T extends Item>(items: T[]): (T & { more: AgentEventInfo[] })[] {
   const shown: (T & { more: AgentEventInfo[] })[] = [];
   // Those of one moment keep their order, turned round like the rest.
@@ -241,6 +250,10 @@ export function newestFirst<T extends Item>(items: T[]): (T & { more: AgentEvent
         continue;
       }
     }
+    if (e && above?.event && isQuotaStep(e) && isQuotaStep(above.event) && above.event.taskId === e.taskId) {
+      above.more.push(e);
+      continue;
+    }
     shown.push({ ...item, more: [] });
   }
   return shown;
@@ -256,17 +269,7 @@ function eventDotColor(e: AgentEventInfo): string {
   return "bg-dim/45";
 }
 
-function EventItem({
-  event,
-  earlier,
-  showTask,
-  sameActor,
-}: {
-  event: AgentEventInfo;
-  earlier: AgentEventInfo[];
-  showTask: boolean;
-  sameActor?: boolean;
-}) {
+function EventItem({ event, earlier, showTask, sameActor }: { event: AgentEventInfo; earlier: AgentEventInfo[]; showTask: boolean; sameActor?: boolean }) {
   const { openTask, tasks } = useAgentSpace();
   const [open, setOpen] = useState(false);
   // Among all that happens, the agent's own line says that its plan is used up.
@@ -301,7 +304,7 @@ function EventItem({
         </p>
         {s.more && !shortMore && (
           <div className="mt-1.5 rounded-xl border border-line bg-card px-3 py-2 text-[13px] leading-relaxed text-ink/90">
-            <Clamp max={150} fade="from-card">
+            <Clamp max={110}>
               <RichText text={s.more} />
             </Clamp>
           </div>
@@ -321,7 +324,7 @@ function EventItem({
           <ul className="mt-1.5 space-y-1 border-l-2 border-line pl-3">
             {earlier.map((e) => (
               <li key={e.id} className="text-[12.5px] text-dim">
-                {text(e.payload.progressNote)} <Ago at={e.createdAt} className="ml-1 text-[11.5px] text-dim/70" />
+                {text(e.payload.progressNote) || sentence(e)?.what} <Ago at={e.createdAt} className="ml-1 text-[11.5px] text-dim/70" />
               </li>
             ))}
           </ul>
@@ -342,11 +345,7 @@ function MessageItem({ message: m, onReply }: { message: AgentMessageInfo; onRep
   const openQuestion = m.kind === "question" && !m.answeredAt;
   return (
     <li className="py-0.5" data-agent-message={m.kind}>
-      <div
-        className={`rounded-xl border bg-card p-3.5 shadow-[0_1px_2px_rgb(15_23_42/0.04)] ${
-          openQuestion ? "border-warn/40" : "border-line"
-        }`}
-      >
+      <div className={`rounded-xl border bg-card p-3.5 shadow-[0_1px_2px_rgb(15_23_42/0.04)] ${openQuestion ? "border-warn/40" : "border-line"}`}>
         <div className="flex items-center gap-2">
           {m.fromType === "agent" ? (
             <AgentMark kind={agent?.kind ?? "other"} size={20} />
@@ -357,11 +356,7 @@ function MessageItem({ message: m, onReply }: { message: AgentMessageInfo; onRep
             <span className="truncate font-semibold text-ink">{m.senderName}</span>
             {m.recipientName && <span className="truncate text-dim">→ {m.recipientName}</span>}
             {m.kind === "question" && (
-              <span
-                className={`shrink-0 rounded-md px-1.5 py-0.5 text-[11px] font-semibold ${
-                  openQuestion ? "bg-warn/12 text-warn" : "bg-fill text-dim"
-                }`}
-              >
+              <span className={`shrink-0 rounded-md px-1.5 py-0.5 text-[11px] font-semibold ${openQuestion ? "bg-warn/12 text-warn" : "bg-fill text-dim"}`}>
                 {openQuestion ? t("agents.message.question") : t("agents.message.answered")}
               </span>
             )}
@@ -369,7 +364,9 @@ function MessageItem({ message: m, onReply }: { message: AgentMessageInfo; onRep
           <Ago at={m.createdAt} className="shrink-0 text-[11.5px] text-dim/70" />
         </div>
         <div className="mt-2 text-[13.5px] leading-[1.6] text-ink/90">
-          <RichText text={isRounds(m.body) ? t("agents.question.rounds") : m.body} />
+          <Clamp max={openQuestion ? 320 : 110}>
+            <RichText text={isRounds(m.body) ? t("agents.question.rounds") : m.body} />
+          </Clamp>
         </div>
         <FileList files={m.files} className="mt-2" />
         {(got.length > 0 || (m.question && pace(m)) || (m.attachmentUrl && /^https?:/.test(m.attachmentUrl)) || (openQuestion && onReply)) && (
