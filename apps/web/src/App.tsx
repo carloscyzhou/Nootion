@@ -25,6 +25,7 @@ import { LibraryPage } from "./pages/LibraryPage";
 import { SyncPage } from "./pages/SyncPage";
 import { TasksPage } from "./tasks/TasksPage";
 import { AgentsPage } from "./agents/AgentsPage";
+import { ConnectorCallbackPage } from "./agents/ConnectorsDialog";
 import { WidgetPage } from "./pages/WidgetPage";
 import { lazy, Suspense } from "react";
 
@@ -84,6 +85,9 @@ function PrivateApp() {
       </Routes>
     );
   }
+
+  // Back from signing in to a service for the agents; the page sends to the login itself where one is needed.
+  if (location.pathname === "/connectors/callback") return <ConnectorCallbackPage />;
 
   if (!user) {
     return (

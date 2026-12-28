@@ -1,0 +1,438 @@
+import { useEffect, useRef, useState } from "react";
+import { Navigate, useLocation, useNavigate, useSearchParams } from "react-router-dom";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { CheckCircle2, LoaderCircle, LogIn, Plug, Plus, RotateCw, Trash2 } from "lucide-react";
+import { t, type ConnectorInfo, type ConnectorResponse, type ConnectorsResponse, type ConnectorState, type CreateConnectorInput } from "@nootion/shared";
+import { AuthCard, ErrorText, Modal } from "../components/ui";
+import { ApiError, api } from "../lib/api";
+import { ask } from "../lib/confirm";
+import { externalAddress, openExternal } from "../lib/externalLinks";
+import { useSession } from "../lib/session";
+import { Button, inputClass, Switch, titleClass } from "./parts";
+import { Pane, PaneBody, PaneFoot, Section, Side } from "./Split";
+
+const KEY = ["connectors"];
+const ADD = "add";
+
+/** Services whose own server is known: one signs in there, or `key` is asked for. */
+const KNOWN: { name: string; url: string; key?: boolean }[] = [
+  { name: "Notion", url: "https://mcp.notion.com/mcp" },
+  { name: "Linear", url: "https://mcp.linear.app/mcp" },
+  { name: "Sentry", url: "https://mcp.sentry.dev/mcp" },
+  { name: "GitHub", url: "https://api.githubcopilot.com/mcp/", key: true },
+  { name: "Hugging Face", url: "https://huggingface.co/mcp" },
+  { name: "Context7", url: "https://mcp.context7.com/mcp" },
+  { name: "DeepWiki", url: "https://mcp.deepwiki.com/mcp" },
+];
+
+const DOT: Record<ConnectorState, string> = {
+  ok: "bg-[#34c759]",
+  signin: "bg-[#ff9500]",
+  unreachable: "bg-bad",
+  refused: "bg-bad",
+  token_needed: "bg-[#ff9500]",
+  private: "bg-bad",
+  unreadable: "bg-bad",
+  failed: "bg-bad",
+};
+const stateText = (c: ConnectorInfo) =>
+  !c.enabled
+    ? t("connectors.off")
+    : c.state === "ok"
+      ? t("connectors.tools", { count: c.tools.filter((x) => !x.off).length })
+      : t(`connectors.state.${c.state}`);
+
+const hostOf = (url: string | null) => {
+  try {
+    return new URL(url ?? "").hostname;
+  } catch {
+    return "";
+  }
+};
+
+/** The services a person connects once, for all of their agents. */
+export function ConnectorsDialog({ onClose }: { onClose: () => void }) {
+  const qc = useQueryClient();
+  // One signs in elsewhere, maybe in another browser: looked at again until it is done.
+  const [signingIn, setSigningIn] = useState<string | null>(null);
+  const list = useQuery({
+    queryKey: KEY,
+    queryFn: () => api<ConnectorsResponse>("/connectors"),
+    refetchInterval: (q) => (q.state.data?.connectors.some((c) => c.id === signingIn && c.state === "signin") ? 2000 : false),
+  });
+  const connectors = list.data?.connectors ?? [];
+  const [picked, setPicked] = useState<string | null>(null);
+  const chosen = picked === ADD ? undefined : (connectors.find((c) => c.id === picked) ?? connectors[0]);
+  const put = ({ connector }: ConnectorResponse) =>
+    qc.setQueryData<ConnectorsResponse>(KEY, (old) => {
+      const rest = old?.connectors ?? [];
+      return { connectors: rest.some((c) => c.id === connector.id) ? rest.map((c) => (c.id === connector.id ? connector : c)) : [...rest, connector] };
+    });
+  return (
+    <Modal title={t("connectors.title")} onClose={onClose} flush>
+      <div className="flex min-h-0 flex-1 flex-col max-md:overflow-y-auto md:flex-row" data-connectors>
+        <Side title={t("connectors.title")}>
+          <div className="space-y-0.5 md:min-h-0 md:overflow-y-auto">
+            {connectors.map((c) => (
+              <Item key={c.id} active={c.id === chosen?.id} onClick={() => setPicked(c.id)} data={c.name}>
+                <span className={`size-2 shrink-0 rounded-full ${c.enabled ? DOT[c.state] : "bg-dim/50"}`} />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate">{c.name}</span>
+                  <span className="block truncate text-[13px] text-dim">{stateText(c)}</span>
+                </span>
+              </Item>
+            ))}
+            {connectors.length > 0 && (
+              <Item active={!chosen} onClick={() => setPicked(ADD)} data={ADD}>
+                <Plus size={16} className="-mx-1 shrink-0 text-link" />
+                <span className="text-link">{t("connectors.add")}</span>
+              </Item>
+            )}
+          </div>
+          {!connectors.length && <p className="text-[15px] leading-relaxed text-dim">{t("connectors.what")}</p>}
+        </Side>
+        <Pane onClose={onClose}>
+          <ErrorText error={list.error} />
+          {chosen ? (
+            <Connector key={chosen.id} connector={chosen} onChange={put} onSignIn={() => setSigningIn(chosen.id)} onRemoved={() => setPicked(null)} />
+          ) : (
+            list.data && (
+              <Add
+                have={connectors.map((c) => c.url)}
+                onAdded={(made) => {
+                  put(made);
+                  setPicked(made.connector.id);
+                }}
+              />
+            )
+          )}
+        </Pane>
+      </div>
+    </Modal>
+  );
+}
+
+const Item = ({ active, onClick, data, children }: { active: boolean; onClick: () => void; data: string; children: React.ReactNode }) => (
+  <button
+    type="button"
+    onClick={onClick}
+    aria-current={active || undefined}
+    data-connector={data}
+    className={`flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-left text-[15px] leading-snug outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset ${
+      active ? "bg-card font-medium" : "hover:bg-fill"
+    }`}
+  >
+    {children}
+  </button>
+);
+
+function Add({ have, onAdded }: { have: (string | null)[]; onAdded: (made: ConnectorResponse) => void }) {
+  const [url, setUrl] = useState("");
+  const [name, setName] = useState("");
+  const [key, setKey] = useState({ token: "", header: "" });
+  const keyInput = useRef<HTMLInputElement>(null);
+  const add = useMutation({
+    mutationFn: (body: CreateConnectorInput) => api<ConnectorResponse>("/connectors", { method: "POST", body }),
+    onSuccess: onAdded,
+  });
+  const known = KNOWN.filter((k) => !have.includes(k.url));
+  return (
+    <form
+      className="flex min-h-0 flex-1 flex-col"
+      onSubmit={(e) => {
+        e.preventDefault();
+        const token = key.token.trim();
+        add.mutate({
+          name: name.trim() || hostOf(url).replace(/^(mcp|api|www)\./, "") || "MCP",
+          url: url.trim(),
+          ...(token ? { token, header: key.header.trim() } : {}),
+        });
+      }}
+      data-connector-add
+    >
+      <PaneBody>
+        {known.length > 0 && (
+          <Section title={t("connectors.known")}>
+            <div className="flex flex-wrap gap-2.5 pr-8">
+              {known.map((k) => (
+                <button
+                  key={k.name}
+                  type="button"
+                  disabled={add.isPending}
+                  onClick={() => {
+                    if (!k.key) return add.mutate({ name: k.name, url: k.url });
+                    setUrl(k.url);
+                    setName(k.name);
+                    keyInput.current?.focus();
+                  }}
+                  className="flex h-11 items-center gap-2 rounded-full bg-fill px-5 text-[15px] outline-none enabled:hover:bg-ink/10 focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
+                  data-known={k.name}
+                >
+                  {add.isPending && add.variables?.url === k.url && <LoaderCircle size={15} className="animate-spin" />}
+                  {k.name}
+                </button>
+              ))}
+            </div>
+          </Section>
+        )}
+        <Section title={t("connectors.url")}>
+          <input
+            type="url"
+            value={url}
+            onChange={(e) => setUrl(e.target.value)}
+            placeholder="https://mcp.example.com/mcp"
+            aria-label={t("connectors.url")}
+            maxLength={2000}
+            className={inputClass}
+            data-connector-url
+          />
+        </Section>
+        <Section title={t("connectors.name")}>
+          <input
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder={hostOf(url).replace(/^(mcp|api|www)\./, "")}
+            aria-label={t("connectors.name")}
+            maxLength={60}
+            className={inputClass}
+          />
+        </Section>
+        <Section title={t("connectors.key")}>
+          <KeyFields value={key} onChange={setKey} placeholder={t("connectors.key.optional")} input={keyInput} />
+        </Section>
+        <ErrorText error={add.error} />
+      </PaneBody>
+      <PaneFoot>
+        <span className="flex-1" />
+        <Button type="submit" disabled={!hostOf(url) || add.isPending} data-connector-save>
+          {add.isPending && <LoaderCircle size={16} className="animate-spin" />}
+          {t("connectors.connect")}
+        </Button>
+      </PaneFoot>
+    </form>
+  );
+}
+
+function KeyFields({
+  value,
+  onChange,
+  placeholder,
+  input,
+}: {
+  value: { token: string; header: string };
+  onChange: (value: { token: string; header: string }) => void;
+  placeholder: string;
+  input?: React.Ref<HTMLInputElement>;
+}) {
+  return (
+    <div className="space-y-2.5">
+      <input
+        ref={input}
+        type="password"
+        autoComplete="off"
+        value={value.token}
+        onChange={(e) => onChange({ ...value, token: e.target.value })}
+        placeholder={placeholder}
+        aria-label={t("connectors.key")}
+        className={inputClass}
+        data-connector-key
+      />
+      {value.token && (
+        <label className="flex items-center gap-3 text-[15px]">
+          <span className="shrink-0 text-dim">{t("connectors.header")}</span>
+          <input
+            value={value.header}
+            onChange={(e) => onChange({ ...value, header: e.target.value })}
+            placeholder="Authorization"
+            maxLength={80}
+            className={inputClass}
+          />
+        </label>
+      )}
+    </div>
+  );
+}
+
+function Connector({
+  connector: c,
+  onChange,
+  onSignIn,
+  onRemoved,
+}: {
+  connector: ConnectorInfo;
+  onChange: (answer: ConnectorResponse) => void;
+  onSignIn: () => void;
+  onRemoved: () => void;
+}) {
+  const qc = useQueryClient();
+  const path = `/connectors/${c.id}`;
+  const update = useMutation({ mutationFn: (body: Record<string, unknown>) => api<ConnectorResponse>(path, { method: "PATCH", body }), onSuccess: onChange });
+  const check = useMutation({ mutationFn: () => api<ConnectorResponse>(`${path}/check`, { method: "POST" }), onSuccess: onChange });
+  const remove = useMutation({
+    mutationFn: () => api(path, { method: "DELETE" }),
+    onSuccess: () => {
+      onRemoved();
+      void qc.invalidateQueries({ queryKey: KEY });
+    },
+  });
+  const [name, setName] = useState(c.name);
+  const [key, setKey] = useState({ token: "", header: c.header === "Authorization" ? "" : c.header });
+  const askKey = c.state === "token_needed" || c.state === "refused" || !!c.header;
+  const busy = check.isPending || update.isPending;
+  const rename = () =>
+    name.trim() && name.trim() !== c.name ? update.mutate({ name: name.trim() }, { onSuccess: (a) => setName(a.connector.name) }) : setName(c.name);
+  const signIn = () => {
+    const open = (answer: ConnectorResponse | undefined) => {
+      const to = answer?.authorizeUrl && externalAddress(answer.authorizeUrl, location.origin);
+      if (to) openExternal(to);
+    };
+    onSignIn();
+    // The address was asked for as this was shown, so that the click itself opens it.
+    if (check.data?.authorizeUrl) open(check.data);
+    else check.mutate(undefined, { onSuccess: open });
+  };
+  const { mutate: prepare } = check;
+  const asked = useRef(false);
+  useEffect(() => {
+    if (c.state !== "signin" || asked.current) return;
+    asked.current = true;
+    prepare();
+  }, [c.state, prepare]);
+  return (
+    <>
+      <PaneBody>
+        <div>
+          <input
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            onBlur={rename}
+            onKeyDown={(e) => e.key === "Enter" && !e.nativeEvent.isComposing && e.currentTarget.blur()}
+            maxLength={60}
+            aria-label={t("connectors.name")}
+            className={titleClass}
+          />
+          <p className="mt-1 truncate text-[15px] text-dim">{hostOf(c.url)}</p>
+        </div>
+        {c.state !== "ok" && (
+          <div className="rounded-2xl bg-fill p-5" data-connector-state={c.state}>
+            <p className="text-[17px] font-semibold tracking-tight">{t(`connectors.state.${c.state}`)}</p>
+            {c.error && <p className="mt-1 text-[14px] [overflow-wrap:anywhere] text-dim">{c.error}</p>}
+            {c.state === "signin" && (
+              <Button className="mt-4" onClick={signIn} disabled={check.isPending} data-connector-signin>
+                {check.isPending ? <LoaderCircle size={16} className="animate-spin" /> : <LogIn size={16} />}
+                {t("connectors.signIn", { name: c.name })}
+              </Button>
+            )}
+            {["unreachable", "failed", "private"].includes(c.state) && (
+              <Button variant="plain" className="mt-4" onClick={() => check.mutate()} disabled={busy}>
+                <RotateCw size={15} className={check.isPending ? "animate-spin" : ""} /> {t("connectors.retry")}
+              </Button>
+            )}
+          </div>
+        )}
+        {askKey && (
+          <Section title={t("connectors.key")}>
+            <form
+              className="space-y-2.5"
+              onSubmit={(e) => {
+                e.preventDefault();
+                update.mutate({ token: key.token.trim(), header: key.header.trim() }, { onSuccess: () => setKey((k) => ({ ...k, token: "" })) });
+              }}
+            >
+              <KeyFields value={key} onChange={setKey} placeholder={c.header ? "••••••••" : ""} />
+              {key.token.trim() && (
+                <Button type="submit" small disabled={busy}>
+                  {t("common.save")}
+                </Button>
+              )}
+            </form>
+          </Section>
+        )}
+        {c.tools.length > 0 && (
+          <Section title={t("connectors.toolsTitle")}>
+            <ul className="divide-y divide-line rounded-2xl bg-fill px-4">
+              {c.tools.map((tool) => (
+                <li key={tool.name} className="py-2.5">
+                  <Switch
+                    label={
+                      <span className="min-w-0">
+                        <span className="block truncate">{tool.title || tool.name}</span>
+                        <span className="line-clamp-2 text-[13px] leading-snug text-dim">{tool.description}</span>
+                      </span>
+                    }
+                    checked={!tool.off}
+                    disabled={busy}
+                    onChange={(on) => update.mutate({ toolsOff: c.tools.filter((x) => (x.name === tool.name ? !on : x.off)).map((x) => x.name) })}
+                  />
+                </li>
+              ))}
+            </ul>
+          </Section>
+        )}
+        <ErrorText error={update.error ?? check.error ?? remove.error} />
+      </PaneBody>
+      <PaneFoot>
+        <Button
+          variant="danger"
+          className="-ml-5"
+          disabled={remove.isPending}
+          onClick={async () => (await ask(t("connectors.confirmRemove", { name: c.name }))) && remove.mutate()}
+        >
+          <Trash2 size={16} /> {t("connectors.remove")}
+        </Button>
+        <span className="flex-1" />
+        <span className="shrink-0" data-connector-enabled>
+          <Switch label={t("connectors.enabled")} checked={c.enabled} disabled={busy} onChange={(enabled) => update.mutate({ enabled })} />
+        </span>
+      </PaneFoot>
+    </>
+  );
+}
+
+/** Where a service sends its person back after signing in, maybe in another browser than the one they started from. */
+export function ConnectorCallbackPage() {
+  const [params] = useSearchParams();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const { user } = useSession();
+  const [given] = useState(() => ({
+    state: params.get("state") ?? "",
+    code: params.get("code") ?? undefined,
+    error: params.get("error_description") ?? params.get("error") ?? undefined,
+  }));
+  const done = useMutation({ mutationFn: () => api<ConnectorResponse>("/connectors/callback", { method: "POST", body: given }) });
+  const { mutate } = done;
+  // The code is good once.
+  const sent = useRef(false);
+  useEffect(() => {
+    if (sent.current || !given.state) return;
+    sent.current = true;
+    mutate();
+  }, [mutate, given.state]);
+  if (!given.state) return <Navigate to="/agents" replace />;
+  if (done.error instanceof ApiError && done.error.status === 401)
+    return <Navigate to="/login" replace state={{ from: location.pathname + location.search }} />;
+  const ok = done.data?.connector.state === "ok";
+  return (
+    <AuthCard title={t("connectors.title")}>
+      <div className="flex flex-col items-center gap-4 py-2 text-center text-[15px]" data-connector-callback={done.status}>
+        {done.isSuccess ? (
+          ok ? (
+            <CheckCircle2 size={44} className="text-good" />
+          ) : (
+            <Plug size={44} className="text-warn" />
+          )
+        ) : (
+          !done.error && <LoaderCircle size={32} className="animate-spin text-dim" />
+        )}
+        {done.data && (
+          <p className="text-[17px] font-semibold">
+            {ok ? t("connectors.connected", { name: done.data.connector.name }) : t(`connectors.state.${done.data.connector.state}`)}
+          </p>
+        )}
+        <ErrorText error={done.error} />
+        {user && !done.isPending && <Button onClick={() => void navigate("/agents?connectors=1", { replace: true })}>{t("connectors.back")}</Button>}
+      </div>
+    </AuthCard>
+  );
+}

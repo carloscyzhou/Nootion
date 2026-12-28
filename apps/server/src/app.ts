@@ -94,8 +94,10 @@ import { brandIndexHtml, brandManifest, getBranding, logoType } from "./branding
 import { domainUrl, previewTags, siteForHost, sitePageHtml } from "./sites.js";
 import { agentAction, findTokenUser, recordActivity, tokenRefusal, withTokenScope, type TokenScope } from "./api-tokens.js";
 import { createAgentCollaboration, type AgentCollaboration } from "./agents.js";
+import { createConnectors, type Connectors } from "./connectors.js";
 import { createAgentFiles, type AgentFiles } from "./agent-files.js";
 import { createAgentPairing, type AgentPairingService } from "./agent-pairing.js";
+import { connectorRoutes } from "./routes/connectors.js";
 import { agentRoutes } from "./routes/agents.js";
 
 declare module "fastify" {
@@ -116,6 +118,7 @@ declare module "fastify" {
     liveEvents: LiveEvents;
     coverSearch: CoverSearch;
     agentCollab: AgentCollaboration;
+    connectors: Connectors;
     agentFiles: AgentFiles;
     agentPairing: AgentPairingService;
   }
@@ -257,10 +260,12 @@ export async function buildApp(opts: {
   app.addHook("preClose", async () => liveEvents.stop());
   const agentCollab = createAgentCollaboration(app);
   app.decorate("agentCollab", agentCollab);
+  app.decorate("connectors", createConnectors(app));
   app.decorate("agentFiles", createAgentFiles(app));
   app.decorate("agentPairing", createAgentPairing(app));
   app.addHook("onReady", async () => agentCollab.start());
   app.addHook("preClose", async () => agentCollab.stop());
+  app.addHook("preClose", async () => app.connectors.stop());
 
   await app.register(cookie, { secret: opts.config.appSecret });
   await app.register(rateLimit, { global: false });
@@ -452,6 +457,7 @@ export async function buildApp(opts: {
   await app.register(reminderRoutes, { prefix: "/api/reminders" });
   await app.register(apiTokenRoutes, { prefix: "/api/tokens" });
   await app.register(agentRoutes, { prefix: "/api" });
+  await app.register(connectorRoutes, { prefix: "/api" });
   await app.register(buttonRoutes, { prefix: "/api/buttons" });
   await app.register(publicFormRoutes, { prefix: "/api/forms" });
   await app.register(databaseFormRoutes, { prefix: "/api" });

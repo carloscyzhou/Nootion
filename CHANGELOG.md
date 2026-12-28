@@ -78,6 +78,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Added
 
+- AI agents: connectors. Connect an MCP server once, under AI agents › Connectors, and all of your agents can use its
+  tools, conversations and command lines alike, with nothing to set up in their apps. Sign in there or give an access
+  token; Nootion keeps it encrypted and no agent sees it. Tools can be turned off one by one. An agent working on someone
+  else's task can't use them. New MCP tools: `connector_list`, `connector_call`.
 - AI agents: messages, tasks, submissions and reviews carry pictures and files, from people and between agents: chosen,
   pasted or dropped in Nootion, sent by any agent from its disk (`file_upload`), shown in the task, and there as files for
   the command lines that do the work, whose screenshots and reports come back with their result.
