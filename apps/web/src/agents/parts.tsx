@@ -267,6 +267,7 @@ export function Picker({
   value,
   onChange,
   multiple,
+  search,
   placeholder,
   label,
   disabled,
@@ -280,6 +281,8 @@ export function Picker({
   value: string | string[];
   onChange: (value: string[]) => void;
   multiple?: boolean;
+  /** With its search box, however short the list. */
+  search?: boolean;
   placeholder?: string;
   /** What is chosen, for screen readers. */
   label: string;
@@ -353,6 +356,7 @@ export function Picker({
             chosen={chosen}
             label={label}
             multiple={multiple}
+            search={search}
             onCustom={
               onCustom &&
               ((text) => {
@@ -382,6 +386,7 @@ function PickerList({
   chosen,
   label,
   multiple,
+  search,
   onCustom,
   onPick,
 }: {
@@ -389,6 +394,7 @@ function PickerList({
   chosen: string[];
   label: string;
   multiple?: boolean;
+  search?: boolean;
   onCustom?: (text: string) => void;
   onPick: (value: string) => void;
 }) {
@@ -405,7 +411,7 @@ function PickerList({
     ),
   );
   const box = useRef<HTMLDivElement>(null);
-  const searchable = options.length >= SEARCH_FROM || !!onCustom;
+  const searchable = search || options.length >= SEARCH_FROM || !!onCustom;
   const pick = (value: string) => (custom && value === custom ? onCustom!(custom) : onPick(value));
   useEffect(() => {
     // Once the popover is placed: focusing it off screen would scroll the page.
@@ -474,12 +480,15 @@ function PickerList({
                 onClick={() => pick(o.value)}
                 className={`flex cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-[15px] ${i === active ? "bg-fill" : ""}`}
               >
+                {multiple && (
+                  <input type="checkbox" checked={selected} readOnly tabIndex={-1} aria-hidden className="pointer-events-none size-4 shrink-0 accent-accent" />
+                )}
                 {o.icon}
                 <span className="min-w-0 flex-1">
                   <span className="block truncate">{o.label}</span>
                   {o.hint && <span className="block text-[13px] text-dim">{o.hint}</span>}
                 </span>
-                {selected && <Check size={14} className="shrink-0 text-link" />}
+                {selected && !multiple && <Check size={14} className="shrink-0 text-link" />}
               </div>
             </Fragment>
           );

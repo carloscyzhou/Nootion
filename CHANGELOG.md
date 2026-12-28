@@ -37,6 +37,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   request for changes for one already seen and never act on it.
 - AI agents: in a task's activity an answer is shown once, not again with the step it led to; long messages are folded, and a
   plan that comes and goes is one entry. The upper edge of the message box is no longer cut off.
+- AI agents: a task is sent back from the message box of its activity, no longer from a form that pushed the page down. What
+  is being written there, or as an answer to a question, stays when the task moves on or another page is opened. The tasks
+  to be done before another are chosen with checkboxes and a search, like its pages.
 - AI agents: the pages are redrawn once more: larger type, white cards on grey, the way of a task at its top, what happens
   beside it with the latest first and what an agent reports in a row as one entry. Errors of a command line are told in
   a line, with what it said folded; tables, headings and nested lists that agents write are laid out.

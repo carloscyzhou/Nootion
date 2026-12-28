@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowUp, CheckCheck, CornerUpLeft, X } from "lucide-react";
 import {
@@ -16,7 +16,7 @@ import { ErrorText } from "../components/ui";
 import { api } from "../lib/api";
 import { useUserDirectory } from "../lib/queries";
 import { blockedText, holdersOf, isRounds, mayChange, progressText, spacePath, testText, useAgentAction, useAgentSpace } from "./data";
-import { AttachButton, ChosenFiles, FileList, useFiles } from "./Files";
+import { AttachButton, ChosenFiles, FileList, useDraft } from "./Files";
 import { AgentMark, Ago, cardClass, Clamp, clock } from "./parts";
 import { RichText } from "./RichText";
 
@@ -175,9 +175,24 @@ function pace(m: AgentMessageInfo): string {
 }
 
 /** What happened to a task, or in the project or the space when no task is given: the steps and the messages, in one line of time. */
-export function Timeline({ taskId, projectId = null }: { taskId: string | null; projectId?: string | null }) {
+export function Timeline({
+  taskId,
+  projectId = null,
+  sendBack = 0,
+  onSentBack,
+}: {
+  taskId: string | null;
+  projectId?: string | null;
+  /** Not 0: what is written says what must change, and sends the task back. Every new number leads to the message box. */
+  sendBack?: number;
+  onSentBack?: () => void;
+}) {
   const { spaceId, canComment, showOthers } = useAgentSpace();
   const [replyTo, setReplyTo] = useState<AgentMessageInfo | null>(null);
+  const reply = (message: AgentMessageInfo) => {
+    onSentBack?.();
+    setReplyTo(message);
+  };
   const about = taskId ? `&taskId=${encodeURIComponent(taskId)}` : projectId ? `&project=${encodeURIComponent(projectId)}` : "";
   const suffix = `${about}${showOthers ? "&others=1" : ""}`;
   const thread = useQuery({
@@ -204,7 +219,15 @@ export function Timeline({ taskId, projectId = null }: { taskId: string | null; 
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-agents-timeline>
       {canComment && (
         <div className="shrink-0 px-4 pt-1 pb-3">
-          <Composer key={taskId ?? projectId ?? ""} taskId={taskId} projectId={projectId} replyTo={replyTo} onReplied={() => setReplyTo(null)} />
+          <Composer
+            key={taskId ?? projectId ?? ""}
+            taskId={taskId}
+            projectId={projectId}
+            replyTo={sendBack ? null : replyTo}
+            onReplied={() => setReplyTo(null)}
+            sendBack={sendBack}
+            onSentBack={onSentBack}
+          />
         </div>
       )}
       <ErrorText error={thread.error ?? events.error} />
@@ -214,7 +237,7 @@ export function Timeline({ taskId, projectId = null }: { taskId: string | null; 
             const prev = items[i - 1];
             const prevWho = prev?.event ? sentence(prev.event)?.who : prev?.message?.senderName;
             return message ? (
-              <MessageItem key={id} message={message} onReply={canComment ? () => setReplyTo(message) : undefined} />
+              <MessageItem key={id} message={message} onReply={canComment ? () => reply(message) : undefined} />
             ) : (
               <EventItem key={id} event={event!} earlier={more} showTask={!taskId} sameActor={!!prevWho && prevWho === sentence(event!)?.who} />
             );
@@ -420,24 +443,27 @@ function Composer({
   projectId,
   replyTo,
   onReplied,
+  sendBack,
+  onSentBack,
 }: {
   taskId: string | null;
   projectId: string | null;
   replyTo: AgentMessageInfo | null;
   onReplied: () => void;
+  sendBack: number;
+  onSentBack?: () => void;
 }) {
   const space = useAgentSpace();
   const { spaceId, agents: own, others, tasks } = space;
   // Those of others can be named where they take part.
   const on = tasks.find((x) => x.id === taskId);
   const agents = [...own, ...others.filter((a) => on && [...on.assigneeAgentIds, on.reviewerAgentId].includes(a.id))];
-  const [body, setBody] = useState("");
+  const { body, setBody, files, deliver } = useDraft(spaceId, taskId ?? projectId ?? spaceId);
   const [caret, setCaret] = useState(0);
   const [active, setActive] = useState(0);
   const [dismissed, setDismissed] = useState(false);
   const box = useRef<HTMLTextAreaElement>(null);
   const send = useAgentAction(spaceId);
-  const files = useFiles(spaceId);
   // Naming one agent on a task that is someone else's: it may be handed to them in the same go.
   const named = mentionedAgents(body, own);
   const next =
@@ -445,7 +471,7 @@ function Composer({
       ? own.find((a) => a.id === named[0])
       : undefined;
   const [handOver, setHandOver] = useState(false);
-  const ready = (!!body.trim() || files.ids.length > 0) && !files.pending && !send.isPending;
+  const ready = (!!body.trim() || (!sendBack && files.ids.length > 0)) && !files.pending && !send.isPending;
 
   // After anything but a letter of an e-mail address: Chinese puts no space before the "@".
   const typed = body.slice(0, caret).match(/(?:^|[^\w.-])@([^\s@]*)$/);
@@ -453,31 +479,38 @@ function Composer({
   const query = typed?.[1];
   useEffect(() => setActive(0), [query]);
   useEffect(() => {
-    if (replyTo) box.current?.focus();
-  }, [replyTo]);
-  useEffect(() => {
+    if (replyTo || sendBack) box.current?.focus();
+  }, [replyTo, sendBack]);
+  // Before it is painted: no jump between two heights.
+  useLayoutEffect(() => {
     const el = box.current;
     if (!el) return;
     el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 240)}px`;
+    // Not shown, it has no height to tell.
+    if (el.scrollHeight) el.style.height = `${Math.min(el.scrollHeight, 240)}px`;
   }, [body]);
 
   const mention = (agent: AgentInfo) => {
     const start = caret - (typed?.[1]?.length ?? 0);
     const next = `${body.slice(0, start)}${agent.name} ${body.slice(caret)}`;
     const at = start + agent.name.length + 1;
-    setBody(next);
+    setBody(() => next);
     setCaret(at);
     requestAnimationFrame(() => {
       box.current?.focus();
       box.current?.setSelectionRange(at, at);
     });
   };
-  const submit = () => {
+  const submit = async () => {
     if (!ready) return;
+    if (sendBack) {
+      const review = { verdict: "request_changes", comment: body.trim(), fileIds: files.ids };
+      if (await deliver(send.mutateAsync({ path: `/tasks/${taskId}/review`, body: review }))) onSentBack?.();
+      return;
+    }
     const mentions = mentionedAgents(body, agents);
-    send.mutate(
-      {
+    const sent = await deliver(
+      send.mutateAsync({
         path: "/messages",
         body: {
           taskId,
@@ -489,17 +522,12 @@ function Composer({
           body: body.trim(),
           fileIds: files.ids,
         },
-      },
-      {
-        onSuccess: () => {
-          if (next && handOver) send.mutate({ path: `/tasks/${taskId}`, method: "PATCH", body: { assigneeAgentIds: [next.id] } });
-          setHandOver(false);
-          setBody("");
-          files.clear();
-          onReplied();
-        },
-      },
+      }),
     );
+    if (!sent) return;
+    if (next && handOver) send.mutate({ path: `/tasks/${taskId}`, method: "PATCH", body: { assigneeAgentIds: [next.id] } });
+    setHandOver(false);
+    onReplied();
   };
 
   return (
@@ -550,10 +578,10 @@ function Composer({
             ref={box}
             rows={1}
             value={body}
-            placeholder={t("agents.message.placeholder")}
-            aria-label={t("agents.message.placeholder")}
+            placeholder={t(sendBack ? "agents.task.changesNeeded" : "agents.message.placeholder")}
+            aria-label={t(sendBack ? "agents.task.changesNeeded" : "agents.message.placeholder")}
             onChange={(e) => {
-              setBody(e.target.value);
+              setBody(() => e.target.value);
               setCaret(e.target.selectionStart);
               setDismissed(false);
             }}
@@ -578,23 +606,36 @@ function Composer({
                   return;
                 }
               }
+              if (e.key === "Escape" && sendBack) onSentBack?.();
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
-                submit();
+                void submit();
               }
             }}
-            className="min-h-8 flex-1 resize-none bg-transparent px-1 py-1.5 text-[13.5px] leading-[20px] outline-none placeholder:text-dim"
+            className="min-h-8 min-w-0 flex-1 resize-none bg-transparent px-1 py-1.5 text-[13.5px] leading-[20px] outline-none placeholder:text-dim"
             data-agents-composer
           />
+          {sendBack > 0 && (
+            <button
+              type="button"
+              onClick={onSentBack}
+              aria-label={t("common.cancel")}
+              title={t("common.cancel")}
+              className="flex size-8 shrink-0 items-center justify-center rounded-xl text-dim outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              <X size={15} />
+            </button>
+          )}
           <button
             type="button"
-            onClick={submit}
+            onClick={() => void submit()}
             disabled={!ready}
-            aria-label={t("agents.message.send")}
-            title={t("agents.message.send")}
-            className="flex size-8 shrink-0 items-center justify-center rounded-xl bg-accent text-white outline-none enabled:hover:brightness-108 focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 disabled:bg-fill disabled:text-dim"
+            aria-label={t(sendBack ? "agents.task.requestChanges" : "agents.message.send")}
+            title={t(sendBack ? "agents.task.requestChanges" : "agents.message.send")}
+            className={`flex h-8 shrink-0 items-center justify-center rounded-xl bg-accent text-white outline-none enabled:hover:brightness-108 focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 disabled:bg-fill disabled:text-dim ${sendBack ? "max-w-36 px-3 text-[13px] font-medium" : "w-8"}`}
+            data-agents-send
           >
-            <ArrowUp size={16} strokeWidth={2.25} />
+            {sendBack ? <span className="truncate">{t("agents.task.requestChanges")}</span> : <ArrowUp size={16} strokeWidth={2.25} />}
           </button>
         </div>
         {next && (

@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import {
   AlertTriangle,
@@ -36,7 +36,7 @@ import {
   useAgentChanges,
   useAgentSpace,
 } from "./data";
-import { AttachButton, ChosenFiles, FileList, useFiles, type Files } from "./Files";
+import { AttachButton, ChosenFiles, FileList, moveDraft, useDraft, useFiles, type Files } from "./Files";
 import { PageTree } from "./PageTree";
 import { Ago, areaClass, Button, cardClass, Clamp, clock, headingClass, Picker, Segments, StatusText, titleClass } from "./parts";
 import { AgentPicker, AgentsPicker, PriorityPicker, ProjectPicker, TasksPicker } from "./pickers";
@@ -56,6 +56,9 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
   const canEdit = mayChange(space, task);
   const [editing, setEditing] = useState(false);
   const [mobileTab, setMobileTab] = useState<"details" | "activity">("details");
+  // Counts the clicks on "request changes", each of which leads to the message box; 0 while it only takes messages.
+  const [sendBack, setSendBack] = useState(0);
+  if (sendBack && task.status !== "in_review") setSendBack(0);
   const patch = useAgentAction(spaceId);
   const update = (body: Record<string, unknown>) => patch.mutate({ path: `/tasks/${task.id}`, method: "PATCH", body });
   const parent = task.parentTaskId ? tasks.find((x) => x.id === task.parentTaskId) : undefined;
@@ -63,6 +66,13 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
   const asked = task.status === "done" || task.status === "cancelled" ? null : task.openQuestion;
   // What was asked says it better.
   const waitingForAnswer = Boolean(asked && task.waitsFor === "answer");
+  // An answer half written when its question goes is still there, in the message box.
+  const askedId = asked?.id;
+  const askedBefore = useRef(askedId);
+  useEffect(() => {
+    if (askedBefore.current && askedBefore.current !== askedId) moveDraft(askedBefore.current, task.id);
+    askedBefore.current = askedId;
+  }, [askedId, task.id]);
   const stopped = task.blockedReason && (task.status === "blocked" || task.status === "failed") && !waitingForAnswer;
   const [result, tests] = [resultText(task.resultSummary), testText(task.testResult)];
 
@@ -147,7 +157,17 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
               <h1 className="text-[19px] leading-snug font-semibold tracking-[-0.015em] text-ink [overflow-wrap:anywhere] @3xl:text-[22px]">{task.title}</h1>
             )}
           </div>
-          {canEdit && !editing && <TaskActions task={task} waitingForAnswer={waitingForAnswer} onEdit={() => setEditing(true)} />}
+          {canEdit && !editing && (
+            <TaskActions
+              task={task}
+              waitingForAnswer={waitingForAnswer}
+              onEdit={() => setEditing(true)}
+              onSendBack={() => {
+                setMobileTab("activity");
+                setSendBack((n) => n + 1);
+              }}
+            />
+          )}
         </div>
         <ErrorText error={patch.error} />
         {/* Mobile tab switcher (< @4xl) */}
@@ -170,7 +190,7 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
         <div className="ag-scroll min-h-0 overflow-y-auto overscroll-contain px-5 py-5 @6xl:px-7">{detailsBody}</div>
         <section className="flex min-h-0 flex-col overflow-hidden border-l border-line bg-card/55 pt-4" aria-label={t("agents.activity")}>
           <h2 className="mb-3 shrink-0 px-4 text-[13.5px] font-semibold tracking-tight text-ink">{t("agents.activity")}</h2>
-          <Timeline key={task.id} taskId={task.id} />
+          <Timeline key={task.id} taskId={task.id} sendBack={sendBack} onSentBack={() => setSendBack(0)} />
         </section>
       </div>
 
@@ -180,7 +200,7 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
           <div className="ag-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-3.5 py-4">{detailsBody}</div>
         ) : (
           <section className="flex min-h-0 flex-1 flex-col overflow-hidden pt-3.5" aria-label={t("agents.activity")}>
-            <Timeline key={task.id} taskId={task.id} />
+            <Timeline key={task.id} taskId={task.id} sendBack={sendBack} onSentBack={() => setSendBack(0)} />
           </section>
         )}
       </div>
@@ -202,9 +222,7 @@ const STATUS_PILL: Record<AgentTaskInfo["status"], string> = {
 
 function StatusBadge({ status }: { status: AgentTaskInfo["status"] }) {
   return (
-    <span className={`inline-flex items-center rounded-md px-2 py-0.5 text-[12px] font-semibold ${STATUS_PILL[status]}`}>
-      {t(`agents.status.${status}`)}
-    </span>
+    <span className={`inline-flex items-center rounded-md px-2 py-0.5 text-[12px] font-semibold ${STATUS_PILL[status]}`}>{t(`agents.status.${status}`)}</span>
   );
 }
 
@@ -226,13 +244,7 @@ function InlineTrack({ task }: { task: AgentTaskInfo }) {
             {i > 0 && <ChevronRight size={12} className="text-dim/40" aria-hidden />}
             <span
               className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 ${
-                state === "problem"
-                  ? "font-medium text-bad"
-                  : state === "current"
-                    ? "font-medium text-ink"
-                    : state === "past"
-                      ? "text-dim"
-                      : "text-dim/50"
+                state === "problem" ? "font-medium text-bad" : state === "current" ? "font-medium text-ink" : state === "past" ? "text-dim" : "text-dim/50"
               }`}
             >
               <span
@@ -277,9 +289,7 @@ function Properties({ task, canEdit, update }: { task: AgentTaskInfo; canEdit: b
   const cliAgent: AgentInfo | undefined =
     agents.find((a) => a.id === task.assigneeAgentId && a.scope !== "conversation" && !a.parentAgentId) ??
     agents.find((a) => holderIds.includes(a.id) && a.scope !== "conversation" && !a.parentAgentId);
-  const cliMembers = cliAgent
-    ? board.flatMap((s) => s.agents.filter((m) => m.identityId === cliAgent.identityId && s.canEdit))
-    : [];
+  const cliMembers = cliAgent ? board.flatMap((s) => s.agents.filter((m) => m.identityId === cliAgent.identityId && s.canEdit)) : [];
   const canTune = !fixed && !!cliAgent && cliMembers.length > 0;
   const updateAgent = (body: Record<string, unknown>) =>
     cliMembers.length > 0 && actAgent.mutate(cliMembers.map((m) => ({ spaceId: m.spaceId, path: `/${m.id}`, method: "PATCH", body })));
@@ -328,15 +338,12 @@ function Properties({ task, canEdit, update }: { task: AgentTaskInfo; canEdit: b
               label={t("agents.model")}
               options={[
                 { value: "", label: usual },
-                ...named(cliAgent.model, [
-                  ...(cliAgent.kind === "claude-code" ? CLAUDE_CODE_MODELS : []),
-                  ...(tuning?.models.map((m) => m.id) ?? []),
-                ]).map((m) => ({ value: m, label: m })),
+                ...named(cliAgent.model, [...(cliAgent.kind === "claude-code" ? CLAUDE_CODE_MODELS : []), ...(tuning?.models.map((m) => m.id) ?? [])]).map(
+                  (m) => ({ value: m, label: m }),
+                ),
               ]}
               value={cliAgent.model}
-              onChange={([model = ""]) =>
-                updateAgent({ model, ...(cliAgent.effort && !effortsFor(model).includes(cliAgent.effort) ? { effort: "" } : {}) })
-              }
+              onChange={([model = ""]) => updateAgent({ model, ...(cliAgent.effort && !effortsFor(model).includes(cliAgent.effort) ? { effort: "" } : {}) })}
               onCustom={(model) => updateAgent({ model })}
             />
           </Property>
@@ -407,7 +414,12 @@ function Properties({ task, canEdit, update }: { task: AgentTaskInfo; canEdit: b
 
         {task.prUrl && /^https?:/.test(task.prUrl) && (
           <MetaItem label={t("agents.task.prUrl")}>
-            <a href={task.prUrl} target="_blank" rel="noopener noreferrer" className="inline-flex max-w-56 items-center gap-1 font-medium text-link hover:underline">
+            <a
+              href={task.prUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex max-w-56 items-center gap-1 font-medium text-link hover:underline"
+            >
               <span className="truncate">{task.prUrl.replace(/^https?:\/\/(www\.)?(github\.com\/)?/, "")}</span>
               <ExternalLink size={12} className="shrink-0" />
             </a>
@@ -537,15 +549,14 @@ function Invitations({ task }: { task: AgentTaskInfo }) {
 function QuestionCard({ task, asked }: { task: AgentTaskInfo; asked: NonNullable<AgentTaskInfo["openQuestion"]> }) {
   const { spaceId, canComment } = useAgentSpace();
   const send = useAgentAction(spaceId);
-  const [text, setText] = useState("");
-  const files = useFiles(spaceId);
+  const { body: text, setBody: setText, files, deliver } = useDraft(spaceId, asked.id);
   const { question: q } = asked;
   const people = forPeople(asked);
   const rounds = isRounds(asked.body);
   const answer = (body: string) =>
     (body.trim() || files.ids.length > 0) &&
     !files.pending &&
-    send.mutate({ path: "/messages", body: { taskId: task.id, replyToId: asked.id, body: body.trim(), fileIds: files.ids } });
+    void deliver(send.mutateAsync({ path: "/messages", body: { taskId: task.id, replyToId: asked.id, body: body.trim(), fileIds: files.ids } }));
   const time = clock(q.deadline);
   const choices = rounds ? [t("agents.question.goOn")] : q.options;
 
@@ -582,9 +593,7 @@ function QuestionCard({ task, asked }: { task: AgentTaskInfo; asked: NonNullable
                   >
                     <span
                       className={`flex size-6 shrink-0 items-center justify-center rounded-lg text-[12px] font-semibold tabular-nums transition-colors ${
-                        isRec
-                          ? "bg-accent text-white"
-                          : "bg-card text-dim shadow-[0_1px_1px_rgb(15_23_42/0.06),0_0_0_1px_var(--ag-line)] group-hover:text-ink"
+                        isRec ? "bg-accent text-white" : "bg-card text-dim shadow-[0_1px_1px_rgb(15_23_42/0.06),0_0_0_1px_var(--ag-line)] group-hover:text-ink"
                       }`}
                     >
                       {idx + 1}
@@ -595,11 +604,7 @@ function QuestionCard({ task, asked }: { task: AgentTaskInfo; asked: NonNullable
                         {t("agents.question.recommended")}
                       </span>
                     )}
-                    <ArrowRight
-                      size={14}
-                      className="shrink-0 text-dim/40 transition-transform group-hover:translate-x-0.5 group-hover:text-ink"
-                      aria-hidden
-                    />
+                    <ArrowRight size={14} className="shrink-0 text-dim/40 transition-transform group-hover:translate-x-0.5 group-hover:text-ink" aria-hidden />
                   </button>
                 );
               })}
@@ -622,7 +627,7 @@ function QuestionCard({ task, asked }: { task: AgentTaskInfo; asked: NonNullable
             >
               <input
                 value={text}
-                onChange={(e) => setText(e.target.value)}
+                onChange={(e) => setText(() => e.target.value)}
                 placeholder={t("agents.question.answer")}
                 aria-label={t("agents.question.answer")}
                 className="min-w-0 flex-1 bg-transparent text-[14px] text-ink outline-none placeholder:text-dim"
@@ -699,17 +704,21 @@ function TaskLinks({ task }: { task: AgentTaskInfo }) {
 }
 
 /** What can be done with a task where it stands: hide redundant Unblock when waiting on an open question. */
-function TaskActions({ task, waitingForAnswer, onEdit }: { task: AgentTaskInfo; waitingForAnswer: boolean; onEdit: () => void }) {
+function TaskActions({
+  task,
+  waitingForAnswer,
+  onEdit,
+  onSendBack,
+}: {
+  task: AgentTaskInfo;
+  waitingForAnswer: boolean;
+  onEdit: () => void;
+  onSendBack: () => void;
+}) {
   const { spaceId } = useAgentSpace();
   const act = useAgentAction(spaceId);
-  const [changes, setChanges] = useState<string | null>(null);
-  const files = useFiles(spaceId);
   const setStatus = (status: string) => act.mutate({ path: `/tasks/${task.id}`, method: "PATCH", body: { status } });
-  const review = (verdict: "approve" | "request_changes", comment: string) =>
-    act.mutate(
-      { path: `/tasks/${task.id}/review`, body: { verdict, comment, ...(verdict === "approve" ? {} : { fileIds: files.ids }) } },
-      { onSuccess: () => setChanges(null) },
-    );
+  const accept = () => act.mutate({ path: `/tasks/${task.id}/review`, body: { verdict: "approve", comment: t("agents.task.accept") } });
   const closed = task.status === "done" || task.status === "cancelled";
 
   return (
@@ -735,12 +744,12 @@ function TaskActions({ task, waitingForAnswer, onEdit }: { task: AgentTaskInfo; 
             {t("agents.task.approve")}
           </Button>
         )}
-        {task.status === "in_review" && changes === null && (
+        {task.status === "in_review" && (
           <>
-            <Button small variant="plain" onClick={() => setChanges("")} data-task-send-back>
+            <Button small variant="plain" onClick={onSendBack} data-task-send-back>
               {t("agents.task.requestChanges")}
             </Button>
-            <Button small onClick={() => review("approve", t("agents.task.accept"))} disabled={act.isPending} data-task-accept>
+            <Button small onClick={accept} disabled={act.isPending} data-task-accept>
               {t("agents.task.accept")}
             </Button>
           </>
@@ -761,36 +770,6 @@ function TaskActions({ task, waitingForAnswer, onEdit }: { task: AgentTaskInfo; 
           </Button>
         )}
       </div>
-      {changes !== null && task.status === "in_review" && (
-        <form
-          {...files.target}
-          className={`flex w-full flex-col gap-3 rounded-2xl border border-line bg-card p-4 sm:w-md ${files.over ? "ring-2 ring-accent" : ""}`}
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (changes.trim() && !files.pending) review("request_changes", changes.trim());
-          }}
-        >
-          <textarea
-            autoFocus
-            rows={3}
-            value={changes}
-            onChange={(e) => setChanges(e.target.value)}
-            placeholder={t("agents.task.changesNeeded")}
-            aria-label={t("agents.task.changesNeeded")}
-            className={areaClass}
-          />
-          <ChosenFiles files={files} />
-          <div className="flex justify-end gap-2">
-            <AttachButton files={files} className="mr-auto" />
-            <Button type="button" small variant="ghost" onClick={() => setChanges(null)}>
-              {t("common.cancel")}
-            </Button>
-            <Button type="submit" small disabled={!changes.trim() || files.pending || act.isPending}>
-              {t("agents.task.requestChanges")}
-            </Button>
-          </div>
-        </form>
-      )}
       <ErrorText error={act.error} />
     </div>
   );

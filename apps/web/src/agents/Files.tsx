@@ -4,6 +4,7 @@ import { AGENT_MAX_FILES, t, type AgentFile } from "@nootion/shared";
 import { formatSize } from "../lib/size";
 import { openImageViewer } from "../editor/imageViewer";
 import { ApiError } from "../lib/api";
+import { keep, takeKept, useKept } from "../lib/kept";
 import { spacePath } from "./data";
 
 const isPicture = (mimeType: string) => /^image\/(png|jpeg|gif|webp|avif)$/.test(mimeType);
@@ -32,12 +33,20 @@ interface Chosen {
 
 const chosen = (f: AgentFile): Chosen => ({ key: f.id, name: f.name, mimeType: f.mimeType, size: f.size, url: f.url, file: f, error: null });
 
-/** The files being put to a message or a task: chosen, pasted or dropped, and sent while one goes on writing. */
-export function useFiles(spaceId: string, initial: AgentFile[] = []) {
-  const [items, setItems] = useState<Chosen[]>(() => initial.map(chosen));
+const NONE: Chosen[] = [];
+const [textOf, filesOf] = [(draft: string) => `${draft}:text`, (draft: string) => `${draft}:files`];
+
+/**
+ * The files being put to a message or a task: chosen, pasted or dropped, and sent while one goes on writing.
+ * With `draft`, they stay under that name when the component goes.
+ */
+export function useFiles(spaceId: string, initial: AgentFile[] = [], draft?: string) {
+  const own = useState<Chosen[]>(() => initial.map(chosen));
+  const lasting = useKept(filesOf(draft ?? ""), NONE);
+  const [items, setItems] = draft ? lasting : own;
   const [over, setOver] = useState(false);
   const urls = useRef<string[]>([]);
-  useEffect(() => () => urls.current.forEach((u) => URL.revokeObjectURL(u)), []);
+  useEffect(() => () => void (draft || urls.current.forEach((u) => URL.revokeObjectURL(u))), [draft]);
 
   const add = (files: File[]) => {
     const fresh = files.slice(0, AGENT_MAX_FILES - items.length).map((file) => {
@@ -49,7 +58,10 @@ export function useFiles(spaceId: string, initial: AgentFile[] = []) {
     for (const { file, item } of fresh) {
       const set = (part: Partial<Chosen>) => setItems((all) => all.map((x) => (x.key === item.key ? { ...x, ...part } : x)));
       upload(spaceId, file).then(
-        (sent) => set({ file: sent }),
+        (sent) => {
+          set({ file: sent, url: sent.url });
+          URL.revokeObjectURL(item.url);
+        },
         (err: unknown) => set({ error: err instanceof Error ? err.message : String(err) }),
       );
     }
@@ -63,7 +75,7 @@ export function useFiles(spaceId: string, initial: AgentFile[] = []) {
     items,
     add,
     remove: (key: string) => setItems((all) => all.filter((x) => x.key !== key)),
-    clear: () => setItems([]),
+    clear: () => setItems(() => []),
     ids: items.flatMap((x) => (x.file ? [x.file.id] : [])),
     /** Some are still on their way, or didn't get there: nothing is sent without them. */
     pending: items.some((x) => !x.file),
@@ -90,6 +102,41 @@ export function useFiles(spaceId: string, initial: AgentFile[] = []) {
   };
 }
 export type Files = ReturnType<typeof useFiles>;
+
+/** What is being written, with its files: still there when the page around it changes. */
+export function useDraft(spaceId: string, draft: string) {
+  const [body, setBody] = useKept(textOf(draft), "");
+  const files = useFiles(spaceId, [], draft);
+  return {
+    body,
+    setBody,
+    files,
+    /** Emptied at once, so that what is typed meanwhile stays; put back when it can't be sent. */
+    deliver: async (send: Promise<unknown>) => {
+      const items = files.items;
+      setBody(() => "");
+      files.clear();
+      try {
+        await send;
+        return true;
+      } catch {
+        addToDraft(draft, body, items);
+        return false;
+      }
+    },
+  };
+}
+
+function addToDraft(draft: string, body: string, items: Chosen[]) {
+  keep(textOf(draft), "", (now) => [body, now].filter(Boolean).join("\n"));
+  keep(filesOf(draft), NONE, (now) => [...items, ...now]);
+}
+
+/** What was written in one place goes on in another. */
+// shortcut: a file still being sent stays unsent there and has to be chosen again, follow it if that happens often.
+export function moveDraft(from: string, to: string) {
+  addToDraft(to, takeKept(textOf(from), ""), takeKept(filesOf(from), NONE));
+}
 
 /** Opens the files of the computer. */
 export function AttachButton({ files, label, className = "" }: { files: Files; label?: boolean; className?: string }) {

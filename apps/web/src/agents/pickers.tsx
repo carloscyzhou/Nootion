@@ -125,6 +125,7 @@ export function TasksPicker({
     <Picker
       {...rest}
       multiple
+      search
       label={label}
       placeholder={t("agents.task.none")}
       options={tasks

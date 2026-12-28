@@ -83,6 +83,7 @@ import { IN_SPLIT } from "../lib/split";
 import { journalShortcutLabel, useDailyNotes, useJournalShortcut, useOpenDailyNote } from "./Journal";
 import { PeekProvider, RowPeek } from "./RowPeek";
 import { useIsTouch } from "../lib/mobile";
+import { forgetKept } from "../lib/kept";
 import { clearOfflineData } from "../lib/offline";
 import { SyncStatus } from "./SyncStatus";
 import { markNewPage } from "../lib/newPage";
@@ -148,6 +149,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     }
     // Nothing of this account stays on the device.
     await clearOfflineData();
+    forgetKept();
     await refresh();
     navigate("/login", { replace: true });
   }
