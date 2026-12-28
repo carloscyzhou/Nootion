@@ -77,13 +77,22 @@ export function AgentView({ id, agent, members, onLeave, onConnect }: AgentInSpa
           </div>
         ))}
       </dl>
-      {!hasAnyWork && primarySpace && (
-        <section>
-          <h2 className={`mb-2.5 ${headingClass}`}>{t("agents.activity")}</h2>
-          <div className={`${cardClass} flex max-h-[34rem] flex-col overflow-hidden pt-3`}>
-            {activityPane}
-          </div>
-        </section>
+      {!hasAnyWork && (
+        <div className="flex flex-col items-center justify-center gap-3 rounded-2xl border border-dashed border-line bg-card/40 px-6 py-12 text-center text-[14px] text-dim">
+          <span>{t("agents.work.empty")}</span>
+          {primarySpace && (
+            <Button
+              small
+              variant="plain"
+              onClick={() => {
+                setLeftTab("activity");
+                setMobileTab("activity");
+              }}
+            >
+              {t("agents.activity")}
+            </Button>
+          )}
+        </div>
       )}
       {work.running.length > 0 && (
         <Work title={t("agents.work.running")} data="running">

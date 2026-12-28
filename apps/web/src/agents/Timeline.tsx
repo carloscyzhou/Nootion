@@ -76,17 +76,17 @@ function sentence(e: AgentEventInfo): Sentence | null {
   });
   switch (e.eventType) {
     case "message_sent":
-      return null;
-    case "token_created":
-    case "token_revoked":
     case "registered":
     case "heartbeat_timeout":
+    case "token_created":
+    case "agent_added":
+      return null;
+    case "token_revoked":
     case "budget_exceeded":
     case "circuit_breaker":
       return plain(e.eventType, "", agent || who);
     case "agent_paused":
     case "agent_resumed":
-    case "agent_added":
     case "agent_removed":
       return { who, what: t(`agents.event.${e.eventType}`, { name: agent }), more: "" };
     case "project_created":
@@ -387,16 +387,14 @@ function MessageItem({ message: m, onReply }: { message: AgentMessageInfo; onRep
   const targetNames = targets.map((id) => agentById(id)?.name).filter(Boolean) as string[];
   const headerRecipients = m.recipientName ? [m.recipientName] : targetNames;
 
-  // Agents who have read this message (excluding sender and human readers).
+  // Delivery receipts strictly for the responsible/target agent(s).
   const receivedTargets = targets.filter((id) => m.readBy.includes(id));
   const pendingTargets = targets.filter((id) => !m.readBy.includes(id));
-  const otherReaders = m.readBy.filter((id) => id !== m.fromAgentId && !id.startsWith("human:") && !targets.includes(id) && !!agentById(id));
-  const unassignedHuman = m.fromType === "human" && targets.length === 0 && otherReaders.length === 0;
+  const unassignedHuman = m.fromType === "human" && targets.length === 0;
   const openQuestion = m.kind === "question" && !m.answeredAt;
   const hasFooter =
     receivedTargets.length > 0 ||
     pendingTargets.length > 0 ||
-    otherReaders.length > 0 ||
     unassignedHuman ||
     (m.question && pace(m)) ||
     (m.attachmentUrl && /^https?:/.test(m.attachmentUrl)) ||
@@ -452,12 +450,6 @@ function MessageItem({ message: m, onReply }: { message: AgentMessageInfo; onRep
               <span className="inline-flex items-center gap-1 rounded-md bg-warn/10 px-1.5 py-0.5 text-[11.5px] font-medium text-warn" data-pending>
                 <Clock size={12} />
                 {t("agents.message.pending")} · {pendingTargets.map((id) => agentById(id)?.name ?? "").filter(Boolean).join(", ")}
-              </span>
-            )}
-            {otherReaders.length > 0 && (
-              <span className="inline-flex items-center gap-1 rounded-md bg-fill px-1.5 py-0.5 text-[11.5px] text-dim" data-received>
-                <CheckCheck size={12} />
-                {t("agents.message.readBy")} · {otherReaders.map((id) => agentById(id)?.name ?? "").filter(Boolean).join(", ")}
               </span>
             )}
             {unassignedHuman && (

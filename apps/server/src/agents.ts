@@ -4250,16 +4250,49 @@ export function createAgentCollaboration(app: FastifyInstance) {
 
     const viewer = viewerOf(caller, opts.all);
     const isConcerned = concernedIn(spaceId);
-    const joinedAt = caller.type === "agent" && !opts.since ? agentRow(caller.agentId)?.createdAt : undefined;
+    const callerAgent = caller.type === "agent" ? agentRow(caller.agentId) : undefined;
+    const joinedAt = callerAgent && !opts.since ? callerAgent.createdAt : undefined;
+    // Tasks this agent participates in (assignee or reviewer), so task-thread messages only route to involved agents.
+    const myTaskIds =
+      caller.type === "agent"
+        ? new Set(
+            db
+              .select({
+                id: agentTasks.id,
+                assigneeAgentId: agentTasks.assigneeAgentId,
+                assigneeAgentIds: agentTasks.assigneeAgentIds,
+                reviewerAgentId: agentTasks.reviewerAgentId,
+              })
+              .from(agentTasks)
+              .where(eq(agentTasks.spaceId, spaceId))
+              .all()
+              .filter(
+                (t) =>
+                  t.assigneeAgentId === caller.agentId ||
+                  t.assigneeAgentIds.includes(caller.agentId) ||
+                  t.reviewerAgentId === caller.agentId,
+              )
+              .map((t) => t.id),
+          )
+        : null;
     const relevant = rows
       .filter((r) => {
         if (!viewer.all && !messageFor(viewer, r, isConcerned)) return false;
         if (caller.type === "agent") {
           if (r.fromAgentId === caller.agentId) return false;
+          const directlyNamed = r.toAgentId === caller.agentId || r.mentions.includes(caller.agentId);
           // What was said to everyone before it was there is no news to it.
-          if (joinedAt && r.createdAt < joinedAt && r.toAgentId !== caller.agentId && !r.mentions.includes(caller.agentId)) return false;
-          const addressed = r.toAgentId === null || r.toAgentId === caller.agentId || r.mentions.includes(caller.agentId);
-          if (!addressed) return false;
+          if (joinedAt && r.createdAt < joinedAt && !directlyNamed) return false;
+          const onMyTask = r.toAgentId === null && r.taskId !== null && (myTaskIds?.has(r.taskId) ?? false);
+          const callerParent = parentOf(caller.agentId);
+          const fromParent = !!callerParent && r.fromAgentId === callerParent && r.toAgentId === null;
+          const humanBroadcast =
+            r.fromType === "human" &&
+            r.toAgentId === null &&
+            r.mentions.length === 0 &&
+            r.taskId === null &&
+            (!r.projectId || !callerAgent?.projectId || r.projectId === callerAgent.projectId);
+          if (!directlyNamed && !onMyTask && !fromParent && !humanBroadcast) return false;
           if (!opts.since && r.readBy.includes(readerKey)) return false;
           return true;
         }

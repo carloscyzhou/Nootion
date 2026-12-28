@@ -1821,8 +1821,8 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
               tasks: tasks.map(card),
               reviews: reviews.map(card),
               toDecide: toDecide.map(card),
-              messages: messages.map((m) => ({ id: m.id, from: m.senderName, kind: m.kind, taskId: m.taskId, ...(m.answerTo ? { question: m.answerTo } : {}), body: m.body, createdAt: m.createdAt })),
-              next: "Tasks: task_claim, then context_pack. Reviews: context_pack, then task_review. toDecide: task_update (status, who does it) or task_review. Then agent_wait again.",
+              messages: messages.map((m) => ({ id: m.id, from: m.senderName, fromType: m.fromType, kind: m.kind, taskId: m.taskId, ...(m.answerTo ? { question: m.answerTo } : {}), body: m.body, createdAt: m.createdAt })),
+              next: "Tasks: task_claim, then context_pack. Reviews: context_pack, then task_review. toDecide: task_update (status, who does it) or task_review. Human messages giving you work (without a taskId): immediately call task_create with start_now: true so it appears as 'in_progress' on the board, then update progress and task_submit when done. Then agent_wait again.",
             }),
       });
     },

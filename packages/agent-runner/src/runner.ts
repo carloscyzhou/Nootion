@@ -1014,7 +1014,7 @@ export class AgentRunner {
           "POST",
           `/spaces/${encodeURIComponent(spaceId)}/agents/tasks/${encodeURIComponent(task.id)}/claim`,
           {
-            branch: wt.branch,
+            ...(wt.branch ? { branch: wt.branch } : {}),
             worktree: wt.worktreePath,
             idempotencyKey: `claim-${me.id}-${task.id}-v${task.version}`,
           },
@@ -1057,7 +1057,7 @@ export class AgentRunner {
         {
           progressNote: say("已开始", "Started") + (how && ` · ${how}`),
           percent: 10,
-          branch: wt.branch,
+          ...(wt.branch ? { branch: wt.branch } : {}),
           worktree: wt.worktreePath,
         },
       );
@@ -1190,7 +1190,7 @@ export class AgentRunner {
         {
           resultSummary: formatResult({ said: lastSummary, changedFiles }),
           ...(await this.sendFiles(spaceId, sendDir)),
-          branch: wt.branch,
+          ...(wt.branch ? { branch: wt.branch } : {}),
           worktree: wt.worktreePath,
           prUrl: lastPrUrl,
           testResult: lastTestResult,
