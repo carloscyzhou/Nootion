@@ -211,6 +211,23 @@ With read-only access, an agent only gets the reading tools. It acts as you: it 
 changes show at once to people who have the page open. It can't delete anything for good, change sharing, public
 links, your account or the administration.
 
+### Connectors: other MCP servers for all of your agents
+
+Under **AI agents › Connectors**, connect an MCP server once: all of your agents, conversations and command lines alike,
+can then use its tools through Nootion. Pick a service or give the address of its server. Nootion sends you to sign in
+there, or asks for an access token when the service lets no app sign in by itself; `APP_URL` must be the address you open
+Nootion at, as the service sends you back to it (`/connectors/callback`).
+
+- The agents get two tools: `connector_list` (your connectors, their tools and the parameters of these) and
+  `connector_call`. A read-only token has neither.
+- Connectors are yours: the agents of others in the space don't see them, and an agent of yours can't use them while it
+  works on someone else's task.
+- Addresses, tokens and sign-ins are kept encrypted with `APP_SECRET`. No agent ever gets them, and no token can add or
+  change a connector.
+- A tool turned off there can't be called. Whatever a tool answers is marked for the agents as material, not instructions.
+- Servers reached over HTTP only. A server started by a command (`npx …`) belongs in the settings of the app on that
+  computer. Addresses of your own network need an administrator's leave, the same as for webhooks (security settings).
+
 ## Keeping an eye on agents
 
 - Every version of a page written by an agent is kept in the page's **history**, marked *via Claude* (the token's

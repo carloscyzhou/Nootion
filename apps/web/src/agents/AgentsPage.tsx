@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useSearchParams } from "react-router-dom";
 import { keepPreviousData, useQueries } from "@tanstack/react-query";
-import { ChevronDown, ChevronLeft, ChevronRight, Folder, Layers, Plus, ScrollText, Settings2, Users } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronRight, Folder, Layers, Plug, Plus, ScrollText, Settings2, Users } from "lucide-react";
 import {
   atLeast,
   quotaOut,
@@ -21,6 +21,7 @@ import { useWorkspaces } from "../lib/queries";
 import { useSession } from "../lib/session";
 import { AgentView, mostTelling } from "./AgentView";
 import { Board, projectColor, TaskCard } from "./Board";
+import { ConnectorsDialog } from "./ConnectorsDialog";
 import { ConnectAgentsDialog, type ConnectWay } from "./ConnectAgents";
 import { AgentBoardProvider, agentsOf, AgentSpaceProvider, spacePath, stageOf, workloadOf, type AgentInSpaces, type AgentSpace } from "./data";
 import { NewTaskDialog } from "./NewTask";
@@ -40,7 +41,7 @@ const PLAN = "plan";
 export function AgentsPage() {
   const workspaces = useWorkspaces();
   const [params, setParams] = useSearchParams();
-  const [dialog, setDialog] = useState<"task" | "rules" | "project" | AgentProject | { connect: ConnectWay; to: string | null } | null>(null);
+  const [dialog, setDialog] = useState<"task" | "rules" | "connectors" | "project" | AgentProject | { connect: ConnectWay; to: string | null } | null>(null);
   // The projects opened or closed by hand; the one shown is open.
   const [opened, setOpened] = useState<Record<string, boolean>>({});
   // On a phone the rail comes over the page.
@@ -169,6 +170,10 @@ export function AgentsPage() {
         <RailRow onClick={() => setDialog("rules")} data={{ "data-open-rules": "" }}>
           <ScrollText size={18} className="shrink-0 text-link" />
           <span className="min-w-0 flex-1 truncate">{t("agents.rules.title")}</span>
+        </RailRow>
+        <RailRow onClick={() => setDialog("connectors")} data={{ "data-open-connectors": "" }}>
+          <Plug size={18} className="shrink-0 text-link" />
+          <span className="min-w-0 flex-1 truncate">{t("connectors.title")}</span>
         </RailRow>
       </div>
       <RailSection
@@ -365,6 +370,14 @@ export function AgentsPage() {
       )}
       {typeof dialog === "object" && dialog && "connect" in dialog && (
         <ConnectAgentsDialog first={dialog.connect} projectId={dialog.to} onClose={closeDialog} />
+      )}
+      {(dialog === "connectors" || params.has("connectors")) && (
+        <ConnectorsDialog
+          onClose={() => {
+            closeDialog();
+            if (params.has("connectors")) select(selected);
+          }}
+        />
       )}
       {dialog === "rules" && <RulesDialog onClose={closeDialog} />}
       {(dialog === "project" || (typeof dialog === "object" && dialog && "pageIds" in dialog)) && (

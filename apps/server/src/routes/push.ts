@@ -54,8 +54,10 @@ export const pushRoutes: FastifyPluginAsync = async (app) => {
     });
     res.write(PING);
     const disconnect = devices.connect(device, res, typeof last === "string" && /^\d{1,15}$/.test(last) ? Number(last) : null);
-    const ping = setInterval(() => res.write(PING), 45_000);
-    req.raw.on("close", () => {
+    // Ended by the server, it may take minutes to close when the phone is gone: a write in between would throw.
+    const ping = setInterval(() => void (res.writableEnded || res.write(PING)), 45_000);
+    // The response's: it closes too when the server is the one that ends the stream (signed out, a newer connection).
+    res.on("close", () => {
       clearInterval(ping);
       disconnect();
     });

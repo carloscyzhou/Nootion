@@ -11,6 +11,8 @@ import type {
   AgentPlan,
   AgentQuota,
   AgentTuning,
+  ConnectorState,
+  ConnectorTool,
   AgentScope,
   AgentStatus,
   AgentTaskPriority,
@@ -1283,6 +1285,27 @@ export const agentComputers = sqliteTable(
     createdAt: createdAt(),
   },
   (t) => [uniqueIndex("agent_computers_token_hash_unique").on(t.tokenHash), index("agent_computers_owner_idx").on(t.ownerUserId)],
+);
+
+/** An MCP server a person connected for their agents, who reach it through Nootion (connectors.ts). */
+export const connectors = sqliteTable(
+  "connectors",
+  {
+    id: text("id").primaryKey(),
+    ownerUserId: text("owner_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    // Its address, its key and what signing in gave, encrypted.
+    secret: text("secret").notNull(),
+    enabled: integer("enabled", { mode: "boolean" }).notNull().default(true),
+    state: text("state").$type<ConnectorState>().notNull().default("signin"),
+    error: text("error").notNull().default(""),
+    tools: text("tools", { mode: "json" }).$type<Omit<ConnectorTool, "off">[]>().notNull().default([]),
+    toolsOff: text("tools_off", { mode: "json" }).$type<string[]>().notNull().default([]),
+    createdAt: createdAt(),
+  },
+  (t) => [index("connectors_owner_idx").on(t.ownerUserId)],
 );
 
 /** An agent as a member of a space: its role, capabilities, limits and state there (§3.1, §6, §8). */

@@ -339,8 +339,10 @@ describe("an agent whose plan is used up", () => {
       .task as AgentTaskInfo;
     await expect.poll(async () => (await taskOf(task.id)).waitsFor, { timeout: 5000 }).toBe("quota");
     expect(await taskOf(task.id)).toMatchObject({ status: "blocked", resumesAt: expect.any(String), handoffNote: expect.stringContaining("Stopped where") });
-    const seen = (await call("agent_list", { as_agent: lead })).json().agents.find((a: AgentInfo) => a.id === id);
-    expect(seen.status).toMatch(/quota_(exhausted|probing)/);
+    // Told by its runner right after the task is put aside.
+    await expect
+      .poll(async () => (await call("agent_list", { as_agent: lead })).json().agents.find((a: AgentInfo) => a.id === id).status, { timeout: 5000 })
+      .toMatch(/quota_(exhausted|probing)/);
     expect((await roster()).agents.find((a) => a.id === id)!.status).toBe("online");
     // Its giver knows, and can't give it more; it is answered meanwhile, without its model.
     expect((await wait(call, lead)).messages[0].body).toContain("Quota exhausted");
