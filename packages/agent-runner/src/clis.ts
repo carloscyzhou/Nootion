@@ -1,13 +1,20 @@
+import { execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { AGENT_CLI_KINDS, agentKindOf, isBuiltInCli, type AgentCliKind, type AgentKind } from "@nootion/shared";
+import { AGENT_CLI_KINDS, agentKindOf, isBuiltInCli, type AgentCliKind, type AgentKind, type AgentModel, type AgentTuning } from "@nootion/shared";
 import { DEFAULT_ALLOWED_COMMANDS } from "./security.js";
 
 export interface CliInvocationSpec {
   binary: string;
   args: string[];
   env: Record<string, string>;
+}
+
+/** The model a command line is started with, and how hard it thinks; empty: as set there. */
+export interface CliTune {
+  model?: string;
+  effort?: string;
 }
 
 /** How a command line is run without anyone in front of it: for a task, in its worktree, and to answer, changing nothing. */
@@ -17,6 +24,27 @@ interface Cli {
   dirs?: string[];
   work: (prompt: string, dir: string) => { args: string[]; env?: Record<string, string> };
   answer: (prompt: string, dir: string) => { args: string[]; env?: Record<string, string> };
+  /** Its options for them, after its subcommand when it has one. */
+  tune: { model?: (model: string) => string[]; effort?: (effort: string) => string[]; after?: number };
+  /** From the least to the most. */
+  efforts: string[];
+  /** Its models: those it lists when asked, or names that always stand for its latest ones. */
+  models: AgentModel[] | { args: string[]; read: (out: string) => AgentModel[] };
+}
+
+const upTo = (...efforts: string[]) => efforts;
+const LEVELS = upTo("low", "medium", "high", "xhigh", "max");
+const flag = (name: string) => (value: string) => [name, value];
+
+/** The models of a list made for people: the first word of each line, when it looks like the name of one. */
+export const modelsListed = (out: string): AgentModel[] => [
+  ...new Set(out.split("\n").flatMap((line) => /^\s*(?:[*•❯>-]\s+)?([a-z0-9][\w.:/@]*[-/][\w.:/@-]*)(?=\s|$|,)/.exec(line.replace(/\u001b\[[\d;]*m/g, ""))?.[1] ?? [])),
+].map((id) => ({ id }));
+
+/** Codex tells its models as data, each with how hard it can think. */
+export function codexModels(out: string): AgentModel[] {
+  const { models } = JSON.parse(out) as { models: { slug: string; visibility?: string; supported_reasoning_levels?: { effort: string }[] }[] };
+  return models.filter((m) => m.visibility !== "hide").map((m) => ({ id: m.slug, efforts: (m.supported_reasoning_levels ?? []).map((l) => l.effort) }));
 }
 
 /** The tools of Nootion that change nothing, which an answer may use. */
@@ -29,11 +57,18 @@ const each = (flag: string, values: string[]) => values.map((v) => `${flag}=${v}
 const CLIS: Record<AgentCliKind, Cli> = {
   codex: {
     binary: "codex",
+    // Older versions know no option of its own for it.
+    tune: { model: flag("--model"), effort: (effort) => ["-c", `model_reasoning_effort="${effort}"`], after: 1 },
+    efforts: LEVELS,
+    models: { args: ["debug", "models"], read: codexModels },
     work: (prompt, dir) => ({ args: ["exec", "--cd", dir, "--sandbox", "workspace-write", prompt] }),
     answer: (prompt, dir) => ({ args: ["exec", "--cd", dir, "--skip-git-repo-check", "--sandbox", "read-only", prompt] }),
   },
   "claude-code": {
     binary: "claude",
+    tune: { model: flag("--model"), effort: flag("--effort") },
+    efforts: LEVELS,
+    models: ["fable", "opus", "sonnet", "haiku"].map((id) => ({ id })),
     dirs: [".claude/local"],
     work: (prompt) => ({
       args: [
@@ -51,6 +86,9 @@ const CLIS: Record<AgentCliKind, Cli> = {
   },
   antigravity: {
     binary: "agy",
+    tune: { model: flag("--model"), effort: flag("--effort") },
+    efforts: LEVELS,
+    models: { args: ["models"], read: modelsListed },
     // Knows no option for the folder: it works in the one it is started in.
     // Without anyone to ask it refuses every tool that needs a yes, Nootion's too, and has no option to allow only some.
     work: (prompt) => ({ args: ["-p", prompt, "--dangerously-skip-permissions"] }),
@@ -58,6 +96,9 @@ const CLIS: Record<AgentCliKind, Cli> = {
   },
   "gemini-cli": {
     binary: "gemini",
+    tune: { model: flag("--model") },
+    efforts: [],
+    models: { args: ["--list-models"], read: modelsListed },
     work: (prompt) => ({
       args: [
         "-p",
@@ -75,6 +116,9 @@ const CLIS: Record<AgentCliKind, Cli> = {
   },
   "grok-build": {
     binary: "grok",
+    tune: { model: flag("--model"), effort: flag("--reasoning-effort") },
+    efforts: LEVELS,
+    models: { args: ["models"], read: modelsListed },
     dirs: [".grok/bin"],
     work: (prompt) => ({
       args: [
@@ -90,6 +134,9 @@ const CLIS: Record<AgentCliKind, Cli> = {
   },
   copilot: {
     binary: "copilot",
+    tune: { model: flag("--model"), effort: flag("--reasoning-effort") },
+    efforts: LEVELS,
+    models: [],
     work: (prompt) => ({
       args: [
         "-p",
@@ -116,6 +163,9 @@ const CLIS: Record<AgentCliKind, Cli> = {
   },
   "qwen-code": {
     binary: "qwen",
+    tune: { model: flag("--model") },
+    efforts: [],
+    models: [],
     work: (prompt) => ({
       args: ["-p", prompt, "--output-format", "json", "--approval-mode", "auto-edit", "--allowed-tools", commands((c) => `run_shell_command(${c})`).join(",")],
     }),
@@ -123,6 +173,9 @@ const CLIS: Record<AgentCliKind, Cli> = {
   },
   opencode: {
     binary: "opencode",
+    tune: { model: flag("--model"), effort: flag("--variant"), after: 1 },
+    efforts: upTo("minimal", "low", "medium", "high", "max"),
+    models: { args: ["models"], read: modelsListed },
     dirs: [".opencode/bin"],
     work: (prompt) => ({
       args: ["run", prompt],
@@ -146,12 +199,18 @@ const CLIS: Record<AgentCliKind, Cli> = {
 
 // --- Command lines this runner doesn't know, described on the computer itself: Nootion can't add or change one ---
 
-/** One of ~/.nootion/clis.json, by its kind. In the arguments, {prompt} and {dir} are replaced. */
+/** One of ~/.nootion/clis.json, by its kind. In the arguments, {prompt}, {dir}, {model} and {effort} are replaced. */
 export interface OwnCli {
   command: string;
   args: string[];
   /** How it answers a message without changing anything; it answers none when this isn't told. */
   answer?: string[];
+  /** Its options for a model and for how hard it thinks, put before the others: ["--model", "{model}"]. */
+  model?: string[];
+  effort?: string[];
+  /** The models and the levels to choose from. */
+  models?: string[];
+  efforts?: string[];
 }
 
 const ownPath = (home: string) => path.join(home, ".nootion", "clis.json");
@@ -172,7 +231,7 @@ export function ownClis(home = os.homedir()): Record<string, OwnCli> {
         !!c &&
         typeof c.command === "string" &&
         words(c.args) &&
-        (c.answer === undefined || words(c.answer)),
+        [c.answer, c.model, c.effort, c.models, c.efforts].every((v) => v === undefined || words(v)),
     ),
   ) as Record<string, OwnCli>;
 }
@@ -195,16 +254,48 @@ function cliOf(kind: AgentKind, home: string): Cli | null {
       if (!own.answer) throw new Error(`No command answers for "${kind}".`);
       return { args: fill(own.answer, prompt, dir) };
     },
+    tune: {
+      ...(own.model ? { model: (model) => own.model!.map((a) => a.replaceAll("{model}", () => model)) } : {}),
+      ...(own.effort ? { effort: (effort) => own.effort!.map((a) => a.replaceAll("{effort}", () => effort)) } : {}),
+    },
+    efforts: own.effort ? (own.efforts ?? LEVELS) : [],
+    models: (own.models ?? []).map((id) => ({ id })),
   };
 }
 
 export const canAnswer = (kind: AgentKind, home = os.homedir()) => isBuiltInCli(kind) || !!ownClis(home)[kind]?.answer;
 
 /** The command for a task, or for an answer. */
-export function invocation(kind: AgentKind, what: "work" | "answer", prompt: string, dir: string, home = os.homedir()): CliInvocationSpec {
+export function invocation(kind: AgentKind, what: "work" | "answer", prompt: string, dir: string, home = os.homedir(), tune: CliTune = {}): CliInvocationSpec {
   const cli = cliOf(kind, home);
   if (!cli) throw new Error(`Nothing is known of a command line "${kind}": describe it in ~/.nootion/clis.json.`);
-  return { binary: cli.binary, env: {}, ...cli[what](prompt, dir) };
+  const spec = { binary: cli.binary, env: {}, ...cli[what](prompt, dir) };
+  const options = [...((tune.model && cli.tune.model?.(tune.model)) || []), ...((tune.effort && cli.tune.effort?.(tune.effort)) || [])];
+  const at = cli.tune.after ?? 0;
+  return { ...spec, args: [...spec.args.slice(0, at), ...options, ...spec.args.slice(at)] };
+}
+
+/** What can be chosen for a command line of this computer; its models are asked for, for half a minute at most. */
+export async function tuningOf(kind: AgentKind, home = os.homedir()): Promise<AgentTuning | null> {
+  const cli = cliOf(kind, home);
+  const file = findCli(kind, home);
+  if (!cli || !file) return null;
+  let models: AgentModel[] = [];
+  if (Array.isArray(cli.models)) models = cli.models;
+  else {
+    const { args, read } = cli.models;
+    try {
+      const out = await new Promise<string>((resolve, reject) => {
+        const child = execFile(file, args, { cwd: home, timeout: 30_000, maxBuffer: 32 * 1024 * 1024 }, (err, stdout) => (err ? reject(err) : resolve(stdout)));
+        child.stdin?.end();
+      });
+      models = read(out);
+    } catch {
+      // Not signed in, or an older version: a model can still be named by hand.
+    }
+  }
+  const known = models.filter((m) => m.id.length <= 120 && /^[A-Za-z0-9][\w.:/@+[\]-]*$/.test(m.id)).slice(0, 300);
+  return { model: !!cli.tune.model, models: known, efforts: cli.tune.effort ? cli.efforts : [] };
 }
 
 // --- Finding them ---

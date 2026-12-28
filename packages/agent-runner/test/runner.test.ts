@@ -11,7 +11,8 @@ import {
   buildAnswerInvocation,
   buildAnswerPrompt,
   buildCliInvocation,
-  formatStructuredResultSummary,
+  speak,
+  formatResult,
   inspectWorktreeChanges,
   isPathInsideWorktree,
   markSubmitted,
@@ -224,13 +225,15 @@ describe("@nootion/agent-runner security, CLI adapters, and git worktree isolati
     expect(info.branch).toBe(wt1.branch);
     expect(info.changedFiles).toEqual(["export.ts"]);
 
-    const summary = formatStructuredResultSummary({
-      whatWasDone: "Added Markdown export helper.",
-      changedFiles: info.changedFiles,
-      testSummary: "4 passed",
-    });
-    expect(summary).toContain("### What was done");
-    expect(summary).toContain("`export.ts`");
+    // What it said, and the files: nothing of the machinery.
+    speak("en");
+    expect(formatResult({ said: "Added Markdown export helper.", changedFiles: info.changedFiles })).toBe(
+      "Added Markdown export helper.\n\n**Files changed**\n- `export.ts`",
+    );
+    speak("zh");
+    expect(formatResult({ said: "", changedFiles: ["a", "b"] })).toMatch(/^改了 2 个文件。/);
+    expect(formatResult({ said: "查过了，不用改。", changedFiles: [] })).toBe("查过了，不用改。");
+    speak("en");
 
     removeTaskWorktree(repoDir, wt1.worktreePath);
     removeTaskWorktree(repoDir, wt2.worktreePath);
@@ -280,7 +283,9 @@ describe("@nootion/agent-runner security, CLI adapters, and git worktree isolati
       expect(git(repoDir, "worktree", "list").split("\n")).toHaveLength(3);
       // Settled on the branch and submitted again, it goes in.
       git(two.worktreePath, "merge", "-X", "ours", "--no-edit", "origin/develop");
-      expect(inspectWorktreeChanges(two.worktreePath, prepareTaskWorktree({ repoDir, agentName: "a", taskId: "task-2" }).baseCommit).changedFiles).toEqual(["a.txt"]);
+      expect(inspectWorktreeChanges(two.worktreePath, prepareTaskWorktree({ repoDir, agentName: "a", taskId: "task-2" }).baseCommit).changedFiles).toEqual([
+        "a.txt",
+      ]);
       markSubmitted(two.worktreePath, "task-2");
       expect(mergeSubmitted(repoDir, "task-2", "develop")).not.toBeNull();
       expect(onDevelop("a.txt")).toBe("other");

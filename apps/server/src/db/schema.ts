@@ -9,6 +9,7 @@ import type {
   AgentMessageKind,
   AgentPauseReason,
   AgentQuota,
+  AgentTuning,
   AgentScope,
   AgentStatus,
   AgentTaskPriority,
@@ -1204,6 +1205,10 @@ export const agentIdentities = sqliteTable(
     expiresAt: integer("expires_at", { mode: "timestamp_ms" }),
     // The plan of its app, while it isn't as usual.
     quota: text("quota", { mode: "json" }).$type<AgentQuota>(),
+    // How its command line is started; empty: as set there.
+    model: text("model").notNull().default(""),
+    effort: text("effort").notNull().default(""),
+    tuning: text("tuning", { mode: "json" }).$type<AgentTuning>(),
     // Whether it is let in the spaces its owner gets later.
     newSpaces: integer("new_spaces", { mode: "boolean" }).notNull().default(false),
     // The computer whose command line it is.

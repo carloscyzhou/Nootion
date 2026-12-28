@@ -46,6 +46,47 @@
   --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 }
 
+/* The agents' pages: white cards on a light grey ground, one blue, and as few lines as possible. */
+:root {
+  --ag-canvas: #f5f5f7;
+  --ag-card: #ffffff;
+  --ag-ink: #1d1d1f;
+  --ag-dim: #6e6e73;
+  --ag-line: rgb(0 0 0 / 0.08);
+  --ag-fill: rgb(0 0 0 / 0.05);
+  --ag-accent: #0071e3;
+  --ag-link: #0066cc;
+  --ag-good: #007d2c;
+  --ag-warn: #b14d00;
+  --ag-bad: #d70015;
+}
+.dark {
+  --ag-canvas: #121213;
+  --ag-card: #1f1f21;
+  --ag-ink: #f5f5f7;
+  --ag-dim: #a1a1a6;
+  --ag-line: rgb(255 255 255 / 0.1);
+  --ag-fill: rgb(255 255 255 / 0.09);
+  --ag-accent: #0a7aed;
+  --ag-link: #4ba3ff;
+  --ag-good: #3ddc68;
+  --ag-warn: #ffb340;
+  --ag-bad: #ff7369;
+}
+@theme inline {
+  --color-canvas: var(--ag-canvas);
+  --color-card: var(--ag-card);
+  --color-ink: var(--ag-ink);
+  --color-dim: var(--ag-dim);
+  --color-line: var(--ag-line);
+  --color-fill: var(--ag-fill);
+  --color-accent: var(--ag-accent);
+  --color-link: var(--ag-link);
+  --color-good: var(--ag-good);
+  --color-warn: var(--ag-warn);
+  --color-bad: var(--ag-bad);
+}
+
 /* Some browser extensions put a reset of their own on every site, outside any layer ("button, textarea { font:
    inherit }", a font on body): it beats Tailwind's classes, and folders, titles and buttons change size. A little more
    specific, these give the say back to the classes and the base layer. */

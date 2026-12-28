@@ -24,7 +24,9 @@ function sanitizeSlug(text: string): string {
     .slice(0, 48) || "agent";
 }
 
-function git(cwd: string, args: string[]): string {
+const git = (cwd: string, args: string[]) => gitRaw(cwd, args).trim();
+
+function gitRaw(cwd: string, args: string[]): string {
   return execFileSync("git", args, {
     cwd,
     encoding: "utf8",
@@ -32,7 +34,7 @@ function git(cwd: string, args: string[]): string {
     // Nobody is there to type a password, nor to wait for a server that doesn't answer.
     env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
     timeout: 120_000,
-  }).trim();
+  });
 }
 
 /** The branch of `origin` that accepted work goes into: chosen per repository, on the computer, with `git config nootion.mergeInto <branch>`. */
@@ -148,15 +150,16 @@ export function inspectWorktreeChanges(worktreePath: string, baseCommit?: string
 
   if (baseCommit) {
     try {
-      const committed = git(worktreePath, ["diff", "--name-only", `${baseCommit}..HEAD`]);
+      const committed = git(worktreePath, ["-c", "core.quotepath=off", "diff", "--name-only", `${baseCommit}..HEAD`]);
       for (const line of committed.split("\n")) if (line.trim()) changed.add(line.trim());
     } catch {
       // Ignore if baseCommit unreachable.
     }
   }
 
-  const statusOut = git(worktreePath, ["status", "--porcelain"]);
-  for (const line of statusOut.split("\n")) {
+  // Nothing of it trimmed: a line may start with a blank. The names as they are, not quoted.
+  const status = gitRaw(worktreePath, ["-c", "core.quotepath=off", "status", "--porcelain"]);
+  for (const line of status.split("\n")) {
     const file = line.slice(3).trim();
     if (file) changed.add(file);
   }

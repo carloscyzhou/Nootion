@@ -1,11 +1,11 @@
 import { useRef, useState } from "react";
 import { Folder, GitBranch } from "lucide-react";
 import { AGENT_MAX_BODY_CHARS, repositoryKey, t, type AgentProject } from "@nootion/shared";
-import { Button, ErrorText, Modal } from "../components/ui";
+import { ErrorText, Modal } from "../components/ui";
 import { ask } from "../lib/confirm";
 import { AgentSpaceProvider, useAgentAction, useAgentBoard, useAgentSpace } from "./data";
 import { PageTree } from "./PageTree";
-import { areaClass, Picker } from "./parts";
+import { areaClass, Button, Picker } from "./parts";
 import { Pane, PaneFoot, Section } from "./Split";
 
 /** A project made, or changed: what all its tasks will have without being told again. */
@@ -107,9 +107,9 @@ function ProjectForm({
       data-project-form
     >
       <Pane onClose={onClose}>
-        <div className="flex min-h-0 flex-1 flex-col gap-5 px-5 pt-5 pb-5 max-md:overflow-y-auto md:px-7 md:pt-6">
+        <div className="flex min-h-0 flex-1 flex-col gap-5 px-5 pt-7 pb-5 max-md:overflow-y-auto md:gap-7 md:px-9 md:pt-9">
           <fieldset disabled={!canEdit} className="flex min-w-0 shrink-0 items-center gap-3 pr-9">
-            <Folder size={24} className="shrink-0 text-blue-600 dark:text-blue-400" fill="currentColor" fillOpacity={0.15} />
+            <Folder size={28} className="shrink-0 text-link" fill="currentColor" fillOpacity={0.15} />
             <input
               data-focus-first
               value={name}
@@ -117,7 +117,7 @@ function ProjectForm({
               onChange={(e) => setName(e.target.value)}
               placeholder={t("agents.connect.name")}
               aria-label={t("agents.connect.name")}
-              className="w-full min-w-0 flex-1 bg-transparent text-xl font-semibold outline-none placeholder:text-neutral-300 dark:placeholder:text-neutral-600"
+              className="w-full min-w-0 flex-1 bg-transparent text-[28px] font-semibold tracking-tight outline-none placeholder:text-dim/50"
               data-project-name
             />
           </fieldset>
@@ -125,8 +125,8 @@ function ProjectForm({
             <PageTree className="max-md:h-64" value={draft.pageIds} onChange={(pageIds) => set({ pageIds })} />
             <div className="flex min-h-0 min-w-0 flex-col gap-5">
               <Section title={t("agents.project.repository")}>
-                <label className="flex min-w-0 items-center gap-2.5 rounded-md border border-neutral-200 px-3 focus-within:border-neutral-400 dark:border-neutral-700">
-                  <GitBranch size={15} className="shrink-0 text-neutral-400" />
+                <label className="flex min-w-0 items-center gap-2.5 rounded-xl bg-fill px-3.5 focus-within:ring-2 focus-within:ring-accent">
+                  <GitBranch size={15} className="shrink-0 text-dim" />
                   <input
                     value={draft.repository}
                     maxLength={500}
@@ -137,18 +137,18 @@ function ProjectForm({
                     placeholder="owner/name"
                     aria-label={t("agents.project.repository")}
                     aria-invalid={badRepository || undefined}
-                    className="w-full min-w-0 bg-transparent py-1.5 text-sm outline-none placeholder:text-neutral-400"
+                    className="w-full min-w-0 bg-transparent py-2.5 text-[15px] outline-none placeholder:text-dim"
                     data-project-repository
                   />
                 </label>
                 {badRepository && (
-                  <p role="alert" className="mt-1.5 text-sm text-red-600 dark:text-red-400">
+                  <p role="alert" className="mt-1.5 text-[14px] text-bad">
                     {t("agents.project.badRepository")}
                   </p>
                 )}
               </Section>
               <label className="flex min-h-0 flex-1 flex-col">
-                <span className="mb-2 text-xs font-medium text-neutral-500">{t("agents.project.rules")}</span>
+                <span className="mb-2.5 text-[15px] font-semibold">{t("agents.project.rules")}</span>
                 <textarea
                   value={draft.rules}
                   maxLength={AGENT_MAX_BODY_CHARS}

@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { AGENT_SECURITY_BOUNDARY, type AgentContextPack, type AgentKind } from "@nootion/shared";
-import { findCli, invocation, type CliInvocationSpec } from "./clis.js";
+import { findCli, invocation, type CliInvocationSpec, type CliTune } from "./clis.js";
 import { listed, type LocalFile } from "./files.js";
 import { nearlyUsedUp, quotaIn, signedOutIn } from "./quota.js";
 
@@ -16,7 +16,9 @@ export interface CliExecutionInput {
   files?: LocalFile[];
   /** A folder whose files go with what it submits, asks or reviews. */
   sendDir?: string;
-  onProgress?: (note: string) => Promise<void> | void;
+  tune?: CliTune;
+  /** Ends it: the task was given to someone else, or called off. */
+  signal?: AbortSignal;
 }
 
 export interface CliExecutionResult {
@@ -24,7 +26,7 @@ export interface CliExecutionResult {
   summary: string;
   /** What it said beside its answer: why, when there is none. */
   stderr?: string;
-  testResult: string;
+  testResult?: string;
   prUrl?: string | null;
   tokensUsed: number;
   costCentsUsed: number;
@@ -55,7 +57,7 @@ export function buildAgentPrompt(input: CliExecutionInput): string {
     "You are run by Nootion's runner, for this one task, and already are a registered agent: never call agent_register or agent_wait. The runner claims and submits the task.",
     input.mode === "review"
       ? `You are acting as an INDEPENDENT REVIEWER for Task "${task.title}" (${task.id}). Inspect the implementation and acceptance criteria, then output a JSON block {"verdict":"approve"|"request_changes","comment":"..."} at the end.`
-      : `You are executing Task "${task.title}" (${task.id}) inside isolated git worktree "${input.worktreePath}" on branch "${input.branch}". Never push directly to main/master/develop.\nWhen only someone else can say how to go on (a decision, an approval, something missing from the card), don't guess: stop, and end with a JSON block {"question":"...","options":["..."],"recommended":"...","default_action":"what you do if nobody answers"}. Leave default_action out for anything dangerous or that can't be undone. You are run again with the answer.`,
+      : `You are executing Task "${task.title}" (${task.id}) inside isolated git worktree "${input.worktreePath}" on branch "${input.branch}". Never push directly to main/master/develop.\nWhen only someone else can say how to go on (a decision, an approval, something missing from the card), don't guess: stop, and end with a JSON block {"question":"...","options":["..."],"recommended":"...","default_action":"what you do if nobody answers"}. Leave default_action out for anything dangerous or that can't be undone. You are run again with the answer.\nYour last message goes to the person as the result: in the language of the task card, plainly and shortly, say what is done now, how you checked it, and what is left, if anything. No log of your steps.`,
     ...(input.contextPack.rules ? ["", "## Rules of the Space (set by its people, apply to every task)", input.contextPack.rules] : []),
     "",
     "## Task Card",
@@ -118,7 +120,7 @@ export function buildAgentPrompt(input: CliExecutionInput): string {
 
 /** The command that does a task (§2, §7.7): with Nootion's address and this agent's token; the CLI's own sign-in stays its own (§1.1, §6). */
 export function buildCliInvocation(input: CliExecutionInput, prompt: string): CliInvocationSpec {
-  const spec = invocation(input.kind, "work", prompt, input.worktreePath);
+  const spec = invocation(input.kind, "work", prompt, input.worktreePath, undefined, input.tune);
   return {
     ...spec,
     env: { NOOTION_MCP_URL: input.mcpUrl, NOOTION_AGENT_TOKEN: input.agentToken, NOOTION_WORKTREE: input.worktreePath, NOOTION_BRANCH: input.branch, ...spec.env },
@@ -213,6 +215,7 @@ export interface CliAnswerInput {
   before: { from: string; body: string }[];
   /** What it is doing at the moment, if anything. */
   doing: string;
+  tune?: CliTune;
 }
 
 export type AgentAnswerer = (input: CliAnswerInput) => Promise<{ text: string; tokensUsed: number; costCentsUsed: number }>;
@@ -235,18 +238,19 @@ export function buildAnswerPrompt(input: CliAnswerInput): string {
 }
 
 /** The command that answers a message: it reads, and writes nothing. */
-export const buildAnswerInvocation = (kind: AgentKind, cwd: string, prompt: string): CliInvocationSpec => invocation(kind, "answer", prompt, cwd);
+export const buildAnswerInvocation = (kind: AgentKind, cwd: string, prompt: string, tune?: CliTune): CliInvocationSpec =>
+  invocation(kind, "answer", prompt, cwd, undefined, tune);
 
 /** Answers with the agent's own command line, for ten minutes at most. */
 export const defaultCliAnswerer: AgentAnswerer = async (input) => {
-  const spec = buildAnswerInvocation(input.kind, input.cwd, buildAnswerPrompt(input));
-  const { text, tokensUsed, costCentsUsed } = parseCliUsageAndOutput((await runCli(input.kind, spec, input.cwd, 10 * 60_000)).stdout);
+  const spec = buildAnswerInvocation(input.kind, input.cwd, buildAnswerPrompt(input), input.tune);
+  const { text, tokensUsed, costCentsUsed } = parseCliUsageAndOutput((await runCli(input.kind, spec, input.cwd, { timeout: 10 * 60_000 })).stdout);
   return { text, tokensUsed, costCentsUsed };
 };
 
 /** Asks a command line for a word, to see whether its plan is there again. */
-export async function defaultCliProbe(kind: AgentKind, cwd: string): Promise<void> {
-  await runCli(kind, buildAnswerInvocation(kind, cwd, "Reply with: ok"), cwd, 3 * 60_000);
+export async function defaultCliProbe(kind: AgentKind, cwd: string, tune?: CliTune): Promise<void> {
+  await runCli(kind, buildAnswerInvocation(kind, cwd, "Reply with: ok", tune), cwd, { timeout: 3 * 60_000 });
 }
 
 /** Spawns the configured CLI adapter in headless mode inside the isolated git worktree. */
@@ -254,14 +258,11 @@ export const defaultCliExecutor: AgentExecutor = async (input) => {
   const prompt = buildAgentPrompt(input);
   const spec = buildCliInvocation(input, prompt);
 
-  await input.onProgress?.(`Running ${spec.binary} in isolated worktree (${input.branch})`);
-
-  const { stdout, stderr } = await runCli(input.kind, spec, input.worktreePath);
+  const { stdout, stderr } = await runCli(input.kind, spec, input.worktreePath, { signal: input.signal });
   const parsed = parseCliUsageAndOutput(stdout);
   return {
     summary: parsed.text.slice(0, 8000),
     stderr: stderr.trim().slice(-800),
-    testResult: "CLI headless run exited with code 0",
     tokensUsed: parsed.tokensUsed,
     costCentsUsed: parsed.costCentsUsed,
     reviewVerdict: parsed.reviewVerdict,
@@ -272,7 +273,7 @@ export const defaultCliExecutor: AgentExecutor = async (input) => {
 };
 
 /** Runs a command line to its end, and gives what it printed. */
-async function runCli(kind: AgentKind, spec: CliInvocationSpec, cwd: string, timeout?: number): Promise<{ stdout: string; stderr: string }> {
+async function runCli(kind: AgentKind, spec: CliInvocationSpec, cwd: string, opts: { timeout?: number; signal?: AbortSignal } = {}): Promise<{ stdout: string; stderr: string }> {
   const stdoutChunks: Buffer[] = [];
   const stderrChunks: Buffer[] = [];
 
@@ -281,7 +282,7 @@ async function runCli(kind: AgentKind, spec: CliInvocationSpec, cwd: string, tim
       cwd,
       env: { ...process.env, ...spec.env },
       stdio: ["ignore", "pipe", "pipe"],
-      ...(timeout ? { timeout } : {}),
+      ...opts,
     });
     child.stdout.on("data", (chunk: Buffer) => stdoutChunks.push(chunk));
     child.stderr.on("data", (chunk: Buffer) => stderrChunks.push(chunk));

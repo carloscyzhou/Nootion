@@ -113,9 +113,9 @@ export function AttachButton({ files, label, className = "" }: { files: Files; l
         disabled={files.items.length >= AGENT_MAX_FILES}
         aria-label={t("agents.files.add")}
         title={label ? undefined : t("agents.files.add")}
-        className={`flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-md text-sm text-neutral-500 outline-none enabled:hover:bg-neutral-100 enabled:hover:text-neutral-800 focus-visible:ring-2 focus-visible:ring-neutral-400/60 disabled:opacity-50 dark:enabled:hover:bg-neutral-800 dark:enabled:hover:text-neutral-200 ${label ? "px-2" : "w-8"} ${className}`}
+        className={`flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-full text-[15px] text-dim outline-none enabled:hover:bg-fill enabled:hover:text-ink focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50 ${label ? "px-3" : "w-9"} ${className}`}
       >
-        <Paperclip size={16} />
+        <Paperclip size={18} />
         {label && t("agents.files.add")}
       </button>
     </>
@@ -130,11 +130,7 @@ export function ChosenFiles({ files, className = "" }: { files: Files; className
       {files.items.map((x) => (
         <li key={x.key} className="group relative max-w-full" title={x.error ? t("editor.uploadFailed", { name: x.name, error: x.error }) : x.name}>
           {isPicture(x.mimeType) ? (
-            <img
-              src={x.url}
-              alt={x.name}
-              className={`size-16 rounded-lg border object-cover ${x.error ? "border-red-500" : "border-neutral-200 dark:border-neutral-700"} ${x.file ? "" : "opacity-50"}`}
-            />
+            <img src={x.url} alt={x.name} className={`size-16 rounded-xl object-cover ${x.error ? "ring-2 ring-bad" : ""} ${x.file ? "" : "opacity-50"}`} />
           ) : (
             <span className={x.file ? "" : "opacity-50"}>
               <Card name={x.name} mimeType={x.mimeType} size={x.size} bad={!!x.error} />
@@ -144,11 +140,11 @@ export function ChosenFiles({ files, className = "" }: { files: Files; className
             type="button"
             onClick={() => files.remove(x.key)}
             aria-label={`${t("common.remove")} ${x.name}`}
-            className="absolute -top-1.5 -right-1.5 flex size-5 items-center justify-center rounded-full bg-neutral-700 text-white outline-none hover:bg-neutral-900 focus-visible:ring-2 focus-visible:ring-neutral-400/60 dark:bg-neutral-600"
+            className="absolute -top-1.5 -right-1.5 flex size-5 items-center justify-center rounded-full bg-[#48484a] text-white outline-none hover:bg-black focus-visible:ring-2 focus-visible:ring-accent"
           >
             <X size={12} strokeWidth={2.5} />
           </button>
-          {x.error && <span className="mt-0.5 block max-w-48 text-xs text-red-600 dark:text-red-400">{x.error}</span>}
+          {x.error && <span className="mt-0.5 block max-w-48 text-[13px] text-bad">{x.error}</span>}
         </li>
       ))}
     </ul>
@@ -158,13 +154,11 @@ export function ChosenFiles({ files, className = "" }: { files: Files; className
 function Card({ name, mimeType, size, bad }: { name: string; mimeType: string; size: number; bad?: boolean }) {
   const Icon = iconOf(mimeType);
   return (
-    <span
-      className={`flex h-16 w-56 max-w-full items-center gap-3 rounded-lg border bg-white px-3 text-left text-sm text-neutral-900 dark:bg-neutral-900 dark:text-neutral-100 ${bad ? "border-red-500" : "border-neutral-200 dark:border-neutral-700"}`}
-    >
-      <Icon size={20} className="shrink-0 text-neutral-400" />
+    <span className={`flex h-16 w-56 max-w-full items-center gap-3 rounded-xl bg-fill px-3.5 text-left text-[14px] text-ink ${bad ? "ring-2 ring-bad" : ""}`}>
+      <Icon size={20} className="shrink-0 text-dim" />
       <span className="min-w-0">
         <span className="block truncate font-medium">{name}</span>
-        <span className="block text-xs text-neutral-500">{formatSize(size)}</span>
+        <span className="block text-[13px] text-dim">{formatSize(size)}</span>
       </span>
     </span>
   );
@@ -190,7 +184,7 @@ export function FileList({ files, className = "" }: { files: AgentFile[]; classN
                   i,
                 )
               }
-              className="max-w-full overflow-hidden rounded-lg border border-neutral-200 bg-neutral-50 outline-none hover:border-neutral-400 focus-visible:ring-2 focus-visible:ring-neutral-400/60 dark:border-neutral-700 dark:bg-neutral-800 dark:hover:border-neutral-500"
+              className="max-w-full overflow-hidden rounded-xl bg-fill outline-none hover:brightness-95 focus-visible:ring-2 focus-visible:ring-accent"
             >
               <img
                 src={f.url}
@@ -210,7 +204,7 @@ export function FileList({ files, className = "" }: { files: AgentFile[]; classN
               href={f.url}
               target="_blank"
               rel="noopener"
-              className="max-w-full rounded-lg outline-none hover:brightness-95 focus-visible:ring-2 focus-visible:ring-neutral-400/60"
+              className="max-w-full rounded-xl outline-none hover:brightness-95 focus-visible:ring-2 focus-visible:ring-accent"
             >
               <Card name={f.name} mimeType={f.mimeType} size={f.size} />
             </a>

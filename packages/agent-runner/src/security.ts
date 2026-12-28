@@ -1,4 +1,5 @@
 import path from "node:path";
+import { say } from "./say.js";
 
 /** Commands and patterns that are strictly forbidden in headless agent execution (§6, §7.5, §7.7). */
 const DANGEROUS_PATTERNS: { pattern: RegExp; reason: string }[] = [
@@ -105,32 +106,12 @@ export function isPathInsideWorktree(worktreeDir: string, candidatePath: string)
   return resolved === root || resolved.startsWith(root + path.sep);
 }
 
-/** Formats a structured, bounded result_summary template without raw log bloat (§7.8). */
-export function formatStructuredResultSummary(input: {
-  whatWasDone: string;
-  changedFiles: string[];
-  testSummary: string;
-  remainingIssues?: string;
-}): string {
-  const filesList =
-    input.changedFiles.length === 0
-      ? "- (no tracked file changes)"
-      : input.changedFiles
-          .slice(0, 40)
-          .map((f) => `- \`${f}\``)
-          .join("\n") + (input.changedFiles.length > 40 ? `\n- …and ${input.changedFiles.length - 40} more file(s)` : "");
-
-  return [
-    "### What was done",
-    input.whatWasDone.trim().slice(0, 6000),
-    "",
-    "### Files changed",
-    filesList,
-    "",
-    "### Test results",
-    input.testSummary.trim().slice(0, 3000) || "Not run",
-    "",
-    "### Remaining notes / issues",
-    (input.remainingIssues?.trim() || "None").slice(0, 2000),
-  ].join("\n");
+/** What people read as the result: what the agent said, and the files it changed (§7.8). */
+export function formatResult(input: { said: string; changedFiles: string[] }): string {
+  const { changedFiles: files } = input;
+  const said = input.said.trim().slice(0, 16_000) || say(`改了 ${files.length} 个文件。`, `Changed ${files.length} file(s).`);
+  if (!files.length) return said;
+  const list = files.slice(0, 40).map((f) => `- \`${f}\``);
+  if (files.length > 40) list.push(say(`- 还有 ${files.length - 40} 个`, `- …and ${files.length - 40} more`));
+  return `${said}\n\n**${say("改动的文件", "Files changed")}**\n${list.join("\n")}`;
 }

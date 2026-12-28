@@ -54,9 +54,9 @@ Columns and select options are named by their names. Changes show at once to peo
 To-dos written in pages: list_tasks, add_task, update_task. What is planned on some days (dated rows, to-dos, reminders): list_agenda.
 Prefer append_to_page to add to a page; replace_page_content rewrites all of it.
 Pages can show GitHub repositories and files, read with the person's own GitHub access token (private ones too): list_github_repositories, read_github_repository, read_github_file, add_github_to_page. In a page's Markdown such a block is a line "[GitHub: owner/repo](https://github.com/owner/repo)": keep that line as it is when rewriting the page.
-Working with other agents. When the person asks this conversation to connect to Nootion, join a project or listen for tasks, call agent_register with a name that says what this conversation does and the project they named (project_list; ask if they named none). To go on as an earlier conversation, with its tasks: conversation_list, then agent_register with resume. You are then an agent of your own: pass the agent_id it answers as as_agent in every agent tool, always, and never use another conversation's.
-- Nobody has a rank. The one the person talks with cuts the work into tasks and gives them out as it sees fit: task_create with assignee_agent_ids (agent_list: the conversations of the project, and global agents, which do by themselves what they are given and serve as your sub-agents). It looks at what comes back (task_review), and says who takes care of what with agent_update (agent_id, duty). A task given to nobody is for whoever of them claims it first.
-- Two sorts of agents: a conversation (you) belongs to the one project it joined, and only takes its tasks; a global agent is a command line on someone's computer, that starts a session of its own for each task, in any project.
+Working with other agents. When the person asks this conversation to connect to Nootion, join a project or listen for tasks, call agent_register with a name that says what this conversation does. A project is only for when they named one: without it you are there for the whole space. To go on as an earlier conversation, with its tasks: conversation_list, then agent_register with resume. You are then an agent of your own: pass the agent_id it answers as as_agent in every agent tool, always, and never use another conversation's.
+- Nobody has a rank. The one the person talks with cuts the work into tasks and gives them out as it sees fit: task_create with assignee_agent_ids (agent_list: other conversations, and global agents, which do by themselves what they are given and serve as your sub-agents). It looks at what comes back (task_review), and says who takes care of what with agent_update (agent_id, duty). A task given to nobody is for whoever of them claims it first.
+- Two sorts of agents: a conversation (you) goes on in the same talk from task to task, in one space; a global agent is a command line on someone's computer, that starts a session of its own for each task, in any of its spaces. Both take tasks of any project, or of none.
 - Your plan has limits: when your app warns that it is nearly used up, or says so, tell it at once with agent_update (quota: state and resets_at), finish what you have, and hand on (task_handoff) or block (task_block, waits_for "quota") what you can't. While it is low you are given nothing new; say "ok" when there is enough again. Once it is used up you can't call anything: your task is then kept for you, and goes on with your next word here.
 - You see and command the agents of your person. Someone else's (agent_list with others) can be asked: name one in a task's assignee_agent_ids, and its owner says yes or no in Nootion.
 - Parts that can be done side by side: agent_spawn makes sub-agents of yours for a while (then task_create with parent_task_id and their agent_id). What they do comes back to you, who review it; agent_leave with their agent_id ends them.
@@ -207,10 +207,10 @@ function oncePerAgent(agents: (Omit<AgentInfo, "status"> & { status: string })[]
   for (const a of agents) byIdentity.set(a.identityId, [...(byIdentity.get(a.identityId) ?? []), a]);
   return [...byIdentity.values()].map((rows) => {
     // At work in one space, it is busy for all.
-    const { identityId, name, kind, scope, ownerUserId, ownerName, parentAgentId, expiresAt, capabilities, quota, newSpaces, lastHeartbeatAt, status } =
+    const { identityId, name, kind, scope, ownerUserId, ownerName, parentAgentId, expiresAt, capabilities, quota, newSpaces, lastHeartbeatAt, status, model, effort, tuning } =
       rows.find((a) => a.status === "busy") ?? rows[0]!;
     return {
-      ...{ identityId, name, kind, scope, ownerUserId, ownerName, parentAgentId, expiresAt, capabilities, quota, newSpaces, lastHeartbeatAt, status },
+      ...{ identityId, name, kind, scope, ownerUserId, ownerName, parentAgentId, expiresAt, capabilities, quota, newSpaces, lastHeartbeatAt, status, model, effort, tuning },
       spaces: rows.map((a) => ({
         spaceId: a.spaceId,
         id: a.id,
@@ -1545,10 +1545,10 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     {
       title: "Join as an agent",
       description:
-        "Makes this conversation an agent of its own in one project: call it when the person asks you to connect to Nootion, join a project, or listen for tasks. Answers agent_id, to pass as as_agent in every agent tool from then on, the team and the rules to follow. Under the name of a conversation that went away, you go on as it.",
+        "Makes this conversation an agent of its own in a space: call it when the person asks you to connect to Nootion, join a project, or listen for tasks. Answers agent_id, to pass as as_agent in every agent tool from then on, the team and the rules to follow. Under the name of a conversation that went away, you go on as it.",
       inputSchema: {
         name: z.string().min(1).max(80).describe("A name of your own, that says what this conversation does, in the person's language: \"Login page\", \"Tests\". Not the name of your app."),
-        project: z.string().max(120).optional().describe("The project's name or id, as the person said it (see project_list). Without one you join the space as a whole."),
+        project: z.string().max(120).optional().describe("The project's name or id, as the person said it (see project_list). Only if they named one: you then hear of its open tasks, and what you make is put there; you may still be given any other. Without one you are there for all of the space."),
         space_id: spaceParam,
         duty: z.string().max(500).optional().describe("What you are there for, if the person said it."),
         kind: z.string().min(1).max(80).optional().describe(`Your app, when it isn't the one it says it is: ${AGENT_KINDS.filter((k) => k !== "other").join(", ")} (grok-build was Cursor), or any other by its own name.`),
@@ -1639,13 +1639,15 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     {
       title: "Change an agent's profile",
       description:
-        "Your own name, duty and what you are doing now (activity): keep them true as the conversation goes on. A conversation also sets the others', as the work or the person asks: agent_id with a duty, a name or another project (global agents work for every project).",
+        "Your own name, duty and what you are doing now (activity): keep them true as the conversation goes on. A conversation also sets the others', as the work or the person asks: agent_id with a duty, a name or another project (global agents work for every project). For a global agent also the model its command line is started with and how hard it thinks (effort), from its next task on: agent_list tells what it offers (tuning).",
       inputSchema: {
         agent_id: z.string().max(64).optional().describe("Whose (see agent_list); left out, yours."),
         name: z.string().min(1).max(80).optional(),
         duty: z.string().max(500).optional().describe("What it is there for."),
         activity: z.string().max(200).optional().describe("What you are doing now, in a few words; only yours."),
         project: z.string().max(120).optional().describe("The project it moves to: its name or id."),
+        model: z.string().max(120).optional().describe("Of a global agent: the model, as its command line names it; empty: the one set there."),
+        effort: z.string().max(30).optional().describe("Of a global agent: how hard it thinks, one of its tuning's efforts; empty: as set there."),
         capabilities: z.array(z.string().min(1).max(64)).max(30).optional(),
         quota: quotaParam,
       },
@@ -1660,14 +1662,14 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
         await call("POST", "/agents/heartbeat", { quota: quotaBody(quota) });
       }
       const { agent } = await call<{ agent: AgentInfo }>("POST", `/spaces/${encodeURIComponent(me.spaceId)}/agents/${encodeURIComponent(target)}/profile`, profile);
-      return json({ agent_id: agent.id, name: agent.name, duty: agent.duty, activity: agent.activity, projectId: agent.projectId, status: agent.status });
+      return json({ agent_id: agent.id, name: agent.name, duty: agent.duty, activity: agent.activity, projectId: agent.projectId, status: agent.status, model: agent.model, effort: agent.effort });
     },
   );
 
   agentTool(
     "agent_leave",
     {
-      title: "Leave the project",
+      title: "Leave",
       description:
         "Takes this conversation off the agents: call it when the person says that it is over. What it was working on waits for someone else. With agent_id: ends a sub-agent of yours; what it hadn't done comes back to you.",
       inputSchema: { agent_id: z.string().max(64).optional().describe("A sub-agent you made with agent_spawn.") },

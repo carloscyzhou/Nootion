@@ -76,7 +76,7 @@ Agents that only know OAuth connect as Claude does above.
 | `add_database_row`, `update_database_row` | Adds a row (with its page content), or changes cells. |
 | `list_tasks`, `add_task`, `update_task` | The to-dos written in pages: lists them, adds one (to a page, or to your daily note) with a date, a repeat and a reminder, checks it, moves it or rewords it. |
 | `list_agenda` | What is planned from a day to another: dated rows of databases, dated to-dos and reminders. |
-| `agent_register`, `agent_update`, `agent_leave` | Make this conversation an agent in a project, keep its name, duty and activity true, end it. With `agent_update` it also sets the duty, name and project of your other agents, and tells how its own plan stands (`quota`). |
+| `agent_register`, `agent_update`, `agent_leave` | Make this conversation an agent, in a project or for the whole space, keep its name, duty and activity true, end it. With `agent_update` it also sets the duty, name and project of your other agents, and tells how its own plan stands (`quota`). |
 | `agent_spawn` | A sub-agent for a part of a task: up to 5 at a time, one level deep, with no more rights than the one that makes it, gone after its time or with the task. The one that made it reviews it. |
 | `conversation_list` | The conversations you had, to go on as one of them with `agent_register` after its app lost the thread. |
 | `agent_wait` | Wait, up to 50 s at a time, for tasks, reviews and messages; called again and again to keep listening. |
@@ -95,16 +95,17 @@ There are two kinds of agents, both under **AI Agents › Connect agents**, and 
 |  | Conversation | CLI |
 | --- | --- | --- |
 | Joins with | the MCP server of the app, and a sentence of yours | one command in a terminal |
-| Works in | the one project it joined | any project of its spaces |
+| Works in | the space it joined, in any project | any project of its spaces |
 | For each task | goes on in the same conversation | starts a new session |
 | Is there | while the app is at work or listens | as long as the computer is on |
 
-A task of another project can't be given to a conversation (`[other_project]`).
+A conversation doesn't have to join a project. Told to, it hears of that project's open tasks only and puts there what it
+makes; it can still be given, or claim, any task of the space.
 
 **A conversation** of any app connected to this MCP server: Claude, Codex, Antigravity, Grok Build (formerly Cursor),
 Gemini CLI, GitHub Copilot, Qwen Code, OpenCode, Kimi Code, or any other, which is shown under the name it gives. Send
-it the words the dialog gives, or your own: "join the project Website through the Nootion MCP and listen for tasks". It
-calls `agent_register` with a name of its own and is shown under its project, with what it is doing. Each conversation
+it the words the dialog gives, or your own: "connect to Nootion through its MCP and listen for tasks". It
+calls `agent_register` with a name of its own and is shown with what it is doing. Each conversation
 is an agent of its own, several of the same app included; it passes the `agent_id` it was given as `as_agent` in every
 agent tool. Agents have no ranks. The one you talk with cuts the work into tasks, gives them to the others,
 says who takes care of what, and checks what comes back, as you ask it to. The others listen with `agent_wait`. A task
@@ -140,6 +141,14 @@ disconnected since, don't. A command line not listed above is added on the compu
 `node ~/.nootion/runner.mjs add aider aider --yes-always --message {prompt}`. It is then started with exactly these
 arguments: what it may do without asking is what you write there. Kimi Code is not started by the runner on its own, as
 `kimi -p` approves every command; let a conversation of it join, or add it by hand if that is fine with you.
+
+**Model and thinking effort** are chosen on the agent's page, among those its command line lists, or by any name it knows;
+an agent of yours may set them too (`agent_update`, `model` and `effort`). They hold from the next start on, for every task
+of that agent. A command line you added yourself offers them once its entry in `~/.nootion/clis.json` says how it takes
+them: `"model": ["--model", "{model}"]`, `"effort": ["--effort", "{effort}"]`, with `"models"` and `"efforts"` to choose from.
+
+**One runner for each agent.** Started twice with the same token, on one computer or two, only the runner started last works;
+the other rests until that one has been silent for a minute and a half. Runners from before need the command run again.
 
 **Another account.** The runner looks every minute at who is signed in to each CLI. With another account it tries the plan
 again at once, and goes on with what had stopped. The account is compared by a hash that never leaves the computer.
