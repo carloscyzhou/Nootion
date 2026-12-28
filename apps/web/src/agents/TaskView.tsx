@@ -1,7 +1,20 @@
 import { useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { AlertTriangle, Check, CheckCircle2, ChevronRight, Circle, Clock, ExternalLink, FileText, HelpCircle, UserPlus, type LucideIcon } from "lucide-react";
-import { t, type AgentTaskInfo } from "@nootion/shared";
+import {
+  AlertTriangle,
+  ArrowRight,
+  Check,
+  CheckCircle2,
+  ChevronRight,
+  Circle,
+  Clock,
+  ExternalLink,
+  FileText,
+  HelpCircle,
+  UserPlus,
+  type LucideIcon,
+} from "lucide-react";
+import { effortsOf, t, type AgentInfo, type AgentTaskInfo } from "@nootion/shared";
 import { ErrorText } from "../components/ui";
 import { ask } from "../lib/confirm";
 import { useWorkspacePages } from "../lib/queries";
@@ -19,15 +32,23 @@ import {
   stepStates,
   testText,
   useAgentAction,
+  useAgentBoard,
+  useAgentChanges,
   useAgentSpace,
 } from "./data";
 import { AttachButton, ChosenFiles, FileList, useFiles, type Files } from "./Files";
 import { PageTree } from "./PageTree";
-import { Ago, areaClass, Button, cardClass, Clamp, clock, headingClass, inputClass, Segments, StatusText, titleClass } from "./parts";
+import { Ago, areaClass, Button, cardClass, Clamp, clock, headingClass, Picker, Segments, StatusText, titleClass } from "./parts";
 import { AgentPicker, AgentsPicker, PriorityPicker, ProjectPicker, TasksPicker } from "./pickers";
 import { RichText } from "./RichText";
 import { Section } from "./Split";
 import { Timeline } from "./Timeline";
+
+const EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"] as const;
+const effortName = (effort: string) => {
+  const known = EFFORTS.find((e) => e === effort);
+  return known ? t(`agents.effort.${known}`) : effort;
+};
 
 export function TaskView({ task }: { task: AgentTaskInfo }) {
   const space = useAgentSpace();
@@ -41,22 +62,22 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
   const criteria = criteriaOf(task.acceptanceCriteria);
   const asked = task.status === "done" || task.status === "cancelled" ? null : task.openQuestion;
   // What was asked says it better.
-  const stopped = task.blockedReason && (task.status === "blocked" || task.status === "failed") && !(asked && task.waitsFor === "answer");
+  const waitingForAnswer = Boolean(asked && task.waitsFor === "answer");
+  const stopped = task.blockedReason && (task.status === "blocked" || task.status === "failed") && !waitingForAnswer;
   const [result, tests] = [resultText(task.resultSummary), testText(task.testResult)];
 
   const detailsBody = (
-    <div className="space-y-6">
-      <div className={`${cardClass} border border-line/80`}>
-        <Track task={task} />
-        <Properties task={task} canEdit={canEdit} update={update} />
-      </div>
+    <div className="space-y-5">
       <div className="space-y-3 empty:hidden">
         <Invitations task={task} />
         {asked && <QuestionCard key={asked.id} task={task} asked={asked} />}
         {stopped && <Stopped task={task} />}
       </div>
+
+      <Properties task={task} canEdit={canEdit} update={update} />
+
       {editing ? (
-        <div className={`${cardClass} border border-line/80 p-5`}>
+        <div className={`${cardClass} p-5`}>
           <EditTask task={task} onClose={() => setEditing(false)} />
         </div>
       ) : (
@@ -88,9 +109,9 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
                 {criteria.map((line, i) => (
                   <li key={i} className="flex gap-3">
                     {task.status === "done" ? (
-                      <CheckCircle2 size={18} className="mt-[3px] shrink-0 text-good" />
+                      <CheckCircle2 size={17} className="mt-[3px] shrink-0 text-good" />
                     ) : (
-                      <Circle size={18} strokeWidth={1.75} className="mt-[3px] shrink-0 text-dim/60" />
+                      <Circle size={17} strokeWidth={1.75} className="mt-[3px] shrink-0 text-dim/50" />
                     )}
                     <RichText text={line} className="min-w-0 flex-1" />
                   </li>
@@ -106,24 +127,27 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
 
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden" data-agent-task-view={task.id}>
-      {/* Fixed Task Header Bar */}
-      <div className="shrink-0 border-b border-line bg-card/65 px-4 py-3.5 @3xl:px-6">
-        <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
+      {/* Compact, refined fixed Task Header Bar */}
+      <div className="shrink-0 border-b border-line bg-card/85 px-4 py-3.5 backdrop-blur-md @3xl:px-6">
+        <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-2.5">
           <div className="min-w-0 flex-1">
-            <div className="mb-1 flex min-w-0 items-center gap-2 text-[13px]">
-              <StatusText status={task.status} />
+            <div className="mb-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[12.5px]">
+              <StatusBadge status={task.status} />
+              <InlineTrack task={task} />
               {parent && (
                 <>
-                  <span className="text-dim/50">·</span>
+                  <span className="text-dim/40">·</span>
                   <button type="button" onClick={() => openTask(parent.id)} className="min-w-0 truncate text-dim hover:text-link">
                     {parent.title}
                   </button>
                 </>
               )}
             </div>
-            {!editing && <h1 className="text-[20px] leading-snug font-semibold tracking-[-0.015em] [overflow-wrap:anywhere] @3xl:text-[24px]">{task.title}</h1>}
+            {!editing && (
+              <h1 className="text-[19px] leading-snug font-semibold tracking-[-0.015em] text-ink [overflow-wrap:anywhere] @3xl:text-[22px]">{task.title}</h1>
+            )}
           </div>
-          {canEdit && !editing && <TaskActions task={task} onEdit={() => setEditing(true)} />}
+          {canEdit && !editing && <TaskActions task={task} waitingForAnswer={waitingForAnswer} onEdit={() => setEditing(true)} />}
         </div>
         <ErrorText error={patch.error} />
         {/* Mobile tab switcher (< @4xl) */}
@@ -142,10 +166,10 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
       </div>
 
       {/* Desktop split panes (@4xl+): independently scrollable details and activity */}
-      <div className="hidden min-h-0 flex-1 overflow-hidden @4xl:grid @4xl:grid-cols-[minmax(0,1fr)_24rem] @6xl:grid-cols-[minmax(0,1fr)_27rem]">
-        <div className="min-h-0 overflow-y-auto overscroll-contain px-5 py-5 @6xl:px-7">{detailsBody}</div>
-        <section className="flex min-h-0 flex-col overflow-hidden border-l border-line bg-card/40 px-4 pt-4" aria-label={t("agents.activity")}>
-          <h2 className="mb-3 shrink-0 text-[15px] font-semibold tracking-tight text-ink">{t("agents.activity")}</h2>
+      <div className="hidden min-h-0 flex-1 overflow-hidden @4xl:grid @4xl:grid-cols-[minmax(0,1fr)_24.5rem] @6xl:grid-cols-[minmax(0,1fr)_27.5rem]">
+        <div className="ag-scroll min-h-0 overflow-y-auto overscroll-contain px-5 py-5 @6xl:px-7">{detailsBody}</div>
+        <section className="flex min-h-0 flex-col overflow-hidden border-l border-line bg-card/55 px-4 pt-4" aria-label={t("agents.activity")}>
+          <h2 className="mb-3 shrink-0 text-[13.5px] font-semibold tracking-tight text-ink">{t("agents.activity")}</h2>
           <Timeline key={task.id} taskId={task.id} />
         </section>
       </div>
@@ -153,7 +177,7 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
       {/* Mobile single active pane (< @4xl) */}
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden @4xl:hidden">
         {mobileTab === "details" ? (
-          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3.5 py-4">{detailsBody}</div>
+          <div className="ag-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-3.5 py-4">{detailsBody}</div>
         ) : (
           <section className="flex min-h-0 flex-1 flex-col overflow-hidden px-3.5 pt-3.5" aria-label={t("agents.activity")}>
             <Timeline key={task.id} taskId={task.id} />
@@ -164,92 +188,244 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
   );
 }
 
+const STATUS_PILL: Record<AgentTaskInfo["status"], string> = {
+  proposed: "bg-bad/10 text-bad",
+  todo: "bg-fill text-dim",
+  claimed: "bg-accent/10 text-link",
+  in_progress: "bg-accent/10 text-link",
+  in_review: "bg-warn/12 text-warn",
+  done: "bg-good/12 text-good",
+  blocked: "bg-bad/10 text-bad",
+  failed: "bg-bad/10 text-bad",
+  cancelled: "bg-fill text-dim",
+};
+
+function StatusBadge({ status }: { status: AgentTaskInfo["status"] }) {
+  return (
+    <span className={`inline-flex items-center rounded-md px-2 py-0.5 text-[12px] font-semibold ${STATUS_PILL[status]}`}>
+      {t(`agents.status.${status}`)}
+    </span>
+  );
+}
+
+/** Sleek, compact inline step progression instead of a bulky top stepper card. */
+function InlineTrack({ task }: { task: AgentTaskInfo }) {
+  const states = stepStates(task);
+  const who = [task.createdByName, task.assigneeName, null, task.reviewerName, null];
+  const when = [task.createdAt, task.claimedAt, null, null, task.finishedAt];
+  const status = t(`agents.status.${task.status}`);
+  return (
+    <ol aria-label={status} className="hidden items-center gap-1 text-[12px] text-dim sm:inline-flex">
+      {STEPS.map((step, i) => {
+        const state = states[i]!;
+        const here = state === "current" || state === "problem";
+        const label = (here && task.status !== "claimed") || (step === "done" && task.status === "cancelled") ? status : t(`agents.step.${step}`);
+        const tip = [who[i], when[i] ? clock(when[i]!) : null].filter(Boolean).join(" · ");
+        return (
+          <li key={step} className="inline-flex items-center gap-1" aria-current={here ? "step" : undefined} data-step={state} title={tip || undefined}>
+            {i > 0 && <ChevronRight size={12} className="text-dim/40" aria-hidden />}
+            <span
+              className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 ${
+                state === "problem"
+                  ? "font-medium text-bad"
+                  : state === "current"
+                    ? "font-medium text-ink"
+                    : state === "past"
+                      ? "text-dim"
+                      : "text-dim/50"
+              }`}
+            >
+              <span
+                className={`inline-flex size-3.5 items-center justify-center rounded-full ${
+                  state === "past"
+                    ? "bg-accent/15 text-link"
+                    : state === "problem"
+                      ? "bg-bad text-white"
+                      : state === "current"
+                        ? "bg-accent text-white"
+                        : "bg-fill"
+                }`}
+              >
+                {state === "past" ? <Check size={9} strokeWidth={3} /> : state === "problem" ? <span className="text-[9px] font-bold">!</span> : null}
+              </span>
+              <span>{label}</span>
+            </span>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
 const Part = ({ title, data, children }: { title: string; data: string; children: ReactNode }) => (
   <section data-part={data}>
-    <h2 className={`mb-2.5 ${headingClass}`}>{title}</h2>
-    <div className={`${cardClass} border border-line/80 p-4 @3xl:p-5`}>{children}</div>
+    <h2 className={`mb-2 px-0.5 ${headingClass}`}>{title}</h2>
+    <div className={`${cardClass} p-4 @3xl:p-5`}>{children}</div>
   </section>
 );
 
-/** Who has the task, and what is set about it, side by side. */
+/** Structured task metadata grid: assignee, model, thinking effort, reviewer, priority, project, and runtime info. */
 function Properties({ task, canEdit, update }: { task: AgentTaskInfo; canEdit: boolean; update: (body: Record<string, unknown>) => void }) {
-  const { projects } = useAgentSpace();
+  const { projects, agents } = useAgentSpace();
+  const board = useAgentBoard();
+  const actAgent = useAgentChanges();
   const fixed = !canEdit || task.status === "done" || task.status === "cancelled";
   const projectId = task.project?.id ?? null;
+
+  // Resolve the active/assigned CLI agent owned by the user so model & thinking effort can be tuned directly inside the task.
+  const holderIds = holdersOf(task);
+  const cliAgent: AgentInfo | undefined =
+    agents.find((a) => a.id === task.assigneeAgentId && a.scope !== "conversation" && !a.parentAgentId) ??
+    agents.find((a) => holderIds.includes(a.id) && a.scope !== "conversation" && !a.parentAgentId);
+  const cliMembers = cliAgent
+    ? board.flatMap((s) => s.agents.filter((m) => m.identityId === cliAgent.identityId && s.canEdit))
+    : [];
+  const canTune = !fixed && !!cliAgent && cliMembers.length > 0;
+  const updateAgent = (body: Record<string, unknown>) =>
+    cliMembers.length > 0 && actAgent.mutate(cliMembers.map((m) => ({ spaceId: m.spaceId, path: `/${m.id}`, method: "PATCH", body })));
+
+  const tuning = cliAgent?.tuning;
+  const effortsFor = (model: string) => (tuning ? effortsOf(tuning, model) : []);
+  const efforts = cliAgent ? effortsFor(cliAgent.model) : [];
+  const usual = t("agents.model.default");
+  const named = (value: string, known: string[]) => [...new Set([...known, ...(value ? [value] : [])])];
+  const showModel = !!cliAgent && (tuning ? tuning.model : true);
+  const showEffort = !!cliAgent && (efforts.length > 0 || !!cliAgent.effort);
+
   return (
-    <dl className="grid grid-cols-2 gap-x-5 gap-y-3.5 border-t border-line px-5 py-4 @2xl:flex @2xl:flex-wrap @2xl:gap-x-10" data-properties>
-      <Property wide label={t("agents.task.assignees")}>
-        {/* Once someone works on it, only they are shown: whoever is chosen instead takes it over. */}
-        <AgentsPicker
-          bare
-          className="max-w-[calc(100%+1rem)]"
-          disabled={fixed}
-          projectId={projectId}
-          one={!!task.claimedAt && !!task.assigneeAgentId}
-          value={[...holdersOf(task), ...(task.assigneeAgentId ? [] : task.invited.map((i) => i.agentId))]}
-          onChange={(assigneeAgentIds) => update({ assigneeAgentIds })}
-        />
-      </Property>
-      <Property label={t("agents.task.reviewer")}>
-        <AgentPicker
-          bare
-          className="max-w-[calc(100%+1rem)]"
-          disabled={fixed}
-          label={t("agents.task.reviewer")}
-          none={t("agents.task.anyReviewer")}
-          projectId={projectId}
-          value={task.reviewerAgentId}
-          onChange={(id) => update({ reviewerAgentId: id })}
-        />
-      </Property>
-      <Property label={t("agents.task.priority")}>
-        <PriorityPicker bare className="max-w-[calc(100%+1rem)]" disabled={fixed} value={task.priority} onChange={(priority) => update({ priority })} />
-      </Property>
-      {projects.length > 0 && (
-        <Property label={t("agents.project")}>
-          <ProjectPicker bare className="max-w-[calc(100%+1rem)]" disabled={fixed} value={projectId} onChange={(id) => update({ projectId: id })} />
+    <div className={`${cardClass} overflow-hidden`}>
+      <dl className="grid grid-cols-2 gap-x-5 gap-y-3.5 px-4 py-4 sm:grid-cols-3 @2xl:grid-cols-4 @3xl:px-5" data-properties>
+        <Property wide label={t("agents.task.assignees")}>
+          {/* Once someone works on it, only they are shown: whoever is chosen instead takes it over. */}
+          <AgentsPicker
+            bare
+            className="max-w-[calc(100%+1rem)]"
+            disabled={fixed}
+            projectId={projectId}
+            one={!!task.claimedAt && !!task.assigneeAgentId}
+            value={[...holderIds, ...(task.assigneeAgentId ? [] : task.invited.map((i) => i.agentId))]}
+            onChange={(assigneeAgentIds) => update({ assigneeAgentIds })}
+          />
         </Property>
-      )}
-      {task.attemptCount > 0 && (
-        <Property label={t("agents.task.attempts")}>
-          {task.attemptCount} / {task.maxAttempts}
+
+        {showModel && cliAgent && (
+          <Property label={t("agents.model")}>
+            <Picker
+              bare
+              arrow
+              disabled={!canTune}
+              className="max-w-[calc(100%+1rem)]"
+              label={t("agents.model")}
+              options={[{ value: "", label: usual }, ...named(cliAgent.model, tuning?.models.map((m) => m.id) ?? []).map((m) => ({ value: m, label: m }))]}
+              value={cliAgent.model}
+              onChange={([model = ""]) =>
+                updateAgent({ model, ...(cliAgent.effort && !effortsFor(model).includes(cliAgent.effort) ? { effort: "" } : {}) })
+              }
+              onCustom={(model) => updateAgent({ model })}
+            />
+          </Property>
+        )}
+
+        {showEffort && cliAgent && (
+          <Property label={t("agents.effort")}>
+            <Picker
+              bare
+              arrow
+              disabled={!canTune}
+              className="max-w-[calc(100%+1rem)]"
+              label={t("agents.effort")}
+              options={[{ value: "", label: usual }, ...named(cliAgent.effort, efforts).map((e) => ({ value: e, label: effortName(e) }))]}
+              value={cliAgent.effort}
+              onChange={([effort = ""]) => updateAgent({ effort })}
+            />
+          </Property>
+        )}
+
+        <Property label={t("agents.task.reviewer")}>
+          <AgentPicker
+            bare
+            className="max-w-[calc(100%+1rem)]"
+            disabled={fixed}
+            label={t("agents.task.reviewer")}
+            none={t("agents.task.anyReviewer")}
+            projectId={projectId}
+            value={task.reviewerAgentId}
+            onChange={(id) => update({ reviewerAgentId: id })}
+          />
         </Property>
-      )}
-      {(task.tokensUsed > 0 || task.costCentsUsed > 0) && <Property label={t("agents.task.usage")}>{usageText(task.tokensUsed, task.costCentsUsed)}</Property>}
-      {task.branch && (
-        <Property label={t("agents.task.branch")}>
-          <span className="block truncate font-mono text-[13px] leading-6" title={task.branch}>
-            {task.branch.replace(/^agent\//, "")}
-          </span>
+
+        <Property label={t("agents.task.priority")}>
+          <PriorityPicker bare className="max-w-[calc(100%+1rem)]" disabled={fixed} value={task.priority} onChange={(priority) => update({ priority })} />
         </Property>
+
+        {projects.length > 0 && (
+          <Property label={t("agents.project")}>
+            <ProjectPicker bare className="max-w-[calc(100%+1rem)]" disabled={fixed} value={projectId} onChange={(id) => update({ projectId: id })} />
+          </Property>
+        )}
+
+        {task.attemptCount > 0 && (
+          <Property label={t("agents.task.attempts")}>
+            <span className="tabular-nums">
+              {task.attemptCount} / {task.maxAttempts}
+            </span>
+          </Property>
+        )}
+
+        {(task.tokensUsed > 0 || task.costCentsUsed > 0) && (
+          <Property label={t("agents.task.usage")}>
+            <span className="tabular-nums">{usageText(task.tokensUsed, task.costCentsUsed)}</span>
+          </Property>
+        )}
+
+        {task.branch && (
+          <Property label={t("agents.task.branch")}>
+            <span className="block truncate font-mono text-[12.5px] leading-6 text-ink/90" title={task.branch}>
+              {task.branch.replace(/^agent\//, "")}
+            </span>
+          </Property>
+        )}
+
+        {task.prUrl && /^https?:/.test(task.prUrl) && (
+          <Property label={t("agents.task.prUrl")}>
+            <a href={task.prUrl} target="_blank" rel="noopener noreferrer" className="inline-flex max-w-full items-center gap-1 text-link hover:underline">
+              <span className="truncate">{task.prUrl.replace(/^https?:\/\/(www\.)?(github\.com\/)?/, "")}</span>
+              <ExternalLink size={13} className="shrink-0" />
+            </a>
+          </Property>
+        )}
+
+        {task.requiredCapabilities.length > 0 && <Property label={t("agents.task.capabilities")}>{task.requiredCapabilities.join(", ")}</Property>}
+        {task.pendingHandoffToName && <Property label={t("agents.task.handoffNote")}>→ {task.pendingHandoffToName}</Property>}
+      </dl>
+      {actAgent.error && (
+        <div className="border-t border-line px-4 py-2">
+          <ErrorText error={actAgent.error} />
+        </div>
       )}
-      {task.prUrl && /^https?:/.test(task.prUrl) && (
-        <Property label={t("agents.task.prUrl")}>
-          <a href={task.prUrl} target="_blank" rel="noopener noreferrer" className="inline-flex max-w-full items-center gap-1 text-link hover:underline">
-            <span className="truncate">{task.prUrl.replace(/^https?:\/\/(www\.)?(github\.com\/)?/, "")}</span>
-            <ExternalLink size={14} className="shrink-0" />
-          </a>
-        </Property>
-      )}
-      {task.requiredCapabilities.length > 0 && <Property label={t("agents.task.capabilities")}>{task.requiredCapabilities.join(", ")}</Property>}
-      {task.pendingHandoffToName && <Property label={t("agents.task.handoffNote")}>→ {task.pendingHandoffToName}</Property>}
-    </dl>
+    </div>
   );
 }
 
 const Property = ({ label, wide, children }: { label: string; wide?: boolean; children: ReactNode }) => (
-  <div className={`max-w-full min-w-0 ${wide ? "@max-lg:col-span-2" : ""}`}>
-    <dt className="text-[12px] text-dim">{label}</dt>
-    <dd className="mt-0.5 min-h-8 min-w-0 py-1 text-[14px] has-[[data-picker]]:py-0">{children}</dd>
+  <div className={`max-w-full min-w-0 ${wide ? "max-sm:col-span-2" : ""}`}>
+    <dt className="text-[11.5px] font-medium text-dim">{label}</dt>
+    <dd className="mt-0.5 min-h-7 min-w-0 py-0.5 text-[13.5px] font-medium text-ink has-[[data-picker]]:py-0">{children}</dd>
   </div>
 );
 
-const TONES = { red: "text-bad", amber: "text-warn", blue: "text-link" } as const;
+const TONES = {
+  red: { icon: "text-bad", ring: "border-bad/25", badge: "bg-bad/10 text-bad" },
+  amber: { icon: "text-warn", ring: "border-warn/25", badge: "bg-warn/12 text-warn" },
+  blue: { icon: "text-link", ring: "border-accent/25", badge: "bg-accent/10 text-link" },
+} as const;
 
 function Notice({ tone, icon: Icon, data, children }: { tone: keyof typeof TONES; icon: LucideIcon; data?: Record<string, string>; children: ReactNode }) {
   return (
-    <div className={`${cardClass} flex gap-3.5 border border-line/80 p-4 @3xl:p-5`} {...data}>
-      <Icon size={20} strokeWidth={2} className={`mt-0.5 shrink-0 ${TONES[tone]}`} />
+    <div className={`${cardClass} flex gap-3.5 border ${TONES[tone].ring} p-4 @3xl:p-5`} {...data}>
+      <span className={`mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-lg ${TONES[tone].badge}`}>
+        <Icon size={16} strokeWidth={2} />
+      </span>
       <div className="min-w-0 flex-1">{children}</div>
     </div>
   );
@@ -263,20 +439,20 @@ function Stopped({ task }: { task: AgentTaskInfo }) {
   return (
     <Notice tone={waiting ? "amber" : "red"} icon={waiting ? Clock : AlertTriangle} data={{ "data-blocked-reason": "" }}>
       {failed ? (
-        <p className="text-[16px] font-semibold">{failed.said}</p>
+        <p className="text-[15px] font-semibold text-ink">{failed.said}</p>
       ) : (
         <RichText
-          className="font-medium"
+          className="text-[14.5px] font-medium"
           text={[blockedText(reason), waiting && task.resumesAt && t("agents.quota.until", { time: clock(task.resumesAt) })].filter(Boolean).join(" · ")}
         />
       )}
       {failed?.detail && (
-        <details className="group mt-1.5 text-[14px]" data-blocked-detail>
+        <details className="group mt-1.5 text-[13.5px]" data-blocked-detail>
           <summary className="inline-flex cursor-pointer list-none items-center gap-1 rounded text-link outline-none focus-visible:ring-2 focus-visible:ring-accent [&::-webkit-details-marker]:hidden">
             {t("agents.blocked.detail")}
             <ChevronRight size={14} className="transition-transform group-open:rotate-90" />
           </summary>
-          <pre className="mt-2 max-h-72 overflow-auto rounded-xl bg-fill px-4 py-3 text-[13px] leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]">
+          <pre className="mt-2 max-h-72 overflow-auto rounded-xl bg-fill px-4 py-3 text-[12.5px] leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]">
             {failed.detail}
           </pre>
         </details>
@@ -292,7 +468,7 @@ function Invitations({ task }: { task: AgentTaskInfo }) {
   return task.invited.map((i) =>
     i.ownerUserId === userId ? (
       <Notice key={i.agentId} tone="blue" icon={UserPlus} data={{ "data-invitation": i.name }}>
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-[15px]">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-[14.5px]">
           <span className="min-w-40 flex-1">{t("agents.invite.yours", { owner: task.ownerName ?? "", agent: i.name })}</span>
           <span className="flex gap-2">
             {[false, true].map((accept) => (
@@ -313,13 +489,13 @@ function Invitations({ task }: { task: AgentTaskInfo }) {
       </Notice>
     ) : (
       <Notice key={i.agentId} tone="amber" icon={UserPlus}>
-        <span className="text-[15px]">{t("agents.invite.waiting", { owner: i.ownerName, agent: i.name })}</span>
+        <span className="text-[14.5px]">{t("agents.invite.waiting", { owner: i.ownerName, agent: i.name })}</span>
       </Notice>
     ),
   );
 }
 
-/** What whoever works on the task asked, with its answers a click away. */
+/** Refined QuestionCard with structured selectable option rows instead of clunky pill blobs. */
 function QuestionCard({ task, asked }: { task: AgentTaskInfo; asked: NonNullable<AgentTaskInfo["openQuestion"]> }) {
   const { spaceId, canComment } = useAgentSpace();
   const send = useAgentAction(spaceId);
@@ -333,63 +509,103 @@ function QuestionCard({ task, asked }: { task: AgentTaskInfo; asked: NonNullable
     !files.pending &&
     send.mutate({ path: "/messages", body: { taskId: task.id, replyToId: asked.id, body: body.trim(), fileIds: files.ids } });
   const time = clock(q.deadline);
+  const choices = rounds ? [t("agents.question.goOn")] : q.options;
+
   return (
     <Notice tone={people ? "amber" : "blue"} icon={HelpCircle} data={{ "data-question": asked.id }}>
-      <div className="flex flex-wrap items-baseline gap-x-2 text-[15px]">
-        <span className="text-[16px] font-semibold tracking-tight">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+        <span className="text-[15px] font-semibold tracking-tight text-ink">
           {people ? t("agents.question.yours") : t("agents.question.asked", { name: q.askedName ?? "" })}
         </span>
-        {!rounds && <span className="text-dim">{asked.byName}</span>}
-        <Ago at={asked.askedAt} className="text-[13px] text-dim" />
+        {!rounds && <span className="text-[13px] font-medium text-dim">{asked.byName}</span>}
+        <Ago at={asked.askedAt} className="text-[12px] text-dim/80" />
       </div>
-      <RichText text={rounds ? t("agents.question.rounds") : asked.body} className="mt-1" />
+
+      <RichText text={rounds ? t("agents.question.rounds") : asked.body} className="mt-2 text-[14.5px] leading-[1.65] text-ink/90" />
+
       {canComment && (
         <>
-          {(q.options.length > 0 || rounds) && (
-            <div className="mt-3 flex flex-wrap gap-2">
-              {(rounds ? [t("agents.question.goOn")] : q.options).map((option) => (
-                <button
-                  key={option}
-                  type="button"
-                  disabled={send.isPending}
-                  onClick={() => answer(option)}
-                  className="flex min-h-9 max-w-full items-center gap-2 rounded-xl bg-accent/10 px-4 py-1.5 text-left text-[14px] font-medium text-link outline-none enabled:hover:bg-accent/20 focus-visible:ring-2 focus-visible:ring-accent"
-                  data-question-option
-                >
-                  <span className="[overflow-wrap:anywhere]">{option}</span>
-                  {option === q.recommended && <span className="shrink-0 text-[12px] font-normal opacity-80">{t("agents.question.recommended")}</span>}
-                </button>
-              ))}
+          {choices.length > 0 && (
+            <div className="mt-3.5 grid gap-2">
+              {choices.map((option, idx) => {
+                const isRec = option === q.recommended;
+                return (
+                  <button
+                    key={option}
+                    type="button"
+                    disabled={send.isPending}
+                    onClick={() => answer(option)}
+                    className={`group flex w-full items-center gap-3 rounded-xl border px-3.5 py-2.5 text-left transition-all outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50 ${
+                      isRec
+                        ? "border-accent/35 bg-accent/[0.04] hover:border-accent/60 hover:bg-accent/[0.08]"
+                        : "border-line bg-canvas/55 hover:border-ink/20 hover:bg-card hover:shadow-[0_2px_8px_rgb(15_23_42/0.05)]"
+                    }`}
+                    data-question-option
+                  >
+                    <span
+                      className={`flex size-6 shrink-0 items-center justify-center rounded-lg text-[12px] font-semibold tabular-nums transition-colors ${
+                        isRec
+                          ? "bg-accent text-white"
+                          : "bg-card text-dim shadow-[0_1px_1px_rgb(15_23_42/0.06),0_0_0_1px_var(--ag-line)] group-hover:text-ink"
+                      }`}
+                    >
+                      {idx + 1}
+                    </span>
+                    <span className="min-w-0 flex-1 text-[14px] leading-snug font-medium text-ink [overflow-wrap:anywhere]">{option}</span>
+                    {isRec && (
+                      <span className="shrink-0 rounded-md bg-accent/12 px-2 py-0.5 text-[11.5px] font-semibold text-link">
+                        {t("agents.question.recommended")}
+                      </span>
+                    )}
+                    <ArrowRight
+                      size={14}
+                      className="shrink-0 text-dim/40 transition-transform group-hover:translate-x-0.5 group-hover:text-ink"
+                      aria-hidden
+                    />
+                  </button>
+                );
+              })}
             </div>
           )}
+
           <form
             {...files.target}
-            className={`mt-3 space-y-2.5 rounded-xl ${files.over ? "ring-2 ring-accent" : ""}`}
+            className="mt-3.5 space-y-2"
             onSubmit={(e) => {
               e.preventDefault();
               answer(text);
             }}
           >
             <ChosenFiles files={files} />
-            <div className="flex items-center gap-2">
+            <div
+              className={`flex items-center gap-1.5 rounded-xl border border-line bg-canvas/70 p-1.5 pl-3 transition-all focus-within:border-accent focus-within:bg-card focus-within:ring-2 focus-within:ring-accent/15 ${
+                files.over ? "ring-2 ring-accent" : ""
+              }`}
+            >
               <input
                 value={text}
                 onChange={(e) => setText(e.target.value)}
                 placeholder={t("agents.question.answer")}
                 aria-label={t("agents.question.answer")}
-                className={`${inputClass} min-w-0`}
+                className="min-w-0 flex-1 bg-transparent text-[14px] text-ink outline-none placeholder:text-dim"
                 data-question-answer
               />
               <AttachButton files={files} />
-              <Button type="submit" small className="h-10 px-4 text-[14px]" disabled={(!text.trim() && !files.ids.length) || files.pending || send.isPending}>
+              <Button
+                type="submit"
+                small
+                className="h-8 rounded-lg px-3.5 text-[13px]"
+                disabled={(!text.trim() && !files.ids.length) || files.pending || send.isPending}
+              >
                 {t("agents.message.send")}
               </Button>
             </div>
           </form>
         </>
       )}
+
       {!q.hung && (
-        <p className="mt-2.5 text-[13px] text-dim">
+        <p className="mt-2.5 text-[12px] text-dim/80">
           {q.defaultAction ? t("agents.question.default", { time, action: q.defaultAction }) : t("agents.question.waits", { time })}
         </p>
       )}
@@ -414,16 +630,16 @@ function TaskLinks({ task }: { task: AgentTaskInfo }) {
   const group = (title: string, items: ReactNode[]) =>
     items.length > 0 && (
       <section>
-        <h2 className={`mb-2.5 ${headingClass}`}>{title}</h2>
-        <div className={`${cardClass} divide-y divide-line overflow-hidden border border-line/80`}>{items}</div>
+        <h2 className={`mb-2 px-0.5 ${headingClass}`}>{title}</h2>
+        <div className={`${cardClass} divide-y divide-line overflow-hidden`}>{items}</div>
       </section>
     );
   const list = (items: AgentTaskInfo[]) =>
     items.map((x) => (
       <button key={x.id} type="button" onClick={() => openTask(x.id)} className={linkClass}>
-        <span className="min-w-0 flex-1 truncate">{x.title}</span>
-        <StatusText status={x.status} className="text-[13px]" />
-        <ChevronRight size={16} className="shrink-0 text-dim/70" />
+        <span className="min-w-0 flex-1 truncate font-medium">{x.title}</span>
+        <StatusText status={x.status} className="text-[12.5px]" />
+        <ChevronRight size={15} className="shrink-0 text-dim/70" />
       </button>
     ));
   return (
@@ -436,7 +652,7 @@ function TaskLinks({ task }: { task: AgentTaskInfo }) {
           <Link key={p.id} to={`/page/${p.id}`} className={linkClass}>
             <FileText size={16} className="shrink-0 text-dim" />
             <span className="min-w-0 flex-1 truncate">{pageTitle(p.title)}</span>
-            <ChevronRight size={16} className="shrink-0 text-dim/70" />
+            <ChevronRight size={15} className="shrink-0 text-dim/70" />
           </Link>
         )),
       )}
@@ -444,57 +660,8 @@ function TaskLinks({ task }: { task: AgentTaskInfo }) {
   );
 }
 
-const DOT = {
-  past: "bg-accent text-white",
-  current: "bg-accent text-white ring-4 ring-accent/20",
-  problem: "bg-bad text-white ring-4 ring-bad/20",
-  next: "bg-fill",
-};
-
-/** The way of the task from its creation to its end, with who did each step. */
-function Track({ task }: { task: AgentTaskInfo }) {
-  const states = stepStates(task);
-  const who = [task.createdByName, task.assigneeName, null, task.reviewerName, null];
-  const when = [task.createdAt, task.claimedAt, null, null, task.finishedAt];
-  const status = t(`agents.status.${task.status}`);
-  return (
-    <ol aria-label={status} className="grid grid-cols-[repeat(4,minmax(0,1fr))_auto] px-5 pt-5 pb-4">
-      {STEPS.map((step, i) => {
-        const state = states[i]!;
-        const here = state === "current" || state === "problem";
-        // The end of the way says how it ended.
-        const label = (here && task.status !== "claimed") || (step === "done" && task.status === "cancelled") ? status : t(`agents.step.${step}`);
-        const by = state === "next" ? null : who[i];
-        return (
-          <li key={step} className="relative min-w-0 pr-2.5" aria-current={here ? "step" : undefined} data-step={state}>
-            {i < STEPS.length - 1 && <span className={`absolute top-[9px] right-1 left-7 h-0.5 rounded-full ${state === "past" ? "bg-accent" : "bg-fill"}`} />}
-            <span className={`relative flex size-5 items-center justify-center rounded-full text-[11px] font-bold ${DOT[state]}`}>
-              {state === "past" ? (
-                <Check size={11} strokeWidth={3.5} />
-              ) : state === "problem" ? (
-                "!"
-              ) : state === "current" ? (
-                <span className="size-1.5 rounded-full bg-white" />
-              ) : null}
-            </span>
-            <span
-              className={`mt-2 block text-[13px] leading-snug @3xl:text-[14px] ${here ? "font-semibold" : state === "next" ? "text-dim" : "font-medium"}`}
-            >
-              {label}
-            </span>
-            <span className="block text-[12px] text-dim @max-xl:hidden">
-              {by && <span className="block truncate">{by}</span>}
-              {state !== "next" && when[i] && <Ago at={when[i]!} />}
-            </span>
-          </li>
-        );
-      })}
-    </ol>
-  );
-}
-
-/** What can be done with a task where it stands: the next step first. */
-function TaskActions({ task, onEdit }: { task: AgentTaskInfo; onEdit: () => void }) {
+/** What can be done with a task where it stands: hide redundant Unblock when waiting on an open question. */
+function TaskActions({ task, waitingForAnswer, onEdit }: { task: AgentTaskInfo; waitingForAnswer: boolean; onEdit: () => void }) {
   const { spaceId } = useAgentSpace();
   const act = useAgentAction(spaceId);
   const [changes, setChanges] = useState<string | null>(null);
@@ -540,7 +707,7 @@ function TaskActions({ task, onEdit }: { task: AgentTaskInfo; onEdit: () => void
             </Button>
           </>
         )}
-        {task.status === "blocked" && (
+        {task.status === "blocked" && !waitingForAnswer && (
           <Button small onClick={() => act.mutate({ path: `/tasks/${task.id}/unblock` })} disabled={act.isPending} data-task-unblock>
             {t("agents.task.unblock")}
           </Button>

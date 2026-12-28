@@ -193,7 +193,7 @@ export function AgentsPage() {
   );
 
   const railBody = (
-    <div className="min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain px-3 py-3">
+    <div className="ag-scroll min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain px-3 py-3">
       <RailSection
         title={t("agents.projects")}
         add={canEdit ? { label: t("agents.project.new"), onClick: () => openModal("project"), data: "new-project" } : null}
@@ -394,7 +394,7 @@ export function AgentsPage() {
             ) : view === ACTIVITY ? (
               <ActivityView spaces={spaces} project={project} />
             ) : view === CLOSED ? (
-              <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-3.5 @3xl:p-5">
+              <div className="ag-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain p-3.5 @3xl:p-5">
                 {closed.length > 0 ? (
                   <div className="mx-auto grid max-w-[1440px] items-start gap-3 @xl:grid-cols-2 @4xl:grid-cols-3 @6xl:grid-cols-4">
                     {closed.map((x) => (
@@ -558,8 +558,10 @@ function RailRow({
       aria-current={active || undefined}
       aria-expanded={expanded}
       {...data}
-      className={`flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-[14px] leading-snug outline-none focus-visible:ring-2 focus-visible:ring-accent ${
-        active ? "bg-fill font-medium text-ink" : "hover:bg-fill/70"
+      className={`flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-[13.5px] leading-snug transition-all outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+        active
+          ? "bg-card font-medium text-ink shadow-[0_1px_2px_rgb(15_23_42/0.06),0_0_0_1px_var(--ag-line)]"
+          : "text-ink/85 hover:bg-fill/80 hover:text-ink"
       }`}
     >
       {children}

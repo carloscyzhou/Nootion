@@ -3685,6 +3685,13 @@ export function createAgentCollaboration(app: FastifyInstance) {
       }
 
       const nextStatus: AgentTaskStatus = task.assigneeAgentId ? "in_progress" : "todo";
+      // Any open question on this task is dismissed when someone explicitly unblocks it,
+      // otherwise the task stays stuck in "needs attention" waiting for an answer.
+      db.update(agentMessages)
+        .set({ answeredAt: now })
+        .where(and(eq(agentMessages.spaceId, spaceId), eq(agentMessages.taskId, task.id), eq(agentMessages.kind, "question"), isNull(agentMessages.answeredAt)))
+        .run();
+
       const updated = db
         .update(agentTasks)
         .set({
@@ -4516,6 +4523,22 @@ export function createAgentCollaboration(app: FastifyInstance) {
     const boundedLimit = Math.min(Math.max(recentMessages, 1), 25);
     const recent = allTaskMsgs.slice(-boundedLimit).map((m) => toMessageInfo(m, names));
 
+    const actorOwnerId = reader?.ownerUserId ?? userId;
+    const ownerSkills = actorOwnerId
+      ? app.skills
+          .list(actorOwnerId)
+          .filter((s) => s.enabled)
+          .map(({ name, description, tags }) => ({ name, description, tags }))
+      : [];
+    const ownTask = !taskRow.ownerUserId || taskRow.ownerUserId === actorOwnerId;
+    const ownerConnectors =
+      actorOwnerId && ownTask
+        ? app.connectors
+            .list(actorOwnerId)
+            .filter((c) => c.enabled && c.state === "ok")
+            .map((c) => ({ name: c.name, tools: c.tools.filter((x) => !x.off).map((x) => x.name) }))
+        : [];
+
     return {
       securityBoundary: AGENT_SECURITY_BOUNDARY,
       rules: [settings.rules, project?.rules].filter(Boolean).join("\n\n"),
@@ -4531,6 +4554,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
         openQuestions,
         recentMessages: recent,
       },
+      ...(ownerSkills.length ? { skills: ownerSkills } : {}),
+      ...(ownerConnectors.length ? { connectors: ownerConnectors } : {}),
     };
   }
 

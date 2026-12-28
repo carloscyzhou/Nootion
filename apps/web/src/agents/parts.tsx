@@ -37,10 +37,10 @@ export const areaClass = `${inputClass} resize-none leading-relaxed`;
 
 const RING = "outline-none focus-visible:ring-2 focus-visible:ring-accent";
 
-/** A white card on the grey ground. */
-export const cardClass = "rounded-[18px] bg-card";
+/** Elevated crisp card surface with subtle hairline shadow. */
+export const cardClass = "rounded-2xl bg-card shadow-[0_1px_2px_rgb(15_23_42/0.04),0_0_0_1px_var(--ag-line)]";
 /** The title of a part of a page. */
-export const headingClass = "text-[19px] font-semibold tracking-tight";
+export const headingClass = "text-[14px] font-semibold tracking-tight text-dim";
 
 export function Button({
   variant = "primary",
@@ -52,14 +52,14 @@ export function Button({
     <button
       type="button"
       {...props}
-      className={`inline-flex shrink-0 items-center justify-center gap-1.5 rounded-full font-medium whitespace-nowrap transition-colors disabled:opacity-40 ${RING} focus-visible:ring-offset-2 focus-visible:ring-offset-canvas ${
-        small ? "h-8 px-3.5 text-[13px]" : "h-10 px-5 text-[15px]"
+      className={`inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl font-medium whitespace-nowrap transition-all disabled:opacity-40 ${RING} focus-visible:ring-offset-2 focus-visible:ring-offset-canvas ${
+        small ? "h-8 px-3 text-[13px]" : "h-9.5 px-4 text-[14px]"
       } ${
         {
-          primary: "bg-accent text-white enabled:hover:brightness-110",
-          plain: "bg-fill text-ink enabled:hover:bg-ink/10",
-          ghost: "text-link enabled:hover:bg-link/10",
-          danger: "text-bad enabled:hover:bg-bad/10",
+          primary: "bg-accent text-white shadow-[0_1px_2px_rgb(37_99_235/0.25)] enabled:hover:brightness-108 active:scale-[0.99]",
+          plain: "bg-card text-ink shadow-[0_1px_2px_rgb(15_23_42/0.05),0_0_0_1px_var(--ag-line)] enabled:hover:bg-fill/80",
+          ghost: "text-link enabled:hover:bg-link/8",
+          danger: "text-bad enabled:hover:bg-bad/8",
         }[variant]
       } ${className}`}
     />
@@ -556,7 +556,7 @@ export function Segments<T extends string>({
   className?: string;
 }) {
   return (
-    <div className={`inline-flex rounded-full bg-fill p-[3px] text-[14px] ${className}`} role="group" aria-label={label}>
+    <div className={`inline-flex rounded-xl bg-fill p-0.5 text-[13px] ${className}`} role="group" aria-label={label}>
       {options.map((o) => (
         <button
           key={o.value}
@@ -565,8 +565,10 @@ export function Segments<T extends string>({
           aria-pressed={o.value === value}
           onClick={() => onChange(o.value)}
           data-list-item={o.data}
-          className={`flex-1 rounded-full px-4 py-1.5 whitespace-nowrap ${RING} ${
-            o.value === value ? "bg-white font-medium text-ink shadow-[0_1px_3px_rgb(0_0_0/0.12)] dark:bg-[#4a4a4d]" : "text-dim enabled:hover:text-ink"
+          className={`flex-1 rounded-[10px] px-3 py-1.5 whitespace-nowrap transition-all ${RING} ${
+            o.value === value
+              ? "bg-card font-medium text-ink shadow-[0_1px_2px_rgb(15_23_42/0.08),0_0_0_1px_var(--ag-line)]"
+              : "text-dim enabled:hover:text-ink"
           }`}
         >
           {o.label}

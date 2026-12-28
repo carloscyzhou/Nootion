@@ -2,6 +2,8 @@ import dns from "node:dns";
 import http from "node:http";
 import https from "node:https";
 import net from "node:net";
+import { HttpsProxyAgent } from "https-proxy-agent";
+import { SocksProxyAgent } from "socks-proxy-agent";
 
 /**
  * Requests the server makes to addresses people type (link previews, webhooks). Unless allowed, they only reach
@@ -66,6 +68,39 @@ export class PrivateAddressError extends Error {
   }
 }
 
+function bypassesProxy(host: string): boolean {
+  const lower = host.toLowerCase();
+  if (lower === "localhost" || lower.endsWith(".localhost") || (net.isIP(lower) && isPrivateAddress(lower))) return true;
+  const noProxy = (process.env.NO_PROXY ?? process.env.no_proxy ?? "").trim();
+  if (!noProxy) return false;
+  for (const raw of noProxy.split(",")) {
+    const entry = raw.trim().toLowerCase();
+    if (!entry) continue;
+    if (entry === "*") return true;
+    const bare = entry.replace(/:\d+$/, "");
+    if (bare.startsWith(".") ? lower.endsWith(bare) || lower === bare.slice(1) : lower === bare || lower.endsWith(`.${bare}`)) return true;
+  }
+  return false;
+}
+
+function envProxyAgent(url: URL): http.Agent | undefined {
+  const host = url.hostname.replace(/^\[|\]$/g, "");
+  if (bypassesProxy(host)) return undefined;
+  const raw =
+    (url.protocol === "https:" ? process.env.HTTPS_PROXY ?? process.env.https_proxy : process.env.HTTP_PROXY ?? process.env.http_proxy) ??
+    process.env.ALL_PROXY ??
+    process.env.all_proxy;
+  if (!raw?.trim()) return undefined;
+  try {
+    const u = new URL(raw.trim());
+    if (/^socks/i.test(u.protocol)) return new SocksProxyAgent(u);
+    if (/^https?:$/i.test(u.protocol)) return new HttpsProxyAgent(u);
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
 export interface OutboundOptions {
   /** GET by default; any method, WebDAV ones (PROPFIND, REPORT…) included. */
   method?: string;
@@ -74,6 +109,8 @@ export interface OutboundOptions {
   timeoutMs?: number;
   /** Lets the request reach the server's own network. */
   allowPrivate?: boolean;
+  /** Optional HTTP/SOCKS proxy agent for reaching external internet hosts. */
+  agent?: http.Agent;
   /** Redirections followed (each checked like the first address). Default: none. */
   maxRedirects?: number;
   /** How much of the answer is read. Default: nothing (status and headers only). */
@@ -102,6 +139,8 @@ function requestOnce(url: URL, opts: OutboundOptions, deadline: number): Promise
     const host = url.hostname.replace(/^\[|\]$/g, "");
     if (!opts.allowPrivate && net.isIP(host) && isPrivateAddress(host)) return reject(new PrivateAddressError());
     const transport = url.protocol === "https:" ? https : http;
+    const isLocalHost = bypassesProxy(host);
+    const proxyAgent = isLocalHost ? undefined : (opts.agent ?? envProxyAgent(url));
     // The address is checked as the connection is made, so that a name can't answer with a public address first
     // and a private one next (DNS rebinding).
     const lookup: net.LookupFunction = (hostname, options, callback) => {
@@ -119,8 +158,7 @@ function requestOnce(url: URL, opts: OutboundOptions, deadline: number): Promise
       {
         method: opts.method ?? "GET",
         headers: { ...opts.headers, ...(opts.body === undefined ? {} : { "content-length": String(Buffer.byteLength(opts.body)) }) },
-        lookup,
-        agent: false,
+        ...(proxyAgent ? { agent: proxyAgent } : { lookup, agent: false }),
       },
       (res) => {
         if (opts.stream) {

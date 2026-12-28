@@ -46,32 +46,32 @@
   --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 }
 
-/* The agents' pages: white cards on a light grey ground, one blue, and as few lines as possible. */
+/* The agents' pages: crisp elevated surfaces on a cool neutral canvas, refined hairline borders, quiet accents. */
 :root {
-  --ag-canvas: #f5f5f7;
+  --ag-canvas: #f6f7f9;
   --ag-card: #ffffff;
-  --ag-ink: #1d1d1f;
-  --ag-dim: #6e6e73;
-  --ag-line: rgb(0 0 0 / 0.08);
-  --ag-fill: rgb(0 0 0 / 0.05);
-  --ag-accent: #0071e3;
-  --ag-link: #0066cc;
-  --ag-good: #007d2c;
-  --ag-warn: #b14d00;
-  --ag-bad: #d70015;
+  --ag-ink: #111318;
+  --ag-dim: #666c79;
+  --ag-line: rgb(15 23 42 / 0.08);
+  --ag-fill: rgb(15 23 42 / 0.045);
+  --ag-accent: #2563eb;
+  --ag-link: #1d4ed8;
+  --ag-good: #15803d;
+  --ag-warn: #b45309;
+  --ag-bad: #dc2626;
 }
 .dark {
-  --ag-canvas: #121213;
-  --ag-card: #1f1f21;
-  --ag-ink: #f5f5f7;
-  --ag-dim: #a1a1a6;
-  --ag-line: rgb(255 255 255 / 0.1);
-  --ag-fill: rgb(255 255 255 / 0.09);
-  --ag-accent: #0a7aed;
-  --ag-link: #4ba3ff;
-  --ag-good: #3ddc68;
-  --ag-warn: #ffb340;
-  --ag-bad: #ff7369;
+  --ag-canvas: #111215;
+  --ag-card: #1a1c20;
+  --ag-ink: #f3f4f6;
+  --ag-dim: #9ca3af;
+  --ag-line: rgb(255 255 255 / 0.09);
+  --ag-fill: rgb(255 255 255 / 0.07);
+  --ag-accent: #3b82f6;
+  --ag-link: #60a5fa;
+  --ag-good: #4ade80;
+  --ag-warn: #fbbf24;
+  --ag-bad: #f87171;
 }
 @theme inline {
   --color-canvas: var(--ag-canvas);
@@ -85,6 +85,35 @@
   --color-good: var(--ag-good);
   --color-warn: var(--ag-warn);
   --color-bad: var(--ag-bad);
+}
+
+/* Sleek thin scrollbars for bounded agent panes and kanban lanes. */
+.ag-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgb(15 23 42 / 0.14) transparent;
+}
+.dark .ag-scroll {
+  scrollbar-color: rgb(255 255 255 / 0.14) transparent;
+}
+.ag-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.ag-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.ag-scroll::-webkit-scrollbar-thumb {
+  background-color: rgb(15 23 42 / 0.13);
+  border-radius: 9999px;
+}
+.ag-scroll::-webkit-scrollbar-thumb:hover {
+  background-color: rgb(15 23 42 / 0.26);
+}
+.dark .ag-scroll::-webkit-scrollbar-thumb {
+  background-color: rgb(255 255 255 / 0.14);
+}
+.dark .ag-scroll::-webkit-scrollbar-thumb:hover {
+  background-color: rgb(255 255 255 / 0.26);
 }
 
 /* Some browser extensions put a reset of their own on every site, outside any layer ("button, textarea { font:

@@ -21,6 +21,7 @@ import {
 import { connectors } from "./db/schema.js";
 import { HttpError, notFound } from "./http.js";
 import { outboundRequest, PrivateAddressError } from "./net.js";
+import { savedProxyAgent } from "./routes/github.js";
 import { decryptSecret, encryptSecret, secretKey } from "./secrets.js";
 import { getInstanceSettings } from "./settings.js";
 
@@ -117,6 +118,7 @@ export function createConnectors(app: FastifyInstance) {
   const request: FetchLike = async (target, init = {}) => {
     const body = init.body == null ? undefined : typeof init.body === "string" ? init.body : String(init.body as URLSearchParams);
     const headers = Object.fromEntries(new Headers(init.headers as HeadersInit));
+    if (!headers["user-agent"]) headers["user-agent"] = "Nootion/1.0";
     const signal = init.signal;
     signal?.throwIfAborted();
     const res = await outboundRequest(target, {
@@ -126,6 +128,7 @@ export function createConnectors(app: FastifyInstance) {
       stream: true,
       timeoutMs: CALL_MS,
       idleMs: CALL_MS,
+      agent: savedProxyAgent(app.config.dataDir, app.config.appSecret),
       allowPrivate: getInstanceSettings(app.db).webhookPrivateNetworks || !!app.config.desktop,
     });
     const stream = res.stream!;

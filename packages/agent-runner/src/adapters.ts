@@ -50,15 +50,30 @@ export type AgentExecutor = (input: CliExecutionInput) => Promise<CliExecutionRe
 
 /** Builds the headless prompt sent to `codex exec`, `claude -p`, or `agy -p` with full security boundary & context pack. */
 export function buildAgentPrompt(input: CliExecutionInput): string {
-  const { task, dependencies, relatedPages, discussionSummary } = input.contextPack;
+  const { task, dependencies, relatedPages, discussionSummary, skills, connectors } = input.contextPack;
   const sections: string[] = [
     AGENT_SECURITY_BOUNDARY,
     "",
     "You are run by Nootion's runner, for this one task, and already are a registered agent: never call agent_register or agent_wait. The runner claims and submits the task.",
+    "You have access to Nootion's MCP server tools: when platform Skills or Connected MCP Services are available, use `skill_list` / `skill_get` to load and follow reusable skills and `connector_list` / `connector_call` to invoke connected external MCP services.",
     input.mode === "review"
       ? `You are acting as an INDEPENDENT REVIEWER for Task "${task.title}" (${task.id}). Inspect the implementation and acceptance criteria, then output a JSON block {"verdict":"approve"|"request_changes","comment":"..."} at the end.`
       : `You are executing Task "${task.title}" (${task.id}) inside isolated git worktree "${input.worktreePath}" on branch "${input.branch}". Never push directly to main/master/develop.\nWhen only someone else can say how to go on (a decision, an approval, something missing from the card), don't guess: stop, and end with a JSON block {"question":"...","options":["..."],"recommended":"...","default_action":"what you do if nobody answers"}. Leave default_action out for anything dangerous or that can't be undone. You are run again with the answer.\nYour last message goes to the person as the result: in the language of the task card, plainly and shortly, say what is done now, how you checked it, and what is left, if anything. No log of your steps.`,
     ...(input.contextPack.rules ? ["", "## Rules of the Space (set by its people, apply to every task)", input.contextPack.rules] : []),
+    ...(skills?.length
+      ? [
+          "",
+          "## Reusable Platform Skills (call Nootion MCP `skill_get` with the skill name to load full instructions when relevant)",
+          ...skills.map((s) => `- **${s.name}**${s.tags.length ? ` [${s.tags.join(", ")}]` : ""}${s.description ? `: ${s.description}` : ""}`),
+        ]
+      : []),
+    ...(connectors?.length
+      ? [
+          "",
+          "## Connected MCP Services (call Nootion MCP `connector_list` and `connector_call` to use their tools)",
+          ...connectors.map((c) => `- **${c.name}**${c.tools.length ? `: ${c.tools.slice(0, 15).join(", ")}${c.tools.length > 15 ? ", …" : ""}` : ""}`),
+        ]
+      : []),
     "",
     "## Task Card",
     `- Title: ${task.title}`,

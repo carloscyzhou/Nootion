@@ -51,7 +51,7 @@ export function AgentView({ id, agent, members, onLeave, onConnect }: AgentInSpa
 
   const tasksPane = (
     <div className="space-y-6">
-      <dl className={`${cardClass} grid grid-cols-3 divide-x divide-line border border-line/80 py-4`} data-agent-counts>
+      <dl className={`${cardClass} grid grid-cols-3 divide-x divide-line py-4`} data-agent-counts>
         {(
           [
             ["running", work.running.length],
@@ -92,7 +92,7 @@ export function AgentView({ id, agent, members, onLeave, onConnect }: AgentInSpa
       />
       {subs.length > 0 && (
         <Work title={t("agents.work.subs")} data="subs">
-          <ul className={`${cardClass} divide-y divide-line overflow-hidden border border-line/80`}>
+          <ul className={`${cardClass} divide-y divide-line overflow-hidden`}>
             {subs.map((a) => (
               <li key={a.id}>
                 <LinkRow onClick={() => spaceOf(a)?.openAgent(a.identityId)}>
@@ -187,12 +187,12 @@ export function AgentView({ id, agent, members, onLeave, onConnect }: AgentInSpa
 
       {/* Desktop two-column bounded panes (@4xl+) */}
       <div className="hidden min-h-0 flex-1 overflow-hidden @4xl:grid @4xl:grid-cols-[minmax(0,1fr)_24rem] @6xl:grid-cols-[minmax(0,1fr)_27rem]">
-        <div className="min-h-0 overflow-y-auto overscroll-contain p-5 @6xl:p-6">{tasksPane}</div>
-        <div className="min-h-0 overflow-y-auto overscroll-contain border-l border-line bg-card/35 p-4 @6xl:p-5">{settingsPane}</div>
+        <div className="ag-scroll min-h-0 overflow-y-auto overscroll-contain p-5 @6xl:p-6">{tasksPane}</div>
+        <div className="ag-scroll min-h-0 overflow-y-auto overscroll-contain border-l border-line bg-card/35 p-4 @6xl:p-5">{settingsPane}</div>
       </div>
 
       {/* Mobile single active pane (< @4xl) */}
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-3.5 @4xl:hidden">{mobileTab === "tasks" ? tasksPane : settingsPane}</div>
+      <div className="ag-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain p-3.5 @4xl:hidden">{mobileTab === "tasks" ? tasksPane : settingsPane}</div>
     </div>
   );
 }
@@ -226,7 +226,7 @@ function Running({ task }: { task: AgentTaskInfo }) {
     <button
       type="button"
       onClick={() => space.openTask(task.id)}
-      className={`${cardClass} block w-full border border-line/80 p-4 text-left transition-shadow outline-none hover:shadow-[0_6px_20px_rgb(0_0_0/0.07)] focus-visible:ring-2 focus-visible:ring-accent`}
+      className={`${cardClass} block w-full p-4 text-left transition-all outline-none hover:-translate-y-px hover:shadow-[0_8px_20px_-6px_rgb(15_23_42/0.11),0_0_0_1px_rgb(15_23_42/0.12)] focus-visible:ring-2 focus-visible:ring-accent`}
       data-work-task={task.id}
     >
       <span className="block text-[12px] text-dim">{task.project?.name ?? space.name}</span>
@@ -246,7 +246,7 @@ function Tasks({ title, data, tasks, numbered, more }: { title: string; data: st
   if (!tasks.length) return null;
   return (
     <Work title={title} data={data}>
-      <ul className={`${cardClass} divide-y divide-line overflow-hidden border border-line/80`}>
+      <ul className={`${cardClass} divide-y divide-line overflow-hidden`}>
         {tasks.map((task, i) => {
           const space = board.find((s) => s.spaceId === task.spaceId)!;
           const { says, color } = standing(task, space);
@@ -288,7 +288,7 @@ const Group = ({ title, aside, children }: { title?: string; aside?: ReactNode; 
         {aside}
       </div>
     )}
-    <div className={`${cardClass} divide-y divide-line border border-line/80`}>{children}</div>
+    <div className={`${cardClass} divide-y divide-line`}>{children}</div>
   </section>
 );
 

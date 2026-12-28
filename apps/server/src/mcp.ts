@@ -337,9 +337,14 @@ const versions = new Map<string, string>();
 function buildServer(call: Call, scope: TokenScope, files: Files, rules = "", connectors: string[] = [], skills: string[] = []): { server: McpServer; toolsVersion: string } {
   const versionKey = JSON.stringify([scope.readOnly, Boolean(scope.agentId), connectors, skills]);
   const defined: unknown[] = [];
+  const extras = [
+    rules ? `RULES, set by the people of each space, for every task there:\n${rules}` : "",
+    skills.length ? `AVAILABLE REUSABLE SKILLS (use skill_list / skill_get to read and follow them): ${skills.join(", ")}` : "",
+    connectors.length && !scope.readOnly ? `CONNECTED MCP SERVICES (use connector_list / connector_call to invoke their tools): ${connectors.join(", ")}` : "",
+  ].filter(Boolean);
   const server = new McpServer(
     { name: "nootion", version: VERSION },
-    { instructions: rules ? `${INSTRUCTIONS}\n\nRULES, set by the people of each space, for every task there:\n${rules}` : INSTRUCTIONS },
+    { instructions: extras.length ? `${INSTRUCTIONS}\n\n${extras.join("\n\n")}` : INSTRUCTIONS },
   );
   defineTools(
     call,

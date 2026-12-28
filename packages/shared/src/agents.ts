@@ -507,6 +507,10 @@ export interface AgentContextPack {
     openQuestions: AgentMessageInfo[];
     recentMessages: AgentMessageInfo[];
   };
+  /** Enabled reusable platform skills of the agent's owner (load full instructions via MCP skill_get). */
+  skills?: { name: string; description: string; tags: string[] }[];
+  /** Enabled connected MCP services of the agent's owner (call via MCP connector_list / connector_call). */
+  connectors?: { name: string; tools: string[] }[];
 }
 
 export interface AgentWhoamiResponse {
