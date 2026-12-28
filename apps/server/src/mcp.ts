@@ -201,6 +201,36 @@ function filesCaller(app: FastifyInstance, req: FastifyRequest): Files {
 const text = (value: string): CallToolResult => ({ content: [{ type: "text", text: value }] });
 const json = (value: unknown): CallToolResult => text(JSON.stringify(value, null, 1));
 
+/** Agents of several spaces, each once: what it is everywhere, then what it is in each space, with the id it has there. */
+function oncePerAgent(agents: (Omit<AgentInfo, "status"> & { status: string })[]) {
+  const byIdentity = new Map<string, typeof agents>();
+  for (const a of agents) byIdentity.set(a.identityId, [...(byIdentity.get(a.identityId) ?? []), a]);
+  return [...byIdentity.values()].map((rows) => {
+    // At work in one space, it is busy for all.
+    const { identityId, name, kind, scope, ownerUserId, ownerName, parentAgentId, expiresAt, capabilities, quota, newSpaces, lastHeartbeatAt, status } =
+      rows.find((a) => a.status === "busy") ?? rows[0]!;
+    return {
+      ...{ identityId, name, kind, scope, ownerUserId, ownerName, parentAgentId, expiresAt, capabilities, quota, newSpaces, lastHeartbeatAt, status },
+      spaces: rows.map((a) => ({
+        spaceId: a.spaceId,
+        id: a.id,
+        projectId: a.projectId,
+        duty: a.duty,
+        activity: a.activity,
+        status: a.status,
+        listening: a.listening,
+        paused: a.paused,
+        pausedReason: a.pausedReason,
+        currentTaskId: a.currentTaskId,
+        currentTaskTitle: a.currentTaskTitle,
+        accepts: a.accepts,
+        overrides: a.overrides,
+        budget: a.budget,
+      })),
+    };
+  });
+}
+
 /** Cell values keyed by column name, with option, people and row names instead of ids. */
 function readable(properties: DatabaseProperty[], values: Record<string, CellValue>, people: Record<string, string>, related: Record<string, RelatedRow>) {
   const out: Record<string, unknown> = {};
@@ -801,8 +831,16 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     {
       title: "List agents in space",
       description:
-        'Who there is to work with. scope "conversation": a conversation that joined a project (projectId); "global": an agent of someone\'s computer, there for every project, that does the tasks it is given by itself. For each: duty, status (offline ones do nothing), listening (waits for work now), activity and current task. Status quota_exhausted: its plan is used up until resetsAt; it is there, but does nothing before. quota.state low: it finishes what it has, and takes nothing new. parentAgentId: the agent it is a sub-agent of. Your person\'s agents only, unless others is true.',
-      inputSchema: { others: z.boolean().optional().describe("Also the agents of other people in the space, by owner (ownerName). They can be asked, not commanded."), space_id: spaceParam },
+        'Who there is to work with. scope "conversation": a conversation that joined a project (projectId); "global": an agent of someone\'s computer, there for every project, that does the tasks it is given by itself. For each: duty, status (offline ones do nothing), listening (true: it gets what you give it; a conversation is waiting in agent_wait, a global agent is online and, when busy, does it next), activity and current task. Status quota_exhausted: its plan is used up until resetsAt; it is there, but does nothing before. quota.state low: it finishes what it has, and takes nothing new. parentAgentId: the agent it is a sub-agent of. Your person\'s agents only, unless others is true. An agent has an id of its own in each space: assignee_agent_ids, to_agent_id and the like take its id in the space of the task, never identityId. When the list covers several spaces, each agent is there once, and spaces tells its id, duty, status and task in each.',
+      inputSchema: {
+        others: z
+          .boolean()
+          .optional()
+          .describe(
+            "Also the agents of other people in the space, by owner (ownerName), offline ones included; a conversation gone for a day with no open task is off the list. They can be asked, not commanded.",
+          ),
+        space_id: spaceParam,
+      },
       annotations: read,
     },
     async ({ others, space_id }) => {
@@ -812,7 +850,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
       const agents = lists.flatMap((l) => l.agents).map((a) => (quotaOut(a.quota) ? { ...a, status: `quota_${a.quota!.state}`, resetsAt: a.quota!.resetsAt } : a));
       const more = others ? 0 : lists.reduce((n, l) => n + l.others, 0);
       return json({
-        agents,
+        agents: lists.length === 1 ? agents : oncePerAgent(agents),
         ...(lists.length === 1 ? { settings: lists[0]!.settings } : {}),
         ...(more ? { othersAgents: more, hint: "Other people have agents here too: pass others: true to see them." } : {}),
       });
@@ -823,7 +861,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     "agent_whoami",
     {
       title: "Agent identity",
-      description: "Who you are here: agent (null when you act for the person), duty, what you may do, what you used today, and the rules to follow.",
+      description: "Who you are here: agent (null when you act for the person), duty, what you may do, what you used today, the rules to follow, and the limits every agent has (limits: nobody sets them).",
       inputSchema: { space_id: spaceParam },
       annotations: read,
     },

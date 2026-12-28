@@ -92,6 +92,11 @@ describe("agents of several people in one space", () => {
     expect((await lea.get(url("/events"))).json().events.filter((e: AgentEventInfo) => e.taskId === task.id)).toEqual([]);
     expect((await hers.call("task_list")).json().tasks).toEqual([]);
     expect((await hers.call("agent_list")).json()).toMatchObject({ agents: [{ name: "codex-l" }], othersAgents: 1 });
+    // Over MCP too, by owner, gone or not.
+    later(600);
+    expect((await hers.call("agent_list", { others: true })).json().agents.map((a: AgentInfo) => [a.name, a.ownerName, a.status])).toEqual(
+      expect.arrayContaining([["codex-a", "Boris", "offline"]]),
+    );
     for (const [tool, args] of [
       ["context_pack", { task_id: task.id }],
       ["message_thread", { task_id: task.id }],

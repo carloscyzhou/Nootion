@@ -14,6 +14,9 @@ import {
   formatStructuredResultSummary,
   inspectWorktreeChanges,
   isPathInsideWorktree,
+  markSubmitted,
+  mergeSubmitted,
+  mergeTarget,
   nextTry,
   parseCliUsageAndOutput,
   parseQuestion,
@@ -173,7 +176,7 @@ describe("@nootion/agent-runner security, CLI adapters, and git worktree isolati
       prompt,
     );
     expect(agySpec.binary).toBe("agy");
-    expect(agySpec.args[0]).toBe("-p");
+    expect(agySpec.args).toEqual(["-p", prompt]);
 
     const parsed = parseCliUsageAndOutput(
       JSON.stringify({
@@ -231,8 +234,62 @@ describe("@nootion/agent-runner security, CLI adapters, and git worktree isolati
     removeTaskWorktree(repoDir, wt2.worktreePath);
   });
 
+  it("starts from the branch chosen, and merges into it what was submitted, not what came after, nor over a conflict", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "nootion-merge-test-"));
+    const repoDir = path.join(root, "repo");
+    const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+    const commit = (cwd: string, file: string, text: string) => {
+      fs.writeFileSync(path.join(cwd, file), text);
+      git(cwd, "add", file);
+      git(cwd, "commit", "-m", `${file}: ${text}`);
+    };
+    try {
+      git(root, "init", "--bare", "-b", "develop", "origin.git");
+      git(root, "init", "-b", "main", "repo");
+      git(repoDir, "config", "user.email", "test@example.com");
+      git(repoDir, "config", "user.name", "Test");
+      commit(repoDir, "a.txt", "one");
+      git(repoDir, "remote", "add", "origin", path.join(root, "origin.git"));
+      git(repoDir, "push", "origin", "main:develop");
+      commit(repoDir, "local.txt", "never pushed");
+      expect(mergeTarget(repoDir)).toBeNull();
+      git(repoDir, "config", "nootion.mergeInto", "develop");
+      expect(mergeTarget(repoDir)).toBe("develop");
+      const onDevelop = (file: string) => git(root, "--git-dir=origin.git", "show", `develop:${file}`);
+
+      const one = prepareTaskWorktree({ repoDir, agentName: "a", taskId: "task-1" });
+      const two = prepareTaskWorktree({ repoDir, agentName: "a", taskId: "task-2" });
+      expect(fs.existsSync(path.join(one.worktreePath, "local.txt"))).toBe(false);
+      // Never submitted with the setting on: left alone.
+      expect(mergeSubmitted(repoDir, "task-1", "develop")).toBeNull();
+
+      commit(one.worktreePath, "a.txt", "two");
+      markSubmitted(one.worktreePath, "task-1");
+      commit(one.worktreePath, "a.txt", "after");
+      commit(two.worktreePath, "a.txt", "other");
+      markSubmitted(two.worktreePath, "task-2");
+
+      expect(mergeSubmitted(repoDir, "task-1", "develop")).toBe(git(root, "--git-dir=origin.git", "rev-parse", "develop"));
+      expect(onDevelop("a.txt")).toBe("two");
+      expect(mergeSubmitted(repoDir, "task-1", "develop")).toBeNull();
+
+      expect(() => mergeSubmitted(repoDir, "task-2", "develop")).toThrow();
+      expect(onDevelop("a.txt")).toBe("two");
+      expect(git(repoDir, "worktree", "list").split("\n")).toHaveLength(3);
+      // Settled on the branch and submitted again, it goes in.
+      git(two.worktreePath, "merge", "-X", "ours", "--no-edit", "origin/develop");
+      expect(inspectWorktreeChanges(two.worktreePath, prepareTaskWorktree({ repoDir, agentName: "a", taskId: "task-2" }).baseCommit).changedFiles).toEqual(["a.txt"]);
+      markSubmitted(two.worktreePath, "task-2");
+      expect(mergeSubmitted(repoDir, "task-2", "develop")).not.toBeNull();
+      expect(onDevelop("a.txt")).toBe("other");
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("asks for no folder: the repository chosen, a space's own, else a folder of its own", () => {
-    const home = fs.mkdtempSync(path.join(os.tmpdir(), "nootion-home-"));
+    // On macOS the temporary folder is a link, which git resolves.
+    const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "nootion-home-")));
     try {
       const own = path.join(home, "Nootion");
       expect(chooseProject({ home })("space")).toBe(own);

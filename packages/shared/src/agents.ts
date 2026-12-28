@@ -251,7 +251,7 @@ export interface AgentInfo {
   capabilities: string[];
   memoryScope: string | null;
   status: AgentStatus;
-  /** Waiting for work with agent_wait: it gets what is assigned to it at once. */
+  /** It gets what is given to it: a conversation waits in agent_wait now; a global agent is there and can work (busy, it does it next). */
   listening: boolean;
   paused: boolean;
   pausedReason: AgentPauseReason | null;
@@ -499,6 +499,8 @@ export interface AgentWhoamiResponse {
   };
   /** The space's settings, with the agent's own rules. */
   settings: SpaceAgentSettings;
+  /** The same for all agents, to read only: nobody sets them. */
+  limits: typeof AGENT_LIMITS;
   /** Every space the agent works in, with who it is there. */
   spaces: { spaceId: string; name: string; agent: AgentInfo }[];
 }

@@ -25,7 +25,7 @@ const SERVER = "nootion-agent";
 const commands = (rule: (command: string) => string) => DEFAULT_ALLOWED_COMMANDS.map(rule);
 const each = (flag: string, values: string[]) => values.map((v) => `${flag}=${v}`);
 
-/** Each is allowed to edit its worktree and to run the usual commands of development, as far as it can be told so. */
+/** Each is allowed to edit its worktree, to run the usual commands of development and to use Nootion's tools, as far as it can be told so. */
 const CLIS: Record<AgentCliKind, Cli> = {
   codex: {
     binary: "codex",
@@ -42,7 +42,7 @@ const CLIS: Record<AgentCliKind, Cli> = {
         "--output-format",
         "json",
         "--allowedTools",
-        ["Read", "Edit", "Write", "Glob", "Grep", ...commands((c) => `Bash(${c}:*)`)].join(","),
+        ["Read", "Edit", "Write", "Glob", "Grep", `mcp__${SERVER}`, ...commands((c) => `Bash(${c}:*)`)].join(","),
       ],
     }),
     answer: (prompt) => ({
@@ -51,8 +51,9 @@ const CLIS: Record<AgentCliKind, Cli> = {
   },
   antigravity: {
     binary: "agy",
-    work: (prompt, dir) => ({ args: ["-p", prompt, "--cwd", dir] }),
-    answer: (prompt, dir) => ({ args: ["-p", prompt, "--cwd", dir] }),
+    // Knows no option for the folder: it works in the one it is started in.
+    work: (prompt) => ({ args: ["-p", prompt] }),
+    answer: (prompt) => ({ args: ["-p", prompt] }),
   },
   "gemini-cli": {
     binary: "gemini",
@@ -94,7 +95,7 @@ const CLIS: Record<AgentCliKind, Cli> = {
         prompt,
         "--silent",
         "--no-ask-user",
-        ...each("--allow-tool", ["write", ...commands((c) => `shell(${c}:*)`)]),
+        ...each("--allow-tool", ["write", SERVER, ...commands((c) => `shell(${c}:*)`)]),
         ...each("--deny-tool", ["shell(git push --force)"]),
       ],
     }),

@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 export interface PreparedWorktree {
@@ -28,7 +29,55 @@ function git(cwd: string, args: string[]): string {
     cwd,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
+    // Nobody is there to type a password, nor to wait for a server that doesn't answer.
+    env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+    timeout: 120_000,
   }).trim();
+}
+
+/** The branch of `origin` that accepted work goes into: chosen per repository, on the computer, with `git config nootion.mergeInto <branch>`. */
+export function mergeTarget(repoDir: string): string | null {
+  try {
+    return git(repoDir, ["config", "--get", "nootion.mergeInto"]) || null;
+  } catch {
+    return null;
+  }
+}
+
+/** The latest commit of a branch of `origin`. */
+function fetchBranch(repoDir: string, target: string): string {
+  const ref = `refs/remotes/origin/${target}`;
+  git(repoDir, ["fetch", "--quiet", "origin", `+refs/heads/${target}:${ref}`]);
+  return git(repoDir, ["rev-parse", ref]);
+}
+
+const submittedRef = (taskId: string) => `refs/nootion/submitted/${sanitizeSlug(taskId)}`;
+
+/** Keeps which commit was submitted: once accepted, that one is merged, whatever the branch became since. */
+export function markSubmitted(worktreePath: string, taskId: string): void {
+  git(worktreePath, ["update-ref", submittedRef(taskId), "HEAD"]);
+}
+
+/**
+ * Merges what was submitted for a task into `target` and pushes it, never by force. Null when nothing waits to be merged.
+ * Throws when it can't (a conflict, no access…): it still waits then.
+ */
+export function mergeSubmitted(repoDir: string, taskId: string, target: string): string | null {
+  const ref = submittedRef(taskId);
+  const submitted = git(repoDir, ["for-each-ref", "--format=%(objectname)", ref]);
+  if (!submitted) return null;
+  const base = fetchBranch(repoDir, target);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nootion-merge-"));
+  try {
+    git(repoDir, ["worktree", "add", "--quiet", "--detach", dir, base]);
+    git(dir, ["merge", "--quiet", "--no-edit", submitted]);
+    const merged = git(dir, ["rev-parse", "HEAD"]);
+    if (merged !== base) git(dir, ["push", "--quiet", "origin", `HEAD:refs/heads/${target}`]);
+    git(repoDir, ["update-ref", "-d", ref]);
+    return merged === base ? null : merged;
+  } finally {
+    removeTaskWorktree(repoDir, dir);
+  }
 }
 
 /**
@@ -54,11 +103,14 @@ export function prepareTaskWorktree(opts: {
   }
 
   const worktreePath = path.join(root, `${agentSlug}-${shortTask}`);
-  const baseCommit = git(repoDir, ["rev-parse", "HEAD"]);
+  const target = mergeTarget(repoDir);
+  const start = target ? fetchBranch(repoDir, target) : git(repoDir, ["rev-parse", "HEAD"]);
+  // Others' work merged meanwhile isn't a change of this task.
+  const prepared = (): PreparedWorktree => ({ branch, worktreePath, baseCommit: target ? git(worktreePath, ["merge-base", start, "HEAD"]) : start });
 
   if (fs.existsSync(path.join(worktreePath, ".git"))) {
     // Re-entering existing worktree (e.g. after review request_changes).
-    return { branch, worktreePath, baseCommit };
+    return prepared();
   }
 
   if (fs.existsSync(worktreePath)) {
@@ -82,10 +134,10 @@ export function prepareTaskWorktree(opts: {
   if (branchExists) {
     git(repoDir, ["worktree", "add", worktreePath, branch]);
   } else {
-    git(repoDir, ["worktree", "add", "-b", branch, worktreePath, "HEAD"]);
+    git(repoDir, ["worktree", "add", "-b", branch, worktreePath, start]);
   }
 
-  return { branch, worktreePath, baseCommit };
+  return prepared();
 }
 
 /** Summarizes modified/committed files in a worktree relative to baseCommit without dumping huge raw diffs (§7.8). */

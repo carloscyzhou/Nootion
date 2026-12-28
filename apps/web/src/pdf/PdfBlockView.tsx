@@ -4,7 +4,7 @@ import { ChevronLeft, ChevronRight, Download, EyeOff, Eye, FileText, Highlighter
 import { attachmentIdFromUrl, isPdfFile, isPlayableAudio, t } from "@nootion/shared";
 import { AudioPlayer } from "../editor/AudioBlockView";
 import { useSession } from "../lib/session";
-import { formatSize } from "../editor/nodes";
+import { formatSize } from "../lib/size";
 import { openPdf, type PDFDocumentProxy } from "./pdfjs";
 import { openPdfViewer } from "./open";
 import { PdfPage } from "./PdfPage";

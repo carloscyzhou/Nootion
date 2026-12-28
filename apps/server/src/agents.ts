@@ -567,7 +567,12 @@ export function createAgentCollaboration(app: FastifyInstance) {
       capabilities: row.capabilities,
       memoryScope: row.memoryScope,
       status: row.status,
-      listening: row.status !== "offline" && !!row.waitedAt && now.getTime() - row.waitedAt.getTime() < CONVERSATION_SEC.waiting * 1000,
+      // A runner never calls agent_wait: as long as it is there, it takes what it is given.
+      listening:
+        row.status !== "offline" &&
+        (scopeOf(row.identityId) === "global"
+          ? !row.paused && !quotaOut(identity?.quota) && !quotaLow(identity?.quota, now)
+          : !!row.waitedAt && now.getTime() - row.waitedAt.getTime() < CONVERSATION_SEC.waiting * 1000),
       paused: row.paused,
       pausedReason: row.pausedReason ?? null,
       lastHeartbeatAt: row.lastHeartbeatAt?.toISOString() ?? null,
@@ -2616,6 +2621,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
           canManageAgents: canEdit,
         },
         settings,
+        limits: AGENT_LIMITS,
         spaces: [],
       };
     }
@@ -2637,6 +2643,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         canManageAgents: false,
       },
       settings: own,
+      limits: AGENT_LIMITS,
       spaces: spacesOf(row.identityId, now),
     };
   }
@@ -2662,7 +2669,15 @@ export function createAgentCollaboration(app: FastifyInstance) {
       .from(agents)
       .where(and(eq(agents.id, agentId), eq(agents.spaceId, spaceId), isNull(agents.revokedAt)))
       .get();
-    if (!found) throw new HttpError(400, "unknown_agent", `${label} "${agentId}" does not exist or is revoked in this space.`);
+    if (found) return;
+    // Its identityId, or its id in another space, was given: the one it has here is told.
+    const identityId = agentRow(agentId)?.identityId ?? agentId;
+    const here = db
+      .select({ id: agents.id })
+      .from(agents)
+      .where(and(eq(agents.identityId, identityId), eq(agents.spaceId, spaceId), isNull(agents.revokedAt)))
+      .get();
+    throw new HttpError(400, "unknown_agent", `${label} "${agentId}" does not exist or is revoked in this space.${here ? ` In this space, that agent's id is "${here.id}".` : ""}`);
   }
 
   /** The agents a task is given to, as sent (several, or one), checked; undefined when nothing was sent. */
