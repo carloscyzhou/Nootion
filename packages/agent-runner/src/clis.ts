@@ -39,14 +39,16 @@ const CLIS: Record<AgentCliKind, Cli> = {
       args: [
         "-p",
         prompt,
+        // With all that happened, not the answer only: how much of the plan is used is told on the way.
         "--output-format",
         "json",
+        "--verbose",
         "--allowedTools",
         ["Read", "Edit", "Write", "Glob", "Grep", `mcp__${SERVER}`, ...commands((c) => `Bash(${c}:*)`)].join(","),
       ],
     }),
     answer: (prompt) => ({
-      args: ["-p", prompt, "--output-format", "json", "--allowedTools", ["Read", "Glob", "Grep", ...READING.map((t) => `mcp__${SERVER}__${t}`)].join(",")],
+      args: ["-p", prompt, "--output-format", "json", "--verbose", "--allowedTools", ["Read", "Glob", "Grep", ...READING.map((t) => `mcp__${SERVER}__${t}`)].join(",")],
     }),
   },
   antigravity: {

@@ -11,6 +11,7 @@ import {
   type AgentInfo,
   type AgentKind,
   type AgentMessageInfo,
+  type AgentPlan,
   type AgentQuota,
   type AgentStreamPushEvent,
   type AgentTaskInfo,
@@ -48,6 +49,8 @@ export interface AgentRunnerConfig {
   account?: () => string | null;
   /** What was last written on this computer about the plan of its account, by any conversation. */
   usage?: () => PlanUsage | null;
+  /** How much of each limit of the plan was used when last told, for people to see. */
+  plan?: () => AgentPlan | null;
   /** How often both are looked at (default a minute). */
   lookIntervalMs?: number;
   /** Heartbeat interval in milliseconds (default 30_000 per §4.1). */
@@ -147,6 +150,8 @@ export class AgentRunner {
   private planKnownSince = 0;
   private lowSince = 0;
   private lastSwitch = 0;
+  /** When what Nootion knows of the plan was told; after a switch of accounts, null until it was told that nothing is known. */
+  private planSentAt: string | null = "";
   /** Other failures while looking for the plan, in a row. */
   private oddTries = 0;
   /** Said to be answered later. */
@@ -405,6 +410,7 @@ export class AgentRunner {
       this.signedInAs = account;
       if (!first) {
         this.lastSwitch = this.planKnownSince = now;
+        this.planSentAt = null;
         this.log("info", "Another account is signed in: its plan counts from now on");
         this.tries = 0;
         if (this.usedUp) return this.planProbe(0);
@@ -437,13 +443,19 @@ export class AgentRunner {
 
   async sendHeartbeat(tokensDelta = 0, costCentsDelta = 0): Promise<void> {
     if (!this.running) return;
+    const told = this.config.plan?.() ?? null;
+    // Told before the account was switched, it is the other one's.
+    const plan = told && new Date(told.at).getTime() > this.lastSwitch ? told : null;
+    const news = plan ? plan.at !== this.planSentAt : this.planSentAt === null;
     const res = await this.api<{ agent: AgentInfo }>("POST", "/agents/heartbeat", {
       status: this.currentTaskId ? "busy" : "idle",
       currentTaskId: this.currentTaskId,
       quota: this.quota,
+      ...(news ? { plan } : {}),
       ...(tokensDelta > 0 ? { tokensDelta } : {}),
       ...(costCentsDelta > 0 ? { costCentsDelta } : {}),
     });
+    if (news) this.planSentAt = plan?.at ?? "";
     this.agentInfo = res.agent;
   }
 

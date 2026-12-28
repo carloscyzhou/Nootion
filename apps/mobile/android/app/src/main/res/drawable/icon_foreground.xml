@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The N of apps/web/public/favicon.svg, within the part of an adaptive icon that is never cut off. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <group
+        android:translateX="8"
+        android:translateY="8">
+        <path
+            android:fillColor="#ffffff"
+            android:pathData="M10,23V9h2.2l7.6,10V9H22v14h-2.2l-7.6,-10v10z" />
+    </group>
+</vector>

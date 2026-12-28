@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="server_title">Your Nootion server</string>
+    <string name="open">Open</string>
+    <string name="no_server">No Nootion server answers at this address.</string>
+    <string name="not_encrypted">This address isn’t encrypted (http): others on the network can read what you type, your password included. Go on?</string>
+    <string name="unreachable">The server can’t be reached.</string>
+    <string name="retry">Try again</string>
+    <string name="switch_server">Switch server</string>
+    <string name="channel_messages">Tasks and reminders</string>
+    <string name="channel_connection">Connection to the server</string>
+    <string name="connected">Connected, notifications arrive</string>
+    <string name="connecting">Connecting…</string>
+    <string name="saved">Saved in Downloads</string>
+    <string name="not_saved">The file couldn’t be saved.</string>
+</resources>

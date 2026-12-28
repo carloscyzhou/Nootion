@@ -98,6 +98,24 @@ describe("one agent in several spaces", () => {
     ).toEqual(["", "Tests"]);
   });
 
+  it("tells its owner how much of its plan is used, in every space, until the account changes", async () => {
+    const [codex] = await connect({ spaceIds: [personal, team] });
+    const beat = (payload: object) => app.inject({ method: "POST", url: "/api/agents/heartbeat", headers: { authorization: `Bearer ${codex!.token}` }, payload });
+    const plan = { at: "2026-12-28T10:00:00.000Z", windows: [{ name: "", minutes: 300, usedPercent: 40, resetsAt: "2026-12-28T12:00:00.000Z" }] };
+    expect((await beat({ status: "idle", plan })).statusCode).toBe(200);
+    for (const space of [personal, team]) expect((await roster(space))[0]!.plan).toEqual(plan);
+    // Left out, it is as before.
+    await beat({ status: "idle" });
+    expect((await roster(team))[0]!.plan).toEqual(plan);
+    // It is nobody else's business.
+    const ben = await inviteUser(app, admin, { name: "Ben", email: "ben@example.com", password: "a long password 1" });
+    await admin.put(`/api/workspaces/${team}/members`, { userId: (await ben.get("/api/auth/me")).json().user.id, role: "editor" });
+    const seen = (await ben.get(`/api/spaces/${team}/agents?others=1`)).json().agents as AgentInfo[];
+    expect(seen.map((a) => a.plan)).toEqual([null]);
+    await beat({ status: "idle", plan: null });
+    expect((await roster(team))[0]!.plan).toBeNull();
+  });
+
   it("is listed once over its spaces, with the id to give it work by in each, and whether it takes any", async () => {
     const [codex] = await connect({ spaceIds: [personal, team] });
     const beat = (payload: object) => app.inject({ method: "POST", url: "/api/agents/heartbeat", headers: { authorization: `Bearer ${codex!.token}` }, payload });

@@ -1,5 +1,6 @@
 import type { AgentKind } from "@nootion/shared";
 import { accountOf, planUsage } from "./account.js";
+import { planTold } from "./adapters.js";
 import { detectAvailableClis, findCli } from "./clis.js";
 import { connectFound, savedComputers, savedConnections, type SavedConnection } from "./connect.js";
 import { AgentRunner, type AgentRunnerConfig } from "./runner.js";
@@ -100,6 +101,7 @@ export class Fleet {
           kind: c.kind,
           account: () => accountOf(c.kind, home),
           usage: () => planUsage(c.kind, home),
+          plan: () => planTold(c.kind, home),
           ...this.opts.configOf(c),
         });
         try {

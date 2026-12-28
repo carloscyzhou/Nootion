@@ -1,3 +1,5 @@
+import type { AgentPlan, AgentPlanWindow } from "@nootion/shared";
+
 /** The plan of the command line's account is used up: nothing is wrong with the work, it goes on later. */
 export class QuotaError extends Error {
   constructor(
@@ -112,6 +114,55 @@ export function signedOutIn(output: string): QuotaError | null {
 
 /** What a command line that still worked warned about its plan, if anything. */
 export const nearlyUsedUp = (stderr: string): string | null => NEARLY.exec(stderr.slice(-1500))?.[0] ?? null;
+
+/** What the limits Claude Code tells of last, in minutes. */
+const CLAUDE_WINDOWS: Record<string, number> = { five_hour: 300, seven_day: 10_080 };
+
+interface ClaudeLimit {
+  /** A share of 1, as the descriptions in Claude Code 2.1.358 say; often left out as long as the limit is far. */
+  utilization?: unknown;
+  /** In seconds. */
+  resetsAt?: unknown;
+}
+/** In that version too, though not all of it is in its public documentation: the limit that counts now, and each of them by name. */
+type ClaudeLimits = ClaudeLimit & { rateLimitType?: unknown; unifiedWindows?: unknown };
+
+/** The limits of the plan among all that Claude Code printed while it worked (`rate_limit_event`), each as told last. */
+export function planIn(stdout: string, now = new Date()): AgentPlan | null {
+  if (!stdout.includes('"rate_limit_event"')) return null;
+  let events: unknown;
+  try {
+    events = JSON.parse(stdout);
+  } catch {
+    return null;
+  }
+  const windows = new Map<string, AgentPlanWindow>();
+  const hear = (type: string, limit: ClaudeLimit | null) => {
+    // "seven_day_opus": the week of one model. What is paid beyond the plan ("overage") is no window of it.
+    const length = Object.keys(CLAUDE_WINDOWS).find((k) => type.startsWith(k));
+    if (!limit || typeof limit !== "object" || (type && !length)) return;
+    const { resetsAt, utilization } = limit;
+    // Beyond 2 it would be told in another unit than the one known here: better nothing than a wrong number.
+    const used = typeof utilization === "number" && utilization >= 0 && utilization <= 2 ? Math.round(utilization * 1000) / 10 : null;
+    const until = typeof resetsAt === "number" && resetsAt > 0 ? new Date(resetsAt * 1000).toISOString() : null;
+    if (used === null && until === null) return;
+    const before = windows.get(type);
+    windows.set(type, {
+      name: length ? type.slice(length.length + 1) : "",
+      minutes: length ? CLAUDE_WINDOWS[length]! : null,
+      usedPercent: used ?? (before?.resetsAt === until ? before.usedPercent : null),
+      resetsAt: until,
+    });
+  };
+  for (const event of Array.isArray(events) ? events : []) {
+    const said = event as { type?: string; rate_limit_info?: ClaudeLimits } | null;
+    const info = said?.type === "rate_limit_event" ? said.rate_limit_info : undefined;
+    if (!info || typeof info !== "object") continue;
+    for (const [type, limit] of Object.entries(info.unifiedWindows ?? {})) if (type) hear(type, limit as ClaudeLimit | null);
+    hear(typeof info.rateLimitType === "string" ? info.rateLimitType : "", info);
+  }
+  return windows.size ? { at: now.toISOString(), windows: [...windows.values()].slice(0, 8) } : null;
+}
 
 /** How long to wait before the plan is tried again: until it is said to be there, or longer each time. Never all at once. */
 export function nextTry(tries: number, resetsAt: Date | null, now = new Date(), random = Math.random): number {

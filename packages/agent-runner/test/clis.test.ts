@@ -12,6 +12,8 @@ import {
   invocation,
   ownClis,
   parseCliUsageAndOutput,
+  planIn,
+  planTold,
   planUsage,
   saveOwnCli,
   signedOutIn,
@@ -56,8 +58,9 @@ describe("command lines of several makers", () => {
     for (const kind of AGENT_CLI_KINDS) {
       const work = JSON.stringify(invocation(kind, "work", "Do it", "/wt", home));
       expect(work).toContain("Do it");
-      // Never "approve everything".
-      expect(work).not.toMatch(/yolo|always-approve|allow-all|bypass|"--auto"|dangerously/);
+      // Never "approve everything", but for Antigravity: it can't allow only some tools, and refuses Nootion's without it.
+      if (kind === "antigravity") expect(work).toContain("--dangerously-skip-permissions");
+      else expect(work).not.toMatch(/yolo|always-approve|allow-all|bypass|"--auto"|dangerously/);
       const answer = buildAnswerInvocation(kind, "/wt", "Say");
       expect(answer.args.join(" ")).not.toMatch(/auto.edit|acceptEdits|workspace-write|allow-tool=write|allow-tool=shell/);
     }
@@ -145,6 +148,11 @@ describe("the account of a command line", () => {
     expect(planUsage("codex", home, now)).toMatchObject({ state: "ok" });
     put(file, codex(93.4, at(60)));
     expect(planUsage("codex", home, now)).toMatchObject({ state: "low", reason: "93%" });
+    // Each of its limits, for people to see.
+    expect(planTold("codex", home)?.windows).toMatchObject([
+      { name: "", minutes: 300, usedPercent: 93.4, resetsAt: expect.any(String) },
+      { minutes: null, usedPercent: 20 },
+    ]);
     put(file, codex(100, at(60)));
     const out = planUsage("codex", home, now)!;
     expect(out.state).toBe("exhausted");
@@ -167,5 +175,36 @@ describe("the account of a command line", () => {
     // What someone writes about limits is no limit.
     put(".claude/projects/p/s.jsonl", said("You've hit your session limit · resets 3pm (UTC)", false));
     expect(planUsage("claude-code", home, now)).toMatchObject({ state: "ok" });
+  });
+
+  it("has its plan read from what Claude Code tells as it works", () => {
+    const now = new Date("2026-12-28T10:00:00Z");
+    const event = (info: object) => ({ type: "rate_limit_event", rate_limit_info: { status: "allowed", ...info } });
+    const out = JSON.stringify([
+      { type: "system" },
+      event({ rateLimitType: "five_hour", utilization: 0.2, resetsAt: 1798462800 }),
+      event({ rateLimitType: "five_hour", utilization: 0.255, resetsAt: 1798462800 }),
+      event({ rateLimitType: "five_hour", resetsAt: 1798462800 }),
+      event({ rateLimitType: "seven_day_opus", resetsAt: 1798462800, utilization: 45 }),
+      event({ rateLimitType: "overage", utilization: 0.5 }),
+      { type: "result", result: "Done" },
+    ]);
+    expect(planIn(out, now)).toEqual({
+      at: now.toISOString(),
+      windows: [
+        { name: "", minutes: 300, usedPercent: 25.5, resetsAt: new Date(1798462800_000).toISOString() },
+        { name: "opus", minutes: 10_080, usedPercent: null, resetsAt: new Date(1798462800_000).toISOString() },
+      ],
+    });
+    // All of them at once, and one that isn't named.
+    const all = JSON.stringify([event({ unifiedWindows: { five_hour: { utilization: 0.1 }, seven_day: { utilization: 1.02 } }, utilization: 0.3 })]);
+    expect(planIn(all, now)?.windows).toMatchObject([
+      { minutes: 300, usedPercent: 10 },
+      { minutes: 10_080, usedPercent: 102 },
+      { name: "", minutes: null, usedPercent: 30 },
+    ]);
+    expect(planIn('{"type":"result","result":"Done"}', now)).toBeNull();
+    expect(planIn('about "rate_limit_event"', now)).toBeNull();
+    expect(planTold("antigravity", home)).toBeNull();
   });
 });

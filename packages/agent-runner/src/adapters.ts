@@ -1,8 +1,9 @@
 import { spawn } from "node:child_process";
-import { AGENT_SECURITY_BOUNDARY, type AgentContextPack, type AgentKind } from "@nootion/shared";
+import { AGENT_SECURITY_BOUNDARY, type AgentContextPack, type AgentKind, type AgentPlan } from "@nootion/shared";
+import { planUsage } from "./account.js";
 import { findCli, invocation, type CliInvocationSpec } from "./clis.js";
 import { listed, type LocalFile } from "./files.js";
-import { nearlyUsedUp, quotaIn, signedOutIn } from "./quota.js";
+import { nearlyUsedUp, planIn, quotaIn, signedOutIn } from "./quota.js";
 
 export interface CliExecutionInput {
   kind: AgentKind;
@@ -271,6 +272,15 @@ export const defaultCliExecutor: AgentExecutor = async (input) => {
   };
 };
 
+/** What each command line said of its plan, the last time it was run. */
+const plansSaid = new Map<AgentKind, AgentPlan>();
+
+/** How much of its plan was used when that was last told: written down by Codex, said by Claude Code as it works. */
+export function planTold(kind: AgentKind, home: string): AgentPlan | null {
+  const written = kind === "codex" ? planUsage(kind, home) : null;
+  return written?.windows?.length ? { at: written.at.toISOString(), windows: written.windows } : (plansSaid.get(kind) ?? null);
+}
+
 /** Runs a command line to its end, and gives what it printed. */
 async function runCli(kind: AgentKind, spec: CliInvocationSpec, cwd: string, timeout?: number): Promise<{ stdout: string; stderr: string }> {
   const stdoutChunks: Buffer[] = [];
@@ -291,6 +301,8 @@ async function runCli(kind: AgentKind, spec: CliInvocationSpec, cwd: string, tim
 
   const stdout = Buffer.concat(stdoutChunks).toString("utf8");
   const stderr = Buffer.concat(stderrChunks).toString("utf8");
+  const plan = planIn(stdout);
+  if (plan) plansSaid.set(kind, plan);
   // Some say with exit code 0 that they couldn't.
   const failed = exitCode === 0 ? errorIn(stdout) : null;
   if (exitCode !== 0 || failed) {
@@ -309,7 +321,8 @@ async function runCli(kind: AgentKind, spec: CliInvocationSpec, cwd: string, tim
 function errorIn(stdout: string): string | null {
   try {
     const whole = JSON.parse(stdout) as unknown;
-    const parsed = (Array.isArray(whole) ? whole.at(-1) : whole) as { is_error?: boolean; result?: unknown; error?: { message?: unknown } };
+    // Of all that happened, the answer: something may be told after it.
+    const parsed = (Array.isArray(whole) ? ((whole as { type?: string }[]).filter((e) => e?.type === "result").at(-1) ?? whole.at(-1)) : whole) as { is_error?: boolean; result?: unknown; error?: { message?: unknown } };
     if (!parsed.is_error && !parsed.error) return null;
     return typeof parsed.result === "string" ? parsed.result : typeof parsed.error?.message === "string" ? parsed.error.message : JSON.stringify(parsed.error ?? parsed);
   } catch {

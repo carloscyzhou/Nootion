@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="server_title">你的 Nootion 服务器</string>
+    <string name="open">打开</string>
+    <string name="no_server">该地址没有 Nootion 服务器响应。</string>
+    <string name="not_encrypted">该地址未加密（http）：同一网络中的其他人可以看到你输入的内容，包括密码。继续吗？</string>
+    <string name="unreachable">无法连接服务器。</string>
+    <string name="retry">重试</string>
+    <string name="switch_server">切换服务器</string>
+    <string name="channel_messages">任务与提醒</string>
+    <string name="channel_connection">服务器连接</string>
+    <string name="connected">已连接，可接收通知</string>
+    <string name="connecting">正在连接…</string>
+    <string name="saved">已保存到“下载”</string>
+    <string name="not_saved">文件无法保存。</string>
+</resources>

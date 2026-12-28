@@ -3,10 +3,36 @@ import { setLocaleResolver, type AgentInfo, type AgentQuota, type AgentTaskInfo 
 import { agentsOf, blockedText, common, criteriaOf, groupTasks, mayChange, stageOf, stepStates, type AgentSpace } from "../src/agents/data";
 import { agentState, clock, kindName, quotaText } from "../src/agents/parts";
 import { matching } from "../src/agents/PageTree";
+import { leftOf, whyNoPlan, windowName } from "../src/agents/PlanUsage";
 import { mentionedAgents } from "../src/agents/Timeline";
 
 const task = (id: string, status: AgentTaskInfo["status"], extra: Partial<AgentTaskInfo> = {}) =>
   ({ id, status, priority: "medium", updatedAt: "2026-01-01T00:00:00Z", claimedAt: null, resultSummary: null, ...extra }) as AgentTaskInfo;
+
+describe("the plans of the agents", () => {
+  const now = new Date("2026-12-28T10:00:00Z");
+  const limit = { name: "", minutes: 300, usedPercent: 40.4, resetsAt: "2026-12-28T12:00:00Z" };
+
+  it("show what is left, and nothing that is no longer true", () => {
+    expect(leftOf(limit, now)).toEqual({ percent: 60, begun: false });
+    expect(leftOf({ ...limit, usedPercent: 130 }, now).percent).toBe(0);
+    expect(leftOf({ ...limit, usedPercent: null }, now)).toEqual({ percent: null, begun: false });
+    expect(leftOf({ ...limit, resetsAt: "2026-12-28T09:00:00Z" }, now)).toEqual({ percent: null, begun: true });
+  });
+
+  it("are named by their length", () => {
+    expect(windowName(limit)).toBe("5 hours");
+    expect(windowName({ name: "opus", minutes: 10_080 })).toBe("7 days · opus");
+    expect(windowName({ name: "", minutes: null })).toBe("Limit");
+  });
+
+  it("say why there is nothing to show", () => {
+    expect(whyNoPlan({ kind: "codex", plan: { at: now.toISOString(), windows: [limit] } })).toBe("");
+    expect(whyNoPlan({ kind: "codex", plan: null })).toContain("Nothing told yet");
+    expect(whyNoPlan({ kind: "antigravity", plan: null })).toContain("/usage");
+    expect(whyNoPlan({ kind: "opencode", plan: null })).toContain("Not available");
+  });
+});
 
 describe("the agents' tasks", () => {
   afterEach(() => setLocaleResolver(() => "en"));

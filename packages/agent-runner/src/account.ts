@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import type { AgentKind } from "@nootion/shared";
+import type { AgentKind, AgentPlanWindow } from "@nootion/shared";
 import { nearlyUsedUp, quotaIn } from "./quota.js";
 
 // What the command lines keep on this computer about their account and its plan. It is read here and stays here: only
@@ -80,6 +80,8 @@ export interface PlanUsage {
   state: "ok" | "low" | "exhausted";
   reason: string;
   resetsAt: Date | null;
+  /** How much of each of its limits is used, when that is written down. */
+  windows?: AgentPlanWindow[];
 }
 
 /** The files under a folder that changed since, the latest first. */
@@ -148,16 +150,18 @@ function codexUsage(home: string, now: Date): PlanUsage | null {
         const until = Number(within(w, "resets_at"));
         const inSeconds = Number(within(w, "resets_in_seconds"));
         const resetsAt = until > 0 ? new Date(until * 1000) : inSeconds > 0 ? new Date(at.getTime() + inSeconds * 1000) : null;
+        const minutes = Math.round(Number(within(w, "window_minutes")));
         // A window that began anew since is no longer what was written.
-        return resetsAt && resetsAt <= now ? [] : [{ used, resetsAt }];
+        return resetsAt && resetsAt <= now ? [] : [{ used, resetsAt, minutes: minutes > 0 ? minutes : null }];
       });
       // Of several that are used up, the one that is there again last.
-      const worst = windows.sort((a, b) => Math.min(b.used, 100) - Math.min(a.used, 100) || (b.resetsAt?.getTime() ?? 0) - (a.resetsAt?.getTime() ?? 0))[0];
+      const worst = [...windows].sort((a, b) => Math.min(b.used, 100) - Math.min(a.used, 100) || (b.resetsAt?.getTime() ?? 0) - (a.resetsAt?.getTime() ?? 0))[0];
       latest = {
         at,
         state: !worst || worst.used < 90 ? "ok" : worst.used >= 100 ? "exhausted" : "low",
         reason: worst ? `${Math.round(worst.used)}%` : "",
         resetsAt: worst?.resetsAt ?? null,
+        windows: windows.map((w) => ({ name: "", minutes: w.minutes, usedPercent: Math.max(0, w.used), resetsAt: w.resetsAt?.toISOString() ?? null })),
       };
       break;
     }

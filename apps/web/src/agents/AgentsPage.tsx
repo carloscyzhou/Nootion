@@ -38,6 +38,7 @@ import {
 } from "./data";
 import { NewTaskDialog } from "./NewTask";
 import { AgentMark, agentDoing, Ago, clock, holdsBack, Picker, PriorityMark, quotaText, Segments } from "./parts";
+import { PlanUsage } from "./PlanUsage";
 import { ProjectDialog } from "./ProjectDialog";
 import { TaskView } from "./TaskView";
 import { Timeline } from "./Timeline";
@@ -45,6 +46,7 @@ import { Timeline } from "./Timeline";
 /** The address of what happens in the space outside of a task. */
 const ACTIVITY = "activity";
 const CLOSED = "closed";
+const PLAN = "plan";
 
 /** The work of the agents, in all spaces or one: projects and agents on the left, the board of tasks, or one of them, on the right. */
 export function AgentsPage() {
@@ -146,7 +148,7 @@ export function AgentsPage() {
   const canEdit = spaces.some((s) => s.canEdit);
   const task = every.find((x) => x.id === selected);
   const taskSpace = spaces.find((s) => s.spaceId === task?.spaceId);
-  const view = selected === ACTIVITY || selected === CLOSED ? selected : "board";
+  const view = selected === ACTIVITY || selected === CLOSED || selected === PLAN ? selected : "board";
   const closed = all.filter((x) => stageOf(x) === "closed");
   const projectList = spaces.flatMap((s) => s.projects.map((p) => ({ project: p, tasks: s.tasks.filter((x) => x.project?.id === p.id) })));
   const place = project?.name ?? t("agents.back");
@@ -309,6 +311,8 @@ export function AgentsPage() {
                     { value: "board", label: t("agents.board"), data: "board" },
                     { value: CLOSED, label: closed.length ? `${t("agents.group.closed")} ${closed.length}` : t("agents.group.closed"), data: CLOSED },
                     { value: ACTIVITY, label: t("agents.activity"), data: ACTIVITY },
+                    // Plans are of the computers' agents, whatever the project.
+                    ...(project ? [] : [{ value: PLAN, label: t("agents.plan"), data: PLAN }]),
                   ]}
                   value={view}
                   onChange={(v) => select(v === "board" ? null : v)}
@@ -333,6 +337,8 @@ export function AgentsPage() {
               </AgentSpaceProvider>
             ) : view === ACTIVITY ? (
               <ActivityView spaces={spaces} project={project} />
+            ) : view === PLAN ? (
+              <PlanUsage agents={global} />
             ) : view === CLOSED ? (
               <div className="grid grid-cols-[repeat(auto-fill,minmax(min(17rem,100%),1fr))] items-start gap-3 p-3 md:p-4">
                 {closed.map((x) => (

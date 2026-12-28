@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="server_title">Il tuo server Nootion</string>
+    <string name="open">Apri</string>
+    <string name="no_server">Nessun server Nootion risponde a questo indirizzo.</string>
+    <string name="not_encrypted">Questo indirizzo non è cifrato (http): altri nella rete possono leggere ciò che scrivi, password compresa. Continuare?</string>
+    <string name="unreachable">Il server non è raggiungibile.</string>
+    <string name="retry">Riprova</string>
+    <string name="switch_server">Cambia server</string>
+    <string name="channel_messages">Attività e promemoria</string>
+    <string name="channel_connection">Connessione al server</string>
+    <string name="connected">Connesso, le notifiche arrivano</string>
+    <string name="connecting">Connessione…</string>
+    <string name="saved">Salvato in Download</string>
+    <string name="not_saved">Impossibile salvare il file.</string>
+</resources>
