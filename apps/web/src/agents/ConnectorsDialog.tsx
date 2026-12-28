@@ -491,6 +491,11 @@ function Connector({
         >
           <Trash2 size={16} /> {t("connectors.remove")}
         </Button>
+        {c.state === "ok" && (
+          <Button variant="plain" onClick={() => check.mutate()} disabled={busy} data-connector-refresh>
+            <RotateCw size={15} className={check.isPending ? "animate-spin" : ""} /> {t("connectors.refresh")}
+          </Button>
+        )}
         <span className="flex-1" />
         <span className="shrink-0" data-connector-enabled>
           <Switch label={t("connectors.enabled")} checked={c.enabled} disabled={busy} onChange={(enabled) => update.mutate({ enabled })} />

@@ -3305,6 +3305,7 @@ export const zh: Catalogue = {
   "connectors.useLoopback": "回调域名被拒绝？改用本地 Loopback 回调",
   "connectors.useStandardCallback": "改回默认回调",
   "connectors.retry": "重试",
+  "connectors.refresh": "刷新工具",
   "connectors.tools": "{count} 个工具",
   "connectors.toolsTitle": "Agent 可以使用的工具",
   "connectors.enabled": "启用",

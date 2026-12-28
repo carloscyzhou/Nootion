@@ -3397,6 +3397,7 @@ export const de: Catalogue = {
   "connectors.useLoopback": "Redirect-URI abgelehnt? Lokalen Callback nutzen",
   "connectors.useStandardCallback": "Standard-Callback nutzen",
   "connectors.retry": "Erneut versuchen",
+  "connectors.refresh": "Werkzeuge aktualisieren",
   "connectors.tools": "{count} Werkzeuge",
   "connectors.toolsTitle": "Werkzeuge für Agenten",
   "connectors.enabled": "Aktiv",

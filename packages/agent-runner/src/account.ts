@@ -135,7 +135,7 @@ const parsed = (line: string): Record<string, unknown> | null => {
 /** Codex writes with each answer how much of its windows is used: also the one of the desktop app, on the same account. */
 function codexUsage(home: string, now: Date): PlanUsage | null {
   let latest: PlanUsage | null = null;
-  for (const file of recentFiles(path.join(codexFolder(home), "sessions"), 3, now.getTime() - 24 * HOUR)) {
+  for (const file of recentFiles(path.join(codexFolder(home), "sessions"), 3, now.getTime() - 7 * 24 * HOUR)) {
     for (const line of lastLines(file)) {
       if (!line.includes('"rate_limits"')) continue;
       const entry = parsed(line);
@@ -173,7 +173,7 @@ function codexUsage(home: string, now: Date): PlanUsage | null {
 function claudeUsage(home: string, now: Date): PlanUsage | null {
   let latest: PlanUsage | null = null;
   let latestWindows: { at: Date; windows: AgentPlanWindow[] } | null = null;
-  for (const file of recentFiles(path.join(claudeFolder(home), "projects"), 2, now.getTime() - 24 * HOUR)) {
+  for (const file of recentFiles(path.join(claudeFolder(home), "projects"), 2, now.getTime() - 7 * 24 * HOUR)) {
     const lines = lastLines(file);
     const rateEvents: unknown[] = [];
     let rateAt: Date | null = null;

@@ -45,12 +45,12 @@ export function PlanUsage({ agents }: { agents: AgentInSpaces[] }) {
   return (
     <div data-plan-usage>
       <p className="mb-4 text-dim">{agents.length ? t("agents.plan.hint") : t("agents.plan.none")}</p>
-      <div className="grid items-start gap-4 @2xl:grid-cols-2 @5xl:grid-cols-3">
+      <div className="grid gap-4 @2xl:grid-cols-2 @5xl:grid-cols-3">
         {agents.map(({ id, agent }) => {
           const why = whyNoPlan(agent);
           const quota = quotaText(agent.quota);
           return (
-            <section key={id} className={`${cardClass} p-4`} data-plan-of={agent.name}>
+            <section key={id} className={`${cardClass} flex h-full flex-col p-4`} data-plan-of={agent.name}>
               <div className="flex items-center gap-2.5">
                 <AgentMark kind={agent.kind} />
                 <div className="min-w-0 flex-1">
@@ -59,17 +59,17 @@ export function PlanUsage({ agents }: { agents: AgentInSpaces[] }) {
                 </div>
               </div>
               {why ? (
-                <p className="mt-3 text-dim" data-no-plan>
+                <p className="mt-3 text-[13.5px] leading-relaxed text-dim" data-no-plan>
                   {why}
                 </p>
               ) : (
                 <>
-                  <ul className="mt-4 space-y-4">
+                  <ul className="mt-4 flex-1 space-y-4">
                     {agent.plan!.windows.map((w, i) => (
                       <Limit key={i} window={w} />
                     ))}
                   </ul>
-                  <p className="mt-4 text-[13px] text-dim">
+                  <p className="mt-4 pt-1 text-[12.5px] text-dim">
                     {t("agents.plan.told")} <Ago at={agent.plan!.at} />
                   </p>
                 </>

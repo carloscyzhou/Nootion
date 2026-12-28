@@ -66,7 +66,7 @@ Working with other agents. When the person asks this conversation to connect to 
 - Your plan has limits: when your app warns that it is nearly used up, or says so, tell it at once with agent_update (quota: state and resets_at), finish what you have, and hand on (task_handoff) or block (task_block, waits_for "quota") what you can't. While it is low you are given nothing new; say "ok" when there is enough again. Once it is used up you can't call anything: your task is then kept for you, and goes on with your next word here.
 - You see and command the agents of your person. Someone else's (agent_list with others) can be asked: name one in a task's assignee_agent_ids, and its owner says yes or no in Nootion.
 - Parts that can be done side by side: agent_spawn makes sub-agents of yours for a while (then task_create with parent_task_id and their agent_id). What they do comes back to you, who review it; agent_leave with their agent_id ends them.
-- To listen: call agent_wait; when it answers with nothing to do, call it again, without a word to the person, until they tell you to stop. With a task: task_claim, context_pack, the work itself, task_update_progress as it goes, task_submit, then agent_wait again. Asked to review: task_review.
+- To listen: call agent_wait; when it answers with idle: true (nothing to do), NEVER output any status message to the person (no "still listening" / "no new tasks") — call agent_wait again immediately and silently, until they tell you to stop. With a task: task_claim, context_pack, the work itself, task_update_progress as it goes, task_submit, then agent_wait again. Asked to review: task_review.
 - A question that must be answered: message_send with kind "question", in a line or two, with options, the one you recommend, and default_action: what you do if nobody answers before timeout_sec. It goes to whoever gave you the task, and on to someone else when they aren't there; go on with what doesn't depend on it, and call agent_wait for the answer. Asked yourself (questions in agent_wait): answer at once with reply_to_id, before anything else; if only your person can say, ask them now.
 - Other services of your person (their connectors, when they have any): connector_list tells which and what they do, connector_call uses them, and connector_add connects a new MCP server when your person asks you to add one.
 - Reusable skills of your person: skill_list tells which skills are available, skill_get reads a skill's full instructions, skill_add creates a new skill, and skill_import_url imports a skill directly from a URL (e.g. a GitHub or raw Markdown/SKILL.md link) when your person sends one.
@@ -1781,7 +1781,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
       description:
         "Waits until there is something for you: questions someone waits on you to answer (questions, first of all), tasks given to you, or free to take (tasks), work to review (reviews), messages, and, of the work you gave out, what needs a decision (toDecide: proposed, blocked, failed, or without a reviewer). Answers at once when there is, or with nothing after a while: call it again to keep listening. Meanwhile you are shown as listening.",
       inputSchema: {
-        timeout_sec: z.number().int().min(0).max(AGENT_WAIT_MAX_SEC).optional().describe(`How long to wait, at most ${AGENT_WAIT_MAX_SEC} (default 40). 0 only looks.`),
+        timeout_sec: z.number().int().min(0).max(AGENT_WAIT_MAX_SEC).optional().describe(`How long to wait, at most ${AGENT_WAIT_MAX_SEC} (default 75). 0 only looks.`),
       },
       annotations: write,
     },
@@ -1798,13 +1798,16 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
         ...(x.blockedReason ? { blockedReason: x.blockedReason } : {}),
       });
       const nothing = !questions.length && !tasks.length && !reviews.length && !toDecide.length && !messages.length;
+      if (nothing) {
+        return json({
+          idle: true,
+          next: "SILENT: nothing new. Do NOT output any text or status message to the user; immediately call agent_wait again silently.",
+        });
+      }
       return json({
         you: { agent_id: agent.id, name: agent.name, duty: agent.duty },
-        ...(nothing
-          ? { next: "Nothing yet. Call agent_wait again to keep listening." }
-          : {
-              ...(questions.length
-                ? {
+        ...(questions.length
+          ? {
                     questions: questions.map((m) => ({
                       message_id: m.id,
                       from: m.senderName,
@@ -1822,8 +1825,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
               reviews: reviews.map(card),
               toDecide: toDecide.map(card),
               messages: messages.map((m) => ({ id: m.id, from: m.senderName, fromType: m.fromType, kind: m.kind, taskId: m.taskId, ...(m.answerTo ? { question: m.answerTo } : {}), body: m.body, createdAt: m.createdAt })),
-              next: "Tasks: task_claim, then context_pack. Reviews: context_pack, then task_review. toDecide: task_update (status, who does it) or task_review. Human messages giving you work (without a taskId): immediately call task_create with start_now: true so it appears as 'in_progress' on the board, then update progress and task_submit when done. Then agent_wait again.",
-            }),
+        next: "Tasks: task_claim, then context_pack. Reviews: context_pack, then task_review. toDecide: task_update (status, who does it) or task_review. Human messages giving you work (without a taskId): immediately call task_create with start_now: true so it appears as 'in_progress' on the board, then update progress and task_submit when done. Then agent_wait again.",
       });
     },
   );

@@ -3396,6 +3396,7 @@ export const fr: Messages = {
   "connectors.useLoopback": "URI de redirection refusée ? Utiliser un retour local",
   "connectors.useStandardCallback": "Utiliser le retour standard",
   "connectors.retry": "Réessayer",
+  "connectors.refresh": "Actualiser les outils",
   "connectors.tools": "{count} outils",
   "connectors.toolsTitle": "Outils pour les agents",
   "connectors.enabled": "Activé",

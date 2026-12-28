@@ -305,7 +305,7 @@ function eventDotColor(e: AgentEventInfo): string {
 }
 
 function EventItem({ event, earlier, showTask, sameActor }: { event: AgentEventInfo; earlier: AgentEventInfo[]; showTask: boolean; sameActor?: boolean }) {
-  const { openTask, tasks } = useAgentSpace();
+  const { allAgents, openTask, tasks } = useAgentSpace();
   const [open, setOpen] = useState(false);
   // Among all that happens, the agent's own line says that its plan is used up.
   const twice = showTask && event.eventType === "task_blocked" && /^(Quota exhausted|Signed out): /.test(text(event.payload.reason));
@@ -314,9 +314,54 @@ function EventItem({ event, earlier, showTask, sameActor }: { event: AgentEventI
   const files = Array.isArray(event.payload.files) ? (event.payload.files as AgentFile[]) : [];
   // Those of the last submission are shown with its result, above.
   const above = !showTask && event.eventType === "task_submitted" && tasks.some((x) => x.resultFiles.some((f) => f.id === files[0]?.id));
+  const visibleFiles = above ? [] : files;
   const shortMore = s.more && !s.more.includes("\n") && s.more.length <= 48;
+  const hasRichCard = (!!s.more && !shortMore) || visibleFiles.length > 0;
+  const actorAgent = event.agentId ? allAgents.find((a) => a.id === event.agentId) : undefined;
+  const taskLink =
+    showTask && event.taskId && event.taskTitle && tasks.some((task) => task.id === event.taskId) ? (
+      <button type="button" onClick={() => openTask(event.taskId)} className="truncate font-medium text-link hover:underline">
+        {event.taskTitle}
+      </button>
+    ) : null;
+
+  if (hasRichCard) {
+    return (
+      <li className="py-0.5" data-agent-event={event.eventType}>
+        <div className="rounded-xl border border-line bg-card p-3.5 shadow-[0_1px_2px_rgb(15_23_42/0.04)]">
+          <div className="flex items-center gap-2">
+            {actorAgent ? (
+              <AgentMark kind={actorAgent.kind} size={20} />
+            ) : (
+              <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-fill">
+                <span className={`size-2 rounded-full ${eventDotColor(event)}`} />
+              </span>
+            )}
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[13px]">
+              {s.who && <span className="truncate font-semibold text-ink">{s.who}</span>}
+              <span className="inline-flex items-center gap-1 rounded-md bg-fill px-1.5 py-0.5 text-[11.5px] font-medium text-dim">
+                <span className={`size-1.5 rounded-full ${eventDotColor(event)}`} />
+                {s.what}
+              </span>
+              {taskLink}
+            </div>
+            <Ago at={event.createdAt} className="shrink-0 text-[11.5px] text-dim/70" />
+          </div>
+          {s.more && !shortMore && (
+            <div className="mt-2 text-[13.5px] leading-[1.6] text-ink/90">
+              <Clamp max={110}>
+                <RichText text={s.more} />
+              </Clamp>
+            </div>
+          )}
+          <FileList files={visibleFiles} className="mt-2" />
+        </div>
+      </li>
+    );
+  }
+
   return (
-    <li className="flex items-start gap-2.5 px-1 py-0.5 text-[13px] leading-relaxed" data-agent-event={event.eventType}>
+    <li className="flex items-start gap-2.5 px-2.5 py-0.5 text-[12.5px] leading-relaxed" data-agent-event={event.eventType}>
       <span className="flex w-3.5 shrink-0 justify-center pt-[7px]" aria-hidden>
         <span className={`size-1.5 rounded-full ${eventDotColor(event)}`} />
       </span>
@@ -325,25 +370,11 @@ function EventItem({ event, earlier, showTask, sameActor }: { event: AgentEventI
           {s.who && !sameActor && <span className="font-medium text-ink">{s.who} </span>}
           <span>{s.what}</span>
           {shortMore && <span className="text-ink/80"> · {s.more}</span>}
-          {showTask && event.taskId && event.taskTitle && tasks.some((task) => task.id === event.taskId) && (
-            <>
-              {" "}
-              <button type="button" onClick={() => openTask(event.taskId)} className="font-medium text-link hover:underline">
-                {event.taskTitle}
-              </button>
-            </>
-          )}
+          {taskLink && <> {taskLink}</>}
           <span className="ml-1.5 inline-block text-[11.5px] text-dim/70">
             <Ago at={event.createdAt} />
           </span>
         </p>
-        {s.more && !shortMore && (
-          <div className="mt-1.5 rounded-xl border border-line bg-card px-3 py-2 text-[13px] leading-relaxed text-ink/90">
-            <Clamp max={110}>
-              <RichText text={s.more} />
-            </Clamp>
-          </div>
-        )}
         {earlier.length > 0 && (
           <button
             type="button"
@@ -364,7 +395,6 @@ function EventItem({ event, earlier, showTask, sameActor }: { event: AgentEventI
             ))}
           </ul>
         )}
-        {!above && <FileList files={files} className="mt-1.5" />}
       </div>
     </li>
   );

@@ -779,8 +779,8 @@ export const agentProfileInput = z.object({
 export type AgentProfileInput = z.infer<typeof agentProfileInput>;
 
 /** The longest agent_wait stays open: apps and proxies give up on an answer after a minute. */
-export const AGENT_WAIT_MAX_SEC = 50;
-export const agentWaitInput = z.object({ timeoutSec: z.number().int().min(0).max(AGENT_WAIT_MAX_SEC).default(40) });
+export const AGENT_WAIT_MAX_SEC = 90;
+export const agentWaitInput = z.object({ timeoutSec: z.number().int().min(0).max(AGENT_WAIT_MAX_SEC).default(75) });
 
 /** What there is to do for an agent that waits. */
 export interface AgentWork {

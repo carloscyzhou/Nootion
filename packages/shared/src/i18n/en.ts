@@ -3368,6 +3368,7 @@ export const en = {
   "connectors.useLoopback": "Redirect URI rejected? Use local callback",
   "connectors.useStandardCallback": "Use standard callback",
   "connectors.retry": "Try again",
+  "connectors.refresh": "Refresh tools",
   "connectors.tools": "{count} tools",
   "connectors.toolsTitle": "Tools agents may use",
   "connectors.enabled": "On",

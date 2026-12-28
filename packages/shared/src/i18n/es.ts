@@ -3393,6 +3393,7 @@ export const es: Catalogue = {
   "connectors.useLoopback": "¿URI de redirección rechazada? Usar retorno local",
   "connectors.useStandardCallback": "Usar retorno estándar",
   "connectors.retry": "Reintentar",
+  "connectors.refresh": "Actualizar herramientas",
   "connectors.tools": "{count} herramientas",
   "connectors.toolsTitle": "Herramientas para los agentes",
   "connectors.enabled": "Activo",
