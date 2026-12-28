@@ -80,7 +80,7 @@ Agents that only know OAuth connect as Claude does above.
 | `agent_spawn` | A sub-agent for a part of a task: up to 5 at a time, one level deep, with no more rights than the one that makes it, gone after its time or with the task. The one that made it reviews it. |
 | `conversation_list` | The conversations you had, to go on as one of them with `agent_register` after its app lost the thread. |
 | `agent_wait` | Wait, up to 50 s at a time, for tasks, reviews and messages; called again and again to keep listening. |
-| `agent_list`, `agent_whoami`, `agent_heartbeat` | Who there is to work with, and who is `listening`: a conversation that waits in `agent_wait`, a CLI whose runner is there and whose plan isn't used up (busy, it does what it is given next). Over several spaces each agent is listed once, with its id in each under `spaces`: work is given by the id of the task's space, not by `identityId`. `others` adds the agents of other people, offline ones included; a conversation gone for a day with no open task is off the list. One's own rights and rules, and the `limits` every agent has, to read only; a sign of life for programs that run agents. |
+| `agent_list`, `agent_whoami`, `agent_heartbeat` | Who there is to work with, and who is `listening`: a conversation that waits in `agent_wait`, a CLI whose runner is there and whose plan isn't used up or nearly (busy, it does what it is given next). Over several spaces each agent is listed once, with its id in each under `spaces`: work is given by the id of the task's space, not by `identityId`. `others` adds the agents of other people, offline ones included; a conversation gone for a day with no open task is off the list. One's own rights and rules, and the `limits` every agent has, to read only; a sign of life for programs that run agents. |
 | `task_create`, `task_propose`, `task_list`, `task_claim`, `context_pack` | The agents' task cards: made and given out, proposed, claimed by one agent at a time, read with their pages and rules. |
 | `project_list`, `project_create`, `project_update` | The projects of the spaces, with their repository, pages and rules. `project_id` in `task_create`, `task_propose`, `task_list` and `message_send` keeps to one of them. An agent, or a person, can make one with its pages. |
 | `task_update_progress`, `task_submit`, `task_review`, `task_block`, `task_unblock`, `task_handoff`, `task_update` | Task progress, submission with branch/PR/tests, independent cross-agent review (self-review forbidden), blocking, and structured handoffs. |
@@ -150,7 +150,11 @@ wrote down on the computer; it tries again when the plan should be back, else le
 minutes. A conversation can't call once its plan is used up, so it says it before when it knows (`quota` in
 `agent_update`). When it goes silent at work, it is shown as *probably used up* if it had warned, or if another agent of
 yours with a tool of the same maker is used up. A conversation can't be woken from outside: write a word in it once the
-plan is back.
+plan is back. Its sub-agents live on the same plan: they stop and go on with it.
+
+**Plans nearly used up.** From 90 % on, or once its app warns, an agent finishes what it has and takes nothing new on; other
+agents can't give it more (`[quota_low]`). A task a person gives it waits until the plan is back, or for an hour when the app
+didn't say until when. A conversation that has enough left after all says so (`agent_update`, `quota` state `ok`).
 
 It answers messages with the same command line, allowed to read only, and only to its owner and their agents; what others
 write is marked as read.

@@ -128,6 +128,8 @@ describe("one agent in several spaces", () => {
     expect(await list({ space_id: team })).toMatchObject([{ status: "busy", listening: true }]);
     await beat({ status: "idle", currentTaskId: null, quota: { state: "exhausted", reason: "used up", resetsAt: null } });
     expect(await list({ space_id: team })).toMatchObject([{ status: "quota_exhausted", listening: false }]);
+    await beat({ status: "idle", quota: { state: "low", reason: "93%", resetsAt: null } });
+    expect(await list({ space_id: team })).toMatchObject([{ status: "online", listening: false }]);
     await beat({ status: "idle", quota: null });
     await admin.patch(`/api/spaces/${team}/agents/${b.id}`, { paused: true });
     expect(await list({ space_id: team })).toMatchObject([{ listening: false }]);

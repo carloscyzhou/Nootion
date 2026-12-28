@@ -72,6 +72,11 @@ export interface AgentQuota {
 }
 /** Whether an agent takes nothing on for now: it is there, but its model answers no more. */
 export const quotaOut = (quota: Pick<AgentQuota, "state"> | null | undefined) => !!quota && quota.state !== "low";
+/** How long a plan nearly used up is taken for so when its app didn't say until when, in ms. */
+export const QUOTA_LOW_MS = 60 * 60_000;
+/** Whether an agent only finishes what it has: the little that is left of its plan is kept for that. */
+export const quotaLow = (quota: Pick<AgentQuota, "state" | "since" | "resetsAt"> | null | undefined, now = new Date()) =>
+  quota?.state === "low" && now.getTime() < (quota.resetsAt ? new Date(quota.resetsAt).getTime() : new Date(quota.since).getTime() + QUOTA_LOW_MS);
 
 export const AGENT_TASK_STATUSES = [
   "proposed",
@@ -180,8 +185,6 @@ export const AGENT_LIMITS = {
   /** How long one is kept, in minutes, unless told otherwise, and at most. */
   subAgentMin: 120,
   subAgentMaxMin: 24 * 60,
-  /** Projects the agents of a person may start in a day. */
-  projectsPerDay: 10,
 } as const;
 
 /** What an agent used today. */

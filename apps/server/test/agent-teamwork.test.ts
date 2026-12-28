@@ -481,6 +481,145 @@ describe("a conversation whose plan is used up", () => {
   });
 });
 
+describe("a plan nearly used up", () => {
+  const beat = (token: string, quota: object | null) =>
+    app.inject({ method: "POST", url: "/api/agents/heartbeat", headers: { authorization: `Bearer ${token}` }, payload: { quota } });
+  const inAnHour = () => new Date(Date.now() + 3600_000).toISOString();
+
+  it("is kept for what the agent has: nothing new is taken, or given to it", async () => {
+    const g = await globalAgent(admin, "codex-a");
+    const { call, join } = await talks(admin);
+    const lead = await join("Lead");
+    const [has, next] = [await newTask(admin, { assigneeAgentIds: [g.id] }), await newTask(admin, { assigneeAgentIds: [g.id] })];
+    await g.call("task_claim", { task_id: has.id });
+    await beat(g.token, { state: "low", reason: "92%", resetsAt: inAnHour() });
+    // Other agents give it nothing more; a person may, and it waits.
+    const give = () => call("task_create", { as_agent: lead, title: "More", acceptance_criteria: "- ok", assignee_agent_ids: [g.id] });
+    expect((await give()).text).toContain("[quota_low]");
+    const leads = await newTask(admin, { assigneeAgentIds: [lead] });
+    await call("task_claim", { as_agent: lead, task_id: leads.id });
+    expect((await call("task_handoff", { as_agent: lead, task_id: leads.id, to_agent_id: g.id, handoff_note: "x" })).text).toContain("[quota_low]");
+    // What it has goes on, and can be cut into parts.
+    const part = (await g.call("task_create", { title: "Part", acceptance_criteria: "- ok", parent_task_id: has.id, assignee_agent_ids: [g.id] })).json().task;
+    expect(part).toMatchObject({ assigneeAgentIds: [g.id] });
+    expect((await g.call("task_submit", { task_id: has.id, result_summary: "done" })).error).toBe(false);
+    expect((await g.call("task_claim", { task_id: next.id })).text).toContain("[quota_low]");
+    expect((await taskOf(next.id)).status).toBe("todo");
+    await beat(g.token, null);
+    expect((await g.call("task_claim", { task_id: next.id })).error).toBe(false);
+  });
+
+  it("holds a conversation back until the plan is there again, or it says so", async () => {
+    const { call, join } = await talks(admin);
+    const as_agent = await join("Page");
+    const task = await newTask(admin, { assigneeAgentIds: [as_agent] });
+    const low = (resets_at?: string) => call("agent_update", { as_agent, quota: { state: "low", ...(resets_at ? { resets_at } : {}) } });
+    const told = async () => ((await wait(call, as_agent)).tasks ?? []).length;
+    await low(inAnHour());
+    expect(await told()).toBe(0);
+    expect((await call("task_claim", { as_agent, task_id: task.id })).text).toContain("[quota_low]");
+    await low(new Date(Date.now() - 1000).toISOString());
+    expect(await told()).toBe(1);
+    await low();
+    expect(await told()).toBe(0);
+    await call("agent_update", { as_agent, quota: { state: "ok" } });
+    expect(await told()).toBe(1);
+    expect((await call("task_claim", { as_agent, task_id: task.id })).error).toBe(false);
+  });
+
+  it("lets a runner finish its task, and start the next one once the time is over", async () => {
+    const { token, id } = await globalAgent(admin, "codex-a");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nootion-low-"));
+    const done: string[] = [];
+    let usage: { at: Date; state: "ok" | "low"; reason: string; resetsAt: Date | null } | null = null;
+    const runner = new AgentRunner({
+      baseUrl: base,
+      agentToken: token,
+      kind: "codex",
+      repoDir: dir,
+      heartbeatIntervalMs: 200,
+      fallbackPollIntervalMs: 200,
+      lookIntervalMs: 100,
+      log: () => {},
+      usage: () => usage,
+      // Written down by the first run itself, as the command lines do.
+      executor: async ({ contextPack }) => {
+        done.push(contextPack.task.title);
+        if (done.length === 1) usage = { at: new Date(), state: "low", reason: "93%", resetsAt: new Date(Date.now() + 2500) };
+        return { summary: "ok", testResult: "ok", tokensUsed: 1, costCentsUsed: 0 };
+      },
+    });
+    const first = await newTask(admin, { title: "First", assigneeAgentIds: [id] });
+    const second = await newTask(admin, { title: "Second", assigneeAgentIds: [id] });
+    await runner.start();
+    await expect.poll(async () => (await roster()).agents.find((a) => a.id === id)!.quota, { timeout: 5000 }).toMatchObject({ state: "low", reason: "93%" });
+    await new Promise((r) => setTimeout(r, 700));
+    expect((await taskOf(first.id)).status).toBe("in_review");
+    expect(done).toEqual(["First"]);
+    await expect.poll(async () => (await taskOf(second.id)).status, { timeout: 8000 }).toBe("in_review");
+    await runner.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }, 20_000);
+});
+
+describe("the plan of an agent with sub-agents", () => {
+  const family = async () => {
+    const { call, join } = await talks(admin);
+    const parent = await join("Parent");
+    const task = await newTask(admin, { title: "Big", assigneeAgentIds: [parent] });
+    await call("task_claim", { as_agent: parent, task_id: task.id });
+    const spawn = async (as_agent: string, name: string) => (await call("agent_spawn", { as_agent, name, duty: "A part" })).json().agent_id as string;
+    const kid = await spawn(parent, "Kid");
+    const deep = await spawn(kid, "Deep");
+    const give = async (as_agent: string, to: string, parent_task_id: string) => {
+      const part = (await call("task_create", { as_agent, title: `For ${to}`, acceptance_criteria: "- ok", parent_task_id, assignee_agent_ids: [to] })).json()
+        .task as AgentTaskInfo;
+      await call("task_claim", { as_agent: to, task_id: part.id });
+      return part.id;
+    };
+    const forKid = await give(parent, kid, task.id);
+    const forDeep = await give(kid, deep, forKid);
+    const block = () =>
+      call("task_block", {
+        as_agent: parent,
+        task_id: task.id,
+        reason: "Plan used up",
+        waits_for: "quota",
+        resumes_at: new Date(Date.now() + 3 * 3600_000).toISOString(),
+      });
+    const speak = (id: string, sec: number) =>
+      app.agentCollab.spokeAgain(
+        app.db.$client.prepare("SELECT identity_id AS i FROM agents WHERE id = ?").pluck().get(id) as string,
+        new Date(Date.now() + sec * 1000),
+      );
+    return { call, parent, kid, deep, all: [task.id, forKid, forDeep], block, speak };
+  };
+
+  it("used up, stops them all; once one of them speaks again, all go on", async () => {
+    const { call, kid, deep, all, block, speak } = await family();
+    await block();
+    for (const id of all) expect(await taskOf(id)).toMatchObject({ status: "blocked", waitsFor: "quota", resumesAt: expect.any(String) });
+    expect((await call("task_claim", { as_agent: deep, task_id: all[2] })).text).toContain("[quota_exhausted]");
+    expect(await events("quota_exhausted")).toHaveLength(1);
+    speak(kid, 120);
+    for (const id of all) expect(await taskOf(id)).toMatchObject({ status: "in_progress", waitsFor: null });
+    expect((await roster()).agents.filter((a) => a.quota)).toEqual([]);
+  });
+
+  it("keeps their work while it is used up, and gives it back when they are gone by then", async () => {
+    const { parent, all, block, speak } = await family();
+    await block();
+    // Longer than they are kept otherwise, and than any of them is waited for.
+    later(2.5 * 3600);
+    expect((await roster()).agents).toHaveLength(3);
+    for (const id of all) expect(await taskOf(id)).toMatchObject({ status: "blocked", waitsFor: "quota" });
+    speak(parent, 3 * 3600);
+    expect((await roster()).agents.map((a) => a.name)).toEqual(["Parent"]);
+    expect((await taskOf(all[0]!)).status).toBe("in_progress");
+    expect(await taskOf(all[1]!)).toMatchObject({ status: "todo", assigneeAgentIds: [parent] });
+  });
+});
+
 describe("conversations and command lines", () => {
   it("a conversation works in the one project it joined, a command line in any", async () => {
     const { call, join } = await talks(admin);
@@ -619,7 +758,7 @@ describe("conversations", () => {
     expect((await other.call("project_update", { as_agent: await other.join("Lea's"), project_id: project.id, rules: "x" })).text).toContain("[not_yours]");
     const g = await globalAgent(admin, "codex-a");
     expect((await g.call("project_update", { project_id: project.id, rules: "x" })).error).toBe(true);
-    for (let n = 1; n < AGENT_LIMITS.projectsPerDay; n++) expect((await call("project_create", { as_agent, name: `P${n}` })).error).toBe(false);
-    expect((await call("project_create", { as_agent, name: "Another" })).text).toContain("[project_limit_reached]");
+    // As many as the work takes: nobody is stopped at a number.
+    for (let n = 1; n <= 12; n++) expect((await call("project_create", { as_agent, name: `P${n}` })).error).toBe(false);
   });
 });

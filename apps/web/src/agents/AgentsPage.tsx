@@ -37,7 +37,7 @@ import {
   type Stage,
 } from "./data";
 import { NewTaskDialog } from "./NewTask";
-import { AgentMark, agentDoing, Ago, clock, Picker, PriorityMark, Segments } from "./parts";
+import { AgentMark, agentDoing, Ago, clock, holdsBack, Picker, PriorityMark, quotaText, Segments } from "./parts";
 import { ProjectDialog } from "./ProjectDialog";
 import { TaskView } from "./TaskView";
 import { Timeline } from "./Timeline";
@@ -536,7 +536,7 @@ function Board({ tasks, spaces, inProject }: { tasks: AgentTaskInfo[]; spaces: A
 }
 
 /** What a task waits for, whoever it is; empty while it goes its way. */
-function whyWaiting(task: AgentTaskInfo, userId: string): string {
+function whyWaiting(task: AgentTaskInfo, userId: string, on: AgentInfo[]): string {
   const mine = task.invited.find((i) => i.ownerUserId === userId);
   if (mine) return t("agents.invite.yours", { owner: task.ownerName ?? task.createdByName ?? "", agent: mine.name });
   const { openQuestion: asked } = task;
@@ -550,7 +550,10 @@ function whyWaiting(task: AgentTaskInfo, userId: string): string {
     return [blockedText(task.blockedReason), back].filter(Boolean).join(" · ");
   }
   const other = !task.assigneeAgentIds.length && task.invited[0];
-  return other ? t("agents.invite.waiting", { owner: other.ownerName, agent: other.name }) : "";
+  if (other) return t("agents.invite.waiting", { owner: other.ownerName, agent: other.name });
+  // Given to those who take nothing new on for now.
+  const held = task.status === "todo" && on.length && on.every(holdsBack) ? on[0]! : null;
+  return held ? `${held.name} · ${quotaText(held.quota, held.scope === "conversation")}` : "";
 }
 
 function TaskCard({ task, space, place }: { task: AgentTaskInfo; space: AgentSpace; place: boolean }) {
@@ -562,7 +565,7 @@ function TaskCard({ task, space, place }: { task: AgentTaskInfo; space: AgentSpa
   // Given to several, taken by none yet.
   const on = reviewer ? [reviewer] : assignee ? [assignee] : allAgents.filter((a) => task.assigneeAgentIds.includes(a.id));
   const waits = stage === "attention";
-  const reason = whyWaiting(task, userId);
+  const reason = whyWaiting(task, userId, on);
   const color =
     stage === "todo" || task.status === "cancelled"
       ? "text-neutral-500"
