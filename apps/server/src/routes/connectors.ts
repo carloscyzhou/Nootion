@@ -5,6 +5,7 @@ import {
   connectorCallbackSchema,
   connectorCallSchema,
   createConnectorSchema,
+  parseConnectorCallbackUrl,
   updateConnectorSchema,
   type ConnectorCallResponse,
   type ConnectorResponse,
@@ -32,9 +33,20 @@ export const connectorRoutes: FastifyPluginAsync = async (app) => {
 
   app.post("/connectors/callback", async (req): Promise<ConnectorResponse> => {
     const user = app.config.desktop ? req.user : requireUser(req);
-    const { state, code, error } = parseBody(connectorCallbackSchema, req.body);
+    const body = parseBody(connectorCallbackSchema, req.body);
+    let { state, code, error } = body;
+    if (body.callbackUrl) {
+      const parsed = parseConnectorCallbackUrl(body.callbackUrl);
+      if (!parsed?.state || (!parsed.code && !parsed.error)) {
+        throw new HttpError(400, "invalid_callback_url", t("connectors.error.invalidCallbackUrl"));
+      }
+      state = parsed.state;
+      code = parsed.code;
+      error = parsed.error;
+    }
+    if (!state) throw new HttpError(400, "invalid_callback_url", t("connectors.error.invalidCallbackUrl"));
     if (!code) throw new HttpError(400, "login_failed", error || t("connectors.state.failed"));
-    return app.connectors.signedIn(user?.id ?? null, state, code);
+    return app.connectors.signedIn(user?.id ?? null, state, code, body.connectorId);
   });
 
   app.patch<Id>("/connectors/:id", async (req): Promise<ConnectorResponse> =>

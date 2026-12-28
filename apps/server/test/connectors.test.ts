@@ -12,8 +12,11 @@ import { connectors } from "../src/db/schema.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 
 /** Another service's MCP server: open, with a key, or where one signs in. */
-async function service(kind: "open" | "key" | "login") {
-  const state = { valid: "key-1", refresh: "refresh-1", refreshes: 0, calls: [] as string[], challenge: "", registered: 0 };
+async function service(kind: "open" | "key" | "login" | "login-loopback-authorize" | "login-loopback-register") {
+  const isLogin = kind.startsWith("login");
+  const isLoopback = (uri: string) => /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\//.test(uri);
+  const clients = new Map<string, string[]>();
+  const state = { valid: "key-1", refresh: "refresh-1", refreshes: 0, calls: [] as string[], challenge: "", registered: 0, tokenRedirectUri: "" };
   const server = http.createServer((req, res) => {
     const chunks: Buffer[] = [];
     req.on("data", (c: Buffer) => chunks.push(c));
@@ -24,8 +27,9 @@ async function service(kind: "open" | "key" | "login") {
   const say = (res: http.ServerResponse, status: number, body: unknown, headers = {}) =>
     res.writeHead(status, { "content-type": "application/json", ...headers }).end(JSON.stringify(body));
   async function answer(req: http.IncomingMessage, res: http.ServerResponse, body: string) {
-    const path = req.url!.split("?")[0]!;
-    if (kind === "login") {
+    const parsedUrl = new URL(req.url!, base);
+    const path = parsedUrl.pathname;
+    if (isLogin) {
       if (path.startsWith("/.well-known/oauth-protected-resource")) return say(res, 200, { resource: `${base}/mcp`, authorization_servers: [base] });
       if (path.startsWith("/.well-known/"))
         return say(res, 200, {
@@ -38,16 +42,35 @@ async function service(kind: "open" | "key" | "login") {
           token_endpoint_auth_methods_supported: ["none"],
         });
       if (path === "/register") {
+        const meta = JSON.parse(body) as { redirect_uris?: string[] };
+        if (kind === "login-loopback-register" && !(meta.redirect_uris ?? []).every(isLoopback)) {
+          return say(res, 400, { error: "invalid_redirect_uri", error_description: "Only loopback redirect_uris are allowed" });
+        }
         state.registered++;
-        return say(res, 201, { ...(JSON.parse(body) as object), client_id: "nootion-1" });
+        const clientId = `nootion-${state.registered}`;
+        clients.set(clientId, meta.redirect_uris ?? []);
+        return say(res, 201, { ...meta, client_id: clientId });
+      }
+      if (path === "/authorize") {
+        const clientId = parsedUrl.searchParams.get("client_id") ?? "";
+        const redirectUri = parsedUrl.searchParams.get("redirect_uri") ?? "";
+        const allowed = clients.get(clientId) ?? [];
+        if (!allowed.includes(redirectUri) || (kind === "login-loopback-authorize" && !isLoopback(redirectUri))) {
+          return res.writeHead(400, { "content-type": "text/plain" }).end("Invalid redirect URI.");
+        }
+        return res.writeHead(302, { location: `${base}/login` }).end();
       }
       if (path === "/token") {
         const given = new URLSearchParams(body);
+        const clientId = given.get("client_id") ?? "";
+        const redirectUri = given.get("redirect_uri") ?? "";
+        const allowed = clients.get(clientId) ?? [];
         const good =
           given.get("grant_type") === "refresh_token"
-            ? given.get("refresh_token") === state.refresh
-            : given.get("code") === "code-1" && !!given.get("code_verifier");
+            ? given.get("refresh_token") === state.refresh && clients.has(clientId)
+            : given.get("code") === "code-1" && !!given.get("code_verifier") && allowed.includes(redirectUri);
         if (!good) return say(res, 400, { error: "invalid_grant" });
+        if (given.get("grant_type") === "authorization_code") state.tokenRedirectUri = redirectUri;
         if (given.get("grant_type") === "refresh_token") state.refresh = `refresh-${++state.refreshes + 1}`;
         return say(res, 200, { access_token: state.valid, token_type: "Bearer", expires_in: 3600, refresh_token: state.refresh });
       }
@@ -55,7 +78,7 @@ async function service(kind: "open" | "key" | "login") {
     if (path !== "/mcp") return say(res, 404, {});
     const key = kind === "key" ? req.headers["x-key"] : req.headers.authorization?.replace("Bearer ", "");
     if (kind !== "open" && key !== state.valid)
-      return say(res, 401, {}, kind === "login" ? { "www-authenticate": `Bearer resource_metadata="${base}/.well-known/oauth-protected-resource/mcp"` } : {});
+      return say(res, 401, {}, isLogin ? { "www-authenticate": `Bearer resource_metadata="${base}/.well-known/oauth-protected-resource/mcp"` } : {});
     if (req.method !== "POST") return say(res, 405, {});
     const mcp = new McpServer({ name: "board", version: "1" });
     mcp.registerTool(
@@ -231,5 +254,88 @@ describe("connectors", () => {
     await board.close();
     services.length = 0;
     expect((await add(admin, { name: "Gone", url: board.url })).connector).toMatchObject({ state: "unreachable" });
+  });
+
+  it("falls back to loopback OAuth callback when a public redirect URI is rejected, accepts pasted callback URLs, and refreshes tokens", async () => {
+    const publicApp = await makeApp(undefined, { APP_URL: "https://notes.example.com" });
+    try {
+      const owner = await setupAdmin(publicApp);
+      await owner.put("/api/admin/settings", { webhookPrivateNetworks: true });
+
+      // Canva-style: accepts public redirect_uri at /register, then returns 400 "Invalid redirect URI." at /authorize.
+      const canvaLike = await start("login-loopback-authorize");
+      const made = await add(owner, { name: "Canva", url: canvaLike.url });
+      expect(made.connector).toMatchObject({ state: "signin", loopback: true });
+      const at = new URL(made.authorizeUrl!);
+      expect(at.searchParams.get("redirect_uri")).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/connectors\/callback$/);
+      expect(canvaLike.state.registered).toBe(2); // First public, then re-registered for loopback.
+
+      const state = at.searchParams.get("state")!;
+      const redirectUri = at.searchParams.get("redirect_uri")!;
+
+      // Invalid callback URL, mismatched connector id, and OAuth error callbacks are cleanly rejected.
+      expect((await owner.post("/api/connectors/callback", { callbackUrl: "https://example.com/nope", connectorId: made.connector.id })).json().error).toBe(
+        "invalid_callback_url",
+      );
+      expect(
+        (await owner.post("/api/connectors/callback", { callbackUrl: `${redirectUri}?code=code-1&state=${state}`, connectorId: "other-id" })).json().error,
+      ).toBe("login_mismatch");
+      expect(
+        (
+          await owner.post("/api/connectors/callback", {
+            callbackUrl: `${redirectUri}?error=access_denied&error_description=User+cancelled&state=${state}`,
+            connectorId: made.connector.id,
+          })
+        ).json(),
+      ).toMatchObject({ error: "login_failed", message: "User cancelled" });
+
+      // Pasting the full 127.0.0.1 callback URL completes OAuth with the matching loopback redirect_uri.
+      const done = (
+        await owner.post("/api/connectors/callback", {
+          callbackUrl: `  ${redirectUri}?code=code-1&state=${encodeURIComponent(state)}  `,
+          connectorId: made.connector.id,
+        })
+      ).json() as ConnectorResponse;
+      expect(done.connector).toMatchObject({ state: "ok", loopback: true });
+      expect(canvaLike.state.tokenRedirectUri).toBe(redirectUri);
+
+      // Tool calls work, and expired tokens auto-refresh without needing re-login.
+      expect((await owner.post(`/api/connectors/${made.connector.id}/call`, { tool: "find_card", arguments: { q: "design" } })).json()).toEqual({
+        isError: false,
+        content: [{ type: "text", text: "Card: design" }],
+      });
+      canvaLike.state.valid = "key-2";
+      expect((await owner.post(`/api/connectors/${made.connector.id}/call`, { tool: "find_card", arguments: { q: "poster" } })).json()).toEqual({
+        isError: false,
+        content: [{ type: "text", text: "Card: poster" }],
+      });
+      expect(canvaLike.state.refreshes).toBe(1);
+
+      // DCR-strict server: rejects non-loopback redirect_uri right at /register.
+      const dcrStrict = await start("login-loopback-register");
+      const strictMade = await add(owner, { name: "Strict", url: dcrStrict.url });
+      expect(strictMade.connector).toMatchObject({ state: "signin", loopback: true });
+      const strictAt = new URL(strictMade.authorizeUrl!);
+      expect(strictAt.searchParams.get("redirect_uri")).toBe(redirectUri);
+      const strictState = strictAt.searchParams.get("state")!;
+      const strictDone = (
+        await owner.post("/api/connectors/callback", { callbackUrl: `${redirectUri}?code=code-1&state=${strictState}` })
+      ).json() as ConnectorResponse;
+      expect(strictDone.connector.state).toBe("ok");
+
+      // Manual loopback toggle via PATCH re-registers with loopback (and can be switched back).
+      const normal = await start("login");
+      const normalMade = await add(owner, { name: "Normal", url: normal.url });
+      expect(normalMade.connector).toMatchObject({ state: "signin", loopback: false });
+      expect(new URL(normalMade.authorizeUrl!).searchParams.get("redirect_uri")).toBe("https://notes.example.com/connectors/callback");
+      const switched = (await owner.patch(`/api/connectors/${normalMade.connector.id}`, { loopback: true })).json() as ConnectorResponse;
+      expect(switched.connector).toMatchObject({ state: "signin", loopback: true });
+      expect(new URL(switched.authorizeUrl!).searchParams.get("redirect_uri")).toBe(redirectUri);
+      const switchedBack = (await owner.patch(`/api/connectors/${normalMade.connector.id}`, { loopback: false })).json() as ConnectorResponse;
+      expect(switchedBack.connector).toMatchObject({ state: "signin", loopback: false });
+      expect(new URL(switchedBack.authorizeUrl!).searchParams.get("redirect_uri")).toBe("https://notes.example.com/connectors/callback");
+    } finally {
+      await publicApp.close();
+    }
   });
 });

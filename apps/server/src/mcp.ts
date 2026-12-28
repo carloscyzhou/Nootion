@@ -933,20 +933,22 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
       {
         title: "Add an MCP connector for all agents",
         description:
-          "Connects a new MCP server URL to your person's Nootion account so all of their agents can use it. Only call when your person asks to add an MCP server. If the service needs OAuth sign-in, share the returned authorizeUrl or tell them to click Sign in under Connectors.",
+          "Connects a new MCP server URL to your person's Nootion account so all of their agents can use it. Only call when your person asks to add an MCP server. If the service needs OAuth sign-in, share the returned authorizeUrl or tell them to click Sign in under Connectors (when loopback is true, they paste the 127.0.0.1 callback URL back under Connectors).",
         inputSchema: {
           name: z.string().trim().min(1).max(60).describe("Display name for this MCP server."),
           url: z.string().trim().min(1).max(2000).describe("The http(s):// MCP server endpoint URL."),
           token: z.string().trim().max(8000).optional().describe("Optional access token / API key if the server requires one."),
           header: z.string().trim().max(80).optional().describe("Optional HTTP header name for the token (defaults to Authorization)."),
+          loopback: z.boolean().optional().describe("Optional: force a loopback (127.0.0.1) OAuth redirect URI with manual callback URL paste."),
         },
         annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
       },
-      async ({ name, url, token, header }) => {
+      async ({ name, url, token, header, loopback }) => {
         const res = await call<ConnectorResponse>("POST", "/connectors", {
           name,
           url,
           ...(token ? { token, ...(header ? { header } : {}) } : {}),
+          ...(loopback !== undefined ? { loopback } : {}),
         });
         return json({
           id: res.connector.id,
@@ -954,6 +956,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
           state: res.connector.state,
           error: res.connector.error,
           toolsCount: res.connector.tools.length,
+          ...(res.connector.loopback ? { loopback: true } : {}),
           ...(res.authorizeUrl ? { authorizeUrl: res.authorizeUrl } : {}),
         });
       },
