@@ -147,7 +147,8 @@ function startOf(pid: number): string {
             encoding: "utf8",
             stdio: ["ignore", "pipe", "ignore"],
           })
-        : execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] })
+        : // Written the same whatever the language of the terminal: it is compared later, maybe from another one.
+          execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", env: { ...process.env, LC_ALL: "C" }, stdio: ["ignore", "pipe", "ignore"] })
     ).trim();
   } catch {
     return "";
