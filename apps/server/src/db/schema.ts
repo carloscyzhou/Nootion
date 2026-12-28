@@ -1370,6 +1370,7 @@ export const agentProjects = sqliteTable(
     repository: text("repository").notNull().default(""),
     assigneeAgentIds: text("assignee_agent_ids", { mode: "json" }).$type<string[]>().notNull().default([]),
     reviewerAgentId: text("reviewer_agent_id").references(() => agents.id, { onDelete: "set null" }),
+    archivedAt: integer("archived_at", { mode: "timestamp_ms" }),
     createdAt: createdAt(),
     updatedAt: integer("updated_at", { mode: "timestamp_ms" })
       .notNull()

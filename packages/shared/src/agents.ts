@@ -340,6 +340,7 @@ export interface AgentProject {
   /** The agents its new tasks are given to, unless others are named. */
   assigneeAgentIds: string[];
   reviewerAgentId: string | null;
+  archivedAt: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -844,7 +845,7 @@ const projectFields = {
 };
 export const agentProjectInput = z.object({ ...projectFields }).partial().required({ name: true });
 export type AgentProjectInput = z.infer<typeof agentProjectInput>;
-export const agentProjectUpdate = z.object(projectFields).partial();
+export const agentProjectUpdate = z.object({ ...projectFields, archived: z.boolean() }).partial();
 export type AgentProjectUpdate = z.infer<typeof agentProjectUpdate>;
 
 const projectIdSchema = z.string().trim().min(1).max(64).nullable().optional();

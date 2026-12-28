@@ -1,16 +1,17 @@
 import { useState, type ReactNode } from "react";
-import { Check, ChevronRight, Inbox, Layers, Maximize2, Pause, Play, Unplug } from "lucide-react";
-import { AGENT_MAX_BODY_CHARS, CLAUDE_CODE_MODELS, effortsOf, t, type AgentAccepts, type AgentInfo, type AgentTaskInfo, type WorkspaceSummary } from "@nootion/shared";
+import { Check, ChevronRight, Folder, Layers, Maximize2, Pause, Play, Unplug } from "lucide-react";
+import { AGENT_MAX_BODY_CHARS, CLAUDE_CODE_MODELS, effortsOf, t, type AgentAccepts, type AgentInfo, type AgentProject, type AgentTaskInfo, type WorkspaceSummary } from "@nootion/shared";
 import { ErrorText, Modal } from "../components/ui";
 import { ask } from "../lib/confirm";
 import { workspaceName } from "../lib/labels";
 import { useWorkspaces } from "../lib/queries";
-import { Progress, standing } from "./Board";
-import { common, holdersOf, progressText, useAgentBoard, useAgentChanges, workloadOf, type AgentInSpaces } from "./data";
+import { Progress, projectColor, standing } from "./Board";
+import { AgentSpaceProvider, common, holdersOf, progressText, useAgentBoard, useAgentChanges, workloadOf, type AgentInSpaces } from "./data";
 import { AgentMark, agentDoing, agentState, Ago, areaClass, Button, cardClass, clock, headingClass, inputClass, kindName, Picker, Segments, Switch } from "./parts";
 import { useDraft } from "./RulesDialog";
 import { Pane, PaneFoot } from "./Split";
 import { usageText } from "./TaskView";
+import { Timeline } from "./Timeline";
 
 /** Paused somewhere is worth telling before anything else, then working. */
 export const mostTelling = ({ agent, members }: AgentInSpaces) => members.find((m) => m.paused) ?? members.find((m) => m.status === "busy") ?? agent;
@@ -22,8 +23,11 @@ export function AgentView({ id, agent, members, onLeave, onConnect }: AgentInSpa
   const board = useAgentBoard();
   const act = useAgentChanges();
   const [all, setAll] = useState(false);
-  const [mobileTab, setMobileTab] = useState<"tasks" | "settings">("tasks");
+  const [leftTab, setLeftTab] = useState<"tasks" | "activity">("tasks");
+  const [mobileTab, setMobileTab] = useState<"tasks" | "activity" | "settings">("tasks");
   const spaceOf = (m: AgentInfo) => board.find((s) => s.spaceId === m.spaceId);
+  const primarySpace = spaceOf(agent) ?? board[0];
+  const memberIds = members.map((m) => m.id);
   const own = members.some((m) => spaceOf(m)?.userId === m.ownerUserId);
   // An owner of the space may stop someone else's agent there, and nothing more.
   const editable = members.filter((m) => (own ? spaceOf(m)?.canEdit : spaceOf(m)?.isOwner));
@@ -49,6 +53,14 @@ export function AgentView({ id, agent, members, onLeave, onConnect }: AgentInSpa
     work.finished.length > 0 ||
     subs.length > 0;
 
+  const activityPane = primarySpace ? (
+    <AgentSpaceProvider value={primarySpace}>
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        <Timeline key={agent.id} taskId={null} projectId={agent.projectId} agentIds={memberIds} />
+      </div>
+    </AgentSpaceProvider>
+  ) : null;
+
   const tasksPane = (
     <div className="space-y-6">
       <dl className={`${cardClass} grid grid-cols-3 divide-x divide-line py-4`} data-agent-counts>
@@ -65,11 +77,13 @@ export function AgentView({ id, agent, members, onLeave, onConnect }: AgentInSpa
           </div>
         ))}
       </dl>
-      {!hasAnyWork && (
-        <div className="flex flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-line bg-card/40 px-6 py-12 text-center text-[14px] text-dim">
-          <Inbox size={22} strokeWidth={1.6} className="opacity-60" />
-          <span>{t("agents.work.empty")}</span>
-        </div>
+      {!hasAnyWork && primarySpace && (
+        <section>
+          <h2 className={`mb-2.5 ${headingClass}`}>{t("agents.activity")}</h2>
+          <div className={`${cardClass} flex max-h-[34rem] flex-col overflow-hidden pt-3`}>
+            {activityPane}
+          </div>
+        </section>
       )}
       {work.running.length > 0 && (
         <Work title={t("agents.work.running")} data="running">
@@ -142,6 +156,17 @@ export function AgentView({ id, agent, members, onLeave, onConnect }: AgentInSpa
             </p>
             {doing !== agentState(shown) && doing !== work.running[0]?.title && <p className="mt-0.5 text-[13px] text-dim [overflow-wrap:anywhere]">{doing}</p>}
           </div>
+          <div className="hidden @4xl:block">
+            <Segments
+              label={agent.name}
+              options={[
+                { value: "tasks", label: t("agents.view.tasks") },
+                { value: "activity", label: t("agents.activity") },
+              ]}
+              value={leftTab}
+              onChange={setLeftTab}
+            />
+          </div>
           {editable.length > 0 && (
             <div className="flex shrink-0 gap-2">
               <Button small variant="plain" onClick={() => update({ paused: !shown.paused })} data-agent-pause>
@@ -177,6 +202,7 @@ export function AgentView({ id, agent, members, onLeave, onConnect }: AgentInSpa
             label={agent.name}
             options={[
               { value: "tasks", label: t("agents.view.tasks") },
+              { value: "activity", label: t("agents.activity") },
               { value: "settings", label: t("agents.view.settings") },
             ]}
             value={mobileTab}
@@ -187,12 +213,22 @@ export function AgentView({ id, agent, members, onLeave, onConnect }: AgentInSpa
 
       {/* Desktop two-column bounded panes (@4xl+) */}
       <div className="hidden min-h-0 flex-1 overflow-hidden @4xl:grid @4xl:grid-cols-[minmax(0,1fr)_24rem] @6xl:grid-cols-[minmax(0,1fr)_27rem]">
-        <div className="ag-scroll min-h-0 overflow-y-auto overscroll-contain p-5 @6xl:p-6">{tasksPane}</div>
+        {leftTab === "tasks" ? (
+          <div className="ag-scroll min-h-0 overflow-y-auto overscroll-contain p-5 @6xl:p-6">{tasksPane}</div>
+        ) : (
+          <div className="flex min-h-0 flex-col overflow-hidden pt-3">{activityPane}</div>
+        )}
         <div className="ag-scroll min-h-0 overflow-y-auto overscroll-contain border-l border-line bg-card/35 p-4 @6xl:p-5">{settingsPane}</div>
       </div>
 
       {/* Mobile single active pane (< @4xl) */}
-      <div className="ag-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain p-3.5 @4xl:hidden">{mobileTab === "tasks" ? tasksPane : settingsPane}</div>
+      {mobileTab === "activity" ? (
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden pt-2 @4xl:hidden">{activityPane}</div>
+      ) : (
+        <div className="ag-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain p-3.5 @4xl:hidden">
+          {mobileTab === "tasks" ? tasksPane : settingsPane}
+        </div>
+      )}
     </div>
   );
 }
@@ -398,20 +434,15 @@ function Settings({
           data-agent-duty=""
         />
       )}
-      {conversation && !parent && projects.length > 0 && (
-        <Group>
-          <Line label={t("agents.project")}>
-            <Picker
-              bare
-              arrow
-              className="mx-0"
-              disabled={!canEdit}
-              label={t("agents.project")}
-              options={[{ value: "", label: t("agents.project.any") }, ...projects.map((p) => ({ value: p.id, label: p.name }))]}
-              value={agent.projectId ?? ""}
-              onChange={([projectId]) => update({ projectId: projectId || null })}
+      {conversation && !parent && projects.filter((p) => !p.archivedAt || p.id === agent.projectId).length > 0 && (
+        <Group title={t("agents.project")}>
+          <div className="p-2" data-agent-project>
+            <ProjectChoices
+              projects={projects.filter((p) => !p.archivedAt || p.id === agent.projectId)}
+              value={agent.projectId}
+              onChange={canEdit ? (projectId) => update({ projectId }) : undefined}
             />
-          </Line>
+          </div>
         </Group>
       )}
       {!conversation && <AgentSpaces agent={agent} members={members} />}
@@ -683,6 +714,62 @@ export function SpaceChoices({ spaces, value, onChange }: { spaces: WorkspaceSum
             <Layers size={15} className={`shrink-0 ${on ? "text-link" : "text-dim/60"}`} />
             <span className={`min-w-0 flex-1 truncate ${on ? "font-medium text-ink" : "text-dim"}`} title={workspaceName(w)}>
               {workspaceName(w)}
+            </span>
+            {onChange && (
+              <span
+                className={`flex size-4.5 shrink-0 items-center justify-center rounded-[5px] border transition-colors ${
+                  on ? "border-accent bg-accent text-white" : "border-dim/40 bg-card"
+                }`}
+              >
+                {on && <Check size={12} strokeWidth={3} />}
+              </span>
+            )}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/** Clean vertical checkable list of projects (matching SpaceChoices). */
+function ProjectChoices({ projects, value, onChange }: { projects: AgentProject[]; value: string | null; onChange?: (id: string | null) => void }) {
+  return (
+    <div className="max-h-56 divide-y divide-line/60 overflow-y-auto rounded-xl border border-line/70 bg-canvas/50">
+      <button
+        type="button"
+        role="checkbox"
+        aria-checked={!value}
+        disabled={!onChange}
+        onClick={() => onChange?.(null)}
+        className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-[14px] outline-none enabled:hover:bg-fill/80 focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset disabled:cursor-default"
+      >
+        <Layers size={15} className={`shrink-0 ${!value ? "text-link" : "text-dim/60"}`} />
+        <span className={`min-w-0 flex-1 truncate ${!value ? "font-medium text-ink" : "text-dim"}`}>{t("agents.project.any")}</span>
+        {onChange && (
+          <span
+            className={`flex size-4.5 shrink-0 items-center justify-center rounded-[5px] border transition-colors ${
+              !value ? "border-accent bg-accent text-white" : "border-dim/40 bg-card"
+            }`}
+          >
+            {!value && <Check size={12} strokeWidth={3} />}
+          </span>
+        )}
+      </button>
+      {projects.map((p) => {
+        const on = value === p.id;
+        return (
+          <button
+            key={p.id}
+            type="button"
+            role="checkbox"
+            aria-checked={on}
+            disabled={!onChange}
+            onClick={() => onChange?.(on ? null : p.id)}
+            className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-[14px] outline-none enabled:hover:bg-fill/80 focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset disabled:cursor-default"
+          >
+            <Folder size={15} className="shrink-0" style={{ color: on ? projectColor(p.id) : undefined }} fill="currentColor" fillOpacity={on ? 0.2 : 0.08} />
+            <span className={`min-w-0 flex-1 truncate ${on ? "font-medium text-ink" : "text-dim"}`} title={p.name}>
+              {p.name}
             </span>
             {onChange && (
               <span

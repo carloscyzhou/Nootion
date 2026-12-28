@@ -1137,6 +1137,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
             kind: identity.kind,
             capabilities: [...new Set(input.capabilities)],
             memoryScope: input.memoryScope ?? null,
+            accepts: { capabilities: [], tokenBudget: null, until: null },
             budget: { tokensUsedToday: 0, costCentsUsedToday: 0, usageResetDay: shanghaiDay(now) },
             createdAt: now,
             updatedAt: now,
@@ -1628,8 +1629,9 @@ export function createAgentCollaboration(app: FastifyInstance) {
 
   // --- Projects ---
 
-  const toProject = ({ createdAt, updatedAt, ...p }: typeof agentProjects.$inferSelect): AgentProject => ({
+  const toProject = ({ createdAt, updatedAt, archivedAt, ...p }: typeof agentProjects.$inferSelect): AgentProject => ({
     ...p,
+    archivedAt: archivedAt ? archivedAt.toISOString() : null,
     createdAt: createdAt.toISOString(),
     updatedAt: updatedAt.toISOString(),
   });
@@ -1675,9 +1677,10 @@ export function createAgentCollaboration(app: FastifyInstance) {
       assigneeAgentIds: added(input.assigneeAgentIds, before.assigneeAgentIds),
       reviewerAgentId: input.reviewerAgentId === before.reviewerAgentId ? null : input.reviewerAgentId,
     });
+    const { archived, ...rest } = input;
     const row = db
       .update(agentProjects)
-      .set({ ...input, updatedAt: now })
+      .set({ ...rest, ...(archived !== undefined ? { archivedAt: archived ? now : null } : {}), updatedAt: now })
       .where(eq(agentProjects.id, before.id))
       .returning()
       .get();
@@ -3974,8 +3977,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
         !parentMsg.answeredAt &&
         (!sender || (parentMsg.fromAgentId !== sender.id && (parentMsg.toAgentId === sender.id || (!!parentMsg.fromAgentId && ownerOf(parentMsg.fromAgentId) === sender.ownerUserId))));
       const asks = input.kind === "question" && !!sender;
-      // Talking of a task, the task says which project it is.
-      const projectId = effectiveTaskId ? null : (parentMsg?.projectId ?? input.projectId ?? null);
+      // Talking of a task, the task says which project it is; otherwise inherit the conversation agent's project.
+      const projectId = effectiveTaskId ? null : (parentMsg?.projectId ?? input.projectId ?? sender?.projectId ?? null);
       if (projectId) projectRow(spaceId, projectId);
       const threadId = parentMsg ? parentMsg.threadId : effectiveTaskId ? `task:${effectiveTaskId}` : id;
 

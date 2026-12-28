@@ -178,11 +178,14 @@ function pace(m: AgentMessageInfo): string {
 export function Timeline({
   taskId,
   projectId = null,
+  agentIds,
   sendBack = 0,
   onSentBack,
 }: {
   taskId: string | null;
   projectId?: string | null;
+  /** When set, only messages sent by, addressed to, or mentioning these agent IDs (and their events) are shown. */
+  agentIds?: string[];
   /** Not 0: what is written says what must change, and sends the task back. Every new number leads to the message box. */
   sendBack?: number;
   onSentBack?: () => void;
@@ -193,27 +196,36 @@ export function Timeline({
     onSentBack?.();
     setReplyTo(message);
   };
-  const about = taskId ? `&taskId=${encodeURIComponent(taskId)}` : projectId ? `&project=${encodeURIComponent(projectId)}` : "";
+  const about = taskId ? `&taskId=${encodeURIComponent(taskId)}` : projectId && !agentIds ? `&project=${encodeURIComponent(projectId)}` : "";
   const suffix = `${about}${showOthers ? "&others=1" : ""}`;
   const thread = useQuery({
-    queryKey: ["agents", spaceId, "thread", taskId, projectId, showOthers],
+    queryKey: ["agents", spaceId, "thread", taskId, agentIds ? null : projectId, showOthers],
     queryFn: () => api<{ messages: AgentMessageInfo[] }>(spacePath(spaceId, `/messages/thread?limit=100${suffix}`)),
   });
   const events = useQuery({
-    queryKey: ["agents", spaceId, "events", taskId, projectId, showOthers],
+    queryKey: ["agents", spaceId, "events", taskId, agentIds ? null : projectId, showOthers],
     queryFn: () => api<{ events: AgentEventInfo[] }>(spacePath(spaceId, `/events?limit=200${suffix}`)),
   });
   const items = useMemo(() => {
+    const ids = agentIds ? new Set(agentIds) : null;
+    const matchMsg = (m: AgentMessageInfo) =>
+      !ids ||
+      (m.fromAgentId !== null && ids.has(m.fromAgentId)) ||
+      (m.toAgentId !== null && ids.has(m.toAgentId)) ||
+      m.mentions.some((id) => ids.has(id));
+    const matchEvt = (e: AgentEventInfo) => !ids || (e.agentId !== null && ids.has(e.agentId));
     const list: Item[] = [
-      ...(thread.data?.messages ?? []).filter((m) => !isEcho(m)).map((message) => ({ id: message.id, at: message.createdAt, message, event: null })),
+      ...(thread.data?.messages ?? [])
+        .filter((m) => !isEcho(m) && matchMsg(m))
+        .map((message) => ({ id: message.id, at: message.createdAt, message, event: null })),
       // Latest first as they come: turned round, those of one moment keep their order.
       ...[...(events.data?.events ?? [])]
         .reverse()
-        .filter((e) => e.eventType !== "message_sent")
+        .filter((e) => e.eventType !== "message_sent" && matchEvt(e))
         .map((event) => ({ id: event.id, at: event.createdAt, message: null, event })),
     ];
     return newestFirst(list);
-  }, [thread.data, events.data]);
+  }, [thread.data, events.data, agentIds]);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-agents-timeline>

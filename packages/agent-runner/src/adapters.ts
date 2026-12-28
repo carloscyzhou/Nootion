@@ -297,10 +297,13 @@ export const defaultCliExecutor: AgentExecutor = async (input) => {
 /** What each command line said of its plan, the last time it was run. */
 const plansSaid = new Map<AgentKind, AgentPlan>();
 
-/** How much of its plan was used when that was last told: written down by Codex, said by Claude Code as it works. */
+/** How much of its plan was used when that was last told: written down by Codex/Claude Code, or said by Claude Code as it works. */
 export function planTold(kind: AgentKind, home: string): AgentPlan | null {
-  const written = kind === "codex" ? planUsage(kind, home) : null;
-  return written?.windows?.length ? { at: written.at.toISOString(), windows: written.windows } : (plansSaid.get(kind) ?? null);
+  const written = kind === "codex" || kind === "claude-code" ? planUsage(kind, home) : null;
+  const fromDisk = written?.windows?.length ? { at: written.at.toISOString(), windows: written.windows } : null;
+  const fromRun = plansSaid.get(kind) ?? null;
+  if (fromDisk && fromRun) return new Date(fromDisk.at) >= new Date(fromRun.at) ? fromDisk : fromRun;
+  return fromDisk ?? fromRun;
 }
 
 /** Runs a command line to its end, and gives what it printed. */

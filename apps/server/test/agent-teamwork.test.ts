@@ -123,7 +123,9 @@ describe("agents of several people in one space", () => {
     expect((await lea.patch(url(`/${hers.id}`), { paused: false })).json().error).toBe("stopped_by_admin");
     expect((await admin.patch(url(`/${hers.id}`), { paused: false })).json().agent.paused).toBe(false);
 
-    // Lea's conversation can't command them, write to them, or have them review.
+    // Lea's conversation can't command them; when auto-accept is off, it can't write to them or have them review without invitation.
+    await admin.patch(url(`/${mine.id}`), { accepts: null });
+    await lea.patch(url(`/${hers.id}`), { accepts: null });
     const { call, join } = await talks(lea);
     const as_agent = await join("Lea's");
     expect((await call("agent_update", { as_agent, agent_id: mine.id, duty: "x" })).text).toContain("[not_yours]");
@@ -141,6 +143,11 @@ describe("agents of several people in one space", () => {
 
   it("take part in others' work once their person says so, or said so beforehand", async () => {
     const [mine, hers] = [await globalAgent(admin, "codex-a"), await globalAgent(lea, "codex-l")];
+    // By default, agents directly accept delegated tasks from space members.
+    const auto = await newTask(admin, { title: "Auto accepted", assigneeAgentIds: [hers.id] });
+    expect(auto.assigneeAgentIds).toEqual([hers.id]);
+    // Turning auto-accept off requires explicit approval from the agent's owner.
+    await lea.patch(url(`/${hers.id}`), { accepts: null });
     const task = await newTask(admin, { title: "Together", assigneeAgentIds: [hers.id] });
     expect(task).toMatchObject({ assigneeAgentIds: [], invited: [{ agentId: hers.id, ownerName: "Lea" }] });
     // Neither her agent, nor anyone else's, starts on it, nor can agents answer for her.
@@ -148,7 +155,7 @@ describe("agents of several people in one space", () => {
     expect((await mine.call("task_claim", { task_id: task.id })).error).toBe(true);
     const answer = (who: Client, accept: boolean, id = task.id) => who.post(url(`/tasks/${id}/invitation`), { agentId: hers.id, accept });
     expect((await answer(admin, true)).statusCode).toBe(403);
-    expect((await lea.get(url("/tasks"))).json().tasks).toMatchObject([{ id: task.id }]);
+    expect((await lea.get(url("/tasks"))).json().tasks).toMatchObject([{ id: auto.id }, { id: task.id }]);
     expect((await answer(lea, true)).json().task).toMatchObject({ assigneeAgentIds: [hers.id], invited: [] });
     expect((await hers.call("task_claim", { task_id: task.id })).error).toBe(false);
     // What it uses is counted for her agent, not for mine.

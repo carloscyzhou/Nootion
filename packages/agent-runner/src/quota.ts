@@ -127,15 +127,8 @@ interface ClaudeLimit {
 /** In that version too, though not all of it is in its public documentation: the limit that counts now, and each of them by name. */
 type ClaudeLimits = ClaudeLimit & { rateLimitType?: unknown; unifiedWindows?: unknown };
 
-/** The limits of the plan among all that Claude Code printed while it worked (`rate_limit_event`), each as told last. */
-export function planIn(stdout: string, now = new Date()): AgentPlan | null {
-  if (!stdout.includes('"rate_limit_event"')) return null;
-  let events: unknown;
-  try {
-    events = JSON.parse(stdout);
-  } catch {
-    return null;
-  }
+/** Extract Claude Code rate-limit windows (5-hour, 7-day, etc.) from a sequence of `rate_limit_event` objects. */
+export function claudeRateLimitWindows(events: unknown[]): AgentPlanWindow[] {
   const windows = new Map<string, AgentPlanWindow>();
   const hear = (type: string, limit: ClaudeLimit | null) => {
     // "seven_day_opus": the week of one model. What is paid beyond the plan ("overage") is no window of it.
@@ -154,14 +147,27 @@ export function planIn(stdout: string, now = new Date()): AgentPlan | null {
       resetsAt: until,
     });
   };
-  for (const event of Array.isArray(events) ? events : []) {
+  for (const event of events) {
     const said = event as { type?: string; rate_limit_info?: ClaudeLimits } | null;
     const info = said?.type === "rate_limit_event" ? said.rate_limit_info : undefined;
     if (!info || typeof info !== "object") continue;
     for (const [type, limit] of Object.entries(info.unifiedWindows ?? {})) if (type) hear(type, limit as ClaudeLimit | null);
     hear(typeof info.rateLimitType === "string" ? info.rateLimitType : "", info);
   }
-  return windows.size ? { at: now.toISOString(), windows: [...windows.values()].slice(0, 8) } : null;
+  return [...windows.values()].slice(0, 8);
+}
+
+/** The limits of the plan among all that Claude Code printed while it worked (`rate_limit_event`), each as told last. */
+export function planIn(stdout: string, now = new Date()): AgentPlan | null {
+  if (!stdout.includes('"rate_limit_event"')) return null;
+  let events: unknown;
+  try {
+    events = JSON.parse(stdout);
+  } catch {
+    return null;
+  }
+  const windows = Array.isArray(events) ? claudeRateLimitWindows(events) : [];
+  return windows.length ? { at: now.toISOString(), windows } : null;
 }
 
 /** How long to wait before the plan is tried again: until it is said to be there, or longer each time. Never all at once. */

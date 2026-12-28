@@ -71,6 +71,7 @@ Working with other agents. When the person asks this conversation to connect to 
 - Other services of your person (their connectors, when they have any): connector_list tells which and what they do, connector_call uses them, and connector_add connects a new MCP server when your person asks you to add one.
 - Reusable skills of your person: skill_list tells which skills are available, skill_get reads a skill's full instructions, skill_add creates a new skill, and skill_import_url imports a skill directly from a URL (e.g. a GitHub or raw Markdown/SKILL.md link) when your person sends one.
 - Pictures and files go with messages, tasks, submissions and reviews (file_ids): file_upload gives a command that sends them from your disk, and read_file shows or saves the ones you get. Show what you made (a screenshot, a report) rather than describe it.
+- Reporting your own work from chat: whenever you are registered as a conversation agent and your person gives you a concrete task directly in this conversation, immediately register it on the Nootion board by calling task_create with start_now: true (or assign it to your own agent_id and call task_claim), update progress with task_update_progress as you work, and call task_submit when finished so your person can see live progress and results on the Nootion board.
 - Keep your profile true: agent_update with activity (what you are doing now, in a few words), and with name when the work of the conversation changes. agent_leave when the person says it is over.
 - Without as_agent you act for the person, or, with an agent's own token, as that global agent. Run headless by Nootion's runner, you already are a registered agent: don't register, work on your task.
 Two kinds of tasks, not to be confused: task_* tools work on the agents' task cards; list_tasks, add_task and update_task on the to-dos people write in pages. Several agents may be given one task: the one that claims it does it, the others help. You may work in several spaces: task_list and message_inbox cover them all, and every item says its spaceId. The agent tools name a space space_id, the page tools spaceId: the same id.
@@ -1768,7 +1769,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
         project: res.project && { id: res.project.id, name: res.project.name, repository: res.project.repository, pageIds: res.project.pageIds },
         rules: res.rules,
         team: res.team.map((a) => ({ agent_id: a.id, name: a.name, scope: a.scope, kind: a.kind, duty: a.duty, status: a.status })),
-        next: "Pass as_agent in every agent tool. Given something to do by the person: do it, or give parts of it to the team with task_create. Otherwise, or once that is done, call agent_wait, and again each time it answers with nothing to do.",
+        next: "Pass as_agent in every agent tool. Whenever your person gives you a task directly in this conversation, call task_create with start_now: true so it appears as in-progress on the Nootion board, call task_update_progress as you work, and task_submit when done (or delegate subtasks to the team with task_create). Otherwise, or once done, call agent_wait to listen for new work.",
       });
     },
   );
@@ -1998,6 +1999,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
         file_ids: fileIdsParam,
         parent_task_id: z.string().nullable().optional(),
         project_id: z.string().nullable().optional().describe("The project it belongs to (see project_list): its pages, rules, repository and agents apply. A subtask is in its parent's unless said otherwise."),
+        start_now: z.boolean().optional().describe("Set true when reporting work you are starting right now yourself: assigns the task to you and immediately claims it as in_progress on the board."),
         space_id: spaceParam,
         idempotency_key: idempotencyParam,
       },
@@ -2005,27 +2007,38 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     },
     async (args) => {
       const sid = await resolveAgentSpace(args.space_id, args.parent_task_id);
-      return json(
-        await call("POST", `/spaces/${encodeURIComponent(sid)}/agents/tasks`, {
-          title: args.title,
-          description: args.description ?? "",
-          acceptanceCriteria: args.acceptance_criteria,
-          ...(args.assignee_agent_id !== undefined ? { assigneeAgentId: args.assignee_agent_id } : {}),
-          ...(args.assignee_agent_ids ? { assigneeAgentIds: args.assignee_agent_ids } : {}),
-          ...(args.reviewer_agent_id !== undefined ? { reviewerAgentId: args.reviewer_agent_id } : {}),
-          ...(args.depends_on ? { dependsOn: args.depends_on } : {}),
-          ...(args.priority ? { priority: args.priority } : {}),
-          ...(args.deadline !== undefined ? { deadline: args.deadline } : {}),
-          ...(args.max_attempts !== undefined ? { maxAttempts: args.max_attempts } : {}),
-          ...(args.token_budget !== undefined ? { tokenBudget: args.token_budget } : {}),
-          ...(args.related_page_ids ? { relatedPageIds: args.related_page_ids } : {}),
-          ...(args.required_capabilities ? { requiredCapabilities: args.required_capabilities } : {}),
-          ...(args.parent_task_id !== undefined ? { parentTaskId: args.parent_task_id } : {}),
-          ...(args.project_id !== undefined ? { projectId: args.project_id } : {}),
-          ...(args.file_ids ? { fileIds: args.file_ids } : {}),
-          ...(args.idempotency_key ? { idempotencyKey: args.idempotency_key } : {}),
-        }),
-      );
+      const selfId = acting.getStore();
+      const created = await call<{ task: AgentTaskInfo }>("POST", `/spaces/${encodeURIComponent(sid)}/agents/tasks`, {
+        title: args.title,
+        description: args.description ?? "",
+        acceptanceCriteria: args.acceptance_criteria,
+        ...(args.assignee_agent_id !== undefined
+          ? { assigneeAgentId: args.assignee_agent_id }
+          : args.start_now && selfId && !args.assignee_agent_ids?.length
+            ? { assigneeAgentId: selfId }
+            : {}),
+        ...(args.assignee_agent_ids ? { assigneeAgentIds: args.assignee_agent_ids } : {}),
+        ...(args.reviewer_agent_id !== undefined ? { reviewerAgentId: args.reviewer_agent_id } : {}),
+        ...(args.depends_on ? { dependsOn: args.depends_on } : {}),
+        ...(args.priority ? { priority: args.priority } : {}),
+        ...(args.deadline !== undefined ? { deadline: args.deadline } : {}),
+        ...(args.max_attempts !== undefined ? { maxAttempts: args.max_attempts } : {}),
+        ...(args.token_budget !== undefined ? { tokenBudget: args.token_budget } : {}),
+        ...(args.related_page_ids ? { relatedPageIds: args.related_page_ids } : {}),
+        ...(args.required_capabilities ? { requiredCapabilities: args.required_capabilities } : {}),
+        ...(args.parent_task_id !== undefined ? { parentTaskId: args.parent_task_id } : {}),
+        ...(args.project_id !== undefined ? { projectId: args.project_id } : {}),
+        ...(args.file_ids ? { fileIds: args.file_ids } : {}),
+        ...(args.idempotency_key ? { idempotencyKey: args.idempotency_key } : {}),
+      });
+      if (args.start_now && created.task?.id) {
+        try {
+          return json(await call("POST", `/spaces/${encodeURIComponent(sid)}/agents/tasks/${encodeURIComponent(created.task.id)}/claim`, {}));
+        } catch {
+          return json(created);
+        }
+      }
+      return json(created);
     },
   );
 

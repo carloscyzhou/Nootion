@@ -166,17 +166,33 @@ function ProjectForm({
           {children}
           <span className="flex-1" />
           {project && canEdit && (
-            <Button
-              type="button"
-              variant="danger"
-              onClick={async () => {
-                if (await ask(t("agents.project.confirmDelete", { name: project.name })))
-                  remove.mutate({ path: `/projects/${project.id}`, method: "DELETE" }, { onSuccess: onDeleted });
-              }}
-              data-project-delete
-            >
-              {t("common.delete")}
-            </Button>
+            <>
+              <Button
+                type="button"
+                variant="plain"
+                disabled={save.isPending}
+                onClick={() =>
+                  save.mutate(
+                    { path: `/projects/${project.id}`, method: "PATCH", body: { archived: !project.archivedAt } },
+                    { onSuccess: ({ project: saved }) => onSaved(saved) },
+                  )
+                }
+                data-project-archive
+              >
+                {t(project.archivedAt ? "agents.project.unarchive" : "agents.project.archive")}
+              </Button>
+              <Button
+                type="button"
+                variant="danger"
+                onClick={async () => {
+                  if (await ask(t("agents.project.confirmDelete", { name: project.name })))
+                    remove.mutate({ path: `/projects/${project.id}`, method: "DELETE" }, { onSuccess: onDeleted });
+                }}
+                data-project-delete
+              >
+                {t("common.delete")}
+              </Button>
+            </>
           )}
           {canEdit && (
             <Button type="submit" disabled={!name.trim() || save.isPending}>

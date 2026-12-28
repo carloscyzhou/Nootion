@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useSearchParams } from "react-router-dom";
 import { keepPreviousData, useQueries } from "@tanstack/react-query";
-import { ChevronDown, ChevronLeft, ChevronRight, Folder, Gauge, Layers, Plug, Plus, ScrollText, Settings2, Sparkles, Users, X } from "lucide-react";
+import { Archive, ChevronDown, ChevronLeft, ChevronRight, Folder, Gauge, Layers, Plug, Plus, ScrollText, Settings2, Sparkles, Users, X } from "lucide-react";
 import {
   atLeast,
   quotaLow,
@@ -215,45 +215,82 @@ export function AgentsPage() {
         title={t("agents.projects")}
         add={canEdit ? { label: t("agents.project.new"), onClick: () => openModal("project"), data: "new-project" } : null}
       >
-        {projectList.map(({ project: p, tasks: its }) => {
-          const here = p.id === project?.id;
-          const open = opened[p.id] ?? (here || agent?.agent.projectId === p.id);
-          const members = inProject(p, top, its);
-          return (
-            <div key={p.id}>
-              <RailRow
-                active={here && !agent && !task}
-                expanded={open}
-                onClick={() => {
-                  setOpened((o) => ({ ...o, [p.id]: here && !selected && !agent ? !open : true }));
-                  select(null, { project: p.id });
-                }}
-                data={{ "data-project": p.name }}
-              >
-                <Folder size={17} className="shrink-0" style={{ color: projectColor(p.id) }} fill="currentColor" fillOpacity={0.2} />
-                <span className="min-w-0 flex-1 truncate">{p.name}</span>
-                <Open tasks={its} userId={userId} />
-                <ChevronRight size={14} className={`shrink-0 text-dim transition-transform ${open ? "rotate-90" : ""}`} />
-              </RailRow>
-              {open && (
-                <div className="mb-1 pl-4" data-project-agents={p.name}>
-                  {members.map((a) => row(a, a.agent.scope === "conversation" ? team : []))}
-                  {canEdit && (
-                    <RailRow onClick={() => connect("chat", p.id)} data={{ "data-join": p.name }}>
-                      <Plus size={15} className="mx-0.5 shrink-0 text-link" />
-                      <span className="min-w-0 flex-1 truncate text-[14px] text-link">{t("agents.connect.title")}</span>
-                    </RailRow>
-                  )}
-                </div>
-              )}
-            </div>
-          );
-        })}
-        {!projectList.length && canEdit && (
+        {projectList
+          .filter(({ project: p }) => !p.archivedAt)
+          .map(({ project: p, tasks: its }) => {
+            const here = p.id === project?.id;
+            const open = opened[p.id] ?? (here || agent?.agent.projectId === p.id);
+            const members = inProject(p, top, its);
+            return (
+              <div key={p.id}>
+                <RailRow
+                  active={here && !agent && !task}
+                  expanded={open}
+                  onClick={() => {
+                    setOpened((o) => ({ ...o, [p.id]: here && !selected && !agent ? !open : true }));
+                    select(null, { project: p.id });
+                  }}
+                  data={{ "data-project": p.name }}
+                >
+                  <Folder size={17} className="shrink-0" style={{ color: projectColor(p.id) }} fill="currentColor" fillOpacity={0.2} />
+                  <span className="min-w-0 flex-1 truncate">{p.name}</span>
+                  <Open tasks={its} userId={userId} />
+                  <ChevronRight size={14} className={`shrink-0 text-dim transition-transform ${open ? "rotate-90" : ""}`} />
+                </RailRow>
+                {open && (
+                  <div className="mb-1 pl-4" data-project-agents={p.name}>
+                    {members.map((a) => row(a, a.agent.scope === "conversation" ? team : []))}
+                    {canEdit && (
+                      <RailRow onClick={() => connect("chat", p.id)} data={{ "data-join": p.name }}>
+                        <Plus size={15} className="mx-0.5 shrink-0 text-link" />
+                        <span className="min-w-0 flex-1 truncate text-[14px] text-link">{t("agents.connect.title")}</span>
+                      </RailRow>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        {!projectList.some(({ project: p }) => !p.archivedAt) && canEdit && (
           <RailRow onClick={() => openModal("project")} data={{ "data-first-project": "" }}>
             <Plus size={16} className="shrink-0 text-link" />
             <span className="min-w-0 flex-1 truncate text-[14px] text-link">{t("agents.project.new")}</span>
           </RailRow>
+        )}
+        {projectList.some(({ project: p }) => !!p.archivedAt) && (
+          <div className="pt-1">
+            <RailRow
+              onClick={() => setOpened((o) => ({ ...o, __archived: !(o.__archived ?? !!project?.archivedAt) }))}
+              data={{ "data-archived-projects": "" }}
+            >
+              <Archive size={15} className="shrink-0 text-dim" />
+              <span className="min-w-0 flex-1 truncate text-[13px] text-dim">
+                {t("agents.project.archived")} ({projectList.filter(({ project: p }) => !!p.archivedAt).length})
+              </span>
+              <ChevronRight
+                size={13}
+                className={`shrink-0 text-dim transition-transform ${(opened.__archived ?? !!project?.archivedAt) ? "rotate-90" : ""}`}
+              />
+            </RailRow>
+            {(opened.__archived ?? !!project?.archivedAt) && (
+              <div className="mt-0.5 space-y-0.5 pl-3">
+                {projectList
+                  .filter(({ project: p }) => !!p.archivedAt)
+                  .map(({ project: p, tasks: its }) => (
+                    <RailRow
+                      key={p.id}
+                      active={p.id === project?.id && !agent && !task}
+                      onClick={() => select(null, { project: p.id })}
+                      data={{ "data-project": p.name }}
+                    >
+                      <Folder size={15} className="shrink-0 text-dim/70" />
+                      <span className="min-w-0 flex-1 truncate text-[13.5px] text-dim">{p.name}</span>
+                      <Open tasks={its} userId={userId} />
+                    </RailRow>
+                  ))}
+              </div>
+            )}
+          </div>
         )}
       </RailSection>
       <RailSection

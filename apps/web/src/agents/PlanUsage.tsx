@@ -82,15 +82,30 @@ export function PlanUsage({ agents }: { agents: AgentInSpaces[] }) {
   );
 }
 
+/** How long from now until a reset timestamp, e.g. "3 hours 20 minutes" / "2 天 5 小时". */
+export function resetSpan(at: string, now = new Date()): string | null {
+  const mins = Math.max(0, Math.round((new Date(at).getTime() - now.getTime()) / 60_000));
+  if (mins <= 0) return null;
+  const days = Math.floor(mins / 1440);
+  const hours = Math.floor((mins % 1440) / 60);
+  const remMins = mins % 60;
+  const parts: string[] = [];
+  if (days > 0) parts.push(unit(days, "day"));
+  if (hours > 0) parts.push(unit(hours, "hour"));
+  if (days === 0 && remMins > 0) parts.push(unit(remMins, "minute"));
+  return parts.join(" ") || unit(1, "minute");
+}
+
 function Limit({ window: w }: { window: AgentPlanWindow }) {
   const { percent, begun } = leftOf(w);
   const name = windowName(w);
   const left = percent !== null ? leftText(percent) : t(begun ? "agents.plan.begun" : "agents.plan.unsaid");
+  const span = w.resetsAt && !begun ? resetSpan(w.resetsAt) : null;
   return (
     <li>
       <div className="flex flex-wrap items-baseline justify-between gap-x-3">
-        <span>{name}</span>
-        <span className={percent === null ? "text-dim" : "font-medium tabular-nums"}>{left}</span>
+        <span className="font-medium text-ink">{name}</span>
+        <span className={percent === null ? "text-dim" : "font-semibold tabular-nums"}>{left}</span>
       </div>
       {percent !== null && (
         <div
@@ -108,7 +123,11 @@ function Limit({ window: w }: { window: AgentPlanWindow }) {
           />
         </div>
       )}
-      {w.resetsAt && !begun && <p className="mt-1 text-[13px] text-dim">{t("agents.plan.resets", { time: clock(w.resetsAt) })}</p>}
+      {w.resetsAt && !begun && (
+        <p className="mt-1 text-[12.5px] text-dim tabular-nums">
+          {span ? t("agents.plan.resetsIn", { span, time: clock(w.resetsAt) }) : t("agents.plan.resets", { time: clock(w.resetsAt) })}
+        </p>
+      )}
     </li>
   );
 }

@@ -90,11 +90,12 @@ export function AgentsPicker({
 /** The project of a task; without one while the space has none. */
 export function ProjectPicker({ value, onChange, ...rest }: Common & { value: string | null; onChange: (id: string | null) => void }) {
   const { projects } = useAgentSpace();
+  const visible = projects.filter((p) => !p.archivedAt || p.id === value);
   return (
     <Picker
       {...rest}
       label={t("agents.project")}
-      options={[{ value: "", label: t("agents.project.none") }, ...projects.map((p) => ({ value: p.id, label: p.name, icon: <Folder size={15} /> }))]}
+      options={[{ value: "", label: t("agents.project.none") }, ...visible.map((p) => ({ value: p.id, label: p.name, icon: <Folder size={15} /> }))]}
       value={value ?? ""}
       onChange={([id]) => onChange(id || null)}
     />

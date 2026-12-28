@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { AgentKind, AgentPlanWindow } from "@nootion/shared";
-import { nearlyUsedUp, quotaIn } from "./quota.js";
+import { claudeRateLimitWindows, nearlyUsedUp, quotaIn } from "./quota.js";
 
 // What the command lines keep on this computer about their account and its plan. It is read here and stays here: only
 // how much of the plan is used, and when it is there again, is told to Nootion.
@@ -169,17 +169,30 @@ function codexUsage(home: string, now: Date): PlanUsage | null {
   return latest;
 }
 
-/** Claude Code writes an answer of its own when the plan is used up, in the conversation that met it. */
+/** Claude Code writes an answer of its own when the plan is used up, and may record rate_limit_event windows in session logs. */
 function claudeUsage(home: string, now: Date): PlanUsage | null {
   let latest: PlanUsage | null = null;
-  for (const file of recentFiles(path.join(claudeFolder(home), "projects"), 1, now.getTime() - 24 * HOUR)) {
-    for (const line of lastLines(file)) {
+  let latestWindows: { at: Date; windows: AgentPlanWindow[] } | null = null;
+  for (const file of recentFiles(path.join(claudeFolder(home), "projects"), 2, now.getTime() - 24 * HOUR)) {
+    const lines = lastLines(file);
+    const rateEvents: unknown[] = [];
+    let rateAt: Date | null = null;
+    for (const line of lines) {
+      if (line.includes('"rate_limit_event"')) {
+        const entry = parsed(line);
+        if (entry?.type === "rate_limit_event") {
+          rateEvents.unshift(entry);
+          const ts = new Date(String(entry.timestamp ?? ""));
+          if (!rateAt && !Number.isNaN(ts.getTime())) rateAt = ts;
+        }
+        continue;
+      }
       if (!line.includes('"assistant"')) continue;
       const entry = parsed(line);
       if (entry?.type !== "assistant") continue;
       const at = new Date(String(entry.timestamp));
       if (Number.isNaN(at.getTime())) continue;
-      if (latest && latest.at >= at) break;
+      if (latest && latest.at >= at) continue;
       latest = { at, state: "ok", reason: "", resetsAt: null };
       if (entry.isApiErrorMessage) {
         const content = within(entry, "message", "content");
@@ -189,8 +202,16 @@ function claudeUsage(home: string, now: Date): PlanUsage | null {
         if (quota?.resetsAt && quota.resetsAt > now) latest = { at, state: "exhausted", reason: quota.message, resetsAt: quota.resetsAt };
         else if (nearlyUsedUp(text)) latest = { at, state: "low", reason: nearlyUsedUp(text)!, resetsAt: null };
       }
-      break;
     }
+    if (rateEvents.length) {
+      const windows = claudeRateLimitWindows(rateEvents).filter((w) => !w.resetsAt || new Date(w.resetsAt) > now);
+      const at = rateAt ?? new Date(fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? now.getTime());
+      if (windows.length && (!latestWindows || at > latestWindows.at)) latestWindows = { at, windows };
+    }
+  }
+  if (latestWindows) {
+    if (!latest) latest = { at: latestWindows.at, state: "ok", reason: "", resetsAt: null };
+    latest = { ...latest, at: latestWindows.at > latest.at ? latestWindows.at : latest.at, windows: latestWindows.windows };
   }
   return latest;
 }
