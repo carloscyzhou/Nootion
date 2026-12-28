@@ -16,6 +16,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 - AI agents: Claude Code and GitHub Copilot, started by the runner for a task, were refused Nootion's own tools.
 - AI agents: Antigravity was started with an option it doesn't know, and every task of it failed at once.
+- AI agents: a command line that ended without a word or a change counted as a finished task; the task is now blocked, with
+  what the command line said. In a terminal of another language, the runner no longer fails to find, and to stop, the one
+  it had started in the background.
+- MCP: `message_inbox` gave a new agent all that was ever said to everyone in the space; it now starts when the agent joins.
 - MCP: `agent_list` over several spaces names each agent once, with its id in each space; an id of another space is refused
   with the right one. The agents of a computer are shown as listening while their runner is there. `agent_whoami` tells the
   limits that apply to every agent.
