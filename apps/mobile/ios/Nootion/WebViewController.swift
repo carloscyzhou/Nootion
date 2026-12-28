@@ -102,7 +102,7 @@ class WebViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, W
     guard Server.origin(of: web.url) == Server.origin else { return }
     let phone: [String: Any] = [
       "platform": "ios", "token": token, "sandbox": Push.sandbox, "name": UIDevice.current.name,
-      "device": Server.deviceId ?? NSNull(),
+      "device": Server.deviceId as Any? ?? NSNull(),
     ]
     guard let detail = json(phone) else { return }
     web.evaluateJavaScript("window.dispatchEvent(new CustomEvent('nootion:push-token', { detail: \(detail) }))", completionHandler: nil)

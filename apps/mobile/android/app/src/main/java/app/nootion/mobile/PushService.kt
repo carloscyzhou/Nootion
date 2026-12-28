@@ -44,7 +44,7 @@ class PushService : Service() {
     val type = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
     ServiceCompat.startForeground(this, Notifications.CONNECTION_ID, Notifications.connection(this, false), type)
     getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(onNetwork)
-    Thread(::stay, "nootion-push").start()
+    Thread({ stay() }, "nootion-push").start()
   }
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {

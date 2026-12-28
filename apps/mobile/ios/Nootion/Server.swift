@@ -34,7 +34,7 @@ enum Server {
   static func find(_ typed: String) async -> String? {
     let addresses = typed.contains("://") ? [typed] : ["https://\(typed)", "http://\(typed)"]
     for address in addresses {
-      guard let origin = origin(of: URL(string: address)), let url = URL(string: origin + "/api/health") else { continue }
+      guard let origin = Server.origin(of: URL(string: address)), let url = URL(string: origin + "/api/health") else { continue }
       let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8)
       guard let (data, response) = try? await URLSession.shared.data(for: request),
         let said = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
