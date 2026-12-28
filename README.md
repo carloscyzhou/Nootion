@@ -436,6 +436,7 @@ The guides below are also published, with a search, on [btronquo.github.io/Nooti
 | [Buttons](docs/BUTTONS.md) | Buttons, automations and forms |
 | [AI assistant](docs/AI_ASSISTANT.md) | Services, settings and privacy |
 | [Desktop app](docs/DESKTOP.md) | Windows, macOS and Linux, offline spaces |
+| [Phone apps](docs/MOBILE.md) | Android and iPhone, with notifications |
 | [Single sign-on](docs/SSO.md) | OpenID Connect and SCIM |
 | [API](docs/API.md) and [MCP](docs/MCP.md) | REST API with tokens, and AI agents |
 | [Plugins](docs/PLUGINS.md) | Writing your own; [Nextcloud](docs/NEXTCLOUD.md), [Google Calendar](docs/GOOGLE_CALENDAR.md), [CalDAV](docs/CALDAV.md), [QA](docs/QA.md), [Map](docs/MAP.md) |
@@ -470,6 +471,7 @@ To find your way in the code: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 apps/server      Fastify API + Drizzle + SQLite
 apps/web         React + Vite + Tailwind interface
 apps/desktop     Desktop app for Windows, macOS and Linux (Tauri), see docs/DESKTOP.md
+apps/mobile      Apps for Android (Kotlin) and iPhone (Swift), see docs/MOBILE.md
 packages/shared  Types, validation, formulas, views and translations shared by both
 docker/          Dockerfile
 docs/            Documentation (deployment, editor and search, architecture, API, SSO, plugins…)

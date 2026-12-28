@@ -142,7 +142,6 @@ git tag desktop-v3.5.0-test && git push github desktop-v3.5.0-test
 | Windows | `.exe` (installs for the user), `.msi`   |
 | macOS   | `.dmg`, one for Apple chips, one for Intel |
 | Linux   | `.AppImage`, `.deb`, `.rpm`              |
-| Android | `.apk` (Googlebooks, Intel and Arm)      |
 
 "Run workflow" on the Actions tab builds them too, without a release: they are kept as the run's artifacts. On a
 public repository, GitHub Actions runners (macOS included) cost nothing.
@@ -182,6 +181,9 @@ A release waits on GitHub until its signing request is approved on SignPath (two
 and the .msi are signed; the app it installs isn't yet, which SmartScreen doesn't check.
 
 ## Googlebooks
+
+*The Desktop workflow of this repository has no Android job at present: what follows is how this app is built for Android.
+For phones, with notifications, there is an app of its own: see [The phone apps](MOBILE.md).*
 
 Googlebooks, Google's laptops, run Android apps; their Linux terminal shows graphical apps in a single window only.
 So the Desktop workflow also builds the app for Android: one `.apk` for Intel and Arm processors, installed by

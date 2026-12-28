@@ -36,6 +36,7 @@ const SECTIONS = [
       { slug: "install-desktop", file: "site/content/install-desktop.md", nav: "Install the desktop app" },
       { slug: "deployment", file: "docs/DEPLOYMENT.md", nav: "Deployment reference" },
       { slug: "desktop", file: "docs/DESKTOP.md", nav: "How the desktop app works" },
+      { slug: "mobile", file: "docs/MOBILE.md", nav: "Phone apps" },
     ],
   },
   {
