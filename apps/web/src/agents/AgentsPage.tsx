@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useSearchParams } from "react-router-dom";
 import { keepPreviousData, useQueries } from "@tanstack/react-query";
-import { ChevronDown, ChevronLeft, ChevronRight, Folder, Layers, Plug, Plus, ScrollText, Settings2, Sparkles, Users, X } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronRight, Folder, Gauge, Layers, Plug, Plus, ScrollText, Settings2, Sparkles, Users, X } from "lucide-react";
 import {
   atLeast,
+  quotaLow,
   quotaOut,
   t,
   WORKSPACE_ROLE_TO_PAGE_ROLE,
@@ -27,6 +28,7 @@ import { AgentBoardProvider, agentsOf, AgentSpaceProvider, spacePath, stageOf, w
 import { NewTaskDialog } from "./NewTask";
 import { AgentMark, agentDoing, Button, IconButton, Picker, Segments } from "./parts";
 import { ProjectDialog } from "./ProjectDialog";
+import { QuotaView } from "./QuotaView";
 import { RulesDialog } from "./RulesDialog";
 import { SkillsDialog } from "./SkillsDialog";
 import { TaskView } from "./TaskView";
@@ -35,6 +37,7 @@ import { Timeline } from "./Timeline";
 /** The address of what happens in the space outside of a task. */
 const ACTIVITY = "activity";
 const CLOSED = "closed";
+const QUOTA = "quota";
 
 /** The work of the agents, in all spaces or one: viewport-locked rail on the left, fixed header and contained scrollable views on the right. */
 export function AgentsPage() {
@@ -146,10 +149,14 @@ export function AgentsPage() {
   const canEdit = spaces.some((s) => s.canEdit);
   const task = every.find((x) => x.id === selected);
   const taskSpace = spaces.find((s) => s.spaceId === task?.spaceId);
-  const view = selected === ACTIVITY || selected === CLOSED ? selected : "board";
+  const view = selected === ACTIVITY || selected === CLOSED || selected === QUOTA ? selected : "board";
   const closed = all.filter((x) => stageOf(x) === "closed").sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const projectList = spaces.flatMap((s) => s.projects.map((p) => ({ project: p, tasks: s.tasks.filter((x) => x.project?.id === p.id) })));
-  const place = project?.name ?? t("agents.back");
+  const place = view === QUOTA ? t("agents.quota.panel.title") : (project?.name ?? t("agents.back"));
+  const limitedAgents = team.filter((a) => {
+    const shown = mostTelling(a);
+    return quotaOut(shown.quota) || quotaLow(shown.quota);
+  }).length;
   const connect = (way: ConnectWay, to: string | null = null) => {
     setRailOpen(false);
     setDialog({ connect: way, to });
@@ -171,10 +178,20 @@ export function AgentsPage() {
         />
       )}
       <div className="space-y-0.5">
-        <RailRow active={!project && !agent && !task} onClick={() => select(null, { project: null })} data={{ "data-project": "all" }}>
+        <RailRow active={!project && !agent && !task && view !== QUOTA} onClick={() => select(null, { project: null })} data={{ "data-project": "all" }}>
           <Layers size={17} className="shrink-0 text-link" />
           <span className="min-w-0 flex-1 truncate">{t("agents.back")}</span>
           <Open tasks={every} userId={userId} />
+        </RailRow>
+        <RailRow active={view === QUOTA && !agent && !task} onClick={() => select(QUOTA, { project: null })} data={{ "data-open-quota": "" }}>
+          <Gauge size={17} className="shrink-0 text-link" />
+          <span className="min-w-0 flex-1 truncate">{t("agents.quota.panel.title")}</span>
+          {limitedAgents > 0 && (
+            <span className="flex shrink-0 items-center gap-1 text-[12px] font-medium text-bad tabular-nums">
+              <span className="size-1.5 rounded-full bg-bad" />
+              {limitedAgents}
+            </span>
+          )}
         </RailRow>
         <RailRow onClick={() => openModal("rules")} data={{ "data-open-rules": "" }}>
           <ScrollText size={17} className="shrink-0 text-link" />
@@ -346,7 +363,7 @@ export function AgentsPage() {
               </div>
             )}
             <span className="flex-1" />
-            {!inside && <div className="hidden @2xl:block">{viewSegments}</div>}
+            {!inside && view !== QUOTA && <div className="hidden @2xl:block">{viewSegments}</div>}
             <SyncStatus />
             <button
               type="button"
@@ -367,7 +384,7 @@ export function AgentsPage() {
           </header>
 
           {/* Secondary bar on narrow viewports for Board / Closed / Activity tabs */}
-          {!inside && (
+          {!inside && view !== QUOTA && (
             <div className="flex shrink-0 border-b border-line/70 bg-card/60 px-3.5 py-2 @2xl:hidden">
               <Segments
                 className="w-full"
@@ -391,6 +408,8 @@ export function AgentsPage() {
               </AgentSpaceProvider>
             ) : agent ? (
               <AgentView key={agent.id} {...agent} onLeave={() => select(null)} onConnect={() => connect("terminal")} />
+            ) : view === QUOTA ? (
+              <QuotaView team={team} tasks={every} spaces={spaces} onOpenAgent={openAgent} />
             ) : view === ACTIVITY ? (
               <ActivityView spaces={spaces} project={project} />
             ) : view === CLOSED ? (
@@ -586,9 +605,9 @@ function ActivityView({ spaces, project }: { spaces: AgentSpace[]; project: Agen
   // Where agents work, rather than a space without any.
   const space = spaces.find((s) => s.spaceId === (project?.spaceId ?? chosen)) ?? spaces.find((s) => s.agents.length) ?? spaces[0]!;
   return (
-    <div className="mx-auto flex h-full min-h-0 w-full max-w-4xl flex-1 flex-col overflow-hidden px-3.5 pt-3.5 @3xl:px-6 @3xl:pt-5">
+    <div className="mx-auto flex h-full min-h-0 w-full max-w-4xl flex-1 flex-col overflow-hidden pt-3.5 @3xl:pt-5">
       {spaces.length > 1 && !project && (
-        <div className="mb-3 shrink-0">
+        <div className="mb-3 shrink-0 px-4">
           <Picker
             pill
             label={t("agents.space")}

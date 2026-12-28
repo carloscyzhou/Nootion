@@ -3562,4 +3562,13 @@ export const zh: Catalogue = {
   "skills.confirmRemove": "删除技能“{name}”？你的 Agent 将无法再调用它。",
   "skills.saved": "已保存",
   "skills.error.many": "最多 {max} 个技能。",
+  "agents.quota.panel.title": "额度面板",
+  "agents.quota.panel.available": "可用 Agent",
+  "agents.quota.panel.limited": "额度受限",
+  "agents.quota.panel.tokensToday": "今日 Tokens",
+  "agents.quota.panel.costToday": "今日费用",
+  "agents.quota.panel.agents": "各 Agent 额度与今日消耗",
+  "agents.quota.panel.topTasks": "高消耗任务",
+  "agents.quota.panel.empty": "暂未接入任何 Agent",
+  "agents.quota.health.ok": "正常",
 };

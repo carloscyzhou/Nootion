@@ -24,7 +24,11 @@ export const connectorRoutes: FastifyPluginAsync = async (app) => {
     return { connectors: req.tokenScope ? list.map((c) => ({ ...c, url: null })) : list };
   });
 
-  app.post("/connectors", async (req): Promise<ConnectorResponse> => app.connectors.create(requireUser(req).id, parseBody(createConnectorSchema, req.body)));
+  app.post("/connectors", async (req): Promise<ConnectorResponse> => {
+    const user = requireUser(req);
+    refuseForOthers(req, user.id);
+    return app.connectors.create(user.id, parseBody(createConnectorSchema, req.body));
+  });
 
   app.post("/connectors/callback", async (req): Promise<ConnectorResponse> => {
     const user = app.config.desktop ? req.user : requireUser(req);

@@ -78,6 +78,19 @@ describe("platform reusable skills", () => {
     const getData = JSON.parse(getText) as { name: string; instructions: string };
     expect(getData.instructions).toBe("1. Check correctness\n2. Check tests");
 
+    // Agent can create a skill via MCP skill_add
+    const addedRes = await mcp.callTool({
+      name: "skill_add",
+      arguments: {
+        name: "Deploy Check",
+        description: "Verify build before deploy",
+        instructions: "Run pnpm build and pnpm test",
+        tags: ["deploy"],
+      },
+    });
+    const addedData = JSON.parse((addedRes.content as { type: string; text: string }[])[0]!.text) as { id: string; name: string };
+    expect(addedData.name).toBe("Deploy Check");
+
     await mcp.close();
 
     // Update and delete
@@ -89,6 +102,7 @@ describe("platform reusable skills", () => {
     expect(updated.skill.instructions).toContain("security");
 
     await admin.delete(`/api/skills/${created.skill.id}`);
+    await admin.delete(`/api/skills/${addedData.id}`);
     const afterDelete = (await admin.get("/api/skills")).json() as SkillsResponse;
     expect(afterDelete.skills.map((s) => s.id)).toEqual([disabled.skill.id]);
   });

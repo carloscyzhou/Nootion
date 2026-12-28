@@ -3654,4 +3654,13 @@ export const de: Catalogue = {
   "skills.confirmRemove": "Skill „{name}“ löschen? Deine Agents können ihn nicht mehr verwenden.",
   "skills.saved": "Gespeichert",
   "skills.error.many": "Höchstens {max} Skills.",
+  "agents.quota.panel.title": "Kontingent & Verbrauch",
+  "agents.quota.panel.available": "Verfügbare Agents",
+  "agents.quota.panel.limited": "Kontingent begrenzt",
+  "agents.quota.panel.tokensToday": "Tokens heute",
+  "agents.quota.panel.costToday": "Kosten heute",
+  "agents.quota.panel.agents": "Agent-Kontingente & Tagesverbrauch",
+  "agents.quota.panel.topTasks": "Aufgaben mit höchstem Verbrauch",
+  "agents.quota.panel.empty": "Noch keine Agents verbunden",
+  "agents.quota.health.ok": "Normal",
 };

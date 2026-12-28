@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { Check, ChevronRight, Inbox, Layers, Maximize2, Pause, Play, Unplug } from "lucide-react";
-import { AGENT_MAX_BODY_CHARS, effortsOf, t, type AgentAccepts, type AgentInfo, type AgentTaskInfo, type WorkspaceSummary } from "@nootion/shared";
+import { AGENT_MAX_BODY_CHARS, CLAUDE_CODE_MODELS, effortsOf, t, type AgentAccepts, type AgentInfo, type AgentTaskInfo, type WorkspaceSummary } from "@nootion/shared";
 import { ErrorText, Modal } from "../components/ui";
 import { ask } from "../lib/confirm";
 import { workspaceName } from "../lib/labels";
@@ -346,7 +346,13 @@ function Settings({
                     disabled={!canEdit}
                     className="mx-0"
                     label={t("agents.model")}
-                    options={[{ value: "", label: usual }, ...named(agent.model, tuning?.models.map((m) => m.id) ?? []).map((m) => ({ value: m, label: m }))]}
+                    options={[
+                      { value: "", label: usual },
+                      ...named(agent.model, [
+                        ...(agent.kind === "claude-code" ? CLAUDE_CODE_MODELS : []),
+                        ...(tuning?.models.map((m) => m.id) ?? []),
+                      ]).map((m) => ({ value: m, label: m })),
+                    ]}
                     value={agent.model}
                     onChange={([model = ""]) => update({ model, ...(agent.effort && !effortsFor(model).includes(agent.effort) ? { effort: "" } : {}) })}
                     onCustom={(model) => update({ model })}

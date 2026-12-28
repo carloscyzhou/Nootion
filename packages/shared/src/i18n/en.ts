@@ -3625,4 +3625,13 @@ export const en = {
   "skills.confirmRemove": "Delete skill “{name}”? Your agents will no longer be able to use it.",
   "skills.saved": "Saved",
   "skills.error.many": "At most {max} skills.",
+  "agents.quota.panel.title": "Quota & Usage",
+  "agents.quota.panel.available": "Available agents",
+  "agents.quota.panel.limited": "Quota limited",
+  "agents.quota.panel.tokensToday": "Tokens today",
+  "agents.quota.panel.costToday": "Cost today",
+  "agents.quota.panel.agents": "Agents quota & daily spend",
+  "agents.quota.panel.topTasks": "Highest usage tasks",
+  "agents.quota.panel.empty": "No agents connected yet",
+  "agents.quota.health.ok": "Healthy",
 } as const;

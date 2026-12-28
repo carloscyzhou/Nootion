@@ -189,6 +189,8 @@ function Add({ have, onAdded }: { have: (string | null)[]; onAdded: (made: Conne
         </Section>
         <Section title={t("connectors.name")}>
           <input
+            name="connector-name"
+            autoComplete="off"
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder={hostOf(url).replace(/^(mcp|api|www)\./, "")}
@@ -218,37 +220,40 @@ function KeyFields({
   onChange,
   placeholder,
   input,
+  action,
 }: {
   value: { token: string; header: string };
   onChange: (value: { token: string; header: string }) => void;
   placeholder: string;
   input?: React.Ref<HTMLInputElement>;
+  action?: React.ReactNode;
 }) {
   return (
-    <div className="space-y-2.5">
+    <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
       <input
         ref={input}
+        name="connector-access-token"
         type="password"
-        autoComplete="off"
+        autoComplete="new-password"
         value={value.token}
         onChange={(e) => onChange({ ...value, token: e.target.value })}
         placeholder={placeholder}
         aria-label={t("connectors.key")}
-        className={inputClass}
+        className={`${inputClass} min-w-0 flex-1`}
         data-connector-key
       />
-      {value.token && (
-        <label className="flex items-center gap-3 text-[15px]">
-          <span className="shrink-0 text-dim">{t("connectors.header")}</span>
-          <input
-            value={value.header}
-            onChange={(e) => onChange({ ...value, header: e.target.value })}
-            placeholder="Authorization"
-            maxLength={80}
-            className={inputClass}
-          />
-        </label>
-      )}
+      <input
+        name="connector-auth-header"
+        autoComplete="off"
+        value={value.header}
+        onChange={(e) => onChange({ ...value, header: e.target.value })}
+        placeholder="Authorization"
+        aria-label={t("connectors.header")}
+        title={t("connectors.header")}
+        maxLength={80}
+        className={`${inputClass} w-full shrink-0 sm:w-40`}
+      />
+      {action}
     </div>
   );
 }
@@ -333,31 +338,35 @@ function Connector({
         {askKey && (
           <Section title={t("connectors.key")}>
             <form
-              className="space-y-2.5"
               onSubmit={(e) => {
                 e.preventDefault();
+                if (!key.token.trim()) return;
                 update.mutate({ token: key.token.trim(), header: key.header.trim() }, { onSuccess: () => setKey((k) => ({ ...k, token: "" })) });
               }}
             >
-              <KeyFields value={key} onChange={setKey} placeholder={c.header ? "••••••••" : ""} />
-              {key.token.trim() && (
-                <Button type="submit" small disabled={busy}>
-                  {t("common.save")}
-                </Button>
-              )}
+              <KeyFields
+                value={key}
+                onChange={setKey}
+                placeholder={c.header ? "••••••••" : ""}
+                action={
+                  <Button type="submit" disabled={!key.token.trim() || busy} className="h-[42px] shrink-0 px-4">
+                    {t("common.save")}
+                  </Button>
+                }
+              />
             </form>
           </Section>
         )}
         {c.tools.length > 0 && (
           <Section title={t("connectors.toolsTitle")}>
-            <ul className="divide-y divide-line rounded-2xl bg-fill px-4">
+            <ul className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-canvas/50">
               {c.tools.map((tool) => (
-                <li key={tool.name} className="py-2.5">
+                <li key={tool.name} className="px-4 py-3 transition-colors hover:bg-fill/40">
                   <Switch
                     label={
-                      <span className="min-w-0">
-                        <span className="block truncate">{tool.title || tool.name}</span>
-                        <span className="line-clamp-2 text-[13px] leading-snug text-dim">{tool.description}</span>
+                      <span className="min-w-0 pr-2">
+                        <span className="block truncate text-[14px] font-medium text-ink">{tool.title || tool.name}</span>
+                        {tool.description && <span className="mt-0.5 line-clamp-2 block text-[12.5px] leading-relaxed text-dim">{tool.description}</span>}
                       </span>
                     }
                     checked={!tool.off}

@@ -76,7 +76,17 @@ const CLIS: Record<AgentCliKind, Cli> = {
     binary: "claude",
     tune: { model: flag("--model"), effort: flag("--effort") },
     efforts: LEVELS,
-    models: ["fable", "opus", "sonnet", "haiku"].map((id) => ({ id })),
+    models: [
+      "claude-opus-5-6",
+      "claude-opus-5-5",
+      "claude-sonnet-4-6",
+      "claude-sonnet-4-5",
+      "claude-haiku-4-5",
+      "opus",
+      "sonnet",
+      "haiku",
+      "fable",
+    ].map((id) => ({ id })),
     dirs: [".claude/local"],
     work: (prompt) => ({
       args: [

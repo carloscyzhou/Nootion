@@ -14,7 +14,7 @@ import {
   UserPlus,
   type LucideIcon,
 } from "lucide-react";
-import { effortsOf, t, type AgentInfo, type AgentTaskInfo } from "@nootion/shared";
+import { CLAUDE_CODE_MODELS, effortsOf, t, type AgentInfo, type AgentTaskInfo } from "@nootion/shared";
 import { ErrorText } from "../components/ui";
 import { ask } from "../lib/confirm";
 import { useWorkspacePages } from "../lib/queries";
@@ -166,10 +166,10 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
       </div>
 
       {/* Desktop split panes (@4xl+): independently scrollable details and activity */}
-      <div className="hidden min-h-0 flex-1 overflow-hidden @4xl:grid @4xl:grid-cols-[minmax(0,1fr)_24.5rem] @6xl:grid-cols-[minmax(0,1fr)_27.5rem]">
+      <div className="hidden min-h-0 flex-1 overflow-hidden @4xl:grid @4xl:grid-cols-[minmax(0,1fr)_25rem] @6xl:grid-cols-[minmax(0,1fr)_28rem]">
         <div className="ag-scroll min-h-0 overflow-y-auto overscroll-contain px-5 py-5 @6xl:px-7">{detailsBody}</div>
-        <section className="flex min-h-0 flex-col overflow-hidden border-l border-line bg-card/55 px-4 pt-4" aria-label={t("agents.activity")}>
-          <h2 className="mb-3 shrink-0 text-[13.5px] font-semibold tracking-tight text-ink">{t("agents.activity")}</h2>
+        <section className="flex min-h-0 flex-col overflow-hidden border-l border-line bg-card/55 pt-4" aria-label={t("agents.activity")}>
+          <h2 className="mb-3 shrink-0 px-4 text-[13.5px] font-semibold tracking-tight text-ink">{t("agents.activity")}</h2>
           <Timeline key={task.id} taskId={task.id} />
         </section>
       </div>
@@ -179,7 +179,7 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
         {mobileTab === "details" ? (
           <div className="ag-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-3.5 py-4">{detailsBody}</div>
         ) : (
-          <section className="flex min-h-0 flex-1 flex-col overflow-hidden px-3.5 pt-3.5" aria-label={t("agents.activity")}>
+          <section className="flex min-h-0 flex-1 flex-col overflow-hidden pt-3.5" aria-label={t("agents.activity")}>
             <Timeline key={task.id} taskId={task.id} />
           </section>
         )}
@@ -292,14 +292,24 @@ function Properties({ task, canEdit, update }: { task: AgentTaskInfo; canEdit: b
   const showModel = !!cliAgent && (tuning ? tuning.model : true);
   const showEffort = !!cliAgent && (efforts.length > 0 || !!cliAgent.effort);
 
+  const hasMeta =
+    projects.length > 0 ||
+    task.attemptCount > 0 ||
+    task.tokensUsed > 0 ||
+    task.costCentsUsed > 0 ||
+    !!task.branch ||
+    (!!task.prUrl && /^https?:/.test(task.prUrl)) ||
+    task.requiredCapabilities.length > 0 ||
+    !!task.pendingHandoffToName;
+
   return (
-    <div className={`${cardClass} overflow-hidden`}>
-      <dl className="grid grid-cols-2 gap-x-5 gap-y-3.5 px-4 py-4 sm:grid-cols-3 @2xl:grid-cols-4 @3xl:px-5" data-properties>
+    <div className={`${cardClass} divide-y divide-line overflow-hidden`} data-properties>
+      {/* Row 1: Execution configuration (Assignee, Model, Effort, Reviewer) */}
+      <dl className="grid grid-cols-2 gap-x-5 gap-y-3.5 px-5 py-4 @2xl:grid-cols-[minmax(0,1.35fr)_minmax(0,1.05fr)_minmax(0,0.75fr)_minmax(0,1.25fr)]">
         <Property wide label={t("agents.task.assignees")}>
-          {/* Once someone works on it, only they are shown: whoever is chosen instead takes it over. */}
           <AgentsPicker
             bare
-            className="max-w-[calc(100%+1rem)]"
+            className="mx-0 w-full px-0"
             disabled={fixed}
             projectId={projectId}
             one={!!task.claimedAt && !!task.assigneeAgentId}
@@ -314,9 +324,15 @@ function Properties({ task, canEdit, update }: { task: AgentTaskInfo; canEdit: b
               bare
               arrow
               disabled={!canTune}
-              className="max-w-[calc(100%+1rem)]"
+              className="mx-0 w-full px-0"
               label={t("agents.model")}
-              options={[{ value: "", label: usual }, ...named(cliAgent.model, tuning?.models.map((m) => m.id) ?? []).map((m) => ({ value: m, label: m }))]}
+              options={[
+                { value: "", label: usual },
+                ...named(cliAgent.model, [
+                  ...(cliAgent.kind === "claude-code" ? CLAUDE_CODE_MODELS : []),
+                  ...(tuning?.models.map((m) => m.id) ?? []),
+                ]).map((m) => ({ value: m, label: m })),
+              ]}
               value={cliAgent.model}
               onChange={([model = ""]) =>
                 updateAgent({ model, ...(cliAgent.effort && !effortsFor(model).includes(cliAgent.effort) ? { effort: "" } : {}) })
@@ -332,7 +348,7 @@ function Properties({ task, canEdit, update }: { task: AgentTaskInfo; canEdit: b
               bare
               arrow
               disabled={!canTune}
-              className="max-w-[calc(100%+1rem)]"
+              className="mx-0 w-full px-0"
               label={t("agents.effort")}
               options={[{ value: "", label: usual }, ...named(cliAgent.effort, efforts).map((e) => ({ value: e, label: effortName(e) }))]}
               value={cliAgent.effort}
@@ -344,7 +360,7 @@ function Properties({ task, canEdit, update }: { task: AgentTaskInfo; canEdit: b
         <Property label={t("agents.task.reviewer")}>
           <AgentPicker
             bare
-            className="max-w-[calc(100%+1rem)]"
+            className="mx-0 w-full px-0"
             disabled={fixed}
             label={t("agents.task.reviewer")}
             none={t("agents.task.anyReviewer")}
@@ -353,53 +369,68 @@ function Properties({ task, canEdit, update }: { task: AgentTaskInfo; canEdit: b
             onChange={(id) => update({ reviewerAgentId: id })}
           />
         </Property>
+      </dl>
 
-        <Property label={t("agents.task.priority")}>
-          <PriorityPicker bare className="max-w-[calc(100%+1rem)]" disabled={fixed} value={task.priority} onChange={(priority) => update({ priority })} />
-        </Property>
+      {/* Row 2: Compact aligned metadata strip */}
+      <dl className="flex flex-wrap items-center gap-x-6 gap-y-2.5 bg-canvas/45 px-5 py-3 text-[13px]">
+        <MetaItem label={t("agents.task.priority")}>
+          <PriorityPicker bare className="mx-0 py-0.5" disabled={fixed} value={task.priority} onChange={(priority) => update({ priority })} />
+        </MetaItem>
 
         {projects.length > 0 && (
-          <Property label={t("agents.project")}>
-            <ProjectPicker bare className="max-w-[calc(100%+1rem)]" disabled={fixed} value={projectId} onChange={(id) => update({ projectId: id })} />
-          </Property>
+          <MetaItem label={t("agents.project")}>
+            <ProjectPicker bare className="mx-0 py-0.5" disabled={fixed} value={projectId} onChange={(id) => update({ projectId: id })} />
+          </MetaItem>
         )}
 
         {task.attemptCount > 0 && (
-          <Property label={t("agents.task.attempts")}>
-            <span className="tabular-nums">
+          <MetaItem label={t("agents.task.attempts")}>
+            <span className="font-medium text-ink tabular-nums">
               {task.attemptCount} / {task.maxAttempts}
             </span>
-          </Property>
+          </MetaItem>
         )}
 
         {(task.tokensUsed > 0 || task.costCentsUsed > 0) && (
-          <Property label={t("agents.task.usage")}>
-            <span className="tabular-nums">{usageText(task.tokensUsed, task.costCentsUsed)}</span>
-          </Property>
+          <MetaItem label={t("agents.task.usage")}>
+            <span className="font-medium text-ink tabular-nums">{usageText(task.tokensUsed, task.costCentsUsed)}</span>
+          </MetaItem>
         )}
 
         {task.branch && (
-          <Property label={t("agents.task.branch")}>
-            <span className="block truncate font-mono text-[12.5px] leading-6 text-ink/90" title={task.branch}>
+          <MetaItem label={t("agents.task.branch")}>
+            <span className="max-w-56 truncate rounded bg-fill px-1.5 py-0.5 font-mono text-[12px] text-ink/90" title={task.branch}>
               {task.branch.replace(/^agent\//, "")}
             </span>
-          </Property>
+          </MetaItem>
         )}
 
         {task.prUrl && /^https?:/.test(task.prUrl) && (
-          <Property label={t("agents.task.prUrl")}>
-            <a href={task.prUrl} target="_blank" rel="noopener noreferrer" className="inline-flex max-w-full items-center gap-1 text-link hover:underline">
+          <MetaItem label={t("agents.task.prUrl")}>
+            <a href={task.prUrl} target="_blank" rel="noopener noreferrer" className="inline-flex max-w-56 items-center gap-1 font-medium text-link hover:underline">
               <span className="truncate">{task.prUrl.replace(/^https?:\/\/(www\.)?(github\.com\/)?/, "")}</span>
-              <ExternalLink size={13} className="shrink-0" />
+              <ExternalLink size={12} className="shrink-0" />
             </a>
-          </Property>
+          </MetaItem>
         )}
 
-        {task.requiredCapabilities.length > 0 && <Property label={t("agents.task.capabilities")}>{task.requiredCapabilities.join(", ")}</Property>}
-        {task.pendingHandoffToName && <Property label={t("agents.task.handoffNote")}>→ {task.pendingHandoffToName}</Property>}
+        {task.requiredCapabilities.length > 0 && (
+          <MetaItem label={t("agents.task.capabilities")}>
+            <span className="font-medium text-ink">{task.requiredCapabilities.join(", ")}</span>
+          </MetaItem>
+        )}
+
+        {task.pendingHandoffToName && (
+          <MetaItem label={t("agents.task.handoffNote")}>
+            <span className="font-medium text-ink">→ {task.pendingHandoffToName}</span>
+          </MetaItem>
+        )}
+
+        {!hasMeta && <span className="sr-only" />}
       </dl>
+
       {actAgent.error && (
-        <div className="border-t border-line px-4 py-2">
+        <div className="px-5 py-2">
           <ErrorText error={actAgent.error} />
         </div>
       )}
@@ -409,8 +440,15 @@ function Properties({ task, canEdit, update }: { task: AgentTaskInfo; canEdit: b
 
 const Property = ({ label, wide, children }: { label: string; wide?: boolean; children: ReactNode }) => (
   <div className={`max-w-full min-w-0 ${wide ? "max-sm:col-span-2" : ""}`}>
-    <dt className="text-[11.5px] font-medium text-dim">{label}</dt>
-    <dd className="mt-0.5 min-h-7 min-w-0 py-0.5 text-[13.5px] font-medium text-ink has-[[data-picker]]:py-0">{children}</dd>
+    <dt className="mb-1 text-[11.5px] font-medium text-dim">{label}</dt>
+    <dd className="min-h-7 min-w-0 text-[13.5px] font-medium text-ink">{children}</dd>
+  </div>
+);
+
+const MetaItem = ({ label, children }: { label: string; children: ReactNode }) => (
+  <div className="inline-flex max-w-full min-w-0 items-center gap-2">
+    <dt className="shrink-0 text-[12px] text-dim">{label}</dt>
+    <dd className="min-w-0">{children}</dd>
   </div>
 );
 

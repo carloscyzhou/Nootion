@@ -3653,4 +3653,13 @@ export const fr: Messages = {
   "skills.confirmRemove": "Supprimer « {name} » ? Vos agents ne pourront plus l’utiliser.",
   "skills.saved": "Enregistré",
   "skills.error.many": "Au maximum {max} compétences.",
+  "agents.quota.panel.title": "Quotas et consommation",
+  "agents.quota.panel.available": "Agents disponibles",
+  "agents.quota.panel.limited": "Quota limité",
+  "agents.quota.panel.tokensToday": "Tokens aujourd’hui",
+  "agents.quota.panel.costToday": "Coût aujourd’hui",
+  "agents.quota.panel.agents": "Quotas et dépenses du jour par agent",
+  "agents.quota.panel.topTasks": "Tâches les plus consommatrices",
+  "agents.quota.panel.empty": "Aucun agent connecté",
+  "agents.quota.health.ok": "Normal",
 };

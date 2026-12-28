@@ -3649,4 +3649,13 @@ export const it: Catalogue = {
   "skills.confirmRemove": "Eliminare «{name}»? I tuoi agenti non potranno più usarla.",
   "skills.saved": "Salvato",
   "skills.error.many": "Al massimo {max} skill.",
+  "agents.quota.panel.title": "Quota e consumi",
+  "agents.quota.panel.available": "Agenti disponibili",
+  "agents.quota.panel.limited": "Quota limitata",
+  "agents.quota.panel.tokensToday": "Token oggi",
+  "agents.quota.panel.costToday": "Costo oggi",
+  "agents.quota.panel.agents": "Quota e consumo giornaliero per agente",
+  "agents.quota.panel.topTasks": "Attività con maggior consumo",
+  "agents.quota.panel.empty": "Nessun agente connesso",
+  "agents.quota.health.ok": "Normale",
 };

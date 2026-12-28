@@ -194,20 +194,22 @@ export function Timeline({ taskId, projectId = null }: { taskId: string | null; 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-agents-timeline>
       {canComment && (
-        <div className="shrink-0 pb-3">
+        <div className="shrink-0 px-4 pb-3">
           <Composer key={taskId ?? projectId ?? ""} taskId={taskId} projectId={projectId} replyTo={replyTo} onReplied={() => setReplyTo(null)} />
         </div>
       )}
       <ErrorText error={thread.error ?? events.error} />
-      <div className="ag-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain pr-1.5 pb-6">
-        <ol className="relative space-y-3">
-          {items.map(({ id, message, event, more }) =>
-            message ? (
+      <div className="ag-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pt-1 pb-6">
+        <ol className="relative space-y-2.5">
+          {items.map(({ id, message, event, more }, i) => {
+            const prev = items[i - 1];
+            const prevWho = prev?.event ? sentence(prev.event)?.who : prev?.message?.senderName;
+            return message ? (
               <MessageItem key={id} message={message} onReply={canComment ? () => setReplyTo(message) : undefined} />
             ) : (
-              <EventItem key={id} event={event!} earlier={more} showTask={!taskId} />
-            ),
-          )}
+              <EventItem key={id} event={event!} earlier={more} showTask={!taskId} sameActor={!!prevWho && prevWho === sentence(event!)?.who} />
+            );
+          })}
         </ol>
       </div>
     </div>
@@ -254,7 +256,17 @@ function eventDotColor(e: AgentEventInfo): string {
   return "bg-dim/45";
 }
 
-function EventItem({ event, earlier, showTask }: { event: AgentEventInfo; earlier: AgentEventInfo[]; showTask: boolean }) {
+function EventItem({
+  event,
+  earlier,
+  showTask,
+  sameActor,
+}: {
+  event: AgentEventInfo;
+  earlier: AgentEventInfo[];
+  showTask: boolean;
+  sameActor?: boolean;
+}) {
   const { openTask, tasks } = useAgentSpace();
   const [open, setOpen] = useState(false);
   // Among all that happens, the agent's own line says that its plan is used up.
@@ -264,29 +276,31 @@ function EventItem({ event, earlier, showTask }: { event: AgentEventInfo; earlie
   const files = Array.isArray(event.payload.files) ? (event.payload.files as AgentFile[]) : [];
   // Those of the last submission are shown with its result, above.
   const above = !showTask && event.eventType === "task_submitted" && tasks.some((x) => x.resultFiles.some((f) => f.id === files[0]?.id));
+  const shortMore = s.more && !s.more.includes("\n") && s.more.length <= 48;
   return (
-    <li className="flex gap-2.5 px-1 py-0.5 text-[13px] leading-relaxed" data-agent-event={event.eventType}>
-      <span className="flex w-4 shrink-0 justify-center pt-[7px]" aria-hidden>
-        <span className={`size-2 rounded-full ring-2 ring-canvas ${eventDotColor(event)}`} />
+    <li className="flex items-start gap-2.5 px-1 py-0.5 text-[13px] leading-relaxed" data-agent-event={event.eventType}>
+      <span className="flex w-3.5 shrink-0 justify-center pt-[7px]" aria-hidden>
+        <span className={`size-1.5 rounded-full ${eventDotColor(event)}`} />
       </span>
       <div className="min-w-0 flex-1 text-dim">
-        <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
-          <span>
-            {s.who && <span className="font-medium text-ink">{s.who} </span>}
-            <span>{s.what}</span>
-            {showTask && event.taskId && event.taskTitle && tasks.some((task) => task.id === event.taskId) && (
-              <>
-                {" "}
-                <button type="button" onClick={() => openTask(event.taskId)} className="font-medium text-link hover:underline">
-                  {event.taskTitle}
-                </button>
-              </>
-            )}
+        <p className="[overflow-wrap:anywhere]">
+          {s.who && !sameActor && <span className="font-medium text-ink">{s.who} </span>}
+          <span>{s.what}</span>
+          {shortMore && <span className="text-ink/80"> · {s.more}</span>}
+          {showTask && event.taskId && event.taskTitle && tasks.some((task) => task.id === event.taskId) && (
+            <>
+              {" "}
+              <button type="button" onClick={() => openTask(event.taskId)} className="font-medium text-link hover:underline">
+                {event.taskTitle}
+              </button>
+            </>
+          )}
+          <span className="ml-1.5 inline-block text-[11.5px] text-dim/70">
+            <Ago at={event.createdAt} />
           </span>
-          <Ago at={event.createdAt} className="ml-auto shrink-0 text-[11.5px] text-dim/75" />
-        </div>
-        {s.more && (
-          <div className="mt-1.5 rounded-xl border border-line/80 bg-card/85 px-3 py-2 text-[13px] leading-relaxed text-ink/90">
+        </p>
+        {s.more && !shortMore && (
+          <div className="mt-1.5 rounded-xl border border-line bg-card px-3 py-2 text-[13px] leading-relaxed text-ink/90">
             <Clamp max={150} fade="from-card">
               <RichText text={s.more} />
             </Clamp>
@@ -304,10 +318,10 @@ function EventItem({ event, earlier, showTask }: { event: AgentEventInfo; earlie
           </button>
         )}
         {open && (
-          <ul className="mt-1.5 space-y-1.5 border-l-2 border-line pl-3">
+          <ul className="mt-1.5 space-y-1 border-l-2 border-line pl-3">
             {earlier.map((e) => (
               <li key={e.id} className="text-[12.5px] text-dim">
-                {text(e.payload.progressNote)} <Ago at={e.createdAt} className="ml-1 text-[11.5px] text-dim/75" />
+                {text(e.payload.progressNote)} <Ago at={e.createdAt} className="ml-1 text-[11.5px] text-dim/70" />
               </li>
             ))}
           </ul>
@@ -327,24 +341,24 @@ function MessageItem({ message: m, onReply }: { message: AgentMessageInfo; onRep
   const got = to.filter((id) => m.readBy.includes(id));
   const openQuestion = m.kind === "question" && !m.answeredAt;
   return (
-    <li data-agent-message={m.kind}>
+    <li className="py-0.5" data-agent-message={m.kind}>
       <div
-        className={`rounded-2xl bg-card p-3.5 shadow-[0_1px_2px_rgb(15_23_42/0.05),0_0_0_1px_var(--ag-line)] ${
-          openQuestion ? "ring-1 ring-warn/30" : ""
+        className={`rounded-xl border bg-card p-3.5 shadow-[0_1px_2px_rgb(15_23_42/0.04)] ${
+          openQuestion ? "border-warn/40" : "border-line"
         }`}
       >
         <div className="flex items-center gap-2">
           {m.fromType === "agent" ? (
-            <AgentMark kind={agent?.kind ?? "other"} size={22} />
+            <AgentMark kind={agent?.kind ?? "other"} size={20} />
           ) : (
-            <Avatar name={m.senderName} url={users.data?.find((u) => u.id === m.fromUserId)?.avatarUrl} size={22} />
+            <Avatar name={m.senderName} url={users.data?.find((u) => u.id === m.fromUserId)?.avatarUrl} size={20} />
           )}
-          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[13px]">
+          <div className="flex min-w-0 flex-1 items-center gap-1.5 text-[13px]">
             <span className="truncate font-semibold text-ink">{m.senderName}</span>
             {m.recipientName && <span className="truncate text-dim">→ {m.recipientName}</span>}
             {m.kind === "question" && (
               <span
-                className={`rounded-md px-1.5 py-0.5 text-[11px] font-semibold ${
+                className={`shrink-0 rounded-md px-1.5 py-0.5 text-[11px] font-semibold ${
                   openQuestion ? "bg-warn/12 text-warn" : "bg-fill text-dim"
                 }`}
               >
@@ -352,7 +366,7 @@ function MessageItem({ message: m, onReply }: { message: AgentMessageInfo; onRep
               </span>
             )}
           </div>
-          <Ago at={m.createdAt} className="shrink-0 text-[11.5px] text-dim/75" />
+          <Ago at={m.createdAt} className="shrink-0 text-[11.5px] text-dim/70" />
         </div>
         <div className="mt-2 text-[13.5px] leading-[1.6] text-ink/90">
           <RichText text={isRounds(m.body) ? t("agents.question.rounds") : m.body} />

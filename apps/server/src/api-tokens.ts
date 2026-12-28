@@ -197,10 +197,12 @@ const ALLOWED: [methods: string, path: RegExp][] = [
   ["GET", /^\/api\/github\/(repos|repo|file|source|raw)$/],
   ["PUT", /^\/api\/github\/(source|page)$/],
   ["GET POST PUT PATCH DELETE", /^\/api\/databases\/[^/]+(\/.*)?$/],
-  // The MCP servers the person connected: used, never changed.
-  ["GET", /^\/api\/connectors$/],
+  // The MCP servers & reusable skills of the person: agents may read, use, and add/import them when asked (deletions stay human-only).
+  ["GET POST", /^\/api\/connectors$/],
   ["POST", /^\/api\/connectors\/[^/]+\/call$/],
-  ["GET", /^\/api\/skills$/],
+  ["GET POST", /^\/api\/skills$/],
+  ["POST", /^\/api\/skills\/import$/],
+  ["PATCH", /^\/api\/skills\/[^/]+$/],
   // Multi-agent collaboration endpoints (token management & space safety settings mutations stay human-only).
   ["GET POST", /^\/api\/agents\/(register|heartbeat|whoami|stream|ws|join|leave|wait|spawn|conversations)$/],
   ["GET", /^\/api\/spaces\/[^/]+\/agents(\/(settings|events|projects|tasks(\/[^/]+(\/context)?)?|messages(\/(inbox|thread))?))?$/],

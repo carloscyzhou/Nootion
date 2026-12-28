@@ -45,5 +45,27 @@ export const updateSkillSchema = z.object({
   enabled: z.boolean().optional(),
 });
 
+const skillUrl = z
+  .string()
+  .trim()
+  .max(2000)
+  .refine((v) => {
+    try {
+      const u = new URL(v);
+      return /^https?:$/.test(u.protocol) && !u.username && !u.password;
+    } catch {
+      return false;
+    }
+  }, "http(s)://…");
+
+export const importSkillSchema = z.object({
+  url: skillUrl,
+  name: name.optional(),
+  description: z.string().trim().max(300).optional(),
+  tags: z.array(z.string().trim().min(1).max(40)).max(12).optional(),
+  enabled: z.boolean().optional(),
+});
+
 export type CreateSkillInput = z.infer<typeof createSkillSchema>;
 export type UpdateSkillInput = z.infer<typeof updateSkillSchema>;
+export type ImportSkillInput = z.infer<typeof importSkillSchema>;
