@@ -61,6 +61,9 @@ describe("command lines of several makers", () => {
       const answer = buildAnswerInvocation(kind, "/wt", "Say");
       expect(answer.args.join(" ")).not.toMatch(/auto.edit|acceptEdits|workspace-write|allow-tool=write|allow-tool=shell/);
     }
+    // All of Nootion's own tools: its server checks what an agent may do.
+    expect(invocation("claude-code", "work", "x", "/wt", home).args.at(-1)!.split(",")).toContain("mcp__nootion-agent");
+    expect(invocation("copilot", "work", "x", "/wt", home).args).toContain("--allow-tool=nootion-agent");
     const { env } = invocation("opencode", "work", "x", "/wt", home);
     expect(JSON.parse(env.OPENCODE_PERMISSION!).bash).toMatchObject({ "*": "deny", "git *": "allow", "git push --force*": "deny" });
   });
