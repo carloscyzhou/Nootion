@@ -527,6 +527,27 @@ describe("a plan nearly used up", () => {
     expect((await call("task_claim", { as_agent, task_id: task.id })).error).toBe(false);
   });
 
+  it("hands a task back when its command line ended without a word or a change", async () => {
+    const { token, id } = await globalAgent(admin, "agy-a");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nootion-silent-"));
+    const runner = new AgentRunner({
+      baseUrl: base,
+      agentToken: token,
+      kind: "antigravity",
+      repoDir: dir,
+      heartbeatIntervalMs: 200,
+      fallbackPollIntervalMs: 200,
+      log: () => {},
+      executor: async () => ({ summary: "", stderr: "permission denied", testResult: "ok", tokensUsed: 0, costCentsUsed: 0 }),
+    });
+    const task = await newTask(admin, { assigneeAgentIds: [id] });
+    await runner.start();
+    await expect.poll(async () => (await taskOf(task.id)).status, { timeout: 5000 }).toBe("blocked");
+    expect((await taskOf(task.id)).blockedReason).toContain("without an answer or a change: permission denied");
+    await runner.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }, 20_000);
+
   it("lets a runner finish its task, and start the next one once the time is over", async () => {
     const { token, id } = await globalAgent(admin, "codex-a");
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nootion-low-"));
@@ -701,6 +722,19 @@ describe("sub-agents", () => {
     expect((await call("task_review", { as_agent: judge, task_id: task.id, verdict: "approve", comment: "ok" })).error).toBe(false);
     later(1);
     expect((await roster()).agents.map((a) => a.name).sort()).toEqual(["Judge", "Parent"]);
+  });
+
+  it("aren't told what was said to everyone before they were there", async () => {
+    const { call, join } = await talks(admin);
+    const parent = await join("Parent");
+    await call("message_send", { as_agent: parent, body: "Before" });
+    later(1);
+    const kid = (await call("agent_spawn", { as_agent: parent, name: "Kid", duty: "A part" })).json().agent_id as string;
+    await call("message_send", { as_agent: parent, body: "After" });
+    const inbox = async (args = {}) => ((await call("message_inbox", { as_agent: kid, ...args })).json().messages as AgentMessageInfo[]).map((m) => m.body);
+    expect(await inbox()).toEqual(["After"]);
+    // Asked for, the history is there.
+    expect(await inbox({ since: "seq:0" })).toEqual(["Before", "After"]);
   });
 
   it("are few, not deep, and leave what they had to the one that made them", async () => {

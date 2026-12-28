@@ -883,11 +883,15 @@ export class AgentRunner {
       const changedFiles = wt.baseCommit
         ? inspectWorktreeChanges(wt.worktreePath, wt.baseCommit).changedFiles
         : [];
+      // Exit code 0 alone is no work: some end so when they weren't allowed to do anything.
+      if (!execRes.summary && !changedFiles.length) {
+        throw new Error(`${me.kind} ended without an answer or a change${execRes.stderr ? `: ${execRes.stderr}` : ". Is it signed in, and allowed to use its tools without asking?"}`);
+      }
 
       if (wt.baseCommit && mergeTarget(repoDir)) markSubmitted(wt.worktreePath, activeTask.id);
 
       const structuredSummary =formatStructuredResultSummary({
-        whatWasDone: execRes.summary,
+        whatWasDone: execRes.summary || `Completed execution via ${me.kind}.`,
         changedFiles,
         testSummary: execRes.testResult,
       });
