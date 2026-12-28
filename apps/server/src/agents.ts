@@ -396,14 +396,6 @@ export function createAgentCollaboration(app: FastifyInstance) {
     return !on(task) && !(task.parentTaskId && on(db.select().from(agentTasks).where(eq(agentTasks.id, task.parentTaskId)).get()));
   }
 
-  /** A conversation belongs to the one project it joined, and works there only; a computer's command line goes wherever it is sent. */
-  function requireInPlace(spaceId: string, agentId: string | null | undefined, projectId: string | null) {
-    const agent = agentId ? agentRow(agentId) : undefined;
-    if (!agent?.projectId || agent.projectId === projectId || scopeOf(agent.identityId) === "global") return;
-    const name = db.select({ name: agentProjects.name }).from(agentProjects).where(eq(agentProjects.id, agent.projectId)).get()?.name ?? "";
-    throw new HttpError(409, "other_project", `${agent.name} is a conversation of the project "${name}" and works there only. For other projects there are the global agents (agent_list, scope global).`);
-  }
-
   /** Someone else's agent reviews, or is written to, only by agreement. */
   function requireReachable(caller: AgentCaller, spaceId: string, agentId: string | null | undefined, action: string, task?: TaskRow) {
     if (!agentId || ownerOf(agentId) === caller.userId) return;
@@ -593,6 +585,9 @@ export function createAgentCollaboration(app: FastifyInstance) {
       plan: identity?.plan ?? null,
       spaceIds: [],
       newSpaces: false,
+      model: identity?.model ?? "",
+      effort: identity?.effort ?? "",
+      tuning: identity?.tuning ?? null,
       scope: scopeOf(row.identityId),
       projectId: row.projectId,
       name: row.name,
@@ -619,6 +614,19 @@ export function createAgentCollaboration(app: FastifyInstance) {
       createdAt: row.createdAt.toISOString(),
       updatedAt: row.updatedAt.toISOString(),
     };
+  }
+
+  /** How a command line is started from its next task on: the same in all its spaces. */
+  function tune(row: typeof agents.$inferSelect, input: { model?: string; effort?: string }) {
+    if (input.model === undefined && input.effort === undefined) return;
+    if (scopeOf(row.identityId) !== "global" || identityOf(row.identityId)?.parentAgentId) {
+      throw new HttpError(400, "not_a_command_line", `${row.name} is a conversation: its model is chosen in its app.`);
+    }
+    db.update(agentIdentities)
+      .set({ ...(input.model !== undefined ? { model: input.model } : {}), ...(input.effort !== undefined ? { effort: input.effort } : {}) })
+      .where(eq(agentIdentities.id, row.identityId))
+      .run();
+    for (const m of membershipsOf(row.identityId)) notifySpaceUi(m.spaceId);
   }
 
   type AgentRow = typeof agents.$inferSelect;
@@ -1544,6 +1552,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       throw refused(spaceId, { type: "human", userId: actorUserId }, "agent_resume", new HttpError(403, "stopped_by_admin", "An owner of the space stopped it: they let it go on."), { agentId });
     }
     if (input.projectId) projectRow(spaceId, input.projectId);
+    tune(row, input);
     const nextPaused = input.paused ?? row.paused;
     const nextPausedReason = input.paused === undefined ? row.pausedReason : input.paused ? (own ? "manual" : "admin") : null;
     if (input.paused === false) actionWindows.delete(row.id);
@@ -1720,7 +1729,6 @@ export function createAgentCollaboration(app: FastifyInstance) {
     const given = shareOut(caller, spaceId, givenTo(spaceId, input) ?? active(project?.assigneeAgentIds ?? []), input);
     validateAgentInSpace(spaceId, input.reviewerAgentId, "Reviewer agent");
     requireReachable(caller, spaceId, input.reviewerAgentId, "name_reviewer", parent);
-    for (const agentId of [...given.given, ...given.invited, input.reviewerAgentId]) requireInPlace(spaceId, agentId, project?.id ?? null);
     const reviewer = input.reviewerAgentId === undefined && project?.reviewerAgentId ? active([project.reviewerAgentId])[0] : input.reviewerAgentId;
     return { projectId: project?.id ?? null, ...given, reviewerAgentId: reviewer ?? null };
   }
@@ -1763,7 +1771,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
     }
     if (among.length === 1) return { spaceId: among[0]!.id, project: null };
     if (!among.length) throw new HttpError(403, "no_space", "This connection reaches no space where agents may work: its person must be able to edit one.");
-    throw new HttpError(400, "project_required", `Which project, or which space? Ask the person. Spaces: ${list}. Projects: see project_list.`);
+    throw new HttpError(400, "space_required", `Which space? Ask the person. It reaches: ${list}. A project is not needed.`);
   }
 
   const openTasksOf = (agentId: string, spaceId: string) =>
@@ -1785,7 +1793,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
   }
 
   /**
-   * A conversation joins as an agent of its own, under the name it gives, in one project. Under the name of one that
+   * A conversation joins as an agent of its own, under the name it gives, in one space; in a project, if it is there for that one. Under the name of one that
    * went away, it goes on as that one.
    */
   function joinConversation(via: { tokenId: string; userId: string; workspaceIds: string[]; kind: AgentKind }, input: AgentJoinInput, now = new Date()): AgentJoinResponse {
@@ -1929,7 +1937,6 @@ export function createAgentCollaboration(app: FastifyInstance) {
     }
     if (!self && !ancestorsOf(row.id).includes(me.id)) {
       if (scopeOf(me.identityId) !== "conversation") throw new HttpError(403, "not_yours", "A global agent changes its own profile only: a conversation, or a person, changes the others'.");
-      if (me.projectId && conversation && row.projectId !== me.projectId) throw new HttpError(403, "other_project", `${row.name} works in another project: an agent of that project, or a person, changes its profile.`);
     }
     if (!self && input.activity !== undefined) throw new HttpError(403, "forbidden", "Only an agent itself says what it is doing.");
     if (input.project !== undefined && !conversation) throw new HttpError(403, "global_agent", "A global agent works for every project.");
@@ -1950,6 +1957,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       }
     }
     const projectId = input.project === undefined ? row.projectId : input.project === null ? null : projectNamed(input.project, [spaceId]).id;
+    tune(row, input);
     const updated = db
       .update(agents)
       .set({
@@ -2023,7 +2031,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       if (low && isNewTo(row.id, t)) return null;
       if (t.pendingHandoffToAgentId === row.id) return "handoff";
       if (t.assigneeAgentId === row.id && ["claimed", "in_progress"].includes(t.status)) return waits.has(t.id) ? null : `active:${t.attemptCount}`;
-      // Given to nobody, it is there for whoever claims it first: those of its project who have their hands free.
+      // Given to nobody, it is there for whoever claims it first: a conversation that looks after a project hears of that one's only, and may claim any other.
       const open = openFor(row, t) && !row.currentTaskId && inPlace(t.projectId);
       const able = !t.requiredCapabilities.length || t.requiredCapabilities.some((c) => has.has(c.toLowerCase()));
       const given = open ? able : t.assigneeAgentId ? t.assigneeAgentId === row.id : t.assigneeAgentIds.includes(row.id);
@@ -2553,16 +2561,20 @@ export function createAgentCollaboration(app: FastifyInstance) {
     }
     if (input.quota !== undefined) setQuota(mine[0]!.identityId, input.quota, now);
     if (input.plan !== undefined) db.update(agentIdentities).set({ plan: input.plan }).where(eq(agentIdentities.id, mine[0]!.identityId)).run();
+    if (input.tuning && scopeOf(mine[0]!.identityId) === "global") {
+      db.update(agentIdentities).set({ tuning: input.tuning }).where(eq(agentIdentities.id, mine[0]!.identityId)).run();
+    }
     // The space is the one of the task it works on; it is alive in the others as well.
-    const taskSpace = input.currentTaskId
-      ? db.select({ spaceId: agentTasks.spaceId }).from(agentTasks).where(eq(agentTasks.id, input.currentTaskId)).get()?.spaceId
-      : undefined;
+    const worksOn = input.currentTaskId ? db.select().from(agentTasks).where(eq(agentTasks.id, input.currentTaskId)).get() : undefined;
+    const taskSpace = worksOn?.spaceId;
     const here = mine.find((m) => m.spaceId === taskSpace) ?? mine.find((m) => m.id === (input.agentId ?? caller.agentId))!;
     // Heartbeats do not consume the message/tool circuit-breaker quota so idle heartbeats never trip rate limits.
     const current = guardAgentAction(here.id, { countRate: false, now });
-    const nextTaskId = quotaOut(quotaOf(current)) ? null : input.currentTaskId !== undefined ? input.currentTaskId : current.currentTaskId;
+    // Given to someone else meanwhile, or called off: it isn't on it any more, and learns so from the answer.
+    const gone = !!worksOn && (["done", "cancelled"].includes(worksOn.status) || (worksOn.assigneeAgentId !== here.id && worksOn.reviewerAgentId !== here.id));
+    const nextTaskId = gone || quotaOut(quotaOf(current)) ? null : input.currentTaskId !== undefined ? input.currentTaskId : current.currentTaskId;
     // An app that only says it is open keeps the task it claimed.
-    const nextStatus: AgentStatus = input.status === "busy" || (!input.status && nextTaskId) ? "busy" : "online";
+    const nextStatus: AgentStatus = (input.status === "busy" && !gone) || (!input.status && nextTaskId) ? "busy" : "online";
     for (const m of mine) {
       if (m.id === here.id || m.paused) continue;
       const taskId = input.currentTaskId !== undefined ? null : m.currentTaskId;
@@ -2584,7 +2596,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       .returning()
       .get();
 
-    const usage = recordUsage(current.id, nextTaskId, input.tokensDelta ?? 0, input.costCentsDelta ?? 0, now);
+    const usage = recordUsage(current.id, nextTaskId ?? (gone ? worksOn!.id : null), input.tokensDelta ?? 0, input.costCentsDelta ?? 0, now);
     const finalRow = input.tokensDelta || input.costCentsDelta ? db.select().from(agents).where(eq(agents.id, current.id)).get()! : updated;
     notifySpaceUi(current.spaceId);
     return {
@@ -2648,6 +2660,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
       .all()
       .filter((a) => scopeOf(a.identityId) !== "app").length;
 
+  const localeOf = (userId: string) => db.select({ locale: users.locale }).from(users).where(eq(users.id, userId)).get()?.locale ?? "en";
+
   function whoami(caller: AgentCaller, spaceId: string, now = new Date()): AgentWhoamiResponse {
     const settings = getSettings(spaceId);
     if (caller.type === "human") {
@@ -2666,6 +2680,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         },
         settings,
         limits: AGENT_LIMITS,
+        locale: localeOf(caller.userId),
         spaces: [],
       };
     }
@@ -2688,6 +2703,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       },
       settings: own,
       limits: AGENT_LIMITS,
+      locale: localeOf(row.ownerUserId),
       spaces: spacesOf(row.identityId, now),
     };
   }
@@ -2977,7 +2993,6 @@ export function createAgentCollaboration(app: FastifyInstance) {
       if (quotaLow(quota, now) && isNewTo(agent.id, wanted)) {
         throw new HttpError(409, "quota_low", `Your plan is nearly used up${quota!.resetsAt ? ` until ${quota!.resetsAt}` : ""}: finish what you have, and leave this to another agent. If there is enough of it after all, say so first (agent_update, quota state "ok").`);
       }
-      if (isOpen(wanted)) requireInPlace(spaceId, agent.id, wanted.projectId);
       if (isOpen(wanted) && wanted.status === "todo" && !openFor(agent, wanted)) {
         throw refused(
           spaceId,
@@ -3016,13 +3031,14 @@ export function createAgentCollaboration(app: FastifyInstance) {
             .update(agentTasks)
             .set({
               assigneeAgentId: agent.id,
-              // Handed over to someone else: they are on it now too.
-              assigneeAgentIds: [...new Set([...task.assigneeAgentIds, agent.id])],
+              // Handed over: whoever had it is off it.
+              assigneeAgentIds: [...new Set([...task.assigneeAgentIds.filter((id) => id !== prevAssignee), agent.id])],
+              ...(prevAssignee !== agent.id ? { progressNote: null, progressPercent: null } : {}),
               pendingHandoffToAgentId: null,
               status: nextStatus,
               branch: input.branch ?? task.branch,
               worktree: input.worktree ?? task.worktree,
-              claimedAt: task.claimedAt ?? now,
+              claimedAt: prevAssignee === agent.id ? (task.claimedAt ?? now) : now,
               updatedAt: now,
               version: task.version + 1,
             })
@@ -3765,7 +3781,6 @@ export function createAgentCollaboration(app: FastifyInstance) {
 
       validateAgentInSpace(spaceId, input.toAgentId, "Handoff target agent");
       if (!task.assigneeAgentIds.includes(input.toAgentId)) requireReachable(caller, spaceId, input.toAgentId, "task_handoff", { ...task, parentTaskId: null });
-      if (!task.assigneeAgentIds.includes(input.toAgentId)) requireInPlace(spaceId, input.toAgentId, task.projectId);
 
       const updated = db
         .update(agentTasks)
@@ -3866,11 +3881,6 @@ export function createAgentCollaboration(app: FastifyInstance) {
     if (input.projectId) projectRow(spaceId, input.projectId);
     if (input.reviewerAgentId !== undefined) validateAgentInSpace(spaceId, input.reviewerAgentId, "Reviewer agent");
     if (input.reviewerAgentId !== task.reviewerAgentId) requireReachable(caller, spaceId, input.reviewerAgentId, "name_reviewer", task);
-    const place = input.projectId === undefined ? task.projectId : input.projectId;
-    // Those it had before stay, unless the task itself moves.
-    const had = place === task.projectId ? [...task.assigneeAgentIds, ...task.invitedAgentIds, task.reviewerAgentId] : [];
-    const on = [...(shared ? [...shared.given, ...shared.invited] : task.assigneeAgentIds), input.reviewerAgentId === undefined ? task.reviewerAgentId : input.reviewerAgentId];
-    for (const agentId of on) if (!had.includes(agentId)) requireInPlace(spaceId, agentId, place);
 
     const prevStatus = task.status;
     const prevAssignee = task.assigneeAgentId;
@@ -3878,7 +3888,10 @@ export function createAgentCollaboration(app: FastifyInstance) {
     // Whoever is on it stays on it while they are among those it is given to; back in the queue, any of them may take it.
     const keeps = !!prevAssignee && nextList.includes(prevAssignee) && !(input.status && ["proposed", "todo"].includes(input.status));
     const nextAssignee = given || nextList.length ? (keeps ? prevAssignee : nextList.length === 1 ? nextList[0]! : null) : prevAssignee;
-    const nextStatus = input.status ?? (!nextAssignee && ["claimed", "in_progress"].includes(task.status) ? "todo" : task.status);
+    // Given to someone else, it waits for them to take it, also when it had stopped with the one before.
+    const moved = !!given && nextAssignee !== prevAssignee;
+    const stopped = (task.status === "blocked" && task.waitsFor !== "answer") || (task.status === "failed" && caller.type === "human");
+    const nextStatus = input.status ?? (moved && (["claimed", "in_progress"].includes(task.status) || (stopped && given.length > 0)) ? "todo" : !nextAssignee && ["claimed", "in_progress"].includes(task.status) ? "todo" : task.status);
 
     // If a human resets a failed task back to todo/in_progress without specifying maxAttempts, ensure attemptCount allows retrying.
     const resetAttempts =
@@ -3896,6 +3909,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
         status: nextStatus,
         assigneeAgentId: nextAssignee,
         ...(shared ? { assigneeAgentIds: shared.given, invitedAgentIds: shared.invited, pendingHandoffToAgentId: null } : {}),
+        // What the one before said of its progress isn't the next one's.
+        ...(moved && nextStatus === "todo" ? { claimedAt: null, progressNote: null, progressPercent: null } : {}),
         ...(input.reviewerAgentId !== undefined ? { reviewerAgentId: input.reviewerAgentId } : {}),
         ...(input.priority !== undefined ? { priority: input.priority } : {}),
         ...(input.deadline !== undefined ? { deadline: input.deadline ? new Date(input.deadline) : null } : {}),

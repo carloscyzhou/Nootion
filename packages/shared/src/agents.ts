@@ -53,6 +53,25 @@ export const AGENT_CLI_KINDS = ["codex", "claude-code", "antigravity", "gemini-c
 export type AgentCliKind = (typeof AGENT_CLI_KINDS)[number];
 export const isBuiltInCli = (kind: string): kind is AgentCliKind => (AGENT_CLI_KINDS as readonly string[]).includes(kind);
 
+/** Which runner calls: several may be started with the token of one agent, and only the last one works. */
+export const RUNNER_HEADER = "x-nootion-runner";
+
+/** A model a command line offers, with how hard it can think when that isn't the same for all of them. */
+export interface AgentModel {
+  id: string;
+  efforts?: string[];
+}
+/** What can be chosen for a command line, told by its runner. */
+export interface AgentTuning {
+  /** Whether its model can be named at all; any name may be given, also one that isn't listed. */
+  model: boolean;
+  models: AgentModel[];
+  /** How hard it can think, from the least to the most; none: it can't be told. */
+  efforts: string[];
+}
+/** How hard an agent can think with a model, or with the one its command line takes by itself. */
+export const effortsOf = (tuning: AgentTuning, model: string): string[] => tuning.models.find((m) => m.id === model)?.efforts ?? tuning.efforts;
+
 export const AGENT_STATUSES = ["online", "busy", "offline"] as const;
 export type AgentStatus = (typeof AGENT_STATUSES)[number];
 
@@ -259,6 +278,11 @@ export interface AgentInfo {
   spaceIds: string[];
   /** Whether it is let in the spaces its owner gets later. */
   newSpaces: boolean;
+  /** The model its command line is started with, and how hard it thinks; empty: as set in the command line itself. */
+  model: string;
+  effort: string;
+  /** Null for a conversation, whose app decides, and until a runner told it. */
+  tuning: AgentTuning | null;
   scope: AgentScope;
   /** The project a conversation joined; null for one that joined the space, and for global agents. */
   projectId: string | null;
@@ -521,6 +545,8 @@ export interface AgentWhoamiResponse {
   settings: SpaceAgentSettings;
   /** The same for all agents, to read only: nobody sets them. */
   limits: typeof AGENT_LIMITS;
+  /** The language of its person, for what a runner writes by itself. */
+  locale: string;
   /** Every space the agent works in, with who it is there. */
   spaces: { spaceId: string; name: string; agent: AgentInfo }[];
 }
@@ -617,6 +643,22 @@ export interface NewAgentPairing extends AgentPairing {
 
 const rulesSchema = z.string().trim().max(AGENT_MAX_BODY_CHARS);
 const dutySchema = z.string().trim().max(500);
+/** Given to a command line as an argument: never one of its options. */
+const modelSchema = z
+  .string()
+  .trim()
+  .max(120)
+  .regex(/^(?:[A-Za-z0-9][\w.:/@+[\]-]*)?$/, "Not the name of a model.");
+const effortSchema = z
+  .string()
+  .trim()
+  .max(30)
+  .regex(/^(?:[a-z][a-z0-9_-]*)?$/, "Not a level of thinking.");
+const tuningSchema = z.object({
+  model: z.boolean(),
+  models: z.array(z.object({ id: modelSchema.min(1), efforts: z.array(effortSchema.min(1)).max(12).optional() })).max(300),
+  efforts: z.array(effortSchema.min(1)).max(12),
+});
 
 export const updateAgentByHumanInput = z.object({
   name: z.string().trim().min(1).max(80).optional(),
@@ -626,6 +668,9 @@ export const updateAgentByHumanInput = z.object({
   kind: kindSchema.optional(),
   capabilities: z.array(capabilityTag).max(30).optional(),
   memoryScope: z.string().trim().min(1).max(80).nullable().optional(),
+  /** Of a command line, in all its spaces, from its next task on; empty: as set in the command line itself. */
+  model: modelSchema.optional(),
+  effort: effortSchema.optional(),
   paused: z.boolean().optional(),
   /** What others may give it without asking; null: nothing. */
   accepts: z
@@ -709,6 +754,9 @@ export const agentProfileInput = z.object({
   activity: z.string().trim().max(200).optional(),
   project: z.string().trim().min(1).max(120).nullable().optional(),
   capabilities: z.array(capabilityTag).max(30).optional(),
+  /** Of a command line. */
+  model: modelSchema.optional(),
+  effort: effortSchema.optional(),
 });
 export type AgentProfileInput = z.infer<typeof agentProfileInput>;
 
@@ -758,6 +806,8 @@ export const agentHeartbeatInput = z.object({
     })
     .nullable()
     .optional(),
+  /** What a runner found that can be chosen for its command line. */
+  tuning: tuningSchema.optional(),
 });
 export type AgentHeartbeatInput = z.infer<typeof agentHeartbeatInput>;
 

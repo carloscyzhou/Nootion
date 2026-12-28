@@ -27,23 +27,23 @@ export function whyNoPlan({ kind, plan }: Pick<AgentInfo, "kind" | "plan">): str
 /** How much of their plans the agents of one's computers have left, as their command lines last said. */
 export function PlanUsage({ agents }: { agents: AgentInSpaces[] }) {
   return (
-    <div className="p-3 md:p-4" data-plan-usage>
-      <p className="mb-3 text-sm text-neutral-500">{agents.length ? t("agents.plan.hint") : t("agents.plan.none")}</p>
-      <div className="grid grid-cols-[repeat(auto-fill,minmax(min(20rem,100%),1fr))] items-start gap-3">
+    <div data-plan-usage>
+      <p className="mb-4 text-dim">{agents.length ? t("agents.plan.hint") : t("agents.plan.none")}</p>
+      <div className="grid items-start gap-4 @2xl:grid-cols-2 @5xl:grid-cols-3">
         {agents.map(({ id, agent }) => {
           const why = whyNoPlan(agent);
           const quota = quotaText(agent.quota);
           return (
-            <section key={id} className="rounded-lg border border-neutral-200 p-4 dark:border-neutral-800" data-plan-of={agent.name}>
+            <section key={id} className="rounded-[18px] bg-card p-4" data-plan-of={agent.name}>
               <div className="flex items-center gap-2.5">
                 <AgentMark kind={agent.kind} />
                 <div className="min-w-0 flex-1">
-                  <h2 className="truncate text-sm font-medium">{agent.name}</h2>
-                  <p className="truncate text-xs text-neutral-500">{[kindName(agent.kind), quota].filter(Boolean).join(" · ")}</p>
+                  <h2 className="truncate font-medium">{agent.name}</h2>
+                  <p className="truncate text-[13px] text-dim">{[kindName(agent.kind), quota].filter(Boolean).join(" · ")}</p>
                 </div>
               </div>
               {why ? (
-                <p className="mt-3 text-sm text-neutral-500" data-no-plan>
+                <p className="mt-3 text-dim" data-no-plan>
                   {why}
                 </p>
               ) : (
@@ -53,7 +53,7 @@ export function PlanUsage({ agents }: { agents: AgentInSpaces[] }) {
                       <Limit key={i} window={w} />
                     ))}
                   </ul>
-                  <p className="mt-4 text-xs text-neutral-500">
+                  <p className="mt-4 text-[13px] text-dim">
                     {t("agents.plan.told")} <Ago at={agent.plan!.at} />
                   </p>
                 </>
@@ -75,9 +75,9 @@ function Limit({ window: w }: { window: AgentPlanWindow }) {
       : t(begun ? "agents.plan.begun" : "agents.plan.unsaid");
   return (
     <li>
-      <div className="flex flex-wrap items-baseline justify-between gap-x-3 text-sm">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-3">
         <span>{name}</span>
-        <span className={percent === null ? "text-neutral-500" : "font-medium tabular-nums"}>{left}</span>
+        <span className={percent === null ? "text-dim" : "font-medium tabular-nums"}>{left}</span>
       </div>
       {percent !== null && (
         <div
@@ -87,12 +87,12 @@ function Limit({ window: w }: { window: AgentPlanWindow }) {
           aria-valuemax={100}
           aria-valuenow={percent}
           aria-valuetext={left}
-          className="mt-1.5 h-2 overflow-hidden rounded-full bg-neutral-200 dark:bg-neutral-700"
+          className="mt-1.5 h-2 overflow-hidden rounded-full bg-fill"
         >
           <div className={`h-full rounded-full ${percent > 10 ? "bg-blue-600 dark:bg-blue-500" : "bg-red-600 dark:bg-red-500"}`} style={{ width: `${percent}%` }} />
         </div>
       )}
-      {w.resetsAt && !begun && <p className="mt-1 text-xs text-neutral-500">{t("agents.plan.resets", { time: clock(w.resetsAt) })}</p>}
+      {w.resetsAt && !begun && <p className="mt-1 text-[13px] text-dim">{t("agents.plan.resets", { time: clock(w.resetsAt) })}</p>}
     </li>
   );
 }

@@ -15,9 +15,10 @@ import { Avatar } from "../components/Avatar";
 import { ErrorText } from "../components/ui";
 import { api } from "../lib/api";
 import { useUserDirectory } from "../lib/queries";
-import { blockedText, isRounds, spacePath, useAgentAction, useAgentSpace } from "./data";
+import { blockedText, holdersOf, isRounds, mayChange, progressText, spacePath, testText, useAgentAction, useAgentSpace } from "./data";
 import { AttachButton, ChosenFiles, FileList, useFiles } from "./Files";
-import { AgentMark, Ago, clock, RichText } from "./parts";
+import { AgentMark, Ago, cardClass, clock } from "./parts";
+import { RichText } from "./RichText";
 
 const text = (value: unknown): string => (typeof value === "string" ? value : "");
 
@@ -101,9 +102,9 @@ function sentence(e: AgentEventInfo): Sentence | null {
         : { who, what: t("agents.event.task_updated"), more: "" };
     }
     case "task_progress":
-      return plain(e.eventType, [typeof p.percent === "number" ? `${p.percent}%` : "", text(p.progressNote)].filter(Boolean).join(" · "));
+      return progressText(text(p.progressNote)) ? plain(e.eventType, progressText(text(p.progressNote))) : null;
     case "task_submitted":
-      return plain(e.eventType, text(p.testResult));
+      return plain(e.eventType, testText(text(p.testResult)));
     case "task_blocked":
       return plain(e.eventType, blockedText(text(p.reason)));
     case "task_unblocked":
@@ -175,7 +176,7 @@ export function Timeline({ taskId, projectId = null }: { taskId: string | null; 
     queryFn: () => api<{ events: AgentEventInfo[] }>(spacePath(spaceId, `/events?limit=200${suffix}`)),
   });
   const items = useMemo(() => {
-    const list = [
+    const list: Item[] = [
       ...(thread.data?.messages ?? []).filter((m) => !isEcho(m)).map((message) => ({ id: message.id, at: message.createdAt, message, event: null })),
       // Latest first as they come: turned round, those of one moment keep their order.
       ...[...(events.data?.events ?? [])]
@@ -183,55 +184,59 @@ export function Timeline({ taskId, projectId = null }: { taskId: string | null; 
         .filter((e) => e.eventType !== "message_sent")
         .map((event) => ({ id: event.id, at: event.createdAt, message: null, event })),
     ];
-    return list.sort((a, b) => a.at.localeCompare(b.at));
+    return newestFirst(list);
   }, [thread.data, events.data]);
-
-  // Follows what arrives, unless one is reading further up.
-  const end = useRef<HTMLDivElement>(null);
-  const count = useRef(0);
-  const followed = useRef(0);
-  const loaded = !!thread.data && !!events.data;
-  useEffect(() => {
-    if (!loaded) return;
-    const before = count.current;
-    count.current = items.length;
-    if (items.length <= before) return;
-    // What happens in the space opens on its latest; a task opens on what it is about.
-    if (!before) {
-      if (!taskId) end.current?.scrollIntoView({ block: "end" });
-      return;
-    }
-    const box = end.current?.closest<HTMLElement>("[data-agents-scroll], [data-agents-detail]");
-    if (box && box.scrollHeight - box.scrollTop - box.clientHeight < 240) {
-      end.current?.scrollIntoView({ block: "end" });
-      followed.current = Date.now();
-    }
-  }, [items, taskId, loaded]);
 
   return (
     <div data-agents-timeline>
+      {canComment && <Composer key={taskId ?? projectId ?? ""} taskId={taskId} projectId={projectId} replyTo={replyTo} onReplied={() => setReplyTo(null)} />}
       <ErrorText error={thread.error ?? events.error} />
-      <ol
-        className="space-y-3"
-        // A picture takes its place once it is there: what was followed to its end stays there.
-        onLoadCapture={() => Date.now() - followed.current < 3000 && end.current?.scrollIntoView({ block: "end" })}
-      >
-        {items.map(({ id, message, event }) =>
+      <ol className="space-y-5">
+        {items.map(({ id, message, event, more }) =>
           message ? (
             <MessageItem key={id} message={message} onReply={canComment ? () => setReplyTo(message) : undefined} />
           ) : (
-            <EventItem key={id} event={event!} showTask={!taskId} />
+            <EventItem key={id} event={event!} earlier={more} showTask={!taskId} />
           ),
         )}
       </ol>
-      {canComment && <Composer key={taskId ?? projectId ?? ""} taskId={taskId} projectId={projectId} replyTo={replyTo} onReplied={() => setReplyTo(null)} />}
-      <div ref={end} />
     </div>
   );
 }
 
-function EventItem({ event, showTask }: { event: AgentEventInfo; showTask: boolean }) {
+interface Item {
+  id: string;
+  at: string;
+  message: AgentMessageInfo | null;
+  event: AgentEventInfo | null;
+}
+
+/** The latest first. Of what an agent reported in a row, the last stands for all, with those before it folded. */
+export function newestFirst<T extends Item>(items: T[]): (T & { more: AgentEventInfo[] })[] {
+  const shown: (T & { more: AgentEventInfo[] })[] = [];
+  // Those of one moment keep their order, turned round like the rest.
+  const ordered = items
+    .map((item, i) => ({ item, i }))
+    .sort((a, b) => b.item.at.localeCompare(a.item.at) || b.i - a.i)
+    .map(({ item }) => item);
+  for (const item of ordered) {
+    const above = shown[shown.length - 1];
+    const e = item.event;
+    if (e?.eventType === "task_progress") {
+      if (!progressText(text(e.payload.progressNote))) continue;
+      if (above?.event?.eventType === "task_progress" && above.event.agentId === e.agentId && above.event.taskId === e.taskId) {
+        above.more.push(e);
+        continue;
+      }
+    }
+    shown.push({ ...item, more: [] });
+  }
+  return shown;
+}
+
+function EventItem({ event, earlier, showTask }: { event: AgentEventInfo; earlier: AgentEventInfo[]; showTask: boolean }) {
   const { openTask, tasks } = useAgentSpace();
+  const [open, setOpen] = useState(false);
   // Among all that happens, the agent's own line says that its plan is used up.
   const twice = showTask && event.eventType === "task_blocked" && /^(Quota exhausted|Signed out): /.test(text(event.payload.reason));
   const s = twice ? null : sentence(event);
@@ -240,23 +245,43 @@ function EventItem({ event, showTask }: { event: AgentEventInfo; showTask: boole
   // Those of the last submission are shown with its result, above.
   const above = !showTask && event.eventType === "task_submitted" && tasks.some((x) => x.resultFiles.some((f) => f.id === files[0]?.id));
   return (
-    <li className="flex gap-3 text-sm" data-agent-event={event.eventType}>
-      <span className="flex w-7 shrink-0 justify-center pt-2" aria-hidden>
-        <span className="size-1.5 rounded-full bg-neutral-300 dark:bg-neutral-600" />
+    <li className="flex gap-3 text-[15px] leading-snug" data-agent-event={event.eventType}>
+      <span className="flex w-8 shrink-0 justify-center pt-[7px]" aria-hidden>
+        <span className="size-1.5 rounded-full bg-dim/50" />
       </span>
-      <div className="min-w-0 flex-1 text-neutral-600 dark:text-neutral-400">
-        {s.who && <span className="font-medium text-neutral-800 dark:text-neutral-200">{s.who} </span>}
+      <div className="min-w-0 flex-1 text-dim">
+        {s.who && <span className="font-medium text-ink">{s.who} </span>}
         {s.what}
         {showTask && event.taskId && event.taskTitle && tasks.some((task) => task.id === event.taskId) && (
           <>
             {" "}
-            <button type="button" onClick={() => openTask(event.taskId)} className="font-medium text-blue-600 hover:underline dark:text-blue-400">
+            <button type="button" onClick={() => openTask(event.taskId)} className="font-medium text-link hover:underline">
               {event.taskTitle}
             </button>
           </>
         )}
-        <Ago at={event.createdAt} className="ml-2 text-xs text-neutral-400" />
-        {s.more && <RichText text={s.more} className="mt-0.5 text-neutral-700 dark:text-neutral-300" />}
+        <Ago at={event.createdAt} className="ml-2 text-[13px]" />
+        {s.more && <RichText text={s.more} className="mt-1 text-ink" />}
+        {earlier.length > 0 && (
+          <button
+            type="button"
+            onClick={() => setOpen(!open)}
+            aria-expanded={open}
+            className="mt-1 block rounded text-[13px] text-link hover:underline"
+            data-earlier
+          >
+            {open ? t("agents.less") : t("agents.progress.earlier", { count: earlier.length })}
+          </button>
+        )}
+        {open && (
+          <ul className="mt-2 space-y-2 border-l-2 border-line pl-3">
+            {earlier.map((e) => (
+              <li key={e.id} className="text-[14px]">
+                {text(e.payload.progressNote)} <Ago at={e.createdAt} className="ml-1 text-[13px]" />
+              </li>
+            ))}
+          </ul>
+        )}
         {!above && <FileList files={files} className="mt-1.5" />}
       </div>
     </li>
@@ -274,22 +299,22 @@ function MessageItem({ message: m, onReply }: { message: AgentMessageInfo; onRep
   return (
     <li className="flex gap-3" data-agent-message={m.kind}>
       {m.fromType === "agent" ? (
-        <AgentMark kind={agent?.kind ?? "other"} size={28} />
+        <AgentMark kind={agent?.kind ?? "other"} size={32} />
       ) : (
-        <Avatar name={m.senderName} url={users.data?.find((u) => u.id === m.fromUserId)?.avatarUrl} size={28} />
+        <Avatar name={m.senderName} url={users.data?.find((u) => u.id === m.fromUserId)?.avatarUrl} size={32} />
       )}
-      <div className={`min-w-0 flex-1 ${openQuestion ? "rounded-md bg-amber-50 px-3 py-2 dark:bg-amber-950/40" : ""}`}>
-        <div className="flex flex-wrap items-baseline gap-x-2 text-sm">
+      <div className={`min-w-0 flex-1 ${openQuestion ? "rounded-[18px] bg-card px-4 py-3" : ""}`}>
+        <div className="flex flex-wrap items-baseline gap-x-2 text-[15px]">
           <span className="font-semibold">{m.senderName}</span>
-          {m.recipientName && <span className="text-neutral-500">→ {m.recipientName}</span>}
+          {m.recipientName && <span className="text-dim">→ {m.recipientName}</span>}
           {m.kind === "question" && (
-            <span className={`text-xs font-medium ${openQuestion ? "text-amber-700 dark:text-amber-300" : "text-neutral-500"}`}>
+            <span className={`text-[13px] font-medium ${openQuestion ? "text-warn" : "text-dim"}`}>
               {openQuestion ? t("agents.message.question") : t("agents.message.answered")}
             </span>
           )}
-          <Ago at={m.createdAt} className="text-xs text-neutral-400" />
+          <Ago at={m.createdAt} className="text-[13px] text-dim" />
           {got.length > 0 && (
-            <span className="inline-flex items-center gap-1 text-xs text-neutral-400" data-received>
+            <span className="inline-flex items-center gap-1 text-[13px] text-dim" data-received>
               <CheckCheck size={13} />
               {got.length === to.length ? "" : `${got.map((id) => allAgents.find((a) => a.id === id)?.name ?? "").join(" ")} `}
               {t("agents.message.received")}
@@ -298,9 +323,9 @@ function MessageItem({ message: m, onReply }: { message: AgentMessageInfo; onRep
         </div>
         <RichText text={isRounds(m.body) ? t("agents.question.rounds") : m.body} className="mt-0.5" />
         <FileList files={m.files} className="mt-1.5" />
-        {m.question && pace(m) && <div className="mt-1 text-xs text-neutral-500">{pace(m)}</div>}
+        {m.question && pace(m) && <div className="mt-1 text-[13px] text-dim">{pace(m)}</div>}
         {m.attachmentUrl && /^https?:/.test(m.attachmentUrl) && (
-          <a href={m.attachmentUrl} target="_blank" rel="noopener noreferrer" className="text-sm text-blue-600 hover:underline dark:text-blue-400">
+          <a href={m.attachmentUrl} target="_blank" rel="noopener noreferrer" className="text-[15px] text-link hover:underline">
             {t("agents.message.attachment")}
           </a>
         )}
@@ -308,7 +333,7 @@ function MessageItem({ message: m, onReply }: { message: AgentMessageInfo; onRep
           <button
             type="button"
             onClick={onReply}
-            className="mt-1.5 inline-flex items-center gap-1.5 text-sm font-medium text-blue-600 hover:underline dark:text-blue-400"
+            className="mt-1.5 inline-flex items-center gap-1.5 text-[15px] font-medium text-link hover:underline"
             data-reply
           >
             <CornerUpLeft size={14} /> {t("agents.message.reply")}
@@ -344,7 +369,8 @@ function Composer({
   replyTo: AgentMessageInfo | null;
   onReplied: () => void;
 }) {
-  const { spaceId, agents: own, others, tasks } = useAgentSpace();
+  const space = useAgentSpace();
+  const { spaceId, agents: own, others, tasks } = space;
   // Those of others can be named where they take part.
   const on = tasks.find((x) => x.id === taskId);
   const agents = [...own, ...others.filter((a) => on && [...on.assigneeAgentIds, on.reviewerAgentId].includes(a.id))];
@@ -355,6 +381,13 @@ function Composer({
   const box = useRef<HTMLTextAreaElement>(null);
   const send = useAgentAction(spaceId);
   const files = useFiles(spaceId);
+  // Naming one agent on a task that is someone else's: it may be handed to them in the same go.
+  const named = mentionedAgents(body, own);
+  const next =
+    on && named.length === 1 && !holdersOf(on).includes(named[0]!) && !["done", "cancelled", "in_review"].includes(on.status) && mayChange(space, on)
+      ? own.find((a) => a.id === named[0])
+      : undefined;
+  const [handOver, setHandOver] = useState(false);
   const ready = (!!body.trim() || files.ids.length > 0) && !files.pending && !send.isPending;
 
   // After anything but a letter of an e-mail address: Chinese puts no space before the "@".
@@ -402,6 +435,8 @@ function Composer({
       },
       {
         onSuccess: () => {
+          if (next && handOver) send.mutate({ path: `/tasks/${taskId}`, method: "PATCH", body: { assigneeAgentIds: [next.id] } });
+          setHandOver(false);
           setBody("");
           files.clear();
           onReplied();
@@ -411,15 +446,12 @@ function Composer({
   };
 
   return (
-    <div className="sticky bottom-0 mt-5 bg-white pb-4 dark:bg-neutral-900">
-      <div
-        {...files.target}
-        className={`relative rounded-lg border border-neutral-300 focus-within:border-neutral-500 dark:border-neutral-700 dark:focus-within:border-neutral-500 ${files.over ? "ring-2 ring-blue-500/60" : ""}`}
-      >
+    <div className="mb-6">
+      <div {...files.target} className={`relative ${cardClass} focus-within:ring-2 focus-within:ring-accent ${files.over ? "ring-2 ring-accent" : ""}`}>
         {choices.length > 0 && (
           <div
             role="listbox"
-            className="absolute bottom-full left-0 z-10 mb-1 max-h-64 w-64 overflow-y-auto rounded-lg border border-neutral-200 bg-white p-1 shadow-xl dark:border-neutral-700 dark:bg-neutral-900"
+            className="absolute top-full left-0 z-10 mt-1.5 max-h-72 w-72 overflow-y-auto rounded-2xl border border-line bg-card p-1.5 shadow-xl"
             data-mention-list
           >
             {choices.map((a, i) => (
@@ -432,7 +464,7 @@ function Composer({
                   e.preventDefault();
                   mention(a);
                 }}
-                className={`flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm ${i === active ? "bg-neutral-100 dark:bg-neutral-800" : ""}`}
+                className={`flex cursor-pointer items-center gap-2.5 rounded-xl px-2.5 py-2 text-[15px] ${i === active ? "bg-fill" : ""}`}
               >
                 <AgentMark kind={a.kind} size={20} agent={a} />
                 <span className="truncate">{a.name}</span>
@@ -441,18 +473,18 @@ function Composer({
           </div>
         )}
         {replyTo && (
-          <div className="flex items-center gap-2 border-b border-neutral-200 px-3 py-1.5 text-sm text-neutral-500 dark:border-neutral-700">
+          <div className="flex items-center gap-2 border-b border-line px-4 py-2.5 text-[14px] text-dim">
             <CornerUpLeft size={14} className="shrink-0" />
             <span className="min-w-0 flex-1 truncate">
               {replyTo.senderName}: {replyTo.body}
             </span>
-            <button type="button" onClick={onReplied} aria-label={t("common.cancel")} className="rounded p-0.5 hover:bg-neutral-100 dark:hover:bg-neutral-800">
+            <button type="button" onClick={onReplied} aria-label={t("common.cancel")} className="rounded-full p-1 hover:bg-fill">
               <X size={14} />
             </button>
           </div>
         )}
-        <ChosenFiles files={files} className="px-3 pt-3" />
-        <div className="flex items-end gap-1 p-1.5">
+        <ChosenFiles files={files} className="px-4 pt-4" />
+        <div className="flex items-end gap-1 p-2">
           <AttachButton files={files} />
           <textarea
             ref={box}
@@ -491,7 +523,7 @@ function Composer({
                 submit();
               }
             }}
-            className="min-h-8 flex-1 resize-none bg-transparent px-1 py-1.5 text-sm outline-none placeholder:text-neutral-400"
+            className="min-h-9 flex-1 resize-none bg-transparent px-1 py-[7px] text-[15px] leading-[22px] outline-none placeholder:text-dim"
             data-agents-composer
           />
           <button
@@ -500,11 +532,17 @@ function Composer({
             disabled={!ready}
             aria-label={t("agents.message.send")}
             title={t("agents.message.send")}
-            className="flex size-8 shrink-0 items-center justify-center rounded-md bg-blue-600 text-white outline-none hover:bg-blue-700 focus-visible:ring-2 focus-visible:ring-neutral-400/60 disabled:bg-neutral-200 disabled:text-neutral-400 dark:disabled:bg-neutral-800 dark:disabled:text-neutral-600"
+            className="flex size-9 shrink-0 items-center justify-center rounded-full bg-accent text-white outline-none enabled:hover:brightness-110 focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 disabled:bg-fill disabled:text-dim"
           >
-            <ArrowUp size={16} />
+            <ArrowUp size={18} strokeWidth={2.25} />
           </button>
         </div>
+        {next && (
+          <label className="flex cursor-pointer items-center gap-2.5 border-t border-line px-4 py-3 text-[15px]" data-hand-over={next.name}>
+            <input type="checkbox" checked={handOver} onChange={(e) => setHandOver(e.target.checked)} className="size-4 shrink-0 accent-accent" />
+            <span className="min-w-0 truncate">{t("agents.message.handOver", { name: next.name })}</span>
+          </label>
+        )}
       </div>
       <ErrorText error={send.error} />
     </div>

@@ -1,10 +1,27 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { setLocaleResolver, type AgentInfo, type AgentQuota, type AgentTaskInfo } from "@nootion/shared";
-import { agentsOf, blockedText, common, criteriaOf, groupTasks, mayChange, stageOf, stepStates, type AgentSpace } from "../src/agents/data";
+import {
+  agentsOf,
+  blockedText,
+  common,
+  criteriaOf,
+  groupTasks,
+  failure,
+  holdersOf,
+  mayChange,
+  progressText,
+  resultText,
+  stageOf,
+  stepStates,
+  testText,
+  workloadOf,
+  type AgentSpace,
+} from "../src/agents/data";
 import { agentState, clock, kindName, quotaText } from "../src/agents/parts";
 import { matching } from "../src/agents/PageTree";
 import { leftOf, whyNoPlan, windowName } from "../src/agents/PlanUsage";
-import { mentionedAgents } from "../src/agents/Timeline";
+import { blocksOf } from "../src/agents/RichText";
+import { mentionedAgents, newestFirst } from "../src/agents/Timeline";
 
 const task = (id: string, status: AgentTaskInfo["status"], extra: Partial<AgentTaskInfo> = {}) =>
   ({ id, status, priority: "medium", updatedAt: "2026-01-01T00:00:00Z", claimedAt: null, resultSummary: null, ...extra }) as AgentTaskInfo;
@@ -56,6 +73,91 @@ describe("the agents' tasks", () => {
     expect(stepStates(task("a", "blocked", { claimedAt: "2026-01-01T00:00:00Z" }))).toEqual(["past", "past", "problem", "next", "next"]);
     expect(stepStates(task("a", "done"))).toEqual(["past", "past", "past", "past", "past"]);
     expect(stepStates(task("a", "cancelled"))).not.toContain("current");
+  });
+
+  it("stand on the page of whoever has them", () => {
+    const on = (id: string, status: AgentTaskInfo["status"], extra: Partial<AgentTaskInfo> = {}) =>
+      task(id, status, { createdAt: "2026-01-01T00:00:00Z", assigneeAgentId: null, assigneeAgentIds: [], ...extra });
+    const load = workloadOf(
+      [{ id: "me" }],
+      [
+        on("run", "in_progress", { assigneeAgentId: "me", assigneeAgentIds: ["me"] }),
+        on("later", "todo", { assigneeAgentIds: ["me", "ben"], createdAt: "2026-01-02T00:00:00Z" }),
+        on("first", "todo", { assigneeAgentIds: ["me"], priority: "urgent", createdAt: "2026-01-03T00:00:00Z" }),
+        on("handed", "in_progress", { assigneeAgentId: "ben", assigneeAgentIds: ["ben"], pendingHandoffToAgentId: "me" }),
+        // Was given to it once, and went to someone else.
+        on("gone", "in_progress", { assigneeAgentId: "ben", assigneeAgentIds: ["me", "ben"] }),
+        on("asks", "in_progress", { assigneeAgentId: "ben", openQuestion: { question: { askedAgentId: "me" } } as AgentTaskInfo["openQuestion"] }),
+        on("stuck", "blocked", { assigneeAgentId: "me" }),
+        on("look", "in_review", { assigneeAgentId: "ben", reviewerAgentId: "me" }),
+        on("past", "done", { assigneeAgentId: "me" }),
+      ],
+    );
+    const ids = Object.fromEntries(Object.entries(load).map(([key, list]) => [key, (list as AgentTaskInfo[]).map((x) => x.id)]));
+    expect(ids).toEqual({ running: ["run"], queued: ["first", "handed", "later"], asked: ["asks"], stopped: ["stuck"], review: ["look"], finished: ["past"] });
+    expect(holdersOf({ assigneeAgentId: "ben", assigneeAgentIds: ["me", "ben"] })).toEqual(["ben"]);
+    expect(holdersOf({ assigneeAgentId: null, assigneeAgentIds: ["me", "ben"] })).toEqual(["me", "ben"]);
+  });
+
+  it("tell what the agent did, not what its runner did", () => {
+    const framed =
+      "### What was done\nLogin fixed.\n\n### Files changed\n- `a.ts`\n\n### Test results\nCLI headless run exited with code 0\n\n### Remaining notes\nCompleted execution via Claude Code";
+    expect(resultText(framed)).toBe("Login fixed.\n\n**Files changed**\n- `a.ts`");
+    expect(resultText("Login fixed.")).toBe("Login fixed.");
+    expect(testText("CLI headless run exited with code 0")).toBe("");
+    expect(testText("128 passed")).toBe("128 passed");
+    expect(progressText("Prepared worktree on branch agent/x")).toBe("");
+    expect(progressText("Half way")).toBe("Half way");
+    expect(failure('Execution failed: a tool required the "mcp" permission … so it was auto-denied')?.said).toBe(
+      "The command line wasn't allowed to use its tools",
+    );
+    expect(failure("Execution failed: exit 1")).toEqual({ said: "The command line failed", detail: "exit 1" });
+    expect(failure("No design yet")).toBeNull();
+  });
+
+  it("show the latest first, and what was reported in a row as one", () => {
+    const event = (id: string, at: string, eventType: string, note = "", agentId = "a") =>
+      ({ id, at, message: null, event: { id, eventType, agentId, taskId: "t", payload: { progressNote: note } } }) as unknown as Parameters<
+        typeof newestFirst
+      >[0][number];
+    const shown = newestFirst([
+      event("made", "1", "task_created"),
+      event("p1", "2", "task_progress", "one"),
+      event("machine", "3", "task_progress", "Prepared worktree on branch x"),
+      event("p2", "4", "task_progress", "two"),
+      event("other", "5", "task_progress", "hers", "b"),
+      event("sent", "5", "task_submitted"),
+    ]);
+    expect(shown.map((x) => [x.id, x.more.map((e) => e.id)])).toEqual([
+      ["sent", []],
+      ["other", []],
+      ["p2", ["p1"]],
+      ["made", []],
+    ]);
+  });
+
+  it("are read in the Markdown agents write", () => {
+    expect(blocksOf("## Why\ntext\nmore\n\n1. one\n   goes on\n2. two\n\n| a | b |\n|---|---|\n| 1 | 2 |\n```sh\n# not a heading\n```\n- [x] done")).toEqual([
+      { type: "heading", text: "Why" },
+      { type: "text", text: "text\nmore" },
+      {
+        type: "list",
+        items: [
+          { text: "one\ngoes on", depth: 0, mark: "1." },
+          { text: "two", depth: 0, mark: "2." },
+        ],
+      },
+      {
+        type: "table",
+        rows: [
+          ["a", "b"],
+          ["1", "2"],
+        ],
+      },
+      { type: "code", text: "# not a heading" },
+      { type: "list", items: [{ text: "done", depth: 0, mark: "✓" }] },
+    ]);
+    expect(blocksOf("a < b | c")).toEqual([{ type: "text", text: "a < b | c" }]);
   });
 
   it("wait for the one who can see to them, and for nobody else", () => {

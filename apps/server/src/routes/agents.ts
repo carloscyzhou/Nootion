@@ -33,6 +33,7 @@ import {
   taskUpdateProgressInput,
   updateAgentByHumanInput,
   WORKSPACE_ROLE_TO_PAGE_ROLE,
+  RUNNER_HEADER,
   type AgentTaskStatus,
 } from "@nootion/shared";
 import { agentCallerIn, conversationScope, kindOfClient, MCP_CLIENT_HEADER, resolveSpaceCaller, WAIT_HEADER, waits, type AgentCaller } from "../agents.js";
@@ -107,7 +108,31 @@ function streamTargets(app: FastifyInstance, req: FastifyRequest, querySpaceId?:
   return [{ spaceId, agentId: caller.type === "agent" ? caller.agentId : null }];
 }
 
+/** The runner that speaks for an agent, by its identity. Told anew with each of its calls, so kept nowhere. */
+interface ActiveRunner {
+  id: string;
+  seen: number;
+}
+/** One that says nothing for this long is gone: another may take its place. */
+const RUNNER_GONE_MS = 90_000;
+
 export const agentRoutes: FastifyPluginAsync = async (app) => {
+  // Two runners of one agent would both do its tasks: the one started last goes on, the others wait.
+  const runners = new Map<string, ActiveRunner>();
+  app.addHook("preHandler", async (req) => {
+    const agentId = req.tokenScope?.agentId;
+    // What a command line does through MCP, its runner has started.
+    if (!agentId || req.headers[MCP_CLIENT_HEADER]) return;
+    const id = String(req.headers[RUNNER_HEADER] ?? "");
+    const active = runners.get(agentId);
+    const now = Date.now();
+    const starts = req.method === "POST" && req.routeOptions.url?.endsWith("/agents/register");
+    if (active && active.id !== id && now - active.seen < RUNNER_GONE_MS && !(id && starts)) {
+      throw new HttpError(409, "other_runner", "Another runner works for this agent, started later: this one waits until it is gone.");
+    }
+    if (id) runners.set(agentId, { id, seen: now });
+  });
+
   // --- Connecting the agents of a computer (agent-pairing.ts) ---
 
   app.post<{ Params: { spaceId: string } }>("/spaces/:spaceId/agents/pairings", async (req) => {

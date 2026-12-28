@@ -26,6 +26,7 @@ export interface AgentSpace {
   canEdit: boolean;
   canComment: boolean;
   openTask: (id: string | null) => void;
+  openAgent: (identityId: string) => void;
 }
 
 const Context = createContext<AgentSpace | null>(null);
@@ -172,6 +173,69 @@ export function stepStates(task: Pick<AgentTaskInfo, "status" | "claimedAt" | "r
   });
 }
 
+/** What older runners wrote about themselves rather than about the work. */
+const MACHINERY = /^(Prepared worktree on branch|Running \S+ in isolated worktree)/;
+/** How far the work is, in the agent's words; empty when only its runner spoke. */
+export const progressText = (note: string | null | undefined) => (note && !MACHINERY.test(note) ? note : "");
+
+/** What came out of a task, without the frame older runners put around it. */
+export function resultText(summary: string | null): string {
+  if (!summary?.startsWith("### What was done\n")) return summary ?? "";
+  const said = summary
+    .slice("### What was done\n".length)
+    .replace(/\n+### Files changed\n[\s\S]*$/, "")
+    .trim();
+  const files = /\n### Files changed\n([\s\S]*?)(?:\n+### Test results|$)/.exec(summary)?.[1]?.trim() ?? "";
+  return [/^Completed execution via /.test(said) ? "" : said, /^- `/.test(files) ? `**${t("agents.task.files")}**\n${files}` : ""].filter(Boolean).join("\n\n");
+}
+export const testText = (result: string | null) => (result && !/^CLI headless run exited with code/.test(result) ? result : "");
+
+/** What went wrong while its command line ran: in a line for people, and as the computer said it. */
+export function failure(reason: string): { said: string; detail: string } | null {
+  const text = /^Execution failed: ([\s\S]*)$/.exec(reason)?.[1]?.trim();
+  if (text === undefined) return null;
+  if (/auto-denied|permission[s]? .*(denied|cannot prompt)/i.test(text)) return { said: t("agents.blocked.tools"), detail: text };
+  // Said for people already.
+  if (/[\u4e00-\u9fff]/.test(text) && text.length < 120) return { said: text, detail: "" };
+  return { said: t("agents.blocked.failed"), detail: text };
+}
+
+/** Where the work of an agent stands: what it does, what waits for it, what waits for others, and what is behind it. */
+export interface Workload {
+  running: AgentTaskInfo[];
+  queued: AgentTaskInfo[];
+  /** Those of others who asked it something. */
+  asked: AgentTaskInfo[];
+  stopped: AgentTaskInfo[];
+  /** Its own, waiting for someone's verdict, and those of others that wait for its own. */
+  review: AgentTaskInfo[];
+  finished: AgentTaskInfo[];
+}
+
+export function workloadOf(members: Pick<AgentInfo, "id">[], tasks: AgentTaskInfo[]): Workload {
+  const ids = new Set(members.map((m) => m.id));
+  const load: Workload = { running: [], queued: [], asked: [], stopped: [], review: [], finished: [] };
+  for (const task of tasks) {
+    const on = ids.has(task.assigneeAgentId ?? "");
+    if (on && ["claimed", "in_progress"].includes(task.status)) load.running.push(task);
+    else if (ids.has(task.openQuestion?.question?.askedAgentId ?? "") && !["done", "cancelled"].includes(task.status)) load.asked.push(task);
+    else if (ids.has(task.pendingHandoffToAgentId ?? "")) load.queued.push(task);
+    else if (task.status === "todo" && (on || (!task.assigneeAgentId && task.assigneeAgentIds.some((id) => ids.has(id))))) load.queued.push(task);
+    else if (on && ["blocked", "failed", "proposed"].includes(task.status)) load.stopped.push(task);
+    else if (task.status === "in_review" && (on || ids.has(task.reviewerAgentId ?? ""))) load.review.push(task);
+    else if (task.status === "done" && (on || ids.has(task.lastSubmittedByAgentId ?? ""))) load.finished.push(task);
+  }
+  const latest = (a: AgentTaskInfo, b: AgentTaskInfo) => b.updatedAt.localeCompare(a.updatedAt);
+  // In the order they will be taken.
+  load.queued.sort((a, b) => PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority] || a.createdAt.localeCompare(b.createdAt));
+  for (const list of [load.running, load.asked, load.stopped, load.review, load.finished]) list.sort(latest);
+  return load;
+}
+
+/** Whom a task is with: the one working on it, or while nobody is, those it was given to. */
+export const holdersOf = (task: Pick<AgentTaskInfo, "assigneeAgentId" | "assigneeAgentIds">) =>
+  task.assigneeAgentId ? [task.assigneeAgentId] : task.assigneeAgentIds;
+
 /** Why a task is blocked, in the reader's language: the server writes its own reasons in English, for the agents. */
 export function blockedText(reason: string): string {
   let m: RegExpMatchArray | null;
@@ -186,7 +250,8 @@ export function blockedText(reason: string): string {
   if (/budget exceeded/i.test(reason)) return t("agents.blocked.budget");
   if ((m = reason.match(/^Question\/approval timed out after \d+s: ([\s\S]*)$/))) return t("agents.blocked.question", { text: m[1]! });
   if ((m = reason.match(/^Awaiting human approval: ([\s\S]*)$/))) return t("agents.blocked.approval", { text: m[1]! });
-  if ((m = reason.match(/^Execution failed: ([\s\S]*)$/))) return t("agents.blocked.error", { text: m[1]! });
+  const failed = failure(reason);
+  if (failed) return failed.said;
   return reason;
 }
 

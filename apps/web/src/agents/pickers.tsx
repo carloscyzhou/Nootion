@@ -11,17 +11,18 @@ interface Common {
 }
 
 /**
- * Who may be given a task of a project: command lines, whatever it is, and the conversations that joined it. Then the
- * agents of others, whose owner is asked first. Whoever is chosen already stays in the list.
+ * Who may be given a task: command lines and conversations, those that look after its project first. Then the agents of
+ * others, whose owner is asked first. Whoever is chosen already stays in the list.
  */
 export function useCandidates(projectId: string | null, chosen: string[], withOthers = true) {
   const { agents, others, allAgents } = useAgentSpace();
-  const fits = (a: AgentInfo) => chosen.includes(a.id) || (!a.parentAgentId && (a.scope !== "conversation" || !a.projectId || a.projectId === projectId));
+  const fits = (a: AgentInfo) => chosen.includes(a.id) || !a.parentAgentId;
+  const near = (a: AgentInfo) => (projectId && a.projectId === projectId ? 0 : 1);
   const own = agents.filter(fits);
   return {
     cli: own.filter((a) => a.scope !== "conversation"),
     // Away and not chosen, a conversation can be given nothing: no one is there to take it.
-    chats: own.filter((a) => a.scope === "conversation" && (a.status !== "offline" || chosen.includes(a.id))),
+    chats: own.filter((a) => a.scope === "conversation" && (a.status !== "offline" || chosen.includes(a.id))).sort((a, b) => near(a) - near(b)),
     others: withOthers
       ? others.filter((a) => fits(a) && (a.scope !== "conversation" || a.status !== "offline" || chosen.includes(a.id)))
       : others.filter((a) => chosen.includes(a.id)),
@@ -63,13 +64,20 @@ export function AgentsPicker({
   projectId,
   value,
   onChange,
+  one,
   ...rest
-}: Common & { projectId: string | null; value: string[]; onChange: (ids: string[]) => void }) {
+}: Common & {
+  projectId: string | null;
+  value: string[];
+  onChange: (ids: string[]) => void;
+  /** Someone works on it: whoever is chosen takes their place. */
+  one?: boolean;
+}) {
   const options = useAgentOptions(projectId, value, true);
   return (
     <Picker
       {...rest}
-      multiple
+      multiple={!one}
       label={t("agents.task.assignees")}
       placeholder={t("agents.task.unassigned")}
       options={options}

@@ -51,33 +51,29 @@ export function PageTree({
 
   const row = ({ page, children }: TreeNode, depth: number) => (
     <li key={page.id}>
-      <div
-        className="flex min-w-0 items-center gap-1 rounded-md pr-2 hover:bg-neutral-200/50 dark:hover:bg-neutral-800"
-        style={{ paddingLeft: depth * 16 }}
-        data-page-choice={page.id}
-      >
+      <div className="flex min-w-0 items-center gap-1 rounded-lg pr-2 hover:bg-fill" style={{ paddingLeft: depth * 16 }} data-page-choice={page.id}>
         {children.length ? (
           <button
             type="button"
             aria-label={pageTitle(page.title)}
             aria-expanded={isOpen(page.id)}
             onClick={() => setOpen((o) => ({ ...o, [page.id]: !isOpen(page.id) }))}
-            className="rounded p-1 text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200"
+            className="rounded p-1 text-dim hover:text-ink"
           >
             <ChevronRight size={14} className={`transition-transform ${isOpen(page.id) ? "rotate-90" : ""}`} />
           </button>
         ) : (
           <span className="w-[22px] shrink-0" />
         )}
-        <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 py-1.5 text-sm">
+        <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 py-2 text-[15px]">
           <input
             type="checkbox"
             checked={value.includes(page.id) || fixed.includes(page.id)}
             disabled={fixed.includes(page.id)}
             onChange={() => toggle(page.id)}
-            className="size-4 shrink-0 accent-blue-600"
+            className="size-4 shrink-0 accent-accent"
           />
-          <span className="flex shrink-0 text-neutral-500">
+          <span className="flex shrink-0 text-dim">
             <PageGlyph icon={page.icon} kind={page.kind} size={15} />
           </span>
           <span className="truncate">{pageTitle(page.title)}</span>
@@ -89,25 +85,25 @@ export function PageTree({
 
   return (
     <div className={`flex min-h-0 min-w-0 flex-col ${className}`} data-page-tree>
-      <div className="mb-2 flex items-center justify-between gap-2 px-1 text-xs font-medium text-neutral-500">
+      <div className="mb-2.5 flex items-center justify-between gap-2 text-[15px] font-semibold">
         {t("agents.task.relatedPages")}
-        {count > 0 && <span className="tabular-nums">{count}</span>}
+        {count > 0 && <span className="font-normal text-dim tabular-nums">{count}</span>}
       </div>
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <label className="mb-1 flex min-w-0 shrink-0 items-center gap-2 rounded-md border border-neutral-200 bg-white px-2.5 focus-within:border-neutral-400 dark:border-neutral-700 dark:bg-neutral-900">
-          <Search size={14} className="shrink-0 text-neutral-400" />
+        <label className="mb-2 flex min-w-0 shrink-0 items-center gap-2 rounded-xl bg-fill px-3.5 focus-within:ring-2 focus-within:ring-accent">
+          <Search size={14} className="shrink-0 text-dim" />
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && e.preventDefault()}
             placeholder={t("agents.task.search")}
             aria-label={t("agents.task.search")}
-            className="w-full min-w-0 bg-transparent py-1.5 text-sm outline-none placeholder:text-neutral-400"
+            className="w-full min-w-0 bg-transparent py-2.5 text-[15px] outline-none placeholder:text-dim"
           />
         </label>
         <ul className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
           {shown.map((node) => row(node, 0))}
-          {pages.data && !shown.length && <li className="px-2 py-1.5 text-sm text-neutral-500">{t("agents.task.none")}</li>}
+          {pages.data && !shown.length && <li className="px-2 py-1.5 text-[15px] text-dim">{t("agents.task.none")}</li>}
         </ul>
       </div>
     </div>

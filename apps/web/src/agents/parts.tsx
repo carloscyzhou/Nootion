@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useId, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { Bot, Check, ChevronDown, Copy } from "lucide-react";
 import {
   agentKindTitle,
@@ -27,13 +27,57 @@ import kimiCodeLogo from "./logos/kimi-code.svg";
 import opencodeLogo from "./logos/opencode.svg";
 import qwenCodeLogo from "./logos/qwen-code.svg";
 
+/** Where one types: a soft field without a frame, ringed while it is used. */
 export const inputClass =
-  "w-full rounded-md border border-neutral-300 bg-white px-3 py-2 text-sm outline-none placeholder:text-neutral-400 focus:border-neutral-500 focus:ring-2 focus:ring-neutral-200 dark:border-neutral-700 dark:bg-neutral-800 dark:focus:ring-neutral-700";
+  "w-full rounded-xl bg-fill px-3.5 py-2.5 text-[15px] text-ink outline-none placeholder:text-dim focus:ring-2 focus:ring-accent disabled:opacity-70";
 
 /** The name of what is being written, as large as it will be read. */
-export const titleClass = "w-full bg-transparent pr-8 text-2xl font-semibold outline-none placeholder:text-neutral-300 dark:placeholder:text-neutral-600";
-export const areaClass =
-  "w-full resize-none rounded-lg border border-neutral-200 bg-transparent px-3.5 py-3 text-sm leading-relaxed outline-none placeholder:text-neutral-400 focus:border-neutral-400 dark:border-neutral-700";
+export const titleClass = "w-full bg-transparent pr-8 text-[28px] leading-tight font-semibold tracking-tight outline-none placeholder:text-dim/50";
+export const areaClass = `${inputClass} resize-none leading-relaxed`;
+
+const RING = "outline-none focus-visible:ring-2 focus-visible:ring-accent";
+
+/** A white card on the grey ground. */
+export const cardClass = "rounded-[18px] bg-card";
+/** The title of a part of a page. */
+export const headingClass = "text-[19px] font-semibold tracking-tight";
+
+export function Button({
+  variant = "primary",
+  small,
+  className = "",
+  ...props
+}: ComponentProps<"button"> & { variant?: "primary" | "plain" | "ghost" | "danger"; small?: boolean }) {
+  return (
+    <button
+      type="button"
+      {...props}
+      className={`inline-flex shrink-0 items-center justify-center gap-1.5 rounded-full font-medium whitespace-nowrap transition-colors disabled:opacity-40 ${RING} focus-visible:ring-offset-2 focus-visible:ring-offset-canvas ${
+        small ? "h-8 px-3.5 text-[13px]" : "h-10 px-5 text-[15px]"
+      } ${
+        {
+          primary: "bg-accent text-white enabled:hover:brightness-110",
+          plain: "bg-fill text-ink enabled:hover:bg-ink/10",
+          ghost: "text-link enabled:hover:bg-link/10",
+          danger: "text-bad enabled:hover:bg-bad/10",
+        }[variant]
+      } ${className}`}
+    />
+  );
+}
+
+/** A round button with only a picture on it. */
+export function IconButton({ label, className = "", ...props }: ComponentProps<"button"> & { label: string }) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      title={label}
+      {...props}
+      className={`flex size-9 shrink-0 items-center justify-center rounded-full text-dim transition-colors hover:bg-fill hover:text-ink ${RING} ${className}`}
+    />
+  );
+}
 
 const LOGOS: Partial<Record<KnownAgentKind, string>> = {
   codex: codexLogo,
@@ -101,17 +145,17 @@ export function AgentMark({ kind, size = 22, agent }: { kind: AgentKind; size?: 
   const dot =
     agent &&
     (agent.paused
-      ? "bg-red-500"
+      ? "bg-bad"
       : holdsBack(agent) && agent.status !== "busy"
-        ? "bg-amber-500"
-        : { online: "bg-emerald-500", busy: "bg-blue-500", offline: "bg-neutral-400" }[agent.status]);
+        ? "bg-[#ff9500]"
+        : { online: "bg-[#34c759]", busy: "bg-accent", offline: "bg-dim/60" }[agent.status]);
   const tile = size >= 32;
   const logo = isKnownKind(kind) ? LOGOS[kind] : undefined;
   return (
     <span className="relative inline-flex shrink-0" style={{ width: size, height: size }}>
       <span
         aria-hidden
-        className={`flex h-full w-full items-center justify-center ${tile ? "rounded-xl border border-neutral-200 bg-white p-[18%] dark:border-neutral-700 dark:bg-neutral-800" : ""}`}
+        className={`flex h-full w-full items-center justify-center ${tile ? "rounded-[24%] border border-line bg-white p-[18%] dark:bg-[#2c2c2e]" : ""}`}
       >
         {logo ? (
           <img
@@ -122,18 +166,18 @@ export function AgentMark({ kind, size = 22, agent }: { kind: AgentKind; size?: 
           />
         ) : !isKnownKind(kind) ? (
           <span
-            className="flex h-full w-full items-center justify-center rounded-[28%] bg-neutral-700 font-semibold text-white uppercase dark:bg-neutral-300 dark:text-neutral-900"
+            className="flex h-full w-full items-center justify-center rounded-[28%] bg-[#48484a] font-semibold text-white uppercase dark:bg-[#d1d1d6] dark:text-[#1d1d1f]"
             style={{ fontSize: size * (tile ? 0.36 : 0.58), lineHeight: 1 }}
           >
             {kind[0]}
           </span>
         ) : (
-          <Bot className="h-full w-full text-neutral-600 dark:text-neutral-300" strokeWidth={1.75} />
+          <Bot className="h-full w-full text-dim" strokeWidth={1.75} />
         )}
       </span>
       {dot && (
         <span
-          className={`absolute rounded-full ring-2 ring-white dark:ring-neutral-900 ${tile ? "-right-0.5 -bottom-0.5 size-2.5" : "-right-0.5 -bottom-0.5 size-1.5"} ${dot}`}
+          className={`absolute rounded-full ring-2 ring-canvas ${size > 60 ? "-right-1 -bottom-1 size-4 ring-4" : tile ? "-right-0.5 -bottom-0.5 size-2.5" : "-right-0.5 -bottom-0.5 size-1.5"} ${dot}`}
         />
       )}
     </span>
@@ -141,15 +185,15 @@ export function AgentMark({ kind, size = 22, agent }: { kind: AgentKind; size?: 
 }
 
 const STATUS_COLOR: Record<AgentTaskStatus, string> = {
-  proposed: "text-red-700 dark:text-red-300",
-  todo: "text-neutral-600 dark:text-neutral-400",
-  claimed: "text-blue-700 dark:text-blue-300",
-  in_progress: "text-blue-700 dark:text-blue-300",
-  in_review: "text-amber-700 dark:text-amber-300",
-  done: "text-emerald-700 dark:text-emerald-300",
-  blocked: "text-red-700 dark:text-red-300",
-  failed: "text-red-700 dark:text-red-300",
-  cancelled: "text-neutral-500",
+  proposed: "text-bad",
+  todo: "text-dim",
+  claimed: "text-link",
+  in_progress: "text-link",
+  in_review: "text-warn",
+  done: "text-good",
+  blocked: "text-bad",
+  failed: "text-bad",
+  cancelled: "text-dim",
 };
 
 export function StatusText({ status, className = "" }: { status: AgentTaskStatus; className?: string }) {
@@ -170,7 +214,7 @@ export function PriorityMark({ priority }: { priority: AgentTaskPriority }) {
         <span
           key={n}
           style={{ height: 2 + n * 3 }}
-          className={`w-[3px] rounded-xs ${n > level ? "bg-neutral-200 dark:bg-neutral-700" : priority === "urgent" ? "bg-red-500" : priority === "high" ? "bg-orange-500" : "bg-neutral-500"}`}
+          className={`w-[3px] rounded-xs ${n > level ? "bg-ink/15" : priority === "urgent" ? "bg-bad" : priority === "high" ? "bg-[#ff9500]" : "bg-dim"}`}
         />
       ))}
     </span>
@@ -229,6 +273,7 @@ export function Picker({
   bare,
   pill,
   arrow = !bare,
+  onCustom,
   className = "",
 }: {
   options: PickerOption[];
@@ -245,6 +290,8 @@ export function Picker({
   pill?: boolean;
   /** Its arrow stays shown, not only under the pointer. */
   arrow?: boolean;
+  /** What is typed may be taken too, when it isn't in the list. */
+  onCustom?: (text: string) => void;
   className?: string;
 }) {
   const button = useRef<HTMLButtonElement>(null);
@@ -271,15 +318,15 @@ export function Picker({
           e.preventDefault();
           setOpen(true);
         }}
-        className={`group flex min-w-0 items-center gap-2 rounded-md text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-neutral-400/60 disabled:cursor-default ${
+        className={`group flex min-w-0 items-center gap-2 text-left text-[15px] text-ink disabled:cursor-default ${RING} ${
           pill
-            ? "h-9 border border-neutral-200 bg-white px-3 enabled:hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-900 dark:enabled:hover:bg-neutral-800"
+            ? "h-9 rounded-full bg-fill px-4 enabled:hover:bg-ink/10"
             : bare
-              ? "-mx-2 px-2 py-1 enabled:hover:bg-neutral-100 dark:enabled:hover:bg-neutral-800"
-              : "border border-neutral-300 bg-white px-3 py-2 enabled:hover:border-neutral-400 dark:border-neutral-700 dark:bg-neutral-800 dark:enabled:hover:border-neutral-600"
+              ? "-mx-2 rounded-lg px-2 py-1 enabled:hover:bg-fill"
+              : "min-h-11 rounded-xl bg-fill px-3.5 py-2 enabled:hover:bg-ink/10"
         } ${className}`}
       >
-        {pill && <span className="shrink-0 text-neutral-500">{label}</span>}
+        {pill && <span className="shrink-0 text-dim">{label}</span>}
         <span className={`flex min-w-0 flex-1 items-center gap-x-3 gap-y-1 ${pill ? "" : "flex-wrap"}`}>
           {shown.length ? (
             shown.map((o) => (
@@ -289,13 +336,13 @@ export function Picker({
               </span>
             ))
           ) : (
-            <span className="truncate text-neutral-500">{placeholder}</span>
+            <span className="truncate text-dim">{placeholder}</span>
           )}
         </span>
         {!disabled && (
           <ChevronDown
             size={14}
-            className={`shrink-0 text-neutral-400 ${!arrow ? "opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 group-aria-expanded:opacity-100 touch:opacity-100" : ""}`}
+            className={`shrink-0 text-dim ${!arrow ? "opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 group-aria-expanded:opacity-100 touch:opacity-100" : ""}`}
           />
         )}
       </button>
@@ -306,6 +353,13 @@ export function Picker({
             chosen={chosen}
             label={label}
             multiple={multiple}
+            onCustom={
+              onCustom &&
+              ((text) => {
+                onCustom(text);
+                close();
+              })
+            }
             onPick={(v) => {
               if (multiple) onChange(chosen.includes(v) ? chosen.filter((c) => c !== v) : [...chosen, v]);
               else {
@@ -328,18 +382,22 @@ function PickerList({
   chosen,
   label,
   multiple,
+  onCustom,
   onPick,
 }: {
   options: PickerOption[];
   chosen: string[];
   label: string;
   multiple?: boolean;
+  onCustom?: (text: string) => void;
   onPick: (value: string) => void;
 }) {
   const id = useId();
   const [query, setQuery] = useState("");
   const needle = query.trim().toLocaleLowerCase();
-  const list = options.filter((o) => !needle || o.label.toLocaleLowerCase().includes(needle)).slice(0, MAX_SHOWN);
+  const found = options.filter((o) => !needle || o.label.toLocaleLowerCase().includes(needle)).slice(0, MAX_SHOWN);
+  const custom = onCustom && needle && !options.some((o) => o.value.toLocaleLowerCase() === needle) ? query.trim() : "";
+  const list = custom ? [...found, { value: custom, label: t("agents.pick.use", { text: custom }) }] : found;
   const [active, setActive] = useState(() =>
     Math.max(
       0,
@@ -347,7 +405,8 @@ function PickerList({
     ),
   );
   const box = useRef<HTMLDivElement>(null);
-  const searchable = options.length >= SEARCH_FROM;
+  const searchable = options.length >= SEARCH_FROM || !!onCustom;
+  const pick = (value: string) => (custom && value === custom ? onCustom!(custom) : onPick(value));
   useEffect(() => {
     // Once the popover is placed: focusing it off screen would scroll the page.
     const frame = requestAnimationFrame(() => box.current?.querySelector<HTMLElement>("[data-focus]")?.focus({ preventScroll: true }));
@@ -364,7 +423,7 @@ function PickerList({
     } else if (e.key === "Enter" || (e.key === " " && !searchable)) {
       e.preventDefault();
       const option = list[active];
-      if (option) onPick(option.value);
+      if (option) pick(option.value);
     }
   };
   const focusable = {
@@ -382,10 +441,10 @@ function PickerList({
             setQuery(e.target.value);
             setActive(0);
           }}
-          placeholder={t("agents.task.search")}
+          placeholder={t(onCustom ? "agents.pick.search" : "agents.task.search")}
           aria-label={t("agents.task.search")}
           aria-controls={id}
-          className="mb-1 w-full rounded-md bg-neutral-100 px-2 py-1.5 text-sm outline-none dark:bg-neutral-800"
+          className="mb-1 w-full rounded-lg bg-fill px-3 py-2 text-[15px] outline-none placeholder:text-dim"
         />
       )}
       <div
@@ -401,7 +460,7 @@ function PickerList({
           return (
             <Fragment key={o.value}>
               {o.group && o.group !== list[i - 1]?.group && (
-                <div role="presentation" className="px-2 pt-2 pb-1 text-xs font-medium text-neutral-500">
+                <div role="presentation" className="px-2.5 pt-2.5 pb-1 text-[13px] text-dim">
                   {o.group}
                 </div>
               )}
@@ -412,20 +471,20 @@ function PickerList({
                 data-index={i}
                 data-value={o.value}
                 onMouseMove={() => i !== active && setActive(i)}
-                onClick={() => onPick(o.value)}
-                className={`flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 ${i === active ? "bg-neutral-100 dark:bg-neutral-800" : ""}`}
+                onClick={() => pick(o.value)}
+                className={`flex cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-[15px] ${i === active ? "bg-fill" : ""}`}
               >
                 {o.icon}
                 <span className="min-w-0 flex-1">
                   <span className="block truncate">{o.label}</span>
-                  {o.hint && <span className="block text-xs text-neutral-500">{o.hint}</span>}
+                  {o.hint && <span className="block text-[13px] text-dim">{o.hint}</span>}
                 </span>
-                {selected && <Check size={14} className="shrink-0 text-blue-600 dark:text-blue-400" />}
+                {selected && <Check size={14} className="shrink-0 text-link" />}
               </div>
             </Fragment>
           );
         })}
-        {!list.length && <div className="px-2 py-1.5 text-neutral-500">{t("agents.task.none")}</div>}
+        {!list.length && <div className="px-2.5 py-2 text-dim">{t("agents.task.none")}</div>}
       </div>
     </div>
   );
@@ -439,12 +498,12 @@ export function Switch({ checked, onChange, label, disabled }: { checked: boolea
       aria-checked={checked}
       disabled={disabled}
       onClick={() => onChange(!checked)}
-      className={`flex items-center gap-3 rounded-md py-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-neutral-400/60 text-sm`}
+      className={`flex w-full items-center justify-between gap-4 rounded-lg py-1 text-left text-[15px] disabled:opacity-60 ${RING}`}
     >
-      <span className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${checked ? "bg-blue-600" : "bg-neutral-300 dark:bg-neutral-600"}`}>
-        <span className={`absolute top-0.5 left-0.5 size-4 rounded-full bg-white shadow transition-transform ${checked ? "translate-x-4" : ""}`} />
-      </span>
       {label}
+      <span className={`relative h-[26px] w-[44px] shrink-0 rounded-full transition-colors ${checked ? "bg-[#34c759]" : "bg-ink/15"}`}>
+        <span className={`absolute top-0.5 left-0.5 size-[22px] rounded-full bg-white shadow transition-transform ${checked ? "translate-x-[18px]" : ""}`} />
+      </span>
     </button>
   );
 }
@@ -458,19 +517,14 @@ export function CopyLine({ text, label, prose }: { text: string; label: string; 
     return () => window.clearTimeout(timer);
   }, [copied]);
   return (
-    <div className="flex items-center gap-3 rounded-lg bg-neutral-900 py-2 pr-2 pl-4 text-neutral-100 dark:bg-black" data-copy-line={label}>
-      <code className={`min-w-0 flex-1 py-1 text-[13px] leading-relaxed ${prose ? "font-sans [overflow-wrap:anywhere] select-text" : "break-all"}`}>
+    <div className="flex items-start gap-3 rounded-2xl bg-fill p-2.5 pl-4" data-copy-line={label}>
+      <code className={`min-w-0 flex-1 py-1 leading-relaxed ${prose ? "font-sans text-[15px] [overflow-wrap:anywhere] select-text" : "text-[13px] break-all"}`}>
         {text}
       </code>
-      <button
-        type="button"
-        onClick={() => void copyText(text).then(setCopied)}
-        className="inline-flex shrink-0 items-center gap-1.5 self-start rounded-md bg-white px-3 py-1.5 text-sm font-medium text-neutral-900 outline-none hover:bg-neutral-200 focus-visible:ring-2 focus-visible:ring-blue-400"
-        aria-label={`${t("common.copy")}: ${label}`}
-      >
+      <Button small onClick={() => void copyText(text).then(setCopied)} aria-label={`${t("common.copy")}: ${label}`}>
         {copied ? <Check size={14} /> : <Copy size={14} />}
         {copied ? t("common.copied") : t("common.copy")}
-      </button>
+      </Button>
     </div>
   );
 }
@@ -492,7 +546,7 @@ export function Segments<T extends string>({
   className?: string;
 }) {
   return (
-    <div className={`inline-flex rounded-lg bg-neutral-100 p-0.5 text-sm dark:bg-neutral-800 ${className}`} role="group" aria-label={label}>
+    <div className={`inline-flex rounded-full bg-fill p-[3px] text-[14px] ${className}`} role="group" aria-label={label}>
       {options.map((o) => (
         <button
           key={o.value}
@@ -501,10 +555,8 @@ export function Segments<T extends string>({
           aria-pressed={o.value === value}
           onClick={() => onChange(o.value)}
           data-list-item={o.data}
-          className={`flex-1 rounded-md px-3 py-1 whitespace-nowrap outline-none focus-visible:ring-2 focus-visible:ring-neutral-400/60 ${
-            o.value === value
-              ? "bg-white font-medium shadow-xs dark:bg-neutral-600"
-              : "text-neutral-500 enabled:hover:text-neutral-800 dark:enabled:hover:text-neutral-200"
+          className={`flex-1 rounded-full px-4 py-1.5 whitespace-nowrap ${RING} ${
+            o.value === value ? "bg-white font-medium text-ink shadow-[0_1px_3px_rgb(0_0_0/0.12)] dark:bg-[#4a4a4d]" : "text-dim enabled:hover:text-ink"
           }`}
         >
           {o.label}
@@ -514,47 +566,38 @@ export function Segments<T extends string>({
   );
 }
 
-const INLINE = /(`[^`\n]+`|\*\*[^*\n]+\*\*|https?:\/\/[^\s<>()"'`，。；）]+)/g;
-
-/** What agents write, with its code, bold words and links drawn; anything else stays plain text. */
-export function RichText({ text, className = "" }: { text: string; className?: string }) {
+/** Something long, cut until one asks for all of it. */
+export function Clamp({ max = 320, fade = "from-card", children }: { max?: number; fade?: string; children: ReactNode }) {
+  const inner = useRef<HTMLDivElement>(null);
+  const [tall, setTall] = useState(false);
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    const el = inner.current;
+    if (!el) return;
+    // A little more than fits isn't worth a click.
+    const look = () => setTall(el.offsetHeight > max * 1.25);
+    look();
+    const seen = new ResizeObserver(look);
+    seen.observe(el);
+    return () => seen.disconnect();
+  }, [max]);
+  const cut = tall && !open;
   return (
-    <div className={`text-sm leading-relaxed [overflow-wrap:anywhere] ${className}`}>
-      {text.split(/```[^\n]*\n([\s\S]*?)(?:```|$)/).map((block, i) =>
-        i % 2 ? (
-          <pre key={i} className="my-1.5 overflow-x-auto rounded-md bg-neutral-100 p-3 text-[13px] dark:bg-neutral-800">
-            {block.trimEnd()}
-          </pre>
-        ) : (
-          block.trim() && (
-            <div key={i} className="whitespace-pre-wrap">
-              {block
-                .trim()
-                .split(INLINE)
-                .map((part, j) => {
-                  if (!(j % 2)) return <Fragment key={j}>{part.replace(/^#{1,6} +/gm, "").replace(/^(\s*)[-*] +/gm, "$1• ")}</Fragment>;
-                  if (part.startsWith("`"))
-                    return (
-                      <code key={j} className="rounded bg-neutral-100 px-1 py-0.5 text-[13px] dark:bg-neutral-800">
-                        {part.slice(1, -1)}
-                      </code>
-                    );
-                  if (part.startsWith("**")) return <strong key={j}>{part.slice(2, -2)}</strong>;
-                  return (
-                    <a
-                      key={j}
-                      href={part}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="text-blue-600 underline-offset-2 hover:underline dark:text-blue-400"
-                    >
-                      {part}
-                    </a>
-                  );
-                })}
-            </div>
-          )
-        ),
+    <div>
+      <div className="relative overflow-hidden" style={cut ? { maxHeight: max } : undefined}>
+        <div ref={inner}>{children}</div>
+        {cut && <div className={`pointer-events-none absolute inset-x-0 bottom-0 h-20 bg-linear-to-t to-transparent ${fade}`} />}
+      </div>
+      {tall && (
+        <button
+          type="button"
+          onClick={() => setOpen(!open)}
+          aria-expanded={open}
+          className={`mt-2 rounded text-[15px] text-link hover:underline ${RING}`}
+          data-more
+        >
+          {t(open ? "agents.less" : "agents.more")}
+        </button>
       )}
     </div>
   );

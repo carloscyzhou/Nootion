@@ -5,14 +5,14 @@ import { AGENT_CLI_KINDS, AGENT_KINDS, t, type AgentCliKind, type AgentInfo, typ
 import { ErrorText, Modal } from "../components/ui";
 import { api } from "../lib/api";
 import { useWorkspaces } from "../lib/queries";
-import { SpaceChoices } from "./AgentsDialog";
+import { SpaceChoices } from "./AgentView";
 import { agentsOf, spacePath, useAgentBoard, useAgentChanges } from "./data";
 import { AgentMark, CopyLine, inputClass, kindName, Picker, Segments, Switch } from "./parts";
 import { Pane, PaneBody, Section, Side } from "./Split";
 
 const onWindows = () => /win/i.test(navigator.platform) && !/darwin/i.test(navigator.platform);
 
-/** The command lines of a computer, there for every project, or a conversation of any app, which joins one. */
+/** The command lines of a computer, or a conversation of any app. */
 export type ConnectWay = "terminal" | "chat";
 
 /** Connects agents, with no key to handle: a command to run on a computer, or words to send to a conversation. */
@@ -83,8 +83,8 @@ export function ConnectAgentsDialog({ first, projectId, onClose }: { first: Conn
             ) : (
               <div className="grid grid-cols-[repeat(auto-fill,minmax(5.5rem,1fr))] gap-x-2 gap-y-4 pr-8">
                 {AGENT_KINDS.map((kind) => (
-                  <span key={kind} className="flex flex-col items-center gap-2 text-center text-xs text-neutral-600 dark:text-neutral-400">
-                    <AgentMark kind={kind} size={44} />
+                  <span key={kind} className="flex flex-col items-center gap-2 text-center text-[13px] text-dim">
+                    <AgentMark kind={kind} size={48} />
                     {kind === "other" ? t("agents.connect.any") : kindName(kind)}
                   </span>
                 ))}
@@ -143,7 +143,7 @@ export function ConnectAgentsDialog({ first, projectId, onClose }: { first: Conn
                       }
                     >
                       <CopyLine label={t("agents.connect.paste")} text={windows ? made.data.windowsCommand : made.data.command} />
-                      <p className="mt-3 flex items-center gap-2 text-sm text-neutral-500">
+                      <p className="mt-3 flex items-center gap-2 text-[15px] text-dim">
                         <LoaderCircle size={15} className="animate-spin" /> {t("agents.connect.waiting")}
                       </p>
                     </Section>
@@ -167,14 +167,14 @@ function Way({ icon: Icon, way, chosen, onChoose }: { icon: LucideIcon; way: Con
       aria-checked={chosen}
       onClick={() => onChoose(way)}
       data-connect-way={way}
-      className={`flex w-full items-start gap-3 rounded-lg px-3 py-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-neutral-400/60 ${
-        chosen ? "bg-white shadow-xs dark:bg-neutral-800" : "hover:bg-neutral-200/50 dark:hover:bg-neutral-800/50"
+      className={`flex w-full items-start gap-3 rounded-2xl px-4 py-3.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+        chosen ? "bg-card" : "hover:bg-fill"
       }`}
     >
-      <Icon size={18} className={`mt-0.5 shrink-0 ${chosen ? "text-blue-600 dark:text-blue-400" : "text-neutral-500"}`} />
+      <Icon size={20} className={`mt-0.5 shrink-0 ${chosen ? "text-link" : "text-dim"}`} />
       <span className="min-w-0">
-        <span className="block text-sm font-medium">{t(`agents.connect.${way}`)}</span>
-        <span className="mt-0.5 block text-xs leading-relaxed text-neutral-500">{t(`agents.connect.${way}.hint`)}</span>
+        <span className="block text-[16px] font-semibold">{t(`agents.connect.${way}`)}</span>
+        <span className="mt-0.5 block text-[14px] leading-snug text-dim">{t(`agents.connect.${way}.hint`)}</span>
       </span>
     </button>
   );
@@ -183,7 +183,7 @@ function Way({ icon: Icon, way, chosen, onChoose }: { icon: LucideIcon; way: Con
 /** Which command lines of the computer to connect: those chosen that are found there. */
 function Clis({ value, onChange }: { value: AgentCliKind[]; onChange?: (kinds: AgentCliKind[]) => void }) {
   return (
-    <div className="grid grid-cols-[repeat(auto-fill,minmax(11rem,1fr))] gap-2.5 md:pr-8">
+    <div className="grid grid-cols-[repeat(auto-fill,minmax(min(11rem,45%),1fr))] gap-2.5 md:pr-8">
       {AGENT_CLI_KINDS.map((kind) => {
         const on = value.includes(kind);
         return (
@@ -195,17 +195,15 @@ function Clis({ value, onChange }: { value: AgentCliKind[]; onChange?: (kinds: A
             disabled={!onChange}
             onClick={() => onChange?.(on ? value.filter((k) => k !== kind) : [...value, kind])}
             data-connect-cli={kind}
-            className={`flex items-center gap-2.5 rounded-xl border py-2 pr-3 pl-2.5 text-sm outline-none focus-visible:ring-2 focus-visible:ring-neutral-400/60 ${
-              on
-                ? "border-blue-600 bg-blue-50 font-medium dark:border-blue-500 dark:bg-blue-950/40"
-                : "border-neutral-200 text-neutral-500 enabled:hover:bg-neutral-50 dark:border-neutral-700 dark:enabled:hover:bg-neutral-800"
+            className={`flex items-center gap-2.5 rounded-2xl py-2 pr-3 pl-3 text-[15px] outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+              on ? "bg-accent/10 font-medium ring-2 ring-accent" : "bg-fill text-dim enabled:hover:bg-ink/10"
             }`}
           >
-            <span className={on ? "" : "opacity-50 grayscale"}>
-              <AgentMark kind={kind} size={36} />
+            <span className={`flex shrink-0 ${on ? "" : "opacity-50 grayscale"}`}>
+              <AgentMark kind={kind} size={28} />
             </span>
             <span className="min-w-0 truncate">{kindName(kind)}</span>
-            {on && <Check size={15} className="ml-auto shrink-0 text-blue-600 dark:text-blue-400" />}
+            {on && <Check size={15} className="ml-auto shrink-0 text-link" />}
           </button>
         );
       })}
@@ -216,21 +214,31 @@ function Clis({ value, onChange }: { value: AgentCliKind[]; onChange?: (kinds: A
 /** The server to add to an app, and what to tell a conversation for it to join where it is wanted. */
 function JoinByChat({ projectId }: { projectId: string | null }) {
   const board = useAgentBoard();
+  const editable = board.filter((s) => s.canEdit);
+  // Where agents already work, rather than a space without any.
+  const usual = editable.find((s) => s.agents.length) ?? editable[0];
   const places = [
+    ...editable.map((s) => ({
+      value: s.spaceId,
+      label: s.name,
+      icon: <Layers size={15} />,
+      hint: undefined,
+      group: t("agents.space"),
+      place: "inSpace" as const,
+    })),
+    // To look after one of them only.
     ...board.flatMap((s) =>
       s.projects.map((p) => ({
         value: p.id,
         label: p.name,
         icon: <Folder size={15} />,
         hint: board.length > 1 ? s.name : undefined,
+        group: t("agents.projects"),
         place: "inProject" as const,
       })),
     ),
-    ...board
-      .filter((s) => s.canEdit)
-      .map((s) => ({ value: s.spaceId, label: s.name, icon: <Layers size={15} />, hint: t("agents.space"), place: "inSpace" as const })),
   ];
-  const [chosen, setChosen] = useState(projectId);
+  const [chosen, setChosen] = useState(projectId ?? usual?.spaceId);
   const to = places.find((p) => p.value === chosen) ?? places[0];
   if (!to) return null;
   return (
@@ -239,8 +247,10 @@ function JoinByChat({ projectId }: { projectId: string | null }) {
         <CopyLine label={t("agents.connect.server")} text={`${location.origin}/mcp`} />
       </Section>
       <Section title={t("agents.connect.send")}>
-        <div className="mb-2.5 flex">
-          <Picker pill className="max-w-full" label={t("agents.connect.place")} options={places} value={to.value} onChange={([id]) => setChosen(id!)} />
+        <div className="mb-3 flex empty:hidden">
+          {places.length > 1 && (
+            <Picker pill className="max-w-full" label={t("agents.connect.place")} options={places} value={to.value} onChange={([id]) => setChosen(id!)} />
+          )}
         </div>
         <CopyLine prose label={t("agents.connect.send")} text={t("agents.connect.send.text", { place: t(`agents.connect.${to.place}`, { name: to.label }) })} />
       </Section>
@@ -252,13 +262,13 @@ const Joined = ({ agents }: { agents: Pick<AgentInfo, "id" | "kind" | "name">[] 
   agents.length > 0 && (
     <ul className="grid gap-3 sm:grid-cols-2">
       {agents.map((a) => (
-        <li key={a.id} className="flex min-w-0 items-center gap-3 rounded-xl border border-neutral-200 p-3 text-sm dark:border-neutral-800">
+        <li key={a.id} className="flex min-w-0 items-center gap-3 rounded-2xl bg-fill p-3.5 text-[15px]">
           <AgentMark kind={a.kind} size={40} />
           <span className="min-w-0 flex-1">
             <span className="block truncate font-medium">{a.name}</span>
-            <span className="block text-emerald-700 dark:text-emerald-300">{t("agents.connect.done")}</span>
+            <span className="block text-good">{t("agents.connect.done")}</span>
           </span>
-          <CheckCircle2 size={18} className="shrink-0 text-emerald-600 dark:text-emerald-400" />
+          <CheckCircle2 size={18} className="shrink-0 text-good" />
         </li>
       ))}
     </ul>

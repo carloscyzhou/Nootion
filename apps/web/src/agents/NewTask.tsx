@@ -1,11 +1,11 @@
 import { useRef, useState } from "react";
 import { Check } from "lucide-react";
 import { t, type AgentInfo, type AgentProject, type AgentTaskInfo, type AgentTaskPriority } from "@nootion/shared";
-import { Button, ErrorText, Modal } from "../components/ui";
+import { ErrorText, Modal } from "../components/ui";
 import { AgentSpaceProvider, useAgentAction, useAgentBoard, useAgentSpace } from "./data";
 import { useFiles } from "./Files";
 import { PageTree } from "./PageTree";
-import { AgentMark, agentState, Picker } from "./parts";
+import { AgentMark, agentState, Button, Picker } from "./parts";
 import { AgentPicker, PriorityPicker, ProjectPicker, TasksPicker, useCandidates } from "./pickers";
 import { Pane, PaneBody, PaneFoot, Section, Side } from "./Split";
 import { TaskFields } from "./TaskView";
@@ -187,16 +187,14 @@ function AgentChoice({ agent, theirs, chosen, onToggle }: { agent: AgentInfo; th
       title={[theirs ? t("agents.invite.needed", { name: agent.ownerName }) : "", agent.duty, agentState(agent)].filter(Boolean).join(" · ")}
       onClick={onToggle}
       data-agent-choice={agent.name}
-      className={`flex h-10 max-w-full items-center gap-2 rounded-lg border px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-neutral-400/60 ${
-        chosen
-          ? "border-blue-600 bg-blue-50 font-medium dark:border-blue-500 dark:bg-blue-950/40"
-          : "border-neutral-200 hover:bg-neutral-50 dark:border-neutral-700 dark:hover:bg-neutral-800"
+      className={`flex h-11 max-w-full items-center gap-2.5 rounded-full px-4 text-[15px] outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-card ${
+        chosen ? "bg-accent/10 font-medium ring-2 ring-accent" : "bg-fill hover:bg-ink/10"
       }`}
     >
       <AgentMark kind={agent.kind} size={20} agent={agent} />
       <span className="truncate">{agent.name}</span>
-      {theirs && <span className="truncate font-normal text-neutral-500">{agent.ownerName}</span>}
-      {chosen && <Check size={15} className="shrink-0 text-blue-600 dark:text-blue-400" />}
+      {theirs && <span className="truncate font-normal text-dim">{agent.ownerName}</span>}
+      {chosen && <Check size={16} strokeWidth={2.5} className="shrink-0 text-link" />}
     </button>
   );
 }

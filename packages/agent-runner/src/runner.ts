@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import {
   AGENT_MAX_FILES,
+  RUNNER_HEADER,
   quotaLow,
   quotaOut,
   type AgentContextPack,
@@ -15,6 +16,7 @@ import {
   type AgentQuota,
   type AgentStreamPushEvent,
   type AgentTaskInfo,
+  type AgentTuning,
   type AgentWhoamiResponse,
 } from "@nootion/shared";
 import type { PlanUsage } from "./account.js";
@@ -22,8 +24,8 @@ import { canAnswer } from "./clis.js";
 import { fetchFiles, filesFolder, filesOf, filesToSend, removeFolder, type LocalFile } from "./files.js";
 import { nextTry, QuotaError } from "./quota.js";
 import { defaultCliAnswerer, defaultCliExecutor, defaultCliProbe, type AgentAnswerer, type AgentExecutor } from "./adapters.js";
-import { say } from "./say.js";
-import { formatStructuredResultSummary } from "./security.js";
+import { say, speak } from "./say.js";
+import { formatResult } from "./security.js";
 import { inspectWorktreeChanges, markSubmitted, mergeSubmitted, mergeTarget, prepareTaskWorktree } from "./worktree.js";
 
 export interface AgentRunnerConfig {
@@ -51,6 +53,8 @@ export interface AgentRunnerConfig {
   usage?: () => PlanUsage | null;
   /** How much of each limit of the plan was used when last told, for people to see. */
   plan?: () => AgentPlan | null;
+  /** What can be chosen for its command line: its models, and how hard it can think. */
+  tuning?: () => Promise<AgentTuning | null>;
   /** How often both are looked at (default a minute). */
   lookIntervalMs?: number;
   /** Heartbeat interval in milliseconds (default 30_000 per §4.1). */
@@ -110,6 +114,10 @@ const MIME_TYPES: Record<string, string> = {
 /** How long an accepted task that couldn't be merged waits before it is tried again. */
 const MERGE_AGAIN_MS = 10 * 60_000;
 
+/** How often the command line is asked which models it has. */
+const TUNING_EVERY_MS = 6 * 60 * 60_000;
+const tuneOf = (agent: AgentInfo | null) => ({ model: agent?.model ?? "", effort: agent?.effort ?? "" });
+
 const short = (text: string) => text.replace(/\s+/g, " ").slice(0, 120);
 
 class HttpStatusError extends Error {
@@ -124,6 +132,10 @@ class HttpStatusError extends Error {
 
 export class AgentRunner {
   private readonly baseUrl: string;
+  /** Which of the runners of this agent it is, should there be several. */
+  private readonly instance = randomUUID();
+  /** Another one, started later, does the work: this one only looks whether it is still there. */
+  private resting = false;
   private readonly executor: AgentExecutor;
   private readonly log: (level: "info" | "warn" | "error", message: string) => void;
   private agentId: string | null = null;
@@ -131,6 +143,11 @@ export class AgentRunner {
   private missing = new Set<string>();
   private agentInfo: AgentInfo | null = null;
   private currentTaskId: string | null = null;
+  /** Ends what runs for the current task. */
+  private current: AbortController | null = null;
+  /** What was last told of the models of the command line, and when it was asked for them. */
+  private tuningTold = "";
+  private tuningAt = 0;
   private cursor: string | null = null;
   private readonly answerer: AgentAnswerer;
   private readonly taken = new Set<string>();
@@ -168,6 +185,7 @@ export class AgentRunner {
   private wakePending = false;
   private heartbeatTimer: NodeJS.Timeout | null = null;
   private pollTimer: NodeJS.Timeout | null = null;
+  private tuningTimer: NodeJS.Timeout | null = null;
   private streamAbort: AbortController | null = null;
 
   constructor(private readonly config: AgentRunnerConfig) {
@@ -198,6 +216,7 @@ export class AgentRunner {
       method,
       headers: {
         authorization: `Bearer ${this.config.agentToken}`,
+        [RUNNER_HEADER]: this.instance,
         ...(body !== undefined ? { "content-type": "application/json" } : {}),
       },
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
@@ -211,6 +230,11 @@ export class AgentRunner {
         json = { message: text };
       }
     }
+    if (json.error === "other_runner") this.rest();
+    else if (this.resting && res.ok) {
+      this.resting = false;
+      this.log("info", "The other runner is gone: this one works again");
+    }
     if (!res.ok) {
       throw new HttpStatusError(
         res.status,
@@ -219,6 +243,14 @@ export class AgentRunner {
       );
     }
     return json as T;
+  }
+
+  private rest(): void {
+    if (this.resting) return;
+    this.resting = true;
+    this.log("warn", "Another runner of this agent was started later: this one waits until it is gone");
+    this.current?.abort();
+    this.streamAbort?.abort();
   }
 
   /** Brings files to a folder of this computer. */
@@ -240,7 +272,7 @@ export class AgentRunner {
         form.append("file", await fs.openAsBlob(file, { type: MIME_TYPES[path.extname(file).toLowerCase()] ?? "application/octet-stream" }), path.basename(file));
         const res = await fetch(`${this.baseUrl}/api/spaces/${encodeURIComponent(spaceId)}/agents/files`, {
           method: "POST",
-          headers: { authorization: `Bearer ${this.config.agentToken}` },
+          headers: { authorization: `Bearer ${this.config.agentToken}`, [RUNNER_HEADER]: this.instance },
           body: form,
         });
         const said = (await res.json().catch(() => ({}))) as { file?: AgentFile; message?: string };
@@ -316,6 +348,11 @@ export class AgentRunner {
       await this.lookAtPlan();
     }
 
+    const tell = () => void this.tellTuning().catch((err) => this.log("warn", `Couldn't tell the models: ${(err as Error).message}`));
+    tell();
+    this.tuningTimer = setInterval(tell, 60_000);
+    this.tuningTimer.unref?.();
+
     void this.maintainSseStream();
     void this.readMessages();
     await this.reconcileAndWork();
@@ -331,6 +368,8 @@ export class AgentRunner {
       clearInterval(this.pollTimer);
       this.pollTimer = null;
     }
+    if (this.tuningTimer) clearInterval(this.tuningTimer);
+    this.tuningTimer = null;
     if (this.probeTimer) clearTimeout(this.probeTimer);
     this.probeTimer = null;
     if (this.lookTimer) clearInterval(this.lookTimer);
@@ -375,7 +414,7 @@ export class AgentRunner {
     if (!signedOut) this.quota = { ...this.quota!, state: "probing" };
     await this.sendHeartbeat().catch(() => {});
     try {
-      await (this.config.probe ?? (() => defaultCliProbe(this.config.kind, this.config.repoDir)))();
+      await (this.config.probe ?? (() => defaultCliProbe(this.config.kind, this.config.repoDir, tuneOf(this.agentInfo))))();
     } catch (err) {
       // Trying may have renewed what the account is told by.
       this.signedInAs = this.config.account?.() ?? this.signedInAs;
@@ -411,6 +450,7 @@ export class AgentRunner {
       if (!first) {
         this.lastSwitch = this.planKnownSince = now;
         this.planSentAt = null;
+        this.tuningAt = 0;
         this.log("info", "Another account is signed in: its plan counts from now on");
         this.tries = 0;
         if (this.usedUp) return this.planProbe(0);
@@ -447,16 +487,30 @@ export class AgentRunner {
     // Told before the account was switched, it is the other one's.
     const plan = told && new Date(told.at).getTime() > this.lastSwitch ? told : null;
     const news = plan ? plan.at !== this.planSentAt : this.planSentAt === null;
+    const sent = this.currentTaskId;
     const res = await this.api<{ agent: AgentInfo }>("POST", "/agents/heartbeat", {
       status: this.currentTaskId ? "busy" : "idle",
-      currentTaskId: this.currentTaskId,
+      currentTaskId: sent,
       quota: this.quota,
       ...(news ? { plan } : {}),
       ...(tokensDelta > 0 ? { tokensDelta } : {}),
       ...(costCentsDelta > 0 ? { costCentsDelta } : {}),
     });
     if (news) this.planSentAt = plan?.at ?? "";
+    // Before anything else of it is used: the task isn't this agent's any more.
+    if (sent && sent === this.currentTaskId && res.agent.currentTaskId !== sent && !this.usedUp) this.current?.abort();
     this.agentInfo = res.agent;
+  }
+
+  /** Tells Nootion which models there are to choose from: now and then, and with another account, they change. */
+  private async tellTuning(): Promise<void> {
+    if (!this.config.tuning || Date.now() - this.tuningAt < TUNING_EVERY_MS) return;
+    this.tuningAt = Date.now();
+    const tuning = await this.config.tuning();
+    const told = JSON.stringify(tuning);
+    if (!tuning || told === this.tuningTold) return;
+    await this.api("POST", "/agents/heartbeat", { tuning });
+    this.tuningTold = told;
   }
 
   /**
@@ -466,6 +520,10 @@ export class AgentRunner {
   private async maintainSseStream(): Promise<void> {
     let backoffMs = 500;
     while (this.running) {
+      if (this.resting) {
+        await new Promise((r) => setTimeout(r, 1000).unref?.());
+        continue;
+      }
       const controller = new AbortController();
       this.streamAbort = controller;
       try {
@@ -473,6 +531,7 @@ export class AgentRunner {
         const res = await fetch(`${this.baseUrl}/api/agents/stream${qs}`, {
           headers: {
             authorization: `Bearer ${this.config.agentToken}`,
+            [RUNNER_HEADER]: this.instance,
             ...(this.cursor ? { "last-event-id": this.cursor } : {}),
           },
           signal: controller.signal,
@@ -502,7 +561,8 @@ export class AgentRunner {
           }
         }
       } catch (err) {
-        if (!this.running || controller.signal.aborted) break;
+        if (!this.running) break;
+        if (controller.signal.aborted) continue;
         this.log("warn", `Push stream disconnected (${(err as Error).message}); reconnecting in ${backoffMs}ms…`);
         await new Promise((r) => setTimeout(r, backoffMs));
         backoffMs = Math.min(backoffMs * 2, 10_000);
@@ -652,6 +712,7 @@ export class AgentRunner {
   private async answer(spaceId: string, message: AgentMessageInfo): Promise<void> {
     const url = `/spaces/${encodeURIComponent(spaceId)}/agents`;
     const who = await this.api<AgentWhoamiResponse>("GET", `/agents/whoami?spaceId=${encodeURIComponent(spaceId)}`);
+    speak(who.locale);
     if (!who.agent || who.agent.paused) return this.log("info", `Paused: ${message.senderName} gets no answer`);
     let answer;
     let folder: string | null = null;
@@ -675,6 +736,7 @@ export class AgentRunner {
         ...(folder ? { files: await this.fetchFiles(files, folder) } : {}),
         before: before.map((m) => ({ from: m.senderName, body: m.body })),
         doing: this.currentTask,
+        tune: tuneOf(who.agent),
       });
     } catch (err) {
       if (err instanceof QuotaError) {
@@ -703,7 +765,7 @@ export class AgentRunner {
    * and executes available work or reviews sequentially within concurrency bounds.
    */
   async reconcileAndWork(): Promise<void> {
-    if (!this.running) return;
+    if (!this.running || this.resting) return;
     if (this.working) {
       this.wakePending = true;
       return;
@@ -723,6 +785,7 @@ export class AgentRunner {
 
   private async runSingleCycle(): Promise<void> {
     const who = await this.api<AgentWhoamiResponse>("GET", "/agents/whoami");
+    speak(who.locale);
     this.me = who.spaces;
     this.spaceIds = who.spaces.map((s) => s.spaceId);
     await this.lookAtPlan();
@@ -905,6 +968,13 @@ export class AgentRunner {
     this.log("info", `${needsClaim ? "Claimed" : "Going on with"} task "${activeTask.title}" in ${wt.worktreePath}`);
     this.processedTaskVersions.add(`${activeTask.id}:v${activeTask.version}`);
 
+    const abort = new AbortController();
+    this.current = abort;
+    /** The task as it is, once it isn't in the hands of this run any more. */
+    const movedOn = async () => {
+      const { task: now } = await this.api<{ task: AgentTaskInfo }>("GET", taskUrl);
+      return now.assigneeAgentId === me.id && (now.status === "claimed" || now.status === "in_progress") ? null : now;
+    };
     try {
       // Fetch structured context_pack before starting execution (§4.4, §5).
       const { contextPack } = await this.api<{ contextPack: AgentContextPack }>(
@@ -912,12 +982,14 @@ export class AgentRunner {
         `/spaces/${encodeURIComponent(spaceId)}/agents/tasks/${encodeURIComponent(activeTask.id)}/context`,
       );
 
+      const tune = tuneOf(me);
+      const how = [tune.model, tune.effort].filter(Boolean).join(" · ");
       await this.api(
         "POST",
         `/spaces/${encodeURIComponent(spaceId)}/agents/tasks/${encodeURIComponent(activeTask.id)}/progress`,
         {
-          progressNote: `Prepared worktree on branch ${wt.branch} and loaded context_pack`,
-          percent: 15,
+          progressNote: say("已开始", "Started") + (how && ` · ${how}`),
+          percent: 10,
           branch: wt.branch,
           worktree: wt.worktreePath,
         },
@@ -938,13 +1010,8 @@ export class AgentRunner {
         mcpUrl: `${this.baseUrl}/mcp`,
         agentToken: this.config.agentToken,
         contextPack,
-        onProgress: async (note) => {
-          await this.api(
-            "POST",
-            `/spaces/${encodeURIComponent(spaceId)}/agents/tasks/${encodeURIComponent(activeTask.id)}/progress`,
-            { progressNote: note.slice(0, 900), percent: 60 },
-          );
-        },
+        tune,
+        signal: abort.signal,
       });
 
       this.planAfterRun(execRes.quotaLow);
@@ -974,32 +1041,38 @@ export class AgentRunner {
         return true;
       }
 
+      // Its command line may have moved the task on by itself, with Nootion's tools: that stands.
+      const now = await movedOn();
+      if (now) {
+        if (now.status === "in_review" && wt.baseCommit && mergeTarget(repoDir)) markSubmitted(wt.worktreePath, activeTask.id);
+        if (execRes.tokensUsed > 0 || execRes.costCentsUsed > 0) await this.sendHeartbeat(execRes.tokensUsed, execRes.costCentsUsed);
+        this.log("info", `Task "${activeTask.title}" is ${now.status} already`);
+        return true;
+      }
+
       const changedFiles = wt.baseCommit
         ? inspectWorktreeChanges(wt.worktreePath, wt.baseCommit).changedFiles
         : [];
       // Exit code 0 alone is no work: some end so when they weren't allowed to do anything.
       if (!execRes.summary && !changedFiles.length) {
-        throw new Error(`${me.kind} ended without an answer or a change${execRes.stderr ? `: ${execRes.stderr}` : ". Is it signed in, and allowed to use its tools without asking?"}`);
+        throw new Error(
+          say(`${me.kind} 没有回答，也没有改动任何文件`, `${me.kind} ended without an answer or a change`) +
+            (execRes.stderr ? `: ${execRes.stderr}` : say("。请确认它已登录，并且不用询问就能使用工具。", ". Is it signed in, and allowed to use its tools without asking?")),
+        );
       }
 
       if (wt.baseCommit && mergeTarget(repoDir)) markSubmitted(wt.worktreePath, activeTask.id);
-
-      const structuredSummary =formatStructuredResultSummary({
-        whatWasDone: execRes.summary || `Completed execution via ${me.kind}.`,
-        changedFiles,
-        testSummary: execRes.testResult,
-      });
 
       await this.api(
         "POST",
         `/spaces/${encodeURIComponent(spaceId)}/agents/tasks/${encodeURIComponent(activeTask.id)}/submit`,
         {
-          resultSummary: structuredSummary,
+          resultSummary: formatResult({ said: execRes.summary, changedFiles }),
           ...(await this.sendFiles(spaceId, sendDir)),
           branch: wt.branch,
           worktree: wt.worktreePath,
           prUrl: execRes.prUrl ?? null,
-          testResult: execRes.testResult,
+          testResult: execRes.testResult ?? null,
           tokensDelta: execRes.tokensUsed,
           costCentsDelta: execRes.costCentsUsed,
           idempotencyKey: `submit-${me.id}-${activeTask.id}-attempt${activeTask.attemptCount}`,
@@ -1008,6 +1081,10 @@ export class AgentRunner {
       this.log("info", `Submitted task "${activeTask.title}" on branch ${wt.branch}`);
       return true;
     } catch (err) {
+      if (abort.signal.aborted) {
+        this.log("info", `Stopped "${activeTask.title}": it was given to someone else, or called off`);
+        return true;
+      }
       if (err instanceof QuotaError) {
         const changed = wt.baseCommit ? inspectWorktreeChanges(wt.worktreePath, wt.baseCommit).changedFiles : [];
         const note = [
@@ -1025,6 +1102,7 @@ export class AgentRunner {
         await this.outOfQuota(err);
         return true;
       }
+      if (await movedOn().catch(() => null)) return true;
       // The task is handed back with the reason, rather than left "in progress" with nobody on it.
       const reason = (err as Error).message.slice(0, 1500);
       this.log("error", `Task "${activeTask.title}" failed: ${reason}`);
@@ -1033,6 +1111,7 @@ export class AgentRunner {
       }).catch((e) => this.log("warn", `Couldn't report the failure: ${(e as Error).message}`));
       return true;
     } finally {
+      this.current = null;
       this.currentTaskId = null;
       this.currentTask = "";
     }
@@ -1064,6 +1143,7 @@ export class AgentRunner {
         mcpUrl: `${this.baseUrl}/mcp`,
         agentToken: this.config.agentToken,
         contextPack,
+        tune: tuneOf(me),
       });
       sent = await this.sendFiles(spaceId, sendDir);
     } catch (err) {

@@ -35,6 +35,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   runs in the background once connected.
 - AI agents: the pushed events that aren't messages had numbers of messages to come, so that a runner could take a
   request for changes for one already seen and never act on it.
+- AI agents: the pages are redrawn once more: larger type, white cards on grey, the way of a task at its top, what happens
+  beside it with the latest first and what an agent reports in a row as one entry. Errors of a command line are told in
+  a line, with what it said folded; tables, headings and nested lists that agents write are laid out.
+- AI agents: a task given to someone else kept showing the one before. It now shows who works on it, goes back to waiting
+  for the new one, and the run of the former one is stopped. Naming another agent in a message offers to hand it over.
+- AI agents: two runners signed in as the same agent did each task twice. The one started last works, the other rests.
+- AI agents: results no longer begin with the runner's own headings in English, or "exited with code 0" as a test result; the
+  runner writes in its owner's language. The first letter of a changed file's path was missing.
 - AI agents: long titles and space names no longer stick out of the dialogs.
 - MCP: errors say what was not found, and why, with a code; `task_list` and `agent_events` come in pages; answers are
   compressed.
@@ -90,8 +98,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   with gives out the work and says who takes care of what. Projects show who is on them, and what each does now.
 - AI agents: the agents of a computer answer the messages of their owner, start again after a crash or a restart, and
   write down what they do in `~/.nootion/runner.log`; their name and command lines can be chosen when connecting.
-- AI agents: conversations and CLIs are told apart: a CLI starts a new session for each task, in any project; a conversation
-  works in the one project it joined.
+- AI agents: conversations and CLIs are told apart: a CLI starts a new session for each task, a conversation goes on in the
+  same one. Both take tasks of any project; a conversation joins one only if you say so.
+- AI agents: the model and the thinking effort of a command line are chosen on its page (Codex, Claude Code, Antigravity,
+  Gemini CLI, Grok Build, GitHub Copilot, Qwen Code, OpenCode, as far as each knows them).
+- AI agents: each agent has a page: what it works on, what waits for it, what waits for its answer or for a review, and what
+  it finished, in all of its spaces, next to its settings.
 - AI agents: Gemini CLI, GitHub Copilot, Qwen Code and OpenCode run in the background like Codex; any other command line
   can be added on the computer, and any MCP app joins under its own name. CLIs installed later join by themselves.
 - AI agents: sub-agents (`agent_spawn`) for parts of a task, few and not deep, that leave what they had to the one that made

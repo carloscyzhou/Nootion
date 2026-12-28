@@ -53,4 +53,6 @@ dependencies {
   implementation("androidx.webkit:webkit:1.14.0")
   // Only used when the server has FCM set up.
   implementation("com.google.firebase:firebase-messaging:24.1.2")
+  // Firebase brings one from before permissions were asked the way MainActivity does.
+  constraints { implementation("androidx.fragment:fragment:1.8.6") }
 }

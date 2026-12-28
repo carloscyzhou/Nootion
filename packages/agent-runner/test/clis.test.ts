@@ -6,6 +6,9 @@ import { AGENT_CLI_KINDS } from "@nootion/shared";
 import {
   accountOf,
   buildAnswerInvocation,
+  codexModels,
+  modelsListed,
+  tuningOf,
   canAnswer,
   detectAvailableClis,
   findCli,
@@ -87,6 +90,40 @@ describe("command lines of several makers", () => {
       half: { command: "x" },
     });
     expect(Object.keys(ownClis(home))).toEqual(["ok"]);
+  });
+
+  it("are started with the model and the effort chosen, each in its way", () => {
+    const tune = { model: "some-model", effort: "high" };
+    const args = (kind: string) => invocation(kind, "work", "Do it", "/wt", home, tune).args.join(" ");
+    expect(args("codex")).toMatch(/^exec --model some-model -c model_reasoning_effort="high" --cd/);
+    expect(args("claude-code")).toMatch(/^--model some-model --effort high -p Do it/);
+    expect(args("antigravity")).toMatch(/^--model some-model --effort high -p Do it/);
+    expect(args("opencode")).toMatch(/^run --model some-model --variant high Do it/);
+    // Knows no effort: started all the same.
+    expect(args("gemini-cli")).toMatch(/^--model some-model -p Do it/);
+    // Nothing chosen: as set in the command line itself.
+    expect(invocation("claude-code", "work", "x", "/wt", home, { model: "", effort: "" }).args[0]).toBe("-p");
+    saveOwnCli("aider", { command: "aider", args: ["{prompt}"], model: ["--model={model}"] }, home);
+    expect(invocation("aider", "work", "x", "/wt", home, tune).args).toEqual(["--model=some-model", "x"]);
+  });
+
+  it("tell the models they have", async () => {
+    expect(
+      modelsListed("Available models:\n  * grok-4.6 (default)\n  - grok-4.5\nYou are not authenticated.\nopencode/big-pickle\n  Description: of it"),
+    ).toEqual([{ id: "grok-4.6" }, { id: "grok-4.5" }, { id: "opencode/big-pickle" }]);
+    const level = (effort: string) => ({ effort });
+    const models = [
+      { slug: "a-1", visibility: "list", supported_reasoning_levels: [level("low"), level("ultra")] },
+      { slug: "b-1", visibility: "hide" },
+    ];
+    expect(codexModels(JSON.stringify({ models }))).toEqual([{ id: "a-1", efforts: ["low", "ultra"] }]);
+    fs.writeFileSync(install("grok"), "#!/bin/sh\necho '  * grok-9 (default)'\n", { mode: 0o755 });
+    expect(await tuningOf("grok-build", home)).toMatchObject({ model: true, models: [{ id: "grok-9" }] });
+    // Not signed in: named by hand.
+    fs.writeFileSync(install("agy"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    expect(await tuningOf("antigravity", home)).toMatchObject({ model: true, models: [] });
+    install("gemini");
+    expect((await tuningOf("gemini-cli", home))!.efforts).toEqual([]);
   });
 
   it("print their answers each in their way", () => {

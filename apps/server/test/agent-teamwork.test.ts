@@ -642,29 +642,144 @@ describe("the plan of an agent with sub-agents", () => {
 });
 
 describe("conversations and command lines", () => {
-  it("a conversation works in the one project it joined, a command line in any", async () => {
+  it("a conversation needs no project, and may be given tasks of any", async () => {
     const { call, join } = await talks(admin);
     const project = async (name: string) => (await admin.post(url("/projects"), { name })).json().project as AgentProject;
     const [site, shop] = [await project("Site"), await project("Shop")];
-    const [here, cli] = [await join("Login", { project: "Site" }), await globalAgent(admin, "codex-a")];
-    const create = (projectId: string | null, assigneeAgentIds: string[]) =>
-      admin.post(url("/tasks"), { title: "T", acceptanceCriteria: "- ok", projectId, assigneeAgentIds });
-    expect((await create(site.id, [here])).statusCode).toBeLessThan(300);
-    for (const elsewhere of [shop.id, null]) {
-      const res = await create(elsewhere, [here]);
-      expect([res.statusCode, res.json().error]).toEqual([409, "other_project"]);
-      expect((await create(elsewhere, [cli.id])).statusCode).toBeLessThan(300);
+    const [free, here] = [await join("Anything"), await join("Login", { project: "Site" })];
+    const create = async (projectId: string | null, assigneeAgentIds: string[]) => {
+      const res = await admin.post(url("/tasks"), { title: "T", acceptanceCriteria: "- ok", projectId, assigneeAgentIds });
+      expect(res.statusCode).toBeLessThan(300);
+      return res.json().task as AgentTaskInfo;
+    };
+    const heard = async (as: string) => ((await wait(call, as)).tasks as { task_id: string }[]).map((t) => t.task_id);
+    // Open tasks: all of them without a project, those of its own with one.
+    const open = [await create(site.id, []), await create(shop.id, []), await create(null, [])].map((t) => t.id);
+    expect((await heard(free)).sort()).toEqual([...open].sort());
+    expect(await heard(here)).toEqual([open[0]]);
+    // Given or claimed, any.
+    for (const place of [shop.id, null]) {
+      const { id } = await create(place, [here]);
+      expect(await heard(here)).toContain(id);
     }
-    // Nor does it take an open task there, get one later, or lose its own when that task is moved without it.
-    const open = (await create(shop.id, [])).json().task as AgentTaskInfo;
-    expect((await call("task_claim", { as_agent: here, task_id: open.id })).text).toContain("[other_project]");
-    expect((await admin.patch(url(`/tasks/${open.id}`), { assigneeAgentIds: [here] })).statusCode).toBe(409);
-    expect((await admin.patch(url(`/tasks/${open.id}`), { reviewerAgentId: here })).statusCode).toBe(409);
+    expect((await call("task_claim", { as_agent: here, task_id: open[1] })).error).toBe(false);
     // What it makes is in its project.
-    const made = (await call("task_create", { as_agent: here, title: "Mine", acceptance_criteria: "- ok", assignee_agent_ids: [here] })).json()
-      .task as AgentTaskInfo;
-    expect(made.project?.name).toBe("Site");
+    const made = async (as_agent: string) => (await call("task_create", { as_agent, title: "Mine", acceptance_criteria: "- ok" })).json().task as AgentTaskInfo;
+    expect((await made(here)).project?.name).toBe("Site");
+    expect((await made(free)).project).toBeNull();
   });
+
+  it("a task given to someone else is theirs alone, and starts anew", async () => {
+    const [a, b] = [await globalAgent(admin, "codex-a"), await globalAgent(admin, "codex-b")];
+    const beat = async (token: string, body: object) =>
+      (await app.inject({ method: "POST", url: "/api/agents/heartbeat", headers: { authorization: `Bearer ${token}` }, payload: body })).json()
+        .agent as AgentInfo;
+    const task = await newTask(admin, { assigneeAgentIds: [a.id] });
+    await a.call("task_claim", { task_id: task.id });
+    await a.call("task_update_progress", { task_id: task.id, progress_note: "Half", percent: 50 });
+    expect((await admin.patch(url(`/tasks/${task.id}`), { assigneeAgentIds: [b.id] })).statusCode).toBe(200);
+    expect(await taskOf(task.id)).toMatchObject({
+      status: "todo",
+      assigneeAgentIds: [b.id],
+      assigneeAgentId: b.id,
+      progressPercent: null,
+      progressNote: null,
+      claimedAt: null,
+    });
+    // The runner of the first one learns it, and doesn't come back on it.
+    expect(await beat(a.token, { status: "busy", currentTaskId: task.id })).toMatchObject({ currentTaskId: null, status: "online" });
+    expect((await b.call("agent_wait", { timeout_sec: 0 })).json().tasks.map((t: { task_id: string }) => t.task_id)).toEqual([task.id]);
+    // Stuck, it goes on with the next one too.
+    await b.call("task_claim", { task_id: task.id });
+    await b.call("task_block", { task_id: task.id, reason: "No key" });
+    await admin.patch(url(`/tasks/${task.id}`), { assigneeAgentIds: [a.id] });
+    expect(await taskOf(task.id)).toMatchObject({ status: "todo", assigneeAgentIds: [a.id], blockedReason: null });
+  });
+
+  it("a command line is told its model and effort, a conversation has its own", async () => {
+    const { call, join } = await talks(admin);
+    const [talk, cli] = [await join("Lead"), await globalAgent(admin, "codex-a")];
+    const post = (body: object) =>
+      app.inject({ method: "POST", url: "/api/agents/heartbeat", headers: { authorization: `Bearer ${cli.token}` }, payload: body });
+    const tuning = { model: true, models: [{ id: "m-1", efforts: ["low", "high"] }], efforts: ["low"] };
+    expect((await post({ tuning })).json().agent).toMatchObject({ tuning, model: "", effort: "" });
+    expect((await admin.patch(url(`/${cli.id}`), { model: "m-1", effort: "high" })).json().agent).toMatchObject({ model: "m-1", effort: "high", tuning });
+    expect((await call("agent_update", { as_agent: talk, agent_id: cli.id, effort: "low" })).json()).toMatchObject({ model: "m-1", effort: "low" });
+    const who = await app.inject({ url: "/api/agents/whoami", headers: { authorization: `Bearer ${cli.token}` } });
+    expect(who.json().spaces[0].agent).toMatchObject({ model: "m-1", effort: "low" });
+    // No options of a command line come in with a name.
+    for (const model of ["--yolo", "a b", "$(x)"]) expect((await admin.patch(url(`/${cli.id}`), { model })).statusCode).toBe(400);
+    expect((await admin.patch(url(`/${talk}`), { model: "m-1" })).json().error).toBe("not_a_command_line");
+  });
+
+  it("two runners of one agent don't both do its tasks", async () => {
+    const { token, id } = await globalAgent(admin, "codex-a");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nootion-two-"));
+    const ran: string[] = [];
+    const runner = (name: string) =>
+      new AgentRunner({
+        baseUrl: base,
+        agentToken: token,
+        kind: "codex",
+        repoDir: dir,
+        heartbeatIntervalMs: 100,
+        fallbackPollIntervalMs: 100,
+        log: () => {},
+        executor: async () => {
+          ran.push(name);
+          await new Promise((r) => setTimeout(r, 300));
+          return { summary: "Done", tokensUsed: 0, costCentsUsed: 0 };
+        },
+      });
+    const [old, next] = [runner("old"), runner("next")];
+    await old.start();
+    await next.start();
+    const task = await newTask(admin, { assigneeAgentIds: [id] });
+    await expect.poll(async () => (await taskOf(task.id)).status, { timeout: 5000 }).toBe("in_review");
+    expect(ran).toEqual(["next"]);
+    // As it was said, and nothing else.
+    expect(await taskOf(task.id)).toMatchObject({ resultSummary: "Done", testResult: null });
+    await Promise.all([old.stop(), next.stop()]);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }, 20_000);
+
+  it("a run is ended when its task is given away, and what its command line said of the task stands", async () => {
+    const [a, b] = [await globalAgent(admin, "codex-a"), await globalAgent(admin, "codex-b")];
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nootion-away-"));
+    let ended = 0;
+    let blocks = false;
+    const runner = new AgentRunner({
+      baseUrl: base,
+      agentToken: a.token,
+      kind: "codex",
+      repoDir: dir,
+      heartbeatIntervalMs: 100,
+      fallbackPollIntervalMs: 100,
+      log: () => {},
+      executor: async ({ signal, contextPack }) => {
+        if (blocks) {
+          await a.call("task_block", { task_id: contextPack.task.id, reason: "No key for it" });
+          return { summary: "", tokensUsed: 0, costCentsUsed: 0 };
+        }
+        await new Promise<void>((_, no) => signal!.addEventListener("abort", () => (ended++, no(new Error("ended")))));
+        return { summary: "", tokensUsed: 0, costCentsUsed: 0 };
+      },
+    });
+    const task = await newTask(admin, { assigneeAgentIds: [a.id] });
+    // It works before its start is over.
+    void runner.start();
+    await expect.poll(async () => (await taskOf(task.id)).status, { timeout: 5000 }).toBe("in_progress");
+    await admin.patch(url(`/tasks/${task.id}`), { assigneeAgentIds: [b.id] });
+    await expect.poll(() => ended, { timeout: 5000 }).toBe(1);
+    expect(await taskOf(task.id)).toMatchObject({ status: "todo", assigneeAgentIds: [b.id] });
+    blocks = true;
+    const next = await newTask(admin, { assigneeAgentIds: [a.id] });
+    await expect.poll(async () => (await taskOf(next.id)).status, { timeout: 5000 }).toBe("blocked");
+    await new Promise((r) => setTimeout(r, 300));
+    expect((await taskOf(next.id)).blockedReason).toBe("No key for it");
+    await runner.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }, 20_000);
 
   it("any app joins under its own name", async () => {
     const { token } = (await admin.post("/api/tokens", { name: "Key", workspaceIds: [team], readOnly: false, expiresInDays: null })).json() as {

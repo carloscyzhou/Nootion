@@ -10,7 +10,15 @@ import type { FastifyInstance } from "fastify";
 import { Client as McpClient } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { AgentRunner, connectComputer, repositoryFinder, savedConnections } from "@nootion/agent-runner";
-import { AGENT_LIMITS, repositoryKey, type AgentInfo, type AgentMessageInfo, type AgentProject, type AgentTaskInfo, type NewAgentPairing } from "@nootion/shared";
+import {
+  AGENT_LIMITS,
+  repositoryKey,
+  type AgentInfo,
+  type AgentMessageInfo,
+  type AgentProject,
+  type AgentTaskInfo,
+  type NewAgentPairing,
+} from "@nootion/shared";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 
 let app: FastifyInstance;
@@ -118,7 +126,8 @@ describe("one agent in several spaces", () => {
 
   it("is listed once over its spaces, with the id to give it work by in each, and whether it takes any", async () => {
     const [codex] = await connect({ spaceIds: [personal, team] });
-    const beat = (payload: object) => app.inject({ method: "POST", url: "/api/agents/heartbeat", headers: { authorization: `Bearer ${codex!.token}` }, payload });
+    const beat = (payload: object) =>
+      app.inject({ method: "POST", url: "/api/agents/heartbeat", headers: { authorization: `Bearer ${codex!.token}` }, payload });
     await beat({ status: "idle" });
     const { token } = (await admin.post("/api/tokens", { name: "App", workspaceIds: [personal, team, third], readOnly: false, expiresInDays: null })).json();
     const { call } = await mcp(token);
@@ -130,7 +139,10 @@ describe("one agent in several spaces", () => {
     expect(all[0].id).toBeUndefined();
     expect(all[0].spaces).toHaveLength(2);
     expect(all[0].spaces).toEqual(
-      expect.arrayContaining([expect.objectContaining({ spaceId: personal, id: a.id, listening: true }), expect.objectContaining({ spaceId: team, id: b.id, listening: true })]),
+      expect.arrayContaining([
+        expect.objectContaining({ spaceId: personal, id: a.id, listening: true }),
+        expect.objectContaining({ spaceId: team, id: b.id, listening: true }),
+      ]),
     );
     expect(await list({ space_id: team })).toMatchObject([{ id: b.id, spaceId: team, listening: true }]);
 
@@ -303,7 +315,7 @@ describe("apps connected to MCP with a person's token", () => {
     expect(await roster(team)).toEqual([]);
 
     // Which project is said, and what there is when it isn't found.
-    expect((await a.call("agent_register", { name: "Login" })).text).toContain("[project_required]");
+    expect((await a.call("agent_register", { name: "Login" })).text).toContain("[space_required]");
     expect((await a.call("agent_register", { name: "Login", project: "Sites" })).text).toMatch(/\[project_not_found\].*"Site"/);
     const lead = (await a.call("agent_register", { name: "Login", project: "site" })).json();
     expect(lead).toMatchObject({ project: { id: project.id }, rules: "Use pnpm." });
@@ -378,7 +390,8 @@ describe("apps connected to MCP with a person's token", () => {
       duty: "Forms",
     });
     expect((await update(one, { name: "Two" })).text).toContain("[name_taken]");
-    expect((await update(lead, { agent_id: elsewhere, duty: "x" })).text).toContain("[other_project]");
+    // Of whatever project.
+    expect((await update(lead, { agent_id: elsewhere, duty: "x" })).json()).toMatchObject({ duty: "x" });
     expect((await update(lead, { agent_id: two, duty: "Checks" })).json()).toMatchObject({ duty: "Checks" });
     expect((await c.call("agent_wait", { as_agent: two, timeout_sec: 0 })).json().messages[0].body).toContain("Checks");
     const g = (await roster(team)).find((a) => a.scope === "global")!;
