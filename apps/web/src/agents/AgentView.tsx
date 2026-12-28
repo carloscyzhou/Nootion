@@ -1,14 +1,15 @@
 import { useState, type ReactNode } from "react";
-import { Check, ChevronRight, Pause, Play, Unplug } from "lucide-react";
+import { Check, ChevronRight, Inbox, Layers, Maximize2, Pause, Play, Unplug } from "lucide-react";
 import { AGENT_MAX_BODY_CHARS, effortsOf, t, type AgentAccepts, type AgentInfo, type AgentTaskInfo, type WorkspaceSummary } from "@nootion/shared";
-import { ErrorText } from "../components/ui";
+import { ErrorText, Modal } from "../components/ui";
 import { ask } from "../lib/confirm";
 import { workspaceName } from "../lib/labels";
 import { useWorkspaces } from "../lib/queries";
 import { Progress, standing } from "./Board";
 import { common, holdersOf, progressText, useAgentBoard, useAgentChanges, workloadOf, type AgentInSpaces } from "./data";
-import { AgentMark, agentDoing, agentState, Ago, areaClass, Button, cardClass, clock, headingClass, inputClass, kindName, Picker, Switch } from "./parts";
+import { AgentMark, agentDoing, agentState, Ago, areaClass, Button, cardClass, clock, headingClass, inputClass, kindName, Picker, Segments, Switch } from "./parts";
 import { useDraft } from "./RulesDialog";
+import { Pane, PaneFoot } from "./Split";
 import { usageText } from "./TaskView";
 
 /** Paused somewhere is worth telling before anything else, then working. */
@@ -16,11 +17,12 @@ export const mostTelling = ({ agent, members }: AgentInSpaces) => members.find((
 
 const FINISHED_SHOWN = 8;
 
-/** An agent: what it does now, what waits for it, and what it is there for. */
+/** An agent: fixed top summary bar, independently scrollable workload and configuration panes, and clean mobile tabs. */
 export function AgentView({ id, agent, members, onLeave, onConnect }: AgentInSpaces & { onLeave: () => void; onConnect: () => void }) {
   const board = useAgentBoard();
   const act = useAgentChanges();
   const [all, setAll] = useState(false);
+  const [mobileTab, setMobileTab] = useState<"tasks" | "settings">("tasks");
   const spaceOf = (m: AgentInfo) => board.find((s) => s.spaceId === m.spaceId);
   const own = members.some((m) => spaceOf(m)?.userId === m.ownerUserId);
   // An owner of the space may stop someone else's agent there, and nothing more.
@@ -38,122 +40,166 @@ export function AgentView({ id, agent, members, onLeave, onConnect }: AgentInSpa
     board.flatMap((s) => s.tasks),
   );
   const doing = agentDoing(shown);
-  return (
-    <div data-agent-view={agent.name}>
-      <div className="mt-4 mb-8 flex flex-wrap items-center gap-x-5 gap-y-4" data-agent-row={agent.name}>
-        <AgentMark kind={agent.kind} size={76} agent={shown} />
-        <div className="min-w-56 flex-1">
-          <AgentName key={agent.name} agent={agent} onRename={canEdit ? (name) => update({ name }) : undefined} />
-          <p className="mt-1 text-[17px] text-dim [overflow-wrap:anywhere]">
-            {[!own && agent.ownerName, kindName(agent.kind), parent && t("agents.sort.sub", { name: parent.name }), agentState(shown)]
-              .filter(Boolean)
-              .join(" · ")}
-            {shown.status === "offline" && shown.lastHeartbeatAt && (
-              <>
-                {" · "}
-                <Ago at={shown.lastHeartbeatAt} />
-              </>
-            )}
-          </p>
-          {doing !== agentState(shown) && doing !== work.running[0]?.title && <p className="mt-0.5 text-[15px] [overflow-wrap:anywhere]">{doing}</p>}
-        </div>
-        {editable.length > 0 && (
-          <div className="flex shrink-0 gap-2">
-            <Button variant="plain" onClick={() => update({ paused: !shown.paused })} data-agent-pause>
-              {shown.paused ? <Play size={16} /> : <Pause size={16} />}
-              {t(shown.paused ? "agents.team.resume" : "agents.team.pause")}
-            </Button>
-            <Button
-              variant="danger"
-              onClick={async () => {
-                const sure = own
-                  ? t("agents.team.confirmDisconnect", { name: agent.name })
-                  : t("agents.team.confirmRemove", { name: agent.name, owner: agent.ownerName });
-                if (!(await ask(sure))) return;
-                // Its owner's word ends it everywhere at once; others take it out of each of their spaces.
-                const from = own ? editable.slice(0, 1) : editable;
-                act.mutate(
-                  from.map((m) => ({ spaceId: m.spaceId, path: `/${m.id}/token`, method: "DELETE" })),
-                  { onSuccess: onLeave },
-                );
-              }}
-            >
-              <Unplug size={16} /> {t(own ? "agents.team.disconnect" : "agents.team.remove")}
-            </Button>
-          </div>
-        )}
-      </div>
-      <ErrorText error={act.error} />
+  const hasAnyWork =
+    work.running.length > 0 ||
+    work.asked.length > 0 ||
+    work.stopped.length > 0 ||
+    work.queued.length > 0 ||
+    work.review.length > 0 ||
+    work.finished.length > 0 ||
+    subs.length > 0;
 
-      <div className="grid items-start gap-8 @4xl:grid-cols-[minmax(0,1fr)_22rem]">
-        <div className="min-w-0 space-y-9">
-          <dl className={`${cardClass} grid grid-cols-3 divide-x divide-line py-5`} data-agent-counts>
-            {(
-              [
-                ["running", work.running.length],
-                ["queued", work.queued.length],
-                ["finished", work.finished.length],
-              ] as const
-            ).map(([key, n]) => (
-              <div key={key} className="flex flex-col-reverse px-5">
-                <dt className="mt-0.5 truncate text-[13px] text-dim">{t(`agents.work.${key}`)}</dt>
-                <dd className="text-[34px] leading-none font-semibold tracking-tight tabular-nums">{n}</dd>
-              </div>
+  const tasksPane = (
+    <div className="space-y-6">
+      <dl className={`${cardClass} grid grid-cols-3 divide-x divide-line border border-line/80 py-4`} data-agent-counts>
+        {(
+          [
+            ["running", work.running.length],
+            ["queued", work.queued.length],
+            ["finished", work.finished.length],
+          ] as const
+        ).map(([key, n]) => (
+          <div key={key} className="flex flex-col-reverse px-4">
+            <dt className="mt-1 truncate text-[12px] text-dim">{t(`agents.work.${key}`)}</dt>
+            <dd className="text-[28px] leading-none font-semibold tracking-tight tabular-nums">{n}</dd>
+          </div>
+        ))}
+      </dl>
+      {!hasAnyWork && (
+        <div className="flex flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-line bg-card/40 px-6 py-12 text-center text-[14px] text-dim">
+          <Inbox size={22} strokeWidth={1.6} className="opacity-60" />
+          <span>{t("agents.work.empty")}</span>
+        </div>
+      )}
+      {work.running.length > 0 && (
+        <Work title={t("agents.work.running")} data="running">
+          <div className="space-y-3">
+            {work.running.map((task) => (
+              <Running key={task.id} task={task} />
             ))}
-          </dl>
-          {work.running.length > 0 && (
-            <Work title={t("agents.work.running")} data="running">
-              <div className="space-y-3">
-                {work.running.map((task) => (
-                  <Running key={task.id} task={task} />
-                ))}
-              </div>
-            </Work>
-          )}
-          <Tasks title={t("agents.work.asked")} data="asked" tasks={work.asked} />
-          <Tasks title={t("agents.work.stopped")} data="stopped" tasks={work.stopped} />
-          <Tasks title={t("agents.work.queued")} data="queued" tasks={work.queued} numbered />
-          <Tasks title={t("agents.group.review")} data="review" tasks={work.review} />
-          <Tasks
-            title={t("agents.work.finished")}
-            data="finished"
-            tasks={all ? work.finished : work.finished.slice(0, FINISHED_SHOWN)}
-            more={!all && work.finished.length > FINISHED_SHOWN ? () => setAll(true) : undefined}
-          />
-          {subs.length > 0 && (
-            <Work title={t("agents.work.subs")} data="subs">
-              <ul className={`${cardClass} divide-y divide-line overflow-hidden`}>
-                {subs.map((a) => (
-                  <li key={a.id}>
-                    <LinkRow onClick={() => spaceOf(a)?.openAgent(a.identityId)}>
-                      <AgentMark kind={a.kind} size={24} agent={a} />
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate font-medium">{a.name}</span>
-                        <span className="block truncate text-[14px] text-dim">{agentDoing(a)}</span>
-                      </span>
-                    </LinkRow>
-                  </li>
-                ))}
-              </ul>
-            </Work>
+          </div>
+        </Work>
+      )}
+      <Tasks title={t("agents.work.asked")} data="asked" tasks={work.asked} />
+      <Tasks title={t("agents.work.stopped")} data="stopped" tasks={work.stopped} />
+      <Tasks title={t("agents.work.queued")} data="queued" tasks={work.queued} numbered />
+      <Tasks title={t("agents.group.review")} data="review" tasks={work.review} />
+      <Tasks
+        title={t("agents.work.finished")}
+        data="finished"
+        tasks={all ? work.finished : work.finished.slice(0, FINISHED_SHOWN)}
+        more={!all && work.finished.length > FINISHED_SHOWN ? () => setAll(true) : undefined}
+      />
+      {subs.length > 0 && (
+        <Work title={t("agents.work.subs")} data="subs">
+          <ul className={`${cardClass} divide-y divide-line overflow-hidden border border-line/80`}>
+            {subs.map((a) => (
+              <li key={a.id}>
+                <LinkRow onClick={() => spaceOf(a)?.openAgent(a.identityId)}>
+                  <AgentMark kind={a.kind} size={22} agent={a} />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate font-medium">{a.name}</span>
+                    <span className="block truncate text-[13px] text-dim">{agentDoing(a)}</span>
+                  </span>
+                </LinkRow>
+              </li>
+            ))}
+          </ul>
+        </Work>
+      )}
+    </div>
+  );
+
+  const settingsPane = (
+    <div className="space-y-5">
+      <Settings {...{ agent, members, canEdit, update, onConnect, parent: !!parent }} />
+      {(tokens > 0 || cents > 0) && (
+        <Group title={t("agents.team.today")}>
+          <p className="px-4 py-3 text-[14px] tabular-nums">{usageText(tokens, cents)}</p>
+        </Group>
+      )}
+    </div>
+  );
+
+  return (
+    <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden" data-agent-view={agent.name}>
+      {/* Fixed top agent header */}
+      <div className="shrink-0 border-b border-line bg-card/65 px-4 py-3.5 @3xl:px-6" data-agent-row={agent.name}>
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
+          <AgentMark kind={agent.kind} size={52} agent={shown} />
+          <div className="min-w-44 flex-1">
+            <AgentName key={agent.name} agent={agent} onRename={canEdit ? (name) => update({ name }) : undefined} />
+            <p className="mt-0.5 text-[14px] text-dim [overflow-wrap:anywhere]">
+              {[!own && agent.ownerName, kindName(agent.kind), parent && t("agents.sort.sub", { name: parent.name }), agentState(shown)]
+                .filter(Boolean)
+                .join(" · ")}
+              {shown.status === "offline" && shown.lastHeartbeatAt && (
+                <>
+                  {" · "}
+                  <Ago at={shown.lastHeartbeatAt} />
+                </>
+              )}
+            </p>
+            {doing !== agentState(shown) && doing !== work.running[0]?.title && <p className="mt-0.5 text-[13px] text-dim [overflow-wrap:anywhere]">{doing}</p>}
+          </div>
+          {editable.length > 0 && (
+            <div className="flex shrink-0 gap-2">
+              <Button small variant="plain" onClick={() => update({ paused: !shown.paused })} data-agent-pause>
+                {shown.paused ? <Play size={14} /> : <Pause size={14} />}
+                {t(shown.paused ? "agents.team.resume" : "agents.team.pause")}
+              </Button>
+              <Button
+                small
+                variant="danger"
+                onClick={async () => {
+                  const sure = own
+                    ? t("agents.team.confirmDisconnect", { name: agent.name })
+                    : t("agents.team.confirmRemove", { name: agent.name, owner: agent.ownerName });
+                  if (!(await ask(sure))) return;
+                  // Its owner's word ends it everywhere at once; others take it out of each of their spaces.
+                  const from = own ? editable.slice(0, 1) : editable;
+                  act.mutate(
+                    from.map((m) => ({ spaceId: m.spaceId, path: `/${m.id}/token`, method: "DELETE" })),
+                    { onSuccess: onLeave },
+                  );
+                }}
+              >
+                <Unplug size={14} /> {t(own ? "agents.team.disconnect" : "agents.team.remove")}
+              </Button>
+            </div>
           )}
         </div>
-        <div className="min-w-0 space-y-7">
-          <Settings {...{ agent, members, canEdit, update, onConnect, parent: !!parent }} />
-          {(tokens > 0 || cents > 0) && (
-            <Group title={t("agents.team.today")}>
-              <p className="px-4 py-3">{usageText(tokens, cents)}</p>
-            </Group>
-          )}
+        <ErrorText error={act.error} />
+        {/* Mobile tab switcher (< @4xl) */}
+        <div className="mt-3 @4xl:hidden">
+          <Segments
+            className="w-full"
+            label={agent.name}
+            options={[
+              { value: "tasks", label: t("agents.view.tasks") },
+              { value: "settings", label: t("agents.view.settings") },
+            ]}
+            value={mobileTab}
+            onChange={setMobileTab}
+          />
         </div>
       </div>
+
+      {/* Desktop two-column bounded panes (@4xl+) */}
+      <div className="hidden min-h-0 flex-1 overflow-hidden @4xl:grid @4xl:grid-cols-[minmax(0,1fr)_24rem] @6xl:grid-cols-[minmax(0,1fr)_27rem]">
+        <div className="min-h-0 overflow-y-auto overscroll-contain p-5 @6xl:p-6">{tasksPane}</div>
+        <div className="min-h-0 overflow-y-auto overscroll-contain border-l border-line bg-card/35 p-4 @6xl:p-5">{settingsPane}</div>
+      </div>
+
+      {/* Mobile single active pane (< @4xl) */}
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-3.5 @4xl:hidden">{mobileTab === "tasks" ? tasksPane : settingsPane}</div>
     </div>
   );
 }
 
 const Work = ({ title, data, children }: { title: string; data: string; children: ReactNode }) => (
   <section data-work={data}>
-    <h2 className={`mb-3 ${headingClass}`}>{title}</h2>
+    <h2 className={`mb-2.5 ${headingClass}`}>{title}</h2>
     {children}
   </section>
 );
@@ -164,10 +210,10 @@ function LinkRow({ onClick, children, ...data }: { onClick: () => void; children
       type="button"
       onClick={onClick}
       {...data}
-      className="flex w-full items-center gap-3.5 px-5 py-3.5 text-left outline-none hover:bg-fill/60 focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
+      className="flex w-full items-center gap-3 px-4 py-3 text-left text-[14px] outline-none hover:bg-fill/60 focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
     >
       {children}
-      <ChevronRight size={16} className="shrink-0 text-dim/70" />
+      <ChevronRight size={15} className="shrink-0 text-dim/70" />
     </button>
   );
 }
@@ -180,13 +226,13 @@ function Running({ task }: { task: AgentTaskInfo }) {
     <button
       type="button"
       onClick={() => space.openTask(task.id)}
-      className={`${cardClass} block w-full p-5 text-left transition-shadow outline-none hover:shadow-[0_6px_24px_rgb(0_0_0/0.09)] focus-visible:ring-2 focus-visible:ring-accent`}
+      className={`${cardClass} block w-full border border-line/80 p-4 text-left transition-shadow outline-none hover:shadow-[0_6px_20px_rgb(0_0_0/0.07)] focus-visible:ring-2 focus-visible:ring-accent`}
       data-work-task={task.id}
     >
-      <span className="block text-[13px] text-dim">{task.project?.name ?? space.name}</span>
-      <span className="mt-1 block text-[21px] leading-snug font-semibold tracking-tight [overflow-wrap:anywhere]">{task.title}</span>
-      {note && <span className="mt-1.5 line-clamp-3 text-[15px] text-dim [overflow-wrap:anywhere]">{note.replace(/`|\*\*/g, "")}</span>}
-      <span className="mt-4 flex items-center gap-4 text-[13px] text-dim">
+      <span className="block text-[12px] text-dim">{task.project?.name ?? space.name}</span>
+      <span className="mt-1 block text-[17px] leading-snug font-semibold tracking-tight [overflow-wrap:anywhere]">{task.title}</span>
+      {note && <span className="mt-1.5 line-clamp-3 text-[14px] text-dim [overflow-wrap:anywhere]">{note.replace(/`|\*\*/g, "")}</span>}
+      <span className="mt-3.5 flex items-center gap-3 text-[12px] text-dim">
         <span className="flex-1">{task.progressPercent !== null && <Progress percent={task.progressPercent} />}</span>
         {task.progressPercent !== null && <span className="tabular-nums">{task.progressPercent}%</span>}
         <Ago at={task.claimedAt ?? task.updatedAt} />
@@ -200,7 +246,7 @@ function Tasks({ title, data, tasks, numbered, more }: { title: string; data: st
   if (!tasks.length) return null;
   return (
     <Work title={title} data={data}>
-      <ul className={`${cardClass} divide-y divide-line overflow-hidden`}>
+      <ul className={`${cardClass} divide-y divide-line overflow-hidden border border-line/80`}>
         {tasks.map((task, i) => {
           const space = board.find((s) => s.spaceId === task.spaceId)!;
           const { says, color } = standing(task, space);
@@ -212,13 +258,13 @@ function Tasks({ title, data, tasks, numbered, more }: { title: string; data: st
                 {numbered && <span className="w-5 shrink-0 text-center text-dim tabular-nums">{i + 1}</span>}
                 <span className="min-w-0 flex-1">
                   <span className="block truncate font-medium">{task.title}</span>
-                  <span className="block truncate text-[14px] text-dim">
+                  <span className="block truncate text-[13px] text-dim">
                     {task.project?.name ?? space.name}
                     {task.status !== "done" && task.status !== "todo" && <span className={color}> · {says}</span>}
                     {numbered && others.length > 1 && ` · ${others.map((a) => a.name).join(" / ")}`}
                   </span>
                 </span>
-                <Ago at={task.finishedAt ?? task.updatedAt} className="shrink-0 text-[13px] text-dim" />
+                <Ago at={task.finishedAt ?? task.updatedAt} className="shrink-0 text-[12px] text-dim" />
               </LinkRow>
             </li>
           );
@@ -234,15 +280,20 @@ function Tasks({ title, data, tasks, numbered, more }: { title: string; data: st
 }
 
 /** Settings that belong together, on a card of their own. */
-const Group = ({ title, children }: { title?: string; children: ReactNode }) => (
+const Group = ({ title, aside, children }: { title?: string; aside?: ReactNode; children: ReactNode }) => (
   <section>
-    {title && <h2 className="mb-2 px-4 text-[13px] font-semibold text-dim">{title}</h2>}
-    <div className={`${cardClass} divide-y divide-line`}>{children}</div>
+    {(title || aside) && (
+      <div className="mb-1.5 flex items-center justify-between gap-2 px-1">
+        {title && <h2 className="text-[12px] font-semibold tracking-wide text-dim uppercase">{title}</h2>}
+        {aside}
+      </div>
+    )}
+    <div className={`${cardClass} divide-y divide-line border border-line/80`}>{children}</div>
   </section>
 );
 
 const Line = ({ label, children, ...data }: { label: string; children: ReactNode; [data: `data-${string}`]: string }) => (
-  <div className="flex min-h-12 items-center gap-4 px-4 py-1.5" {...data}>
+  <div className="flex min-h-11 items-center gap-4 px-3.5 py-1.5 text-[14px]" {...data}>
     <span className="shrink-0">{label}</span>
     <span className="flex min-w-0 flex-1 justify-end">{children}</span>
   </div>
@@ -319,7 +370,7 @@ function Settings({
             </>
           ) : (
             <div className="px-4 py-3.5" data-agent-old-runner>
-              <p className="text-[15px]">{t("agents.model.reconnect")}</p>
+              <p className="text-[14px]">{t("agents.model.reconnect")}</p>
               <Button variant="ghost" small className="mt-1 -ml-3.5" onClick={onConnect}>
                 {t("agents.model.command")}
               </Button>
@@ -328,18 +379,18 @@ function Settings({
         </Group>
       )}
       {(canEdit || duty) && (
-        <Group title={t("agents.team.duty")}>
-          <Kept
-            rows={2}
-            placeholder={t("agents.team.duty.hint")}
-            maxLength={500}
-            label={t("agents.team.duty")}
-            value={duty ?? ""}
-            disabled={!canEdit}
-            changes={(text) => members.map((m) => ({ spaceId: m.spaceId, path: `/${m.id}`, method: "PATCH", body: { duty: text.trim() } }))}
-            data-agent-duty=""
-          />
-        </Group>
+        <KeptSection
+          title={t("agents.team.duty")}
+          rows={4}
+          minHeightClass="min-h-24"
+          placeholder={t("agents.team.duty.hint")}
+          maxLength={500}
+          label={t("agents.team.duty")}
+          value={duty ?? ""}
+          disabled={!canEdit}
+          changes={(text) => members.map((m) => ({ spaceId: m.spaceId, path: `/${m.id}`, method: "PATCH", body: { duty: text.trim() } }))}
+          data-agent-duty=""
+        />
       )}
       {conversation && !parent && projects.length > 0 && (
         <Group>
@@ -360,38 +411,42 @@ function Settings({
       {!conversation && <AgentSpaces agent={agent} members={members} />}
       {canEdit && !agent.parentAgentId && shared.length > 0 && <Accepts members={shared} />}
       {canEdit && (
-        <Group title={t("agents.rules.ownLabel", { name: agent.name })}>
-          <Kept
-            rows={4}
-            placeholder={t("agents.rules.hint")}
-            maxLength={AGENT_MAX_BODY_CHARS}
-            label={t("agents.rules.ownLabel", { name: agent.name })}
-            value={common(members.map((m) => m.overrides.rules ?? ""))}
-            changes={(text) =>
-              members.map((m) => ({ spaceId: m.spaceId, path: `/${m.id}`, method: "PATCH", body: { overrides: { rules: text.trim() || null } } }))
-            }
-            data-rules-text=""
-          />
-        </Group>
+        <KeptSection
+          title={t("agents.rules.ownLabel", { name: agent.name })}
+          rows={7}
+          minHeightClass="min-h-40"
+          placeholder={t("agents.rules.hint")}
+          maxLength={AGENT_MAX_BODY_CHARS}
+          label={t("agents.rules.ownLabel", { name: agent.name })}
+          value={common(members.map((m) => m.overrides.rules ?? ""))}
+          changes={(text) =>
+            members.map((m) => ({ spaceId: m.spaceId, path: `/${m.id}`, method: "PATCH", body: { overrides: { rules: text.trim() || null } } }))
+          }
+          data-rules-text=""
+        />
       )}
     </>
   );
 }
 
-/** A text on its card, saved by the button that comes with a change. */
-function Kept({
+/** Spacious editable text section with an "Expand" modal button for comfortable long-form editing of rules and duties. */
+function KeptSection({
+  title,
   value,
   label,
   rows,
+  minHeightClass,
   maxLength,
   placeholder,
   disabled,
   changes,
   ...data
 }: {
+  title: string;
   value: string | undefined;
   label: string;
   rows: number;
+  minHeightClass: string;
   maxLength: number;
   placeholder: string;
   disabled?: boolean;
@@ -399,35 +454,104 @@ function Kept({
   [data: `data-${string}`]: string;
 }) {
   const draft = useDraft(value, changes);
+  const [expanded, setExpanded] = useState(false);
+
   return (
-    <form
-      onSubmit={(e) => {
-        e.preventDefault();
-        draft.submit();
-      }}
-      className="p-2"
-    >
-      <textarea
-        rows={rows}
-        value={draft.text}
-        disabled={disabled}
-        maxLength={maxLength}
-        aria-label={label}
-        placeholder={value === undefined ? t("agents.rules.differs") : placeholder}
-        onChange={(e) => draft.set(e.target.value)}
-        onKeyDown={(e) => e.key === "Enter" && (e.metaKey || e.ctrlKey) && draft.submit()}
-        className={`${areaClass} field-sizing-content max-h-80 bg-transparent`}
-        {...data}
-      />
-      {draft.dirty && (
-        <div className="flex justify-end px-1 pb-1">
-          <Button type="submit" small disabled={draft.pending}>
-            {t("common.save")}
-          </Button>
-        </div>
+    <>
+      <Group
+        title={title}
+        aside={
+          !disabled && (
+            <button
+              type="button"
+              onClick={() => setExpanded(true)}
+              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[12px] font-medium text-link hover:bg-link/10"
+              title={t("agents.editor.expand")}
+            >
+              <Maximize2 size={12} />
+              <span>{t("agents.editor.expand")}</span>
+            </button>
+          )
+        }
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            draft.submit();
+          }}
+          className="p-2.5"
+        >
+          <textarea
+            rows={rows}
+            value={draft.text}
+            disabled={disabled}
+            maxLength={maxLength}
+            aria-label={label}
+            placeholder={value === undefined ? t("agents.rules.differs") : placeholder}
+            onChange={(e) => draft.set(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && (e.metaKey || e.ctrlKey) && draft.submit()}
+            className={`${areaClass} ${minHeightClass} max-h-96 resize-y bg-transparent text-[14px]`}
+            {...data}
+          />
+          {(draft.dirty || draft.saved) && (
+            <div className="mt-1.5 flex items-center justify-end gap-2 px-1">
+              {draft.saved && !draft.dirty && <span className="text-[12px] text-good">{t("agents.rules.saved")}</span>}
+              {draft.dirty && (
+                <Button type="submit" small disabled={draft.pending}>
+                  {t("common.save")}
+                </Button>
+              )}
+            </div>
+          )}
+          <ErrorText error={draft.error} />
+        </form>
+      </Group>
+
+      {expanded && (
+        <Modal title={title} onClose={() => setExpanded(false)} flush="form">
+          <Pane onClose={() => setExpanded(false)}>
+            <form
+              className="flex min-h-0 flex-1 flex-col"
+              onSubmit={(e) => {
+                e.preventDefault();
+                draft.submit();
+              }}
+            >
+              <div className="flex min-h-0 flex-1 flex-col gap-4 px-5 pt-7 pb-4 md:px-8 md:pt-8">
+                <h2 className="pr-10 text-[22px] leading-tight font-semibold tracking-tight">{title}</h2>
+                <textarea
+                  autoFocus
+                  value={draft.text}
+                  disabled={disabled}
+                  maxLength={maxLength}
+                  aria-label={label}
+                  placeholder={value === undefined ? t("agents.rules.differs") : placeholder}
+                  onChange={(e) => draft.set(e.target.value)}
+                  onKeyDown={(e) => e.key === "Enter" && (e.metaKey || e.ctrlKey) && draft.submit()}
+                  className={`${areaClass} min-h-72 flex-1 text-[15px] leading-relaxed`}
+                />
+                <ErrorText error={draft.error} />
+              </div>
+              <PaneFoot>
+                <span className="text-[12px] text-dim tabular-nums">
+                  {draft.text.length.toLocaleString()} / {maxLength.toLocaleString()}
+                </span>
+                <span className="flex-1" />
+                {draft.saved && !draft.dirty && <span className="mr-2 text-[14px] text-good">{t("agents.rules.saved")}</span>}
+                <Button type="button" variant="plain" onClick={() => setExpanded(false)}>
+                  {t("agents.editor.done")}
+                </Button>
+                {draft.dirty && (
+                  <Button type="submit" disabled={draft.pending}>
+                    {t("common.save")}
+                  </Button>
+                )}
+              </PaneFoot>
+            </form>
+          </Pane>
+        </Modal>
       )}
-      <ErrorText error={draft.error} />
-    </form>
+    </>
   );
 }
 
@@ -456,26 +580,24 @@ function Accepts({ members }: { members: AgentInfo[] }) {
   );
   return (
     <Group title={t("agents.accepts.title")}>
-      <div className="px-4 py-3">
+      <div className="px-3.5 py-3">
         <div data-agent-accepts>
           <Switch label={t("agents.accepts.switch")} checked={!!now} onChange={(on) => set(on ? { capabilities: [], tokenBudget: null, until: null } : null)} />
           {now && (
-            <div className="mt-3 grid gap-2.5">
-              <div className="">
-                {field(t("agents.accepts.capabilities"), now.capabilities.join(", "), (text) =>
-                  set({
-                    ...now,
-                    capabilities: [
-                      ...new Set(
-                        text
-                          .split(/[,，、]/)
-                          .map((c) => c.trim())
-                          .filter(Boolean),
-                      ),
-                    ],
-                  }),
-                )}
-              </div>
+            <div className="mt-3 grid gap-2">
+              {field(t("agents.accepts.capabilities"), now.capabilities.join(", "), (text) =>
+                set({
+                  ...now,
+                  capabilities: [
+                    ...new Set(
+                      text
+                        .split(/[,，、]/)
+                        .map((c) => c.trim())
+                        .filter(Boolean),
+                    ),
+                  ],
+                }),
+              )}
               {field(t("agents.accepts.budget"), now.tokenBudget?.toLocaleString("en") ?? "", (text) => {
                 const most = Number(text.replace(/[^\d]/g, ""));
                 set({ ...now, tokenBudget: most ? Math.max(1000, most) : null });
@@ -508,9 +630,13 @@ function AgentSpaces({ agent, members }: { agent: AgentInfo; members: AgentInfo[
   const set = (spaceIds: string[], newSpaces: boolean) =>
     act.mutate([{ spaceId: agent.spaceId, path: `/${agent.id}/spaces`, method: "PUT", body: { spaceIds, newSpaces } }]);
   const ids = members.map((m) => m.spaceId);
+  const chosenCount = mine ? agent.spaceIds.length : ids.length;
   return (
-    <Group title={t("agents.connect.spaces")}>
-      <div className="px-4 py-3.5" {...(mine ? { "data-agent-spaces": "" } : {})}>
+    <Group
+      title={t("agents.connect.spaces")}
+      aside={<span className="text-[12px] text-dim tabular-nums">{t("agents.spaces.selected", { count: chosenCount })}</span>}
+    >
+      <div className="p-2" {...(mine ? { "data-agent-spaces": "" } : {})}>
         {mine ? (
           <SpaceChoices
             spaces={list.filter((w) => w.role === "owner" || w.role === "editor")}
@@ -524,7 +650,7 @@ function AgentSpaces({ agent, members }: { agent: AgentInfo; members: AgentInfo[
         <ErrorText error={act.error} />
       </div>
       {mine && (
-        <div className="px-4 py-2">
+        <div className="px-3.5 py-2">
           <Switch label={t("tokens.newSpaces")} checked={agent.newSpaces} onChange={(on) => set(agent.spaceIds, on)} />
         </div>
       )}
@@ -532,10 +658,10 @@ function AgentSpaces({ agent, members }: { agent: AgentInfo; members: AgentInfo[
   );
 }
 
-/** Spaces to pick, all in sight; without `onChange`, only told. */
+/** Clean vertical checklist of spaces (replaces clunky wrapping blue pills). */
 export function SpaceChoices({ spaces, value, onChange }: { spaces: WorkspaceSummary[]; value: string[]; onChange?: (ids: string[]) => void }) {
   return (
-    <div className="flex flex-wrap gap-2">
+    <div className="max-h-56 divide-y divide-line/60 overflow-y-auto rounded-xl border border-line/70 bg-canvas/50">
       {spaces.map((w) => {
         const on = value.includes(w.id);
         return (
@@ -546,12 +672,21 @@ export function SpaceChoices({ spaces, value, onChange }: { spaces: WorkspaceSum
             aria-checked={on}
             disabled={!onChange}
             onClick={() => onChange?.(on ? value.filter((id) => id !== w.id) : [...value, w.id])}
-            className={`flex h-9 max-w-full items-center gap-1.5 rounded-full px-4 text-[14px] outline-none focus-visible:ring-2 focus-visible:ring-accent ${
-              on && onChange ? "bg-accent font-medium text-white" : "bg-fill enabled:hover:bg-ink/10"
-            }`}
+            className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-[14px] outline-none enabled:hover:bg-fill/80 focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset disabled:cursor-default"
           >
-            <span className="truncate">{workspaceName(w)}</span>
-            {on && onChange && <Check size={15} className="shrink-0" />}
+            <Layers size={15} className={`shrink-0 ${on ? "text-link" : "text-dim/60"}`} />
+            <span className={`min-w-0 flex-1 truncate ${on ? "font-medium text-ink" : "text-dim"}`} title={workspaceName(w)}>
+              {workspaceName(w)}
+            </span>
+            {onChange && (
+              <span
+                className={`flex size-4.5 shrink-0 items-center justify-center rounded-[5px] border transition-colors ${
+                  on ? "border-accent bg-accent text-white" : "border-dim/40 bg-card"
+                }`}
+              >
+                {on && <Check size={12} strokeWidth={3} />}
+              </span>
+            )}
           </button>
         );
       })}
@@ -567,7 +702,7 @@ function AgentName({ agent, onRename }: { agent: AgentInfo; onRename?: (name: st
         type="button"
         disabled={!onRename}
         onClick={() => setEditing(true)}
-        className="-mx-2 block max-w-full truncate rounded-xl px-2 text-left text-[28px] leading-tight font-semibold tracking-[-0.02em] outline-none enabled:hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent @3xl:text-[36px]"
+        className="-mx-1.5 block max-w-full truncate rounded-lg px-1.5 text-left text-[20px] leading-tight font-semibold tracking-[-0.015em] outline-none enabled:hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent @3xl:text-[24px]"
       >
         {agent.name}
       </button>
@@ -593,7 +728,7 @@ function AgentName({ agent, onRename }: { agent: AgentInfo; onRename?: (name: st
         if (name && name !== agent.name) onRename?.(name);
         setEditing(false);
       }}
-      className="-mx-2 w-full rounded-xl bg-fill px-2 text-[28px] leading-tight font-semibold tracking-[-0.02em] outline-none @3xl:text-[36px]"
+      className="-mx-1.5 w-full rounded-lg bg-fill px-1.5 text-[20px] leading-tight font-semibold tracking-[-0.015em] outline-none @3xl:text-[24px]"
     />
   );
 }

@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { AGENT_SECURITY_BOUNDARY, type AgentContextPack, type AgentKind } from "@nootion/shared";
-import { findCli, invocation, type CliInvocationSpec, type CliTune } from "./clis.js";
+import { enrichedPath, findCli, invocation, type CliInvocationSpec, type CliTune } from "./clis.js";
 import { listed, type LocalFile } from "./files.js";
 import { nearlyUsedUp, quotaIn, signedOutIn } from "./quota.js";
 
@@ -280,7 +280,7 @@ async function runCli(kind: AgentKind, spec: CliInvocationSpec, cwd: string, opt
   const exitCode = await new Promise<number>((resolve, reject) => {
     const child = spawn(findCli(kind) ?? spec.binary, spec.args, {
       cwd,
-      env: { ...process.env, ...spec.env },
+      env: { ...process.env, PATH: enrichedPath(process.env.PATH), ...spec.env },
       stdio: ["ignore", "pipe", "pipe"],
       ...opts,
     });

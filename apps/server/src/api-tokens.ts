@@ -200,6 +200,7 @@ const ALLOWED: [methods: string, path: RegExp][] = [
   // The MCP servers the person connected: used, never changed.
   ["GET", /^\/api\/connectors$/],
   ["POST", /^\/api\/connectors\/[^/]+\/call$/],
+  ["GET", /^\/api\/skills$/],
   // Multi-agent collaboration endpoints (token management & space safety settings mutations stay human-only).
   ["GET POST", /^\/api\/agents\/(register|heartbeat|whoami|stream|ws|join|leave|wait|spawn|conversations)$/],
   ["GET", /^\/api\/spaces\/[^/]+\/agents(\/(settings|events|projects|tasks(\/[^/]+(\/context)?)?|messages(\/(inbox|thread))?))?$/],

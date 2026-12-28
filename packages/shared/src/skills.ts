@@ -1,0 +1,49 @@
+import { z } from "zod";
+
+/** Reusable skills a person defines once in Nootion, for all of their agents to discover and follow. */
+
+export const MAX_SKILLS = 50;
+export const MAX_SKILL_INSTRUCTIONS_CHARS = 32_000;
+
+export interface SkillInfo {
+  id: string;
+  name: string;
+  description: string;
+  instructions: string;
+  tags: string[];
+  enabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SkillsResponse {
+  skills: SkillInfo[];
+}
+
+export interface SkillResponse {
+  skill: SkillInfo;
+}
+
+const name = z.string().trim().min(1).max(80);
+const description = z.string().trim().max(300).default("");
+const instructions = z.string().trim().min(1).max(MAX_SKILL_INSTRUCTIONS_CHARS);
+const tags = z.array(z.string().trim().min(1).max(40)).max(12).default([]);
+
+export const createSkillSchema = z.object({
+  name,
+  description: description.optional(),
+  instructions,
+  tags: tags.optional(),
+  enabled: z.boolean().optional(),
+});
+
+export const updateSkillSchema = z.object({
+  name: name.optional(),
+  description: z.string().trim().max(300).optional(),
+  instructions: instructions.optional(),
+  tags: z.array(z.string().trim().min(1).max(40)).max(12).optional(),
+  enabled: z.boolean().optional(),
+});
+
+export type CreateSkillInput = z.infer<typeof createSkillSchema>;
+export type UpdateSkillInput = z.infer<typeof updateSkillSchema>;

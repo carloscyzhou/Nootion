@@ -188,18 +188,24 @@ export function Timeline({ taskId, projectId = null }: { taskId: string | null; 
   }, [thread.data, events.data]);
 
   return (
-    <div data-agents-timeline>
-      {canComment && <Composer key={taskId ?? projectId ?? ""} taskId={taskId} projectId={projectId} replyTo={replyTo} onReplied={() => setReplyTo(null)} />}
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-agents-timeline>
+      {canComment && (
+        <div className="shrink-0 pb-3">
+          <Composer key={taskId ?? projectId ?? ""} taskId={taskId} projectId={projectId} replyTo={replyTo} onReplied={() => setReplyTo(null)} />
+        </div>
+      )}
       <ErrorText error={thread.error ?? events.error} />
-      <ol className="space-y-5">
-        {items.map(({ id, message, event, more }) =>
-          message ? (
-            <MessageItem key={id} message={message} onReply={canComment ? () => setReplyTo(message) : undefined} />
-          ) : (
-            <EventItem key={id} event={event!} earlier={more} showTask={!taskId} />
-          ),
-        )}
-      </ol>
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pr-1 pb-4">
+        <ol className="space-y-4">
+          {items.map(({ id, message, event, more }) =>
+            message ? (
+              <MessageItem key={id} message={message} onReply={canComment ? () => setReplyTo(message) : undefined} />
+            ) : (
+              <EventItem key={id} event={event!} earlier={more} showTask={!taskId} />
+            ),
+          )}
+        </ol>
+      </div>
     </div>
   );
 }
@@ -446,8 +452,8 @@ function Composer({
   };
 
   return (
-    <div className="mb-6">
-      <div {...files.target} className={`relative ${cardClass} focus-within:ring-2 focus-within:ring-accent ${files.over ? "ring-2 ring-accent" : ""}`}>
+    <div>
+      <div {...files.target} className={`relative ${cardClass} border border-line/80 focus-within:ring-2 focus-within:ring-accent ${files.over ? "ring-2 ring-accent" : ""}`}>
         {choices.length > 0 && (
           <div
             role="listbox"

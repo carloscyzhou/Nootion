@@ -25,7 +25,7 @@ export function ConnectAgentsDialog({ first, projectId, onClose }: { first: Conn
   const [spaceId] = useState(() => board.find((s) => s.canEdit)!.spaceId);
   const [reach, setReach] = useState(() => ({
     spaceIds: editable.map((w) => w.id),
-    newSpaces: false,
+    newSpaces: true,
     machine: "",
     kinds: [...AGENT_CLI_KINDS] as AgentCliKind[],
   }));

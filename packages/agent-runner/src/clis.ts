@@ -48,10 +48,18 @@ export function codexModels(out: string): AgentModel[] {
 }
 
 /** The tools of Nootion that change nothing, which an answer may use. */
-const READING = ["read_page", "search", "list_pages", "task_list", "context_pack", "agent_list", "agent_events", "message_thread", "project_list"];
+const READING = ["read_page", "search", "list_pages", "task_list", "context_pack", "agent_list", "agent_events", "message_thread", "project_list", "skill_list", "skill_get"];
 const SERVER = "nootion-agent";
 const commands = (rule: (command: string) => string) => DEFAULT_ALLOWED_COMMANDS.map(rule);
 const each = (flag: string, values: string[]) => values.map((v) => `${flag}=${v}`);
+const CLAUDE_DISALLOWED = [
+  "Bash(git push --force*)",
+  "Bash(git push -f*)",
+  "Bash(git reset --hard*)",
+  "Bash(rm -rf /*)",
+  "Bash(rm -rf ~*)",
+  "Bash(sudo *)",
+];
 
 /** Each is allowed to edit its worktree, to run the usual commands of development and to use Nootion's tools, as far as it can be told so. */
 const CLIS: Record<AgentCliKind, Cli> = {
@@ -76,8 +84,12 @@ const CLIS: Record<AgentCliKind, Cli> = {
         prompt,
         "--output-format",
         "json",
+        "--permission-mode",
+        "acceptEdits",
+        "--disallowedTools",
+        CLAUDE_DISALLOWED.join(","),
         "--allowedTools",
-        ["Read", "Edit", "Write", "Glob", "Grep", `mcp__${SERVER}`, ...commands((c) => `Bash(${c}:*)`)].join(","),
+        ["Read", "Edit", "Write", "Glob", "Grep", "Bash", "WebFetch", "WebSearch", "Agent", "Task", "Skill", `mcp__${SERVER}`].join(","),
       ],
     }),
     answer: (prompt) => ({
@@ -323,6 +335,12 @@ function runnable(file: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** PATH extended with common installer locations (Homebrew, ~/.local/bin, Node's bin) so background runners find gh, node, etc. */
+export function enrichedPath(current = process.env.PATH ?? "", home = os.homedir()): string {
+  const dirs = [...current.split(path.delimiter), ...elsewhere("", [], home)].filter(Boolean);
+  return [...new Set(dirs)].join(path.delimiter);
 }
 
 /** The command of a CLI, or null when it isn't on this computer. */

@@ -35,6 +35,7 @@ import {
   type CellValue,
   type ConnectorCallResponse,
   type ConnectorsResponse,
+  type SkillsResponse,
   type DatabaseProperty,
   type RelatedRow,
   type TaskEntry,
@@ -65,6 +66,7 @@ Working with other agents. When the person asks this conversation to connect to 
 - To listen: call agent_wait; when it answers with nothing to do, call it again, without a word to the person, until they tell you to stop. With a task: task_claim, context_pack, the work itself, task_update_progress as it goes, task_submit, then agent_wait again. Asked to review: task_review.
 - A question that must be answered: message_send with kind "question", in a line or two, with options, the one you recommend, and default_action: what you do if nobody answers before timeout_sec. It goes to whoever gave you the task, and on to someone else when they aren't there; go on with what doesn't depend on it, and call agent_wait for the answer. Asked yourself (questions in agent_wait): answer at once with reply_to_id, before anything else; if only your person can say, ask them now.
 - Other services of your person (their connectors, when they have any): connector_list tells which and what they do, connector_call uses them.
+- Reusable skills of your person (when they have any): skill_list tells which skills are available, skill_get reads a skill's full instructions to follow during your work.
 - Pictures and files go with messages, tasks, submissions and reviews (file_ids): file_upload gives a command that sends them from your disk, and read_file shows or saves the ones you get. Show what you made (a screenshot, a report) rather than describe it.
 - Keep your profile true: agent_update with activity (what you are doing now, in a few words), and with name when the work of the conversation changes. agent_leave when the person says it is over.
 - Without as_agent you act for the person, or, with an agent's own token, as that global agent. Run headless by Nootion's runner, you already are a registered agent: don't register, work on your task.
@@ -332,8 +334,8 @@ const filterSchema = z.object({
 const versions = new Map<string, string>();
 
 /** The tools a token gets: reading always, writing unless it is read-only; dedicated agent tokens never get destructive page deletion or remote GitHub push tools. */
-function buildServer(call: Call, scope: TokenScope, files: Files, rules = "", connectors: string[] = []): { server: McpServer; toolsVersion: string } {
-  const versionKey = JSON.stringify([scope.readOnly, Boolean(scope.agentId), connectors]);
+function buildServer(call: Call, scope: TokenScope, files: Files, rules = "", connectors: string[] = [], skills: string[] = []): { server: McpServer; toolsVersion: string } {
+  const versionKey = JSON.stringify([scope.readOnly, Boolean(scope.agentId), connectors, skills]);
   const defined: unknown[] = [];
   const server = new McpServer(
     { name: "nootion", version: VERSION },
@@ -349,6 +351,7 @@ function buildServer(call: Call, scope: TokenScope, files: Files, rules = "", co
     undefined,
     files,
     connectors,
+    skills,
   );
   let toolsVersion = versions.get(versionKey);
   if (!toolsVersion) {
@@ -426,7 +429,7 @@ export function userTools(request: Call, timeZone?: string): UserTool[] {
   return tools;
 }
 
-function defineTools(call: Call, scope: TokenScope, define: (name: string, config: ToolConfig<z.ZodRawShape>, run: Run) => void, timeZone?: string, files?: Files, connectors: string[] = []) {
+function defineTools(call: Call, scope: TokenScope, define: (name: string, config: ToolConfig<z.ZodRawShape>, run: Run) => void, timeZone?: string, files?: Files, connectors: string[] = [], skills: string[] = []) {
   const read: ToolAnnotations = { readOnlyHint: true, openWorldHint: false };
   const write: ToolAnnotations = { readOnlyHint: false, destructiveHint: false, openWorldHint: false };
   const tool = <A extends z.ZodRawShape>(name: string, config: ToolConfig<A>, run: (args: z.infer<z.ZodObject<A>>) => Promise<CallToolResult>) =>
@@ -873,6 +876,45 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
         const { id } = await named(connector);
         const answer = await call<ConnectorCallResponse>("POST", `/connectors/${id}/call`, { tool: name, arguments: given ?? {} });
         return answer as CallToolResult;
+      },
+    );
+  }
+
+  // Reusable skills defined once by the person for all of their agents.
+  if (skills.length) {
+    agentTool(
+      "skill_list",
+      {
+        title: "List reusable skills",
+        description: `Reusable skills defined by your person for all agents: ${skills.join(", ")}. Call skill_get with a skill name to load its full instructions whenever relevant to your task.`,
+        inputSchema: {
+          tag: z.string().max(40).optional().describe("Optional tag filter."),
+        },
+        annotations: read,
+      },
+      async ({ tag }) => {
+        const { skills: list } = await call<SkillsResponse>("GET", "/skills");
+        const needle = tag?.trim().toLowerCase();
+        const filtered = list.filter((s) => s.enabled && (!needle || s.tags.some((x) => x.toLowerCase() === needle)));
+        return json(filtered.map(({ id, name, description, tags }) => ({ id, name, description, tags })));
+      },
+    );
+    agentTool(
+      "skill_get",
+      {
+        title: "Read a reusable skill's full instructions",
+        description: "Returns the full Markdown instructions of one of your person's reusable skills by name or id.",
+        inputSchema: {
+          skill: z.string().min(1).max(80).describe("Skill name or id."),
+        },
+        annotations: read,
+      },
+      async ({ skill: wanted }) => {
+        const { skills: list } = await call<SkillsResponse>("GET", "/skills");
+        const enabled = list.filter((s) => s.enabled);
+        const found = enabled.find((s) => s.id === wanted) ?? enabled.find((s) => s.name.toLowerCase() === wanted.trim().toLowerCase());
+        if (!found) throw new ApiError(`No skill "${wanted}". Available skills: ${enabled.map((s) => s.name).join(", ") || "none"}.`, "unknown_skill");
+        return json({ id: found.id, name: found.name, description: found.description, tags: found.tags, instructions: found.instructions });
       },
     );
   }
@@ -2418,7 +2460,14 @@ export const mcpRoutes: FastifyPluginAsync = async (app) => {
     const waitId = randomUUID();
     const gone = new AbortController();
     waits.set(waitId, gone.signal);
-    const { server, toolsVersion } = buildServer(apiCaller(app, req, clientName, waitId), found.scope, filesCaller(app, req), agentId ? rulesFor(app, agentId) : "", app.connectors.list(found.user.id).filter((c) => c.enabled).map((c) => c.name));
+    const { server, toolsVersion } = buildServer(
+      apiCaller(app, req, clientName, waitId),
+      found.scope,
+      filesCaller(app, req),
+      agentId ? rulesFor(app, agentId) : "",
+      app.connectors.list(found.user.id).filter((c) => c.enabled).map((c) => c.name),
+      app.skills.list(found.user.id).filter((s) => s.enabled).map((s) => s.name),
+    );
     const client = `${typeof session === "string" ? session.slice(0, 100) : `token:${found.scope.tokenId}`} ${toolsVersion}`;
     const outdated = asks("tools/call") && !(typeof session === "string" && session.startsWith(`${toolsVersion}.`)) && !upToDate.has(client);
     if (outdated || asks("tools/list")) seen(client);

@@ -45,5 +45,6 @@ export * from "./history.js";
 export * from "./pdf.js";
 export * from "./agents.js";
 export * from "./connectors.js";
+export * from "./skills.js";
 export * from "./i18n/index.js";
 import "./i18n/zod.js";

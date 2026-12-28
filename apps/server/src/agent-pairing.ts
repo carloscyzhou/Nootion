@@ -94,7 +94,7 @@ export function createAgentPairing(app: FastifyInstance) {
       codeHash: hashToken(code),
       spaceId,
       spaceIds: chosen.spaceIds ?? [spaceId],
-      newSpaces: chosen.newSpaces ?? false,
+      newSpaces: chosen.newSpaces ?? true,
       machine: chosen.machine ?? "",
       kinds: chosen.kinds ?? [],
       userId,

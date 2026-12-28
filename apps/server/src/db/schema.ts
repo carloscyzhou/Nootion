@@ -1518,3 +1518,25 @@ export const agentIdempotencyKeys = sqliteTable(
   },
   (t) => [primaryKey({ columns: [t.spaceId, t.actorKey, t.toolName, t.idempotencyKey] }), index("agent_idempotency_created_idx").on(t.createdAt)],
 );
+
+/** Reusable skills a person defines once in Nootion, usable by all of their agents. */
+export const agentSkills = sqliteTable(
+  "agent_skills",
+  {
+    id: text("id").primaryKey(),
+    ownerUserId: text("owner_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    description: text("description").notNull().default(""),
+    instructions: text("instructions").notNull(),
+    tags: text("tags", { mode: "json" }).$type<string[]>().notNull().default([]),
+    enabled: integer("enabled", { mode: "boolean" }).notNull().default(true),
+    createdAt: createdAt(),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(unixepoch('subsec') * 1000)`),
+  },
+  (t) => [index("agent_skills_owner_idx").on(t.ownerUserId)],
+);
+

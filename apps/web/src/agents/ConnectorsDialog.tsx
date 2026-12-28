@@ -153,7 +153,7 @@ function Add({ have, onAdded }: { have: (string | null)[]; onAdded: (made: Conne
       <PaneBody>
         {known.length > 0 && (
           <Section title={t("connectors.known")}>
-            <div className="flex flex-wrap gap-2.5 pr-8">
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-1 pr-6">
               {known.map((k) => (
                 <button
                   key={k.name}
@@ -165,10 +165,10 @@ function Add({ have, onAdded }: { have: (string | null)[]; onAdded: (made: Conne
                     setName(k.name);
                     keyInput.current?.focus();
                   }}
-                  className="flex h-11 items-center gap-2 rounded-full bg-fill px-5 text-[15px] outline-none enabled:hover:bg-ink/10 focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
+                  className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-line bg-fill/60 px-3 text-[13px] font-medium whitespace-nowrap text-ink outline-none enabled:hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
                   data-known={k.name}
                 >
-                  {add.isPending && add.variables?.url === k.url && <LoaderCircle size={15} className="animate-spin" />}
+                  {add.isPending && add.variables?.url === k.url && <LoaderCircle size={13} className="animate-spin" />}
                   {k.name}
                 </button>
               ))}
