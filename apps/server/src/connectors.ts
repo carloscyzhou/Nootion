@@ -37,11 +37,13 @@ interface Secret {
   token?: string;
   /** Older servers, that speak over server-sent events. */
   sse?: boolean;
+  /** Use a loopback redirect URI (127.0.0.1) so the person pastes the callback URL back into Nootion. */
+  loopback?: boolean;
   tokens?: OAuthTokens & { expiresAt?: number };
   client?: OAuthClientInformationMixed;
   discovery?: OAuthDiscoveryState;
   /** Sign-ins under way: the latest few, as looking at it again must not end the one a person is in. */
-  logins?: { state: string; verifier: string; until: number }[];
+  logins?: { state: string; verifier: string; until: number; redirectUri?: string }[];
 }
 type Row = typeof connectors.$inferSelect;
 
@@ -52,6 +54,8 @@ const CALL_MS = 5 * 60_000;
 const LOGIN_MS = 15 * 60_000;
 const MAX_TOOLS = 500;
 const MAX_TEXT = 200_000;
+/** Loopback callback URI (RFC 8252) for OAuth servers that reject non-loopback redirect domains. */
+const LOOPBACK_REDIRECT = "http://127.0.0.1:19471/connectors/callback";
 
 class Unauthorized extends Error {}
 
@@ -59,6 +63,26 @@ const cut = (text: unknown, max: number) => {
   const said = typeof text === "string" ? text : "";
   return said.length > max ? `${said.slice(0, max)}…` : said;
 };
+
+function isLoopbackUrl(raw: string): boolean {
+  try {
+    const host = new URL(raw).hostname.replace(/^\[|\]$/g, "").toLowerCase();
+    return host === "localhost" || host === "127.0.0.1" || host === "::1";
+  } catch {
+    return false;
+  }
+}
+
+function isRedirectUriText(text: string): boolean {
+  return /redirect[_\s-]*uri/i.test(text) && /invalid|not allowed|disallow|reject|localhost|loopback|mismatch|unregistered/i.test(text);
+}
+
+function isRedirectUriError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const e = err as { errorCode?: unknown; name?: unknown; message?: unknown };
+  if (e.errorCode === "invalid_redirect_uri" || e.name === "InvalidRedirectUriError") return true;
+  return typeof e.message === "string" && isRedirectUriText(e.message);
+}
 
 export function createConnectors(app: FastifyInstance) {
   const key = secretKey(app.config.appSecret, "nootion-connectors");
@@ -102,6 +126,7 @@ export function createConnectors(app: FastifyInstance) {
       state: secret ? row.state : "unreadable",
       error: row.error,
       header: secret?.token ? (secret.header ?? "Authorization") : "",
+      loopback: !!secret?.loopback,
       tools: row.tools.map((tool) => ({ ...tool, off: row.toolsOff.includes(tool.name) })),
     };
   };
@@ -153,18 +178,44 @@ export function createConnectors(app: FastifyInstance) {
     return ["failed", cut(said, 500)];
   };
 
-  function provider(id: string, login?: { state: string; url?: URL }): OAuthClientProvider {
+  async function rejectsRedirectUri(url: URL): Promise<boolean> {
+    try {
+      const res = await outboundRequest(url, {
+        method: "GET",
+        headers: { "user-agent": "Nootion/1.0", accept: "text/html,application/json,*/*" },
+        timeoutMs: 5_000,
+        maxRedirects: 0,
+        maxBytes: 4096,
+        agent: savedProxyAgent(app.config.dataDir, app.config.appSecret),
+        allowPrivate: getInstanceSettings(app.db).webhookPrivateNetworks || !!app.config.desktop,
+      });
+      return res.status === 400 && isRedirectUriText(res.body.toString("utf8"));
+    } catch {
+      return false;
+    }
+  }
+
+  function provider(id: string, login?: { state: string; url?: URL; redirectUri?: string }): OAuthClientProvider {
+    const redirectUrl = login?.redirectUri ?? (secretOf(id)?.loopback ? LOOPBACK_REDIRECT : redirect);
     return {
-      redirectUrl: redirect,
+      redirectUrl,
       clientMetadata: {
         client_name: "Nootion",
-        redirect_uris: [redirect],
+        redirect_uris: [redirectUrl],
         grant_types: ["authorization_code", "refresh_token"],
         response_types: ["code"],
         token_endpoint_auth_method: "none",
       },
       state: () => login?.state ?? "",
-      clientInformation: () => secretOf(id)?.client,
+      clientInformation: () => {
+        const client = secretOf(id)?.client;
+        if (!client) return undefined;
+        // A dynamically registered client bound to a different redirect URI cannot be reused for this sign-in.
+        if (login && "redirect_uris" in client && Array.isArray(client.redirect_uris) && !client.redirect_uris.includes(redirectUrl)) {
+          return undefined;
+        }
+        return client;
+      },
       saveClientInformation: (client) => keep(id, { client }),
       tokens: () => secretOf(id)?.tokens,
       saveTokens: (tokens) =>
@@ -180,7 +231,10 @@ export function createConnectors(app: FastifyInstance) {
         if (login) login.url = url;
       },
       saveCodeVerifier: (verifier) => {
-        if (login) keep(id, { logins: [{ state: login.state, verifier, until: Date.now() + LOGIN_MS }, ...(secretOf(id)?.logins ?? [])].slice(0, 5) });
+        if (login) {
+          const prev = (secretOf(id)?.logins ?? []).filter((l) => l.state !== login.state);
+          keep(id, { logins: [{ state: login.state, verifier, redirectUri: redirectUrl, until: Date.now() + LOGIN_MS }, ...prev].slice(0, 5) });
+        }
       },
       codeVerifier: () => secretOf(id)?.logins?.find((l) => l.state === login?.state)?.verifier ?? "",
       discoveryState: () => secretOf(id)?.discovery,
@@ -283,7 +337,23 @@ export function createConnectors(app: FastifyInstance) {
     /** Renews the key, or finds where its person signs in: true once there is a key. */
     const authorize = async (secret: Secret) => {
       if (!login && !secret.tokens?.refresh_token) return false;
-      const done = await auth(provider(id, login), { serverUrl: secret.url, ...asked, fetchFn: request });
+      const canAutoLoopback = !!login && secret.loopback === undefined && !isLoopbackUrl(redirect);
+      const fallbackToLoopback = async () => {
+        keep(id, { loopback: true, client: undefined });
+        login!.url = undefined;
+        const retry = await auth(provider(id, login), { serverUrl: secret.url, ...asked, fetchFn: request });
+        return retry === "AUTHORIZED";
+      };
+      let done: "AUTHORIZED" | "REDIRECT";
+      try {
+        done = await auth(provider(id, login), { serverUrl: secret.url, ...asked, fetchFn: request });
+      } catch (e) {
+        if (canAutoLoopback && isRedirectUriError(e)) return fallbackToLoopback();
+        throw e;
+      }
+      if (done === "REDIRECT" && canAutoLoopback && login?.url && (await rejectsRedirectUri(login.url))) {
+        return fallbackToLoopback();
+      }
       return done === "AUTHORIZED";
     };
     for (let round = 0; ; round++) {
@@ -353,7 +423,11 @@ export function createConnectors(app: FastifyInstance) {
       const own = app.db.select({ name: connectors.name }).from(connectors).where(eq(connectors.ownerUserId, userId)).all();
       if (own.length >= MAX_CONNECTORS) throw new HttpError(400, "too_many_connectors", t("connectors.error.many", { max: MAX_CONNECTORS }));
       const id = randomUUID();
-      const secret: Secret = { url: input.url, ...(input.token ? { token: input.token, header: input.header || "Authorization" } : {}) };
+      const secret: Secret = {
+        url: input.url,
+        ...(input.token ? { token: input.token, header: input.header || "Authorization" } : {}),
+        ...(input.loopback !== undefined ? { loopback: input.loopback } : {}),
+      };
       app.db
         .insert(connectors)
         .values({ id, ownerUserId: userId, name: freeName(input.name, own), secret: encryptSecret(key, JSON.stringify(secret)) })
@@ -376,10 +450,21 @@ export function createConnectors(app: FastifyInstance) {
       };
       if (Object.keys(set).length) app.db.update(connectors).set(set).where(eq(connectors.id, id)).run();
       if (input.enabled === false) await alone(id, () => forget(id));
-      if (input.token === undefined) return { connector: infoOf(find(userId, id)) };
-      await alone(id, async () =>
-        keep(id, { token: input.token || undefined, header: input.token ? input.header || "Authorization" : undefined, tokens: undefined }),
-      );
+      if (input.token === undefined && input.loopback === undefined) return { connector: infoOf(find(userId, id)) };
+      await alone(id, async () => {
+        const change: Partial<Secret> = {};
+        if (input.token !== undefined) {
+          change.token = input.token || undefined;
+          change.header = input.token ? input.header || "Authorization" : undefined;
+          change.tokens = undefined;
+        }
+        if (input.loopback !== undefined) {
+          change.loopback = input.loopback;
+          change.client = undefined;
+          change.logins = undefined;
+        }
+        keep(id, change);
+      });
       return check(userId, id);
     },
 
@@ -390,23 +475,28 @@ export function createConnectors(app: FastifyInstance) {
     },
 
     /** Its person comes back from signing in. */
-    async signedIn(userId: string | null, state: string, code: string) {
+    async signedIn(userId: string | null, state: string, code: string, expectedId?: string) {
       const id = state.split(".")[0]!;
+      if (expectedId && id !== expectedId) throw new HttpError(400, "login_mismatch", t("connectors.error.loginMismatch"));
       // The desktop app's own server: the browser one signs in with knows nobody there, and there is one person.
       if (!userId && app.config.desktop) userId = app.db.select({ id: connectors.ownerUserId }).from(connectors).where(eq(connectors.id, id)).get()?.id ?? null;
       if (!userId) throw notFound();
       find(userId, id);
       await alone(id, async () => {
         const secret = secretOf(id);
-        if (!secret?.logins?.some((l) => l.state === state && l.until > Date.now()))
-          throw new HttpError(400, "login_expired", t("connectors.error.loginExpired"));
+        const login = secret?.logins?.find((l) => l.state === state && l.until > Date.now());
+        if (!login) throw new HttpError(400, "login_expired", t("connectors.error.loginExpired"));
         try {
-          await auth(provider(id, { state }), { serverUrl: secret.url, authorizationCode: code, fetchFn: request });
+          await auth(provider(id, { state, redirectUri: login.redirectUri }), {
+            serverUrl: secret!.url,
+            authorizationCode: code,
+            fetchFn: request,
+          });
         } catch (err) {
           throw new HttpError(400, "login_failed", cut(err instanceof Error ? err.message : String(err), 300));
         } finally {
           // Good once, whatever came of it.
-          keep(id, { logins: secret.logins?.filter((l) => l.state !== state) });
+          keep(id, { logins: secretOf(id)?.logins?.filter((l) => l.state !== state) });
         }
       });
       return check(userId, id);

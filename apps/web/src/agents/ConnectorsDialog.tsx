@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { Navigate, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CheckCircle2, LoaderCircle, LogIn, Plug, Plus, RotateCw, Trash2 } from "lucide-react";
+import { Check, CheckCircle2, Copy, LoaderCircle, LogIn, Plug, Plus, RotateCw, Trash2 } from "lucide-react";
 import { t, type ConnectorInfo, type ConnectorResponse, type ConnectorsResponse, type ConnectorState, type CreateConnectorInput } from "@nootion/shared";
 import { AuthCard, ErrorText, Modal } from "../components/ui";
 import { ApiError, api } from "../lib/api";
+import { copyText } from "../lib/browser";
 import { ask } from "../lib/confirm";
 import { externalAddress, openExternal } from "../lib/externalLinks";
 import { useSession } from "../lib/session";
@@ -19,6 +20,7 @@ const KNOWN: { name: string; url: string; key?: boolean }[] = [
   { name: "Notion", url: "https://mcp.notion.com/mcp" },
   { name: "Linear", url: "https://mcp.linear.app/mcp" },
   { name: "Sentry", url: "https://mcp.sentry.dev/mcp" },
+  { name: "Canva", url: "https://mcp.canva.com/mcp" },
   { name: "GitHub", url: "https://api.githubcopilot.com/mcp/", key: true },
   { name: "Hugging Face", url: "https://huggingface.co/mcp" },
   { name: "Context7", url: "https://mcp.context7.com/mcp" },
@@ -62,6 +64,7 @@ export function ConnectorsDialog({ onClose }: { onClose: () => void }) {
   });
   const connectors = list.data?.connectors ?? [];
   const [picked, setPicked] = useState<string | null>(null);
+  const [addedAuth, setAddedAuth] = useState<{ id: string; url: string } | null>(null);
   const chosen = picked === ADD ? undefined : (connectors.find((c) => c.id === picked) ?? connectors[0]);
   const put = ({ connector }: ConnectorResponse) =>
     qc.setQueryData<ConnectorsResponse>(KEY, (old) => {
@@ -94,13 +97,21 @@ export function ConnectorsDialog({ onClose }: { onClose: () => void }) {
         <Pane onClose={onClose}>
           <ErrorText error={list.error} />
           {chosen ? (
-            <Connector key={chosen.id} connector={chosen} onChange={put} onSignIn={() => setSigningIn(chosen.id)} onRemoved={() => setPicked(null)} />
+            <Connector
+              key={chosen.id}
+              connector={chosen}
+              initialAuthorizeUrl={addedAuth?.id === chosen.id ? addedAuth.url : undefined}
+              onChange={put}
+              onSignIn={() => setSigningIn(chosen.id)}
+              onRemoved={() => setPicked(null)}
+            />
           ) : (
             list.data && (
               <Add
                 have={connectors.map((c) => c.url)}
                 onAdded={(made) => {
                   put(made);
+                  setAddedAuth(made.authorizeUrl ? { id: made.connector.id, url: made.authorizeUrl } : null);
                   setPicked(made.connector.id);
                 }}
               />
@@ -260,19 +271,36 @@ function KeyFields({
 
 function Connector({
   connector: c,
+  initialAuthorizeUrl,
   onChange,
   onSignIn,
   onRemoved,
 }: {
   connector: ConnectorInfo;
+  initialAuthorizeUrl?: string;
   onChange: (answer: ConnectorResponse) => void;
   onSignIn: () => void;
   onRemoved: () => void;
 }) {
   const qc = useQueryClient();
   const path = `/connectors/${c.id}`;
-  const update = useMutation({ mutationFn: (body: Record<string, unknown>) => api<ConnectorResponse>(path, { method: "PATCH", body }), onSuccess: onChange });
-  const check = useMutation({ mutationFn: () => api<ConnectorResponse>(`${path}/check`, { method: "POST" }), onSuccess: onChange });
+  const [authorizeUrl, setAuthorizeUrl] = useState<string | undefined>(initialAuthorizeUrl);
+  const [copiedLink, setCopiedLink] = useState(false);
+  const [callbackUrl, setCallbackUrl] = useState("");
+  const apply = (answer: ConnectorResponse) => {
+    if (answer.authorizeUrl) setAuthorizeUrl(answer.authorizeUrl);
+    else if (answer.connector.state === "ok") setAuthorizeUrl(undefined);
+    onChange(answer);
+  };
+  const update = useMutation({ mutationFn: (body: Record<string, unknown>) => api<ConnectorResponse>(path, { method: "PATCH", body }), onSuccess: apply });
+  const check = useMutation({ mutationFn: () => api<ConnectorResponse>(`${path}/check`, { method: "POST" }), onSuccess: apply });
+  const finishCallback = useMutation({
+    mutationFn: (raw: string) => api<ConnectorResponse>("/connectors/callback", { method: "POST", body: { callbackUrl: raw, connectorId: c.id } }),
+    onSuccess: (answer) => {
+      setCallbackUrl("");
+      apply(answer);
+    },
+  });
   const remove = useMutation({
     mutationFn: () => api(path, { method: "DELETE" }),
     onSuccess: () => {
@@ -283,21 +311,39 @@ function Connector({
   const [name, setName] = useState(c.name);
   const [key, setKey] = useState({ token: "", header: c.header === "Authorization" ? "" : c.header });
   const askKey = c.state === "token_needed" || c.state === "refused" || !!c.header;
-  const busy = check.isPending || update.isPending;
+  const busy = check.isPending || update.isPending || finishCallback.isPending;
   const rename = () =>
     name.trim() && name.trim() !== c.name ? update.mutate({ name: name.trim() }, { onSuccess: (a) => setName(a.connector.name) }) : setName(c.name);
+  const openUrl = (url: string | undefined) => {
+    const to = url && externalAddress(url, location.origin);
+    if (to) openExternal(to);
+  };
   const signIn = () => {
-    const open = (answer: ConnectorResponse | undefined) => {
-      const to = answer?.authorizeUrl && externalAddress(answer.authorizeUrl, location.origin);
-      if (to) openExternal(to);
-    };
     onSignIn();
     // The address was asked for as this was shown, so that the click itself opens it.
-    if (check.data?.authorizeUrl) open(check.data);
-    else check.mutate(undefined, { onSuccess: open });
+    if (authorizeUrl) openUrl(authorizeUrl);
+    else check.mutate(undefined, { onSuccess: (answer) => openUrl(answer.authorizeUrl) });
+  };
+  const copySignInLink = () => {
+    const copy = (url: string | undefined) => {
+      if (!url) return;
+      void copyText(url).then((ok) => {
+        if (!ok) return;
+        setCopiedLink(true);
+        window.setTimeout(() => setCopiedLink(false), 1800);
+      });
+    };
+    if (authorizeUrl) copy(authorizeUrl);
+    else check.mutate(undefined, { onSuccess: (answer) => copy(answer.authorizeUrl) });
+  };
+  const toggleLoopback = (loopback: boolean) => {
+    setAuthorizeUrl(undefined);
+    setCallbackUrl("");
+    finishCallback.reset();
+    update.mutate({ loopback });
   };
   const { mutate: prepare } = check;
-  const asked = useRef(false);
+  const asked = useRef(!!initialAuthorizeUrl);
   useEffect(() => {
     if (c.state !== "signin" || asked.current) return;
     asked.current = true;
@@ -323,10 +369,66 @@ function Connector({
             <p className="text-[17px] font-semibold tracking-tight">{t(`connectors.state.${c.state}`)}</p>
             {c.error && <p className="mt-1 text-[14px] [overflow-wrap:anywhere] text-dim">{c.error}</p>}
             {c.state === "signin" && (
-              <Button className="mt-4" onClick={signIn} disabled={check.isPending} data-connector-signin>
-                {check.isPending ? <LoaderCircle size={16} className="animate-spin" /> : <LogIn size={16} />}
-                {t("connectors.signIn", { name: c.name })}
-              </Button>
+              <div className="mt-4 space-y-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button onClick={signIn} disabled={busy} data-connector-signin>
+                    {check.isPending || update.isPending ? <LoaderCircle size={16} className="animate-spin" /> : <LogIn size={16} />}
+                    {t("connectors.signIn", { name: c.name })}
+                  </Button>
+                  <Button variant="plain" onClick={copySignInLink} disabled={busy} data-connector-copy-link>
+                    {copiedLink ? <Check size={15} /> : <Copy size={15} />}
+                    {copiedLink ? t("common.copied") : t("connectors.copyLink")}
+                  </Button>
+                </div>
+                {c.loopback ? (
+                  <div className="space-y-2.5 pt-1" data-connector-loopback>
+                    <p className="text-[13.5px] leading-relaxed text-dim">{t("connectors.loopbackHint")}</p>
+                    <form
+                      className="flex flex-wrap items-center gap-2 sm:flex-nowrap"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        if (!callbackUrl.trim()) return;
+                        finishCallback.mutate(callbackUrl.trim());
+                      }}
+                    >
+                      <input
+                        value={callbackUrl}
+                        onChange={(e) => setCallbackUrl(e.target.value)}
+                        placeholder={t("connectors.callbackPlaceholder")}
+                        aria-label={t("connectors.callbackPlaceholder")}
+                        autoComplete="off"
+                        className="min-w-0 flex-1 rounded-xl bg-card px-3.5 py-2.5 text-[14px] text-ink shadow-[0_1px_2px_rgb(15_23_42/0.05),0_0_0_1px_var(--ag-line)] outline-none placeholder:text-dim focus:ring-2 focus:ring-accent"
+                        data-connector-callback-url
+                      />
+                      <Button type="submit" disabled={!callbackUrl.trim() || busy} className="h-[42px] shrink-0" data-connector-callback-submit>
+                        {finishCallback.isPending && <LoaderCircle size={15} className="animate-spin" />}
+                        {t("connectors.completeSignIn")}
+                      </Button>
+                    </form>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => toggleLoopback(false)}
+                      className="text-[13px] text-dim underline-offset-2 hover:text-ink hover:underline disabled:opacity-50"
+                      data-connector-toggle-loopback
+                    >
+                      {t("connectors.useStandardCallback")}
+                    </button>
+                  </div>
+                ) : (
+                  <div>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => toggleLoopback(true)}
+                      className="text-[13px] text-dim underline-offset-2 hover:text-ink hover:underline disabled:opacity-50"
+                      data-connector-toggle-loopback
+                    >
+                      {t("connectors.useLoopback")}
+                    </button>
+                  </div>
+                )}
+              </div>
             )}
             {["unreachable", "failed", "private"].includes(c.state) && (
               <Button variant="plain" className="mt-4" onClick={() => check.mutate()} disabled={busy}>
@@ -378,7 +480,7 @@ function Connector({
             </ul>
           </Section>
         )}
-        <ErrorText error={update.error ?? check.error ?? remove.error} />
+        <ErrorText error={finishCallback.error ?? update.error ?? check.error ?? remove.error} />
       </PaneBody>
       <PaneFoot>
         <Button

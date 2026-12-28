@@ -33,6 +33,8 @@ export interface ConnectorInfo {
   error: string;
   /** The header its key goes in; empty without one. */
   header: string;
+  /** Uses a loopback OAuth redirect URI (127.0.0.1) where the person pastes the callback URL back into Nootion. */
+  loopback: boolean;
   tools: ConnectorTool[];
 }
 
@@ -74,16 +76,59 @@ const header = z
   .max(80)
   .regex(/^(?!(?:host|content-length|content-type|accept|cookie|connection|transfer-encoding|mcp-.*)$)[A-Za-z0-9-]*$/i);
 
-export const createConnectorSchema = z.object({ name, url, token: token.optional(), header: header.optional() });
+export const createConnectorSchema = z.object({
+  name,
+  url,
+  token: token.optional(),
+  header: header.optional(),
+  loopback: z.boolean().optional(),
+});
 export const updateConnectorSchema = z.object({
   name: name.optional(),
   enabled: z.boolean().optional(),
   /** Empty: none any more. */
   token: token.optional(),
   header: header.optional(),
+  loopback: z.boolean().optional(),
   toolsOff: z.array(z.string().max(200)).max(1000).optional(),
 });
-export const connectorCallbackSchema = z.object({ state: z.string().max(300), code: z.string().max(4000).optional(), error: z.string().max(500).optional() });
+export const connectorCallbackSchema = z
+  .object({
+    callbackUrl: z.string().trim().min(1).max(8000).optional(),
+    connectorId: z.string().trim().min(1).max(100).optional(),
+    state: z.string().max(300).optional(),
+    code: z.string().max(4000).optional(),
+    error: z.string().max(500).optional(),
+  })
+  .refine((v) => Boolean(v.callbackUrl || v.state), "state or callbackUrl required");
 export const connectorCallSchema = z.object({ tool: z.string().min(1).max(200), arguments: z.record(z.string(), z.unknown()).optional() });
 export type CreateConnectorInput = z.infer<typeof createConnectorSchema>;
 export type UpdateConnectorInput = z.infer<typeof updateConnectorSchema>;
+
+/** Extracts OAuth callback parameters from a pasted loopback callback URL (or query string). */
+export function parseConnectorCallbackUrl(raw: string): { state?: string; code?: string; error?: string } | null {
+  const trimmed = raw
+    .trim()
+    .replace(/^<(.+)>$/, "$1")
+    .trim();
+  if (!trimmed) return null;
+  let params: URLSearchParams;
+  try {
+    if (/^https?:\/\//i.test(trimmed)) {
+      params = new URL(trimmed).searchParams;
+    } else if (trimmed.startsWith("?")) {
+      params = new URLSearchParams(trimmed.slice(1));
+    } else if (trimmed.includes("code=") || trimmed.includes("state=") || trimmed.includes("error=")) {
+      params = new URLSearchParams(trimmed);
+    } else {
+      return null;
+    }
+  } catch {
+    return null;
+  }
+  const state = params.get("state") ?? undefined;
+  const code = params.get("code") ?? undefined;
+  const error = params.get("error_description") ?? params.get("error") ?? undefined;
+  if (!state && !code && !error) return null;
+  return { state, code, error };
+}
