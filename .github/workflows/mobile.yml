@@ -79,7 +79,7 @@ jobs:
           "$RUNNER_TEMP/gradle/gradlew" -p apps/mobile/android lintRelease
 
   ios:
-    runs-on: macos-latest
+    runs-on: macos-15-intel # those with Apple chips (macos-latest) were not to be had for a quarter of an hour, which fails the run
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
