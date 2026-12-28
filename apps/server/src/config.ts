@@ -1,5 +1,6 @@
 import { FORK_VERSION_URL } from "./updates.js";
 import path from "node:path";
+import { pushSettingsFromEnv, type PushSettings } from "./push.js";
 import { s3SettingsFromEnv, type S3Settings } from "./s3.js";
 
 export interface Config {
@@ -44,6 +45,8 @@ export interface Config {
   desktop?: { token: string; userName: string } | null;
   /** Attached files in an S3-compatible bucket (FILES_S3_*) rather than in the data folder. */
   files?: S3Settings | null;
+  /** Notifications of the phone apps through Apple (APNS_*) and Google (FCM_*). */
+  push?: PushSettings;
 }
 
 /** Proxies trusted by default: on the server itself or its private network (a public visitor can't pose as one). */
@@ -97,6 +100,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     notionApiUrl: (env.NOTION_API_URL ?? "https://api.notion.com").replace(/\/+$/, ""),
     desktop: desktopConfig(env),
     files: s3SettingsFromEnv(env),
+    push: pushSettingsFromEnv(env),
   };
 }
 

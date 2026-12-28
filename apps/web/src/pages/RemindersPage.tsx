@@ -153,7 +153,16 @@ function PushSwitch() {
     return (
       <div className={box} data-push="on">
         <Bell size={14} /> {t("reminders.notifyActive")}
-        <Button variant="ghost" className="ml-auto" disabled={busy} onClick={() => run(disablePush)}>
+        <Button
+          variant="ghost"
+          className="ml-auto"
+          disabled={busy}
+          onClick={() => run(() => api("/push/test", { method: "POST" }).then(() => "on" as const))}
+          data-push-test
+        >
+          {t("push.sendTest")}
+        </Button>
+        <Button variant="ghost" disabled={busy} onClick={() => run(() => disablePush())}>
           <BellOff size={14} /> {t("reminders.notifyOff")}
         </Button>
       </div>

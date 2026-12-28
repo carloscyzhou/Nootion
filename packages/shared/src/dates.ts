@@ -359,6 +359,29 @@ export interface Reminder {
   due: boolean;
 }
 
+/** A phone with the Nootion app. */
+export interface PushDevice {
+  id: string;
+  platform: "ios" | "android";
+  name: string;
+  /** Whether a notification sent now would leave for it: it is connected, or its maker's service is set up. */
+  reachable: boolean;
+  createdAt: string;
+}
+
+export const pushDeviceInput = z
+  .object({
+    platform: z.enum(["ios", "android"]),
+    /** What Apple or Google know it by; an Android phone does without. */
+    token: z.string().min(1).max(4096).nullable().default(null),
+    /** An iPhone app signed for development: Apple has other servers for it. */
+    sandbox: z.boolean().default(false),
+    name: z.string().trim().max(100).default(""),
+  })
+  // Apple's ends up in an address.
+  .refine((d) => d.platform !== "ios" || /^[0-9a-f]{64,200}$/i.test(d.token ?? ""), { path: ["token"] });
+export type PushDeviceInput = z.infer<typeof pushDeviceInput>;
+
 export const pushSubscriptionInput = z.object({
   endpoint: z.url().max(2000),
   keys: z.object({ p256dh: z.string().min(1).max(200), auth: z.string().min(1).max(100) }),

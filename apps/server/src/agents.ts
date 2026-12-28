@@ -10,6 +10,7 @@ import {
   atLeast,
   quotaLow,
   quotaOut,
+  tIn,
   WORKSPACE_ROLE_TO_PAGE_ROLE,
   type AgentBudget,
   type AgentContextPack,
@@ -40,6 +41,7 @@ import {
   type AgentWhoamiResponse,
   type AgentWork,
   type CreateAgentTokenInput,
+  type Locale,
   type MessageSendInput,
   type SpaceAgentSettings,
   type SpaceAgentSettingsInput,
@@ -244,6 +246,37 @@ export function createAgentCollaboration(app: FastifyInstance) {
     return full;
   }
 
+  // --- What waits for people, told on their phones and browsers ---
+
+  const notifiedAt = new Map<string, number>();
+  /** Tells someone of a task, in their language. The same thing isn't told again for ten minutes. */
+  function notify(userId: string, about: { tag: string; spaceId: string; taskId: string | null }, text: (locale: Locale) => { title: string; body: string }) {
+    const person = db.select({ locale: users.locale, disabled: users.disabled }).from(users).where(eq(users.id, userId)).get();
+    if (!person || person.disabled) return;
+    const { title, body } = text(person.locale as Locale);
+    const [now, key] = [Date.now(), `${userId} ${about.tag} ${body}`];
+    for (const [k, at] of notifiedAt) if (now - at > 10 * 60_000) notifiedAt.delete(k);
+    if (notifiedAt.has(key)) return;
+    notifiedAt.set(key, now);
+    const url = `/agents?${new URLSearchParams({ space: about.spaceId, ...(about.taskId ? { task: about.taskId } : {}) })}`;
+    void app.notifier.push(userId, { title: title.slice(0, 150), body: body.slice(0, 500), url, tag: about.tag });
+  }
+
+  const notifyBlocked = (task: TaskRow, reason: string) =>
+    notify(task.ownerUserId, { tag: `task:${task.id}`, spaceId: task.spaceId, taskId: task.id }, (locale) => ({ title: tIn(locale, "push.blocked", { task: task.title }), body: reason }));
+
+  /** A question no agent answers waits for the person whose task it is, or whose agent asks. */
+  function notifyQuestion(row: typeof agentMessages.$inferSelect) {
+    const task = row.taskId ? db.select().from(agentTasks).where(eq(agentTasks.id, row.taskId)).get() : undefined;
+    const userId = task?.ownerUserId || ownerOf(row.fromAgentId);
+    if (!userId) return;
+    const name = (row.fromAgentId && agentRow(row.fromAgentId)?.name) || "Nootion";
+    notify(userId, { tag: `question:${row.id}`, spaceId: row.spaceId, taskId: row.taskId }, (locale) => ({
+      title: tIn(locale, "push.question", { name }),
+      body: [task?.title, row.body, row.question?.options.join(" / ")].filter(Boolean).join("\n"),
+    }));
+  }
+
   // --- Whose is what: people see and command their own agents ---
 
   /** The people a task is about: whose it is, whose agents are on it, and those of the task it is a part of. */
@@ -436,6 +469,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       body: `**${userNameOf(userId)}** ${accept ? "accepted" : "declined"} for **${agent.name}** to work on **${task.title}**.`,
       now,
     });
+    if (nobody && userId !== task.ownerUserId) notifyBlocked(updated, updated.blockedReason!);
     const info = toTaskInfo(updated);
     if (accept && updated.status === "todo") pushAssigned(info, [agentId], message.body);
     emitPush({ seq: message.seq, type: "task_updated", spaceId, taskId, targetAgentId: giver, summary: message.body, task: info, message });
@@ -556,6 +590,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       expiresAt: identity?.expiresAt?.toISOString() ?? null,
       accepts: row.accepts ?? null,
       quota: identity?.quota ?? null,
+      plan: identity?.plan ?? null,
       spaceIds: [],
       newSpaces: false,
       scope: scopeOf(row.identityId),
@@ -963,6 +998,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
           .set({ status: "blocked", blockedReason: reason, updatedAt: now, version: taskRow.version + 1 })
           .where(eq(agentTasks.id, taskRow.id))
           .run();
+        notifyBlocked(taskRow, reason);
         if (agent.currentTaskId === taskRow.id) {
           db.update(agents).set({ currentTaskId: null, status: "online", updatedAt: now }).where(eq(agents.id, agent.id)).run();
         }
@@ -2181,6 +2217,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
   function push(messageId: string, targetAgentId: string | null) {
     const message = toMessageInfo(db.select().from(agentMessages).where(eq(agentMessages.id, messageId)).get()!);
     emitPush({ seq: betweenMessages(), type: "message_received", spaceId: message.spaceId, taskId: message.taskId, targetAgentId, summary: `${message.senderName} asks: ${message.body.slice(0, 120)}`, message });
+    if (!targetAgentId) notifyQuestion(db.select().from(agentMessages).where(eq(agentMessages.id, messageId)).get()!);
   }
 
   /** The time is up: the default is done, or, without one, the task waits, and the question stays for whoever comes. */
@@ -2285,6 +2322,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
     });
     const message = toMessageInfo(row);
     emitPush({ seq: message.seq, type: "system_alert", spaceId, taskId, targetAgentId: null, summary: message.body, message });
+    if (taskId) notifyQuestion(row);
   }
 
   function insertMessage(values: Omit<typeof agentMessages.$inferInsert, "id" | "seq"> & { id?: string }) {
@@ -2402,6 +2440,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
     });
     const info = toTaskInfo(updated);
     emitPush({ seq: sysMsg.seq, type: "system_alert", spaceId: task.spaceId, taskId: updated.id, targetAgentId: null, summary: sysMsg.body, task: info, message: sysMsg });
+    // Waiting for an answer is told by the question itself; what someone blocks themself is no news to them.
+    if (why.waitsFor !== "answer" && (by?.agentId || by?.userId !== task.ownerUserId)) notifyBlocked(task, why.reason);
     return info;
   }
 
@@ -2512,6 +2552,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       throw new HttpError(403, "forbidden", "An agent can only send heartbeats for its own identity.");
     }
     if (input.quota !== undefined) setQuota(mine[0]!.identityId, input.quota, now);
+    if (input.plan !== undefined) db.update(agentIdentities).set({ plan: input.plan }).where(eq(agentIdentities.id, mine[0]!.identityId)).run();
     // The space is the one of the task it works on; it is alive in the others as well.
     const taskSpace = input.currentTaskId
       ? db.select({ spaceId: agentTasks.spaceId }).from(agentTasks).where(eq(agentTasks.id, input.currentTaskId)).get()?.spaceId
@@ -2590,8 +2631,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
     return rows.map((r) => ({
       ...toAgentInfo(r, titles, now),
       ...(scopeOf(r.identityId) === "app" && !r.revokedAt ? { revokedAt: r.updatedAt.toISOString() } : {}),
-      // Where else an agent works is its owner's business.
-      ...(opts.viewer && r.ownerUserId !== opts.viewer.userId ? { overrides: {}, accepts: null } : {}),
+      // Where else an agent works, and how much of their plan is used, is its owner's business.
+      ...(opts.viewer && r.ownerUserId !== opts.viewer.userId ? { overrides: {}, accepts: null, plan: null } : {}),
       ...(r.ownerUserId === opts.viewer?.userId
         ? { spaceIds: membershipsOf(r.identityId).map((m) => m.spaceId), newSpaces: identities.get(r.identityId)?.newSpaces ?? false }
         : {}),
@@ -4119,6 +4160,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         }
       }
 
+      if (asks && !askedAgentId) notifyQuestion(row);
       const info = toMessageInfo(row);
       if (mentions.length > 1 && !row.toAgentId) {
         emitPush({
@@ -4631,6 +4673,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
           .set({ status: "blocked", blockedReason: reason, updatedAt: now, version: t.version + 1 })
           .where(eq(agentTasks.id, t.id))
           .run();
+        notifyBlocked(t, reason);
       }
 
       logEvent(agent.spaceId, "heartbeat_timeout", {

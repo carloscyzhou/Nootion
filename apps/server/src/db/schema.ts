@@ -8,6 +8,7 @@ import type {
   AgentKind,
   AgentMessageKind,
   AgentPauseReason,
+  AgentPlan,
   AgentQuota,
   AgentScope,
   AgentStatus,
@@ -649,6 +650,41 @@ export const pushSubscriptions = sqliteTable(
   (t) => [index("push_subscriptions_user_idx").on(t.userId)],
 );
 
+/** Phones with the Nootion app that receive notifications (push.ts). */
+export const pushDevices = sqliteTable(
+  "push_devices",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    platform: text("platform", { enum: ["ios", "android"] }).notNull(),
+    // What Apple or Google know it by.
+    token: text("token"),
+    sandbox: integer("sandbox", { mode: "boolean" }).notNull().default(false),
+    name: text("name").notNull().default(""),
+    // What the app connects with: it has no session of its own.
+    secretHash: text("secret_hash").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [index("push_devices_user_idx").on(t.userId)],
+);
+
+/** What was sent to phones in the last day, for those that weren't connected. */
+export const pushMessages = sqliteTable(
+  "push_messages",
+  {
+    // Never given twice: a phone says which it got last.
+    seq: integer("seq").primaryKey({ autoIncrement: true }),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    payload: text("payload", { mode: "json" }).$type<{ title: string; body: string; url: string; tag: string }>().notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [index("push_messages_user_idx").on(t.userId, t.seq)],
+);
+
 /** Personal API tokens: each one acts as its user, limited to some spaces, and possibly to reading. */
 export const apiTokens = sqliteTable(
   "api_tokens",
@@ -1204,6 +1240,8 @@ export const agentIdentities = sqliteTable(
     expiresAt: integer("expires_at", { mode: "timestamp_ms" }),
     // The plan of its app, while it isn't as usual.
     quota: text("quota", { mode: "json" }).$type<AgentQuota>(),
+    // How much of that plan was used, as its app last told.
+    plan: text("plan", { mode: "json" }).$type<AgentPlan>(),
     // Whether it is let in the spaces its owner gets later.
     newSpaces: integer("new_spaces", { mode: "boolean" }).notNull().default(false),
     // The computer whose command line it is.

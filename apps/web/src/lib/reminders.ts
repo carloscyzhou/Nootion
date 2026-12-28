@@ -3,6 +3,7 @@ import { useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { appName, dateFromString, intlLocale, t, type Reminder } from "@nootion/shared";
 import { api } from "./api";
+import { disablePhonePush, enablePhonePush, hasPhonePush, phonePushOn } from "./nativeApp";
 
 const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
 
@@ -93,6 +94,7 @@ const urlKey = (base64: string) => {
 
 /** Whether this device receives reminders from the server (Web Push), even with the app closed. */
 export async function pushState(): Promise<PushState> {
+  if (hasPhonePush()) return phonePushOn() ? "on" : "off";
   if (!window.isSecureContext) return "insecure";
   if (!("serviceWorker" in navigator) || !("PushManager" in window) || typeof Notification === "undefined") return "unsupported";
   if (Notification.permission === "denied") return "denied";
@@ -101,6 +103,7 @@ export async function pushState(): Promise<PushState> {
 }
 
 export async function enablePush(): Promise<PushState> {
+  if (hasPhonePush()) return (await enablePhonePush()) ? "on" : "off";
   if ((await Notification.requestPermission()) !== "granted") return Notification.permission === "denied" ? "denied" : "off";
   const reg = (await navigator.serviceWorker.getRegistration()) ?? (await navigator.serviceWorker.register("/sw.js"));
   await navigator.serviceWorker.ready;
@@ -110,7 +113,12 @@ export async function enablePush(): Promise<PushState> {
   return "on";
 }
 
-export async function disablePush(): Promise<PushState> {
+/** `keepOff`: a phone stays without them after the next sign-in too. */
+export async function disablePush(keepOff = true): Promise<PushState> {
+  if (hasPhonePush()) {
+    await disablePhonePush(keepOff);
+    return "off";
+  }
   const sub = await (await navigator.serviceWorker.getRegistration())?.pushManager.getSubscription();
   if (sub) {
     await api("/reminders/push-subscriptions", { method: "DELETE", body: { endpoint: sub.endpoint } });

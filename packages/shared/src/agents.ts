@@ -80,6 +80,24 @@ export const QUOTA_LOW_MS = 60 * 60_000;
 export const quotaLow = (quota: Pick<AgentQuota, "state" | "since" | "resetsAt"> | null | undefined, now = new Date()) =>
   quota?.state === "low" && now.getTime() < (quota.resetsAt ? new Date(quota.resetsAt).getTime() : new Date(quota.since).getTime() + QUOTA_LOW_MS);
 
+/** One of the limits of a plan, as its app tells it. */
+export interface AgentPlanWindow {
+  /** What it is a limit of, when the app has several of the same length ("opus"); empty for all of its use. */
+  name: string;
+  /** How long it lasts before it begins anew (300, 10080); null when the app doesn't say. */
+  minutes: number | null;
+  /** How much of it is used, from 0 to 100 and beyond; null when the app only says when it begins anew. */
+  usedPercent: number | null;
+  resetsAt: string | null;
+}
+/** How much of the plan of an agent's app was used at a moment. */
+export interface AgentPlan {
+  at: string;
+  windows: AgentPlanWindow[];
+}
+/** The apps whose use of their plan a program can read. Antigravity only shows it on a screen of its own (/usage). */
+export const PLAN_TOLD_BY: readonly string[] = ["codex", "claude-code"];
+
 export const AGENT_TASK_STATUSES = [
   "proposed",
   "todo",
@@ -235,6 +253,8 @@ export interface AgentInfo {
   accepts: AgentAccepts | null;
   /** Null as long as its app answers as usual. */
   quota: AgentQuota | null;
+  /** What its app last told of its plan; null when it told nothing. */
+  plan: AgentPlan | null;
   /** The spaces it was let in, told to its owner only (empty to others). */
   spaceIds: string[];
   /** Whether it is let in the spaces its owner gets later. */
@@ -719,6 +739,23 @@ export const agentHeartbeatInput = z.object({
   /** Null: the app answers as usual again. Left out: as before. */
   quota: z
     .object({ state: z.enum(AGENT_QUOTA_STATES), reason: z.string().trim().max(500).default(""), resetsAt: isoDate.nullable().default(null) })
+    .nullable()
+    .optional(),
+  /** Null: another account, of which nothing is known yet. Left out: as before. */
+  plan: z
+    .object({
+      at: isoDate,
+      windows: z
+        .array(
+          z.object({
+            name: z.string().trim().max(40).default(""),
+            minutes: z.number().int().min(1).max(1_000_000).nullable(),
+            usedPercent: z.number().min(0).max(1000).nullable(),
+            resetsAt: isoDate.nullable(),
+          }),
+        )
+        .max(8),
+    })
     .nullable()
     .optional(),
 });

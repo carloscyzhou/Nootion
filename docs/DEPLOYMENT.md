@@ -50,6 +50,7 @@ They go to:
 | `PLUGIN_INSTALL` | no | `off` to stop administrators from installing, updating and uninstalling plugins (.zip) from Administration › Plugins. Plugins then go in `/data/plugins` by hand. |
 | `API_RATE_LIMIT` | no | Requests a personal API token can make per minute (default `300`). See [API.md](API.md). |
 | `FILES_S3_BUCKET` … | no | Keeps attached files in an S3-compatible bucket instead of `/data/uploads`. See [Attached files in S3-compatible storage](#attached-files-in-s3-compatible-storage). |
+| `APNS_KEY_FILE` …, `FCM_SERVICE_ACCOUNT_FILE` … | no | Notifications of the phone apps through Apple and Google. See [Notifications on phones](#notifications-on-phones). |
 
 If Nootion sits behind an HTTPS reverse proxy, put the `https://…` URL in `APP_URL`: the session cookie then becomes `Secure`
 (examples for Caddy and Nginx in [Securing your instance](#securing-your-instance)).
@@ -234,6 +235,29 @@ included, can change or delete a line from the interface.
 The API offers the same for scripts run by an administrator: `GET /api/admin/audit` (parameters `category`,
 `action`, `actorId`, `q`, `from`, `to`, `limit`, and `before` with the `next` value of the previous answer) and
 `GET /api/admin/audit/export` for the CSV.
+
+## Notifications on phones
+
+The Nootion apps show reminders, mentions, blocked tasks of agents and questions that wait for an answer. A test can be
+sent from **Reminders**.
+
+- **Android** needs nothing: the app keeps a connection open to your server (`/api/push/stream`), and gets what it missed
+  in the last day when it is back. A reverse proxy must let that connection through unbuffered and stay open for more
+  than 45 seconds without data. Phones that stop apps in the background must be told to leave Nootion alone (battery and
+  autostart settings).
+- **iPhone** is only reached through Apple, with the key of the developer account the app is signed with:
+
+| Variable | What it is |
+| --- | --- |
+| `APNS_KEY_FILE` | The path of the `.p8` key (Apple Developer › Keys, with "Apple Push Notifications service"). In Docker, a path in the container, such as `/data/apns.p8`. |
+| `APNS_KEY_ID`, `APNS_TEAM_ID` | The key's id, and the team's. |
+| `APNS_TOPIC` | The bundle id the app was signed with. |
+
+- **Google's FCM** can be added for Android, where Google Play services are there and both the phone and this server reach
+  Google: `FCM_SERVICE_ACCOUNT_FILE` (a service account's key, from the Firebase console) and `FCM_GOOGLE_SERVICES_FILE`
+  (the `google-services.json` of the app). It comes on top of the connection.
+
+The title and the text of a notification go through Apple or Google when these are set up.
 
 ## Attached files in S3-compatible storage
 

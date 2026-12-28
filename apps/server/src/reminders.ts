@@ -6,6 +6,7 @@ import { generateVAPIDKeys, sendNotification } from "web-push";
 import { appName, atLeast, type EmailKind, type Reminder } from "@nootion/shared";
 import type { Db } from "./db/index.js";
 import { pages, pushSubscriptions, reminders } from "./db/schema.js";
+import { createPushDevices, type PushPayload, type PushSettings } from "./push.js";
 import { prosemirrorToText, type ProseMirrorNode } from "./collab.js";
 import { getPageRole } from "./permissions.js";
 
@@ -145,11 +146,14 @@ export function createNotifier(
     dataDir: string;
     appUrl: string;
     log: { warn: (o: unknown, msg: string) => void };
+    /** What reaches the phone apps besides their own connection. */
+    push?: PushSettings;
     send?: PushSender;
     /** Also e-mails the notification, when it has a kind (in the background). */
     email?: (userId: string, kind: EmailKind, payload: { title: string; body: string; url: string }) => void;
   },
 ) {
+  const devices = createPushDevices(db, { ...(opts.push ?? { apns: null, fcm: null }), log: opts.log });
   let send = opts.send;
   const sender = (): PushSender => {
     if (send) return send;
@@ -160,8 +164,10 @@ export function createNotifier(
   };
 
   /** Sends a notification to every device of a user. */
-  async function push(userId: string, payload: { title: string; body: string; url: string; tag: string }, kind?: EmailKind) {
+  async function push(userId: string, payload: PushPayload, kind?: EmailKind) {
     if (kind) opts.email?.(userId, kind, payload);
+    // In the background: Apple and Google may take long to answer.
+    void devices.send(userId, payload).catch((err) => opts.log.warn({ err }, "Couldn't send a notification"));
     for (const s of db.select().from(pushSubscriptions).where(eq(pushSubscriptions.userId, userId)).all()) {
       try {
         await sender()({ endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } }, JSON.stringify(payload));
@@ -205,7 +211,11 @@ export function createNotifier(
     publicKey: () => vapidKeys(opts.dataDir).publicKey,
     tick,
     push,
-    stop: () => clearInterval(timer),
+    devices,
+    stop: () => {
+      clearInterval(timer);
+      devices.stop();
+    },
   };
 }
 

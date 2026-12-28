@@ -74,6 +74,7 @@ import { createTaskIndexer } from "./tasks.js";
 import { builtinPluginsDir, PluginManager } from "./plugins.js";
 import { createExtractor, type Extractor } from "./extract.js";
 import { createNotifier, type Notifier, type PushSender } from "./reminders.js";
+import { pushRoutes } from "./routes/push.js";
 import { reminderRoutes } from "./routes/reminders.js";
 import { apiTokenRoutes } from "./routes/api-tokens.js";
 import { auditRoutes } from "./routes/audit.js";
@@ -237,11 +238,13 @@ export async function buildApp(opts: {
     dataDir: opts.config.dataDir,
     appUrl: opts.config.appUrl,
     log: app.log,
+    push: opts.config.push,
     send: opts.pushSender,
     email: mailer.notifyLater,
   });
   app.decorate("notifier", notifier);
-  app.addHook("onClose", async () => notifier.stop());
+  // Closes the connections of the phones, which closing waits for.
+  app.addHook("preClose", async () => notifier.stop());
   const automationRunner = createAutomations(app);
   app.decorate("automations", automationRunner);
   app.addHook("onClose", async () => automationRunner.stop());
@@ -450,6 +453,7 @@ export async function buildApp(opts: {
   await app.register(liveEventRoutes, { prefix: "/api" });
   await app.register(iconRoutes, { prefix: "/api/icons" });
   await app.register(reminderRoutes, { prefix: "/api/reminders" });
+  await app.register(pushRoutes, { prefix: "/api/push" });
   await app.register(apiTokenRoutes, { prefix: "/api/tokens" });
   await app.register(agentRoutes, { prefix: "/api" });
   await app.register(buttonRoutes, { prefix: "/api/buttons" });

@@ -36,7 +36,7 @@ import {
   Bot,
 } from "lucide-react";
 import { createPortal } from "react-dom";
-import { switchServerAction } from "../lib/nativeApp";
+import { listenForPhonePush, switchServerAction } from "../lib/nativeApp";
 import { FileImportDialog } from "./FileImport";
 import {
   disablePush,
@@ -130,6 +130,8 @@ export function AppShell({ children }: { children: ReactNode }) {
     setParams((p) => (p.delete("capture"), p), { replace: true });
   }, [params, setParams]);
   useReminderNotifications();
+  // The left half of the window does it.
+  useEffect(() => (IN_SPLIT ? undefined : listenForPhonePush()), []);
   // Reminders due and unread mentions or replies.
   const due =
     (useReminders().data?.filter((r) => r.due).length ?? 0) +
@@ -137,7 +139,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   async function logout() {
     // This device stops receiving the account's reminders.
-    await disablePush().catch(() => {});
+    await disablePush(false).catch(() => {});
     try {
       await api("/auth/logout", { method: "POST" });
     } catch (e) {
