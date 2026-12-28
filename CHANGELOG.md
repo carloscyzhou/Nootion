@@ -15,7 +15,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ### Fixed
 
 - AI agents: Claude Code and GitHub Copilot, started by the runner for a task, were refused Nootion's own tools.
-- AI agents: Antigravity was started with an option it doesn't know, and every task of it failed at once.
+- AI agents: Antigravity was started with an option it doesn't know, and every task of it failed at once. Started for a task,
+  it now runs with `--dangerously-skip-permissions`: without anyone to ask, it refused Nootion's tools.
 - AI agents: a command line that ended without a word or a change counted as a finished task; the task is now blocked, with
   what the command line said. In a terminal of another language, the runner no longer fails to find, and to stop, the one
   it had started in the background.

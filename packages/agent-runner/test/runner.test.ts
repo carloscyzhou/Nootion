@@ -174,7 +174,9 @@ describe("@nootion/agent-runner security, CLI adapters, and git worktree isolati
       prompt,
     );
     expect(agySpec.binary).toBe("agy");
-    expect(agySpec.args).toEqual(["-p", prompt]);
+    // Refused every tool otherwise; answering a message changes nothing, and stays without it.
+    expect(agySpec.args).toEqual(["-p", prompt, "--dangerously-skip-permissions"]);
+    expect(buildAnswerInvocation("antigravity", "/tmp/wt", prompt).args).toEqual(["-p", prompt]);
 
     const parsed = parseCliUsageAndOutput(
       JSON.stringify({
