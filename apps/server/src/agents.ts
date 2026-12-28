@@ -2035,7 +2035,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       const open = openFor(row, t) && !row.currentTaskId && inPlace(t.projectId);
       const able = !t.requiredCapabilities.length || t.requiredCapabilities.some((c) => has.has(c.toLowerCase()));
       const given = open ? able : t.assigneeAgentId ? t.assigneeAgentId === row.id : t.assigneeAgentIds.includes(row.id);
-      return given && t.status === "todo" && t.attemptCount < t.maxAttempts && t.dependsOn.every((id) => byId.get(id)?.status === "done") ? "todo" : null;
+      return given && t.status === "todo" && t.dependsOn.every((id) => byId.get(id)?.status === "done") ? "todo" : null;
     });
     const reviews = pick((t) => (t.status === "in_review" && t.reviewerAgentId === row.id ? `review:${t.version}` : null));
     const toDecide = pick((t) => {
@@ -3071,9 +3071,6 @@ export function createAgentCollaboration(app: FastifyInstance) {
         if (!mayClaim(task, agent)) {
           throw new HttpError(409, "task_assigned_to_other", `Task "${task.title}" is assigned to another agent.`);
         }
-        if (task.attemptCount >= task.maxAttempts) {
-          throw new HttpError(409, "attempt_limit_reached", `Task "${task.title}" has reached its maximum attempts (${task.maxAttempts}).`);
-        }
 
         if (task.dependsOn.length > 0) {
           const deps = tx
@@ -3569,21 +3566,15 @@ export function createAgentCollaboration(app: FastifyInstance) {
 
       // verdict === "request_changes"
       const nextAttempts = task.attemptCount + 1;
-      const exhausted = nextAttempts >= task.maxAttempts;
-      const nextStatus: AgentTaskStatus = exhausted ? "failed" : "in_progress";
 
       const updated = db
         .update(agentTasks)
         .set({
-          status: nextStatus,
+          status: "in_progress",
           reviewerAgentId: reviewerAgentId ?? task.reviewerAgentId,
           attemptCount: nextAttempts,
-          ...(exhausted
-            ? {
-                blockedReason: `Maximum attempts (${task.maxAttempts}) reached after review rejection`,
-                finishedAt: now,
-              }
-            : { progressPercent: 50 }),
+          blockedReason: null,
+          progressPercent: 50,
           updatedAt: now,
           version: task.version + 1,
         })
@@ -3595,7 +3586,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         agentId: reviewerAgentId,
         actorUserId: caller.type === "human" ? caller.userId : null,
         taskId: task.id,
-        payload: { verdict: "request_changes", comment: input.comment, attemptCount: nextAttempts, maxAttempts: task.maxAttempts, ...(input.fileIds?.length ? { files: agentFilesOf(db, input.fileIds) } : {}) },
+        payload: { verdict: "request_changes", comment: input.comment, attemptCount: nextAttempts, ...(input.fileIds?.length ? { files: agentFilesOf(db, input.fileIds) } : {}) },
         now,
       });
 
@@ -3614,7 +3605,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
           fromUserId: caller.type === "human" ? caller.userId : null,
           toAgentId: task.assigneeAgentId,
           kind: "review_result",
-          body: `🔄 **Changes requested** by **${reviewerName}** (attempt ${nextAttempts}/${task.maxAttempts}):\n\n${input.comment}`,
+          body: `🔄 **Changes requested** by **${reviewerName}** (attempt ${nextAttempts}):\n\n${input.comment}`,
           fileIds: input.fileIds ?? [],
           mentions: task.assigneeAgentId ? [task.assigneeAgentId] : [],
           round: 1,
@@ -3623,38 +3614,6 @@ export function createAgentCollaboration(app: FastifyInstance) {
         })
         .returning()
         .get();
-
-      if (exhausted) {
-        if (task.assigneeAgentId) {
-          db.update(agents)
-            .set({ currentTaskId: null, status: "online", updatedAt: now })
-            .where(and(eq(agents.id, task.assigneeAgentId), eq(agents.currentTaskId, task.id)))
-            .run();
-        }
-        logEvent(spaceId, "task_failed", {
-          agentId: task.assigneeAgentId,
-          taskId: task.id,
-          payload: { reason: "max_attempts_exceeded", attemptCount: nextAttempts, maxAttempts: task.maxAttempts },
-          now,
-        });
-        const alertMsg = insertSystemMessage(spaceId, {
-          taskId: task.id,
-          body: `🛑 Task **${task.title}** reached maximum attempts (${nextAttempts}/${task.maxAttempts}) and was marked **failed**. It needs someone to decide.`,
-          now,
-        });
-        const info = toTaskInfo(updated);
-        emitPush({
-          seq: alertMsg.seq,
-          type: "system_alert",
-          spaceId,
-          taskId: updated.id,
-          targetAgentId: null,
-          summary: alertMsg.body,
-          task: info,
-          message: alertMsg,
-        });
-        return info;
-      }
 
       const info = toTaskInfo(updated);
       emitPush({

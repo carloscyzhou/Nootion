@@ -339,7 +339,7 @@ describe("Nootion Multi-Agent Collaboration Layer", () => {
     expect(selfRev.error).toBe(true);
     expect(selfRev.text).toMatch(/cannot review its own task/i);
 
-    // Independent reviewer requests changes (attempt 1/2 -> back to in_progress)
+    // Independent reviewer requests changes (attempt 1 -> back to in_progress)
     const rev1 = (
       await mcpCall(reviewerMcp, "task_review", {
         task_id: task.id,
@@ -350,7 +350,7 @@ describe("Nootion Multi-Agent Collaboration Layer", () => {
     expect(rev1.status).toBe("in_progress");
     expect(rev1.attemptCount).toBe(1);
 
-    // Author resubmits without fixing -> 2nd rejection hits max_attempts=2 -> automatically marked 'failed' (DoD #5)!
+    // Multiple rejections never fail the task — it keeps returning to 'in_progress'
     await mcpCall(authorMcp, "task_submit", {
       task_id: task.id,
       result_summary: "Second try",
@@ -362,8 +362,22 @@ describe("Nootion Multi-Agent Collaboration Layer", () => {
         comment: "Still broken.",
       })
     ).json<{ task: AgentTaskInfo }>().task;
-    expect(rev2.status).toBe("failed");
+    expect(rev2.status).toBe("in_progress");
     expect(rev2.attemptCount).toBe(2);
+
+    await mcpCall(authorMcp, "task_submit", {
+      task_id: task.id,
+      result_summary: "Third try",
+    });
+    const rev3 = (
+      await mcpCall(reviewerMcp, "task_review", {
+        task_id: task.id,
+        verdict: "request_changes",
+        comment: "One more tweak.",
+      })
+    ).json<{ task: AgentTaskInfo }>().task;
+    expect(rev3.status).toBe("in_progress");
+    expect(rev3.attemptCount).toBe(3);
 
     // Milestone comments synced back to the Nootion page (§3.5)!
     const pageThreads = (await carlos.get(`/api/pages/${specPage}/comments`)).json().threads;
@@ -382,16 +396,15 @@ describe("Nootion Multi-Agent Collaboration Layer", () => {
     }
     expect(roundBlocked).toBe(true);
 
-    // Human can STILL send messages and manually reset task status even after round/attempt limits (DoD #7)!
+    // Human can STILL send messages and manually update task status even after round limits (DoD #7)!
     const humanMsg = await carlos.post(`/api/spaces/${spaceA}/agents/messages`, {
       taskId: task.id,
-      body: "@codex-1 I bumped maxAttempts, finish it cleanly.",
+      body: "@codex-1 please finish it cleanly.",
     });
     expect(humanMsg.statusCode).toBe(200);
     expect((await mcpCall(reviewerMcp, "message_send", { task_id: task.id, body: "Going on" })).error).toBe(false);
     const manualReset = await carlos.patch(`/api/spaces/${spaceA}/agents/tasks/${task.id}`, {
       status: "in_progress",
-      maxAttempts: 4,
     });
     expect(manualReset.statusCode).toBe(200);
     expect(manualReset.json().task.status).toBe("in_progress");

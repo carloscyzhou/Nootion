@@ -875,7 +875,6 @@ export class AgentRunner {
     const claimable = tasks.filter(
       (t) =>
         t.status === "todo" &&
-        t.attemptCount < t.maxAttempts &&
         depsDone(t) &&
         (given(t) || (t.assigneeAgentId === null && t.assigneeAgentIds.length === 0 && matchesCaps(t))),
     );

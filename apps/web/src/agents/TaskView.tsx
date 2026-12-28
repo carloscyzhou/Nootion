@@ -393,7 +393,7 @@ function Properties({ task, canEdit, update }: { task: AgentTaskInfo; canEdit: b
         {task.attemptCount > 0 && (
           <MetaItem label={t("agents.task.attempts")}>
             <span className="font-medium text-ink tabular-nums">
-              {task.attemptCount} / {task.maxAttempts}
+              {task.attemptCount}
             </span>
           </MetaItem>
         )}

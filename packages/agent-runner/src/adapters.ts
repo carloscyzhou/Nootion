@@ -79,7 +79,7 @@ export function buildAgentPrompt(input: CliExecutionInput): string {
     "## Task Card",
     `- Title: ${task.title}`,
     `- Priority: ${task.priority}`,
-    `- Attempt: ${task.attemptCount + 1}/${task.maxAttempts}`,
+    `- Attempt: ${task.attemptCount + 1}`,
     "",
     "### Description",
     task.description || "(No extra description)",
