@@ -4,6 +4,7 @@ import {
   agentKindTitle,
   intlLocale,
   isKnownKind,
+  quotaLow,
   quotaOut,
   t,
   type AgentInfo,
@@ -62,7 +63,9 @@ export function clock(at: string): string {
 /** How the plan of an agent stands; empty as long as it answers as usual. */
 export function quotaText(quota: AgentQuota | null, conversation = false): string {
   if (!quota) return "";
-  if (quota.state === "low") return t("agents.quota.low");
+  if (quota.state === "low") {
+    return [t("agents.quota.low"), quota.resetsAt && t("agents.quota.until", { time: clock(quota.resetsAt) })].filter(Boolean).join(" · ");
+  }
   if (quota.state === "signed_out") return t("agents.quota.signedOut");
   // Nothing tries for a conversation: a person writes in it.
   const past = quota.resetsAt && new Date(quota.resetsAt) <= new Date();
@@ -71,13 +74,19 @@ export function quotaText(quota: AgentQuota | null, conversation = false): strin
   return [t(quota.inferred ? "agents.quota.maybe" : "agents.quota.exhausted"), when].filter(Boolean).join(" · ");
 }
 
+/** Nearly used up: it finishes what it has, and takes nothing new on. */
+const lowOf = (agent: AgentInfo) => agent.status !== "offline" && quotaLow(agent.quota);
+
 /** Its plan is used up; a runner that isn't there says nothing about it. */
 const outOf = (agent: AgentInfo) => quotaOut(agent.quota) && (agent.status !== "offline" || agent.scope === "conversation");
+
+/** Whether new tasks wait for the plan of this agent. */
+export const holdsBack = (agent: AgentInfo) => !agent.paused && (outOf(agent) || lowOf(agent));
 
 export const agentState = (agent: AgentInfo): string =>
   agent.paused
     ? t(`agents.pausedWhy.${agent.pausedReason ?? "manual"}`)
-    : outOf(agent)
+    : outOf(agent) || (lowOf(agent) && agent.status === "online")
       ? quotaText(agent.quota, agent.scope === "conversation")
       : agent.listening && agent.status === "online"
         ? t("agents.listening")
@@ -91,7 +100,11 @@ export const agentDoing = (agent: AgentInfo): string =>
 export function AgentMark({ kind, size = 22, agent }: { kind: AgentKind; size?: number; agent?: AgentInfo }) {
   const dot =
     agent &&
-    (agent.paused ? "bg-red-500" : outOf(agent) ? "bg-amber-500" : { online: "bg-emerald-500", busy: "bg-blue-500", offline: "bg-neutral-400" }[agent.status]);
+    (agent.paused
+      ? "bg-red-500"
+      : holdsBack(agent) && agent.status !== "busy"
+        ? "bg-amber-500"
+        : { online: "bg-emerald-500", busy: "bg-blue-500", offline: "bg-neutral-400" }[agent.status]);
   const tile = size >= 32;
   const logo = isKnownKind(kind) ? LOGOS[kind] : undefined;
   return (

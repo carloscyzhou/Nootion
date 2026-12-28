@@ -8,6 +8,7 @@ import {
   AGENT_SECURITY_BOUNDARY,
   AGENT_TOKEN_PREFIX,
   atLeast,
+  quotaLow,
   quotaOut,
   WORKSPACE_ROLE_TO_PAGE_ROLE,
   type AgentBudget,
@@ -333,19 +334,30 @@ export function createAgentCollaboration(app: FastifyInstance) {
 
   /**
    * The agents named for a task: one's own, and those that accept such work, are given it; for the others, their owner is
-   * asked. An agent doesn't give work to one whose plan is used up.
+   * asked. An agent doesn't give work to one whose plan is used up, or nearly.
    */
   function shareOut(caller: AgentCaller, spaceId: string, ids: string[], task: { requiredCapabilities: string[]; tokenBudget?: number | null }, already: string[] = []) {
     const [given, invited]: [string[], string[]] = [[], []];
     for (const id of new Set(ids)) {
       const agent = agentRow(id)!;
-      const quota = quotaOf(agent);
-      if (caller.type === "agent" && !already.includes(id) && quotaOut(quota)) {
-        throw new HttpError(409, "quota_exhausted", `The plan of ${agent.name} is used up${quota!.resetsAt ? ` until ${quota!.resetsAt}` : ""}: give this to another agent, or later.`);
-      }
+      if (caller.type === "agent" && caller.agentId !== id && !already.includes(id)) requirePlan(agent);
       (already.includes(id) || agent.ownerUserId === caller.userId || acceptsBy(agent, task) ? given : invited).push(id);
     }
     return { given, invited };
+  }
+
+  /** An agent gives nothing new to one whose plan is used up, or has only enough left for what it is doing. */
+  function requirePlan(agent: AgentRow, now = new Date()) {
+    const quota = quotaOf(agent);
+    if (!quotaOut(quota) && !quotaLow(quota, now)) return;
+    const [code, how] = quotaOut(quota) ? ["quota_exhausted", "is used up"] : ["quota_low", "is nearly used up: it only finishes what it has"];
+    throw new HttpError(409, code!, `The plan of ${agent.name} ${how}${quota!.resetsAt ? ` until ${quota!.resetsAt}` : ""}. Give this to another agent, or later.`);
+  }
+
+  /** Whether a task is new work for an agent, which it leaves while its plan is nearly used up: not one it is on, nor a part of that one. */
+  function isNewTo(agentId: string, task: TaskRow): boolean {
+    const on = (t: TaskRow | undefined) => t?.assigneeAgentId === agentId && ["claimed", "in_progress"].includes(t.status);
+    return !on(task) && !(task.parentTaskId && on(db.select().from(agentTasks).where(eq(agentTasks.id, task.parentTaskId)).get()));
   }
 
   /** A conversation belongs to the one project it joined, and works there only; a computer's command line goes wherever it is sent. */
@@ -1584,19 +1596,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
     };
   }
 
-  /** `byAgent`: at the word of an agent, of which a person's may start only so many a day. */
+  /** `byAgent`: at the word of an agent. */
   function createProject(spaceId: string, actorUserId: string, input: AgentProjectInput, now = new Date(), byAgent = false): AgentProject {
-    if (byAgent) {
-      const today = db
-        .select({ payload: agentEvents.payload })
-        .from(agentEvents)
-        .where(and(eq(agentEvents.eventType, "project_created"), eq(agentEvents.actorUserId, actorUserId), gt(agentEvents.createdAt, new Date(now.getTime() - 24 * 3600_000))))
-        .all()
-        .filter((e) => e.payload.byAgent).length;
-      if (today >= AGENT_LIMITS.projectsPerDay) {
-        throw new HttpError(429, "project_limit_reached", `Your person's agents started ${today} projects in a day already: use one there is, or ask the person to make it in Nootion.`);
-      }
-    }
     const row = db
       .insert(agentProjects)
       .values({ ...checkedProject(spaceId, input), name: input.name, id: randomUUID(), spaceId, ownerUserId: actorUserId, createdAt: now, updatedAt: now })
@@ -1967,7 +1968,9 @@ export function createAgentCollaboration(app: FastifyInstance) {
     // Asked about, and not answered yet: the answer is what it waits for.
     const waits = new Set(asked.filter((m) => m.fromAgentId === row.id).map((m) => m.taskId));
     const inPlace = (projectId: string | null) => !row.projectId || projectId === row.projectId;
+    const low = quotaLow(quotaOf(row), now);
     const tasks = pick((t) => {
+      if (low && isNewTo(row.id, t)) return null;
       if (t.pendingHandoffToAgentId === row.id) return "handoff";
       if (t.assigneeAgentId === row.id && ["claimed", "in_progress"].includes(t.status)) return waits.has(t.id) ? null : `active:${t.attemptCount}`;
       // Given to nobody, it is there for whoever claims it first: those of its project who have their hands free.
@@ -2296,32 +2299,46 @@ export function createAgentCollaboration(app: FastifyInstance) {
   /** A conversation does something: its model answers, whatever was said or thought of its plan before. */
   function spokeAgain(identityId: string, now: Date) {
     const quota = identityOf(identityId)?.quota;
+    // A sub-agent thinks with the plan of the conversation that made it: that one's is there again too.
+    const above = db.select({ parentAgentId: agentIdentities.parentAgentId }).from(agentIdentities).where(eq(agentIdentities.id, identityId)).get()?.parentAgentId;
+    const parent = quotaOut(quota) && above ? agentRow(above) : undefined;
+    if (parent && !parent.revokedAt && scopeOf(parent.identityId) === "conversation" && quotaOut(quotaOf(parent))) return spokeAgain(parent.identityId, now);
     // What it still does in the turn in which it said so itself doesn't count.
-    if (quotaOut(quota) && (quota!.inferred || now.getTime() - new Date(quota!.since).getTime() > 60_000)) setQuota(identityId, null, now);
+    if (quotaOut(quota) && (quota!.inferred || now.getTime() - new Date(quota!.since).getTime() > 60_000)) {
+      // There again, for the work of its sub-agents that comes back to it.
+      db.update(agents).set({ status: "online" }).where(and(eq(agents.identityId, identityId), eq(agents.status, "offline"), eq(agents.paused, false), isNull(agents.revokedAt))).run();
+      setQuota(identityId, null, now);
+    }
   }
 
   // --- The plan of an agent's app: used up, it stays, and goes on once it is there again ---
 
-  /** What the runner says of the plan, for the agent in all its spaces. */
-  function setQuota(identityId: string, input: Exclude<AgentHeartbeatInput["quota"], undefined>, now: Date, inferred = false) {
+  /** What the runner says of the plan, for the agent in all its spaces, and for the sub-agents that live on the same plan. */
+  function setQuota(identityId: string, input: Exclude<AgentHeartbeatInput["quota"], undefined>, now: Date, inferred = false, fromParent = false) {
     const before = identityOf(identityId)!.quota ?? null;
     if (!input && !before) return;
-    const next: AgentQuota | null = input && { ...input, ...(inferred ? { inferred } : {}), since: before && quotaOut(before) === quotaOut(input) ? before.since : now.toISOString() };
+    const next: AgentQuota | null = input && { ...input, ...(inferred ? { inferred } : {}), since: before && quotaOut(before) === quotaOut(input) && !(input.state === "low" && scopeOf(identityId) !== "global") ? before.since : now.toISOString() };
     db.update(agentIdentities).set({ quota: next }).where(eq(agentIdentities.id, identityId)).run();
     const out = quotaOut(next);
     const what = next?.state === "signed_out" ? "Signed out" : "Quota exhausted";
     for (const m of membershipsOf(identityId)) {
       const tasks = db.select().from(agentTasks).where(and(eq(agentTasks.spaceId, m.spaceId), eq(agentTasks.assigneeAgentId, m.id))).all();
       if (out) {
-        if (!quotaOut(before)) logEvent(m.spaceId, "quota_exhausted", { agentId: m.id, payload: { state: next!.state, reason: next!.reason, resetsAt: next!.resetsAt, ...(inferred ? { inferred } : {}) }, now });
+        if (!quotaOut(before) && !fromParent) logEvent(m.spaceId, "quota_exhausted", { agentId: m.id, payload: { state: next!.state, reason: next!.reason, resetsAt: next!.resetsAt, ...(inferred ? { inferred } : {}) }, now });
         for (const t of tasks) {
           if (["claimed", "in_progress"].includes(t.status)) setBlocked(t, { reason: `${what}: ${m.name}`, waitsFor: "quota", resumesAt: next!.resetsAt }, now);
           else if (t.waitsFor === "quota") db.update(agentTasks).set({ resumesAt: next!.resetsAt ? new Date(next!.resetsAt) : null }).where(eq(agentTasks.id, t.id)).run();
         }
       } else if (quotaOut(before)) {
-        logEvent(m.spaceId, "quota_recovered", { agentId: m.id, payload: { afterMs: now.getTime() - new Date(before!.since).getTime() }, now });
+        if (!fromParent) logEvent(m.spaceId, "quota_recovered", { agentId: m.id, payload: { afterMs: now.getTime() - new Date(before!.since).getTime() }, now });
+        else if (m.status === "offline") {
+          // Gone meanwhile: what it had goes back to the one that made it.
+          reclaim(m, "left", now);
+          continue;
+        }
         for (const t of tasks) if (t.status === "blocked" && t.waitsFor === "quota") letGoOn(t, `The plan of ${m.name} is there again`, now);
       } else if (next && !before) logEvent(m.spaceId, "quota_low", { agentId: m.id, payload: { reason: next.reason, resetsAt: next.resetsAt }, now });
+      if (out || quotaOut(before)) for (const child of childrenOf(m.id)) setQuota(child.identityId, out ? input : null, now, inferred, true);
       notifySpaceUi(m.spaceId);
     }
   }
@@ -2890,6 +2907,9 @@ export function createAgentCollaboration(app: FastifyInstance) {
       const quota = quotaOf(agent);
       if (quotaOut(quota)) throw new HttpError(409, "quota_exhausted", `Your plan is used up${quota!.resetsAt ? ` until ${quota!.resetsAt}` : ""}: take nothing on until it is there again.`);
       const wanted = taskFor(caller, spaceId, taskId, "task_claim");
+      if (quotaLow(quota, now) && isNewTo(agent.id, wanted)) {
+        throw new HttpError(409, "quota_low", `Your plan is nearly used up${quota!.resetsAt ? ` until ${quota!.resetsAt}` : ""}: finish what you have, and leave this to another agent. If there is enough of it after all, say so first (agent_update, quota state "ok").`);
+      }
       if (isOpen(wanted)) requireInPlace(spaceId, agent.id, wanted.projectId);
       if (isOpen(wanted) && wanted.status === "todo" && !openFor(agent, wanted)) {
         throw refused(
@@ -3665,6 +3685,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
         if (input.toAgentId === agent.id) {
           throw new HttpError(400, "invalid_handoff_target", "Cannot hand off a task to yourself.");
         }
+        const to = agentRow(input.toAgentId);
+        if (to?.spaceId === spaceId && !to.revokedAt) requirePlan(to, now);
       } else if (!atLeast(WORKSPACE_ROLE_TO_PAGE_ROLE[caller.spaceRole], "editor")) {
         throw new HttpError(403, "forbidden", "Editor access required.");
       }
@@ -4498,9 +4520,12 @@ export function createAgentCollaboration(app: FastifyInstance) {
       .select()
       .from(agents)
       .where(and(inArray(agents.status, ["online", "busy"]), isNull(agents.revokedAt)))
-      .all();
+      .all()
+      // Those above first: a plan used up is theirs, and stops the ones below with it.
+      .map((agent) => ({ agent, depth: ancestorsOf(agent.id).length }))
+      .sort((a, b) => a.depth - b.depth);
 
-    for (const agent of liveAgents) {
+    for (const { agent } of liveAgents) {
       const conversation = scopeOf(agent.identityId) !== "global";
       const lastSeen = (agent.lastHeartbeatAt ?? agent.updatedAt).getTime();
       // Silent at work: an app whose plan is used up can't say so any more. Another one on the same account did, or it warned itself.
@@ -4572,6 +4597,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
       .where(and(isNotNull(agentIdentities.parentAgentId), isNull(agents.revokedAt)))
       .all()) {
       const parent = agentRow(identity.parentAgentId!);
+      // Stopped with the plan of the one that made it, it waits with it.
+      if (parent && !parent.revokedAt && quotaOut(quotaOf(parent))) continue;
       const task = identity.forTaskId ? db.select({ status: agentTasks.status }).from(agentTasks).where(eq(agentTasks.id, identity.forTaskId)).get() : undefined;
       const why =
         !parent || parent.revokedAt || parent.status === "offline"

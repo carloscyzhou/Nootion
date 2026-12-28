@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
+  quotaLow,
   quotaOut,
   type AgentContextPack,
   type AgentInfo,
@@ -112,6 +113,7 @@ export class AgentRunner {
   private signedInAs: string | null = null;
   /** Since when the account is this one, and when the plan was last seen to work: what was written before no longer counts. */
   private planKnownSince = 0;
+  private lowSince = 0;
   private lastSwitch = 0;
   /** Other failures while looking for the plan, in a row. */
   private oddTries = 0;
@@ -325,6 +327,11 @@ export class AgentRunner {
   /** Another account, or what a conversation of the same account met on this computer: known without asking the model. */
   private async lookAtPlan(): Promise<void> {
     const now = Date.now();
+    // The time it was said to be low for is over: the next run shows how it is.
+    if (this.quota?.state === "low" && !this.lowNow) {
+      this.planKnownSince = now;
+      this.noteLow(null);
+    }
     const account = this.config.account?.() ?? null;
     if (account && account !== this.signedInAs && now - this.lastSwitch > SWITCH_EVERY_MS) {
       const first = this.signedInAs === null && !this.usedUp;
@@ -343,9 +350,20 @@ export class AgentRunner {
     else this.noteLow(usage.state === "low" ? usage.reason : null, usage.resetsAt);
   }
 
-  /** What a run that worked says of the plan. */
+  /** Nearly used up: the agent finishes what it has, and takes nothing new on. */
+  private get lowNow(): boolean {
+    return !!this.quota && quotaLow({ ...this.quota, since: new Date(this.lowSince).toISOString() });
+  }
+
+  /** What a run that worked says of the plan; without a word in it, what is written down on the computer counts, read before the next task. */
+  private planAfterRun(low: string | null | undefined): void {
+    if (low) this.planKnownSince = Date.now();
+    if (low || !this.config.usage?.()) this.noteLow(low);
+  }
+
   private noteLow(low: string | null | undefined, resetsAt: Date | null = null): void {
     if (this.usedUp || (this.quota?.state === "low") === !!low) return;
+    if (low) this.lowSince = Date.now();
     this.quota = low ? { state: "low", reason: low, resetsAt: resetsAt?.toISOString() ?? null } : null;
     void this.sendHeartbeat().catch(() => {});
   }
@@ -620,6 +638,7 @@ export class AgentRunner {
     const who = await this.api<AgentWhoamiResponse>("GET", "/agents/whoami");
     this.me = who.spaces;
     this.spaceIds = who.spaces.map((s) => s.spaceId);
+    await this.lookAtPlan();
     if (this.usedUp) return;
     // One thing at a time, whatever the space: the first one with something to do.
     for (const { spaceId, agent } of who.spaces) {
@@ -684,6 +703,9 @@ export class AgentRunner {
       await this.executeImplementation(spaceId, activeMine, false);
       return true;
     }
+
+    // The rest of a plan nearly used up is for what it has already; new work waits, or goes to someone else.
+    if (this.lowNow) return false;
 
     const pendingHandoff = tasks.find((t) => t.pendingHandoffToAgentId === me.id);
     if (pendingHandoff) {
@@ -795,7 +817,7 @@ export class AgentRunner {
         },
       });
 
-      this.noteLow(execRes.quotaLow);
+      this.planAfterRun(execRes.quotaLow);
 
       // What it must ask (§7.7) is asked, and the task goes on by itself with the answer, instead of hanging.
       const approval = execRes.needsApprovalQuestion;
@@ -900,7 +922,7 @@ export class AgentRunner {
       this.reviewedTaskVersions.delete(`${task.id}:v${task.version}`);
       return this.outOfQuota(err);
     }
-    this.noteLow(execRes.quotaLow);
+    this.planAfterRun(execRes.quotaLow);
 
     if (execRes.tokensUsed > 0 || execRes.costCentsUsed > 0) {
       await this.sendHeartbeat(execRes.tokensUsed, execRes.costCentsUsed);

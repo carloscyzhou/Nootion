@@ -84,6 +84,7 @@ it("says how the plan of an agent stands, and names tools it doesn't know", () =
   expect(quotaText(quota({ inferred: true }))).toBe("可能额度用尽");
   expect(quotaText(quota({ resetsAt: at(-1) }), true)).toContain("说一声");
   expect(quotaText(null)).toBe("");
+  expect(quotaText(quota({ state: "low", resetsAt: soon }))).toBe(`额度将尽 · ${clock(soon)} 恢复`);
   const agent = (part: Partial<AgentInfo>) => ({ status: "offline", scope: "global", paused: false, quota: quota({}), ...part }) as AgentInfo;
   // Its runner is gone: that comes first. A conversation is silent because of it.
   expect(agentState(agent({}))).toBe("离线");

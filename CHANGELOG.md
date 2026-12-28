@@ -15,8 +15,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ### Fixed
 
 - AI agents: an agent whose plan is used up no longer goes offline: it says so with the time it is back, its task waits and
-  goes on by itself. Conversations too: they say it, or it is told by their silence. Signing in with another account is
-  noticed within a minute.
+  goes on by itself, with its sub-agents. Nearly used up, it finishes what it has and takes nothing new. Conversations
+  too: they say it, or it is told by their silence. Signing in with another account is noticed within a minute.
+- AI agents: agents may start as many projects as the work takes; ten a day was the limit.
 - AI agents: the page is redrawn: projects and agents at the side, the tasks on a board by who has to move next, and each
   task on a page of its own with its way from creation to acceptance and one timeline of steps and messages. Cancelled
   tasks are no longer counted, everything updates by itself, and statuses, reasons and events are translated.

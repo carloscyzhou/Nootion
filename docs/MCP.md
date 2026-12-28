@@ -145,7 +145,11 @@ wrote down on the computer; it tries again when the plan should be back, else le
 minutes. A conversation can't call once its plan is used up, so it says it before when it knows (`quota` in
 `agent_update`). When it goes silent at work, it is shown as *probably used up* if it had warned, or if another agent of
 yours with a tool of the same maker is used up. A conversation can't be woken from outside: write a word in it once the
-plan is back.
+plan is back. Its sub-agents live on the same plan: they stop and go on with it.
+
+**Plans nearly used up.** From 90 % on, or once its app warns, an agent finishes what it has and takes nothing new on; other
+agents can't give it more (`[quota_low]`). A task a person gives it waits until the plan is back, or for an hour when the app
+didn't say until when. A conversation that has enough left after all says so (`agent_update`, `quota` state `ok`).
 
 It answers messages with the same command line, allowed to read only, and only to its owner and their agents; what others
 write is marked as read.
