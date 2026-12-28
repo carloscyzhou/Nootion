@@ -21,6 +21,7 @@ import {
   nextTry,
   parseCliUsageAndOutput,
   parseQuestion,
+  prepareDirectRepo,
   prepareTaskWorktree,
   quotaIn,
   removeTaskWorktree,
@@ -202,6 +203,12 @@ describe("@nootion/agent-runner security, CLI adapters, and git worktree isolati
     fs.writeFileSync(path.join(repoDir, "README.md"), "# Demo\n");
     execFileSync("git", ["add", "."], { cwd: repoDir });
     execFileSync("git", ["commit", "-m", "init"], { cwd: repoDir });
+
+    const direct = prepareDirectRepo(repoDir);
+    expect(direct.branch).toBe("main");
+    expect(direct.worktreePath).toBe(path.resolve(repoDir));
+    expect(direct.baseCommit).toMatch(/^[0-9a-f]{40}$/);
+    expect(execFileSync("git", ["branch", "--list"], { cwd: repoDir, encoding: "utf8" }).trim()).toBe("* main");
 
     expect(() =>
       prepareTaskWorktree({

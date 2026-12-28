@@ -493,6 +493,7 @@ describe("Nootion Multi-Agent Collaboration Layer", () => {
       kind: "codex",
       capabilities: ["backend"],
       repoDir,
+      isolateWorktree: true,
       executor: async ({ worktreePath, branch, contextPack }) => {
         codexAttempt++;
         const targetFile = path.join(worktreePath, "markdown-exporter.ts");
@@ -525,6 +526,7 @@ describe("Nootion Multi-Agent Collaboration Layer", () => {
       kind: "antigravity",
       capabilities: ["frontend"],
       repoDir,
+      isolateWorktree: true,
       executor: async ({ worktreePath, branch }) => {
         const uiFile = path.join(worktreePath, "ExportButton.tsx");
         fs.writeFileSync(uiFile, `export const ExportButton = () => "<button>Export .md</button>";\n`);

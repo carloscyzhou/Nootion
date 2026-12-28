@@ -83,6 +83,26 @@ export function mergeSubmitted(repoDir: string, taskId: string, target: string):
 }
 
 /**
+ * Uses the local repository directory and its current branch directly without creating an extra worktree or branch.
+ */
+export function prepareDirectRepo(repoDir: string): PreparedWorktree {
+  const dir = path.resolve(repoDir);
+  let branch = "HEAD";
+  let baseCommit = "";
+  try {
+    branch = git(dir, ["rev-parse", "--abbrev-ref", "HEAD"]) || "HEAD";
+  } catch {
+    // Fallback for unborn HEAD.
+  }
+  try {
+    baseCommit = git(dir, ["rev-parse", "HEAD"]);
+  } catch {
+    // Empty repository with no commits yet.
+  }
+  return { branch, worktreePath: dir, baseCommit };
+}
+
+/**
  * Prepares an isolated git worktree and branch for a task (`agent/<agentName>/task-<shortId>`),
  * preventing concurrent agents from colliding on the same working tree or pushing to main (§2, §7.5).
  */

@@ -26,7 +26,7 @@ import { nextTry, QuotaError } from "./quota.js";
 import { defaultCliAnswerer, defaultCliExecutor, defaultCliProbe, type AgentAnswerer, type AgentExecutor } from "./adapters.js";
 import { say, speak } from "./say.js";
 import { formatResult } from "./security.js";
-import { inspectWorktreeChanges, markSubmitted, mergeSubmitted, mergeTarget, prepareTaskWorktree } from "./worktree.js";
+import { inspectWorktreeChanges, markSubmitted, mergeSubmitted, mergeTarget, prepareDirectRepo, prepareTaskWorktree } from "./worktree.js";
 
 export interface AgentRunnerConfig {
   /** Base URL of Nootion (e.g. "https://nootion.wulianxx.com" or "http://127.0.0.1:3000"). */
@@ -39,13 +39,15 @@ export interface AgentRunnerConfig {
   kind: AgentKind;
   /** Capability tags advertised on register. */
   capabilities?: string[];
-  /** Path to the local git repository to create isolated worktrees from. */
+  /** Path to the local git repository to work in. */
   repoDir: string;
   /** The repository for the tasks of a space, when spaces have their own. */
   repoOf?: (spaceId: string) => string;
   /** Where the repository of a project is on this computer; null when it isn't there, and its tasks are left to others. */
   findRepository?: (address: string) => string | null;
-  /** Directory under which per-task git worktrees are created. */
+  /** When true, creates a per-task git worktree and `agent/.../task-...` branch instead of working directly on the current branch (default false). */
+  isolateWorktree?: boolean;
+  /** Directory under which per-task git worktrees are created when `isolateWorktree` is enabled. */
   worktreesRoot?: string;
   /** Tells one account of its command line from another, by what it keeps on this computer; null when nobody is signed in. */
   account?: () => string | null;
@@ -987,17 +989,20 @@ export class AgentRunner {
   private async executeImplementation(spaceId: string, task: AgentTaskInfo, needsClaim: boolean): Promise<boolean> {
     const me = this.agentInfo!;
     const repoDir = this.repoFor(task) ?? this.config.repoDir;
-    const wt = fs.existsSync(path.join(repoDir, ".git"))
-      ? prepareTaskWorktree({
-          repoDir,
-          worktreesRoot: this.config.worktreesRoot,
-          agentName: me.name,
-          taskId: task.id,
-          existingBranch: task.branch,
-        })
+    const hasGit = fs.existsSync(path.join(repoDir, ".git"));
+    const wt = hasGit
+      ? this.config.isolateWorktree
+        ? prepareTaskWorktree({
+            repoDir,
+            worktreesRoot: this.config.worktreesRoot,
+            agentName: me.name,
+            taskId: task.id,
+            existingBranch: task.branch,
+          })
+        : prepareDirectRepo(repoDir)
       : {
-          branch: task.branch ?? `agent/${me.name.toLowerCase()}/task-${task.id.slice(0, 8)}`,
-          worktreePath: fs.mkdtempSync(path.join(os.tmpdir(), "nootion-agent-wt-")),
+          branch: task.branch ?? "",
+          worktreePath: repoDir,
           baseCommit: "",
         };
 
@@ -1131,7 +1136,7 @@ export class AgentRunner {
         // Its command line may have moved the task on by itself, with Nootion's tools: that stands.
         const now = await movedOn();
         if (now) {
-          if (now.status === "in_review" && wt.baseCommit && mergeTarget(repoDir)) markSubmitted(wt.worktreePath, activeTask.id);
+          if (this.config.isolateWorktree && now.status === "in_review" && wt.baseCommit && mergeTarget(repoDir)) markSubmitted(wt.worktreePath, activeTask.id);
           if (totalTokens > 0 || totalCostCents > 0) await this.sendHeartbeat(totalTokens, totalCostCents);
           this.log("info", `Task "${activeTask.title}" is ${now.status} already`);
           return true;
@@ -1177,7 +1182,7 @@ export class AgentRunner {
         );
       }
 
-      if (wt.baseCommit && mergeTarget(repoDir)) markSubmitted(wt.worktreePath, activeTask.id);
+      if (this.config.isolateWorktree && wt.baseCommit && mergeTarget(repoDir)) markSubmitted(wt.worktreePath, activeTask.id);
 
       await this.api(
         "POST",
