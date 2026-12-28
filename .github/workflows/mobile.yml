@@ -84,7 +84,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - run: brew install xcodegen
-      - run: ./prepare.sh
+      - run: sh prepare.sh
         working-directory: apps/mobile/ios
       # Unsigned: whoever has the certificate signs it, with the entitlements next to it (an unsigned app carries none).
       - name: Build
@@ -97,7 +97,9 @@ jobs:
           mkdir -p "$RUNNER_TEMP/ipa/Payload" "$GITHUB_WORKSPACE/out"
           cp -R "$RUNNER_TEMP/Nootion.xcarchive/Products/Applications/Nootion.app" "$RUNNER_TEMP/ipa/Payload/"
           (cd "$RUNNER_TEMP/ipa" && zip -qry "$GITHUB_WORKSPACE/out/Nootion-ios-unsigned-${{ github.run_number }}.ipa" Payload)
-          cp Nootion/App.entitlements "$GITHUB_WORKSPACE/out/"
+          # Xcode fills this in when it signs. Signed by hand with a development profile, it has to say "development".
+          sed 's/$(APS_ENVIRONMENT)/production/' Nootion/App.entitlements > "$GITHUB_WORKSPACE/out/App.entitlements"
+          grep -q '<string>production</string>' "$GITHUB_WORKSPACE/out/App.entitlements"
           (cd .. && zip -qry "$GITHUB_WORKSPACE/out/Nootion-ios-project-${{ github.run_number }}.zip" ios)
           plutil -p "$RUNNER_TEMP/ipa/Payload/Nootion.app/Info.plist" | grep -E "CFBundleIdentifier|CFBundleVersion|MinimumOSVersion"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Makes Nootion.xcodeproj on a Mac: the app's icon, then the project (needs XcodeGen: brew install xcodegen).
-#   NOOTION_BUNDLE_ID=com.example.nootion ./prepare.sh
+#   NOOTION_BUNDLE_ID=com.example.nootion sh prepare.sh
 set -eu
 cd "$(dirname "$0")"
 
