@@ -1036,17 +1036,20 @@ export function createAgentCollaboration(app: FastifyInstance) {
         toAgentId: agentMessages.toAgentId,
         mentions: agentMessages.mentions,
         readBy: agentMessages.readBy,
+        createdAt: agentMessages.createdAt,
       })
       .from(agentMessages)
       .where(eq(agentMessages.spaceId, spaceId))
       .orderBy(desc(agentMessages.seq))
       .limit(200)
       .all();
+    const joinedAt = agentRow(agentId)?.createdAt;
     let unread = 0;
     for (const r of rows) {
       if (r.fromAgentId === agentId) continue;
       if (r.readBy.includes(agentId)) continue;
-      if (r.toAgentId === null || r.toAgentId === agentId || r.mentions.includes(agentId)) unread++;
+      const toIt = r.toAgentId === agentId || r.mentions.includes(agentId);
+      if (toIt || (r.toAgentId === null && !(joinedAt && r.createdAt < joinedAt))) unread++;
     }
     return unread;
   }
@@ -4221,11 +4224,14 @@ export function createAgentCollaboration(app: FastifyInstance) {
 
     const viewer = viewerOf(caller, opts.all);
     const isConcerned = concernedIn(spaceId);
+    const joinedAt = caller.type === "agent" && !opts.since ? agentRow(caller.agentId)?.createdAt : undefined;
     const relevant = rows
       .filter((r) => {
         if (!viewer.all && !messageFor(viewer, r, isConcerned)) return false;
         if (caller.type === "agent") {
           if (r.fromAgentId === caller.agentId) return false;
+          // What was said to everyone before it was there is no news to it.
+          if (joinedAt && r.createdAt < joinedAt && r.toAgentId !== caller.agentId && !r.mentions.includes(caller.agentId)) return false;
           const addressed = r.toAgentId === null || r.toAgentId === caller.agentId || r.mentions.includes(caller.agentId);
           if (!addressed) return false;
           if (!opts.since && r.readBy.includes(readerKey)) return false;

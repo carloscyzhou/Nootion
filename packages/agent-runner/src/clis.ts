@@ -52,7 +52,8 @@ const CLIS: Record<AgentCliKind, Cli> = {
   antigravity: {
     binary: "agy",
     // Knows no option for the folder: it works in the one it is started in.
-    work: (prompt) => ({ args: ["-p", prompt] }),
+    // Without anyone to ask it refuses every tool that needs a yes, Nootion's too, and has no option to allow only some.
+    work: (prompt) => ({ args: ["-p", prompt, "--dangerously-skip-permissions"] }),
     answer: (prompt) => ({ args: ["-p", prompt] }),
   },
   "gemini-cli": {

@@ -20,7 +20,10 @@ export interface CliExecutionInput {
 }
 
 export interface CliExecutionResult {
+  /** Empty when the command line printed nothing. */
   summary: string;
+  /** What it said beside its answer: why, when there is none. */
+  stderr?: string;
   testResult: string;
   prUrl?: string | null;
   tokensUsed: number;
@@ -256,7 +259,8 @@ export const defaultCliExecutor: AgentExecutor = async (input) => {
   const { stdout, stderr } = await runCli(input.kind, spec, input.worktreePath);
   const parsed = parseCliUsageAndOutput(stdout);
   return {
-    summary: parsed.text.slice(0, 8000) || `Completed execution via ${spec.binary}.`,
+    summary: parsed.text.slice(0, 8000),
+    stderr: stderr.trim().slice(-800),
     testResult: "CLI headless run exited with code 0",
     tokensUsed: parsed.tokensUsed,
     costCentsUsed: parsed.costCentsUsed,
