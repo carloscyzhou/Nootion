@@ -1,0 +1,96 @@
+{
+  "sourceLanguage": "en",
+  "version": "1.0",
+  "strings": {
+    "Your Nootion server": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "你的 Nootion 服务器" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Votre serveur Nootion" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Ihr Nootion-Server" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Tu servidor de Nootion" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Il tuo server Nootion" } }
+      }
+    },
+    "Open": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "打开" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Ouvrir" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Öffnen" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Abrir" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Apri" } }
+      }
+    },
+    "OK": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "好" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "OK" } },
+        "de": { "stringUnit": { "state": "translated", "value": "OK" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Aceptar" } },
+        "it": { "stringUnit": { "state": "translated", "value": "OK" } }
+      }
+    },
+    "Cancel": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "取消" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Annuler" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Abbrechen" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Cancelar" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Annulla" } }
+      }
+    },
+    "Connecting…": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在连接…" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Connexion…" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Verbindung wird hergestellt…" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Conectando…" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Connessione…" } }
+      }
+    },
+    "No Nootion server answers at this address.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "该地址没有 Nootion 服务器响应。" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Aucun serveur Nootion ne répond à cette adresse." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Unter dieser Adresse antwortet kein Nootion-Server." } },
+        "es": { "stringUnit": { "state": "translated", "value": "Ningún servidor de Nootion responde en esta dirección." } },
+        "it": { "stringUnit": { "state": "translated", "value": "Nessun server Nootion risponde a questo indirizzo." } }
+      }
+    },
+    "This address isn’t encrypted (http): others on the network can read what you type, your password included. Go on?": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "该地址未加密（http）：同一网络中的其他人可以看到你输入的内容，包括密码。继续吗？" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Cette adresse n’est pas chiffrée (http) : d’autres sur le réseau peuvent lire ce que vous tapez, mot de passe compris. Continuer ?" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Diese Adresse ist nicht verschlüsselt (http): Andere im Netzwerk können lesen, was Sie eingeben, auch Ihr Passwort. Fortfahren?" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Esta dirección no está cifrada (http): otras personas de la red pueden leer lo que escribes, incluida tu contraseña. ¿Continuar?" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Questo indirizzo non è cifrato (http): altri nella rete possono leggere ciò che scrivi, password compresa. Continuare?" } }
+      }
+    },
+    "The server can’t be reached.": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "无法连接服务器。" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Le serveur est injoignable." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Der Server ist nicht erreichbar." } },
+        "es": { "stringUnit": { "state": "translated", "value": "No se puede conectar con el servidor." } },
+        "it": { "stringUnit": { "state": "translated", "value": "Il server non è raggiungibile." } }
+      }
+    },
+    "Try again": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "重试" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Réessayer" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Erneut versuchen" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Reintentar" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Riprova" } }
+      }
+    },
+    "Switch server": {
+      "localizations": {
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "切换服务器" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Changer de serveur" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Server wechseln" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Cambiar de servidor" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Cambia server" } }
+      }
+    }
+  }
+}

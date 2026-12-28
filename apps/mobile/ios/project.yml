@@ -1,0 +1,65 @@
+# The Xcode project is made from this by prepare.sh (https://github.com/yonaskolb/XcodeGen).
+name: Nootion
+options:
+  deploymentTarget:
+    iOS: "15.0"
+  developmentLanguage: en
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: ${NOOTION_VERSION}
+    CURRENT_PROJECT_VERSION: ${NOOTION_BUILD}
+targets:
+  Nootion:
+    type: application
+    platform: iOS
+    sources: [Nootion]
+    settings:
+      base:
+        # The identifier of whoever signs it: NOOTION_BUNDLE_ID before prepare.sh, or in Xcode.
+        PRODUCT_BUNDLE_IDENTIFIER: ${NOOTION_BUNDLE_ID}
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_ENTITLEMENTS: Nootion/App.entitlements
+      configs:
+        Debug:
+          APS_ENVIRONMENT: development
+        Release:
+          APS_ENVIRONMENT: production
+    info:
+      path: Nootion/Info.plist
+      properties:
+        CFBundleDisplayName: Nootion
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+          UISceneConfigurations:
+            UIWindowSceneSessionRoleApplication:
+              - UISceneConfigurationName: Default
+                UISceneDelegateClassName: $(PRODUCT_MODULE_NAME).SceneDelegate
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        # Servers on a home network are often plain HTTP: allowed, after a warning.
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+        NSLocalNetworkUsageDescription: To reach a Nootion server on your own network.
+        NSCameraUsageDescription: To add photos and videos you take to your pages.
+        NSMicrophoneUsageDescription: To record the sound of the videos you add to your pages.
+        ITSAppUsesNonExemptEncryption: false
+schemes:
+  Nootion:
+    build:
+      targets:
+        Nootion: all
+    archive:
+      config: Release

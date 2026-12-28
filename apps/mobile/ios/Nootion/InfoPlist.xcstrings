@@ -1,0 +1,36 @@
+{
+  "sourceLanguage": "en",
+  "version": "1.0",
+  "strings": {
+    "NSCameraUsageDescription": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "To add photos and videos you take to your pages." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "用于把你拍摄的照片和视频添加到页面。" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Pour ajouter à vos pages les photos et vidéos que vous prenez." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Um aufgenommene Fotos und Videos zu Ihren Seiten hinzuzufügen." } },
+        "es": { "stringUnit": { "state": "translated", "value": "Para añadir a tus páginas las fotos y los vídeos que tomes." } },
+        "it": { "stringUnit": { "state": "translated", "value": "Per aggiungere alle tue pagine le foto e i video che fai." } }
+      }
+    },
+    "NSMicrophoneUsageDescription": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "To record the sound of the videos you add to your pages." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "用于录制你添加到页面的视频的声音。" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Pour enregistrer le son des vidéos que vous ajoutez à vos pages." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Um den Ton der Videos aufzunehmen, die Sie zu Ihren Seiten hinzufügen." } },
+        "es": { "stringUnit": { "state": "translated", "value": "Para grabar el sonido de los vídeos que añades a tus páginas." } },
+        "it": { "stringUnit": { "state": "translated", "value": "Per registrare l’audio dei video che aggiungi alle tue pagine." } }
+      }
+    },
+    "NSLocalNetworkUsageDescription": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "To reach a Nootion server on your own network." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "用于连接你自己网络中的 Nootion 服务器。" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Pour joindre un serveur Nootion sur votre propre réseau." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Um einen Nootion-Server im eigenen Netzwerk zu erreichen." } },
+        "es": { "stringUnit": { "state": "translated", "value": "Para conectar con un servidor de Nootion en tu propia red." } },
+        "it": { "stringUnit": { "state": "translated", "value": "Per raggiungere un server Nootion nella tua rete." } }
+      }
+    }
+  }
+}

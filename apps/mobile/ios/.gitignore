@@ -1,0 +1,5 @@
+# Made by prepare.sh
+*.xcodeproj/
+Nootion/Info.plist
+Nootion/Assets.xcassets/AppIcon.appiconset/icon.png
+build/
