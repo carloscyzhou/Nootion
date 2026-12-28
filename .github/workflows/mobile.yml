@@ -1,0 +1,122 @@
+# The phone apps (apps/mobile): an .apk for Android, and an unsigned .ipa for iPhone with what it takes to sign it.
+#   - push to develop, main or an agent's branch, or pull request, touching apps/mobile -> builds both, kept as the run's artifacts
+#   - "Run workflow"                                                                    -> same
+#   - git tag "mobile-v1.2.3"                                                           -> same, attached to a draft pre-release
+# See docs/MOBILE.md.
+name: Mobile
+
+on:
+  push:
+    branches: [main, develop, "agent/**"]
+    tags: ["mobile-v*"]
+    paths: ["apps/mobile/**", ".github/workflows/mobile.yml"]
+  pull_request:
+    paths: ["apps/mobile/**", ".github/workflows/mobile.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mobile-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: 17
+      # Android only installs signed apps, and only updates an app with one signed by the same key: ANDROID_KEYSTORE (a
+      # .p12 or .jks in base64), ANDROID_KEYSTORE_PASSWORD and ANDROID_KEY_ALIAS. Without them, a key made for this run.
+      - name: Signing key
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          file="$RUNNER_TEMP/release.keystore"
+          if [ -n "$KEYSTORE" ]; then
+            echo "$KEYSTORE" | base64 --decode > "$file"
+          else
+            echo "::warning::No ANDROID_KEYSTORE secret: signed with a key made for this run only. The next build won't update this app, it has to be uninstalled first."
+            PASSWORD=$(openssl rand -hex 16)
+            ALIAS=nootion
+            echo "::add-mask::$PASSWORD"
+            keytool -genkeypair -keystore "$file" -storetype PKCS12 -storepass "$PASSWORD" -alias "$ALIAS" \
+              -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=Nootion"
+          fi
+          {
+            echo "ANDROID_KEYSTORE_FILE=$file"
+            echo "ANDROID_KEYSTORE_PASSWORD=$PASSWORD"
+            echo "ANDROID_KEY_ALIAS=$ALIAS"
+          } >> "$GITHUB_ENV"
+      # The wrapper isn't in the repository: made here, for the version the build wants.
+      - name: Build
+        env:
+          VERSION_CODE: ${{ github.run_number }}
+        run: |
+          mkdir "$RUNNER_TEMP/gradle"
+          (cd "$RUNNER_TEMP/gradle" && touch settings.gradle && gradle wrapper --gradle-version 8.14.3)
+          "$RUNNER_TEMP/gradle/gradlew" -p "$GITHUB_WORKSPACE/apps/mobile/android" assembleRelease --stacktrace
+      - name: Check the signature
+        run: |
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          apk=$(ls apps/mobile/android/app/build/outputs/apk/release/*.apk)
+          "$tools/apksigner" verify --verbose "$apk"
+          "$tools/aapt2" dump badging "$apk" | grep -E "^package|dkVersion|permission"
+          mkdir out && cp "$apk" "out/Nootion-android-${{ github.run_number }}.apk"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: nootion-android
+          path: out/
+          if-no-files-found: error
+      - run: |
+          "$RUNNER_TEMP/gradle/gradlew" -p apps/mobile/android lintRelease
+
+  ios:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - run: brew install xcodegen
+      - run: ./prepare.sh
+        working-directory: apps/mobile/ios
+      # Unsigned: whoever has the certificate signs it, with the entitlements next to it (an unsigned app carries none).
+      - name: Build
+        working-directory: apps/mobile/ios
+        run: |
+          set -o pipefail
+          xcodebuild archive -project Nootion.xcodeproj -scheme Nootion -configuration Release \
+            -destination generic/platform=iOS -archivePath "$RUNNER_TEMP/Nootion.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO CURRENT_PROJECT_VERSION=${{ github.run_number }}
+          mkdir -p "$RUNNER_TEMP/ipa/Payload" "$GITHUB_WORKSPACE/out"
+          cp -R "$RUNNER_TEMP/Nootion.xcarchive/Products/Applications/Nootion.app" "$RUNNER_TEMP/ipa/Payload/"
+          (cd "$RUNNER_TEMP/ipa" && zip -qry "$GITHUB_WORKSPACE/out/Nootion-ios-unsigned-${{ github.run_number }}.ipa" Payload)
+          cp Nootion/App.entitlements "$GITHUB_WORKSPACE/out/"
+          (cd .. && zip -qry "$GITHUB_WORKSPACE/out/Nootion-ios-project-${{ github.run_number }}.zip" ios)
+          plutil -p "$RUNNER_TEMP/ipa/Payload/Nootion.app/Info.plist" | grep -E "CFBundleIdentifier|CFBundleVersion|MinimumOSVersion"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: nootion-ios-unsigned
+          path: out/
+          if-no-files-found: error
+
+  release:
+    needs: [android, ios]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          path: files
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" files/* --repo "$GITHUB_REPOSITORY" --draft --prerelease --title "Nootion $GITHUB_REF_NAME" --notes "Android (.apk) and iPhone (.ipa, unsigned). See docs/MOBILE.md."
