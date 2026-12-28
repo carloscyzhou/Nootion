@@ -180,6 +180,8 @@ export class AgentRunner {
   private readonly processedTaskVersions = new Set<string>();
   /** When the merge of an accepted task failed. */
   private readonly mergeFailed = new Map<string, number>();
+  /** Per-task CLI session IDs (`${kind}:${taskId}`) so retries and mid-task follow-ups reuse the same CLI session. */
+  private readonly taskSessions = new Map<string, string>();
   private running = false;
   private working = false;
   private wakePending = false;
@@ -251,6 +253,51 @@ export class AgentRunner {
     this.log("warn", "Another runner of this agent was started later: this one waits until it is gone");
     this.current?.abort();
     this.streamAbort?.abort();
+  }
+
+  private sessionStoreDir(): string {
+    return this.config.worktreesRoot ?? path.join(os.homedir(), ".nootion");
+  }
+
+  private sessionStorePath(): string {
+    return path.join(this.sessionStoreDir(), ".sessions.json");
+  }
+
+  private getTaskSession(kind: string, taskId: string): string | undefined {
+    const key = `${kind}:${taskId}`;
+    const cached = this.taskSessions.get(key);
+    if (cached) return cached;
+    try {
+      const raw = JSON.parse(fs.readFileSync(this.sessionStorePath(), "utf8")) as Record<string, string>;
+      if (typeof raw[key] === "string" && raw[key]) {
+        this.taskSessions.set(key, raw[key]!);
+        return raw[key];
+      }
+    } catch {
+      // No saved sessions yet.
+    }
+    return undefined;
+  }
+
+  private setTaskSession(kind: string, taskId: string, sessionId: string): void {
+    const key = `${kind}:${taskId}`;
+    this.taskSessions.set(key, sessionId);
+    try {
+      fs.mkdirSync(this.sessionStoreDir(), { recursive: true });
+      let data: Record<string, string> = {};
+      try {
+        data = JSON.parse(fs.readFileSync(this.sessionStorePath(), "utf8")) as Record<string, string>;
+      } catch {
+        // Fresh store.
+      }
+      data[key] = sessionId;
+      // Keep the most recent 200 task sessions to avoid unbounded growth.
+      const entries = Object.entries(data);
+      if (entries.length > 200) data = Object.fromEntries(entries.slice(-200));
+      fs.writeFileSync(this.sessionStorePath(), JSON.stringify(data, null, 2));
+    } catch {
+      // Best-effort persistence; in-memory map still works.
+    }
   }
 
   /** Brings files to a folder of this computer. */
@@ -635,6 +682,22 @@ export class AgentRunner {
         if (this.config.onMessage) {
           await Promise.resolve(this.config.onMessage(message)).catch((e) => this.log("warn", `onMessage handler error: ${(e as Error).message}`));
         }
+        // A human message on the task we are actively executing will be applied in-session before submitting.
+        if (
+          message.taskId &&
+          message.taskId === this.currentTaskId &&
+          message.fromType === "human" &&
+          ["message", "mention", "question"].includes(message.kind) &&
+          !message.body.startsWith("🤝")
+        ) {
+          await this.notice(
+            spaceId,
+            message,
+            say("已收到你的新要求，当前步骤完成后会立即在同一会话中继续处理。", "Got your new instructions — I'll apply them in this same session right after the current step finishes."),
+            "midtask-ack",
+          ).catch((e) => this.log("warn", `Couldn't acknowledge mid-task message: ${(e as Error).message}`));
+          continue;
+        }
         if (named && (await this.expectsAnswer(message, me))) this.toAnswer.push({ spaceId, message });
       }
       void this.answerNext();
@@ -999,64 +1062,118 @@ export class AgentRunner {
       const files = await this.fetchFiles(filesOf(contextPack), folder);
       fs.mkdirSync(sendDir, { recursive: true });
 
-      const execRes = await this.executor({
-        kind: me.kind,
-        mode: "implement",
-        files,
-        sendDir,
-        worktreePath: wt.worktreePath,
-        branch: wt.branch,
-        mcpUrl: `${this.baseUrl}/mcp`,
-        agentToken: this.config.agentToken,
-        contextPack,
-        tune,
-        signal: abort.signal,
-      });
+      let currentSessionId = this.getTaskSession(me.kind, activeTask.id);
+      let seenMessageSeq = Math.max(0, ...contextPack.discussionSummary.recentMessages.map((m) => m.seq));
+      let followUpPrompt: string | undefined;
+      let totalTokens = 0;
+      let totalCostCents = 0;
+      let lastSummary = "";
+      let lastStderr = "";
+      let lastPrUrl: string | null = null;
+      let lastTestResult: string | null = null;
+      let currentFiles = files;
 
-      this.planAfterRun(execRes.quotaLow);
-
-      // What it must ask (§7.7) is asked, and the task goes on by itself with the answer, instead of hanging.
-      const approval = execRes.needsApprovalQuestion;
-      const question = execRes.question ?? (approval ? { body: approval } : null);
-      if (question) {
-        if (execRes.tokensUsed > 0 || execRes.costCentsUsed > 0) await this.sendHeartbeat(execRes.tokensUsed, execRes.costCentsUsed);
-        await this.api("POST", `/spaces/${encodeURIComponent(spaceId)}/agents/messages`, {
-          taskId: activeTask.id,
-          kind: "question",
-          ...question,
-          ...(await this.sendFiles(spaceId, sendDir)),
+      for (let round = 0; round < 6; round++) {
+        const execRes = await this.executor({
+          kind: me.kind,
+          mode: "implement",
+          files: currentFiles,
+          sendDir,
+          worktreePath: wt.worktreePath,
+          branch: wt.branch,
+          mcpUrl: `${this.baseUrl}/mcp`,
+          agentToken: this.config.agentToken,
+          contextPack,
+          tune,
+          ...(currentSessionId ? { sessionId: currentSessionId } : {}),
+          ...(followUpPrompt ? { followUpPrompt } : {}),
+          signal: abort.signal,
         });
-        try {
-          await this.api("POST", `${taskUrl}/block`, {
-            reason: `${approval ? "Awaiting human approval" : "Awaiting an answer"}: ${question.body.slice(0, 300)}`,
-            waitsFor: "answer",
-          });
-          this.log("info", `Task "${activeTask.title}" waits for an answer: ${short(question.body)}`);
-        } catch (err) {
-          if (!(err instanceof HttpStatusError && err.code === "nothing_asked")) throw err;
-          // Answered already: it goes on at once.
-          for (const seen of this.processedTaskVersions) if (seen.startsWith(`${activeTask.id}:`)) this.processedTaskVersions.delete(seen);
-        }
-        return true;
-      }
 
-      // Its command line may have moved the task on by itself, with Nootion's tools: that stands.
-      const now = await movedOn();
-      if (now) {
-        if (now.status === "in_review" && wt.baseCommit && mergeTarget(repoDir)) markSubmitted(wt.worktreePath, activeTask.id);
-        if (execRes.tokensUsed > 0 || execRes.costCentsUsed > 0) await this.sendHeartbeat(execRes.tokensUsed, execRes.costCentsUsed);
-        this.log("info", `Task "${activeTask.title}" is ${now.status} already`);
-        return true;
+        totalTokens += execRes.tokensUsed;
+        totalCostCents += execRes.costCentsUsed;
+        if (execRes.summary) lastSummary = execRes.summary;
+        if (execRes.stderr) lastStderr = execRes.stderr;
+        if (execRes.prUrl !== undefined) lastPrUrl = execRes.prUrl;
+        if (execRes.testResult !== undefined) lastTestResult = execRes.testResult;
+        if (execRes.sessionId) {
+          currentSessionId = execRes.sessionId;
+          this.setTaskSession(me.kind, activeTask.id, execRes.sessionId);
+        }
+
+        this.planAfterRun(execRes.quotaLow);
+
+        // What it must ask (§7.7) is asked, and the task goes on by itself with the answer, instead of hanging.
+        const approval = execRes.needsApprovalQuestion;
+        const question = execRes.question ?? (approval ? { body: approval } : null);
+        if (question) {
+          if (totalTokens > 0 || totalCostCents > 0) await this.sendHeartbeat(totalTokens, totalCostCents);
+          await this.api("POST", `/spaces/${encodeURIComponent(spaceId)}/agents/messages`, {
+            taskId: activeTask.id,
+            kind: "question",
+            ...question,
+            ...(await this.sendFiles(spaceId, sendDir)),
+          });
+          try {
+            await this.api("POST", `${taskUrl}/block`, {
+              reason: `${approval ? "Awaiting human approval" : "Awaiting an answer"}: ${question.body.slice(0, 300)}`,
+              waitsFor: "answer",
+            });
+            this.log("info", `Task "${activeTask.title}" waits for an answer: ${short(question.body)}`);
+          } catch (err) {
+            if (!(err instanceof HttpStatusError && err.code === "nothing_asked")) throw err;
+            // Answered already: it goes on at once.
+            for (const seen of this.processedTaskVersions) if (seen.startsWith(`${activeTask.id}:`)) this.processedTaskVersions.delete(seen);
+          }
+          return true;
+        }
+
+        // Its command line may have moved the task on by itself, with Nootion's tools: that stands.
+        const now = await movedOn();
+        if (now) {
+          if (now.status === "in_review" && wt.baseCommit && mergeTarget(repoDir)) markSubmitted(wt.worktreePath, activeTask.id);
+          if (totalTokens > 0 || totalCostCents > 0) await this.sendHeartbeat(totalTokens, totalCostCents);
+          this.log("info", `Task "${activeTask.title}" is ${now.status} already`);
+          return true;
+        }
+
+        // Before submitting, check whether the user sent any new requirements/changes on this task while we were working.
+        const thread = await this.api<{ messages: AgentMessageInfo[] }>(
+          "GET",
+          `/spaces/${encodeURIComponent(spaceId)}/agents/messages/thread?taskId=${encodeURIComponent(activeTask.id)}&limit=50`,
+        ).catch(() => ({ messages: [] as AgentMessageInfo[] }));
+        const freshHuman = thread.messages.filter(
+          (m) => m.seq > seenMessageSeq && m.fromType === "human" && ["message", "mention", "question"].includes(m.kind) && !m.body.startsWith("🤝"),
+        );
+        if (!freshHuman.length) break;
+
+        seenMessageSeq = Math.max(seenMessageSeq, ...freshHuman.map((m) => m.seq));
+        // Fetch any newly attached files and mark inbox read.
+        const newFiles = freshHuman.flatMap((m) => (m.files ?? []).map((file) => ({ file, from: `a message of ${m.senderName}` })));
+        if (newFiles.length) currentFiles = [...currentFiles, ...(await this.fetchFiles(newFiles, folder))];
+        await this.api(
+          "POST",
+          `/spaces/${encodeURIComponent(spaceId)}/agents/tasks/${encodeURIComponent(activeTask.id)}/progress`,
+          {
+            progressNote: say("收到新的需求/修改意见，正在同一会话中继续处理", "Applying new instructions from user in the same session"),
+            percent: 75,
+          },
+        ).catch(() => {});
+        followUpPrompt = [
+          `The user sent new instructions on Task "${activeTask.title}" while you were working. Apply all of them before finishing, verify your changes, and summarize what you updated:`,
+          ...freshHuman.map((m) => `- ${m.senderName}: ${m.body}`),
+        ].join("\n\n");
+        this.log("info", `Continuing task "${activeTask.title}" in-session for ${freshHuman.length} new human message(s)`);
       }
 
       const changedFiles = wt.baseCommit
         ? inspectWorktreeChanges(wt.worktreePath, wt.baseCommit).changedFiles
         : [];
       // Exit code 0 alone is no work: some end so when they weren't allowed to do anything.
-      if (!execRes.summary && !changedFiles.length) {
+      if (!lastSummary && !changedFiles.length) {
         throw new Error(
           say(`${me.kind} 没有回答，也没有改动任何文件`, `${me.kind} ended without an answer or a change`) +
-            (execRes.stderr ? `: ${execRes.stderr}` : say("。请确认它已登录，并且不用询问就能使用工具。", ". Is it signed in, and allowed to use its tools without asking?")),
+            (lastStderr ? `: ${lastStderr}` : say("。请确认它已登录，并且不用询问就能使用工具。", ". Is it signed in, and allowed to use its tools without asking?")),
         );
       }
 
@@ -1066,14 +1183,14 @@ export class AgentRunner {
         "POST",
         `/spaces/${encodeURIComponent(spaceId)}/agents/tasks/${encodeURIComponent(activeTask.id)}/submit`,
         {
-          resultSummary: formatResult({ said: execRes.summary, changedFiles }),
+          resultSummary: formatResult({ said: lastSummary, changedFiles }),
           ...(await this.sendFiles(spaceId, sendDir)),
           branch: wt.branch,
           worktree: wt.worktreePath,
-          prUrl: execRes.prUrl ?? null,
-          testResult: execRes.testResult ?? null,
-          tokensDelta: execRes.tokensUsed,
-          costCentsDelta: execRes.costCentsUsed,
+          prUrl: lastPrUrl,
+          testResult: lastTestResult,
+          tokensDelta: totalTokens,
+          costCentsDelta: totalCostCents,
           idempotencyKey: `submit-${me.id}-${activeTask.id}-attempt${activeTask.attemptCount}`,
         },
       );

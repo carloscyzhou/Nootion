@@ -23,6 +23,8 @@ interface Cli {
   /** Where its own installer puts it, from the home folder. */
   dirs?: string[];
   work: (prompt: string, dir: string) => { args: string[]; env?: Record<string, string> };
+  /** Continue an existing CLI session on the same task, when the CLI supports it. */
+  resume?: (prompt: string, dir: string, sessionId: string) => { args: string[]; env?: Record<string, string> };
   answer: (prompt: string, dir: string) => { args: string[]; env?: Record<string, string> };
   /** Its options for them, after its subcommand when it has one. */
   tune: { model?: (model: string) => string[]; effort?: (effort: string) => string[]; after?: number };
@@ -68,6 +70,7 @@ const SERVER = "nootion-agent";
 const commands = (rule: (command: string) => string) => DEFAULT_ALLOWED_COMMANDS.map(rule);
 const each = (flag: string, values: string[]) => values.map((v) => `${flag}=${v}`);
 const CLAUDE_DISALLOWED = ["Bash(git push --force*)", "Bash(git push -f*)", "Bash(git reset --hard*)", "Bash(rm -rf /*)", "Bash(rm -rf ~*)", "Bash(sudo *)"];
+const CLAUDE_ALLOWED = ["Read", "Edit", "Write", "Glob", "Grep", "Bash", "WebFetch", "WebSearch", "Agent", "Task", "Skill", `mcp__${SERVER}`];
 
 /** Each is allowed to edit its worktree, to run the usual commands of development and to use Nootion's tools, as far as it can be told so. */
 const CLIS: Record<AgentCliKind, Cli> = {
@@ -78,6 +81,7 @@ const CLIS: Record<AgentCliKind, Cli> = {
     efforts: LEVELS,
     models: { args: ["debug", "models"], read: codexModels },
     work: (prompt, dir) => ({ args: ["exec", "--cd", dir, "--sandbox", "workspace-write", prompt] }),
+    resume: (prompt, dir, sessionId) => ({ args: ["exec", "resume", "--cd", dir, "--sandbox", "workspace-write", sessionId, prompt] }),
     answer: (prompt, dir) => ({ args: ["exec", "--cd", dir, "--skip-git-repo-check", "--sandbox", "read-only", prompt] }),
   },
   "claude-code": {
@@ -101,7 +105,24 @@ const CLIS: Record<AgentCliKind, Cli> = {
         "--disallowedTools",
         CLAUDE_DISALLOWED.join(","),
         "--allowedTools",
-        ["Read", "Edit", "Write", "Glob", "Grep", "Bash", "WebFetch", "WebSearch", "Agent", "Task", "Skill", `mcp__${SERVER}`].join(","),
+        CLAUDE_ALLOWED.join(","),
+      ],
+    }),
+    resume: (prompt, _dir, sessionId) => ({
+      args: [
+        "-p",
+        prompt,
+        "--resume",
+        sessionId,
+        "--output-format",
+        "json",
+        "--verbose",
+        "--permission-mode",
+        "acceptEdits",
+        "--disallowedTools",
+        CLAUDE_DISALLOWED.join(","),
+        "--allowedTools",
+        CLAUDE_ALLOWED.join(","),
       ],
     }),
     answer: (prompt) => ({
@@ -296,12 +317,22 @@ function cliOf(kind: AgentKind, home: string): Cli | null {
 }
 
 export const canAnswer = (kind: AgentKind, home = os.homedir()) => isBuiltInCli(kind) || !!ownClis(home)[kind]?.answer;
+export const canResume = (kind: AgentKind, home = os.homedir()) => !!cliOf(kind, home)?.resume;
 
 /** The command for a task, or for an answer. */
-export function invocation(kind: AgentKind, what: "work" | "answer", prompt: string, dir: string, home = os.homedir(), tune: CliTune = {}): CliInvocationSpec {
+export function invocation(
+  kind: AgentKind,
+  what: "work" | "answer",
+  prompt: string,
+  dir: string,
+  home = os.homedir(),
+  tune: CliTune = {},
+  sessionId?: string,
+): CliInvocationSpec {
   const cli = cliOf(kind, home);
   if (!cli) throw new Error(`Nothing is known of a command line "${kind}": describe it in ~/.nootion/clis.json.`);
-  const spec = { binary: cli.binary, env: {}, ...cli[what](prompt, dir) };
+  const built = what === "work" && sessionId && cli.resume ? cli.resume(prompt, dir, sessionId) : cli[what](prompt, dir);
+  const spec = { binary: cli.binary, env: {}, ...built };
   const options = [...((tune.model && cli.tune.model?.(tune.model)) || []), ...((tune.effort && cli.tune.effort?.(tune.effort)) || [])];
   const at = cli.tune.after ?? 0;
   return { ...spec, args: [...spec.args.slice(0, at), ...options, ...spec.args.slice(at)] };

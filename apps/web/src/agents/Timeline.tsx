@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowUp, CheckCheck, CornerUpLeft, X } from "lucide-react";
+import { ArrowUp, CheckCheck, Clock, CornerUpLeft, X } from "lucide-react";
 import {
   AGENT_TASK_STATUSES,
   intlLocale,
@@ -371,13 +371,37 @@ function EventItem({ event, earlier, showTask, sameActor }: { event: AgentEventI
 }
 
 function MessageItem({ message: m, onReply }: { message: AgentMessageInfo; onReply?: () => void }) {
-  const { allAgents } = useAgentSpace();
+  const { allAgents, tasks } = useAgentSpace();
   const users = useUserDirectory();
   const agent = m.fromAgentId ? allAgents.find((a) => a.id === m.fromAgentId) : undefined;
-  // Those it is addressed to have it: said by name when only some do.
-  const to = m.toAgentId ? [m.toAgentId] : m.mentions;
-  const got = to.filter((id) => m.readBy.includes(id));
+  const agentById = (id: string) => allAgents.find((a) => a.id === id);
+
+  // Responsible / target agents: explicit recipient + @mentions, or the task's assignee(s) when speaking inside a task.
+  const explicitTargets = [...new Set([...(m.toAgentId ? [m.toAgentId] : []), ...m.mentions])].filter((id) => id !== m.fromAgentId);
+  const taskObj = m.taskId ? tasks.find((x) => x.id === m.taskId) : undefined;
+  const taskTargets =
+    explicitTargets.length === 0 && taskObj
+      ? [...new Set([...(taskObj.assigneeAgentId ? [taskObj.assigneeAgentId] : []), ...taskObj.assigneeAgentIds])].filter((id) => id !== m.fromAgentId)
+      : [];
+  const targets = explicitTargets.length > 0 ? explicitTargets : taskTargets;
+  const targetNames = targets.map((id) => agentById(id)?.name).filter(Boolean) as string[];
+  const headerRecipients = m.recipientName ? [m.recipientName] : targetNames;
+
+  // Agents who have read this message (excluding sender and human readers).
+  const receivedTargets = targets.filter((id) => m.readBy.includes(id));
+  const pendingTargets = targets.filter((id) => !m.readBy.includes(id));
+  const otherReaders = m.readBy.filter((id) => id !== m.fromAgentId && !id.startsWith("human:") && !targets.includes(id) && !!agentById(id));
+  const unassignedHuman = m.fromType === "human" && targets.length === 0 && otherReaders.length === 0;
   const openQuestion = m.kind === "question" && !m.answeredAt;
+  const hasFooter =
+    receivedTargets.length > 0 ||
+    pendingTargets.length > 0 ||
+    otherReaders.length > 0 ||
+    unassignedHuman ||
+    (m.question && pace(m)) ||
+    (m.attachmentUrl && /^https?:/.test(m.attachmentUrl)) ||
+    (openQuestion && onReply);
+
   return (
     <li className="py-0.5" data-agent-message={m.kind}>
       <div className={`rounded-xl border bg-card p-3.5 shadow-[0_1px_2px_rgb(15_23_42/0.04)] ${openQuestion ? "border-warn/40" : "border-line"}`}>
@@ -389,7 +413,9 @@ function MessageItem({ message: m, onReply }: { message: AgentMessageInfo; onRep
           )}
           <div className="flex min-w-0 flex-1 items-center gap-1.5 text-[13px]">
             <span className="truncate font-semibold text-ink">{m.senderName}</span>
-            {m.recipientName && <span className="truncate text-dim">→ {m.recipientName}</span>}
+            {headerRecipients.length > 0 && (
+              <span className="truncate text-dim">→ {headerRecipients.join(", ")}</span>
+            )}
             {m.kind === "question" && (
               <span className={`shrink-0 rounded-md px-1.5 py-0.5 text-[11px] font-semibold ${openQuestion ? "bg-warn/12 text-warn" : "bg-fill text-dim"}`}>
                 {openQuestion ? t("agents.message.question") : t("agents.message.answered")}
@@ -404,8 +430,8 @@ function MessageItem({ message: m, onReply }: { message: AgentMessageInfo; onRep
           </Clamp>
         </div>
         <FileList files={m.files} className="mt-2" />
-        {(got.length > 0 || (m.question && pace(m)) || (m.attachmentUrl && /^https?:/.test(m.attachmentUrl)) || (openQuestion && onReply)) && (
-          <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-line/60 pt-2 text-[12px] text-dim">
+        {hasFooter && (
+          <div className="mt-2.5 flex flex-wrap items-center gap-x-2.5 gap-y-1.5 border-t border-line/60 pt-2 text-[12px] text-dim">
             {openQuestion && onReply && (
               <button
                 type="button"
@@ -416,11 +442,27 @@ function MessageItem({ message: m, onReply }: { message: AgentMessageInfo; onRep
                 <CornerUpLeft size={13} /> {t("agents.message.reply")}
               </button>
             )}
-            {got.length > 0 && (
-              <span className="inline-flex items-center gap-1 text-dim/80" data-received>
-                <CheckCheck size={13} />
-                {got.length === to.length ? "" : `${got.map((id) => allAgents.find((a) => a.id === id)?.name ?? "").join(" ")} `}
-                {t("agents.message.received")}
+            {receivedTargets.length > 0 && (
+              <span className="inline-flex items-center gap-1 rounded-md bg-good/10 px-1.5 py-0.5 text-[11.5px] font-medium text-good" data-received>
+                <CheckCheck size={12} />
+                {t("agents.message.received")} · {receivedTargets.map((id) => agentById(id)?.name ?? "").filter(Boolean).join(", ")}
+              </span>
+            )}
+            {pendingTargets.length > 0 && (
+              <span className="inline-flex items-center gap-1 rounded-md bg-warn/10 px-1.5 py-0.5 text-[11.5px] font-medium text-warn" data-pending>
+                <Clock size={12} />
+                {t("agents.message.pending")} · {pendingTargets.map((id) => agentById(id)?.name ?? "").filter(Boolean).join(", ")}
+              </span>
+            )}
+            {otherReaders.length > 0 && (
+              <span className="inline-flex items-center gap-1 rounded-md bg-fill px-1.5 py-0.5 text-[11.5px] text-dim" data-received>
+                <CheckCheck size={12} />
+                {t("agents.message.readBy")} · {otherReaders.map((id) => agentById(id)?.name ?? "").filter(Boolean).join(", ")}
+              </span>
+            )}
+            {unassignedHuman && (
+              <span className="inline-flex items-center gap-1 rounded-md bg-fill/80 px-1.5 py-0.5 text-[11.5px] text-dim/85">
+                {t("agents.message.unassignedHint")}
               </span>
             )}
             {m.question && pace(m) && <span className="text-dim/80">{pace(m)}</span>}

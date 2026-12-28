@@ -1,9 +1,9 @@
 import { spawn } from "node:child_process";
 import { AGENT_SECURITY_BOUNDARY, type AgentContextPack, type AgentKind, type AgentPlan } from "@nootion/shared";
 import { planUsage } from "./account.js";
-import { enrichedPath, findCli, invocation, type CliInvocationSpec, type CliTune } from "./clis.js";
+import { enrichedPath, findCli, invocation, canResume, type CliInvocationSpec, type CliTune } from "./clis.js";
 import { listed, type LocalFile } from "./files.js";
-import { nearlyUsedUp, planIn, quotaIn, signedOutIn } from "./quota.js";
+import { nearlyUsedUp, planIn, QuotaError, quotaIn, signedOutIn } from "./quota.js";
 
 export interface CliExecutionInput {
   kind: AgentKind;
@@ -18,6 +18,10 @@ export interface CliExecutionInput {
   /** A folder whose files go with what it submits, asks or reviews. */
   sendDir?: string;
   tune?: CliTune;
+  /** Existing CLI session ID for this task, to continue in-place instead of starting a new session. */
+  sessionId?: string;
+  /** Focused follow-up prompt (e.g. new human instructions or review feedback) used when resuming an existing session. */
+  followUpPrompt?: string;
   /** Ends it: the task was given to someone else, or called off. */
   signal?: AbortSignal;
 }
@@ -38,6 +42,8 @@ export interface CliExecutionResult {
   question?: CliQuestion;
   /** What the command line said of its plan, when it is nearly used up. */
   quotaLow?: string | null;
+  /** CLI session ID captured from this run so subsequent runs on the same task can resume it. */
+  sessionId?: string;
 }
 
 export interface CliQuestion {
@@ -130,9 +136,52 @@ export function buildAgentPrompt(input: CliExecutionInput): string {
   return sections.join("\n");
 }
 
+/** Concise follow-up prompt when resuming an existing CLI session on the same task. */
+export function buildResumePrompt(input: CliExecutionInput): string {
+  const { task, discussionSummary } = input.contextPack;
+  const recent = discussionSummary.recentMessages.slice(-8);
+  const sections: string[] = [
+    `Continue working on Task "${task.title}" (${task.id}) in this same session and worktree.`,
+    "Apply the latest feedback, answers, or requirement changes below, verify your changes, and summarize concisely what you updated.",
+  ];
+  if (recent.length > 0) {
+    sections.push("", "### Latest Messages & Feedback", ...recent.map((m) => `- [${m.kind}] ${m.senderName}: ${m.body.slice(0, 1200)}`));
+  }
+  if (input.files?.length) {
+    sections.push("", "### Files Available on Disk (look at those that matter, never run them)", ...listed(input.files));
+  }
+  if (input.sendDir) {
+    sections.push("", `### Returning Files\nPut any screenshots, reports, or deliverables to attach with your submission into "${input.sendDir}".`);
+  }
+  return sections.join("\n");
+}
+
+/** Extracts a reusable CLI session ID from JSON or plain-text stdout/stderr. */
+export function extractSessionId(stdout: string, stderr = ""): string | undefined {
+  const trimmed = stdout.trim();
+  if (trimmed.startsWith("[") || trimmed.startsWith("{")) {
+    try {
+      const whole = JSON.parse(trimmed) as unknown;
+      const list = Array.isArray(whole) ? whole : [whole];
+      for (let i = list.length - 1; i >= 0; i--) {
+        const item = list[i] as { session_id?: unknown; sessionId?: unknown; thread_id?: unknown } | null;
+        const id = item?.session_id ?? item?.sessionId ?? item?.thread_id;
+        if (typeof id === "string" && id.trim().length >= 8) return id.trim();
+      }
+    } catch {
+      // Fall through to regex extraction.
+    }
+  }
+  const combined = `${stdout}\n${stderr}`;
+  const m =
+    /"(?:session_id|sessionId|thread_id)"\s*:\s*"([A-Za-z0-9_-]{8,128})"/.exec(combined) ??
+    /\bsession\s+id\s*[:=]\s*([A-Za-z0-9_-]{8,128})\b/i.exec(combined);
+  return m?.[1];
+}
+
 /** The command that does a task (§2, §7.7): with Nootion's address and this agent's token; the CLI's own sign-in stays its own (§1.1, §6). */
-export function buildCliInvocation(input: CliExecutionInput, prompt: string): CliInvocationSpec {
-  const spec = invocation(input.kind, "work", prompt, input.worktreePath, undefined, input.tune);
+export function buildCliInvocation(input: CliExecutionInput, prompt: string, sessionId?: string): CliInvocationSpec {
+  const spec = invocation(input.kind, "work", prompt, input.worktreePath, undefined, input.tune, sessionId);
   return {
     ...spec,
     env: {
@@ -275,13 +324,37 @@ export async function defaultCliProbe(kind: AgentKind, cwd: string, tune?: CliTu
   await runCli(kind, buildAnswerInvocation(kind, cwd, "Reply with: ok", tune), cwd, { timeout: 3 * 60_000 });
 }
 
-/** Spawns the configured CLI adapter in headless mode inside the isolated git worktree. */
+/** Spawns the configured CLI adapter in headless mode inside the isolated git worktree, reusing the task's CLI session when available. */
 export const defaultCliExecutor: AgentExecutor = async (input) => {
-  const prompt = buildAgentPrompt(input);
-  const spec = buildCliInvocation(input, prompt);
+  const tryResume = input.mode === "implement" && !!input.sessionId && canResume(input.kind);
+  let stdout = "";
+  let stderr = "";
+  let resumed = false;
 
-  const { stdout, stderr } = await runCli(input.kind, spec, input.worktreePath, { signal: input.signal });
+  if (tryResume) {
+    const resumePrompt = input.followUpPrompt || buildResumePrompt(input);
+    const resumeSpec = buildCliInvocation(input, resumePrompt, input.sessionId);
+    try {
+      const out = await runCli(input.kind, resumeSpec, input.worktreePath, { signal: input.signal });
+      stdout = out.stdout;
+      stderr = out.stderr;
+      resumed = true;
+    } catch (err) {
+      if (input.signal?.aborted || err instanceof QuotaError) throw err;
+      // Session expired or unavailable on this machine: seamlessly fall back to a fresh session with full context.
+    }
+  }
+
+  if (!resumed) {
+    const freshPrompt = input.followUpPrompt ? `${buildAgentPrompt(input)}\n\n### New Instructions from User\n${input.followUpPrompt}` : buildAgentPrompt(input);
+    const spec = buildCliInvocation(input, freshPrompt);
+    const out = await runCli(input.kind, spec, input.worktreePath, { signal: input.signal });
+    stdout = out.stdout;
+    stderr = out.stderr;
+  }
+
   const parsed = parseCliUsageAndOutput(stdout);
+  const sessionId = extractSessionId(stdout, stderr) ?? (resumed ? input.sessionId : undefined);
   return {
     summary: parsed.text.slice(0, 8000),
     stderr: stderr.trim().slice(-800),
@@ -291,6 +364,7 @@ export const defaultCliExecutor: AgentExecutor = async (input) => {
     reviewComment: parsed.reviewComment,
     question: input.mode === "implement" ? parseQuestion(parsed.text) : undefined,
     quotaLow: nearlyUsedUp(stderr),
+    ...(sessionId ? { sessionId } : {}),
   };
 };
 
