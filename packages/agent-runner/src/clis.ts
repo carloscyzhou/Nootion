@@ -37,9 +37,12 @@ const LEVELS = upTo("low", "medium", "high", "xhigh", "max");
 const flag = (name: string) => (value: string) => [name, value];
 
 /** The models of a list made for people: the first word of each line, when it looks like the name of one. */
-export const modelsListed = (out: string): AgentModel[] => [
-  ...new Set(out.split("\n").flatMap((line) => /^\s*(?:[*•❯>-]\s+)?([a-z0-9][\w.:/@]*[-/][\w.:/@-]*)(?=\s|$|,)/.exec(line.replace(/\u001b\[[\d;]*m/g, ""))?.[1] ?? [])),
-].map((id) => ({ id }));
+export const modelsListed = (out: string): AgentModel[] =>
+  [
+    ...new Set(
+      out.split("\n").flatMap((line) => /^\s*(?:[*•❯>-]\s+)?([a-z0-9][\w.:/@]*[-/][\w.:/@-]*)(?=\s|$|,)/.exec(line.replace(/\u001b\[[\d;]*m/g, ""))?.[1] ?? []),
+    ),
+  ].map((id) => ({ id }));
 
 /** Codex tells its models as data, each with how hard it can think. */
 export function codexModels(out: string): AgentModel[] {
@@ -48,10 +51,23 @@ export function codexModels(out: string): AgentModel[] {
 }
 
 /** The tools of Nootion that change nothing, which an answer may use. */
-const READING = ["read_page", "search", "list_pages", "task_list", "context_pack", "agent_list", "agent_events", "message_thread", "project_list"];
+const READING = [
+  "read_page",
+  "search",
+  "list_pages",
+  "task_list",
+  "context_pack",
+  "agent_list",
+  "agent_events",
+  "message_thread",
+  "project_list",
+  "skill_list",
+  "skill_get",
+];
 const SERVER = "nootion-agent";
 const commands = (rule: (command: string) => string) => DEFAULT_ALLOWED_COMMANDS.map(rule);
 const each = (flag: string, values: string[]) => values.map((v) => `${flag}=${v}`);
+const CLAUDE_DISALLOWED = ["Bash(git push --force*)", "Bash(git push -f*)", "Bash(git reset --hard*)", "Bash(rm -rf /*)", "Bash(rm -rf ~*)", "Bash(sudo *)"];
 
 /** Each is allowed to edit its worktree, to run the usual commands of development and to use Nootion's tools, as far as it can be told so. */
 const CLIS: Record<AgentCliKind, Cli> = {
@@ -68,7 +84,9 @@ const CLIS: Record<AgentCliKind, Cli> = {
     binary: "claude",
     tune: { model: flag("--model"), effort: flag("--effort") },
     efforts: LEVELS,
-    models: ["fable", "opus", "sonnet", "haiku"].map((id) => ({ id })),
+    models: ["claude-opus-5-6", "claude-opus-5-5", "claude-sonnet-4-6", "claude-sonnet-4-5", "claude-haiku-4-5", "opus", "sonnet", "haiku", "fable"].map(
+      (id) => ({ id }),
+    ),
     dirs: [".claude/local"],
     work: (prompt) => ({
       args: [
@@ -78,12 +96,24 @@ const CLIS: Record<AgentCliKind, Cli> = {
         "--output-format",
         "json",
         "--verbose",
+        "--permission-mode",
+        "acceptEdits",
+        "--disallowedTools",
+        CLAUDE_DISALLOWED.join(","),
         "--allowedTools",
-        ["Read", "Edit", "Write", "Glob", "Grep", `mcp__${SERVER}`, ...commands((c) => `Bash(${c}:*)`)].join(","),
+        ["Read", "Edit", "Write", "Glob", "Grep", "Bash", "WebFetch", "WebSearch", "Agent", "Task", "Skill", `mcp__${SERVER}`].join(","),
       ],
     }),
     answer: (prompt) => ({
-      args: ["-p", prompt, "--output-format", "json", "--verbose", "--allowedTools", ["Read", "Glob", "Grep", ...READING.map((t) => `mcp__${SERVER}__${t}`)].join(",")],
+      args: [
+        "-p",
+        prompt,
+        "--output-format",
+        "json",
+        "--verbose",
+        "--allowedTools",
+        ["Read", "Glob", "Grep", ...READING.map((t) => `mcp__${SERVER}__${t}`)].join(","),
+      ],
     }),
   },
   antigravity: {
@@ -325,6 +355,12 @@ function runnable(file: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** PATH extended with common installer locations (Homebrew, ~/.local/bin, Node's bin) so background runners find gh, node, etc. */
+export function enrichedPath(current = process.env.PATH ?? "", home = os.homedir()): string {
+  const dirs = [...current.split(path.delimiter), ...elsewhere("", [], home)].filter(Boolean);
+  return [...new Set(dirs)].join(path.delimiter);
 }
 
 /** The command of a CLI, or null when it isn't on this computer. */

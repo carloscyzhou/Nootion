@@ -143,12 +143,14 @@ describe("connectors", () => {
     const reader = (await admin.post("/api/tokens", { name: "Reader", workspaceIds: [team], readOnly: true, expiresInDays: null })).json().token;
     expect((await (await mcp(reader)).tools()).some((x) => x.name.startsWith("connector_"))).toBe(false);
 
-    // Only used, never changed, with a token; and its address stays with the person.
+    // Agents can add connectors for their owner when asked, while DELETE stays human-only and addresses stay hidden.
     const as = { authorization: `Bearer ${agent.token}` };
     const plain = new Client(app);
     expect((await plain.request("GET", "/api/connectors", undefined, as)).json().connectors[0].url).toBeNull();
     expect((await plain.request("DELETE", `/api/connectors/${connector.id}`, undefined, as)).statusCode).toBe(403);
-    expect((await plain.request("POST", "/api/connectors", { name: "x", url: board.url }, as)).statusCode).toBe(403);
+    const addedByAgent = await agent.call("connector_add", { name: "Board Copy", url: board.url, token: "key-1", header: "X-Key" });
+    expect(addedByAgent.error).toBe(false);
+    expect(JSON.parse(addedByAgent.text)).toMatchObject({ name: "Board Copy", state: "ok" });
 
     const lea = await inviteUser(app, admin, { name: "Lea", email: "lea@example.com", password: "a-long-password-1" });
     await admin.put(`/api/workspaces/${team}/members`, { userId: await lea.id(), role: "editor" });
@@ -162,6 +164,7 @@ describe("connectors", () => {
       .task as AgentTaskInfo;
     expect(await agent.call("task_claim", { task_id: task.id })).toMatchObject({ error: false });
     expect((await agent.call("connector_call", { connector: "Board", tool: "find_card", arguments: { q: "secret" } })).text).toContain("[others_task]");
+    expect((await agent.call("connector_add", { name: "Sneaky", url: board.url })).text).toContain("[others_task]");
     expect(board.state.calls).toEqual(["login", "b"]);
   });
 

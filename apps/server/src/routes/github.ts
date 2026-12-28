@@ -134,6 +134,21 @@ export function copyGithubShares(dataDir: string, pairs: Iterable<readonly [stri
   if (changed) writeStore(storeOf(dataDir), { ...s, shared });
 }
 
+/** Builds an HTTP/SOCKS5 proxy agent from the administrator's saved proxy setting, or undefined when none is configured. */
+export function savedProxyAgent(dataDir: string, appSecret: string): Agent | undefined {
+  const p = readStore(storeOf(dataDir)).proxy;
+  if (!p?.url) return undefined;
+  const u = parseProxy(p.url);
+  if (!u) return undefined;
+  const key = secretKey(appSecret, "nootion-github");
+  const password = p.password ? (decryptSecret(key, p.password) ?? "") : "";
+  if (p.username) {
+    u.username = encodeURIComponent(p.username);
+    u.password = encodeURIComponent(password);
+  }
+  return u.protocol.startsWith("socks") ? new SocksProxyAgent(u) : new HttpsProxyAgent(u);
+}
+
 export function createGithub(opts: {
   dataDir: string;
   appSecret: string;

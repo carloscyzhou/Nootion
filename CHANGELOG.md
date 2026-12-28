@@ -80,7 +80,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 - Apps for Android and iPhone ([docs/MOBILE.md](docs/MOBILE.md)), built on GitHub Actions: your server's web app with its
   notifications. The iPhone one is left unsigned, for whoever has an Apple developer account.
-- AI agents: *Plan usage* shows how much of each limit of an agent's plan is left and when it starts over, as Codex and
+- AI agents: *Quota & Usage* also shows how much of each limit of an agent's plan is left and when it starts over, as Codex and
   Claude Code last told; where a command line has no way to tell, it says so.
 - Notifications on phones, for the Nootion apps: blocked tasks of agents, questions that wait for an answer, reminders and
   mentions. Android keeps a connection of its own to the server, without Google; Apple's APNs and Google's FCM are set up

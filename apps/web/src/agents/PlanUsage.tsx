@@ -1,13 +1,19 @@
 import { intlLocale, PLAN_TOLD_BY, t, type AgentInfo, type AgentPlanWindow } from "@nootion/shared";
 import type { AgentInSpaces } from "./data";
-import { AgentMark, Ago, clock, kindName, quotaText } from "./parts";
+import { AgentMark, Ago, cardClass, clock, kindName, quotaText } from "./parts";
 
 const unit = (value: number, of: "minute" | "hour" | "day") =>
   new Intl.NumberFormat(intlLocale(), { style: "unit", unit: of, unitDisplay: "long" }).format(value);
 
 /** What a limit is called: how long it lasts, and what it is of when that is not all. */
 export function windowName({ name, minutes }: Pick<AgentPlanWindow, "name" | "minutes">): string {
-  const length = !minutes ? t("agents.plan.limit") : minutes % 1440 === 0 ? unit(minutes / 1440, "day") : minutes % 60 === 0 ? unit(minutes / 60, "hour") : unit(minutes, "minute");
+  const length = !minutes
+    ? t("agents.plan.limit")
+    : minutes % 1440 === 0
+      ? unit(minutes / 1440, "day")
+      : minutes % 60 === 0
+        ? unit(minutes / 60, "hour")
+        : unit(minutes, "minute");
   return name ? `${length} · ${name.replaceAll("_", " ")}` : length;
 }
 
@@ -34,7 +40,7 @@ export function PlanUsage({ agents }: { agents: AgentInSpaces[] }) {
           const why = whyNoPlan(agent);
           const quota = quotaText(agent.quota);
           return (
-            <section key={id} className="rounded-[18px] bg-card p-4" data-plan-of={agent.name}>
+            <section key={id} className={`${cardClass} p-4`} data-plan-of={agent.name}>
               <div className="flex items-center gap-2.5">
                 <AgentMark kind={agent.kind} />
                 <div className="min-w-0 flex-1">
@@ -89,7 +95,10 @@ function Limit({ window: w }: { window: AgentPlanWindow }) {
           aria-valuetext={left}
           className="mt-1.5 h-2 overflow-hidden rounded-full bg-fill"
         >
-          <div className={`h-full rounded-full ${percent > 10 ? "bg-blue-600 dark:bg-blue-500" : "bg-red-600 dark:bg-red-500"}`} style={{ width: `${percent}%` }} />
+          <div
+            className={`h-full rounded-full ${percent > 10 ? "bg-blue-600 dark:bg-blue-500" : "bg-red-600 dark:bg-red-500"}`}
+            style={{ width: `${percent}%` }}
+          />
         </div>
       )}
       {w.resetsAt && !begun && <p className="mt-1 text-[13px] text-dim">{t("agents.plan.resets", { time: clock(w.resetsAt) })}</p>}

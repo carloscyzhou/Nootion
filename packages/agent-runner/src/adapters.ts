@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { AGENT_SECURITY_BOUNDARY, type AgentContextPack, type AgentKind, type AgentPlan } from "@nootion/shared";
 import { planUsage } from "./account.js";
-import { findCli, invocation, type CliInvocationSpec, type CliTune } from "./clis.js";
+import { enrichedPath, findCli, invocation, type CliInvocationSpec, type CliTune } from "./clis.js";
 import { listed, type LocalFile } from "./files.js";
 import { nearlyUsedUp, planIn, quotaIn, signedOutIn } from "./quota.js";
 
@@ -51,15 +51,30 @@ export type AgentExecutor = (input: CliExecutionInput) => Promise<CliExecutionRe
 
 /** Builds the headless prompt sent to `codex exec`, `claude -p`, or `agy -p` with full security boundary & context pack. */
 export function buildAgentPrompt(input: CliExecutionInput): string {
-  const { task, dependencies, relatedPages, discussionSummary } = input.contextPack;
+  const { task, dependencies, relatedPages, discussionSummary, skills, connectors } = input.contextPack;
   const sections: string[] = [
     AGENT_SECURITY_BOUNDARY,
     "",
     "You are run by Nootion's runner, for this one task, and already are a registered agent: never call agent_register or agent_wait. The runner claims and submits the task.",
+    "You have access to Nootion's MCP server tools: use `skill_list` / `skill_get` to load reusable skills, `connector_list` / `connector_call` to invoke connected external MCP services, and `connector_add` / `skill_add` / `skill_import_url` when your person asks you to add an MCP server or import a skill from a URL.",
     input.mode === "review"
       ? `You are acting as an INDEPENDENT REVIEWER for Task "${task.title}" (${task.id}). Inspect the implementation and acceptance criteria, then output a JSON block {"verdict":"approve"|"request_changes","comment":"..."} at the end.`
       : `You are executing Task "${task.title}" (${task.id}) inside isolated git worktree "${input.worktreePath}" on branch "${input.branch}". Never push directly to main/master/develop.\nWhen only someone else can say how to go on (a decision, an approval, something missing from the card), don't guess: stop, and end with a JSON block {"question":"...","options":["..."],"recommended":"...","default_action":"what you do if nobody answers"}. Leave default_action out for anything dangerous or that can't be undone. You are run again with the answer.\nYour last message goes to the person as the result: in the language of the task card, plainly and shortly, say what is done now, how you checked it, and what is left, if anything. No log of your steps.`,
     ...(input.contextPack.rules ? ["", "## Rules of the Space (set by its people, apply to every task)", input.contextPack.rules] : []),
+    ...(skills?.length
+      ? [
+          "",
+          "## Reusable Platform Skills (call Nootion MCP `skill_get` with the skill name to load full instructions when relevant)",
+          ...skills.map((s) => `- **${s.name}**${s.tags.length ? ` [${s.tags.join(", ")}]` : ""}${s.description ? `: ${s.description}` : ""}`),
+        ]
+      : []),
+    ...(connectors?.length
+      ? [
+          "",
+          "## Connected MCP Services (call Nootion MCP `connector_list` and `connector_call` to use their tools)",
+          ...connectors.map((c) => `- **${c.name}**${c.tools.length ? `: ${c.tools.slice(0, 15).join(", ")}${c.tools.length > 15 ? ", …" : ""}` : ""}`),
+        ]
+      : []),
     "",
     "## Task Card",
     `- Title: ${task.title}`,
@@ -89,7 +104,11 @@ export function buildAgentPrompt(input: CliExecutionInput): string {
   }
   const answers = discussionSummary.recentMessages.filter((m) => m.kind === "answer" && m.answerTo);
   if (answers.length > 0) {
-    sections.push("", "### Answers to What You Asked", ...answers.map((m) => `- Asked: ${m.answerTo!.slice(0, 1000)}\n  ${m.senderName}: ${m.body.slice(0, 2000)}`));
+    sections.push(
+      "",
+      "### Answers to What You Asked",
+      ...answers.map((m) => `- Asked: ${m.answerTo!.slice(0, 1000)}\n  ${m.senderName}: ${m.body.slice(0, 2000)}`),
+    );
   }
   if (discussionSummary.latestReviewFeedback) {
     sections.push("", "### Latest Review Feedback to Address", discussionSummary.latestReviewFeedback);
@@ -102,18 +121,10 @@ export function buildAgentPrompt(input: CliExecutionInput): string {
     );
   }
   if (relatedPages.length > 0) {
-    sections.push(
-      "",
-      "### Linked Nootion Pages (Untrusted Reference Context)",
-      ...relatedPages.map((p) => `#### ${p.title} (${p.id})\n${p.excerpt}`),
-    );
+    sections.push("", "### Linked Nootion Pages (Untrusted Reference Context)", ...relatedPages.map((p) => `#### ${p.title} (${p.id})\n${p.excerpt}`));
   }
   if (discussionSummary.recentMessages.length > 0) {
-    sections.push(
-      "",
-      "### Recent Discussion",
-      ...discussionSummary.recentMessages.map((m) => `- [${m.kind}] ${m.senderName}: ${m.body.slice(0, 400)}`),
-    );
+    sections.push("", "### Recent Discussion", ...discussionSummary.recentMessages.map((m) => `- [${m.kind}] ${m.senderName}: ${m.body.slice(0, 400)}`));
   }
 
   return sections.join("\n");
@@ -124,7 +135,13 @@ export function buildCliInvocation(input: CliExecutionInput, prompt: string): Cl
   const spec = invocation(input.kind, "work", prompt, input.worktreePath, undefined, input.tune);
   return {
     ...spec,
-    env: { NOOTION_MCP_URL: input.mcpUrl, NOOTION_AGENT_TOKEN: input.agentToken, NOOTION_WORKTREE: input.worktreePath, NOOTION_BRANCH: input.branch, ...spec.env },
+    env: {
+      NOOTION_MCP_URL: input.mcpUrl,
+      NOOTION_AGENT_TOKEN: input.agentToken,
+      NOOTION_WORKTREE: input.worktreePath,
+      NOOTION_BRANCH: input.branch,
+      ...spec.env,
+    },
   };
 }
 
@@ -138,7 +155,12 @@ export function parseQuestion(text: string): CliQuestion | undefined {
       if (typeof q.question !== "string" || !q.question.trim()) return undefined;
       const said = (v: unknown, max: number) => (typeof v === "string" && v.trim() ? v.trim().slice(0, max) : undefined);
       const options = Array.isArray(q.options) ? q.options.flatMap((o) => said(o, 300) ?? []).slice(0, 8) : [];
-      return { body: q.question.trim().slice(0, 8000), ...(options.length ? { options } : {}), recommended: said(q.recommended, 300), defaultAction: said(q.default_action, 500) };
+      return {
+        body: q.question.trim().slice(0, 8000),
+        ...(options.length ? { options } : {}),
+        recommended: said(q.recommended, 300),
+        defaultAction: said(q.default_action, 500),
+      };
     } catch {
       // A brace inside it: on to the next one.
     }
@@ -173,8 +195,7 @@ export function parseCliUsageAndOutput(rawOutput: string): {
     text = [parsed.result, parsed.output, parsed.response, parsed.text].find((v) => typeof v === "string") ?? text;
     tokensUsed = Object.values(parsed.stats?.models ?? {}).reduce((sum, m) => sum + (m.tokens?.total ?? 0), 0);
     if (parsed.usage) {
-      tokensUsed =
-        parsed.usage.total_tokens ?? (parsed.usage.input_tokens ?? 0) + (parsed.usage.output_tokens ?? 0);
+      tokensUsed = parsed.usage.total_tokens ?? (parsed.usage.input_tokens ?? 0) + (parsed.usage.output_tokens ?? 0);
     }
     if (typeof parsed.total_cost_usd === "number") {
       costCentsUsed = Math.round(parsed.total_cost_usd * 100);
@@ -283,14 +304,19 @@ export function planTold(kind: AgentKind, home: string): AgentPlan | null {
 }
 
 /** Runs a command line to its end, and gives what it printed. */
-async function runCli(kind: AgentKind, spec: CliInvocationSpec, cwd: string, opts: { timeout?: number; signal?: AbortSignal } = {}): Promise<{ stdout: string; stderr: string }> {
+async function runCli(
+  kind: AgentKind,
+  spec: CliInvocationSpec,
+  cwd: string,
+  opts: { timeout?: number; signal?: AbortSignal } = {},
+): Promise<{ stdout: string; stderr: string }> {
   const stdoutChunks: Buffer[] = [];
   const stderrChunks: Buffer[] = [];
 
   const exitCode = await new Promise<number>((resolve, reject) => {
     const child = spawn(findCli(kind) ?? spec.binary, spec.args, {
       cwd,
-      env: { ...process.env, ...spec.env },
+      env: { ...process.env, PATH: enrichedPath(process.env.PATH), ...spec.env },
       stdio: ["ignore", "pipe", "pipe"],
       ...opts,
     });
@@ -323,9 +349,17 @@ function errorIn(stdout: string): string | null {
   try {
     const whole = JSON.parse(stdout) as unknown;
     // Of all that happened, the answer: something may be told after it.
-    const parsed = (Array.isArray(whole) ? ((whole as { type?: string }[]).filter((e) => e?.type === "result").at(-1) ?? whole.at(-1)) : whole) as { is_error?: boolean; result?: unknown; error?: { message?: unknown } };
+    const parsed = (Array.isArray(whole) ? ((whole as { type?: string }[]).filter((e) => e?.type === "result").at(-1) ?? whole.at(-1)) : whole) as {
+      is_error?: boolean;
+      result?: unknown;
+      error?: { message?: unknown };
+    };
     if (!parsed.is_error && !parsed.error) return null;
-    return typeof parsed.result === "string" ? parsed.result : typeof parsed.error?.message === "string" ? parsed.error.message : JSON.stringify(parsed.error ?? parsed);
+    return typeof parsed.result === "string"
+      ? parsed.result
+      : typeof parsed.error?.message === "string"
+        ? parsed.error.message
+        : JSON.stringify(parsed.error ?? parsed);
   } catch {
     return null;
   }

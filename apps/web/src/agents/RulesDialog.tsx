@@ -70,15 +70,19 @@ function RulesForm({ spaces, children }: { spaces: ReturnType<typeof useAgentBoa
           disabled={!canEdit}
           maxLength={AGENT_MAX_BODY_CHARS}
           onChange={(e) => draft.set(e.target.value)}
+          onKeyDown={(e) => e.key === "Enter" && (e.metaKey || e.ctrlKey) && draft.submit()}
           placeholder={rules === undefined ? t("agents.rules.differs") : t("agents.rules.placeholder")}
           aria-label={t("agents.rules.label")}
-          className={`${areaClass} min-h-60 flex-1`}
+          className={`${areaClass} min-h-72 flex-1 text-[15px] leading-relaxed`}
           data-rules-text
         />
         <ErrorText error={draft.error} />
       </div>
       <PaneFoot>
         {children}
+        <span className="text-[12px] text-dim tabular-nums">
+          {draft.text.length.toLocaleString()} / {AGENT_MAX_BODY_CHARS.toLocaleString()}
+        </span>
         <span className="flex-1" />
         {draft.saved && (
           <span className="mr-2 text-[15px] text-good" role="status">

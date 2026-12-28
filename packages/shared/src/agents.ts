@@ -26,6 +26,19 @@ export type KnownAgentKind = (typeof AGENT_KINDS)[number];
 export type AgentKind = KnownAgentKind | (string & {});
 export const isKnownKind = (kind: string): kind is KnownAgentKind => (AGENT_KINDS as readonly string[]).includes(kind);
 
+/** Concrete Claude Code models shown in model pickers alongside short aliases. */
+export const CLAUDE_CODE_MODELS = [
+  "claude-opus-5-6",
+  "claude-opus-5-5",
+  "claude-sonnet-4-6",
+  "claude-sonnet-4-5",
+  "claude-haiku-4-5",
+  "opus",
+  "sonnet",
+  "haiku",
+  "fable",
+] as const;
+
 /** A tool's name as a kind: "Roo Code" is "roo-code". Grok Build was called Cursor until the end of 2026. */
 export function agentKindOf(name: string): AgentKind | null {
   const slug = name
@@ -527,6 +540,10 @@ export interface AgentContextPack {
     openQuestions: AgentMessageInfo[];
     recentMessages: AgentMessageInfo[];
   };
+  /** Enabled reusable platform skills of the agent's owner (load full instructions via MCP skill_get). */
+  skills?: { name: string; description: string; tags: string[] }[];
+  /** Enabled connected MCP services of the agent's owner (call via MCP connector_list / connector_call). */
+  connectors?: { name: string; tools: string[] }[];
 }
 
 export interface AgentWhoamiResponse {
