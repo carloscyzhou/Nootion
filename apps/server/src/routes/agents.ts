@@ -3,6 +3,7 @@ import {
   AGENT_EVENT_TYPES,
   AGENT_TASK_STATUSES,
   agentChatActionsInput,
+  agentChatActivityInput,
   agentChatInput,
   agentChatMessageInput,
   agentChatSummaryInput,
@@ -700,6 +701,9 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
   }));
   app.post<InChat>("/spaces/:spaceId/agents/chats/:chatId/actions", async (req) =>
     chats.act(resolveSpaceCaller(app, req, req.params.spaceId), req.params.spaceId, req.params.chatId, parseBody(agentChatActionsInput, req.body)),
+  );
+  app.post<InChat>("/spaces/:spaceId/agents/chats/:chatId/activity", async (req) =>
+    chats.reportActivity(resolveSpaceCaller(app, req, req.params.spaceId), req.params.spaceId, req.params.chatId, parseBody(agentChatActivityInput, req.body)),
   );
   app.get<{ Params: { spaceId: string; chatId: string }; Querystring: { commit?: string } }>("/spaces/:spaceId/agents/chats/:chatId/files", async (req) => {
     const caller = inPerson(req, req.params.spaceId);

@@ -1028,6 +1028,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       question: toQuestion(row, agentNames),
       answerTo: row.kind === "answer" && row.replyToId ? (db.select({ body: agentMessages.body }).from(agentMessages).where(eq(agentMessages.id, row.replyToId)).get()?.body ?? null) : null,
       readBy: row.readBy,
+      ...(row.activity?.length ? { activity: row.activity } : {}),
       createdAt: row.createdAt.toISOString(),
     };
   }

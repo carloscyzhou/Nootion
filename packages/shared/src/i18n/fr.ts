@@ -3908,6 +3908,8 @@ export const fr: Messages = {
   "agents.chat.confirmReplace": "La suite de ce message sera remplacée. Continuer ?",
   "agents.chat.send": "Renvoyer",
   "agents.chat.name": "Nom de la discussion",
+  "agents.chat.process": "Réflexion et outils · {count}",
+  "agents.chat.thinking": "Réflexion",
   "agents.plan.empty": "Pas encore de données",
   "agents.plan.unavailable": "Indisponible",
   "agents.budget.ask": "Cette tâche a utilisé {used} tokens, plus que sa limite de {budget}, à {percent} % d’avancement. Continuer ?",

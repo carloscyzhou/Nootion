@@ -8,10 +8,13 @@ import {
   t,
   tIn,
   type AgentChatActions,
+  type AgentChatActivity,
+  type AgentChatActivityInput,
   type AgentChatContext,
   type AgentChatInfo,
   type AgentMessageInfo,
   type AgentTaskInfo,
+  type AgentToolUse,
   type Dispatch,
   type Locale,
 } from "@nootion/shared";
@@ -110,6 +113,8 @@ export function whyDispatched(d: Dispatch, why: string): string {
 export function createAgentChats(app: FastifyInstance) {
   const { db } = app;
   const collab = app.agentCollab;
+  /** In-memory live thinking/tool activity per active chat turn, cleared once persisted onto the reply message. */
+  const liveActivity = new Map<string, AgentChatActivity>();
 
   /** An answer is awaited while the person said the last thing: that it was received isn't an answer. */
   const waiting = (id: string) => {
@@ -190,7 +195,7 @@ export function createAgentChats(app: FastifyInstance) {
       );
     },
 
-    read(caller: AgentCaller, spaceId: string, id: string): { chat: AgentChatInfo; messages: AgentMessageInfo[]; tasks: Record<string, AgentTaskInfo[]> } {
+    read(caller: AgentCaller, spaceId: string, id: string): { chat: AgentChatInfo; messages: AgentMessageInfo[]; tasks: Record<string, AgentTaskInfo[]>; liveActivity: AgentChatActivity | null } {
       const chat = own(caller, spaceId, id);
       const { messages } = collab.getThread(spaceId, { threadId: threadOf(id), recentLimit: 500, viewer: collab.viewerOf(caller, false) });
       const made = messages.length
@@ -203,13 +208,15 @@ export function createAgentChats(app: FastifyInstance) {
         : [];
       const tasks: Record<string, AgentTaskInfo[]> = {};
       for (const m of made) (tasks[m.for!] ??= []).push(collab.getTask(spaceId, m.id, caller));
-      return { chat: toInfo(chat), messages, tasks };
+      const info = toInfo(chat);
+      return { chat: info, messages, tasks, liveActivity: info.waiting ? (liveActivity.get(id) ?? null) : null };
     },
 
     /** Says something; with `replaceId`, instead of what was said from there on. */
     send(caller: AgentCaller, spaceId: string, id: string, { body, fileIds, replaceId }: z.output<typeof agentChatMessageInput>, now = new Date()): AgentMessageInfo {
       const chat = own(caller, spaceId, id);
       if (!chat.agentId) throw new HttpError(409, "no_agent", "Choose who answers first.");
+      liveActivity.delete(id);
       return db.transaction(() => {
         if (replaceId) {
           const from = db.select().from(agentMessages).where(and(eq(agentMessages.id, replaceId), eq(agentMessages.threadId, threadOf(id)))).get();
@@ -408,6 +415,67 @@ export function createAgentChats(app: FastifyInstance) {
         }
       }
       return { tasks: made, updatedTasks, memory };
+    },
+
+    /** Records live thinking/tool activity for an in-flight chat turn, and persists it onto the final reply when `last` is true. */
+    reportActivity(caller: AgentCaller, spaceId: string, id: string, input: AgentChatActivityInput): { ok: true; count: number } {
+      answered(caller, spaceId, id);
+      const prev = liveActivity.get(id)?.tools ?? [];
+      const byId = new Map<string, number>();
+      const merged: AgentToolUse[] = prev.map((t, idx) => {
+        if (t.id) byId.set(t.id, idx);
+        return { ...t };
+      });
+      for (const item of input.tools) {
+        const clean: AgentToolUse = {
+          at: item.at,
+          name: item.name,
+          what: item.what,
+          ...(item.id ? { id: item.id } : {}),
+          ...(item.status ? { status: item.status } : {}),
+          ...(item.statusReason !== undefined ? { statusReason: item.statusReason } : {}),
+          ...(item.exitCode !== undefined ? { exitCode: item.exitCode } : {}),
+          ...(item.outputState ? { outputState: item.outputState } : {}),
+          ...(item.startedAt ? { startedAt: item.startedAt } : {}),
+          ...(item.finishedAt !== undefined ? { finishedAt: item.finishedAt } : {}),
+          ...(item.durationMs !== undefined ? { durationMs: item.durationMs } : {}),
+          ...(item.input !== undefined ? { input: item.input } : {}),
+          ...(item.output !== undefined ? { output: item.output } : {}),
+          ...(item.truncated !== undefined ? { truncated: item.truncated } : {}),
+        };
+        const existingIdx = clean.id ? byId.get(clean.id) : undefined;
+        if (existingIdx !== undefined) {
+          const cur = merged[existingIdx]!;
+          merged[existingIdx] = {
+            ...cur,
+            ...clean,
+            name: clean.name || cur.name,
+            what: clean.what || cur.what,
+            startedAt: cur.startedAt ?? clean.startedAt ?? cur.at,
+          };
+        } else {
+          if (clean.id) byId.set(clean.id, merged.length);
+          merged.push(clean);
+        }
+      }
+      const trimmed = merged.slice(-60);
+      if (input.last) {
+        const finalized = trimmed.map((t) =>
+          t.status === "running" || !t.status
+            ? { ...t, status: "success" as const, finishedAt: t.finishedAt ?? input.at }
+            : t,
+        );
+        if (input.messageId && finalized.length) {
+          db.update(agentMessages)
+            .set({ activity: finalized })
+            .where(and(eq(agentMessages.id, input.messageId), eq(agentMessages.threadId, threadOf(id))))
+            .run();
+        }
+        liveActivity.delete(id);
+        return { ok: true, count: finalized.length };
+      }
+      liveActivity.set(id, { at: input.at, tools: trimmed });
+      return { ok: true, count: trimmed.length };
     },
   };
 }

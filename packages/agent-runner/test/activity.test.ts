@@ -154,4 +154,50 @@ describe("what a command line does", () => {
     expect(seen[0]).toMatchObject({ id: "step-9", status: "interrupted", statusReason: "session_interrupted", outputState: "uncollected" });
     expect(seen[1]).toMatchObject({ id: "step-10", status: "success", exitCode: 0, outputState: "empty" });
   });
+
+  it("captures Claude Code thinking blocks and Antigravity thought step_updates", () => {
+    const claudeEvents = toolEventsIn(
+      {
+        type: "assistant",
+        message: {
+          id: "msg_1",
+          content: [
+            { type: "thinking", thinking: "Let's inspect mcp.ts first.\nCheck all registered tools." },
+            { type: "tool_use", id: "tu_1", name: "Read", input: { file_path: "/w/apps/server/src/mcp.ts" } },
+          ],
+        },
+      },
+      "/w",
+    );
+    expect(claudeEvents).toHaveLength(2);
+    expect(claudeEvents[0]).toMatchObject({
+      id: "think-msg_1-0",
+      name: "Thinking",
+      what: "Let's inspect mcp.ts first.",
+      status: "success",
+      outputState: "captured",
+    });
+    expect(claudeEvents[1]).toMatchObject({ id: "tu_1", name: "Read", status: "running" });
+
+    const agyEvents = toolEventsIn(
+      {
+        event: "step_update",
+        step_update: {
+          step_index: 2,
+          step_type: "thought",
+          state: "ACTIVE",
+          thought: "Checking chat streaming pipeline",
+        },
+      },
+      "/w",
+    );
+    expect(agyEvents).toHaveLength(1);
+    expect(agyEvents[0]).toMatchObject({
+      id: "think-step-2",
+      name: "Thinking",
+      what: "Checking chat streaming pipeline",
+      status: "running",
+      outputState: "captured",
+    });
+  });
 });

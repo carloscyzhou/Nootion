@@ -9,6 +9,7 @@ import type {
   AgentTaskActivity,
   AgentTaskRun,
   AgentTaskStep,
+  AgentToolUse,
   TaskHandoff,
   TaskPause,
   AgentKind,
@@ -1609,6 +1610,7 @@ export const agentMessages = sqliteTable(
     answeredAt: integer("answered_at", { mode: "timestamp_ms" }),
     question: text("question", { mode: "json" }).$type<StoredQuestion>(),
     readBy: text("read_by", { mode: "json" }).$type<string[]>().notNull().default([]),
+    activity: text("activity", { mode: "json" }).$type<AgentToolUse[] | null>(),
     createdAt: createdAt(),
   },
   (t) => [

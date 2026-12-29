@@ -3904,6 +3904,8 @@ export const it: Catalogue = {
   "agents.chat.confirmReplace": "Ciò che segue questo messaggio sarà sostituito. Continuare?",
   "agents.chat.send": "Invia di nuovo",
   "agents.chat.name": "Nome della chat",
+  "agents.chat.process": "Ragionamento e strumenti · {count}",
+  "agents.chat.thinking": "Ragionamento",
   "agents.plan.empty": "Ancora nessun dato",
   "agents.plan.unavailable": "Non disponibile",
   "agents.budget.ask": "Questa attività ha usato {used} token, oltre il limite di {budget}, al {percent}%. Continuare?",

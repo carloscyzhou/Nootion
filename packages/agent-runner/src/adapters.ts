@@ -394,6 +394,8 @@ export interface CliAnswerInput {
   mcpUrl?: string;
   /** Optional Nootion agent token for full CLI chat mode. */
   agentToken?: string;
+  /** Optional live activity callback for streaming thinking & tool calls during chat answers. */
+  onActivity?: OnActivity;
   tune?: CliTune;
 }
 
@@ -473,7 +475,7 @@ export const defaultCliAnswerer: AgentAnswerer = async (input) => {
   const spec = input.fullAccess
     ? buildChatInvocation(input.kind, input.cwd, prompt, input.tune, input.sessionId, mcpOpts)
     : buildAnswerInvocation(input.kind, input.cwd, prompt, input.tune, input.sessionId, mcpOpts);
-  const { stdout, stderr } = await runCli(input.kind, spec, input.cwd, { timeout: 10 * 60_000 });
+  const { stdout, stderr } = await runCli(input.kind, spec, input.cwd, { timeout: 10 * 60_000, onActivity: input.onActivity });
   const { text, tokensUsed, costCentsUsed } = parseCliUsageAndOutput(stdout);
   const resumable = input.fullAccess ? canResume(input.kind) || canResumeAnswer(input.kind) : canResumeAnswer(input.kind);
   const sessionId = resumable ? extractSessionId(stdout, stderr) : undefined;

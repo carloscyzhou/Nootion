@@ -3909,6 +3909,8 @@ export const de: Catalogue = {
   "agents.chat.confirmReplace": "Alles nach dieser Nachricht wird ersetzt. Fortfahren?",
   "agents.chat.send": "Erneut senden",
   "agents.chat.name": "Name des Gesprächs",
+  "agents.chat.process": "Denken & Werkzeuge · {count}",
+  "agents.chat.thinking": "Denken",
   "agents.plan.empty": "Noch keine Daten",
   "agents.plan.unavailable": "Nicht verfügbar",
   "agents.budget.ask": "Diese Aufgabe hat {used} Tokens verbraucht, mehr als ihr Limit von {budget}, bei {percent} % Fortschritt. Weitermachen?",

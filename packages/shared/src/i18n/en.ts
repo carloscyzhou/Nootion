@@ -3880,6 +3880,8 @@ export const en = {
   "agents.chat.confirmReplace": "What came after this message is replaced. Go on?",
   "agents.chat.send": "Send again",
   "agents.chat.name": "Name of the chat",
+  "agents.chat.process": "Thinking & tools · {count}",
+  "agents.chat.thinking": "Thinking",
   "agents.plan.empty": "No data yet",
   "agents.plan.unavailable": "Not available",
   "agents.budget.ask": "This task has used {used} tokens, over its limit of {budget}, at {percent}% done. Go on?",

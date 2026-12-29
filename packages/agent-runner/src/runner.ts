@@ -1214,11 +1214,84 @@ export class AgentRunner {
     const projectRepo = ctx.projectRepository ? (this.config.findRepository?.(ctx.projectRepository) ?? null) : null;
     const cwd = projectRepo ?? this.config.repoOf?.(spaceId) ?? this.config.repoDir;
     const fullAccess = Boolean(cwd && fs.existsSync(cwd));
+    // Track live thinking & tool calls during this chat turn and flush every ~1.5s to Nootion.
+    const liveTools: AgentToolUse[] = [];
+    const liveById = new Map<string, number>();
+    let liveDirty = false;
+    let liveTimer: ReturnType<typeof setTimeout> | null = null;
+    const flushChatActivity = async (last = false, messageId?: string) => {
+      if (liveTimer) {
+        clearTimeout(liveTimer);
+        liveTimer = null;
+      }
+      if (!last && !liveDirty) return;
+      liveDirty = false;
+      if (!liveTools.length && !last) return;
+      try {
+        await this.api("POST", `${chatUrl}/activity`, {
+          at: new Date().toISOString(),
+          tools: liveTools.slice(-60),
+          last,
+          ...(messageId ? { messageId } : {}),
+        });
+      } catch {
+        // Best-effort live telemetry; never fail the chat answer.
+      }
+    };
+    const onChatActivity: OnActivity = (update) => {
+      if (!update) return;
+      const nowIso = new Date().toISOString();
+      const idx = update.id ? liveById.get(update.id) : undefined;
+      if (idx !== undefined) {
+        const cur = liveTools[idx]!;
+        const startedMs = Date.parse(cur.startedAt ?? cur.at);
+        const isDone = update.status && update.status !== "running";
+        liveTools[idx] = {
+          ...cur,
+          ...update,
+          name: update.name || cur.name,
+          what: update.what || cur.what,
+          at: cur.at,
+          startedAt: cur.startedAt ?? cur.at,
+          ...(isDone ? { finishedAt: nowIso, durationMs: Number.isFinite(startedMs) ? Math.max(0, Date.now() - startedMs) : cur.durationMs } : {}),
+        };
+      } else {
+        const entry: AgentToolUse = {
+          at: nowIso,
+          startedAt: nowIso,
+          name: update.name,
+          what: update.what,
+          ...(update.id ? { id: update.id } : {}),
+          ...(update.status ? { status: update.status } : {}),
+          ...(update.statusReason !== undefined ? { statusReason: update.statusReason } : {}),
+          ...(update.exitCode !== undefined ? { exitCode: update.exitCode } : {}),
+          ...(update.outputState ? { outputState: update.outputState } : {}),
+          ...(update.input !== undefined ? { input: update.input } : {}),
+          ...(update.output !== undefined ? { output: update.output } : {}),
+          ...(update.truncated !== undefined ? { truncated: update.truncated } : {}),
+        };
+        if (entry.id) liveById.set(entry.id, liveTools.length);
+        liveTools.push(entry);
+        if (liveTools.length > 60) {
+          liveTools.splice(0, liveTools.length - 60);
+          liveById.clear();
+          liveTools.forEach((item, i) => {
+            if (item.id) liveById.set(item.id, i);
+          });
+        }
+      }
+      liveDirty = true;
+      if (!liveTimer) {
+        liveTimer = setTimeout(() => {
+          void flushChatActivity(false);
+        }, 1500);
+      }
+    };
     const ask = async (
       prompt: string,
       { model, effort }: { model: string; effort: string },
       sessionId?: string,
-      opts?: { fullAccess?: boolean },
+      opts?: { fullAccess?: boolean; trackActivity?: boolean },
     ) => {
       const said = await this.answerer({
         kind: this.config.kind,
@@ -1233,6 +1306,7 @@ export class AgentRunner {
         prompt,
         tune: { model, effort },
         ...(opts?.fullAccess ? { fullAccess: true } : {}),
+        ...(opts?.trackActivity ? { onActivity: onChatActivity } : {}),
         mcpConfigPath: this.config.mcpConfigPath,
         mcpUrl: `${this.baseUrl}/mcp`,
         agentToken: this.config.agentToken,
@@ -1273,14 +1347,14 @@ export class AgentRunner {
       let said: Awaited<ReturnType<typeof ask>> | null = null;
       if (session) {
         try {
-          said = await ask(buildChatFollowUp(ctx, session, { message: now, before, files, keyOf }), tune, session.id, { fullAccess });
+          said = await ask(buildChatFollowUp(ctx, session, { message: now, before, files, keyOf }), tune, session.id, { fullAccess, trackActivity: true });
           this.log("info", `Went on in session ${session.id.slice(0, 8)} of this conversation`);
         } catch (err) {
           if (err instanceof QuotaError) throw err;
           this.log("info", `The session of this conversation is gone: it begins anew (${short((err as Error).message)})`);
         }
       }
-      said ??= await ask(buildChatPrompt(ctx, { name: me.name, duty: me.duty, message: now, before, files, cwd, fullCli: fullAccess }), tune, undefined, { fullAccess });
+      said ??= await ask(buildChatPrompt(ctx, { name: me.name, duty: me.duty, message: now, before, files, cwd, fullCli: fullAccess }), tune, undefined, { fullAccess, trackActivity: true });
       text = said.text;
       if (said.sessionId) {
         session = { id: said.sessionId, seq: now.seq, told: Object.fromEntries(Object.entries(chatParts(ctx)).map(([name, part]) => [name, keyOf(part)])) };
@@ -1309,6 +1383,7 @@ export class AgentRunner {
       }
     }
     const sent = await this.api<{ message?: AgentMessageInfo }>("POST", `${url}/messages`, { replyToId: message.id, body: said.slice(0, 19_000) || say("收到。", "Got it."), idempotencyKey: `answer-${message.id}` });
+    await flushChatActivity(true, sent?.message?.id);
     // Its own answer it knows.
     if (session && sent?.message) this.setTaskSession(this.config.kind, sessionKey, JSON.stringify({ ...session, seq: sent.message.seq }));
     this.log("info", `Answered ${message.senderName}: ${short(said)}`);

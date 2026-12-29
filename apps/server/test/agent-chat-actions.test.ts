@@ -183,4 +183,54 @@ describe("chat taskUpdates, recentDoneTasks context, and multi-agent steering pe
     const afterSteer = (await admin.get(url(`/tasks/${task.id}`))).json().task as AgentTaskInfo;
     expect(afterSteer.tokenBudget).toBe(150_000);
   });
+
+  it("streams live chat thinking/tool activity while waiting and persists it onto the reply message", async () => {
+    const lead = await makeAgent("lead-activity-chat");
+    const chat = (await admin.post(url("/chats"), { agentId: lead.id, title: "Process chat" })).json().chat as { id: string };
+    const asked = (await admin.post(url(`/chats/${chat.id}/messages`), { body: "帮我检查一下日志" })).json().message as { id: string };
+
+    const t0 = new Date().toISOString();
+    const liveRes = await lead.api("POST", url(`/chats/${chat.id}/activity`), {
+      at: t0,
+      tools: [
+        { id: "think-1", at: t0, name: "Thinking", what: "Inspecting server logs", status: "success", output: "Inspecting server logs" },
+        { id: "tool-1", at: t0, name: "run_command", what: "git status", status: "running", input: "$ git status" },
+      ],
+      last: false,
+    });
+    expect(liveRes.status).toBe(200);
+
+    const whileWaiting = (await admin.get(url(`/chats/${chat.id}`))).json() as {
+      chat: { waiting: boolean };
+      liveActivity: { tools: { id?: string; name: string; status?: string }[] } | null;
+    };
+    expect(whileWaiting.chat.waiting).toBe(true);
+    expect(whileWaiting.liveActivity?.tools).toHaveLength(2);
+    expect(whileWaiting.liveActivity?.tools[1]).toMatchObject({ id: "tool-1", name: "run_command", status: "running" });
+
+    // Agent finishes and posts reply, then flushes final activity attached to the reply message
+    const replyRes = await lead.api("POST", url("/messages"), { replyToId: asked.id, body: "检查完毕，一切正常。" });
+    expect(replyRes.status).toBe(200);
+    const replyId = (replyRes.message as { id: string }).id;
+
+    const finalRes = await lead.api("POST", url(`/chats/${chat.id}/activity`), {
+      at: new Date().toISOString(),
+      tools: [{ id: "tool-1", at: t0, name: "run_command", what: "git status", status: "success", output: "clean", exitCode: 0 }],
+      last: true,
+      messageId: replyId,
+    });
+    expect(finalRes.status).toBe(200);
+
+    const afterReply = (await admin.get(url(`/chats/${chat.id}`))).json() as {
+      chat: { waiting: boolean };
+      liveActivity: unknown;
+      messages: { id: string; activity?: { id?: string; name: string; status?: string; output?: string }[] }[];
+    };
+    expect(afterReply.chat.waiting).toBe(false);
+    expect(afterReply.liveActivity).toBeNull();
+    const replyMsg = afterReply.messages.find((m) => m.id === replyId);
+    expect(replyMsg?.activity).toHaveLength(2);
+    expect(replyMsg?.activity?.[0]).toMatchObject({ id: "think-1", name: "Thinking" });
+    expect(replyMsg?.activity?.[1]).toMatchObject({ id: "tool-1", name: "run_command", status: "success", output: "clean" });
+  });
 });

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { ArrowDown, Ban, CheckCircle2, ChevronRight, Circle, Clock, Loader2, Terminal, XCircle } from "lucide-react";
+import { ArrowDown, Ban, Brain, CheckCircle2, ChevronRight, Circle, Clock, Loader2, Terminal, XCircle } from "lucide-react";
 import { t, type AgentTaskInfo, type AgentToolUse } from "@nootion/shared";
 import { api } from "../lib/api";
 import { Badge } from "../ui/badge";
@@ -376,5 +376,131 @@ function ToolRow({
         </div>
       )}
     </div>
+  );
+}
+
+/** Compact live or collapsible thinking & tool call trace for conversation messages. */
+export function ChatProcessLog({ tools, active }: { tools: AgentToolUse[]; active: boolean }) {
+  const hasRunning = active && tools.some((u) => toolOutcome(u, active) === "running");
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const scrollRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!hasRunning) return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [hasRunning]);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (active && el) el.scrollTop = el.scrollHeight;
+  }, [active, tools.length]);
+
+  if (!tools.length) return null;
+
+  const list = (
+    <div
+      ref={scrollRef}
+      className="ag-scroll max-h-64 overflow-y-auto overscroll-contain divide-y divide-line rounded-xl border border-line bg-canvas"
+      data-chat-process-list
+    >
+      {tools.map((use, i) => {
+        const key = use.id ? `${use.id}-${i}` : `${use.at}-${i}`;
+        const isOpen = !!expanded[key];
+        const isThinking = use.name === "Thinking";
+        const outcome = toolOutcome(use, active);
+        const startedNum = Date.parse(use.startedAt ?? use.at);
+        const elapsedMs = outcome === "running" && Number.isFinite(startedNum) ? Math.max(0, nowMs - startedNum) : null;
+        const dur = formatToolDuration(outcome === "running" ? elapsedMs : (use.durationMs ?? use.ms));
+        const exitCode = typeof use.exitCode === "number" ? use.exitCode : null;
+        const icon =
+          outcome === "running" ? (
+            <Loader2 size={14} className="shrink-0 animate-spin text-accent motion-reduce:animate-none" aria-hidden />
+          ) : isThinking ? (
+            <Brain size={14} className="shrink-0 text-dim" aria-hidden />
+          ) : outcome === "ok" ? (
+            <CheckCircle2 size={14} className="shrink-0 text-good" aria-hidden />
+          ) : outcome === "failed" ? (
+            <XCircle size={14} className="shrink-0 text-bad" aria-hidden />
+          ) : outcome === "timeout" ? (
+            <Clock size={14} className="shrink-0 text-warn" aria-hidden />
+          ) : (
+            <Ban size={14} className="shrink-0 text-warn" aria-hidden />
+          );
+
+        return (
+          <div key={key} data-chat-process-item={use.name}>
+            <button
+              type="button"
+              onClick={() => setExpanded((prev) => ({ ...prev, [key]: !prev[key] }))}
+              aria-expanded={isOpen}
+              className="flex h-9 w-full items-center gap-2 px-3 text-left text-xs transition-colors outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
+            >
+              <ChevronRight size={13} className={`shrink-0 text-dim transition-transform ${isOpen ? "rotate-90" : ""}`} aria-hidden />
+              {icon}
+              <span className={`shrink-0 ${isThinking ? "font-medium text-ink" : "font-mono font-medium text-ink"}`}>
+                {isThinking ? t("agents.chat.thinking") : use.name}
+              </span>
+              <span className={`min-w-0 flex-1 truncate text-dim ${isThinking ? "" : "font-mono"}`} title={use.what || use.input || use.name}>
+                {use.what}
+              </span>
+              {exitCode !== null && exitCode !== 0 && (
+                <span className="shrink-0 whitespace-nowrap font-mono text-bad tabular-nums">
+                  {t("agents.tools.exitCode", { code: exitCode })}
+                </span>
+              )}
+              {dur && (
+                <span className={`shrink-0 whitespace-nowrap tabular-nums ${outcome === "running" ? "text-accent" : "text-dim"}`}>
+                  {dur}
+                </span>
+              )}
+            </button>
+            {isOpen && (
+              <div className="space-y-2 border-t border-line bg-card px-3 py-2.5 text-xs">
+                {isThinking ? (
+                  <pre className="ag-scroll max-h-48 overflow-auto rounded-lg bg-fill p-2.5 font-sans text-xs text-ink whitespace-pre-wrap [overflow-wrap:anywhere]">
+                    {use.output || use.what}
+                  </pre>
+                ) : (
+                  <>
+                    {(use.input || use.what) && (
+                      <div className="space-y-1">
+                        <div className="font-medium text-dim">{t("agents.tools.input")}</div>
+                        <pre className="ag-scroll max-h-28 overflow-auto rounded-lg bg-fill p-2 font-mono text-xs text-ink whitespace-pre-wrap [overflow-wrap:anywhere]">
+                          {use.input || use.what}
+                        </pre>
+                      </div>
+                    )}
+                    {use.output && (
+                      <div className="space-y-1">
+                        <div className="font-medium text-dim">{t("agents.tools.output")}</div>
+                        <pre className="ag-scroll max-h-40 overflow-auto rounded-lg bg-fill p-2 font-mono text-xs text-ink whitespace-pre-wrap [overflow-wrap:anywhere]">
+                          {use.output}
+                        </pre>
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+
+  if (active) return list;
+
+  return (
+    <details className="group" data-chat-process>
+      <summary className="inline-flex h-7 cursor-pointer list-none items-center gap-1.5 rounded-lg px-2 text-xs text-dim transition-colors outline-none hover:bg-fill hover:text-ink focus-visible:ring-2 focus-visible:ring-accent [&::-webkit-details-marker]:hidden">
+        <ChevronRight size={14} className="shrink-0 transition-transform group-open:rotate-90" aria-hidden />
+        <Terminal size={13} className="shrink-0" aria-hidden />
+        <span>{t("agents.chat.process", { count: tools.length })}</span>
+      </summary>
+      <div className="mt-1.5">{list}</div>
+    </details>
   );
 }

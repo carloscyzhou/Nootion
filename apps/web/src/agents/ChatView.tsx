@@ -2,7 +2,7 @@ import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
 import { Brain, ChevronRight, CircleAlert, FileDiff, MessageSquareText, Pencil, Plus, RotateCcw, Trash2 } from "lucide-react";
-import { chosenModel, t, type AgentChatInfo, type AgentInfo, type AgentMessageInfo, type AgentProject, type AgentTaskInfo } from "@nootion/shared";
+import { chosenModel, t, type AgentChatActivity, type AgentChatInfo, type AgentInfo, type AgentMessageInfo, type AgentProject, type AgentTaskInfo } from "@nootion/shared";
 import { SkeletonBar, SkeletonLines } from "../components/Skeleton";
 import { ErrorText } from "../components/ui";
 import { api } from "../lib/api";
@@ -20,6 +20,7 @@ import { MessageBox, SendButton } from "./MessageBox";
 import { canChooseEffort, canChooseModel, EffortPicker, ModelPicker } from "./ModelPicker";
 import { AgentMark, Ago, agentState, Button, cardClass, IconButton, Picker, StatusText } from "./parts";
 import { RichText } from "./RichText";
+import { ChatProcessLog } from "./ToolLog";
 
 const HEAD = "flex h-12 shrink-0 items-center gap-1 border-b border-line px-3";
 const ROW = "flex h-14 w-full items-center gap-3 rounded-lg px-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset";
@@ -27,7 +28,7 @@ const ROW = "flex h-14 w-full items-center gap-3 rounded-lg px-3 text-left outli
 const NEW = "new";
 const isReceipt = (m: AgentMessageInfo) => m.id.startsWith("rcpt-");
 
-type Read = { chat: AgentChatInfo; messages: AgentMessageInfo[]; tasks: Record<string, AgentTaskInfo[]> };
+type Read = { chat: AgentChatInfo; messages: AgentMessageInfo[]; tasks: Record<string, AgentTaskInfo[]>; liveActivity?: AgentChatActivity | null };
 
 /** The conversations about a project, or about all tasks, or those with one agent: which ones there are, and the one that is open. */
 export function ChatView({ spaces, project, agentIds }: { spaces: AgentSpace[]; project: AgentProject | null; agentIds?: string[] }) {
@@ -179,7 +180,7 @@ function Conversation({
     refetchInterval: (q) => {
       const data = q.state.data;
       if (!data) return false;
-      if (data.chat.waiting) return 5000;
+      if (data.chat.waiting) return 1500;
       return Object.values(data.tasks).some((list) => list.some((x) => !["done", "cancelled"].includes(x.status))) ? 10_000 : false;
     },
   });
@@ -341,11 +342,14 @@ function Conversation({
                 );
               })}
               {waiting && agent && (
-                <li className="flex h-6 items-center gap-2 text-sm text-dim" role="status" data-chat-waiting>
-                  <AgentMark kind={agent.kind} size={20} agent={agent} />
-                  <span className={`truncate ${agent.status === "offline" ? "" : "animate-pulse motion-reduce:animate-none"}`}>
-                    {t(agent.status === "offline" ? "agents.chat.away" : "agents.chat.waiting", { name: agent.name })}
-                  </span>
+                <li className="space-y-2" role="status" data-chat-waiting>
+                  <div className="flex h-6 items-center gap-2 text-sm text-dim">
+                    <AgentMark kind={agent.kind} size={20} agent={agent} />
+                    <span className={`truncate ${agent.status === "offline" ? "" : "animate-pulse motion-reduce:animate-none"}`}>
+                      {t(agent.status === "offline" ? "agents.chat.away" : "agents.chat.waiting", { name: agent.name })}
+                    </span>
+                  </div>
+                  {read.data?.liveActivity?.tools?.length ? <ChatProcessLog tools={read.data.liveActivity.tools} active /> : null}
                 </li>
               )}
             </ol>
@@ -462,6 +466,7 @@ function Said({
           <span className="truncate font-medium text-ink">{m.senderName}</span>
           <Ago at={m.createdAt} className="shrink-0" />
         </div>
+        {!receipt && m.activity?.length ? <ChatProcessLog tools={m.activity} active={false} /> : null}
         {receipt ? (
           <div className={`${cardClass} px-4 py-3`}>
             <RichText text={m.body} className="text-sm" />

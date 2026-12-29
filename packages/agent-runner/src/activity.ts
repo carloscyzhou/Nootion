@@ -199,24 +199,40 @@ export function toolsIn(event: Event, cwd: string): Pick<AgentToolUse, "name" | 
  * Same `id` allows runner and server to update the record in-place without duplicate entries.
  */
 export function toolEventsIn(event: Event, cwd: string, logDir?: string): ToolActivityUpdate[] {
-  // 1. Claude Code: assistant tool_use (start)
+  // 1. Claude Code: assistant thinking + tool_use (start)
   if (event.type === "assistant") {
-    const content = record(event.message).content;
+    const msg = record(event.message);
+    const content = msg.content;
     if (!Array.isArray(content)) return [];
-    return content
-      .map(record)
-      .filter((c) => c.type === "tool_use" && c.name)
-      .map((c) => {
+    const msgId = typeof msg.id === "string" && msg.id ? msg.id.slice(0, 64) : undefined;
+    const out: ToolActivityUpdate[] = [];
+    for (let i = 0; i < content.length; i++) {
+      const c = record(content[i]);
+      if (c.type === "thinking" && typeof c.thinking === "string" && c.thinking.trim()) {
+        const clean = summarizeToolOutput(c.thinking, { logDir, callId: msgId ? `think-${msgId}-${i}` : undefined, cwd });
+        const firstLine = clean.text.split("\n").map((l) => l.trim()).find(Boolean) ?? "";
+        out.push({
+          id: msgId ? `think-${msgId}-${i}` : `think-${i}-${firstLine.slice(0, 24)}`,
+          name: "Thinking",
+          what: firstLine.slice(0, 120),
+          status: "success",
+          outputState: "captured",
+          output: clean.text,
+          ...(clean.truncated ? { truncated: true } : {}),
+        });
+      } else if (c.type === "tool_use" && c.name) {
         const inp = summarizeToolInput(c.input, cwd);
-        return {
+        out.push({
           ...(typeof c.id === "string" && c.id ? { id: c.id.slice(0, 128) } : {}),
           name: normalizeName(c.name),
           what: purpose(record(c.input), cwd),
           status: "running" as AgentToolUseStatus,
           ...(inp.text ? { input: inp.text } : {}),
           ...(inp.truncated ? { truncated: true } : {}),
-        };
-      });
+        });
+      }
+    }
+    return out;
   }
 
   // 2. Claude Code: user tool_result (completion)
@@ -257,8 +273,33 @@ export function toolEventsIn(event: Event, cwd: string, logDir?: string): ToolAc
       });
   }
 
-  // 3. Antigravity: step_update (ACTIVE -> running, DONE/COMPLETED/SUCCESS -> success, TIMEOUT -> timeout, CANCELLED -> interrupted, ERROR/FAILED -> error)
+  // 3. Antigravity: step_update (thinking/thought/planner + tool steps)
   const step = record(event.step_update);
+  if (event.event === "step_update") {
+    const stepType = String(step.step_type ?? "").toLowerCase();
+    const planner = record(step.planner_response);
+    const thoughtText = [step.thought, step.thinking, planner.thought, planner.thinking, ["thought", "thinking", "reasoning"].includes(stepType) ? (step.text ?? step.content) : undefined]
+      .find((v) => typeof v === "string" && v.trim()) as string | undefined;
+    if (thoughtText && stepType !== "tool") {
+      const rawId = step.step_id ?? step.id ?? (step.step_index !== undefined ? `think-step-${step.step_index}` : undefined);
+      const id = rawId !== undefined ? String(rawId).slice(0, 128) : undefined;
+      const state = String(step.state ?? "").toUpperCase();
+      const isRunning = state === "ACTIVE" || state === "RUNNING" || state === "PENDING";
+      const clean = summarizeToolOutput(thoughtText, { logDir, callId: id, cwd });
+      const firstLine = clean.text.split("\n").map((l) => l.trim()).find(Boolean) ?? "";
+      return [
+        {
+          ...(id ? { id } : {}),
+          name: "Thinking",
+          what: firstLine.slice(0, 120),
+          status: isRunning ? "running" : "success",
+          outputState: "captured",
+          output: clean.text,
+          ...(clean.truncated ? { truncated: true } : {}),
+        },
+      ];
+    }
+  }
   if (event.event === "step_update" && step.step_type === "tool" && step.tool_name) {
     const info = record(step.tool_info);
     const rawId = step.step_id ?? step.id ?? info.call_id ?? (step.step_index !== undefined ? `step-${step.step_index}` : undefined);

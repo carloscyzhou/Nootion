@@ -156,7 +156,7 @@ const CLIS: Record<AgentCliKind, Cli> = {
         "-p",
         prompt,
         "--output-format",
-        "json",
+        "stream-json",
         "--verbose",
         "--allowedTools",
         ["Read", "Glob", "Grep", ...READING.map((t) => `mcp__${SERVER}__${t}`)].join(","),
@@ -172,7 +172,7 @@ const CLIS: Record<AgentCliKind, Cli> = {
     // Knows no option for the folder: it works in the one it is started in.
     // Without anyone to ask it refuses every tool that needs a yes, Nootion's too, and has no option to allow only some.
     work: (prompt) => ({ args: ["-p", prompt, "--dangerously-skip-permissions", "--output-format", "stream-json"] }),
-    answer: (prompt) => ({ args: ["-p", prompt, "--output-format", "json"] }),
+    answer: (prompt) => ({ args: ["-p", prompt, "--output-format", "stream-json"] }),
     resumeAnswer: flag("--conversation"),
   },
   "gemini-cli": {

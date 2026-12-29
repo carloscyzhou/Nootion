@@ -1039,6 +1039,8 @@ export interface AgentMessageInfo {
   /** Of an answer: what was asked. */
   answerTo: string | null;
   readBy: string[];
+  /** Sanitized thinking & tool call trace recorded while generating this message (e.g. in chat). */
+  activity?: AgentToolUse[] | null;
   createdAt: string;
 }
 
@@ -1627,7 +1629,7 @@ export const taskUpdateProgressInput = z.object({
 });
 export type TaskUpdateProgressInput = z.infer<typeof taskUpdateProgressInput>;
 
-const toolUseInputSchema = z.object({
+export const toolUseInputSchema = z.object({
   id: z.string().trim().min(1).max(128).optional(),
   at: isoDate,
   name: z.string().trim().min(1).max(80),

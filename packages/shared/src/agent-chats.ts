@@ -1,5 +1,19 @@
 import { z } from "zod";
-import { AGENT_TASK_PRIORITIES, effortSchema, modelSchema, type AgentMessageInfo } from "./agents.js";
+import { AGENT_TASK_PRIORITIES, effortSchema, modelSchema, toolUseInputSchema, type AgentMessageInfo, type AgentToolUse } from "./agents.js";
+
+/** Live or persisted thinking & tool call trace for a conversation turn. */
+export interface AgentChatActivity {
+  at: string;
+  tools: AgentToolUse[];
+}
+
+export const agentChatActivityInput = z.object({
+  at: z.string().datetime({ offset: true }),
+  tools: z.array(toolUseInputSchema).max(60).default([]),
+  last: z.boolean().default(false),
+  messageId: z.string().trim().min(1).max(64).optional(),
+});
+export type AgentChatActivityInput = z.infer<typeof agentChatActivityInput>;
 
 /** A conversation of a person with one of their agents, about a project or, without one, about all tasks. */
 export interface AgentChatInfo {
