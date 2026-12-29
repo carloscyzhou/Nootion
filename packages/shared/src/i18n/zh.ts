@@ -3781,4 +3781,6 @@ export const zh: Catalogue = {
   "agents.chat.confirmReplace": "这条之后的消息会被替换，继续吗？",
   "agents.chat.send": "重新发送",
   "agents.chat.name": "对话名称",
+  "agents.plan.empty": "暂无数据",
+  "agents.plan.unavailable": "不可获取",
 };

@@ -3872,4 +3872,6 @@ export const fr: Messages = {
   "agents.chat.confirmReplace": "La suite de ce message sera remplacée. Continuer ?",
   "agents.chat.send": "Renvoyer",
   "agents.chat.name": "Nom de la discussion",
+  "agents.plan.empty": "Pas encore de données",
+  "agents.plan.unavailable": "Indisponible",
 };

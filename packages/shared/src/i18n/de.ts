@@ -3873,4 +3873,6 @@ export const de: Catalogue = {
   "agents.chat.confirmReplace": "Alles nach dieser Nachricht wird ersetzt. Fortfahren?",
   "agents.chat.send": "Erneut senden",
   "agents.chat.name": "Name des Gesprächs",
+  "agents.plan.empty": "Noch keine Daten",
+  "agents.plan.unavailable": "Nicht verfügbar",
 };

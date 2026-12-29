@@ -3869,4 +3869,6 @@ export const es: Catalogue = {
   "agents.chat.confirmReplace": "Se reemplazará lo que siguió a este mensaje. ¿Continuar?",
   "agents.chat.send": "Volver a enviar",
   "agents.chat.name": "Nombre del chat",
+  "agents.plan.empty": "Aún sin datos",
+  "agents.plan.unavailable": "No disponible",
 };

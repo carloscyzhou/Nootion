@@ -54,7 +54,8 @@ export function PlanUsage({ agents }: { agents: AgentInSpaces[] }) {
           const sharedDetail = shared
             ? t("agents.quota.sharedAccount.detail", { label: shared.label, users: shared.sharedWith.map((u) => u.userName).join(", ") })
             : "";
-          const about = why || [kindName(agent.kind), quotaText(agent.quota), sharedDetail].filter(Boolean).join(" · ");
+          const none = t(agent.kind === "antigravity" || PLAN_TOLD_BY.includes(agent.kind) ? "agents.plan.empty" : "agents.plan.unavailable");
+          const about = [kindName(agent.kind), why ? none : quotaText(agent.quota), !why && sharedDetail].filter(Boolean).join(" · ");
           const who = (
             <>
               <AgentMark kind={agent.kind} size={32} />
@@ -69,7 +70,7 @@ export function PlanUsage({ agents }: { agents: AgentInSpaces[] }) {
                     </Badge>
                   )}
                 </div>
-                <p className={`text-xs text-dim ${why ? "line-clamp-2" : "truncate"}`} title={about} data-no-plan={why ? "" : undefined}>
+                <p className="truncate text-xs text-dim" title={why || about} data-no-plan={why ? "" : undefined}>
                   {about}
                 </p>
               </div>

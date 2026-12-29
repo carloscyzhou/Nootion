@@ -30,7 +30,8 @@ export function defaultOf(agent: Tuned, task: TaskTierInput = { title: "" }): { 
   const { tuning } = agent;
   const chosen = chosenModel(agent);
   const run = chosenModel({ ...recommendModelAndEffort(tuning, chosen, task), tuning });
-  return { model: chosen.model ? "" : run.model || tuning?.defaults?.model || "", effort: chosen.effort ? "" : run.effort || tuning?.defaults?.effort || "" };
+  const own = chosenModel({ model: tuning?.defaults?.model ?? "", effort: tuning?.defaults?.effort ?? "", tuning });
+  return { model: chosen.model ? "" : run.model || own.model, effort: chosen.effort ? "" : run.effort || (chosen.model ? tuning?.defaults?.effort ?? "" : own.effort) };
 }
 /** "Default (High)": never the word alone when one can say what it stands for. */
 export const defaultText = (name: string) => (name ? t("agents.model.defaultIs", { name }) : t("agents.model.default"));

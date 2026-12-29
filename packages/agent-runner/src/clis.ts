@@ -46,6 +46,32 @@ export const modelsListed = (out: string): AgentModel[] =>
     ),
   ].map((id) => ({ id }));
 
+/** Antigravity's models by the name it shows: "Gemini Neon (High)", all its log says of the one it takes. */
+const antigravityIds = new Map<string, string>();
+let antigravityUsual: string | undefined;
+const antigravityModels = (out: string): AgentModel[] => {
+  for (const [, id, name] of out.matchAll(/^([\w.:/@-]+)\t(.+?)\s*$/gm)) antigravityIds.set(name!, id!);
+  return modelsListed(out);
+};
+
+/**
+ * Antigravity has no command for the model it takes by itself, but writes it in the log of each start: here of the first
+ * one since then, which is the one that was asked for its plan, without a model being named.
+ */
+export function noteAntigravityUsual(home: string, since: Date): void {
+  const two = (n: number) => String(n).padStart(2, "0");
+  const day = `${since.getFullYear()}${two(since.getMonth() + 1)}${two(since.getDate())}`;
+  const from = `cli-${day}_${two(since.getHours())}${two(since.getMinutes())}${two(since.getSeconds())}.log`;
+  const dir = path.join(home, ".gemini", "antigravity-cli", "log");
+  try {
+    const log = fs.readdirSync(dir).filter((f) => /^cli-\d{8}_\d{6}\.log$/.test(f) && f >= from).sort()[0];
+    const label = log && /selected model.*?label="([^"]+)"/.exec(fs.readFileSync(path.join(dir, log), "utf8"))?.[1];
+    if (label) antigravityUsual = label;
+  } catch {
+    // Another version, that keeps no such log: nothing is said of it.
+  }
+}
+
 /** Codex tells its models as data, each with how hard it can think. */
 export function codexModels(out: string): AgentModel[] {
   const { models } = JSON.parse(out) as { models: { slug: string; visibility?: string; supported_reasoning_levels?: { effort: string }[] }[] };
@@ -139,7 +165,7 @@ const CLIS: Record<AgentCliKind, Cli> = {
     binary: "agy",
     tune: { model: flag("--model"), effort: flag("--effort") },
     efforts: LEVELS,
-    models: { args: ["models"], read: modelsListed },
+    models: { args: ["models"], read: antigravityModels },
     // Knows no option for the folder: it works in the one it is started in.
     // Without anyone to ask it refuses every tool that needs a yes, Nootion's too, and has no option to allow only some.
     work: (prompt) => ({ args: ["-p", prompt, "--dangerously-skip-permissions", "--output-format", "stream-json"] }),
@@ -384,6 +410,7 @@ export function defaultsOf(kind: AgentKind, home = os.homedir()): NonNullable<Ag
     const value = (key: string) => new RegExp(`^\\s*${key}\\s*=\\s*["']([^"']+)["']`, "m").exec(top)?.[1];
     return told(value("model"), value("model_reasoning_effort"));
   }
+  if (kind === "antigravity") return told(antigravityUsual && antigravityIds.get(antigravityUsual), undefined);
   return {};
 }
 

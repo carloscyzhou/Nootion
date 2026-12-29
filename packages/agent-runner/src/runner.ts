@@ -844,6 +844,7 @@ export class AgentRunner {
       await this.lookAtPlan();
       this.planLooked = true;
       await this.sendHeartbeat();
+      await this.tellTuning();
       if (this.usedUp && !this.probeDisabled) {
         this.loopStopped = false;
         this.sameReasonCycles = 0;

@@ -470,6 +470,9 @@ describe("what runs where nothing is chosen", () => {
     expect(defaultOf({ model: "", effort: "", tuning })).toEqual({ model: "claude-opus-5-6", effort: "medium" });
     expect(defaultOf({ model: "", effort: "", tuning }, { title: "Fix a typo" })).toEqual({ model: "claude-haiku-5-5", effort: "low" });
     expect(defaultOf({ model: "", effort: "", tuning }, { title: "T", priority: "urgent" })).toEqual({ model: "claude-opus-5-6", effort: "high" });
+    // How hard it thinks said in the model's name, as Antigravity has it.
+    const inName = { model: true, models: [{ id: "gemini-4-neon", efforts: ["low", "high"], effortInId: true }], efforts: ["low", "high"], defaults: { model: "gemini-4-neon-high" } };
+    expect(defaultOf({ model: "", effort: "", tuning: inName })).toEqual({ model: "gemini-4-neon", effort: "high" });
     // Chosen, there is no default; not known, nothing is made up.
     expect(defaultOf({ model: "claude-haiku-5-5", effort: "high", tuning })).toEqual({ model: "", effort: "" });
     expect(defaultOf({ model: "", effort: "", tuning: null })).toEqual({ model: "", effort: "" });

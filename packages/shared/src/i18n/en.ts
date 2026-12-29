@@ -3844,4 +3844,6 @@ export const en = {
   "agents.chat.confirmReplace": "What came after this message is replaced. Go on?",
   "agents.chat.send": "Send again",
   "agents.chat.name": "Name of the chat",
+  "agents.plan.empty": "No data yet",
+  "agents.plan.unavailable": "Not available",
 } as const;

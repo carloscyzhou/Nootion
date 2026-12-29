@@ -9,6 +9,7 @@ import {
   accountOf,
   buildAnswerInvocation,
   codexModels,
+  defaultsOf,
   modelsListed,
   tuningOf,
   canAnswer,
@@ -263,6 +264,16 @@ describe("the account of a command line", () => {
       await askPlan("antigravity", home);
       expect(planTold("antigravity", home)?.windows, version).toMatchObject([{ minutes: 300, usedPercent: 100 - left * 100 }]);
     }
+    // Which model it takes by itself stands in the log of that same start, by the name its list gives it.
+    const logs = path.join(home, ".gemini", "antigravity-cli", "log");
+    fs.mkdirSync(logs, { recursive: true });
+    const line = (label: string) => `Propagating selected model override to backend: label="${label}"\n`;
+    fs.writeFileSync(path.join(logs, "cli-20200101_000000.log"), line("Old (Low)"));
+    fs.writeFileSync(path.join(bin, "agy"), `#!/bin/sh\n[ "$1" = models ] && printf 'gemini-4-neon-high\\tGemini Neon (High)\\nold-low\\tOld (Low)\\n' && exit\n[ "$1" = "--version" ] && echo 1.6.5 && exit\necho '${line("Gemini Neon (High)").trim()}' > "${logs}/cli-$(date +%Y%m%d_%H%M%S).log"\necho '${said(0.25)}'\n`, { mode: 0o755 });
+    expect((await tuningOf("antigravity", home))?.models.map((m) => m.id)).toEqual(["gemini-4-neon-high", "old-low"]);
+    expect(defaultsOf("antigravity", home)).toEqual({});
+    await askPlan("antigravity", home);
+    expect(defaultsOf("antigravity", home)).toEqual({ model: "gemini-4-neon-high" });
     // It fails: what was told before stays, with its time.
     agy("1.6.5", "nothing", 1);
     await expect(askPlan("antigravity", home)).rejects.toThrow();

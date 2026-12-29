@@ -16,7 +16,7 @@ import {
 } from "@nootion/shared";
 import { planUsage } from "./account.js";
 import { asOneAnswer, watchRun, watchToolStream, type OnActivity, type RunProgress } from "./activity.js";
-import { cliEnv, findCli, invocation, canResume, type CliInvocationSpec, type CliTune } from "./clis.js";
+import { cliEnv, findCli, invocation, canResume, noteAntigravityUsual, type CliInvocationSpec, type CliTune } from "./clis.js";
 import { listed, type LocalFile } from "./files.js";
 import { antigravityPlan, classifyCliFailure, formatProbeCommand, nearlyUsedUp, planIn, ProbeUnknownError, QuotaError, sanitizeProbeOutput } from "./quota.js";
 import { detectGuiSession, guiSessionUnknownProbe, type GuiSessionCheck } from "./session.js";
@@ -500,8 +500,10 @@ export async function askPlan(kind: AgentKind, home: string): Promise<void> {
   const [major = 0, minor = 0, patch = 0] = (/\d+\.\d+\.\d+/.exec(await ask(["--version"]))?.[0] ?? "").split(".").map(Number);
   // `agy usage` came with 1.5.22.
   const hasUsage = major > 1 || (major === 1 && (minor > 5 || (minor === 5 && patch >= 22)));
+  const since = new Date();
   const plan = antigravityPlan(await ask(hasUsage ? ["usage", "--json"] : ["-p", "/usage", "--output-format", "json"]));
   if (plan) plansSaid.set(kind, plan);
+  noteAntigravityUsual(home, since);
 }
 
 /** Runs a command line to its end, and gives what it printed. */
