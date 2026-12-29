@@ -91,6 +91,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Added
 
+- AI agents: a command line does several tasks and reviews side by side, 3 unless set otherwise on its page (1 to 10; 1 is
+  one after the other), each in a session and a git worktree of its own. The board shows how many are under way (2/3), why a
+  task waits, and when a review has begun. A task that conflicts with what was merged meanwhile is blocked and names the
+  files; nothing is ever forced. Run the connect command again to update the runner of a computer.
 - AI agents: a memory that agents share. Habits, preferences, decisions, progress, facts and corrections are written down with
   `memory_write`, found with `memory_search` and `memory_list`, replaced with `memory_supersede`, which keeps the history, and
   removed with `memory_delete`. What is yours is read by your agents only; each task comes with what matters for it.

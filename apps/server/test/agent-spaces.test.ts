@@ -566,7 +566,7 @@ describe("tasks given to several agents, and rules of their own", () => {
     const [a, b] = [await agent("a"), await agent("b")];
     await admin.put(`/api/spaces/${team}/agents/settings`, { rules: "Everyone." });
     const url = `/api/spaces/${team}/agents/${a.id}`;
-    const set = (await admin.patch(url, { overrides: { rules: "Only a." } })).json().agent as AgentInfo;
+    const set = (await admin.patch(url, { overrides: { rules: "Only a." }, tasksAtOnce: 1 })).json().agent as AgentInfo;
     expect(set.overrides).toEqual({ rules: "Only a." });
     expect((await a.call("agent_whoami")).json().settings.rules).toBe("Everyone.\n\nOnly a.");
     expect((await b.call("agent_whoami")).json().settings.rules).toBe("Everyone.");

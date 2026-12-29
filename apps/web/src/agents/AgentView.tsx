@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { Check, ChevronRight, Folder, Layers, Maximize2, Pause, Play, Unplug } from "lucide-react";
-import { AGENT_MAX_BODY_CHARS, CLAUDE_CODE_MODELS, effortsOf, t, type AgentAccepts, type AgentInfo, type AgentProject, type AgentTaskInfo, type WorkspaceSummary } from "@nootion/shared";
+import { AGENT_MAX_BODY_CHARS, CLAUDE_CODE_MODELS, TASKS_AT_ONCE, effortsOf, t, type AgentAccepts, type AgentInfo, type AgentProject, type AgentTaskInfo, type WorkspaceSummary } from "@nootion/shared";
 import { ErrorText, Modal } from "../components/ui";
 import { ask } from "../lib/confirm";
 import { workspaceName } from "../lib/labels";
@@ -428,6 +428,25 @@ function Settings({
             </div>
           )}
         </Group>
+      )}
+      {!conversation && !parent && (
+        <section>
+          <div className={cardClass}>
+            <Line label={t("agents.atOnce")} data-agent-at-once="">
+              <Picker
+                bare
+                arrow
+                disabled={!canEdit}
+                className="mx-0"
+                label={t("agents.atOnce")}
+                options={Array.from({ length: TASKS_AT_ONCE.max }, (_, i) => ({ value: `${i + 1}`, label: i ? `${i + 1}` : t("agents.atOnce.one") }))}
+                value={`${agent.tasksAtOnce}`}
+                onChange={([n]) => update({ tasksAtOnce: Number(n) })}
+              />
+            </Line>
+          </div>
+          <p className="mt-2 px-1 text-xs text-pretty text-dim">{t("agents.atOnce.hint")}</p>
+        </section>
       )}
       {(canEdit || duty) && (
         <KeptSection

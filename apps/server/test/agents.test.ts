@@ -229,7 +229,8 @@ describe("Nootion Multi-Agent Collaboration Layer", () => {
     const loserAgent = claim1.error ? w1.agent : w2.agent;
     const loserMcp = claim1.error ? w1Mcp : w2Mcp;
 
-    // Winner cannot claim another open task while concurrency limit is 1.
+    // Winner cannot claim another open task once it is set to do one after the other.
+    for (const a of [w1.agent, w2.agent]) await carlos.patch(`/api/spaces/${spaceA}/agents/${a.id}`, { tasksAtOnce: 1 });
     const t3 = (
       await mcpCall(leadMcp, "task_create", {
         title: "Extra open task",

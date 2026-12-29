@@ -17,7 +17,8 @@ import {
   workloadOf,
   type AgentSpace,
 } from "../src/agents/data";
-import { agentState, clock, kindName, quotaText } from "../src/agents/parts";
+import { standing } from "../src/agents/Board";
+import { agentState, clock, kindName, loadOf, quotaText } from "../src/agents/parts";
 import { matching } from "../src/agents/PageTree";
 import { leastLeft, leftOf, whyNoPlan, windowName } from "../src/agents/PlanUsage";
 import { blocksOf } from "../src/agents/RichText";
@@ -55,6 +56,37 @@ describe("the plans of the agents", () => {
     expect(whyNoPlan({ kind: "codex", plan: null })).toContain("Nothing told yet");
     expect(whyNoPlan({ kind: "antigravity", plan: null })).toContain("Google account");
     expect(whyNoPlan({ kind: "opencode", plan: null })).toContain("Not available");
+  });
+});
+
+describe("what agents do side by side", () => {
+  const agent = (runningTaskIds: string[], more: Partial<AgentInfo> = {}) =>
+    ({ id: "me", name: "claude", scope: "global", status: "busy", tasksAtOnce: 2, runningTaskIds, quota: null, paused: false, parentAgentId: null, ...more }) as AgentInfo;
+  const mine = (id: string, status: AgentTaskInfo["status"], more: Partial<AgentTaskInfo> = {}) =>
+    task(id, status, { assigneeAgentId: "me", assigneeAgentIds: ["me"], invited: [], dependsOn: [], openQuestion: null, blockedReason: null, progressNote: null, ...more });
+  const says = (on: AgentInfo, t: AgentTaskInfo, tasks: AgentTaskInfo[] = []) => standing(t, { allAgents: [on], userId: "u", tasks }).says;
+
+  it("is told as so many of so many, but for conversations and who is away", () => {
+    expect(loadOf(agent(["a"]))).toBe("1/2");
+    expect(loadOf(agent([], { status: "offline" }))).toBe("");
+    expect(loadOf(agent(["a"], { scope: "conversation" }))).toBe("");
+  });
+
+  it("says why a task waits: for its turn, not when there is room or another task to be done first", () => {
+    const full = agent(["a", "b"]);
+    expect(says(full, mine("c", "todo"))).toBe("claude 2/2 · waits its turn");
+    // Let go on, but not begun again yet.
+    expect(says(full, mine("c", "in_progress"))).toBe("claude 2/2 · waits its turn");
+    expect(says(full, mine("a", "in_progress"))).toBe("In progress");
+    expect(says(agent(["a"]), mine("c", "todo"))).toBe("To do");
+    expect(says(full, mine("c", "todo", { dependsOn: ["z"] }), [task("z", "in_progress")])).toBe("To do");
+    expect(says(agent([], { quota: { state: "exhausted", reason: "", resetsAt: null, since: "" } as AgentQuota }), mine("c", "todo"))).toBe("claude · Plan used up");
+  });
+
+  it("tells a review under way from one that waits", () => {
+    const review = mine("a", "in_review", { assigneeAgentId: "ben", reviewerAgentId: "me" });
+    expect(says(agent(["a"]), review)).toBe("Being reviewed");
+    expect(says(agent([]), review)).toBe("In review");
   });
 });
 

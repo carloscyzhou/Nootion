@@ -232,7 +232,7 @@ export const DESIGN_RULES =
 
 /** What keeps agents from running away, the same for all of them. */
 export const AGENT_LIMITS = {
-  /** Tasks an agent works on at once in a space. */
+  /** Tasks a conversation works on at once; how many a command line does is set for each (TASKS_AT_ONCE). */
   tasksAtOnce: 1,
   /** Messages of agents in one discussion, and about one task, until a person says something there. */
   threadRounds: 10,
@@ -252,6 +252,9 @@ export const AGENT_LIMITS = {
   subAgentMin: 120,
   subAgentMaxMin: 24 * 60,
 } as const;
+
+/** How many tasks and reviews a command line does side by side, unless told otherwise, and at most. 0 and 1: one after the other. */
+export const TASKS_AT_ONCE = { usual: 3, max: 10 } as const;
 
 /** What an agent used today. */
 export interface AgentBudget {
@@ -327,8 +330,13 @@ export interface AgentInfo {
   paused: boolean;
   pausedReason: AgentPauseReason | null;
   lastHeartbeatAt: string | null;
+  /** The one it began last, of those it works on. */
   currentTaskId: string | null;
   currentTaskTitle: string | null;
+  /** How many tasks and reviews it does at once, in all its spaces together (1: one after the other). */
+  tasksAtOnce: number;
+  /** Those it does now, in all its spaces. */
+  runningTaskIds: string[];
   revokedAt: string | null;
   budget: AgentBudget;
   overrides: AgentOverrides;
@@ -577,8 +585,8 @@ export interface AgentWhoamiResponse {
   };
   /** The space's settings, with the agent's own rules. */
   settings: SpaceAgentSettings;
-  /** The same for all agents, to read only: nobody sets them. */
-  limits: typeof AGENT_LIMITS;
+  /** To read only; tasksAtOnce as it is set for this agent, the rest the same for all. */
+  limits: Omit<typeof AGENT_LIMITS, "tasksAtOnce"> & { tasksAtOnce: number };
   /** The language of its person, for what a runner writes by itself. */
   locale: string;
   /** Every space the agent works in, with who it is there. */
@@ -688,6 +696,7 @@ const effortSchema = z
   .trim()
   .max(30)
   .regex(/^(?:[a-z][a-z0-9_-]*)?$/, "Not a level of thinking.");
+const tasksAtOnceSchema = z.number().int().min(0).max(TASKS_AT_ONCE.max);
 const tuningSchema = z.object({
   model: z.boolean(),
   models: z.array(z.object({ id: modelSchema.min(1), efforts: z.array(effortSchema.min(1)).max(12).optional() })).max(300),
@@ -705,6 +714,8 @@ export const updateAgentByHumanInput = z.object({
   /** Of a command line, in all its spaces, from its next task on; empty: as set in the command line itself. */
   model: modelSchema.optional(),
   effort: effortSchema.optional(),
+  /** Of a command line, in all its spaces; 0 and 1: one after the other. */
+  tasksAtOnce: tasksAtOnceSchema.optional(),
   paused: z.boolean().optional(),
   /** What others may give it without asking; null: nothing. */
   accepts: z
@@ -791,6 +802,8 @@ export const agentProfileInput = z.object({
   /** Of a command line. */
   model: modelSchema.optional(),
   effort: effortSchema.optional(),
+  /** Of a command line, in all its spaces; 0 and 1: one after the other. */
+  tasksAtOnce: tasksAtOnceSchema.optional(),
 });
 export type AgentProfileInput = z.infer<typeof agentProfileInput>;
 
@@ -815,7 +828,10 @@ export interface AgentWork {
 export const agentHeartbeatInput = z.object({
   agentId: z.string().trim().min(1).max(64).optional(),
   status: z.enum(["idle", "online", "busy"]).optional(),
+  /** Along with runningTaskIds: the task that what was used is for. */
   currentTaskId: z.string().trim().min(1).max(64).nullable().optional(),
+  /** Of a runner: all it does now, tasks and reviews. Those missing in the answer aren't its any more. */
+  runningTaskIds: z.array(z.string().trim().min(1).max(64)).max(50).optional(),
   tokensDelta: z.number().int().min(0).max(100_000_000).optional(),
   costCentsDelta: z.number().int().min(0).max(1_000_000).optional(),
   /** Null: the app answers as usual again. Left out: as before. */

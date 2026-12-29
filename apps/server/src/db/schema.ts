@@ -1253,6 +1253,10 @@ export const agentIdentities = sqliteTable(
     model: text("model").notNull().default(""),
     effort: text("effort").notNull().default(""),
     tuning: text("tuning", { mode: "json" }).$type<AgentTuning>(),
+    // How many tasks its command line does at once; null: as usual.
+    tasksAtOnce: integer("tasks_at_once"),
+    // Those its runner last said it does; null when it says nothing.
+    runningTaskIds: text("running_task_ids", { mode: "json" }).$type<string[]>(),
     // Whether it is let in the spaces its owner gets later.
     newSpaces: integer("new_spaces", { mode: "boolean" }).notNull().default(false),
     // The computer whose command line it is.

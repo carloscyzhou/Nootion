@@ -26,7 +26,7 @@ import { nextTry, QuotaError } from "./quota.js";
 import { defaultCliAnswerer, defaultCliExecutor, defaultCliProbe, type AgentAnswerer, type AgentExecutor } from "./adapters.js";
 import { say, speak } from "./say.js";
 import { formatResult } from "./security.js";
-import { inspectWorktreeChanges, markSubmitted, mergeSubmitted, mergeTarget, prepareDirectRepo, prepareTaskWorktree } from "./worktree.js";
+import { inspectWorktreeChanges, markSubmitted, MergeConflictError, mergeSubmitted, mergeTarget, prepareDirectRepo, prepareTaskWorktree, PROTECTED_BRANCHES, syncWithTarget, type PreparedWorktree } from "./worktree.js";
 
 export interface AgentRunnerConfig {
   /** Base URL of Nootion (e.g. "https://nootion.wulianxx.com" or "http://127.0.0.1:3000"). */
@@ -45,9 +45,12 @@ export interface AgentRunnerConfig {
   repoOf?: (spaceId: string) => string;
   /** Where the repository of a project is on this computer; null when it isn't there, and its tasks are left to others. */
   findRepository?: (address: string) => string | null;
-  /** When true, creates a per-task git worktree and `agent/.../task-...` branch instead of working directly on the current branch (default false). */
+  /**
+   * Whether each task gets a git worktree and an `agent/.../task-...` branch of its own. Left out: when the agent does
+   * several at once; one after the other, they are done in the repository itself, on its current branch.
+   */
   isolateWorktree?: boolean;
-  /** Directory under which per-task git worktrees are created when `isolateWorktree` is enabled. */
+  /** Directory under which per-task git worktrees are created. */
   worktreesRoot?: string;
   /** Tells one account of its command line from another, by what it keeps on this computer; null when nobody is signed in. */
   account?: () => string | null;
@@ -126,6 +129,17 @@ const tuneOf = (agent: AgentInfo | null) => ({ model: agent?.model ?? "", effort
 
 const short = (text: string) => text.replace(/\s+/g, " ").slice(0, 120);
 
+/** A task or a review under way. */
+interface Slot {
+  taskId: string;
+  title: string;
+  kind: "implement" | "review";
+  /** The folder it works in. */
+  dir: string;
+  /** Ends what runs for it. */
+  abort: AbortController;
+}
+
 class HttpStatusError extends Error {
   constructor(
     public status: number,
@@ -148,9 +162,8 @@ export class AgentRunner {
   private spaceIds: string[] = [];
   private missing = new Set<string>();
   private agentInfo: AgentInfo | null = null;
-  private currentTaskId: string | null = null;
-  /** Ends what runs for the current task. */
-  private current: AbortController | null = null;
+  /** All it does now, by task: at most as many as set for the agent in Nootion. */
+  private readonly slots = new Map<string, Slot>();
   /** What was last told of the models of the command line, and when it was asked for them. */
   private tuningTold = "";
   private tuningAt = 0;
@@ -162,7 +175,6 @@ export class AgentRunner {
   private reading: Promise<void> | null = null;
   private readAgain = false;
   private me: AgentWhoamiResponse["spaces"] = [];
-  private currentTask = "";
   /** The plan, when it isn't as usual: kept by Nootion too, so that a restart goes on waiting. */
   private quota: Pick<AgentQuota, "state" | "reason" | "resetsAt"> | null = null;
   private probeTimer: NodeJS.Timeout | null = null;
@@ -258,8 +270,18 @@ export class AgentRunner {
     if (this.resting) return;
     this.resting = true;
     this.log("warn", "Another runner of this agent was started later: this one waits until it is gone");
-    this.current?.abort();
+    for (const slot of this.slots.values()) slot.abort.abort();
     this.streamAbort?.abort();
+  }
+
+  /** What it works on at the moment, in words. */
+  private get doing(): string {
+    return [...this.slots.values()].map((s) => s.title).join("; ");
+  }
+
+  /** How many tasks and reviews it does at once. An older Nootion doesn't say: one. */
+  private get tasksAtOnce(): number {
+    return this.agentInfo?.tasksAtOnce ?? 1;
   }
 
   private sessionStoreDir(): string {
@@ -377,7 +399,7 @@ export class AgentRunner {
           // Told when it comes back, and now and then, rather than twice a minute.
           if (!this.beating) this.log("info", "Heartbeat works again");
           else if (Date.now() - this.lastAlive < ALIVE_EVERY_MS) return;
-          else this.log("info", this.currentTask ? `Alive, working on "${this.currentTask}"` : "Alive, waiting for work");
+          else this.log("info", this.slots.size ? `Alive, ${this.slots.size}/${this.tasksAtOnce}: working on "${this.doing}"` : "Alive, waiting for work");
           this.beating = true;
           this.lastAlive = Date.now();
         },
@@ -544,24 +566,27 @@ export class AgentRunner {
     void this.sendHeartbeat().catch(() => {});
   }
 
-  async sendHeartbeat(tokensDelta = 0, costCentsDelta = 0): Promise<void> {
+  /** Says what it does now; what was used counts for `usedFor`, a task, if any. */
+  async sendHeartbeat(tokensDelta = 0, costCentsDelta = 0, usedFor: string | null = null): Promise<void> {
     if (!this.running) return;
     const told = this.config.plan?.() ?? null;
     // Told before the account was switched, it is the other one's.
     const plan = told && new Date(told.at).getTime() > this.lastSwitch ? told : null;
     const news = plan ? plan.at !== this.planSentAt : this.planSentAt === null;
-    const sent = this.currentTaskId;
+    const sent = [...this.slots.values()];
     const res = await this.api<{ agent: AgentInfo }>("POST", "/agents/heartbeat", {
-      status: this.currentTaskId ? "busy" : "idle",
-      currentTaskId: sent,
+      status: sent.length ? "busy" : "idle",
+      currentTaskId: usedFor,
+      runningTaskIds: sent.map((s) => s.taskId),
       quota: this.quota,
       ...(news ? { plan } : {}),
       ...(tokensDelta > 0 ? { tokensDelta } : {}),
       ...(costCentsDelta > 0 ? { costCentsDelta } : {}),
     });
     if (news) this.planSentAt = plan?.at ?? "";
-    // Before anything else of it is used: the task isn't this agent's any more.
-    if (sent && sent === this.currentTaskId && res.agent.currentTaskId !== sent && !this.usedUp) this.current?.abort();
+    // Before anything else of it is used: a task that isn't named any more isn't this agent's.
+    const still = res.agent.runningTaskIds;
+    if (still && !this.usedUp) for (const slot of sent) if (!still.includes(slot.taskId)) slot.abort.abort();
     this.agentInfo = res.agent;
   }
 
@@ -701,7 +726,7 @@ export class AgentRunner {
         // A human message on the task we are actively executing will be applied in-session before submitting.
         if (
           message.taskId &&
-          message.taskId === this.currentTaskId &&
+          this.slots.get(message.taskId)?.kind === "implement" &&
           message.fromType === "human" &&
           ["message", "mention", "question"].includes(message.kind) &&
           !message.body.startsWith("🤝")
@@ -814,7 +839,7 @@ export class AgentRunner {
         body: message.body,
         ...(folder ? { files: await this.fetchFiles(files, folder) } : {}),
         before: before.map((m) => ({ from: m.senderName, body: m.body })),
-        doing: this.currentTask,
+        doing: this.doing,
         tune: tuneOf(who.agent),
       });
     } catch (err) {
@@ -841,7 +866,7 @@ export class AgentRunner {
 
   /**
    * Re-checks `agent_whoami` and `task_list` from Nootion (§7.2: never rely on local memory after reconnect)
-   * and executes available work or reviews sequentially within concurrency bounds.
+   * and starts available work and reviews, side by side, up to as many as the agent does at once.
    */
   async reconcileAndWork(): Promise<void> {
     if (!this.running || this.resting) return;
@@ -869,12 +894,42 @@ export class AgentRunner {
     this.spaceIds = who.spaces.map((s) => s.spaceId);
     await this.lookAtPlan();
     if (this.usedUp) return;
-    // One thing at a time, whatever the space: the first one with something to do.
-    for (const { spaceId, agent } of who.spaces) {
-      if (agent.paused) continue;
-      this.agentInfo = agent;
-      if (await this.workIn(spaceId, agent)) return;
-    }
+    this.agentInfo = who.spaces.find((s) => !s.agent.paused)?.agent ?? this.agentInfo;
+    for (const { spaceId, agent } of who.spaces) if (!agent.paused) await this.workIn(spaceId, agent);
+  }
+
+  private get full(): boolean {
+    return this.slots.size >= this.tasksAtOnce;
+  }
+
+  /** Does something in a place of its own among the others, says so, and looks for more once it is over. */
+  private occupy(slot: Omit<Slot, "abort">, work: (signal: AbortSignal) => Promise<unknown>): void {
+    const abort = new AbortController();
+    this.slots.set(slot.taskId, { ...slot, abort });
+    const tell = () => this.sendHeartbeat().catch((e) => this.log("warn", `Heartbeat failed: ${(e as Error).message}`));
+    void (async () => {
+      void tell();
+      try {
+        await work(abort.signal);
+      } catch (err) {
+        if (abort.signal.aborted) this.log("info", `Stopped "${slot.title}": it isn't this agent's any more`);
+        else this.log("error", `"${slot.title}" failed: ${(err as Error).message}`);
+      }
+      if (this.slots.get(slot.taskId)?.abort === abort) this.slots.delete(slot.taskId);
+      await tell();
+      await this.reconcileAndWork();
+    })();
+  }
+
+  /**
+   * Whether a task gets a worktree of its own. One begun goes on where it was, also when that was set otherwise since:
+   * what it changed, and its session, are there.
+   */
+  private isolates(task: AgentTaskInfo, repoDir: string): boolean {
+    if (!fs.existsSync(path.join(repoDir, ".git"))) return false;
+    if (this.config.isolateWorktree !== undefined) return this.config.isolateWorktree;
+    if (task.worktree && fs.existsSync(task.worktree)) return path.resolve(task.worktree) !== path.resolve(repoDir);
+    return this.tasksAtOnce > 1;
   }
 
   /** Where the code of a task is on this computer: its project's repository, or the one of its space. */
@@ -889,8 +944,8 @@ export class AgentRunner {
     return found;
   }
 
-  /** Does what a space has for this agent, if anything: a review, its own task, one handed over, or an open one. */
-  private async workIn(spaceId: string, me: AgentInfo): Promise<boolean> {
+  /** Starts what a space has for this agent, as long as there is room: reviews, its own tasks, those handed over, open ones. */
+  private async workIn(spaceId: string, me: AgentInfo): Promise<void> {
     const { tasks: all } = await this.api<{ tasks: AgentTaskInfo[] }>(
       "GET",
       `/spaces/${encodeURIComponent(spaceId)}/agents/tasks`,
@@ -898,7 +953,15 @@ export class AgentRunner {
     for (const t of all) if (t.status === "done" && t.lastSubmittedByAgentId === me.id) await this.mergeAccepted(t);
     const taskById = new Map(all.map((t) => [t.id, t]));
     // Not in another project's code: a task whose repository isn't on this computer is for another one.
-    const tasks = all.filter((t) => t.status !== "done" && t.status !== "cancelled" && this.repoFor(t) !== null);
+    const tasks = all.filter((t) => t.status !== "done" && t.status !== "cancelled" && !this.slots.has(t.id) && this.repoFor(t) !== null);
+    /** One that can't be started, as its worktree can't be made, doesn't keep the others from it. */
+    const start = async (t: AgentTaskInfo, needsClaim: boolean) => {
+      try {
+        await this.startImplementation(spaceId, me, t, needsClaim);
+      } catch (err) {
+        this.log("warn", `Couldn't start "${t.title}": ${(err as Error).message}`);
+      }
+    };
 
     // 1. The reviews that name this agent, of work it didn't do itself.
     if (this.config.autoReview !== false) {
@@ -910,11 +973,11 @@ export class AgentRunner {
           t.reviewerAgentId === me.id &&
           !this.reviewedTaskVersions.has(`${t.id}:v${t.version}`),
       );
-      if (reviewCandidates.length > 0) {
-        const target = reviewCandidates[0]!;
+      for (const target of reviewCandidates) {
+        if (this.full) return;
         this.reviewedTaskVersions.add(`${target.id}:v${target.version}`);
-        await this.executeReview(spaceId, target);
-        return true;
+        const dir = target.worktree && fs.existsSync(target.worktree) ? target.worktree : (this.repoFor(target) ?? this.config.repoDir);
+        this.occupy({ taskId: target.id, title: target.title, kind: "review", dir }, (signal) => this.executeReview(spaceId, me, target, dir, signal));
       }
     }
 
@@ -923,25 +986,18 @@ export class AgentRunner {
 
     // 2. Check for tasks already claimed/in_progress by us (including tasks sent back via `request_changes`!),
     //    pending handoffs addressed to us, or claimable `todo` tasks.
-    const activeMine = tasks.find(
+    const activeMine = tasks.filter(
       (t) =>
         t.assigneeAgentId === me.id &&
         (t.status === "claimed" || t.status === "in_progress") &&
         !this.processedTaskVersions.has(`${t.id}:v${t.version}`),
     );
-    if (activeMine) {
-      await this.executeImplementation(spaceId, activeMine, false);
-      return true;
-    }
+    for (const t of activeMine) if (!this.full) await start(t, false);
 
     // The rest of a plan nearly used up is for what it has already; new work waits, or goes to someone else.
-    if (this.lowNow) return false;
+    if (this.lowNow) return;
 
-    const pendingHandoff = tasks.find((t) => t.pendingHandoffToAgentId === me.id);
-    if (pendingHandoff) {
-      await this.executeImplementation(spaceId, pendingHandoff, true);
-      return true;
-    }
+    for (const t of tasks) if (t.pendingHandoffToAgentId === me.id && !this.full) await start(t, true);
 
     const depsDone = (t: AgentTaskInfo) =>
       // One that isn't listed is someone else's: Nootion says at the claim whether it is done.
@@ -958,11 +1014,7 @@ export class AgentRunner {
         (given(t) || (t.assigneeAgentId === null && t.assigneeAgentIds.length === 0 && matchesCaps(t))),
     );
 
-    for (const candidate of claimable) {
-      const claimed = await this.executeImplementation(spaceId, candidate, true);
-      if (claimed) return true;
-    }
-    return false;
+    for (const t of claimable) if (!this.full) await start(t, true);
   }
 
   /** Accepted work goes into the branch its repository names on this computer (`nootion.mergeInto`), if any. */
@@ -984,11 +1036,20 @@ export class AgentRunner {
       this.log("info", `Merged "${task.title}" into ${target}: ${commit}`);
     } catch (err) {
       this.mergeFailed.set(task.id, Date.now());
+      if (err instanceof MergeConflictError) {
+        this.log("warn", `"${task.title}" waits: ${err.message}`);
+        await this.blockOnConflict(task, err).then(
+          // Settled and accepted again, it is merged at once.
+          () => this.mergeFailed.delete(task.id),
+          (e) => this.log("warn", `Couldn't say that it conflicts: ${(e as Error).message}`),
+        );
+        return;
+      }
       // What git printed may name addresses with a password: it stays in the log of this computer.
       this.log("warn", `Couldn't merge "${task.title}" into ${target}: ${(err as Error).message}`);
       body = say(
-        `没能合入 ${target}（可能有冲突或没有推送权限），每 10 分钟重试；详情见 ~/.nootion/runner.log。`,
-        `Couldn't merge into ${target} (a conflict, or no right to push?). Trying again every 10 minutes; see ~/.nootion/runner.log.`,
+        `没能合入 ${target}（可能没有推送权限，或连不上仓库），每 10 分钟重试；详情见 ~/.nootion/runner.log。`,
+        `Couldn't merge into ${target} (no right to push, or the repository can't be reached?). Trying again every 10 minutes; see ~/.nootion/runner.log.`,
       );
       key = "unmerged";
     }
@@ -1000,18 +1061,37 @@ export class AgentRunner {
     }).catch((e) => this.log("warn", `Couldn't tell about the merge: ${(e as Error).message}`));
   }
 
-  private async executeImplementation(spaceId: string, task: AgentTaskInfo, needsClaim: boolean): Promise<boolean> {
-    const me = this.agentInfo!;
+  /** Nothing is forced: the task stops with the files in conflict, and once let go on, its command line settles them on its branch. */
+  private async blockOnConflict(task: Pick<AgentTaskInfo, "id" | "spaceId">, { target, files }: MergeConflictError, said = ""): Promise<void> {
+    const list = files.slice(0, 50).map((f) => `- ${f}`).join("\n");
+    await this.api("POST", `/spaces/${encodeURIComponent(task.spaceId)}/agents/tasks/${encodeURIComponent(task.id)}/block`, {
+      reason: say(
+        `与 ${target} 有合并冲突，没有合入，也没有强推。解除阻塞后，会在原会话里解决冲突并重新提交。\n${list}`,
+        `Conflicts with ${target}: not merged, and nothing was forced. Unblock it to have the conflict settled in the same session, and submitted again.\n${list}`,
+      ).slice(0, 4000),
+      note: [`The work is done, but conflicts with ${target}, which changed meanwhile. In this worktree: run \`git merge origin/${target}\`, settle the conflicts so that both changes stay, test, commit.\n${list}`, said && `What was said of the work:\n${said}`]
+        .filter(Boolean)
+        .join("\n\n")
+        .slice(0, 19_000),
+    });
+  }
+
+  /** Claims a task if need be, and works on it beside the others. */
+  private async startImplementation(spaceId: string, me: AgentInfo, task: AgentTaskInfo, needsClaim: boolean): Promise<void> {
     const repoDir = this.repoFor(task) ?? this.config.repoDir;
-    const hasGit = fs.existsSync(path.join(repoDir, ".git"));
-    const wt = hasGit
-      ? this.config.isolateWorktree
+    const isolated = this.isolates(task, repoDir);
+    // In the same folder they would write over each other: it waits.
+    if (!isolated && [...this.slots.values()].some((s) => s.kind === "implement" && path.resolve(s.dir) === path.resolve(repoDir))) return;
+    const wt = fs.existsSync(path.join(repoDir, ".git"))
+      ? isolated
         ? prepareTaskWorktree({
             repoDir,
             worktreesRoot: this.config.worktreesRoot,
             agentName: me.name,
             taskId: task.id,
-            existingBranch: task.branch,
+            // Begun in the repository itself, on a computer or before a setting that isn't this one: a branch of its own from here on.
+            existingBranch: PROTECTED_BRANCHES.includes(task.branch ?? "") ? null : task.branch,
+            existingWorktree: task.worktree,
           })
         : prepareDirectRepo(repoDir)
       : {
@@ -1021,7 +1101,6 @@ export class AgentRunner {
         };
 
     let activeTask = task;
-    const taskUrl = `/spaces/${encodeURIComponent(spaceId)}/agents/tasks/${encodeURIComponent(task.id)}`;
     if (needsClaim) {
       try {
         const res = await this.api<{ task: AgentTaskInfo }>(
@@ -1038,19 +1117,29 @@ export class AgentRunner {
         if (err instanceof HttpStatusError && err.status === 409) {
           // Lost claim race or dependency not ready; try another task (§7.3).
           this.log("info", `Skipped task "${task.title}" (${err.code}): ${err.message}`);
-          return false;
+          return;
         }
         throw err;
       }
     }
-
-    this.currentTaskId = activeTask.id;
-    this.currentTask = activeTask.title;
     this.log("info", `${needsClaim ? "Claimed" : "Going on with"} task "${activeTask.title}" in ${wt.worktreePath}`);
     this.processedTaskVersions.add(`${activeTask.id}:v${activeTask.version}`);
+    this.occupy({ taskId: activeTask.id, title: activeTask.title, kind: "implement", dir: wt.worktreePath }, (signal) =>
+      this.executeImplementation(spaceId, me, activeTask, repoDir, wt, isolated, signal),
+    );
+  }
 
-    const abort = new AbortController();
-    this.current = abort;
+  private async executeImplementation(
+    spaceId: string,
+    me: AgentInfo,
+    activeTask: AgentTaskInfo,
+    repoDir: string,
+    wt: PreparedWorktree,
+    isolated: boolean,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const taskUrl = `/spaces/${encodeURIComponent(spaceId)}/agents/tasks/${encodeURIComponent(activeTask.id)}`;
+    const target = isolated && wt.baseCommit ? mergeTarget(repoDir) : null;
     /** The task as it is, once it isn't in the hands of this run any more. */
     const movedOn = async () => {
       const { task: now } = await this.api<{ task: AgentTaskInfo }>("GET", taskUrl);
@@ -1100,13 +1189,14 @@ export class AgentRunner {
           sendDir,
           worktreePath: wt.worktreePath,
           branch: wt.branch,
+          isolated,
           mcpUrl: `${this.baseUrl}/mcp`,
           agentToken: this.config.agentToken,
           contextPack,
           tune,
           ...(currentSessionId ? { sessionId: currentSessionId } : {}),
           ...(followUpPrompt ? { followUpPrompt } : {}),
-          signal: abort.signal,
+          signal,
         });
 
         totalTokens += execRes.tokensUsed;
@@ -1126,7 +1216,7 @@ export class AgentRunner {
         const approval = execRes.needsApprovalQuestion;
         const question = execRes.question ?? (approval ? { body: approval } : null);
         if (question) {
-          if (totalTokens > 0 || totalCostCents > 0) await this.sendHeartbeat(totalTokens, totalCostCents);
+          if (totalTokens > 0 || totalCostCents > 0) await this.sendHeartbeat(totalTokens, totalCostCents, activeTask.id);
           await this.api("POST", `/spaces/${encodeURIComponent(spaceId)}/agents/messages`, {
             taskId: activeTask.id,
             kind: "question",
@@ -1144,16 +1234,16 @@ export class AgentRunner {
             // Answered already: it goes on at once.
             for (const seen of this.processedTaskVersions) if (seen.startsWith(`${activeTask.id}:`)) this.processedTaskVersions.delete(seen);
           }
-          return true;
+          return;
         }
 
         // Its command line may have moved the task on by itself, with Nootion's tools: that stands.
         const now = await movedOn();
         if (now) {
-          if (this.config.isolateWorktree && now.status === "in_review" && wt.baseCommit && mergeTarget(repoDir)) markSubmitted(wt.worktreePath, activeTask.id);
-          if (totalTokens > 0 || totalCostCents > 0) await this.sendHeartbeat(totalTokens, totalCostCents);
+          if (target && now.status === "in_review") markSubmitted(wt.worktreePath, activeTask.id);
+          if (totalTokens > 0 || totalCostCents > 0) await this.sendHeartbeat(totalTokens, totalCostCents, activeTask.id);
           this.log("info", `Task "${activeTask.title}" is ${now.status} already`);
-          return true;
+          return;
         }
 
         // Before submitting, check whether the user sent any new requirements/changes on this task while we were working.
@@ -1196,7 +1286,21 @@ export class AgentRunner {
         );
       }
 
-      if (this.config.isolateWorktree && wt.baseCommit && mergeTarget(repoDir)) markSubmitted(wt.worktreePath, activeTask.id);
+      if (target) {
+        try {
+          syncWithTarget(wt.worktreePath, target);
+        } catch (err) {
+          if (err instanceof MergeConflictError) {
+            this.log("warn", `"${activeTask.title}" waits: ${err.message}`);
+            if (totalTokens > 0 || totalCostCents > 0) await this.sendHeartbeat(totalTokens, totalCostCents, activeTask.id);
+            await this.blockOnConflict(activeTask, err, lastSummary);
+            return;
+          }
+          // Not reached, or something left uncommitted: tried again when it is merged.
+          this.log("warn", `Couldn't bring ${target} into "${activeTask.title}": ${(err as Error).message}`);
+        }
+        markSubmitted(wt.worktreePath, activeTask.id);
+      }
 
       await this.api(
         "POST",
@@ -1210,16 +1314,12 @@ export class AgentRunner {
           testResult: lastTestResult,
           tokensDelta: totalTokens,
           costCentsDelta: totalCostCents,
-          idempotencyKey: `submit-${me.id}-${activeTask.id}-attempt${activeTask.attemptCount}`,
+          idempotencyKey: `submit-${me.id}-${activeTask.id}-v${activeTask.version}`,
         },
       );
       this.log("info", `Submitted task "${activeTask.title}" on branch ${wt.branch}`);
-      return true;
     } catch (err) {
-      if (abort.signal.aborted) {
-        this.log("info", `Stopped "${activeTask.title}": it was given to someone else, or called off`);
-        return true;
-      }
+      if (signal.aborted) throw err;
       if (err instanceof QuotaError) {
         const changed = wt.baseCommit ? inspectWorktreeChanges(wt.worktreePath, wt.baseCommit).changedFiles : [];
         const note = [
@@ -1233,34 +1333,27 @@ export class AgentRunner {
           resumesAt: err.resetsAt?.toISOString() ?? null,
           note,
         }).catch((e) => this.log("warn", `Couldn't say that the task waits: ${(e as Error).message}`));
-        this.currentTaskId = null;
+        this.slots.delete(activeTask.id);
         await this.outOfQuota(err);
-        return true;
+        return;
       }
-      if (await movedOn().catch(() => null)) return true;
+      if (await movedOn().catch(() => null)) return;
       // The task is handed back with the reason, rather than left "in progress" with nobody on it.
       const reason = (err as Error).message.slice(0, 1500);
       this.log("error", `Task "${activeTask.title}" failed: ${reason}`);
       await this.api("POST", `/spaces/${encodeURIComponent(spaceId)}/agents/tasks/${encodeURIComponent(activeTask.id)}/block`, {
         reason: `Execution failed: ${reason}`,
       }).catch((e) => this.log("warn", `Couldn't report the failure: ${(e as Error).message}`));
-      return true;
-    } finally {
-      this.current = null;
-      this.currentTaskId = null;
-      this.currentTask = "";
     }
   }
 
-  private async executeReview(spaceId: string, task: AgentTaskInfo): Promise<void> {
-    const me = this.agentInfo!;
+  private async executeReview(spaceId: string, me: AgentInfo, task: AgentTaskInfo, worktreePath: string, signal: AbortSignal): Promise<void> {
     this.log("info", `Reviewing task "${task.title}"`);
     const { contextPack } = await this.api<{ contextPack: AgentContextPack }>(
       "GET",
       `/spaces/${encodeURIComponent(spaceId)}/agents/tasks/${encodeURIComponent(task.id)}/context`,
     );
 
-    const worktreePath = task.worktree && fs.existsSync(task.worktree) ? task.worktree : (this.repoFor(task) ?? this.config.repoDir);
     const folder = filesFolder(worktreePath, `review-${task.id.slice(0, 8)}`);
     const sendDir = path.join(folder, "send");
     let execRes;
@@ -1279,6 +1372,7 @@ export class AgentRunner {
         agentToken: this.config.agentToken,
         contextPack,
         tune: tuneOf(me),
+        signal,
       });
       sent = await this.sendFiles(spaceId, sendDir);
     } catch (err) {

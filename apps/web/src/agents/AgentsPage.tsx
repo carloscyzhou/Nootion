@@ -44,7 +44,7 @@ import { ConnectorsDialog } from "./ConnectorsDialog";
 import { ConnectAgentsDialog, type ConnectWay } from "./ConnectAgents";
 import { AgentBoardProvider, agentsOf, AgentSpaceProvider, spacePath, stageOf, workloadOf, type AgentInSpaces, type AgentSpace } from "./data";
 import { NewTaskDialog } from "./NewTask";
-import { AgentMark, agentDoing, Button, IconButton, Picker, Segments } from "./parts";
+import { AgentMark, agentDoing, Button, IconButton, loadOf, Picker, Segments } from "./parts";
 import { ProjectDialog } from "./ProjectDialog";
 import { QuotaSkeleton, QuotaView } from "./QuotaView";
 import { RulesDialog } from "./RulesDialog";
@@ -632,7 +632,7 @@ export const inProject = (project: Pick<AgentProject, "id" | "spaceId">, team: A
     .flatMap((a) => {
       const member = a.members.find((m) => m.spaceId === project.spaceId);
       if (!member) return [];
-      const here = member.scope === "conversation" ? member.projectId === project.id : tasks.some((x) => x.id === member.currentTaskId);
+      const here = member.scope === "conversation" ? member.projectId === project.id : tasks.some((x) => member.runningTaskIds.includes(x.id));
       return here ? [{ ...a, agent: member }] : [];
     })
     .sort(presentFirst);
@@ -659,6 +659,11 @@ function AgentRow({
         <span className="block truncate text-[14px]">{agent.name}</span>
         <span className="block truncate text-[12px] font-normal text-dim">{doing || agentDoing(agent)}</span>
       </span>
+      {loadOf(agent) && (
+        <span className="shrink-0 text-xs font-normal text-dim tabular-nums" title={t("agents.atOnce.now")} data-load>
+          {loadOf(agent)}
+        </span>
+      )}
       {queued > 0 && (
         <span className="shrink-0 rounded-full bg-fill px-1.5 py-0.5 text-[11px] text-dim tabular-nums" title={t("agents.work.queued")} data-queued>
           +{queued}

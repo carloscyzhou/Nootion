@@ -5,6 +5,7 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import {
   agentKindOf,
   AGENT_LIMITS,
+  TASKS_AT_ONCE,
   AGENT_SECURITY_BOUNDARY,
   AGENT_TOKEN_PREFIX,
   atLeast,
@@ -609,6 +610,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
       lastHeartbeatAt: row.lastHeartbeatAt?.toISOString() ?? null,
       currentTaskId: row.currentTaskId,
       currentTaskTitle: title,
+      tasksAtOnce: identity ? tasksAtOnceOf(identity) : 1,
+      runningTaskIds: identity && row.status !== "offline" && !quotaOut(identity.quota) ? runningOf(identity) : [],
       revokedAt: row.revokedAt?.toISOString() ?? null,
       budget,
       overrides: row.overrides,
@@ -617,14 +620,60 @@ export function createAgentCollaboration(app: FastifyInstance) {
     };
   }
 
-  /** How a command line is started from its next task on: the same in all its spaces. */
-  function tune(row: typeof agents.$inferSelect, input: { model?: string; effort?: string }) {
-    if (input.model === undefined && input.effort === undefined) return;
+  type IdentityRow = typeof agentIdentities.$inferSelect;
+
+  /** How many tasks and reviews an agent does at once: a command line as many as set for it, a conversation one. */
+  const tasksAtOnceOf = (identity: Pick<IdentityRow, "scope" | "parentAgentId" | "tasksAtOnce">) =>
+    identity.scope === "global" && !identity.parentAgentId ? Math.max(1, identity.tasksAtOnce ?? TASKS_AT_ONCE.usual) : AGENT_LIMITS.tasksAtOnce;
+
+  /** The tasks an agent is on, in all its spaces, the one it began last first. */
+  function onTasks(identityId: string): TaskRow[] {
+    const ids = membershipsOf(identityId).map((m) => m.id);
+    if (!ids.length) return [];
+    return db
+      .select()
+      .from(agentTasks)
+      .where(and(inArray(agentTasks.assigneeAgentId, ids), inArray(agentTasks.status, ["claimed", "in_progress"])))
+      .orderBy(desc(agentTasks.claimedAt))
+      .all();
+  }
+
+  /** What an agent does now: as its runner says, else the tasks it is on. */
+  const runningOf = (identity: Pick<IdentityRow, "id" | "runningTaskIds">): string[] => identity.runningTaskIds ?? onTasks(identity.id).map((t) => t.id);
+
+  /** Refuses one more task to an agent that does as many as it may: those it is on, and the reviews its runner does. */
+  function requireRoom(agent: AgentRow, taskId: string) {
+    const identity = identityOf(agent.identityId)!;
+    const limit = tasksAtOnceOf(identity);
+    const ids = membershipsOf(identity.id).map((m) => m.id);
+    const said = identity.runningTaskIds ?? [];
+    const reviews = said.length
+      ? db.select({ id: agentTasks.id }).from(agentTasks).where(and(inArray(agentTasks.id, said), eq(agentTasks.status, "in_review"), inArray(agentTasks.reviewerAgentId, ids))).all().length
+      : 0;
+    const count = onTasks(identity.id).filter((t) => t.id !== taskId).length + reviews;
+    if (count >= limit) throw new HttpError(409, "concurrency_limit_reached", `Agent "${agent.name}" already has ${count} active task(s) (limit: ${limit}).`);
+  }
+
+  /** An agent is off a task: shown on another one it does, if any. */
+  function release(agentId: string, taskId: string, now: Date) {
+    const row = agentRow(agentId);
+    if (row?.currentTaskId !== taskId) return;
+    const next = scopeOf(row.identityId) === "global" ? onTasks(row.identityId).find((t) => t.assigneeAgentId === agentId && t.id !== taskId) : undefined;
+    db.update(agents).set({ currentTaskId: next?.id ?? null, status: next ? "busy" : "online", updatedAt: now }).where(eq(agents.id, agentId)).run();
+  }
+
+  /** How a command line is started from its next task on, and how many it does at once: the same in all its spaces. */
+  function tune(row: typeof agents.$inferSelect, input: { model?: string; effort?: string; tasksAtOnce?: number }) {
+    if (input.model === undefined && input.effort === undefined && input.tasksAtOnce === undefined) return;
     if (scopeOf(row.identityId) !== "global" || identityOf(row.identityId)?.parentAgentId) {
       throw new HttpError(400, "not_a_command_line", `${row.name} is a conversation: its model is chosen in its app.`);
     }
     db.update(agentIdentities)
-      .set({ ...(input.model !== undefined ? { model: input.model } : {}), ...(input.effort !== undefined ? { effort: input.effort } : {}) })
+      .set({
+        ...(input.model !== undefined ? { model: input.model } : {}),
+        ...(input.effort !== undefined ? { effort: input.effort } : {}),
+        ...(input.tasksAtOnce !== undefined ? { tasksAtOnce: input.tasksAtOnce } : {}),
+      })
       .where(eq(agentIdentities.id, row.identityId))
       .run();
     for (const m of membershipsOf(row.identityId)) notifySpaceUi(m.spaceId);
@@ -922,7 +971,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
     }
 
     if (opts.countRate !== false) {
-      const limit = AGENT_LIMITS.actionsPerMinute;
+      // What it does side by side comes through the same token.
+      const limit = AGENT_LIMITS.actionsPerMinute * tasksAtOnceOf(identityOf(agent.identityId)!);
       const nowMs = now.getTime();
       const recent = (actionWindows.get(agent.id) ?? []).filter((ts) => nowMs - ts < 60_000);
       if (recent.length >= limit) {
@@ -1008,9 +1058,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
           .where(eq(agentTasks.id, taskRow.id))
           .run();
         notifyBlocked(taskRow, reason);
-        if (agent.currentTaskId === taskRow.id) {
-          db.update(agents).set({ currentTaskId: null, status: "online", updatedAt: now }).where(eq(agents.id, agent.id)).run();
-        }
+        release(agent.id, taskRow.id, now);
         logEvent(agent.spaceId, "budget_exceeded", {
           agentId: agent.id,
           taskId: taskRow.id,
@@ -1389,7 +1437,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
           // The app that made it speaks for it.
           apiTokenId: identity.scope === "global" ? `agent:${identity.id}` : identity.apiTokenId,
           parentAgentId: me.id,
-          forTaskId: me.currentTaskId,
+          // Which of several it is for can't be told: it then stays until its time is over.
+          forTaskId: runningOf(identity).length > 1 ? null : me.currentTaskId,
           expiresAt: new Date(now.getTime() + (input.minutes ?? AGENT_LIMITS.subAgentMin) * 60_000),
           tokenHash: `conversation:${id}`,
           tokenPrefix: "",
@@ -2433,6 +2482,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       .update(agentTasks)
       .set({
         status: "blocked",
+        finishedAt: null,
         blockedReason: why.reason,
         waitsFor: why.waitsFor ?? null,
         resumesAt: why.resumesAt ? new Date(why.resumesAt) : null,
@@ -2443,12 +2493,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       .where(eq(agentTasks.id, task.id))
       .returning()
       .get();
-    if (task.assigneeAgentId) {
-      db.update(agents)
-        .set({ currentTaskId: null, status: "online", updatedAt: now })
-        .where(and(eq(agents.id, task.assigneeAgentId), eq(agents.currentTaskId, task.id)))
-        .run();
-    }
+    if (task.assigneeAgentId) release(task.assigneeAgentId, task.id, now);
     logEvent(task.spaceId, "task_blocked", {
       agentId: by ? by.agentId : task.assigneeAgentId,
       actorUserId: by?.userId,
@@ -2494,6 +2539,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
         .where(eq(agents.id, current.id))
         .returning()
         .get();
+      // A runner that starts says anew what it does.
+      db.update(agentIdentities).set({ runningTaskIds: null }).where(eq(agentIdentities.id, current.identityId)).run();
       logEvent(current.spaceId, "registered", {
         agentId: updated.id,
         payload: { name: updated.name, kind: updated.kind, capabilities: updated.capabilities },
@@ -2583,6 +2630,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
     if (input.tuning && scopeOf(mine[0]!.identityId) === "global") {
       db.update(agentIdentities).set({ tuning: input.tuning }).where(eq(agentIdentities.id, mine[0]!.identityId)).run();
     }
+    if (input.runningTaskIds) return heartbeatOfRunner(mine, caller.agentId, { ...input, runningTaskIds: input.runningTaskIds }, now);
     // The space is the one of the task it works on; it is alive in the others as well.
     const worksOn = input.currentTaskId ? db.select().from(agentTasks).where(eq(agentTasks.id, input.currentTaskId)).get() : undefined;
     const taskSpace = worksOn?.spaceId;
@@ -2627,6 +2675,39 @@ export function createAgentCollaboration(app: FastifyInstance) {
     };
   }
 
+  /** A runner says all it does, in every space: the answer names what is still its to do. */
+  function heartbeatOfRunner(mine: AgentRow[], agentId: string, input: AgentHeartbeatInput & { runningTaskIds: string[] }, now: Date) {
+    const me = guardAgentAction(agentId, { countRate: false, now });
+    const memberOf = (spaceId: string) => mine.find((m) => m.spaceId === spaceId);
+    const said = input.runningTaskIds.length ? db.select().from(agentTasks).where(inArray(agentTasks.id, input.runningTaskIds)).all() : [];
+    // Given to someone else meanwhile, called off, or a review that is over: not its any more.
+    const still = said.filter((t) => {
+      const here = memberOf(t.spaceId)?.id;
+      return !!here && ((t.assigneeAgentId === here && !["done", "cancelled"].includes(t.status)) || (t.reviewerAgentId === here && t.status === "in_review"));
+    });
+    const running = quotaOut(quotaOf(me)) ? [] : input.runningTaskIds.filter((id) => still.some((t) => t.id === id));
+    db.update(agentIdentities).set({ runningTaskIds: running }).where(eq(agentIdentities.id, me.identityId)).run();
+    for (const m of mine) {
+      if (m.paused) continue;
+      const here = running.filter((id) => still.some((t) => t.id === id && t.spaceId === m.spaceId));
+      const current = m.currentTaskId && here.includes(m.currentTaskId) ? m.currentTaskId : (here.at(-1) ?? null);
+      db.update(agents)
+        .set({ status: current ? "busy" : "online", currentTaskId: current, lastHeartbeatAt: now, updatedAt: now })
+        .where(eq(agents.id, m.id))
+        .run();
+      notifySpaceUi(m.spaceId);
+    }
+    const usedFor = input.currentTaskId ? db.select().from(agentTasks).where(eq(agentTasks.id, input.currentTaskId)).get() : undefined;
+    const usage = recordUsage((usedFor && memberOf(usedFor.spaceId)?.id) ?? me.id, usedFor?.id ?? null, input.tokensDelta ?? 0, input.costCentsDelta ?? 0, now);
+    return {
+      ok: true,
+      serverTime: now.toISOString(),
+      agent: toAgentInfo(agentRow(me.id)!, undefined, now),
+      unreadMessagesCount: unreadCountForAgent(me.spaceId, me.id),
+      ...(usage.budgetExceeded ? { budgetExceeded: true, budgetReason: usage.reason } : {}),
+    };
+  }
+
   /** The agents of whoever looks; those of others too only when asked for. */
   function listAgents(spaceId: string, opts: { includeRevoked?: boolean; viewer?: AgentViewer; now?: Date } = {}): AgentInfo[] {
     const now = opts.now ?? new Date();
@@ -2663,7 +2744,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       ...toAgentInfo(r, titles, now),
       ...(scopeOf(r.identityId) === "app" && !r.revokedAt ? { revokedAt: r.updatedAt.toISOString() } : {}),
       // Where else an agent works, and how much of their plan is used, is its owner's business.
-      ...(opts.viewer && r.ownerUserId !== opts.viewer.userId ? { overrides: {}, accepts: null, plan: null } : {}),
+      ...(opts.viewer && r.ownerUserId !== opts.viewer.userId ? { overrides: {}, accepts: null, plan: null, runningTaskIds: r.currentTaskId ? [r.currentTaskId] : [] } : {}),
       ...(r.ownerUserId === opts.viewer?.userId
         ? { spaceIds: membershipsOf(r.identityId).map((m) => m.spaceId), newSpaces: identities.get(r.identityId)?.newSpaces ?? false }
         : {}),
@@ -2721,7 +2802,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         canManageAgents: false,
       },
       settings: own,
-      limits: AGENT_LIMITS,
+      limits: { ...AGENT_LIMITS, tasksAtOnce: info.tasksAtOnce },
       locale: localeOf(row.ownerUserId),
       spaces: spacesOf(row.identityId, now),
     };
@@ -3029,21 +3110,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
 
         // Pending handoff confirmation (§4.2 task_handoff): receiver claiming/accepting completes the handoff!
         if (task.pendingHandoffToAgentId === agent.id) {
-          const activeCount =
-            (
-              db.$client
-                .prepare(
-                  "SELECT COUNT(*) AS c FROM agent_tasks WHERE space_id = ? AND assignee_agent_id = ? AND id != ? AND status IN ('claimed', 'in_progress')",
-                )
-                .get(spaceId, agent.id, task.id) as { c: number } | undefined
-            )?.c ?? 0;
-          if (activeCount >= AGENT_LIMITS.tasksAtOnce) {
-            throw new HttpError(
-              409,
-              "concurrency_limit_reached",
-              `Agent "${agent.name}" already has ${activeCount} active task(s) (limit: ${AGENT_LIMITS.tasksAtOnce}).`,
-            );
-          }
+          requireRoom(agent, task.id);
           const prevAssignee = task.assigneeAgentId;
           const nextStatus: AgentTaskStatus = task.status === "blocked" || task.status === "todo" ? "claimed" : "in_progress";
           const updated = tx
@@ -3065,12 +3132,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
             .returning()
             .get();
           if (!updated) throw new HttpError(409, "task_conflict", "Task changed concurrently; retry.");
-          if (prevAssignee && prevAssignee !== agent.id) {
-            tx.update(agents)
-              .set({ currentTaskId: null, status: "online", updatedAt: now })
-              .where(and(eq(agents.id, prevAssignee), eq(agents.currentTaskId, task.id)))
-              .run();
-          }
+          if (prevAssignee && prevAssignee !== agent.id) release(prevAssignee, task.id, now);
           tx.update(agents)
             .set({ currentTaskId: task.id, status: "busy", lastHeartbeatAt: now, updatedAt: now })
             .where(eq(agents.id, agent.id))
@@ -3108,21 +3170,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
           }
         }
 
-        const activeCount =
-          (
-            db.$client
-              .prepare(
-                "SELECT COUNT(*) AS c FROM agent_tasks WHERE space_id = ? AND assignee_agent_id = ? AND id != ? AND status IN ('claimed', 'in_progress')",
-              )
-              .get(spaceId, agent.id, task.id) as { c: number } | undefined
-          )?.c ?? 0;
-        if (activeCount >= AGENT_LIMITS.tasksAtOnce) {
-          throw new HttpError(
-            409,
-            "concurrency_limit_reached",
-            `Agent "${agent.name}" already has ${activeCount} active task(s) (limit: ${AGENT_LIMITS.tasksAtOnce}).`,
-          );
-        }
+        requireRoom(agent, task.id);
 
         const res = db.$client
           .prepare(
@@ -3335,10 +3383,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
         .get();
 
       if (caller.type === "agent") {
-        db.update(agents)
-          .set({ status: "online", currentTaskId: null, lastHeartbeatAt: now, updatedAt: now })
-          .where(eq(agents.id, caller.agentId))
-          .run();
+        db.update(agents).set({ lastHeartbeatAt: now, updatedAt: now }).where(eq(agents.id, caller.agentId)).run();
+        release(caller.agentId, task.id, now);
         recordUsage(caller.agentId, task.id, input.tokensDelta ?? 0, input.costCentsDelta ?? 0, now);
       }
 
@@ -3490,12 +3536,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
           .returning()
           .get();
 
-        if (task.assigneeAgentId) {
-          db.update(agents)
-            .set({ currentTaskId: null, status: "online", updatedAt: now })
-            .where(and(eq(agents.id, task.assigneeAgentId), eq(agents.currentTaskId, task.id)))
-            .run();
-        }
+        if (task.assigneeAgentId) release(task.assigneeAgentId, task.id, now);
 
         logEvent(spaceId, "task_reviewed", {
           agentId: reviewerAgentId,
@@ -3920,10 +3961,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       .get();
 
     if (prevAssignee && (prevAssignee !== updated.assigneeAgentId || ["done", "cancelled", "todo", "blocked"].includes(updated.status))) {
-      db.update(agents)
-        .set({ currentTaskId: null, status: "online", updatedAt: now })
-        .where(and(eq(agents.id, prevAssignee), eq(agents.currentTaskId, task.id)))
-        .run();
+      release(prevAssignee, task.id, now);
     }
 
     const eventType: AgentEventType =

@@ -12,6 +12,7 @@ import {
   AGENT_KINDS,
   isKnownKind,
   AGENT_LIMITS,
+  TASKS_AT_ONCE,
   AGENT_MAX_BODY_CHARS,
   AGENT_MAX_FILES,
   AGENT_MESSAGE_KINDS,
@@ -225,10 +226,10 @@ function oncePerAgent(agents: (Omit<AgentInfo, "status"> & { status: string })[]
   for (const a of agents) byIdentity.set(a.identityId, [...(byIdentity.get(a.identityId) ?? []), a]);
   return [...byIdentity.values()].map((rows) => {
     // At work in one space, it is busy for all.
-    const { identityId, name, kind, scope, ownerUserId, ownerName, parentAgentId, expiresAt, capabilities, quota, newSpaces, lastHeartbeatAt, status, model, effort, tuning } =
+    const { identityId, name, kind, scope, ownerUserId, ownerName, parentAgentId, expiresAt, capabilities, quota, newSpaces, lastHeartbeatAt, status, model, effort, tuning, tasksAtOnce, runningTaskIds } =
       rows.find((a) => a.status === "busy") ?? rows[0]!;
     return {
-      ...{ identityId, name, kind, scope, ownerUserId, ownerName, parentAgentId, expiresAt, capabilities, quota, newSpaces, lastHeartbeatAt, status, model, effort, tuning },
+      ...{ identityId, name, kind, scope, ownerUserId, ownerName, parentAgentId, expiresAt, capabilities, quota, newSpaces, lastHeartbeatAt, status, model, effort, tuning, tasksAtOnce, runningTaskIds },
       spaces: rows.map((a) => ({
         spaceId: a.spaceId,
         id: a.id,
@@ -1034,7 +1035,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     {
       title: "List agents in space",
       description:
-        'Who there is to work with. scope "conversation": a conversation that joined a project (projectId); "global": an agent of someone\'s computer, there for every project, that does the tasks it is given by itself. For each: duty, status (offline ones do nothing), listening (true: it gets what you give it; a conversation is waiting in agent_wait, a global agent is online and, when busy, does it next), activity and current task. Status quota_exhausted: its plan is used up until resetsAt; it is there, but does nothing before. quota.state low: it finishes what it has, and takes nothing new. parentAgentId: the agent it is a sub-agent of. Your person\'s agents only, unless others is true. An agent has an id of its own in each space: assignee_agent_ids, to_agent_id and the like take its id in the space of the task, never identityId. When the list covers several spaces, each agent is there once, and spaces tells its id, duty, status and task in each.',
+        'Who there is to work with. scope "conversation": a conversation that joined a project (projectId); "global": an agent of someone\'s computer, there for every project, that does the tasks it is given by itself. For each: duty, status (offline ones do nothing), listening (true: it gets what you give it; a conversation is waiting in agent_wait, a global agent is online and, when busy, does it next), activity and current task. A global agent does up to tasksAtOnce tasks and reviews side by side, those of runningTaskIds now; more wait their turn. Status quota_exhausted: its plan is used up until resetsAt; it is there, but does nothing before. quota.state low: it finishes what it has, and takes nothing new. parentAgentId: the agent it is a sub-agent of. Your person\'s agents only, unless others is true. An agent has an id of its own in each space: assignee_agent_ids, to_agent_id and the like take its id in the space of the task, never identityId. When the list covers several spaces, each agent is there once, and spaces tells its id, duty, status and task in each.',
       inputSchema: {
         others: z
           .boolean()
@@ -1941,7 +1942,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     {
       title: "Change an agent's profile",
       description:
-        "Your own name, duty and what you are doing now (activity): keep them true as the conversation goes on. A conversation also sets the others', as the work or the person asks: agent_id with a duty, a name or another project (global agents work for every project). For a global agent also the model its command line is started with and how hard it thinks (effort), from its next task on: agent_list tells what it offers (tuning).",
+        "Your own name, duty and what you are doing now (activity): keep them true as the conversation goes on. A conversation also sets the others', as the work or the person asks: agent_id with a duty, a name or another project (global agents work for every project). For a global agent also the model its command line is started with and how hard it thinks (effort), from its next task on: agent_list tells what it offers (tuning); and how many tasks and reviews it does side by side (tasks_at_once).",
       inputSchema: {
         agent_id: z.string().max(64).optional().describe("Whose (see agent_list); left out, yours."),
         name: z.string().min(1).max(80).optional(),
@@ -1950,12 +1951,13 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
         project: z.string().max(120).optional().describe("The project it moves to: its name or id."),
         model: z.string().max(120).optional().describe("Of a global agent: the model, as its command line names it; empty: the one set there."),
         effort: z.string().max(30).optional().describe("Of a global agent: how hard it thinks, one of its tuning's efforts; empty: as set there."),
+        tasks_at_once: z.number().int().min(0).max(TASKS_AT_ONCE.max).optional().describe(`Of a global agent: how many tasks and reviews it does side by side, each in a session and a git worktree of its own (${TASKS_AT_ONCE.usual} unless set). 0 or 1: one after the other. Only when the person asks for it.`),
         capabilities: z.array(z.string().min(1).max(64)).max(30).optional(),
         quota: quotaParam,
       },
       annotations: { ...write, idempotentHint: true },
     },
-    async ({ agent_id, quota, ...profile }) => {
+    async ({ agent_id, quota, tasks_at_once, ...profile }) => {
       const me = await call<{ spaceId: string; agent: AgentInfo | null }>("GET", "/agents/whoami");
       const target = agent_id ?? me.agent?.id;
       if (!target) throw new ApiError("Say who you are with as_agent, or call agent_register first.", "register_first");
@@ -1963,8 +1965,8 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
         if (target !== me.agent?.id) throw new ApiError("Each agent only knows its own plan.", "forbidden");
         await call("POST", "/agents/heartbeat", { quota: quotaBody(quota) });
       }
-      const { agent } = await call<{ agent: AgentInfo }>("POST", `/spaces/${encodeURIComponent(me.spaceId)}/agents/${encodeURIComponent(target)}/profile`, profile);
-      return json({ agent_id: agent.id, name: agent.name, duty: agent.duty, activity: agent.activity, projectId: agent.projectId, status: agent.status, model: agent.model, effort: agent.effort });
+      const { agent } = await call<{ agent: AgentInfo }>("POST", `/spaces/${encodeURIComponent(me.spaceId)}/agents/${encodeURIComponent(target)}/profile`, { ...profile, tasksAtOnce: tasks_at_once });
+      return json({ agent_id: agent.id, name: agent.name, duty: agent.duty, activity: agent.activity, projectId: agent.projectId, status: agent.status, model: agent.model, effort: agent.effort, tasksAtOnce: agent.tasksAtOnce });
     },
   );
 

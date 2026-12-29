@@ -108,6 +108,13 @@ const outOf = (agent: AgentInfo) => quotaOut(agent.quota) && (agent.status !== "
 /** Whether new tasks wait for the plan of this agent. */
 export const holdsBack = (agent: AgentInfo) => !agent.paused && (outOf(agent) || lowOf(agent));
 
+/** How many of the tasks and reviews a command line does at once it does now, as "2/3"; empty for a conversation, and while it is away. */
+export const loadOf = (agent: AgentInfo): string =>
+  agent.scope === "global" && !agent.parentAgentId && agent.status !== "offline" ? `${agent.runningTaskIds.length}/${agent.tasksAtOnce}` : "";
+
+/** It does as many as it may: more wait until one is over. */
+export const isFull = (agent: AgentInfo) => agent.status !== "offline" && agent.runningTaskIds.length >= agent.tasksAtOnce;
+
 export const agentState = (agent: AgentInfo): string =>
   agent.paused
     ? t(`agents.pausedWhy.${agent.pausedReason ?? "manual"}`)

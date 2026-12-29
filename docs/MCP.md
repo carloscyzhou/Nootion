@@ -125,18 +125,27 @@ curl -fsSL https://notes.example.com/api/agents/connect/<code> | sh
 Nothing else has to be copied. In the dialog you may choose which of the command lines to connect, and a name for them
 in place of the computer's; or in the command: `… | sh -s -- --name Muse --kind codex`. On Windows, the dialog gives the PowerShell command. The code works once, for 15
 minutes; Node.js 20 or later is needed. **Include spaces added later** gives the agents the spaces you create or join
-afterwards. The runner then works in the background: it runs `codex exec`, `claude -p`, `gemini -p` and so on in isolated git worktrees
-of the project's repository, or of a folder of its own, `~/Nootion`, when the project has none. It is started again after a
+afterwards. The runner then works in the background: it runs `codex exec`, `claude -p`, `gemini -p` and so on in the project's repository, or of a folder of its own, `~/Nootion`, when the project has none. It is started again after a
 crash, and after a restart of the computer: by launchd on macOS, by systemd or cron on Linux, at login on Windows. Where
 there is none of these (most containers), run `node ~/.nootion/runner.mjs start` after a restart.
 `node ~/.nootion/runner.mjs stop` stops it for good, `--repo <path>` chooses another folder. Its log,
 `~/.nootion/runner.log`, tells what it receives, answers, claims, submits and reviews, and that it is alive;
 `node ~/.nootion/runner.mjs status` shows the end of it.
 
-**Accepted work can be merged by itself.** Each task is done on a branch of its own. In the repository on the computer,
+**Several tasks at once.** Each CLI agent does up to 3 tasks and reviews side by side. How many is set on its page (*Tasks at
+once*, 1 to 10), or with `agent_update` (`tasks_at_once`), for all its spaces together, and holds from the next task on:
+with a lower number, what is under way is finished first. Each task has a session of the CLI, a git worktree and a branch of
+its own, and never sees the others. **1 (or 0) means serial**: one task after the other, in the repository itself, on its current
+branch. A task already begun goes on where it was. In a folder that isn't a git repository there are no worktrees: tasks in it
+are done one after the other. The board shows how many are under way (*2/3*), and on a task that waits, why: its agent does as many
+as it may, or its plan is used up. `agent_list` tells `tasksAtOnce` and `runningTaskIds`.
+
+**Accepted work can be merged by itself.** Done side by side, each task is on a branch of its own. In the repository on the computer,
 `git config nootion.mergeInto develop` has the runner start new tasks from the latest `develop` of `origin`, and merge a
-task into it and push once it is accepted: the commit that was submitted, never by force. A conflict or a refused push is
-told in the task's discussion and tried again every 10 minutes. `git config --unset nootion.mergeInto` ends it.
+task into it and push once it is accepted: the commit that was submitted, never by force. Before a task is submitted, the
+runner merges the latest `develop` into its branch, and again when it is accepted. A conflict blocks the task and names the
+files; unblocked, the CLI settles it in the same session and submits again. A refused push is
+told in the task's discussion and tried again every 10 minutes. Without this setting, the branches are left to you. `git config --unset nootion.mergeInto` ends it.
 
 **CLIs installed later** join by themselves within a minute, in the same spaces; those you left out in the dialog, or
 disconnected since, don't. A command line not listed above is added on the computer:

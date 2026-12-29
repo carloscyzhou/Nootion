@@ -5,7 +5,7 @@ import { SkeletonBar } from "../components/Skeleton";
 import { Badge } from "../ui/badge";
 import { Progress as Bar } from "../ui/progress";
 import { blockedText, forPeople, groupTasks, holdersOf, isRounds, progressText, stageOf, STAGES, type AgentSpace, type Stage } from "./data";
-import { AgentMark, Ago, clock, holdsBack, PriorityMark, quotaText } from "./parts";
+import { AgentMark, Ago, clock, holdsBack, isFull, loadOf, PriorityMark, quotaText } from "./parts";
 
 const PROJECT_COLORS = ["#2563eb", "#0d9488", "#c2410c", "#7c3aed", "#be185d", "#4d7c0f", "#0369a1", "#a16207"];
 /** Always the same one for a project, so that it is told at a glance among others. */
@@ -120,7 +120,7 @@ export function Board({ tasks, spaces, inProject }: { tasks: AgentTaskInfo[]; sp
 }
 
 /** What a task waits for, whoever it is; empty while it goes its way. */
-function whyWaiting(task: AgentTaskInfo, userId: string, on: AgentInfo[]): string {
+function whyWaiting(task: AgentTaskInfo, userId: string, on: AgentInfo[], tasks: AgentTaskInfo[]): string {
   const mine = task.invited.find((i) => i.ownerUserId === userId);
   if (mine) return t("agents.invite.yours", { owner: task.ownerName ?? task.createdByName ?? "", agent: mine.name });
   const { openQuestion: asked } = task;
@@ -137,15 +137,22 @@ function whyWaiting(task: AgentTaskInfo, userId: string, on: AgentInfo[]): strin
   if (other) return t("agents.invite.waiting", { owner: other.ownerName, agent: other.name });
   // Given to those who take nothing new on for now.
   const held = task.status === "todo" && on.length && on.every(holdsBack) ? on[0]! : null;
-  return held ? `${held.name} · ${quotaText(held.quota, held.scope === "conversation")}` : "";
+  if (held) return `${held.name} · ${quotaText(held.quota, held.scope === "conversation")}`;
+  // Or who do as many as they may, also one of theirs that was let go on.
+  const waits = task.status === "todo" || (["claimed", "in_progress"].includes(task.status) && !on.some((a) => a.runningTaskIds.includes(task.id)));
+  // Not while it waits for other tasks: room wouldn't help it.
+  const ready = !tasks.some((x) => task.dependsOn.includes(x.id) && x.status !== "done");
+  const full = waits && ready && on.length && on.every((a) => a.scope === "global" && (isFull(a) || holdsBack(a))) ? on.find(isFull) : undefined;
+  return full ? t("agents.board.full", { name: full.name, load: loadOf(full) }) : "";
 }
 
 /** Where a task stands, in a few words, and how that looks. */
-export function standing(task: AgentTaskInfo, space: Pick<AgentSpace, "allAgents" | "userId">): { says: string; color: string } {
+export function standing(task: AgentTaskInfo, space: Pick<AgentSpace, "allAgents" | "userId" | "tasks">): { says: string; color: string } {
   const stage = stageOf(task, space.userId);
   const on = space.allAgents.filter((a) => holdersOf(task).includes(a.id));
-  const reason = whyWaiting(task, space.userId, on);
-  const says = reason || (stage === "active" && progressText(task.progressNote)) || t(`agents.status.${task.status}`);
+  const reason = whyWaiting(task, space.userId, on, space.tasks);
+  const reviewing = task.status === "in_review" && space.allAgents.some((a) => a.id === task.reviewerAgentId && a.runningTaskIds.includes(task.id));
+  const says = reason || (reviewing && t("agents.status.reviewing")) || (stage === "active" && progressText(task.progressNote)) || t(`agents.status.${task.status}`);
   const color =
     task.status === "done" ? "text-good" : task.status === "blocked" && stage !== "attention" ? "text-warn" : stage === "active" ? "text-dim" : LANE[stage];
   return { says: says.replace(/`|\*\*/g, ""), color };
@@ -198,6 +205,11 @@ export function TaskCard({ task, space, place }: { task: AgentTaskInfo; space: A
               <span className="truncate">
                 {reviewer && `${t("agents.task.reviewer")} `}
                 {on[0]!.name}
+              </span>
+            )}
+            {on.length === 1 && ["active", "review"].includes(stage) && loadOf(on[0]!) && (
+              <span className="shrink-0 tabular-nums" title={t("agents.atOnce.now")} data-load>
+                {loadOf(on[0]!)}
               </span>
             )}
           </span>

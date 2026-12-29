@@ -16,6 +16,9 @@ export interface WorktreeInspection {
   diffStat: string;
 }
 
+/** Never checked out for a task in a worktree. */
+export const PROTECTED_BRANCHES = ["main", "master", "develop"];
+
 function sanitizeSlug(text: string): string {
   return text
     .toLowerCase()
@@ -60,11 +63,39 @@ export function markSubmitted(worktreePath: string, taskId: string): void {
   git(worktreePath, ["update-ref", submittedRef(taskId), "HEAD"]);
 }
 
+/** What a task changed was changed otherwise in the branch it goes into: someone must settle it. */
+export class MergeConflictError extends Error {
+  constructor(
+    public target: string,
+    public files: string[],
+  ) {
+    super(`Conflict with ${target} in ${files.join(", ")}`);
+  }
+}
+
+/** Merges a commit into what is checked out in `dir`; a conflict leaves nothing behind. */
+function mergeInto(dir: string, commit: string, target: string): void {
+  try {
+    git(dir, ["merge", "--quiet", "--no-edit", commit]);
+  } catch (err) {
+    const files = git(dir, ["-c", "core.quotepath=off", "diff", "--name-only", "--diff-filter=U"]).split("\n").filter(Boolean);
+    if (!files.length) throw err;
+    git(dir, ["merge", "--abort"]);
+    throw new MergeConflictError(target, files);
+  }
+}
+
+/** Brings what was merged into `target` meanwhile, by other tasks, into the branch of this one. Throws MergeConflictError. */
+export function syncWithTarget(worktreePath: string, target: string): void {
+  mergeInto(worktreePath, fetchBranch(worktreePath, target), target);
+}
+
 /**
  * Merges what was submitted for a task into `target` and pushes it, never by force. Null when nothing waits to be merged.
- * Throws when it can't (a conflict, no access…): it still waits then.
+ * Throws when it can't (MergeConflictError, no access…): it still waits then. Someone else pushing meanwhile isn't a
+ * reason: it is merged again, into what is there now.
  */
-export function mergeSubmitted(repoDir: string, taskId: string, target: string): string | null {
+export function mergeSubmitted(repoDir: string, taskId: string, target: string, tries = 3): string | null {
   const ref = submittedRef(taskId);
   const submitted = git(repoDir, ["for-each-ref", "--format=%(objectname)", ref]);
   if (!submitted) return null;
@@ -72,9 +103,14 @@ export function mergeSubmitted(repoDir: string, taskId: string, target: string):
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nootion-merge-"));
   try {
     git(repoDir, ["worktree", "add", "--quiet", "--detach", dir, base]);
-    git(dir, ["merge", "--quiet", "--no-edit", submitted]);
+    mergeInto(dir, submitted, target);
     const merged = git(dir, ["rev-parse", "HEAD"]);
-    if (merged !== base) git(dir, ["push", "--quiet", "origin", `HEAD:refs/heads/${target}`]);
+    try {
+      if (merged !== base) git(dir, ["push", "--quiet", "origin", `HEAD:refs/heads/${target}`]);
+    } catch (err) {
+      if (tries > 1 && fetchBranch(repoDir, target) !== base) return mergeSubmitted(repoDir, taskId, target, tries - 1);
+      throw err;
+    }
     git(repoDir, ["update-ref", "-d", ref]);
     return merged === base ? null : merged;
   } finally {
@@ -112,6 +148,8 @@ export function prepareTaskWorktree(opts: {
   agentName: string;
   taskId: string;
   existingBranch?: string | null;
+  /** Where the task was worked on before, by this agent or the one that handed it over. */
+  existingWorktree?: string | null;
 }): PreparedWorktree {
   const repoDir = path.resolve(opts.repoDir);
   const root = path.resolve(opts.worktreesRoot ?? path.join(repoDir, ".nootion-worktrees"));
@@ -120,11 +158,14 @@ export function prepareTaskWorktree(opts: {
   const agentSlug = sanitizeSlug(opts.agentName);
   const shortTask = sanitizeSlug(opts.taskId.slice(0, 12));
   const branch = opts.existingBranch?.trim() || `agent/${agentSlug}/task-${shortTask}`;
-  if (["main", "master", "develop"].includes(branch)) {
+  if (PROTECTED_BRANCHES.includes(branch)) {
     throw new Error(`Refusing to run agent directly on protected branch "${branch}".`);
   }
 
-  const worktreePath = path.join(root, `${agentSlug}-${shortTask}`);
+  // A branch can't be checked out twice: work begun in another worktree of the runner goes on there.
+  const before = opts.existingWorktree && path.resolve(opts.existingWorktree);
+  const goesOn = !!before && path.dirname(before) === root && fs.existsSync(path.join(before, ".git")) && git(before, ["rev-parse", "--abbrev-ref", "HEAD"]) === branch;
+  const worktreePath = goesOn ? before : path.join(root, `${agentSlug}-${shortTask}`);
   const target = mergeTarget(repoDir);
   const start = target ? fetchBranch(repoDir, target) : git(repoDir, ["rev-parse", "HEAD"]);
   // Others' work merged meanwhile isn't a change of this task.

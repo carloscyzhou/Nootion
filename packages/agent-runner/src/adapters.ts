@@ -10,6 +10,8 @@ export interface CliExecutionInput {
   mode: "implement" | "review";
   worktreePath: string;
   branch: string;
+  /** The folder is a git worktree of this task's own: other tasks run beside it. */
+  isolated?: boolean;
   mcpUrl: string;
   agentToken: string;
   contextPack: AgentContextPack;
@@ -65,7 +67,7 @@ export function buildAgentPrompt(input: CliExecutionInput): string {
     "You have access to Nootion's MCP server tools: use `skill_list` / `skill_get` to load reusable skills, `connector_list` / `connector_call` to invoke connected external MCP services, and `connector_add` / `skill_add` / `skill_import_url` when your person asks you to add an MCP server or import a skill from a URL.",
     input.mode === "review"
       ? `You are acting as an INDEPENDENT REVIEWER for Task "${task.title}" (${task.id}). Inspect the implementation and acceptance criteria, then output a JSON block {"verdict":"approve"|"request_changes","comment":"..."} at the end.`
-      : `You are executing Task "${task.title}" (${task.id}) in repository "${input.worktreePath}"${input.branch ? ` on branch "${input.branch}"` : ""}. Work directly on the current branch — do NOT create new branches unless the user explicitly asks you to.\nWhen only someone else can say how to go on (a decision, an approval, something missing from the card), don't guess: stop, and end with a JSON block {"question":"...","options":["..."],"recommended":"...","default_action":"what you do if nobody answers"}. Leave default_action out for anything dangerous or that can't be undone. You are run again with the answer.\nYour last message goes to the person as the result: in the language of the task card, plainly and shortly, say what is done now, how you checked it, and what is left, if anything. No log of your steps.`,
+      : `You are executing Task "${task.title}" (${task.id}) in repository "${input.worktreePath}"${input.branch ? ` on branch "${input.branch}"` : ""}. Work directly on the current branch — do NOT create new branches unless the user explicitly asks you to.${input.isolated ? " It is a git worktree of this task's own, as other tasks run beside it: commit your work here, stay out of other folders of the repository, and don't merge or push: that is done once the task is accepted." : ""}\nWhen only someone else can say how to go on (a decision, an approval, something missing from the card), don't guess: stop, and end with a JSON block {"question":"...","options":["..."],"recommended":"...","default_action":"what you do if nobody answers"}. Leave default_action out for anything dangerous or that can't be undone. You are run again with the answer.\nYour last message goes to the person as the result: in the language of the task card, plainly and shortly, say what is done now, how you checked it, and what is left, if anything. No log of your steps.`,
     DESIGN_RULES,
     ...(input.contextPack.rules ? ["", "## Rules of the Space (set by its people, apply to every task)", input.contextPack.rules] : []),
     ...(skills?.length
@@ -151,6 +153,7 @@ export function buildResumePrompt(input: CliExecutionInput): string {
     `Continue working on Task "${task.title}" (${task.id}) in this same session and repository (stay on the current branch; do not create new branches).`,
     "Apply the latest feedback, answers, or requirement changes below, verify your changes, and summarize concisely what you updated.",
   ];
+  if (task.handoffNote) sections.push("", "### Where It Stood", task.handoffNote);
   if (recent.length > 0) {
     sections.push("", "### Latest Messages & Feedback", ...recent.map((m) => `- [${m.kind}] ${m.senderName}: ${m.body.slice(0, 1200)}`));
   }
