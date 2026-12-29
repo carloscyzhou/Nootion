@@ -1,5 +1,6 @@
 import { intlLocale, PLAN_TOLD_BY, t, type AgentInfo, type AgentPlanWindow } from "@nootion/shared";
 import { SkeletonBar } from "../components/Skeleton";
+import { Badge } from "../ui/badge";
 import { Progress } from "../ui/progress";
 import type { AgentInSpaces } from "./data";
 import { AgentMark, Ago, cardClass, clock, kindName, quotaText } from "./parts";
@@ -64,14 +65,25 @@ export function PlanUsage({ agents }: { agents: AgentInSpaces[] }) {
         .sort((a, b) => Number(!hasPlan(a)) - Number(!hasPlan(b)))
         .map(({ id, agent }) => {
           const why = whyNoPlan(agent);
-          const about = why || [kindName(agent.kind), quotaText(agent.quota)].filter(Boolean).join(" · ");
+          const shared = agent.sharedAccount?.isShared ? agent.sharedAccount : null;
+          const sharedDetail = shared
+            ? t("agents.quota.sharedAccount.detail", { label: shared.label, users: shared.sharedWith.map((u) => u.userName).join(", ") })
+            : "";
+          const about = why || [kindName(agent.kind), quotaText(agent.quota), sharedDetail].filter(Boolean).join(" · ");
           const who = (
             <>
               <AgentMark kind={agent.kind} size={32} />
               <div className="min-w-0 flex-1">
-                <h3 className="truncate text-sm font-semibold text-ink" title={agent.name}>
-                  {agent.name}
-                </h3>
+                <div className="flex min-w-0 items-center gap-2">
+                  <h3 className="truncate text-sm font-semibold text-ink" title={agent.name}>
+                    {agent.name}
+                  </h3>
+                  {shared && (
+                    <Badge variant="neutral" title={sharedDetail}>
+                      {t("agents.quota.sharedAccount.badge", { count: shared.sharedWith.length })}
+                    </Badge>
+                  )}
+                </div>
                 <p className={`text-xs text-dim ${why ? "line-clamp-2" : "truncate"}`} title={about} data-no-plan={why ? "" : undefined}>
                   {about}
                 </p>

@@ -143,6 +143,11 @@ export function ConnectAgentsDialog({ first, projectId, onClose }: { first: Conn
                       }
                     >
                       <CopyLine label={t("agents.connect.paste")} text={windows ? made.data.windowsCommand : made.data.command} />
+                      {!windows && (
+                        <p className="mt-2 text-xs text-pretty text-dim" data-connect-gui-note>
+                          {t("agents.connect.guiNote")}
+                        </p>
+                      )}
                       <p className="mt-3 flex items-center gap-2 text-[15px] text-dim">
                         <LoaderCircle size={15} className="animate-spin" /> {t("agents.connect.waiting")}
                       </p>

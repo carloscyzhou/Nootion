@@ -136,11 +136,16 @@ export function QuotaView({
               // Used up, what was told before that no longer holds.
               const left = health === "out" ? null : leastLeft(shown);
               const spent = t("agents.quota.panel.spentToday", { tokens: fmtTokens(tokens), cost: fmtCost(cents) });
+              const shared = shown.sharedAccount?.isShared ? shown.sharedAccount : null;
+              const sharedDetail = shared
+                ? t("agents.quota.sharedAccount.detail", { label: shared.label, users: shared.sharedWith.map((u) => u.userName).join(", ") })
+                : "";
               const about = [
                 shown.model ? [shown.model, shown.effort].filter(Boolean).join(" ") : kindName(shown.kind),
                 qText,
                 reason && !qText.includes(reason) && reason,
                 shown.quota?.resetsAt && !qText.includes(clock(shown.quota.resetsAt)) && t("agents.quota.until", { time: clock(shown.quota.resetsAt) }),
+                sharedDetail,
               ]
                 .filter(Boolean)
                 .join(" · ");
@@ -160,6 +165,11 @@ export function QuotaView({
                               ? t("agents.quota.unknown")
                               : t(label)}
                         </Badge>
+                        {shared && (
+                          <Badge variant="neutral" title={sharedDetail}>
+                            {t("agents.quota.sharedAccount.badge", { count: shared.sharedWith.length })}
+                          </Badge>
+                        )}
                       </span>
                       <span className="mt-1 block truncate text-xs text-dim @max-3xl:hidden" title={about}>
                         {about}

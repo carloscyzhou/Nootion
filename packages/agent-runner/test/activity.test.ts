@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { asOneAnswer, lineReader, toolsIn, watchStream } from "../src/activity.js";
+import { asOneAnswer, lineReader, toolEventsIn, toolsIn, watchStream, watchToolStream } from "../src/activity.js";
 import { invocation, parseCliUsageAndOutput } from "../src/index.js";
 
 const claude = (name: string, input: object) => ({ type: "assistant", message: { content: [{ type: "text", text: "x" }, { type: "tool_use", name, input }] } });
@@ -44,5 +44,60 @@ describe("what a command line does", () => {
   it("is asked for of those that tell it", () => {
     for (const kind of ["claude-code", "antigravity"] as const) expect(invocation(kind, "work", "x", "/w").args).toContain("stream-json");
     expect(invocation("codex", "work", "x", "/w").args).not.toContain("stream-json");
+  });
+
+  it("parses running -> success/error tool lifecycle updates with sanitized input/output and truncation", () => {
+    const startEv = {
+      type: "assistant",
+      message: {
+        content: [
+          {
+            type: "tool_use",
+            id: "toolu_01",
+            name: "Bash",
+            input: {
+              command: "curl -H 'Authorization: Bearer nta_supersecret123' https://accounts.google.com/o/oauth2/auth?access_token=abc&code_challenge=xyz",
+              description: "Fetch with token=secret123",
+            },
+          },
+        ],
+      },
+    };
+    const [started] = toolEventsIn(startEv, "/w");
+    expect(started).toMatchObject({ id: "toolu_01", name: "Bash", status: "running" });
+    expect(started!.input).toContain("Bearer [REDACTED]");
+    expect(started!.input).toContain("https://accounts.google.com/o/oauth2/auth?[REDACTED]");
+    expect(started!.input).not.toContain("nta_supersecret123");
+    expect(started!.input).not.toContain("code_challenge=xyz");
+
+    const hugeOut = `Cookie: sid=mysecretcookie\n${"a".repeat(3000)}`;
+    const doneEv = {
+      type: "user",
+      message: {
+        content: [{ type: "tool_result", tool_use_id: "toolu_01", is_error: false, content: hugeOut }],
+      },
+    };
+    const [done] = toolEventsIn(doneEv, "/w");
+    expect(done).toMatchObject({ id: "toolu_01", status: "success", truncated: true });
+    expect(done!.output).toContain("Cookie: [REDACTED]");
+    expect(done!.output).not.toContain("mysecretcookie");
+    expect(done!.output!.length).toBeLessThanOrEqual(2000);
+
+    // Antigravity ACTIVE -> DONE/ERROR updates share the same step id.
+    const updates: unknown[] = [];
+    const reader = watchToolStream("/w", (u) => updates.push(u));
+    reader(
+      Buffer.from(
+        [
+          JSON.stringify({ event: "step_update", step_update: { step_index: 3, step_type: "tool", state: "ACTIVE", tool_name: "run_command", tool_info: { parameters: { CommandLine: "pnpm test" } } } }),
+          JSON.stringify({ event: "step_update", step_update: { step_index: 3, step_type: "tool", state: "ERROR", tool_name: "run_command", tool_info: { parameters: { CommandLine: "pnpm test" }, error: "Failed with sk-ant-secret999" } } }),
+        ].join("\n") + "\n",
+      ),
+    );
+    expect(updates).toHaveLength(2);
+    expect(updates[0]).toMatchObject({ id: "step-3", name: "run_command", status: "running" });
+    expect(updates[1]).toMatchObject({ id: "step-3", name: "run_command", status: "error" });
+    expect((updates[1] as { output?: string }).output).toContain("sk-ant-[REDACTED]");
+    expect((updates[1] as { output?: string }).output).not.toContain("secret999");
   });
 });

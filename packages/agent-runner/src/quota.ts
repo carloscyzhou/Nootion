@@ -1,4 +1,4 @@
-import type { AgentPlan, AgentPlanWindow, AgentQuotaProbe } from "@nootion/shared";
+import { sanitizeSensitiveText, type AgentPlan, type AgentPlanWindow, type AgentQuotaProbe } from "@nootion/shared";
 
 /** The plan of the command line's account is used up: nothing is wrong with the work, it goes on later. */
 export class QuotaError extends Error {
@@ -23,16 +23,9 @@ export class ProbeUnknownError extends Error {
   }
 }
 
-/** Strips tokens, OAuth params, and credentials from CLI stdout/stderr before storing or displaying. */
+/** Strips tokens, OAuth URLs, cookies, and credentials from CLI stdout/stderr before storing or displaying. */
 export function sanitizeProbeOutput(text: string, maxLen = 800): string {
-  const cleaned = text
-    .replace(/\u001b\[[\d;]*[A-Za-z]/g, "")
-    .replace(/\b(Bearer\s+)[^\s"'`]+/gi, "$1[REDACTED]")
-    .replace(/\b(nta_|sk-ant-|sk-proj-|sk-)[A-Za-z0-9._-]+/g, "$1[REDACTED]")
-    .replace(/([?&](?:code_challenge|client_secret|access_token|refresh_token|id_token|state|token|api_key)=)[^&\s"'`]+/gi, "$1[REDACTED]")
-    .replace(/(\b(?:token|secret|password|api[_-]?key|authorization)\s*[:=]\s*["']?)[^\s"',}]+/gi, "$1[REDACTED]")
-    .trim();
-  return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen - 1)}…` : cleaned;
+  return sanitizeSensitiveText(text, maxLen);
 }
 
 /** Formats a CLI command for diagnostics while redacting the prompt body. */

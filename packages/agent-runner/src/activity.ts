@@ -1,8 +1,15 @@
 import path from "node:path";
-import type { AgentToolUse } from "@nootion/shared";
+import { AGENT_TOOL_USE_LIMITS, sanitizeAgentText, sanitizeSensitiveText, type AgentToolUse, type AgentToolUseStatus } from "@nootion/shared";
 
-/** What a command line does, as it happens: a tool it uses, or null for any other sign of life. */
-export type OnActivity = (tool: Pick<AgentToolUse, "name" | "what"> | null) => void;
+/**
+ * What a command line does, as it happens:
+ * - A tool event (start with status="running", or completion update with status="success"|"error", output, durationMs)
+ * - Or null for any other sign of life (stdout/stderr activity).
+ */
+export type ToolActivityUpdate = Pick<AgentToolUse, "name" | "what"> &
+  Partial<Pick<AgentToolUse, "id" | "status" | "input" | "output" | "truncated" | "startedAt" | "finishedAt" | "durationMs">>;
+
+export type OnActivity = (tool: ToolActivityUpdate | null) => void;
 
 type Event = Record<string, unknown>;
 const record = (v: unknown): Event => (v && typeof v === "object" ? (v as Event) : {});
@@ -16,22 +23,99 @@ const parse = (line: string): Event | null => {
   }
 };
 
-/** What a tool is used for, in a few words. Never a command or a text as it is: there may be a password in it. */
+const normalizeName = (name: unknown) => String(name).replace(/^mcp__(.+?)__/, "$1 ").slice(0, 80);
+
+/** What a tool is used for, in a few words. Never leaks raw secrets/tokens/passwords. */
 function purpose(input: Event, cwd: string): string {
   const file = [input.file_path, input.notebook_path, input.Path, input.path].find((v) => typeof v === "string") as string | undefined;
   if (file) {
     const relative = path.relative(cwd, path.resolve(cwd, file));
-    return (relative.startsWith("..") ? path.basename(file) : relative).slice(0, 120);
+    return sanitizeSensitiveText(relative.startsWith("..") ? path.basename(file) : relative, 120);
   }
-  if (typeof input.description === "string") return input.description.replace(/\s+/g, " ").slice(0, 120);
+  if (typeof input.description === "string") return sanitizeSensitiveText(input.description.replace(/\s+/g, " "), 120);
   const command = [input.command, input.CommandLine].find((v) => typeof v === "string") as string | undefined;
   const program = command?.trim().split(/\s/)[0] ?? "";
   return /^[\w./-]{1,60}$/.test(program) ? path.basename(program) : "";
 }
 
-/** The tools an event of Claude Code or Antigravity (`stream-json`) begins to use. */
+/** Formats tool parameters/command into a sanitized, bounded summary for expandable tool inspection. */
+export function summarizeToolInput(input: unknown, cwd: string): { text: string; truncated: boolean } {
+  const obj = record(input);
+  const keys = Object.keys(obj);
+  if (!keys.length) return { text: "", truncated: false };
+  const parts: string[] = [];
+  const command = [obj.command, obj.CommandLine].find((v) => typeof v === "string") as string | undefined;
+  if (command) parts.push(`$ ${command.trim()}`);
+  const file = [obj.file_path, obj.notebook_path, obj.Path, obj.path].find((v) => typeof v === "string") as string | undefined;
+  if (file) {
+    const relative = path.relative(cwd, path.resolve(cwd, file));
+    parts.push(`file: ${relative.startsWith("..") ? file : relative}`);
+  }
+  for (const key of ["pattern", "query", "url", "description", "task_id", "space_id", "progress_note"]) {
+    const val = obj[key];
+    if (typeof val === "string" && val.trim()) parts.push(`${key}: ${val.trim()}`);
+  }
+  if (!parts.length) {
+    const compact: Record<string, unknown> = {};
+    for (const k of keys.slice(0, 12)) {
+      const v = obj[k];
+      if (typeof v === "string") compact[k] = v.length > 240 ? `${v.slice(0, 239)}…` : v;
+      else if (typeof v === "number" || typeof v === "boolean" || v === null) compact[k] = v;
+      else if (Array.isArray(v)) compact[k] = `[${v.length} items]`;
+      else if (v && typeof v === "object") compact[k] = "{…}";
+    }
+    try {
+      parts.push(JSON.stringify(compact));
+    } catch {
+      // Ignore unserializable objects.
+    }
+  }
+  return sanitizeAgentText(parts.join("\n"), AGENT_TOOL_USE_LIMITS.maxInputChars);
+}
+
+/** Extracts and sanitizes a tool result / output payload into a bounded string with truncation flag. */
+export function summarizeToolOutput(raw: unknown): { text: string; truncated: boolean } {
+  if (raw === undefined || raw === null) return { text: "", truncated: false };
+  let text = "";
+  if (typeof raw === "string") {
+    text = raw;
+  } else if (Array.isArray(raw)) {
+    text = raw
+      .map((item) => {
+        if (typeof item === "string") return item;
+        const r = record(item);
+        if (typeof r.text === "string") return r.text;
+        if (typeof r.content === "string") return r.content;
+        try {
+          return JSON.stringify(r);
+        } catch {
+          return "";
+        }
+      })
+      .filter(Boolean)
+      .join("\n");
+  } else if (typeof raw === "object") {
+    const r = record(raw);
+    const preferred = [r.output, r.stdout, r.result, r.text, r.error, r.stderr, r.message].find((v) => typeof v === "string") as string | undefined;
+    if (preferred) {
+      const errExtra = typeof r.stderr === "string" && r.stderr !== preferred ? `\n${r.stderr}` : "";
+      text = `${preferred}${errExtra}`;
+    } else {
+      try {
+        text = JSON.stringify(r);
+      } catch {
+        text = "";
+      }
+    }
+  } else {
+    text = String(raw);
+  }
+  return sanitizeAgentText(text, AGENT_TOOL_USE_LIMITS.maxOutputChars);
+}
+
+/** The tools an event of Claude Code or Antigravity (`stream-json`) begins to use (compact shape). */
 export function toolsIn(event: Event, cwd: string): Pick<AgentToolUse, "name" | "what">[] {
-  const use = (name: unknown, input: unknown) => ({ name: String(name).replace(/^mcp__(.+?)__/, "$1 ").slice(0, 80), what: purpose(record(input), cwd) });
+  const use = (name: unknown, input: unknown) => ({ name: normalizeName(name), what: purpose(record(input), cwd) });
   if (event.type === "assistant") {
     const content = record(event.message).content;
     return Array.isArray(content) ? content.map(record).filter((c) => c.type === "tool_use" && c.name).map((c) => use(c.name, c.input)) : [];
@@ -39,6 +123,99 @@ export function toolsIn(event: Event, cwd: string): Pick<AgentToolUse, "name" | 
   const step = record(event.step_update);
   if (event.event !== "step_update" || step.step_type !== "tool" || step.state !== "ACTIVE" || !step.tool_name) return [];
   return [use(step.tool_name, record(step.tool_info).parameters)];
+}
+
+/**
+ * Rich tool lifecycle events parsed from Claude Code and Antigravity `stream-json`:
+ * - Start events emit `{ id, name, what, status: "running", input, truncated }`.
+ * - Completion events emit `{ id, name, what, status: "success" | "error", output, truncated }`.
+ * Same `id` allows runner and server to update the record in-place without duplicate entries.
+ */
+export function toolEventsIn(event: Event, cwd: string): ToolActivityUpdate[] {
+  // 1. Claude Code: assistant tool_use (start)
+  if (event.type === "assistant") {
+    const content = record(event.message).content;
+    if (!Array.isArray(content)) return [];
+    return content
+      .map(record)
+      .filter((c) => c.type === "tool_use" && c.name)
+      .map((c) => {
+        const inp = summarizeToolInput(c.input, cwd);
+        return {
+          ...(typeof c.id === "string" && c.id ? { id: c.id.slice(0, 128) } : {}),
+          name: normalizeName(c.name),
+          what: purpose(record(c.input), cwd),
+          status: "running" as AgentToolUseStatus,
+          ...(inp.text ? { input: inp.text } : {}),
+          ...(inp.truncated ? { truncated: true } : {}),
+        };
+      });
+  }
+
+  // 2. Claude Code: user tool_result (completion)
+  if (event.type === "user") {
+    const content = record(event.message).content;
+    if (!Array.isArray(content)) return [];
+    return content
+      .map(record)
+      .filter((c) => c.type === "tool_result" && typeof c.tool_use_id === "string" && c.tool_use_id)
+      .map((c) => {
+        const out = summarizeToolOutput(c.content);
+        const status: AgentToolUseStatus = c.is_error === true ? "error" : "success";
+        return {
+          id: String(c.tool_use_id).slice(0, 128),
+          name: "",
+          what: "",
+          status,
+          ...(out.text ? { output: out.text } : {}),
+          ...(out.truncated ? { truncated: true } : {}),
+        };
+      });
+  }
+
+  // 3. Antigravity: step_update (ACTIVE -> running, DONE/COMPLETED/SUCCESS -> success, ERROR/FAILED/CANCELLED -> error)
+  const step = record(event.step_update);
+  if (event.event === "step_update" && step.step_type === "tool" && step.tool_name) {
+    const info = record(step.tool_info);
+    const rawId = step.step_id ?? step.id ?? info.call_id ?? (step.step_index !== undefined ? `step-${step.step_index}` : undefined);
+    const id = rawId !== undefined ? String(rawId).slice(0, 128) : undefined;
+    const state = String(step.state ?? "").toUpperCase();
+    const name = normalizeName(step.tool_name);
+    const what = purpose(record(info.parameters), cwd);
+
+    if (state === "ACTIVE" || state === "RUNNING" || state === "PENDING") {
+      const inp = summarizeToolInput(info.parameters, cwd);
+      return [
+        {
+          ...(id ? { id } : {}),
+          name,
+          what,
+          status: "running",
+          ...(inp.text ? { input: inp.text } : {}),
+          ...(inp.truncated ? { truncated: true } : {}),
+        },
+      ];
+    }
+
+    if (["DONE", "COMPLETED", "SUCCESS", "ERROR", "FAILED", "CANCELLED"].includes(state)) {
+      const isErr = ["ERROR", "FAILED", "CANCELLED"].includes(state) || Boolean(info.error ?? step.error);
+      const out = summarizeToolOutput(info.result ?? info.output ?? info.response ?? info.error ?? step.output ?? step.error);
+      const inp = summarizeToolInput(info.parameters, cwd);
+      return [
+        {
+          ...(id ? { id } : {}),
+          name,
+          what,
+          status: isErr ? "error" : "success",
+          ...(inp.text ? { input: inp.text } : {}),
+          ...(out.text ? { output: out.text } : {}),
+          ...(inp.truncated || out.truncated ? { truncated: true } : {}),
+        },
+      ];
+    }
+  }
+
+  return [];
 }
 
 /** Reads what is printed as it comes, and tells of each line. */
@@ -54,10 +231,18 @@ export function lineReader(onLine: (line: string) => void) {
   };
 }
 
+/** Legacy compact stream watcher (emits start events as `{ name, what }`). */
 export const watchStream = (cwd: string, onActivity: OnActivity) =>
   lineReader((line) => {
     const event = parse(line);
     for (const tool of event ? toolsIn(event, cwd) : []) onActivity(tool);
+  });
+
+/** Rich stream watcher emitting full tool lifecycle updates (running -> success/error, sanitized input/output). */
+export const watchToolStream = (cwd: string, onActivity: OnActivity) =>
+  lineReader((line) => {
+    const event = parse(line);
+    for (const tool of event ? toolEventsIn(event, cwd) : []) onActivity(tool);
   });
 
 /** A stream of events as the one list the rest of the runner reads, Antigravity's answer told as Claude Code's is. */

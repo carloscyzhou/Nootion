@@ -3,14 +3,23 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+export interface ServiceProfile {
+  /** Directory for runner.log and runner.pid (defaults to `~/.nootion`). */
+  dataDir?: string;
+  /** Optional profile suffix for multi-user isolation on the same machine (empty for legacy default profile). */
+  serviceId?: string;
+}
+
 const LABEL = "com.nootion.runner";
 
-const at = (home: string, file: string) => path.join(home, ".nootion", file);
-const plist = (home: string) => path.join(home, "Library", "LaunchAgents", `${LABEL}.plist`);
-const UNIT = "nootion-runner.service";
-const unit = (home: string) => path.join(home, ".config", "systemd", "user", UNIT);
+const labelOf = (serviceId?: string) => (serviceId ? `${LABEL}.${serviceId}` : LABEL);
+const unitNameOf = (serviceId?: string) => (serviceId ? `nootion-runner-${serviceId}.service` : "nootion-runner.service");
+const dataAt = (home: string, file: string, profile?: ServiceProfile) => path.join(profile?.dataDir ?? path.join(home, ".nootion"), file);
+const scriptAt = (home: string) => path.join(home, ".nootion", "runner.mjs");
+const plist = (home: string, serviceId?: string) => path.join(home, "Library", "LaunchAgents", `${labelOf(serviceId)}.plist`);
+const unit = (home: string, serviceId?: string) => path.join(home, ".config", "systemd", "user", unitNameOf(serviceId));
 /** For root, as on a server, where nobody logs in. */
-const systemUnit = `/etc/systemd/system/${UNIT}`;
+const systemUnit = (serviceId?: string) => `/etc/systemd/system/${unitNameOf(serviceId)}`;
 
 /** What starts with the computer is set for the person's own home only: never from a copy of it, as in a test. */
 const isOwnHome = (home: string) => path.resolve(home) === path.resolve(os.userInfo().homedir);
@@ -35,11 +44,13 @@ const quietly = (binary: string, args: string[]): boolean => {
 
 const xml = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
-const FORWARDED_ENV_KEYS = ["LANG", "LC_ALL", "XDG_CONFIG_HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "NOOTION_DISABLE_QUOTA_PROBE"] as const;
+const FORWARDED_ENV_KEYS = ["LANG", "LC_ALL", "XDG_CONFIG_HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "NOOTION_DISABLE_QUOTA_PROBE", "NOOTION_CLI_MAX_CONCURRENT"] as const;
 
 /** What macOS starts at login: the runner in the Aqua GUI session (for Keychain access), inheriting HOME/USER/SHELL/TMPDIR and PATH. */
-export function launchAgent(home: string, node: string, searchPath: string, env: NodeJS.ProcessEnv = process.env): string {
-  const log = at(home, "runner.log");
+export function launchAgent(home: string, node: string, searchPath: string, env: NodeJS.ProcessEnv = process.env, profile?: ServiceProfile): string {
+  const label = labelOf(profile?.serviceId);
+  const log = dataAt(home, "runner.log", profile);
+  const profileArgs = profile?.serviceId ? `<string>--profile</string><string>${xml(profile.serviceId)}</string>` : "";
   let user = env.USER || env.LOGNAME || "";
   let shell = env.SHELL || "";
   try {
@@ -62,10 +73,10 @@ export function launchAgent(home: string, node: string, searchPath: string, env:
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>Label</key><string>${LABEL}</string>
+  <key>Label</key><string>${xml(label)}</string>
   <key>LimitLoadToSessionType</key><string>Aqua</string>
   <key>ProgramArguments</key>
-  <array><string>${xml(node)}</string><string>${xml(at(home, "runner.mjs"))}</string><string>--background</string></array>
+  <array><string>${xml(node)}</string><string>${xml(scriptAt(home))}</string><string>--background</string>${profileArgs}</array>
   <key>EnvironmentVariables</key><dict>${envXml}</dict>
   <key>WorkingDirectory</key><string>${xml(home)}</string>
   <key>RunAtLoad</key><true/>
@@ -79,17 +90,19 @@ export function launchAgent(home: string, node: string, searchPath: string, env:
 }
 
 /** The same for systemd, whose quoted values take their backslashes, quotes and percents escaped. */
-export function systemdUnit(home: string, node: string, searchPath: string, system = false): string {
+export function systemdUnit(home: string, node: string, searchPath: string, system = false, profile?: ServiceProfile): string {
   const quoted = (text: string) => `"${text.replace(/[\\"]/g, "\\$&").replace(/%/g, "%%")}"`;
+  const log = dataAt(home, "runner.log", profile).replace(/%/g, "%%");
+  const profileArgs = profile?.serviceId ? ` --profile ${quoted(profile.serviceId)}` : "";
   return `[Unit]
-Description=Nootion agents
+Description=Nootion agents${profile?.serviceId ? ` (${profile.serviceId})` : ""}
 ${system ? "Wants=network-online.target\nAfter=network-online.target\n" : ""}StartLimitIntervalSec=0
 
 [Service]
-ExecStart=${quoted(node)} ${quoted(at(home, "runner.mjs"))} --background
+ExecStart=${quoted(node)} ${quoted(scriptAt(home))} --background${profileArgs}
 Environment=${quoted(`PATH=${searchPath}`)} ${quoted(`HOME=${home}`)}
-StandardOutput=append:${at(home, "runner.log").replace(/%/g, "%%")}
-StandardError=append:${at(home, "runner.log").replace(/%/g, "%%")}
+StandardOutput=append:${log}
+StandardError=append:${log}
 WorkingDirectory=${home.replace(/%/g, "%%")}
 Restart=on-failure
 RestartSec=30
@@ -103,37 +116,40 @@ WantedBy=${system ? "multi-user" : "default"}.target
  * The crontab of someone with the runner in it, for a Linux that has cron but no systemd to ask: it is started with the
  * computer, and again within ten minutes if it went away. Without it when `node` is empty.
  */
-export function withCron(crontab: string, home: string, node: string, searchPath: string): string {
-  const mark = `# nootion-runner ${home}`;
+export function withCron(crontab: string, home: string, node: string, searchPath: string, profile?: ServiceProfile): string {
+  const mark = profile?.serviceId ? `# nootion-runner ${home} ${profile.serviceId}` : `# nootion-runner ${home}`;
   const kept = crontab
     .trimEnd()
     .split("\n")
     .filter((line) => !line.endsWith(mark));
   const quoted = (text: string) => `'${text.replace(/'/g, `'\\''`)}'`;
+  const profileArgs = profile?.serviceId ? ` --profile ${quoted(profile.serviceId)}` : "";
   // A percent sign ends the command in a crontab.
-  const command = `PATH=${quoted(searchPath)} ${quoted(node)} ${quoted(at(home, "runner.mjs"))} ensure >/dev/null 2>&1 ${mark}`.replace(/%/g, "\\%");
+  const command = `PATH=${quoted(searchPath)} ${quoted(node)} ${quoted(scriptAt(home))} ensure${profileArgs} >/dev/null 2>&1 ${mark}`.replace(/%/g, "\\%");
   const text = [...kept, ...(node ? [`@reboot ${command}`, `*/10 * * * * ${command}`] : [])].join("\n").trim();
   return text ? `${text}\n` : "";
 }
 
 /** Sets or clears what cron starts. False when there is no cron at work. */
-function setCron(home: string, on: boolean): boolean {
+function setCron(home: string, on: boolean, profile?: ServiceProfile): boolean {
   if (process.platform !== "linux" || !isOwnHome(home)) return false;
   if (on && !["cron", "crond", "busybox crond"].some((name) => output("pgrep", [name.includes(" ") ? "-f" : "-x", name]))) return false;
   const now = output("crontab", ["-l"]) ?? "";
-  const next = withCron(now, home, on ? process.execPath : "", process.env.PATH ?? "");
+  const next = withCron(now, home, on ? process.execPath : "", process.env.PATH ?? "", profile);
   return next.trim() === now.trim() || output("crontab", ["-"], next) !== null;
 }
 
 const RUN_KEY = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 
 /** Sets or clears what Windows starts at login. */
-function setWindowsLogin(home: string, on: boolean): boolean {
+function setWindowsLogin(home: string, on: boolean, profile?: ServiceProfile): boolean {
   if (process.platform !== "win32" || !isOwnHome(home)) return false;
-  if (!on) return quietly("reg", ["delete", RUN_KEY, "/v", "NootionRunner", "/f"]);
+  const valueName = profile?.serviceId ? `NootionRunner-${profile.serviceId}` : "NootionRunner";
+  if (!on) return quietly("reg", ["delete", RUN_KEY, "/v", valueName, "/f"]);
   const quoted = (text: string) => `'${text.replace(/'/g, "''")}'`;
-  const command = `powershell -NoProfile -WindowStyle Hidden -Command "& ${quoted(process.execPath)} ${quoted(at(home, "runner.mjs"))} ensure"`;
-  return quietly("reg", ["add", RUN_KEY, "/v", "NootionRunner", "/t", "REG_SZ", "/d", command, "/f"]);
+  const profileArgs = profile?.serviceId ? ` --profile ${quoted(profile.serviceId)}` : "";
+  const command = `powershell -NoProfile -WindowStyle Hidden -Command "& ${quoted(process.execPath)} ${quoted(scriptAt(home))} ensure${profileArgs}"`;
+  return quietly("reg", ["add", RUN_KEY, "/v", valueName, "/t", "REG_SZ", "/d", command, "/f"]);
 }
 
 const write = (file: string, text: string) => {
@@ -142,17 +158,18 @@ const write = (file: string, text: string) => {
 };
 
 /** Whether the runner started with `start` still runs. */
-export function runningInBackground(home: string): boolean {
-  if (process.platform === "darwin" && fs.existsSync(plist(home))) return quietly("launchctl", ["print", `gui/${os.userInfo().uid}/${LABEL}`]);
-  if (process.platform === "linux" && fs.existsSync(unit(home))) return quietly("systemctl", ["--user", "is-active", "--quiet", UNIT]);
-  if (process.platform === "linux" && isRoot() && isOwnHome(home) && fs.existsSync(systemUnit)) return quietly("systemctl", ["is-active", "--quiet", UNIT]);
-  return ownProcess(home) !== null;
+export function runningInBackground(home: string, profile?: ServiceProfile): boolean {
+  const sid = profile?.serviceId;
+  if (process.platform === "darwin" && fs.existsSync(plist(home, sid))) return quietly("launchctl", ["print", `gui/${os.userInfo().uid}/${labelOf(sid)}`]);
+  if (process.platform === "linux" && fs.existsSync(unit(home, sid))) return quietly("systemctl", ["--user", "is-active", "--quiet", unitNameOf(sid)]);
+  if (process.platform === "linux" && isRoot() && isOwnHome(home) && fs.existsSync(systemUnit(sid))) return quietly("systemctl", ["is-active", "--quiet", unitNameOf(sid)]);
+  return ownProcess(home, profile) !== null;
 }
 
 /** The runner started here, if it still is the process with its number. */
-function ownProcess(home: string): number | null {
+function ownProcess(home: string, profile?: ServiceProfile): number | null {
   try {
-    const { pid, started } = JSON.parse(fs.readFileSync(at(home, "runner.pid"), "utf8")) as { pid: number; started: string };
+    const { pid, started } = JSON.parse(fs.readFileSync(dataAt(home, "runner.pid", profile), "utf8")) as { pid: number; started: string };
     return started && startOf(pid) === started ? pid : null;
   } catch {
     return null;
@@ -191,15 +208,16 @@ const pauseSync = (ms: number) => {
  * Runs the runner in the background, in place of the one that did, and has the system start it again after a restart,
  * by what it offers for that. Everywhere it is started again after a crash.
  */
-export function installService(home: string): Kept {
-  stopService(home);
-  trimLog(home);
+export function installService(home: string, profile?: ServiceProfile): Kept {
+  stopService(home, profile);
+  trimLog(home, undefined, profile);
   const node = process.execPath;
   const searchPath = process.env.PATH ?? "";
+  const sid = profile?.serviceId;
   if (process.platform === "darwin") {
-    const file = plist(home);
+    const file = plist(home, sid);
     const domain = `gui/${os.userInfo().uid}`;
-    write(file, launchAgent(home, node, searchPath));
+    write(file, launchAgent(home, node, searchPath, process.env, profile));
     // `launchctl bootout` completes asynchronously on macOS; retry briefly before falling back.
     for (let attempt = 0; attempt < 5; attempt++) {
       if (quietly("launchctl", ["bootstrap", domain, file])) return "login";
@@ -208,41 +226,47 @@ export function installService(home: string): Kept {
     fs.rmSync(file, { force: true });
     console.warn(
       `WARN: launchctl bootstrap ${domain} failed (often when invoked from SSH without a GUI Aqua session). ` +
-        `Falling back to a detached process — macOS Keychain credentials for claude/agy may be unavailable until restarted from a local Terminal with: node ~/.nootion/runner.mjs start`,
+        `Do not start the runner via SSH: open Remote Desktop / local GUI Terminal and run: node ~/.nootion/runner.mjs start${sid ? ` --profile ${sid}` : ""}`,
     );
   } else if (process.platform === "linux" && isRoot() && isOwnHome(home) && fs.existsSync("/run/systemd/system")) {
-    write(systemUnit, systemdUnit(home, node, searchPath, true));
-    if (quietly("systemctl", ["daemon-reload"]) && quietly("systemctl", ["enable", "--now", UNIT])) return "boot";
-    fs.rmSync(systemUnit, { force: true });
+    const u = systemUnit(sid);
+    write(u, systemdUnit(home, node, searchPath, true, profile));
+    if (quietly("systemctl", ["daemon-reload"]) && quietly("systemctl", ["enable", "--now", unitNameOf(sid)])) return "boot";
+    fs.rmSync(u, { force: true });
   } else if (process.platform === "linux" && quietly("systemctl", ["--user", "show-environment"])) {
-    write(unit(home), systemdUnit(home, node, searchPath));
-    if (quietly("systemctl", ["--user", "daemon-reload"]) && quietly("systemctl", ["--user", "enable", "--now", UNIT])) {
+    const u = unit(home, sid);
+    write(u, systemdUnit(home, node, searchPath, false, profile));
+    if (quietly("systemctl", ["--user", "daemon-reload"]) && quietly("systemctl", ["--user", "enable", "--now", unitNameOf(sid)])) {
       // Allowed to run without its person being logged in, where they may ask for that themselves.
       return quietly("loginctl", ["enable-linger", os.userInfo().username]) ? "boot" : "login";
     }
-    fs.rmSync(unit(home), { force: true });
+    fs.rmSync(u, { force: true });
   }
-  startProcess(home);
-  if (setCron(home, true)) return "boot";
-  return setWindowsLogin(home, true) ? "login" : "now";
+  startProcess(home, profile);
+  if (setCron(home, true, profile)) return "boot";
+  return setWindowsLogin(home, true, profile) ? "login" : "now";
 }
 
 /** Starts it as a process of its own, watched by another one, unless it runs already. */
-export function startProcess(home: string) {
-  if (runningInBackground(home)) return;
-  const log = fs.openSync(at(home, "runner.log"), "a", 0o600);
-  const child = spawn(process.execPath, [at(home, "runner.mjs"), "--watch"], { cwd: home, detached: true, stdio: ["ignore", log, log], windowsHide: true });
+export function startProcess(home: string, profile?: ServiceProfile) {
+  if (runningInBackground(home, profile)) return;
+  const logFile = dataAt(home, "runner.log", profile);
+  fs.mkdirSync(path.dirname(logFile), { recursive: true });
+  const log = fs.openSync(logFile, "a", 0o600);
+  const watchArgs = [scriptAt(home), "--watch", ...(profile?.serviceId ? ["--profile", profile.serviceId] : [])];
+  const child = spawn(process.execPath, watchArgs, { cwd: home, detached: true, stdio: ["ignore", log, log], windowsHide: true });
   child.unref();
   fs.closeSync(log);
-  if (child.pid) write(at(home, "runner.pid"), JSON.stringify({ pid: child.pid, started: startOf(child.pid) }));
+  if (child.pid) write(dataAt(home, "runner.pid", profile), JSON.stringify({ pid: child.pid, started: startOf(child.pid) }));
 }
 
 /** Runs the runner, and again whenever it ends in an error: a little later each time it fails at once. */
-export function watch(home: string): void {
+export function watch(home: string, profile?: ServiceProfile): void {
   let wait = 5000;
+  const bgArgs = [scriptAt(home), "--background", ...(profile?.serviceId ? ["--profile", profile.serviceId] : [])];
   const run = () => {
     const began = Date.now();
-    const child = spawn(process.execPath, [at(home, "runner.mjs"), "--background"], { cwd: home, stdio: "inherit", windowsHide: true });
+    const child = spawn(process.execPath, bgArgs, { cwd: home, stdio: "inherit", windowsHide: true });
     const stop = () => child.kill();
     process.once("SIGTERM", stop);
     process.once("SIGINT", stop);
@@ -265,8 +289,8 @@ export function watch(home: string): void {
 }
 
 /** Keeps the end of a log that has grown long. */
-export function trimLog(home: string, limit = 5_000_000) {
-  const file = at(home, "runner.log");
+export function trimLog(home: string, limit = 5_000_000, profile?: ServiceProfile) {
+  const file = dataAt(home, "runner.log", profile);
   try {
     if (fs.statSync(file).size <= limit) return;
     const text = fs.readFileSync(file);
@@ -277,22 +301,23 @@ export function trimLog(home: string, limit = 5_000_000) {
 }
 
 /** Stops the runner in the background, and takes it out of what starts at login. */
-export function stopService(home: string) {
-  if (process.platform === "darwin" && fs.existsSync(plist(home))) {
-    quietly("launchctl", ["bootout", `gui/${os.userInfo().uid}/${LABEL}`]);
-    fs.rmSync(plist(home), { force: true });
+export function stopService(home: string, profile?: ServiceProfile) {
+  const sid = profile?.serviceId;
+  if (process.platform === "darwin" && fs.existsSync(plist(home, sid))) {
+    quietly("launchctl", ["bootout", `gui/${os.userInfo().uid}/${labelOf(sid)}`]);
+    fs.rmSync(plist(home, sid), { force: true });
   }
-  if (process.platform === "linux" && fs.existsSync(unit(home))) {
-    quietly("systemctl", ["--user", "disable", "--now", UNIT]);
-    fs.rmSync(unit(home), { force: true });
+  if (process.platform === "linux" && fs.existsSync(unit(home, sid))) {
+    quietly("systemctl", ["--user", "disable", "--now", unitNameOf(sid)]);
+    fs.rmSync(unit(home, sid), { force: true });
   }
-  if (process.platform === "linux" && isRoot() && isOwnHome(home) && fs.existsSync(systemUnit)) {
-    quietly("systemctl", ["disable", "--now", UNIT]);
-    fs.rmSync(systemUnit, { force: true });
+  if (process.platform === "linux" && isRoot() && isOwnHome(home) && fs.existsSync(systemUnit(sid))) {
+    quietly("systemctl", ["disable", "--now", unitNameOf(sid)]);
+    fs.rmSync(systemUnit(sid), { force: true });
   }
-  setCron(home, false);
-  setWindowsLogin(home, false);
-  const pid = ownProcess(home);
+  setCron(home, false, profile);
+  setWindowsLogin(home, false, profile);
+  const pid = ownProcess(home, profile);
   if (pid) {
     try {
       // With the runner it watches, which Windows doesn't tell.
@@ -302,5 +327,5 @@ export function stopService(home: string) {
       // Gone meanwhile.
     }
   }
-  fs.rmSync(at(home, "runner.pid"), { force: true });
+  fs.rmSync(dataAt(home, "runner.pid", profile), { force: true });
 }

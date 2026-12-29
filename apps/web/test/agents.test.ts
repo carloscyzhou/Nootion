@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { setLocaleResolver, type AgentInfo, type AgentQuota, type AgentTaskInfo } from "@nootion/shared";
+import { setLocaleResolver, sanitizeAgentText, type AgentInfo, type AgentQuota, type AgentTaskInfo } from "@nootion/shared";
 import {
   agentsOf,
   blockedText,
@@ -352,4 +352,20 @@ it("collapses consecutive same-reason block and agent quota events into a single
   ]);
   expect(collapsedQuota).toHaveLength(1);
   expect(collapsedQuota[0]!.more).toHaveLength(2);
+});
+
+it("redacts OAuth URLs, cookies, bearer tokens, and private keys before reporting", () => {
+  const raw = [
+    "Visit https://accounts.google.com/o/oauth2/auth?access_type=offline&code_challenge=secret123&state=abc",
+    "Authorization: Bearer nta_abcdef123456",
+    "Cookie: session=mysecretcookie; theme=dark",
+  ].join("\n");
+  const { text, truncated } = sanitizeAgentText(raw, 400);
+  expect(truncated).toBe(false);
+  expect(text).toContain("https://accounts.google.com/o/oauth2/auth?[REDACTED]");
+  expect(text).toContain("Bearer [REDACTED]");
+  expect(text).toContain("Cookie: [REDACTED]");
+  expect(text).not.toContain("secret123");
+  expect(text).not.toContain("nta_abcdef123456");
+  expect(text).not.toContain("mysecretcookie");
 });
