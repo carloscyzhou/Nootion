@@ -496,6 +496,7 @@ export const AGENT_EVENT_TYPES = [
   "agent_removed",
   "duty_changed",
   "tuning_changed",
+  "task_budget_changed",
   "settings_updated",
   "project_created",
   "project_updated",
@@ -569,7 +570,7 @@ export const TASK_STALLED_MS = 5 * 60_000;
 export const AGENT_LIMITS = {
   /** Tasks a conversation works on at once; how many a command line does is set for each (TASKS_AT_ONCE). */
   tasksAtOnce: 1,
-  /** Messages of agents in one discussion, and about one task, until a person says something there. */
+  /** Rounds of talk between agents in one discussion, and about one task, until a person says something there: what they or the giver of the task add, and the answers to that, don't count. */
   threadRounds: 10,
   taskMessages: 50,
   actionsPerMinute: 60,
@@ -948,7 +949,11 @@ export interface AgentTaskInfo {
   maxAttempts: number;
   tokensUsed: number;
   costCentsUsed: number;
+  /** The same by agent, over every handoff; 0 is one that took the task and told nothing. What is missing to the total was used before it was kept apart. */
+  usageBy: { agentId: string; name: string; tokens: number; costCents: number }[];
   tokenBudget: number | null;
+  /** Who set the limit: the default of the space, an agent or a person. Null: from before that was written down. */
+  tokenBudgetBy: { type: "space" | "agent" | "human"; name: string | null; at: string } | null;
   messageCount: number;
   version: number;
   createdAt: string;

@@ -329,6 +329,13 @@ function Properties({ task, canEdit, update }: { task: AgentTaskInfo; canEdit: b
     .map((a) => (holderIds.length > 1 ? `${a.name}: ${agentState(a)}` : agentState(a)))
     .join(" · ");
   const used = usageText(task.tokensUsed, task.costCentsUsed);
+  const limitBy = !task.tokenBudgetBy
+    ? task.tokenBudget
+      ? t("agents.task.budget.unknown")
+      : ""
+    : task.tokenBudgetBy.type === "space"
+      ? t("agents.task.budget.space")
+      : t("agents.task.budget.by", { name: task.tokenBudgetBy.name ?? t("agents.someone") });
   const ranBy = task.ran && allAgents.find((a) => a.id === (task.assigneeAgentId ?? task.lastSubmittedByAgentId));
   const pr = task.prUrl && /^https?:/.test(task.prUrl) ? task.prUrl : null;
 
@@ -400,7 +407,7 @@ function Properties({ task, canEdit, update }: { task: AgentTaskInfo; canEdit: b
             {used}
           </span>
         </Property>
-        <Property label={t("agents.task.budget")}>
+        <Property label={t("agents.task.budget")} aside={limitBy}>
           <Picker
             bare
             arrow
@@ -454,6 +461,7 @@ function Properties({ task, canEdit, update }: { task: AgentTaskInfo; canEdit: b
           </Property>
         )}
       </dl>
+      <UsageBy task={task} />
       {task.dispatchNote && (
         <p className="mt-4 border-t border-line pt-4 text-sm text-pretty [overflow-wrap:anywhere]" data-dispatch-note>
           <span className="text-dim">{t("agents.task.dispatchNote")} </span>
@@ -461,6 +469,30 @@ function Properties({ task, canEdit, update }: { task: AgentTaskInfo; canEdit: b
         </p>
       )}
     </div>
+  );
+}
+
+/** Who used how much of the total, once that isn't one agent alone. */
+function UsageBy({ task }: { task: AgentTaskInfo }) {
+  const apart = (key: "tokens" | "costCents") => task.usageBy.reduce((sum, u) => sum + u[key], 0);
+  const [tokens, cents] = [Math.max(0, task.tokensUsed - apart("tokens")), Math.max(0, task.costCentsUsed - apart("costCents"))];
+  const rest = tokens > 0 || cents > 0;
+  if (task.usageBy.length + Number(rest) < 2) return null;
+  const rows = [
+    ...task.usageBy.map((u) => ({ key: u.agentId, name: u.name || t("agents.someone"), used: u.tokens || u.costCents ? usageText(u.tokens, u.costCents) : t("agents.task.usage.untold") })),
+    ...(rest ? [{ key: "", name: t("agents.task.usage.before"), used: usageText(tokens, cents) }] : []),
+  ];
+  return (
+    <dl className="mt-4 grid gap-x-6 gap-y-1 border-t border-line pt-4 text-sm @2xl:grid-cols-2" data-usage-by>
+      {rows.map(({ key, name, used }) => (
+        <div key={key} className="flex min-w-0 items-center justify-between gap-3">
+          <dt className="min-w-0 truncate text-dim" title={name}>
+            {name}
+          </dt>
+          <dd className="shrink-0 tabular-nums">{used}</dd>
+        </div>
+      ))}
+    </dl>
   );
 }
 

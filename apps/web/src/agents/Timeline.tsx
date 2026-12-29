@@ -117,6 +117,7 @@ function sentence(e: AgentEventInfo, nameOf: (agentId: string) => string = () =>
       | "role_changed"
       | "duty_changed"
       | "tuning_changed"
+      | "task_budget_changed"
       | "project_created"
       | "project_updated"
       | "project_deleted"
@@ -167,6 +168,10 @@ function sentence(e: AgentEventInfo, nameOf: (agentId: string) => string = () =>
       return { who: by, what: t("agents.event.duty_changed", { name: agent }), more: text(p.duty) };
     case "tuning_changed":
       return { who: by, what: t("agents.event.tuning_changed", { name: agent }), more: tuningChange(p.before, p.after) };
+    case "task_budget_changed": {
+      const limit = (n: unknown) => (typeof n === "number" ? n.toLocaleString("en") : t("agents.task.budget.none"));
+      return { who, what: t("agents.event.task_budget_changed"), more: `${limit(p.before)} → ${limit(p.after)}` };
+    }
     case "task_reviewed":
       if (p.auto) return { who: null, what: t("agents.event.task_auto_done"), more: "" };
       return { who, what: t(p.verdict === "approve" ? "agents.event.task_accepted" : "agents.event.task_sent_back"), more: text(p.comment) };

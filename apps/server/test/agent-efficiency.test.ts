@@ -377,7 +377,7 @@ describe("Token & speed optimizations (10-point audit)", () => {
     });
     expect([200, 201]).toContain(created.statusCode);
     const taskId = created.json().task.id as string;
-    expect(created.json().task.tokenBudget).toBe(50_000);
+    expect(created.json().task).toMatchObject({ tokenBudget: 50_000, tokenBudgetBy: { type: "space" }, usageBy: [] });
 
     // Agent claims and reports usage over budget -> task blocks with waitsFor=answer and posts a budget question
     const claimRes = await fetch(`${base}/api/spaces/${spaceId}/agents/tasks/${taskId}/claim`, {
@@ -417,5 +417,19 @@ describe("Token & speed optimizations (10-point audit)", () => {
     const taskResumed = (await admin.get(`/api/spaces/${spaceId}/agents/tasks/${taskId}`)).json().task;
     expect(taskResumed.tokenBudget).toBe(110_000);
     expect(taskResumed.status).toBe("in_progress");
+    expect(taskResumed.tokenBudgetBy).toMatchObject({ type: "human" });
+    expect(taskResumed.usageBy).toMatchObject([{ agentId: agent.id, tokens: 60_000, costCents: 0 }]);
+
+    // Over it again, a higher limit on the card is an answer as well; every change is kept.
+    await fetch(`${base}/api/spaces/${spaceId}/agents/tasks/${taskId}/progress`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${agentToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ progressNote: "More", percent: 60, tokensDelta: 60_000 }),
+    });
+    expect((await admin.get(`/api/spaces/${spaceId}/agents/tasks/${taskId}`)).json().task.status).toBe("blocked");
+    const raised = (await admin.patch(`/api/spaces/${spaceId}/agents/tasks/${taskId}`, { tokenBudget: 500_000 })).json().task;
+    expect(raised).toMatchObject({ status: "in_progress", tokenBudget: 500_000, tokensUsed: 120_000, openQuestion: null });
+    const events = (await admin.get(`/api/spaces/${spaceId}/agents/events?types=task_budget_changed&taskId=${taskId}`)).json().events as Array<{ eventType: string; payload: Record<string, unknown> }>;
+    expect(events.filter((e) => e.eventType === "task_budget_changed").map((e) => [e.payload.before, e.payload.after]).sort()).toEqual([[110_000, 500_000], [50_000, 110_000]].sort());
   });
 });

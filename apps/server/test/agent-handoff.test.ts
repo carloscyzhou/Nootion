@@ -87,6 +87,8 @@ describe("a task that goes to another agent", () => {
     await b.on(task.id, "handoff", { toAgentId: a.id, handoffNote: "Only the report is left." });
     const back = (await a.on(task.id, "claim")).task;
     expect(back).toMatchObject({ status: "in_progress", assigneeAgentId: a.id, progressPercent: 75, tokensUsed: 5700 });
+    // The total goes on, and stays apart by agent.
+    expect(back.usageBy.map((u) => [u.name, u.tokens]).sort()).toEqual([["A", 5000], ["B", 700]]);
     expect(back.handoff).toMatchObject({ why: "asked", number: 2, fromName: "B", toName: "A", left: ["Say so"], note: "Only the report is left.", tokensUsed: 5700 });
     expect((await eventsOf(task.id)).filter((e) => e.eventType.startsWith("task_handoff")).map((e) => e.eventType).sort()).toEqual([
       "task_handoff_accepted", "task_handoff_accepted", "task_handoff_requested", "task_handoff_requested",

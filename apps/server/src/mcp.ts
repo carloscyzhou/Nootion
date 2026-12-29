@@ -2763,6 +2763,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
         title: z.string().min(1).max(300).optional(),
         description: z.string().max(AGENT_MAX_BODY_CHARS).optional(),
         acceptance_criteria: z.string().max(AGENT_MAX_BODY_CHARS).optional(),
+        token_budget: z.number().int().min(1000).max(1_000_000_000).nullable().optional().describe("The token limit of the task; null: none. Who changed it is kept."),
         model: taskModelParam,
         effort: taskEffortParam,
         file_ids: fileIdsParam,
@@ -2787,6 +2788,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
           ...(args.effort !== undefined ? { effort: args.effort } : {}),
           ...(args.file_ids ? { fileIds: args.file_ids } : {}),
           ...(args.acceptance_criteria !== undefined ? { acceptanceCriteria: args.acceptance_criteria } : {}),
+          ...(args.token_budget !== undefined ? { tokenBudget: args.token_budget } : {}),
         }),
       );
     },

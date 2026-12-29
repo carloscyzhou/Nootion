@@ -87,6 +87,8 @@ const sampleContextPack: AgentContextPack = {
     tokensUsed: 0,
     costCentsUsed: 0,
     tokenBudget: null,
+    usageBy: [],
+    tokenBudgetBy: null,
     messageCount: 0,
     version: 1,
     createdAt: new Date().toISOString(),

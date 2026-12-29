@@ -970,7 +970,13 @@ export function createAgentCollaboration(app: FastifyInstance) {
       maxAttempts: row.maxAttempts,
       tokensUsed: row.tokensUsed,
       costCentsUsed: row.costCentsUsed,
+      usageBy: Object.entries(row.usageBy).map(([agentId, used]) => ({ agentId, name: agentNames.get(agentId) ?? "", ...used })),
       tokenBudget: row.tokenBudget,
+      tokenBudgetBy: row.tokenBudgetBy && {
+        type: row.tokenBudgetBy.type,
+        name: (row.tokenBudgetBy.type === "agent" ? agentNames : userNames).get(row.tokenBudgetBy.id ?? "") ?? null,
+        at: row.tokenBudgetBy.at,
+      },
       messageCount: count,
       version: row.version,
       createdAt: row.createdAt.toISOString(),
@@ -1144,6 +1150,12 @@ export function createAgentCollaboration(app: FastifyInstance) {
     push(row.id, null);
   }
 
+  /** What each agent used for a task. One that took it and told nothing yet stays there with 0: that is unknown, not free. */
+  function usedBy(task: TaskRow, agentId: string, tokens = 0, costCents = 0): TaskRow["usageBy"] {
+    const before = task.usageBy[agentId] ?? { tokens: 0, costCents: 0 };
+    return { ...task.usageBy, [agentId]: { tokens: before.tokens + Math.max(0, tokens), costCents: before.costCents + Math.max(0, costCents) } };
+  }
+
   /** Records what was used, and stops a task that goes over the budget written on its card. */
   function recordUsage(
     agentId: string,
@@ -1173,7 +1185,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         const nextTokens = taskRow.tokensUsed + Math.max(0, tokensDelta);
         const nextCost = taskRow.costCentsUsed + Math.max(0, costCentsDelta);
         db.update(agentTasks)
-          .set({ tokensUsed: nextTokens, costCentsUsed: nextCost, updatedAt: now })
+          .set({ tokensUsed: nextTokens, costCentsUsed: nextCost, usageBy: usedBy(taskRow, agentId, tokensDelta, costCentsDelta), updatedAt: now })
           .where(eq(agentTasks.id, taskRow.id))
           .run();
         taskRow = { ...taskRow, tokensUsed: nextTokens, costCentsUsed: nextCost };
@@ -2479,8 +2491,14 @@ export function createAgentCollaboration(app: FastifyInstance) {
           .run();
         return;
       }
+      const before = task.tokenBudget;
       task.tokenBudget = task.tokensUsed + q.budget;
-      db.update(agentTasks).set({ tokenBudget: task.tokenBudget }).where(eq(agentTasks.id, task.id)).run();
+      const by = { agentId: answer.fromAgentId, actorUserId: answer.fromUserId };
+      db.update(agentTasks)
+        .set({ tokenBudget: task.tokenBudget, tokenBudgetBy: { type: by.actorUserId ? "human" : "agent", id: by.actorUserId ?? by.agentId, at: now.toISOString() } })
+        .where(eq(agentTasks.id, task.id))
+        .run();
+      logEvent(task.spaceId, "task_budget_changed", { ...by, taskId: task.id, payload: { before, after: task.tokenBudget, tokensUsed: task.tokensUsed }, now });
     }
     if (task?.status === "blocked" && task.waitsFor === "answer") letGoOn(task, `Answered: ${answer.body.slice(0, 300)}`, now);
   }
@@ -2595,14 +2613,15 @@ export function createAgentCollaboration(app: FastifyInstance) {
 
   /** Too much talk without a result: both sides are told, and a person says whether it goes on. */
   function tripRounds(spaceId: string, taskId: string | null, threadId: string, text: string, now: Date) {
+    // Said already, and no person came since.
     const last = db
       .select()
       .from(agentMessages)
-      .where(and(eq(agentMessages.spaceId, spaceId), eq(agentMessages.threadId, threadId)))
+      .where(and(eq(agentMessages.spaceId, spaceId), eq(agentMessages.threadId, threadId), or(eq(agentMessages.fromType, "human"), eq(agentMessages.body, text))))
       .orderBy(desc(agentMessages.seq))
       .limit(1)
       .get();
-    if (last?.fromType === "system" && last.body === text) return;
+    if (last?.fromType === "system" && !last.answeredAt) return;
     const talkers = db
       .selectDistinct({ id: agentMessages.fromAgentId })
       .from(agentMessages)
@@ -3361,6 +3380,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
           deadline: input.deadline ? new Date(input.deadline) : null,
           maxAttempts: input.maxAttempts,
           tokenBudget: input.tokenBudget === undefined ? getSettings(spaceId).taskTokenBudget : input.tokenBudget,
+          tokenBudgetBy: input.tokenBudget === undefined ? { type: "space", id: null, at: now.toISOString() } : setBy(caller, now),
           // What an agent made for its person and does itself is accepted as if they had made it.
           skipReview: at && caller.type === "agent" && given.length === 1 && given[0] === caller.agentId ? !projectId || projectRow(spaceId, projectId).skipReview : skipsReview(caller, spaceId, input, projectId, reviewerAgentId),
           model: input.model ?? "",
@@ -3432,6 +3452,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
           deadline: input.deadline ? new Date(input.deadline) : null,
           maxAttempts: input.maxAttempts,
           tokenBudget: input.tokenBudget === undefined ? getSettings(spaceId).taskTokenBudget : input.tokenBudget,
+          tokenBudgetBy: input.tokenBudget === undefined ? { type: "space", id: null, at: now.toISOString() } : setBy(caller, now),
           createdAt: now,
           updatedAt: now,
         })
@@ -3575,6 +3596,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
               assigneeAgentIds: [...new Set([...task.assigneeAgentIds.filter((id) => id !== prevAssignee), agent.id])],
               pendingHandoffToAgentId: null,
               handoff: task.handoff && { ...task.handoff, toAgentId: agent.id, toName: agent.name, acceptedAt: now.toISOString() },
+              usageBy: usedBy(task, agent.id),
               finishedAt: null,
               status: nextStatus,
               branch: input.branch ?? task.branch,
@@ -3661,12 +3683,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
           .run();
 
         // Left by someone who had begun: this one goes on from there.
-        if (task.handoff && !task.handoff.acceptedAt) {
-          tx.update(agentTasks)
-            .set({ handoff: { ...task.handoff, toAgentId: agent.id, toName: agent.name, acceptedAt: now.toISOString() } })
-            .where(eq(agentTasks.id, task.id))
-            .run();
-        }
+        const handoff = task.handoff && !task.handoff.acceptedAt ? { ...task.handoff, toAgentId: agent.id, toName: agent.name, acceptedAt: now.toISOString() } : task.handoff;
+        tx.update(agentTasks).set({ handoff, usageBy: usedBy(task, agent.id) }).where(eq(agentTasks.id, task.id)).run();
         const updated = tx.select().from(agentTasks).where(eq(agentTasks.id, task.id)).get()!;
         logEvent(spaceId, "task_claimed", {
           agentId: agent.id,
@@ -4842,6 +4860,13 @@ export function createAgentCollaboration(app: FastifyInstance) {
     return { asked: mine.length };
   }
 
+  /** Who set the token limit of a task, for its card. */
+  const setBy = (caller: AgentCaller, now: Date): NonNullable<TaskRow["tokenBudgetBy"]> => ({
+    type: caller.type,
+    id: caller.type === "agent" ? caller.agentId : caller.userId,
+    at: now.toISOString(),
+  });
+
   function updateTask(
     caller: AgentCaller,
     spaceId: string,
@@ -4918,6 +4943,13 @@ export function createAgentCollaboration(app: FastifyInstance) {
         ? Math.max(0, task.maxAttempts - 1)
         : task.attemptCount;
 
+    const newBudget = input.tokenBudget !== undefined && input.tokenBudget !== task.tokenBudget;
+    if (newBudget && caller.type === "agent" && caller.agentId === task.assigneeAgentId && task.claimedAt && task.tokenBudget && (input.tokenBudget ?? Infinity) > task.tokenBudget) {
+      throw new HttpError(403, "not_yours", "Whoever works on a task doesn't raise its own token limit: a person does.");
+    }
+    const tellBudget = () => {
+      if (newBudget) logEvent(spaceId, "task_budget_changed", { agentId: caller.type === "agent" ? caller.agentId : null, actorUserId: caller.type === "human" ? caller.userId : null, taskId, payload: { before: task.tokenBudget, after: input.tokenBudget, tokensUsed: task.tokensUsed }, now });
+    };
     const changes = {
         ...(input.projectId !== undefined ? { projectId: input.projectId } : {}),
         ...(input.title !== undefined ? { title: input.title } : {}),
@@ -4928,7 +4960,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         ...(input.priority !== undefined ? { priority: input.priority } : {}),
         ...(input.deadline !== undefined ? { deadline: input.deadline ? new Date(input.deadline) : null } : {}),
         ...(input.maxAttempts !== undefined ? { maxAttempts: input.maxAttempts } : {}),
-        ...(input.tokenBudget !== undefined ? { tokenBudget: input.tokenBudget } : {}),
+        ...(newBudget ? { tokenBudget: input.tokenBudget, tokenBudgetBy: setBy(caller, now) } : {}),
         ...(input.dependsOn !== undefined ? { dependsOn: [...new Set(input.dependsOn)] } : {}),
         ...(input.relatedPageIds !== undefined ? { relatedPageIds: [...new Set(input.relatedPageIds)] } : {}),
         ...(input.fileIds !== undefined ? { fileIds: input.fileIds } : {}),
@@ -4944,12 +4976,15 @@ export function createAgentCollaboration(app: FastifyInstance) {
     if (goesOn && next && !(task.status === "todo" && !prevAssignee)) {
       if (task.pendingHandoffToAgentId !== next.id) {
         tellInvited(caller, task, shared!.invited.filter((id) => !task.invitedAgentIds.includes(id)), now);
-        return handOn(caller, task, next, { why: "reassigned", set: { ...changes, attemptCount: resetAttempts } }, now);
+        const handed = handOn(caller, task, next, { why: "reassigned", set: { ...changes, attemptCount: resetAttempts } }, now);
+        tellBudget();
+        return handed;
       }
+      tellBudget();
       // Said once more: it waits for that one already.
       return toTaskInfo(db.update(agentTasks).set({ ...changes, updatedAt: now, version: task.version + 1 }).where(eq(agentTasks.id, task.id)).returning().get());
     }
-    const updated = db
+    let updated = db
       .update(agentTasks)
       .set({
         ...changes,
@@ -4998,6 +5033,17 @@ export function createAgentCollaboration(app: FastifyInstance) {
       },
       now,
     });
+
+    tellBudget();
+    // Enough again: what was asked about it is settled, and the task goes on.
+    if (newBudget && (input.tokenBudget === null || input.tokenBudget! > task.tokensUsed)) {
+      const asked = db.select().from(agentMessages).where(and(eq(agentMessages.taskId, task.id), eq(agentMessages.kind, "question"), isNull(agentMessages.answeredAt))).all().filter((q) => q.question?.budget);
+      for (const q of asked) db.update(agentMessages).set({ answeredAt: now }).where(eq(agentMessages.id, q.id)).run();
+      if (asked.length && updated.status === "blocked" && updated.waitsFor === "answer") {
+        letGoOn(updated, "", now);
+        updated = db.select().from(agentTasks).where(eq(agentTasks.id, task.id)).get()!;
+      }
+    }
 
     if (shared) tellInvited(caller, updated, shared.invited.filter((id) => !task.invitedAgentIds.includes(id)), now);
     const info = toTaskInfo(updated);
@@ -5066,63 +5112,50 @@ export function createAgentCollaboration(app: FastifyInstance) {
       if (projectId) projectRow(spaceId, projectId);
       const threadId = parentMsg ? parentMsg.threadId : effectiveTaskId ? `task:${effectiveTaskId}` : (inThread ?? threadPrefix + id);
 
-      // Count agent/human messages in this thread to compute `round` (§3.3, §7.4).
-      const threadRoundCount =
+      // Only what agents say to each other is talk. What people or the one that gave the task add, the word that it was got,
+      // progress and system messages get the work done, as do questions and their answers, which are counted apart.
+      const giver = about?.createdByType === "agent" ? about.createdById : "";
+      const adds = (m: { fromAgentId: string | null; replyToId: string | null }) => !!giver && m.fromAgentId === giver && !m.replyToId;
+      const talks =
+        !!sender &&
+        !asks &&
+        !answers &&
+        ["message", "mention"].includes(input.kind) &&
+        !adds({ fromAgentId: sender.id, replyToId: input.replyToId ?? null }) &&
+        (!parentMsg || (parentMsg.fromType === "agent" && !adds(parentMsg)));
+      // Since a person said something, there or anywhere else about the task: that lets them go on.
+      const since = (column: "thread_id" | "task_id", value: string, what: "talk" | "questions" = "talk") =>
         (
           db.$client
-            .prepare("SELECT COUNT(*) AS c FROM agent_messages WHERE space_id = ? AND thread_id = ? AND from_type != 'system' AND kind NOT IN ('question', 'answer')")
-            .get(spaceId, threadId) as { c: number } | undefined
-        )?.c ?? 0;
-      const nextRound = threadRoundCount + 1;
+            .prepare(
+              `SELECT COUNT(*) AS c FROM agent_messages m LEFT JOIN agent_messages p ON p.id = m.reply_to_id
+               WHERE m.space_id = @spaceId AND m.${column} = @value AND m.from_type = 'agent' AND ${
+                 what === "questions"
+                   ? "m.kind = 'question'"
+                   : `m.kind IN ('message', 'mention') AND NOT (m.reply_to_id IS NULL AND m.from_agent_id = @giver)
+                      AND (p.id IS NULL OR (p.from_type = 'agent' AND NOT (p.reply_to_id IS NULL AND p.from_agent_id = @giver)))`
+               }
+               AND m.seq > COALESCE((SELECT MAX(seq) FROM agent_messages WHERE space_id = @spaceId AND (${column} = @value OR task_id = @taskId) AND from_type = 'human'), 0)`,
+            )
+            .get({ spaceId, value, giver, taskId: effectiveTaskId ?? "" }) as { c: number }
+        ).c;
+      const talked = since("thread_id", threadId);
 
-      if (caller.type === "agent") {
-        // A person who says something there lets them go on.
-        // Questions and their answers get the work done: they are counted apart from the talk.
-        const since = (column: "thread_id" | "task_id", value: string, kinds = "kind NOT IN ('question', 'answer')") =>
-          (
-            db.$client
-              .prepare(
-                `SELECT COUNT(*) AS c FROM agent_messages WHERE space_id = @spaceId AND ${column} = @value AND from_type = 'agent' AND ${kinds}
-                 AND seq > COALESCE((SELECT MAX(seq) FROM agent_messages WHERE space_id = @spaceId AND ${column} = @value AND from_type = 'human'), 0)`,
-              )
-              .get({ spaceId, value }) as { c: number }
-          ).c;
-        if (asks && since("thread_id", threadId, "kind = 'question'") >= AGENT_LIMITS.questionRounds) {
-          logEvent(spaceId, "round_limit_exceeded", { agentId: caller.agentId, taskId: effectiveTaskId, payload: { scope: "questions", threadId, max: AGENT_LIMITS.questionRounds }, now });
-          tripRounds(spaceId, effectiveTaskId, threadId, `🛑 More than ${AGENT_LIMITS.questionRounds} questions were asked here. Agents can go on once a person says something there.`, now);
-          throw new HttpError(429, "question_limit_exceeded", `More than ${AGENT_LIMITS.questionRounds} questions were asked here. It goes on once a person says something there.`);
-        }
-        if (!asks && !answers && since("thread_id", threadId) >= AGENT_LIMITS.threadRounds) {
-          logEvent(spaceId, "round_limit_exceeded", {
-            agentId: caller.agentId,
-            taskId: effectiveTaskId,
-            payload: { threadId, round: nextRound, maxThreadRounds: AGENT_LIMITS.threadRounds },
-            now,
-          });
-          tripRounds(spaceId, effectiveTaskId, threadId, `🛑 Discussion thread reached the maximum of ${AGENT_LIMITS.threadRounds} rounds. Agents can go on once a person says something there.`, now);
-          throw new HttpError(
-            429,
-            "round_limit_exceeded",
-            `Discussion thread exceeded max rounds (${AGENT_LIMITS.threadRounds}). It goes on once a person says something there.`,
-          );
-        }
-
-        if (effectiveTaskId && !asks && !answers) {
-          const taskMsgCount = since("task_id", effectiveTaskId);
-          if (taskMsgCount >= AGENT_LIMITS.taskMessages) {
-            logEvent(spaceId, "round_limit_exceeded", {
-              agentId: caller.agentId,
-              taskId: effectiveTaskId,
-              payload: { scope: "task_messages", count: taskMsgCount, maxTaskMessages: AGENT_LIMITS.taskMessages },
-              now,
-            });
-            throw new HttpError(
-              429,
-              "task_message_limit_exceeded",
-              `Task reached max message limit (${AGENT_LIMITS.taskMessages}). It goes on once a person says something there.`,
-            );
-          }
-        }
+      const stopAt = (scope: "talk" | "questions" | "task_messages", used: number, max: number, code: string) => {
+        if (used < max) return;
+        logEvent(spaceId, "round_limit_exceeded", { agentId: sender!.id, taskId: effectiveTaskId, payload: { scope, threadId, used, max }, now });
+        const locale = localeOf(about?.ownerUserId || sender!.ownerUserId) as Locale;
+        tripRounds(spaceId, effectiveTaskId, threadId, tIn(locale, scope === "questions" ? "agents.rounds.questions" : "agents.rounds.talk", { used: String(used), max: String(max) }), now);
+        throw new HttpError(
+          429,
+          code,
+          `${scope === "questions" ? "Questions asked here" : "Rounds of talk between agents"} since a person last said something: ${used} of ${max}. Only this talk stops, the task goes on: work on without it. Lifted by itself once a person says something there.`,
+        );
+      };
+      if (asks) stopAt("questions", since("thread_id", threadId, "questions"), AGENT_LIMITS.questionRounds, "question_limit_exceeded");
+      if (talks) {
+        stopAt("talk", talked, AGENT_LIMITS.threadRounds, "round_limit_exceeded");
+        if (effectiveTaskId) stopAt("task_messages", since("task_id", effectiveTaskId), AGENT_LIMITS.taskMessages, "task_message_limit_exceeded");
       }
 
       // What was asked about the task, answered by what a person says there.
@@ -5135,7 +5168,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
               .where(and(eq(agentMessages.taskId, effectiveTaskId), eq(agentMessages.kind, "question"), isNull(agentMessages.answeredAt)))
               .orderBy(asc(agentMessages.seq))
               .all()
-              .filter((q) => !input.toAgentId || q.fromAgentId === input.toAgentId)
+              // Talk that was stopped goes on whoever of them it is said to.
+              .filter((q) => !input.toAgentId || q.fromType === "system" || q.fromAgentId === input.toAgentId)
           : [];
       const answered = settled.find((q) => q.fromAgentId);
       // Asked of whoever can answer now.
@@ -5171,7 +5205,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
           attachmentUrl: input.attachmentUrl ?? null,
           replyToId: input.replyToId ?? answered?.id ?? null,
           mentions,
-          round: nextRound,
+          round: talked + (talks ? 1 : 0),
           ...(asks
             ? {
                 question: {

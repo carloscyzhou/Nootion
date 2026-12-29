@@ -1543,7 +1543,11 @@ export const agentTasks = sqliteTable(
     maxAttempts: integer("max_attempts").notNull().default(3),
     tokensUsed: integer("tokens_used").notNull().default(0),
     costCentsUsed: integer("cost_cents_used").notNull().default(0),
+    /** By agent id: 0 is one that took the task and told nothing. */
+    usageBy: text("usage_by", { mode: "json" }).$type<Record<string, { tokens: number; costCents: number }>>().notNull().default({}),
     tokenBudget: integer("token_budget"),
+    /** Null: set before that was written down. */
+    tokenBudgetBy: text("token_budget_by", { mode: "json" }).$type<{ type: "space" | "agent" | "human"; id: string | null; at: string }>(),
     version: integer("version").notNull().default(1),
     createdAt: createdAt(),
     updatedAt: integer("updated_at", { mode: "timestamp_ms" })

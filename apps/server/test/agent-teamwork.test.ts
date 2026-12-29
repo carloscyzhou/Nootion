@@ -302,13 +302,52 @@ describe("questions", () => {
       const answered = await call("message_send", { as_agent: lead, reply_to_id: asked.json().message.id, body: `Answer ${n}` });
       expect(answered.error, answered.text).toBe(false);
     }
-    let last = { error: false, text: "" };
-    for (let n = 0; n <= AGENT_LIMITS.threadRounds && !last.error; n++)
-      last = await call("message_send", { as_agent: n % 2 ? lead : worker, task_id: task.id, body: `And ${n}` });
+    // What the one that gave the task adds, the word that it was got, and progress aren't talk either.
+    for (let n = 0; n <= AGENT_LIMITS.threadRounds; n++) {
+      const added = await call("message_send", { as_agent: lead, task_id: task.id, body: `Also ${n}` });
+      expect(added.error, added.text).toBe(false);
+      const got = await call("message_send", { as_agent: worker, reply_to_id: added.json().message.id, body: "Got it" });
+      expect(got.error, got.text).toBe(false);
+      expect((await call("message_send", { as_agent: worker, task_id: task.id, kind: "status_update", body: `At ${n}` })).error).toBe(false);
+    }
+    expect((await taskOf(task.id)).openQuestion).toBeNull();
+    const talk = async () => {
+      let last = { error: false, text: "" };
+      let replyTo: string | undefined;
+      let sent = 0;
+      for (let n = 0; n <= AGENT_LIMITS.threadRounds && !last.error; n++) {
+        const said = await call("message_send", { as_agent: n % 2 ? lead : worker, task_id: task.id, ...(replyTo ? { reply_to_id: replyTo } : {}), body: `And ${n}` });
+        if (!said.error) [replyTo, sent] = [said.json().message.id, sent + 1];
+        last = said;
+      }
+      return { ...last, sent };
+    };
+    const before = (await taskOf(task.id)).status;
+    const last = await talk();
+    expect(last).toMatchObject({ error: true, sent: AGENT_LIMITS.threadRounds });
     expect(last.text).toContain("[round_limit_exceeded]");
+    expect(last.text).toContain(`${AGENT_LIMITS.threadRounds} of ${AGENT_LIMITS.threadRounds}`);
     // Both hear why, and a person is asked.
-    for (const who of [lead, worker]) expect(JSON.stringify((await wait(call, who)).messages)).toContain("maximum");
-    expect((await taskOf(task.id)).openQuestion).toMatchObject({ byName: "System" });
+    for (const who of [lead, worker]) expect(JSON.stringify((await wait(call, who)).messages)).toMatch(/"kind":"question".*10\D+10/);
+    expect(await taskOf(task.id)).toMatchObject({ status: before, openQuestion: { byName: "System" } });
+    // A word of a person lifts it, also when it is said to one of them.
+    expect((await admin.post(url("/messages"), { taskId: task.id, toAgentId: worker, body: "Go on" })).statusCode).toBeLessThan(300);
+    expect((await taskOf(task.id)).openQuestion).toBeNull();
+    expect((await talk()).sent).toBe(AGENT_LIMITS.threadRounds);
+  });
+});
+
+describe("the token limit of a task", () => {
+  it("is set by whoever gave it, which the card says, and not by the one that works on it", async () => {
+    const { call, join } = await talks(admin);
+    const lead = await join("Giver");
+    const task = await call("task_create", { as_agent: lead, title: "Mine", acceptance_criteria: "- ok", assignee_agent_ids: [lead], token_budget: 5000 });
+    const id = (task.json().task ?? task.json()).id as string;
+    expect((await taskOf(id)).tokenBudgetBy).toMatchObject({ type: "agent", name: "Giver" });
+    expect((await call("task_update", { as_agent: lead, task_id: id, token_budget: 9000 })).error).toBe(false);
+    await call("task_claim", { as_agent: lead, task_id: id });
+    expect((await call("task_update", { as_agent: lead, task_id: id, token_budget: 90_000 })).text).toContain("[not_yours]");
+    expect(await taskOf(id)).toMatchObject({ tokenBudget: 9000, usageBy: [{ name: "Giver", tokens: 0, costCents: 0 }] });
   });
 });
 

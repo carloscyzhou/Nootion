@@ -390,7 +390,7 @@ describe("Nootion Multi-Agent Collaboration Layer", () => {
     let roundBlocked = false;
     for (let i = 0; i < 12; i++) {
       const r = await mcpCall(reviewerMcp, "message_send", { task_id: task.id, body: `Ping ${i}` });
-      if (r.error && /max rounds/i.test(r.text)) {
+      if (r.error && /round_limit_exceeded/.test(r.text)) {
         roundBlocked = true;
         break;
       }
