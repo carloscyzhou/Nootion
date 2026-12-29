@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { ArrowDown, CheckCircle2, ChevronRight, Circle, Loader2, Terminal, XCircle } from "lucide-react";
+import { ArrowDown, Ban, CheckCircle2, ChevronRight, Circle, Clock, Loader2, Terminal, XCircle } from "lucide-react";
 import { t, type AgentTaskInfo, type AgentToolUse } from "@nootion/shared";
 import { api } from "../lib/api";
 import { Badge } from "../ui/badge";
@@ -16,9 +16,36 @@ export function formatToolDuration(ms: number | null | undefined): string {
   return sec < 60 ? `${sec.toFixed(sec < 10 ? 1 : 0)}s` : `${Math.floor(sec / 60)}m ${Math.round(sec % 60)}s`;
 }
 
-const toolOutcome = (use: AgentToolUse): "ok" | "failed" | "running" =>
-  use.status === "success" || use.ok === true ? "ok" : use.status === "error" || use.ok === false ? "failed" : "running";
+export type ToolOutcome = "ok" | "failed" | "timeout" | "interrupted" | "running";
 
+export const toolOutcome = (use: AgentToolUse, taskActive = true): ToolOutcome => {
+  if (use.status === "success" || (!use.status && use.ok === true)) return "ok";
+  if (use.status === "timeout") return "timeout";
+  if (use.status === "interrupted") return "interrupted";
+  if (use.status === "error" || (!use.status && use.ok === false)) return "failed";
+  return taskActive ? "running" : "interrupted";
+};
+
+const KNOWN_REASONS = new Set([
+  "process_ended",
+  "process_failed",
+  "session_interrupted",
+  "quota_exhausted",
+  "handoff",
+  "paused",
+  "budget_exceeded",
+  "timeout",
+  "agent_offline",
+  "task_stopped",
+  "stale_repaired",
+]);
+
+const formatToolReason = (reason: string | null | undefined): string => {
+  if (!reason) return "";
+  return KNOWN_REASONS.has(reason) ? t(`agents.tools.reason.${reason}` as Parameters<typeof t>[0]) : reason;
+};
+
+const LONG_RUNNING_MS = 5 * 60 * 1000;
 const OUTPUT_FOLD_CHARS = 420;
 const OUTPUT_FOLD_LINES = 8;
 
@@ -110,12 +137,22 @@ export function ToolLog({ task }: { task: AgentTaskInfo }) {
   });
 
   const tools = query.data?.tools?.length ? query.data.tools : (task.activity?.tools ?? []);
+  const hasRunning = active && tools.some((u) => toolOutcome(u, active) === "running");
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const scrollRef = useRef<HTMLDivElement>(null);
   const pinnedRef = useRef(true);
   const prevLenRef = useRef(0);
   const [pinned, setPinned] = useState(true);
   const [unseen, setUnseen] = useState(0);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+
+  // Single shared 1s ticker only while at least one tool is actively running.
+  useEffect(() => {
+    if (!hasRunning) return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [hasRunning]);
 
   // Auto-scroll only when the user is already near the bottom; never yank away while reading history.
   useEffect(() => {
@@ -167,14 +204,18 @@ export function ToolLog({ task }: { task: AgentTaskInfo }) {
             {tools.map((use, i) => {
               const key = use.id ? `${use.id}-${i}` : `${use.at}-${i}`;
               const isOpen = !!expanded[key];
-              const dur = formatToolDuration(use.durationMs ?? use.ms);
+              const outcome = toolOutcome(use, active);
+              const startedNum = Date.parse(use.startedAt ?? use.at);
+              const elapsedMs = outcome === "running" && Number.isFinite(startedNum) ? Math.max(0, nowMs - startedNum) : null;
+              const dur = formatToolDuration(outcome === "running" ? elapsedMs : (use.durationMs ?? use.ms));
               return (
                 <ToolRow
                   key={key}
                   use={use}
-                  active={active}
+                  outcome={outcome}
                   open={isOpen}
                   duration={dur}
+                  longRunning={elapsedMs !== null && elapsedMs >= LONG_RUNNING_MS}
                   onToggle={() => setExpanded((prev) => ({ ...prev, [key]: !prev[key] }))}
                 />
               );
@@ -201,28 +242,42 @@ export function ToolLog({ task }: { task: AgentTaskInfo }) {
 
 function ToolRow({
   use,
-  active,
+  outcome,
   open,
   duration,
+  longRunning,
   onToggle,
 }: {
   use: AgentToolUse;
-  active: boolean;
+  outcome: ToolOutcome;
   open: boolean;
   duration: string;
+  longRunning: boolean;
   onToggle: () => void;
 }) {
   const [fullOutput, setFullOutput] = useState(false);
-  const outcome = toolOutcome(use);
+  const statusLabel =
+    outcome === "ok"
+      ? t("agents.tools.ok")
+      : outcome === "failed"
+        ? t("agents.tools.failed")
+        : outcome === "timeout"
+          ? t("agents.tools.timeout")
+          : outcome === "interrupted"
+            ? t("agents.tools.interrupted")
+            : t("agents.tools.running");
+  const statusVariant = outcome === "ok" ? "good" : outcome === "failed" ? "bad" : outcome === "timeout" || outcome === "interrupted" ? "warn" : "neutral";
   const statusIcon =
     outcome === "ok" ? (
-      <CheckCircle2 size={14} className="shrink-0 text-good" aria-label={t("agents.tools.ok")} />
+      <CheckCircle2 size={14} className="shrink-0 text-good" aria-label={statusLabel} />
     ) : outcome === "failed" ? (
-      <XCircle size={14} className="shrink-0 text-bad" aria-label={t("agents.tools.failed")} />
-    ) : active ? (
-      <Loader2 size={14} className="shrink-0 animate-spin text-accent motion-reduce:animate-none" aria-label={t("agents.tools.running")} />
+      <XCircle size={14} className="shrink-0 text-bad" aria-label={statusLabel} />
+    ) : outcome === "timeout" ? (
+      <Clock size={14} className="shrink-0 text-warn" aria-label={statusLabel} />
+    ) : outcome === "interrupted" ? (
+      <Ban size={14} className="shrink-0 text-warn" aria-label={statusLabel} />
     ) : (
-      <Circle size={14} className="shrink-0 text-dim/50" aria-hidden />
+      <Loader2 size={14} className="shrink-0 animate-spin text-accent motion-reduce:animate-none" aria-label={statusLabel} />
     );
 
   const output = use.output?.trim() ?? "";
@@ -232,9 +287,17 @@ function ToolRow({
     !outputLong || fullOutput
       ? output
       : outputLines.slice(0, OUTPUT_FOLD_LINES).join("\n").slice(0, OUTPUT_FOLD_CHARS).trimEnd() + "…";
+  const reasonText = formatToolReason(use.statusReason);
+  const exitCode = typeof use.exitCode === "number" ? use.exitCode : null;
+  const emptyOutputLabel =
+    outcome === "running"
+      ? t("agents.tools.runningOutput")
+      : use.outputState === "uncollected" || outcome === "interrupted"
+        ? t("agents.tools.uncollectedOutput")
+        : t("agents.tools.emptyOutput");
 
   return (
-    <div data-tool-row={use.name}>
+    <div data-tool-row={use.name} data-tool-status={outcome}>
       <button
         type="button"
         onClick={onToggle}
@@ -247,18 +310,39 @@ function ToolRow({
         <span className="min-w-0 flex-1 truncate font-mono text-dim" title={use.what || use.input || use.name}>
           {use.what}
         </span>
-        {duration && <span className="shrink-0 text-dim tabular-nums">{duration}</span>}
+        {exitCode !== null && exitCode !== 0 && (
+          <span className="shrink-0 whitespace-nowrap font-mono text-bad tabular-nums">
+            {t("agents.tools.exitCode", { code: exitCode })}
+          </span>
+        )}
+        {duration && (
+          <span
+            className={`shrink-0 whitespace-nowrap tabular-nums ${
+              outcome === "running" ? (longRunning ? "font-medium text-warn" : "text-accent") : "text-dim"
+            }`}
+          >
+            {outcome === "running" ? t("agents.tools.elapsed", { duration }) : duration}
+          </span>
+        )}
         <Ago at={use.at} className="shrink-0 text-dim tabular-nums" />
       </button>
 
       {open && (
         <div className="space-y-2.5 border-t border-line bg-card px-3 py-3 text-xs" data-tool-detail>
           <div className="flex flex-wrap items-center gap-2 text-dim">
-            <Badge variant={outcome === "ok" ? "good" : outcome === "failed" ? "bad" : "neutral"}>
-              {t(outcome === "ok" ? "agents.tools.ok" : outcome === "failed" ? "agents.tools.failed" : "agents.tools.running")}
-            </Badge>
+            <Badge variant={statusVariant}>{statusLabel}</Badge>
+            {reasonText && <span className="text-ink">{reasonText}</span>}
+            {exitCode !== null && (
+              <span className={`font-mono tabular-nums ${exitCode === 0 ? "text-dim" : "text-bad"}`}>
+                {t("agents.tools.exitCode", { code: exitCode })}
+              </span>
+            )}
             <span className="tabular-nums">{clock(use.at)}</span>
-            {duration && <span className="tabular-nums">· {duration}</span>}
+            {duration && (
+              <span className={`tabular-nums ${outcome === "running" && longRunning ? "text-warn" : ""}`}>
+                · {outcome === "running" ? t("agents.tools.elapsed", { duration }) : duration}
+              </span>
+            )}
           </div>
 
           <div className="space-y-1">
@@ -290,7 +374,9 @@ function ToolRow({
                 )}
               </>
             ) : (
-              <p className="text-dim">{t("agents.tools.noOutput")}</p>
+              <p className="text-dim" data-tool-empty-output={use.outputState ?? outcome}>
+                {emptyOutputLabel}
+              </p>
             )}
           </div>
         </div>

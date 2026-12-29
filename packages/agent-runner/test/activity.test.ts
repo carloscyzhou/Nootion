@@ -100,4 +100,56 @@ describe("what a command line does", () => {
     expect((updates[1] as { output?: string }).output).toContain("sk-ant-[REDACTED]");
     expect((updates[1] as { output?: string }).output).not.toContain("secret999");
   });
+
+  it("extracts exit codes, distinguishes empty vs uncollected output, detects timeout/interrupted, and flushes trailing lines", () => {
+    // 1. Confirmed empty output (e.g. mkdir) vs captured output from tool_use_result
+    const [emptyDone] = toolEventsIn(
+      { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t-empty", is_error: false, content: "" }] } },
+      "/w",
+    );
+    expect(emptyDone).toMatchObject({ id: "t-empty", status: "success", outputState: "empty" });
+
+    const [resultExtra] = toolEventsIn(
+      {
+        type: "user",
+        message: { content: [{ type: "tool_result", tool_use_id: "t-bash", is_error: false, content: "" }] },
+        tool_use_result: { stdout: "all good", stderr: "", exitCode: 0 },
+      },
+      "/w",
+    );
+    expect(resultExtra).toMatchObject({ id: "t-bash", status: "success", exitCode: 0, outputState: "captured", output: "all good" });
+
+    // 2. Timeout and interrupted detection
+    const [timedOut] = toolEventsIn(
+      { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t-to", is_error: true, content: "Command timed out after 30s (Exit code 124)" }] } },
+      "/w",
+    );
+    expect(timedOut).toMatchObject({ id: "t-to", status: "timeout", statusReason: "timeout", exitCode: 124, outputState: "captured" });
+
+    const [interrupted] = toolEventsIn(
+      {
+        type: "user",
+        message: { content: [{ type: "tool_result", tool_use_id: "t-int", is_error: true }] },
+        tool_use_result: { interrupted: true },
+      },
+      "/w",
+    );
+    expect(interrupted).toMatchObject({ id: "t-int", status: "interrupted", statusReason: "session_interrupted" });
+
+    // 3. Antigravity CANCELLED & DONE shell exitCode=0 + lineReader.flush()
+    const seen: unknown[] = [];
+    const reader = watchToolStream("/w", (u) => seen.push(u));
+    reader(
+      Buffer.from(
+        JSON.stringify({ event: "step_update", step_update: { step_index: 9, step_type: "tool", state: "CANCELLED", tool_name: "run_command", tool_info: { parameters: { CommandLine: "sleep 99" } } } }) +
+          "\n" +
+          JSON.stringify({ event: "step_update", step_update: { step_index: 10, step_type: "tool", state: "DONE", tool_name: "run_command", tool_info: { parameters: { CommandLine: "true" }, output: "" } } }),
+      ),
+    );
+    expect(seen).toHaveLength(1);
+    reader.flush();
+    expect(seen).toHaveLength(2);
+    expect(seen[0]).toMatchObject({ id: "step-9", status: "interrupted", statusReason: "session_interrupted", outputState: "uncollected" });
+    expect(seen[1]).toMatchObject({ id: "step-10", status: "success", exitCode: 0, outputState: "empty" });
+  });
 });

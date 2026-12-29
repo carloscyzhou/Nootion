@@ -1501,7 +1501,7 @@ export class AgentRunner {
     taskUrl: string,
     wt: PreparedWorktree,
     meta: { taskId: string; parentTaskId: string | null; agentId: string; agentName: string; parentAgentId: string | null },
-  ): { seen: OnActivity; stop: (failed?: boolean) => Promise<void> } {
+  ): { seen: OnActivity; stop: (opts?: boolean | { failed?: boolean; reason?: string; timedOut?: boolean }) => Promise<void> } {
     const look = () => (wt.baseCommit ? filesTouched(wt.worktreePath, wt.baseCommit) : null);
     let [toolCalls, at, telling]: [number, string | null, Promise<void> | null] = [0, new Date().toISOString(), null];
     const records = new Map<string, AgentToolUse>();
@@ -1510,16 +1510,19 @@ export class AgentRunner {
     let seq = 0;
     let before = look();
     let since = new Date().toISOString();
+    let quickFlush: ReturnType<typeof setTimeout> | null = null;
+    const isTerminal = (s?: string) => s === "success" || s === "error" || s === "timeout" || s === "interrupted";
+    const isShell = (name: string) => /^(?:bash|run_command|shell|sh|zsh|terminal|exec)$/i.test(name.trim());
 
     const tell = async (last: boolean) => {
       const files = look();
       if (files && files.state !== before?.state) at = new Date().toISOString();
       before = files ?? before;
-      if (!at && !last) return;
+      if (!at && !last && dirtyIds.size === 0) return;
       const dirtyList = [...dirtyIds]
         .map((id) => records.get(id))
         .filter((r): r is AgentToolUse => Boolean(r))
-        .slice(-AGENT_TOOL_USE_LIMITS.maxToolsPerBatch);
+        .slice(0, AGENT_TOOL_USE_LIMITS.maxToolsPerBatch);
       const told = { at: at ?? since, last, toolCalls, filesChanged: before?.count ?? null, tools: dirtyList, ...(before ? { commits: before.commits, files: before.files } : {}) };
       since = told.at;
       const sentIds = dirtyList.map((r) => r.id).filter((id): id is string => Boolean(id));
@@ -1539,7 +1542,15 @@ export class AgentRunner {
       (telling ??= tell(last)
         .catch((e) => this.log("warn", `Couldn't tell what it does: ${(e as Error).message}`))
         .finally(() => (telling = null)));
-    const timer = setInterval(() => void tellOnce(), this.config.activityIntervalMs ?? ACTIVITY_THROTTLE.defaultIntervalMs);
+    const intervalMs = this.config.activityIntervalMs ?? ACTIVITY_THROTTLE.defaultIntervalMs;
+    const timer = setInterval(() => void tellOnce(), intervalMs);
+    const scheduleQuickFlush = () => {
+      if (quickFlush) return;
+      quickFlush = setTimeout(() => {
+        quickFlush = null;
+        void tellOnce();
+      }, Math.min(1500, intervalMs));
+    };
     return {
       seen: (tool) => {
         const nowMs = Date.now();
@@ -1548,18 +1559,26 @@ export class AgentRunner {
         if (!tool) return;
         const id = tool.id?.trim() || `tool-${++seq}`;
         const existing = records.get(id);
-        const terminal = tool.status === "success" || tool.status === "error";
+        const terminal = isTerminal(tool.status);
         if (!existing) {
           toolCalls++;
           const startIso = tool.startedAt ?? nowIso;
           const startNum = Date.parse(startIso) || nowMs;
           startedMs.set(id, startNum);
+          const name = (tool.name || "tool").slice(0, 80);
+          const exitCode = tool.exitCode !== undefined ? tool.exitCode : tool.status === "success" && isShell(name) ? 0 : undefined;
+          const outputState =
+            tool.outputState ??
+            (tool.output ? "captured" : terminal ? (tool.status === "interrupted" ? "uncollected" : "empty") : undefined);
           const entry: AgentToolUse = {
             id,
             at: startIso,
-            name: (tool.name || "tool").slice(0, 80),
+            name,
             what: sanitizeSensitiveText(tool.what || "", 200),
             status: tool.status ?? "running",
+            ...(tool.statusReason ? { statusReason: tool.statusReason } : {}),
+            ...(exitCode !== undefined ? { exitCode } : {}),
+            ...(outputState ? { outputState } : {}),
             startedAt: startIso,
             finishedAt: terminal ? (tool.finishedAt ?? nowIso) : null,
             durationMs: terminal ? (tool.durationMs ?? Math.max(0, nowMs - startNum)) : null,
@@ -1583,15 +1602,31 @@ export class AgentRunner {
           }
         } else {
           const startNum = startedMs.get(id) ?? (Date.parse(existing.startedAt ?? existing.at) || nowMs);
+          const nextName = tool.name ? tool.name.slice(0, 80) : existing.name;
           const nextStatus = tool.status ?? existing.status ?? "running";
-          const nextTerminal = nextStatus === "success" || nextStatus === "error";
+          const nextTerminal = isTerminal(nextStatus);
+          const nextOutput = tool.output ? sanitizeSensitiveText(tool.output, AGENT_TOOL_USE_LIMITS.maxOutputChars + 200) : existing.output;
+          const nextExitCode =
+            tool.exitCode !== undefined
+              ? tool.exitCode
+              : existing.exitCode !== undefined
+                ? existing.exitCode
+                : nextStatus === "success" && isShell(nextName)
+                  ? 0
+                  : undefined;
+          const nextOutputState =
+            tool.outputState ??
+            (nextOutput ? "captured" : nextTerminal ? (nextStatus === "interrupted" ? "uncollected" : "empty") : existing.outputState);
           const updated: AgentToolUse = {
             ...existing,
-            name: tool.name ? tool.name.slice(0, 80) : existing.name,
+            name: nextName,
             what: tool.what ? sanitizeSensitiveText(tool.what, 200) : existing.what,
             status: nextStatus,
+            ...(tool.statusReason !== undefined ? { statusReason: tool.statusReason } : {}),
+            ...(nextExitCode !== undefined ? { exitCode: nextExitCode } : {}),
+            ...(nextOutputState ? { outputState: nextOutputState } : {}),
             ...(tool.input ? { input: sanitizeSensitiveText(tool.input, AGENT_TOOL_USE_LIMITS.maxInputChars) } : {}),
-            ...(tool.output ? { output: sanitizeSensitiveText(tool.output, AGENT_TOOL_USE_LIMITS.maxOutputChars + 200) } : {}),
+            ...(nextOutput ? { output: nextOutput } : {}),
             ...(existing.truncated || tool.truncated ? { truncated: true } : {}),
             ...(tool.logFile ? { logFile: tool.logFile } : {}),
             ...(nextTerminal
@@ -1604,11 +1639,17 @@ export class AgentRunner {
           records.set(id, updated);
         }
         dirtyIds.add(id);
-        // Immediate flush on error state transitions; routine activity aggregates on the 30-60s timer.
-        if (tool.status === "error") void tellOnce();
+        // Immediate flush on error/timeout/interrupted; quick debounced flush on success so UI never stays spinning.
+        if (tool.status === "error" || tool.status === "timeout" || tool.status === "interrupted") void tellOnce();
+        else if (tool.status === "success") scheduleQuickFlush();
       },
-      stop: async (failed = false) => {
+      stop: async (opts = false) => {
         clearInterval(timer);
+        if (quickFlush) {
+          clearTimeout(quickFlush);
+          quickFlush = null;
+        }
+        const { failed = false, reason, timedOut = false } = typeof opts === "boolean" ? { failed: opts } : opts;
         const nowMs = Date.now();
         const nowIso = new Date(nowMs).toISOString();
         for (const [id, rec] of records) {
@@ -1616,7 +1657,9 @@ export class AgentRunner {
             const startNum = startedMs.get(id) ?? (Date.parse(rec.startedAt ?? rec.at) || nowMs);
             records.set(id, {
               ...rec,
-              status: failed ? "error" : "success",
+              status: timedOut ? "timeout" : "interrupted",
+              statusReason: reason ?? (timedOut ? "timeout" : failed ? "process_failed" : "process_ended"),
+              outputState: rec.output ? "captured" : "uncollected",
               finishedAt: nowIso,
               durationMs: Math.max(0, nowMs - startNum),
             });
@@ -1625,7 +1668,12 @@ export class AgentRunner {
           }
         }
         await telling;
-        await tellOnce(true);
+        // Drain all dirty records in batches so nothing is left behind on exit.
+        let rounds = 0;
+        do {
+          await tellOnce(dirtyIds.size <= AGENT_TOOL_USE_LIMITS.maxToolsPerBatch);
+          rounds++;
+        } while (dirtyIds.size > 0 && rounds < 10);
       },
     };
   }
@@ -1724,6 +1772,8 @@ export class AgentRunner {
         });
         const releaseFairSlot = this.config.fairQueue ? await this.config.fairQueue.acquire(me.ownerUserId, signal) : null;
         let execFailed = false;
+        let stopReason: string | undefined;
+        let stopTimedOut = false;
         let execRes;
         try {
           execRes = await this.executor({
@@ -1746,7 +1796,10 @@ export class AgentRunner {
             onProgress: (p) => {
               if (p.tokens !== undefined) running = p.tokens;
               // Ended at once, not when it is done: what was used is told, and Nootion asks whether it goes on.
-              if (tokenBudget && tokensUsed + totalTokens + running > tokenBudget) this.slots.get(activeTask.id)?.abort.abort();
+              if (tokenBudget && tokensUsed + totalTokens + running > tokenBudget) {
+                stopReason = "budget_exceeded";
+                this.slots.get(activeTask.id)?.abort.abort();
+              }
               // Kept at once: stopped halfway, it goes on in the same session.
               if (p.sessionId) this.setTaskSession(me.kind, activeTask.id, p.sessionId);
               if (p.model && !tune.model && p.model !== this.usualModel) {
@@ -1758,10 +1811,17 @@ export class AgentRunner {
           });
         } catch (err) {
           execFailed = true;
+          const msg = err instanceof Error ? err.message : String(err);
+          if (err instanceof QuotaError) stopReason = "quota_exhausted";
+          else if (/timed?\s*out|ETIMEDOUT/i.test(msg)) {
+            stopTimedOut = true;
+            stopReason = "timeout";
+          } else if (signal.aborted && !stopReason) stopReason = "session_interrupted";
           throw err;
         } finally {
           releaseFairSlot?.();
-          await activity.stop(execFailed);
+          if (!stopReason && signal.aborted) stopReason = "session_interrupted";
+          await activity.stop({ failed: execFailed, reason: stopReason, timedOut: stopTimedOut });
         }
 
         totalTokens += execRes.tokensUsed || running;

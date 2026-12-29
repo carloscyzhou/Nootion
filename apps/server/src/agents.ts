@@ -2866,6 +2866,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       .returning()
       .get();
     if (task.assigneeAgentId) release(task.assigneeAgentId, task.id, now);
+    finalizeRunningTools(task.id, finalWaitsFor === "quota" ? "quota_exhausted" : "task_stopped", now);
     logEvent(task.spaceId, "task_blocked", {
       agentId: by ? by.agentId : task.assigneeAgentId,
       actorUserId: by?.userId,
@@ -3768,15 +3769,92 @@ export function createAgentCollaboration(app: FastifyInstance) {
     });
   }
 
-  function keepTools(task: TaskRow, tools: TaskActivityInput["tools"]) {
+  const STALE_RUNNING_TOOL_MS = 15 * 60 * 1000;
+
+  /** Converges any still-running tool records on a task to "interrupted" with a reason so nothing spins forever. */
+  function finalizeRunningTools(taskId: string, reason: string, now = new Date()) {
+    const nowMs = now.getTime();
+    const nowIso = now.toISOString();
+    const staleRows = db
+      .select()
+      .from(agentTaskTools)
+      .where(and(eq(agentTaskTools.taskId, taskId), or(eq(agentTaskTools.status, "running"), and(isNull(agentTaskTools.status), isNull(agentTaskTools.ok)))))
+      .all();
+    if (staleRows.length) {
+      db.transaction(() => {
+        for (const r of staleRows) {
+          const ms = r.ms ?? Math.max(0, nowMs - r.at.getTime());
+          const outputState = r.outputState ?? (r.output ? "captured" : "uncollected");
+          db.update(agentTaskTools)
+            .set({ status: "interrupted", ok: false, statusReason: reason, outputState, ms })
+            .where(and(eq(agentTaskTools.taskId, taskId), eq(agentTaskTools.id, r.id)))
+            .run();
+        }
+      });
+    }
+    const task = db.select().from(agentTasks).where(eq(agentTasks.id, taskId)).get();
+    if (task?.activity?.tools?.length) {
+      let changed = false;
+      const nextTools = task.activity.tools.map((t) => {
+        const running = t.status === "running" || (!t.status && t.ok === undefined);
+        if (!running) return t;
+        changed = true;
+        const startNum = Date.parse(t.startedAt ?? t.at) || nowMs;
+        const dur = t.durationMs ?? t.ms ?? Math.max(0, nowMs - startNum);
+        return {
+          ...t,
+          status: "interrupted" as const,
+          ok: false,
+          statusReason: t.statusReason ?? reason,
+          outputState: t.outputState ?? (t.output ? ("captured" as const) : ("uncollected" as const)),
+          finishedAt: t.finishedAt ?? nowIso,
+          durationMs: dur,
+          ms: dur,
+        };
+      });
+      if (changed) {
+        db.update(agentTasks)
+          .set({ activity: { ...task.activity, tools: nextTools } })
+          .where(eq(agentTasks.id, taskId))
+          .run();
+      }
+    }
+  }
+
+  function keepTools(task: TaskRow, tools: AgentToolUse[]) {
     if (!tools.length) return;
     db.transaction(() => {
-      for (const { at, id, name, what, input, output, ok, ms, status, durationMs } of tools) {
+      for (const { at, id, name, what, input, output, ok, ms, status, durationMs, exitCode, outputState, statusReason } of tools) {
         // Its runner took the secrets out; an older one, or another, may not have.
         const text = (v: string | undefined) => (v === undefined ? null : redactSecrets(v));
-        const resolvedOk = ok !== undefined ? ok : status === "success" ? true : status === "error" ? false : null;
+        const resolvedStatus = status ?? (ok === true ? "success" : ok === false ? "error" : "running");
+        const resolvedOk =
+          ok !== undefined
+            ? ok
+            : resolvedStatus === "success"
+              ? true
+              : resolvedStatus === "error" || resolvedStatus === "timeout" || resolvedStatus === "interrupted"
+                ? false
+                : null;
         const resolvedMs = ms !== undefined ? ms : durationMs ?? null;
-        const row = { agentId: task.assigneeAgentId, at: new Date(at), name, what: redactSecrets(what), input: text(input), output: text(output), ok: resolvedOk, ms: resolvedMs };
+        const cleanOut = text(output);
+        const resolvedOutputState =
+          outputState ??
+          (cleanOut ? "captured" : resolvedStatus === "running" ? null : resolvedStatus === "interrupted" ? "uncollected" : "empty");
+        const row = {
+          agentId: task.assigneeAgentId,
+          at: new Date(at),
+          name,
+          what: redactSecrets(what),
+          input: text(input),
+          output: cleanOut,
+          ok: resolvedOk,
+          ms: resolvedMs,
+          status: resolvedStatus,
+          exitCode: exitCode ?? null,
+          outputState: resolvedOutputState,
+          statusReason: statusReason ?? null,
+        };
         db.insert(agentTaskTools)
           .values({ ...row, taskId: task.id, id: id ?? randomUUID() })
           .onConflictDoUpdate({ target: [agentTaskTools.taskId, agentTaskTools.id], set: row })
@@ -3787,39 +3865,89 @@ export function createAgentCollaboration(app: FastifyInstance) {
     });
   }
 
-  /** The tools used on a task, the latest at the end; those told before they were kept apart say less. */
-  function listTools(caller: AgentCaller, spaceId: string, taskId: string): AgentToolUse[] {
+  /** The tools used on a task, the latest at the end; auto-repairs stuck historical running rows. */
+  function listTools(caller: AgentCaller, spaceId: string, taskId: string, now = new Date()): AgentToolUse[] {
     const task = db.select().from(agentTasks).where(and(eq(agentTasks.id, taskId), eq(agentTasks.spaceId, spaceId))).get();
     if (!task) throw noTask(taskId);
     // What someone's computer answered is for those who take part, not for the whole space.
     if (!concerns(caller.userId, task) && !(caller.type === "human" && caller.spaceRole === "owner")) throw notYours("What the tools of this task did is for those who take part in it.");
+
+    const isTaskActive = ["claimed", "in_progress"].includes(task.status);
+    if (!isTaskActive) {
+      finalizeRunningTools(task.id, "stale_repaired", now);
+    } else {
+      const assignee = agentRow(task.assigneeAgentId);
+      const lastActMs = task.activity?.at ? Date.parse(task.activity.at) : 0;
+      const activityStale = !lastActMs || now.getTime() - lastActMs > STALE_RUNNING_TOOL_MS;
+      if (activityStale || (assignee && assignee.status === "offline")) {
+        const cutoff = now.getTime() - STALE_RUNNING_TOOL_MS;
+        const staleRows = db
+          .select()
+          .from(agentTaskTools)
+          .where(and(eq(agentTaskTools.taskId, taskId), or(eq(agentTaskTools.status, "running"), and(isNull(agentTaskTools.status), isNull(agentTaskTools.ok)))))
+          .all()
+          .filter((r) => (assignee && assignee.status === "offline") || r.at.getTime() < cutoff);
+        if (staleRows.length) {
+          db.transaction(() => {
+            for (const r of staleRows) {
+              db.update(agentTaskTools)
+                .set({
+                  status: "interrupted",
+                  ok: false,
+                  statusReason: assignee?.status === "offline" ? "agent_offline" : "stale_repaired",
+                  outputState: r.outputState ?? (r.output ? "captured" : "uncollected"),
+                  ms: r.ms ?? Math.max(0, now.getTime() - r.at.getTime()),
+                })
+                .where(and(eq(agentTaskTools.taskId, taskId), eq(agentTaskTools.id, r.id)))
+                .run();
+            }
+          });
+        }
+      }
+    }
+
     const rows = db.select().from(agentTaskTools).where(eq(agentTaskTools.taskId, taskId)).orderBy(asc(agentTaskTools.at)).all();
-    if (!rows.length) return task.activity?.tools ?? [];
-    return rows.map(({ id, at, name, what, input, output, ok, ms }) => ({
-      id,
-      at: at.toISOString(),
-      name,
-      what,
-      ...(input !== null ? { input } : {}),
-      ...(output !== null ? { output } : {}),
-      ...(ok !== null ? { ok, status: ok ? ("success" as const) : ("error" as const) } : {}),
-      ...(ms !== null ? { ms, durationMs: ms } : {}),
-    }));
+    if (!rows.length) {
+      const freshTask = db.select().from(agentTasks).where(eq(agentTasks.id, taskId)).get();
+      return freshTask?.activity?.tools ?? [];
+    }
+    return rows.map(({ id, at, name, what, input, output, ok, ms, status, exitCode, outputState, statusReason }) => {
+      const resolvedStatus = (status as AgentToolUse["status"]) ?? (ok === true ? "success" : ok === false ? "error" : "running");
+      const resolvedOutputState = (outputState as AgentToolUse["outputState"]) ?? (output ? "captured" : resolvedStatus === "running" ? undefined : resolvedStatus === "interrupted" ? "uncollected" : "empty");
+      return {
+        id,
+        at: at.toISOString(),
+        startedAt: at.toISOString(),
+        name,
+        what,
+        status: resolvedStatus,
+        ...(statusReason ? { statusReason } : {}),
+        ...(exitCode !== null ? { exitCode } : {}),
+        ...(resolvedOutputState ? { outputState: resolvedOutputState } : {}),
+        ...(input !== null ? { input } : {}),
+        ...(output !== null ? { output } : {}),
+        ...(ok !== null ? { ok } : {}),
+        ...(ms !== null ? { ms, durationMs: ms } : {}),
+      };
+    });
   }
 
   /** What a runner sees of its command line: a sign of life that takes no word of the agent, and doesn't count as a change of the task. */
   function reportActivity(caller: AgentCaller, spaceId: string, taskId: string, input: TaskActivityInput, now = new Date()): { ok: true } {
     const task = taskFor(caller, spaceId, taskId, "task_activity");
-    if (caller.type !== "agent" || task.assigneeAgentId !== caller.agentId) throw new HttpError(403, "not_task_assignee", "Only the agent on this task can tell what it does.");
+    const isFinalFromHandoff = !!input.last && caller.type === "agent" && task.handoff?.fromAgentId === caller.agentId;
+    if (caller.type !== "agent" || (task.assigneeAgentId !== caller.agentId && !isFinalFromHandoff)) {
+      throw new HttpError(403, "not_task_assignee", "Only the agent on this task can tell what it does.");
+    }
     const agent = guardAgentAction(caller.agentId, { countRate: false, now });
-    // The last word of a run that was just stopped: what it had committed goes with the task.
-    const stopped = !!input.last && ["paused", "handoff_pending"].includes(task.status);
+    // The last word of a run that just ended or moved on: flush final tool statuses and commits instead of dropping with 409.
+    const stopped = !!input.last && ["paused", "handoff_pending", "blocked", "in_review", "done", "cancelled"].includes(task.status);
     if (!stopped && !["claimed", "in_progress"].includes(task.status)) throw new HttpError(409, "invalid_task_state", `The task is "${task.status}".`);
     const identity = identityOf(agent.identityId);
     const at = new Date(Math.min(new Date(input.at).getTime(), now.getTime()));
     const before = task.activity;
     const toolCalls = (before?.toolCalls ?? 0) + input.toolCalls;
-    // Upsert by tool `id` so running -> success/error updates in-place without duplicating entries; enforce retention cap.
+    // Upsert by tool `id` so running -> terminal updates in-place without duplicating entries; enforce retention cap.
     const merged: AgentToolUse[] = [...(before?.tools ?? [])];
     const indexById = new Map<string, number>();
     for (let i = 0; i < merged.length; i++) {
@@ -3827,6 +3955,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       if (id) indexById.set(id, i);
     }
 
+    const touched: AgentToolUse[] = [];
     for (const incoming of input.tools) {
       const cleanWhat = sanitizeSensitiveText(incoming.what ?? "", 200);
       const cleanInput = incoming.input !== undefined ? sanitizeAgentText(incoming.input, AGENT_TOOL_USE_LIMITS.maxInputChars) : null;
@@ -3845,17 +3974,32 @@ export function createAgentCollaboration(app: FastifyInstance) {
             : finishedAt
               ? Math.max(0, Date.parse(finishedAt) - Date.parse(startedAt))
               : prev.durationMs;
-        merged[existingIdx] = {
+        const nextOk =
+          incoming.ok !== undefined
+            ? incoming.ok
+            : nextStatus === "success"
+              ? true
+              : nextStatus === "error" || nextStatus === "timeout" || nextStatus === "interrupted"
+                ? false
+                : prev.ok;
+        const nextOutput = cleanOutput ? cleanOutput.text : prev.output;
+        const nextOutputState =
+          incoming.outputState ??
+          (nextOutput ? "captured" : nextStatus === "running" ? prev.outputState : nextStatus === "interrupted" ? "uncollected" : prev.outputState ?? "empty");
+        const updatedEntry: AgentToolUse = {
           ...prev,
           name: incoming.name || prev.name,
           what: cleanWhat || prev.what,
           ...(nextStatus ? { status: nextStatus } : {}),
-          ...(incoming.ok !== undefined ? { ok: incoming.ok } : nextStatus === "success" ? { ok: true } : nextStatus === "error" ? { ok: false } : {}),
+          ...(incoming.statusReason !== undefined ? { statusReason: incoming.statusReason } : prev.statusReason ? { statusReason: prev.statusReason } : {}),
+          ...(incoming.exitCode !== undefined ? { exitCode: incoming.exitCode } : prev.exitCode !== undefined ? { exitCode: prev.exitCode } : {}),
+          ...(nextOutputState ? { outputState: nextOutputState } : {}),
+          ...(nextOk !== undefined ? { ok: nextOk } : {}),
           startedAt,
           ...(finishedAt !== undefined ? { finishedAt } : {}),
           ...(computedDuration !== undefined ? { durationMs: computedDuration, ...(computedDuration !== null ? { ms: computedDuration } : {}) } : {}),
           ...(cleanInput ? { input: cleanInput.text } : {}),
-          ...(cleanOutput ? { output: cleanOutput.text } : {}),
+          ...(nextOutput ? { output: nextOutput } : {}),
           ...(prev.truncated || incoming.truncated || cleanInput?.truncated || cleanOutput?.truncated ? { truncated: true } : {}),
           ...(incoming.logFile ? { logFile: incoming.logFile } : prev.logFile ? { logFile: prev.logFile } : {}),
           taskId: task.id,
@@ -3864,14 +4008,30 @@ export function createAgentCollaboration(app: FastifyInstance) {
           agentName: agent.name,
           parentAgentId: identity?.parentAgentId ?? null,
         };
+        merged[existingIdx] = updatedEntry;
+        touched.push(updatedEntry);
       } else {
+        const nextOk =
+          incoming.ok !== undefined
+            ? incoming.ok
+            : incomingStatus === "success"
+              ? true
+              : incomingStatus === "error" || incomingStatus === "timeout" || incomingStatus === "interrupted"
+                ? false
+                : undefined;
+        const nextOutputState =
+          incoming.outputState ??
+          (cleanOutput?.text ? "captured" : incomingStatus && incomingStatus !== "running" ? (incomingStatus === "interrupted" ? "uncollected" : "empty") : undefined);
         const entry: AgentToolUse = {
           ...(incoming.id ? { id: incoming.id } : {}),
           at: incoming.at,
           name: incoming.name,
           what: cleanWhat,
           ...(incomingStatus ? { status: incomingStatus } : {}),
-          ...(incoming.ok !== undefined ? { ok: incoming.ok } : incomingStatus === "success" ? { ok: true } : incomingStatus === "error" ? { ok: false } : {}),
+          ...(incoming.statusReason !== undefined ? { statusReason: incoming.statusReason } : {}),
+          ...(incoming.exitCode !== undefined ? { exitCode: incoming.exitCode } : {}),
+          ...(nextOutputState ? { outputState: nextOutputState } : {}),
+          ...(nextOk !== undefined ? { ok: nextOk } : {}),
           startedAt: incoming.startedAt ?? incoming.at,
           ...(incoming.finishedAt !== undefined ? { finishedAt: incoming.finishedAt } : {}),
           ...(incomingDuration !== undefined ? { durationMs: incomingDuration, ...(incomingDuration !== null ? { ms: incomingDuration } : {}) } : {}),
@@ -3887,11 +4047,12 @@ export function createAgentCollaboration(app: FastifyInstance) {
         };
         if (entry.id) indexById.set(entry.id, merged.length);
         merged.push(entry);
+        touched.push(entry);
       }
     }
 
     const tools = merged.slice(-AGENT_TOOL_USE_LIMITS.maxToolsPerTask);
-    keepTools(task, input.tools);
+    keepTools(task, touched);
     let logged = before?.logged ?? { at: 0, toolCalls: 0, filesChanged: null };
     const fresh = toolCalls - logged.toolCalls;
     if ((fresh || (input.filesChanged ?? 0) !== (logged.filesChanged ?? 0)) && (input.last || now.getTime() - logged.at >= ACTIVITY_LOGGED_EVERY_MS)) {
@@ -4004,6 +4165,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         release(caller.agentId, task.id, now);
         recordUsage(caller.agentId, task.id, input.tokensDelta ?? 0, input.costCentsDelta ?? 0, now);
       }
+      finalizeRunningTools(task.id, "process_ended", now);
 
       logEvent(spaceId, "task_submitted", {
         agentId: caller.type === "agent" ? caller.agentId : null,
@@ -4513,6 +4675,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       .returning()
       .get();
     if (started && task.assigneeAgentId) release(task.assigneeAgentId, task.id, now);
+    if (started) finalizeRunningTools(task.id, why === "quota" ? "quota_exhausted" : "handoff", now);
 
     const pack = started ? updated.handoff : null;
     logEvent(task.spaceId, "task_handoff_requested", {
@@ -4576,6 +4739,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       .returning()
       .get();
     if (task.assigneeAgentId) release(task.assigneeAgentId, task.id, now);
+    finalizeRunningTools(task.id, "paused", now);
     logEvent(spaceId, "task_paused", { agentId: caller.type === "agent" ? caller.agentId : null, actorUserId: caller.type === "human" ? caller.userId : null, taskId, payload: { from: task.status, percent: task.progressPercent }, now });
     const info = toTaskInfo(updated);
     emitPush({ type: "task_updated", spaceId, taskId, targetAgentId: null, summary: `Task "${task.title}" was paused`, task: info });
@@ -5900,6 +6064,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
           .set({ status: "blocked", blockedReason: reason, updatedAt: now, version: t.version + 1 })
           .where(eq(agentTasks.id, t.id))
           .run();
+        finalizeRunningTools(t.id, "agent_offline", now);
         notifyBlocked(t, reason);
       }
 

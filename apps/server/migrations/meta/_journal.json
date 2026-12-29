@@ -610,6 +610,13 @@
       "when": 1798551676582,
       "tag": "0088_agent_presets_budget",
       "breakpoints": true
+    },
+    {
+      "idx": 87,
+      "version": "6",
+      "when": 1798555200000,
+      "tag": "0089_agent_task_tools_state",
+      "breakpoints": true
     }
   ]
 }

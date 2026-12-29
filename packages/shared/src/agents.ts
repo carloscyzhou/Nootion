@@ -797,15 +797,19 @@ export const TOOL_TEXT_MAX = 2000;
 /** How many of its tools a task keeps. */
 export const TOOLS_KEPT = 200;
 
-export const AGENT_TOOL_USE_STATUSES = ["running", "success", "error"] as const;
+export const AGENT_TOOL_USE_STATUSES = ["running", "success", "error", "timeout", "interrupted"] as const;
 export type AgentToolUseStatus = (typeof AGENT_TOOL_USE_STATUSES)[number];
 
+/** Distinguishes confirmed empty output from uncollected output (e.g. interrupted or legacy rows). */
+export const AGENT_TOOL_OUTPUT_STATES = ["captured", "empty", "uncollected"] as const;
+export type AgentToolOutputState = (typeof AGENT_TOOL_OUTPUT_STATES)[number];
+
 /**
- * A tool a command line used, updated in-place by `id` from "running" -> "success" | "error".
+ * A tool a command line used, updated in-place by `id` from "running" -> "success" | "error" | "timeout" | "interrupted".
  * Sensitive values in `input`, `output`, and `what` are sanitized before reporting.
  */
 export interface AgentToolUse {
-  /** Stable call ID within the task so running -> success/error updates in-place without duplicating. */
+  /** Stable call ID within the task so running -> terminal updates in-place without duplicating. */
   id?: string;
   /** Backwards-compatible timestamp (matches startedAt). */
   at: string;
@@ -813,8 +817,14 @@ export interface AgentToolUse {
   name: string;
   /** Short one-line summary of what the tool targets. */
   what: string;
-  /** Current execution status: "running" -> "success" | "error". */
+  /** Current execution status: "running" -> "success" | "error" | "timeout" | "interrupted". */
   status?: AgentToolUseStatus;
+  /** Optional concise code/reason when status is "interrupted", "timeout", or "error". */
+  statusReason?: string | null;
+  /** Process/command exit code when applicable (e.g. 0, 1, 124). */
+  exitCode?: number | null;
+  /** Distinguishes captured output, confirmed empty output, and uncollected output. */
+  outputState?: AgentToolOutputState;
   /** ISO timestamp when the tool invocation started. */
   startedAt?: string;
   /** ISO timestamp when the tool invocation finished (null while running). */
@@ -829,7 +839,7 @@ export interface AgentToolUse {
   truncated?: boolean;
   /** Optional relative/local file path where the sanitized full output log was saved when truncated. */
   logFile?: string;
-  /** Backwards-compatible boolean outcome (mirrors status === "success"/"error"). */
+  /** Backwards-compatible boolean outcome (mirrors status === "success" vs terminal failure). */
   ok?: boolean;
   /** Backwards-compatible duration in milliseconds (mirrors durationMs). */
   ms?: number;
@@ -1549,6 +1559,9 @@ const toolUseInputSchema = z.object({
   name: z.string().trim().min(1).max(80),
   what: z.string().trim().max(200).default(""),
   status: z.enum(AGENT_TOOL_USE_STATUSES).optional(),
+  statusReason: z.string().trim().max(120).nullable().optional(),
+  exitCode: z.number().int().min(-1000).max(1000).nullable().optional(),
+  outputState: z.enum(AGENT_TOOL_OUTPUT_STATES).optional(),
   startedAt: isoDate.optional(),
   finishedAt: isoDate.nullable().optional(),
   durationMs: z.number().int().min(0).max(86_400_000).nullable().optional(),

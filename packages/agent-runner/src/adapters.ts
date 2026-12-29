@@ -541,7 +541,11 @@ async function runCli(
       child.stderr.on("data", (chunk: Buffer) => stderrChunks.push(chunk));
       if (onProgress && streams) child.stdout.on("data", watchRun(onProgress));
       if (onActivity) {
-        if (streams) child.stdout.on("data", watchToolStream(cwd, onActivity, logDir));
+        if (streams) {
+          const toolWatcher = watchToolStream(cwd, onActivity, logDir);
+          child.stdout.on("data", toolWatcher);
+          child.stdout.on("end", () => toolWatcher.flush());
+        }
         for (const out of [child.stdout, child.stderr]) out.on("data", () => onActivity(null));
       }
       child.on("error", reject);

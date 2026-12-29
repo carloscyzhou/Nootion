@@ -236,8 +236,30 @@ describe("how far a task is", () => {
     expect(first.output!.length).toBeLessThanOrEqual(2000);
 
     const second = tools.find((t) => t.id === "call_02")!;
-    expect(second.status).toBe("success");
+    expect(second.status).toBe("interrupted");
+    expect(second.statusReason).toBe("process_ended");
+    expect(second.outputState).toBe("uncollected");
     expect(second.finishedAt).toBeTruthy();
+
+    // Server converges running tools on pause and auto-repairs stuck historical running rows.
+    const workerPause = await globalAgent("worker-pause");
+    const pausedTask = await newTask(workerPause.id, { title: "Pause tool convergence" });
+    expect(await workerPause.on(pausedTask.id, "claim")).toMatchObject({ task: { status: "claimed" } });
+    expect(
+      await workerPause.on(pausedTask.id, "activity", {
+        at: new Date().toISOString(),
+        toolCalls: 2,
+        filesChanged: 0,
+        tools: [
+          { id: "t-ok", at: new Date().toISOString(), name: "Bash", what: "mkdir -p dist", status: "success", exitCode: 0, outputState: "empty", durationMs: 42 },
+          { id: "t-hang", at: new Date(Date.now() - 33 * 60_000).toISOString(), name: "Bash", what: "Write shared message box", status: "running" },
+        ],
+      }),
+    ).toEqual({ ok: true });
+    await admin.post(url(`/tasks/${pausedTask.id}/pause`), {});
+    const pausedTools = (await admin.get(url(`/tasks/${pausedTask.id}/tools`))).json().tools as AgentToolUse[];
+    expect(pausedTools.find((t) => t.id === "t-ok")).toMatchObject({ status: "success", exitCode: 0, outputState: "empty", durationMs: 42 });
+    expect(pausedTools.find((t) => t.id === "t-hang")).toMatchObject({ status: "interrupted", statusReason: "paused", outputState: "uncollected", ok: false });
 
     // Server also redacts OAuth URLs and tokens in blockedReason.
     const worker2 = await globalAgent("worker2");

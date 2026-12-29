@@ -1,14 +1,27 @@
 import fs from "node:fs";
 import path from "node:path";
-import { AGENT_TOOL_USE_LIMITS, sanitizeAgentText, sanitizeSensitiveText, truncateTailWithSummary, type AgentToolUse, type AgentToolUseStatus } from "@nootion/shared";
+import {
+  AGENT_TOOL_USE_LIMITS,
+  sanitizeAgentText,
+  sanitizeSensitiveText,
+  truncateTailWithSummary,
+  type AgentToolOutputState,
+  type AgentToolUse,
+  type AgentToolUseStatus,
+} from "@nootion/shared";
 
 /**
  * What a command line does, as it happens:
- * - A tool event (start with status="running", or completion update with status="success"|"error", output, durationMs)
+ * - A tool event (start with status="running", or completion update with status="success"|"error"|"timeout"|"interrupted", output, exitCode, durationMs)
  * - Or null for any other sign of life (stdout/stderr activity).
  */
 export type ToolActivityUpdate = Pick<AgentToolUse, "name" | "what"> &
-  Partial<Pick<AgentToolUse, "id" | "status" | "input" | "output" | "truncated" | "logFile" | "startedAt" | "finishedAt" | "durationMs">>;
+  Partial<
+    Pick<
+      AgentToolUse,
+      "id" | "status" | "statusReason" | "exitCode" | "outputState" | "input" | "output" | "truncated" | "logFile" | "startedAt" | "finishedAt" | "durationMs"
+    >
+  >;
 
 export type OnActivity = (tool: ToolActivityUpdate | null) => void;
 
@@ -25,6 +38,38 @@ const parse = (line: string): Event | null => {
 };
 
 const normalizeName = (name: unknown) => String(name).replace(/^mcp__(.+?)__/, "$1 ").slice(0, 80);
+
+const isShellTool = (name: string) => /^(?:bash|run_command|shell|sh|zsh|terminal|exec)$/i.test(name.trim());
+const isTimeoutText = (text: string) => /\b(?:timed?\s*out|etimedout|timeout)\b/i.test(text);
+
+/** Extracts an integer exit code from structured tool result fields or standard CLI output text. */
+export function extractExitCode(raw: unknown, text = ""): number | null {
+  const fromObj = (v: unknown): number | null => {
+    if (!v || typeof v !== "object") return null;
+    const r = record(v);
+    for (const k of ["exit_code", "exitCode", "return_code", "returnCode", "code"]) {
+      const n = r[k];
+      if (typeof n === "number" && Number.isInteger(n) && n >= -1000 && n <= 1000) return n;
+    }
+    return null;
+  };
+  const direct = fromObj(raw);
+  if (direct !== null) return direct;
+  if (raw && typeof raw === "object") {
+    const r = record(raw);
+    const nested = fromObj(r.result) ?? fromObj(r.response) ?? fromObj(r.output);
+    if (nested !== null) return nested;
+  }
+  const m =
+    text.match(/Command exited with code (-?\d+)/i) ??
+    text.match(/\bExit code:?\s*(-?\d+)/i) ??
+    text.match(/\bexited with (?:status|code)\s+(-?\d+)/i);
+  if (m) {
+    const parsed = Number.parseInt(m[1]!, 10);
+    if (Number.isInteger(parsed) && parsed >= -1000 && parsed <= 1000) return parsed;
+  }
+  return null;
+}
 
 /** What a tool is used for, in a few words. Never leaks raw secrets/tokens/passwords. */
 function purpose(input: Event, cwd: string): string {
@@ -177,18 +222,33 @@ export function toolEventsIn(event: Event, cwd: string, logDir?: string): ToolAc
   if (event.type === "user") {
     const content = record(event.message).content;
     if (!Array.isArray(content)) return [];
+    const extraResult = event.tool_use_result;
+    const extraRec = record(extraResult);
     return content
       .map(record)
       .filter((c) => c.type === "tool_result" && typeof c.tool_use_id === "string" && c.tool_use_id)
       .map((c) => {
         const callId = String(c.tool_use_id).slice(0, 128);
-        const out = summarizeToolOutput(c.content, { logDir, callId, cwd });
-        const status: AgentToolUseStatus = c.is_error === true ? "error" : "success";
+        const primaryOut = summarizeToolOutput(c.content, { logDir, callId, cwd });
+        const out = !primaryOut.text && extraResult !== undefined ? summarizeToolOutput(extraResult, { logDir, callId, cwd }) : primaryOut;
+        const interrupted = extraRec.interrupted === true;
+        const timedOut = c.is_error === true && isTimeoutText(out.text);
+        const status: AgentToolUseStatus = interrupted ? "interrupted" : timedOut ? "timeout" : c.is_error === true ? "error" : "success";
+        const statusReason = interrupted ? "session_interrupted" : timedOut ? "timeout" : null;
+        const exitCode = extractExitCode(extraResult ?? c, out.text);
+        const outputState: AgentToolOutputState = out.text
+          ? "captured"
+          : c.content !== undefined || extraResult !== undefined
+            ? "empty"
+            : "uncollected";
         return {
           id: callId,
           name: "",
           what: "",
           status,
+          ...(statusReason ? { statusReason } : {}),
+          ...(exitCode !== null ? { exitCode } : {}),
+          outputState,
           ...(out.text ? { output: out.text } : {}),
           ...(out.truncated ? { truncated: true } : {}),
           ...(out.logFile ? { logFile: out.logFile } : {}),
@@ -196,7 +256,7 @@ export function toolEventsIn(event: Event, cwd: string, logDir?: string): ToolAc
       });
   }
 
-  // 3. Antigravity: step_update (ACTIVE -> running, DONE/COMPLETED/SUCCESS -> success, ERROR/FAILED/CANCELLED -> error)
+  // 3. Antigravity: step_update (ACTIVE -> running, DONE/COMPLETED/SUCCESS -> success, TIMEOUT -> timeout, CANCELLED -> interrupted, ERROR/FAILED -> error)
   const step = record(event.step_update);
   if (event.event === "step_update" && step.step_type === "tool" && step.tool_name) {
     const info = record(step.tool_info);
@@ -220,16 +280,34 @@ export function toolEventsIn(event: Event, cwd: string, logDir?: string): ToolAc
       ];
     }
 
-    if (["DONE", "COMPLETED", "SUCCESS", "ERROR", "FAILED", "CANCELLED"].includes(state)) {
-      const isErr = ["ERROR", "FAILED", "CANCELLED"].includes(state) || Boolean(info.error ?? step.error);
-      const out = summarizeToolOutput(info.result ?? info.output ?? info.response ?? info.error ?? step.output ?? step.error, { logDir, callId: id, cwd });
+    if (["DONE", "COMPLETED", "SUCCESS", "ERROR", "FAILED", "CANCELLED", "ABORTED", "INTERRUPTED", "TIMEOUT", "TIMED_OUT"].includes(state)) {
+      const rawOut = info.result ?? info.output ?? info.response ?? info.error ?? step.output ?? step.error;
+      const out = summarizeToolOutput(rawOut, { logDir, callId: id, cwd });
       const inp = summarizeToolInput(info.parameters, cwd);
+      const isCancelled = ["CANCELLED", "ABORTED", "INTERRUPTED"].includes(state);
+      const isTimedOut = ["TIMEOUT", "TIMED_OUT"].includes(state) || (["ERROR", "FAILED"].includes(state) && isTimeoutText(out.text));
+      const isErr = ["ERROR", "FAILED"].includes(state) || Boolean(info.error ?? step.error);
+      const status: AgentToolUseStatus = isCancelled ? "interrupted" : isTimedOut ? "timeout" : isErr ? "error" : "success";
+      const statusReason = isCancelled ? "session_interrupted" : isTimedOut ? "timeout" : null;
+      let exitCode = extractExitCode(info, out.text);
+      if (exitCode === null && status === "success" && isShellTool(name)) exitCode = 0;
+      const hasRawOutField =
+        info.result !== undefined ||
+        info.output !== undefined ||
+        info.response !== undefined ||
+        info.error !== undefined ||
+        step.output !== undefined ||
+        step.error !== undefined;
+      const outputState: AgentToolOutputState = out.text ? "captured" : hasRawOutField ? "empty" : "uncollected";
       return [
         {
           ...(id ? { id } : {}),
           name,
           what,
-          status: isErr ? "error" : "success",
+          status,
+          ...(statusReason ? { statusReason } : {}),
+          ...(exitCode !== null ? { exitCode } : {}),
+          outputState,
           ...(inp.text ? { input: inp.text } : {}),
           ...(out.text ? { output: out.text } : {}),
           ...(inp.truncated || out.truncated ? { truncated: true } : {}),
@@ -242,17 +320,24 @@ export function toolEventsIn(event: Event, cwd: string, logDir?: string): ToolAc
   return [];
 }
 
-/** Reads what is printed as it comes, and tells of each line. */
-export function lineReader(onLine: (line: string) => void) {
+/** Reads what is printed as it comes, and tells of each line. Call `.flush()` on stream end for trailing lines without `\n`. */
+export function lineReader(onLine: (line: string) => void): ((chunk: Buffer) => void) & { flush: () => void } {
   // Bytes, not text: a character may come in two parts.
   let rest = Buffer.alloc(0);
-  return (chunk: Buffer) => {
+  const feed = (chunk: Buffer) => {
     rest = Buffer.concat([rest, chunk]);
     for (let end = rest.indexOf(10); end >= 0; end = rest.indexOf(10)) {
       onLine(rest.subarray(0, end).toString("utf8"));
       rest = rest.subarray(end + 1);
     }
   };
+  feed.flush = () => {
+    if (rest.length) {
+      onLine(rest.toString("utf8"));
+      rest = Buffer.alloc(0);
+    }
+  };
+  return feed;
 }
 
 /** Legacy compact stream watcher (emits start events as `{ name, what }`). */

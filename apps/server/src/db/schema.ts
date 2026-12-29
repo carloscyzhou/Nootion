@@ -1432,6 +1432,10 @@ export const agentTaskTools = sqliteTable(
     output: text("output"),
     ok: integer("ok", { mode: "boolean" }),
     ms: integer("ms"),
+    status: text("status"),
+    exitCode: integer("exit_code"),
+    outputState: text("output_state"),
+    statusReason: text("status_reason"),
   },
   (t) => [primaryKey({ columns: [t.taskId, t.id] }), index("agent_task_tools_at_idx").on(t.taskId, t.at)],
 );
