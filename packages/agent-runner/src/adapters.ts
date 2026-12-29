@@ -16,7 +16,7 @@ import {
 } from "@nootion/shared";
 import { planUsage } from "./account.js";
 import { asOneAnswer, watchRun, watchToolStream, type OnActivity, type RunProgress } from "./activity.js";
-import { cliEnv, findCli, invocation, canResume, noteAntigravityUsual, type CliInvocationSpec, type CliTune } from "./clis.js";
+import { cliEnv, findCli, invocation, canResume, canResumeAnswer, noteAntigravityUsual, type CliInvocationSpec, type CliTune } from "./clis.js";
 import { listed, type LocalFile } from "./files.js";
 import { antigravityPlan, classifyCliFailure, formatProbeCommand, nearlyUsedUp, planIn, ProbeUnknownError, QuotaError, sanitizeProbeOutput } from "./quota.js";
 import { detectGuiSession, guiSessionUnknownProbe, type GuiSessionCheck } from "./session.js";
@@ -252,8 +252,8 @@ export function extractSessionId(stdout: string, stderr = ""): string | undefine
       const whole = JSON.parse(trimmed) as unknown;
       const list = Array.isArray(whole) ? whole : [whole];
       for (let i = list.length - 1; i >= 0; i--) {
-        const item = list[i] as { session_id?: unknown; sessionId?: unknown; thread_id?: unknown } | null;
-        const id = item?.session_id ?? item?.sessionId ?? item?.thread_id;
+        const item = list[i] as { session_id?: unknown; sessionId?: unknown; thread_id?: unknown; conversation_id?: unknown } | null;
+        const id = item?.session_id ?? item?.sessionId ?? item?.thread_id ?? item?.conversation_id;
         if (typeof id === "string" && id.trim().length >= 8) return id.trim();
       }
     } catch {
@@ -284,6 +284,9 @@ export function buildCliInvocation(input: CliExecutionInput, prompt: string, ses
     },
   };
 }
+
+/** The line of a report that says which tests ran, and which didn't. */
+export const testsIn = (text: string): string | undefined => /^[\s>*#_-]*(?:tests|测试)[*_]*\s*[:：][*_]*\s*(.+)$/im.exec(text)?.[1]?.trim().slice(0, 2000);
 
 /** The question a command line ended with, when it can't go on. */
 export function parseQuestion(text: string): CliQuestion | undefined {
@@ -379,10 +382,12 @@ export interface CliAnswerInput {
   doing: string;
   /** Said to the command line as it is, instead of all this (chat.ts). */
   prompt?: string;
+  /** The session to go on in, which has read what came before. */
+  sessionId?: string;
   tune?: CliTune;
 }
 
-export type AgentAnswerer = (input: CliAnswerInput) => Promise<{ text: string; tokensUsed: number; costCentsUsed: number }>;
+export type AgentAnswerer = (input: CliAnswerInput) => Promise<{ text: string; tokensUsed: number; costCentsUsed: number; sessionId?: string }>;
 
 export function buildAnswerPrompt(input: CliAnswerInput): string {
   if (input.prompt) return input.prompt;
@@ -403,14 +408,16 @@ export function buildAnswerPrompt(input: CliAnswerInput): string {
 }
 
 /** The command that answers a message: it reads, and writes nothing. */
-export const buildAnswerInvocation = (kind: AgentKind, cwd: string, prompt: string, tune?: CliTune): CliInvocationSpec =>
-  invocation(kind, "answer", prompt, cwd, undefined, tune);
+export const buildAnswerInvocation = (kind: AgentKind, cwd: string, prompt: string, tune?: CliTune, sessionId?: string): CliInvocationSpec =>
+  invocation(kind, "answer", prompt, cwd, undefined, tune, sessionId);
 
 /** Answers with the agent's own command line, for ten minutes at most. */
 export const defaultCliAnswerer: AgentAnswerer = async (input) => {
-  const spec = buildAnswerInvocation(input.kind, input.cwd, buildAnswerPrompt(input), input.tune);
-  const { text, tokensUsed, costCentsUsed } = parseCliUsageAndOutput((await runCli(input.kind, spec, input.cwd, { timeout: 10 * 60_000 })).stdout);
-  return { text, tokensUsed, costCentsUsed };
+  const spec = buildAnswerInvocation(input.kind, input.cwd, buildAnswerPrompt(input), input.tune, input.sessionId);
+  const { stdout } = await runCli(input.kind, spec, input.cwd, { timeout: 10 * 60_000 });
+  const { text, tokensUsed, costCentsUsed } = parseCliUsageAndOutput(stdout);
+  const sessionId = canResumeAnswer(input.kind) ? extractSessionId(stdout) : undefined;
+  return { text, tokensUsed, costCentsUsed, ...(sessionId ? { sessionId } : {}) };
 };
 
 /** Asks a command line for a word, to see whether its plan is there again. Throws QuotaError only on explicit auth/quota errors; throws ProbeUnknownError otherwise (always unknown in SSH/non-GUI sessions). */
@@ -471,6 +478,7 @@ export const defaultCliExecutor: AgentExecutor = async (input) => {
     reviewVerdict: parsed.reviewVerdict,
     reviewComment: parsed.reviewComment,
     question: input.mode === "implement" ? parseQuestion(parsed.text) : undefined,
+    testResult: testsIn(parsed.text),
     quotaLow: nearlyUsedUp(stderr),
     ...(sessionId ? { sessionId } : {}),
   };

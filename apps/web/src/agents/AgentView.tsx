@@ -476,6 +476,34 @@ function Settings({
           )}
         </Group>
       )}
+      {!conversation && !parent && tuning && (canChooseModel(agent) || canChooseEffort(agent)) && (
+        <Group title={t("agents.presets")}>
+          {(
+            [
+              ["simple", "agents.presets.simple", "agents.presets.simple.hint", { title: "translation" }],
+              ["complex", "agents.presets.complex", "agents.presets.complex.hint", { title: "architecture refactor" }],
+            ] as const
+          ).map(([tier, labelKey, hintKey, sample]) => {
+            const preset = agent.presets?.[tier] ?? { model: "", effort: "" };
+            const presetAgent = { tuning, model: preset.model, effort: preset.effort };
+            const setPreset = (change: { model?: string; effort?: string }) =>
+              update({ presets: { [tier]: { model: change.model ?? preset.model, effort: change.effort ?? preset.effort } } });
+            return (
+              <div key={tier} className="flex min-h-11 flex-wrap items-center gap-x-4 gap-y-1 px-3.5 py-1.5 text-sm" title={t(hintKey)} data-agent-preset={tier}>
+                <span className="shrink-0 font-medium text-ink">{t(labelKey)}</span>
+                <span className="flex min-w-0 flex-1 items-center justify-end gap-3">
+                  {canChooseModel(presetAgent) && (
+                    <ModelPicker agent={presetAgent} task={sample} disabled={!canEdit} onChange={setPreset} className="mx-0" />
+                  )}
+                  {canChooseEffort(presetAgent) && (
+                    <EffortPicker agent={presetAgent} task={sample} disabled={!canEdit} onChange={setPreset} className="mx-0" />
+                  )}
+                </span>
+              </div>
+            );
+          })}
+        </Group>
+      )}
       {!conversation && !parent && (
         <section>
           <div className={cardClass} title={t("agents.atOnce.hint")}>

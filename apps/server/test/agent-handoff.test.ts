@@ -365,4 +365,60 @@ describe("conversations with agents", () => {
     const { entries } = (await admin.get(`/api/memory?spaceId=${space}`)).json() as { entries: { title: string }[] };
     expect(entries.map((e) => e.title)).toContain("One form for all");
   });
+
+  it("reuses the CLI session across turns with incremental prompts, and runs new tasks with updated agent presets", async () => {
+    const a = await agent("A");
+    const project = (await admin.post(url("/projects"), { name: "Shop", rules: "Follow DESIGN.md strictly.\n".repeat(20) })).json().project as AgentProject;
+    await admin.post("/api/memory", { scope: "project", projectId: project.id, kind: "decision", title: "Flat UI", body: "Zero gradients, CLS near zero." });
+
+    const tuning = {
+      model: true,
+      models: [
+        { id: "claude-opus-5-6", efforts: ["low", "medium", "high"] },
+        { id: "claude-sonnet-4-6", efforts: ["low", "medium", "high"] },
+        { id: "claude-haiku-4-5", efforts: ["low", "medium"] },
+      ],
+      efforts: ["low", "medium", "high"],
+    };
+    const chatCalls: { prompt: string; sessionId?: string }[] = [];
+    const execTunes: { title: string; model?: string; effort?: string }[] = [];
+    await runner(a.token, {
+      tuning: async () => tuning,
+      answerer: async ({ prompt, sessionId }) => {
+        chatCalls.push({ prompt: prompt!, sessionId });
+        return { text: `Reply ${chatCalls.length}`, tokensUsed: 10, costCentsUsed: 0, sessionId: "sess-chat-12345678" };
+      },
+      executor: async ({ contextPack, tune }) => {
+        execTunes.push({ title: contextPack.task.title, model: tune?.model, effort: tune?.effort });
+        return { summary: "Done.\n测试：已跑相关测试；未跑全量。", tokensUsed: 50, costCentsUsed: 0, testResult: "已跑相关测试；未跑全量。" };
+      },
+    });
+
+    // Turn 1: fresh session with full rules + memory; Turn 2: reuses session with incremental prompt only.
+    const { id } = await chat({ projectId: project.id, agentId: a.id });
+    await say(id, "What are the UI rules?");
+    await answers(id, 1);
+    await say(id, "And how about dark mode?");
+    await answers(id, 2);
+
+    expect(chatCalls[0]!.sessionId).toBeUndefined();
+    expect(chatCalls[0]!.prompt).toContain("Follow DESIGN.md strictly.");
+    expect(chatCalls[1]!.sessionId).toBe("sess-chat-12345678");
+    expect(chatCalls[1]!.prompt).toContain("And how about dark mode?");
+    expect(chatCalls[1]!.prompt).not.toContain("Follow DESIGN.md strictly.");
+    expect(chatCalls[1]!.prompt.length).toBeLessThan(chatCalls[0]!.prompt.length * 0.4);
+
+    // Update agent default + simple preset and verify a new task actually executes with the new preset.
+    await admin.patch(url(`/${a.id}`), {
+      model: "claude-sonnet-4-6",
+      effort: "medium",
+      presets: { simple: { model: "claude-haiku-4-5", effort: "low" } },
+    });
+    const tSimple = await newTask({ title: "翻译按钮文案", assigneeAgentIds: [a.id] });
+    await expect.poll(() => execTunes.find((e) => e.title === tSimple.title), { timeout: 5000 }).toEqual({
+      title: "翻译按钮文案",
+      model: "claude-haiku-4-5",
+      effort: "low",
+    });
+  });
 });

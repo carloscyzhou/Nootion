@@ -1,6 +1,6 @@
 /** Who does a task, with which model and how much thought: by what is left of the plans, and what the task is like. */
 import type { AgentInfo, AgentPlanWindow } from "./agents.js";
-import { classifyTaskComplexity, lightModel, type TaskTierInput } from "./agent-models.js";
+import { chosenModel, classifyTaskComplexity, lightModel, modelToRun, recommendModelAndEffort, type TaskComplexity, type TaskTierInput } from "./agent-models.js";
 
 /** At this much, in percent, or less, little is left. */
 export const LOW = 10;
@@ -17,6 +17,75 @@ export function leftOf(w: AgentPlanWindow, now = new Date()): { percent: number 
 export function leastLeft({ plan }: Pick<AgentInfo, "plan">, now = new Date()): number | null {
   const known = (plan?.windows ?? []).flatMap((w) => leftOf(w, now).percent ?? []);
   return known.length ? Math.min(...known) : null;
+}
+
+/** What is left of the five hours an agent works in, in percent; null when that isn't known, or it has begun anew. */
+export function shortLeft({ plan }: Pick<AgentInfo, "plan">, now = new Date()): number | null {
+  const known = (plan?.windows ?? []).filter((w) => w.minutes === 300).flatMap((w) => leftOf(w, now).percent ?? []);
+  return known.length ? Math.min(...known) : null;
+}
+
+/** Hardly anything is left of its five hours: what isn't urgent waits until they begin anew. */
+export const waitsForPlan = (agent: Pick<AgentInfo, "plan">, { priority }: Pick<TaskTierInput, "priority">, now = new Date()) => {
+  const left = shortLeft(agent, now);
+  return left !== null && left <= LOW && priority !== "urgent" && priority !== "high";
+};
+
+/**
+ * What a task is run with: as the task says, else as its agent is set for this kind of work, else as Nootion fits it.
+ * With little left of the five hours it is run as the next smaller kind, unless it is urgent.
+ */
+export function runFor(
+  agent: Pick<AgentInfo, "model" | "effort" | "tuning"> & Partial<Pick<AgentInfo, "plan" | "presets">>,
+  task: TaskTierInput & { model?: string; effort?: string },
+  now = new Date(),
+): { model: string; effort: string; tier: TaskComplexity; saves: boolean } {
+  const { tuning } = agent;
+  const fits = classifyTaskComplexity(task).tier;
+  const left = shortLeft({ plan: agent.plan ?? null }, now);
+  const saves = left !== null && left <= SAVING && fits !== "simple" && task.priority !== "urgent";
+  const tier = saves ? (fits === "complex" ? "standard" : "simple") : fits;
+  const base = chosenModel({ model: agent.model, effort: agent.effort, tuning });
+  const preset = (tier !== "standard" && agent.presets?.[tier]) || { model: "", effort: "" };
+  const own = chosenModel({ model: task.model ?? "", effort: task.effort ?? "", tuning });
+  // The usual model is no light one: small work takes it only where there is none.
+  const model = own.model || preset.model || (tier === "simple" && lightModel(tuning) ? "" : base.model);
+  let effort = own.effort || preset.effort || (tier === "simple" ? "" : base.effort);
+  // Set for another model than the one it is now.
+  const can = tuning?.models.find((m) => m.id === model)?.efforts;
+  if (!own.effort && can && !can.includes(effort)) effort = "";
+  const run = recommendModelAndEffort(tuning, modelToRun(tuning, model, effort), task, tier);
+  // Named with its own middle where none was said: what this kind of work takes counts.
+  const found = tuning?.models.find((m) => m.id === model);
+  const fitting = { simple: "low", standard: "medium", complex: "high" }[tier];
+  return { ...(found?.effortInId && !effort && found.efforts?.includes(fitting) ? modelToRun(tuning, model, fitting) : { model: run.model, effort: run.effort }), tier, saves };
+}
+
+/** Typical total tokens for a task of each size before progress can be projected. */
+const TIER_ESTIMATE: Record<TaskComplexity, number> = {
+  simple: 35_000,
+  standard: 120_000,
+  complex: 260_000,
+};
+
+/**
+ * Projected total tokens for an unfinished task; null once done or cancelled.
+ * Uses progress extrapolation once at least 10% done with recorded usage, else the task-tier baseline.
+ */
+export function estimateTaskTokens(
+  task: Pick<TaskTierInput, "title" | "description" | "acceptanceCriteria" | "priority"> & {
+    status: string;
+    tokensUsed: number;
+    progressPercent: number | null;
+  },
+): number | null {
+  if (task.status === "done" || task.status === "cancelled") return null;
+  const pct = task.progressPercent ?? 0;
+  if (task.tokensUsed > 0 && pct >= 10 && pct < 100) {
+    return Math.max(task.tokensUsed, Math.round((task.tokensUsed / pct) * 100));
+  }
+  const tier = classifyTaskComplexity(task).tier;
+  return Math.max(task.tokensUsed, TIER_ESTIMATE[tier]);
 }
 
 export type DispatchAgent = Pick<AgentInfo, "id" | "name" | "plan" | "quota" | "tuning">;

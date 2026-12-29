@@ -27,6 +27,7 @@ import {
   tIn,
   WORKSPACE_ROLE_TO_PAGE_ROLE,
   type AgentBudget,
+  type AgentPresets,
   type AgentCliAccount,
   type AgentContextPack,
   type ContextPackSectionHashes,
@@ -508,7 +509,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       db.insert(spaceAgentSettings).values({ spaceId, updatedAt: new Date() }).onConflictDoNothing().run();
       row = read()!;
     }
-    return { spaceId: row.spaceId, rules: row.rules, updatedAt: row.updatedAt.toISOString() };
+    return { spaceId: row.spaceId, rules: row.rules, taskTokenBudget: row.taskTokenBudget, updatedAt: row.updatedAt.toISOString() };
   }
 
   /** What applies to an agent: the space's rules, then its own. */
@@ -623,6 +624,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       spaceIds: [],
       newSpaces: false,
       ...modelToRun(tuning, chosen.model, chosen.effort),
+      presets: identity?.presets ?? {},
       tuning,
       scope: scopeOf(row.identityId),
       projectId: row.projectId,
@@ -733,8 +735,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
     identity?.tuning ? modelCatalog(identity.kind, identity.tuning, identity.kind === "claude-code" ? CLAUDE_CODE_MODELS : []) : null;
 
   /** How a command line is started from its next task on, and how many it does at once: the same in all its spaces. */
-  function tune(row: typeof agents.$inferSelect, input: { model?: string; effort?: string; tasksAtOnce?: number }) {
-    if (input.model === undefined && input.effort === undefined && input.tasksAtOnce === undefined) return;
+  function tune(row: typeof agents.$inferSelect, input: { model?: string; effort?: string; presets?: AgentPresets; tasksAtOnce?: number }) {
+    if (input.model === undefined && input.effort === undefined && input.presets === undefined && input.tasksAtOnce === undefined) return;
     if (scopeOf(row.identityId) !== "global" || identityOf(row.identityId)?.parentAgentId) {
       throw new HttpError(400, "not_a_command_line", `${row.name} is a conversation: its model is chosen in its app.`);
     }
@@ -746,6 +748,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       .set({
         // Named together with another effort than the one in its name, the one named counts.
         ...(input.model !== undefined || input.effort !== undefined ? modelToRun(tuning, wanted.model, input.effort || wanted.effort) : {}),
+        ...(input.presets ? { presets: { ...identity.presets, ...input.presets } } : {}),
         ...(input.tasksAtOnce !== undefined ? { tasksAtOnce: input.tasksAtOnce } : {}),
       })
       .where(eq(agentIdentities.id, row.identityId))
@@ -1105,6 +1108,26 @@ export function createAgentCollaboration(app: FastifyInstance) {
     return agent;
   }
 
+  /** Its budget is used up: a person says whether it goes on, never an agent, nor the time. */
+  function askForBudget(agent: AgentRow, task: TaskRow, now: Date) {
+    const locale = localeOf(task.ownerUserId || agent.ownerUserId) as Locale;
+    const [used, more] = [task.tokensUsed.toLocaleString("en"), task.tokenBudget!];
+    const goOn = tIn(locale, "agents.budget.goOn", { tokens: more.toLocaleString("en") });
+    const row = insertMessage({
+      spaceId: task.spaceId,
+      taskId: task.id,
+      threadId: `task:${task.id}`,
+      fromType: "agent",
+      fromAgentId: agent.id,
+      kind: "question",
+      body: tIn(locale, "agents.budget.ask", { used, budget: more.toLocaleString("en"), percent: String(task.progressPercent ?? 0) }),
+      question: { options: [goOn, tIn(locale, "agents.budget.stop")], recommended: null, defaultAction: null, deadlineAt: now.getTime(), hungAt: now.getTime(), askedAgentId: null, tried: [], budget: more },
+      readBy: [agent.id],
+      createdAt: now,
+    });
+    push(row.id, null);
+  }
+
   /** Records what was used, and stops a task that goes over the budget written on its card. */
   function recordUsage(
     agentId: string,
@@ -1146,10 +1169,9 @@ export function createAgentCollaboration(app: FastifyInstance) {
       if (taskRow.tokensUsed > taskCap) {
         const reason = `Task token budget exceeded (${taskRow.tokensUsed} > ${taskCap})`;
         db.update(agentTasks)
-          .set({ status: "blocked", blockedReason: reason, updatedAt: now, version: taskRow.version + 1 })
+          .set({ status: "blocked", blockedReason: reason, waitsFor: "answer", updatedAt: now, version: taskRow.version + 1 })
           .where(eq(agentTasks.id, taskRow.id))
           .run();
-        notifyBlocked(taskRow, reason);
         release(agent.id, taskRow.id, now);
         logEvent(agent.spaceId, "budget_exceeded", {
           agentId: agent.id,
@@ -1157,20 +1179,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
           payload: { scope: "task", reason, tokensUsed: taskRow.tokensUsed, taskCap },
           now,
         });
-        const sysMsg = insertSystemMessage(agent.spaceId, {
-          taskId: taskRow.id,
-          body: `🛑 Task **${taskRow.title}** exceeded its token budget (${taskRow.tokensUsed} > ${taskCap}) and was moved to blocked.`,
-          now,
-        });
-        emitPush({
-          seq: sysMsg.seq,
-          type: "system_alert",
-          spaceId: agent.spaceId,
-          taskId: taskRow.id,
-          targetAgentId: null,
-          summary: sysMsg.body,
-          message: sysMsg,
-        });
+        askForBudget(agent, taskRow, now);
         return { budgetExceeded: true, reason };
       }
     }
@@ -1762,7 +1771,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
     now = new Date(),
   ): SpaceAgentSettings {
     const current = getSettings(spaceId);
-    const next = { spaceId, rules: input.rules ?? current.rules, updatedAt: now };
+    const next = { spaceId, rules: input.rules ?? current.rules, taskTokenBudget: input.taskTokenBudget === undefined ? current.taskTokenBudget : input.taskTokenBudget, updatedAt: now };
     db.insert(spaceAgentSettings).values(next).onConflictDoUpdate({ target: spaceAgentSettings.spaceId, set: next }).run();
     // That they changed, not the text, which may be long.
     if (next.rules !== current.rules) logEvent(spaceId, "settings_updated", { actorUserId, payload: { rules: "updated" }, now });
@@ -2443,6 +2452,17 @@ export function createAgentCollaboration(app: FastifyInstance) {
       now,
     });
     const task = asked.taskId ? db.select().from(agentTasks).where(eq(agentTasks.id, asked.taskId)).get() : undefined;
+    if (task && q.budget) {
+      if (answer.body.trim() === q.options[1]) {
+        db.update(agentTasks)
+          .set({ status: "paused", blockedReason: null, waitsFor: null, paused: { at: now.toISOString(), byName: userNameOf(answer.fromUserId!), byUserId: answer.fromUserId, from: "in_progress" }, updatedAt: now, version: task.version + 1 })
+          .where(eq(agentTasks.id, task.id))
+          .run();
+        return;
+      }
+      task.tokenBudget = task.tokensUsed + q.budget;
+      db.update(agentTasks).set({ tokenBudget: task.tokenBudget }).where(eq(agentTasks.id, task.id)).run();
+    }
     if (task?.status === "blocked" && task.waitsFor === "answer") letGoOn(task, `Answered: ${answer.body.slice(0, 300)}`, now);
   }
 
@@ -3320,7 +3340,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
           priority: input.priority,
           deadline: input.deadline ? new Date(input.deadline) : null,
           maxAttempts: input.maxAttempts,
-          tokenBudget: input.tokenBudget ?? null,
+          tokenBudget: input.tokenBudget === undefined ? getSettings(spaceId).taskTokenBudget : input.tokenBudget,
           // What an agent made for its person and does itself is accepted as if they had made it.
           skipReview: at && caller.type === "agent" && given.length === 1 && given[0] === caller.agentId ? !projectId || projectRow(spaceId, projectId).skipReview : skipsReview(caller, spaceId, input, projectId, reviewerAgentId),
           model: input.model ?? "",
@@ -3391,7 +3411,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
           priority: input.priority,
           deadline: input.deadline ? new Date(input.deadline) : null,
           maxAttempts: input.maxAttempts,
-          tokenBudget: input.tokenBudget ?? null,
+          tokenBudget: input.tokenBudget === undefined ? getSettings(spaceId).taskTokenBudget : input.tokenBudget,
           createdAt: now,
           updatedAt: now,
         })
@@ -4837,6 +4857,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         // That it was got, or is looked into, isn't an answer.
         input.kind !== "status_update" &&
         !parentMsg.answeredAt &&
+        !(sender && parentMsg.question?.budget) &&
         (!sender || (parentMsg.fromAgentId !== sender.id && (parentMsg.toAgentId === sender.id || (!!parentMsg.fromAgentId && ownerOf(parentMsg.fromAgentId) === sender.ownerUserId))));
       const asks = input.kind === "question" && !!sender;
       // Talking of a task, the task says which project it is; otherwise inherit the conversation agent's project.

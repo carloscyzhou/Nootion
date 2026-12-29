@@ -316,4 +316,106 @@ describe("Token & speed optimizations (10-point audit)", () => {
 
     await mcp.close();
   });
+
+  it("11) persists per-agent presets, inherits space taskTokenBudget, and asks human on budget overrun", async () => {
+    const reg = await admin.post(`/api/spaces/${spaceId}/agents/tokens`, {
+      name: "BudgetBot",
+      kind: "claude-code",
+    });
+    expect(reg.statusCode).toBe(200);
+    const { agent, token: agentToken } = reg.json() as { agent: { id: string }; token: string };
+    await fetch(`${base}/api/agents/heartbeat`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${agentToken}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        status: "idle",
+        tuning: {
+          model: true,
+          models: [
+            { id: "claude-opus-5-6", efforts: ["low", "medium", "high"] },
+            { id: "claude-sonnet-4-6", efforts: ["low", "medium", "high"] },
+            { id: "claude-haiku-4-5", efforts: ["low", "medium"] },
+          ],
+          efforts: ["low", "medium", "high"],
+        },
+      }),
+    });
+
+    // Update default model/effort + per-task-type presets
+    const patched = await admin.patch(`/api/spaces/${spaceId}/agents/${agent.id}`, {
+      model: "claude-sonnet-4-6",
+      effort: "medium",
+      presets: {
+        simple: { model: "claude-haiku-4-5", effort: "low" },
+        complex: { model: "claude-opus-5-6", effort: "high" },
+      },
+    });
+    expect(patched.statusCode).toBe(200);
+    const listed = (await admin.get(`/api/spaces/${spaceId}/agents`)).json().agents as Array<{
+      id: string;
+      model: string;
+      effort: string;
+      presets: Record<string, { model: string; effort: string }>;
+    }>;
+    const found = listed.find((a) => a.id === agent.id)!;
+    expect(found.model).toBe("claude-sonnet-4-6");
+    expect(found.effort).toBe("medium");
+    expect(found.presets).toEqual({
+      simple: { model: "claude-haiku-4-5", effort: "low" },
+      complex: { model: "claude-opus-5-6", effort: "high" },
+    });
+
+    // Update space default taskTokenBudget and verify new task inherits it
+    const settingsRes = await admin.put(`/api/spaces/${spaceId}/agents/settings`, { taskTokenBudget: 50_000 });
+    expect(settingsRes.statusCode).toBe(200);
+    expect(settingsRes.json().settings.taskTokenBudget).toBe(50_000);
+
+    const created = await admin.post(`/api/spaces/${spaceId}/agents/tasks`, {
+      title: "Budgeted task",
+      acceptanceCriteria: "- ok",
+      assigneeAgentIds: [agent.id],
+    });
+    expect([200, 201]).toContain(created.statusCode);
+    const taskId = created.json().task.id as string;
+    expect(created.json().task.tokenBudget).toBe(50_000);
+
+    // Agent claims and reports usage over budget -> task blocks with waitsFor=answer and posts a budget question
+    const claimRes = await fetch(`${base}/api/spaces/${spaceId}/agents/tasks/${taskId}/claim`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${agentToken}`, "content-type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    expect(claimRes.status).toBe(200);
+
+    const progRes = await fetch(`${base}/api/spaces/${spaceId}/agents/tasks/${taskId}/progress`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${agentToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ progressNote: "Halfway", percent: 50, tokensDelta: 60_000 }),
+    });
+    expect(progRes.status).toBe(200);
+
+    const taskAfter = (await admin.get(`/api/spaces/${spaceId}/agents/tasks/${taskId}`)).json().task;
+    expect(taskAfter.status).toBe("blocked");
+    expect(taskAfter.waitsFor).toBe("answer");
+    expect(taskAfter.tokensUsed).toBe(60_000);
+
+    const msgs = (await admin.get(`/api/spaces/${spaceId}/agents/messages/thread?taskId=${taskId}`)).json().messages as Array<{
+      id: string;
+      kind: string;
+      question?: { options: string[]; budget?: number };
+    }>;
+    const budgetQ = msgs.find((m) => m.kind === "question" && (m.question?.options.length ?? 0) === 2);
+    expect(budgetQ).toBeTruthy();
+
+    // Human answers "Go on" -> budget raised to tokensUsed + 50_000 = 110_000 and task unblocked
+    const replyRes = await admin.post(`/api/spaces/${spaceId}/agents/messages`, {
+      taskId,
+      replyToId: budgetQ!.id,
+      body: budgetQ!.question!.options[0],
+    });
+    expect([200, 201]).toContain(replyRes.statusCode);
+    const taskResumed = (await admin.get(`/api/spaces/${spaceId}/agents/tasks/${taskId}`)).json().task;
+    expect(taskResumed.tokenBudget).toBe(110_000);
+    expect(taskResumed.status).toBe("in_progress");
+  });
 });

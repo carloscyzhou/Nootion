@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ChevronRight, Gauge, RefreshCw } from "lucide-react";
-import { leastLeft, LOW, quotaLow, quotaOut, t, type AgentInfo, type AgentTaskInfo, type MessageKey } from "@nootion/shared";
+import { estimateTaskTokens, leastLeft, LOW, quotaLow, quotaOut, t, type AgentInfo, type AgentTaskInfo, type MessageKey } from "@nootion/shared";
 import { SkeletonBar } from "../components/Skeleton";
 import { api } from "../lib/api";
 import { Badge } from "../ui/badge";
@@ -91,8 +91,8 @@ export function QuotaView({
   const limitedCount = rows.filter((r) => r.health === "low" || r.health === "out").length;
 
   const topTasks = [...tasks]
-    .filter((x) => x.tokensUsed > 0 || x.costCentsUsed > 0)
-    .sort((a, b) => b.costCentsUsed - a.costCentsUsed || b.tokensUsed - a.tokensUsed)
+    .filter((x) => x.tokensUsed > 0 || x.costCentsUsed > 0 || x.status === "in_progress" || x.status === "claimed")
+    .sort((a, b) => b.costCentsUsed - a.costCentsUsed || b.tokensUsed - a.tokensUsed || (a.status === "in_progress" ? -1 : 1))
     .slice(0, 10);
 
   const probeRows = rows.flatMap((r) => (r.shown.quota?.probe ? [{ id: r.id, shown: r.shown, probe: r.shown.quota.probe }] : []));
@@ -223,21 +223,41 @@ export function QuotaView({
 
         {topTasks.length > 0 && (
           <Section title={t("agents.quota.panel.topTasks")}>
-            <ul className={`${cardClass} divide-y divide-line overflow-hidden`}>
-              {topTasks.map((task) => (
-                <li key={task.id}>
-                  <button type="button" onClick={() => spaces.find((s) => s.spaceId === task.spaceId)?.openTask(task.id)} className={`${TASK_ROW} ${HOVER}`}>
-                    <span className="min-w-0 flex-1 truncate text-sm font-medium text-ink" title={task.title}>
-                      {task.title}
-                    </span>
-                    <StatusText status={task.status} className="shrink-0 text-xs @max-3xl:hidden" />
-                    <span className="shrink-0 text-right text-xs whitespace-nowrap text-dim tabular-nums @3xl:w-36">
-                      {usageText(task.tokensUsed, task.costCentsUsed)}
-                    </span>
-                    <ChevronRight size={16} className="shrink-0 text-dim @max-3xl:hidden" />
-                  </button>
-                </li>
-              ))}
+            <ul className={`${cardClass} divide-y divide-line overflow-hidden`} data-quota-tasks>
+              {topTasks.map((task) => {
+                const est = estimateTaskTokens(task);
+                const over = !!(task.tokenBudget && (est ?? task.tokensUsed) > task.tokenBudget);
+                const estText = est !== null ? t("agents.quota.panel.estimated", { tokens: fmtTokens(est) }) : "";
+                const limitTip = [
+                  usageText(task.tokensUsed, task.costCentsUsed),
+                  estText,
+                  task.tokenBudget ? `${t("agents.task.budget")}: ${fmtTokens(task.tokenBudget)}` : "",
+                ]
+                  .filter(Boolean)
+                  .join(" · ");
+                return (
+                  <li key={task.id}>
+                    <button type="button" onClick={() => spaces.find((s) => s.spaceId === task.spaceId)?.openTask(task.id)} className={`${TASK_ROW} ${HOVER}`}>
+                      <span className="min-w-0 flex-1 truncate text-sm font-medium text-ink" title={task.title}>
+                        {task.title}
+                      </span>
+                      <StatusText status={task.status} className="shrink-0 text-xs @max-3xl:hidden" />
+                      {over && (
+                        <Badge variant="warn" className="shrink-0 @max-3xl:hidden">
+                          {t("agents.quota.panel.overBudget")}
+                        </Badge>
+                      )}
+                      <span className="shrink-0 text-right text-xs whitespace-nowrap text-dim tabular-nums @3xl:w-28 @max-3xl:hidden" title={limitTip} data-task-estimate>
+                        {estText}
+                      </span>
+                      <span className="shrink-0 text-right text-xs whitespace-nowrap text-dim tabular-nums @3xl:w-36" title={limitTip}>
+                        {usageText(task.tokensUsed, task.costCentsUsed)}
+                      </span>
+                      <ChevronRight size={16} className="shrink-0 text-dim @max-3xl:hidden" />
+                    </button>
+                  </li>
+                );
+              })}
             </ul>
           </Section>
         )}

@@ -19,7 +19,8 @@ Requirements: Node.js 22 and pnpm 10 (`corepack enable`).
 ```bash
 pnpm install
 pnpm dev          # server on :3000, interface on http://localhost:5174
-pnpm test         # automated tests
+pnpm test:related # default during development: run tests related to changed files
+pnpm test         # full automated test suite (pre-merge, nightly, or on explicit request)
 pnpm typecheck
 pnpm lint         # mistakes the compiler doesn't see (ESLint)
 pnpm format       # formatting (Prettier, 160 columns)

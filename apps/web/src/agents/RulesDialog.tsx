@@ -50,9 +50,17 @@ export function RulesDialog({ onClose }: { onClose: () => void }) {
 function RulesForm({ spaces, children }: { spaces: ReturnType<typeof useAgentBoard>; children: React.ReactNode }) {
   const canEdit = spaces.some((s) => s.canEdit);
   const rules = common(spaces.map((s) => s.settings.rules));
+  const budget = common(spaces.map((s) => s.settings.taskTokenBudget));
+  const saveBudget = useAgentChanges();
   const draft = useDraft(rules, (text) =>
     spaces.filter((s) => s.canEdit).map((s) => ({ spaceId: s.spaceId, path: "/settings", method: "PUT", body: { rules: text } })),
   );
+  const setBudget = (taskTokenBudget: number | null) =>
+    saveBudget.mutate(
+      spaces.filter((s) => s.canEdit).map((s) => ({ spaceId: s.spaceId, path: "/settings", method: "PUT", body: { taskTokenBudget } })),
+    );
+  const budgetVal = budget === undefined ? "" : budget === null ? "none" : String(budget);
+  const presetBudgets = [50_000, 150_000, 300_000, 500_000, 1_000_000];
   return (
     <form
       className="flex min-h-0 flex-1 flex-col"
@@ -63,7 +71,36 @@ function RulesForm({ spaces, children }: { spaces: ReturnType<typeof useAgentBoa
       data-agent-rules
     >
       <div className="flex min-h-0 flex-1 flex-col gap-5 px-5 pt-8 pb-5 md:px-9 md:pt-9">
-        <h2 className="pr-10 text-[28px] leading-tight font-semibold tracking-tight">{t("agents.rules.title")}</h2>
+        <div className="flex flex-wrap items-center justify-between gap-3 pr-10">
+          <h2 className="text-[28px] leading-tight font-semibold tracking-tight">{t("agents.rules.title")}</h2>
+          <div className="flex h-9 items-center gap-2 text-sm" data-rules-task-budget>
+            <span className="text-xs text-dim">{t("agents.rules.taskBudget")}</span>
+            <Picker
+              pill
+              arrow
+              disabled={!canEdit || saveBudget.isPending}
+              label={t("agents.rules.taskBudget")}
+              options={[
+                ...(budget === undefined ? [{ value: "", label: t("agents.rules.differs") }] : []),
+                { value: "none", label: t("agents.task.budget.none") },
+                ...presetBudgets.map((n) => ({ value: String(n), label: n >= 1_000_000 ? `${n / 1_000_000}M` : `${n / 1_000}K` })),
+                ...(typeof budget === "number" && !presetBudgets.includes(budget) ? [{ value: String(budget), label: budget.toLocaleString("en") }] : []),
+              ]}
+              value={budgetVal}
+              onChange={([v]) => {
+                if (!v) return;
+                setBudget(v === "none" ? null : Number(v));
+              }}
+              onCustom={(raw) => {
+                const m = raw.trim().toLowerCase().match(/^(\d+(?:\.\d+)?)\s*([km])?$/);
+                if (!m) return;
+                const mult = m[2] === "m" ? 1_000_000 : m[2] === "k" ? 1_000 : 1;
+                const n = Math.round(Number(m[1]) * mult);
+                if (n >= 1000) setBudget(Math.min(1_000_000_000, n));
+              }}
+            />
+          </div>
+        </div>
         <textarea
           data-focus-first
           value={draft.text}

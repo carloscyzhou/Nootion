@@ -3,6 +3,7 @@ import { blob, index, type AnySQLiteColumn, integer, primaryKey, sqliteTable, sq
 import type {
   AgentAccepts,
   AgentBudget,
+  AgentPresets,
   AgentOverrides,
   AgentEventType,
   AgentTaskActivity,
@@ -1224,6 +1225,8 @@ export const spaceAgentSettings = sqliteTable("space_agent_settings", {
     .references(() => workspaces.id, { onDelete: "cascade" }),
   // What every agent of the space must follow, in Markdown, written by its people.
   rules: text("rules").notNull().default(""),
+  // The most a new task may use before it asks; null: as much as it takes.
+  taskTokenBudget: integer("task_token_budget").default(300_000),
   updatedAt: integer("updated_at", { mode: "timestamp_ms" })
     .notNull()
     .default(sql`(unixepoch('subsec') * 1000)`),
@@ -1258,6 +1261,7 @@ export const agentIdentities = sqliteTable(
     // How its command line is started; empty: as set there.
     model: text("model").notNull().default(""),
     effort: text("effort").notNull().default(""),
+    presets: text("presets", { mode: "json" }).$type<AgentPresets>().notNull().default({}),
     tuning: text("tuning", { mode: "json" }).$type<AgentTuning>(),
     // How many tasks its command line does at once; null: as usual.
     tasksAtOnce: integer("tasks_at_once"),
@@ -1528,6 +1532,8 @@ export interface StoredQuestion {
   /** The message that answered. */
   answerId?: string;
   resumedAt?: number;
+  /** Asked for the task's budget: how many tokens more it may use when it goes on. Only a person says so. */
+  budget?: number;
 }
 
 /** Messages, mentions, review requests/results, questions, and discussion threads between agents and humans (§3.3). */

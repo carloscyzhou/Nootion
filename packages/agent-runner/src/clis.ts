@@ -26,6 +26,8 @@ interface Cli {
   /** Continue an existing CLI session on the same task, when the CLI supports it. */
   resume?: (prompt: string, dir: string, sessionId: string) => { args: string[]; env?: Record<string, string> };
   answer: (prompt: string, dir: string) => { args: string[]; env?: Record<string, string> };
+  /** What makes an answer go on in an earlier session, beside its other options; none: each begins anew. */
+  resumeAnswer?: (sessionId: string) => string[];
   /** Its options for them, after its subcommand when it has one. */
   tune: { model?: (model: string) => string[]; effort?: (effort: string) => string[]; after?: number };
   /** From the least to the most. */
@@ -160,6 +162,7 @@ const CLIS: Record<AgentCliKind, Cli> = {
         ["Read", "Glob", "Grep", ...READING.map((t) => `mcp__${SERVER}__${t}`)].join(","),
       ],
     }),
+    resumeAnswer: flag("--resume"),
   },
   antigravity: {
     binary: "agy",
@@ -169,7 +172,8 @@ const CLIS: Record<AgentCliKind, Cli> = {
     // Knows no option for the folder: it works in the one it is started in.
     // Without anyone to ask it refuses every tool that needs a yes, Nootion's too, and has no option to allow only some.
     work: (prompt) => ({ args: ["-p", prompt, "--dangerously-skip-permissions", "--output-format", "stream-json"] }),
-    answer: (prompt) => ({ args: ["-p", prompt] }),
+    answer: (prompt) => ({ args: ["-p", prompt, "--output-format", "json"] }),
+    resumeAnswer: flag("--conversation"),
   },
   "gemini-cli": {
     binary: "gemini",
@@ -341,6 +345,7 @@ function cliOf(kind: AgentKind, home: string): Cli | null {
 }
 
 export const canAnswer = (kind: AgentKind, home = os.homedir()) => isBuiltInCli(kind) || !!ownClis(home)[kind]?.answer;
+export const canResumeAnswer = (kind: AgentKind, home = os.homedir()) => !!cliOf(kind, home)?.resumeAnswer;
 export const canResume = (kind: AgentKind, home = os.homedir()) => !!cliOf(kind, home)?.resume;
 
 /** The command for a task, or for an answer. */
@@ -356,6 +361,7 @@ export function invocation(
   const cli = cliOf(kind, home);
   if (!cli) throw new Error(`Nothing is known of a command line "${kind}": describe it in ~/.nootion/clis.json.`);
   const built = what === "work" && sessionId && cli.resume ? cli.resume(prompt, dir, sessionId) : cli[what](prompt, dir);
+  if (what === "answer" && sessionId && cli.resumeAnswer) built.args.push(...cli.resumeAnswer(sessionId));
   const spec = { binary: cli.binary, env: {}, ...built };
   const options = [...((tune.model && cli.tune.model?.(tune.model)) || []), ...((tune.effort && cli.tune.effort?.(tune.effort)) || [])];
   const at = cli.tune.after ?? 0;

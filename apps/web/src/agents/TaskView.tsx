@@ -42,7 +42,7 @@ import { CollaborationView } from "./CollaborationView";
 import { AttachButton, ChosenFiles, FileList, moveDraft, useDraft, useFiles, type Files } from "./Files";
 import { canChooseEffort, canChooseModel, EffortPicker, ModelPicker } from "./ModelPicker";
 import { PageTree } from "./PageTree";
-import { AgentMark, agentState, Ago, areaClass, Button, cardClass, Clamp, clock, headingClass, Segments, StatusText, titleClass } from "./parts";
+import { AgentMark, agentState, Ago, areaClass, Button, cardClass, Clamp, clock, headingClass, Picker, Segments, StatusText, titleClass } from "./parts";
 import { AgentsPicker, PriorityPicker, ProjectPicker, ReviewerPicker, TasksPicker } from "./pickers";
 import { leftText } from "./PlanUsage";
 import { ProbeDetails } from "./ProbeDetails";
@@ -309,7 +309,7 @@ function Properties({ task, canEdit, update }: { task: AgentTaskInfo; canEdit: b
   const size = { ...task, dependsOnCount: task.dependsOn.length };
   const usual = cli && chosenModel(cli);
   // As the task says, else as its agent is set.
-  const run = cli && { tuning: cli.tuning, model: task.model || cli.model, effort: task.effort };
+  const run = cli && { tuning: cli.tuning, presets: cli.presets, plan: cli.plan, model: task.model || cli.model, effort: task.effort };
   const states = allAgents
     .filter((a) => holderIds.includes(a.id) && !a.revokedAt)
     .map((a) => (holderIds.length > 1 ? `${a.name}: ${agentState(a)}` : agentState(a)))
@@ -335,7 +335,7 @@ function Properties({ task, canEdit, update }: { task: AgentTaskInfo; canEdit: b
         {cli && canChooseModel(cli) && (
           <Property label={t("agents.model")}>
             <ModelPicker
-              agent={{ tuning: cli.tuning, model: task.model, effort: task.effort }}
+              agent={{ tuning: cli.tuning, presets: cli.presets, plan: cli.plan, model: task.model, effort: task.effort }}
               usual={usual?.model}
               task={size}
               disabled={fixed}
@@ -379,6 +379,34 @@ function Properties({ task, canEdit, update }: { task: AgentTaskInfo; canEdit: b
           <span className="truncate tabular-nums" title={used}>
             {used}
           </span>
+        </Property>
+        <Property label={t("agents.task.budget")}>
+          <Picker
+            bare
+            arrow
+            className={CELL_PICKER}
+            disabled={fixed}
+            label={t("agents.task.budget")}
+            options={[
+              { value: "", label: t("agents.task.budget.none") },
+              ...[50_000, 150_000, 300_000, 500_000, 1_000_000].map((n) => ({
+                value: String(n),
+                label: n >= 1_000_000 ? `${n / 1_000_000}M` : `${n / 1_000}K`,
+              })),
+              ...(task.tokenBudget && ![50_000, 150_000, 300_000, 500_000, 1_000_000].includes(task.tokenBudget)
+                ? [{ value: String(task.tokenBudget), label: task.tokenBudget.toLocaleString("en") }]
+                : []),
+            ]}
+            value={task.tokenBudget ? String(task.tokenBudget) : ""}
+            onChange={([next = ""]) => update({ tokenBudget: next ? Number(next) : null })}
+            onCustom={(raw) => {
+              const m = raw.trim().toLowerCase().match(/^(\d+(?:\.\d+)?)\s*([km])?$/);
+              if (!m) return;
+              const mult = m[2] === "m" ? 1_000_000 : m[2] === "k" ? 1_000 : 1;
+              const n = Math.round(Number(m[1]) * mult);
+              if (n >= 1000) update({ tokenBudget: Math.min(1_000_000_000, n) });
+            }}
+          />
         </Property>
         <Property label={t("agents.task.attempts")}>
           <span className="tabular-nums">{task.attemptCount}</span>

@@ -1,4 +1,4 @@
-import { AGENT_EFFORTS, chosenModel, effortsOf, modelName, recommendModelAndEffort, t, type AgentInfo, type TaskTierInput } from "@nootion/shared";
+import { AGENT_EFFORTS, chosenModel, effortsOf, modelName, runFor, t, type AgentInfo, type TaskTierInput } from "@nootion/shared";
 import { Picker } from "./parts";
 
 /** How hard it thinks, by the names the command lines give it. */
@@ -7,7 +7,7 @@ const effortName = (effort: string) => {
   return known ? t(`agents.effort.${known}`) : effort;
 };
 
-type Tuned = Pick<AgentInfo, "model" | "effort" | "tuning">;
+type Tuned = Pick<AgentInfo, "model" | "effort" | "tuning"> & Partial<Pick<AgentInfo, "presets" | "plan">>;
 const offered = (agent: Tuned, model: string) => (agent.tuning ? effortsOf(agent.tuning, model) : []);
 
 /** "Claude Opus 5.6 · High": what an agent is started with; empty when that is left to its command line. */
@@ -29,7 +29,7 @@ export const canChooseEffort = (agent: Tuned) => {
 export function defaultOf(agent: Tuned, task: TaskTierInput = { title: "" }): { model: string; effort: string } {
   const { tuning } = agent;
   const chosen = chosenModel(agent);
-  const run = chosenModel({ ...recommendModelAndEffort(tuning, chosen, task), tuning });
+  const run = chosenModel({ ...runFor(agent, task), tuning });
   const own = chosenModel({ model: tuning?.defaults?.model ?? "", effort: tuning?.defaults?.effort ?? "", tuning });
   return { model: chosen.model ? "" : run.model || own.model, effort: chosen.effort ? "" : run.effort || (chosen.model ? tuning?.defaults?.effort ?? "" : own.effort) };
 }

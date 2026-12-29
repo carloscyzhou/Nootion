@@ -9,11 +9,12 @@ import {
   MAX_SAME_REASON_BLOCK_CYCLES,
   lightModel,
   modelToRun,
-  recommendModelAndEffort,
+  runFor,
   RUNNER_HEADER,
   quotaLow,
   quotaOut,
   sanitizeSensitiveText,
+  waitsForPlan,
   type AgentChatContext,
   type AgentCliAccount,
   type AgentContextPack,
@@ -32,7 +33,7 @@ import {
 } from "@nootion/shared";
 import type { PlanUsage } from "./account.js";
 import type { OnActivity } from "./activity.js";
-import { buildChatPrompt, buildSummaryPrompt, lastThatFit, readChatAnswer, toCompress } from "./chat.js";
+import { buildChatFollowUp, buildChatPrompt, buildSummaryPrompt, chatParts, lastThatFit, readChatAnswer, toCompress, type ChatSession } from "./chat.js";
 import { canAnswer } from "./clis.js";
 import type { FairCliQueue } from "./fair-queue.js";
 import { fetchFiles, filesFolder, filesOf, filesToSend, optimizeScreenshotsForSend, removeFolder, type LocalFile } from "./files.js";
@@ -380,6 +381,16 @@ export class AgentRunner {
       // No saved sessions yet.
     }
     return undefined;
+  }
+
+  /** The session a conversation goes on in, on this computer. */
+  private chatSession(key: string): ChatSession | null {
+    try {
+      const kept = JSON.parse(this.getTaskSession(this.config.kind, key) ?? "null") as ChatSession | null;
+      return kept?.id && kept.told ? kept : null;
+    } catch {
+      return null;
+    }
   }
 
   private setTaskSession(kind: string, taskId: string, sessionId: string): void {
@@ -1144,20 +1155,27 @@ export class AgentRunner {
     // Said over again meanwhile.
     if (!now) return;
     // Left open: what a task of no special size gets, so that the default shown is the one that runs.
-    const tune = recommendModelAndEffort(me.tuning, { model: ctx.chat.model || me.model, effort: ctx.chat.effort || me.effort }, { title: "" });
+    const tune = runFor(me, { title: "", model: ctx.chat.model, effort: ctx.chat.effort });
     const cwd = this.config.repoOf?.(spaceId) ?? this.config.repoDir;
-    const ask = async (prompt: string, tuned: { model: string; effort: string }) => {
-      const said = await this.answerer({ kind: this.config.kind, cwd, name: me.name, duty: me.duty, rules: "", from: message.senderName, body: message.body, before: [], doing: "", prompt, tune: tuned });
+    const ask = async (prompt: string, { model, effort }: { model: string; effort: string }, sessionId?: string) => {
+      const said = await this.answerer({ kind: this.config.kind, cwd, name: me.name, duty: me.duty, rules: "", from: message.senderName, body: message.body, before: [], doing: "", prompt, tune: { model, effort }, ...(sessionId ? { sessionId } : {}) });
       if (said.tokensUsed > 0 || said.costCentsUsed > 0) await this.sendHeartbeat(said.tokensUsed, said.costCentsUsed);
-      return said.text.trim();
+      return { text: said.text.trim(), sessionId: said.sessionId };
     };
+    const keyOf = (part: string) => createHash("sha256").update(part).digest("hex").slice(0, 12);
+    const sessionKey = `chat:${ctx.chat.id}`;
+    let session = this.chatSession(sessionKey);
+    // What it last read was said over again: it would still go by what no longer stands.
+    if (session && !ctx.messages.some((m) => m.seq === session!.seq)) session = null;
 
     let before = ctx.messages.filter((m) => m.seq < now.seq);
     const compress = toCompress(before);
     if (compress) {
+      // As long as this, a session costs more each time than one begun anew from what is told in short.
+      session = null;
       const light = lightModel(me.tuning);
       try {
-        const summary = await ask(buildSummaryPrompt(ctx.chat.summary, compress.older), light ? modelToRun(me.tuning, light.id, "low") : tune);
+        const { text: summary } = await ask(buildSummaryPrompt(ctx.chat.summary, compress.older), light ? modelToRun(me.tuning, light.id, "low") : tune);
         if (!summary) throw new Error("the summary is empty");
         await this.api("POST", `${chatUrl}/summary`, { summary: summary.slice(0, 12_000), seq: compress.older.at(-1)!.seq });
         ctx = await read();
@@ -1173,7 +1191,22 @@ export class AgentRunner {
     let text: string;
     try {
       const files = folder ? await this.fetchFiles(message.files.map((file) => ({ file, from: "the message" })), folder) : [];
-      text = await ask(buildChatPrompt(ctx, { name: me.name, duty: me.duty, message: now, before, files }), tune);
+      let said: Awaited<ReturnType<typeof ask>> | null = null;
+      if (session) {
+        try {
+          said = await ask(buildChatFollowUp(ctx, session, { message: now, before, files, keyOf }), tune, session.id);
+          this.log("info", `Went on in session ${session.id.slice(0, 8)} of this conversation`);
+        } catch (err) {
+          if (err instanceof QuotaError) throw err;
+          this.log("info", `The session of this conversation is gone: it begins anew (${short((err as Error).message)})`);
+        }
+      }
+      said ??= await ask(buildChatPrompt(ctx, { name: me.name, duty: me.duty, message: now, before, files }), tune);
+      text = said.text;
+      if (said.sessionId) {
+        session = { id: said.sessionId, seq: now.seq, told: Object.fromEntries(Object.entries(chatParts(ctx)).map(([name, part]) => [name, keyOf(part)])) };
+        this.setTaskSession(this.config.kind, sessionKey, JSON.stringify(session));
+      } else session = null;
     } finally {
       if (folder) removeFolder(folder);
     }
@@ -1186,10 +1219,14 @@ export class AgentRunner {
       } catch (err) {
         if (!(err instanceof HttpStatusError)) throw err;
         if (err.code === "message_replaced") return;
+        // It believes they were made: the next message tells it what was said in the end.
+        session = null;
         said = [said, say(`任务没有创建：${err.message}`, `The tasks weren't made: ${err.message}`)].filter(Boolean).join("\n\n");
       }
     }
-    await this.api("POST", `${url}/messages`, { replyToId: message.id, body: said.slice(0, 19_000) || say("收到。", "Got it."), idempotencyKey: `answer-${message.id}` });
+    const sent = await this.api<{ message?: AgentMessageInfo }>("POST", `${url}/messages`, { replyToId: message.id, body: said.slice(0, 19_000) || say("收到。", "Got it."), idempotencyKey: `answer-${message.id}` });
+    // Its own answer it knows.
+    if (session && sent?.message) this.setTaskSession(this.config.kind, sessionKey, JSON.stringify({ ...session, seq: sent.message.seq }));
     this.log("info", `Answered ${message.senderName}: ${short(said)}`);
   }
 
@@ -1326,7 +1363,7 @@ export class AgentRunner {
     // The rest of a plan nearly used up is for what it has already; new work waits, or goes to someone else.
     if (this.lowNow) return;
 
-    for (const t of tasks) if (t.pendingHandoffToAgentId === me.id && t.status !== "paused" && !this.full) await start(t, true);
+    for (const t of tasks) if (t.pendingHandoffToAgentId === me.id && t.status !== "paused" && !waitsForPlan(me, t) && !this.full) await start(t, true);
 
     const depsDone = (t: AgentTaskInfo) =>
       // One that isn't listed is someone else's: Nootion says at the claim whether it is done.
@@ -1340,6 +1377,7 @@ export class AgentRunner {
       (t) =>
         t.status === "todo" &&
         depsDone(t) &&
+        !waitsForPlan(me, t) &&
         (given(t) || (t.assigneeAgentId === null && t.assigneeAgentIds.length === 0 && matchesCaps(t))),
     );
 
@@ -1644,17 +1682,10 @@ export class AgentRunner {
       // Fetch the budget-bounded context_pack before starting execution (§4.4, §5).
       const contextPack = await this.fetchContextPack(spaceId, activeTask.id);
 
-      const { model, effort } = contextPack.task;
-      const recommended = recommendModelAndEffort(me.tuning, { model: model || me.model, effort: effort || me.effort }, {
-        title: contextPack.task.title,
-        description: contextPack.task.description,
-        acceptanceCriteria: contextPack.task.acceptanceCriteria,
-        priority: contextPack.task.priority,
-        dependsOnCount: contextPack.dependencies.length,
-        mode: "implement",
-      });
-      const tune = { model: recommended.model, effort: recommended.effort };
-      const how = [tune.model, tune.effort, recommended.overridden ? `auto:${recommended.tier}` : ""].filter(Boolean).join(" · ");
+      const run = runFor(me, { ...contextPack.task, dependsOnCount: contextPack.dependencies.length, mode: "implement" });
+      const tune = { model: run.model, effort: run.effort };
+      const how = [tune.model, tune.effort, run.saves ? say("5 小时额度偏低，已降档", "little left of 5 hours: a lighter run") : ""].filter(Boolean).join(" · ");
+      const { tokenBudget, tokensUsed } = contextPack.task;
       const toolGroups = selectTaskToolGroups(contextPack, "implement");
       const scopedMcpUrl = `${this.baseUrl}/mcp?tools=${toolGroups.join(",")}`;
 
@@ -1714,6 +1745,8 @@ export class AgentRunner {
             ...(followUpPrompt ? { followUpPrompt } : {}),
             onProgress: (p) => {
               if (p.tokens !== undefined) running = p.tokens;
+              // Ended at once, not when it is done: what was used is told, and Nootion asks whether it goes on.
+              if (tokenBudget && tokensUsed + totalTokens + running > tokenBudget) this.slots.get(activeTask.id)?.abort.abort();
               // Kept at once: stopped halfway, it goes on in the same session.
               if (p.sessionId) this.setTaskSession(me.kind, activeTask.id, p.sessionId);
               if (p.model && !tune.model && p.model !== this.usualModel) {
@@ -1905,14 +1938,8 @@ export class AgentRunner {
     const contextPack = await this.fetchContextPack(spaceId, task.id);
     const toolGroups = selectTaskToolGroups(contextPack, "review");
     const scopedMcpUrl = `${this.baseUrl}/mcp?tools=${toolGroups.join(",")}`;
-    const recommended = recommendModelAndEffort(me.tuning, tuneOf(me), {
-      title: contextPack.task.title,
-      description: contextPack.task.description,
-      acceptanceCriteria: contextPack.task.acceptanceCriteria,
-      priority: contextPack.task.priority,
-      dependsOnCount: contextPack.dependencies.length,
-      mode: "review",
-    });
+    // What was chosen for the task is for whoever does it.
+    const run = runFor(me, { ...contextPack.task, model: "", effort: "", dependsOnCount: contextPack.dependencies.length, mode: "review" });
 
     const folder = filesFolder(worktreePath, `review-${task.id.slice(0, 8)}`);
     const sendDir = path.join(folder, "send");
@@ -1933,7 +1960,7 @@ export class AgentRunner {
         mcpUrl: scopedMcpUrl,
         agentToken: this.config.agentToken,
         contextPack,
-        tune: { model: recommended.model, effort: recommended.effort },
+        tune: { model: run.model, effort: run.effort },
         signal,
       });
       sent = await this.sendFiles(spaceId, sendDir);

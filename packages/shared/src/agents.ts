@@ -97,6 +97,8 @@ export interface AgentTuning {
   /** What it takes by itself when neither is named, as set on its computer. */
   defaults?: { model?: string; effort?: string };
 }
+/** What an agent takes for small work (proofreading, translation, small changes) and for hard work, where that isn't left to Nootion. */
+export type AgentPresets = Partial<Record<"simple" | "complex", { model: string; effort: string }>>;
 /** How hard an agent can think with a model, or with the one its command line takes by itself. */
 export const effortsOf = (tuning: AgentTuning, model: string): string[] => tuning.models.find((m) => m.id === model)?.efforts ?? tuning.efforts;
 
@@ -529,7 +531,10 @@ export const PROGRESS_RULES =
 
 /** Token & speed discipline injected into headless runner runs. */
 export const EFFICIENCY_RULES =
-  "Efficiency: run targeted/related tests first (`pnpm test:related` or specific test files) with compact output; run the full suite only before final merge and expand logs only on failure. " +
+  "Tests: run only those related to what you changed (`pnpm test:related` where the repository has it, else the test files of what you touched), with compact output, and read logs only on failure. " +
+  "The full suite is for a merge, a nightly run, or a person who asks for it: never run it by yourself. " +
+  'End your report with one line that begins with "Tests:" (in Chinese "测试："): which tests ran and how they went, and which did not run. ' +
+  "Efficiency: read a task's thread only from the last cursor on, and only the pages and files the task names. " +
   "For i18n, update only added/changed keys (check with `pnpm i18n:check`) — never rewrite full locale files. " +
   "Capture compressed screenshots only at final acceptance (<= 6 key images, <= 400KB each). " +
   "Batch independent read-only MCP lookups via `mcp_batch` and pass incremental `since` cursors on `message_thread`.";
@@ -622,6 +627,7 @@ export interface AgentInfo {
   /** The model its command line is started with, and how hard it thinks; empty: as set in the command line itself. */
   model: string;
   effort: string;
+  presets: AgentPresets;
   /** Null for a conversation, whose app decides, and until a runner told it. */
   tuning: AgentTuning | null;
   scope: AgentScope;
@@ -976,6 +982,8 @@ export interface SpaceAgentSettings {
   spaceId: string;
   /** Markdown rules every agent of the space follows, written by its people. */
   rules: string;
+  /** The most a new task may use, in tokens, before it asks; null: as much as it takes. */
+  taskTokenBudget: number | null;
   updatedAt: string;
 }
 
@@ -1180,6 +1188,7 @@ export const effortSchema = z
   .trim()
   .max(30)
   .regex(/^(?:[a-z][a-z0-9_-]*)?$/, "Not a level of thinking.");
+const presetSchema = z.object({ model: modelSchema.default(""), effort: effortSchema.default("") });
 const tasksAtOnceSchema = z.number().int().min(0).max(TASKS_AT_ONCE.max);
 const tuningSchema = z.object({
   model: z.boolean(),
@@ -1199,6 +1208,7 @@ export const updateAgentByHumanInput = z.object({
   /** Of a command line, in all its spaces, from its next task on; empty: as set in the command line itself. */
   model: modelSchema.optional(),
   effort: effortSchema.optional(),
+  presets: z.object({ simple: presetSchema, complex: presetSchema }).partial().optional(),
   /** Of a command line, in all its spaces; 0 and 1: one after the other. */
   tasksAtOnce: tasksAtOnceSchema.optional(),
   paused: z.boolean().optional(),
@@ -1654,5 +1664,7 @@ export type MessageSendInput = z.infer<typeof messageSendInput>;
 
 export const spaceAgentSettingsInput = z.object({
   rules: rulesSchema.optional(),
+  /** The most a new task may use, in tokens, unless it says otherwise; null: as much as it takes. */
+  taskTokenBudget: z.number().int().min(1000).max(1_000_000_000).nullable().optional(),
 });
 export type SpaceAgentSettingsInput = z.infer<typeof spaceAgentSettingsInput>;

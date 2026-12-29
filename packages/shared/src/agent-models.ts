@@ -104,8 +104,15 @@ const COMPLEX_SIGNALS =
 const SIMPLE_SIGNALS =
   /\b(typo|copy|rename|comment|i18n|translation|label|icon|badge|tooltip|padding|spacing|docs?|readme|changelog|small fix|minor)\b|错别字|文案|改名|注释|翻译|图标|间距|文档|小改|微调/i;
 
+const LIGHT_TITLE = /审稿|校对|润色|翻译|错别字|\b(proofread(ing)?|translat(e|ion|ing)|typos?)\b/i;
+const HARD_TITLE = /架构|重构|迁移|并发|死锁|内存泄漏|竞态|(复杂|疑难)(问题|调试|排查)|\b(architecture|redesign|refactor|migration|concurrency|deadlock|race condition|memory leak|root cause)\b/i;
+
 /** Classifies a task's complexity so runners can tier model & thinking effort automatically (simple->low, standard->medium, complex->high). */
 export function classifyTaskComplexity(task: TaskTierInput): { tier: TaskComplexity; effort: "low" | "medium" | "high"; reason: string } {
+  // What kind of work it is, its title says best: a long text to translate is still a light task.
+  if (task.priority !== "urgent" && !HARD_TITLE.test(task.title)) {
+    if (LIGHT_TITLE.test(task.title)) return { tier: "simple", effort: "low", reason: "proofreading, translation or a small change" };
+  } else if (HARD_TITLE.test(task.title)) return { tier: "complex", effort: "high", reason: "architecture or hard debugging" };
   const text = `${task.title}\n${task.description ?? ""}\n${task.acceptanceCriteria ?? ""}`;
   const len = text.length;
   const criteriaCount = (task.acceptanceCriteria ?? "").split("\n").filter((l) => /^\s*(?:[-*]|\d+\.)\s/.test(l)).length;
@@ -146,25 +153,42 @@ export function classifyTaskComplexity(task: TaskTierInput): { tier: TaskComplex
 export const lightModel = (tuning: AgentTuning | null | undefined): AgentModel | undefined =>
   tuning?.models.find((m) => /\b(haiku|flash|mini|lite)\b/i.test(m.id));
 
+/** The model for a task of this size where one maker's list tells them apart; else none: the command line's own. */
+function modelFor(tier: TaskComplexity, tuning: AgentTuning): string {
+  if (tier === "simple") return lightModel(tuning)?.id ?? "";
+  if (!tuning.models.every((m) => m.id.startsWith("claude-") || !m.id.includes("-"))) return "";
+  const family = tier === "complex" ? /\bopus\b/ : /\bsonnet\b/;
+  // A full name before a short one, as the list shows it.
+  return (tuning.models.find((m) => family.test(m.id) && m.id.includes("-")) ?? tuning.models.find((m) => family.test(m.id)))?.id ?? "";
+}
+
 /**
  * The model and the effort a task is started with. What was chosen in Nootion stands; what was left open follows the task:
- * a small change gets a light model and little thought, a complex one much thought. Else the command line's own model stays.
+ * a small change gets a light model and little thought, a usual one the middle, a complex one the strongest and much thought.
  */
 export function recommendModelAndEffort(
   tuning: AgentTuning | null | undefined,
   configured: { model: string; effort: string },
   task: TaskTierInput,
+  /** Another size than its own, to save. */
+  size?: TaskComplexity,
 ): { model: string; effort: string; tier: TaskComplexity; reason: string; overridden: boolean } {
-  const { tier, effort: fitting, reason } = classifyTaskComplexity(task);
+  const own = classifyTaskComplexity(task);
+  const tier = size ?? own.tier;
+  const { reason } = own;
+  const fitting = ({ simple: "low", standard: "medium", complex: "high" } as const)[tier];
   const as = (run: { model: string; effort: string }) => ({ ...run, tier, reason, overridden: run.model !== configured.model || run.effort !== configured.effort });
   const pinned = chosenModel({ ...configured, tuning: tuning ?? null });
   if (!tuning || (pinned.model && pinned.effort)) return as(configured);
 
-  const light = tier === "simple" ? lightModel(tuning) : undefined;
-  const model = pinned.model || light?.id || "";
+  // Where its name says how hard it thinks, the usual model is named with as much thought as the task takes.
+  const usual = chosenModel({ model: tuning.defaults?.model ?? "", effort: tuning.defaults?.effort ?? "", tuning });
+  const fromUsual = !pinned.model && !modelFor(tier, tuning) && tuning.models.some((m) => m.effortInId && m.id === usual.model);
+  const model = pinned.model || modelFor(tier, tuning) || (fromUsual ? usual.model : "");
   const found = tuning.models.find((m) => m.id === model);
   // Where the name says how hard it thinks, there is nothing to say about a model that isn't named.
   if (!model && tuning.models.some((m) => m.effortInId)) return as(configured);
   const can = found?.efforts ?? tuning.efforts;
-  return as(modelToRun(tuning, model, pinned.effort || (can.includes(fitting) ? fitting : "")));
+  const effort = pinned.effort || (can.includes(fitting) ? fitting : fromUsual ? usual.effort : "");
+  return as(modelToRun(tuning, model, effort));
 }

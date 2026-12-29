@@ -1,11 +1,13 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { dispatch, type AgentInfo } from "@nootion/shared";
+import { dispatch, type AgentChatContext, type AgentInfo } from "@nootion/shared";
 import { watchRun, type RunProgress } from "../src/activity.js";
-import { CHAT_WHOLE_CHARS, lastThatFit, readChatAnswer, toCompress } from "../src/chat.js";
-import { defaultsOf } from "../src/clis.js";
+import { buildAnswerInvocation } from "../src/adapters.js";
+import { buildChatFollowUp, buildChatPrompt, CHAT_WHOLE_CHARS, chatParts, lastThatFit, readChatAnswer, toCompress } from "../src/chat.js";
+import { canResumeAnswer, defaultsOf } from "../src/clis.js";
 
 const said = (lengths: number[]) => lengths.map((n, i) => ({ id: `m${i}`, seq: i + 1, fromType: "human" as const, senderName: "", body: "x".repeat(n) }));
 
@@ -83,5 +85,66 @@ describe("who does a task", () => {
     expect(dispatch([agent("a", 80)], hard, { model: "claude-opus-5-6", effort: "high" }, now)).toMatchObject({ model: "claude-opus-5-6", effort: "high", saves: false });
     // Another agent's model isn't one of its own.
     expect(dispatch([agent("a", 95), agent("b", 10)], hard, { model: "claude-opus-5-6" }, now)).toMatchObject({ agent: { id: "b" }, model: "" });
+  });
+});
+
+describe("persistent conversation session reuse", () => {
+  it("reuses CLI session with incremental follow-up prompt and reduces prompt size dramatically", () => {
+    const keyOf = (s: string) => createHash("sha256").update(s).digest("hex").slice(0, 12);
+    const ctx: AgentChatContext = {
+      chat: { id: "chat-1", spaceId: "s1", projectId: "p1", title: "Project chat", summary: "", summarySeq: 0, model: "", effort: "" } as never,
+      projectName: "Shop",
+      rules: "Rule 1: Always follow DESIGN.md.\n".repeat(40),
+      team: [
+        { id: "a1", name: "claude-macmini", duty: "Backend & runner", left: 65, model: "claude-sonnet-4-6", effort: "medium" },
+        { id: "a2", name: "agy-macmini", duty: "Frontend & UI", left: 88, model: "gemini-4-neon", effort: "medium" },
+      ] as never,
+      tasks: Array.from({ length: 8 }, (_, i) => ({ id: `t${i}`, title: `Open task ${i + 1}`, status: "in_progress", assigneeName: "agy-macmini" })) as never,
+      memory: Array.from({ length: 6 }, (_, i) => ({ kind: "decision", title: `Decision ${i + 1}`, body: "Keep fixed height and CLS near zero." })) as never,
+      messages: [
+        { id: "m1", seq: 1, fromType: "human", senderName: "Carlos", body: "先帮我拆一下前端优化任务" },
+        { id: "m2", seq: 2, fromType: "agent", senderName: "lead", body: "好的，已拆成两个子任务派给 agy-macmini。" },
+        { id: "m3", seq: 3, fromType: "human", senderName: "Carlos", body: "再加一个额度预计消耗的列" },
+      ] as never,
+    };
+
+    const fullTurn1 = buildChatPrompt(ctx, {
+      name: "lead",
+      duty: "Coordinator",
+      message: ctx.messages[0]!,
+      before: [],
+    });
+    expect(fullTurn1).toContain("all the agent needs and nothing more");
+    expect(fullTurn1).toContain("comes back to you to be accepted");
+
+    const session = {
+      id: "sess-12345678",
+      seq: 2,
+      told: Object.fromEntries(Object.entries(chatParts(ctx)).map(([k, v]) => [k, keyOf(v)])),
+    };
+    const fullTurn2WithoutReuse = buildChatPrompt(ctx, {
+      name: "lead",
+      duty: "Coordinator",
+      message: ctx.messages[2]!,
+      before: ctx.messages.slice(0, 2),
+    });
+    const incrementalTurn2 = buildChatFollowUp(ctx, session, {
+      message: ctx.messages[2]!,
+      before: ctx.messages.slice(0, 2),
+      keyOf,
+    });
+
+    // Unchanged rules/team/tasks/memory are omitted; only the new message is sent.
+    expect(incrementalTurn2).toContain("再加一个额度预计消耗的列");
+    expect(incrementalTurn2).not.toContain("Rule 1: Always follow DESIGN.md.");
+    expect(incrementalTurn2.length).toBeLessThan(fullTurn2WithoutReuse.length * 0.25);
+
+    // Resumable CLIs receive their resume flag; non-resumable CLIs fall back cleanly.
+    expect(canResumeAnswer("claude-code")).toBe(true);
+    expect(canResumeAnswer("antigravity")).toBe(true);
+    expect(canResumeAnswer("gemini-cli")).toBe(false);
+    expect(buildAnswerInvocation("claude-code", "/tmp", incrementalTurn2, undefined, session.id).args).toContain("--resume");
+    expect(buildAnswerInvocation("antigravity", "/tmp", incrementalTurn2, undefined, session.id).args).toContain("--conversation");
+    expect(buildAnswerInvocation("gemini-cli", "/tmp", fullTurn2WithoutReuse, undefined, session.id).args).not.toContain("--resume");
   });
 });

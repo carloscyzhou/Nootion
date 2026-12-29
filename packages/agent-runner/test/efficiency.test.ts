@@ -5,14 +5,18 @@ import { describe, expect, it } from "vitest";
 import {
   ACTIVITY_THROTTLE,
   classifyTaskComplexity,
+  EFFICIENCY_RULES,
+  estimateTaskTokens,
   expandMcpToolGroups,
   recommendModelAndEffort,
+  runFor,
   SCREENSHOT_POLICY,
   truncateTailWithSummary,
+  waitsForPlan,
   type AgentContextPack,
   type AgentTuning,
 } from "@nootion/shared";
-import { optimizeScreenshotsForSend, selectTaskToolGroups, summarizeToolOutput } from "../src/index.js";
+import { buildCliInvocation, optimizeScreenshotsForSend, selectTaskToolGroups, summarizeToolOutput, testsIn } from "../src/index.js";
 
 describe("Token & speed runner optimizations", () => {
   it("4) keeps tail errors/summary and writes sanitized full log file on truncation", () => {
@@ -103,7 +107,17 @@ describe("Token & speed runner optimizations", () => {
     );
     expect(complex.tier).toBe("complex");
     expect(complex.effort).toBe("high");
-    expect(complex.model).toBe("");
+    expect(complex.model).toBe("claude-opus-5-6");
+
+    // Standard task on a new Claude agent defaults to Sonnet medium, NOT Opus medium.
+    const standard = recommendModelAndEffort(
+      tuning,
+      { model: "", effort: "" },
+      { title: "Add pagination to search endpoint", description: "Support cursor query param", priority: "medium" },
+    );
+    expect(standard.tier).toBe("standard");
+    expect(standard.model).toBe("claude-sonnet-4-6");
+    expect(standard.effort).toBe("medium");
 
     // Explicit pin is honored
     const pinned = recommendModelAndEffort(
@@ -151,5 +165,79 @@ describe("Token & speed runner optimizations", () => {
     expect(allowed.size).toBe(17);
     expect(allowed.has("context_pack")).toBe(true);
     expect(allowed.has("create_database")).toBe(false);
+  });
+
+  it("10) enforces tiered testing in EFFICIENCY_RULES and extracts Tests:/测试： summary lines", () => {
+    expect(EFFICIENCY_RULES).toContain("pnpm test:related");
+    expect(EFFICIENCY_RULES).toMatch(/full suite is for a merge, a nightly run, or a person who asks/i);
+    expect(testsIn("Done.\n测试：已跑 chat.test.ts、efficiency.test.ts（全部通过）；未跑全量测试。")).toBe(
+      "已跑 chat.test.ts、efficiency.test.ts（全部通过）；未跑全量测试。",
+    );
+    expect(testsIn("Summary\n**Tests:** ran design.test.ts (23 passed); skipped full suite")).toBe(
+      "ran design.test.ts (23 passed); skipped full suite",
+    );
+  });
+
+  it("11) applies per-agent presets, task overrides, 5h-window downgrade/queueing, and task token estimates", () => {
+    const tuning: AgentTuning = {
+      model: true,
+      models: [
+        { id: "claude-opus-5-6", efforts: ["low", "medium", "high"] },
+        { id: "claude-sonnet-4-6", efforts: ["low", "medium", "high"] },
+        { id: "claude-haiku-4-5", efforts: ["low", "medium"] },
+      ],
+      efforts: ["low", "medium", "high"],
+    };
+    const now = new Date("2026-12-30T00:00:00Z");
+    const agent = {
+      model: "claude-sonnet-4-6",
+      effort: "medium",
+      tuning,
+      presets: {
+        simple: { model: "claude-haiku-4-5", effort: "low" },
+        complex: { model: "claude-opus-5-6", effort: "high" },
+      },
+      plan: { at: now.toISOString(), windows: [{ name: "5h", minutes: 300, usedPercent: 40, resetsAt: null }] },
+    };
+
+    // Proofreading/translation uses simple preset; architecture uses complex preset; task override wins.
+    const simpleRun = runFor(agent, { title: "翻译登录页文案", priority: "medium" }, now);
+    expect(simpleRun).toMatchObject({ model: "claude-haiku-4-5", effort: "low", tier: "simple", saves: false });
+
+    const complexRun = runFor(agent, { title: "重构并发队列架构", priority: "medium" }, now);
+    expect(complexRun).toMatchObject({ model: "claude-opus-5-6", effort: "high", tier: "complex", saves: false });
+
+    const overrideRun = runFor(agent, { title: "翻译登录页文案", model: "claude-sonnet-4-6", effort: "high" }, now);
+    expect(overrideRun).toMatchObject({ model: "claude-sonnet-4-6", effort: "high" });
+
+    // CLI invocation actually receives the resolved model/effort flags.
+    const spec = buildCliInvocation(
+      { kind: "claude-code", worktreePath: "/tmp/repo", tune: { model: simpleRun.model, effort: simpleRun.effort } } as never,
+      "hello",
+    );
+    expect(spec.args).toContain("--model");
+    expect(spec.args).toContain("claude-haiku-4-5");
+    expect(spec.args).toContain("--effort");
+    expect(spec.args).toContain("low");
+
+    // 5h window <= 25% remaining (usedPercent >= 75) downgrades non-urgent tasks by one tier.
+    const lowPlan = { at: now.toISOString(), windows: [{ name: "5h", minutes: 300, usedPercent: 80, resetsAt: null }] };
+    const downgraded = runFor({ ...agent, plan: lowPlan }, { title: "重构并发队列架构", priority: "medium" }, now);
+    expect(downgraded).toMatchObject({ model: "claude-sonnet-4-6", effort: "medium", tier: "standard", saves: true });
+    // Urgent tasks are not downgraded.
+    const urgentRun = runFor({ ...agent, plan: lowPlan }, { title: "重构并发队列架构", priority: "urgent" }, now);
+    expect(urgentRun).toMatchObject({ model: "claude-opus-5-6", effort: "high", tier: "complex", saves: false });
+
+    // 5h window <= 10% remaining (usedPercent >= 90) queues non-urgent/non-high tasks.
+    const criticalPlan = { at: now.toISOString(), windows: [{ name: "5h", minutes: 300, usedPercent: 92, resetsAt: null }] };
+    expect(waitsForPlan({ plan: criticalPlan }, { priority: "medium" }, now)).toBe(true);
+    expect(waitsForPlan({ plan: criticalPlan }, { priority: "low" }, now)).toBe(true);
+    expect(waitsForPlan({ plan: criticalPlan }, { priority: "high" }, now)).toBe(false);
+    expect(waitsForPlan({ plan: criticalPlan }, { priority: "urgent" }, now)).toBe(false);
+
+    // Estimated task tokens: progress extrapolation >= 10%, tier baseline before 10%, null when done.
+    expect(estimateTaskTokens({ title: "Feature", status: "in_progress", tokensUsed: 40_000, progressPercent: 50 })).toBe(80_000);
+    expect(estimateTaskTokens({ title: "翻译文案", status: "todo", tokensUsed: 0, progressPercent: 0 })).toBe(35_000);
+    expect(estimateTaskTokens({ title: "Done task", status: "done", tokensUsed: 50_000, progressPercent: 100 })).toBeNull();
   });
 });
