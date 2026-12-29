@@ -1,3 +1,6 @@
+# PAUSED by Carlos on 2026-12-30: only runs by hand ("Run workflow") while Nootion is in development, to stop the failure emails.
+# To restore: uncomment the triggers under "on:" and delete this note. Until then, the automatic runs described below don't happen.
+#
 # Checks the code, then publishes the Docker image to the GitHub registry (ghcr.io/btronquo/nootion: the action lowercases the repository name).
 # Branches follow git flow (see CONTRIBUTING.md):
 #   - pull request        -> tests only
@@ -7,10 +10,11 @@
 name: CI
 
 on:
-  push:
-    branches: [main, develop]
-    tags: ["v*.*.*"]
-  pull_request:
+  workflow_dispatch:
+  # push:
+  #   branches: [main, develop]
+  #   tags: ["v*.*.*"]
+  # pull_request:
 
 permissions:
   contents: read

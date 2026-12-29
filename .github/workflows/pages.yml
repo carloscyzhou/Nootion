@@ -1,3 +1,6 @@
+# PAUSED by Carlos on 2026-12-30: only runs by hand ("Run workflow") while Nootion is in development, to stop the failure emails.
+# To restore: uncomment the triggers under "on:" and delete this note. Until then, the automatic runs described below don't happen.
+#
 # Nootion's website and documentation (site/ and docs/), published on GitHub Pages: https://btronquo.github.io/Nootion/
 #   - push to main (releases and hotfixes) that changes the site or the docs -> builds and publishes
 #   - "Run workflow" on the Actions tab                                       -> same, from the branch chosen
@@ -5,16 +8,16 @@
 name: Pages
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "site/**"
-      - "docs/**"
-      - "package.json"
-      - "apps/web/public/favicon.svg"
-      - "apps/web/public/apple-touch-icon.png"
-      - ".github/workflows/pages.yml"
   workflow_dispatch:
+  # push:
+  #   branches: [main]
+  #   paths:
+  #     - "site/**"
+  #     - "docs/**"
+  #     - "package.json"
+  #     - "apps/web/public/favicon.svg"
+  #     - "apps/web/public/apple-touch-icon.png"
+  #     - ".github/workflows/pages.yml"
 
 permissions:
   contents: read

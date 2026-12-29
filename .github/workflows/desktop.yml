@@ -1,3 +1,6 @@
+# PAUSED by Carlos on 2026-12-30: only runs by hand ("Run workflow") while Nootion is in development, to stop the failure emails.
+# To restore: uncomment the triggers under "on:" and delete this note. Until then, the automatic runs described below don't happen.
+#
 # The desktop app (apps/desktop): checks on every change to it, installers for Windows, macOS and Linux on a tag.
 #   - pull request or push touching apps/desktop -> Rust format, lints and tests
 #   - git tag "v1.2.3" (a Nootion release)          -> builds the three platforms and attaches them to that version's
@@ -11,13 +14,13 @@
 name: Desktop
 
 on:
-  push:
-    branches: [main, develop]
-    tags: ["v*", "desktop-v*"]
-    paths: ["apps/desktop/**", ".github/workflows/desktop.yml"]
-  pull_request:
-    paths: ["apps/desktop/**", ".github/workflows/desktop.yml"]
   workflow_dispatch:
+  # push:
+  #   branches: [main, develop]
+  #   tags: ["v*", "desktop-v*"]
+  #   paths: ["apps/desktop/**", ".github/workflows/desktop.yml"]
+  # pull_request:
+  #   paths: ["apps/desktop/**", ".github/workflows/desktop.yml"]
 
 permissions:
   contents: read

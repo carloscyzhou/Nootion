@@ -1,3 +1,6 @@
+# PAUSED by Carlos on 2026-12-30: only runs by hand ("Run workflow") while Nootion is in development, to stop the failure emails.
+# To restore: uncomment the triggers under "on:" and delete this note. Until then, the automatic runs described below don't happen.
+#
 # The phone apps (apps/mobile): an .apk for Android, and an unsigned .ipa for iPhone with what it takes to sign it.
 #   - push to develop, main or an agent's branch, or pull request, touching apps/mobile -> builds both, kept as the run's artifacts
 #   - "Run workflow"                                                                    -> same
@@ -6,13 +9,13 @@
 name: Mobile
 
 on:
-  push:
-    branches: [main, develop, "agent/**"]
-    tags: ["mobile-v*"]
-    paths: ["apps/mobile/**", ".github/workflows/mobile.yml"]
-  pull_request:
-    paths: ["apps/mobile/**", ".github/workflows/mobile.yml"]
   workflow_dispatch:
+  # push:
+  #   branches: [main, develop, "agent/**"]
+  #   tags: ["mobile-v*"]
+  #   paths: ["apps/mobile/**", ".github/workflows/mobile.yml"]
+  # pull_request:
+  #   paths: ["apps/mobile/**", ".github/workflows/mobile.yml"]
 
 permissions:
   contents: read
