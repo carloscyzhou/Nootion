@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
-import { Brain, ChevronRight, CircleAlert, MessageSquareText, Pencil, Plus, RotateCcw, Trash2 } from "lucide-react";
+import { Brain, ChevronRight, CircleAlert, FileDiff, MessageSquareText, Pencil, Plus, RotateCcw, Trash2 } from "lucide-react";
 import { chosenModel, t, type AgentChatInfo, type AgentInfo, type AgentMessageInfo, type AgentProject, type AgentTaskInfo } from "@nootion/shared";
 import { SkeletonBar, SkeletonLines } from "../components/Skeleton";
 import { ErrorText } from "../components/ui";
@@ -12,6 +12,8 @@ import { Crossfade } from "../ui/crossfade";
 import { Empty } from "../ui/empty";
 import { AgentSpaceProvider, presentFirst, agentsOf, spacePath, useAgentAction, useAgentSpace, type AgentSpace } from "./data";
 import { FileList, useDraft } from "./Files";
+import type { FileLinkTarget } from "./fileLinks";
+import { FilePreviewProvider, WorkspaceFilesDrawer } from "./FileViewer";
 import { MemoryPanel } from "./Memory";
 import { useMentions } from "./Mentions";
 import { MessageBox, SendButton } from "./MessageBox";
@@ -159,6 +161,12 @@ function Conversation({
   const { body, setBody, files, deliver } = useDraft(spaceId, draftName);
   const [begun, setBegun] = useKept(`${draftName}:tune`, NO_TUNE);
   const [memory, setMemory] = useState(false);
+  const [filesOpen, setFilesOpen] = useState(false);
+  const [fileTarget, setFileTarget] = useState<FileLinkTarget | null>(null);
+  const openFilePreview = (target: FileLinkTarget) => {
+    setFileTarget(target);
+    setFilesOpen(true);
+  };
   /** The message said over again, with its words while they are changed. */
   const [editing, setEditing] = useState<string | null>(null);
   const act = useAgentAction<{ chat: AgentChatInfo }>(spaceId);
@@ -224,7 +232,7 @@ function Conversation({
   const chosen = agent && chosenModel(agent);
   const run = agent && { tuning: agent.tuning, model: set.model || agent.model, effort: set.effort };
   return (
-    <>
+    <FilePreviewProvider onOpenFile={openFilePreview}>
       <section className="flex min-w-0 flex-1 flex-col" data-conversation={chat?.id ?? NEW}>
         <div className={HEAD}>
           <div className="min-w-0 flex-1 @3xl:hidden">
@@ -260,6 +268,20 @@ function Conversation({
             <h2 className="min-w-0 flex-1 truncate px-2 text-sm font-semibold @max-3xl:hidden">{t("agents.chat.new")}</h2>
           )}
           {place}
+          {chat && (
+            <IconButton
+              label={t("agents.files.changes")}
+              aria-pressed={filesOpen}
+              onClick={() => {
+                setFileTarget(null);
+                setFilesOpen(true);
+              }}
+              className={`size-8 rounded-lg ${filesOpen ? "bg-fill text-ink" : ""}`}
+              data-open-files=""
+            >
+              <FileDiff size={16} />
+            </IconButton>
+          )}
           {chat && (
             <IconButton
               label={t("agents.chat.archive")}
@@ -380,7 +402,17 @@ function Conversation({
           <MemoryPanel projectId={projectId} />
         </aside>
       )}
-    </>
+      {chat && (
+        <WorkspaceFilesDrawer
+          spaceId={spaceId}
+          scope={{ kind: "chat", id: chat.id }}
+          open={filesOpen}
+          target={fileTarget}
+          onSelectTarget={setFileTarget}
+          onClose={() => setFilesOpen(false)}
+        />
+      )}
+    </FilePreviewProvider>
   );
 }
 
@@ -466,7 +498,11 @@ function Said({
           </div>
         </div>
       ) : (
-        m.body && <p className="max-w-xl rounded-2xl bg-fill px-4 py-3 text-sm whitespace-pre-wrap [overflow-wrap:anywhere]">{m.body}</p>
+        m.body && (
+          <div className="max-w-xl rounded-2xl bg-fill px-4 py-3">
+            <RichText text={m.body} className="text-sm" />
+          </div>
+        )
       )}
       {onAgain && !editing && (
         <div className="flex h-8 items-center opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 touch:opacity-100">

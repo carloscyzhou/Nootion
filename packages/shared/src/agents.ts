@@ -777,6 +777,37 @@ export interface TaskCommit {
   title: string;
 }
 
+export type WorkspaceFileStatus = "added" | "modified" | "deleted" | "renamed" | "untracked";
+
+export interface WorkspaceChangedFile {
+  path: string;
+  status: WorkspaceFileStatus;
+  additions: number | null;
+  deletions: number | null;
+}
+
+export interface WorkspaceChangesResponse {
+  available: boolean;
+  rootLabel: string | null;
+  branch: string | null;
+  commits: TaskCommit[];
+  files: WorkspaceChangedFile[];
+  reason?: string;
+}
+
+export interface WorkspaceFileDetail {
+  path: string;
+  exists: boolean;
+  binary: boolean;
+  truncated: boolean;
+  sizeBytes: number;
+  lineCount: number;
+  content: string | null;
+  diff: string | null;
+  diffTruncated: boolean;
+  status: WorkspaceFileStatus | null;
+}
+
 /** Where a task stood when it was stopped or went to another agent: all that whoever goes on must read, but for what was said since. */
 export interface TaskHandoff {
   at: string;

@@ -180,6 +180,8 @@ interface Slot {
   dir: string;
   /** Ends what runs for it. */
   abort: AbortController;
+  /** Preempts only the active CLI step so new human instructions are applied immediately. */
+  steer?: (message: AgentMessageInfo) => void;
 }
 
 class HttpStatusError extends Error {
@@ -983,7 +985,10 @@ export class AgentRunner {
       this.cursor = ev.cursor;
       if (ev.type === "refresh_plan") return void this.refreshPlan();
       if (ev.task) this.stopIfGone(ev.task);
-      if (ev.message) void this.readMessages();
+      if (ev.message) {
+        this.maybeSteerTask(ev.message);
+        void this.readMessages();
+      }
       void this.reconcileAndWork();
     } catch {
       // Ignore malformed frame.
@@ -1030,18 +1035,12 @@ export class AgentRunner {
         if (this.config.onMessage) {
           await Promise.resolve(this.config.onMessage(message)).catch((e) => this.log("warn", `onMessage handler error: ${(e as Error).message}`));
         }
-        // A human message on the task we are actively executing will be applied in-session before submitting.
-        if (
-          message.taskId &&
-          this.slots.get(message.taskId)?.kind === "implement" &&
-          message.fromType === "human" &&
-          ["message", "mention", "question"].includes(message.kind) &&
-          !message.body.startsWith("🤝")
-        ) {
+        // A human message on the task we are actively executing preempts the current step immediately.
+        if (this.maybeSteerTask(message)) {
           await this.notice(
             spaceId,
             message,
-            say("已收到你的新要求，当前步骤完成后会立即在同一会话中继续处理。", "Got your new instructions — I'll apply them in this same session right after the current step finishes."),
+            say("已收到你的新指示，正在立即中断当前步骤并按新要求纠偏。", "Got your new instructions — interrupting the current step now to steer immediately."),
             "midtask-ack",
           ).catch((e) => this.log("warn", `Couldn't acknowledge mid-task message: ${(e as Error).message}`));
           continue;
@@ -1051,6 +1050,16 @@ export class AgentRunner {
       void this.answerNext();
       if (messages.length < 50) return;
     }
+  }
+
+  /** If a human speaks in a task we are actively implementing, immediately preempt the running step to steer. */
+  private maybeSteerTask(message: AgentMessageInfo): boolean {
+    if (!message.taskId || message.fromType !== "human") return false;
+    if (!["message", "mention", "question"].includes(message.kind) || message.body.startsWith("🤝")) return false;
+    const slot = this.slots.get(message.taskId);
+    if (!slot || slot.kind !== "implement" || !slot.steer) return false;
+    slot.steer(message);
+    return true;
   }
 
   /**
@@ -1185,9 +1194,37 @@ export class AgentRunner {
     if (!now) return;
     // Left open: what a task of no special size gets, so that the default shown is the one that runs.
     const tune = runFor(me, { title: "", model: ctx.chat.model, effort: ctx.chat.effort });
-    const cwd = this.config.repoOf?.(spaceId) ?? this.config.repoDir;
-    const ask = async (prompt: string, { model, effort }: { model: string; effort: string }, sessionId?: string) => {
-      const said = await this.answerer({ kind: this.config.kind, cwd, name: me.name, duty: me.duty, rules: "", from: message.senderName, body: message.body, before: [], doing: "", prompt, tune: { model, effort }, ...(sessionId ? { sessionId } : {}) });
+    const projectRepo = ctx.projectRepository ? (this.config.findRepository?.(ctx.projectRepository) ?? null) : null;
+    const cwd = projectRepo ?? this.config.repoOf?.(spaceId) ?? this.config.repoDir;
+    const fullAccess = Boolean(cwd && fs.existsSync(cwd));
+    const ask = async (
+      prompt: string,
+      { model, effort }: { model: string; effort: string },
+      sessionId?: string,
+      opts?: { fullAccess?: boolean },
+    ) => {
+      const said = await this.answerer({
+        kind: this.config.kind,
+        cwd,
+        name: me.name,
+        duty: me.duty,
+        rules: "",
+        from: message.senderName,
+        body: message.body,
+        before: [],
+        doing: "",
+        prompt,
+        tune: { model, effort },
+        ...(opts?.fullAccess
+          ? {
+              fullAccess: true,
+              mcpConfigPath: this.config.mcpConfigPath,
+              mcpUrl: `${this.baseUrl}/mcp`,
+              agentToken: this.config.agentToken,
+            }
+          : {}),
+        ...(sessionId ? { sessionId } : {}),
+      });
       if (said.tokensUsed > 0 || said.costCentsUsed > 0) await this.sendHeartbeat(said.tokensUsed, said.costCentsUsed);
       return { text: said.text.trim(), sessionId: said.sessionId };
     };
@@ -1223,14 +1260,14 @@ export class AgentRunner {
       let said: Awaited<ReturnType<typeof ask>> | null = null;
       if (session) {
         try {
-          said = await ask(buildChatFollowUp(ctx, session, { message: now, before, files, keyOf }), tune, session.id);
+          said = await ask(buildChatFollowUp(ctx, session, { message: now, before, files, keyOf }), tune, session.id, { fullAccess });
           this.log("info", `Went on in session ${session.id.slice(0, 8)} of this conversation`);
         } catch (err) {
           if (err instanceof QuotaError) throw err;
           this.log("info", `The session of this conversation is gone: it begins anew (${short((err as Error).message)})`);
         }
       }
-      said ??= await ask(buildChatPrompt(ctx, { name: me.name, duty: me.duty, message: now, before, files }), tune);
+      said ??= await ask(buildChatPrompt(ctx, { name: me.name, duty: me.duty, message: now, before, files, cwd, fullCli: fullAccess }), tune, undefined, { fullAccess });
       text = said.text;
       if (said.sessionId) {
         session = { id: said.sessionId, seq: now.seq, told: Object.fromEntries(Object.entries(chatParts(ctx)).map(([name, part]) => [name, keyOf(part)])) };
@@ -1768,7 +1805,7 @@ export class AgentRunner {
     };
     try {
       // Fetch the budget-bounded context_pack before starting execution (§4.4, §5).
-      const contextPack = await this.fetchContextPack(spaceId, activeTask.id);
+      let contextPack = await this.fetchContextPack(spaceId, activeTask.id);
 
       const run = runFor(me, { ...contextPack.task, dependsOnCount: contextPack.dependencies.length, mode: "implement" });
       const tune = { model: run.model, effort: run.effort };
@@ -1802,8 +1839,30 @@ export class AgentRunner {
       let lastPrUrl: string | null = null;
       let lastTestResult: string | null = null;
       let currentFiles = files;
+      const pendingSteer: AgentMessageInfo[] = [];
+      let activeStepAbort: AbortController | null = null;
+      let steeredThisRound = false;
+      const slot = this.slots.get(activeTask.id);
+      if (slot) {
+        slot.steer = (msg) => {
+          if (msg.seq <= seenMessageSeq || pendingSteer.some((m) => m.id === msg.id)) return;
+          pendingSteer.push(msg);
+          steeredThisRound = true;
+          if (activeStepAbort && !activeStepAbort.signal.aborted) {
+            this.log("info", `Interrupting current step of "${activeTask.title}" for immediate human steering`);
+            activeStepAbort.abort("human_steer");
+          }
+        };
+      }
 
-      for (let round = 0; round < 6; round++) {
+      for (let round = 0; round < 12; round++) {
+        const stepAbort = new AbortController();
+        activeStepAbort = stepAbort;
+        steeredThisRound = false;
+        const onOuterAbort = () => stepAbort.abort("task_stopped");
+        if (signal.aborted) stepAbort.abort("task_stopped");
+        else signal.addEventListener("abort", onOuterAbort, { once: true });
+
         const activity = this.followActivity(taskUrl, wt, {
           taskId: activeTask.id,
           parentTaskId: activeTask.parentTaskId ?? null,
@@ -1811,12 +1870,13 @@ export class AgentRunner {
           agentName: me.name,
           parentAgentId: me.parentAgentId ?? null,
         });
-        const releaseFairSlot = this.config.fairQueue ? await this.config.fairQueue.acquire(me.ownerUserId, signal) : null;
+        let releaseFairSlot: (() => void) | null = null;
         let execFailed = false;
         let stopReason: string | undefined;
         let stopTimedOut = false;
-        let execRes;
+        let execRes: Awaited<ReturnType<AgentExecutor>> | null = null;
         try {
+          releaseFairSlot = this.config.fairQueue ? await this.config.fairQueue.acquire(me.ownerUserId, stepAbort.signal) : null;
           execRes = await this.executor({
             onActivity: activity.seen,
             kind: me.kind,
@@ -1848,60 +1908,72 @@ export class AgentRunner {
                 void this.tellTuning().catch(() => {});
               }
             },
-            signal,
+            signal: stepAbort.signal,
           });
         } catch (err) {
-          execFailed = true;
-          const msg = err instanceof Error ? err.message : String(err);
-          if (err instanceof QuotaError) stopReason = "quota_exhausted";
-          else if (/timed?\s*out|ETIMEDOUT/i.test(msg)) {
-            stopTimedOut = true;
-            stopReason = "timeout";
-          } else if (signal.aborted && !stopReason) stopReason = "session_interrupted";
-          throw err;
+          if (!signal.aborted && steeredThisRound) {
+            stopReason = "human_steer";
+          } else {
+            execFailed = true;
+            const msg = err instanceof Error ? err.message : String(err);
+            if (err instanceof QuotaError) stopReason = "quota_exhausted";
+            else if (/timed?\s*out|ETIMEDOUT/i.test(msg)) {
+              stopTimedOut = true;
+              stopReason = "timeout";
+            } else if (signal.aborted && !stopReason) stopReason = "session_interrupted";
+            throw err;
+          }
         } finally {
+          signal.removeEventListener("abort", onOuterAbort);
+          if (activeStepAbort === stepAbort) activeStepAbort = null;
           releaseFairSlot?.();
           if (!stopReason && signal.aborted) stopReason = "session_interrupted";
           await activity.stop({ failed: execFailed, reason: stopReason, timedOut: stopTimedOut });
         }
 
-        totalTokens += execRes.tokensUsed || running;
-        running = 0;
-        totalCostCents += execRes.costCentsUsed;
-        if (execRes.summary) lastSummary = execRes.summary;
-        if (execRes.stderr) lastStderr = execRes.stderr;
-        if (execRes.prUrl !== undefined) lastPrUrl = execRes.prUrl;
-        if (execRes.testResult !== undefined) lastTestResult = execRes.testResult;
-        if (execRes.sessionId) {
-          currentSessionId = execRes.sessionId;
-          this.setTaskSession(me.kind, activeTask.id, execRes.sessionId);
-        }
-
-        this.planAfterRun(execRes.quotaLow);
-
-        // What it must ask (§7.7) is asked, and the task goes on by itself with the answer, instead of hanging.
-        const approval = execRes.needsApprovalQuestion;
-        const question = execRes.question ?? (approval ? { body: approval } : null);
-        if (question) {
-          await count();
-          await this.api("POST", `/spaces/${encodeURIComponent(spaceId)}/agents/messages`, {
-            taskId: activeTask.id,
-            kind: "question",
-            ...question,
-            ...(await this.sendFiles(spaceId, sendDir)),
-          });
-          try {
-            await this.api("POST", `${taskUrl}/block`, {
-              reason: `${approval ? "Awaiting human approval" : "Awaiting an answer"}: ${question.body.slice(0, 300)}`,
-              waitsFor: "answer",
-            });
-            this.log("info", `Task "${activeTask.title}" waits for an answer: ${short(question.body)}`);
-          } catch (err) {
-            if (!(err instanceof HttpStatusError && err.code === "nothing_asked")) throw err;
-            // Answered already: it goes on at once.
-            for (const seen of this.processedTaskVersions) if (seen.startsWith(`${activeTask.id}:`)) this.processedTaskVersions.delete(seen);
+        if (execRes) {
+          totalTokens += execRes.tokensUsed || running;
+          running = 0;
+          totalCostCents += execRes.costCentsUsed;
+          if (execRes.summary) lastSummary = execRes.summary;
+          if (execRes.stderr) lastStderr = execRes.stderr;
+          if (execRes.prUrl !== undefined) lastPrUrl = execRes.prUrl;
+          if (execRes.testResult !== undefined) lastTestResult = execRes.testResult;
+          if (execRes.sessionId) {
+            currentSessionId = execRes.sessionId;
+            this.setTaskSession(me.kind, activeTask.id, execRes.sessionId);
           }
-          return;
+
+          this.planAfterRun(execRes.quotaLow);
+
+          // What it must ask (§7.7) is asked, and the task goes on by itself with the answer, instead of hanging.
+          const approval = execRes.needsApprovalQuestion;
+          const question = execRes.question ?? (approval ? { body: approval } : null);
+          if (question && !steeredThisRound && pendingSteer.length === 0) {
+            await count();
+            await this.api("POST", `/spaces/${encodeURIComponent(spaceId)}/agents/messages`, {
+              taskId: activeTask.id,
+              kind: "question",
+              ...question,
+              ...(await this.sendFiles(spaceId, sendDir)),
+            });
+            try {
+              await this.api("POST", `${taskUrl}/block`, {
+                reason: `${approval ? "Awaiting human approval" : "Awaiting an answer"}: ${question.body.slice(0, 300)}`,
+                waitsFor: "answer",
+              });
+              this.log("info", `Task "${activeTask.title}" waits for an answer: ${short(question.body)}`);
+            } catch (err) {
+              if (!(err instanceof HttpStatusError && err.code === "nothing_asked")) throw err;
+              // Answered already: it goes on at once.
+              for (const seen of this.processedTaskVersions) if (seen.startsWith(`${activeTask.id}:`)) this.processedTaskVersions.delete(seen);
+            }
+            return;
+          }
+        } else {
+          // Step was preempted mid-flight by a human steering message: keep running token count and proceed straight to steering.
+          totalTokens += running;
+          running = 0;
         }
 
         // Its command line may have moved the task on by itself, with Nootion's tools: that stands.
@@ -1913,32 +1985,47 @@ export class AgentRunner {
           return;
         }
 
-        // Before submitting, check incrementally (since cursor + noise filtered) whether the user sent any new requirements/changes.
+        // Check incrementally (since cursor + noise filtered) + any immediate SSE steering queue.
         const thread = await this.api<{ messages: AgentMessageInfo[] }>(
           "GET",
           `/spaces/${encodeURIComponent(spaceId)}/agents/messages/thread?taskId=${encodeURIComponent(activeTask.id)}&limit=50&excludeNoise=1${seenMessageSeq > 0 ? `&since=seq:${seenMessageSeq}` : ""}`,
         ).catch(() => ({ messages: [] as AgentMessageInfo[] }));
-        const freshHuman = thread.messages.filter(
-          (m) => m.seq > seenMessageSeq && m.fromType === "human" && ["message", "mention", "question"].includes(m.kind) && !m.body.startsWith("🤝"),
-        );
-        if (!freshHuman.length) break;
+        const merged = new Map<string, AgentMessageInfo>();
+        for (const m of [...pendingSteer.splice(0), ...thread.messages]) {
+          if (m.seq > seenMessageSeq && m.fromType === "human" && ["message", "mention", "question"].includes(m.kind) && !m.body.startsWith("🤝")) {
+            merged.set(m.id, m);
+          }
+        }
+        const freshHuman = [...merged.values()].sort((a, b) => a.seq - b.seq);
+        if (!freshHuman.length) {
+          if (steeredThisRound) continue;
+          break;
+        }
 
         seenMessageSeq = Math.max(seenMessageSeq, ...freshHuman.map((m) => m.seq));
-        // Fetch any newly attached files and mark inbox read.
+        // Refresh contextPack so any task card updates made by the user are reflected too.
+        contextPack = await this.fetchContextPack(spaceId, activeTask.id).catch(() => contextPack);
+        // Fetch any newly attached files.
         const newFiles = freshHuman.flatMap((m) => (m.files ?? []).map((file) => ({ file, from: `a message of ${m.senderName}` })));
         if (newFiles.length) currentFiles = [...currentFiles, ...(await this.fetchFiles(newFiles, folder))];
         await this.api(
           "POST",
           `/spaces/${encodeURIComponent(spaceId)}/agents/tasks/${encodeURIComponent(activeTask.id)}/progress`,
           {
-            progressNote: say("收到新的需求/修改意见，正在同一会话中继续处理", "Applying new instructions from user in the same session"),
+            progressNote: say("收到真人纠偏指示，已中断旧步骤，正在按新要求立即调整并同步任务卡", "Preempted previous step for human steering — applying updated instructions and syncing task card"),
           },
         ).catch(() => {});
         followUpPrompt = [
-          `The user sent new instructions on Task "${activeTask.title}" while you were working. Apply all of them before finishing, verify your changes, and summarize what you updated:`,
+          `IMMEDIATE STEERING FROM USER on Task "${activeTask.title}" (${activeTask.id}):`,
+          "The previous step was interrupted so you can immediately pivot to the user's new instructions below. Do NOT continue obsolete work.",
+          "1. If the new instructions change the goal, scope, or acceptance criteria, immediately call `task_update` to update `description` and/or `acceptance_criteria` on the Task Card (strike through superseded criteria and append the new ones).",
+          "2. Immediately call `task_update_progress` with an updated `steps` list reflecting the revised plan.",
+          "3. Execute the updated instructions, verify your changes, and summarize what you updated.",
+          "",
+          "### New Human Instructions",
           ...freshHuman.map((m) => `- ${m.senderName}: ${m.body}`),
         ].join("\n\n");
-        this.log("info", `Continuing task "${activeTask.title}" in-session for ${freshHuman.length} new human message(s)`);
+        this.log("info", `Steering task "${activeTask.title}" immediately for ${freshHuman.length} new human message(s)`);
       }
 
       const changedFiles = wt.baseCommit
@@ -2035,6 +2122,8 @@ export class AgentRunner {
       }).catch((e) => this.log("warn", `Couldn't report the failure: ${(e as Error).message}`));
     } finally {
       clearInterval(telling);
+      const currentSlot = this.slots.get(activeTask.id);
+      if (currentSlot) currentSlot.steer = undefined;
     }
   }
 

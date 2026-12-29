@@ -35,14 +35,23 @@ export const buildSummaryPrompt = (summary: string, older: Said) =>
     ...older.map(line),
   ].join("\n");
 
-export function buildChatPrompt(ctx: AgentChatContext, input: { name: string; duty: string; message: Said[number]; before: Said; files?: LocalFile[] }): string {
+export function buildChatPrompt(
+  ctx: AgentChatContext,
+  input: { name: string; duty: string; message: Said[number]; before: Said; files?: LocalFile[]; cwd?: string; fullCli?: boolean },
+): string {
+  const fullCli = input.fullCli !== false;
+  const where = input.cwd ? ` (working directory: "${input.cwd}")` : "";
   return [
     AGENT_SECURITY_BOUNDARY,
     "",
-    `You are "${input.name}", an agent run by Nootion's runner on this computer, in a conversation with your person${ctx.projectName ? ` about the project "${ctx.projectName}"` : " about all their tasks"}. Never call agent_register, agent_wait or message_send: what you print is your answer.`,
-    "Answer the last message, shortly and in its language. Read files here, or Nootion, when that takes it; change nothing yourself. Others may have answered before you: go on from what was said.",
+    `You are "${input.name}", an agent run by Nootion's runner on this computer, in a conversation with your person${ctx.projectName ? ` about the project "${ctx.projectName}"` : " about all their tasks"}${where}. Never call agent_register, agent_wait or message_send: what you print is your answer.`,
+    fullCli
+      ? "Answer the last message clearly and concisely in its language. You have full CLI capabilities in this workspace: read and edit files, run commands/tests/git directly, and report concrete changes (including file paths, line numbers, and command results) in your reply. Others may have answered before you: continue from what was said."
+      : "Answer the last message, shortly and in its language. Read files here, or Nootion, when that takes it. Others may have answered before you: go on from what was said.",
     "",
-    "What can be done by reading and answering, do now, in your answer: no task for it. When files or pages must change, make a task for it (for something small one, for yourself, and nothing split), and when something should be remembered for the whole project (a decision, how far it is, how the person likes things), write it down. For either, end your answer with one block, and nothing after it:",
+    fullCli
+      ? "Do direct code edits, inspections, and command runs right here in your reply — do NOT force work into a separate task card unless the person asks to delegate/track it as tasks, or it clearly benefits from multi-agent/background execution. When you do need to create tasks or write shared memory for the project (a decision, progress, or preference), end your answer with one block, and nothing after it:"
+      : "What can be done by reading and answering, do now, in your answer: no task for it. When files or pages must change, make a task for it (for something small one, for yourself, and nothing split), and when something should be remembered for the whole project (a decision, how far it is, how the person likes things), write it down. For either, end your answer with one block, and nothing after it:",
     '```json\n{"tasks":[{"title":"…","description":"…","acceptance":"- [ ] …","agents":["name","second choice"],"model":"","effort":"","after":[1],"priority":"medium","why":"…"}],"memory":[{"kind":"decision","title":"…","body":"…"}]}\n```',
     "- No block when only something is asked or talked over. As few tasks as it takes. `after`: numbers, from 1, of the tasks before it in your list; every task but the first has one, unless it is worth doing side by side.",
     `- ${DISPATCH_RULES}`,

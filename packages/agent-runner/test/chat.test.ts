@@ -5,7 +5,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { dispatch, type AgentChatContext, type AgentInfo } from "@nootion/shared";
 import { watchRun, type RunProgress } from "../src/activity.js";
-import { buildAnswerInvocation } from "../src/adapters.js";
+import { buildAnswerInvocation, buildChatInvocation } from "../src/adapters.js";
 import { buildChatFollowUp, buildChatPrompt, CHAT_WHOLE_CHARS, chatParts, lastThatFit, readChatAnswer, toCompress } from "../src/chat.js";
 import { canResumeAnswer, defaultsOf } from "../src/clis.js";
 
@@ -129,12 +129,22 @@ describe("persistent conversation session reuse", () => {
     });
     expect(fullTurn1).toContain("all the agent needs and nothing more");
     expect(fullTurn1).toContain("comes back to you to be accepted");
+    expect(fullTurn1).not.toContain("change nothing yourself");
+    expect(fullTurn1).toContain("full CLI capabilities");
 
     const session = {
       id: "sess-12345678",
       seq: 2,
       told: Object.fromEntries(Object.entries(chatParts(ctx)).map(([k, v]) => [k, keyOf(v)])),
     };
+
+    // Project chat invocation launches CLI with full edit/command capabilities & resume support.
+    expect(buildChatInvocation("claude-code", "/tmp/repo", fullTurn1, undefined, session.id).args).toEqual(
+      expect.arrayContaining(["--permission-mode", "acceptEdits", "--resume", session.id]),
+    );
+    expect(buildChatInvocation("antigravity", "/tmp/repo", fullTurn1, undefined, session.id).args).toEqual(
+      expect.arrayContaining(["--dangerously-skip-permissions", "--conversation", session.id]),
+    );
     const fullTurn2WithoutReuse = buildChatPrompt(ctx, {
       name: "lead",
       duty: "Coordinator",

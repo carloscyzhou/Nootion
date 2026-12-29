@@ -38,6 +38,7 @@ const KNOWN_REASONS = new Set([
   "agent_offline",
   "task_stopped",
   "stale_repaired",
+  "human_steer",
 ]);
 
 const formatToolReason = (reason: string | null | undefined): string => {

@@ -251,6 +251,7 @@ export function createAgentChats(app: FastifyInstance) {
       return {
         chat: toInfo(chat),
         projectName: project?.name ?? null,
+        projectRepository: project?.repository ?? null,
         rules: [rules, project?.rules].filter(Boolean).join("\n\n"),
         messages: said.map((m) => ({ id: m.id, seq: m.seq, fromType: m.fromType, senderName: m.fromAgentId ? (names.get(m.fromAgentId) ?? "") : "", body: m.body })),
         memory: app.memory

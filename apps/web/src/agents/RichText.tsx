@@ -1,6 +1,10 @@
 import { Fragment, type ReactNode } from "react";
+import { t } from "@nootion/shared";
+import { parseFileLink, type FileLinkTarget } from "./fileLinks";
+import { useFilePreview } from "./FileViewer";
 
-const INLINE = /(`[^`\n]+`|\*\*[^*\n]+\*\*|\[[^\]\n]+\]\(https?:\/\/[^\s)]+\)|https?:\/\/[^\s<>()"'`，。；）]+)/g;
+const INLINE =
+  /(`[^`\n]+`|\*\*[^*\n]+\*\*|\[[^\]\n]+\]\((?:https?|file):\/\/[^\s)]+\)|(?:https?|file):\/\/[^\s<>()"'`，。；）]+|(?:[A-Za-z0-9._-]+\/)+[A-Za-z0-9._-]+\.[A-Za-z0-9]+(?::\d+(?:-\d+)?|#L\d+(?:-L?\d+)?)?)/g;
 
 const A = ({ href, children }: { href: string; children: string }) => (
   <a href={href} target="_blank" rel="noopener noreferrer" className="text-link underline-offset-2 hover:underline">
@@ -8,22 +12,80 @@ const A = ({ href, children }: { href: string; children: string }) => (
   </a>
 );
 
-function inline(text: string): ReactNode {
+function FileLinkButton({
+  target,
+  label,
+  code,
+  onOpen,
+}: {
+  target: FileLinkTarget;
+  label: string;
+  code?: boolean;
+  onOpen: (target: FileLinkTarget) => void;
+}) {
+  const full = `${target.path}${target.line ? `:${target.line}${target.endLine && target.endLine > target.line ? `-${target.endLine}` : ""}` : ""}`;
+  return (
+    <button
+      type="button"
+      onClick={() => onOpen(target)}
+      title={t("agents.files.openFile", { path: full })}
+      data-file-link={full}
+      className={
+        code
+          ? "inline rounded-md bg-fill px-1.5 py-0.5 font-mono text-[0.87em] text-link underline-offset-2 hover:underline focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+          : "inline text-link underline-offset-2 hover:underline focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+      }
+    >
+      {label}
+    </button>
+  );
+}
+
+function inline(text: string, onOpenFile: ((target: FileLinkTarget) => void) | null): ReactNode {
   return text.split(INLINE).map((part, i) => {
     if (!(i % 2)) return <Fragment key={i}>{part}</Fragment>;
-    if (part.startsWith("`"))
+    if (part.startsWith("`")) {
+      const inner = part.slice(1, -1);
+      const fileTarget = onOpenFile ? parseFileLink(inner) : null;
+      if (fileTarget && onOpenFile) {
+        return <FileLinkButton key={i} target={fileTarget} label={inner} code onOpen={onOpenFile} />;
+      }
       return (
         <code key={i} className="rounded-md bg-fill px-1.5 py-0.5 text-[0.87em]">
-          {part.slice(1, -1)}
+          {inner}
         </code>
       );
-    if (part.startsWith("**")) return <strong key={i}>{inline(part.slice(2, -2))}</strong>;
+    }
+    if (part.startsWith("**")) return <strong key={i}>{inline(part.slice(2, -2), onOpenFile)}</strong>;
     const link = /^\[([^\]]+)\]\((.+)\)$/.exec(part);
-    return (
-      <A key={i} href={link ? link[2]! : part}>
-        {link ? link[1]! : part}
-      </A>
-    );
+    if (link) {
+      const href = link[2]!;
+      const label = link[1]!;
+      if (/^file:\/\//i.test(href) && onOpenFile) {
+        const parsed = parseFileLink(href);
+        if (parsed) return <FileLinkButton key={i} target={parsed} label={label} onOpen={onOpenFile} />;
+      }
+      if (/^https?:\/\//i.test(href)) {
+        return (
+          <A key={i} href={href}>
+            {label}
+          </A>
+        );
+      }
+      return <Fragment key={i}>{label}</Fragment>;
+    }
+    if (/^https?:\/\//i.test(part)) {
+      return (
+        <A key={i} href={part}>
+          {part}
+        </A>
+      );
+    }
+    if (onOpenFile) {
+      const fileTarget = parseFileLink(part);
+      if (fileTarget) return <FileLinkButton key={i} target={fileTarget} label={part} onOpen={onOpenFile} />;
+    }
+    return <Fragment key={i}>{part}</Fragment>;
   });
 }
 
@@ -91,7 +153,17 @@ export function blocksOf(text: string): Block[] {
 }
 
 /** What agents write, drawn: headings, lists, tables, code, links; anything else stays plain text. */
-export function RichText({ text, className = "" }: { text: string; className?: string }) {
+export function RichText({
+  text,
+  className = "",
+  onOpenFile: propOpenFile,
+}: {
+  text: string;
+  className?: string;
+  onOpenFile?: (target: FileLinkTarget) => void;
+}) {
+  const ctxOpenFile = useFilePreview();
+  const onOpenFile = propOpenFile ?? ctxOpenFile;
   return (
     <div className={`space-y-2.5 text-[15px] leading-[1.6] [overflow-wrap:anywhere] ${className}`}>
       {blocksOf(text).map((block, i) => {
@@ -104,7 +176,7 @@ export function RichText({ text, className = "" }: { text: string; className?: s
         if (block.type === "heading")
           return (
             <h4 key={i} className="pt-2 text-[17px] font-semibold tracking-tight first:pt-0">
-              {inline(block.text)}
+              {inline(block.text, onOpenFile)}
             </h4>
           );
         if (block.type === "list")
@@ -113,7 +185,7 @@ export function RichText({ text, className = "" }: { text: string; className?: s
               {block.items.map((item, j) => (
                 <li key={j} className="flex gap-2.5" style={{ paddingLeft: item.depth * 20 }}>
                   <span className="min-w-3 shrink-0 text-dim tabular-nums">{item.mark}</span>
-                  <span className="min-w-0 whitespace-pre-wrap">{inline(item.text)}</span>
+                  <span className="min-w-0 whitespace-pre-wrap">{inline(item.text, onOpenFile)}</span>
                 </li>
               ))}
             </ul>
@@ -127,7 +199,7 @@ export function RichText({ text, className = "" }: { text: string; className?: s
                   <tr>
                     {head!.map((c, j) => (
                       <th key={j} className="border-b border-line py-2 pr-4 text-left font-medium text-dim">
-                        {inline(c)}
+                        {inline(c, onOpenFile)}
                       </th>
                     ))}
                   </tr>
@@ -137,7 +209,7 @@ export function RichText({ text, className = "" }: { text: string; className?: s
                     <tr key={j}>
                       {head!.map((_, k) => (
                         <td key={k} className="border-b border-line py-2 pr-4 align-top">
-                          {inline(r[k] ?? "")}
+                          {inline(r[k] ?? "", onOpenFile)}
                         </td>
                       ))}
                     </tr>
@@ -149,7 +221,7 @@ export function RichText({ text, className = "" }: { text: string; className?: s
         }
         return (
           <p key={i} className="whitespace-pre-wrap">
-            {inline(block.text)}
+            {inline(block.text, onOpenFile)}
           </p>
         );
       })}

@@ -4976,7 +4976,23 @@ export function createAgentCollaboration(app: FastifyInstance) {
     if (caller.type === "agent") {
       const agent = guardAgentAction(caller.agentId, { now });
       if (!decidesOn(agent, task)) {
-        throw new HttpError(403, "not_yours", "Only the agent that gave this task, a conversation or a person can change it.");
+        const steeringKeys = new Set(["title", "description", "acceptanceCriteria"]);
+        const providedKeys = Object.entries(input)
+          .filter(([, v]) => v !== undefined)
+          .map(([k]) => k);
+        const isActiveAssignee = task.assigneeAgentId === agent.id && (task.status === "claimed" || task.status === "in_progress");
+        const onlySteeringFields = providedKeys.length > 0 && providedKeys.every((k) => steeringKeys.has(k));
+        const hasHumanSteering =
+          isActiveAssignee &&
+          onlySteeringFields &&
+          !!db
+            .select({ id: agentMessages.id })
+            .from(agentMessages)
+            .where(and(eq(agentMessages.spaceId, spaceId), eq(agentMessages.taskId, task.id), eq(agentMessages.fromType, "human")))
+            .get();
+        if (!hasHumanSteering) {
+          throw new HttpError(403, "not_yours", "Only the agent that gave this task, a conversation or a person can change it.");
+        }
       }
       // Work reaches review and "done" through task_submit and task_review only: no agent goes round the review.
       if (input.status !== task.status && (input.status === "done" || input.status === "in_review")) {

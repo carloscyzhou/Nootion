@@ -361,7 +361,7 @@ export function invocation(
   const cli = cliOf(kind, home);
   if (!cli) throw new Error(`Nothing is known of a command line "${kind}": describe it in ~/.nootion/clis.json.`);
   const built = what === "work" && sessionId && cli.resume ? cli.resume(prompt, dir, sessionId) : cli[what](prompt, dir);
-  if (what === "answer" && sessionId && cli.resumeAnswer) built.args.push(...cli.resumeAnswer(sessionId));
+  if (sessionId && cli.resumeAnswer && (what === "answer" || (what === "work" && !cli.resume))) built.args.push(...cli.resumeAnswer(sessionId));
   const spec = { binary: cli.binary, env: {}, ...built };
   const options = [...((tune.model && cli.tune.model?.(tune.model)) || []), ...((tune.effort && cli.tune.effort?.(tune.effort)) || [])];
   const at = cli.tune.after ?? 0;

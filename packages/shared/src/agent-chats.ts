@@ -81,6 +81,7 @@ export type AgentChatActions = z.infer<typeof agentChatActionsInput>;
 export interface AgentChatContext {
   chat: AgentChatInfo;
   projectName: string | null;
+  projectRepository?: string | null;
   /** Of the space, then of the project. */
   rules: string;
   /** Since the summary, up to the message to answer. */

@@ -9,6 +9,7 @@ import {
   Circle,
   Clock,
   ExternalLink,
+  FileDiff,
   FileText,
   HelpCircle,
   Pause,
@@ -40,6 +41,8 @@ import {
 import { isAtWork } from "./Board";
 import { CollaborationView } from "./CollaborationView";
 import { AttachButton, ChosenFiles, FileList, moveDraft, useDraft, useFiles, type Files } from "./Files";
+import type { FileLinkTarget } from "./fileLinks";
+import { FilePreviewProvider, WorkspaceFilesDrawer } from "./FileViewer";
 import { canChooseEffort, canChooseModel, EffortPicker, ModelPicker, runsWith } from "./ModelPicker";
 import { PageTree } from "./PageTree";
 import { AgentMark, agentState, Ago, areaClass, Button, cardClass, Clamp, clock, headingClass, Picker, Segments, StatusText, titleClass } from "./parts";
@@ -57,6 +60,13 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
   const canEdit = mayChange(space, task);
   const [editing, setEditing] = useState(false);
   const [mobileTab, setMobileTab] = useState<"details" | "activity">("details");
+  const [filesOpen, setFilesOpen] = useState(false);
+  const [fileTarget, setFileTarget] = useState<FileLinkTarget | null>(null);
+  const openFilePreview = (target: FileLinkTarget) => {
+    setFileTarget(target);
+    setFilesOpen(true);
+  };
+  const changedCount = task.activity?.files?.length ?? task.handoff?.files.length ?? 0;
   // Counts the clicks on "request changes", each of which leads to the message box; 0 while it only takes messages.
   const [sendBack, setSendBack] = useState(0);
   if (sendBack && task.status !== "in_review") setSendBack(0);
@@ -154,7 +164,8 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
   );
 
   return (
-    <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden" data-agent-task-view={task.id}>
+    <FilePreviewProvider onOpenFile={openFilePreview}>
+      <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden" data-agent-task-view={task.id}>
       {/* Compact, refined fixed Task Header Bar */}
       <div className="shrink-0 border-b border-line bg-card px-4 py-3 @3xl:px-6">
         <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-2.5">
@@ -175,16 +186,33 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
               <h1 className="text-xl font-semibold tracking-tight text-ink [overflow-wrap:anywhere]">{task.title}</h1>
             )}
           </div>
-          {canEdit && !editing && (
-            <TaskActions
-              task={task}
-              waitingForAnswer={waitingForAnswer}
-              onEdit={() => setEditing(true)}
-              onSendBack={() => {
-                setMobileTab("activity");
-                setSendBack((n) => n + 1);
-              }}
-            />
+          {!editing && (
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                small
+                variant="plain"
+                onClick={() => {
+                  setFileTarget(null);
+                  setFilesOpen(true);
+                }}
+                data-task-open-files=""
+              >
+                <FileDiff size={15} />
+                <span>{t("agents.files.changes")}</span>
+                {changedCount > 0 && <span className="text-xs text-dim tabular-nums">{changedCount}</span>}
+              </Button>
+              {canEdit && (
+                <TaskActions
+                  task={task}
+                  waitingForAnswer={waitingForAnswer}
+                  onEdit={() => setEditing(true)}
+                  onSendBack={() => {
+                    setMobileTab("activity");
+                    setSendBack((n) => n + 1);
+                  }}
+                />
+              )}
+            </div>
           )}
         </div>
         <ErrorText error={patch.error} />
@@ -222,7 +250,16 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
           </section>
         )}
       </div>
+      <WorkspaceFilesDrawer
+        spaceId={spaceId}
+        scope={{ kind: "task", id: task.id }}
+        open={filesOpen}
+        target={fileTarget}
+        onSelectTarget={setFileTarget}
+        onClose={() => setFilesOpen(false)}
+      />
     </div>
+    </FilePreviewProvider>
   );
 }
 

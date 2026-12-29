@@ -1,0 +1,265 @@
+import http from "node:http";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import type { AgentInfo, AgentMessageInfo, AgentTaskInfo } from "@nootion/shared";
+import { AgentRunner } from "../src/runner.js";
+
+const cleanups: (() => Promise<void> | void)[] = [];
+afterEach(async () => {
+  while (cleanups.length) await cleanups.pop()!();
+});
+
+describe("mid-task immediate human steering", () => {
+  it("interrupts an in-flight step immediately when a human posts steering instructions and continues with updated prompt", async () => {
+    const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), "nootion-steer-"));
+    cleanups.push(() => fs.rmSync(repoDir, { recursive: true, force: true }));
+
+    const agent: AgentInfo = {
+      id: "agent-1",
+      spaceId: "space-1",
+      identityId: "id-1",
+      ownerUserId: "user-1",
+      ownerName: "Carlos",
+      parentAgentId: null,
+      expiresAt: null,
+      accepts: null,
+      quota: null,
+      plan: null,
+      planCheckedAt: null,
+      spaceIds: ["space-1"],
+      newSpaces: false,
+      model: "",
+      effort: "",
+      presets: {},
+      tuning: null,
+      scope: "global",
+      projectId: null,
+      name: "agy-test",
+      kind: "antigravity",
+      duty: "",
+      activity: "",
+      capabilities: [],
+      memoryScope: null,
+      status: "online",
+      listening: true,
+      paused: false,
+      pausedReason: null,
+      lastHeartbeatAt: null,
+      currentTaskId: null,
+      currentTaskTitle: null,
+      tasksAtOnce: 1,
+      runningTaskIds: [],
+      revokedAt: null,
+      budget: { tokensUsedToday: 0, costCentsUsedToday: 0, usageResetDay: "2026-12-30" },
+      overrides: {},
+      createdAt: "2026-12-30T00:00:00Z",
+      updatedAt: "2026-12-30T00:00:00Z",
+    };
+
+    const task: AgentTaskInfo = {
+      id: "task-1",
+      spaceId: "space-1",
+      project: null,
+      parentTaskId: null,
+      title: "Build feature",
+      description: "Initial description",
+      acceptanceCriteria: "- [ ] Initial criterion",
+      status: "todo",
+      priority: "high",
+      assigneeAgentId: "agent-1",
+      assigneeAgentIds: ["agent-1"],
+      assigneeName: "agy-test",
+      invited: [],
+      reviewerAgentId: null,
+      reviewerName: null,
+      skipReview: false,
+      createdByType: "human",
+      createdById: "user-1",
+      createdByName: "Carlos",
+      ownerUserId: "user-1",
+      ownerName: "Carlos",
+      branch: null,
+      worktree: null,
+      prUrl: null,
+      model: "",
+      effort: "",
+      ran: null,
+      dependsOn: [],
+      relatedPageIds: [],
+      requiredCapabilities: [],
+      files: [],
+      resultFiles: [],
+      progressPercent: 0,
+      progressNote: null,
+      steps: [],
+      activity: null,
+      handoff: null,
+      resultSummary: null,
+      testResult: null,
+      blockedReason: null,
+      blockedProbe: null,
+      waitsFor: null,
+      resumesAt: null,
+      paused: null,
+      handoffNote: null,
+      dispatchNote: null,
+      pendingHandoffToAgentId: null,
+      lastSubmittedByAgentId: null,
+      openQuestion: null,
+      attemptCount: 0,
+      maxAttempts: 3,
+      tokensUsed: 0,
+      costCentsUsed: 0,
+      usageBy: [],
+      tokenBudget: null,
+      tokenBudgetBy: null,
+      version: 1,
+      claimedAt: null,
+      finishedAt: null,
+      createdAt: "2026-12-30T00:00:00Z",
+      updatedAt: "2026-12-30T00:00:00Z",
+    } as unknown as AgentTaskInfo;
+
+    const messages: AgentMessageInfo[] = [];
+    let submittedSummary = "";
+    let sseRes: http.ServerResponse | null = null;
+
+    const server = http.createServer((req, res) => {
+      const url = new URL(req.url!, "http://127.0.0.1");
+      const chunks: Buffer[] = [];
+      req.on("data", (c) => chunks.push(c));
+      req.on("end", () => {
+        const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : {};
+        const sendJson = (obj: unknown) => {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify(obj));
+        };
+        if (url.pathname === "/api/agents/stream") {
+          res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+          res.write("event: ping\ndata: {}\n\n");
+          sseRes = res;
+          return;
+        }
+        if (url.pathname === "/api/agents/register") return sendJson({ agentId: agent.id, agent, spaces: [{ spaceId: "space-1", name: "Main", agent }] });
+        if (url.pathname === "/api/agents/whoami") return sendJson({ callerType: "agent", spaceId: "space-1", agent, locale: "zh", settings: { rules: "" }, limits: { tasksAtOnce: 1 }, spaces: [{ spaceId: "space-1", name: "Main", agent }] });
+        if (url.pathname === "/api/agents/heartbeat") return sendJson({ agent: { ...agent, runningTaskIds: body.runningTaskIds ?? [] } });
+        if (url.pathname === "/api/spaces/space-1/agents/tasks") return sendJson({ tasks: [task] });
+        if (url.pathname === "/api/spaces/space-1/agents/tasks/task-1/claim") {
+          task.status = "in_progress";
+          task.version++;
+          return sendJson({ task });
+        }
+        if (url.pathname === "/api/spaces/space-1/agents/tasks/task-1") return sendJson({ task });
+        if (url.pathname === "/api/spaces/space-1/agents/tasks/task-1/context") {
+          return sendJson({
+            contextPack: {
+              generatedAt: "2026-12-30T00:00:00Z",
+              task,
+              dependencies: [],
+              relatedPages: [],
+              discussionSummary: { totalMessages: messages.length, maxRoundsSeen: 0, maxThreadRounds: 10, latestReviewFeedback: null, openQuestions: [], recentMessages: messages, nextCursor: messages.length ? `seq:${messages.at(-1)!.seq}` : null },
+            },
+          });
+        }
+        if (url.pathname === "/api/spaces/space-1/agents/tasks/task-1/progress") return sendJson({ task });
+        if (url.pathname === "/api/spaces/space-1/agents/tasks/task-1/activity") return sendJson({ ok: true });
+        if (url.pathname === "/api/spaces/space-1/agents/tasks/task-1/submit") {
+          task.status = "in_review";
+          submittedSummary = body.resultSummary ?? "";
+          return sendJson({ task });
+        }
+        if (url.pathname === "/api/spaces/space-1/agents/messages/inbox") return sendJson({ messages });
+        if (url.pathname === "/api/spaces/space-1/agents/messages/thread") return sendJson({ messages });
+        if (url.pathname === "/api/spaces/space-1/agents/messages") return sendJson({ message: { id: "ack-1", seq: 99 } });
+        sendJson({});
+      });
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+    cleanups.push(() => new Promise((r) => server.close(() => r())));
+
+    let calls = 0;
+    let firstAborted = false;
+    let secondPrompt = "";
+    let resolveDone!: () => void;
+    const done = new Promise<void>((r) => (resolveDone = r));
+
+    const runner = new AgentRunner({
+      baseUrl: `http://127.0.0.1:${port}`,
+      agentToken: "nta_test",
+      kind: "antigravity",
+      repoDir,
+      disableQuotaProbe: true,
+      heartbeatIntervalMs: 60_000,
+      fallbackPollIntervalMs: 60_000,
+      executor: async (input) => {
+        calls++;
+        if (calls === 1) {
+          // Simulate a long-running step that is interrupted immediately by human steering via SSE.
+          const steerMsg: AgentMessageInfo = {
+            id: "msg-steer-1",
+            seq: 5,
+            spaceId: "space-1",
+            projectId: null,
+            taskId: "task-1",
+            threadId: "task:task-1",
+            fromType: "human",
+            fromUserId: "user-1",
+            fromAgentId: null,
+            senderName: "Carlos",
+            toAgentId: null,
+            replyToId: null,
+            kind: "message",
+            body: "改一下方向：不要做旧方案，直接改用新方案并更新验收标准。",
+            files: [],
+            mentions: [],
+            readBy: [],
+            question: null,
+            createdAt: "2026-12-30T00:01:00Z",
+          } as unknown as AgentMessageInfo;
+          messages.push(steerMsg);
+          setTimeout(() => {
+            sseRes?.write(
+              `id: seq:5\nevent: message\ndata: ${JSON.stringify({
+                seq: 5,
+                cursor: "seq:5",
+                type: "message_received",
+                spaceId: "space-1",
+                taskId: "task-1",
+                targetAgentId: null,
+                summary: steerMsg.body,
+                message: steerMsg,
+                createdAt: steerMsg.createdAt,
+              })}\n\n`,
+            );
+          }, 30);
+
+          await new Promise<void>((_, reject) => {
+            input.signal?.addEventListener("abort", () => {
+              firstAborted = true;
+              reject(new Error("aborted"));
+            });
+          });
+        }
+        secondPrompt = input.followUpPrompt ?? "";
+        setTimeout(resolveDone, 50);
+        return { summary: "已按新方案完成并同步任务卡", tokensUsed: 100, costCentsUsed: 0 };
+      },
+    });
+    cleanups.push(() => runner.stop());
+
+    await runner.start();
+    await Promise.race([done, new Promise((_, rej) => setTimeout(() => rej(new Error("timed out")), 5000))]);
+
+    expect(firstAborted).toBe(true);
+    expect(calls).toBe(2);
+    expect(secondPrompt).toContain("IMMEDIATE STEERING FROM USER");
+    expect(secondPrompt).toContain("task_update");
+    expect(secondPrompt).toContain("task_update_progress");
+    expect(secondPrompt).toContain("改一下方向：不要做旧方案");
+    expect(submittedSummary).toContain("已按新方案完成并同步任务卡");
+  });
+});
