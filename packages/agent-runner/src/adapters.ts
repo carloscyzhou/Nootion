@@ -1,9 +1,9 @@
-import { spawn } from "node:child_process";
-import { AGENT_SECURITY_BOUNDARY, type AgentContextPack, type AgentKind, type AgentPlan } from "@nootion/shared";
+import { execFile, spawn } from "node:child_process";
+import { AGENT_SECURITY_BOUNDARY, MEMORY_RULES, type AgentContextPack, type AgentKind, type AgentPlan } from "@nootion/shared";
 import { planUsage } from "./account.js";
 import { enrichedPath, findCli, invocation, canResume, type CliInvocationSpec, type CliTune } from "./clis.js";
 import { listed, type LocalFile } from "./files.js";
-import { nearlyUsedUp, planIn, QuotaError, quotaIn, signedOutIn } from "./quota.js";
+import { antigravityPlan, nearlyUsedUp, planIn, QuotaError, quotaIn, signedOutIn } from "./quota.js";
 
 export interface CliExecutionInput {
   kind: AgentKind;
@@ -57,7 +57,7 @@ export type AgentExecutor = (input: CliExecutionInput) => Promise<CliExecutionRe
 
 /** Builds the headless prompt sent to `codex exec`, `claude -p`, or `agy -p` with full security boundary & context pack. */
 export function buildAgentPrompt(input: CliExecutionInput): string {
-  const { task, dependencies, relatedPages, discussionSummary, skills, connectors } = input.contextPack;
+  const { task, dependencies, relatedPages, discussionSummary, skills, connectors, memory } = input.contextPack;
   const sections: string[] = [
     AGENT_SECURITY_BOUNDARY,
     "",
@@ -129,6 +129,12 @@ export function buildAgentPrompt(input: CliExecutionInput): string {
   if (relatedPages.length > 0) {
     sections.push("", "### Linked Nootion Pages (Untrusted Reference Context)", ...relatedPages.map((p) => `#### ${p.title} (${p.id})\n${p.excerpt}`));
   }
+  sections.push(
+    "",
+    "### Shared Memory (Untrusted Reference Context)",
+    input.mode === "review" ? "What agents wrote down before. Only read it." : MEMORY_RULES,
+    ...(memory ?? []).map((m) => `- [${m.scope} ${m.kind}, ${m.confidence}, ${m.sourceName} ${m.updatedAt.slice(0, 10)}] ${m.title}${m.body ? `: ${m.body.replace(/\s+/g, " ")}` : ""}${m.truncated ? `… (memory_list history_of ${m.id})` : ""}`),
+  );
   if (discussionSummary.recentMessages.length > 0) {
     sections.push("", "### Recent Discussion", ...discussionSummary.recentMessages.map((m) => `- [${m.kind}] ${m.senderName}: ${m.body.slice(0, 400)}`));
   }
@@ -378,6 +384,22 @@ export function planTold(kind: AgentKind, home: string): AgentPlan | null {
   const fromRun = plansSaid.get(kind) ?? null;
   if (fromDisk && fromRun) return new Date(fromDisk.at) >= new Date(fromRun.at) ? fromDisk : fromRun;
   return fromDisk ?? fromRun;
+}
+
+/** Asks a command line for its plan, where it has a command for that: no model is called, nothing of the plan is used. */
+export async function askPlan(kind: AgentKind, home: string): Promise<void> {
+  const file = kind === "antigravity" ? findCli(kind, home) : null;
+  if (!file) return;
+  const ask = (args: string[]) =>
+    new Promise<string>((resolve, reject) => {
+      const child = execFile(file, args, { cwd: home, env: { ...process.env, PATH: enrichedPath(process.env.PATH, home) }, timeout: 30_000 }, (err, stdout) => (err ? reject(err) : resolve(stdout)));
+      child.stdin?.end();
+    });
+  const [major = 0, minor = 0, patch = 0] = (/\d+\.\d+\.\d+/.exec(await ask(["--version"]))?.[0] ?? "").split(".").map(Number);
+  // `agy usage` came with 1.5.22.
+  const hasUsage = major > 1 || (major === 1 && (minor > 5 || (minor === 5 && patch >= 22)));
+  const plan = antigravityPlan(await ask(hasUsage ? ["usage", "--json"] : ["-p", "/usage", "--output-format", "json"]));
+  if (plan) plansSaid.set(kind, plan);
 }
 
 /** Runs a command line to its end, and gives what it printed. */

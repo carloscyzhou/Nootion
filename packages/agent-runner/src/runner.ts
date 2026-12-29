@@ -55,6 +55,8 @@ export interface AgentRunnerConfig {
   usage?: () => PlanUsage | null;
   /** How much of each limit of the plan was used when last told, for people to see. */
   plan?: () => AgentPlan | null;
+  /** Asks its command line for that, where it can be asked; told with the next heartbeat. */
+  askPlan?: () => Promise<void>;
   /** What can be chosen for its command line: its models, and how hard it can think. */
   tuning?: () => Promise<AgentTuning | null>;
   /** How often both are looked at (default a minute). */
@@ -113,6 +115,8 @@ const MIME_TYPES: Record<string, string> = {
   ".zip": "application/zip",
 };
 
+/** How often a command line that can be asked for its plan is. */
+const ASK_PLAN_EVERY_MS = 5 * 60_000;
 /** How long an accepted task that couldn't be merged waits before it is tried again. */
 const MERGE_AGAIN_MS = 10 * 60_000;
 
@@ -190,6 +194,7 @@ export class AgentRunner {
   private heartbeatTimer: NodeJS.Timeout | null = null;
   private pollTimer: NodeJS.Timeout | null = null;
   private tuningTimer: NodeJS.Timeout | null = null;
+  private planTimer: NodeJS.Timeout | null = null;
   private streamAbort: AbortController | null = null;
 
   constructor(private readonly config: AgentRunnerConfig) {
@@ -402,6 +407,13 @@ export class AgentRunner {
     this.tuningTimer = setInterval(tell, 60_000);
     this.tuningTimer.unref?.();
 
+    if (this.config.askPlan) {
+      const ask = () => void this.config.askPlan!().catch((err) => this.log("warn", `Couldn't ask for the plan: ${(err as Error).message.slice(0, 300)}`));
+      ask();
+      this.planTimer = setInterval(ask, ASK_PLAN_EVERY_MS);
+      this.planTimer.unref?.();
+    }
+
     void this.maintainSseStream();
     void this.readMessages();
     await this.reconcileAndWork();
@@ -419,6 +431,8 @@ export class AgentRunner {
     }
     if (this.tuningTimer) clearInterval(this.tuningTimer);
     this.tuningTimer = null;
+    if (this.planTimer) clearInterval(this.planTimer);
+    this.planTimer = null;
     if (this.probeTimer) clearTimeout(this.probeTimer);
     this.probeTimer = null;
     if (this.lookTimer) clearInterval(this.lookTimer);

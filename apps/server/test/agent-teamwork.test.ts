@@ -916,7 +916,38 @@ describe("conversations", () => {
     expect((await other.call("project_update", { as_agent: await other.join("Lea's"), project_id: project.id, rules: "x" })).text).toContain("[not_yours]");
     const g = await globalAgent(admin, "codex-a");
     expect((await g.call("project_update", { project_id: project.id, rules: "x" })).error).toBe(true);
+    // A conversation's change is written down as an agent's.
+    expect((await events("project_updated"))[0]!.payload).toMatchObject({ actor: "agent", byAgentId: as_agent });
     // As many as the work takes: nobody is stopped at a number.
     for (let n = 1; n <= 12; n++) expect((await call("project_create", { as_agent, name: `P${n}` })).error).toBe(false);
+  });
+
+  it("are changed by the person themself through MCP: their own, and any of them as an owner of the space", async () => {
+    const [{ call }, hers] = [await talks(admin), await talks(lea)];
+    // Made by the person, with its rules and repository, which used to be left out without a word.
+    const { project } = (await call("project_create", { as_agent: "me", name: "ACL", rules: "Draft.", repository: "acme/acl" })).json() as { project: AgentProject };
+    expect(project).toMatchObject({ rules: "Draft.", repository: "acme/acl", ownerUserId: expect.any(String) });
+    // With "me", and without a word of who it is when no conversation joined.
+    for (const [who, rules] of [
+      [{ as_agent: "me" }, "Final."],
+      [{}, "Final 2."],
+    ] as const) {
+      expect((await call("project_update", { ...who, project_id: project.id, rules })).error).toBe(false);
+      expect((await call("project_list")).json().projects).toMatchObject([{ id: project.id, rules, repository: "acme/acl" }]);
+    }
+    const [event] = await events("project_updated");
+    expect(event).toMatchObject({ agentId: null, actorUserId: project.ownerUserId, payload: { actor: "person", changed: ["rules"] } });
+    expect((await events("project_created"))[0]!.payload.actor).toBe("person");
+
+    // An editor: their own only. An owner of the space: theirs too.
+    expect((await hers.call("project_update", { as_agent: "me", project_id: project.id, rules: "x" })).text).toContain("[not_yours]");
+    const own = (await hers.call("project_create", { name: "Lea's", rules: "a" })).json().project as AgentProject;
+    expect((await hers.call("project_update", { project_id: own.id, rules: "b" })).json().project.rules).toBe("b");
+    expect((await call("project_update", { project_id: own.id, rules: "c" })).json().project.rules).toBe("c");
+    // Who may only read there: nothing, not even what was theirs.
+    await admin.put(`/api/workspaces/${team}/members`, { userId: leaId, role: "viewer" });
+    expect((await hers.call("project_update", { project_id: own.id, rules: "d" })).error).toBe(true);
+    expect((await hers.call("project_create", { name: "No" })).error).toBe(true);
+    expect((await call("project_list")).json().projects.find((p: AgentProject) => p.id === own.id).rules).toBe("c");
   });
 });

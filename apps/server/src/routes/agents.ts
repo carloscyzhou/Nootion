@@ -390,11 +390,11 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
         );
       }
       const { name, pageIds, rules, repository } = parseBody(agentProjectInput, req.body);
-      // How its tasks are done: a conversation says so at the word of its person.
+      // How its tasks are done: said by the person, or by a conversation at their word.
       const told =
-        caller.type === "agent" && app.agentCollab.isConversation(caller.agentId) ? { ...(rules ? { rules } : {}), ...(repository ? { repository } : {}) } : {};
+        caller.type === "human" || app.agentCollab.isConversation(caller.agentId) ? { ...(rules ? { rules } : {}), ...(repository ? { repository } : {}) } : {};
       return {
-        project: app.agentCollab.createProject(req.params.spaceId, caller.userId, { name, ...(pageIds ? { pageIds } : {}), ...told }, new Date(), true),
+        project: app.agentCollab.createProject(req.params.spaceId, caller.userId, { name, ...(pageIds ? { pageIds } : {}), ...told }, new Date(), caller.type === "agent"),
       };
     }
     const user = requireHumanSessionEditor(app, req, req.params.spaceId);

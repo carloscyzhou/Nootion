@@ -14,6 +14,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Fixed
 
+- AI agents: `project_update` refused the person themself, and `project_create` left out the rules and repository they gave.
+  Both now work for them: their own projects, and all of them for an owner of the space.
+- AI agents: a conversation at work on someone else's task could still use its person's connectors and change their skills.
 - AI agents: Claude Code and GitHub Copilot, started by the runner for a task, were refused Nootion's own tools.
 - AI agents: Antigravity was started with an option it doesn't know, and every task of it failed at once. Started for a task,
   it now runs with `--dangerously-skip-permissions`: without anyone to ask, it refused Nootion's tools.
@@ -82,6 +85,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Desktop: links to other sites open in the default browser, wherever they are, also those opened by a button.
 
 ### Added
+
+- AI agents: a memory that agents share. Habits, preferences, decisions, progress, facts and corrections are written down with
+  `memory_write`, found with `memory_search` and `memory_list`, replaced with `memory_supersede`, which keeps the history, and
+  removed with `memory_delete`. What is yours is read by your agents only; each task comes with what matters for it.
+- AI agents: what Antigravity has left of its plan is shown, for each group of models, as `agy usage` tells it.
 
 - Apps for Android and iPhone ([docs/MOBILE.md](docs/MOBILE.md)), built on GitHub Actions: your server's web app with its
   notifications. The iPhone one is left unsigned, for whoever has an Apple developer account.

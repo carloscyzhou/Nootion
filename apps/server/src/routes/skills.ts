@@ -1,8 +1,6 @@
-import { and, eq, inArray, ne } from "drizzle-orm";
 import type { FastifyPluginAsync, FastifyRequest } from "fastify";
 import { createSkillSchema, importSkillSchema, updateSkillSchema, type SkillResponse, type SkillsResponse } from "@nootion/shared";
-import { conversationScope } from "../agents.js";
-import { agents, agentTasks } from "../db/schema.js";
+import { onOthersTask } from "../agents.js";
 import { HttpError, parseBody, requireUser } from "../http.js";
 
 /** Reusable skills of a person: agents can list, read, add, and import skills for their owner (never while working on someone else's task). */
@@ -10,32 +8,7 @@ export const skillRoutes: FastifyPluginAsync = async (app) => {
   type Id = { Params: { id: string } };
 
   function refuseForOthers(req: FastifyRequest, userId: string) {
-    const conversation = conversationScope(app, req);
-    const identityId = req.tokenScope?.agentId;
-    if (!conversation && !identityId) return;
-    const ids = conversation
-      ? [conversation.agentId]
-      : app.db
-          .select({ id: agents.id })
-          .from(agents)
-          .where(eq(agents.identityId, identityId!))
-          .all()
-          .map((a) => a.id);
-    const theirs =
-      ids.length &&
-      app.db
-        .select({ id: agentTasks.id })
-        .from(agentTasks)
-        .where(
-          and(
-            inArray(agentTasks.assigneeAgentId, ids),
-            inArray(agentTasks.status, ["claimed", "in_progress"]),
-            ne(agentTasks.ownerUserId, userId),
-            ne(agentTasks.ownerUserId, ""),
-          ),
-        )
-        .get();
-    if (theirs) throw new HttpError(403, "others_task", "You are working on someone else's task: your person's skills cannot be modified here.");
+    if (onOthersTask(app, req, userId)) throw new HttpError(403, "others_task", "You are working on someone else's task: your person's skills cannot be modified here.");
   }
 
   app.get("/skills", async (req): Promise<SkillsResponse> => {

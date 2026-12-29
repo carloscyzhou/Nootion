@@ -74,6 +74,7 @@ import {
   attachments,
   comments,
   commentThreads,
+  memoryEntries,
   pages,
   spaceAgentSettings,
   users,
@@ -1664,11 +1665,12 @@ export function createAgentCollaboration(app: FastifyInstance) {
       .values({ ...checkedProject(spaceId, input), name: input.name, id: randomUUID(), spaceId, ownerUserId: actorUserId, createdAt: now, updatedAt: now })
       .returning()
       .get();
-    logEvent(spaceId, "project_created", { actorUserId, payload: { projectId: row.id, project: row.name, ...(byAgent ? { byAgent } : {}) }, now });
+    logEvent(spaceId, "project_created", { actorUserId, payload: { projectId: row.id, project: row.name, actor: byAgent ? "agent" : "person", ...(byAgent ? { byAgent } : {}) }, now });
     return toProject(row);
   }
 
-  function updateProject(spaceId: string, actorUserId: string, projectId: string, input: AgentProjectUpdate, now = new Date()): AgentProject {
+  /** `byAgentId`: at the word of that agent. */
+  function updateProject(spaceId: string, actorUserId: string, projectId: string, input: AgentProjectUpdate, now = new Date(), byAgentId?: string): AgentProject {
     const before = projectRow(spaceId, projectId);
     // What it had stays allowed: an agent disconnected or a page put in the trash since doesn't block the rest.
     const added = <T,>(next: T[] | undefined, had: T[]) => next?.filter((x) => !had.includes(x));
@@ -1684,14 +1686,25 @@ export function createAgentCollaboration(app: FastifyInstance) {
       .where(eq(agentProjects.id, before.id))
       .returning()
       .get();
-    logEvent(spaceId, "project_updated", { actorUserId, payload: { projectId, project: row.name, changed: Object.keys(input) }, now });
+    logEvent(spaceId, "project_updated", { actorUserId, payload: { projectId, project: row.name, changed: Object.keys(input), actor: byAgentId ? "agent" : "person", ...(byAgentId ? { byAgentId } : {}) }, now });
     return toProject(row);
   }
 
-  /** A conversation changes a project of its person, when they ask it to: its rules and repository say how all its tasks are done. */
+  /**
+   * Through a token: its person changes their own projects, and all of them as an owner of the space; a conversation
+   * those of its person, when they ask it to. The rules and the repository say how everyone's agents do its tasks.
+   */
   function updateProjectAs(caller: AgentCaller, spaceId: string, projectId: string, input: AgentProjectUpdate, now = new Date()): AgentProject {
     const project = projectRow(spaceId, projectId);
-    if (caller.type !== "agent") throw new HttpError(403, "register_first", REGISTER_FIRST);
+    if (caller.type === "human") {
+      if (!atLeast(WORKSPACE_ROLE_TO_PAGE_ROLE[caller.spaceRole], "editor")) {
+        throw refused(spaceId, caller, "project_update", new HttpError(403, "forbidden", "Only those who can edit the space change its projects."));
+      }
+      if (project.ownerUserId !== caller.userId && caller.spaceRole !== "owner") {
+        throw refused(spaceId, caller, "project_update", notYours(`Someone else made ${project.name}: they, or an owner of the space, change it.`));
+      }
+      return updateProject(spaceId, caller.userId, projectId, input, now);
+    }
     const agent = guardAgentAction(caller.agentId, { now });
     if (scopeOf(agent.identityId) !== "conversation" || parentOf(agent.id)) {
       throw refused(spaceId, caller, "project_update", new HttpError(403, "forbidden", "Only a conversation changes a project, at the word of its person."));
@@ -1699,13 +1712,16 @@ export function createAgentCollaboration(app: FastifyInstance) {
     if (project.ownerUserId !== caller.userId) {
       throw refused(spaceId, caller, "project_update", notYours(`Someone else made ${project.name}: people change it in Nootion.`));
     }
-    return updateProject(spaceId, caller.userId, projectId, input, now);
+    return updateProject(spaceId, caller.userId, projectId, input, now, agent.id);
   }
 
-  /** Its tasks and messages stay, outside of any project. */
+  /** Its tasks and messages stay, outside of any project; what was remembered of it is archived. */
   function deleteProject(spaceId: string, actorUserId: string, projectId: string, now = new Date()) {
     const row = projectRow(spaceId, projectId);
-    db.delete(agentProjects).where(eq(agentProjects.id, row.id)).run();
+    db.transaction(() => {
+      db.update(memoryEntries).set({ status: "archived", updatedAt: now }).where(and(eq(memoryEntries.projectId, row.id), eq(memoryEntries.status, "active"))).run();
+      db.delete(agentProjects).where(eq(agentProjects.id, row.id)).run();
+    });
     logEvent(spaceId, "project_deleted", { actorUserId, payload: { projectId, project: row.name }, now });
   }
 
@@ -4575,6 +4591,12 @@ export function createAgentCollaboration(app: FastifyInstance) {
             .filter((c) => c.enabled && c.state === "ok")
             .map((c) => ({ name: c.name, tools: c.tools.filter((x) => !x.off).map((x) => x.name) }))
         : [];
+    const memory = app.memory.notesFor({
+      spaceId,
+      projectId: taskRow.projectId,
+      userId: ownTask ? (actorOwnerId ?? null) : null,
+      text: `${taskRow.title}\n${taskRow.description}\n${taskRow.acceptanceCriteria}`,
+    });
 
     return {
       securityBoundary: AGENT_SECURITY_BOUNDARY,
@@ -4591,6 +4613,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         openQuestions,
         recentMessages: recent,
       },
+      ...(memory.length ? { memory } : {}),
       ...(ownerSkills.length ? { skills: ownerSkills } : {}),
       ...(ownerConnectors.length ? { connectors: ownerConnectors } : {}),
     };
@@ -5039,20 +5062,8 @@ export function conversationScope(app: FastifyInstance, req: Caller): { agentId:
   return { ...found, workspaceIds: scope.workspaceIds };
 }
 
-/**
- * Who calls a route of a space: a conversation that says so, the agent of a token, or a person. Through the MCP server,
- * once a conversation joined with a personal token, what changes something must say whether it is for it or the person.
- */
-export function resolveSpaceCaller(app: FastifyInstance, req: Caller, spaceId: string): AgentCaller {
-  if (!req.user) throw new HttpError(401, "unauthorized", "Authentication required.");
-  const conversation = conversationScope(app, req);
-  if (conversation) {
-    if (conversation.spaceId !== spaceId) throw new HttpError(403, "other_space", `as_agent joined the space ${conversation.spaceId}, not ${spaceId}.`);
-    return agentCallerIn(app, conversation, req.user.id, spaceId);
-  }
-  if (req.tokenScope?.agentId) return agentCallerIn(app, req.tokenScope, req.user.id, spaceId);
-  const role = getWorkspaceRole(app.db, req.user.id, spaceId);
-  if (!role) throw noSpace(app, spaceId, req.tokenScope?.workspaceIds);
+/** Through the MCP server, once a conversation joined with a personal token, what changes something must say who it is for. */
+export function requireSaidWho(app: FastifyInstance, req: Caller): void {
   if (req.tokenScope && req.method !== "GET" && req.headers[MCP_CLIENT_HEADER] && !req.headers[AS_AGENT_HEADER]) {
     const joined = app.db
       .select({ id: agents.id, name: agents.name })
@@ -5076,6 +5087,35 @@ export function resolveSpaceCaller(app: FastifyInstance, req: Caller, spaceId: s
       );
     }
   }
+}
+
+/** Whether the agent a request is made for is at work on a task of someone else than its person. */
+export function onOthersTask(app: FastifyInstance, req: Caller, userId: string): boolean {
+  const identityId = conversationScope(app, req)?.agentId ?? req.tokenScope?.agentId;
+  if (!identityId) return false;
+  return !!app.db
+    .select({ id: agentTasks.id })
+    .from(agentTasks)
+    .innerJoin(agents, eq(agents.id, agentTasks.assigneeAgentId))
+    .where(and(eq(agents.identityId, identityId), inArray(agentTasks.status, ["claimed", "in_progress"]), ne(agentTasks.ownerUserId, userId), ne(agentTasks.ownerUserId, "")))
+    .get();
+}
+
+/**
+ * Who calls a route of a space: a conversation that says so, the agent of a token, or a person. Through the MCP server,
+ * once a conversation joined with a personal token, what changes something must say whether it is for it or the person.
+ */
+export function resolveSpaceCaller(app: FastifyInstance, req: Caller, spaceId: string): AgentCaller {
+  if (!req.user) throw new HttpError(401, "unauthorized", "Authentication required.");
+  const conversation = conversationScope(app, req);
+  if (conversation) {
+    if (conversation.spaceId !== spaceId) throw new HttpError(403, "other_space", `as_agent joined the space ${conversation.spaceId}, not ${spaceId}.`);
+    return agentCallerIn(app, conversation, req.user.id, spaceId);
+  }
+  if (req.tokenScope?.agentId) return agentCallerIn(app, req.tokenScope, req.user.id, spaceId);
+  const role = getWorkspaceRole(app.db, req.user.id, spaceId);
+  if (!role) throw noSpace(app, spaceId, req.tokenScope?.workspaceIds);
+  requireSaidWho(app, req);
   return {
     type: "human",
     userId: req.user.id,

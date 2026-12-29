@@ -53,7 +53,7 @@ describe("the plans of the agents", () => {
   it("say why there is nothing to show", () => {
     expect(whyNoPlan({ kind: "codex", plan: { at: now.toISOString(), windows: [limit] } })).toBe("");
     expect(whyNoPlan({ kind: "codex", plan: null })).toContain("Nothing told yet");
-    expect(whyNoPlan({ kind: "antigravity", plan: null })).toContain("/usage");
+    expect(whyNoPlan({ kind: "antigravity", plan: null })).toContain("Google account");
     expect(whyNoPlan({ kind: "opencode", plan: null })).toContain("Not available");
   });
 });

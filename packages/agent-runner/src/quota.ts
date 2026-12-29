@@ -157,6 +157,36 @@ export function claudeRateLimitWindows(events: unknown[]): AgentPlanWindow[] {
   return [...windows.values()].slice(0, 8);
 }
 
+/**
+ * The limits Antigravity tells with `agy usage --json`: a group of models each, for 5 hours and for a week. Null when it
+ * doesn't, as when it is signed in with an API key.
+ */
+export function antigravityPlan(stdout: string, now = new Date()): AgentPlan | null {
+  let groups: unknown;
+  try {
+    groups = (JSON.parse(stdout) as { command?: { data?: { groups?: unknown } } }).command?.data?.groups;
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(groups)) return null;
+  const windows = (groups as { name?: unknown; buckets?: unknown }[]).flatMap(({ name, buckets }) =>
+    (Array.isArray(buckets) ? (buckets as Record<string, unknown>[]) : []).map((b): AgentPlanWindow => {
+      const kind = String(b.window ?? b.id ?? "");
+      const hours = /(\d+)h$/.exec(kind)?.[1];
+      const left = b.remaining_fraction;
+      const resetsAt = new Date(String(b.reset_time ?? ""));
+      return {
+        name: String(name ?? "").trim().slice(0, 40),
+        minutes: kind.endsWith("weekly") ? 7 * 24 * 60 : Number(hours) > 0 ? Number(hours) * 60 : null,
+        usedPercent: typeof left === "number" ? Math.min(100, Math.max(0, Math.round((1 - left) * 1000) / 10)) : null,
+        // What is left was told just now: a time gone by is of the window before, unused since.
+        resetsAt: resetsAt > now ? resetsAt.toISOString() : null,
+      };
+    }),
+  );
+  return windows.length ? { at: now.toISOString(), windows: windows.slice(0, 8) } : null;
+}
+
 /** The limits of the plan among all that Claude Code printed while it worked (`rate_limit_event`), each as told last. */
 export function planIn(stdout: string, now = new Date()): AgentPlan | null {
   if (!stdout.includes('"rate_limit_event"')) return null;

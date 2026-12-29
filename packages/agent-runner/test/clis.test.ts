@@ -4,6 +4,8 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AGENT_CLI_KINDS } from "@nootion/shared";
 import {
+  antigravityPlan,
+  askPlan,
   accountOf,
   buildAnswerInvocation,
   codexModels,
@@ -243,5 +245,58 @@ describe("the account of a command line", () => {
     expect(planIn('{"type":"result","result":"Done"}', now)).toBeNull();
     expect(planIn('about "rate_limit_event"', now)).toBeNull();
     expect(planTold("antigravity", home)).toBeNull();
+  });
+
+  it("ask Antigravity with the command its version has", async () => {
+    const bin = path.join(home, ".local", "bin");
+    fs.mkdirSync(bin, { recursive: true });
+    vi.stubEnv("PATH", "/usr/bin:/bin");
+    const said = (left: number) => JSON.stringify({ command: { data: { groups: [{ name: "Gemini Models", buckets: [{ id: "gemini-5h", window: "5h", remaining_fraction: left }] }] } } });
+    const agy = (version: string, args: string, left: number) =>
+      fs.writeFileSync(path.join(bin, "agy"), `#!/bin/sh\n[ "$*" = "--version" ] && echo ${version} && exit\n[ "$*" = "${args}" ] && echo '${said(left)}' && exit\nexit 2\n`, { mode: 0o755 });
+    for (const [version, args, left] of [
+      ["1.5.21", "-p /usage --output-format json", 0.75],
+      ["1.5.22", "usage --json", 0.5],
+      ["1.6.5", "usage --json", 0.25],
+    ] as const) {
+      agy(version, args, left);
+      await askPlan("antigravity", home);
+      expect(planTold("antigravity", home)?.windows, version).toMatchObject([{ minutes: 300, usedPercent: 100 - left * 100 }]);
+    }
+    // It fails: what was told before stays, with its time.
+    agy("1.6.5", "nothing", 1);
+    await expect(askPlan("antigravity", home)).rejects.toThrow();
+    expect(planTold("antigravity", home)?.windows).toMatchObject([{ usedPercent: 75 }]);
+  });
+
+  it("read what Antigravity has left, by group of models", () => {
+    const now = new Date("2026-12-29T10:00:00Z");
+    const usage = (groups: unknown) => JSON.stringify({ status: "SUCCESS", command: { name: "usage", data: { groups } } });
+    const plan = antigravityPlan(
+      usage([
+        {
+          name: "Gemini Models",
+          buckets: [
+            // A window that ended, with nothing used since.
+            { id: "gemini-weekly", window: "weekly", remaining_fraction: 1, reset_time: "2026-12-29T08:22:29Z" },
+            { id: "gemini-5h", window: "5h", remaining_fraction: 0.58, reset_time: "2026-12-29T12:32:37Z" },
+          ],
+        },
+        // Nothing told of how much is left, nor of when it begins anew.
+        { name: "Claude and GPT models", buckets: [{ id: "3p-weekly", remaining_fraction: 0 }, { id: "3p-5h", window: "5h" }] },
+      ]),
+      now,
+    );
+    expect(plan).toEqual({
+      at: now.toISOString(),
+      windows: [
+        { name: "Gemini Models", minutes: 10_080, usedPercent: 0, resetsAt: null },
+        { name: "Gemini Models", minutes: 300, usedPercent: 42, resetsAt: "2026-12-29T12:32:37.000Z" },
+        { name: "Claude and GPT models", minutes: 10_080, usedPercent: 100, resetsAt: null },
+        { name: "Claude and GPT models", minutes: 300, usedPercent: null, resetsAt: null },
+      ],
+    });
+    // Signed in with an API key, or an answer of another shape: nothing is made up.
+    for (const out of ["", "usage is not available", usage([]), usage(undefined), '{"status":"ERROR"}']) expect(antigravityPlan(out, now)).toBeNull();
   });
 });

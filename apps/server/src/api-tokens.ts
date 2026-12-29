@@ -203,6 +203,10 @@ const ALLOWED: [methods: string, path: RegExp][] = [
   ["GET POST", /^\/api\/skills$/],
   ["POST", /^\/api\/skills\/import$/],
   ["PATCH", /^\/api\/skills\/[^/]+$/],
+  // The memory agents share (routes/memory.ts checks whose it is, and who may remove what).
+  ["GET POST", /^\/api\/memory$/],
+  ["GET PATCH DELETE", /^\/api\/memory\/[^/]+$/],
+  ["POST", /^\/api\/memory\/[^/]+\/supersede$/],
   // Multi-agent collaboration endpoints (token management & space safety settings mutations stay human-only).
   ["GET POST", /^\/api\/agents\/(register|heartbeat|whoami|stream|ws|join|leave|wait|spawn|conversations)$/],
   ["GET", /^\/api\/spaces\/[^/]+\/agents(\/(settings|events|projects|tasks(\/[^/]+(\/context)?)?|messages(\/(inbox|thread))?))?$/],

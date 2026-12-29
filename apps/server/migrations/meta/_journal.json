@@ -568,6 +568,13 @@
       "when": 1798446150000,
       "tag": "0082_project_archive",
       "breakpoints": true
+    },
+    {
+      "idx": 81,
+      "version": "6",
+      "when": 1798529885278,
+      "tag": "0083_agent_memory",
+      "breakpoints": true
     }
   ]
 }

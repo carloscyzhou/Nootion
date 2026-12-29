@@ -96,10 +96,12 @@ import { domainUrl, previewTags, siteForHost, sitePageHtml } from "./sites.js";
 import { agentAction, findTokenUser, recordActivity, tokenRefusal, withTokenScope, type TokenScope } from "./api-tokens.js";
 import { createAgentCollaboration, type AgentCollaboration } from "./agents.js";
 import { createConnectors, type Connectors } from "./connectors.js";
+import { createMemory, type Memory } from "./memory.js";
 import { createSkills, type Skills } from "./skills.js";
 import { createAgentFiles, type AgentFiles } from "./agent-files.js";
 import { createAgentPairing, type AgentPairingService } from "./agent-pairing.js";
 import { connectorRoutes } from "./routes/connectors.js";
+import { memoryRoutes } from "./routes/memory.js";
 import { skillRoutes } from "./routes/skills.js";
 import { agentRoutes } from "./routes/agents.js";
 
@@ -123,6 +125,7 @@ declare module "fastify" {
     agentCollab: AgentCollaboration;
     connectors: Connectors;
     skills: Skills;
+    memory: Memory;
     agentFiles: AgentFiles;
     agentPairing: AgentPairingService;
   }
@@ -268,6 +271,7 @@ export async function buildApp(opts: {
   app.decorate("agentCollab", agentCollab);
   app.decorate("connectors", createConnectors(app));
   app.decorate("skills", createSkills(app));
+  app.decorate("memory", createMemory(app));
   app.decorate("agentFiles", createAgentFiles(app));
   app.decorate("agentPairing", createAgentPairing(app));
   app.addHook("onReady", async () => agentCollab.start());
@@ -467,6 +471,7 @@ export async function buildApp(opts: {
   await app.register(agentRoutes, { prefix: "/api" });
   await app.register(connectorRoutes, { prefix: "/api" });
   await app.register(skillRoutes, { prefix: "/api" });
+  await app.register(memoryRoutes, { prefix: "/api" });
   await app.register(buttonRoutes, { prefix: "/api/buttons" });
   await app.register(publicFormRoutes, { prefix: "/api/forms" });
   await app.register(databaseFormRoutes, { prefix: "/api" });

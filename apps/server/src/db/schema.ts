@@ -20,6 +20,10 @@ import type {
   CoverCredit,
   CustomTheme,
   DatabaseFormConfig,
+  MemoryConfidence,
+  MemoryKind,
+  MemoryScope,
+  MemoryStatus,
   PdfHighlightColor,
   PdfRect,
 } from "@nootion/shared";
@@ -1579,3 +1583,37 @@ export const agentSkills = sqliteTable(
   (t) => [index("agent_skills_owner_idx").on(t.ownerUserId)],
 );
 
+
+/** What agents write down for each other (memory.ts): of one person, or of a space and its projects. */
+export const memoryEntries = sqliteTable(
+  "memory_entries",
+  {
+    id: text("id").primaryKey(),
+    scope: text("scope").$type<MemoryScope>().notNull(),
+    // Whose it is, for the scope "user" only: goes with them. What a space knows stays when its writer leaves.
+    ownerUserId: text("owner_user_id").references(() => users.id, { onDelete: "cascade" }),
+    spaceId: text("space_id").references(() => workspaces.id, { onDelete: "cascade" }),
+    projectId: text("project_id").references(() => agentProjects.id, { onDelete: "set null" }),
+    kind: text("kind").$type<MemoryKind>().notNull(),
+    title: text("title").notNull(),
+    body: text("body").notNull().default(""),
+    tags: text("tags", { mode: "json" }).$type<string[]>().notNull().default([]),
+    writtenByUserId: text("written_by_user_id").references(() => users.id, { onDelete: "set null" }),
+    // An id of agent_identities; empty when the person wrote it.
+    sourceAgentId: text("source_agent_id"),
+    sourceTaskId: text("source_task_id"),
+    confidence: text("confidence").$type<MemoryConfidence>().notNull().default("inferred"),
+    status: text("status").$type<MemoryStatus>().notNull().default("active"),
+    supersedesId: text("supersedes_id"),
+    createdAt: createdAt(),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(unixepoch('subsec') * 1000)`),
+    lastVerifiedAt: integer("last_verified_at", { mode: "timestamp_ms" }),
+  },
+  (t) => [
+    index("memory_entries_owner_idx").on(t.ownerUserId, t.status),
+    index("memory_entries_space_idx").on(t.spaceId, t.projectId, t.status),
+    index("memory_entries_supersedes_idx").on(t.supersedesId),
+  ],
+);
