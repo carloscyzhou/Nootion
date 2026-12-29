@@ -54,7 +54,7 @@ function planRuns(files) {
       args: ["--filter", "@nootion/web", "exec", "vitest", "run", "--reporter=dot", ...(whole ? [] : targets)],
     });
   }
-  if (serverFiles.length || sharedChanged) {
+  if (serverFiles.length || sharedChanged || runnerChanged) {
     const targets = new Set();
     // A source file nothing is known about: all tests of its package.
     let whole = false;
@@ -62,6 +62,8 @@ function planRuns(files) {
       if (f.includes("mcp.ts")) {
         targets.add("test/mcp.test.ts");
         targets.add("test/agent-efficiency.test.ts");
+      } else if (f.includes("build.mjs") || f.includes("runner-bundle.mjs") || f.includes("agent-pairing.ts")) {
+        targets.add("test/runner-bundle.test.ts");
       } else if (f.includes("agents.ts") || f.includes("routes/agents.ts")) {
         targets.add("test/agent-progress.test.ts");
         targets.add("test/agent-teamwork.test.ts");
@@ -70,7 +72,10 @@ function planRuns(files) {
         targets.add(f.replace(/^apps\/server\//, ""));
       } else if (f.includes("/src/")) whole = true;
     }
-    if (sharedChanged && !targets.size) {
+    if (sharedChanged || runnerChanged) {
+      targets.add("test/runner-bundle.test.ts");
+    }
+    if (sharedChanged && targets.size === 1) {
       targets.add("test/agent-efficiency.test.ts");
       targets.add("test/agent-progress.test.ts");
     }

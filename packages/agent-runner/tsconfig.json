@@ -2,7 +2,10 @@
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
     "noEmit": true,
-    "types": ["node"]
+    "types": ["node"],
+    "paths": {
+      "@nootion/shared": ["../shared/src/agent-runner.ts"]
+    }
   },
   "include": ["src", "test"]
 }
