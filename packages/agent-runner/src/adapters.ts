@@ -1,10 +1,11 @@
 import { execFile, spawn } from "node:child_process";
-import { AGENT_SECURITY_BOUNDARY, DESIGN_RULES, MEMORY_RULES, PROGRESS_RULES, type AgentContextPack, type AgentKind, type AgentPlan } from "@nootion/shared";
+import os from "node:os";
+import { AGENT_SECURITY_BOUNDARY, DESIGN_RULES, MEMORY_RULES, PROGRESS_RULES, type AgentContextPack, type AgentKind, type AgentPlan, type AgentQuotaProbe } from "@nootion/shared";
 import { planUsage } from "./account.js";
 import { asOneAnswer, watchStream, type OnActivity } from "./activity.js";
-import { enrichedPath, findCli, invocation, canResume, type CliInvocationSpec, type CliTune } from "./clis.js";
+import { cliEnv, findCli, invocation, canResume, type CliInvocationSpec, type CliTune } from "./clis.js";
 import { listed, type LocalFile } from "./files.js";
-import { antigravityPlan, nearlyUsedUp, planIn, QuotaError, quotaIn, signedOutIn } from "./quota.js";
+import { antigravityPlan, classifyCliFailure, formatProbeCommand, nearlyUsedUp, planIn, ProbeUnknownError, QuotaError, sanitizeProbeOutput } from "./quota.js";
 
 export interface CliExecutionInput {
   kind: AgentKind;
@@ -334,9 +335,19 @@ export const defaultCliAnswerer: AgentAnswerer = async (input) => {
   return { text, tokensUsed, costCentsUsed };
 };
 
-/** Asks a command line for a word, to see whether its plan is there again. */
-export async function defaultCliProbe(kind: AgentKind, cwd: string, tune?: CliTune): Promise<void> {
-  await runCli(kind, buildAnswerInvocation(kind, cwd, "Reply with: ok", tune), cwd, { timeout: 3 * 60_000 });
+/** Asks a command line for a word, to see whether its plan is there again. Throws QuotaError only on explicit auth/quota errors; throws ProbeUnknownError otherwise. */
+export async function defaultCliProbe(kind: AgentKind, cwd: string, tune?: CliTune): Promise<AgentQuotaProbe> {
+  const spec = buildAnswerInvocation(kind, cwd, "Reply with: ok", tune);
+  const { stdout } = await runCli(kind, spec, cwd, { timeout: 3 * 60_000, probe: true });
+  return {
+    outcome: "ok",
+    command: formatProbeCommand(findCli(kind) ?? spec.binary, spec.args),
+    exitCode: 0,
+    output: sanitizeProbeOutput(stdout, 400),
+    basis: "Probe succeeded (exit 0)",
+    at: new Date().toISOString(),
+    source: "probe",
+  };
 }
 
 /** Spawns the configured CLI adapter in headless mode inside the isolated git worktree, reusing the task's CLI session when available. */
@@ -395,13 +406,13 @@ export function planTold(kind: AgentKind, home: string): AgentPlan | null {
   return fromDisk ?? fromRun;
 }
 
-/** Asks a command line for its plan, where it has a command for that: no model is called, nothing of the plan is used. */
+/** Asks a command line for its plan, where it has a command for that: no model is called, nothing of the plan is used. Strictly Antigravity-only; failures never block tasks. */
 export async function askPlan(kind: AgentKind, home: string): Promise<void> {
   const file = kind === "antigravity" ? findCli(kind, home) : null;
   if (!file) return;
   const ask = (args: string[]) =>
     new Promise<string>((resolve, reject) => {
-      const child = execFile(file, args, { cwd: home, env: { ...process.env, PATH: enrichedPath(process.env.PATH, home) }, timeout: 30_000 }, (err, stdout) => (err ? reject(err) : resolve(stdout)));
+      const child = execFile(file, args, { cwd: home, env: cliEnv(home), timeout: 30_000 }, (err, stdout) => (err ? reject(err) : resolve(stdout)));
       child.stdin?.end();
     });
   const [major = 0, minor = 0, patch = 0] = (/\d+\.\d+\.\d+/.exec(await ask(["--version"]))?.[0] ?? "").split(".").map(Number);
@@ -416,28 +427,47 @@ async function runCli(
   kind: AgentKind,
   spec: CliInvocationSpec,
   cwd: string,
-  { onActivity, ...opts }: { timeout?: number; signal?: AbortSignal; onActivity?: OnActivity } = {},
+  { onActivity, probe, ...opts }: { timeout?: number; signal?: AbortSignal; onActivity?: OnActivity; probe?: boolean } = {},
 ): Promise<{ stdout: string; stderr: string }> {
   const streams = spec.args.includes("stream-json");
   const stdoutChunks: Buffer[] = [];
   const stderrChunks: Buffer[] = [];
+  const binary = findCli(kind) ?? spec.binary;
+  const command = formatProbeCommand(binary, spec.args);
+  const source = probe ? "probe" : "execution";
 
-  const exitCode = await new Promise<number>((resolve, reject) => {
-    const child = spawn(findCli(kind) ?? spec.binary, spec.args, {
-      cwd,
-      env: { ...process.env, PATH: enrichedPath(process.env.PATH), ...spec.env },
-      stdio: ["ignore", "pipe", "pipe"],
-      ...opts,
+  let exitCode: number | null;
+  try {
+    exitCode = await new Promise<number | null>((resolve, reject) => {
+      const child = spawn(binary, spec.args, {
+        cwd,
+        env: cliEnv(os.homedir(), spec.env),
+        stdio: ["ignore", "pipe", "pipe"],
+        ...opts,
+      });
+      child.stdout.on("data", (chunk: Buffer) => stdoutChunks.push(chunk));
+      child.stderr.on("data", (chunk: Buffer) => stderrChunks.push(chunk));
+      if (onActivity) {
+        if (streams) child.stdout.on("data", watchStream(cwd, onActivity));
+        for (const out of [child.stdout, child.stderr]) out.on("data", () => onActivity(null));
+      }
+      child.on("error", reject);
+      child.on("close", (code, sig) => resolve(sig ? null : (code ?? 1)));
     });
-    child.stdout.on("data", (chunk: Buffer) => stdoutChunks.push(chunk));
-    child.stderr.on("data", (chunk: Buffer) => stderrChunks.push(chunk));
-    if (onActivity) {
-      if (streams) child.stdout.on("data", watchStream(cwd, onActivity));
-      for (const out of [child.stdout, child.stderr]) out.on("data", () => onActivity(null));
+  } catch (err) {
+    if (probe) {
+      throw new ProbeUnknownError({
+        outcome: "unknown",
+        command,
+        exitCode: null,
+        output: sanitizeProbeOutput((err as Error).message, 400),
+        basis: "Probe process error/timeout — treated as unknown (non-blocking)",
+        at: new Date().toISOString(),
+        source: "probe",
+      });
     }
-    child.on("error", reject);
-    child.on("close", (code) => resolve(code ?? 1));
-  });
+    throw err;
+  }
 
   const printed = Buffer.concat(stdoutChunks).toString("utf8");
   const stdout = streams ? asOneAnswer(printed) : printed;
@@ -447,13 +477,20 @@ async function runCli(
   // Some say with exit code 0 that they couldn't.
   const failed = exitCode === 0 ? errorIn(stdout) : null;
   if (exitCode !== 0 || failed) {
-    const quota = failed ? quotaIn(failed) : (quotaIn(stderr) ?? quotaIn(errorIn(stdout) ?? stdout));
-    const stopped = quota ?? signedOutIn(failed ?? `${errorIn(stdout) ?? stdout}\n${stderr}`);
-    if (stopped) throw stopped;
+    const classified = classifyCliFailure({
+      command,
+      exitCode,
+      stdout: errorIn(stdout) ?? stdout,
+      stderr,
+      parsedError: failed,
+      source,
+    });
+    if (classified.error) throw classified.error;
+    if (probe) throw new ProbeUnknownError(classified.probe);
   }
   if (failed) throw new Error(`${spec.binary}: ${failed.slice(0, 800)}`);
   if (exitCode !== 0) {
-    throw new Error(`${spec.binary} exited with code ${exitCode}: ${(stderr || stdout).slice(0, 800)}`);
+    throw new Error(`${spec.binary} exited with code ${exitCode ?? "signal"}: ${(stderr || stdout).slice(0, 800)}`);
   }
   return { stdout, stderr };
 }

@@ -3,7 +3,7 @@ import { accountOf, planUsage } from "./account.js";
 import { askPlan, planTold } from "./adapters.js";
 import { detectAvailableClis, findCli, tuningOf } from "./clis.js";
 import { connectFound, savedComputers, savedConnections, type SavedConnection } from "./connect.js";
-import { AgentRunner, type AgentRunnerConfig } from "./runner.js";
+import { AgentRunner, isQuotaProbeDisabled, type AgentRunnerConfig } from "./runner.js";
 
 /** The agents of a computer, one runner for each command line: started as those come, and stopped as they go. */
 export class Fleet {
@@ -104,6 +104,7 @@ export class Fleet {
           plan: () => planTold(c.kind, home),
           askPlan: () => askPlan(c.kind, home),
           tuning: () => tuningOf(c.kind, home),
+          disableQuotaProbe: isQuotaProbeDisabled(home),
           ...this.opts.configOf(c),
         });
         try {

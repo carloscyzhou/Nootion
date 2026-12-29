@@ -41,6 +41,7 @@ import { AttachButton, ChosenFiles, FileList, moveDraft, useDraft, useFiles, typ
 import { PageTree } from "./PageTree";
 import { Ago, areaClass, Button, cardClass, Clamp, clock, headingClass, LastSign, Picker, Segments, StatusText, titleClass } from "./parts";
 import { AgentPicker, AgentsPicker, PriorityPicker, ProjectPicker, TasksPicker } from "./pickers";
+import { ProbeDetails } from "./ProbeDetails";
 import { RichText } from "./RichText";
 import { Section } from "./Split";
 import { Timeline } from "./Timeline";
@@ -519,9 +520,12 @@ function Notice({ tone, icon: Icon, data, children }: { tone: keyof typeof TONES
 
 /** Why the task stands still; what the computer said about it is there for those who want it. */
 function Stopped({ task }: { task: AgentTaskInfo }) {
+  const { allAgents } = useAgentSpace();
   const waiting = task.status === "blocked" && task.waitsFor === "quota";
   const reason = task.blockedReason!;
   const failed = failure(reason);
+  const assignee = task.assigneeAgentId ? allAgents.find((a) => a.id === task.assigneeAgentId) : undefined;
+  const probe = task.blockedProbe ?? (waiting || /^(Signed out|Quota exhausted):/i.test(reason) ? assignee?.quota?.probe : null) ?? null;
   return (
     <Notice tone={waiting ? "amber" : "red"} icon={waiting ? Clock : AlertTriangle} data={{ "data-blocked-reason": "" }}>
       {failed ? (
@@ -543,6 +547,7 @@ function Stopped({ task }: { task: AgentTaskInfo }) {
           </pre>
         </details>
       )}
+      {probe && <ProbeDetails probe={probe} collapsible defaultOpen />}
     </Notice>
   );
 }

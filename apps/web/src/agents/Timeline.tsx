@@ -31,8 +31,16 @@ const isEcho = (m: AgentMessageInfo) =>
 
 /** Stopped by the plan, or going on because it is there again: near its end that may go back and forth. */
 const isQuotaStep = ({ eventType, payload: p }: AgentEventInfo) =>
-  (eventType === "task_blocked" && p.waitsFor === "quota") ||
+  (eventType === "task_blocked" && (p.waitsFor === "quota" || /^(Signed out|Quota exhausted):/i.test(text(p.reason)))) ||
   (eventType === "task_unblocked" && p.by === "itself" && /^The plan of .* is there again$/.test(text(p.note)));
+
+const isAgentQuotaEvent = (e: AgentEventInfo) => e.eventType === "quota_exhausted" || e.eventType === "quota_recovered";
+
+const sameBlockReason = (a: AgentEventInfo, b: AgentEventInfo) =>
+  a.eventType === "task_blocked" &&
+  b.eventType === "task_blocked" &&
+  a.taskId === b.taskId &&
+  text(a.payload.reason).replace(/\s*\(\d+x\s*—[^)]*\)\s*$/, "") === text(b.payload.reason).replace(/\s*\(\d+x\s*—[^)]*\)\s*$/, "");
 
 /** What the tools were that a command line used, the last ones. */
 const toolsOf = ({ payload }: AgentEventInfo): string[] =>
@@ -302,6 +310,14 @@ export function newestFirst<T extends Item>(items: T[]): (T & { more: AgentEvent
       continue;
     }
     if (e && above?.event && isQuotaStep(e) && isQuotaStep(above.event) && above.event.taskId === e.taskId) {
+      above.more.push(e);
+      continue;
+    }
+    if (e && above?.event && sameBlockReason(e, above.event)) {
+      above.more.push(e);
+      continue;
+    }
+    if (e && above?.event && isAgentQuotaEvent(e) && isAgentQuotaEvent(above.event) && above.event.agentId === e.agentId) {
       above.more.push(e);
       continue;
     }

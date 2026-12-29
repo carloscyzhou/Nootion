@@ -1,4 +1,4 @@
-import type { AgentPlan, AgentPlanWindow } from "@nootion/shared";
+import type { AgentPlan, AgentPlanWindow, AgentQuotaProbe } from "@nootion/shared";
 
 /** The plan of the command line's account is used up: nothing is wrong with the work, it goes on later. */
 export class QuotaError extends Error {
@@ -9,9 +9,49 @@ export class QuotaError extends Error {
     readonly resetsAt: Date | null = null,
     /** Nobody is signed in to it: it goes on once someone is. */
     readonly signedOut = false,
+    /** Structured sanitized probe/execution evidence for diagnostics. */
+    readonly probe: AgentQuotaProbe | null = null,
   ) {
     super(message);
   }
+}
+
+/** A probe failed without explicit auth/quota evidence: treated as unknown and never blocks tasks. */
+export class ProbeUnknownError extends Error {
+  constructor(readonly probe: AgentQuotaProbe) {
+    super(probe.basis || "Probe outcome unknown");
+  }
+}
+
+/** Strips tokens, OAuth params, and credentials from CLI stdout/stderr before storing or displaying. */
+export function sanitizeProbeOutput(text: string, maxLen = 800): string {
+  const cleaned = text
+    .replace(/\u001b\[[\d;]*[A-Za-z]/g, "")
+    .replace(/\b(Bearer\s+)[^\s"'`]+/gi, "$1[REDACTED]")
+    .replace(/\b(nta_|sk-ant-|sk-proj-|sk-)[A-Za-z0-9._-]+/g, "$1[REDACTED]")
+    .replace(/([?&](?:code_challenge|client_secret|access_token|refresh_token|id_token|state|token|api_key)=)[^&\s"'`]+/gi, "$1[REDACTED]")
+    .replace(/(\b(?:token|secret|password|api[_-]?key|authorization)\s*[:=]\s*["']?)[^\s"',}]+/gi, "$1[REDACTED]")
+    .trim();
+  return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen - 1)}…` : cleaned;
+}
+
+/** Formats a CLI command for diagnostics while redacting the prompt body. */
+export function formatProbeCommand(binary: string, args: string[]): string {
+  const out: string[] = [binary];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (arg === "-p" || arg === "--prompt" || arg === "--message") {
+      out.push(arg, "<prompt>");
+      i++;
+      continue;
+    }
+    if (arg.length > 120) {
+      out.push("<prompt>");
+      continue;
+    }
+    out.push(arg);
+  }
+  return out.join(" ").slice(0, 300);
 }
 
 const USED_UP =
@@ -101,7 +141,7 @@ export function quotaIn(output: string, now = new Date()): QuotaError | null {
 }
 
 const SIGNED_OUT =
-  /not (?:logged|signed) in\b|please (?:run|use) [`'"]?\/?login|run [`'"]?(?:codex|claude|grok|gemini|kimi) (?:auth )?login|please set an auth method|no auth type is selected|to authenticate, you can use any|oauth token (?:has )?(?:expired|been revoked)|refresh token (?:was |has been |has )?(?:already used|expired|revoked)|login (?:is )?required/i;
+  /not (?:logged|signed) in\b|please (?:run|use) [`'"]?\/?login|run [`'"]?(?:codex|claude|grok|gemini|kimi) (?:auth )?login|please set an auth method|no auth type is selected|to authenticate, you can use any|oauth token (?:has )?(?:expired|been revoked)|refresh token (?:was |has been |has )?(?:already used|expired|revoked)|login (?:is )?required|authentication required[^\n]{0,120}(?:log in|sign in|oauth|visit the url)|please sign in to (?:view|continue|use)/i;
 
 /** Whether what a failed command line printed last says that nobody is signed in to it. */
 export function signedOutIn(output: string): QuotaError | null {
@@ -109,7 +149,111 @@ export function signedOutIn(output: string): QuotaError | null {
   const said = SIGNED_OUT.exec(tail);
   if (!said) return null;
   const line = tail.slice(tail.lastIndexOf("\n", said.index) + 1).split("\n")[0]!;
-  return new QuotaError(line.trim().slice(0, 300), null, true);
+  return new QuotaError(sanitizeProbeOutput(line, 300), null, true);
+}
+
+/**
+ * Classifies a CLI failure strictly: only explicit non-empty auth or quota errors paired with a non-zero exit code
+ * (or explicit JSON error) produce `signed_out` or `exhausted`. Empty output, timeouts, spawn failures, or ambiguous
+ * errors always resolve to `unknown` so tasks are never falsely blocked.
+ */
+export function classifyCliFailure(opts: {
+  command: string;
+  exitCode: number | null;
+  stdout: string;
+  stderr: string;
+  parsedError?: string | null;
+  source: "probe" | "execution" | "usage_log";
+  now?: Date;
+}): { outcome: "signed_out" | "exhausted" | "unknown"; error: QuotaError | null; probe: AgentQuotaProbe } {
+  const now = opts.now ?? new Date();
+  const at = now.toISOString();
+  const rawCombined = [opts.parsedError, opts.stderr, opts.stdout].filter((s) => typeof s === "string" && s.trim()).join("\n");
+  const sanitized = sanitizeProbeOutput(rawCombined, 800);
+  const exitText = opts.exitCode === null ? "exit null" : `exit ${opts.exitCode}`;
+
+  // Exit 0 with no structured error never constitutes a quota/auth failure.
+  if (opts.exitCode === 0 && !opts.parsedError) {
+    return {
+      outcome: "unknown",
+      error: null,
+      probe: {
+        outcome: "unknown",
+        command: opts.command,
+        exitCode: 0,
+        output: sanitized,
+        basis: "Command exited 0 without explicit error — treated as unknown (non-blocking)",
+        at,
+        source: opts.source,
+      },
+    };
+  }
+
+  if (!rawCombined.trim()) {
+    return {
+      outcome: "unknown",
+      error: null,
+      probe: {
+        outcome: "unknown",
+        command: opts.command,
+        exitCode: opts.exitCode,
+        output: "",
+        basis: `Empty output (${exitText}) — treated as unknown (non-blocking)`,
+        at,
+        source: opts.source,
+      },
+    };
+  }
+
+  const quota = opts.parsedError ? quotaIn(opts.parsedError, now) : (quotaIn(opts.stderr, now) ?? quotaIn(opts.stdout, now));
+  if (quota) {
+    const probe: AgentQuotaProbe = {
+      outcome: "exhausted",
+      command: opts.command,
+      exitCode: opts.exitCode,
+      output: sanitized,
+      basis: `Matched quota exhaustion (${exitText}): ${sanitizeProbeOutput(quota.message, 200)}`,
+      at,
+      source: opts.source,
+    };
+    return {
+      outcome: "exhausted",
+      error: new QuotaError(sanitizeProbeOutput(quota.message, 300), quota.resetsAt, false, probe),
+      probe,
+    };
+  }
+
+  const signedOut = signedOutIn(opts.parsedError ?? `${opts.stdout}\n${opts.stderr}`);
+  if (signedOut) {
+    const probe: AgentQuotaProbe = {
+      outcome: "signed_out",
+      command: opts.command,
+      exitCode: opts.exitCode,
+      output: sanitized,
+      basis: `Matched sign-out error (${exitText}): ${sanitizeProbeOutput(signedOut.message, 200)}`,
+      at,
+      source: opts.source,
+    };
+    return {
+      outcome: "signed_out",
+      error: new QuotaError(sanitizeProbeOutput(signedOut.message, 300), null, true, probe),
+      probe,
+    };
+  }
+
+  return {
+    outcome: "unknown",
+    error: null,
+    probe: {
+      outcome: "unknown",
+      command: opts.command,
+      exitCode: opts.exitCode,
+      output: sanitized,
+      basis: `No explicit auth/quota error (${exitText}) — treated as unknown (non-blocking)`,
+      at,
+      source: opts.source,
+    },
+  };
 }
 
 /** What a command line that still worked warned about its plan, if anything. */

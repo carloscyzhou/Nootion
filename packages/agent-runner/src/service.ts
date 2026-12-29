@@ -35,17 +35,38 @@ const quietly = (binary: string, args: string[]): boolean => {
 
 const xml = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
-/** What macOS starts at login: the runner, with the PATH of the terminal it was connected from, where the CLIs are. */
-export function launchAgent(home: string, node: string, searchPath: string): string {
+const FORWARDED_ENV_KEYS = ["LANG", "LC_ALL", "XDG_CONFIG_HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "NOOTION_DISABLE_QUOTA_PROBE"] as const;
+
+/** What macOS starts at login: the runner in the Aqua GUI session (for Keychain access), inheriting HOME/USER/SHELL/TMPDIR and PATH. */
+export function launchAgent(home: string, node: string, searchPath: string, env: NodeJS.ProcessEnv = process.env): string {
   const log = at(home, "runner.log");
+  let user = env.USER || env.LOGNAME || "";
+  let shell = env.SHELL || "";
+  try {
+    const info = os.userInfo();
+    if (!user) user = info.username;
+    if (!shell && info.shell) shell = info.shell;
+  } catch {
+    // Ignore when userInfo cannot be read.
+  }
+  const vars: [string, string][] = [
+    ["PATH", searchPath],
+    ["HOME", home],
+    ...(user ? ([["USER", user], ["LOGNAME", user]] as [string, string][]) : []),
+    ...(shell ? ([["SHELL", shell]] as [string, string][]) : []),
+    ...(env.TMPDIR ? ([["TMPDIR", env.TMPDIR]] as [string, string][]) : []),
+    ...FORWARDED_ENV_KEYS.flatMap((k) => (env[k] ? ([[k, env[k]!]] as [string, string][]) : [])),
+  ];
+  const envXml = vars.map(([k, v]) => `<key>${xml(k)}</key><string>${xml(v)}</string>`).join("");
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
   <key>Label</key><string>${LABEL}</string>
+  <key>LimitLoadToSessionType</key><string>Aqua</string>
   <key>ProgramArguments</key>
   <array><string>${xml(node)}</string><string>${xml(at(home, "runner.mjs"))}</string><string>--background</string></array>
-  <key>EnvironmentVariables</key><dict><key>PATH</key><string>${xml(searchPath)}</string></dict>
+  <key>EnvironmentVariables</key><dict>${envXml}</dict>
   <key>WorkingDirectory</key><string>${xml(home)}</string>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
@@ -158,6 +179,14 @@ function startOf(pid: number): string {
 /** What brings the runner back: "boot", with the computer; "login", once its person logs in; "now", nothing does. */
 export type Kept = "boot" | "login" | "now";
 
+const pauseSync = (ms: number) => {
+  try {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  } catch {
+    // Fallback if SharedArrayBuffer is unavailable.
+  }
+};
+
 /**
  * Runs the runner in the background, in place of the one that did, and has the system start it again after a restart,
  * by what it offers for that. Everywhere it is started again after a crash.
@@ -168,9 +197,19 @@ export function installService(home: string): Kept {
   const node = process.execPath;
   const searchPath = process.env.PATH ?? "";
   if (process.platform === "darwin") {
-    write(plist(home), launchAgent(home, node, searchPath));
-    if (quietly("launchctl", ["bootstrap", `gui/${os.userInfo().uid}`, plist(home)])) return "login";
-    fs.rmSync(plist(home), { force: true });
+    const file = plist(home);
+    const domain = `gui/${os.userInfo().uid}`;
+    write(file, launchAgent(home, node, searchPath));
+    // `launchctl bootout` completes asynchronously on macOS; retry briefly before falling back.
+    for (let attempt = 0; attempt < 5; attempt++) {
+      if (quietly("launchctl", ["bootstrap", domain, file])) return "login";
+      pauseSync(200);
+    }
+    fs.rmSync(file, { force: true });
+    console.warn(
+      `WARN: launchctl bootstrap ${domain} failed (often when invoked from SSH without a GUI Aqua session). ` +
+        `Falling back to a detached process — macOS Keychain credentials for claude/agy may be unavailable until restarted from a local Terminal with: node ~/.nootion/runner.mjs start`,
+    );
   } else if (process.platform === "linux" && isRoot() && isOwnHome(home) && fs.existsSync("/run/systemd/system")) {
     write(systemUnit, systemdUnit(home, node, searchPath, true));
     if (quietly("systemctl", ["daemon-reload"]) && quietly("systemctl", ["enable", "--now", UNIT])) return "boot";

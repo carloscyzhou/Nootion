@@ -10,6 +10,7 @@ import { mostTelling } from "./AgentView";
 import { type AgentInSpaces, type AgentSpace } from "./data";
 import { AgentMark, cardClass, clock, kindName, quotaText, StatusText } from "./parts";
 import { hasPlan, leastLeft, leftText, LOW, PlanSkeleton, PlanUsage } from "./PlanUsage";
+import { ProbeDetails } from "./ProbeDetails";
 import { usageText } from "./TaskView";
 
 const fmtTokens = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(2)}M` : n >= 1_000 ? `${(n / 1_000).toFixed(1)}K` : String(n));
@@ -92,6 +93,8 @@ export function QuotaView({
     .sort((a, b) => b.costCentsUsed - a.costCentsUsed || b.tokensUsed - a.tokensUsed)
     .slice(0, 10);
 
+  const probeRows = rows.flatMap((r) => (r.shown.quota?.probe ? [{ id: r.id, shown: r.shown, probe: r.shown.quota.probe }] : []));
+
   const global = team.filter((a) => a.agent.scope !== "conversation");
   const plans = global.filter(hasPlan).length;
   const bare = global.length - plans;
@@ -150,7 +153,13 @@ export function QuotaView({
                         <span className="truncate text-sm font-semibold text-ink" title={shown.name}>
                           {shown.name}
                         </span>
-                        <Badge variant={variant}>{shown.quota?.state === "signed_out" ? t("agents.quota.signedOut") : t(label)}</Badge>
+                        <Badge variant={shown.quota?.state === "unknown" ? "neutral" : variant}>
+                          {shown.quota?.state === "signed_out"
+                            ? t("agents.quota.signedOut")
+                            : shown.quota?.state === "unknown"
+                              ? t("agents.quota.unknown")
+                              : t(label)}
+                        </Badge>
                       </span>
                       <span className="mt-1 block truncate text-xs text-dim @max-3xl:hidden" title={about}>
                         {about}
@@ -175,6 +184,30 @@ export function QuotaView({
             })}
           </ul>
         </Section>
+
+        {probeRows.length > 0 && (
+          <Section title={t("agents.quota.probe.title")} hint={t("agents.quota.probe.hint")}>
+            <ul className={`${cardClass} divide-y divide-line overflow-hidden`} data-quota-probes>
+              {probeRows.map(({ id, shown, probe }) => (
+                <li key={id} className="space-y-3 p-4 @3xl:p-5">
+                  <div className="flex h-8 min-w-0 items-center gap-3">
+                    <AgentMark kind={shown.kind} size={24} agent={shown} />
+                    <button
+                      type="button"
+                      onClick={() => onOpenAgent(id)}
+                      className="min-w-0 truncate text-sm font-semibold text-ink outline-none hover:text-link focus-visible:ring-2 focus-visible:ring-accent"
+                      title={shown.name}
+                    >
+                      {shown.name}
+                    </button>
+                    <span className="truncate text-xs text-dim">{kindName(shown.kind)}</span>
+                  </div>
+                  <ProbeDetails probe={probe} />
+                </li>
+              ))}
+            </ul>
+          </Section>
+        )}
 
         {topTasks.length > 0 && (
           <Section title={t("agents.quota.panel.topTasks")}>

@@ -7,14 +7,19 @@ import type { AgentContextPack } from "@nootion/shared";
 import { chooseProject } from "../src/projects.js";
 import { launchAgent, systemdUnit, trimLog, withCron } from "../src/service.js";
 import {
+  askPlan,
   buildAgentPrompt,
   buildAnswerInvocation,
   buildAnswerPrompt,
   buildCliInvocation,
+  classifyCliFailure,
+  cliEnv,
+  formatProbeCommand,
   speak,
   formatResult,
   inspectWorktreeChanges,
   isPathInsideWorktree,
+  isQuotaProbeDisabled,
   markSubmitted,
   mergeSubmitted,
   mergeTarget,
@@ -25,6 +30,7 @@ import {
   prepareTaskWorktree,
   quotaIn,
   removeTaskWorktree,
+  sanitizeProbeOutput,
   validateCommandPolicy,
 } from "../src/index.js";
 
@@ -322,11 +328,106 @@ describe("@nootion/agent-runner security, CLI adapters, and git worktree isolati
   });
 
   it("starts at login with paths and a PATH of any characters", () => {
-    const plist = launchAgent("/Users/a & b", "/opt/node", "/bin:/x<y");
+    const plist = launchAgent("/Users/a & b", "/opt/node", "/bin:/x<y", {
+      USER: "carlos",
+      SHELL: "/bin/zsh",
+      TMPDIR: "/tmp",
+      NOOTION_DISABLE_QUOTA_PROBE: "1",
+    });
     expect(plist).toContain("<string>/Users/a &amp; b/.nootion/runner.mjs</string>");
     expect(plist).toContain("/bin:/x&lt;y");
+    expect(plist).toContain("<key>LimitLoadToSessionType</key><string>Aqua</string>");
+    expect(plist).toContain("<key>HOME</key><string>/Users/a &amp; b</string>");
+    expect(plist).toContain("<key>USER</key><string>carlos</string>");
+    expect(plist).toContain("<key>NOOTION_DISABLE_QUOTA_PROBE</key><string>1</string>");
     expect(systemdUnit("/home/a b", "/opt/node", '/bin:/50%"')).toContain('Environment="PATH=/bin:/50%%\\""');
     expect(systemdUnit("/root", "/opt/node", "/bin", true)).toContain("WantedBy=multi-user.target");
+  });
+
+  it("strictly classifies CLI failures: unknown by default, signed_out/exhausted only on explicit evidence, and redacts secrets", async () => {
+    const now = new Date("2026-12-29T09:00:00Z");
+
+    // Empty output or generic failures never trigger signed_out / exhausted.
+    const empty = classifyCliFailure({ command: "claude -p <prompt>", exitCode: 1, stdout: "", stderr: "", source: "probe", now });
+    expect(empty.outcome).toBe("unknown");
+    expect(empty.error).toBeNull();
+    expect(empty.probe.basis).toContain("Empty output");
+
+    const crash = classifyCliFailure({ command: "claude -p <prompt>", exitCode: 137, stdout: "", stderr: "Killed: 9", source: "probe", now });
+    expect(crash.outcome).toBe("unknown");
+    expect(crash.error).toBeNull();
+
+    const okExit = classifyCliFailure({ command: "claude -p <prompt>", exitCode: 0, stdout: "Not logged in mentioned in docs", stderr: "", source: "probe", now });
+    expect(okExit.outcome).toBe("unknown");
+    expect(okExit.error).toBeNull();
+
+    // Explicit Claude Code sign-out error.
+    const claudeOut = classifyCliFailure({
+      command: "claude -p <prompt> --output-format json",
+      exitCode: 1,
+      stdout: "",
+      stderr: "Not logged in · Please run /login",
+      source: "execution",
+      now,
+    });
+    expect(claudeOut.outcome).toBe("signed_out");
+    expect(claudeOut.error?.signedOut).toBe(true);
+    expect(claudeOut.probe).toMatchObject({ outcome: "signed_out", exitCode: 1, command: "claude -p <prompt> --output-format json", at: now.toISOString() });
+
+    // Explicit Antigravity OAuth sign-out error with secrets redacted.
+    const agyOut = classifyCliFailure({
+      command: "agy -p <prompt>",
+      exitCode: 1,
+      stdout: "Authentication required. Please visit the URL to log in:\nhttps://accounts.google.com/o/oauth2/auth?code_challenge=SECRET123&state=STATE456",
+      stderr: "",
+      source: "execution",
+      now,
+    });
+    expect(agyOut.outcome).toBe("signed_out");
+    expect(agyOut.error?.signedOut).toBe(true);
+    expect(agyOut.probe.output).toContain("code_challenge=[REDACTED]");
+    expect(agyOut.probe.output).toContain("state=[REDACTED]");
+    expect(agyOut.probe.output).not.toContain("SECRET123");
+
+    // Explicit quota exhaustion.
+    const quotaOut = classifyCliFailure({
+      command: "claude -p <prompt>",
+      exitCode: 1,
+      stdout: "",
+      stderr: "You've hit your usage limit · resets 3pm (UTC)",
+      source: "execution",
+      now,
+    });
+    expect(quotaOut.outcome).toBe("exhausted");
+    expect(quotaOut.error?.signedOut).toBe(false);
+    expect(quotaOut.error?.resetsAt).not.toBeNull();
+
+    // Sanitizer and command formatter never leak tokens or prompts.
+    expect(sanitizeProbeOutput("Bearer abc.def nta_secret123 sk-ant-xyz")).toBe("Bearer [REDACTED] nta_[REDACTED] sk-ant-[REDACTED]");
+    expect(formatProbeCommand("claude", ["-p", "secret task prompt body", "--output-format", "json"])).toBe("claude -p <prompt> --output-format json");
+
+    // cliEnv populates HOME/USER/SHELL/TMPDIR/PATH even from an empty base env.
+    const env = cliEnv("/Users/carlos", { FOO: "1" }, {});
+    expect(env.HOME).toBe("/Users/carlos");
+    expect(env.TMPDIR).toBeTruthy();
+    expect(env.PATH).toContain("/Users/carlos/.local/bin");
+    expect(env.FOO).toBe("1");
+
+    // askPlan only runs for antigravity, never for claude-code.
+    await expect(askPlan("claude-code", "/nonexistent")).resolves.toBeUndefined();
+
+    // Probe disable switch via env var and ~/.nootion/config.json.
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "nootion-cfg-"));
+    try {
+      expect(isQuotaProbeDisabled(home, {})).toBe(false);
+      expect(isQuotaProbeDisabled(home, { NOOTION_DISABLE_QUOTA_PROBE: "1" })).toBe(true);
+      fs.mkdirSync(path.join(home, ".nootion"), { recursive: true });
+      fs.writeFileSync(path.join(home, ".nootion", "config.json"), JSON.stringify({ disableQuotaProbe: true }));
+      expect(isQuotaProbeDisabled(home, {})).toBe(true);
+      expect(isQuotaProbeDisabled(home, { NOOTION_DISABLE_QUOTA_PROBE: "0" })).toBe(false);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
   });
 
   it("starts with cron where there is no systemd, beside what the crontab has", () => {

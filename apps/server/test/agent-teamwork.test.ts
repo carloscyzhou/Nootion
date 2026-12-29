@@ -5,14 +5,16 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { Client as McpClient } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { AgentRunner, QuotaError } from "@nootion/agent-runner";
+import { AgentRunner, ProbeUnknownError, QuotaError } from "@nootion/agent-runner";
 import {
   AGENT_LIMITS,
+  MAX_SAME_REASON_BLOCK_CYCLES,
   type AgentConversation,
   type AgentEventInfo,
   type AgentInfo,
   type AgentMessageInfo,
   type AgentProject,
+  type AgentQuotaProbe,
   type AgentTaskInfo,
 } from "@nootion/shared";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
@@ -415,6 +417,160 @@ describe("an agent whose plan is used up", () => {
     await new Promise((r) => setTimeout(r, 400));
     expect(await quota()).toBeNull();
     await runner.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }, 20_000);
+
+  it("never clears a global runner's quota when it polls inbox (>60s), preventing 60s block/unblock loops", async () => {
+    const { token, id } = await globalAgent(admin, "claude-macmini");
+    const task = await newTask(admin, { title: "Long work", assigneeAgentIds: [id] });
+    const headers = { authorization: `Bearer ${token}` };
+    await app.inject({ method: "POST", url: url(`/tasks/${task.id}/claim`), headers, payload: {} });
+    const probe: AgentQuotaProbe = {
+      outcome: "signed_out",
+      command: "claude -p <prompt>",
+      exitCode: 1,
+      output: "Not logged in · Please run /login",
+      basis: "Matched sign-out error (exit 1): Not logged in · Please run /login",
+      at: new Date().toISOString(),
+      source: "execution",
+    };
+    // Runner marks signed_out via heartbeat.
+    await app.inject({
+      method: "POST",
+      url: "/api/agents/heartbeat",
+      headers,
+      payload: {
+        status: "idle",
+        runningTaskIds: [],
+        quota: { state: "signed_out", reason: "Not logged in · Please run /login", resetsAt: null, probe },
+      },
+    });
+    expect(await taskOf(task.id)).toMatchObject({ status: "blocked", waitsFor: "quota", blockedReason: "Signed out: claude-macmini", blockedProbe: { outcome: "signed_out", exitCode: 1 } });
+
+    // Even after >60s, polling inbox & calling spokeAgain must never clear a global runner's quota.
+    const row = (await roster()).agents.find((a) => a.id === id)!;
+    app.agentCollab.spokeAgain(row.identityId, new Date(Date.now() + 120_000));
+    await app.inject({ method: "GET", url: url("/messages/inbox?limit=50"), headers });
+    expect((await roster()).agents.find((a) => a.id === id)!.quota).toMatchObject({ state: "signed_out" });
+    expect((await taskOf(task.id)).status).toBe("blocked");
+    const events = (await admin.get(url(`/events?taskId=${task.id}`))).json().events as AgentEventInfo[];
+    expect(events.filter((e) => e.eventType === "task_blocked")).toHaveLength(1);
+    expect(events.filter((e) => e.eventType === "task_unblocked")).toHaveLength(0);
+    // Sending the exact same block again deduplicates instead of spamming events.
+    await app.inject({ method: "POST", url: url(`/tasks/${task.id}/block`), headers, payload: { reason: "Signed out: claude-macmini", waitsFor: "quota", probe } });
+    const afterDup = (await admin.get(url(`/events?taskId=${task.id}`))).json().events as AgentEventInfo[];
+    expect(afterDup.filter((e) => e.eventType === "task_blocked")).toHaveLength(1);
+  });
+
+  it("defaults inconclusive probes to unknown (non-blocking) and lets real execution run tasks", async () => {
+    const { token, id } = await globalAgent(admin, "claude-unknown");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nootion-unknown-"));
+    let runs = 0;
+    let firstRun = true;
+    const runner = new AgentRunner({
+      baseUrl: base,
+      agentToken: token,
+      kind: "claude-code",
+      repoDir: dir,
+      heartbeatIntervalMs: 150,
+      fallbackPollIntervalMs: 150,
+      probeDelay: () => 100,
+      log: () => {},
+      probe: async () => {
+        throw new ProbeUnknownError({
+          outcome: "unknown",
+          command: "claude -p <prompt>",
+          exitCode: 1,
+          output: "",
+          basis: "Empty output (exit 1) — treated as unknown (non-blocking)",
+          at: new Date().toISOString(),
+          source: "probe",
+        });
+      },
+      executor: async () => {
+        runs++;
+        if (firstRun) {
+          firstRun = false;
+          throw new QuotaError("Not logged in · Please run /login", null, true);
+        }
+        return { summary: "completed after unknown probe", testResult: "ok", tokensUsed: 10, costCentsUsed: 1 };
+      },
+    });
+    await runner.start();
+    const task = await newTask(admin, { title: "Decoupled run", assigneeAgentIds: [id] });
+    // First execution fails signed_out -> probe returns unknown (non-blocking) -> task auto-unblocks and runs to completion!
+    await expect.poll(async () => (await taskOf(task.id)).status, { timeout: 8000 }).toBe("in_review");
+    expect(runs).toBe(2);
+    // Successful execution clears the transient unknown probe state.
+    await expect.poll(async () => (await roster()).agents.find((a) => a.id === id)!.quota, { timeout: 5000 }).toBeNull();
+    await runner.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }, 20_000);
+
+  it("halts auto-resume loop after MAX_SAME_REASON_BLOCK_CYCLES and supports disableQuotaProbe bypass", async () => {
+    const { token, id } = await globalAgent(admin, "claude-loop");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nootion-loop-"));
+    let runs = 0;
+    let probes = 0;
+    const probeEvidence: AgentQuotaProbe = {
+      outcome: "signed_out",
+      command: "claude -p <prompt>",
+      exitCode: 1,
+      output: "Not logged in · Please run /login",
+      basis: "Matched sign-out error (exit 1)",
+      at: new Date().toISOString(),
+      source: "execution",
+    };
+    const runner = new AgentRunner({
+      baseUrl: base,
+      agentToken: token,
+      kind: "claude-code",
+      repoDir: dir,
+      heartbeatIntervalMs: 150,
+      fallbackPollIntervalMs: 150,
+      probeDelay: () => 80,
+      maxSameReasonCycles: MAX_SAME_REASON_BLOCK_CYCLES,
+      log: () => {},
+      // Probe passes transiently, then real execution hits the same signed_out error repeatedly.
+      probe: async () => {
+        probes++;
+      },
+      executor: async () => {
+        runs++;
+        throw new QuotaError("Not logged in · Please run /login", null, true, probeEvidence);
+      },
+    });
+    await runner.start();
+    const task = await newTask(admin, { title: "Loop guard", assigneeAgentIds: [id] });
+    // After 3 consecutive same-reason cycles, auto-resume stops (waitsFor becomes null) and stays blocked.
+    await expect.poll(async () => (await taskOf(task.id)).blockedReason, { timeout: 8000 }).toContain(`${MAX_SAME_REASON_BLOCK_CYCLES}x`);
+    const stopped = await taskOf(task.id);
+    expect(stopped.status).toBe("blocked");
+    expect(stopped.waitsFor).toBeNull();
+    expect(stopped.blockedProbe?.loopStopped).toBe(true);
+    const probeCountAtStop = probes;
+    const runCountAtStop = runs;
+    await new Promise((r) => setTimeout(r, 400));
+    expect(probes).toBe(probeCountAtStop);
+    expect(runs).toBe(runCountAtStop);
+    await runner.stop();
+
+    // Restarting with disableQuotaProbe clears the prior hold and executes directly once manually unblocked.
+    await admin.post(url(`/tasks/${task.id}/unblock`), {});
+    const bypass = new AgentRunner({
+      baseUrl: base,
+      agentToken: token,
+      kind: "claude-code",
+      repoDir: dir,
+      heartbeatIntervalMs: 150,
+      fallbackPollIntervalMs: 150,
+      disableQuotaProbe: true,
+      log: () => {},
+      executor: async () => ({ summary: "ran via bypass", testResult: "ok", tokensUsed: 5, costCentsUsed: 0 }),
+    });
+    await bypass.start();
+    await expect.poll(async () => (await taskOf(task.id)).status, { timeout: 5000 }).toBe("in_review");
+    await bypass.stop();
     fs.rmSync(dir, { recursive: true, force: true });
   }, 20_000);
 });
