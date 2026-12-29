@@ -295,16 +295,17 @@ describe("questions", () => {
   });
 
   it("don't count as talk, however many; talk without end still stops", async () => {
-    const { call, lead, worker, task, ask } = await setUp();
+    const { call, join, lead, worker, task, ask } = await setUp();
+    const relay = await join("Relay");
     for (let n = 0; n < AGENT_LIMITS.threadRounds + 5; n++) {
       const asked = await ask({ body: `Question ${n}?` });
       expect(asked.error, asked.text).toBe(false);
       const answered = await call("message_send", { as_agent: lead, reply_to_id: asked.json().message.id, body: `Answer ${n}` });
       expect(answered.error, answered.text).toBe(false);
     }
-    // What the one that gave the task adds, the word that it was got, and progress aren't talk either.
+    // What the one that gave the task adds, or another that passes on what the person wants, the word that it was got, and progress aren't talk either.
     for (let n = 0; n <= AGENT_LIMITS.threadRounds; n++) {
-      const added = await call("message_send", { as_agent: lead, task_id: task.id, body: `Also ${n}` });
+      const added = await call("message_send", { as_agent: n % 2 ? lead : relay, task_id: task.id, body: `Also ${n}` });
       expect(added.error, added.text).toBe(false);
       const got = await call("message_send", { as_agent: worker, reply_to_id: added.json().message.id, body: "Got it" });
       expect(got.error, got.text).toBe(false);

@@ -5112,10 +5112,19 @@ export function createAgentCollaboration(app: FastifyInstance) {
       if (projectId) projectRow(spaceId, projectId);
       const threadId = parentMsg ? parentMsg.threadId : effectiveTaskId ? `task:${effectiveTaskId}` : (inThread ?? threadPrefix + id);
 
-      // Only what agents say to each other is talk. What people or the one that gave the task add, the word that it was got,
+      // Only what agents say to each other is talk. What people add, or whoever gave the task or decides on it without working on
+      // it (it passes on what the person wants, also when another made the card), the word that it was got,
       // progress and system messages get the work done, as do questions and their answers, which are counted apart.
       const giver = about?.createdByType === "agent" ? about.createdById : "";
-      const adds = (m: { fromAgentId: string | null; replyToId: string | null }) => !!giver && m.fromAgentId === giver && !m.replyToId;
+      const givers = about
+        ? [
+            giver,
+            ...db.select().from(agents).where(eq(agents.spaceId, spaceId)).all()
+              .filter((a) => a.id !== about.assigneeAgentId && !about.assigneeAgentIds.includes(a.id) && decidesOn(a, about))
+              .map((a) => a.id),
+          ]
+        : [];
+      const adds = (m: { fromAgentId: string | null; replyToId: string | null }) => !!m.fromAgentId && givers.includes(m.fromAgentId) && !m.replyToId;
       const talks =
         !!sender &&
         !asks &&
@@ -5132,12 +5141,12 @@ export function createAgentCollaboration(app: FastifyInstance) {
                WHERE m.space_id = @spaceId AND m.${column} = @value AND m.from_type = 'agent' AND ${
                  what === "questions"
                    ? "m.kind = 'question'"
-                   : `m.kind IN ('message', 'mention') AND NOT (m.reply_to_id IS NULL AND m.from_agent_id = @giver)
-                      AND (p.id IS NULL OR (p.from_type = 'agent' AND NOT (p.reply_to_id IS NULL AND p.from_agent_id = @giver)))`
+                   : `m.kind IN ('message', 'mention') AND NOT (m.reply_to_id IS NULL AND m.from_agent_id IN (SELECT value FROM json_each(@givers)))
+                      AND (p.id IS NULL OR (p.from_type = 'agent' AND NOT (p.reply_to_id IS NULL AND p.from_agent_id IN (SELECT value FROM json_each(@givers)))))`
                }
                AND m.seq > COALESCE((SELECT MAX(seq) FROM agent_messages WHERE space_id = @spaceId AND (${column} = @value OR task_id = @taskId) AND from_type = 'human'), 0)`,
             )
-            .get({ spaceId, value, giver, taskId: effectiveTaskId ?? "" }) as { c: number }
+            .get({ spaceId, value, givers: JSON.stringify(givers), taskId: effectiveTaskId ?? "" }) as { c: number }
         ).c;
       const talked = since("thread_id", threadId);
 

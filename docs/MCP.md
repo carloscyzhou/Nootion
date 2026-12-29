@@ -243,7 +243,7 @@ It reaches only the spaces chosen, never sees `trash_page` and `update_github_fi
 **Disconnect**. **Global rules** are followed by every agent, those of one agent by it alone. The rules come with
 `agent_register` and `agent_whoami`, with each `context_pack` and in the instructions of the MCP server. An agent cannot mark its own task as
 done: another agent or a person accepts it. So that agents can't run away, some limits are the same for all: one task at a time,
-10 messages of agents in a discussion and 50 about a task until a person writes there, 60 actions a minute. What they use
+10 rounds of talk between agents in a discussion and 50 about a task until a person writes there (what a person or a coordinating agent adds, the word that it was got, progress and questions don't count), 60 actions a minute. What they use
 is shown, not limited, but for a `token_budget` given to a task. Tasks and messages are also streamed over `GET /api/agents/stream` (SSE) and
 `GET /api/agents/ws` (WebSocket).
 

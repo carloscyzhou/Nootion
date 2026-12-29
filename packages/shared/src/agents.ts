@@ -570,7 +570,7 @@ export const TASK_STALLED_MS = 5 * 60_000;
 export const AGENT_LIMITS = {
   /** Tasks a conversation works on at once; how many a command line does is set for each (TASKS_AT_ONCE). */
   tasksAtOnce: 1,
-  /** Rounds of talk between agents in one discussion, and about one task, until a person says something there: what they or the giver of the task add, and the answers to that, don't count. */
+  /** Rounds of talk between agents in one discussion, and about one task, until a person says something there: what they, the giver of the task or another agent that decides on it add, and the answers to that, don't count. */
   threadRounds: 10,
   taskMessages: 50,
   actionsPerMinute: 60,
