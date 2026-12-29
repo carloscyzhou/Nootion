@@ -47,16 +47,24 @@ export const connectorRoutes: FastifyPluginAsync = async (app) => {
     return app.connectors.signedIn(user?.id ?? null, state, code, body.connectorId);
   });
 
-  app.patch<Id>("/connectors/:id", async (req): Promise<ConnectorResponse> =>
-    app.connectors.update(requireUser(req).id, req.params.id, parseBody(updateConnectorSchema, req.body)),
-  );
+  app.patch<Id>("/connectors/:id", async (req): Promise<ConnectorResponse> => {
+    const user = requireUser(req);
+    refuseForOthers(req, user.id);
+    return app.connectors.update(user.id, req.params.id, parseBody(updateConnectorSchema, req.body));
+  });
 
   app.delete<Id>("/connectors/:id", async (req) => {
-    await app.connectors.remove(requireUser(req).id, req.params.id);
+    const user = requireUser(req);
+    refuseForOthers(req, user.id);
+    await app.connectors.remove(user.id, req.params.id);
     return { ok: true };
   });
 
-  app.post<Id>("/connectors/:id/check", async (req): Promise<ConnectorResponse> => app.connectors.check(requireUser(req).id, req.params.id));
+  app.post<Id>("/connectors/:id/check", async (req): Promise<ConnectorResponse> => {
+    const user = requireUser(req);
+    refuseForOthers(req, user.id);
+    return app.connectors.check(user.id, req.params.id);
+  });
 
   app.post<Id>("/connectors/:id/call", async (req): Promise<ConnectorCallResponse> => {
     const user = requireUser(req);

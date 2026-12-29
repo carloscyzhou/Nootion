@@ -1232,14 +1232,10 @@ export class AgentRunner {
         doing: "",
         prompt,
         tune: { model, effort },
-        ...(opts?.fullAccess
-          ? {
-              fullAccess: true,
-              mcpConfigPath: this.config.mcpConfigPath,
-              mcpUrl: `${this.baseUrl}/mcp`,
-              agentToken: this.config.agentToken,
-            }
-          : {}),
+        ...(opts?.fullAccess ? { fullAccess: true } : {}),
+        mcpConfigPath: this.config.mcpConfigPath,
+        mcpUrl: `${this.baseUrl}/mcp`,
+        agentToken: this.config.agentToken,
         ...(sessionId ? { sessionId } : {}),
       });
       if (said.tokensUsed > 0 || said.costCentsUsed > 0) await this.sendHeartbeat(said.tokensUsed, said.costCentsUsed);

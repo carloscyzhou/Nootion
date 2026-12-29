@@ -184,5 +184,17 @@ describe("persistent conversation session reuse", () => {
     expect(buildAnswerInvocation("claude-code", "/tmp", incrementalTurn2, undefined, session.id).args).toContain("--resume");
     expect(buildAnswerInvocation("antigravity", "/tmp", incrementalTurn2, undefined, session.id).args).toContain("--conversation");
     expect(buildAnswerInvocation("gemini-cli", "/tmp", fullTurn2WithoutReuse, undefined, session.id).args).not.toContain("--resume");
+
+    // Non-repo / read-only chat mode still wires Nootion MCP config and env so MCP tools remain usable.
+    const answerWithMcp = buildAnswerInvocation("claude-code", "/tmp", incrementalTurn2, undefined, session.id, {
+      mcpConfigPath: "/tmp/nootion-mcp.json",
+      mcpUrl: "https://nootion.example.com/mcp",
+      agentToken: "ntn_test_token",
+    });
+    expect(answerWithMcp.args.slice(0, 2)).toEqual(["--mcp-config", "/tmp/nootion-mcp.json"]);
+    expect(answerWithMcp.env).toMatchObject({
+      NOOTION_MCP_URL: "https://nootion.example.com/mcp",
+      NOOTION_AGENT_TOKEN: "ntn_test_token",
+    });
   });
 });

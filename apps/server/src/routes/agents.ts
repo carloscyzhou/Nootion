@@ -420,10 +420,17 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
           "A global agent at work on a task can't make a project: a conversation, or a person who can edit the space, can.",
         );
       }
-      const { name, pageIds, rules, repository } = parseBody(agentProjectInput, req.body);
+      const { name, pageIds, rules, repository, assigneeAgentIds, reviewerAgentId } = parseBody(agentProjectInput, req.body);
       // How its tasks are done: said by the person, or by a conversation at their word.
       const told =
-        caller.type === "human" || app.agentCollab.isConversation(caller.agentId) ? { ...(rules ? { rules } : {}), ...(repository ? { repository } : {}) } : {};
+        caller.type === "human" || app.agentCollab.isConversation(caller.agentId)
+          ? {
+              ...(rules ? { rules } : {}),
+              ...(repository ? { repository } : {}),
+              ...(assigneeAgentIds ? { assigneeAgentIds } : {}),
+              ...(reviewerAgentId !== undefined ? { reviewerAgentId } : {}),
+            }
+          : {};
       return {
         project: app.agentCollab.createProject(req.params.spaceId, caller.userId, { name, ...(pageIds ? { pageIds } : {}), ...told }, new Date(), caller.type === "agent"),
       };
@@ -435,8 +442,10 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
   app.patch<{ Params: { spaceId: string; projectId: string } }>("/spaces/:spaceId/agents/projects/:projectId", async (req) => {
     if (req.tokenScope) {
       const caller = resolveSpaceCaller(app, req, req.params.spaceId);
-      const { name, pageIds, rules, repository } = parseBody(agentProjectUpdate, req.body);
-      const input = Object.fromEntries(Object.entries({ name, pageIds, rules, repository }).filter(([, v]) => v !== undefined));
+      const { name, pageIds, rules, repository, assigneeAgentIds, reviewerAgentId, archived } = parseBody(agentProjectUpdate, req.body);
+      const input = Object.fromEntries(
+        Object.entries({ name, pageIds, rules, repository, assigneeAgentIds, reviewerAgentId, archived }).filter(([, v]) => v !== undefined),
+      );
       return { project: app.agentCollab.updateProjectAs(caller, req.params.spaceId, req.params.projectId, input) };
     }
     const user = requireHumanSessionEditor(app, req, req.params.spaceId);

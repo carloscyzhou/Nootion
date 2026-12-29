@@ -393,4 +393,67 @@ describe("OAuth", () => {
     });
     expect(res.statusCode).toBe(403);
   });
+
+  it("exposes updated task/project/connector/runner-account MCP tools and executes them end-to-end", async () => {
+    const client = await connect(await token([personal], false));
+    const names = (await client.listTools()).tools.map((t) => t.name);
+    for (const expected of [
+      "task_pause",
+      "task_resume",
+      "task_tools",
+      "task_files",
+      "task_file",
+      "runner_account_list",
+      "connector_update",
+      "connector_check",
+      "connector_delete",
+    ]) {
+      expect(names).toContain(expected);
+    }
+
+    // Create & update a project including archived state
+    const createdProj = (await call(client, "project_create", { name: "MCP Sync Test", space_id: personal })).json().project;
+    expect(createdProj.name).toBe("MCP Sync Test");
+    const archivedProj = (await call(client, "project_update", { project_id: createdProj.id, archived: true, space_id: personal })).json().project;
+    expect(archivedProj.archivedAt).toBeTruthy();
+
+    // Create two tasks, update extended fields (depends_on, max_attempts), pause & resume, inspect tools
+    const depTask = (
+      await call(client, "task_create", {
+        title: "Dep task",
+        acceptance_criteria: "- [ ] Done",
+        project_id: createdProj.id,
+        space_id: personal,
+      })
+    ).json().task;
+    const mainTask = (
+      await call(client, "task_create", {
+        title: "Main task",
+        acceptance_criteria: "- [ ] Checked",
+        project_id: createdProj.id,
+        space_id: personal,
+      })
+    ).json().task;
+    const updatedTask = (
+      await call(client, "task_update", {
+        task_id: mainTask.id,
+        depends_on: [depTask.id],
+        max_attempts: 5,
+        space_id: personal,
+      })
+    ).json().task;
+    expect(updatedTask.dependsOn).toEqual([depTask.id]);
+    expect(updatedTask.maxAttempts).toBe(5);
+
+    const paused = (await call(client, "task_pause", { task_id: mainTask.id, space_id: personal })).json().task;
+    expect(paused.status).toBe("paused");
+    const resumed = (await call(client, "task_resume", { task_id: mainTask.id, space_id: personal })).json().task;
+    expect(resumed.status).toBe("todo");
+
+    const toolsRes = (await call(client, "task_tools", { task_id: mainTask.id, space_id: personal })).json();
+    expect(Array.isArray(toolsRes.tools)).toBe(true);
+
+    const accountsRes = (await call(client, "runner_account_list", { space_id: personal })).json();
+    expect(Array.isArray(accountsRes.accounts)).toBe(true);
+  });
 });

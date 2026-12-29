@@ -197,9 +197,10 @@ const ALLOWED: [methods: string, path: RegExp][] = [
   ["GET", /^\/api\/github\/(repos|repo|file|source|raw)$/],
   ["PUT", /^\/api\/github\/(source|page)$/],
   ["GET POST PUT PATCH DELETE", /^\/api\/databases\/[^/]+(\/.*)?$/],
-  // The MCP servers & reusable skills of the person: agents may read, use, and add/import them when asked (deleting: a skill only, and never with an agent's own token).
+  // The MCP servers & reusable skills of the person: agents may read, use, update, refresh, and add/import them when asked (deleting: never with an agent's own token).
   ["GET POST", /^\/api\/connectors$/],
-  ["POST", /^\/api\/connectors\/[^/]+\/call$/],
+  ["POST", /^\/api\/connectors\/[^/]+\/(call|check)$/],
+  ["PATCH DELETE", /^\/api\/connectors\/[^/]+$/],
   ["GET POST", /^\/api\/skills$/],
   ["POST", /^\/api\/skills\/import$/],
   ["PATCH DELETE", /^\/api\/skills\/[^/]+$/],
@@ -209,7 +210,7 @@ const ALLOWED: [methods: string, path: RegExp][] = [
   ["POST", /^\/api\/memory\/[^/]+\/supersede$/],
   // Multi-agent collaboration endpoints (token management & space safety settings mutations stay human-only).
   ["GET POST", /^\/api\/agents\/(register|heartbeat|runner-accounts\/sync|whoami|stream|ws|join|leave|wait|spawn|conversations)$/],
-  ["GET", /^\/api\/spaces\/[^/]+\/agents(\/(settings|events|projects|tasks(\/[^/]+(\/context)?)?|messages(\/(inbox|thread))?|chats\/[^/]+\/context))?$/],
+  ["GET", /^\/api\/spaces\/[^/]+\/agents(\/(settings|events|projects|runner-accounts|tasks(\/[^/]+(\/(context|tools|files|file))?)?|messages(\/(inbox|thread))?|chats\/[^/]+\/context))?$/],
   ["POST", /^\/api\/spaces\/[^/]+\/agents\/([^/]+\/profile|files(\/link)?|projects|tasks(\/propose|\/[^/]+\/(claim|progress|activity|submit|review|block|unblock|handoff|accept-handoff|pause|resume))?|messages|chats\/[^/]+\/(summary|actions))$/],
   ["PATCH", /^\/api\/spaces\/[^/]+\/agents\/(tasks|projects)\/[^/]+$/],
 ];
@@ -225,6 +226,7 @@ const AGENT_TOKEN_FORBIDDEN: [methods: string, path: RegExp][] = [
   ["PUT", /^\/api\/github\/source$/],
   ["DELETE", /^\/api\/comments\/[^/]+$/],
   ["DELETE", /^\/api\/skills\/[^/]+$/],
+  ["DELETE", /^\/api\/connectors\/[^/]+$/],
 ];
 
 /** Why a token can't make this request, or null when it can. */

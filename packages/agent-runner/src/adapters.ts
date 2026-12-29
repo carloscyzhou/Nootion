@@ -417,9 +417,27 @@ export function buildAnswerPrompt(input: CliAnswerInput): string {
   ].join("\n");
 }
 
-/** The command that answers a message: it reads, and writes nothing. */
-export const buildAnswerInvocation = (kind: AgentKind, cwd: string, prompt: string, tune?: CliTune, sessionId?: string): CliInvocationSpec =>
-  invocation(kind, "answer", prompt, cwd, undefined, tune, sessionId);
+/** The command that answers a message: it reads, and writes nothing locally, while keeping Nootion MCP available. */
+export function buildAnswerInvocation(
+  kind: AgentKind,
+  cwd: string,
+  prompt: string,
+  tune?: CliTune,
+  sessionId?: string,
+  opts?: { mcpConfigPath?: string; mcpUrl?: string; agentToken?: string },
+): CliInvocationSpec {
+  const spec = invocation(kind, "answer", prompt, cwd, undefined, tune, sessionId);
+  const args = kind === "claude-code" && opts?.mcpConfigPath ? ["--mcp-config", opts.mcpConfigPath, ...spec.args] : spec.args;
+  return {
+    ...spec,
+    args,
+    env: {
+      ...(opts?.mcpUrl ? { NOOTION_MCP_URL: opts.mcpUrl } : {}),
+      ...(opts?.agentToken ? { NOOTION_AGENT_TOKEN: opts.agentToken } : {}),
+      ...spec.env,
+    },
+  };
+}
 
 /** The command that runs a project conversation with full CLI edit/command capabilities. */
 export function buildChatInvocation(
@@ -447,13 +465,14 @@ export function buildChatInvocation(
 /** Answers with the agent's own command line, for ten minutes at most. */
 export const defaultCliAnswerer: AgentAnswerer = async (input) => {
   const prompt = buildAnswerPrompt(input);
+  const mcpOpts = {
+    mcpConfigPath: input.mcpConfigPath,
+    mcpUrl: input.mcpUrl,
+    agentToken: input.agentToken,
+  };
   const spec = input.fullAccess
-    ? buildChatInvocation(input.kind, input.cwd, prompt, input.tune, input.sessionId, {
-        mcpConfigPath: input.mcpConfigPath,
-        mcpUrl: input.mcpUrl,
-        agentToken: input.agentToken,
-      })
-    : buildAnswerInvocation(input.kind, input.cwd, prompt, input.tune, input.sessionId);
+    ? buildChatInvocation(input.kind, input.cwd, prompt, input.tune, input.sessionId, mcpOpts)
+    : buildAnswerInvocation(input.kind, input.cwd, prompt, input.tune, input.sessionId, mcpOpts);
   const { stdout, stderr } = await runCli(input.kind, spec, input.cwd, { timeout: 10 * 60_000 });
   const { text, tokensUsed, costCentsUsed } = parseCliUsageAndOutput(stdout);
   const resumable = input.fullAccess ? canResume(input.kind) || canResumeAnswer(input.kind) : canResumeAnswer(input.kind);
