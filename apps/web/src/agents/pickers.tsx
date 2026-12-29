@@ -7,6 +7,8 @@ interface Common {
   disabled?: boolean;
   bare?: boolean;
   pill?: boolean;
+  /** Its arrow stays shown. */
+  arrow?: boolean;
   className?: string;
 }
 
@@ -58,6 +60,35 @@ export function AgentPicker({
 }: Common & { projectId: string | null; value: string | null; onChange: (id: string | null) => void; label: string; none: string }) {
   const options = useAgentOptions(projectId, value ? [value] : [], false);
   return <Picker {...rest} label={label} options={[{ value: "", label: none }, ...options]} value={value ?? ""} onChange={([id]) => onChange(id || null)} />;
+}
+
+const NOBODY = "nobody";
+
+/** Who says that a task is done: nobody, so that it is once submitted, whoever gave it, or an agent. */
+export function ReviewerPicker({
+  projectId,
+  skip,
+  value,
+  onChange,
+  none,
+  ...rest
+}: Common & {
+  projectId: string | null;
+  skip: boolean;
+  value: string | null;
+  onChange: (change: { skipReview: boolean; reviewerAgentId: string | null }) => void;
+  none: string;
+}) {
+  const options = useAgentOptions(projectId, value ? [value] : [], false);
+  return (
+    <Picker
+      {...rest}
+      label={t("agents.task.reviewer")}
+      options={[{ value: NOBODY, label: t("agents.task.noReview"), hint: t("agents.task.noReviewOn") }, { value: "", label: none }, ...options]}
+      value={skip ? NOBODY : (value ?? "")}
+      onChange={([id]) => onChange({ skipReview: id === NOBODY, reviewerAgentId: id && id !== NOBODY ? id : null })}
+    />
+  );
 }
 
 /** The agents a task is given to: any of them may take it. */

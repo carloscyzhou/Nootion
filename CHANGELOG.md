@@ -93,6 +93,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Added
 
+- AI agents: conversations. Every project, and all tasks together, has its own, with the agent, the model and the effort one
+  chooses. Another agent or model goes on with what was said, a message can be changed or asked again, a long conversation is
+  summed up by itself, and an answer can make tasks: who gets each follows the rules and what is left of the plans, with the
+  reason. What a project remembers is read and changed beside it.
+- AI agents: a task can be paused and resumed. Its agent stops at once, and nobody takes it meanwhile.
+- AI agents: a task that goes to another agent keeps its progress, steps, commits and tokens. The next one reads a short
+  handover instead of all that was before; the one before is told, and doesn't do it again.
+- AI agents: what one creates oneself needs no review unless the project or the task says so, and is merged once submitted.
+- AI agents: the quota panel asks the runners to look at the plans now; "Default" says which model and effort that is;
+  pictures are shown in the description of a task; message boxes keep their height, with the files below them.
 - AI agents: tasks take fewer tokens. Claude Code is given only the tools a task needs, and reaches the others with one
   (`tool_call`). `context_pack` aims at 12,000 characters without ever cutting the rules, the card or what the task's person
   added; `message_thread` gives what is new since a cursor; `task_update_progress` no longer answers with the whole card. Several

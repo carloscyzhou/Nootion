@@ -45,6 +45,7 @@ import { Crossfade } from "../ui/crossfade";
 import { Empty } from "../ui/empty";
 import { AgentView, mostTelling } from "./AgentView";
 import { Board, BoardSkeleton, projectColor, TaskCard } from "./Board";
+import { ChatView } from "./ChatView";
 import { ConnectorsDialog } from "./ConnectorsDialog";
 import { ConnectAgentsDialog, type ConnectWay } from "./ConnectAgents";
 import {
@@ -61,7 +62,7 @@ import {
   type AgentInSpaces,
   type AgentSpace,
 } from "./data";
-import { canChooseModel, tuneText } from "./ModelPicker";
+import { canChooseModel, runsWith, tuneText } from "./ModelPicker";
 import { NewTaskDialog } from "./NewTask";
 import { AgentMark, agentDoing, agentState, Button, IconButton, kindName, loadOf, Picker, Segments } from "./parts";
 import { leftText } from "./PlanUsage";
@@ -76,6 +77,7 @@ import { ACTIVITY_KINDS, Timeline, type ActivityKind } from "./Timeline";
 const ACTIVITY = "activity";
 const CLOSED = "closed";
 const QUOTA = "quota";
+const CHAT = "chat";
 
 const RAIL = "flex h-full w-64 shrink-0 flex-col overflow-hidden border-r border-line bg-card max-md:hidden lg:w-68";
 /** Always as tall, whatever is loaded. */
@@ -239,7 +241,7 @@ export function AgentsPage() {
   const canEdit = spaces.some((s) => s.canEdit);
   const task = every.find((x) => x.id === selected);
   const taskSpace = spaces.find((s) => s.spaceId === task?.spaceId);
-  const view = selected === ACTIVITY || selected === CLOSED || selected === QUOTA ? selected : "board";
+  const view = selected === ACTIVITY || selected === CLOSED || selected === QUOTA || selected === CHAT ? selected : "board";
   const closed = all.filter((x) => stageOf(x) === "closed").sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const projectList = spaces.flatMap((s) => s.projects.map((p) => ({ project: p, tasks: s.tasks.filter((x) => x.project?.id === p.id) })));
   const place = view === QUOTA ? t("agents.quota.panel.title") : (project?.name ?? t("agents.back"));
@@ -439,11 +441,13 @@ export function AgentsPage() {
   );
 
   const inside = !!task || !!agent;
-  const viewSegments = (
+  const viewSegments = (className?: string) => (
     <Segments
+      className={className}
       label={place}
       options={[
         { value: "board", label: t("agents.board"), data: "board" },
+        { value: CHAT, label: t("agents.chat"), data: CHAT },
         { value: CLOSED, label: closed.length ? `${t("agents.group.closed")} ${closed.length}` : t("agents.group.closed"), data: CLOSED },
         { value: ACTIVITY, label: t("agents.activity"), data: ACTIVITY },
       ]}
@@ -494,7 +498,7 @@ export function AgentsPage() {
                 </div>
               )}
               <span className="flex-1" />
-              {!inside && view !== QUOTA && <div className="hidden @2xl:block">{viewSegments}</div>}
+              {!inside && view !== QUOTA && <div className="hidden @2xl:block">{viewSegments()}</div>}
               <SyncStatus />
               <button
                 type="button"
@@ -516,19 +520,7 @@ export function AgentsPage() {
 
             {/* Secondary bar on narrow viewports for Board / Closed / Activity tabs */}
             {!inside && view !== QUOTA && (
-              <div className={TABS}>
-                <Segments
-                  className="w-full"
-                  label={place}
-                  options={[
-                    { value: "board", label: t("agents.board"), data: "board" },
-                    { value: CLOSED, label: closed.length ? `${t("agents.group.closed")} ${closed.length}` : t("agents.group.closed"), data: CLOSED },
-                    { value: ACTIVITY, label: t("agents.activity"), data: ACTIVITY },
-                  ]}
-                  value={view}
-                  onChange={(v) => select(v === "board" ? null : v)}
-                />
-              </div>
+              <div className={TABS}>{viewSegments("w-full overflow-x-auto [scrollbar-width:none]")}</div>
             )}
 
             {/* Bounded main viewport area */}
@@ -547,6 +539,8 @@ export function AgentsPage() {
                 />
               ) : view === QUOTA ? (
                 <QuotaView team={team} tasks={every} spaces={spaces} onOpenAgent={openAgent} onConnect={canEdit ? () => connect("terminal") : null} />
+              ) : view === CHAT ? (
+                <ChatView spaces={spaces} project={project} />
               ) : view === ACTIVITY ? (
                 <ActivityView spaces={spaces} project={project} onProject={(id) => select(ACTIVITY, { project: id })} />
               ) : view === CLOSED ? (
@@ -727,8 +721,7 @@ function AgentRow({
       )}
     </span>
   );
-  const runsWith =
-    tuneText(agent) || (agent.scope === "global" && canChooseModel(agent) ? `${t("agents.model")}: ${t("agents.model.default")}` : kindName(agent.kind));
+  const runs = agent.scope === "global" && canChooseModel(agent) ? runsWith(agent) : tuneText(agent) || kindName(agent.kind);
   return (
     <RailRow tall={node ? "node" : "two"} active={active} onClick={onClick} data={{ "data-agent": agent.name }}>
       <AgentMark kind={agent.kind} size={20} agent={agent} />
@@ -744,8 +737,8 @@ function AgentRow({
         </span>
         {node && (
           <span className="flex h-4 gap-2 text-xs font-normal text-dim" data-node-tune>
-            <span className="truncate" title={runsWith}>
-              {runsWith}
+            <span className="truncate" title={runs}>
+              {runs}
             </span>
             {left !== null && <span className={`ml-auto shrink-0 tabular-nums ${left <= LOW ? "text-warn" : ""}`}>{leftText(left)}</span>}
           </span>
@@ -835,9 +828,6 @@ function ActivityView({ spaces, project, onProject }: { spaces: AgentSpace[]; pr
   return (
     <div className="mx-auto flex h-full min-h-0 w-full max-w-4xl flex-1 flex-col overflow-hidden pt-4">
       <div className="shrink-0 space-y-3 px-4 pb-3 *:mx-auto *:max-w-3xl">
-        <p className="line-clamp-2 min-h-5 text-sm text-pretty text-dim" data-activity-about>
-          {t("agents.activity.about")}
-        </p>
         <div className="flex h-9 gap-2 overflow-x-auto [scrollbar-width:none]" role="group" aria-label={t("agents.activity.filter")}>
           {spaces.length > 1 && !project && (
             <Picker

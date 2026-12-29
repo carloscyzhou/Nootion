@@ -11,11 +11,14 @@ import {
   ExternalLink,
   FileText,
   HelpCircle,
+  Pause,
+  Play,
   UserPlus,
   type LucideIcon,
 } from "lucide-react";
-import { t, type AgentInfo, type AgentTaskInfo } from "@nootion/shared";
+import { chosenModel, leastLeft, leftOrHalf, LOW, t, type AgentTaskInfo } from "@nootion/shared";
 import { ErrorText } from "../components/ui";
+import { Badge } from "../ui/badge";
 import { ask } from "../lib/confirm";
 import { useWorkspacePages } from "../lib/queries";
 import { pageTitle } from "../lib/tree";
@@ -32,8 +35,6 @@ import {
   stepStates,
   testText,
   useAgentAction,
-  useAgentBoard,
-  useAgentChanges,
   useAgentSpace,
 } from "./data";
 import { isAtWork } from "./Board";
@@ -41,8 +42,9 @@ import { CollaborationView } from "./CollaborationView";
 import { AttachButton, ChosenFiles, FileList, moveDraft, useDraft, useFiles, type Files } from "./Files";
 import { canChooseEffort, canChooseModel, EffortPicker, ModelPicker } from "./ModelPicker";
 import { PageTree } from "./PageTree";
-import { agentState, Ago, areaClass, Button, cardClass, Clamp, clock, headingClass, Segments, StatusText, titleClass } from "./parts";
-import { AgentPicker, AgentsPicker, PriorityPicker, ProjectPicker, TasksPicker } from "./pickers";
+import { AgentMark, agentState, Ago, areaClass, Button, cardClass, Clamp, clock, headingClass, Segments, StatusText, titleClass } from "./parts";
+import { AgentsPicker, PriorityPicker, ProjectPicker, ReviewerPicker, TasksPicker } from "./pickers";
+import { leftText } from "./PlanUsage";
 import { ProbeDetails } from "./ProbeDetails";
 import { RichText } from "./RichText";
 import { Section } from "./Split";
@@ -75,10 +77,18 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
   const stopped = task.blockedReason && (task.status === "blocked" || task.status === "failed") && !waitingForAnswer;
   const [result, tests] = [resultText(task.resultSummary), testText(task.testResult)];
 
+  // As wide as its pane, not as the page.
   const detailsBody = (
-    <div className="space-y-5">
+    <div className="@container space-y-5">
       <div className="space-y-3 empty:hidden">
         <Invitations task={task} />
+        {task.status === "paused" && task.paused && (
+          <Notice tone="amber" icon={Pause} data={{ "data-paused": "" }}>
+            <p className="flex min-h-7 items-center text-sm font-semibold text-ink">
+              {t("agents.task.pausedBy", { name: task.paused.byName, time: clock(task.paused.at) })}
+            </p>
+          </Notice>
+        )}
         {asked && <QuestionCard key={asked.id} task={task} asked={asked} />}
         {stopped && <Stopped task={task} />}
       </div>
@@ -96,6 +106,7 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
               <ProgressSection task={task} />
             </Part>
           )}
+          {task.handoff && <Handoff task={task} />}
           <CollaborationView task={task} />
           {(result || tests || task.resultFiles.length > 0) && (
             <Part title={t("agents.task.result")} data="result">
@@ -110,12 +121,14 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
           )}
           {(task.description || task.files.length > 0) && (
             <Part title={t("agents.task.description")} data="description">
-              <Clamp max={300}>
-                <div className="space-y-3">
-                  {task.description && <RichText text={task.description} />}
-                  <FileList files={task.files} />
-                </div>
-              </Clamp>
+              <div className="space-y-3">
+                {task.description && (
+                  <Clamp max={300}>
+                    <RichText text={task.description} />
+                  </Clamp>
+                )}
+                <FileList files={task.files} />
+              </div>
             </Part>
           )}
           {criteria.length > 0 && (
@@ -124,9 +137,9 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
                 {criteria.map((line, i) => (
                   <li key={i} className="flex gap-3">
                     {task.status === "done" ? (
-                      <CheckCircle2 size={17} className="mt-[3px] shrink-0 text-good" />
+                      <CheckCircle2 size={17} className="mt-1 shrink-0 text-good" />
                     ) : (
-                      <Circle size={17} strokeWidth={1.75} className="mt-[3px] shrink-0 text-dim/50" />
+                      <Circle size={17} strokeWidth={1.75} className="mt-1 shrink-0 text-dim/50" />
                     )}
                     <RichText text={line} className="min-w-0 flex-1" />
                   </li>
@@ -143,10 +156,10 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden" data-agent-task-view={task.id}>
       {/* Compact, refined fixed Task Header Bar */}
-      <div className="shrink-0 border-b border-line bg-card/85 px-4 py-3.5 backdrop-blur-md @3xl:px-6">
+      <div className="shrink-0 border-b border-line bg-card px-4 py-3 @3xl:px-6">
         <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-2.5">
           <div className="min-w-0 flex-1">
-            <div className="mb-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[12.5px]">
+            <div className="mb-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
               <StatusBadge status={task.status} />
               <InlineTrack task={task} />
               {parent && (
@@ -159,7 +172,7 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
               )}
             </div>
             {!editing && (
-              <h1 className="text-[19px] leading-snug font-semibold tracking-[-0.015em] text-ink [overflow-wrap:anywhere] @3xl:text-[22px]">{task.title}</h1>
+              <h1 className="text-xl font-semibold tracking-tight text-ink [overflow-wrap:anywhere]">{task.title}</h1>
             )}
           </div>
           {canEdit && !editing && (
@@ -194,7 +207,7 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
       <div className="hidden min-h-0 flex-1 overflow-hidden @4xl:grid @4xl:grid-cols-[minmax(0,1fr)_25rem] @6xl:grid-cols-[minmax(0,1fr)_28rem]">
         <div className="ag-scroll min-h-0 overflow-y-auto overscroll-contain px-5 py-5 @6xl:px-7">{detailsBody}</div>
         <section className="flex min-h-0 flex-col overflow-hidden border-l border-line bg-card/55 pt-4" aria-label={t("agents.activity")}>
-          <h2 className="mb-3 shrink-0 px-4 text-[13.5px] font-semibold tracking-tight text-ink">{t("agents.activity")}</h2>
+          <h2 className="mb-3 shrink-0 px-4 text-sm font-semibold tracking-tight text-ink">{t("agents.activity")}</h2>
           <Timeline key={task.id} taskId={task.id} sendBack={sendBack} onSentBack={() => setSendBack(0)} />
         </section>
       </div>
@@ -223,11 +236,13 @@ const STATUS_PILL: Record<AgentTaskInfo["status"], string> = {
   blocked: "bg-bad/10 text-bad",
   failed: "bg-bad/10 text-bad",
   cancelled: "bg-fill text-dim",
+  paused: "bg-warn/10 text-warn",
+  handoff_pending: "bg-accent/10 text-link",
 };
 
 function StatusBadge({ status }: { status: AgentTaskInfo["status"] }) {
   return (
-    <span className={`inline-flex items-center rounded-md px-2 py-0.5 text-[12px] font-semibold ${STATUS_PILL[status]}`}>{t(`agents.status.${status}`)}</span>
+    <span className={`inline-flex items-center rounded-md px-2 py-0.5 text-xs font-semibold ${STATUS_PILL[status]}`}>{t(`agents.status.${status}`)}</span>
   );
 }
 
@@ -238,7 +253,7 @@ function InlineTrack({ task }: { task: AgentTaskInfo }) {
   const when = [task.createdAt, task.claimedAt, null, null, task.finishedAt];
   const status = t(`agents.status.${task.status}`);
   return (
-    <ol aria-label={status} className="hidden items-center gap-1 text-[12px] text-dim sm:inline-flex">
+    <ol aria-label={status} className="hidden items-center gap-1 text-xs text-dim sm:inline-flex">
       {STEPS.map((step, i) => {
         const state = states[i]!;
         const here = state === "current" || state === "problem";
@@ -263,7 +278,7 @@ function InlineTrack({ task }: { task: AgentTaskInfo }) {
                         : "bg-fill"
                 }`}
               >
-                {state === "past" ? <Check size={9} strokeWidth={3} /> : state === "problem" ? <span className="text-[9px] font-bold">!</span> : null}
+                {state === "past" ? <Check size={9} strokeWidth={3} /> : state === "problem" ? <span className="text-xs font-bold">!</span> : null}
               </span>
               <span>{label}</span>
             </span>
@@ -281,172 +296,187 @@ const Part = ({ title, data, children }: { title: string; data: string; children
   </section>
 );
 
-/** Structured task metadata grid: assignee, model, thinking effort, reviewer, priority, project, and runtime info. */
+/** Fills its cell: the value begins where the label does, and all arrows stand at the end of their column. */
+const CELL_PICKER = "h-8 w-[calc(100%+1rem)]";
+
+/** What is set for the task, and what it took so far: one grid, every cell a label over a value of the same height. */
 function Properties({ task, canEdit, update }: { task: AgentTaskInfo; canEdit: boolean; update: (body: Record<string, unknown>) => void }) {
   const { projects, agents, allAgents } = useAgentSpace();
-  const board = useAgentBoard();
-  const actAgent = useAgentChanges();
   const fixed = !canEdit || task.status === "done" || task.status === "cancelled";
   const projectId = task.project?.id ?? null;
-
-  // Resolve the active/assigned CLI agent owned by the user so model & thinking effort can be tuned directly inside the task.
   const holderIds = holdersOf(task);
-  const cliAgent: AgentInfo | undefined =
-    agents.find((a) => a.id === task.assigneeAgentId && a.scope !== "conversation" && !a.parentAgentId) ??
-    agents.find((a) => holderIds.includes(a.id) && a.scope !== "conversation" && !a.parentAgentId);
-  const cliMembers = cliAgent ? board.flatMap((s) => s.agents.filter((m) => m.identityId === cliAgent.identityId && s.canEdit)) : [];
-  const canTune = !fixed && !!cliAgent && cliMembers.length > 0;
-  const updateAgent = (body: Record<string, unknown>) =>
-    cliMembers.length > 0 && actAgent.mutate(cliMembers.map((m) => ({ spaceId: m.spaceId, path: `/${m.id}`, method: "PATCH", body })));
-
-  const hasMeta =
-    projects.length > 0 ||
-    task.attemptCount > 0 ||
-    task.tokensUsed > 0 ||
-    task.costCentsUsed > 0 ||
-    !!task.branch ||
-    (!!task.prUrl && /^https?:/.test(task.prUrl)) ||
-    task.requiredCapabilities.length > 0 ||
-    !!task.pendingHandoffToName;
+  const cli = agents.find((a) => holderIds.includes(a.id) && a.scope !== "conversation" && !a.parentAgentId);
+  const size = { ...task, dependsOnCount: task.dependsOn.length };
+  const usual = cli && chosenModel(cli);
+  // As the task says, else as its agent is set.
+  const run = cli && { tuning: cli.tuning, model: task.model || cli.model, effort: task.effort };
+  const states = allAgents
+    .filter((a) => holderIds.includes(a.id) && !a.revokedAt)
+    .map((a) => (holderIds.length > 1 ? `${a.name}: ${agentState(a)}` : agentState(a)))
+    .join(" · ");
+  const used = usageText(task.tokensUsed, task.costCentsUsed);
+  const pr = task.prUrl && /^https?:/.test(task.prUrl) ? task.prUrl : null;
 
   return (
-    <div className={`${cardClass} divide-y divide-line overflow-hidden`} data-properties>
-      {/* Row 1: Execution configuration (Assignee, Model, Effort, Reviewer) */}
-      <dl className="grid grid-cols-2 gap-x-5 gap-y-3.5 px-5 py-4 @6xl:grid-cols-[minmax(0,1.35fr)_minmax(0,1.05fr)_minmax(0,0.75fr)_minmax(0,1.25fr)]">
-        <Property wide label={t("agents.task.assignees")}>
+    <div className={`${cardClass} p-4 @3xl:p-5`} data-properties>
+      <dl className="grid grid-cols-2 gap-x-6 gap-y-4 @2xl:grid-cols-4">
+        <Property label={t("agents.task.assignees")} aside={states}>
           <AgentsPicker
             bare
-            className="mx-0 w-full px-0"
+            arrow
+            className={CELL_PICKER}
             disabled={fixed}
             projectId={projectId}
             one={!!task.claimedAt && !!task.assigneeAgentId}
             value={[...holderIds, ...(task.assigneeAgentId ? [] : task.invited.map((i) => i.agentId))]}
             onChange={(assigneeAgentIds) => update({ assigneeAgentIds })}
           />
-          <p className="h-5 truncate px-2 text-xs font-normal text-dim" data-assignee-state>
-            {allAgents
-              .filter((a) => holderIds.includes(a.id) && !a.revokedAt)
-              .map((a) => (holderIds.length > 1 ? `${a.name}: ${agentState(a)}` : agentState(a)))
-              .join(" · ")}
-          </p>
         </Property>
-
-        {cliAgent && canChooseModel(cliAgent) && (
+        {cli && canChooseModel(cli) && (
           <Property label={t("agents.model")}>
-            <ModelPicker agent={cliAgent} disabled={!canTune} onChange={updateAgent} className="mx-0 w-full px-0" />
+            <ModelPicker
+              agent={{ tuning: cli.tuning, model: task.model, effort: task.effort }}
+              usual={usual?.model}
+              task={size}
+              disabled={fixed}
+              onChange={update}
+              className={CELL_PICKER}
+            />
           </Property>
         )}
-
-        {cliAgent && canChooseEffort(cliAgent) && (
+        {cli && run && canChooseEffort({ ...run, effort: task.effort || cli.effort }) && (
           <Property label={t("agents.effort")}>
-            <EffortPicker agent={cliAgent} disabled={!canTune} onChange={updateAgent} className="mx-0 w-full px-0" />
+            <EffortPicker agent={run} usual={usual?.effort} task={size} disabled={fixed} onChange={update} className={CELL_PICKER} />
           </Property>
         )}
-
         <Property label={t("agents.task.reviewer")}>
-          <AgentPicker
+          <ReviewerPicker
             bare
-            className="mx-0 w-full px-0"
+            arrow
+            className={CELL_PICKER}
             disabled={fixed}
-            label={t("agents.task.reviewer")}
             none={
               // Named by hand, the way back is to the one that gave it; else whoever it is for now.
               ((name) => (name === task.createdByName ? t("agents.task.giverReviews", { name: name ?? "" }) : (name ?? "")))(
-                task.reviewerAgentId ? task.createdByName : task.reviewerName,
+                task.reviewerAgentId || task.skipReview ? task.createdByName : task.reviewerName,
               )
             }
             projectId={projectId}
+            skip={task.skipReview}
             value={task.reviewerAgentId}
-            onChange={(id) => update({ reviewerAgentId: id })}
+            onChange={update}
           />
         </Property>
-      </dl>
-
-      {/* Row 2: Compact aligned metadata strip */}
-      <dl className="flex flex-wrap items-center gap-x-6 gap-y-2.5 bg-canvas/45 px-5 py-3 text-[13px]">
-        <MetaItem label={t("agents.task.priority")}>
-          <PriorityPicker bare className="mx-0 py-0.5" disabled={fixed} value={task.priority} onChange={(priority) => update({ priority })} />
-        </MetaItem>
-
+        <Property label={t("agents.task.priority")}>
+          <PriorityPicker bare arrow className={CELL_PICKER} disabled={fixed} value={task.priority} onChange={(priority) => update({ priority })} />
+        </Property>
         {projects.length > 0 && (
-          <MetaItem label={t("agents.project")}>
-            <ProjectPicker bare className="mx-0 py-0.5" disabled={fixed} value={projectId} onChange={(id) => update({ projectId: id })} />
-          </MetaItem>
+          <Property label={t("agents.project")}>
+            <ProjectPicker bare arrow className={CELL_PICKER} disabled={fixed} value={projectId} onChange={(id) => update({ projectId: id })} />
+          </Property>
         )}
-
-        {task.attemptCount > 0 && (
-          <MetaItem label={t("agents.task.attempts")}>
-            <span className="font-medium text-ink tabular-nums">
-              {task.attemptCount}
-            </span>
-          </MetaItem>
-        )}
-
-        {(task.tokensUsed > 0 || task.costCentsUsed > 0) && (
-          <MetaItem label={t("agents.task.usage")}>
-            <span className="font-medium text-ink tabular-nums">{usageText(task.tokensUsed, task.costCentsUsed)}</span>
-          </MetaItem>
-        )}
-
+        <Property label={t("agents.task.usage")}>
+          <span className="truncate tabular-nums" title={used}>
+            {used}
+          </span>
+        </Property>
+        <Property label={t("agents.task.attempts")}>
+          <span className="tabular-nums">{task.attemptCount}</span>
+        </Property>
         {task.branch && (
-          <MetaItem label={t("agents.task.branch")}>
-            <span className="max-w-56 truncate rounded bg-fill px-1.5 py-0.5 font-mono text-[12px] text-ink/90" title={task.branch}>
+          <Property label={t("agents.task.branch")}>
+            <span className="truncate font-mono text-xs" title={task.branch}>
               {task.branch.replace(/^agent\//, "")}
             </span>
-          </MetaItem>
+          </Property>
         )}
-
-        {task.prUrl && /^https?:/.test(task.prUrl) && (
-          <MetaItem label={t("agents.task.prUrl")}>
-            <a
-              href={task.prUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex max-w-56 items-center gap-1 font-medium text-link hover:underline"
-            >
-              <span className="truncate">{task.prUrl.replace(/^https?:\/\/(www\.)?(github\.com\/)?/, "")}</span>
+        {pr && (
+          <Property label={t("agents.task.prUrl")}>
+            <a href={pr} target="_blank" rel="noopener noreferrer" className="flex min-w-0 items-center gap-1 text-link hover:underline">
+              <span className="truncate">{pr.replace(/^https?:\/\/(www\.)?(github\.com\/)?/, "")}</span>
               <ExternalLink size={12} className="shrink-0" />
             </a>
-          </MetaItem>
+          </Property>
         )}
-
         {task.requiredCapabilities.length > 0 && (
-          <MetaItem label={t("agents.task.capabilities")}>
-            <span className="font-medium text-ink">{task.requiredCapabilities.join(", ")}</span>
-          </MetaItem>
+          <Property label={t("agents.task.capabilities")}>
+            <span className="truncate" title={task.requiredCapabilities.join(", ")}>
+              {task.requiredCapabilities.join(", ")}
+            </span>
+          </Property>
         )}
-
-        {task.pendingHandoffToName && (
-          <MetaItem label={t("agents.task.handoffNote")}>
-            <span className="font-medium text-ink">→ {task.pendingHandoffToName}</span>
-          </MetaItem>
-        )}
-
-        {!hasMeta && <span className="sr-only" />}
       </dl>
-
-      {actAgent.error && (
-        <div className="px-5 py-2">
-          <ErrorText error={actAgent.error} />
-        </div>
+      {task.dispatchNote && (
+        <p className="mt-4 border-t border-line pt-4 text-sm text-pretty [overflow-wrap:anywhere]" data-dispatch-note>
+          <span className="text-dim">{t("agents.task.dispatchNote")} </span>
+          {task.dispatchNote}
+        </p>
       )}
     </div>
   );
 }
 
-const Property = ({ label, wide, children }: { label: string; wide?: boolean; children: ReactNode }) => (
-  <div className={`max-w-full min-w-0 ${wide ? "max-sm:col-span-2" : ""}`}>
-    <dt className="mb-1 text-[11.5px] font-medium text-dim">{label}</dt>
-    <dd className="min-h-7 min-w-0 text-[13.5px] font-medium text-ink">{children}</dd>
+const Property = ({ label, aside, children }: { label: string; aside?: string; children: ReactNode }) => (
+  <div className="min-w-0">
+    <dt className="flex h-4 items-center gap-2 text-xs text-dim">
+      <span className="shrink-0">{label}</span>
+      {aside && (
+        <span className="ml-auto min-w-0 truncate" title={aside} data-assignee-state>
+          {aside}
+        </span>
+      )}
+    </dt>
+    <dd className="mt-1 flex h-8 min-w-0 items-center text-sm font-medium text-ink">{children}</dd>
   </div>
 );
 
-const MetaItem = ({ label, children }: { label: string; children: ReactNode }) => (
-  <div className="inline-flex max-w-full min-w-0 items-center gap-2">
-    <dt className="shrink-0 text-[12px] text-dim">{label}</dt>
-    <dd className="min-w-0">{children}</dd>
-  </div>
-);
+/** From whom to whom it went, and what went with it: whoever goes on reads this, not all that was before. */
+function Handoff({ task }: { task: AgentTaskInfo }) {
+  const h = task.handoff!;
+  const moved = h.toName && h.toName !== h.fromName;
+  const kept = t("agents.handoff.kept", { percent: `${h.percent ?? 0}%`, tokens: `${h.tokensUsed.toLocaleString()} tokens` });
+  const list = (items: string[]) => (items.length ? items.map((x) => `- ${x}`).join("\n") : "");
+  const rows: [string, string][] = [
+    [t("agents.handoff.next"), h.next ?? ""],
+    [t("agents.handoff.stoppedBy"), h.stoppedBy ? blockedText(h.stoppedBy) : ""],
+    [t("agents.task.handoffNote"), h.note ?? ""],
+    [t("agents.handoff.done"), list(h.done)],
+    [t("agents.handoff.left"), list(h.left)],
+    [t("agents.task.branch"), h.branch ? `\`${h.branch}\`` : ""],
+    [t("agents.handoff.folder"), h.worktree ? `\`${h.worktree}\`` : ""],
+    [t("agents.handoff.commits"), list(h.commits.map((c) => `\`${c.id.slice(0, 7)}\` ${c.title}`))],
+    [t("agents.handoff.files"), list(h.files.map((f) => `\`${f}\``))],
+    [t("agents.task.testResult"), testText(h.testResult)],
+  ];
+  return (
+    <Part title={t("agents.handoff.title")} data="handoff">
+      <div className="flex min-h-5 flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+        <span className="min-w-0 truncate font-medium">{[h.fromName, moved && h.toName].filter(Boolean).join(" → ")}</span>
+        <Badge>{t(`agents.handoff.why.${h.why}`)}</Badge>
+        <Ago at={h.at} className="ml-auto shrink-0 text-xs text-dim" />
+      </div>
+      <p className="mt-1 text-xs text-dim tabular-nums">
+        {[kept, h.acceptedAt ? t("agents.handoff.accepted", { time: clock(h.acceptedAt) }) : moved && t("agents.handoff.waiting", { name: h.toName! })].filter(Boolean).join(" · ")}
+      </p>
+      <div className="mt-4">
+        <Clamp max={200}>
+          <dl className="space-y-3">
+            {rows
+              .filter(([, value]) => value)
+              .map(([label, value]) => (
+                <div key={label} className="grid gap-x-4 gap-y-1 @3xl:grid-cols-[6rem_minmax(0,1fr)]">
+                  <dt className="text-xs leading-6 text-dim">{label}</dt>
+                  <dd className="min-w-0">
+                    <RichText text={value} className="text-sm" />
+                  </dd>
+                </div>
+              ))}
+          </dl>
+        </Clamp>
+      </div>
+    </Part>
+  );
+}
 
 const TONES = {
   red: { icon: "text-bad", ring: "border-bad/25", badge: "bg-bad/10 text-bad" },
@@ -476,26 +506,63 @@ function Stopped({ task }: { task: AgentTaskInfo }) {
   return (
     <Notice tone={waiting ? "amber" : "red"} icon={waiting ? Clock : AlertTriangle} data={{ "data-blocked-reason": "" }}>
       {failed ? (
-        <p className="text-[15px] font-semibold text-ink">{failed.said}</p>
+        <p className="text-sm font-semibold text-ink">{failed.said}</p>
       ) : (
         <RichText
-          className="text-[14.5px] font-medium"
+          className="text-sm font-medium"
           text={[blockedText(reason), waiting && task.resumesAt && t("agents.quota.until", { time: clock(task.resumesAt) })].filter(Boolean).join(" · ")}
         />
       )}
       {failed?.detail && (
-        <details className="group mt-1.5 text-[13.5px]" data-blocked-detail>
+        <details className="group mt-1.5 text-sm" data-blocked-detail>
           <summary className="inline-flex cursor-pointer list-none items-center gap-1 rounded text-link outline-none focus-visible:ring-2 focus-visible:ring-accent [&::-webkit-details-marker]:hidden">
             {t("agents.blocked.detail")}
             <ChevronRight size={14} className="transition-transform group-open:rotate-90" />
           </summary>
-          <pre className="mt-2 max-h-72 overflow-auto rounded-xl bg-fill px-4 py-3 text-[12.5px] leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]">
+          <pre className="mt-2 max-h-72 overflow-auto rounded-xl bg-fill px-4 py-3 text-xs leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]">
             {failed.detail}
           </pre>
         </details>
       )}
+      {waiting && <SwitchAgent task={task} />}
       {probe && <ProbeDetails probe={probe} collapsible defaultOpen />}
     </Notice>
+  );
+}
+
+/** Its plan is used up: those of one's agents that have the most left go on with it in one click. */
+function SwitchAgent({ task }: { task: AgentTaskInfo }) {
+  const space = useAgentSpace();
+  const act = useAgentAction(space.spaceId);
+  if (!mayChange(space, task)) return null;
+  const others = space.agents
+    .filter((a) => a.id !== task.assigneeAgentId && a.scope !== "conversation" && !a.parentAgentId && !a.paused && a.status !== "offline" && leftOrHalf(a) > LOW)
+    .sort((a, b) => leftOrHalf(b) - leftOrHalf(a))
+    .slice(0, 3);
+  if (!others.length) return null;
+  return (
+    <div className="mt-3" data-switch-agent>
+      <div className="flex flex-wrap items-center gap-2 text-sm">
+        <span className="text-dim">{t("agents.handoff.switchTo")}</span>
+        {others.map((a) => {
+          const left = leastLeft(a);
+          return (
+            <Button
+              key={a.id}
+              small
+              variant="plain"
+              disabled={act.isPending}
+              onClick={() => act.mutate({ path: `/tasks/${task.id}`, method: "PATCH", body: { assigneeAgentIds: [a.id] } })}
+            >
+              <AgentMark kind={a.kind} size={16} />
+              {a.name}
+              {left !== null && <span className="text-xs text-dim tabular-nums">{leftText(left)}</span>}
+            </Button>
+          );
+        })}
+      </div>
+      <ErrorText error={act.error} />
+    </div>
   );
 }
 
@@ -506,7 +573,7 @@ function Invitations({ task }: { task: AgentTaskInfo }) {
   return task.invited.map((i) =>
     i.ownerUserId === userId ? (
       <Notice key={i.agentId} tone="blue" icon={UserPlus} data={{ "data-invitation": i.name }}>
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-[14.5px]">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
           <span className="min-w-40 flex-1">{t("agents.invite.yours", { owner: task.ownerName ?? "", agent: i.name })}</span>
           <span className="flex gap-2">
             {[false, true].map((accept) => (
@@ -527,7 +594,7 @@ function Invitations({ task }: { task: AgentTaskInfo }) {
       </Notice>
     ) : (
       <Notice key={i.agentId} tone="amber" icon={UserPlus}>
-        <span className="text-[14.5px]">{t("agents.invite.waiting", { owner: i.ownerName, agent: i.name })}</span>
+        <span className="text-sm">{t("agents.invite.waiting", { owner: i.ownerName, agent: i.name })}</span>
       </Notice>
     ),
   );
@@ -551,14 +618,14 @@ function QuestionCard({ task, asked }: { task: AgentTaskInfo; asked: NonNullable
   return (
     <Notice tone={people ? "amber" : "blue"} icon={HelpCircle} data={{ "data-question": asked.id }}>
       <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-        <span className="text-[15px] font-semibold tracking-tight text-ink">
+        <span className="text-sm font-semibold tracking-tight text-ink">
           {people ? t("agents.question.yours") : t("agents.question.asked", { name: q.askedName ?? "" })}
         </span>
-        {!rounds && <span className="text-[13px] font-medium text-dim">{asked.byName}</span>}
-        <Ago at={asked.askedAt} className="text-[12px] text-dim/80" />
+        {!rounds && <span className="text-xs font-medium text-dim">{asked.byName}</span>}
+        <Ago at={asked.askedAt} className="text-xs text-dim/80" />
       </div>
 
-      <RichText text={rounds ? t("agents.question.rounds") : asked.body} className="mt-2 text-[14.5px] leading-[1.65] text-ink/90" />
+      <RichText text={rounds ? t("agents.question.rounds") : asked.body} className="mt-2 text-sm text-ink/90" />
 
       {canComment && (
         <>
@@ -574,21 +641,21 @@ function QuestionCard({ task, asked }: { task: AgentTaskInfo; asked: NonNullable
                     onClick={() => answer(option)}
                     className={`group flex w-full items-center gap-3 rounded-xl border px-3.5 py-2.5 text-left transition-all outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50 ${
                       isRec
-                        ? "border-accent/35 bg-accent/[0.04] hover:border-accent/60 hover:bg-accent/[0.08]"
-                        : "border-line bg-canvas/55 hover:border-ink/20 hover:bg-card hover:shadow-[0_2px_8px_rgb(15_23_42/0.05)]"
+                        ? "border-accent/35 bg-accent/5 hover:border-accent/60 hover:bg-accent/10"
+                        : "border-line bg-canvas/55 hover:border-ink/20 hover:bg-card"
                     }`}
                     data-question-option
                   >
                     <span
-                      className={`flex size-6 shrink-0 items-center justify-center rounded-lg text-[12px] font-semibold tabular-nums transition-colors ${
-                        isRec ? "bg-accent text-white" : "bg-card text-dim shadow-[0_1px_1px_rgb(15_23_42/0.06),0_0_0_1px_var(--ag-line)] group-hover:text-ink"
+                      className={`flex size-6 shrink-0 items-center justify-center rounded-lg text-xs font-semibold tabular-nums transition-colors ${
+                        isRec ? "bg-accent text-white" : "bg-fill text-dim group-hover:text-ink"
                       }`}
                     >
                       {idx + 1}
                     </span>
-                    <span className="min-w-0 flex-1 text-[14px] leading-snug font-medium text-ink [overflow-wrap:anywhere]">{option}</span>
+                    <span className="min-w-0 flex-1 text-sm leading-snug font-medium text-ink [overflow-wrap:anywhere]">{option}</span>
                     {isRec && (
-                      <span className="shrink-0 rounded-md bg-accent/12 px-2 py-0.5 text-[11.5px] font-semibold text-link">
+                      <span className="shrink-0 rounded-md bg-accent/12 px-2 py-0.5 text-xs font-semibold text-link">
                         {t("agents.question.recommended")}
                       </span>
                     )}
@@ -607,7 +674,6 @@ function QuestionCard({ task, asked }: { task: AgentTaskInfo; asked: NonNullable
               answer(text);
             }}
           >
-            <ChosenFiles files={files} />
             <div
               className={`flex items-center gap-1.5 rounded-xl border border-line bg-canvas/70 p-1.5 pl-3 transition-all focus-within:border-accent focus-within:bg-card focus-within:ring-2 focus-within:ring-accent/15 ${
                 files.over ? "ring-2 ring-accent" : ""
@@ -618,25 +684,26 @@ function QuestionCard({ task, asked }: { task: AgentTaskInfo; asked: NonNullable
                 onChange={(e) => setText(() => e.target.value)}
                 placeholder={t("agents.question.answer")}
                 aria-label={t("agents.question.answer")}
-                className="min-w-0 flex-1 bg-transparent text-[14px] text-ink outline-none placeholder:text-dim"
+                className="min-w-0 flex-1 bg-transparent text-sm text-ink outline-none placeholder:text-dim"
                 data-question-answer
               />
               <AttachButton files={files} />
               <Button
                 type="submit"
                 small
-                className="h-8 rounded-lg px-3.5 text-[13px]"
+                className="h-8 rounded-lg px-3.5 text-xs"
                 disabled={(!text.trim() && !files.ids.length) || files.pending || send.isPending}
               >
                 {t("agents.message.send")}
               </Button>
             </div>
+            <ChosenFiles files={files} className="max-h-32 overflow-y-auto overscroll-contain" />
           </form>
         </>
       )}
 
       {!q.hung && (
-        <p className="mt-2.5 text-[12px] text-dim/80">
+        <p className="mt-2.5 text-xs text-dim/80">
           {q.defaultAction ? t("agents.question.default", { time, action: q.defaultAction }) : t("agents.question.waits", { time })}
         </p>
       )}
@@ -657,7 +724,7 @@ function TaskLinks({ task }: { task: AgentTaskInfo }) {
   const ofProject = projects.find((p) => p.id === task.project?.id)?.pageIds ?? [];
   const linked = (pages.data ?? []).filter((p) => task.relatedPageIds.includes(p.id) || ofProject.includes(p.id));
   const linkClass =
-    "flex w-full items-center gap-3 px-4 py-3 text-left text-[14px] outline-none hover:bg-fill/60 focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset";
+    "flex w-full items-center gap-3 px-4 py-3 text-left text-sm outline-none hover:bg-fill/60 focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset";
   const group = (title: string, items: ReactNode[]) =>
     items.length > 0 && (
       <section>
@@ -669,7 +736,7 @@ function TaskLinks({ task }: { task: AgentTaskInfo }) {
     items.map((x) => (
       <button key={x.id} type="button" onClick={() => openTask(x.id)} className={linkClass}>
         <span className="min-w-0 flex-1 truncate font-medium">{x.title}</span>
-        <StatusText status={x.status} className="text-[12.5px]" />
+        <StatusText status={x.status} className="text-xs" />
         <ChevronRight size={15} className="shrink-0 text-dim/70" />
       </button>
     ));
@@ -690,6 +757,8 @@ function TaskLinks({ task }: { task: AgentTaskInfo }) {
     </>
   );
 }
+
+const PAUSABLE: AgentTaskInfo["status"][] = ["todo", "claimed", "in_progress", "blocked", "handoff_pending", "in_review"];
 
 /** What can be done with a task where it stands: hide redundant Unblock when waiting on an open question. */
 function TaskActions({
@@ -727,6 +796,18 @@ function TaskActions({
         <Button small variant="plain" onClick={onEdit} data-task-edit>
           {t("agents.task.edit")}
         </Button>
+        {PAUSABLE.includes(task.status) && (
+          <Button small variant="plain" onClick={() => act.mutate({ path: `/tasks/${task.id}/pause` })} disabled={act.isPending} data-task-pause>
+            <Pause size={16} />
+            {t("agents.task.pause")}
+          </Button>
+        )}
+        {task.status === "paused" && (
+          <Button small onClick={() => act.mutate({ path: `/tasks/${task.id}/resume` })} disabled={act.isPending} data-task-resume>
+            <Play size={16} />
+            {t("agents.task.resume")}
+          </Button>
+        )}
         {task.status === "proposed" && (
           <Button small onClick={() => setStatus("todo")} disabled={act.isPending} data-task-approve>
             {t("agents.task.approve")}
@@ -777,7 +858,6 @@ function EditTask({ task, onClose }: { task: AgentTaskInfo; onClose: () => void 
   const files = useFiles(spaceId, task.files);
   return (
     <form
-      {...files.target}
       className="space-y-4"
       onSubmit={(e) => {
         e.preventDefault();
@@ -785,9 +865,9 @@ function EditTask({ task, onClose }: { task: AgentTaskInfo; onClose: () => void 
       }}
       data-task-edit-form
     >
-      <div className="grid gap-x-6 gap-y-4 xl:grid-cols-[17rem_minmax(0,1fr)]">
+      <div className="grid gap-x-6 gap-y-4 @4xl:grid-cols-[17rem_minmax(0,1fr)]">
         <PageTree
-          className="h-80 max-xl:order-last xl:h-auto"
+          className="h-80 @max-4xl:order-last @4xl:h-auto"
           fixed={projects.find((p) => p.id === task.project?.id)?.pageIds}
           value={draft.relatedPageIds}
           onChange={(relatedPageIds) => set({ relatedPageIds })}
@@ -821,7 +901,7 @@ function EditTask({ task, onClose }: { task: AgentTaskInfo; onClose: () => void 
 export function Labelled({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div>
-      <div className="mb-2 text-[14px] font-semibold">{label}</div>
+      <div className="mb-2 text-sm font-semibold">{label}</div>
       {children}
     </div>
   );
@@ -848,26 +928,29 @@ export function TaskFields({ draft, set, files }: { draft: TaskDraft; set: (part
           className={titleClass}
           data-task-title
         />
-        <textarea
-          rows={files.items.length ? 3 : 7}
-          value={draft.description}
-          onChange={(e) => set({ description: e.target.value })}
-          placeholder={t("agents.task.description")}
-          aria-label={t("agents.task.description")}
-          className={`field-sizing-content w-full resize-none bg-transparent text-[15px] leading-relaxed outline-none placeholder:text-dim ${files.items.length ? "min-h-16" : "min-h-36"}`}
-          data-task-description
-        />
-        <ChosenFiles files={files} />
-        <AttachButton files={files} label className="-ml-2" />
+        {/* The pictures are part of what is described: under the words, in the same box. */}
+        <div {...files.target} className={`rounded-xl bg-fill focus-within:ring-2 focus-within:ring-accent ${files.over ? "ring-2 ring-accent" : ""}`}>
+          <textarea
+            value={draft.description}
+            onChange={(e) => set({ description: e.target.value })}
+            placeholder={t("agents.task.description")}
+            aria-label={t("agents.task.description")}
+            className="block h-60 w-full resize-none overflow-y-auto overscroll-contain bg-transparent px-4 py-3 text-sm outline-none placeholder:text-dim"
+            data-task-description
+          />
+          <ChosenFiles files={files} preview className="max-h-40 overflow-y-auto overscroll-contain px-4 *:bg-card" />
+          <div className="flex h-12 items-center px-2">
+            <AttachButton files={files} label />
+          </div>
+        </div>
       </div>
       <Section title={t("agents.task.acceptance")}>
         <textarea
-          rows={4}
           value={draft.acceptanceCriteria}
           onChange={(e) => set({ acceptanceCriteria: e.target.value })}
           placeholder={t("agents.task.acceptance.hint")}
           aria-label={t("agents.task.acceptance")}
-          className={areaClass}
+          className={`${areaClass} block h-40 overflow-y-auto overscroll-contain`}
           data-task-acceptance
         />
       </Section>

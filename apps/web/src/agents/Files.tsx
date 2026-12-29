@@ -160,52 +160,83 @@ export function AttachButton({ files, label, className = "" }: { files: Files; l
         disabled={files.items.length >= AGENT_MAX_FILES}
         aria-label={t("agents.files.add")}
         title={label ? undefined : t("agents.files.add")}
-        className={`flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-full text-[15px] text-dim outline-none enabled:hover:bg-fill enabled:hover:text-ink focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50 ${label ? "px-3" : "w-9"} ${className}`}
+        className={`flex h-9 shrink-0 items-center justify-center gap-2 rounded-lg text-sm text-dim outline-none enabled:hover:bg-fill enabled:hover:text-ink focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50 ${label ? "px-3" : "w-9"} ${className}`}
       >
-        <Paperclip size={18} />
+        <Paperclip size={16} />
         {label && t("agents.files.add")}
       </button>
     </>
   );
 }
 
-/** What goes with it so far. */
-export function ChosenFiles({ files, className = "" }: { files: Files; className?: string }) {
+/**
+ * What goes with it so far: each picture or file with its name, and the button that takes it away beside it, over nothing.
+ * With `preview`, pictures are shown larger, as part of a text.
+ */
+export function ChosenFiles({ files, preview, className = "" }: { files: Files; preview?: boolean; className?: string }) {
   if (!files.items.length) return null;
+  const pictures = files.items.filter((x) => isPicture(x.mimeType));
+  const open = (x: Chosen) =>
+    openImageViewer(
+      pictures.map((p) => ({ src: p.url, alt: p.name })),
+      pictures.indexOf(x),
+    );
   return (
     <ul className={`flex flex-wrap gap-2 ${className}`} data-chosen-files>
-      {files.items.map((x) => (
-        <li key={x.key} className="group relative max-w-full" title={x.error ? t("editor.uploadFailed", { name: x.name, error: x.error }) : x.name}>
-          {isPicture(x.mimeType) ? (
-            <img src={x.url} alt={x.name} className={`size-16 rounded-xl object-cover ${x.error ? "ring-2 ring-bad" : ""} ${x.file ? "" : "opacity-50"}`} />
-          ) : (
-            <span className={x.file ? "" : "opacity-50"}>
-              <Card name={x.name} mimeType={x.mimeType} size={x.size} bad={!!x.error} />
-            </span>
-          )}
-          <button
-            type="button"
-            onClick={() => files.remove(x.key)}
-            aria-label={`${t("common.remove")} ${x.name}`}
-            className="absolute -top-1.5 -right-1.5 flex size-5 items-center justify-center rounded-full bg-[#48484a] text-white outline-none hover:bg-black focus-visible:ring-2 focus-visible:ring-accent"
+      {files.items.map((x) => {
+        const picture = isPicture(x.mimeType);
+        const Icon = iconOf(x.mimeType);
+        const large = preview && picture;
+        const says = x.error ? t("editor.uploadFailed", { name: x.name, error: x.error }) : x.name;
+        return (
+          <li
+            key={x.key}
+            className={`flex max-w-full overflow-hidden rounded-lg bg-fill ${large ? "w-44 flex-col" : "h-14 w-60 items-center"} ${x.error ? "ring-2 ring-bad ring-inset" : ""}`}
+            title={says}
           >
-            <X size={12} strokeWidth={2.5} />
-          </button>
-          {x.error && <span className="mt-0.5 block max-w-48 text-[13px] text-bad">{x.error}</span>}
-        </li>
-      ))}
+            {picture ? (
+              <button
+                type="button"
+                onClick={() => open(x)}
+                aria-label={t("agents.files.open", { name: x.name })}
+                className={`shrink-0 overflow-hidden outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset ${large ? "h-28 w-full" : "size-14"} ${x.file ? "" : "opacity-50"}`}
+              >
+                <img src={x.url} alt={x.name} className="size-full object-cover" />
+              </button>
+            ) : (
+              <span className="flex size-14 shrink-0 items-center justify-center">
+                <Icon size={20} className="text-dim" />
+              </span>
+            )}
+            <span className={`flex min-w-0 items-center gap-1 pr-1 pl-2 ${large ? "h-9 w-full" : "flex-1"}`}>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-xs font-medium text-ink">{x.name}</span>
+                {!large && <span className={`block truncate text-xs ${x.error ? "text-bad" : "text-dim"}`}>{x.error ?? formatSize(x.size)}</span>}
+              </span>
+              <button
+                type="button"
+                onClick={() => files.remove(x.key)}
+                aria-label={`${t("common.remove")} ${x.name}`}
+                className="flex size-8 shrink-0 items-center justify-center rounded-lg text-dim outline-none hover:bg-ink/10 hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
+              >
+                <X size={16} />
+              </button>
+            </span>
+          </li>
+        );
+      })}
     </ul>
   );
 }
 
-function Card({ name, mimeType, size, bad }: { name: string; mimeType: string; size: number; bad?: boolean }) {
+function Card({ name, mimeType, size }: { name: string; mimeType: string; size: number }) {
   const Icon = iconOf(mimeType);
   return (
-    <span className={`flex h-16 w-56 max-w-full items-center gap-3 rounded-xl bg-fill px-3.5 text-left text-[14px] text-ink ${bad ? "ring-2 ring-bad" : ""}`}>
+    <span className="flex h-14 w-60 max-w-full items-center gap-3 rounded-lg bg-fill px-4 text-left text-sm text-ink">
       <Icon size={20} className="shrink-0 text-dim" />
       <span className="min-w-0">
         <span className="block truncate font-medium">{name}</span>
-        <span className="block text-[13px] text-dim">{formatSize(size)}</span>
+        <span className="block text-xs text-dim">{formatSize(size)}</span>
       </span>
     </span>
   );
@@ -225,13 +256,14 @@ export function FileList({ files, className = "" }: { files: AgentFile[]; classN
               key={f.id}
               type="button"
               title={f.name}
+              aria-label={t("agents.files.open", { name: f.name })}
               onClick={() =>
                 openImageViewer(
                   pictures.map((p) => ({ src: p.url, alt: p.name })),
                   i,
                 )
               }
-              className="max-w-full overflow-hidden rounded-xl bg-fill outline-none hover:brightness-95 focus-visible:ring-2 focus-visible:ring-accent"
+              className="max-w-full overflow-hidden rounded-lg bg-fill outline-none hover:brightness-95 focus-visible:ring-2 focus-visible:ring-accent"
             >
               <img
                 src={f.url}
@@ -251,7 +283,7 @@ export function FileList({ files, className = "" }: { files: AgentFile[]; classN
               href={f.url}
               target="_blank"
               rel="noopener"
-              className="max-w-full rounded-xl outline-none hover:brightness-95 focus-visible:ring-2 focus-visible:ring-accent"
+              className="max-w-full rounded-lg outline-none hover:brightness-95 focus-visible:ring-2 focus-visible:ring-accent"
             >
               <Card name={f.name} mimeType={f.mimeType} size={f.size} />
             </a>

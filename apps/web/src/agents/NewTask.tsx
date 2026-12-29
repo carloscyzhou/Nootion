@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowUp, AtSign, ChevronRight, CircleAlert, FileText, MessageSquareText, Trash2, X } from "lucide-react";
-import { t, type AgentProject, type AgentTaskInfo, type AgentTaskPriority, type TaskPlan, type TaskPlanItem } from "@nootion/shared";
+import { AtSign, ChevronRight, CircleAlert, FileText, MessageSquareText, Trash2, X } from "lucide-react";
+import { t, type AgentFile, type AgentProject, type AgentTaskInfo, type AgentTaskPriority, type TaskPlan, type TaskPlanItem } from "@nootion/shared";
 import { SkeletonBar } from "../components/Skeleton";
 import { ErrorText, Modal } from "../components/ui";
 import { api, ApiError } from "../lib/api";
@@ -11,10 +11,11 @@ import { pageTitle } from "../lib/tree";
 import { Badge } from "../ui/badge";
 import { Empty } from "../ui/empty";
 import { AgentSpaceProvider, spacePath, useAgentAction, useAgentBoard, useAgentSpace } from "./data";
-import { AttachButton, ChosenFiles, useDraft } from "./Files";
+import { FileList, useDraft } from "./Files";
 import { mentionedAgents, useMentions } from "./Mentions";
+import { MessageBox, SendButton } from "./MessageBox";
 import { AgentMark, Button, IconButton, Picker } from "./parts";
-import { AgentPicker, AgentsPicker, PriorityPicker, ProjectPicker, TasksPicker } from "./pickers";
+import { AgentsPicker, PriorityPicker, ProjectPicker, ReviewerPicker, TasksPicker } from "./pickers";
 
 /** Work told in one's own words: an agent cuts it into tasks, which are made once one agrees. */
 export function NewTaskDialog({
@@ -66,7 +67,7 @@ interface Talk {
   text: string;
   planId: string | null;
   agentIds: string[];
-  fileIds: string[];
+  files: AgentFile[];
   /** The tasks as one changed them; null until there are any. */
   items: TaskPlanItem[] | null;
   /** Why they are not an agent's. */
@@ -78,6 +79,8 @@ interface Choices {
   priority: AgentTaskPriority;
   /** Undefined: that of the project. */
   reviewerAgentId?: string | null;
+  /** Undefined: as in the project, which is without a review unless it was set otherwise. */
+  skipReview?: boolean;
   waitsFor: string[];
   relatedPageIds: string[];
 }
@@ -126,6 +129,8 @@ function NewTask({
   const projectId = choices.projectId === undefined ? (project?.id ?? null) : choices.projectId;
   const reviewerAgentId = choices.reviewerAgentId === undefined ? (projects.find((p) => p.id === projectId)?.reviewerAgentId ?? null) : choices.reviewerAgentId;
 
+  const skipReview = choices.skipReview ?? (!reviewerAgentId && (projects.find((p) => p.id === projectId)?.skipReview ?? true));
+
   const plan = useQuery({
     queryKey: ["agents", spaceId, "plan", talk?.planId],
     queryFn: async () => (await api<{ plan: TaskPlan }>(spacePath(spaceId, `/plans/${talk!.planId}`))).plan,
@@ -133,7 +138,7 @@ function NewTask({
     refetchInterval: 2000,
   });
 
-  const make = (of: Pick<Talk, "planId" | "fileIds">, items: TaskPlanItem[]) =>
+  const make = (of: Pick<Talk, "planId" | "files">, items: TaskPlanItem[]) =>
     create.mutate(
       {
         path: "/tasks/planned",
@@ -144,10 +149,11 @@ function NewTask({
             // Nobody named: those who do the project's tasks, or whoever is free.
             assigneeAgentIds: x.assigneeAgentIds.length ? x.assigneeAgentIds : undefined,
             relatedPageIds: [...new Set([...choices.relatedPageIds, ...x.relatedPageIds])],
-            fileIds: of.fileIds,
+            fileIds: of.files.map((f) => f.id),
             projectId,
             priority: choices.priority,
             reviewerAgentId,
+            skipReview,
             waitsFor: choices.waitsFor,
           })),
         },
@@ -177,7 +183,7 @@ function NewTask({
   const send = (split: boolean) => {
     const text = draft.body.trim();
     const agentIds = mentionedAgents(text, agents);
-    const said: Talk = { text, planId: null, agentIds, fileIds: draft.files.ids, items: null, note: "" };
+    const said: Talk = { text, planId: null, agentIds, files: draft.files.items.flatMap((x) => x.file ?? []), items: null, note: "" };
     if (!split) {
       setTalk(() => ({ ...said, items: [asOne(text, agentIds)] }));
       void draft.deliver(Promise.resolve());
@@ -185,7 +191,7 @@ function NewTask({
     }
     setTalk(() => said);
     void draft.deliver(
-      start.mutateAsync({ path: "/plans", body: { text, projectId, agentIds, relatedPageIds: choices.relatedPageIds, fileIds: said.fileIds } }).then(
+      start.mutateAsync({ path: "/plans", body: { text, projectId, agentIds, relatedPageIds: choices.relatedPageIds, fileIds: said.files.map((f) => f.id) } }).then(
         ({ plan }) => setTalk((now) => now && { ...now, planId: plan.id }),
         (err: unknown) => {
           // Nobody there to cut it: one looks at it as one task instead.
@@ -211,7 +217,7 @@ function NewTask({
         <div className="flex min-w-0 gap-2 max-md:order-last max-md:w-full">
           {children}
           {projects.length > 0 && (
-            <ProjectPicker pill className="max-w-56" value={projectId} onChange={(id) => set({ projectId: id, reviewerAgentId: undefined })} />
+            <ProjectPicker pill className="max-w-56" value={projectId} onChange={(id) => set({ projectId: id, reviewerAgentId: undefined, skipReview: undefined })} />
           )}
         </div>
         <IconButton onClick={onClose} label={t("common.close")}>
@@ -227,6 +233,8 @@ function NewTask({
             >
               {talk.text}
             </p>
+            {/* With one task they are shown in what it says. */}
+            {talk.items?.length !== 1 && <FileList files={talk.files} className="ml-auto w-fit max-w-xl" />}
             {talk.items ? (
               <>
                 {talk.note && (
@@ -235,7 +243,7 @@ function NewTask({
                     {talk.note}
                   </p>
                 )}
-                <PlanItems projectId={projectId} items={talk.items} onChange={(items) => setTalk((now) => now && { ...now, items })} />
+                <PlanItems projectId={projectId} files={talk.files} items={talk.items} onChange={(items) => setTalk((now) => now && { ...now, items })} />
               </>
             ) : (
               <Splitting plan={came} />
@@ -279,16 +287,14 @@ function NewTask({
               }
             >
               <PriorityPicker pill value={choices.priority} onChange={(priority) => set({ priority })} />
-              {agents.length > 0 && (
-                <AgentPicker
-                  pill
-                  label={t("agents.task.reviewer")}
-                  none={t("agents.task.youReview")}
-                  projectId={projectId}
-                  value={reviewerAgentId}
-                  onChange={(id) => set({ reviewerAgentId: id })}
-                />
-              )}
+              <ReviewerPicker
+                pill
+                none={t("agents.task.youReview")}
+                projectId={projectId}
+                skip={skipReview}
+                value={reviewerAgentId}
+                onChange={set}
+              />
               <TasksPicker pill className="max-w-64" label={t("agents.task.dependsOn")} value={choices.waitsFor} onChange={(waitsFor) => set({ waitsFor })} />
             </Advanced>
           </>
@@ -314,70 +320,43 @@ function Composer({
   const pages = useWorkspacePages(spaceId).data ?? [];
   const mentions = useMentions({ agents: agents.filter((a) => !a.parentAgentId), body, setBody: (next) => setBody(() => next), box, above: true });
   const ready = !!body.trim() && !files.pending;
+  const send = () => ready && onSend();
   return (
-    <form
-      {...files.target}
-      onSubmit={(e) => {
-        e.preventDefault();
-        if (ready) onSend();
-      }}
-      className={`relative rounded-2xl bg-canvas ring-1 focus-within:ring-2 focus-within:ring-accent ${files.over ? "ring-2 ring-accent" : "ring-line"}`}
-      data-plan-composer
-    >
-      {mentions.list}
-      <ChosenFiles files={files} className="px-4 pt-4" />
-      <textarea
-        ref={box}
-        data-focus-first
-        rows={3}
-        maxLength={8000}
-        value={body}
-        {...mentions.field}
-        onKeyDown={(e) => {
-          // The Enter that accepts a word of an input method (Chinese, Japanese…) sends nothing.
-          if (e.nativeEvent.isComposing || mentions.onKeyDown(e)) return;
-          if (e.key === "Enter" && !e.shiftKey) {
-            e.preventDefault();
-            if (ready) onSend();
-          }
-        }}
-        placeholder={t("agents.split.placeholder")}
-        aria-label={t("agents.split.placeholder")}
-        className="block max-h-48 min-h-20 w-full resize-none bg-transparent px-4 pt-3 text-sm field-sizing-content outline-none placeholder:text-dim"
-      />
-      <div className="flex h-13 items-center gap-1 px-2">
-        <IconButton label={t("agents.split.mention")} onClick={mentions.open}>
-          <AtSign size={16} />
-        </IconButton>
-        <AttachButton files={files} />
-        <Picker
-          pill
-          multiple
-          search
-          className="max-w-56 min-w-0"
-          label={t("agents.task.relatedPages")}
-          placeholder={t("agents.task.none")}
-          options={pages.map((p) => ({
-            value: p.id,
-            label: pageTitle(p.title),
-            icon: <FileText size={16} />,
-            hint: pages.find((x) => x.id === p.parentId)?.title,
-          }))}
-          value={pageIds}
-          onChange={setPageIds}
-        />
-        <span className="flex-1" />
-        <button
-          type="submit"
-          disabled={!ready}
-          aria-label={t("agents.message.send")}
-          className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-accent text-white outline-none hover:bg-accent-hover focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-canvas disabled:pointer-events-none disabled:opacity-40"
-          data-plan-send
-        >
-          <ArrowUp size={16} strokeWidth={2.5} />
-        </button>
-      </div>
-    </form>
+    <MessageBox
+      autoFocus
+      box={box}
+      body={body}
+      mentions={mentions}
+      files={files}
+      placeholder={t("agents.split.placeholder")}
+      maxLength={8000}
+      onSend={send}
+      tools={
+        <>
+          <IconButton label={t("agents.split.mention")} onClick={mentions.open} className="rounded-lg">
+            <AtSign size={16} />
+          </IconButton>
+          <Picker
+            pill
+            multiple
+            search
+            className="max-w-56 min-w-0"
+            label={t("agents.task.relatedPages")}
+            placeholder={t("agents.task.none")}
+            options={pages.map((p) => ({
+              value: p.id,
+              label: pageTitle(p.title),
+              icon: <FileText size={16} />,
+              hint: pages.find((x) => x.id === p.parentId)?.title,
+            }))}
+            value={pageIds}
+            onChange={setPageIds}
+          />
+        </>
+      }
+      actions={<SendButton label={t("agents.message.send")} disabled={!ready} onClick={send} data-plan-send="" />}
+      data-plan-composer=""
+    />
   );
 }
 
@@ -434,9 +413,10 @@ function Splitting({ plan }: { plan: TaskPlan | undefined }) {
   );
 }
 
-const FIELD = "w-full rounded-lg bg-fill px-3 py-2 text-sm outline-none placeholder:text-dim focus:ring-2 focus:ring-accent";
+/** As tall however much is written: it scrolls inside. */
+const FIELD = "w-full resize-none overflow-y-auto overscroll-contain rounded-lg bg-fill px-3 py-2 text-sm outline-none placeholder:text-dim focus:ring-2 focus:ring-accent";
 
-function PlanItems({ projectId, items, onChange }: { projectId: string | null; items: TaskPlanItem[]; onChange: (items: TaskPlanItem[]) => void }) {
+function PlanItems({ projectId, files, items, onChange }: { projectId: string | null; files: AgentFile[]; items: TaskPlanItem[]; onChange: (items: TaskPlanItem[]) => void }) {
   const [open, setOpen] = useState<number | null>(items.length === 1 ? 0 : null);
   return (
     <ol className={ITEMS} data-plan-items={items.length}>
@@ -481,19 +461,19 @@ function PlanItems({ projectId, items, onChange }: { projectId: string | null; i
                 <label className="block space-y-1">
                   <span className="text-xs text-dim">{t("agents.task.description")}</span>
                   <textarea
-                    rows={4}
                     value={item.description}
                     onChange={(e) => set({ description: e.target.value })}
-                    className={`${FIELD} max-h-60 resize-none field-sizing-content`}
+                    className={`${FIELD} h-40`}
+                    data-task-description
                   />
                 </label>
+                <FileList files={files} />
                 <label className="block space-y-1">
                   <span className="text-xs text-dim">{t("agents.task.acceptance")}</span>
                   <textarea
-                    rows={3}
                     value={item.acceptanceCriteria}
                     onChange={(e) => set({ acceptanceCriteria: e.target.value })}
-                    className={`${FIELD} max-h-60 resize-none field-sizing-content`}
+                    className={`${FIELD} h-24`}
                   />
                 </label>
               </div>

@@ -1449,7 +1449,7 @@ export const plannedTasksInput = z.object({
   tasks: z
     .array(
       taskCreateInput
-        .pick({ projectId: true, title: true, description: true, acceptanceCriteria: true, assigneeAgentIds: true, reviewerAgentId: true, priority: true, relatedPageIds: true, fileIds: true })
+        .pick({ projectId: true, title: true, description: true, acceptanceCriteria: true, assigneeAgentIds: true, reviewerAgentId: true, priority: true, relatedPageIds: true, fileIds: true, skipReview: true })
         .extend({
           /** Places in this list, from 0, of tasks before it. */
           dependsOn: z.array(z.number().int().min(0)).max(TASK_PLAN_MAX).default([]),

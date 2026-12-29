@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import { useSearchParams } from "react-router-dom";
 import { Check, ChevronRight, Folder, Layers, Maximize2, Pause, Play, Unplug, UserMinus, UserPlus } from "lucide-react";
 import { AGENT_MAX_BODY_CHARS, TASKS_AT_ONCE, t, type AgentAccepts, type AgentInfo, type AgentProject, type AgentTaskInfo, type WorkspaceSummary } from "@nootion/shared";
 import { ErrorText, Modal } from "../components/ui";
@@ -7,6 +8,7 @@ import { ask } from "../lib/confirm";
 import { workspaceName } from "../lib/labels";
 import { useWorkspaces } from "../lib/queries";
 import { isAtWork, projectColor, standing, TaskProgress } from "./Board";
+import { ChatView } from "./ChatView";
 import { AgentSpaceProvider, common, holdersOf, progressText, useAgentBoard, useAgentChanges, workloadOf, type AgentInSpaces } from "./data";
 import { canChooseEffort, canChooseModel, EffortPicker, ModelPicker } from "./ModelPicker";
 import { AgentMark, agentDoing, agentState, Ago, areaClass, Button, cardClass, clock, headingClass, inputClass, kindName, LastSign, Picker, Segments, Switch } from "./parts";
@@ -34,8 +36,10 @@ export function AgentView({
   const act = useAgentChanges();
   const [all, setAll] = useState(false);
   const [scope, setScope] = useState<"project" | "all">(project ? "project" : "all");
-  const [leftTab, setLeftTab] = useState<"tasks" | "activity">("tasks");
-  const [mobileTab, setMobileTab] = useState<"tasks" | "activity" | "settings">("tasks");
+  // An address with a conversation in it leads there.
+  const first = useSearchParams()[0].has("chat") ? "chats" : "tasks";
+  const [leftTab, setLeftTab] = useState<"tasks" | "chats" | "activity">(first);
+  const [mobileTab, setMobileTab] = useState<"tasks" | "chats" | "activity" | "settings">(first);
   const spaceOf = (m: AgentInfo) => board.find((s) => s.spaceId === m.spaceId);
   const projectMember = project ? members.find((m) => m.spaceId === project.spaceId) : undefined;
   const primarySpace = (projectMember ? spaceOf(projectMember) : undefined) ?? spaceOf(agent) ?? board[0];
@@ -43,6 +47,7 @@ export function AgentView({
   const own = members.some((m) => spaceOf(m)?.userId === m.ownerUserId);
   // An owner of the space may stop someone else's agent there, and nothing more.
   const editable = members.filter((m) => (own ? spaceOf(m)?.canEdit : spaceOf(m)?.isOwner));
+  const chats = own && agent.scope !== "conversation" && !agent.parentAgentId;
   const canEdit = own && editable.length > 0;
   const update = (body: Record<string, unknown>) => act.mutate(editable.map((m) => ({ spaceId: m.spaceId, path: `/${m.id}`, method: "PATCH", body })));
   const sum = (of: (m: AgentInfo) => number) => members.reduce((n, m) => n + of(m), 0);
@@ -75,6 +80,8 @@ export function AgentView({
       </div>
     </AgentSpaceProvider>
   ) : null;
+
+  const chatsPane = <ChatView spaces={board.filter((s) => members.some((m) => m.spaceId === s.spaceId))} project={activeProject} agentIds={memberIds} />;
 
   const tasksPane = (
     <div className="space-y-6">
@@ -211,6 +218,7 @@ export function AgentView({
               label={agent.name}
               options={[
                 { value: "tasks", label: t("agents.view.tasks") },
+                ...(chats ? [{ value: "chats" as const, label: t("agents.chat") }] : []),
                 { value: "activity", label: t("agents.activity") },
               ]}
               value={leftTab}
@@ -279,6 +287,7 @@ export function AgentView({
             label={agent.name}
             options={[
               { value: "tasks", label: t("agents.view.tasks") },
+              ...(chats ? [{ value: "chats" as const, label: t("agents.chat") }] : []),
               { value: "activity", label: t("agents.activity") },
               { value: "settings", label: t("agents.view.settings") },
             ]}
@@ -292,6 +301,8 @@ export function AgentView({
       <div className="hidden min-h-0 flex-1 overflow-hidden @4xl:grid @4xl:grid-cols-[minmax(0,1fr)_24rem] @6xl:grid-cols-[minmax(0,1fr)_27rem]">
         {leftTab === "tasks" ? (
           <div className="ag-scroll min-h-0 overflow-y-auto overscroll-contain p-5 @6xl:p-6">{tasksPane}</div>
+        ) : leftTab === "chats" ? (
+          chatsPane
         ) : (
           <div className="flex min-h-0 flex-col overflow-hidden pt-3">{activityPane}</div>
         )}
@@ -301,6 +312,8 @@ export function AgentView({
       {/* Mobile single active pane (< @4xl) */}
       {mobileTab === "activity" ? (
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden pt-2 @4xl:hidden">{activityPane}</div>
+      ) : mobileTab === "chats" ? (
+        <div className="flex min-h-0 flex-1 flex-col @4xl:hidden">{chatsPane}</div>
       ) : (
         <div className="ag-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain p-3.5 @4xl:hidden">
           {mobileTab === "tasks" ? tasksPane : settingsPane}
@@ -465,7 +478,7 @@ function Settings({
       )}
       {!conversation && !parent && (
         <section>
-          <div className={cardClass}>
+          <div className={cardClass} title={t("agents.atOnce.hint")}>
             <Line label={t("agents.atOnce")} data-agent-at-once="">
               <Picker
                 bare
@@ -479,7 +492,6 @@ function Settings({
               />
             </Line>
           </div>
-          <p className="mt-2 px-1 text-xs text-pretty text-dim">{t("agents.atOnce.hint")}</p>
         </section>
       )}
       {(canEdit || duty) && (

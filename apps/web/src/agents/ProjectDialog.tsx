@@ -5,7 +5,7 @@ import { ErrorText, Modal } from "../components/ui";
 import { ask } from "../lib/confirm";
 import { AgentSpaceProvider, useAgentAction, useAgentBoard, useAgentSpace } from "./data";
 import { PageTree } from "./PageTree";
-import { AgentMark, agentState, areaClass, Button, Picker } from "./parts";
+import { AgentMark, agentState, areaClass, Button, Picker, Switch } from "./parts";
 import { Pane, PaneFoot, Section } from "./Split";
 
 /** A project made, or changed: what all its tasks will have without being told again. */
@@ -86,6 +86,7 @@ function ProjectForm({
     pageIds: project?.pageIds ?? [],
     rules: project?.rules ?? "",
     repository: project?.repository ?? "",
+    skipReview: project?.skipReview ?? true,
   });
   const [badRepository, setBadRepository] = useState(false);
   const set = (part: Partial<typeof draft>) => setDraft((d) => ({ ...d, ...part }));
@@ -167,6 +168,9 @@ function ProjectForm({
                   data-project-rules
                 />
               </label>
+              <div className="flex h-11 items-center" title={t("agents.task.noReviewOn")} data-project-skip-review>
+                <Switch checked={draft.skipReview} onChange={(skipReview) => set({ skipReview })} label={t("agents.task.noReview")} disabled={!canEdit} />
+              </div>
               {liveProject && (
                 <Section title={t("agents.project.members")}>
                   <div className="space-y-2" data-project-members>

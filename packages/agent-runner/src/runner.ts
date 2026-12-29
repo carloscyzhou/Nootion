@@ -7,7 +7,6 @@ import {
   AGENT_MAX_FILES,
   AGENT_TOOL_USE_LIMITS,
   MAX_SAME_REASON_BLOCK_CYCLES,
-  chosenModel,
   lightModel,
   modelToRun,
   recommendModelAndEffort,
@@ -1143,8 +1142,8 @@ export class AgentRunner {
     const now = ctx.messages.find((m) => m.id === message.id);
     // Said over again meanwhile.
     if (!now) return;
-    const wished = chosenModel({ model: ctx.chat.model || me.model, effort: ctx.chat.effort || me.effort, tuning: me.tuning });
-    const tune = modelToRun(me.tuning, wished.model, wished.effort);
+    // Left open: what a task of no special size gets, so that the default shown is the one that runs.
+    const tune = recommendModelAndEffort(me.tuning, { model: ctx.chat.model || me.model, effort: ctx.chat.effort || me.effort }, { title: "" });
     const cwd = this.config.repoOf?.(spaceId) ?? this.config.repoDir;
     const ask = async (prompt: string, tuned: { model: string; effort: string }) => {
       const said = await this.answerer({ kind: this.config.kind, cwd, name: me.name, duty: me.duty, rules: "", from: message.senderName, body: message.body, before: [], doing: "", prompt, tune: tuned });

@@ -123,6 +123,9 @@ const STAGE_OF: Record<AgentTaskStatus, Stage> = {
   todo: "todo",
   done: "closed",
   cancelled: "closed",
+  handoff_pending: "active",
+  // It goes on by a person's word only.
+  paused: "attention",
 };
 
 type Staged = Pick<AgentTaskInfo, "status"> & Partial<Pick<AgentTaskInfo, "ownerUserId" | "openQuestion" | "invited" | "waitsFor">>;
@@ -181,6 +184,8 @@ export function stepStates(task: Pick<AgentTaskInfo, "status" | "claimedAt" | "r
     blocked: task.claimedAt ? 2 : 1,
     failed: 3,
     cancelled: task.resultSummary ? 3 : task.claimedAt ? 2 : 1,
+    paused: task.claimedAt ? 2 : 1,
+    handoff_pending: 2,
   }[task.status];
   return STEPS.map((_, i) => {
     if (i < at) return "past";
@@ -237,9 +242,9 @@ export function workloadOf(members: Pick<AgentInfo, "id">[], tasks: AgentTaskInf
     const on = ids.has(task.assigneeAgentId ?? "");
     if (on && ["claimed", "in_progress"].includes(task.status)) load.running.push(task);
     else if (ids.has(task.openQuestion?.question?.askedAgentId ?? "") && !["done", "cancelled"].includes(task.status)) load.asked.push(task);
-    else if (ids.has(task.pendingHandoffToAgentId ?? "")) load.queued.push(task);
+    else if (task.status !== "paused" && ids.has(task.pendingHandoffToAgentId ?? "")) load.queued.push(task);
     else if (task.status === "todo" && (on || (!task.assigneeAgentId && task.assigneeAgentIds.some((id) => ids.has(id))))) load.queued.push(task);
-    else if (on && ["blocked", "failed", "proposed"].includes(task.status)) load.stopped.push(task);
+    else if (on && ["blocked", "failed", "proposed", "paused"].includes(task.status)) load.stopped.push(task);
     else if (task.status === "in_review" && (on || ids.has(task.reviewerAgentId ?? ""))) load.review.push(task);
     else if (
       (task.status === "done" || task.status === "cancelled") &&
@@ -301,9 +306,9 @@ export const lastSign = ({ updatedAt, activity }: Pick<AgentTaskInfo, "updatedAt
   activity && activity.at > updatedAt ? activity.at : updatedAt;
 export const isStalled = (task: Pick<AgentTaskInfo, "updatedAt" | "activity">, now = Date.now()) => now - new Date(lastSign(task)).getTime() > TASK_STALLED_MS;
 
-/** Whom a task is with: the one working on it, or while nobody is, those it was given to. */
-export const holdersOf = (task: Pick<AgentTaskInfo, "assigneeAgentId" | "assigneeAgentIds">) =>
-  task.assigneeAgentId ? [task.assigneeAgentId] : task.assigneeAgentIds;
+/** Whom a task is with: the one it goes on with, the one working on it, or while nobody is, those it was given to. */
+export const holdersOf = (task: Pick<AgentTaskInfo, "assigneeAgentId" | "assigneeAgentIds"> & Partial<Pick<AgentTaskInfo, "pendingHandoffToAgentId">>) =>
+  task.pendingHandoffToAgentId ? [task.pendingHandoffToAgentId] : task.assigneeAgentId ? [task.assigneeAgentId] : task.assigneeAgentIds;
 
 /** Why a task is blocked, in the reader's language: the server writes its own reasons in English, for the agents. */
 export function blockedText(reason: string): string {

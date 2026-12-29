@@ -123,6 +123,8 @@ export function Board({ tasks, spaces, inProject }: { tasks: AgentTaskInfo[]; sp
 function whyWaiting(task: AgentTaskInfo, userId: string, on: AgentInfo[], tasks: AgentTaskInfo[]): string {
   const mine = task.invited.find((i) => i.ownerUserId === userId);
   if (mine) return t("agents.invite.yours", { owner: task.ownerName ?? task.createdByName ?? "", agent: mine.name });
+  if (task.status === "paused" && task.paused) return t("agents.task.pausedBy", { name: task.paused.byName, time: clock(task.paused.at) });
+  if (task.status === "handoff_pending") return t("agents.handoff.waiting", { name: task.pendingHandoffToName ?? "" });
   const { openQuestion: asked } = task;
   if (asked && !["done", "cancelled"].includes(task.status)) {
     if (!forPeople(asked)) return t("agents.question.asked", { name: asked.question.askedName ?? "" });
@@ -154,7 +156,7 @@ export function standing(task: AgentTaskInfo, space: Pick<AgentSpace, "allAgents
   const reviewing = task.status === "in_review" && space.allAgents.some((a) => a.id === task.reviewerAgentId && a.runningTaskIds.includes(task.id));
   const says = reason || (reviewing && t("agents.status.reviewing")) || (stage === "active" && progressText(task.progressNote)) || t(`agents.status.${task.status}`);
   const color =
-    task.status === "done" ? "text-good" : task.status === "blocked" && stage !== "attention" ? "text-warn" : stage === "active" ? "text-dim" : LANE[stage];
+    task.status === "done" ? "text-good" : task.status === "paused" || (task.status === "blocked" && stage !== "attention") ? "text-warn" : stage === "active" ? "text-dim" : LANE[stage];
   return { says: says.replace(/`|\*\*/g, ""), color, waits: !!reason };
 }
 

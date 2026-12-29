@@ -7,7 +7,7 @@ const src = path.join(import.meta.dirname, "../src");
 const read = (file: string) => fs.readFileSync(path.join(src, file), "utf8");
 
 /** The files that follow DESIGN.md: add each one that is redrawn. */
-const FILES = [...fs.readdirSync(path.join(src, "ui")).map((f) => `ui/${f}`), "agents/QuotaView.tsx", "agents/PlanUsage.tsx", "agents/Board.tsx", "agents/AgentsPage.tsx", "agents/Mentions.tsx", "agents/ModelPicker.tsx", "agents/NewTask.tsx", "agents/Timeline.tsx", "agents/ProbeDetails.tsx", "agents/ToolLog.tsx", "agents/CollaborationView.tsx"];
+const FILES = [...fs.readdirSync(path.join(src, "ui")).map((f) => `ui/${f}`), "agents/QuotaView.tsx", "agents/PlanUsage.tsx", "agents/Board.tsx", "agents/AgentsPage.tsx", "agents/Mentions.tsx", "agents/ModelPicker.tsx", "agents/NewTask.tsx", "agents/Timeline.tsx", "agents/ProbeDetails.tsx", "agents/ToolLog.tsx", "agents/CollaborationView.tsx", "agents/TaskView.tsx", "agents/Files.tsx", "agents/MessageBox.tsx", "agents/ChatView.tsx", "agents/Memory.tsx"];
 
 const FORBIDDEN: [string, RegExp][] = [
   ["a size of its own", /\b(?:text|leading|[pm][xytrbl]?|gap|rounded|h|w|size)-\[[\d.]+(?:px|rem|em)?\]/],

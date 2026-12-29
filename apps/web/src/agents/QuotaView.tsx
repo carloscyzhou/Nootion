@@ -1,14 +1,16 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { ChevronRight, Gauge } from "lucide-react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { ChevronRight, Gauge, RefreshCw } from "lucide-react";
 import { leastLeft, LOW, quotaLow, quotaOut, t, type AgentInfo, type AgentTaskInfo, type MessageKey } from "@nootion/shared";
 import { SkeletonBar } from "../components/Skeleton";
+import { api } from "../lib/api";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Empty } from "../ui/empty";
 import { Progress } from "../ui/progress";
 import { mostTelling } from "./AgentView";
-import { type AgentInSpaces, type AgentSpace } from "./data";
-import { AgentMark, cardClass, clock, kindName, quotaText, StatusText } from "./parts";
+import { spacePath, type AgentInSpaces, type AgentSpace } from "./data";
+import { AgentMark, Ago, cardClass, clock, IconButton, kindName, quotaText, StatusText } from "./parts";
 import { hasPlan, leftText, PlanSkeleton, PlanUsage } from "./PlanUsage";
 import { ProbeDetails } from "./ProbeDetails";
 import { usageText } from "./TaskView";
@@ -116,7 +118,7 @@ export function QuotaView({
     <div className={BODY} data-quota-view>
       <div className={COLUMN}>
         {/* What is left of the plans, which only the agents of one's computers tell */}
-        <Section title={t("agents.plan")} hint={t("agents.plan.hint")}>
+        <Section title={t("agents.plan")} action={<RefreshPlans agents={global} />}>
           <PlanUsage agents={global} />
         </Section>
 
@@ -196,7 +198,7 @@ export function QuotaView({
         </Section>
 
         {probeRows.length > 0 && (
-          <Section title={t("agents.quota.probe.title")} hint={t("agents.quota.probe.hint")}>
+          <Section title={t("agents.quota.probe.title")}>
             <ul className={`${cardClass} divide-y divide-line overflow-hidden`} data-quota-probes>
               {probeRows.map(({ id, shown, probe }) => (
                 <li key={id} className="space-y-3 p-4 @3xl:p-5">
@@ -244,13 +246,81 @@ export function QuotaView({
   );
 }
 
-function Section({ title, hint, children }: { title: string; hint?: string; children: ReactNode }) {
+function Section({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
   return (
     <section>
-      <h2 className="truncate text-xl font-semibold tracking-tight text-ink">{title}</h2>
-      {hint && <p className="mt-1 text-sm text-pretty text-dim">{hint}</p>}
-      <div className="mt-4">{children}</div>
+      <div className="flex h-9 items-center justify-between gap-4">
+        <h2 className="truncate text-xl font-semibold tracking-tight text-ink">{title}</h2>
+        {action}
+      </div>
+      <div className="mt-3">{children}</div>
     </section>
+  );
+}
+
+/** How long one waits for the runners to have looked. */
+const ASKED_MS = 20_000;
+
+/** Has the runners look at the plans now, besides their own rounds; says when they last did. As wide whatever it says. */
+function RefreshPlans({ agents }: { agents: AgentInSpaces[] }) {
+  const qc = useQueryClient();
+  const checkedAt = (a: AgentInSpaces) => a.agent.planCheckedAt ?? a.agent.plan?.at ?? "";
+  const latest = agents.map(checkedAt).sort().at(-1);
+  /** When each had last looked as one asked. */
+  const [before, setBefore] = useState<Record<string, string> | null>(null);
+  const [says, setSays] = useState("");
+  const asked = useMutation({
+    mutationFn: async (of: AgentInSpaces[]) => {
+      // Each runner once, wherever its agent is.
+      const spaceIds = [...new Set(of.map((a) => a.agent.spaceId))];
+      const all = await Promise.all(spaceIds.map((id) => api<{ asked: number }>(spacePath(id, "/refresh-plans"), { method: "POST", body: {} })));
+      return all.reduce((n, a) => n + a.asked, 0);
+    },
+  });
+  const waitsFor = before ? agents.filter((a) => a.id in before && before[a.id] === checkedAt(a)) : [];
+  const done = !!before && !waitsFor.length;
+  useEffect(() => {
+    if (done) setBefore(null);
+  }, [done]);
+  useEffect(() => {
+    if (!before) return;
+    const look = window.setInterval(() => void qc.invalidateQueries({ predicate: ({ queryKey: k }) => k[0] === "agents" && k.length === 2 }), 2000);
+    const end = window.setTimeout(() => {
+      setBefore(null);
+      setSays(t("agents.plan.notAnswered"));
+    }, ASKED_MS);
+    return () => {
+      window.clearInterval(look);
+      window.clearTimeout(end);
+    };
+  }, [before, qc]);
+  const refresh = () => {
+    const there = agents.filter((a) => a.agent.status !== "offline");
+    setSays(there.length ? "" : t("agents.plan.nobody"));
+    if (!there.length) return;
+    setBefore(Object.fromEntries(there.map((a) => [a.id, checkedAt(a)])));
+    asked.mutate(there, {
+      onError: (err) => {
+        setBefore(null);
+        setSays(err.message);
+      },
+    });
+  };
+  const text = before ? t("agents.plan.refreshing") : says;
+  return (
+    <div className="flex shrink-0 items-center gap-1" data-plan-refresh={before ? "refreshing" : "idle"}>
+      <p className="w-40 truncate text-right text-xs text-dim tabular-nums" role="status" title={text || undefined}>
+        {text ||
+          (latest && (
+            <>
+              {t("agents.plan.checked")} <Ago at={latest} />
+            </>
+          ))}
+      </p>
+      <IconButton label={t("agents.plan.refresh")} onClick={refresh} disabled={!!before} className="rounded-lg disabled:opacity-60">
+        <RefreshCw size={16} className={before ? "animate-spin motion-reduce:animate-none" : ""} />
+      </IconButton>
+    </div>
   );
 }
 
@@ -269,7 +339,7 @@ export function QuotaSkeleton() {
   return (
     <div className={BODY}>
       <div className={COLUMN}>
-        <Section title={t("agents.plan")} hint={t("agents.plan.hint")}>
+        <Section title={t("agents.plan")} action={<SkeletonBar className="h-3 w-28" />}>
           <PlanSkeleton rows={rows.plans} bare={rows.bare} />
         </Section>
         <dl className={METRICS}>

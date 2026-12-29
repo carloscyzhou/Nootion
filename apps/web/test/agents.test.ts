@@ -27,6 +27,7 @@ import { matching } from "../src/agents/PageTree";
 import { whyNoPlan, windowName } from "../src/agents/PlanUsage";
 import { blocksOf } from "../src/agents/RichText";
 import { mentionedAgents } from "../src/agents/Mentions";
+import { defaultOf } from "../src/agents/ModelPicker";
 import { asOne, withoutItem } from "../src/agents/NewTask";
 import { groupFeedByTask, newestFirst } from "../src/agents/Timeline";
 import { formatToolDuration } from "../src/agents/ToolLog";
@@ -461,4 +462,26 @@ it("redacts OAuth URLs, cookies, bearer tokens, and private keys before reportin
   expect(text).not.toContain("secret123");
   expect(text).not.toContain("nta_abcdef123456");
   expect(text).not.toContain("mysecretcookie");
+});
+
+describe("what runs where nothing is chosen", () => {
+  const tuning = { model: true, models: [{ id: "claude-opus-5-6" }, { id: "claude-haiku-5-5" }], efforts: ["low", "medium", "high"], defaults: { model: "claude-opus-5-6" } };
+  it("is said as the runner decides it, by the size of the task and the settings of the computer", () => {
+    expect(defaultOf({ model: "", effort: "", tuning })).toEqual({ model: "claude-opus-5-6", effort: "medium" });
+    expect(defaultOf({ model: "", effort: "", tuning }, { title: "Fix a typo" })).toEqual({ model: "claude-haiku-5-5", effort: "low" });
+    expect(defaultOf({ model: "", effort: "", tuning }, { title: "T", priority: "urgent" })).toEqual({ model: "claude-opus-5-6", effort: "high" });
+    // Chosen, there is no default; not known, nothing is made up.
+    expect(defaultOf({ model: "claude-haiku-5-5", effort: "high", tuning })).toEqual({ model: "", effort: "" });
+    expect(defaultOf({ model: "", effort: "", tuning: null })).toEqual({ model: "", effort: "" });
+  });
+});
+
+describe("a task that is paused or handed on", () => {
+  const task = { claimedAt: "2026-12-29T10:00:00Z", resultSummary: null };
+  it("waits for a person when paused, and is with the next agent when handed on", () => {
+    expect(stageOf({ status: "paused" })).toBe("attention");
+    expect(stageOf({ status: "handoff_pending" })).toBe("active");
+    expect(stepStates({ ...task, status: "paused" })).toEqual(["past", "past", "current", "next", "next"]);
+    expect(holdersOf({ assigneeAgentId: "a", assigneeAgentIds: ["a"], pendingHandoffToAgentId: "b" })).toEqual(["b"]);
+  });
 });

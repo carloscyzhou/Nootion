@@ -1,4 +1,4 @@
-import { AGENT_EFFORTS, chosenModel, effortsOf, modelName, t, type AgentInfo } from "@nootion/shared";
+import { AGENT_EFFORTS, chosenModel, effortsOf, modelName, recommendModelAndEffort, t, type AgentInfo, type TaskTierInput } from "@nootion/shared";
 import { Picker } from "./parts";
 
 /** How hard it thinks, by the names the command lines give it. */
@@ -16,23 +16,48 @@ export function tuneText(agent: Tuned): string {
   return [model && (agent.tuning?.models.find((m) => m.id === model)?.name ?? modelName(model)), effort && effortName(effort)].filter(Boolean).join(" · ");
 }
 
-export const canChooseModel = (agent: AgentInfo) => agent.tuning?.model ?? true;
-export const canChooseEffort = (agent: AgentInfo) => {
+export const canChooseModel = (agent: Tuned) => agent.tuning?.model ?? true;
+export const canChooseEffort = (agent: Tuned) => {
   const { model, effort } = chosenModel(agent);
   return offered(agent, model).length > 0 || !!effort;
 };
 
+/**
+ * What an agent runs with where nothing is chosen, as its runner decides it: by the size of the task, else as its command
+ * line is set on its computer. Empty where that isn't known.
+ */
+export function defaultOf(agent: Tuned, task: TaskTierInput = { title: "" }): { model: string; effort: string } {
+  const { tuning } = agent;
+  const chosen = chosenModel(agent);
+  const run = chosenModel({ ...recommendModelAndEffort(tuning, chosen, task), tuning });
+  return { model: chosen.model ? "" : run.model || tuning?.defaults?.model || "", effort: chosen.effort ? "" : run.effort || tuning?.defaults?.effort || "" };
+}
+/** "Default (High)": never the word alone when one can say what it stands for. */
+export const defaultText = (name: string) => (name ? t("agents.model.defaultIs", { name }) : t("agents.model.default"));
+
+/** What an agent runs with, in a word, also where nothing is chosen. */
+export function runsWith(agent: Tuned): string {
+  const { model } = defaultOf(agent);
+  return tuneText(agent) || defaultText(model && (agent.tuning?.models.find((m) => m.id === model || m.aliases?.includes(model))?.name ?? modelName(model)));
+}
+
 interface Props {
-  agent: AgentInfo;
+  agent: Tuned;
+  /** Of which the default depends. */
+  task?: TaskTierInput;
+  /** What stands where nothing is chosen, when that is said elsewhere: for a task, by its agent. */
+  usual?: string;
   disabled: boolean;
   onChange: (change: { model?: string; effort?: string }) => void;
   className?: string;
 }
 
 /** Its model: each once, the usual one first, then by series; found by its other names too. */
-export function ModelPicker({ agent, disabled, onChange, className }: Props) {
+export function ModelPicker({ agent, task, usual: elsewhere, disabled, onChange, className }: Props) {
   const { model, effort } = chosenModel(agent);
   const models = agent.tuning?.models ?? [];
+  // Shown is what would run if this one were not chosen.
+  const usual = elsewhere || defaultOf({ ...agent, model: "" }, task).model;
   const own = model && !models.some((m) => m.id === model) ? [{ value: model, label: modelName(model), keywords: model }] : [];
   return (
     <Picker
@@ -42,7 +67,7 @@ export function ModelPicker({ agent, disabled, onChange, className }: Props) {
       className={className}
       label={t("agents.model")}
       options={[
-        { value: "", label: t("agents.model.default") },
+        { value: "", label: defaultText(usual && (models.find((m) => m.id === usual || m.aliases?.includes(usual))?.name ?? modelName(usual))), keywords: usual },
         ...own,
         ...models.map((m) => ({ value: m.id, label: m.name ?? m.id, group: m.group, keywords: [m.id, ...(m.aliases ?? [])].join(" ") })),
       ]}
@@ -54,9 +79,10 @@ export function ModelPicker({ agent, disabled, onChange, className }: Props) {
 }
 
 /** How hard it thinks, apart from its model, also where the command line takes both as one name. */
-export function EffortPicker({ agent, disabled, onChange, className }: Props) {
+export function EffortPicker({ agent, task, usual: elsewhere, disabled, onChange, className }: Props) {
   const { model, effort } = chosenModel(agent);
   const efforts = offered(agent, model);
+  const usual = elsewhere || defaultOf({ ...agent, effort: "" }, task).effort;
   // Such a model is always started with one of them.
   const always = agent.tuning?.models.some((m) => m.id === model && m.effortInId);
   return (
@@ -67,7 +93,7 @@ export function EffortPicker({ agent, disabled, onChange, className }: Props) {
       className={className}
       label={t("agents.effort")}
       options={[
-        ...(always ? [] : [{ value: "", label: t("agents.model.default") }]),
+        ...(always ? [] : [{ value: "", label: defaultText(usual && effortName(usual)) }]),
         ...[...new Set([...efforts, ...(effort ? [effort] : [])])].map((e) => ({ value: e, label: effortName(e) })),
       ]}
       value={effort}

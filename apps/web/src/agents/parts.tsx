@@ -32,10 +32,10 @@ import qwenCodeLogo from "./logos/qwen-code.svg";
 
 /** Where one types: a soft field without a frame, ringed while it is used. */
 export const inputClass =
-  "w-full rounded-xl bg-fill px-3.5 py-2.5 text-[15px] text-ink outline-none placeholder:text-dim focus:ring-2 focus:ring-accent disabled:opacity-70";
+  "w-full rounded-xl bg-fill px-3.5 py-2.5 text-sm text-ink outline-none placeholder:text-dim focus:ring-2 focus:ring-accent disabled:opacity-70";
 
 /** The name of what is being written, as large as it will be read. */
-export const titleClass = "w-full bg-transparent pr-8 text-[28px] leading-tight font-semibold tracking-tight outline-none placeholder:text-dim/50";
+export const titleClass = "w-full bg-transparent pr-8 text-xl font-semibold tracking-tight outline-none placeholder:text-dim/50";
 export const areaClass = `${inputClass} resize-none leading-relaxed`;
 
 const RING = "outline-none focus-visible:ring-2 focus-visible:ring-accent";
@@ -43,7 +43,7 @@ const RING = "outline-none focus-visible:ring-2 focus-visible:ring-accent";
 /** A flat surface with a hairline around it. */
 export const cardClass = "rounded-2xl bg-card ring-1 ring-line";
 /** The title of a part of a page. */
-export const headingClass = "text-[14px] font-semibold tracking-tight text-dim";
+export const headingClass = "text-sm font-semibold tracking-tight text-dim";
 
 export function Button({ small, ...props }: Omit<ComponentProps<typeof UiButton>, "size"> & { small?: boolean }) {
   return <UiButton size={small ? "sm" : "default"} {...props} />;
@@ -187,6 +187,8 @@ const STATUS_COLOR: Record<AgentTaskStatus, string> = {
   blocked: "text-bad",
   failed: "text-bad",
   cancelled: "text-dim",
+  paused: "text-warn",
+  handoff_pending: "text-link",
 };
 
 export function StatusText({ status, className = "" }: { status: AgentTaskStatus; className?: string }) {
@@ -335,6 +337,7 @@ export function Picker({
         type="button"
         disabled={disabled}
         aria-label={`${label}: ${shown.map((o) => o.label).join(", ") || placeholder || ""}`}
+        title={shown.map((o) => o.label).join(", ") || undefined}
         aria-haspopup="listbox"
         aria-expanded={open}
         data-picker={label}
@@ -473,7 +476,7 @@ function PickerList({
           placeholder={t(onCustom ? "agents.pick.search" : "agents.task.search")}
           aria-label={t("agents.task.search")}
           aria-controls={id}
-          className="mb-1 w-full rounded-lg bg-fill px-3 py-2 text-[15px] outline-none placeholder:text-dim"
+          className="mb-1 w-full rounded-lg bg-fill px-3 py-2 text-sm outline-none placeholder:text-dim"
         />
       )}
       <div
@@ -489,7 +492,7 @@ function PickerList({
           return (
             <Fragment key={o.value}>
               {o.group && o.group !== list[i - 1]?.group && (
-                <div role="presentation" className="px-2.5 pt-2.5 pb-1 text-[13px] text-dim">
+                <div role="presentation" className="px-2.5 pt-2.5 pb-1 text-xs text-dim">
                   {o.group}
                 </div>
               )}
@@ -501,7 +504,7 @@ function PickerList({
                 data-value={o.value}
                 onMouseMove={() => i !== active && setActive(i)}
                 onClick={() => pick(o.value)}
-                className={`flex cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-[15px] ${i === active ? "bg-fill" : ""}`}
+                className={`flex cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm ${i === active ? "bg-fill" : ""}`}
               >
                 {multiple && (
                   <input type="checkbox" checked={selected} readOnly tabIndex={-1} aria-hidden className="pointer-events-none size-4 shrink-0 accent-accent" />
@@ -509,7 +512,7 @@ function PickerList({
                 {o.icon}
                 <span className="min-w-0 flex-1">
                   <span className="block truncate">{o.label}</span>
-                  {o.hint && <span className="block text-[13px] text-dim">{o.hint}</span>}
+                  {o.hint && <span className="block text-xs text-dim">{o.hint}</span>}
                 </span>
                 {selected && !multiple && <Check size={14} className="shrink-0 text-link" />}
               </div>
@@ -540,7 +543,7 @@ export function Switch({
       aria-checked={checked}
       disabled={disabled}
       onClick={() => onChange(!checked)}
-      className={`flex w-full items-center justify-between gap-4 rounded-lg py-1 text-left text-[15px] disabled:opacity-60 ${RING}`}
+      className={`flex w-full items-center justify-between gap-4 rounded-lg py-1 text-left text-sm disabled:opacity-60 ${RING}`}
     >
       {label}
       <span className={`relative h-[26px] w-[44px] shrink-0 rounded-full transition-colors ${checked ? "bg-accent" : "bg-ink/15"}`}>
@@ -635,7 +638,7 @@ export function Clamp({ max = 320, fade = "from-card", children }: { max?: numbe
           type="button"
           onClick={() => setOpen(!open)}
           aria-expanded={open}
-          className={`mt-2 rounded text-[15px] text-link hover:underline ${RING}`}
+          className={`mt-2 rounded text-sm text-link hover:underline ${RING}`}
           data-more
         >
           {t(open ? "agents.less" : "agents.more")}

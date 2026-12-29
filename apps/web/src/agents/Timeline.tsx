@@ -1,6 +1,6 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowUp, CheckCheck, ChevronRight, Clock, CornerUpLeft, X } from "lucide-react";
+import { CheckCheck, ChevronRight, Clock, CornerUpLeft, X } from "lucide-react";
 import {
   AGENT_TASK_STATUSES,
   intlLocale,
@@ -16,9 +16,10 @@ import { ErrorText } from "../components/ui";
 import { api } from "../lib/api";
 import { useUserDirectory } from "../lib/queries";
 import { blockedText, holdersOf, isRounds, mayChange, progressText, spacePath, testText, useAgentAction, useAgentSpace } from "./data";
-import { AttachButton, ChosenFiles, FileList, useDraft } from "./Files";
-import { AgentMark, Ago, Button, cardClass, Clamp, clock, Segments, StatusText } from "./parts";
+import { FileList, useDraft } from "./Files";
+import { AgentMark, Ago, Button, cardClass, Clamp, clock, IconButton, Segments, StatusText } from "./parts";
 import { mentionedAgents, useMentions } from "./Mentions";
+import { MessageBox, SendButton } from "./MessageBox";
 import { RichText } from "./RichText";
 import { SkeletonBar } from "../components/Skeleton";
 import { Badge } from "../ui/badge";
@@ -81,7 +82,7 @@ const toolsOf = ({ payload }: AgentEventInfo): string[] =>
 type Sentence = { who: string | null; what: string; more: string };
 
 /** An event as a sentence: who, what they did, and what they wrote with it. */
-function sentence(e: AgentEventInfo): Sentence | null {
+function sentence(e: AgentEventInfo, nameOf: (agentId: string) => string = () => ""): Sentence | null {
   const p = e.payload;
   const agent = e.agentName ?? text(p.name);
   const who = e.actorUserName ?? (agent || t("agents.someone"));
@@ -149,6 +150,7 @@ function sentence(e: AgentEventInfo): Sentence | null {
     case "duty_changed":
       return { who: by, what: t("agents.event.duty_changed", { name: agent }), more: text(p.duty) };
     case "task_reviewed":
+      if (p.auto) return { who: null, what: t("agents.event.task_auto_done"), more: "" };
       return { who, what: t(p.verdict === "approve" ? "agents.event.task_accepted" : "agents.event.task_sent_back"), more: text(p.comment) };
     case "task_status_changed": {
       const status = AGENT_TASK_STATUSES.find((s) => s === p.newStatus) as AgentTaskStatus | undefined;
@@ -182,8 +184,15 @@ function sentence(e: AgentEventInfo): Sentence | null {
       if (p.by === "itself" && note.startsWith("Answered: ")) return plain(e.eventType);
       return plain(e.eventType, isQuotaStep(e) ? t("agents.quota.recovered") : note);
     }
-    case "task_handoff_requested":
-      return plain(e.eventType, text(p.handoffNote));
+    // What went with it: nothing begins anew.
+    case "task_handoff_requested": {
+      const [from, to] = [nameOf(text(p.fromAgentId)), nameOf(text(p.toAgentId))];
+      const kept = typeof p.number === "number" && t("agents.handoff.kept", { percent: `${Number(p.percent) || 0}%`, tokens: `${(Number(p.tokensUsed) || 0).toLocaleString()} tokens` });
+      const more = [p.why === "quota" && t("agents.handoff.why.quota"), kept, text(p.handoffNote)].filter(Boolean).join(" · ");
+      return from && to ? { who, what: t("agents.event.task_handed_on", { from, to }), more } : plain(e.eventType, more);
+    }
+    case "task_handoff_accepted":
+      return plain(e.eventType, typeof p.percent === "number" ? `${p.percent}%` : "");
     // The question itself tells it.
     case "question_asked":
     case "question_answered":
@@ -375,7 +384,7 @@ export function Timeline({
           </div>
         </div>
       )}
-      {!taskId && !loading && items.length > 0 && (
+      {!taskId && (
         <div className="shrink-0 px-4 pb-2">
           <div className={`${LIST} flex items-center justify-end`}>
             <Segments
@@ -563,6 +572,10 @@ const DOT: Partial<Record<AgentEventInfo["eventType"], string>> = {
   task_unblocked: "bg-good",
   task_progress: "bg-accent",
   task_claimed: "bg-accent",
+  task_paused: "bg-warn",
+  task_resumed: "bg-good",
+  task_handoff_requested: "bg-accent",
+  task_handoff_accepted: "bg-accent",
 };
 const dotOf = (e: AgentEventInfo) =>
   e.eventType === "task_reviewed" ? (e.payload.verdict === "approve" ? "bg-good" : "bg-warn") : (DOT[e.eventType] ?? "bg-dim");
@@ -589,7 +602,7 @@ function EventItem({ event, earlier, showTask, quiet }: { event: AgentEventInfo;
   const { allAgents, tasks } = useAgentSpace();
   const users = useUserDirectory();
   const [open, setOpen] = useState(false);
-  const s = sentence(event);
+  const s = sentence(event, (id) => allAgents.find((a) => a.id === id)?.name ?? "");
   if (!s) return null;
   const files = Array.isArray(event.payload.files) ? (event.payload.files as AgentFile[]) : [];
   // Those of the last submission are shown with its result, above.
@@ -797,15 +810,6 @@ function Composer({
   useEffect(() => {
     if (replyTo || sendBack) box.current?.focus();
   }, [replyTo, sendBack]);
-  // Before it is painted: no jump between two heights.
-  useLayoutEffect(() => {
-    const el = box.current;
-    if (!el) return;
-    el.style.height = "auto";
-    // Not shown, it has no height to tell.
-    if (el.scrollHeight) el.style.height = `${Math.min(el.scrollHeight, 240)}px`;
-  }, [body]);
-
   const submit = async () => {
     if (!ready) return;
     if (sendBack) {
@@ -835,73 +839,56 @@ function Composer({
     onReplied();
   };
 
+  const placeholder = t(sendBack ? "agents.task.changesNeeded" : "agents.message.placeholder");
   return (
     <div>
-      <div {...files.target} className={`relative ${cardClass} focus-within:ring-2 focus-within:ring-accent ${files.over ? "ring-2 ring-accent" : ""}`}>
-        {mentions.list}
-        {replyTo && (
-          <div className="flex items-center gap-2 border-b border-line px-4 py-2 text-xs text-dim">
-            <CornerUpLeft size={13} className="shrink-0 text-link" />
-            <span className="min-w-0 flex-1 truncate">
-              {replyTo.senderName}: {replyTo.body}
-            </span>
-            <button type="button" onClick={onReplied} aria-label={t("common.cancel")} className="rounded-md p-1 hover:bg-fill">
-              <X size={13} />
-            </button>
-          </div>
-        )}
-        <ChosenFiles files={files} className="px-4 pt-3" />
-        <div className="flex items-end gap-2 p-2">
-          <AttachButton files={files} />
-          <textarea
-            ref={box}
-            rows={1}
-            value={body}
-            placeholder={t(sendBack ? "agents.task.changesNeeded" : "agents.message.placeholder")}
-            aria-label={t(sendBack ? "agents.task.changesNeeded" : "agents.message.placeholder")}
-            {...mentions.field}
-            onKeyDown={(e) => {
-              // The Enter that accepts a word of an input method (Chinese, Japanese…) sends nothing.
-              if (e.nativeEvent.isComposing || mentions.onKeyDown(e)) return;
-              if (e.key === "Escape" && sendBack) onSentBack?.();
-              if (e.key === "Enter" && !e.shiftKey) {
-                e.preventDefault();
-                void submit();
-              }
-            }}
-            className="min-h-8 min-w-0 flex-1 resize-none bg-transparent px-1 py-1.5 text-sm outline-none placeholder:text-dim"
-            data-agents-composer
-          />
-          {sendBack > 0 && (
-            <button
-              type="button"
-              onClick={onSentBack}
-              aria-label={t("common.cancel")}
-              title={t("common.cancel")}
-              className="flex size-8 shrink-0 items-center justify-center rounded-lg text-dim outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent"
-            >
-              <X size={15} />
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => void submit()}
-            disabled={!ready}
-            aria-label={t(sendBack ? "agents.task.requestChanges" : "agents.message.send")}
-            title={t(sendBack ? "agents.task.requestChanges" : "agents.message.send")}
-            className={`flex h-8 shrink-0 items-center justify-center rounded-lg bg-accent text-white outline-none enabled:hover:bg-accent-hover focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 disabled:bg-fill disabled:text-dim ${sendBack ? "max-w-36 px-3 text-sm font-medium" : "w-8"}`}
-            data-agents-send
-          >
-            {sendBack ? <span className="truncate">{t("agents.task.requestChanges")}</span> : <ArrowUp size={16} strokeWidth={2.25} />}
-          </button>
-        </div>
-        {next && (
-          <label className="flex cursor-pointer items-center gap-2 border-t border-line px-4 py-2 text-sm" data-hand-over={next.name}>
-            <input type="checkbox" checked={handOver} onChange={(e) => setHandOver(e.target.checked)} className="size-4 shrink-0 accent-accent" />
-            <span className="min-w-0 truncate">{t("agents.message.handOver", { name: next.name })}</span>
-          </label>
-        )}
-      </div>
+      <MessageBox
+        box={box}
+        body={body}
+        mentions={mentions}
+        files={files}
+        placeholder={placeholder}
+        onSend={() => void submit()}
+        onEscape={sendBack ? onSentBack : undefined}
+        head={
+          replyTo && (
+            <div className="flex h-10 items-center gap-2 border-b border-line px-4 text-xs text-dim">
+              <CornerUpLeft size={12} className="shrink-0 text-link" />
+              <span className="min-w-0 flex-1 truncate">
+                {replyTo.senderName}: {replyTo.body}
+              </span>
+              <IconButton label={t("common.cancel")} onClick={onReplied} className="size-8">
+                <X size={16} />
+              </IconButton>
+            </div>
+          )
+        }
+        actions={
+          <>
+            {sendBack > 0 && (
+              <IconButton label={t("common.cancel")} onClick={onSentBack} className="size-8">
+                <X size={16} />
+              </IconButton>
+            )}
+            <SendButton
+              label={t(sendBack ? "agents.task.requestChanges" : "agents.message.send")}
+              text={sendBack > 0}
+              disabled={!ready}
+              onClick={() => void submit()}
+              data-agents-send=""
+            />
+          </>
+        }
+        foot={
+          next && (
+            <label className="flex h-10 cursor-pointer items-center gap-2 border-t border-line px-4 text-sm" data-hand-over={next.name}>
+              <input type="checkbox" checked={handOver} onChange={(e) => setHandOver(e.target.checked)} className="size-4 shrink-0 accent-accent" />
+              <span className="min-w-0 truncate">{t("agents.message.handOver", { name: next.name })}</span>
+            </label>
+          )
+        }
+        data-agents-composer=""
+      />
       <ErrorText error={send.error} />
     </div>
   );
