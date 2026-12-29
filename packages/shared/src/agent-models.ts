@@ -87,3 +87,80 @@ export function modelToRun(tuning: AgentTuning | null, model: string, effort: st
   const [can, wanted] = [found.efforts ?? [], effort || "medium"];
   return { model: `${model}-${can.includes(wanted) ? wanted : can.includes("medium") ? "medium" : can[0]}`, effort: "" };
 }
+
+export type TaskComplexity = "simple" | "standard" | "complex";
+
+export interface TaskTierInput {
+  title: string;
+  description?: string;
+  acceptanceCriteria?: string;
+  priority?: string;
+  dependsOnCount?: number;
+  mode?: "implement" | "review";
+}
+
+const COMPLEX_SIGNALS =
+  /\b(architect|migration|schema|security|concurrent|refactor|redesign|design\.md|multi-agent|orchestrat|database|protocol|performance|benchmark|audit|optimization)\b|架构|重构|迁移|并发|安全|设计系统|优化|审计|全流程|多\s*agent/i;
+const SIMPLE_SIGNALS =
+  /\b(typo|copy|rename|comment|i18n|translation|label|icon|badge|tooltip|padding|spacing|docs?|readme|changelog|small fix|minor)\b|错别字|文案|改名|注释|翻译|图标|间距|文档|小改|微调/i;
+
+/** Classifies a task's complexity so runners can tier model & thinking effort automatically (simple->low, standard->medium, complex->high). */
+export function classifyTaskComplexity(task: TaskTierInput): { tier: TaskComplexity; effort: "low" | "medium" | "high"; reason: string } {
+  const text = `${task.title}\n${task.description ?? ""}\n${task.acceptanceCriteria ?? ""}`;
+  const len = text.length;
+  const criteriaCount = (task.acceptanceCriteria ?? "").split("\n").filter((l) => /^\s*(?:[-*]|\d+\.)\s/.test(l)).length;
+
+  if (
+    task.priority === "urgent" ||
+    (task.dependsOnCount ?? 0) >= 2 ||
+    criteriaCount >= 5 ||
+    len >= 1600 ||
+    (COMPLEX_SIGNALS.test(text) && (len >= 500 || task.priority === "high" || criteriaCount >= 3))
+  ) {
+    return { tier: "complex", effort: "high", reason: "architecture/multi-step scope" };
+  }
+
+  if (
+    task.mode === "review" &&
+    len < 900 &&
+    criteriaCount <= 3 &&
+    !COMPLEX_SIGNALS.test(text)
+  ) {
+    return { tier: "simple", effort: "low", reason: "focused review" };
+  }
+
+  if (
+    (task.priority === "low" || SIMPLE_SIGNALS.test(text)) &&
+    len < 700 &&
+    criteriaCount <= 2 &&
+    (task.dependsOnCount ?? 0) === 0 &&
+    !COMPLEX_SIGNALS.test(text)
+  ) {
+    return { tier: "simple", effort: "low", reason: "localized/simple change" };
+  }
+
+  return { tier: "standard", effort: "medium", reason: "standard task scope" };
+}
+
+/**
+ * The model and the effort a task is started with. What was chosen in Nootion stands; what was left open follows the task:
+ * a small change gets a light model and little thought, a complex one much thought. Else the command line's own model stays.
+ */
+export function recommendModelAndEffort(
+  tuning: AgentTuning | null | undefined,
+  configured: { model: string; effort: string },
+  task: TaskTierInput,
+): { model: string; effort: string; tier: TaskComplexity; reason: string; overridden: boolean } {
+  const { tier, effort: fitting, reason } = classifyTaskComplexity(task);
+  const as = (run: { model: string; effort: string }) => ({ ...run, tier, reason, overridden: run.model !== configured.model || run.effort !== configured.effort });
+  const pinned = chosenModel({ ...configured, tuning: tuning ?? null });
+  if (!tuning || (pinned.model && pinned.effort)) return as(configured);
+
+  const light = tier === "simple" ? tuning.models.find((m) => /\b(haiku|flash|mini|lite)\b/i.test(m.id)) : undefined;
+  const model = pinned.model || light?.id || "";
+  const found = tuning.models.find((m) => m.id === model);
+  // Where the name says how hard it thinks, there is nothing to say about a model that isn't named.
+  if (!model && tuning.models.some((m) => m.effortInId)) return as(configured);
+  const can = found?.efforts ?? tuning.efforts;
+  return as(modelToRun(tuning, model, pinned.effort || (can.includes(fitting) ? fitting : "")));
+}

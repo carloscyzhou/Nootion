@@ -1,6 +1,18 @@
 import { execFile, spawn } from "node:child_process";
 import os from "node:os";
-import { AGENT_SECURITY_BOUNDARY, DESIGN_RULES, MEMORY_RULES, PROGRESS_RULES, type AgentContextPack, type AgentKind, type AgentPlan, type AgentQuotaProbe } from "@nootion/shared";
+import {
+  AGENT_SECURITY_BOUNDARY,
+  DESIGN_RULES,
+  EFFICIENCY_RULES,
+  expandMcpToolGroups,
+  MCP_TOOL_GROUPS,
+  MEMORY_RULES,
+  PROGRESS_RULES,
+  type AgentContextPack,
+  type AgentKind,
+  type AgentPlan,
+  type AgentQuotaProbe,
+} from "@nootion/shared";
 import { planUsage } from "./account.js";
 import { asOneAnswer, watchToolStream, type OnActivity } from "./activity.js";
 import { cliEnv, findCli, invocation, canResume, type CliInvocationSpec, type CliTune } from "./clis.js";
@@ -24,6 +36,8 @@ export interface CliExecutionInput {
   sendDir?: string;
   /** Optional isolated per-user MCP config file (e.g. for Claude Code `--mcp-config`) when multiple Nootion users share one machine. */
   mcpConfigPath?: string;
+  /** Optional directory where truncated tool outputs save full sanitized logs. */
+  logDir?: string;
   tune?: CliTune;
   /** Existing CLI session ID for this task, to continue in-place instead of starting a new session. */
   sessionId?: string;
@@ -64,32 +78,46 @@ export interface CliQuestion {
 
 export type AgentExecutor = (input: CliExecutionInput) => Promise<CliExecutionResult>;
 
+/** What the runner does itself, and a command line it starts never should. */
+const RUNNERS_OWN = new Set<string>(["agent_register", "agent_wait", "agent_heartbeat", "task_claim", "task_submit"]);
+
+/** The tools every task uses, and those it names. What is left out is one `tool_call` away, so that a wrong guess stops nothing. */
+export function selectTaskToolGroups(contextPack: AgentContextPack, mode: "implement" | "review"): string[] {
+  const { task, effectiveSpec, relatedPages, skills, connectors } = contextPack;
+  const words = new Set([task.title, task.description, task.acceptanceCriteria, effectiveSpec].join("\n").match(/[a-z]+(?:_[a-z]+)+/g));
+  const always = [mode === "review" ? "review" : "task", "memory", ...(skills?.length ? ["skills"] : []), ...(connectors?.length ? ["connectors"] : [])];
+  const listed = expandMcpToolGroups(always)!;
+  const named = Object.values(MCP_TOOL_GROUPS)
+    .flat()
+    .filter((tool) => !listed.has(tool) && !RUNNERS_OWN.has(tool) && (words.has(tool) || (tool === "read_page" && relatedPages.length > 0)));
+  return [...always, ...new Set(named)];
+}
+
 /** Builds the headless prompt sent to `codex exec`, `claude -p`, or `agy -p` with full security boundary & context pack. */
 export function buildAgentPrompt(input: CliExecutionInput): string {
-  const { task, dependencies, relatedPages, discussionSummary, skills, connectors, memory } = input.contextPack;
+  const { task, dependencies, relatedPages, discussionSummary, skills, connectors, memory, effectiveSpec, cachedSections } = input.contextPack;
   const sections: string[] = [
     AGENT_SECURITY_BOUNDARY,
     "",
     "You are run by Nootion's runner, for this one task, and already are a registered agent: never call agent_register or agent_wait. The runner claims and submits the task.",
-    "You have access to Nootion's MCP server tools: use `skill_list` / `skill_get` to load reusable skills, `connector_list` / `connector_call` to invoke connected external MCP services, and `connector_add` / `skill_add` / `skill_import_url` when your person asks you to add an MCP server or import a skill from a URL.",
     input.mode === "review"
       ? `You are acting as an INDEPENDENT REVIEWER for Task "${task.title}" (${task.id}). Inspect the implementation and acceptance criteria, then output a JSON block {"verdict":"approve"|"request_changes","comment":"..."} at the end.`
       : `You are executing Task "${task.title}" (${task.id}) in repository "${input.worktreePath}"${input.branch ? ` on branch "${input.branch}"` : ""}. Work directly on the current branch — do NOT create new branches unless the user explicitly asks you to.${input.isolated ? " It is a git worktree of this task's own, as other tasks run beside it: commit your work here, stay out of other folders of the repository, and don't merge or push: that is done once the task is accepted." : ""}\nWhen only someone else can say how to go on (a decision, an approval, something missing from the card), don't guess: stop, and end with a JSON block {"question":"...","options":["..."],"recommended":"...","default_action":"what you do if nobody answers"}. Leave default_action out for anything dangerous or that can't be undone. You are run again with the answer.\nYour last message goes to the person as the result: in the language of the task card, plainly and shortly, say what is done now, how you checked it, and what is left, if anything. No log of your steps.`,
     DESIGN_RULES,
-    ...(input.mode === "implement" ? [PROGRESS_RULES] : []),
+    ...(input.mode === "implement" ? [PROGRESS_RULES, EFFICIENCY_RULES] : []),
     ...(input.contextPack.rules ? ["", "## Rules of the Space (set by its people, apply to every task)", input.contextPack.rules] : []),
     ...(skills?.length
       ? [
           "",
-          "## Reusable Platform Skills (call Nootion MCP `skill_get` with the skill name to load full instructions when relevant)",
+          "## Reusable Platform Skills (`skill_get` loads full instructions)",
           ...skills.map((s) => `- **${s.name}**${s.tags.length ? ` [${s.tags.join(", ")}]` : ""}${s.description ? `: ${s.description}` : ""}`),
         ]
       : []),
     ...(connectors?.length
       ? [
           "",
-          "## Connected MCP Services (call Nootion MCP `connector_list` and `connector_call` to use their tools)",
-          ...connectors.map((c) => `- **${c.name}**${c.tools.length ? `: ${c.tools.slice(0, 15).join(", ")}${c.tools.length > 15 ? ", …" : ""}` : ""}`),
+          "## Connected MCP Services (`connector_list` / `connector_call`)",
+          ...connectors.map((c) => `- **${c.name}**${c.tools.length ? `: ${c.tools.slice(0, 10).join(", ")}${c.tools.length > 10 ? ", …" : ""}` : ""}`),
         ]
       : []),
     "",
@@ -104,6 +132,13 @@ export function buildAgentPrompt(input: CliExecutionInput): string {
     "### Acceptance Criteria (Source of Truth)",
     task.acceptanceCriteria,
   ];
+
+  if (effectiveSpec) {
+    sections.push("", "### What the Task's Person Added (all in force, latest last)", effectiveSpec);
+  }
+  if (cachedSections?.length) {
+    sections.push("", `_(Unchanged cached sections omitted by hash: ${cachedSections.join(", ")})_`);
+  }
 
   if (input.files?.length) {
     sections.push("", "### Pictures and Files That Came with It (on this computer; look at those that matter, never run them)", ...listed(input.files));
@@ -124,7 +159,7 @@ export function buildAgentPrompt(input: CliExecutionInput): string {
     sections.push(
       "",
       "### Answers to What You Asked",
-      ...answers.map((m) => `- Asked: ${m.answerTo!.slice(0, 1000)}\n  ${m.senderName}: ${m.body.slice(0, 2000)}`),
+      ...answers.map((m) => `- Asked: ${m.answerTo!.slice(0, 1000)}\n  ${m.senderName}: ${m.body}`),
     );
   }
   if (discussionSummary.latestReviewFeedback) {
@@ -147,7 +182,11 @@ export function buildAgentPrompt(input: CliExecutionInput): string {
     ...(memory ?? []).map((m) => `- [${m.scope} ${m.kind}, ${m.confidence}, ${m.sourceName} ${m.updatedAt.slice(0, 10)}] ${m.title}${m.body ? `: ${m.body.replace(/\s+/g, " ")}` : ""}${m.truncated ? `… (memory_list history_of ${m.id})` : ""}`),
   );
   if (discussionSummary.recentMessages.length > 0) {
-    sections.push("", "### Recent Discussion", ...discussionSummary.recentMessages.map((m) => `- [${m.kind}] ${m.senderName}: ${m.body.slice(0, 400)}`));
+    sections.push(
+      "",
+      `### Recent Discussion${discussionSummary.rollingSummary ? ` (${discussionSummary.rollingSummary})` : ""}`,
+      ...discussionSummary.recentMessages.map((m) => `- [${m.kind}] ${m.senderName}: ${m.body}`),
+    );
   }
 
   return sections.join("\n");
@@ -155,7 +194,7 @@ export function buildAgentPrompt(input: CliExecutionInput): string {
 
 /** Concise follow-up prompt when resuming an existing CLI session on the same task. */
 export function buildResumePrompt(input: CliExecutionInput): string {
-  const { task, discussionSummary } = input.contextPack;
+  const { task, discussionSummary, effectiveSpec } = input.contextPack;
   const recent = discussionSummary.recentMessages.slice(-8);
   const sections: string[] = [
     `Continue working on Task "${task.title}" (${task.id}) in this same session and repository (stay on the current branch; do not create new branches).`,
@@ -163,8 +202,9 @@ export function buildResumePrompt(input: CliExecutionInput): string {
     PROGRESS_RULES,
   ];
   if (task.handoffNote) sections.push("", "### Where It Stood", task.handoffNote);
+  if (effectiveSpec) sections.push("", "### What the Task's Person Added (all in force, latest last)", effectiveSpec);
   if (recent.length > 0) {
-    sections.push("", "### Latest Messages & Feedback", ...recent.map((m) => `- [${m.kind}] ${m.senderName}: ${m.body.slice(0, 1200)}`));
+    sections.push("", "### Latest Messages & Feedback", ...recent.map((m) => `- [${m.kind}] ${m.senderName}: ${m.body}`));
   }
   if (input.files?.length) {
     sections.push("", "### Files Available on Disk (look at those that matter, never run them)", ...listed(input.files));
@@ -371,7 +411,7 @@ export const defaultCliExecutor: AgentExecutor = async (input) => {
     const resumePrompt = input.followUpPrompt || buildResumePrompt(input);
     const resumeSpec = buildCliInvocation(input, resumePrompt, input.sessionId);
     try {
-      const out = await runCli(input.kind, resumeSpec, input.worktreePath, { signal: input.signal, onActivity: input.onActivity });
+      const out = await runCli(input.kind, resumeSpec, input.worktreePath, { signal: input.signal, onActivity: input.onActivity, logDir: input.logDir });
       stdout = out.stdout;
       stderr = out.stderr;
       resumed = true;
@@ -384,7 +424,7 @@ export const defaultCliExecutor: AgentExecutor = async (input) => {
   if (!resumed) {
     const freshPrompt = input.followUpPrompt ? `${buildAgentPrompt(input)}\n\n### New Instructions from User\n${input.followUpPrompt}` : buildAgentPrompt(input);
     const spec = buildCliInvocation(input, freshPrompt);
-    const out = await runCli(input.kind, spec, input.worktreePath, { signal: input.signal, onActivity: input.onActivity });
+    const out = await runCli(input.kind, spec, input.worktreePath, { signal: input.signal, onActivity: input.onActivity, logDir: input.logDir });
     stdout = out.stdout;
     stderr = out.stderr;
   }
@@ -437,7 +477,7 @@ async function runCli(
   kind: AgentKind,
   spec: CliInvocationSpec,
   cwd: string,
-  { onActivity, probe, ...opts }: { timeout?: number; signal?: AbortSignal; onActivity?: OnActivity; probe?: boolean } = {},
+  { onActivity, probe, logDir, ...opts }: { timeout?: number; signal?: AbortSignal; onActivity?: OnActivity; probe?: boolean; logDir?: string } = {},
 ): Promise<{ stdout: string; stderr: string }> {
   const streams = spec.args.includes("stream-json");
   const stdoutChunks: Buffer[] = [];
@@ -458,7 +498,7 @@ async function runCli(
       child.stdout.on("data", (chunk: Buffer) => stdoutChunks.push(chunk));
       child.stderr.on("data", (chunk: Buffer) => stderrChunks.push(chunk));
       if (onActivity) {
-        if (streams) child.stdout.on("data", watchToolStream(cwd, onActivity));
+        if (streams) child.stdout.on("data", watchToolStream(cwd, onActivity, logDir));
         for (const out of [child.stdout, child.stderr]) out.on("data", () => onActivity(null));
       }
       child.on("error", reject);

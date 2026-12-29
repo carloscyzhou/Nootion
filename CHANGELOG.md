@@ -93,6 +93,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Added
 
+- AI agents: tasks take fewer tokens. Claude Code is given only the tools a task needs, and reaches the others with one
+  (`tool_call`). `context_pack` aims at 12,000 characters without ever cutting the rules, the card or what the task's person
+  added; `message_thread` gives what is new since a cursor; `task_update_progress` no longer answers with the whole card. Several
+  readings go in one request (`mcp_batch`). An agent without a model or effort of its own takes them from the size of the task.
 - AI agents: plan usage windows across every CLI follow one canonical order — short window before long window (5 hours → 7 days),
   and Antigravity's pools are fixed as Gemini first, Claude + GPT second.
 - AI agents: project agents are persistent members and stay on their project after tasks finish or while offline, showing

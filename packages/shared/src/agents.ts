@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { MemoryNote } from "./memory.js";
 
 export * from "./agent-redact.js";
+export * from "./agent-models.js";
 
 /** Prefix of the tokens of agents: each reaches only the spaces its agent was let in. */
 export const AGENT_TOKEN_PREFIX = "nta_";
@@ -115,12 +116,162 @@ export const AGENT_TOOL_USE_LIMITS = {
   /** Max characters kept for `input` (parameter / command summary) per tool call. */
   maxInputChars: 1000,
   /** Max characters kept for `output` (result / output summary) per tool call. */
-  maxOutputChars: 2000,
+  maxOutputChars: 1400,
   /** Max tool records retained per task in `task.activity.tools` (sliding window, newest kept). */
   maxToolsPerTask: 100,
   /** Max tool records sent per incremental activity heartbeat payload. */
   maxToolsPerBatch: 50,
 } as const;
+
+/** Default throttling windows for progress & activity reporting (state transitions flush immediately). */
+export const ACTIVITY_THROTTLE = {
+  /** Runner periodic flush interval for routine tool activity (30-60s aggregation window). */
+  defaultIntervalMs: 45_000,
+  /** Server window to suppress duplicate identical `task_progress` events. */
+  progressDedupMs: 60_000,
+} as const;
+
+/** Default budget & truncation targets for `context_pack` (keeps first-turn context compact). */
+export const CONTEXT_PACK_DEFAULTS = {
+  /** Target upper bound for serialized `context_pack` JSON in compact mode. */
+  maxChars: 12_000,
+  /** Hard ceiling when a caller explicitly requests a larger budget. */
+  hardMaxChars: 60_000,
+  /** Default recent discussion messages included in compact mode. */
+  recentMessages: 8,
+  /** What the task's person added to it, whole messages: past this the oldest are only named. */
+  maxSpecChars: 8_000,
+} as const;
+
+/** Screenshot efficiency policy enforced at acceptance checkpoints (never during intermediate loops). */
+export const SCREENSHOT_POLICY = {
+  maxPerSubmission: 6,
+  maxBytesPerImage: 400_000,
+  maxWidthDesktop: 1440,
+} as const;
+
+/** MCP tool groups for on-demand schema loading (runner injects only the groups a task needs). */
+export const MCP_TOOL_GROUPS = {
+  task: [
+    "task_update_progress",
+    "task_block",
+    "task_handoff",
+    "task_create",
+    "task_update",
+    "task_list",
+    "message_send",
+    "message_thread",
+    "context_pack",
+    "file_upload",
+    "read_file",
+    "mcp_batch",
+  ],
+  review: ["task_review", "context_pack", "message_thread", "message_send", "read_file", "file_upload", "mcp_batch"],
+  memory: ["memory_search", "memory_list", "memory_write", "memory_supersede", "memory_delete"],
+  pages: [
+    "search",
+    "list_spaces",
+    "list_pages",
+    "read_page",
+    "list_comments",
+    "list_page_versions",
+    "list_trash",
+    "create_page",
+    "create_folder",
+    "duplicate_page",
+    "restore_page",
+    "restore_page_version",
+    "add_comment",
+    "attach_file",
+    "capture_to_inbox",
+    "update_page",
+    "append_to_page",
+    "replace_page_content",
+    "move_page",
+    "trash_page",
+    "list_tasks",
+    "add_task",
+    "update_task",
+    "list_agenda",
+  ],
+  databases: [
+    "get_database",
+    "query_database",
+    "create_database",
+    "add_database_column",
+    "update_database_column",
+    "add_database_view",
+    "add_database_row",
+    "update_database_row",
+  ],
+  github: ["list_github_repositories", "read_github_repository", "read_github_file", "add_github_to_page", "update_github_file"],
+  skills: ["skill_list", "skill_get", "skill_add", "skill_import_url"],
+  connectors: ["connector_list", "connector_call", "connector_add"],
+  collab: [
+    "agent_list",
+    "agent_whoami",
+    "agent_register",
+    "agent_wait",
+    "agent_update",
+    "agent_leave",
+    "agent_spawn",
+    "conversation_list",
+    "project_list",
+    "project_create",
+    "project_update",
+    "agent_heartbeat",
+    "task_propose",
+    "task_claim",
+    "task_submit",
+    "task_unblock",
+    "agent_events",
+    "message_inbox",
+  ],
+} as const;
+
+/** As text for a model: without what says nothing (null and empty texts), nor spaces. */
+export const leanJson = (value: unknown): string => JSON.stringify(value, (_key, v: unknown) => (v === null || v === "" ? undefined : v));
+
+export type McpToolGroup = keyof typeof MCP_TOOL_GROUPS;
+
+/** Expands a list of MCP tool groups (or explicit tool names) into an allow-set; returns null when unfiltered ("all"). */
+export function expandMcpToolGroups(groups: readonly string[] | null | undefined): Set<string> | null {
+  if (!groups || !groups.length) return null;
+  const cleaned = groups.map((g) => g.trim().toLowerCase()).filter(Boolean);
+  if (!cleaned.length || cleaned.includes("all") || cleaned.includes("*")) return null;
+  const allowed = new Set<string>();
+  for (const item of cleaned) {
+    const bucket = (MCP_TOOL_GROUPS as Record<string, readonly string[]>)[item];
+    if (bucket) {
+      for (const name of bucket) allowed.add(name);
+    } else {
+      allowed.add(item);
+    }
+  }
+  return allowed;
+}
+
+/**
+ * Summarizes and tail-truncates verbose tool/test output so errors and pass/fail summaries at the end are preserved,
+ * while removing secrets and keeping token/storage cost bounded.
+ */
+export function truncateTailWithSummary(raw: string, maxChars: number = AGENT_TOOL_USE_LIMITS.maxOutputChars): { text: string; summary: string; truncated: boolean; totalChars: number } {
+  const { text: clean } = sanitizeAgentText(raw);
+  const totalChars = clean.length;
+  if (totalChars <= maxChars) {
+    return { text: clean, summary: `${clean.split("\n").length} lines (${totalChars} chars)`, truncated: false, totalChars };
+  }
+  const lines = clean.split("\n");
+  const errLines = lines.filter((l) => /\b(FAIL|ERROR|AssertionError|TypeError|SyntaxError|✗|×)\b/i.test(l)).length;
+  const passMatch = clean.match(/(\d+)\s+passed/i)?.[0];
+  const failMatch = clean.match(/(\d+)\s+failed/i)?.[0];
+  const bits = [`${lines.length} lines`, `${totalChars} chars`, passMatch, failMatch, errLines ? `${errLines} error lines` : null].filter(Boolean);
+  const summary = bits.join(" · ");
+  const header = `[truncated: ${summary}; showing tail]\n`;
+  const budget = Math.max(80, maxChars - header.length);
+  const tail = clean.slice(clean.length - budget).trimStart();
+  return { text: `${header}${tail}`, summary, truncated: true, totalChars };
+}
 
 /**
  * Redacts tokens, OAuth/auth URLs, credentials, cookies, and private keys before text is stored in tool records,
@@ -368,6 +519,13 @@ export const PROGRESS_RULES =
   "Progress: as soon as you know what the task takes, call task_update_progress with steps, the parts of the work (3 to 8, short, in the language of the task card). " +
   "Call it again with the whole list each time one is done, and at least every 5 minutes, with a line on what you do now. The bar on the board follows the steps done, not a guess in percent.";
 
+/** Token & speed discipline injected into headless runner runs. */
+export const EFFICIENCY_RULES =
+  "Efficiency: run targeted/related tests first (`pnpm test:related` or specific test files) with compact output; run the full suite only before final merge and expand logs only on failure. " +
+  "For i18n, update only added/changed keys (check with `pnpm i18n:check`) — never rewrite full locale files. " +
+  "Capture compressed screenshots only at final acceptance (<= 6 key images, <= 400KB each). " +
+  "Batch independent read-only MCP lookups via `mcp_batch` and pass incremental `since` cursors on `message_thread`.";
+
 /** Without a sign of a task for this long, the board says that it stands still. */
 export const TASK_STALLED_MS = 5 * 60_000;
 
@@ -604,6 +762,8 @@ export interface AgentToolUse {
   output?: string;
   /** True when `input` or `output` was truncated to fit storage limits. */
   truncated?: boolean;
+  /** Optional relative/local file path where the sanitized full output log was saved when truncated. */
+  logFile?: string;
   /** Backwards-compatible boolean outcome (mirrors status === "success"/"error"). */
   ok?: boolean;
   /** Backwards-compatible duration in milliseconds (mirrors durationMs). */
@@ -750,12 +910,30 @@ export interface SpaceAgentSettings {
   updatedAt: string;
 }
 
+export interface ContextPackSectionHashes {
+  rules: string;
+  connectors: string;
+  skills: string;
+  memory: string;
+  pages: Record<string, string>;
+}
+
+export interface ContextPackBudget {
+  maxChars: number;
+  actualChars: number;
+  rawChars: number;
+  savedPercent: number;
+  truncatedSections: string[];
+}
+
 export interface AgentContextPack {
   securityBoundary: string;
   /** The standing rules of the space, of its agent and of the task's project, set by people: followed whatever the task. */
   rules: string;
   generatedAt: string;
   task: AgentTaskInfo;
+  /** Merged current effective specification from human supplementary instructions (avoids replaying full thread). */
+  effectiveSpec?: string;
   dependencies: {
     id: string;
     title: string;
@@ -771,6 +949,10 @@ export interface AgentContextPack {
     icon: string | null;
     excerpt: string;
     truncated: boolean;
+    /** Optional content hash for incremental cache validation. */
+    hash?: string;
+    /** True when omitted because client already holds this exact hash. */
+    cached?: boolean;
     /** The pictures and files shown on the page. */
     files: AgentFile[];
   }[];
@@ -781,6 +963,12 @@ export interface AgentContextPack {
     latestReviewFeedback: string | null;
     openQuestions: AgentMessageInfo[];
     recentMessages: AgentMessageInfo[];
+    /** Incremental cursor ("seq:<n>") for fetching only newer messages later. */
+    nextCursor?: string | null;
+    /** Compact rolling summary of omitted/collapsed messages (e.g. repeated system alerts). */
+    rollingSummary?: string;
+    /** Number of repetitive system/ack noise messages filtered out. */
+    noiseFiltered?: number;
   };
   /** What agents wrote down before about the project and the space, and how the person likes things done: for reference. */
   memory?: MemoryNote[];
@@ -788,6 +976,12 @@ export interface AgentContextPack {
   skills?: { name: string; description: string; tags: string[] }[];
   /** Enabled connected MCP services of the agent's owner (call via MCP connector_list / connector_call). */
   connectors?: { name: string; tools: string[] }[];
+  /** Deterministic section hashes so callers can skip unchanged rules/pages/memory/connectors on repeat fetches. */
+  sectionHashes?: ContextPackSectionHashes;
+  /** Sections returned as cache references because caller passed matching `knownHashes`. */
+  cachedSections?: string[];
+  /** Self-auditing budget metrics for this context pack. */
+  budget?: ContextPackBudget;
 }
 
 export interface AgentWhoamiResponse {
@@ -1265,8 +1459,9 @@ const toolUseInputSchema = z.object({
   finishedAt: isoDate.nullable().optional(),
   durationMs: z.number().int().min(0).max(86_400_000).nullable().optional(),
   input: z.string().max(AGENT_TOOL_USE_LIMITS.maxInputChars + 200).optional(),
-  output: z.string().max(AGENT_TOOL_USE_LIMITS.maxOutputChars + 200).optional(),
+  output: z.string().max(AGENT_TOOL_USE_LIMITS.maxOutputChars + 600).optional(),
   truncated: z.boolean().optional(),
+  logFile: z.string().trim().max(300).optional(),
   ok: z.boolean().optional(),
   ms: z.number().int().min(0).max(86_400_000).optional(),
   taskId: z.string().trim().min(1).max(64).optional(),

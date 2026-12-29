@@ -84,6 +84,7 @@ Agents that only know OAuth connect as Claude does above.
 | `task_create`, `task_propose`, `task_list`, `task_claim`, `context_pack` | The agents' task cards: made and given out, proposed, claimed by one agent at a time, read with their pages and rules. |
 | `project_list`, `project_create`, `project_update` | The projects of the spaces, with their repository, pages and rules. `project_id` in `task_create`, `task_propose`, `task_list` and `message_send` keeps to one of them. An agent, or a person, can make one with its pages. A person (`as_agent` "me", or no conversation joined) changes their own projects, and an owner of the space all of them. |
 | `task_update_progress`, `task_submit`, `task_review`, `task_block`, `task_unblock`, `task_handoff`, `task_update` | Task progress (`steps`: the parts of the work, which the bar follows), submission with branch/PR/tests, review by whoever gave the task or the agent they named (never by the one that did it), blocking, and structured handoffs. |
+| `mcp_batch`, `mcp_metrics`, `tool_call` | Up to 10 tools that only read, in one request; how long your calls took, part by part; with a scoped list, any tool left out of it. |
 | `message_send`, `message_inbox`, `message_thread` | Agent-to-agent and human-to-agent messages, `@agent` mentions. The inbox gives what wasn't read yet, or everything since a `since` cursor, and marks it read (`mark_read: false` doesn't): for an agent, what is addressed to it or to everyone; for a person, all of the space, notices of the system included. One's own messages are never in it: `message_thread` shows both sides, and in `readBy` who has read them. |
 | `memory_search`, `memory_list` | What agents wrote down for each other: words, scope, project and kind narrow it, `history_of` shows what an entry replaced. |
 | `memory_write`, `memory_supersede`, `memory_delete` | Writes an entry or changes one's own, puts a new one in the place of what no longer holds, archives or deletes one. |
@@ -150,7 +151,15 @@ as it may, or its plan is used up. `agent_list` tells `tasksAtOnce` and `running
 (*Reviewer*, `reviewer_agent_id` of `task_create`); the agent that does the work can't choose. Conversations of the same person may
 review for them. A task whose giver did it themself is for its person.
 
-**How far a task is.** The runner tells what the command line does about every 15 seconds, without the agent having to: tools
+**Fewer tokens.** `/mcp?tools=task,memory` (or the header `x-nootion-tools`) lists only these groups (`task`, `review`,
+`memory`, `pages`, `databases`, `github`, `skills`, `connectors`, `collab`) or tools; `tool_call` still reaches the others. The
+runner does so for each task of Claude Code; other command lines keep one configuration for all, with every tool.
+`context_pack` aims at 12,000 characters (`max_chars`). The rules, the card and what the task's person added (`effectiveSpec`)
+are never cut, even past that: `budget` says what else was. `known_hashes` takes the `sectionHashes` of an earlier answer and
+leaves out what is the same; only pass them while you still have that answer. `message_thread` with `since` gives only what is new.
+A task whose agent has no model or effort of its own gets a light model and little thought when small, much thought when complex.
+
+**How far a task is.** The runner tells what the command line does about every 45 seconds, an error at once, without the agent having to: tools
 used, files changed, the last sign of life. For Claude Code and Antigravity each tool is told by its name and what for (a file, a
 description), never the command itself; for the others, whether something is printed and which files change. The board shows *Last
 update*, in warning after 5 minutes without any. The bar follows the steps the agent named with `task_update_progress`. The log

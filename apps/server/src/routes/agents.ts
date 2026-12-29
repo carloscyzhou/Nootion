@@ -590,23 +590,41 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
     return { task: app.agentCollab.acceptHandoff(caller, req.params.spaceId, req.params.taskId, input) };
   });
 
-  app.get<{ Params: { spaceId: string; taskId: string }; Querystring: { recentMessages?: string } }>(
-    "/spaces/:spaceId/agents/tasks/:taskId/context",
-    async (req) => {
-      const caller = resolveSpaceCaller(app, req, req.params.spaceId);
-      app.agentCollab.getTask(req.params.spaceId, req.params.taskId, caller);
-      const recent = req.query.recentMessages ? Number(req.query.recentMessages) : 10;
-      return {
-        contextPack: app.agentCollab.buildContextPack(
-          req.params.spaceId,
-          req.params.taskId,
-          Number.isFinite(recent) ? recent : 10,
-          caller.type === "agent" ? caller.agentId : undefined,
-          caller.userId,
-        ),
-      };
-    },
-  );
+  app.get<{
+    Params: { spaceId: string; taskId: string };
+    Querystring: { recentMessages?: string; maxChars?: string; knownHashes?: string; sinceSeq?: string; compact?: string };
+  }>("/spaces/:spaceId/agents/tasks/:taskId/context", async (req) => {
+    const caller = resolveSpaceCaller(app, req, req.params.spaceId);
+    app.agentCollab.getTask(req.params.spaceId, req.params.taskId, caller);
+    const recent = req.query.recentMessages ? Number(req.query.recentMessages) : undefined;
+    const maxChars = req.query.maxChars ? Number(req.query.maxChars) : undefined;
+    const sinceSeq = req.query.sinceSeq ? Number(req.query.sinceSeq) : undefined;
+    const rawHashes = req.query.knownHashes || (typeof req.headers["x-context-hashes"] === "string" ? req.headers["x-context-hashes"] : undefined);
+    let knownHashes: Record<string, unknown> | undefined;
+    if (rawHashes) {
+      try {
+        const parsed = JSON.parse(rawHashes) as unknown;
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) knownHashes = parsed as Record<string, unknown>;
+      } catch {
+        // Ignore malformed cache hash hints.
+      }
+    }
+    return {
+      contextPack: app.agentCollab.buildContextPack(
+        req.params.spaceId,
+        req.params.taskId,
+        recent !== undefined && Number.isFinite(recent) ? recent : undefined,
+        caller.type === "agent" ? caller.agentId : undefined,
+        caller.userId,
+        {
+          ...(maxChars !== undefined && Number.isFinite(maxChars) ? { maxChars } : {}),
+          ...(sinceSeq !== undefined && Number.isFinite(sinceSeq) ? { sinceSeq } : {}),
+          ...(knownHashes ? { knownHashes } : {}),
+          ...(req.query.compact === "0" ? { compact: false } : {}),
+        },
+      ),
+    };
+  });
 
   // --- Messages & Audit Log ---
 
@@ -631,22 +649,24 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
     },
   );
 
-  app.get<{ Params: { spaceId: string }; Querystring: { taskId?: string; threadId?: string; project?: string; withTasks?: string; limit?: string; others?: string } }>(
-    "/spaces/:spaceId/agents/messages/thread",
-    async (req) => {
-      const caller = resolveSpaceCaller(app, req, req.params.spaceId);
-      app.agentCollab.requireOwnView(caller, req.params.spaceId, { taskId: req.query.taskId || undefined, all: others(req.query) }, "message_thread");
-      const limit = req.query.limit ? Number(req.query.limit) : 30;
-      return app.agentCollab.getThread(req.params.spaceId, {
-        taskId: req.query.taskId || undefined,
-        threadId: req.query.threadId || undefined,
-        projectId: req.query.project || undefined,
-        withTasks: req.query.withTasks === "1",
-        recentLimit: Number.isFinite(limit) ? limit : 30,
-        viewer: app.agentCollab.viewerOf(caller, others(req.query)),
-      });
-    },
-  );
+  app.get<{
+    Params: { spaceId: string };
+    Querystring: { taskId?: string; threadId?: string; project?: string; withTasks?: string; limit?: string; since?: string; excludeNoise?: string; others?: string };
+  }>("/spaces/:spaceId/agents/messages/thread", async (req) => {
+    const caller = resolveSpaceCaller(app, req, req.params.spaceId);
+    app.agentCollab.requireOwnView(caller, req.params.spaceId, { taskId: req.query.taskId || undefined, all: others(req.query) }, "message_thread");
+    const limit = req.query.limit ? Number(req.query.limit) : 30;
+    return app.agentCollab.getThread(req.params.spaceId, {
+      taskId: req.query.taskId || undefined,
+      threadId: req.query.threadId || undefined,
+      projectId: req.query.project || undefined,
+      withTasks: req.query.withTasks === "1",
+      recentLimit: Number.isFinite(limit) ? limit : 30,
+      since: req.query.since || undefined,
+      excludeNoise: req.query.excludeNoise === "1",
+      viewer: app.agentCollab.viewerOf(caller, others(req.query)),
+    });
+  });
 
   app.get<{
     Params: { spaceId: string };

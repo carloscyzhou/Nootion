@@ -24,6 +24,10 @@ import {
   MEMORY_CONFIDENCES,
   MEMORY_KINDS,
   DESIGN_RULES,
+  EFFICIENCY_RULES,
+  expandMcpToolGroups,
+  leanJson,
+  MCP_TOOL_GROUPS,
   MEMORY_RULES,
   MEMORY_SCOPES,
   MEMORY_STATUSES,
@@ -59,7 +63,79 @@ import { detectTools, extractText } from "./extract.js";
 import { fileStore } from "./files.js";
 import { githubBlock } from "./github-address.js";
 
-const VERSION = "1.10.0";
+const VERSION = "1.11.0";
+
+const COMPACT_RUNNER_INSTRUCTIONS = `Nootion MCP (task-scoped toolset). You are an authenticated agent executing a task.
+- Use \`context_pack\` with \`known_hashes\` to skip unchanged sections; use \`message_thread\` with \`since\` cursor and \`exclude_noise: true\` for incremental updates.
+- Batch independent read-only calls in one round-trip via \`mcp_batch\`.
+- Only the tools this task seems to need are listed: \`tool_call\` reaches all others.
+- ${EFFICIENCY_RULES}
+- ${DESIGN_RULES}
+${AGENT_SECURITY_BOUNDARY}`;
+
+interface McpLatencySample {
+  userId: string;
+  tools: string[];
+  schemaToolsCount: number;
+  schemaChars: number;
+  authMs: number;
+  serverBuildMs: number;
+  execMs: number;
+  totalMs: number;
+}
+
+const MCP_METRICS_LIMIT = 200;
+const mcpMetricsBuffer: McpLatencySample[] = [];
+
+function recordMcpMetric(sample: McpLatencySample) {
+  mcpMetricsBuffer.push(sample);
+  if (mcpMetricsBuffer.length > MCP_METRICS_LIMIT) mcpMetricsBuffer.shift();
+}
+
+function percentile(sorted: number[], p: number): number {
+  if (!sorted.length) return 0;
+  const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1));
+  return Math.round(sorted[idx]! * 100) / 100;
+}
+
+function stageStats(values: number[]) {
+  if (!values.length) return { avgMs: 0, p50Ms: 0, p95Ms: 0, maxMs: 0 };
+  const sorted = [...values].sort((a, b) => a - b);
+  const avgMs = Math.round((values.reduce((s, v) => s + v, 0) / values.length) * 100) / 100;
+  return { avgMs, p50Ms: percentile(sorted, 50), p95Ms: percentile(sorted, 95), maxMs: Math.round(sorted[sorted.length - 1]! * 100) / 100 };
+}
+
+/** How long the calls of one person and their agents took, never someone else's. */
+function getMcpMetricsSummary(userId: string) {
+  const samples = mcpMetricsBuffer.filter((s) => s.userId === userId);
+  const byTool = new Map<string, number[]>();
+  for (const s of samples) {
+    for (const t of s.tools) {
+      const list = byTool.get(t) ?? [];
+      list.push(s.totalMs);
+      byTool.set(t, list);
+    }
+  }
+  return {
+    sampleCount: samples.length,
+    totalDurationMs: Math.round(samples.reduce((sum, s) => sum + s.totalMs, 0) * 100) / 100,
+    stages: {
+      auth: stageStats(samples.map((s) => s.authMs)),
+      serverBuild: stageStats(samples.map((s) => s.serverBuildMs)),
+      exec: stageStats(samples.map((s) => s.execMs)),
+      total: stageStats(samples.map((s) => s.totalMs)),
+    },
+    byTool: Object.fromEntries([...byTool.entries()].map(([k, v]) => [k, { calls: v.length, ...stageStats(v) }])),
+  };
+}
+
+function parseToolGroups(raw: unknown): string[] {
+  if (typeof raw !== "string" || !raw.trim()) return [];
+  return raw
+    .split(",")
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+}
 
 const INSTRUCTIONS = `Nootion is a self-hosted notes and databases app, like Notion. Content is organised in spaces; a space holds a tree of pages.
 A page can be a plain page, a folder (create_folder: it only holds pages, without a text of its own), a database (a table whose rows are pages with cell values) or a database row.
@@ -219,6 +295,7 @@ function filesCaller(app: FastifyInstance, req: FastifyRequest): Files {
 
 const text = (value: string): CallToolResult => ({ content: [{ type: "text", text: value }] });
 const json = (value: unknown): CallToolResult => text(JSON.stringify(value, null, 1));
+const lean = (value: unknown): CallToolResult => text(leanJson(value));
 
 /** Agents of several spaces, each once: what it is everywhere, then what it is in each space, with the id it has there. */
 function oncePerAgent(agents: (Omit<AgentInfo, "status"> & { status: string })[]) {
@@ -344,44 +421,194 @@ const filterSchema = z.object({
     ),
 });
 
-/** The version of the tools a client gets, by access and token kind: it changes with any tool's name, description or parameters. */
-const versions = new Map<string, string>();
+/** The version and cached schema stats of the tools a client gets, by access, token kind and tool groups. */
+const versions = new Map<string, { version: string; toolCount: number; schemaChars: number }>();
 
 /** The tools a token gets: reading always, writing unless it is read-only; dedicated agent tokens never get destructive page deletion or remote GitHub push tools. */
-function buildServer(call: Call, scope: TokenScope, files: Files, rules = "", connectors: string[] = [], skills: string[] = []): { server: McpServer; toolsVersion: string } {
-  const versionKey = JSON.stringify([scope.readOnly, Boolean(scope.agentId), connectors, skills]);
+function buildServer(
+  call: Call,
+  scope: TokenScope,
+  files: Files,
+  rules = "",
+  connectors: string[] = [],
+  skills: string[] = [],
+  toolGroups: string[] = [],
+  userId = "",
+): { server: McpServer; toolsVersion: string; toolCount: number; schemaChars: number } {
+  const allowed = expandMcpToolGroups(toolGroups);
+  const groupKey = allowed ? [...toolGroups].sort().join(",") : "all";
+  const versionKey = JSON.stringify([scope.readOnly, Boolean(scope.agentId), groupKey, connectors, skills]);
   const defined: unknown[] = [];
+  const baseInstructions = allowed ? COMPACT_RUNNER_INSTRUCTIONS : INSTRUCTIONS;
   const extras = [
-    rules ? `RULES, set by the people of each space, for every task there:\n${rules}` : "",
-    skills.length ? `AVAILABLE REUSABLE SKILLS (use skill_list / skill_get to read and follow them): ${skills.join(", ")}` : "",
-    connectors.length && !scope.readOnly ? `CONNECTED MCP SERVICES (use connector_list / connector_call to invoke their tools): ${connectors.join(", ")}` : "",
+    rules && !allowed ? `RULES, set by the people of each space, for every task there:\n${rules}` : "",
+    skills.length && (!allowed || allowed.has("skill_get")) ? `AVAILABLE REUSABLE SKILLS (use skill_list / skill_get to read and follow them): ${skills.join(", ")}` : "",
+    connectors.length && !scope.readOnly && (!allowed || allowed.has("connector_call"))
+      ? `CONNECTED MCP SERVICES (use connector_list / connector_call to invoke their tools): ${connectors.join(", ")}`
+      : "",
   ].filter(Boolean);
   const server = new McpServer(
     { name: "nootion", version: VERSION },
-    { instructions: extras.length ? `${INSTRUCTIONS}\n\n${extras.join("\n\n")}` : INSTRUCTIONS },
+    { instructions: extras.length ? `${baseInstructions}\n\n${extras.join("\n\n")}` : baseInstructions },
   );
-  defineTools(
-    call,
-    scope,
-    (name, config, run) => {
-      if (!versions.has(versionKey)) defined.push([name, config.title, config.description, config.annotations, z.toJSONSchema(z.object(config.inputSchema))]);
-      server.registerTool(name, config, run as never);
+
+  // Keep read-only handlers indexed so `mcp_batch` can run multiple read-only lookups concurrently in one round-trip.
+  const readOnlyHandlers = new Map<string, { schema: z.ZodObject<z.ZodRawShape>; run: Run }>();
+  /** Tools of this token left out of a scoped list: reached with tool_call, so that a wrong guess of the groups stops no task. */
+  const unlisted = new Map<string, { config: ToolConfig<z.ZodRawShape>; run: Run }>();
+  const register = (name: string, config: ToolConfig<z.ZodRawShape>, run: Run) => {
+    if (config.annotations.readOnlyHint && name !== "mcp_batch") {
+      readOnlyHandlers.set(name, { schema: z.object(config.inputSchema), run });
+    }
+    if (allowed && !allowed.has(name) && name !== "tool_call") {
+      unlisted.set(name, { config, run });
+      return;
+    }
+    if (!versions.has(versionKey)) defined.push([name, config.title, config.description, config.annotations, z.toJSONSchema(z.object(config.inputSchema))]);
+    server.registerTool(name, config, run as never);
+  };
+
+  defineTools(call, scope, register, undefined, files, connectors, skills);
+
+  // Batch parallel read-only MCP tool (reduces N sequential RTTs to 1).
+  register(
+    "mcp_batch",
+    {
+      title: "Batch read-only tool calls",
+      description:
+        "Runs up to 10 read-only MCP tools in parallel inside a single request (reduces network round-trips). Only read-only tools are permitted.",
+      inputSchema: {
+        calls: z
+          .array(
+            z.object({
+              tool: z.string().min(1).max(80).describe("Read-only MCP tool name."),
+              args: z.record(z.string(), z.unknown()).optional().describe("Arguments object for the tool."),
+            }),
+          )
+          .min(1)
+          .max(10)
+          .describe("Read-only tool calls to run concurrently."),
+      },
+      annotations: { readOnlyHint: true, openWorldHint: false },
     },
-    undefined,
-    files,
-    connectors,
-    skills,
+    async (rawArgs) => {
+      const { calls } = rawArgs as { calls: { tool: string; args?: Record<string, unknown> }[] };
+      const t0 = performance.now();
+      const results = await Promise.all(
+        calls.map(async (entry, index) => {
+          const itemStart = performance.now();
+          const handler = readOnlyHandlers.get(entry.tool);
+          if (!handler) {
+            return { index, tool: entry.tool, ok: false, durationMs: Math.round((performance.now() - itemStart) * 100) / 100, error: `Tool "${entry.tool}" is unavailable or not read-only.` };
+          }
+          const parsed = handler.schema.safeParse(entry.args ?? {});
+          if (!parsed.success) {
+            return {
+              index,
+              tool: entry.tool,
+              ok: false,
+              durationMs: Math.round((performance.now() - itemStart) * 100) / 100,
+              error: parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "),
+            };
+          }
+          try {
+            const out = await handler.run(parsed.data);
+            const text = out.content.map((c) => (c.type === "text" ? c.text : "")).join("\n");
+            let data: unknown = text;
+            try {
+              data = JSON.parse(text);
+            } catch {
+              // Keep plain text when not JSON.
+            }
+            return {
+              index,
+              tool: entry.tool,
+              ok: out.isError !== true,
+              durationMs: Math.round((performance.now() - itemStart) * 100) / 100,
+              ...(out.isError ? { error: text } : { result: data }),
+            };
+          } catch (err) {
+            return {
+              index,
+              tool: entry.tool,
+              ok: false,
+              durationMs: Math.round((performance.now() - itemStart) * 100) / 100,
+              error: err instanceof Error ? err.message : String(err),
+            };
+          }
+        }),
+      );
+      return {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify({
+              count: results.length,
+              totalMs: Math.round((performance.now() - t0) * 100) / 100,
+              results,
+            }),
+          },
+        ],
+      };
+    },
   );
-  let toolsVersion = versions.get(versionKey);
-  if (!toolsVersion) {
-    toolsVersion = createHash("sha256")
-      .update(JSON.stringify([VERSION, defined]))
-      .digest("hex")
-      .slice(0, 16);
-    if (versions.size >= 2000) versions.delete(versions.keys().next().value!);
-    versions.set(versionKey, toolsVersion);
+
+  // Latency breakdown & schema inspection tool.
+  register(
+    "mcp_metrics",
+    {
+      title: "Inspect MCP latency and schema metrics",
+      description: "Returns recent MCP call latency breakdowns (auth, serverBuild, exec, total p50/p95) and available tool groups.",
+      inputSchema: {},
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async () => ({
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify({
+            availableGroups: Object.fromEntries(Object.entries(MCP_TOOL_GROUPS).map(([k, v]) => [k, v.length])),
+            metrics: getMcpMetricsSummary(userId),
+          }),
+        },
+      ],
+    }),
+  );
+
+  if (unlisted.size) {
+    register(
+      "tool_call",
+      {
+        title: "Use a tool that isn't listed",
+        description: `Runs one of Nootion's other tools, left out of this list to keep it short. Without args it answers what the tool does and its parameters: ask that first. They are: ${[...unlisted.keys()].join(", ")}.`,
+        inputSchema: { tool: z.string().min(1).max(80), args: z.record(z.string(), z.unknown()).optional().describe("Its parameters; {} for none.") },
+        annotations: { readOnlyHint: false, openWorldHint: true },
+      },
+      async (raw) => {
+        const { tool, args } = raw as { tool: string; args?: Record<string, unknown> };
+        const found = unlisted.get(tool);
+        if (!found) return { isError: true, content: [{ type: "text", text: `There is no other tool "${tool}".` }] };
+        const schema = z.object(found.config.inputSchema);
+        if (!args) return json({ tool, description: found.config.description, parameters: z.toJSONSchema(schema) });
+        const parsed = schema.safeParse(args);
+        if (!parsed.success) return { isError: true, content: [{ type: "text", text: parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ") }] };
+        return found.run(parsed.data);
+      },
+    );
   }
-  return { server, toolsVersion };
+
+  let cached = versions.get(versionKey);
+  if (!cached) {
+    const serialized = JSON.stringify([VERSION, defined]);
+    cached = {
+      version: createHash("sha256").update(serialized).digest("hex").slice(0, 16),
+      toolCount: defined.length,
+      schemaChars: JSON.stringify(defined).length,
+    };
+    if (versions.size >= 2000) versions.delete(versions.keys().next().value!);
+    versions.set(versionKey, cached);
+  }
+  return { server, toolsVersion: cached.version, toolCount: cached.toolCount, schemaChars: cached.schemaChars };
 }
 
 interface ToolConfig<A extends z.ZodRawShape> {
@@ -1103,7 +1330,12 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
       const lists = await inSpaces(space_id, (sid) => call<{ tasks: AgentTaskInfo[] }>("GET", `/spaces/${encodeURIComponent(sid)}/agents/tasks?${params}`));
       const key = (x: AgentTaskInfo) => `${x.createdAt}|${x.id}`;
       const all = lists.flatMap((l) => l.tasks).sort((a, b) => (key(a) < key(b) ? 1 : -1));
-      return json({ tasks: all.slice(0, limit), nextCursor: all.length > limit ? key(all[limit - 1]!) : null });
+      const brief = ({ handoffNote: _note, activity, description, ...task }: AgentTaskInfo) => ({
+        ...task,
+        description: description.length > 300 ? `${description.slice(0, 300)}… (whole: context_pack)` : description,
+        activity: activity && { at: activity.at, toolCalls: activity.toolCalls, filesChanged: activity.filesChanged },
+      });
+      return json({ tasks: all.slice(0, limit).map(brief), nextCursor: all.length > limit ? key(all[limit - 1]!) : null });
     },
   );
 
@@ -1126,23 +1358,28 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     "message_thread",
     {
       title: "Read discussion thread",
-      description: "Fetches a structured summary plus the latest N messages for a task or discussion thread, preventing context explosion when catching up.",
+      description:
+        "Fetches a rolling summary, merged effectiveSpec, incremental nextCursor, plus the latest N messages (or only messages after `since` cursor) for a task or discussion thread.",
       inputSchema: {
         task_id: z.string().optional().describe("Task id to read the discussion thread of."),
         thread_id: z.string().optional().describe("Specific discussion thread id (when not tied to a task)."),
         limit: z.number().int().min(1).max(100).optional().describe("Maximum recent messages to return in full (default 20)."),
+        since: z.string().max(40).optional().describe("Incremental cursor ('seq:42' or '42') to fetch only newer messages."),
+        exclude_noise: z.boolean().optional().describe("Collapse repetitive system alerts and boilerplate acks (recommended true for agents)."),
         space_id: spaceParam,
       },
       annotations: read,
     },
-    async ({ task_id, thread_id, limit, space_id }) => {
+    async ({ task_id, thread_id, limit, since, exclude_noise, space_id }) => {
       const sid = await resolveAgentSpace(space_id, task_id);
       const params = new URLSearchParams();
       if (task_id) params.set("taskId", task_id);
       if (thread_id) params.set("threadId", thread_id);
       if (limit !== undefined) params.set("limit", String(limit));
+      if (since) params.set("since", since);
+      if (exclude_noise) params.set("excludeNoise", "1");
       const qs = params.toString();
-      return json(await call("GET", `/spaces/${encodeURIComponent(sid)}/agents/messages/thread${qs ? `?${qs}` : ""}`));
+      return lean(await call("GET", `/spaces/${encodeURIComponent(sid)}/agents/messages/thread${qs ? `?${qs}` : ""}`));
     },
   );
 
@@ -1182,18 +1419,37 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     {
       title: "Pack task context",
       description:
-        "Bundles the rules of the space and of the task's project, what the shared memory holds for it (latest decisions and progress, the person's habits), the task's description, acceptance criteria, security boundary, dependency outcomes, handoff notes, excerpts of the Nootion pages linked to it and to its project, open questions, and recent discussion summary in one call before starting work.",
+        "Bundles budget-bounded task context (default <= 12k chars): rules, memory, task card, merged effectiveSpec, compact dependency outcomes, relevance-ranked page excerpts, open questions, and incremental discussion summary. Pass known_hashes to skip unchanged sections.",
       inputSchema: {
         task_id: id("task"),
-        recent_messages: z.number().int().min(1).max(25).optional().describe("Number of recent messages to include (default 10)."),
+        recent_messages: z.number().int().min(1).max(25).optional().describe("Number of recent messages to include (default 6)."),
+        max_chars: z.number().int().min(2500).max(60000).optional().describe("Character budget ceiling (default 12000)."),
+        since_seq: z.number().int().min(0).optional().describe("Only include discussion messages with seq > since_seq."),
+        known_hashes: z
+          .object({
+            rules: z.string().optional(),
+            connectors: z.string().optional(),
+            skills: z.string().optional(),
+            memory: z.string().optional(),
+            pages: z.record(z.string(), z.string()).optional(),
+          })
+          .optional()
+          .describe("Previously received sectionHashes; unchanged sections return compact references instead of full bodies."),
+        compact: z.boolean().optional().describe("Default true (12k budget + noise filtering). Pass false for legacy full payload."),
         space_id: spaceParam,
       },
       annotations: read,
     },
-    async ({ task_id, recent_messages, space_id }) => {
+    async ({ task_id, recent_messages, max_chars, since_seq, known_hashes, compact, space_id }) => {
       const sid = await resolveAgentSpace(space_id, task_id);
-      const qs = recent_messages !== undefined ? `?recentMessages=${recent_messages}` : "";
-      return json(await call("GET", `/spaces/${encodeURIComponent(sid)}/agents/tasks/${encodeURIComponent(task_id)}/context${qs}`));
+      const params = new URLSearchParams();
+      if (recent_messages !== undefined) params.set("recentMessages", String(recent_messages));
+      if (max_chars !== undefined) params.set("maxChars", String(max_chars));
+      if (since_seq !== undefined) params.set("sinceSeq", String(since_seq));
+      if (known_hashes) params.set("knownHashes", JSON.stringify(known_hashes));
+      if (compact === false) params.set("compact", "0");
+      const qs = params.toString();
+      return lean(await call("GET", `/spaces/${encodeURIComponent(sid)}/agents/tasks/${encodeURIComponent(task_id)}/context${qs ? `?${qs}` : ""}`));
     },
   );
 
@@ -2249,8 +2505,11 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     },
     async ({ task_id, progress_note, steps, percent, branch, worktree, tokens_delta, cost_cents_delta, space_id, idempotency_key }) => {
       const sid = await resolveAgentSpace(space_id, task_id);
-      return json(
-        await call("POST", `/spaces/${encodeURIComponent(sid)}/agents/tasks/${encodeURIComponent(task_id)}/progress`, {
+      // Said every few minutes: only what it changed comes back, not the whole card.
+      const { task } = await call<{ task: AgentTaskInfo }>(
+        "POST",
+        `/spaces/${encodeURIComponent(sid)}/agents/tasks/${encodeURIComponent(task_id)}/progress`,
+        {
           progressNote: progress_note,
           ...(steps ? { steps } : {}),
           ...(percent !== undefined ? { percent } : {}),
@@ -2259,8 +2518,9 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
           ...(tokens_delta !== undefined ? { tokensDelta: tokens_delta } : {}),
           ...(cost_cents_delta !== undefined ? { costCentsDelta: cost_cents_delta } : {}),
           ...(idempotency_key ? { idempotencyKey: idempotency_key } : {}),
-        }),
+        },
       );
+      return json({ task: { id: task.id, status: task.status, progressPercent: task.progressPercent, steps: task.steps.length, version: task.version, messageCount: task.messageCount } });
     },
   );
 
@@ -2584,9 +2844,8 @@ function clientSlug(name: unknown): string | null {
   return slug || null;
 }
 
-/** The tools alone are 60 kB, read at each connection: an answer is compressed, and says how long it took to make. */
+/** The tools alone are 60 kB, read at each connection: an answer is compressed. */
 function compressed(res: ServerResponse) {
-  const since = performance.now();
   const chunks: Buffer[] = [];
   const [writeHead, end] = [res.writeHead.bind(res), res.end.bind(res)];
   let status = 200;
@@ -2612,7 +2871,7 @@ function compressed(res: ServerResponse) {
     const body = Buffer.concat(chunks);
     const send = (data: Buffer, encoding: Record<string, string>) => {
       const kept = Object.entries(headers).filter(([k]) => !/^(content-length|transfer-encoding)$/i.test(k));
-      writeHead(status, { ...Object.fromEntries(kept), ...encoding, vary: "accept-encoding", "content-length": data.length, "server-timing": `app;dur=${Math.round(performance.now() - since)}` } as never);
+      writeHead(status, { ...Object.fromEntries(kept), ...encoding, vary: "accept-encoding", "content-length": data.length } as never);
       end(data);
     };
     if (body.length < 1400) send(body, {});
@@ -2637,8 +2896,8 @@ export const mcpRoutes: FastifyPluginAsync = async (app) => {
   const metadata = `${app.config.appUrl}/.well-known/oauth-protected-resource/mcp`;
   const cors = {
     "access-control-allow-origin": "*",
-    "access-control-allow-headers": "authorization, content-type, mcp-protocol-version, mcp-session-id, last-event-id",
-    "access-control-expose-headers": "www-authenticate, mcp-session-id",
+    "access-control-allow-headers": "authorization, content-type, mcp-protocol-version, mcp-session-id, last-event-id, x-nootion-tools, x-context-hashes",
+    "access-control-expose-headers": "www-authenticate, mcp-session-id, server-timing",
   };
   const rpcError = (code: number, message: string) => ({ jsonrpc: "2.0", error: { code, message }, id: null });
 
@@ -2659,11 +2918,25 @@ export const mcpRoutes: FastifyPluginAsync = async (app) => {
       .send(),
   );
 
-  // Room for a file of 20 MB in base64 (attach_file).
-  app.post("/mcp", { bodyLimit: 28 * 1024 * 1024 }, async (req, reply) => {
+  // Authenticated read-only latency & schema metrics endpoint.
+  app.get("/mcp/metrics", async (req, reply) => {
     reply.headers(cors);
     const bearer = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization ?? "")?.[1];
     const found = bearer ? findTokenUser(app.db, bearer) : null;
+    if (!found) return reply.status(401).send(rpcError(-32001, "Unauthorized"));
+    return reply.send({
+      availableGroups: Object.fromEntries(Object.entries(MCP_TOOL_GROUPS).map(([k, v]) => [k, v.length])),
+      metrics: getMcpMetricsSummary(found.user.id),
+    });
+  });
+
+  // Room for a file of 20 MB in base64 (attach_file).
+  app.post<{ Querystring: { tools?: string } }>("/mcp", { bodyLimit: 28 * 1024 * 1024 }, async (req, reply) => {
+    const reqStart = performance.now();
+    reply.headers(cors);
+    const bearer = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization ?? "")?.[1];
+    const found = bearer ? findTokenUser(app.db, bearer) : null;
+    const authMs = Math.round((performance.now() - reqStart) * 100) / 100;
     if (!found) {
       // Tells the app where to sign in (OAuth discovery).
       return reply
@@ -2671,25 +2944,30 @@ export const mcpRoutes: FastifyPluginAsync = async (app) => {
         .header("www-authenticate", `Bearer resource_metadata="${metadata}"${bearer ? ', error="invalid_token"' : ""}`)
         .send(rpcError(-32001, "Unauthorized"));
     }
-    const messages = (Array.isArray(req.body) ? req.body : [req.body]) as ({ method?: unknown } | null | undefined)[];
+    const messages = (Array.isArray(req.body) ? req.body : [req.body]) as ({ method?: unknown; params?: { name?: unknown } } | null | undefined)[];
     const asks = (method: string) => messages.some((m) => m?.method === method);
     const session = req.headers["mcp-session-id"];
     // The app: named as it connects, then by its session's id ("<version>.<random>.<app>").
     const initialize = messages.find((m) => m?.method === "initialize") as { params?: { clientInfo?: { name?: unknown } } } | undefined;
     const clientName = clientSlug(initialize?.params?.clientInfo?.name) ?? (typeof session === "string" ? clientSlug(session.split(".")[2]) : null) ?? knownClient(clientSlug(found.scope.name)) ?? "app";
     const agentId = found.scope.agentId;
+    const toolGroups = parseToolGroups(req.query.tools ?? req.headers["x-nootion-tools"]);
     // Its answers, and whether it still waits for them.
     const waitId = randomUUID();
     const gone = new AbortController();
     waits.set(waitId, gone.signal);
-    const { server, toolsVersion } = buildServer(
+    const buildStart = performance.now();
+    const { server, toolsVersion, toolCount, schemaChars } = buildServer(
       apiCaller(app, req, clientName, waitId),
       found.scope,
       filesCaller(app, req),
       agentId ? rulesFor(app, agentId) : "",
       app.connectors.list(found.user.id).filter((c) => c.enabled).map((c) => c.name),
       app.skills.list(found.user.id).filter((s) => s.enabled).map((s) => s.name),
+      toolGroups,
+      found.user.id,
     );
+    const serverBuildMs = Math.round((performance.now() - buildStart) * 100) / 100;
     const client = `${typeof session === "string" ? session.slice(0, 100) : `token:${found.scope.tokenId}`} ${toolsVersion}`;
     const outdated = asks("tools/call") && !(typeof session === "string" && session.startsWith(`${toolsVersion}.`)) && !upToDate.has(client);
     if (outdated || asks("tools/list")) seen(client);
@@ -2717,7 +2995,32 @@ export const mcpRoutes: FastifyPluginAsync = async (app) => {
     for (const [k, v] of Object.entries(cors)) reply.raw.setHeader(k, v);
     if (asks("initialize")) reply.raw.setHeader("mcp-session-id", `${toolsVersion}.${randomUUID()}.${clientName}`);
     if (!outdated && /\bgzip\b/.test(String(req.headers["accept-encoding"] ?? ""))) compressed(reply.raw);
+    const execStart = performance.now();
+    const rawWriteHead = reply.raw.writeHead.bind(reply.raw);
+    reply.raw.writeHead = ((statusCode: number, ...rest: unknown[]) => {
+      const execNow = Math.round((performance.now() - execStart) * 100) / 100;
+      const totalNow = Math.round((performance.now() - reqStart) * 100) / 100;
+      if (!reply.raw.hasHeader("server-timing")) {
+        reply.raw.setHeader("server-timing", `auth;dur=${authMs}, build;dur=${serverBuildMs}, exec;dur=${execNow}, total;dur=${totalNow}`);
+      }
+      return (rawWriteHead as (...args: unknown[]) => typeof reply.raw)(statusCode, ...rest);
+    }) as typeof reply.raw.writeHead;
     await transport.handleRequest(req.raw, reply.raw, req.body);
+    const execMs = Math.round((performance.now() - execStart) * 100) / 100;
+    const totalMs = Math.round((performance.now() - reqStart) * 100) / 100;
+    const calledTools = messages
+      .filter((m) => m?.method === "tools/call" && typeof m?.params?.name === "string")
+      .map((m) => String(m!.params!.name));
+    recordMcpMetric({
+      userId: found.user.id,
+      tools: calledTools,
+      schemaToolsCount: toolCount,
+      schemaChars,
+      authMs,
+      serverBuildMs,
+      execMs,
+      totalMs,
+    });
   });
 
   // Without sessions, there is no stream to open or session to end.

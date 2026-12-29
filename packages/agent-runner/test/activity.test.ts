@@ -70,7 +70,7 @@ describe("what a command line does", () => {
     expect(started!.input).not.toContain("nta_supersecret123");
     expect(started!.input).not.toContain("code_challenge=xyz");
 
-    const hugeOut = `Cookie: sid=mysecretcookie\n${"a".repeat(3000)}`;
+    const hugeOut = `${"a".repeat(3000)}\nCookie: sid=mysecretcookie\nTests 1 failed`;
     const doneEv = {
       type: "user",
       message: {

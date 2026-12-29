@@ -1,11 +1,13 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
+  ACTIVITY_THROTTLE,
   AGENT_MAX_FILES,
   AGENT_TOOL_USE_LIMITS,
   MAX_SAME_REASON_BLOCK_CYCLES,
+  recommendModelAndEffort,
   RUNNER_HEADER,
   quotaLow,
   quotaOut,
@@ -29,9 +31,9 @@ import type { PlanUsage } from "./account.js";
 import type { OnActivity } from "./activity.js";
 import { canAnswer } from "./clis.js";
 import type { FairCliQueue } from "./fair-queue.js";
-import { fetchFiles, filesFolder, filesOf, filesToSend, removeFolder, type LocalFile } from "./files.js";
+import { fetchFiles, filesFolder, filesOf, filesToSend, optimizeScreenshotsForSend, removeFolder, type LocalFile } from "./files.js";
 import { nextTry, ProbeUnknownError, QuotaError, sanitizeProbeOutput } from "./quota.js";
-import { defaultCliAnswerer, defaultCliExecutor, defaultCliProbe, type AgentAnswerer, type AgentExecutor } from "./adapters.js";
+import { defaultCliAnswerer, defaultCliExecutor, defaultCliProbe, selectTaskToolGroups, type AgentAnswerer, type AgentExecutor } from "./adapters.js";
 import { say, speak } from "./say.js";
 import { formatResult } from "./security.js";
 import { detectGuiSession, guiSessionUnknownProbe, type GuiSessionCheck } from "./session.js";
@@ -402,7 +404,15 @@ export class AgentRunner {
   /** Sends what a command line left in a folder for others, and empties it: one that can't be sent holds nothing up. */
   private async sendFiles(spaceId: string, dir: string): Promise<{ fileIds?: string[] }> {
     const fileIds: string[] = [];
-    for (const file of filesToSend(dir, AGENT_MAX_FILES)) {
+    const rawFiles = filesToSend(dir, AGENT_MAX_FILES);
+    const { paths, droppedImages, compressedCount, savedBytes } = optimizeScreenshotsForSend(rawFiles);
+    if (compressedCount > 0 || droppedImages > 0) {
+      this.log(
+        "info",
+        `Screenshot policy applied: compressed=${compressedCount} (saved ${Math.round(savedBytes / 1024)}KB), capped=${droppedImages}`,
+      );
+    }
+    for (const file of paths) {
       try {
         const form = new FormData();
         form.append("file", await fs.openAsBlob(file, { type: MIME_TYPES[path.extname(file).toLowerCase()] ?? "application/octet-stream" }), path.basename(file));
@@ -415,6 +425,8 @@ export class AgentRunner {
         if (!res.ok || !said.file) throw new Error(said.message ?? `HTTP ${res.status}`);
         fileIds.push(said.file.id);
         fs.rmSync(file, { force: true });
+        // A picture sent smaller: the one it was made from is done with too.
+        if (file.endsWith(".jpg")) for (const raw of rawFiles) if (raw.replace(/\.png$/i, ".jpg") === file) fs.rmSync(raw, { force: true });
       } catch (err) {
         this.log("warn", `Couldn't send "${path.basename(file)}": ${(err as Error).message}`);
       }
@@ -1374,7 +1386,7 @@ export class AgentRunner {
       (telling ??= tell(last)
         .catch((e) => this.log("warn", `Couldn't tell what it does: ${(e as Error).message}`))
         .finally(() => (telling = null)));
-    const timer = setInterval(() => void tellOnce(), this.config.activityIntervalMs ?? 15_000);
+    const timer = setInterval(() => void tellOnce(), this.config.activityIntervalMs ?? ACTIVITY_THROTTLE.defaultIntervalMs);
     return {
       seen: (tool) => {
         const nowMs = Date.now();
@@ -1399,8 +1411,9 @@ export class AgentRunner {
             finishedAt: terminal ? (tool.finishedAt ?? nowIso) : null,
             durationMs: terminal ? (tool.durationMs ?? Math.max(0, nowMs - startNum)) : null,
             ...(tool.input ? { input: sanitizeSensitiveText(tool.input, AGENT_TOOL_USE_LIMITS.maxInputChars) } : {}),
-            ...(tool.output ? { output: sanitizeSensitiveText(tool.output, AGENT_TOOL_USE_LIMITS.maxOutputChars) } : {}),
+            ...(tool.output ? { output: sanitizeSensitiveText(tool.output, AGENT_TOOL_USE_LIMITS.maxOutputChars + 200) } : {}),
             ...(tool.truncated ? { truncated: true } : {}),
+            ...(tool.logFile ? { logFile: tool.logFile } : {}),
             taskId: meta.taskId,
             parentTaskId: meta.parentTaskId,
             agentId: meta.agentId,
@@ -1425,8 +1438,9 @@ export class AgentRunner {
             what: tool.what ? sanitizeSensitiveText(tool.what, 200) : existing.what,
             status: nextStatus,
             ...(tool.input ? { input: sanitizeSensitiveText(tool.input, AGENT_TOOL_USE_LIMITS.maxInputChars) } : {}),
-            ...(tool.output ? { output: sanitizeSensitiveText(tool.output, AGENT_TOOL_USE_LIMITS.maxOutputChars) } : {}),
+            ...(tool.output ? { output: sanitizeSensitiveText(tool.output, AGENT_TOOL_USE_LIMITS.maxOutputChars + 200) } : {}),
             ...(existing.truncated || tool.truncated ? { truncated: true } : {}),
+            ...(tool.logFile ? { logFile: tool.logFile } : {}),
             ...(nextTerminal
               ? {
                   finishedAt: tool.finishedAt ?? existing.finishedAt ?? nowIso,
@@ -1437,6 +1451,8 @@ export class AgentRunner {
           records.set(id, updated);
         }
         dirtyIds.add(id);
+        // Immediate flush on error state transitions; routine activity aggregates on the 30-60s timer.
+        if (tool.status === "error") void tellOnce();
       },
       stop: async (failed = false) => {
         clearInterval(timer);
@@ -1461,6 +1477,28 @@ export class AgentRunner {
     };
   }
 
+  /** The MCP config of Claude Code with the tools of these groups only: beside the one with all, out of the repository, as both hold the token. */
+  private scopedMcpConfig(groups: string[]): string | undefined {
+    const all = this.config.mcpConfigPath;
+    if (this.config.kind !== "claude-code" || !all) return all;
+    try {
+      const scoped = path.join(path.dirname(all), `claude-${createHash("sha256").update(groups.join()).digest("hex").slice(0, 8)}.json`);
+      const config = JSON.parse(fs.readFileSync(all, "utf8")) as { mcpServers: Record<string, { url: string }> };
+      for (const server of Object.values(config.mcpServers)) server.url = `${server.url.split("?")[0]}?tools=${groups.join(",")}`;
+      const temporary = `${scoped}.${randomUUID()}`;
+      fs.writeFileSync(temporary, JSON.stringify(config, null, 2), { mode: 0o600 });
+      fs.renameSync(temporary, scoped);
+      return scoped;
+    } catch {
+      return all;
+    }
+  }
+
+  /** All of it, each time: a command line's new session has read nothing of what an earlier one was given. */
+  private async fetchContextPack(spaceId: string, taskId: string): Promise<AgentContextPack> {
+    return (await this.api<{ contextPack: AgentContextPack }>("GET", `/spaces/${encodeURIComponent(spaceId)}/agents/tasks/${encodeURIComponent(taskId)}/context`)).contextPack;
+  }
+
   private async executeImplementation(
     spaceId: string,
     me: AgentInfo,
@@ -1478,31 +1516,40 @@ export class AgentRunner {
       return now.assigneeAgentId === me.id && (now.status === "claimed" || now.status === "in_progress") ? null : now;
     };
     try {
-      // Fetch structured context_pack before starting execution (§4.4, §5).
-      const { contextPack } = await this.api<{ contextPack: AgentContextPack }>(
-        "GET",
-        `/spaces/${encodeURIComponent(spaceId)}/agents/tasks/${encodeURIComponent(activeTask.id)}/context`,
-      );
+      // Fetch the budget-bounded context_pack before starting execution (§4.4, §5).
+      const contextPack = await this.fetchContextPack(spaceId, activeTask.id);
 
-      const tune = tuneOf(me);
-      const how = [tune.model, tune.effort].filter(Boolean).join(" · ");
-      await this.api(
-        "POST",
-        `/spaces/${encodeURIComponent(spaceId)}/agents/tasks/${encodeURIComponent(activeTask.id)}/progress`,
-        {
-          progressNote: say("已开始", "Started") + (how && ` · ${how}`),
-          ...(wt.branch ? { branch: wt.branch } : {}),
-          worktree: wt.worktreePath,
-        },
-      );
+      const recommended = recommendModelAndEffort(me.tuning, tuneOf(me), {
+        title: contextPack.task.title,
+        description: contextPack.task.description,
+        acceptanceCriteria: contextPack.task.acceptanceCriteria,
+        priority: contextPack.task.priority,
+        dependsOnCount: contextPack.dependencies.length,
+        mode: "implement",
+      });
+      const tune = { model: recommended.model, effort: recommended.effort };
+      const how = [tune.model, tune.effort, recommended.overridden ? `auto:${recommended.tier}` : ""].filter(Boolean).join(" · ");
+      const toolGroups = selectTaskToolGroups(contextPack, "implement");
+      const scopedMcpUrl = `${this.baseUrl}/mcp?tools=${toolGroups.join(",")}`;
 
       const folder = filesFolder(wt.worktreePath, `task-${activeTask.id.slice(0, 8)}`);
       const sendDir = path.join(folder, "send");
-      const files = await this.fetchFiles(filesOf(contextPack), folder);
+      const logDir = path.join(folder, "logs");
       fs.mkdirSync(sendDir, { recursive: true });
+      const scopedMcpCfg = this.scopedMcpConfig(toolGroups);
+
+      // Parallelize task start progress notification and attachment downloads.
+      const [, files] = await Promise.all([
+        this.api("POST", `/spaces/${encodeURIComponent(spaceId)}/agents/tasks/${encodeURIComponent(activeTask.id)}/progress`, {
+          progressNote: say("已开始", "Started") + (how && ` · ${how}`),
+          ...(wt.branch ? { branch: wt.branch } : {}),
+          worktree: wt.worktreePath,
+        }),
+        this.fetchFiles(filesOf(contextPack), folder),
+      ]);
 
       let currentSessionId = this.getTaskSession(me.kind, activeTask.id);
-      let seenMessageSeq = Math.max(0, ...contextPack.discussionSummary.recentMessages.map((m) => m.seq));
+      let seenMessageSeq = Number(contextPack.discussionSummary.nextCursor?.replace("seq:", "") ?? 0) || Math.max(0, ...contextPack.discussionSummary.recentMessages.map((m) => m.seq));
       let followUpPrompt: string | undefined;
       let totalTokens = 0;
       let totalCostCents = 0;
@@ -1530,11 +1577,12 @@ export class AgentRunner {
             mode: "implement",
             files: currentFiles,
             sendDir,
-            mcpConfigPath: this.config.mcpConfigPath,
+            logDir,
+            mcpConfigPath: scopedMcpCfg,
             worktreePath: wt.worktreePath,
             branch: wt.branch,
             isolated,
-            mcpUrl: `${this.baseUrl}/mcp`,
+            mcpUrl: scopedMcpUrl,
             agentToken: this.config.agentToken,
             contextPack,
             tune,
@@ -1597,10 +1645,10 @@ export class AgentRunner {
           return;
         }
 
-        // Before submitting, check whether the user sent any new requirements/changes on this task while we were working.
+        // Before submitting, check incrementally (since cursor + noise filtered) whether the user sent any new requirements/changes.
         const thread = await this.api<{ messages: AgentMessageInfo[] }>(
           "GET",
-          `/spaces/${encodeURIComponent(spaceId)}/agents/messages/thread?taskId=${encodeURIComponent(activeTask.id)}&limit=50`,
+          `/spaces/${encodeURIComponent(spaceId)}/agents/messages/thread?taskId=${encodeURIComponent(activeTask.id)}&limit=50&excludeNoise=1${seenMessageSeq > 0 ? `&since=seq:${seenMessageSeq}` : ""}`,
         ).catch(() => ({ messages: [] as AgentMessageInfo[] }));
         const freshHuman = thread.messages.filter(
           (m) => m.seq > seenMessageSeq && m.fromType === "human" && ["message", "mention", "question"].includes(m.kind) && !m.body.startsWith("🤝"),
@@ -1652,12 +1700,15 @@ export class AgentRunner {
         markSubmitted(wt.worktreePath, activeTask.id);
       }
 
+      const sent = await this.sendFiles(spaceId, sendDir);
+      const unsent = filesToSend(sendDir, 100).length;
+      const said = unsent ? `${lastSummary}\n\n${say(`另有 ${unsent} 个文件没有上传，留在 ${sendDir}`, `${unsent} more file(s) weren't uploaded and are kept in ${sendDir}`)}` : lastSummary;
       await this.api(
         "POST",
         `/spaces/${encodeURIComponent(spaceId)}/agents/tasks/${encodeURIComponent(activeTask.id)}/submit`,
         {
-          resultSummary: formatResult({ said: lastSummary, changedFiles }),
-          ...(await this.sendFiles(spaceId, sendDir)),
+          resultSummary: formatResult({ said, changedFiles }),
+          ...sent,
           ...(wt.branch ? { branch: wt.branch } : {}),
           worktree: wt.worktreePath,
           prUrl: lastPrUrl,
@@ -1715,13 +1766,21 @@ export class AgentRunner {
 
   private async executeReview(spaceId: string, me: AgentInfo, task: AgentTaskInfo, worktreePath: string, signal: AbortSignal): Promise<void> {
     this.log("info", `Reviewing task "${task.title}"`);
-    const { contextPack } = await this.api<{ contextPack: AgentContextPack }>(
-      "GET",
-      `/spaces/${encodeURIComponent(spaceId)}/agents/tasks/${encodeURIComponent(task.id)}/context`,
-    );
+    const contextPack = await this.fetchContextPack(spaceId, task.id);
+    const toolGroups = selectTaskToolGroups(contextPack, "review");
+    const scopedMcpUrl = `${this.baseUrl}/mcp?tools=${toolGroups.join(",")}`;
+    const recommended = recommendModelAndEffort(me.tuning, tuneOf(me), {
+      title: contextPack.task.title,
+      description: contextPack.task.description,
+      acceptanceCriteria: contextPack.task.acceptanceCriteria,
+      priority: contextPack.task.priority,
+      dependsOnCount: contextPack.dependencies.length,
+      mode: "review",
+    });
 
     const folder = filesFolder(worktreePath, `review-${task.id.slice(0, 8)}`);
     const sendDir = path.join(folder, "send");
+    const scopedMcpCfg = this.scopedMcpConfig(toolGroups);
     let execRes;
     let sent: { fileIds?: string[] };
     try {
@@ -1732,12 +1791,13 @@ export class AgentRunner {
         mode: "review",
         files,
         sendDir,
+        mcpConfigPath: scopedMcpCfg,
         worktreePath,
         branch: task.branch ?? "HEAD",
-        mcpUrl: `${this.baseUrl}/mcp`,
+        mcpUrl: scopedMcpUrl,
         agentToken: this.config.agentToken,
         contextPack,
-        tune: tuneOf(me),
+        tune: { model: recommended.model, effort: recommended.effort },
         signal,
       });
       sent = await this.sendFiles(spaceId, sendDir);

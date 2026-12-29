@@ -1,5 +1,6 @@
+import fs from "node:fs";
 import path from "node:path";
-import { AGENT_TOOL_USE_LIMITS, sanitizeAgentText, sanitizeSensitiveText, type AgentToolUse, type AgentToolUseStatus } from "@nootion/shared";
+import { AGENT_TOOL_USE_LIMITS, sanitizeAgentText, sanitizeSensitiveText, truncateTailWithSummary, type AgentToolUse, type AgentToolUseStatus } from "@nootion/shared";
 
 /**
  * What a command line does, as it happens:
@@ -7,7 +8,7 @@ import { AGENT_TOOL_USE_LIMITS, sanitizeAgentText, sanitizeSensitiveText, type A
  * - Or null for any other sign of life (stdout/stderr activity).
  */
 export type ToolActivityUpdate = Pick<AgentToolUse, "name" | "what"> &
-  Partial<Pick<AgentToolUse, "id" | "status" | "input" | "output" | "truncated" | "startedAt" | "finishedAt" | "durationMs">>;
+  Partial<Pick<AgentToolUse, "id" | "status" | "input" | "output" | "truncated" | "logFile" | "startedAt" | "finishedAt" | "durationMs">>;
 
 export type OnActivity = (tool: ToolActivityUpdate | null) => void;
 
@@ -73,8 +74,11 @@ export function summarizeToolInput(input: unknown, cwd: string): { text: string;
   return sanitizeAgentText(parts.join("\n"), AGENT_TOOL_USE_LIMITS.maxInputChars);
 }
 
-/** Extracts and sanitizes a tool result / output payload into a bounded string with truncation flag. */
-export function summarizeToolOutput(raw: unknown): { text: string; truncated: boolean } {
+/** Extracts and sanitizes a tool result / output payload using tail+summary truncation; optionally writes full sanitized log to `logDir`. */
+export function summarizeToolOutput(
+  raw: unknown,
+  opts?: { logDir?: string; callId?: string; cwd?: string },
+): { text: string; truncated: boolean; logFile?: string } {
   if (raw === undefined || raw === null) return { text: "", truncated: false };
   let text = "";
   if (typeof raw === "string") {
@@ -110,7 +114,24 @@ export function summarizeToolOutput(raw: unknown): { text: string; truncated: bo
   } else {
     text = String(raw);
   }
-  return sanitizeAgentText(text, AGENT_TOOL_USE_LIMITS.maxOutputChars);
+  const { text: summaryTail, truncated } = truncateTailWithSummary(text, AGENT_TOOL_USE_LIMITS.maxOutputChars);
+  let logFile: string | undefined;
+  if (truncated && opts?.logDir) {
+    try {
+      fs.mkdirSync(opts.logDir, { recursive: true });
+      const safeId = (opts.callId || `tool-${Date.now()}`).replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 64);
+      const fullPath = path.join(opts.logDir, `${safeId}.log`);
+      fs.writeFileSync(fullPath, sanitizeAgentText(text).text, { encoding: "utf8", mode: 0o600 });
+      logFile = opts.cwd ? path.relative(opts.cwd, fullPath) : fullPath;
+    } catch {
+      // Best-effort full log persistence; never block tool tracking.
+    }
+  }
+  return {
+    text: logFile ? `${summaryTail}\n[full log: ${logFile}]` : summaryTail,
+    truncated,
+    ...(logFile ? { logFile } : {}),
+  };
 }
 
 /** The tools an event of Claude Code or Antigravity (`stream-json`) begins to use (compact shape). */
@@ -131,7 +152,7 @@ export function toolsIn(event: Event, cwd: string): Pick<AgentToolUse, "name" | 
  * - Completion events emit `{ id, name, what, status: "success" | "error", output, truncated }`.
  * Same `id` allows runner and server to update the record in-place without duplicate entries.
  */
-export function toolEventsIn(event: Event, cwd: string): ToolActivityUpdate[] {
+export function toolEventsIn(event: Event, cwd: string, logDir?: string): ToolActivityUpdate[] {
   // 1. Claude Code: assistant tool_use (start)
   if (event.type === "assistant") {
     const content = record(event.message).content;
@@ -160,15 +181,17 @@ export function toolEventsIn(event: Event, cwd: string): ToolActivityUpdate[] {
       .map(record)
       .filter((c) => c.type === "tool_result" && typeof c.tool_use_id === "string" && c.tool_use_id)
       .map((c) => {
-        const out = summarizeToolOutput(c.content);
+        const callId = String(c.tool_use_id).slice(0, 128);
+        const out = summarizeToolOutput(c.content, { logDir, callId, cwd });
         const status: AgentToolUseStatus = c.is_error === true ? "error" : "success";
         return {
-          id: String(c.tool_use_id).slice(0, 128),
+          id: callId,
           name: "",
           what: "",
           status,
           ...(out.text ? { output: out.text } : {}),
           ...(out.truncated ? { truncated: true } : {}),
+          ...(out.logFile ? { logFile: out.logFile } : {}),
         };
       });
   }
@@ -199,7 +222,7 @@ export function toolEventsIn(event: Event, cwd: string): ToolActivityUpdate[] {
 
     if (["DONE", "COMPLETED", "SUCCESS", "ERROR", "FAILED", "CANCELLED"].includes(state)) {
       const isErr = ["ERROR", "FAILED", "CANCELLED"].includes(state) || Boolean(info.error ?? step.error);
-      const out = summarizeToolOutput(info.result ?? info.output ?? info.response ?? info.error ?? step.output ?? step.error);
+      const out = summarizeToolOutput(info.result ?? info.output ?? info.response ?? info.error ?? step.output ?? step.error, { logDir, callId: id, cwd });
       const inp = summarizeToolInput(info.parameters, cwd);
       return [
         {
@@ -210,6 +233,7 @@ export function toolEventsIn(event: Event, cwd: string): ToolActivityUpdate[] {
           ...(inp.text ? { input: inp.text } : {}),
           ...(out.text ? { output: out.text } : {}),
           ...(inp.truncated || out.truncated ? { truncated: true } : {}),
+          ...(out.logFile ? { logFile: out.logFile } : {}),
         },
       ];
     }
@@ -238,11 +262,11 @@ export const watchStream = (cwd: string, onActivity: OnActivity) =>
     for (const tool of event ? toolsIn(event, cwd) : []) onActivity(tool);
   });
 
-/** Rich stream watcher emitting full tool lifecycle updates (running -> success/error, sanitized input/output). */
-export const watchToolStream = (cwd: string, onActivity: OnActivity) =>
+/** Rich stream watcher emitting full tool lifecycle updates (running -> success/error, sanitized tail+summary output, optional full log file). */
+export const watchToolStream = (cwd: string, onActivity: OnActivity, logDir?: string) =>
   lineReader((line) => {
     const event = parse(line);
-    for (const tool of event ? toolEventsIn(event, cwd) : []) onActivity(tool);
+    for (const tool of event ? toolEventsIn(event, cwd, logDir) : []) onActivity(tool);
   });
 
 /** A stream of events as the one list the rest of the runner reads, Antigravity's answer told as Claude Code's is. */

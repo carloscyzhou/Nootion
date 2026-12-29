@@ -1,13 +1,16 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { ServerResponse } from "node:http";
 import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, ne, notInArray, or, sql } from "drizzle-orm";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import {
+  ACTIVITY_THROTTLE,
   agentKindOf,
   AGENT_LIMITS,
   AGENT_TOOL_USE_LIMITS,
   chosenModel,
   CLAUDE_CODE_MODELS,
+  CONTEXT_PACK_DEFAULTS,
+  leanJson,
   modelCatalog,
   modelToRun,
   MAX_SAME_REASON_BLOCK_CYCLES,
@@ -26,6 +29,7 @@ import {
   type AgentBudget,
   type AgentCliAccount,
   type AgentContextPack,
+  type ContextPackSectionHashes,
   type AgentConversation,
   type AgentEventInfo,
   type AgentFile,
@@ -3631,6 +3635,22 @@ export function createAgentCollaboration(app: FastifyInstance) {
       }
       const steps = input.steps ?? task.steps;
 
+      const prevDone = task.steps.filter((s) => s.done).length;
+      const nextDone = steps.filter((s) => s.done).length;
+      const nextPercent = steps.length
+        ? Math.round((nextDone / steps.length) * 100)
+        : input.percent !== undefined
+          ? input.percent
+          : task.progressPercent;
+      const statusChanged = task.status !== "in_progress";
+      const meaningChanged =
+        statusChanged ||
+        task.progressNote !== input.progressNote ||
+        task.progressPercent !== nextPercent ||
+        prevDone !== nextDone ||
+        task.steps.length !== steps.length;
+      const withinDedupWindow = now.getTime() - task.updatedAt.getTime() < ACTIVITY_THROTTLE.progressDedupMs;
+
       const updated = db
         .update(agentTasks)
         .set({
@@ -3659,13 +3679,15 @@ export function createAgentCollaboration(app: FastifyInstance) {
         recordUsage(caller.agentId, task.id, input.tokensDelta ?? 0, input.costCentsDelta ?? 0, now);
       }
 
-      logEvent(spaceId, "task_progress", {
-        agentId: caller.type === "agent" ? caller.agentId : null,
-        actorUserId: caller.type === "human" ? caller.userId : null,
-        taskId: task.id,
-        payload: { progressNote: input.progressNote, percent: updated.progressPercent, ...(steps.length ? { done: steps.filter((s) => s.done).length, steps: steps.length } : {}) },
-        now,
-      });
+      if (meaningChanged || !withinDedupWindow) {
+        logEvent(spaceId, "task_progress", {
+          agentId: caller.type === "agent" ? caller.agentId : null,
+          actorUserId: caller.type === "human" ? caller.userId : null,
+          taskId: task.id,
+          payload: { progressNote: input.progressNote, percent: updated.progressPercent, ...(steps.length ? { done: nextDone, steps: steps.length } : {}) },
+          now,
+        });
+      }
 
       const finalTask = db.select().from(agentTasks).where(eq(agentTasks.id, task.id)).get()!;
       notifySpaceUi(spaceId);
@@ -3760,6 +3782,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
           ...(cleanInput ? { input: cleanInput.text } : {}),
           ...(cleanOutput ? { output: cleanOutput.text } : {}),
           ...(prev.truncated || incoming.truncated || cleanInput?.truncated || cleanOutput?.truncated ? { truncated: true } : {}),
+          ...(incoming.logFile ? { logFile: incoming.logFile } : prev.logFile ? { logFile: prev.logFile } : {}),
           taskId: task.id,
           parentTaskId: task.parentTaskId ?? null,
           agentId: agent.id,
@@ -3780,6 +3803,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
           ...(cleanInput ? { input: cleanInput.text } : {}),
           ...(cleanOutput ? { output: cleanOutput.text } : {}),
           ...(incoming.truncated || cleanInput?.truncated || cleanOutput?.truncated ? { truncated: true } : {}),
+          ...(incoming.logFile ? { logFile: incoming.logFile } : {}),
           taskId: task.id,
           parentTaskId: task.parentTaskId ?? null,
           agentId: agent.id,
@@ -4895,17 +4919,79 @@ export function createAgentCollaboration(app: FastifyInstance) {
     return found;
   }
 
+  const shortHash = (value: unknown): string => createHash("sha256").update(typeof value === "string" ? value : JSON.stringify(value)).digest("hex").slice(0, 12);
+
+  const parseSeqCursor = (since?: string): number | null => {
+    if (!since) return null;
+    const m = /^(?:seq:)?(\d+)$/.exec(since.trim());
+    return m ? Number(m[1]) : null;
+  };
+
+  /** Identifies repetitive low-value thread noise (duplicate blocked/unblocked alerts, boilerplate acks). */
+  const isThreadNoise = (m: { kind: string; fromType: string; body: string }): boolean => {
+    const body = m.body.trim();
+    if (m.kind === "status_update" && /^已收到你的新要求|^Received your new/i.test(body)) return true;
+    if (m.kind === "system" && /blocked(?:\s+by\b|\s*:)|unblocked|Quota exhausted|Signed out/i.test(body)) return true;
+    return false;
+  };
+
+  /** Who a task answers to: only what they add to it changes what is asked. */
+  const personOf = (task: TaskRow): string | null => task.ownerUserId || (task.createdByType === "human" ? task.createdById : null);
+
+  /**
+   * All that the person of a task added to its card, in one text. Nothing is cut inside a message: a requirement lost that way
+   * is lost silently. Past `maxChars` the oldest are named instead, to be read with message_thread.
+   */
+  function buildEffectiveSpec(task: TaskRow, messages: (typeof agentMessages.$inferSelect)[], maxChars: number = CONTEXT_PACK_DEFAULTS.maxSpecChars): string {
+    const owner = personOf(task);
+    const said = messages.filter(
+      (m) => m.taskId === task.id && m.fromType === "human" && m.fromUserId === owner && ["mention", "message", "answer"].includes(m.kind) && m.body.trim() && !m.body.startsWith("🤝"),
+    );
+    const kept: string[] = [];
+    const left: number[] = [];
+    const seen = new Set<string>();
+    let length = 0;
+    for (const m of [...said].reverse()) {
+      const body = m.body.trim();
+      if (seen.has(body)) continue;
+      seen.add(body);
+      if (left.length || (kept.length && length + body.length > maxChars)) left.unshift(m.seq);
+      else {
+        kept.unshift(`[#${m.seq}] ${body}`);
+        length += body.length;
+      }
+    }
+    return [...(left.length ? [`(Earlier ones not shown: ${left.map((n) => `#${n}`).join(", ")}. Read them with message_thread.)`] : []), ...kept].join("\n");
+  }
+
   function getThread(
     spaceId: string,
-    opts: { taskId?: string; threadId?: string; projectId?: string; /** Also what is said about the tasks; of a task, about its parts. */ withTasks?: boolean; recentLimit?: number; viewer?: AgentViewer },
+    opts: {
+      taskId?: string;
+      threadId?: string;
+      projectId?: string;
+      /** Also what is said about the tasks; of a task, about its parts. */
+      withTasks?: boolean;
+      recentLimit?: number;
+      /** Incremental cursor ("seq:42" or "42"): returns only messages with seq > cursor. */
+      since?: string;
+      /** Filter out repetitive system/ack noise (default false to preserve full UI view unless requested). */
+      excludeNoise?: boolean;
+      viewer?: AgentViewer;
+    },
   ): {
     totalCount: number;
     maxRound: number;
     truncatedCount: number;
+    noiseFiltered: number;
+    nextCursor: string | null;
     summary: string;
+    rollingSummary: string;
+    effectiveSpec: string;
     messages: AgentMessageInfo[];
   } {
     const recentLimit = Math.min(Math.max(opts.recentLimit ?? 20, 1), 1000);
+    const sinceSeq = parseSeqCursor(opts.since);
     const condition = opts.taskId
       ? and(eq(agentMessages.spaceId, spaceId), inArray(agentMessages.taskId, opts.withTasks ? treeOf(spaceId, opts.taskId) : [opts.taskId]))
       : opts.threadId
@@ -4935,32 +5021,49 @@ export function createAgentCollaboration(app: FastifyInstance) {
       .filter((m) => !viewer || viewer.all || opts.taskId || messageFor(viewer, m, isConcerned));
     const names = nameMaps(spaceId);
     const maxRound = all.reduce((m, r) => Math.max(m, r.round), 0);
-    const truncatedCount = Math.max(0, all.length - recentLimit);
-    const older = truncatedCount > 0 ? all.slice(0, truncatedCount) : [];
-    const recent = (truncatedCount > 0 ? all.slice(truncatedCount) : all).map((r) => toMessageInfo(r, names));
+    const maxSeq = all.length ? all[all.length - 1]!.seq : null;
+    const nextCursor = maxSeq !== null ? `seq:${maxSeq}` : null;
 
-    let summary = `Total messages: ${all.length} (max round: ${maxRound}).`;
+    const afterCursor = sinceSeq !== null ? all.filter((m) => m.seq > sinceSeq) : all;
+    const filtered = opts.excludeNoise ? afterCursor.filter((m) => !isThreadNoise(m)) : afterCursor;
+    const noiseFiltered = afterCursor.length - filtered.length;
+    const truncatedCount = Math.max(0, filtered.length - recentLimit);
+    const older = truncatedCount > 0 ? filtered.slice(0, truncatedCount) : [];
+    const recent = (truncatedCount > 0 ? filtered.slice(truncatedCount) : filtered).map((r) => toMessageInfo(r, names));
+    const specTask = opts.taskId && sinceSeq === null ? db.select().from(agentTasks).where(and(eq(agentTasks.id, opts.taskId), eq(agentTasks.spaceId, spaceId))).get() : undefined;
+    // What the messages below say already isn't said twice.
+    const effectiveSpec = specTask ? buildEffectiveSpec(specTask, older) : "";
+
+    const summaryBits: string[] = [`Total messages: ${all.length} (max round: ${maxRound}).`];
+    if (sinceSeq !== null) summaryBits.push(`Incremental since seq:${sinceSeq}: ${afterCursor.length} new message(s).`);
+    if (noiseFiltered > 0) summaryBits.push(`${noiseFiltered} repetitive system/ack message(s) collapsed.`);
     if (older.length > 0) {
       const highlights = older
-        .filter((m) => ["review_request", "review_result", "question", "system"].includes(m.kind))
+        .filter((m) => ["review_request", "review_result", "question", "mention"].includes(m.kind))
         .slice(-5)
         .map((m) => {
           const info = toMessageInfo(m, names);
-          return `- [${info.kind}] ${info.senderName}: ${info.body.replace(/\s+/g, " ").slice(0, 160)}`;
+          return `- [${info.kind}] ${info.senderName}: ${info.body.replace(/\s+/g, " ").slice(0, 140)}`;
         });
-      summary = [
-        `${older.length} earlier message(s) omitted to prevent context bloat; showing latest ${recent.length}.`,
-        highlights.length ? `Earlier key events:\n${highlights.join("\n")}` : null,
-      ]
-        .filter(Boolean)
-        .join("\n");
+      summaryBits.push(`${older.length} earlier message(s) omitted to prevent context bloat; showing latest ${recent.length}.`);
+      if (highlights.length) summaryBits.push(`Earlier key events:\n${highlights.join("\n")}`);
     }
+    const summary = summaryBits.join("\n");
+    const rollingSummary = [
+      `Messages: ${all.length} total${noiseFiltered ? `, ${noiseFiltered} noise collapsed` : ""}${truncatedCount ? `, ${truncatedCount} older omitted` : ""}.`,
+    ]
+      .filter(Boolean)
+      .join(" ");
 
     return {
       totalCount: all.length,
       maxRound,
       truncatedCount,
+      noiseFiltered,
+      nextCursor,
       summary,
+      rollingSummary,
+      effectiveSpec,
       messages: recent,
     };
   }
@@ -5077,15 +5180,55 @@ export function createAgentCollaboration(app: FastifyInstance) {
   // --- Context Pack (§4.4, §7.6) ---
 
   /** `userId`: who reads it, or whose agent does; a page they can't open isn't quoted. */
-  function buildContextPack(spaceId: string, taskId: string, recentMessages = 10, agentId?: string, userId?: string): AgentContextPack {
+  function buildContextPack(
+    spaceId: string,
+    taskId: string,
+    recentMessages: number = CONTEXT_PACK_DEFAULTS.recentMessages,
+    agentId?: string,
+    userId?: string,
+    opts?: {
+      maxChars?: number;
+      knownHashes?: Partial<ContextPackSectionHashes>;
+      sinceSeq?: number;
+      compact?: boolean;
+    },
+  ): AgentContextPack {
     const taskRow = db.select().from(agentTasks).where(and(eq(agentTasks.id, taskId), eq(agentTasks.spaceId, spaceId))).get();
     if (!taskRow) throw noTask(taskId);
+    const compact = opts?.compact !== false;
+    const maxChars = Math.min(Math.max(opts?.maxChars ?? CONTEXT_PACK_DEFAULTS.maxChars, 2_500), CONTEXT_PACK_DEFAULTS.hardMaxChars);
+    const known = opts?.knownHashes;
     const reader = agentId ? db.select().from(agents).where(and(eq(agents.id, agentId), eq(agents.spaceId, spaceId))).get() : undefined;
     const settings = reader ? settingsOf(reader) : getSettings(spaceId);
     const names = nameMaps(spaceId);
-    const task = toTaskInfo(taskRow, names);
+    const fullTask = toTaskInfo(taskRow, names);
+    const task: AgentTaskInfo = compact
+      ? {
+          ...fullTask,
+          // Keep summary counters, drop verbose per-tool logs from context_pack payload (available via /tools endpoint).
+          activity: fullTask.activity
+            ? { at: fullTask.activity.at, toolCalls: fullTask.activity.toolCalls, filesChanged: fullTask.activity.filesChanged, tools: [] }
+            : null,
+        }
+      : fullTask;
 
-    const dependencies = taskRow.dependsOn.length
+    // Keywords for lightweight relevance scoring of pages & memory notes.
+    const keywords = new Set(
+      `${taskRow.title} ${taskRow.description} ${taskRow.acceptanceCriteria}`
+        .toLowerCase()
+        .split(/[\s,.;:!?()[\]{}"'`/\\|]+/)
+        .filter((w) => w.length >= 3)
+        .slice(0, 60),
+    );
+    const relevanceOf = (text: string) => {
+      if (!keywords.size) return 0;
+      const hay = text.toLowerCase();
+      let score = 0;
+      for (const kw of keywords) if (hay.includes(kw)) score++;
+      return score;
+    };
+
+    const rawDeps = taskRow.dependsOn.length
       ? db
           .select()
           .from(agentTasks)
@@ -5105,30 +5248,38 @@ export function createAgentCollaboration(app: FastifyInstance) {
     const project = taskRow.projectId ? projectRow(spaceId, taskRow.projectId) : null;
     // The task's own first, then those of its project.
     const pageIds = [...new Set([...taskRow.relatedPageIds, ...(project?.pageIds ?? [])])];
-    const relatedPages = pageIds.length
+    const pageRows = pageIds.length
       ? db
           .select()
           .from(pages)
           .where(and(eq(pages.workspaceId, spaceId), inArray(pages.id, pageIds), isNull(pages.deletedAt)))
           .all()
           .filter((p) => !userId || getPageRole(db, userId, p.id))
-          .sort((a, b) => pageIds.indexOf(a.id) - pageIds.indexOf(b.id))
-          .map((p) => {
-            const md = p.contentJson
-              ? toMarkdown(p.contentJson as ProseMirrorNode, { file: () => null, page: (id) => `/page/${id}` })
-              : (p.contentText ?? "");
-            // Many pages, as a project may have: a shorter start of each.
-            const limit = Math.max(400, Math.min(2000, Math.floor(24_000 / pageIds.length)));
-            return {
-              id: p.id,
-              title: p.title,
-              icon: p.icon,
-              excerpt: md.slice(0, limit),
-              truncated: md.length > limit,
-              files: filesShownOn(p),
-            };
-          })
       : [];
+    const rawPages = pageRows
+      .sort((a, b) => {
+        const aOwn = taskRow.relatedPageIds.includes(a.id) ? 1 : 0;
+        const bOwn = taskRow.relatedPageIds.includes(b.id) ? 1 : 0;
+        if (aOwn !== bOwn) return bOwn - aOwn;
+        return relevanceOf(`${b.title} ${b.contentText ?? ""}`) - relevanceOf(`${a.title} ${a.contentText ?? ""}`) || pageIds.indexOf(a.id) - pageIds.indexOf(b.id);
+      })
+      .map((p) => {
+        const md = p.contentJson
+          ? toMarkdown(p.contentJson as ProseMirrorNode, { file: () => null, page: (id) => `/page/${id}` })
+          : (p.contentText ?? "");
+        const limit = compact ? Math.max(240, Math.min(700, Math.floor(1_400 / Math.max(1, pageIds.length)))) : Math.max(400, Math.min(2000, Math.floor(24_000 / Math.max(1, pageIds.length))));
+        const hash = shortHash(`${p.title}\n${md}`);
+        return {
+          id: p.id,
+          title: p.title,
+          icon: p.icon,
+          excerpt: md.slice(0, limit),
+          truncated: md.length > limit,
+          hash,
+          files: filesShownOn(p),
+          rawLength: md.length,
+        };
+      });
 
     const allTaskMsgs = db
       .select()
@@ -5138,19 +5289,25 @@ export function createAgentCollaboration(app: FastifyInstance) {
       .all();
 
     const maxRoundsSeen = allTaskMsgs.reduce((m, r) => Math.max(m, r.round), 0);
+    const maxSeq = allTaskMsgs.length ? allTaskMsgs[allTaskMsgs.length - 1]!.seq : null;
     const latestReview = [...allTaskMsgs].reverse().find((m) => m.kind === "review_result");
     const openQuestions = allTaskMsgs
       .filter((m) => m.kind === "question" && !m.answeredAt)
       .map((m) => toMessageInfo(m, names));
-    const boundedLimit = Math.min(Math.max(recentMessages, 1), 25);
-    const recent = allTaskMsgs.slice(-boundedLimit).map((m) => toMessageInfo(m, names));
+
+    const signalMsgs = compact ? allTaskMsgs.filter((m) => !isThreadNoise(m)) : allTaskMsgs;
+    const noiseFiltered = allTaskMsgs.length - signalMsgs.length;
+    const afterCursor = opts?.sinceSeq !== undefined ? signalMsgs.filter((m) => m.seq > opts.sinceSeq!) : signalMsgs;
+    const boundedLimit = Math.min(Math.max(recentMessages, 1), compact ? 12 : 25);
+    const recentRaw = afterCursor.slice(-boundedLimit).map((m) => toMessageInfo(m, names));
+    const effectiveSpec = compact ? buildEffectiveSpec(taskRow, allTaskMsgs) : "";
 
     const actorOwnerId = reader?.ownerUserId ?? userId;
     const ownerSkills = actorOwnerId
       ? app.skills
           .list(actorOwnerId)
           .filter((s) => s.enabled)
-          .map(({ name, description, tags }) => ({ name, description, tags }))
+          .map(({ name, description, tags }) => ({ name, description: compact ? description.slice(0, 120) : description, tags }))
       : [];
     const ownTask = !taskRow.ownerUserId || taskRow.ownerUserId === actorOwnerId;
     const ownerConnectors =
@@ -5160,18 +5317,106 @@ export function createAgentCollaboration(app: FastifyInstance) {
             .filter((c) => c.enabled && c.state === "ok")
             .map((c) => ({ name: c.name, tools: c.tools.filter((x) => !x.off).map((x) => x.name) }))
         : [];
-    const memory = app.memory.notesFor({
+    const rawMemory = app.memory.notesFor({
       spaceId,
       projectId: taskRow.projectId,
       userId: ownTask ? (actorOwnerId ?? null) : null,
       text: `${taskRow.title}\n${taskRow.description}\n${taskRow.acceptanceCriteria}`,
     });
 
-    return {
+    const fullRules = [settings.rules, project?.rules].filter(Boolean).join("\n\n");
+    const sectionHashes: ContextPackSectionHashes = {
+      rules: shortHash(fullRules),
+      connectors: shortHash(ownerConnectors),
+      skills: shortHash(ownerSkills),
+      memory: shortHash(rawMemory.map((m) => `${m.id}:${m.updatedAt}`)),
+      pages: Object.fromEntries(rawPages.map((p) => [p.id, p.hash])),
+    };
+
+    // Estimate raw unoptimized size (legacy full shape) for transparent savings metrics.
+    const rawChars =
+      JSON.stringify({
+        securityBoundary: AGENT_SECURITY_BOUNDARY,
+        rules: fullRules,
+        task: fullTask,
+        dependencies: rawDeps,
+        relatedPages: pageRows.map((p) => ({ id: p.id, title: p.title, excerpt: (p.contentText ?? "").slice(0, 2000) })),
+        recentMessages: allTaskMsgs.slice(-10).map((m) => toMessageInfo(m, names)),
+        memory: rawMemory,
+        skills: ownerSkills,
+        connectors: ownerConnectors,
+      }).length;
+
+    const cachedSections: string[] = [];
+    const truncatedSections: string[] = [];
+
+    const rulesCached = Boolean(known?.rules && known.rules === sectionHashes.rules && fullRules);
+    if (rulesCached) cachedSections.push("rules");
+    // The rules, the card and what its person said are never cut, even past the budget: what follows them is.
+    const rules = rulesCached ? `[unchanged; hash:${sectionHashes.rules}]` : fullRules;
+
+    const connectorsCached = Boolean(known?.connectors && known.connectors === sectionHashes.connectors && ownerConnectors.length);
+    if (connectorsCached) cachedSections.push("connectors");
+    let connectors = connectorsCached
+      ? ownerConnectors.map((c) => ({ name: c.name, tools: [] as string[] }))
+      : compact
+        ? ownerConnectors.map((c) => ({ name: c.name, tools: c.tools.slice(0, 8) }))
+        : ownerConnectors;
+
+    const skillsCached = Boolean(known?.skills && known.skills === sectionHashes.skills && ownerSkills.length);
+    if (skillsCached) cachedSections.push("skills");
+    let skills = skillsCached ? [] : ownerSkills;
+
+    const memoryCached = Boolean(known?.memory && known.memory === sectionHashes.memory && rawMemory.length);
+    if (memoryCached) cachedSections.push("memory");
+    let memory = memoryCached
+      ? []
+      : compact
+        ? rawMemory.map((m) => (m.body.length > 260 ? { ...m, body: `${m.body.slice(0, 250)}…`, truncated: true } : m))
+        : rawMemory;
+
+    let dependencies = compact
+      ? rawDeps.map((d) => ({
+          ...d,
+          resultSummary: d.resultSummary && d.resultSummary.length > 360 ? `${d.resultSummary.slice(0, 350).trimEnd()}…` : d.resultSummary,
+          files: d.files.slice(0, 4),
+        }))
+      : rawDeps;
+    if (compact && rawDeps.some((d) => (d.resultSummary?.length ?? 0) > 360)) truncatedSections.push("dependencies");
+
+    let relatedPages = rawPages.map(({ rawLength: _rawLen, ...p }): AgentContextPack["relatedPages"][number] => {
+      if (known?.pages?.[p.id] && known.pages[p.id] === p.hash) {
+        cachedSections.push(`page:${p.id}`);
+        return { ...p, excerpt: `[unchanged; hash:${p.hash}]`, cached: true };
+      }
+      return p;
+    });
+    if (relatedPages.some((p) => p.truncated)) truncatedSections.push("relatedPages");
+
+    // A person's words, an answer and a review are kept whole; what is in effectiveSpec already is only pointed at.
+    const shorten = (m: AgentMessageInfo, max: number): AgentMessageInfo => {
+      if (!m.answerTo && effectiveSpec.includes(`[#${m.seq}] `)) return { ...m, body: `(see #${m.seq} in effectiveSpec)` };
+      if (m.fromType === "human" || m.kind === "answer" || m.kind === "review_result" || m.body.length <= max) return m;
+      return { ...m, body: `${m.body.slice(0, max).trimEnd()}…` };
+    };
+    // One without files would point there and say nothing else.
+    const told = (max: number) => recentRaw.map((m) => shorten(m, max)).filter((m) => m.files.length || !m.body.startsWith("(see #"));
+    let recent = compact ? told(380) : recentRaw;
+
+    const rollingSummary = [
+      `${allTaskMsgs.length} total message(s)`,
+      noiseFiltered ? `${noiseFiltered} noise collapsed` : null,
+      effectiveSpec ? `effectiveSpec merged` : null,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+
+    const assemble = (): AgentContextPack => ({
       securityBoundary: AGENT_SECURITY_BOUNDARY,
-      rules: [settings.rules, project?.rules].filter(Boolean).join("\n\n"),
+      rules,
       generatedAt: new Date().toISOString(),
       task,
+      ...(effectiveSpec ? { effectiveSpec } : {}),
       dependencies,
       relatedPages,
       discussionSummary: {
@@ -5181,11 +5426,63 @@ export function createAgentCollaboration(app: FastifyInstance) {
         latestReviewFeedback: latestReview?.body ?? null,
         openQuestions,
         recentMessages: recent,
+        nextCursor: maxSeq !== null ? `seq:${maxSeq}` : null,
+        rollingSummary,
+        noiseFiltered,
       },
       ...(memory.length ? { memory } : {}),
-      ...(ownerSkills.length ? { skills: ownerSkills } : {}),
-      ...(ownerConnectors.length ? { connectors: ownerConnectors } : {}),
+      ...(skills.length ? { skills } : {}),
+      ...(connectors.length ? { connectors } : {}),
+      sectionHashes,
+      ...(cachedSections.length ? { cachedSections } : {}),
+    });
+
+    // Enforce hard char budget in compact mode via progressive relevance-preserving trimming.
+    let pack = assemble();
+    if (compact) {
+      const sizeOf = (p: AgentContextPack) => leanJson(p).length;
+      if (sizeOf(pack) > maxChars && relatedPages.length) {
+        relatedPages = relatedPages.map((p) => (p.cached ? p : { ...p, excerpt: p.excerpt.slice(0, 200), truncated: true }));
+        if (!truncatedSections.includes("relatedPages")) truncatedSections.push("relatedPages");
+        pack = assemble();
+      }
+      if (sizeOf(pack) > maxChars && memory.length) {
+        memory = memory.map((m) => ({ ...m, body: m.body.slice(0, 140), truncated: m.truncated || m.body.length > 140 }));
+        if (!truncatedSections.includes("memory")) truncatedSections.push("memory");
+        pack = assemble();
+      }
+      if (sizeOf(pack) > maxChars && dependencies.length) {
+        dependencies = dependencies.map((d) => ({ ...d, resultSummary: d.resultSummary ? `${d.resultSummary.slice(0, 160)}…` : null, files: [] }));
+        if (!truncatedSections.includes("dependencies")) truncatedSections.push("dependencies");
+        pack = assemble();
+      }
+      if (sizeOf(pack) > maxChars && recent.length) {
+        recent = told(160);
+        if (!truncatedSections.includes("discussion")) truncatedSections.push("discussion");
+        pack = assemble();
+      }
+      if (sizeOf(pack) > maxChars && connectors.length) {
+        connectors = connectors.map((c) => ({ name: c.name, tools: [] }));
+        if (!truncatedSections.includes("connectors")) truncatedSections.push("connectors");
+        pack = assemble();
+      }
+      if (sizeOf(pack) > maxChars && skills.length) {
+        skills = skills.map((s) => ({ name: s.name, description: "", tags: [] }));
+        if (!truncatedSections.includes("skills")) truncatedSections.push("skills");
+        pack = assemble();
+      }
+    }
+
+    const actualChars = leanJson(pack).length;
+    const savedPercent = rawChars > 0 ? Math.max(0, Math.round(((rawChars - actualChars) / rawChars) * 100)) : 0;
+    pack.budget = {
+      maxChars,
+      actualChars,
+      rawChars,
+      savedPercent,
+      truncatedSections,
     };
+    return pack;
   }
 
   // --- Page Comment @agent Bridge (§3.5, §9.7) ---

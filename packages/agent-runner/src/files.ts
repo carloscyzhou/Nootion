@@ -4,7 +4,7 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream } from "node:stream/web";
-import type { AgentContextPack, AgentFile } from "@nootion/shared";
+import { SCREENSHOT_POLICY, type AgentContextPack, type AgentFile } from "@nootion/shared";
 
 /** Where the files of a task or a message are, in the folder its command line works in: never part of a commit. */
 export const FILES_DIR = ".nootion-files";
@@ -107,6 +107,63 @@ export function filesToSend(dir: string, max: number): string[] {
     .map((e) => path.join(e.parentPath ?? e.path, e.name))
     .sort()
     .slice(0, max);
+}
+
+const IMAGE_EXT = /\.(?:png|jpe?g|webp)$/i;
+
+/**
+ * Applies `SCREENSHOT_POLICY` to outgoing image attachments:
+ * - Compresses oversized PNG screenshots (> maxBytesPerImage) when macOS `sips` is available,
+ * - Keeps at most `maxImages` screenshots (all non-image files remain untouched) so visual acceptance stays lean.
+ */
+export function optimizeScreenshotsForSend(
+  paths: string[],
+  opts: { maxImages?: number; maxBytes?: number; compress?: boolean } = {},
+): { paths: string[]; droppedImages: number; compressedCount: number; savedBytes: number } {
+  const maxImages = opts.maxImages ?? SCREENSHOT_POLICY.maxPerSubmission;
+  const maxBytes = opts.maxBytes ?? SCREENSHOT_POLICY.maxBytesPerImage;
+  const kept: string[] = [];
+  let imageCount = 0;
+  let droppedImages = 0;
+  let compressedCount = 0;
+  let savedBytes = 0;
+
+  for (const filePath of paths) {
+    if (!IMAGE_EXT.test(filePath)) {
+      kept.push(filePath);
+      continue;
+    }
+    if (imageCount >= maxImages) {
+      droppedImages++;
+      continue;
+    }
+    imageCount++;
+    let chosen = filePath;
+    if (opts.compress !== false && process.platform === "darwin" && /\.png$/i.test(filePath)) {
+      try {
+        const before = fs.statSync(filePath).size;
+        if (before > maxBytes) {
+          const jpgPath = filePath.replace(/\.png$/i, ".jpg");
+          execFileSync("sips", ["-s", "format", "jpeg", "-s", "formatOptions", "80", "-Z", String(SCREENSHOT_POLICY.maxWidthDesktop), filePath, "--out", jpgPath], {
+            stdio: "ignore",
+            timeout: 15_000,
+          });
+          const after = fs.statSync(jpgPath).size;
+          if (after > 0 && after < before) {
+            chosen = jpgPath;
+            compressedCount++;
+            savedBytes += before - after;
+          } else {
+            fs.rmSync(jpgPath, { force: true });
+          }
+        }
+      } catch {
+        // Keep original file if sips is unavailable or fails.
+      }
+    }
+    kept.push(chosen);
+  }
+  return { paths: kept, droppedImages, compressedCount, savedBytes };
 }
 
 /** What the prompt says about them. */

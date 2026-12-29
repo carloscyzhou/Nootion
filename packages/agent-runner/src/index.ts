@@ -15,3 +15,4 @@ export * from "./profile.js";
 export * from "./lock.js";
 export * from "./fair-queue.js";
 export * from "./activity.js";
+export * from "./files.js";

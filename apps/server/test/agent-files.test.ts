@@ -175,6 +175,7 @@ describe("pictures and files between agents", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nootion-files-"));
     fs.writeFileSync(path.join(dir, "secret.txt"), "not to be sent");
     const saw: string[] = [];
+    let many = false;
     const read = (files: CliExecutionInput["files"]) => files!.map((f) => `${path.basename(f.path)}=${fs.readFileSync(f.path, "utf8")}`);
     let asked: CliAnswerInput | null = null;
     const runner = new AgentRunner({
@@ -187,7 +188,8 @@ describe("pictures and files between agents", () => {
       log: () => {},
       executor: async ({ files, sendDir }) => {
         saw.push(...read(files));
-        fs.writeFileSync(path.join(sendDir!, "shot.png"), PNG);
+        if (many) for (let i = 1; i <= 8; i++) fs.writeFileSync(path.join(sendDir!, `shot-${i}.png`), PNG);
+        else fs.writeFileSync(path.join(sendDir!, "shot.png"), PNG);
         fs.symlinkSync(path.join(dir, "secret.txt"), path.join(sendDir!, "link.txt"));
         return { summary: "done", testResult: "ok", tokensUsed: 1, costCentsUsed: 0 };
       },
@@ -204,6 +206,15 @@ describe("pictures and files between agents", () => {
     expect(saw).toEqual(["notes.txt=one", "notes-2.txt=two"]);
     // A link to something else of the computer isn't followed.
     expect((await now()).resultFiles).toMatchObject([{ name: "shot.png", mimeType: "image/png", size: PNG.length }]);
+
+    // Of many pictures the first few are sent; the others are neither lost nor passed over in silence.
+    many = true;
+    const second = await task(admin, { assigneeAgentIds: [id] });
+    const then = async () => (await admin.get(url(`/tasks/${second.id}`))).json().task as AgentTaskInfo;
+    await expect.poll(async () => (await then()).status, { timeout: 8000 }).toBe("in_review");
+    expect((await then()).resultFiles).toHaveLength(6);
+    expect((await then()).resultSummary).toMatch(/2 more file|另有 2 个文件/);
+    expect(fs.readdirSync(path.join(dir, ".nootion-files", `task-${second.id.slice(0, 8)}`, "send")).sort()).toEqual(["link.txt", "shot-7.png", "shot-8.png"]);
 
     await admin.post(url("/messages"), { toAgentId: id, fileIds: [one.id] });
     await expect.poll(() => asked, { timeout: 8000 }).toMatchObject({ body: "notes.txt=one" });
