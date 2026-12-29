@@ -204,6 +204,19 @@ export function prepareTaskWorktree(opts: {
 }
 
 /** Summarizes modified/committed files in a worktree relative to baseCommit without dumping huge raw diffs (§7.8). */
+/** How many files are changed since a commit, and what tells one state of them from the next. */
+export function filesTouched(worktreePath: string, baseCommit: string): { count: number; state: string } | null {
+  try {
+    const list = (args: string[]) => gitRaw(worktreePath, ["-c", "core.quotepath=off", ...args]).split("\0").filter(Boolean);
+    const files = [...new Set([...list(["diff", "--name-only", "-z", baseCommit]), ...list(["ls-files", "--others", "--exclude-standard", "-z"])])];
+    const changedAt = (file: string) => fs.statSync(path.join(worktreePath, file), { throwIfNoEntry: false })?.mtimeMs ?? 0;
+    return { count: files.length, state: files.map((f) => `${f}:${changedAt(f)}`).join("\n") };
+  } catch {
+    // Git is busy with it: next time.
+    return null;
+  }
+}
+
 export function inspectWorktreeChanges(worktreePath: string, baseCommit?: string): WorktreeInspection {
   const branch = git(worktreePath, ["rev-parse", "--abbrev-ref", "HEAD"]);
   const headCommit = git(worktreePath, ["rev-parse", "HEAD"]);

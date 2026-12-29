@@ -30,6 +30,7 @@ import {
   taskSubmitInput,
   taskUnblockInput,
   taskUpdateByHumanInput,
+  taskActivityInput,
   taskUpdateProgressInput,
   updateAgentByHumanInput,
   WORKSPACE_ROLE_TO_PAGE_ROLE,
@@ -503,6 +504,11 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
     const caller = resolveSpaceCaller(app, req, req.params.spaceId);
     const input = parseBody(taskUpdateProgressInput, req.body);
     return { task: app.agentCollab.updateTaskProgress(caller, req.params.spaceId, req.params.taskId, input) };
+  });
+
+  app.post<{ Params: { spaceId: string; taskId: string } }>("/spaces/:spaceId/agents/tasks/:taskId/activity", async (req) => {
+    const caller = resolveSpaceCaller(app, req, req.params.spaceId);
+    return app.agentCollab.reportActivity(caller, req.params.spaceId, req.params.taskId, parseBody(taskActivityInput, req.body));
   });
 
   app.post<{ Params: { spaceId: string; taskId: string } }>("/spaces/:spaceId/agents/tasks/:taskId/submit", async (req) => {

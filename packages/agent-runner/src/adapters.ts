@@ -1,6 +1,7 @@
 import { execFile, spawn } from "node:child_process";
-import { AGENT_SECURITY_BOUNDARY, DESIGN_RULES, MEMORY_RULES, type AgentContextPack, type AgentKind, type AgentPlan } from "@nootion/shared";
+import { AGENT_SECURITY_BOUNDARY, DESIGN_RULES, MEMORY_RULES, PROGRESS_RULES, type AgentContextPack, type AgentKind, type AgentPlan } from "@nootion/shared";
 import { planUsage } from "./account.js";
+import { asOneAnswer, watchStream, type OnActivity } from "./activity.js";
 import { enrichedPath, findCli, invocation, canResume, type CliInvocationSpec, type CliTune } from "./clis.js";
 import { listed, type LocalFile } from "./files.js";
 import { antigravityPlan, nearlyUsedUp, planIn, QuotaError, quotaIn, signedOutIn } from "./quota.js";
@@ -24,6 +25,8 @@ export interface CliExecutionInput {
   sessionId?: string;
   /** Focused follow-up prompt (e.g. new human instructions or review feedback) used when resuming an existing session. */
   followUpPrompt?: string;
+  /** Told of what the command line does, while it does it. */
+  onActivity?: OnActivity;
   /** Ends it: the task was given to someone else, or called off. */
   signal?: AbortSignal;
 }
@@ -69,6 +72,7 @@ export function buildAgentPrompt(input: CliExecutionInput): string {
       ? `You are acting as an INDEPENDENT REVIEWER for Task "${task.title}" (${task.id}). Inspect the implementation and acceptance criteria, then output a JSON block {"verdict":"approve"|"request_changes","comment":"..."} at the end.`
       : `You are executing Task "${task.title}" (${task.id}) in repository "${input.worktreePath}"${input.branch ? ` on branch "${input.branch}"` : ""}. Work directly on the current branch — do NOT create new branches unless the user explicitly asks you to.${input.isolated ? " It is a git worktree of this task's own, as other tasks run beside it: commit your work here, stay out of other folders of the repository, and don't merge or push: that is done once the task is accepted." : ""}\nWhen only someone else can say how to go on (a decision, an approval, something missing from the card), don't guess: stop, and end with a JSON block {"question":"...","options":["..."],"recommended":"...","default_action":"what you do if nobody answers"}. Leave default_action out for anything dangerous or that can't be undone. You are run again with the answer.\nYour last message goes to the person as the result: in the language of the task card, plainly and shortly, say what is done now, how you checked it, and what is left, if anything. No log of your steps.`,
     DESIGN_RULES,
+    ...(input.mode === "implement" ? [PROGRESS_RULES] : []),
     ...(input.contextPack.rules ? ["", "## Rules of the Space (set by its people, apply to every task)", input.contextPack.rules] : []),
     ...(skills?.length
       ? [
@@ -152,6 +156,7 @@ export function buildResumePrompt(input: CliExecutionInput): string {
   const sections: string[] = [
     `Continue working on Task "${task.title}" (${task.id}) in this same session and repository (stay on the current branch; do not create new branches).`,
     "Apply the latest feedback, answers, or requirement changes below, verify your changes, and summarize concisely what you updated.",
+    PROGRESS_RULES,
   ];
   if (task.handoffNote) sections.push("", "### Where It Stood", task.handoffNote);
   if (recent.length > 0) {
@@ -345,7 +350,7 @@ export const defaultCliExecutor: AgentExecutor = async (input) => {
     const resumePrompt = input.followUpPrompt || buildResumePrompt(input);
     const resumeSpec = buildCliInvocation(input, resumePrompt, input.sessionId);
     try {
-      const out = await runCli(input.kind, resumeSpec, input.worktreePath, { signal: input.signal });
+      const out = await runCli(input.kind, resumeSpec, input.worktreePath, { signal: input.signal, onActivity: input.onActivity });
       stdout = out.stdout;
       stderr = out.stderr;
       resumed = true;
@@ -358,7 +363,7 @@ export const defaultCliExecutor: AgentExecutor = async (input) => {
   if (!resumed) {
     const freshPrompt = input.followUpPrompt ? `${buildAgentPrompt(input)}\n\n### New Instructions from User\n${input.followUpPrompt}` : buildAgentPrompt(input);
     const spec = buildCliInvocation(input, freshPrompt);
-    const out = await runCli(input.kind, spec, input.worktreePath, { signal: input.signal });
+    const out = await runCli(input.kind, spec, input.worktreePath, { signal: input.signal, onActivity: input.onActivity });
     stdout = out.stdout;
     stderr = out.stderr;
   }
@@ -411,8 +416,9 @@ async function runCli(
   kind: AgentKind,
   spec: CliInvocationSpec,
   cwd: string,
-  opts: { timeout?: number; signal?: AbortSignal } = {},
+  { onActivity, ...opts }: { timeout?: number; signal?: AbortSignal; onActivity?: OnActivity } = {},
 ): Promise<{ stdout: string; stderr: string }> {
+  const streams = spec.args.includes("stream-json");
   const stdoutChunks: Buffer[] = [];
   const stderrChunks: Buffer[] = [];
 
@@ -425,11 +431,16 @@ async function runCli(
     });
     child.stdout.on("data", (chunk: Buffer) => stdoutChunks.push(chunk));
     child.stderr.on("data", (chunk: Buffer) => stderrChunks.push(chunk));
+    if (onActivity) {
+      if (streams) child.stdout.on("data", watchStream(cwd, onActivity));
+      for (const out of [child.stdout, child.stderr]) out.on("data", () => onActivity(null));
+    }
     child.on("error", reject);
     child.on("close", (code) => resolve(code ?? 1));
   });
 
-  const stdout = Buffer.concat(stdoutChunks).toString("utf8");
+  const printed = Buffer.concat(stdoutChunks).toString("utf8");
+  const stdout = streams ? asOneAnswer(printed) : printed;
   const stderr = Buffer.concat(stderrChunks).toString("utf8");
   const plan = planIn(stdout);
   if (plan) plansSaid.set(kind, plan);

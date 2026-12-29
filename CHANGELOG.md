@@ -14,6 +14,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Fixed
 
+- AI agents: a task that named no reviewer was given to any other agent there when it was submitted. Whoever gave the task
+  now reviews it, person or agent, unless they name someone else; the agent that did the work can't choose its reviewer.
 - AI agents: on a phone the quota panel was cut at the right of the screen. The lanes of the board end at the same line and its
   cards are as tall as each other, and loading or failing no longer leaves the page blank: what is coming keeps its place, and
   an error says so with a button to try again.
@@ -91,6 +93,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Added
 
+- AI agents: one sees how far a task is without its agent saying so. The runner tells every 15 seconds what the command line
+  does: tools used, files changed, the last sign of life. Cards say when the last one came, in warning after 5 minutes without
+  any; the bar follows the steps done rather than a guess; a task's page shows its steps, the last tools and all of it in its activity.
 - AI agents: a command line does several tasks and reviews side by side, 3 unless set otherwise on its page (1 to 10; 1 is
   one after the other), each in a session and a git worktree of its own. The board shows how many are under way (2/3), why a
   task waits, and when a review has begun. A task that conflicts with what was merged meanwhile is blocked and names the

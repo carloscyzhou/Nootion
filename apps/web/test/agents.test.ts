@@ -6,6 +6,8 @@ import {
   common,
   criteriaOf,
   groupTasks,
+  isStalled,
+  lastSign,
   failure,
   holdersOf,
   mayChange,
@@ -56,6 +58,24 @@ describe("the plans of the agents", () => {
     expect(whyNoPlan({ kind: "codex", plan: null })).toContain("Nothing told yet");
     expect(whyNoPlan({ kind: "antigravity", plan: null })).toContain("Google account");
     expect(whyNoPlan({ kind: "opencode", plan: null })).toContain("Not available");
+  });
+});
+
+describe("when a task last gave a sign of itself", () => {
+  const at = (min: number) => new Date(Date.UTC(2026, 0, 1, 10, min)).toISOString();
+  const now = new Date(at(10)).getTime();
+  const seen = (min: number) => ({ at: at(min), toolCalls: 3, filesChanged: 1, tools: [] });
+
+  it("is a word of its agent or what its command line did, whichever came last", () => {
+    expect(lastSign({ updatedAt: at(1), activity: null })).toBe(at(1));
+    expect(lastSign({ updatedAt: at(1), activity: seen(8) })).toBe(at(8));
+    expect(lastSign({ updatedAt: at(9), activity: seen(8) })).toBe(at(9));
+  });
+
+  it("is a warning after more than five minutes", () => {
+    expect(isStalled({ updatedAt: at(4), activity: null }, now)).toBe(true);
+    expect(isStalled({ updatedAt: at(5), activity: null }, now)).toBe(false);
+    expect(isStalled({ updatedAt: at(1), activity: seen(6) }, now)).toBe(false);
   });
 });
 

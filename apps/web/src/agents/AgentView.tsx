@@ -5,9 +5,9 @@ import { ErrorText, Modal } from "../components/ui";
 import { ask } from "../lib/confirm";
 import { workspaceName } from "../lib/labels";
 import { useWorkspaces } from "../lib/queries";
-import { Progress, projectColor, standing } from "./Board";
+import { isAtWork, projectColor, standing, TaskProgress } from "./Board";
 import { AgentSpaceProvider, common, holdersOf, progressText, useAgentBoard, useAgentChanges, workloadOf, type AgentInSpaces } from "./data";
-import { AgentMark, agentDoing, agentState, Ago, areaClass, Button, cardClass, clock, headingClass, inputClass, kindName, Picker, Segments, Switch } from "./parts";
+import { AgentMark, agentDoing, agentState, Ago, areaClass, Button, cardClass, clock, headingClass, inputClass, kindName, LastSign, Picker, Segments, Switch } from "./parts";
 import { useDraft } from "./RulesDialog";
 import { Pane, PaneFoot } from "./Split";
 import { usageText } from "./TaskView";
@@ -267,6 +267,7 @@ function LinkRow({ onClick, children, ...data }: { onClick: () => void; children
 function Running({ task }: { task: AgentTaskInfo }) {
   const space = useAgentBoard().find((s) => s.spaceId === task.spaceId)!;
   const note = progressText(task.progressNote);
+  const { waits } = standing(task, space);
   return (
     <button
       type="button"
@@ -278,9 +279,10 @@ function Running({ task }: { task: AgentTaskInfo }) {
       <span className="mt-1 block text-[17px] leading-snug font-semibold tracking-tight [overflow-wrap:anywhere]">{task.title}</span>
       {note && <span className="mt-1.5 line-clamp-3 text-[14px] text-dim [overflow-wrap:anywhere]">{note.replace(/`|\*\*/g, "")}</span>}
       <span className="mt-3.5 flex items-center gap-3 text-[12px] text-dim">
-        <span className="flex-1">{task.progressPercent !== null && <Progress percent={task.progressPercent} />}</span>
-        {task.progressPercent !== null && <span className="tabular-nums">{task.progressPercent}%</span>}
-        <Ago at={task.claimedAt ?? task.updatedAt} />
+        <TaskProgress task={task} />
+      </span>
+      <span className="mt-1.5 flex h-4 items-center text-[12px] text-dim">
+        {isAtWork(task) && !waits ? <LastSign task={task} /> : <Ago at={task.updatedAt} />}
       </span>
     </button>
   );

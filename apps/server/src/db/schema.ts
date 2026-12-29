@@ -5,6 +5,8 @@ import type {
   AgentBudget,
   AgentOverrides,
   AgentEventType,
+  AgentTaskActivity,
+  AgentTaskStep,
   AgentKind,
   AgentMessageKind,
   AgentPauseReason,
@@ -1387,6 +1389,11 @@ export const agentProjects = sqliteTable(
   (t) => [index("agent_projects_space_idx").on(t.spaceId)],
 );
 
+/** What a runner tells of a task, and how much of it is in the log of events already: that one can't be changed, only added to. */
+export interface StoredActivity extends AgentTaskActivity {
+  logged: { at: number; toolCalls: number; filesChanged: number | null };
+}
+
 export const agentTasks = sqliteTable(
   "agent_tasks",
   {
@@ -1425,6 +1432,8 @@ export const agentTasks = sqliteTable(
     resultSummary: text("result_summary"),
     progressNote: text("progress_note"),
     progressPercent: integer("progress_percent"),
+    steps: text("steps", { mode: "json" }).$type<AgentTaskStep[]>().notNull().default([]),
+    activity: text("activity", { mode: "json" }).$type<StoredActivity>(),
     blockedReason: text("blocked_reason"),
     // What it waits for, when it goes on by itself.
     waitsFor: text("waits_for", { enum: ["quota", "answer"] }),

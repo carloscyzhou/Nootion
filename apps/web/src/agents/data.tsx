@@ -1,6 +1,6 @@
 import { createContext, useContext, type ReactNode } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { t, type AgentInfo, type AgentProject, type AgentTaskInfo, type AgentTaskStatus, type SpaceAgentSettings } from "@nootion/shared";
+import { TASK_STALLED_MS, t, type AgentInfo, type AgentProject, type AgentTaskInfo, type AgentTaskStatus, type SpaceAgentSettings } from "@nootion/shared";
 import { api } from "../lib/api";
 
 /** What every part of the page needs about the space shown. */
@@ -231,6 +231,10 @@ export function workloadOf(members: Pick<AgentInfo, "id">[], tasks: AgentTaskInf
   for (const list of [load.running, load.asked, load.stopped, load.review, load.finished]) list.sort(latest);
   return load;
 }
+
+/** When a task last gave a sign of itself: a word of its agent, or what its command line did. */
+export const lastSign = ({ updatedAt, activity }: Pick<AgentTaskInfo, "updatedAt" | "activity">) => (activity && activity.at > updatedAt ? activity.at : updatedAt);
+export const isStalled = (task: Pick<AgentTaskInfo, "updatedAt" | "activity">, now = Date.now()) => now - new Date(lastSign(task)).getTime() > TASK_STALLED_MS;
 
 /** Whom a task is with: the one working on it, or while nobody is, those it was given to. */
 export const holdersOf = (task: Pick<AgentTaskInfo, "assigneeAgentId" | "assigneeAgentIds">) =>

@@ -96,9 +96,9 @@ const CLIS: Record<AgentCliKind, Cli> = {
       args: [
         "-p",
         prompt,
-        // With all that happened, not the answer only: how much of the plan is used is told on the way.
+        // With all that happens, as it happens: what it does is shown meanwhile, and how much of the plan is used is told on the way.
         "--output-format",
-        "json",
+        "stream-json",
         "--verbose",
         "--permission-mode",
         "acceptEdits",
@@ -115,7 +115,7 @@ const CLIS: Record<AgentCliKind, Cli> = {
         "--resume",
         sessionId,
         "--output-format",
-        "json",
+        "stream-json",
         "--verbose",
         "--permission-mode",
         "acceptEdits",
@@ -144,7 +144,7 @@ const CLIS: Record<AgentCliKind, Cli> = {
     models: { args: ["models"], read: modelsListed },
     // Knows no option for the folder: it works in the one it is started in.
     // Without anyone to ask it refuses every tool that needs a yes, Nootion's too, and has no option to allow only some.
-    work: (prompt) => ({ args: ["-p", prompt, "--dangerously-skip-permissions"] }),
+    work: (prompt) => ({ args: ["-p", prompt, "--dangerously-skip-permissions", "--output-format", "stream-json"] }),
     answer: (prompt) => ({ args: ["-p", prompt] }),
   },
   "gemini-cli": {

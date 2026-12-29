@@ -10,6 +10,7 @@ import {
   type AgentInfo,
   type AgentMessageInfo,
   type AgentTaskStatus,
+  type AgentToolUse,
 } from "@nootion/shared";
 import { Avatar } from "../components/Avatar";
 import { ErrorText } from "../components/ui";
@@ -33,6 +34,10 @@ const isQuotaStep = ({ eventType, payload: p }: AgentEventInfo) =>
   (eventType === "task_blocked" && p.waitsFor === "quota") ||
   (eventType === "task_unblocked" && p.by === "itself" && /^The plan of .* is there again$/.test(text(p.note)));
 
+/** What the tools were that a command line used, the last ones. */
+const toolsOf = ({ payload }: AgentEventInfo): string[] =>
+  Array.isArray(payload.tools) ? (payload.tools as Partial<AgentToolUse>[]).map((u) => [u.name, u.what].filter(Boolean).join(": ")) : [];
+
 type Sentence = { who: string | null; what: string; more: string };
 
 /** An event as a sentence: who, what they did, and what they wrote with it. */
@@ -46,6 +51,7 @@ function sentence(e: AgentEventInfo): Sentence | null {
     key: Exclude<
       AgentEventInfo["eventType"],
       | "task_reviewed"
+      | "task_activity"
       | "task_status_changed"
       | "agent_paused"
       | "agent_resumed"
@@ -108,6 +114,11 @@ function sentence(e: AgentEventInfo): Sentence | null {
     }
     case "task_progress":
       return progressText(text(p.progressNote)) ? plain(e.eventType, progressText(text(p.progressNote))) : null;
+    case "task_activity": {
+      const files = typeof p.filesChanged === "number" ? p.filesChanged : null;
+      const did = [t("agents.activity.tools", { count: Number(p.toolCalls) || 0 }), files !== null && t("agents.activity.files", { count: files })];
+      return { who, what: did.filter(Boolean).join(" · "), more: toolsOf(e).at(-1)?.slice(0, 48) ?? "" };
+    }
     case "task_submitted":
       return plain(e.eventType, testText(text(p.testResult)));
     case "task_blocked": {
@@ -285,6 +296,11 @@ export function newestFirst<T extends Item>(items: T[]): (T & { more: AgentEvent
         continue;
       }
     }
+    // Told every couple of minutes while a command line works.
+    if (e?.eventType === "task_activity" && above?.event?.eventType === "task_activity" && above.event.agentId === e.agentId && above.event.taskId === e.taskId) {
+      above.more.push(e);
+      continue;
+    }
     if (e && above?.event && isQuotaStep(e) && isQuotaStep(above.event) && above.event.taskId === e.taskId) {
       above.more.push(e);
       continue;
@@ -300,7 +316,7 @@ function eventDotColor(e: AgentEventInfo): string {
   }
   if (e.eventType === "task_reviewed") return e.payload.verdict === "approve" ? "bg-good/80" : "bg-warn/90";
   if (e.eventType === "task_submitted" || e.eventType === "task_unblocked" || e.eventType === "quota_recovered") return "bg-good/80";
-  if (e.eventType === "task_progress" || e.eventType === "task_claimed" || e.eventType === "task_created") return "bg-accent/80";
+  if (e.eventType === "task_progress" || e.eventType === "task_activity" || e.eventType === "task_claimed" || e.eventType === "task_created") return "bg-accent/80";
   return "bg-dim/45";
 }
 
@@ -315,6 +331,7 @@ function EventItem({ event, earlier, showTask, sameActor }: { event: AgentEventI
   // Those of the last submission are shown with its result, above.
   const above = !showTask && event.eventType === "task_submitted" && tasks.some((x) => x.resultFiles.some((f) => f.id === files[0]?.id));
   const visibleFiles = above ? [] : files;
+  const tools = toolsOf(event);
   const shortMore = s.more && !s.more.includes("\n") && s.more.length <= 48;
   const hasRichCard = (!!s.more && !shortMore) || visibleFiles.length > 0;
   const actorAgent = event.agentId ? allAgents.find((a) => a.id === event.agentId) : undefined;
@@ -375,7 +392,7 @@ function EventItem({ event, earlier, showTask, sameActor }: { event: AgentEventI
             <Ago at={event.createdAt} />
           </span>
         </p>
-        {earlier.length > 0 && (
+        {(earlier.length > 0 || tools.length > 1) && (
           <button
             type="button"
             onClick={() => setOpen(!open)}
@@ -383,11 +400,16 @@ function EventItem({ event, earlier, showTask, sameActor }: { event: AgentEventI
             className="mt-1 block rounded text-[12px] font-medium text-link hover:underline"
             data-earlier
           >
-            {open ? t("agents.less") : t("agents.progress.earlier", { count: earlier.length })}
+            {open ? t("agents.less") : earlier.length > 0 ? t("agents.progress.earlier", { count: earlier.length }) : t("agents.activity.latest", { count: tools.length })}
           </button>
         )}
         {open && (
           <ul className="mt-1.5 space-y-1 border-l-2 border-line pl-3">
+            {[...tools].reverse().map((tool, i) => (
+              <li key={i} className="text-[12.5px] text-dim [overflow-wrap:anywhere]">
+                {tool}
+              </li>
+            ))}
             {earlier.map((e) => (
               <li key={e.id} className="text-[12.5px] text-dim">
                 {text(e.payload.progressNote) || sentence(e)?.what} <Ago at={e.createdAt} className="ml-1 text-[11.5px] text-dim/70" />

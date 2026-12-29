@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useId, useRef, useState, type ComponentProps, type ReactNode } from "react";
-import { Bot, Check, ChevronDown, Copy } from "lucide-react";
+import { AlertTriangle, Bot, Check, ChevronDown, Copy } from "lucide-react";
 import {
   agentKindTitle,
   intlLocale,
@@ -11,11 +11,13 @@ import {
   type AgentKind,
   type AgentQuota,
   type KnownAgentKind,
+  type AgentTaskInfo,
   type AgentTaskPriority,
   type AgentTaskStatus,
 } from "@nootion/shared";
 import { Popover } from "../database/Popover";
 import { copyText } from "../lib/browser";
+import { isStalled, lastSign } from "./data";
 import { Button as UiButton } from "../ui/button";
 import antigravityLogo from "./logos/antigravity.svg";
 import claudeCodeLogo from "./logos/claude-code.svg";
@@ -215,28 +217,56 @@ const UNITS: [Intl.RelativeTimeFormatUnit, number][] = [
   ["minute", 60],
 ];
 
-/** "5 min ago", kept true while it stays on screen; the full date on hover. */
-export function Ago({ at, className = "" }: { at: string; className?: string }) {
+/** Draws again every now and then: what is said of the time stays true. */
+function useClock() {
   const [, tick] = useState(0);
   useEffect(() => {
     const timer = window.setInterval(() => tick((n) => n + 1), 30_000);
     return () => window.clearInterval(timer);
   }, []);
+}
+
+function agoText(at: string): string {
   const date = new Date(at);
   const seconds = Math.min(0, Math.round((date.getTime() - Date.now()) / 1000));
   const [unit, size] = UNITS.find(([, s]) => -seconds >= s) ?? ["second", 1];
-  const text =
-    -seconds >= 7 * 86_400
-      ? new Intl.DateTimeFormat(intlLocale(), { month: "short", day: "numeric" }).format(date)
-      : new Intl.RelativeTimeFormat(intlLocale(), { numeric: "auto", style: "short" }).format(unit === "second" ? 0 : Math.ceil(seconds / size), unit);
+  return -seconds >= 7 * 86_400
+    ? new Intl.DateTimeFormat(intlLocale(), { month: "short", day: "numeric" }).format(date)
+    : new Intl.RelativeTimeFormat(intlLocale(), { numeric: "auto", style: "short" }).format(unit === "second" ? 0 : Math.ceil(seconds / size), unit);
+}
+
+/** "5 min ago", kept true while it stays on screen; the full date on hover. */
+export function Ago({ at, className = "" }: { at: string; className?: string }) {
+  useClock();
+  const date = new Date(at);
   return (
     <time
       dateTime={at}
       title={new Intl.DateTimeFormat(intlLocale(), { dateStyle: "medium", timeStyle: "medium" }).format(date)}
       className={`whitespace-nowrap ${className}`}
     >
-      {text}
+      {agoText(at)}
     </time>
+  );
+}
+
+/** When a task last gave a sign of itself, and what was done until then; in warning once nothing came for a while. */
+export function LastSign({ task, className = "" }: { task: AgentTaskInfo; className?: string }) {
+  useClock();
+  const stalled = isStalled(task);
+  const { activity } = task;
+  const said = [
+    t("agents.lastUpdate", { time: agoText(lastSign(task)) }),
+    activity && t("agents.activity.tools", { count: activity.toolCalls }),
+    activity?.filesChanged != null && t("agents.activity.files", { count: activity.filesChanged }),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  return (
+    <span className={`flex min-w-0 items-center gap-1 text-xs ${stalled ? "font-medium text-warn" : "text-dim"} ${className}`} title={[stalled && t("agents.stalled"), said].filter(Boolean).join("\n")} data-last-sign={stalled ? "stalled" : "fresh"}>
+      {stalled && <AlertTriangle size={12} className="shrink-0" aria-label={t("agents.stalled")} />}
+      <span className="truncate">{said}</span>
+    </span>
   );
 }
 

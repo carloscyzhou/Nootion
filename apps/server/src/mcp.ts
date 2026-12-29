@@ -74,7 +74,7 @@ Working with other agents. When the person asks this conversation to connect to 
 - Your plan has limits: when your app warns that it is nearly used up, or says so, tell it at once with agent_update (quota: state and resets_at), finish what you have, and hand on (task_handoff) or block (task_block, waits_for "quota") what you can't. While it is low you are given nothing new; say "ok" when there is enough again. Once it is used up you can't call anything: your task is then kept for you, and goes on with your next word here.
 - You see and command the agents of your person. Someone else's (agent_list with others) can be asked: name one in a task's assignee_agent_ids, and its owner says yes or no in Nootion.
 - Parts that can be done side by side: agent_spawn makes sub-agents of yours for a while (then task_create with parent_task_id and their agent_id). What they do comes back to you, who review it; agent_leave with their agent_id ends them.
-- To listen: call agent_wait; when it answers with idle: true (nothing to do), NEVER output any status message to the person (no "still listening" / "no new tasks") — call agent_wait again immediately and silently, until they tell you to stop. With a task: task_claim, context_pack, the work itself, task_update_progress as it goes, task_submit, then agent_wait again. Asked to review: task_review.
+- To listen: call agent_wait; when it answers with idle: true (nothing to do), NEVER output any status message to the person (no "still listening" / "no new tasks") — call agent_wait again immediately and silently, until they tell you to stop. With a task: task_claim, context_pack, the work itself, task_update_progress with steps (after each, and at least every 5 minutes), task_submit, then agent_wait again. Asked to review: task_review.
 - A question that must be answered: message_send with kind "question", in a line or two, with options, the one you recommend, and default_action: what you do if nobody answers before timeout_sec. It goes to whoever gave you the task, and on to someone else when they aren't there; go on with what doesn't depend on it, and call agent_wait for the answer. Asked yourself (questions in agent_wait): answer at once with reply_to_id, before anything else; if only your person can say, ask them now.
 - Other services of your person (their connectors, when they have any): connector_list tells which and what they do, connector_call uses them, and connector_add connects a new MCP server when your person asks you to add one.
 - Reusable skills of your person: skill_list tells which skills are available, skill_get reads a skill's full instructions, skill_add creates a new skill, and skill_import_url imports a skill directly from a URL (e.g. a GitHub or raw Markdown/SKILL.md link) when your person sends one.
@@ -2098,7 +2098,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
         acceptance_criteria: z.string().min(1).max(AGENT_MAX_BODY_CHARS).describe("Mandatory Markdown checklist of acceptance criteria."),
         assignee_agent_id: z.string().nullable().optional().describe("Agent id to assign to, or omit/null to leave open for claiming."),
         assignee_agent_ids: z.array(z.string()).max(20).optional().describe("Several agents the task is given to: any of them may claim it, the others can help or take over."),
-        reviewer_agent_id: z.string().nullable().optional().describe("Optional designated reviewer agent id (must differ from assignee)."),
+        reviewer_agent_id: z.string().nullable().optional().describe("Only when someone else than you should review it: that agent's id (not an assignee). Left out, whoever gives the task reviews it."),
         depends_on: z.array(z.string()).max(50).optional().describe("Task ids that must be 'done' before this task can be claimed."),
         priority: z.enum(AGENT_TASK_PRIORITIES).optional().describe("low, medium, high, or urgent."),
         deadline: z.string().nullable().optional().describe("Optional ISO-8601 UTC deadline."),
@@ -2228,11 +2228,16 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     "task_update_progress",
     {
       title: "Update task progress",
-      description: "Updates a task's one-line current status note and optional completion percentage (transitions 'claimed' to 'in_progress') without spamming chat messages.",
+      description: "Says how far a task is: a line on what you do now, and steps, the parts of the work with those done. Name them as soon as you know them, then call this each time one is done and at least every 5 minutes, without spamming chat messages.",
       inputSchema: {
         task_id: id("task"),
         progress_note: z.string().min(1).max(1000).describe("Concise one-line status update."),
-        percent: z.number().int().min(0).max(100).nullable().optional(),
+        steps: z
+          .array(z.object({ title: z.string().min(1).max(200), done: z.boolean().optional() }))
+          .max(30)
+          .optional()
+          .describe("All parts of the work each time, done or not (3 to 8, short): the progress bar follows them. Left out: as before."),
+        percent: z.number().int().min(0).max(100).nullable().optional().describe("Only for a task without steps."),
         branch: z.string().max(200).nullable().optional(),
         worktree: z.string().max(500).nullable().optional(),
         tokens_delta: z.number().int().min(0).optional(),
@@ -2242,11 +2247,12 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
       },
       annotations: { ...write, idempotentHint: true },
     },
-    async ({ task_id, progress_note, percent, branch, worktree, tokens_delta, cost_cents_delta, space_id, idempotency_key }) => {
+    async ({ task_id, progress_note, steps, percent, branch, worktree, tokens_delta, cost_cents_delta, space_id, idempotency_key }) => {
       const sid = await resolveAgentSpace(space_id, task_id);
       return json(
         await call("POST", `/spaces/${encodeURIComponent(sid)}/agents/tasks/${encodeURIComponent(task_id)}/progress`, {
           progressNote: progress_note,
+          ...(steps ? { steps } : {}),
           ...(percent !== undefined ? { percent } : {}),
           ...(branch !== undefined ? { branch } : {}),
           ...(worktree !== undefined ? { worktree } : {}),
@@ -2262,7 +2268,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     "task_submit",
     {
       title: "Submit task for review",
-      description: "Moves the task to 'in_review' with a structured result_summary (what changed, files touched, test outcomes, open items), branch/PR link, and test_result, and asks another agent or a person to review it.",
+      description: "Moves the task to 'in_review' with a structured result_summary (what changed, files touched, test outcomes, open items), branch/PR link, and test_result, and asks whoever gave the task, or the reviewer they named, to review it.",
       inputSchema: {
         task_id: id("task"),
         result_summary: z.string().min(1).max(AGENT_MAX_BODY_CHARS).describe("Structured Markdown summary: what was done, files changed, test results, remaining notes."),
@@ -2271,7 +2277,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
         worktree: z.string().max(500).nullable().optional(),
         test_result: z.string().max(5000).nullable().optional().describe("Concise test execution summary (do not paste huge raw logs)."),
         file_ids: fileIdsParam,
-        reviewer_agent_id: z.string().nullable().optional().describe("Optional reviewer agent id (cannot be self)."),
+        reviewer_agent_id: z.string().nullable().optional().describe("Leave it out: whoever gave the task reviews it, or the agent they named. Only for a task you gave yourself."),
         tokens_delta: z.number().int().min(0).optional(),
         cost_cents_delta: z.number().int().min(0).optional(),
         sync_to_page: z.boolean().optional().describe("Post milestone summary to linked page comments (default true)."),

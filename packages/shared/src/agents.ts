@@ -169,6 +169,7 @@ export const AGENT_EVENT_TYPES = [
   "task_approved",
   "task_claimed",
   "task_progress",
+  "task_activity",
   "task_submitted",
   "task_reviewed",
   "task_blocked",
@@ -229,6 +230,14 @@ export const MEMORY_RULES =
 /** So that what several agents draw looks made by one hand: told to all of them, whatever their app reads by itself. */
 export const DESIGN_RULES =
   "User interface work (pages, components, styles, also when reviewing it): if the repository has a DESIGN.md at its root, read it first and follow it; what doesn't is not finished.";
+
+/** So that whoever waits sees how far it is: told to command lines and conversations alike. */
+export const PROGRESS_RULES =
+  "Progress: as soon as you know what the task takes, call task_update_progress with steps, the parts of the work (3 to 8, short, in the language of the task card). " +
+  "Call it again with the whole list each time one is done, and at least every 5 minutes, with a line on what you do now. The bar on the board follows the steps done, not a guess in percent.";
+
+/** Without a sign of a task for this long, the board says that it stands still. */
+export const TASK_STALLED_MS = 5 * 60_000;
 
 /** What keeps agents from running away, the same for all of them. */
 export const AGENT_LIMITS = {
@@ -407,6 +416,28 @@ export interface AgentQuestion {
   resumedAt: string | null;
 }
 
+export interface AgentTaskStep {
+  title: string;
+  done: boolean;
+}
+
+export interface AgentTaskActivity {
+  /** Its last sign of life: a tool used, something printed, a file changed. */
+  at: string;
+  toolCalls: number;
+  /** Null where the folder isn't a git repository. */
+  filesChanged: number | null;
+  /** The last ones, the latest at the end. */
+  tools: AgentToolUse[];
+}
+
+/** A tool a command line used: its name, and what for, never the whole command. */
+export interface AgentToolUse {
+  at: string;
+  name: string;
+  what: string;
+}
+
 export interface AgentTaskInfo {
   id: string;
   spaceId: string;
@@ -451,6 +482,10 @@ export interface AgentTaskInfo {
   resultSummary: string | null;
   progressNote: string | null;
   progressPercent: number | null;
+  /** The parts of the work, as its agent named them: the bar follows those done. */
+  steps: AgentTaskStep[];
+  /** What its command line does, as its runner sees it. */
+  activity: AgentTaskActivity | null;
   blockedReason: string | null;
   handoffNote: string | null;
   priority: AgentTaskPriority;
@@ -942,7 +977,10 @@ export type TaskClaimInput = z.infer<typeof taskClaimInput>;
 
 export const taskUpdateProgressInput = z.object({
   progressNote: z.string().trim().min(1).max(1000),
+  /** Counts only while no steps are named. */
   percent: z.number().int().min(0).max(100).nullable().optional(),
+  /** All of them each time, those done and those to come. */
+  steps: z.array(z.object({ title: z.string().trim().min(1).max(200), done: z.boolean().default(false) })).max(30).optional(),
   branch: z.string().trim().min(1).max(200).nullable().optional(),
   worktree: z.string().trim().min(1).max(500).nullable().optional(),
   tokensDelta: z.number().int().min(0).max(100_000_000).optional(),
@@ -950,6 +988,17 @@ export const taskUpdateProgressInput = z.object({
   idempotencyKey: idempotencyKeySchema,
 });
 export type TaskUpdateProgressInput = z.infer<typeof taskUpdateProgressInput>;
+
+/** What a runner saw since it last told. */
+export const taskActivityInput = z.object({
+  at: isoDate,
+  toolCalls: z.number().int().min(0).max(100_000),
+  filesChanged: z.number().int().min(0).max(1_000_000).nullable(),
+  tools: z.array(z.object({ at: isoDate, name: z.string().trim().min(1).max(80), what: z.string().trim().max(200).default("") })).max(30).default([]),
+  /** The command line is through: what isn't in the log yet goes there now. */
+  last: z.boolean().default(false),
+});
+export type TaskActivityInput = z.infer<typeof taskActivityInput>;
 
 export const taskSubmitInput = z.object({
   resultSummary: z.string().trim().min(1).max(AGENT_MAX_BODY_CHARS),

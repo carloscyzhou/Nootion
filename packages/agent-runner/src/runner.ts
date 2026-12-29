@@ -16,17 +16,19 @@ import {
   type AgentQuota,
   type AgentStreamPushEvent,
   type AgentTaskInfo,
+  type AgentToolUse,
   type AgentTuning,
   type AgentWhoamiResponse,
 } from "@nootion/shared";
 import type { PlanUsage } from "./account.js";
+import type { OnActivity } from "./activity.js";
 import { canAnswer } from "./clis.js";
 import { fetchFiles, filesFolder, filesOf, filesToSend, removeFolder, type LocalFile } from "./files.js";
 import { nextTry, QuotaError } from "./quota.js";
 import { defaultCliAnswerer, defaultCliExecutor, defaultCliProbe, type AgentAnswerer, type AgentExecutor } from "./adapters.js";
 import { say, speak } from "./say.js";
 import { formatResult } from "./security.js";
-import { inspectWorktreeChanges, markSubmitted, MergeConflictError, mergeSubmitted, mergeTarget, prepareDirectRepo, prepareTaskWorktree, PROTECTED_BRANCHES, syncWithTarget, type PreparedWorktree } from "./worktree.js";
+import { filesTouched, inspectWorktreeChanges, markSubmitted, MergeConflictError, mergeSubmitted, mergeTarget, prepareDirectRepo, prepareTaskWorktree, PROTECTED_BRANCHES, syncWithTarget, type PreparedWorktree } from "./worktree.js";
 
 export interface AgentRunnerConfig {
   /** Base URL of Nootion (e.g. "https://nootion.wulianxx.com" or "http://127.0.0.1:3000"). */
@@ -66,6 +68,8 @@ export interface AgentRunnerConfig {
   lookIntervalMs?: number;
   /** Heartbeat interval in milliseconds (default 30_000 per §4.1). */
   heartbeatIntervalMs?: number;
+  /** How often what the command line does is told, when it did something (default 15_000). */
+  activityIntervalMs?: number;
   /** Fallback inbox/task polling interval in milliseconds (default 30_000 per §7.1). */
   fallbackPollIntervalMs?: number;
   /** Reviews the tasks that name this agent as their reviewer (default true). */
@@ -1129,6 +1133,47 @@ export class AgentRunner {
     );
   }
 
+  /** Tells what the command line does on a task, without its agent having to say so. `seen` takes it in; `stop` tells the rest. */
+  private followActivity(taskUrl: string, wt: PreparedWorktree): { seen: OnActivity; stop: () => Promise<void> } {
+    const look = () => (wt.baseCommit ? filesTouched(wt.worktreePath, wt.baseCommit) : null);
+    let [toolCalls, tools, at, telling]: [number, AgentToolUse[], string | null, Promise<void> | null] = [0, [], new Date().toISOString(), null];
+    let before = look();
+    let since = new Date().toISOString();
+    const tell = async (last: boolean) => {
+      const files = look();
+      if (files && files.state !== before?.state) at = new Date().toISOString();
+      before = files ?? before;
+      if (!at && !last) return;
+      const told = { at: at ?? since, last, toolCalls, filesChanged: before?.count ?? null, tools: tools.slice(-30) };
+      since = told.at;
+      [toolCalls, tools, at] = [0, [], null];
+      try {
+        await this.api("POST", `${taskUrl}/activity`, told);
+      } catch (err) {
+        // Told with the next one. A task that isn't in progress any more has nothing to tell.
+        if (err instanceof HttpStatusError && err.status < 500) return;
+        toolCalls += told.toolCalls;
+        tools = [...told.tools, ...tools];
+        at ??= told.at;
+      }
+    };
+    const tellOnce = (last = false) => (telling ??= tell(last).catch((e) => this.log("warn", `Couldn't tell what it does: ${(e as Error).message}`)).finally(() => (telling = null)));
+    const timer = setInterval(() => void tellOnce(), this.config.activityIntervalMs ?? 15_000);
+    return {
+      seen: (tool) => {
+        at = new Date().toISOString();
+        if (!tool) return;
+        toolCalls++;
+        tools = [...tools.slice(-29), { at, ...tool }];
+      },
+      stop: async () => {
+        clearInterval(timer);
+        await telling;
+        await tellOnce(true);
+      },
+    };
+  }
+
   private async executeImplementation(
     spaceId: string,
     me: AgentInfo,
@@ -1159,7 +1204,6 @@ export class AgentRunner {
         `/spaces/${encodeURIComponent(spaceId)}/agents/tasks/${encodeURIComponent(activeTask.id)}/progress`,
         {
           progressNote: say("已开始", "Started") + (how && ` · ${how}`),
-          percent: 10,
           ...(wt.branch ? { branch: wt.branch } : {}),
           worktree: wt.worktreePath,
         },
@@ -1182,7 +1226,9 @@ export class AgentRunner {
       let currentFiles = files;
 
       for (let round = 0; round < 6; round++) {
+        const activity = this.followActivity(taskUrl, wt);
         const execRes = await this.executor({
+          onActivity: activity.seen,
           kind: me.kind,
           mode: "implement",
           files: currentFiles,
@@ -1197,7 +1243,7 @@ export class AgentRunner {
           ...(currentSessionId ? { sessionId: currentSessionId } : {}),
           ...(followUpPrompt ? { followUpPrompt } : {}),
           signal,
-        });
+        }).finally(activity.stop);
 
         totalTokens += execRes.tokensUsed;
         totalCostCents += execRes.costCentsUsed;
@@ -1265,7 +1311,6 @@ export class AgentRunner {
           `/spaces/${encodeURIComponent(spaceId)}/agents/tasks/${encodeURIComponent(activeTask.id)}/progress`,
           {
             progressNote: say("收到新的需求/修改意见，正在同一会话中继续处理", "Applying new instructions from user in the same session"),
-            percent: 75,
           },
         ).catch(() => {});
         followUpPrompt = [

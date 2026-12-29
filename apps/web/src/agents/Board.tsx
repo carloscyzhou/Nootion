@@ -5,7 +5,7 @@ import { SkeletonBar } from "../components/Skeleton";
 import { Badge } from "../ui/badge";
 import { Progress as Bar } from "../ui/progress";
 import { blockedText, forPeople, groupTasks, holdersOf, isRounds, progressText, stageOf, STAGES, type AgentSpace, type Stage } from "./data";
-import { AgentMark, Ago, clock, holdsBack, isFull, loadOf, PriorityMark, quotaText } from "./parts";
+import { AgentMark, Ago, clock, holdsBack, isFull, LastSign, loadOf, PriorityMark, quotaText } from "./parts";
 
 const PROJECT_COLORS = ["#2563eb", "#0d9488", "#c2410c", "#7c3aed", "#be185d", "#4d7c0f", "#0369a1", "#a16207"];
 /** Always the same one for a project, so that it is told at a glance among others. */
@@ -147,7 +147,7 @@ function whyWaiting(task: AgentTaskInfo, userId: string, on: AgentInfo[], tasks:
 }
 
 /** Where a task stands, in a few words, and how that looks. */
-export function standing(task: AgentTaskInfo, space: Pick<AgentSpace, "allAgents" | "userId" | "tasks">): { says: string; color: string } {
+export function standing(task: AgentTaskInfo, space: Pick<AgentSpace, "allAgents" | "userId" | "tasks">): { says: string; color: string; waits: boolean } {
   const stage = stageOf(task, space.userId);
   const on = space.allAgents.filter((a) => holdersOf(task).includes(a.id));
   const reason = whyWaiting(task, space.userId, on, space.tasks);
@@ -155,10 +155,29 @@ export function standing(task: AgentTaskInfo, space: Pick<AgentSpace, "allAgents
   const says = reason || (reviewing && t("agents.status.reviewing")) || (stage === "active" && progressText(task.progressNote)) || t(`agents.status.${task.status}`);
   const color =
     task.status === "done" ? "text-good" : task.status === "blocked" && stage !== "attention" ? "text-warn" : stage === "active" ? "text-dim" : LANE[stage];
-  return { says: says.replace(/`|\*\*/g, ""), color };
+  return { says: says.replace(/`|\*\*/g, ""), color, waits: !!reason };
 }
 
-export const Progress = ({ percent }: { percent: number }) => <Bar value={percent} />;
+/** The steps done of those there are, or the percentage its agent told when it named none. */
+const howFar = ({ steps, progressPercent }: AgentTaskInfo) =>
+  steps.length ? t("agents.steps", { done: steps.filter((s) => s.done).length, total: steps.length }) : progressPercent !== null ? `${progressPercent}%` : "";
+
+/** How far a task is, as a bar and in words. */
+export function TaskProgress({ task }: { task: AgentTaskInfo }) {
+  return (
+    <span className="flex h-4 w-full shrink-0 items-center gap-2 text-xs text-dim tabular-nums">
+      {task.progressPercent !== null && (
+        <>
+          <Bar value={task.progressPercent} className="min-w-0 flex-1" />
+          <span className="shrink-0">{howFar(task)}</span>
+        </>
+      )}
+    </span>
+  );
+}
+
+/** Whether someone is at work on it now, so that signs of it are to be expected. */
+export const isAtWork = (task: AgentTaskInfo) => ["claimed", "in_progress"].includes(task.status) && !task.openQuestion;
 
 export function TaskCard({ task, space, place }: { task: AgentTaskInfo; space: AgentSpace; place: boolean }) {
   const { allAgents, openTask, userId } = space;
@@ -166,7 +185,8 @@ export function TaskCard({ task, space, place }: { task: AgentTaskInfo; space: A
   const theirs = !!task.ownerUserId && task.ownerUserId !== userId;
   const reviewer = stage === "review" ? allAgents.find((a) => a.id === task.reviewerAgentId) : undefined;
   const on = reviewer ? [reviewer] : allAgents.filter((a) => holdersOf(task).includes(a.id));
-  const { says, color } = standing(task, space);
+  const { says, color, waits } = standing(task, space);
+  const atWork = isAtWork(task) && !waits;
   const pr = task.prUrl?.match(/\/(?:pull|merge_requests)\/(\d+)/)?.[1];
   return (
     <button
@@ -189,14 +209,25 @@ export function TaskCard({ task, space, place }: { task: AgentTaskInfo; space: A
       >
         {task.title}
       </span>
-      <span className={`mt-1 line-clamp-2 h-8 shrink-0 text-xs [overflow-wrap:anywhere] ${color}`} title={says}>
-        {says}
-      </span>
-      <span className="mt-auto block h-1 w-full shrink-0">
-        {stage === "active" && task.progressPercent !== null && <Progress percent={task.progressPercent} />}
-      </span>
+      {atWork ? (
+        <span className="mt-1 block h-8 w-full shrink-0 text-xs">
+          <span className={`block truncate ${color}`} title={says}>
+            {says}
+          </span>
+          <LastSign task={task} />
+        </span>
+      ) : (
+        <span className={`mt-1 line-clamp-2 h-8 shrink-0 text-xs [overflow-wrap:anywhere] ${color}`} title={says}>
+          {says}
+        </span>
+      )}
+      <span className="mt-auto block h-1 w-full shrink-0">{stage === "active" && task.progressPercent !== null && <Bar value={task.progressPercent} />}</span>
       <span className="mt-3 flex h-5 w-full shrink-0 items-center gap-2 text-xs text-dim">
-        {on.length > 0 && (
+        {stage === "review" && !reviewer && task.reviewerName ? (
+          <span className="truncate" title={task.reviewerName}>
+            {t("agents.task.reviewer")} {task.reviewerName}
+          </span>
+        ) : on.length > 0 && (
           <span className="flex min-w-0 items-center gap-2" title={on.map((a) => a.name).join(", ")}>
             {on.slice(0, 4).map((a) => (
               <AgentMark key={a.id} kind={a.kind} size={16} />
@@ -219,7 +250,7 @@ export function TaskCard({ task, space, place }: { task: AgentTaskInfo; space: A
             <GitPullRequest size={12} />#{pr}
           </span>
         )}
-        <Ago at={task.updatedAt} className="ml-auto shrink-0" />
+        <span className="ml-auto shrink-0 tabular-nums">{atWork ? <span data-steps>{howFar(task)}</span> : <Ago at={task.updatedAt} />}</span>
       </span>
     </button>
   );

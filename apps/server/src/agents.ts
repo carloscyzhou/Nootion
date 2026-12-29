@@ -56,6 +56,7 @@ import {
   type TaskSubmitInput,
   type TaskUnblockInput,
   type TaskUpdateByHumanInput,
+  type TaskActivityInput,
   type TaskUpdateProgressInput,
   type UpdateAgentByHumanInput,
   type WorkspaceRole,
@@ -146,6 +147,9 @@ function parseCursorSeq(cursor?: string | null): number | null {
   if (/^\d+$/.test(trimmed)) return Number(trimmed);
   return null;
 }
+
+/** What command lines do goes into the log of events in one entry for so long; the task itself shows it at once. */
+const ACTIVITY_LOGGED_EVERY_MS = 2 * 60_000;
 
 export function createAgentCollaboration(app: FastifyInstance) {
   const { db } = app;
@@ -830,7 +834,10 @@ export function createAgentCollaboration(app: FastifyInstance) {
       assigneeName: row.assigneeAgentId ? (agentNames.get(row.assigneeAgentId) ?? null) : null,
       assigneeAgentIds: row.assigneeAgentIds,
       reviewerAgentId: row.reviewerAgentId,
-      reviewerName: row.reviewerAgentId ? (agentNames.get(row.reviewerAgentId) ?? null) : null,
+      reviewerName: (() => {
+        const reviewer = row.reviewerAgentId ?? giverOf(row, row.lastSubmittedByAgentId ?? row.assigneeAgentId);
+        return (reviewer ? agentNames.get(reviewer) : userNames.get(row.ownerUserId)) ?? null;
+      })(),
       lastSubmittedByAgentId: row.lastSubmittedByAgentId,
       pendingHandoffToAgentId: row.pendingHandoffToAgentId,
       pendingHandoffToName: row.pendingHandoffToAgentId ? (agentNames.get(row.pendingHandoffToAgentId) ?? null) : null,
@@ -851,6 +858,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
       resultSummary: row.resultSummary,
       progressNote: row.progressNote,
       progressPercent: row.progressPercent,
+      steps: row.steps,
+      activity: row.activity && { at: row.activity.at, toolCalls: row.activity.toolCalls, filesChanged: row.activity.filesChanged, tools: row.activity.tools.slice(-5) },
       blockedReason: row.blockedReason,
       handoffNote: row.handoffNote,
       priority: row.priority,
@@ -3119,7 +3128,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
               assigneeAgentId: agent.id,
               // Handed over: whoever had it is off it.
               assigneeAgentIds: [...new Set([...task.assigneeAgentIds.filter((id) => id !== prevAssignee), agent.id])],
-              ...(prevAssignee !== agent.id ? { progressNote: null, progressPercent: null } : {}),
+              ...(prevAssignee !== agent.id ? { progressNote: null, progressPercent: null, steps: [], activity: null } : {}),
               pendingHandoffToAgentId: null,
               status: nextStatus,
               branch: input.branch ?? task.branch,
@@ -3262,13 +3271,19 @@ export function createAgentCollaboration(app: FastifyInstance) {
       if (!["claimed", "in_progress"].includes(task.status)) {
         throw new HttpError(409, "invalid_task_state", `Cannot update progress while task status is "${task.status}".`);
       }
+      const steps = input.steps ?? task.steps;
 
       const updated = db
         .update(agentTasks)
         .set({
           status: "in_progress",
           progressNote: input.progressNote,
-          ...(input.percent !== undefined ? { progressPercent: input.percent } : {}),
+          ...(input.steps ? { steps: input.steps } : {}),
+          ...(steps.length
+            ? { progressPercent: Math.round((steps.filter((s) => s.done).length / steps.length) * 100) }
+            : input.percent !== undefined
+              ? { progressPercent: input.percent }
+              : {}),
           ...(input.branch !== undefined ? { branch: input.branch } : {}),
           ...(input.worktree !== undefined ? { worktree: input.worktree } : {}),
           updatedAt: now,
@@ -3290,7 +3305,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         agentId: caller.type === "agent" ? caller.agentId : null,
         actorUserId: caller.type === "human" ? caller.userId : null,
         taskId: task.id,
-        payload: { progressNote: input.progressNote, percent: input.percent ?? updated.progressPercent },
+        payload: { progressNote: input.progressNote, percent: updated.progressPercent, ...(steps.length ? { done: steps.filter((s) => s.done).length, steps: steps.length } : {}) },
         now,
       });
 
@@ -3300,27 +3315,35 @@ export function createAgentCollaboration(app: FastifyInstance) {
     });
   }
 
-  /**
-   * Who reviews a task that names nobody: the agent that gave it; else a global agent, of another vendor if there is
-   * one; else a conversation of the project that listens. Only those that are there now: with nobody, it is for a person.
-   */
-  function pickReviewer(task: TaskRow, authorId: string | null): string | null {
-    const there = db
-      .select()
-      .from(agents)
-      .where(and(eq(agents.spaceId, task.spaceId), isNull(agents.revokedAt), eq(agents.paused, false), ne(agents.status, "offline")))
-      .all()
-      .filter((a) => a.id !== authorId && scopeOf(a.identityId) !== "app" && !quotaOut(quotaOf(a)) && !barredFromReview(a.id, authorId))
-      // Those of the person whose task it is, who bears what it costs; what a sub-agent did goes back to the one that made it.
-      .filter((a) => !task.ownerUserId || a.ownerUserId === task.ownerUserId);
-    const above = authorId ? there.find((a) => a.id === parentOf(authorId)) : undefined;
-    if (above) return above.id;
-    const giver = task.createdByType === "agent" ? there.find((a) => a.id === task.createdById) : undefined;
-    if (giver) return giver.id;
-    const vendor = authorId ? db.select({ kind: agents.kind }).from(agents).where(eq(agents.id, authorId)).get()?.kind : undefined;
-    const global = there.filter((a) => scopeOf(a.identityId) === "global");
-    const listening = there.filter((a) => scopeOf(a.identityId) === "conversation" && a.waitedAt && (!a.projectId || a.projectId === task.projectId));
-    return (global.find((a) => a.kind !== vendor) ?? global[0] ?? listening[0])?.id ?? null;
+  /** What a runner sees of its command line: a sign of life that takes no word of the agent, and doesn't count as a change of the task. */
+  function reportActivity(caller: AgentCaller, spaceId: string, taskId: string, input: TaskActivityInput, now = new Date()): { ok: true } {
+    const task = taskFor(caller, spaceId, taskId, "task_activity");
+    if (caller.type !== "agent" || task.assigneeAgentId !== caller.agentId) throw new HttpError(403, "not_task_assignee", "Only the agent on this task can tell what it does.");
+    guardAgentAction(caller.agentId, { countRate: false, now });
+    if (!["claimed", "in_progress"].includes(task.status)) throw new HttpError(409, "invalid_task_state", `The task is "${task.status}".`);
+    const at = new Date(Math.min(new Date(input.at).getTime(), now.getTime()));
+    const before = task.activity;
+    const toolCalls = (before?.toolCalls ?? 0) + input.toolCalls;
+    const tools = [...(before?.tools ?? []), ...input.tools].slice(-30);
+    let logged = before?.logged ?? { at: 0, toolCalls: 0, filesChanged: null };
+    const fresh = toolCalls - logged.toolCalls;
+    if ((fresh || (input.filesChanged ?? 0) !== (logged.filesChanged ?? 0)) && (input.last || now.getTime() - logged.at >= ACTIVITY_LOGGED_EVERY_MS)) {
+      logEvent(spaceId, "task_activity", { agentId: caller.agentId, taskId: task.id, payload: { toolCalls: fresh, filesChanged: input.filesChanged, tools: fresh ? tools.slice(-fresh) : [] }, now });
+      logged = { at: now.getTime(), toolCalls, filesChanged: input.filesChanged };
+    }
+    db.update(agentTasks)
+      .set({ activity: { at: at.toISOString(), toolCalls, filesChanged: input.filesChanged, tools, logged } })
+      .where(eq(agentTasks.id, task.id))
+      .run();
+    notifySpaceUi(spaceId);
+    return { ok: true };
+  }
+
+  /** The agent that gave a task, which reviews it unless another is named. Null: a person does, also when it would be its own work. */
+  function giverOf(task: TaskRow, authorId: string | null): string | null {
+    if (task.createdByType !== "agent" || barredFromReview(task.createdById, authorId)) return null;
+    const giver = agentRow(task.createdById);
+    return giver && !giver.revokedAt && scopeOf(giver.identityId) !== "app" ? giver.id : null;
   }
 
   function submitTask(caller: AgentCaller, spaceId: string, taskId: string, input: TaskSubmitInput, now = new Date()): AgentTaskInfo {
@@ -3354,13 +3377,18 @@ export function createAgentCollaboration(app: FastifyInstance) {
         }
         validateAgentInSpace(spaceId, input.reviewerAgentId, "Reviewer agent");
         requireReachable(caller, spaceId, input.reviewerAgentId, "name_reviewer", task);
+        // Who reviews is for the one that gave the task to say, not for the one that did it.
+        const said = task.reviewerAgentId ?? giverOf(task, submitterAgentId);
+        if (caller.type === "agent" && input.reviewerAgentId !== said && !(task.createdByType === "agent" && task.createdById === caller.agentId)) {
+          throw new HttpError(403, "reviewer_not_yours", "Whoever gave the task reviews it, or names who does: leave reviewer_agent_id out.");
+        }
         if (barredFromReview(input.reviewerAgentId, submitterAgentId)) throw new HttpError(400, "self_review_forbidden", SAME_TREE);
       }
 
       const designatedReviewer =
         input.reviewerAgentId ??
         (task.reviewerAgentId && !barredFromReview(task.reviewerAgentId, submitterAgentId) ? task.reviewerAgentId : null) ??
-        pickReviewer(task, submitterAgentId);
+        giverOf(task, submitterAgentId);
 
       const updated = db
         .update(agentTasks)
@@ -3500,8 +3528,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
         if ([task.assigneeAgentId, task.lastSubmittedByAgentId].some((id) => barredFromReview(agent.id, id))) {
           throw refused(spaceId, caller, "task_review", new HttpError(403, "self_review_forbidden", SAME_TREE), { taskId });
         }
-        if (task.reviewerAgentId ? task.reviewerAgentId !== agent.id && !decidesOn(agent, task) : task.ownerUserId && agent.ownerUserId !== task.ownerUserId) {
-          throw new HttpError(403, "reviewer_required", "Another agent is named to review this task: it, the agent that gave the task, a conversation or a person can review it.");
+        if (task.reviewerAgentId ? task.reviewerAgentId !== agent.id && !decidesOn(agent, task) : !decidesOn(agent, task)) {
+          throw new HttpError(403, "reviewer_required", "Whoever gave this task reviews it, or the agent they named; a conversation of the same person can too.");
         }
         reviewerAgentId = agent.id;
         reviewerName = agent.name;
@@ -3634,7 +3662,9 @@ export function createAgentCollaboration(app: FastifyInstance) {
           reviewerAgentId: reviewerAgentId ?? task.reviewerAgentId,
           attemptCount: nextAttempts,
           blockedReason: null,
-          progressPercent: 50,
+          // What is to be done now is named anew.
+          progressPercent: null,
+          steps: [],
           updatedAt: now,
           version: task.version + 1,
         })
@@ -3936,7 +3966,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         assigneeAgentId: nextAssignee,
         ...(shared ? { assigneeAgentIds: shared.given, invitedAgentIds: shared.invited, pendingHandoffToAgentId: null } : {}),
         // What the one before said of its progress isn't the next one's.
-        ...(moved && nextStatus === "todo" ? { claimedAt: null, progressNote: null, progressPercent: null } : {}),
+        ...(moved && nextStatus === "todo" ? { claimedAt: null, progressNote: null, progressPercent: null, steps: [], activity: null } : {}),
         ...(input.reviewerAgentId !== undefined ? { reviewerAgentId: input.reviewerAgentId } : {}),
         ...(input.priority !== undefined ? { priority: input.priority } : {}),
         ...(input.deadline !== undefined ? { deadline: input.deadline ? new Date(input.deadline) : null } : {}),
@@ -4445,6 +4475,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
     if (opts.taskId) conditions.push(eq(agentEvents.taskId, opts.taskId));
     if (opts.agentId) conditions.push(eq(agentEvents.agentId, opts.agentId));
     if (opts.types?.length) conditions.push(inArray(agentEvents.eventType, opts.types as AgentEventType[]));
+    // Every tool used is of interest to whoever looks at the task, and to nobody else.
+    else if (!opts.taskId) conditions.push(ne(agentEvents.eventType, "task_activity"));
     if (opts.before) {
       const at = /^(\d+)\.(\d+)$/.exec(opts.before);
       if (!at) throw new HttpError(400, "invalid_cursor", "cursor must be the nextCursor of an earlier answer.");
@@ -4983,6 +5015,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
     claimTask,
     acceptHandoff,
     updateTaskProgress,
+    reportActivity,
     submitTask,
     reviewTask,
     spokeAgain,

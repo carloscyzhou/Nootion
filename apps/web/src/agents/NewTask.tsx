@@ -128,7 +128,7 @@ function NewTaskForm({
             <AgentPicker
               pill
               label={t("agents.task.reviewer")}
-              none={t("agents.task.anyReviewer")}
+              none={t("agents.task.youReview")}
               projectId={draft.projectId}
               value={draft.reviewerAgentId}
               onChange={(reviewerAgentId) => set({ reviewerAgentId })}
