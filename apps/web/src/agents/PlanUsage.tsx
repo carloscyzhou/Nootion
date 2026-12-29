@@ -1,4 +1,6 @@
 import { intlLocale, PLAN_TOLD_BY, t, type AgentInfo, type AgentPlanWindow } from "@nootion/shared";
+import { SkeletonBar } from "../components/Skeleton";
+import { Progress } from "../ui/progress";
 import type { AgentInSpaces } from "./data";
 import { AgentMark, Ago, cardClass, clock, kindName, quotaText } from "./parts";
 
@@ -29,6 +31,9 @@ export function leastLeft({ plan }: Pick<AgentInfo, "plan">, now = new Date()): 
   return known.length ? Math.min(...known) : null;
 }
 
+/** At this much, in percent, or less, little is left. */
+export const LOW = 10;
+
 /** "60% left". */
 export const leftText = (percent: number) =>
   t("agents.plan.left", { percent: new Intl.NumberFormat(intlLocale(), { style: "percent" }).format(percent / 100) });
@@ -40,44 +45,100 @@ export function whyNoPlan({ kind, plan }: Pick<AgentInfo, "kind" | "plan">): str
   return t(PLAN_TOLD_BY.includes(kind) ? "agents.plan.nothing" : "agents.plan.noWay");
 }
 
+/** An agent's plan: the same height for all of them, and for what stands there while it loads. */
+const ROW = "flex min-h-74 flex-col gap-4 p-4 @3xl:min-h-48 @3xl:p-5";
+/** One of which nothing is known: why, in place of its limits. They stand last. */
+const BARE = "flex h-20 items-center gap-3 px-4 @3xl:px-5";
+const CELL = "h-24 min-w-0";
+/** Side by side; on a phone two by two, or one under the other when there are only two: two rows either way. */
+const cells = (count: number) => `grid gap-x-6 gap-y-4 @3xl:grid-cols-4 ${count > 2 ? "grid-cols-2" : "grid-cols-1"}`;
+
+export const hasPlan = ({ agent }: Pick<AgentInSpaces, "agent">) => !whyNoPlan(agent);
+
 /** How much of their plans the agents of one's computers have left, as their command lines last said. */
 export function PlanUsage({ agents }: { agents: AgentInSpaces[] }) {
+  if (!agents.length) return <p className="text-sm text-dim">{t("agents.plan.none")}</p>;
   return (
-    <div data-plan-usage>
-      <p className="mb-4 text-dim">{agents.length ? t("agents.plan.hint") : t("agents.plan.none")}</p>
-      <div className="grid gap-4 @2xl:grid-cols-2 @5xl:grid-cols-3">
-        {agents.map(({ id, agent }) => {
+    <ul className={`${cardClass} divide-y divide-line`} data-plan-usage>
+      {[...agents]
+        .sort((a, b) => Number(!hasPlan(a)) - Number(!hasPlan(b)))
+        .map(({ id, agent }) => {
           const why = whyNoPlan(agent);
-          const quota = quotaText(agent.quota);
-          return (
-            <section key={id} className={`${cardClass} flex h-full flex-col p-4`} data-plan-of={agent.name}>
-              <div className="flex items-center gap-2.5">
-                <AgentMark kind={agent.kind} />
-                <div className="min-w-0 flex-1">
-                  <h2 className="truncate font-medium">{agent.name}</h2>
-                  <p className="truncate text-[13px] text-dim">{[kindName(agent.kind), quota].filter(Boolean).join(" · ")}</p>
-                </div>
-              </div>
-              {why ? (
-                <p className="mt-3 text-[13.5px] leading-relaxed text-dim" data-no-plan>
-                  {why}
+          const about = why || [kindName(agent.kind), quotaText(agent.quota)].filter(Boolean).join(" · ");
+          const who = (
+            <>
+              <AgentMark kind={agent.kind} size={32} />
+              <div className="min-w-0 flex-1">
+                <h3 className="truncate text-sm font-semibold text-ink" title={agent.name}>
+                  {agent.name}
+                </h3>
+                <p className={`text-xs text-dim ${why ? "line-clamp-2" : "truncate"}`} title={about} data-no-plan={why ? "" : undefined}>
+                  {about}
                 </p>
-              ) : (
-                <>
-                  <ul className="mt-4 flex-1 space-y-4">
-                    {agent.plan!.windows.map((w, i) => (
-                      <Limit key={i} window={w} />
-                    ))}
-                  </ul>
-                  <p className="mt-4 pt-1 text-[12.5px] text-dim">
-                    {t("agents.plan.told")} <Ago at={agent.plan!.at} />
-                  </p>
-                </>
-              )}
-            </section>
+              </div>
+            </>
+          );
+          if (why) {
+            return (
+              <li key={id} className={BARE} data-plan-of={agent.name}>
+                {who}
+              </li>
+            );
+          }
+          return (
+            <li key={id} className={ROW} data-plan-of={agent.name}>
+              <div className="flex h-10 items-center gap-3">
+                {who}
+                <p className="shrink-0 text-xs whitespace-nowrap text-dim">
+                  <span className="@max-3xl:hidden">{t("agents.plan.told")} </span>
+                  <Ago at={agent.plan!.at} />
+                </p>
+              </div>
+              <ul className={cells(agent.plan!.windows.length)}>
+                {agent.plan!.windows.map((w, i) => (
+                  <Limit key={i} window={w} />
+                ))}
+              </ul>
+            </li>
           );
         })}
-      </div>
+    </ul>
+  );
+}
+
+export function PlanSkeleton({ rows, bare }: { rows: number; bare: number }) {
+  return (
+    <div className={`${cardClass} divide-y divide-line`}>
+      {Array.from({ length: rows }, (_, i) => (
+        <div key={i} className={ROW}>
+          <div className="flex h-10 items-center gap-3">
+            <SkeletonBar className="size-8" />
+            <div className="space-y-2">
+              <SkeletonBar className="h-3 w-32" />
+              <SkeletonBar className="h-3 w-20" />
+            </div>
+          </div>
+          <div className={cells(4)}>
+            {[0, 1, 2, 3].map((c) => (
+              <div key={c} className={CELL}>
+                <SkeletonBar className="h-3 w-20" />
+                <SkeletonBar className="mt-3 h-5 w-24" />
+                <SkeletonBar className="mt-3 h-1 w-full" />
+                <SkeletonBar className="mt-3 h-3 w-24" />
+              </div>
+            ))}
+          </div>
+        </div>
+      ))}
+      {Array.from({ length: bare }, (_, i) => (
+        <div key={`bare${i}`} className={BARE}>
+          <SkeletonBar className="size-8" />
+          <div className="space-y-2">
+            <SkeletonBar className="h-3 w-32" />
+            <SkeletonBar className="h-3 w-48" />
+          </div>
+        </div>
+      ))}
     </div>
   );
 }
@@ -100,34 +161,30 @@ function Limit({ window: w }: { window: AgentPlanWindow }) {
   const { percent, begun } = leftOf(w);
   const name = windowName(w);
   const left = percent !== null ? leftText(percent) : t(begun ? "agents.plan.begun" : "agents.plan.unsaid");
-  const span = w.resetsAt && !begun ? resetSpan(w.resetsAt) : null;
+  const time = w.resetsAt && !begun ? clock(w.resetsAt) : "";
+  const span = time && resetSpan(w.resetsAt!);
+  const resets = span ? t("agents.plan.resetsIn", { span }) : time && t("agents.plan.resets", { time });
   return (
-    <li>
-      <div className="flex flex-wrap items-baseline justify-between gap-x-3">
-        <span className="font-medium text-ink">{name}</span>
-        <span className={percent === null ? "text-dim" : "font-semibold tabular-nums"}>{left}</span>
-      </div>
-      {percent !== null && (
-        <div
-          role="meter"
-          aria-label={name}
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-valuenow={percent}
-          aria-valuetext={left}
-          className="mt-1.5 h-2 overflow-hidden rounded-full bg-fill"
-        >
-          <div
-            className={`h-full rounded-full ${percent > 10 ? "bg-blue-600 dark:bg-blue-500" : "bg-red-600 dark:bg-red-500"}`}
-            style={{ width: `${percent}%` }}
-          />
-        </div>
-      )}
-      {w.resetsAt && !begun && (
-        <p className="mt-1 text-[12.5px] text-dim tabular-nums">
-          {span ? t("agents.plan.resetsIn", { span, time: clock(w.resetsAt) }) : t("agents.plan.resets", { time: clock(w.resetsAt) })}
+    <li className={CELL}>
+      <p className="truncate text-xs text-dim" title={name}>
+        {name}
+      </p>
+      {percent === null ? (
+        <p className="truncate text-sm leading-7 text-dim" title={left}>
+          {left}
         </p>
+      ) : (
+        <p className={`truncate text-xl font-semibold tabular-nums ${percent > LOW ? "text-ink" : "text-bad"}`}>{left}</p>
       )}
+      {percent === null ? (
+        <div className="mt-2 h-1" />
+      ) : (
+        <Progress value={percent} low={percent <= LOW} role="meter" aria-label={name} aria-valuetext={left} className="mt-2" />
+      )}
+      <p className="mt-2 truncate text-xs text-dim tabular-nums" title={resets || undefined}>
+        {resets}
+      </p>
+      {span && <p className="truncate text-xs text-dim tabular-nums">{time}</p>}
     </li>
   );
 }

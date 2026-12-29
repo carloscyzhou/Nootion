@@ -1,5 +1,5 @@
 import { execFile, spawn } from "node:child_process";
-import { AGENT_SECURITY_BOUNDARY, MEMORY_RULES, type AgentContextPack, type AgentKind, type AgentPlan } from "@nootion/shared";
+import { AGENT_SECURITY_BOUNDARY, DESIGN_RULES, MEMORY_RULES, type AgentContextPack, type AgentKind, type AgentPlan } from "@nootion/shared";
 import { planUsage } from "./account.js";
 import { enrichedPath, findCli, invocation, canResume, type CliInvocationSpec, type CliTune } from "./clis.js";
 import { listed, type LocalFile } from "./files.js";
@@ -66,6 +66,7 @@ export function buildAgentPrompt(input: CliExecutionInput): string {
     input.mode === "review"
       ? `You are acting as an INDEPENDENT REVIEWER for Task "${task.title}" (${task.id}). Inspect the implementation and acceptance criteria, then output a JSON block {"verdict":"approve"|"request_changes","comment":"..."} at the end.`
       : `You are executing Task "${task.title}" (${task.id}) in repository "${input.worktreePath}"${input.branch ? ` on branch "${input.branch}"` : ""}. Work directly on the current branch — do NOT create new branches unless the user explicitly asks you to.\nWhen only someone else can say how to go on (a decision, an approval, something missing from the card), don't guess: stop, and end with a JSON block {"question":"...","options":["..."],"recommended":"...","default_action":"what you do if nobody answers"}. Leave default_action out for anything dangerous or that can't be undone. You are run again with the answer.\nYour last message goes to the person as the result: in the language of the task card, plainly and shortly, say what is done now, how you checked it, and what is left, if anything. No log of your steps.`,
+    DESIGN_RULES,
     ...(input.contextPack.rules ? ["", "## Rules of the Space (set by its people, apply to every task)", input.contextPack.rules] : []),
     ...(skills?.length
       ? [

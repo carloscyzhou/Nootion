@@ -16,6 +16,7 @@ import {
 } from "@nootion/shared";
 import { Popover } from "../database/Popover";
 import { copyText } from "../lib/browser";
+import { Button as UiButton } from "../ui/button";
 import antigravityLogo from "./logos/antigravity.svg";
 import claudeCodeLogo from "./logos/claude-code.svg";
 import claudeLogo from "./logos/claude-desktop.svg";
@@ -37,33 +38,13 @@ export const areaClass = `${inputClass} resize-none leading-relaxed`;
 
 const RING = "outline-none focus-visible:ring-2 focus-visible:ring-accent";
 
-/** Elevated crisp card surface with subtle hairline shadow. */
-export const cardClass = "rounded-2xl bg-card shadow-[0_1px_2px_rgb(15_23_42/0.04),0_0_0_1px_var(--ag-line)]";
+/** A flat surface with a hairline around it. */
+export const cardClass = "rounded-2xl bg-card ring-1 ring-line";
 /** The title of a part of a page. */
 export const headingClass = "text-[14px] font-semibold tracking-tight text-dim";
 
-export function Button({
-  variant = "primary",
-  small,
-  className = "",
-  ...props
-}: ComponentProps<"button"> & { variant?: "primary" | "plain" | "ghost" | "danger"; small?: boolean }) {
-  return (
-    <button
-      type="button"
-      {...props}
-      className={`inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl font-medium whitespace-nowrap transition-all disabled:opacity-40 ${RING} focus-visible:ring-offset-2 focus-visible:ring-offset-canvas ${
-        small ? "h-8 px-3 text-[13px]" : "h-9.5 px-4 text-[14px]"
-      } ${
-        {
-          primary: "bg-accent text-white shadow-[0_1px_2px_rgb(37_99_235/0.25)] enabled:hover:brightness-108 active:scale-[0.99]",
-          plain: "bg-card text-ink shadow-[0_1px_2px_rgb(15_23_42/0.05),0_0_0_1px_var(--ag-line)] enabled:hover:bg-fill/80",
-          ghost: "text-link enabled:hover:bg-link/8",
-          danger: "text-bad enabled:hover:bg-bad/8",
-        }[variant]
-      } ${className}`}
-    />
-  );
+export function Button({ small, ...props }: Omit<ComponentProps<typeof UiButton>, "size"> & { small?: boolean }) {
+  return <UiButton size={small ? "sm" : "default"} {...props} />;
 }
 
 /** A round button with only a picture on it. */
@@ -147,8 +128,8 @@ export function AgentMark({ kind, size = 22, agent }: { kind: AgentKind; size?: 
     (agent.paused
       ? "bg-bad"
       : holdsBack(agent) && agent.status !== "busy"
-        ? "bg-[#ff9500]"
-        : { online: "bg-[#34c759]", busy: "bg-accent", offline: "bg-dim/60" }[agent.status]);
+        ? "bg-warn"
+        : { online: "bg-good", busy: "bg-accent", offline: "bg-dim/60" }[agent.status]);
   const tile = size >= 32;
   const logo = isKnownKind(kind) ? LOGOS[kind] : undefined;
   return (
@@ -214,7 +195,7 @@ export function PriorityMark({ priority }: { priority: AgentTaskPriority }) {
         <span
           key={n}
           style={{ height: 2 + n * 3 }}
-          className={`w-[3px] rounded-xs ${n > level ? "bg-ink/15" : priority === "urgent" ? "bg-bad" : priority === "high" ? "bg-[#ff9500]" : "bg-dim"}`}
+          className={`w-[3px] rounded-xs ${n > level ? "bg-ink/15" : priority === "urgent" ? "bg-bad" : priority === "high" ? "bg-warn" : "bg-dim"}`}
         />
       ))}
     </span>
@@ -520,7 +501,7 @@ export function Switch({
       className={`flex w-full items-center justify-between gap-4 rounded-lg py-1 text-left text-[15px] disabled:opacity-60 ${RING}`}
     >
       {label}
-      <span className={`relative h-[26px] w-[44px] shrink-0 rounded-full transition-colors ${checked ? "bg-[#34c759]" : "bg-ink/15"}`}>
+      <span className={`relative h-[26px] w-[44px] shrink-0 rounded-full transition-colors ${checked ? "bg-accent" : "bg-ink/15"}`}>
         <span className={`absolute top-0.5 left-0.5 size-[22px] rounded-full bg-white shadow transition-transform ${checked ? "translate-x-[18px]" : ""}`} />
       </span>
     </button>
@@ -575,9 +556,7 @@ export function Segments<T extends string>({
           onClick={() => onChange(o.value)}
           data-list-item={o.data}
           className={`flex-1 rounded-[10px] px-3 py-1.5 whitespace-nowrap transition-all ${RING} ${
-            o.value === value
-              ? "bg-card font-medium text-ink shadow-[0_1px_2px_rgb(15_23_42/0.08),0_0_0_1px_var(--ag-line)]"
-              : "text-dim enabled:hover:text-ink"
+            o.value === value ? "bg-card font-medium text-ink ring-1 ring-line" : "text-dim enabled:hover:text-ink"
           }`}
         >
           {o.label}

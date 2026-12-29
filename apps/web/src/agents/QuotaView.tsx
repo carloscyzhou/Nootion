@@ -1,9 +1,15 @@
-import { Activity, AlertCircle, CheckCircle2, ChevronRight, Coins, Cpu, Gauge } from "lucide-react";
-import { quotaLow, quotaOut, t, type AgentInfo, type AgentTaskInfo } from "@nootion/shared";
+import { useEffect, useState, type ReactNode } from "react";
+import { ChevronRight, Gauge } from "lucide-react";
+import { quotaLow, quotaOut, t, type AgentInfo, type AgentTaskInfo, type MessageKey } from "@nootion/shared";
+import { SkeletonBar } from "../components/Skeleton";
+import { Badge } from "../ui/badge";
+import { Button } from "../ui/button";
+import { Empty } from "../ui/empty";
+import { Progress } from "../ui/progress";
 import { mostTelling } from "./AgentView";
 import { type AgentInSpaces, type AgentSpace } from "./data";
 import { AgentMark, cardClass, clock, kindName, quotaText, StatusText } from "./parts";
-import { leastLeft, leftText, PlanUsage } from "./PlanUsage";
+import { hasPlan, leastLeft, leftText, LOW, PlanSkeleton, PlanUsage } from "./PlanUsage";
 import { usageText } from "./TaskView";
 
 const fmtTokens = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(2)}M` : n >= 1_000 ? `${(n / 1_000).toFixed(1)}K` : String(n));
@@ -18,12 +24,35 @@ function healthOf(agent: AgentInfo): QuotaHealth {
   return "ok";
 }
 
-const HEALTH_BADGE: Record<QuotaHealth, { bg: string; label: string }> = {
-  ok: { bg: "bg-good/12 text-good", label: "agents.quota.health.ok" },
-  low: { bg: "bg-warn/12 text-warn", label: "agents.quota.low" },
-  out: { bg: "bg-bad/12 text-bad", label: "agents.quota.exhausted" },
-  offline: { bg: "bg-fill text-dim", label: "agents.offline" },
+const HEALTH: Record<QuotaHealth, { variant: "neutral" | "good" | "warn" | "bad"; label: MessageKey }> = {
+  ok: { variant: "good", label: "agents.quota.health.ok" },
+  low: { variant: "warn", label: "agents.quota.low" },
+  out: { variant: "bad", label: "agents.quota.exhausted" },
+  offline: { variant: "neutral", label: "agents.offline" },
 };
+
+const BODY = "ag-scroll h-full min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-6 @3xl:p-6";
+const COLUMN = "mx-auto max-w-5xl space-y-10";
+const METRICS = "grid grid-cols-2 gap-px overflow-hidden rounded-2xl bg-line ring-1 ring-line @3xl:grid-cols-4";
+const METRIC = "flex h-24 min-w-0 flex-col justify-center gap-1 bg-card px-4 @3xl:px-5";
+const AGENT_ROW = "grid h-18 w-full grid-cols-[2rem_minmax(0,1fr)] items-center gap-x-4 px-4 @3xl:grid-cols-[2rem_minmax(0,1fr)_9rem_13rem_1rem] @3xl:px-5";
+const TASK_ROW = "flex h-12 w-full items-center gap-4 px-4 @3xl:px-5";
+const HOVER = "text-left transition-colors outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset";
+
+/** How many rows there were last time, so that what stands there while it loads is as tall as what comes. */
+const ROWS_KEY = "nootion-quota-rows";
+type Rows = { plans: number; bare: number; agents: number; tasks: number };
+export function lastRows(): Rows {
+  const rows = { plans: 2, bare: 0, agents: 3, tasks: 0 };
+  try {
+    const kept = JSON.parse(localStorage.getItem(ROWS_KEY) ?? "{}") as Partial<Rows>;
+    for (const key of ["plans", "bare", "agents", "tasks"] as const) {
+      const n = kept[key];
+      if (Number.isInteger(n) && n! >= 0) rows[key] = Math.min(n!, 20);
+    }
+  } catch {}
+  return rows;
+}
 
 /** What is left of the plans first, then the agents' quota health, reset timers, today's token/cost spend, and top-spending tasks. */
 export function QuotaView({
@@ -31,11 +60,14 @@ export function QuotaView({
   tasks,
   spaces,
   onOpenAgent,
+  onConnect,
 }: {
   team: AgentInSpaces[];
   tasks: AgentTaskInfo[];
   spaces: AgentSpace[];
   onOpenAgent: (identityId: string) => void;
+  /** Null for who may only read. */
+  onConnect: (() => void) | null;
 }) {
   const rows = team
     .map((entry) => {
@@ -60,149 +92,185 @@ export function QuotaView({
     .sort((a, b) => b.costCentsUsed - a.costCentsUsed || b.tokensUsed - a.tokensUsed)
     .slice(0, 10);
 
-  return (
-    <div className="ag-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 @3xl:p-6" data-quota-view>
-      <div className="mx-auto max-w-5xl space-y-6">
-        {/* What is left of the plans, which only the agents of one's computers tell */}
-        <section>
-          <h2 className="mb-2.5 px-0.5 text-[13.5px] font-semibold text-dim">{t("agents.plan")}</h2>
-          <PlanUsage agents={team.filter((a) => a.agent.scope !== "conversation")} />
-        </section>
+  const global = team.filter((a) => a.agent.scope !== "conversation");
+  const plans = global.filter(hasPlan).length;
+  const bare = global.length - plans;
+  const [agents, count] = [rows.length, topTasks.length];
+  useEffect(() => {
+    try {
+      localStorage.setItem(ROWS_KEY, JSON.stringify({ plans, bare, agents, tasks: count }));
+    } catch {}
+  }, [plans, bare, agents, count]);
 
-        {/* Top KPI Strip */}
-        <dl className="grid grid-cols-2 gap-3 @3xl:grid-cols-4">
-          <MetricCard
-            icon={<CheckCircle2 size={16} className="text-good" />}
-            label={t("agents.quota.panel.available")}
-            value={`${healthyCount} / ${rows.length}`}
-          />
-          <MetricCard
-            icon={<AlertCircle size={16} className={limitedCount ? "text-bad" : "text-dim"} />}
-            label={t("agents.quota.panel.limited")}
-            value={String(limitedCount)}
-            tone={limitedCount ? "text-bad" : undefined}
-          />
-          <MetricCard icon={<Cpu size={16} className="text-link" />} label={t("agents.quota.panel.tokensToday")} value={fmtTokens(totalTokens)} />
-          <MetricCard icon={<Coins size={16} className="text-warn" />} label={t("agents.quota.panel.costToday")} value={fmtCost(totalCents)} />
+  if (!rows.length) {
+    return (
+      <div className={BODY} data-quota-view>
+        <Empty icon={Gauge} title={t("agents.quota.panel.empty")} action={onConnect && <Button onClick={onConnect}>{t("agents.connect.title")}</Button>} />
+      </div>
+    );
+  }
+  return (
+    <div className={BODY} data-quota-view>
+      <div className={COLUMN}>
+        {/* What is left of the plans, which only the agents of one's computers tell */}
+        <Section title={t("agents.plan")} hint={t("agents.plan.hint")}>
+          <PlanUsage agents={global} />
+        </Section>
+
+        <dl className={METRICS}>
+          <Metric label={t("agents.quota.panel.available")} value={`${healthyCount} / ${rows.length}`} />
+          <Metric label={t("agents.quota.panel.limited")} value={String(limitedCount)} bad={limitedCount > 0} />
+          <Metric label={t("agents.quota.panel.tokensToday")} value={fmtTokens(totalTokens)} />
+          <Metric label={t("agents.quota.panel.costToday")} value={fmtCost(totalCents)} />
         </dl>
 
-        {/* Per-Agent Quota & Usage List */}
-        <section>
-          <div className="mb-2.5 flex items-center justify-between px-0.5">
-            <h2 className="text-[13.5px] font-semibold text-dim">{t("agents.quota.panel.agents")}</h2>
-            <span className="text-[12px] text-dim tabular-nums">{rows.length}</span>
-          </div>
-          {rows.length > 0 ? (
-            <ul className={`${cardClass} divide-y divide-line overflow-hidden`}>
-              {rows.map(({ id, shown, tokens, cents, health }) => {
-                const badge = HEALTH_BADGE[health];
-                const qText = quotaText(shown.quota, shown.scope === "conversation");
-                const reason = shown.quota?.reason?.trim();
-                // Used up, what was told before that no longer holds.
-                const left = health === "out" ? null : leastLeft(shown);
-                return (
-                  <li key={id}>
-                    <button
-                      type="button"
-                      onClick={() => onOpenAgent(id)}
-                      className="flex w-full flex-wrap items-center gap-x-4 gap-y-2.5 px-4 py-3.5 text-left transition-colors outline-none hover:bg-fill/55 focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
-                    >
-                      <AgentMark kind={shown.kind} size={32} agent={shown} />
-                      <div className="min-w-40 flex-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="truncate text-[14.5px] font-semibold text-ink">{shown.name}</span>
-                          <span className={`inline-flex shrink-0 items-center rounded-md px-2 py-0.5 text-[11.5px] font-semibold ${badge.bg}`}>
-                            {shown.quota?.state === "signed_out" ? t("agents.quota.signedOut") : t(badge.label as "agents.quota.low")}
+        <Section title={t("agents.quota.panel.agents")}>
+          <ul className={`${cardClass} divide-y divide-line overflow-hidden`}>
+            {rows.map(({ id, shown, tokens, cents, health }) => {
+              const { variant, label } = HEALTH[health];
+              const qText = quotaText(shown.quota, shown.scope === "conversation");
+              const reason = shown.quota?.reason?.trim();
+              // Used up, what was told before that no longer holds.
+              const left = health === "out" ? null : leastLeft(shown);
+              const spent = t("agents.quota.panel.spentToday", { tokens: fmtTokens(tokens), cost: fmtCost(cents) });
+              const about = [
+                shown.model ? [shown.model, shown.effort].filter(Boolean).join(" ") : kindName(shown.kind),
+                qText,
+                reason && !qText.includes(reason) && reason,
+                shown.quota?.resetsAt && !qText.includes(clock(shown.quota.resetsAt)) && t("agents.quota.until", { time: clock(shown.quota.resetsAt) }),
+              ]
+                .filter(Boolean)
+                .join(" · ");
+              return (
+                <li key={id}>
+                  <button type="button" onClick={() => onOpenAgent(id)} className={`${AGENT_ROW} ${HOVER}`}>
+                    <AgentMark kind={shown.kind} size={32} agent={shown} />
+                    <span className="min-w-0">
+                      <span className="flex items-center gap-2">
+                        <span className="truncate text-sm font-semibold text-ink" title={shown.name}>
+                          {shown.name}
+                        </span>
+                        <Badge variant={variant}>{shown.quota?.state === "signed_out" ? t("agents.quota.signedOut") : t(label)}</Badge>
+                      </span>
+                      <span className="mt-1 block truncate text-xs text-dim @max-3xl:hidden" title={about}>
+                        {about}
+                      </span>
+                      <span className="mt-1 block truncate text-xs text-dim tabular-nums @3xl:hidden">{spent}</span>
+                    </span>
+                    <span className="@max-3xl:hidden">
+                      {left !== null && (
+                        <>
+                          <span className="block text-xs font-medium text-ink tabular-nums" data-left>
+                            {leftText(left)}
                           </span>
-                          {shown.model && (
-                            <span className="rounded-md bg-fill px-1.5 py-0.5 font-mono text-[11.5px] text-dim">
-                              {shown.model}
-                              {shown.effort ? ` · ${shown.effort}` : ""}
-                            </span>
-                          )}
-                        </div>
-                        <p className="mt-0.5 truncate text-[12.5px] text-dim">
-                          {qText || kindName(shown.kind)}
-                          {reason && !qText.includes(reason) ? ` · ${reason}` : ""}
-                          {shown.quota?.resetsAt && !qText.includes(clock(shown.quota.resetsAt))
-                            ? ` · ${t("agents.quota.until", { time: clock(shown.quota.resetsAt) })}`
-                            : ""}
-                        </p>
-                      </div>
-                      <div className="flex shrink-0 items-center gap-4 max-sm:w-full max-sm:justify-between">
-                        <div className="w-36 sm:w-44">
-                          {left !== null && (
-                            <>
-                              <p className="text-[12.5px] font-medium text-ink tabular-nums" data-left>
-                                {leftText(left)}
-                              </p>
-                              <div className="my-1.5 h-1.5 overflow-hidden rounded-full bg-fill" aria-hidden>
-                                <div className={`h-full rounded-full ${left > 10 ? "bg-accent" : "bg-bad"}`} style={{ width: `${left}%` }} />
-                              </div>
-                            </>
-                          )}
-                          <p className="text-[12px] text-dim tabular-nums">
-                            {t("agents.quota.panel.spentToday", { tokens: fmtTokens(tokens), cost: fmtCost(cents) })}
-                          </p>
-                        </div>
-                        <ChevronRight size={15} className="shrink-0 text-dim/60 max-sm:hidden" />
-                      </div>
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-          ) : (
-            <div className={`${cardClass} flex flex-col items-center justify-center gap-2 py-12 text-[13.5px] text-dim`}>
-              <Gauge size={22} className="opacity-50" />
-              <span>{t("agents.quota.panel.empty")}</span>
-            </div>
-          )}
-        </section>
+                          <Progress value={left} low={left <= LOW} aria-hidden className="mt-2" />
+                        </>
+                      )}
+                    </span>
+                    <span className="truncate text-right text-xs text-dim tabular-nums @max-3xl:hidden">{spent}</span>
+                    <ChevronRight size={16} className="text-dim @max-3xl:hidden" />
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </Section>
 
-        {/* Top Tasks by Usage */}
         {topTasks.length > 0 && (
-          <section>
-            <div className="mb-2.5 flex items-center justify-between px-0.5">
-              <h2 className="flex items-center gap-1.5 text-[13.5px] font-semibold text-dim">
-                <Activity size={14} />
-                {t("agents.quota.panel.topTasks")}
-              </h2>
-            </div>
+          <Section title={t("agents.quota.panel.topTasks")}>
             <ul className={`${cardClass} divide-y divide-line overflow-hidden`}>
-              {topTasks.map((task) => {
-                const space = spaces.find((s) => s.spaceId === task.spaceId);
-                return (
-                  <li key={task.id}>
-                    <button
-                      type="button"
-                      onClick={() => space?.openTask(task.id)}
-                      className="flex w-full items-center gap-3 px-4 py-3 text-left text-[13.5px] transition-colors outline-none hover:bg-fill/55 focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
-                    >
-                      <span className="min-w-0 flex-1 truncate font-medium text-ink">{task.title}</span>
-                      <StatusText status={task.status} className="shrink-0 text-[12px]" />
-                      <span className="shrink-0 font-mono text-[12px] text-dim tabular-nums">{usageText(task.tokensUsed, task.costCentsUsed)}</span>
-                      <ChevronRight size={14} className="shrink-0 text-dim/60" />
-                    </button>
-                  </li>
-                );
-              })}
+              {topTasks.map((task) => (
+                <li key={task.id}>
+                  <button type="button" onClick={() => spaces.find((s) => s.spaceId === task.spaceId)?.openTask(task.id)} className={`${TASK_ROW} ${HOVER}`}>
+                    <span className="min-w-0 flex-1 truncate text-sm font-medium text-ink" title={task.title}>
+                      {task.title}
+                    </span>
+                    <StatusText status={task.status} className="shrink-0 text-xs @max-3xl:hidden" />
+                    <span className="shrink-0 text-right text-xs whitespace-nowrap text-dim tabular-nums @3xl:w-36">
+                      {usageText(task.tokensUsed, task.costCentsUsed)}
+                    </span>
+                    <ChevronRight size={16} className="shrink-0 text-dim @max-3xl:hidden" />
+                  </button>
+                </li>
+              ))}
             </ul>
-          </section>
+          </Section>
         )}
       </div>
     </div>
   );
 }
 
-function MetricCard({ icon, label, value, tone }: { icon: React.ReactNode; label: string; value: string; tone?: string }) {
+function Section({ title, hint, children }: { title: string; hint?: string; children: ReactNode }) {
   return (
-    <div className={`${cardClass} px-4 py-3.5`}>
-      <dt className="flex items-center gap-1.5 text-[12px] font-medium text-dim">
-        {icon}
-        <span className="truncate">{label}</span>
-      </dt>
-      <dd className={`mt-1.5 text-[24px] leading-none font-semibold tracking-tight tabular-nums ${tone ?? "text-ink"}`}>{value}</dd>
+    <section>
+      <h2 className="truncate text-xl font-semibold tracking-tight text-ink">{title}</h2>
+      {hint && <p className="mt-1 text-sm text-pretty text-dim">{hint}</p>}
+      <div className="mt-4">{children}</div>
+    </section>
+  );
+}
+
+function Metric({ label, value, bad }: { label: string; value: string; bad?: boolean }) {
+  return (
+    <div className={METRIC}>
+      <dt className="truncate text-xs text-dim">{label}</dt>
+      <dd className={`truncate text-3xl font-semibold tracking-tight tabular-nums ${bad ? "text-bad" : "text-ink"}`}>{value}</dd>
+    </div>
+  );
+}
+
+/** The panel while it loads: its titles as they will be, grey bars for what isn't known yet. */
+export function QuotaSkeleton() {
+  const [rows] = useState(lastRows);
+  return (
+    <div className={BODY}>
+      <div className={COLUMN}>
+        <Section title={t("agents.plan")} hint={t("agents.plan.hint")}>
+          <PlanSkeleton rows={rows.plans} bare={rows.bare} />
+        </Section>
+        <dl className={METRICS}>
+          {(["available", "limited", "tokensToday", "costToday"] as const).map((key) => (
+            <div key={key} className={METRIC}>
+              <dt className="truncate text-xs text-dim">{t(`agents.quota.panel.${key}`)}</dt>
+              <dd className="flex h-9 items-center">
+                <SkeletonBar className="h-6 w-20" />
+              </dd>
+            </div>
+          ))}
+        </dl>
+        <Section title={t("agents.quota.panel.agents")}>
+          <div className={`${cardClass} divide-y divide-line`}>
+            {Array.from({ length: rows.agents }, (_, i) => (
+              <div key={i}>
+                <div className={AGENT_ROW}>
+                  <SkeletonBar className="size-8" />
+                  <div className="space-y-2">
+                    <SkeletonBar className="h-3 w-40" />
+                    <SkeletonBar className="h-3 w-28" />
+                  </div>
+                  <SkeletonBar className="h-1 @max-3xl:hidden" />
+                  <SkeletonBar className="ml-auto h-3 w-36 @max-3xl:hidden" />
+                </div>
+              </div>
+            ))}
+          </div>
+        </Section>
+        {rows.tasks > 0 && (
+          <Section title={t("agents.quota.panel.topTasks")}>
+            <div className={`${cardClass} divide-y divide-line`}>
+              {Array.from({ length: rows.tasks }, (_, i) => (
+                <div key={i}>
+                  <div className={TASK_ROW}>
+                    <SkeletonBar className="h-3 w-1/2" />
+                    <SkeletonBar className="ml-auto h-3 w-24" />
+                  </div>
+                </div>
+              ))}
+            </div>
+          </Section>
+        )}
+      </div>
     </div>
   );
 }

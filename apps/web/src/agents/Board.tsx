@@ -1,6 +1,9 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { GitPullRequest } from "lucide-react";
 import { t, type AgentInfo, type AgentTaskInfo } from "@nootion/shared";
+import { SkeletonBar } from "../components/Skeleton";
+import { Badge } from "../ui/badge";
+import { Progress as Bar } from "../ui/progress";
 import { blockedText, forPeople, groupTasks, holdersOf, isRounds, progressText, stageOf, STAGES, type AgentSpace, type Stage } from "./data";
 import { AgentMark, Ago, clock, holdsBack, PriorityMark, quotaText } from "./parts";
 
@@ -10,54 +13,86 @@ export const projectColor = (id: string) => PROJECT_COLORS[[...id].reduce((n, c)
 
 const LANE: Record<Stage, string> = { todo: "text-dim", active: "text-link", attention: "text-bad", review: "text-warn", closed: "text-dim" };
 const LANE_DOT: Record<Stage, string> = { todo: "bg-dim/55", active: "bg-accent", attention: "bg-bad", review: "bg-warn", closed: "bg-dim/40" };
-const OPEN_STAGES = STAGES.filter((s): s is Exclude<Stage, "closed"> => s !== "closed");
+type OpenStage = Exclude<Stage, "closed">;
+const OPEN_STAGES = STAGES.filter((s): s is OpenStage => s !== "closed");
 
-/** Full-height bounded lanes with subtle Linear-style surfaces, independent scroll, and crisp card hierarchy. */
+const BOARD = "flex h-full min-h-0 flex-1 flex-col overflow-hidden p-4 @3xl:p-6";
+/** Rows of the same height whatever is in them: all lanes end at the same line, empty ones too. */
+const LANES = "hidden min-h-0 flex-1 gap-4 @2xl:grid @2xl:grid-cols-2 @2xl:grid-rows-2 @4xl:grid-cols-4 @4xl:grid-rows-1";
+const LANE_BODY = "ag-scroll min-h-0 flex-1 space-y-2 overflow-y-auto overscroll-contain px-2 pb-2";
+/** Every card is as tall, with or without a project, a second line or a progress bar. */
+const CARD = "flex h-44 w-full flex-col rounded-xl bg-card p-4 text-left";
+
+function Lane({ stage, count, children }: { stage: OpenStage; count: ReactNode; children: ReactNode }) {
+  return (
+    <section aria-label={t(`agents.group.${stage}`)} className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden rounded-2xl bg-fill" data-stage={stage}>
+      <div className="flex h-12 shrink-0 items-center gap-2 px-4">
+        <span className={`size-2 shrink-0 rounded-full ${LANE_DOT[stage]}`} aria-hidden />
+        <h2 className="min-w-0 flex-1 truncate text-sm font-semibold text-ink">{t(`agents.group.${stage}`)}</h2>
+        {count}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+/** The board while it loads: the same lanes, with cards as tall as those that come. */
+export function BoardSkeleton() {
+  const lane = (stage: OpenStage) => (
+    <Lane key={stage} stage={stage} count={<SkeletonBar className="h-5 w-6" />}>
+      <div className={LANE_BODY}>
+        {[0, 1].map((i) => (
+          <div key={i} className={CARD}>
+            <SkeletonBar className="h-3 w-16" />
+            <SkeletonBar className="mt-4 h-3 w-full" />
+            <SkeletonBar className="mt-2 h-3 w-2/3" />
+            <SkeletonBar className="mt-auto h-3 w-1/2" />
+          </div>
+        ))}
+      </div>
+    </Lane>
+  );
+  return (
+    <div className={BOARD}>
+      <div className="mb-4 flex h-8 shrink-0 gap-2 overflow-hidden @2xl:hidden">
+        {OPEN_STAGES.map((stage) => (
+          <SkeletonBar key={stage} className="h-8 w-24 shrink-0" />
+        ))}
+      </div>
+      <div className="min-h-0 flex-1 @2xl:hidden">{lane("todo")}</div>
+      <div className={LANES}>{OPEN_STAGES.map(lane)}</div>
+    </div>
+  );
+}
+
+/** What the agents work on, by who has to move next; each lane scrolls by itself. */
 export function Board({ tasks, spaces, inProject }: { tasks: AgentTaskInfo[]; spaces: AgentSpace[]; inProject: boolean }) {
   const groups = groupTasks(tasks, spaces[0]?.userId);
-  const [mobileStage, setMobileStage] = useState<Exclude<Stage, "closed">>(() =>
+  const [mobileStage, setMobileStage] = useState<OpenStage>(() =>
     groups.attention.length ? "attention" : groups.active.length ? "active" : groups.review.length ? "review" : "todo",
   );
 
-  const renderLane = (stage: Exclude<Stage, "closed">, mobile = false) => {
+  const renderLane = (stage: OpenStage) => {
     const items = groups[stage];
-    const urgent = stage === "attention" && items.length > 0;
     return (
-      <section
-        key={stage}
-        aria-label={t(`agents.group.${stage}`)}
-        className={`flex min-h-0 min-w-0 flex-col overflow-hidden rounded-2xl border border-black/[0.045] bg-black/[0.022] dark:border-white/[0.06] dark:bg-white/[0.025] ${
-          mobile ? "h-full" : ""
-        }`}
-        data-stage={stage}
-        data-count={items.length}
-      >
-        <div className="flex shrink-0 items-center gap-2 px-3.5 pt-3 pb-2.5">
-          <span className={`size-2 shrink-0 rounded-full ${LANE_DOT[stage]}`} aria-hidden />
-          <h2 className="min-w-0 flex-1 truncate text-[13.5px] font-semibold tracking-tight text-ink">{t(`agents.group.${stage}`)}</h2>
-          <span
-            className={`min-w-5 rounded-md px-1.5 py-0.5 text-center text-[11.5px] font-semibold tabular-nums ${
-              urgent ? "bg-bad/12 text-bad" : "bg-black/[0.05] text-dim dark:bg-white/[0.08]"
-            }`}
-          >
-            {items.length}
-          </span>
-        </div>
-        <div className="ag-scroll min-h-0 flex-1 space-y-2.5 overflow-y-auto overscroll-contain px-2.5 pb-3">
-          {items.length > 0 ? (
-            items.map((task) => <TaskCard key={task.id} task={task} space={spaces.find((s) => s.spaceId === task.spaceId)!} place={!inProject} />)
-          ) : (
-            <div className="px-3 py-8 text-center text-[13px] text-dim/55">{t("agents.board.empty")}</div>
-          )}
-        </div>
-      </section>
+      <Lane key={stage} stage={stage} count={<Badge variant={stage === "attention" && items.length ? "bad" : "neutral"}>{items.length}</Badge>}>
+        {items.length > 0 ? (
+          <div className={LANE_BODY}>
+            {items.map((task) => (
+              <TaskCard key={task.id} task={task} space={spaces.find((s) => s.spaceId === task.spaceId)!} place={!inProject} />
+            ))}
+          </div>
+        ) : (
+          <p className="flex min-h-0 flex-1 items-center justify-center pb-12 text-sm text-dim">{t("agents.board.empty")}</p>
+        )}
+      </Lane>
     );
   };
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden p-3.5 @3xl:p-5" data-board>
-      {/* Mobile stage switcher (< @2xl): one clean scrollable lane at a time */}
-      <div className="ag-scroll mb-3 flex shrink-0 items-center gap-1.5 overflow-x-auto pb-0.5 @2xl:hidden" role="tablist">
+    <div className={BOARD} data-board>
+      {/* On a phone: one lane at a time */}
+      <div className="mb-4 flex h-8 shrink-0 items-center gap-2 overflow-x-auto [scrollbar-width:none] @2xl:hidden" role="tablist">
         {OPEN_STAGES.map((stage) => {
           const active = mobileStage === stage;
           const count = groups[stage].length;
@@ -68,25 +103,18 @@ export function Board({ tasks, spaces, inProject }: { tasks: AgentTaskInfo[]; sp
               role="tab"
               aria-selected={active}
               onClick={() => setMobileStage(stage)}
-              className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl px-3 py-1.5 text-[13px] font-medium whitespace-nowrap transition-all ${
-                active
-                  ? "bg-ink text-card shadow-sm"
-                  : "bg-card text-dim shadow-[0_1px_2px_rgb(15_23_42/0.04),0_0_0_1px_var(--ag-line)] hover:text-ink"
+              className={`inline-flex h-8 shrink-0 items-center gap-2 rounded-full px-3 text-sm font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset ${
+                active ? "bg-ink text-card" : "bg-fill text-dim hover:text-ink"
               }`}
             >
-              <span className={`size-1.5 rounded-full ${active ? "bg-card" : LANE_DOT[stage]}`} />
-              <span>{t(`agents.group.${stage}`)}</span>
-              <span className={`tabular-nums ${active ? "opacity-80" : stage === "attention" && count ? "text-bad" : "text-dim"}`}>{count}</span>
+              {t(`agents.group.${stage}`)}
+              <span className={`tabular-nums ${!active && stage === "attention" && count ? "text-bad" : ""}`}>{count}</span>
             </button>
           );
         })}
       </div>
-      <div className="min-h-0 flex-1 @2xl:hidden">{renderLane(mobileStage, true)}</div>
-
-      {/* Desktop / tablet grid (@2xl+): all 4 lanes visible and independently scrollable */}
-      <div className="hidden min-h-0 flex-1 gap-3.5 @2xl:grid @2xl:grid-cols-2 @5xl:grid-cols-4">
-        {OPEN_STAGES.map((stage) => renderLane(stage))}
-      </div>
+      <div className="min-h-0 flex-1 @2xl:hidden">{renderLane(mobileStage)}</div>
+      <div className={LANES}>{OPEN_STAGES.map(renderLane)}</div>
     </div>
   );
 }
@@ -123,13 +151,7 @@ export function standing(task: AgentTaskInfo, space: Pick<AgentSpace, "allAgents
   return { says: says.replace(/`|\*\*/g, ""), color };
 }
 
-export function Progress({ percent }: { percent: number }) {
-  return (
-    <span className="block h-1 overflow-hidden rounded-full bg-fill" role="progressbar" aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100}>
-      <span className="block h-full rounded-full bg-accent transition-[width]" style={{ width: `${percent}%` }} />
-    </span>
-  );
-}
+export const Progress = ({ percent }: { percent: number }) => <Bar value={percent} />;
 
 export function TaskCard({ task, space, place }: { task: AgentTaskInfo; space: AgentSpace; place: boolean }) {
   const { allAgents, openTask, userId } = space;
@@ -139,57 +161,41 @@ export function TaskCard({ task, space, place }: { task: AgentTaskInfo; space: A
   const on = reviewer ? [reviewer] : allAgents.filter((a) => holdersOf(task).includes(a.id));
   const { says, color } = standing(task, space);
   const pr = task.prUrl?.match(/\/(?:pull|merge_requests)\/(\d+)/)?.[1];
-  const isAttention = stage === "attention";
   return (
     <button
       type="button"
       onClick={() => openTask(task.id)}
       data-list-item={task.id}
-      className="group block w-full rounded-xl bg-card p-3.5 text-left shadow-[0_1px_2px_rgb(15_23_42/0.05),0_0_0_1px_var(--ag-line)] transition-all outline-none hover:-translate-y-px hover:shadow-[0_8px_20px_-6px_rgb(15_23_42/0.11),0_0_0_1px_rgb(15_23_42/0.12)] focus-visible:ring-2 focus-visible:ring-accent dark:hover:shadow-[0_8px_20px_-6px_rgb(0_0_0/0.4),0_0_0_1px_rgb(255_255_255/0.14)]"
+      className={`${CARD} transition-colors outline-none ring-inset hover:ring-1 hover:ring-dim/40 focus-visible:ring-2 focus-visible:ring-accent`}
     >
-      {(place || theirs || task.priority === "urgent" || task.priority === "high") && (
-        <span className="mb-1.5 flex items-center gap-1.5 text-[11.5px] font-medium text-dim">
-          {place && (
-            <>
-              {task.project && <span className="size-1.5 shrink-0 rounded-full" style={{ background: projectColor(task.project.id) }} />}
-              <span className="truncate">{task.project?.name ?? space.name}</span>
-            </>
-          )}
-          {theirs && task.ownerName && <span className={`truncate ${place ? "ml-auto" : ""}`}>{task.ownerName}</span>}
-          {(task.priority === "urgent" || task.priority === "high") && (
-            <span className="ml-auto flex shrink-0">
-              <PriorityMark priority={task.priority} />
-            </span>
-          )}
+      <span className="flex h-4 w-full shrink-0 items-center gap-2 text-xs text-dim">
+        {place && task.project && <span className="size-2 shrink-0 rounded-full" style={{ background: projectColor(task.project.id) }} />}
+        {place && <span className="truncate">{task.project?.name ?? space.name}</span>}
+        {theirs && task.ownerName && <span className="truncate">{task.ownerName}</span>}
+        <span className="ml-auto flex shrink-0">
+          <PriorityMark priority={task.priority} />
         </span>
-      )}
+      </span>
       <span
-        className={`line-clamp-2 text-[14.5px] leading-[1.4] font-semibold [overflow-wrap:anywhere] ${
-          task.status === "cancelled" ? "text-dim line-through" : "text-ink"
-        }`}
+        className={`mt-2 line-clamp-2 h-10 shrink-0 text-sm font-semibold [overflow-wrap:anywhere] ${task.status === "cancelled" ? "text-dim line-through" : "text-ink"}`}
+        title={task.title}
       >
         {task.title}
       </span>
-      {isAttention ? (
-        <span className="mt-2.5 block rounded-r-lg border-l-2 border-bad/75 bg-bad/[0.045] py-1.5 pr-2.5 pl-2.5">
-          <span className="line-clamp-2 text-[12.5px] leading-[1.45] text-bad/95 [overflow-wrap:anywhere]">{says}</span>
-        </span>
-      ) : (
-        <span className={`mt-1.5 line-clamp-2 text-[12.5px] leading-[1.45] [overflow-wrap:anywhere] ${color}`}>{says}</span>
-      )}
-      {stage === "active" && task.progressPercent !== null && (
-        <span className="mt-2.5 block" title={`${task.progressPercent}%`}>
-          <Progress percent={task.progressPercent} />
-        </span>
-      )}
-      <span className="mt-3 flex items-center gap-2 text-[12px] text-dim">
+      <span className={`mt-1 line-clamp-2 h-8 shrink-0 text-xs [overflow-wrap:anywhere] ${color}`} title={says}>
+        {says}
+      </span>
+      <span className="mt-auto block h-1 w-full shrink-0">
+        {stage === "active" && task.progressPercent !== null && <Progress percent={task.progressPercent} />}
+      </span>
+      <span className="mt-3 flex h-5 w-full shrink-0 items-center gap-2 text-xs text-dim">
         {on.length > 0 && (
-          <span className="flex min-w-0 items-center gap-1.5" title={on.map((a) => a.name).join(", ")}>
+          <span className="flex min-w-0 items-center gap-2" title={on.map((a) => a.name).join(", ")}>
             {on.slice(0, 4).map((a) => (
-              <AgentMark key={a.id} kind={a.kind} size={15} />
+              <AgentMark key={a.id} kind={a.kind} size={16} />
             ))}
-            {on.length === 1 && (
-              <span className="truncate font-medium text-dim">
+            {on.length === 1 && !pr && (
+              <span className="truncate">
                 {reviewer && `${t("agents.task.reviewer")} `}
                 {on[0]!.name}
               </span>
@@ -197,11 +203,11 @@ export function TaskCard({ task, space, place }: { task: AgentTaskInfo; space: A
           </span>
         )}
         {pr && (
-          <span className="flex shrink-0 items-center gap-1 rounded bg-fill px-1.5 py-0.5 text-[11px] font-medium">
-            <GitPullRequest size={11} />#{pr}
+          <span className="flex shrink-0 items-center gap-1">
+            <GitPullRequest size={12} />#{pr}
           </span>
         )}
-        <Ago at={task.updatedAt} className="ml-auto shrink-0 text-[11.5px] text-dim/80" />
+        <Ago at={task.updatedAt} className="ml-auto shrink-0" />
       </span>
     </button>
   );

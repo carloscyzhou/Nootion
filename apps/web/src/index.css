@@ -46,32 +46,37 @@
   --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 }
 
-/* The agents' pages: crisp elevated surfaces on a cool neutral canvas, refined hairline borders, quiet accents. */
+/* The design tokens (DESIGN.md at the root of the repository): neutral greys, one accent, and colours that only say how
+   something is. Components take them by name (bg-card, text-dim…), never by value. */
 :root {
-  --ag-canvas: #f6f7f9;
+  --ag-canvas: #f5f5f7;
   --ag-card: #ffffff;
-  --ag-ink: #111318;
-  --ag-dim: #666c79;
-  --ag-line: rgb(15 23 42 / 0.08);
-  --ag-fill: rgb(15 23 42 / 0.045);
-  --ag-accent: #2563eb;
-  --ag-link: #1d4ed8;
+  --ag-ink: #1d1d1f;
+  --ag-dim: #6e6e73;
+  --ag-line: rgb(0 0 0 / 0.08);
+  --ag-fill: rgb(0 0 0 / 0.05);
+  --ag-fill-hover: rgb(0 0 0 / 0.08);
+  --ag-accent: #0071e3;
+  --ag-accent-hover: #0066cc;
+  --ag-link: #0066cc;
   --ag-good: #15803d;
   --ag-warn: #b45309;
-  --ag-bad: #dc2626;
+  --ag-bad: #d70015;
 }
 .dark {
-  --ag-canvas: #111215;
-  --ag-card: #1a1c20;
-  --ag-ink: #f3f4f6;
-  --ag-dim: #9ca3af;
-  --ag-line: rgb(255 255 255 / 0.09);
-  --ag-fill: rgb(255 255 255 / 0.07);
-  --ag-accent: #3b82f6;
-  --ag-link: #60a5fa;
+  --ag-canvas: #111112;
+  --ag-card: #1c1c1e;
+  --ag-ink: #f5f5f7;
+  --ag-dim: #98989d;
+  --ag-line: rgb(255 255 255 / 0.1);
+  --ag-fill: rgb(255 255 255 / 0.08);
+  --ag-fill-hover: rgb(255 255 255 / 0.12);
+  --ag-accent: #0071e3;
+  --ag-accent-hover: #0077ed;
+  --ag-link: #2997ff;
   --ag-good: #4ade80;
   --ag-warn: #fbbf24;
-  --ag-bad: #f87171;
+  --ag-bad: #ff6961;
 }
 @theme inline {
   --color-canvas: var(--ag-canvas);
@@ -80,7 +85,9 @@
   --color-dim: var(--ag-dim);
   --color-line: var(--ag-line);
   --color-fill: var(--ag-fill);
+  --color-fill-hover: var(--ag-fill-hover);
   --color-accent: var(--ag-accent);
+  --color-accent-hover: var(--ag-accent-hover);
   --color-link: var(--ag-link);
   --color-good: var(--ag-good);
   --color-warn: var(--ag-warn);

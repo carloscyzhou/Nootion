@@ -1,0 +1,33 @@
+import fs from "node:fs";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import { DURATION, EASE_OUT } from "../src/ui/motion";
+
+const src = path.join(import.meta.dirname, "../src");
+const read = (file: string) => fs.readFileSync(path.join(src, file), "utf8");
+
+/** The files that follow DESIGN.md: add each one that is redrawn. */
+const FILES = [...fs.readdirSync(path.join(src, "ui")).map((f) => `ui/${f}`), "agents/QuotaView.tsx", "agents/PlanUsage.tsx", "agents/Board.tsx"];
+
+const FORBIDDEN: [string, RegExp][] = [
+  ["a size of its own", /\b(?:text|leading|[pm][xytrbl]?|gap|rounded|h|w|size)-\[[\d.]+(?:px|rem|em)?\]/],
+  ["a colour by its value", /-\[(?:#|rgb|hsl|oklch)/],
+  [
+    "a colour of Tailwind's palette",
+    /\b(?:bg|text|border|ring|fill|stroke|from|to|via)-(?:neutral|gray|zinc|slate|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-\d/,
+  ],
+  ["a gradient, glass or a shadow", /\b(?:bg-(?:linear|gradient|radial)-|backdrop-blur|shadow-)/],
+  ["a container variant that does nothing", /\bmax-@/],
+];
+
+describe("DESIGN.md", () => {
+  it.each(FILES)("%s only uses the tokens", (file) => {
+    for (const [what, found] of FORBIDDEN) expect(read(file).match(found)?.[0], what).toBeUndefined();
+  });
+
+  it("Motion moves as the style sheet does", () => {
+    const css = read("index.css");
+    for (const [name, seconds] of Object.entries(DURATION)) expect(css).toContain(`--nt-dur-${name}: ${Math.round(seconds * 1000)}ms;`);
+    expect(css).toContain(`--nt-ease-out: cubic-bezier(${EASE_OUT.join(", ")});`);
+  });
+});

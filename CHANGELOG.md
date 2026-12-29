@@ -14,6 +14,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Fixed
 
+- AI agents: on a phone the quota panel was cut at the right of the screen. The lanes of the board end at the same line and its
+  cards are as tall as each other, and loading or failing no longer leaves the page blank: what is coming keeps its place, and
+  an error says so with a button to try again.
+- AI agents: the quota panel and the board are redrawn, flatter, in neutral greys and one accent, after the rules of the new
+  `DESIGN.md`. Every agent is told to read a repository's `DESIGN.md` before any interface work.
 - AI agents: `project_update` refused the person themself, and `project_create` left out the rules and repository they gave.
   Both now work for them: their own projects, and all of them for an owner of the space.
 - AI agents: a conversation at work on someone else's task could still use its person's connectors and change their skills.

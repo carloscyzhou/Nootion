@@ -1,7 +1,23 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useSearchParams } from "react-router-dom";
 import { keepPreviousData, useQueries } from "@tanstack/react-query";
-import { Archive, ChevronDown, ChevronLeft, ChevronRight, Folder, Gauge, Layers, Plug, Plus, ScrollText, Settings2, Sparkles, Users, X } from "lucide-react";
+import {
+  Archive,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  CircleAlert,
+  Folder,
+  Gauge,
+  Layers,
+  Plug,
+  Plus,
+  ScrollText,
+  Settings2,
+  Sparkles,
+  Users,
+  X,
+} from "lucide-react";
 import {
   atLeast,
   quotaLow,
@@ -15,20 +31,22 @@ import {
 } from "@nootion/shared";
 import { MenuButton } from "../components/SidebarLayout";
 import { SyncStatus } from "../components/SyncStatus";
-import { ErrorText } from "../components/ui";
+import { SkeletonBar, SkeletonLines } from "../components/Skeleton";
 import { api } from "../lib/api";
 import { workspaceName } from "../lib/labels";
 import { useWorkspaces } from "../lib/queries";
 import { useSession } from "../lib/session";
+import { Crossfade } from "../ui/crossfade";
+import { Empty } from "../ui/empty";
 import { AgentView, mostTelling } from "./AgentView";
-import { Board, projectColor, TaskCard } from "./Board";
+import { Board, BoardSkeleton, projectColor, TaskCard } from "./Board";
 import { ConnectorsDialog } from "./ConnectorsDialog";
 import { ConnectAgentsDialog, type ConnectWay } from "./ConnectAgents";
 import { AgentBoardProvider, agentsOf, AgentSpaceProvider, spacePath, stageOf, workloadOf, type AgentInSpaces, type AgentSpace } from "./data";
 import { NewTaskDialog } from "./NewTask";
 import { AgentMark, agentDoing, Button, IconButton, Picker, Segments } from "./parts";
 import { ProjectDialog } from "./ProjectDialog";
-import { QuotaView } from "./QuotaView";
+import { QuotaSkeleton, QuotaView } from "./QuotaView";
 import { RulesDialog } from "./RulesDialog";
 import { SkillsDialog } from "./SkillsDialog";
 import { TaskView } from "./TaskView";
@@ -38,6 +56,13 @@ import { Timeline } from "./Timeline";
 const ACTIVITY = "activity";
 const CLOSED = "closed";
 const QUOTA = "quota";
+
+const RAIL = "flex h-full w-64 shrink-0 flex-col overflow-hidden border-r border-line bg-card max-md:hidden lg:w-68";
+/** Always as tall, whatever is loaded. */
+const HEADER = "flex h-14 shrink-0 items-center gap-2 border-b border-line bg-card px-4 @3xl:px-6";
+
+/** The views, under the header where it has no room for them. */
+const TABS = "flex h-13 shrink-0 items-center border-b border-line bg-card px-4 @2xl:hidden";
 
 /** The work of the agents, in all spaces or one: viewport-locked rail on the left, fixed header and contained scrollable views on the right. */
 export function AgentsPage() {
@@ -120,8 +145,35 @@ export function AgentsPage() {
       },
     ];
   });
-  if (!list.length || waiting || !spaces.length) {
-    return <ErrorText error={workspaces.error ?? agents.find((q) => q.error)?.error ?? tasks.find((q) => q.error)?.error} />;
+  const shownView = params.get("task") || params.get("agent");
+  const title = t(shownView === QUOTA ? "agents.quota.panel.title" : "agents.back");
+  if (workspaces.isPending || waiting) {
+    return (
+      <Crossfade state="loading">
+        <PageSkeleton tabs={shownView !== QUOTA} title={title}>
+          {shownView === QUOTA ? <QuotaSkeleton /> : shownView ? <SkeletonLines count={6} className="p-6" /> : <BoardSkeleton />}
+        </PageSkeleton>
+      </Crossfade>
+    );
+  }
+  if (!spaces.length) {
+    const failed = [workspaces, ...agents, ...tasks].filter((q) => q.error);
+    return (
+      <Crossfade state="error">
+        <div className="flex h-full flex-col text-ink" data-agents-page>
+          <header className={HEADER}>
+            <MenuButton />
+            <h1 className="min-w-0 truncate text-xl font-semibold tracking-tight">{title}</h1>
+          </header>
+          <Empty
+            icon={CircleAlert}
+            title={t("agents.loadFailed")}
+            text={failed[0]?.error?.message}
+            action={<Button onClick={() => failed.forEach((q) => void q.refetch())}>{t("connectors.retry")}</Button>}
+          />
+        </div>
+      </Crossfade>
+    );
   }
 
   const every = spaces.flatMap((s) => s.tasks);
@@ -179,12 +231,12 @@ export function AgentsPage() {
       )}
       <div className="space-y-0.5">
         <RailRow active={!project && !agent && !task && view !== QUOTA} onClick={() => select(null, { project: null })} data={{ "data-project": "all" }}>
-          <Layers size={17} className="shrink-0 text-link" />
+          <Layers size={16} className="shrink-0 text-dim" />
           <span className="min-w-0 flex-1 truncate">{t("agents.back")}</span>
           <Open tasks={every} userId={userId} />
         </RailRow>
         <RailRow active={view === QUOTA && !agent && !task} onClick={() => select(QUOTA, { project: null })} data={{ "data-open-quota": "" }}>
-          <Gauge size={17} className="shrink-0 text-link" />
+          <Gauge size={16} className="shrink-0 text-dim" />
           <span className="min-w-0 flex-1 truncate">{t("agents.quota.panel.title")}</span>
           {limitedAgents > 0 && (
             <span className="flex shrink-0 items-center gap-1 text-[12px] font-medium text-bad tabular-nums">
@@ -194,15 +246,15 @@ export function AgentsPage() {
           )}
         </RailRow>
         <RailRow onClick={() => openModal("rules")} data={{ "data-open-rules": "" }}>
-          <ScrollText size={17} className="shrink-0 text-link" />
+          <ScrollText size={16} className="shrink-0 text-dim" />
           <span className="min-w-0 flex-1 truncate">{t("agents.rules.title")}</span>
         </RailRow>
         <RailRow onClick={() => openModal("skills")} data={{ "data-open-skills": "" }}>
-          <Sparkles size={17} className="shrink-0 text-link" />
+          <Sparkles size={16} className="shrink-0 text-dim" />
           <span className="min-w-0 flex-1 truncate">{t("skills.title")}</span>
         </RailRow>
         <RailRow onClick={() => openModal("connectors")} data={{ "data-open-connectors": "" }}>
-          <Plug size={17} className="shrink-0 text-link" />
+          <Plug size={16} className="shrink-0 text-dim" />
           <span className="min-w-0 flex-1 truncate">{t("connectors.title")}</span>
         </RailRow>
       </div>
@@ -259,18 +311,12 @@ export function AgentsPage() {
         )}
         {projectList.some(({ project: p }) => !!p.archivedAt) && (
           <div className="pt-1">
-            <RailRow
-              onClick={() => setOpened((o) => ({ ...o, __archived: !(o.__archived ?? !!project?.archivedAt) }))}
-              data={{ "data-archived-projects": "" }}
-            >
+            <RailRow onClick={() => setOpened((o) => ({ ...o, __archived: !(o.__archived ?? !!project?.archivedAt) }))} data={{ "data-archived-projects": "" }}>
               <Archive size={15} className="shrink-0 text-dim" />
               <span className="min-w-0 flex-1 truncate text-[13px] text-dim">
                 {t("agents.project.archived")} ({projectList.filter(({ project: p }) => !!p.archivedAt).length})
               </span>
-              <ChevronRight
-                size={13}
-                className={`shrink-0 text-dim transition-transform ${(opened.__archived ?? !!project?.archivedAt) ? "rotate-90" : ""}`}
-              />
+              <ChevronRight size={13} className={`shrink-0 text-dim transition-transform ${(opened.__archived ?? !!project?.archivedAt) ? "rotate-90" : ""}`} />
             </RailRow>
             {(opened.__archived ?? !!project?.archivedAt) && (
               <div className="mt-0.5 space-y-0.5 pl-3">
@@ -358,150 +404,172 @@ export function AgentsPage() {
   );
 
   return (
-    <AgentBoardProvider value={spaces}>
-      <div className="flex h-full overflow-hidden bg-canvas text-[15px] text-ink" data-agents-page>
-        <nav
-          className="flex h-full w-64 shrink-0 flex-col overflow-hidden border-r border-line bg-card/55 max-md:hidden lg:w-68"
-          aria-label={t("agents.title")}
-          data-agents-list
-        >
-          {railTop}
-          {railBody}
-        </nav>
-        {railOpen && (
-          <RailSheet onClose={() => setRailOpen(false)}>
+    <Crossfade state="ready">
+      <AgentBoardProvider value={spaces}>
+        <div className="flex h-full overflow-hidden bg-canvas text-[15px] text-ink" data-agents-page>
+          <nav className={RAIL} aria-label={t("agents.title")} data-agents-list>
             {railTop}
             {railBody}
-          </RailSheet>
-        )}
-
-        <section className="@container flex h-full min-w-0 flex-1 flex-col overflow-hidden" data-agents-detail>
-          {/* Fixed top bar — never shifts when list data updates */}
-          <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line bg-card/85 px-3.5 backdrop-blur-md @3xl:px-5">
-            <MenuButton />
-            {inside ? (
-              <button
-                type="button"
-                onClick={() => select(null)}
-                className="-ml-1.5 flex min-w-0 items-center gap-0.5 rounded-lg py-1.5 pr-2.5 pl-1 text-[14px] font-medium text-link outline-none hover:bg-link/10 focus-visible:ring-2 focus-visible:ring-accent"
-                data-back
-              >
-                <ChevronLeft size={18} className="shrink-0" />
-                <span className="truncate">{place}</span>
-              </button>
-            ) : (
-              <div className="flex min-w-0 items-center gap-1.5">
-                <h1 className="min-w-0 truncate text-[18px] font-semibold tracking-tight @3xl:text-[20px]">{place}</h1>
-                {project && (
-                  <IconButton label={t("agents.project.settings")} onClick={() => setDialog(project)} className="size-8" data-edit-project={project.name}>
-                    <Settings2 size={16} />
-                  </IconButton>
-                )}
-              </div>
-            )}
-            <span className="flex-1" />
-            {!inside && view !== QUOTA && <div className="hidden @2xl:block">{viewSegments}</div>}
-            <SyncStatus />
-            <button
-              type="button"
-              onClick={() => setRailOpen(true)}
-              aria-label={t("agents.title")}
-              className="flex h-9 items-center gap-1 rounded-full bg-fill px-3 text-[13px] font-medium outline-none focus-visible:ring-2 focus-visible:ring-accent md:hidden"
-              data-open-rail
-            >
-              <Users size={16} />
-              <ChevronDown size={13} className="text-dim" />
-            </button>
-            {canEdit && (
-              <Button
-                small
-                onClick={() => setDialog("task")}
-                title={t("agents.newTask")}
-                className="h-9 px-3.5 text-[13px] sm:px-4 sm:text-[14px]"
-                data-open-new-task
-              >
-                <Plus size={16} strokeWidth={2.25} />
-                <span className="max-sm:hidden">{t("agents.newTask")}</span>
-              </Button>
-            )}
-          </header>
-
-          {/* Secondary bar on narrow viewports for Board / Closed / Activity tabs */}
-          {!inside && view !== QUOTA && (
-            <div className="flex shrink-0 border-b border-line/70 bg-card/60 px-3.5 py-2 @2xl:hidden">
-              <Segments
-                className="w-full"
-                label={place}
-                options={[
-                  { value: "board", label: t("agents.board"), data: "board" },
-                  { value: CLOSED, label: closed.length ? `${t("agents.group.closed")} ${closed.length}` : t("agents.group.closed"), data: CLOSED },
-                  { value: ACTIVITY, label: t("agents.activity"), data: ACTIVITY },
-                ]}
-                value={view}
-                onChange={(v) => select(v === "board" ? null : v)}
-              />
-            </div>
+          </nav>
+          {railOpen && (
+            <RailSheet onClose={() => setRailOpen(false)}>
+              {railTop}
+              {railBody}
+            </RailSheet>
           )}
 
-          {/* Bounded main viewport area */}
-          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-            {task && taskSpace ? (
-              <AgentSpaceProvider value={taskSpace}>
-                <TaskView key={task.id} task={task} />
-              </AgentSpaceProvider>
-            ) : agent ? (
-              <AgentView key={agent.id} {...agent} onLeave={() => select(null)} onConnect={() => connect("terminal")} />
-            ) : view === QUOTA ? (
-              <QuotaView team={team} tasks={every} spaces={spaces} onOpenAgent={openAgent} />
-            ) : view === ACTIVITY ? (
-              <ActivityView spaces={spaces} project={project} />
-            ) : view === CLOSED ? (
-              <div className="ag-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain p-3.5 @3xl:p-5">
-                {closed.length > 0 ? (
-                  <div className="mx-auto grid max-w-[1440px] items-start gap-3 @xl:grid-cols-2 @4xl:grid-cols-3 @6xl:grid-cols-4">
-                    {closed.map((x) => (
-                      <TaskCard key={x.id} task={x} space={spaces.find((s) => s.spaceId === x.spaceId)!} place={!project} />
-                    ))}
-                  </div>
-                ) : (
-                  <div className="flex h-60 items-center justify-center text-[14px] text-dim">{t("agents.board.empty")}</div>
-                )}
+          <section className="@container flex h-full min-w-0 flex-1 flex-col overflow-hidden" data-agents-detail>
+            {/* Fixed top bar — never shifts when list data updates */}
+            <header className={HEADER}>
+              <MenuButton />
+              {inside ? (
+                <button
+                  type="button"
+                  onClick={() => select(null)}
+                  className="-ml-1.5 flex min-w-0 items-center gap-0.5 rounded-lg py-1.5 pr-2.5 pl-1 text-[14px] font-medium text-link outline-none hover:bg-link/10 focus-visible:ring-2 focus-visible:ring-accent"
+                  data-back
+                >
+                  <ChevronLeft size={18} className="shrink-0" />
+                  <span className="truncate">{place}</span>
+                </button>
+              ) : (
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <h1 className="min-w-0 truncate text-xl font-semibold tracking-tight">{place}</h1>
+                  {project && (
+                    <IconButton label={t("agents.project.settings")} onClick={() => setDialog(project)} className="size-8" data-edit-project={project.name}>
+                      <Settings2 size={16} />
+                    </IconButton>
+                  )}
+                </div>
+              )}
+              <span className="flex-1" />
+              {!inside && view !== QUOTA && <div className="hidden @2xl:block">{viewSegments}</div>}
+              <SyncStatus />
+              <button
+                type="button"
+                onClick={() => setRailOpen(true)}
+                aria-label={t("agents.title")}
+                className="flex h-9 items-center gap-1 rounded-full bg-fill px-3 text-[13px] font-medium outline-none focus-visible:ring-2 focus-visible:ring-accent md:hidden"
+                data-open-rail
+              >
+                <Users size={16} />
+                <ChevronDown size={13} className="text-dim" />
+              </button>
+              {canEdit && (
+                <Button small onClick={() => setDialog("task")} title={t("agents.newTask")} className="h-9 px-4" data-open-new-task>
+                  <Plus size={16} strokeWidth={2.25} />
+                  <span className="max-sm:hidden">{t("agents.newTask")}</span>
+                </Button>
+              )}
+            </header>
+
+            {/* Secondary bar on narrow viewports for Board / Closed / Activity tabs */}
+            {!inside && view !== QUOTA && (
+              <div className={TABS}>
+                <Segments
+                  className="w-full"
+                  label={place}
+                  options={[
+                    { value: "board", label: t("agents.board"), data: "board" },
+                    { value: CLOSED, label: closed.length ? `${t("agents.group.closed")} ${closed.length}` : t("agents.group.closed"), data: CLOSED },
+                    { value: ACTIVITY, label: t("agents.activity"), data: ACTIVITY },
+                  ]}
+                  value={view}
+                  onChange={(v) => select(v === "board" ? null : v)}
+                />
               </div>
-            ) : (
-              <Board tasks={all} spaces={spaces} inProject={!!project} />
             )}
-          </div>
-        </section>
+
+            {/* Bounded main viewport area */}
+            <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+              {task && taskSpace ? (
+                <AgentSpaceProvider value={taskSpace}>
+                  <TaskView key={task.id} task={task} />
+                </AgentSpaceProvider>
+              ) : agent ? (
+                <AgentView key={agent.id} {...agent} onLeave={() => select(null)} onConnect={() => connect("terminal")} />
+              ) : view === QUOTA ? (
+                <QuotaView team={team} tasks={every} spaces={spaces} onOpenAgent={openAgent} onConnect={canEdit ? () => connect("terminal") : null} />
+              ) : view === ACTIVITY ? (
+                <ActivityView spaces={spaces} project={project} />
+              ) : view === CLOSED ? (
+                <div className="ag-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 @3xl:p-6">
+                  {closed.length > 0 ? (
+                    <div className="mx-auto grid max-w-7xl grid-cols-1 gap-3 @xl:grid-cols-2 @4xl:grid-cols-3 @6xl:grid-cols-4">
+                      {closed.map((x) => (
+                        <TaskCard key={x.id} task={x} space={spaces.find((s) => s.spaceId === x.spaceId)!} place={!project} />
+                      ))}
+                    </div>
+                  ) : (
+                    <Empty icon={Archive} title={t("agents.board.empty")} />
+                  )}
+                </div>
+              ) : (
+                <Board tasks={all} spaces={spaces} inProject={!!project} />
+              )}
+            </div>
+          </section>
+        </div>
+        {dialog === "task" && (
+          <NewTaskDialog
+            project={project ?? projectList.find(({ project: p }) => p.id === task?.project?.id)?.project ?? null}
+            onClose={closeDialog}
+            onCreated={(made) => select(null, project ? { project: made.project?.id ?? null } : {})}
+          />
+        )}
+        {typeof dialog === "object" && dialog && "connect" in dialog && (
+          <ConnectAgentsDialog first={dialog.connect} projectId={dialog.to} onClose={closeDialog} />
+        )}
+        {(dialog === "connectors" || params.has("connectors")) && (
+          <ConnectorsDialog
+            onClose={() => {
+              closeDialog();
+              if (params.has("connectors")) select(selected);
+            }}
+          />
+        )}
+        {dialog === "skills" && <SkillsDialog onClose={closeDialog} />}
+        {dialog === "rules" && <RulesDialog onClose={closeDialog} />}
+        {(dialog === "project" || (typeof dialog === "object" && dialog && "pageIds" in dialog)) && (
+          <ProjectDialog
+            project={dialog === "project" ? undefined : dialog}
+            onClose={closeDialog}
+            onSaved={(saved) => select(null, { project: saved.id })}
+            onDeleted={() => select(null, { project: null })}
+          />
+        )}
+      </AgentBoardProvider>
+    </Crossfade>
+  );
+}
+
+/** The page while it loads: the rail, the header and what is asked for, each where it will be. */
+function PageSkeleton({ title, tabs, children }: { title: string; /** With the views to choose from. */ tabs: boolean; children: ReactNode }) {
+  return (
+    <div className="flex h-full overflow-hidden bg-canvas text-ink" role="status" aria-label={t("common.loading")} aria-busy data-agents-loading>
+      <div className={RAIL}>
+        <div className="nt-skeleton space-y-0.5 p-3">
+          {Array.from({ length: 10 }, (_, i) => (
+            <div key={i} className="flex h-9 items-center gap-3 px-3">
+              <SkeletonBar className="size-4" />
+              <SkeletonBar className={`h-3 ${["w-24", "w-32", "w-20"][i % 3]}`} />
+            </div>
+          ))}
+        </div>
       </div>
-      {dialog === "task" && (
-        <NewTaskDialog
-          project={project ?? projectList.find(({ project: p }) => p.id === task?.project?.id)?.project ?? null}
-          onClose={closeDialog}
-          onCreated={(made) => select(null, project ? { project: made.project?.id ?? null } : {})}
-        />
-      )}
-      {typeof dialog === "object" && dialog && "connect" in dialog && (
-        <ConnectAgentsDialog first={dialog.connect} projectId={dialog.to} onClose={closeDialog} />
-      )}
-      {(dialog === "connectors" || params.has("connectors")) && (
-        <ConnectorsDialog
-          onClose={() => {
-            closeDialog();
-            if (params.has("connectors")) select(selected);
-          }}
-        />
-      )}
-      {dialog === "skills" && <SkillsDialog onClose={closeDialog} />}
-      {dialog === "rules" && <RulesDialog onClose={closeDialog} />}
-      {(dialog === "project" || (typeof dialog === "object" && dialog && "pageIds" in dialog)) && (
-        <ProjectDialog
-          project={dialog === "project" ? undefined : dialog}
-          onClose={closeDialog}
-          onSaved={(saved) => select(null, { project: saved.id })}
-          onDeleted={() => select(null, { project: null })}
-        />
-      )}
-    </AgentBoardProvider>
+      <div className="@container flex h-full min-w-0 flex-1 flex-col overflow-hidden">
+        <header className={HEADER}>
+          <MenuButton />
+          <h1 className="min-w-0 truncate text-xl font-semibold tracking-tight">{title}</h1>
+        </header>
+        {tabs && (
+          <div className={TABS}>
+            <SkeletonBar className="h-9 w-full" />
+          </div>
+        )}
+        <div className="min-h-0 flex-1 overflow-hidden">{children}</div>
+      </div>
+    </div>
   );
 }
 
@@ -515,7 +583,7 @@ function RailSheet({ onClose, children }: { onClose: () => void; children: React
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
   return (
-    <div className="fixed inset-0 z-40 bg-black/40 backdrop-blur-[2px] md:hidden" onClick={(e) => e.target === e.currentTarget && onClose()}>
+    <div className="fixed inset-0 z-40 bg-black/40 md:hidden" onClick={(e) => e.target === e.currentTarget && onClose()}>
       <div
         ref={box}
         tabIndex={-1}
@@ -585,7 +653,7 @@ function AgentRow({
 }) {
   const away = agent.status === "offline";
   return (
-    <RailRow active={active} onClick={onClick} data={{ "data-agent": agent.name }}>
+    <RailRow tall active={active} onClick={onClick} data={{ "data-agent": agent.name }}>
       <AgentMark kind={agent.kind} size={20} agent={agent} />
       <span className={`min-w-0 flex-1 ${away ? "opacity-60" : ""}`}>
         <span className="block truncate text-[14px]">{agent.name}</span>
@@ -603,11 +671,14 @@ function AgentRow({
 function RailRow({
   active,
   expanded,
+  tall,
   onClick,
   data,
   children,
 }: {
   active?: boolean;
+  /** For two lines. */
+  tall?: boolean;
   expanded?: boolean;
   onClick: () => void;
   data: Record<string, string>;
@@ -620,9 +691,9 @@ function RailRow({
       aria-current={active || undefined}
       aria-expanded={expanded}
       {...data}
-      className={`flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-[13.5px] leading-snug transition-all outline-none focus-visible:ring-2 focus-visible:ring-accent ${
-        active ? "bg-card font-medium text-ink shadow-[0_1px_2px_rgb(15_23_42/0.06),0_0_0_1px_var(--ag-line)]" : "text-ink/85 hover:bg-fill/80 hover:text-ink"
-      }`}
+      className={`flex w-full items-center gap-3 rounded-lg px-3 text-left text-sm transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset ${
+        tall ? "h-12" : "h-9"
+      } ${active ? "bg-fill font-medium text-ink" : "text-ink hover:bg-fill"}`}
     >
       {children}
     </button>

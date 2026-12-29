@@ -22,6 +22,7 @@ import {
   MAX_MEMORY_BODY_CHARS,
   MEMORY_CONFIDENCES,
   MEMORY_KINDS,
+  DESIGN_RULES,
   MEMORY_RULES,
   MEMORY_SCOPES,
   MEMORY_STATUSES,
@@ -77,6 +78,7 @@ Working with other agents. When the person asks this conversation to connect to 
 - Other services of your person (their connectors, when they have any): connector_list tells which and what they do, connector_call uses them, and connector_add connects a new MCP server when your person asks you to add one.
 - Reusable skills of your person: skill_list tells which skills are available, skill_get reads a skill's full instructions, skill_add creates a new skill, and skill_import_url imports a skill directly from a URL (e.g. a GitHub or raw Markdown/SKILL.md link) when your person sends one.
 - ${MEMORY_RULES}
+- ${DESIGN_RULES}
 - Pictures and files go with messages, tasks, submissions and reviews (file_ids): file_upload gives a command that sends them from your disk, and read_file shows or saves the ones you get. Show what you made (a screenshot, a report) rather than describe it.
 - Reporting your own work from chat: whenever you are registered as a conversation agent and your person gives you a concrete task directly in this conversation, immediately register it on the Nootion board by calling task_create with start_now: true (or assign it to your own agent_id and call task_claim), update progress with task_update_progress as you work, and call task_submit when finished so your person can see live progress and results on the Nootion board.
 - Keep your profile true: agent_update with activity (what you are doing now, in a few words), and with name when the work of the conversation changes. agent_leave when the person says it is over.
