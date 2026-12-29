@@ -424,7 +424,8 @@ function Said({
     );
   }
   return (
-    <li className="group flex flex-col items-end gap-1" data-chat-message="human">
+    <li className="group flex flex-col items-end gap-1.5" data-chat-message="human">
+      <FileList files={m.files} align="end" className="max-w-xl" />
       {editing ? (
         <div className="w-full max-w-xl space-y-2">
           <textarea
@@ -448,7 +449,6 @@ function Said({
       ) : (
         m.body && <p className="max-w-xl rounded-2xl bg-fill px-4 py-3 text-sm whitespace-pre-wrap [overflow-wrap:anywhere]">{m.body}</p>
       )}
-      <FileList files={m.files} />
       {onAgain && !editing && (
         <div className="flex h-8 items-center opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 touch:opacity-100">
           <IconButton label={t("agents.chat.edit")} onClick={() => onEdit(true)} className="size-8 rounded-lg" data-chat-edit-open="">

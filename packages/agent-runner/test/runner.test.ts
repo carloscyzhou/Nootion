@@ -98,6 +98,7 @@ const sampleContextPack: AgentContextPack = {
     skipReview: false,
     model: "",
     effort: "",
+    ran: null,
     dispatchNote: null,
   },
   dependencies: [],

@@ -70,7 +70,7 @@ describe("what a command line does", () => {
     expect(started!.input).not.toContain("nta_supersecret123");
     expect(started!.input).not.toContain("code_challenge=xyz");
 
-    const hugeOut = `${"a".repeat(3000)}\nCookie: sid=mysecretcookie\nTests 1 failed`;
+    const hugeOut = `${"a".repeat(30_000)}\nCookie: sid=mysecretcookie\nTests 1 failed`;
     const doneEv = {
       type: "user",
       message: {
@@ -81,7 +81,9 @@ describe("what a command line does", () => {
     expect(done).toMatchObject({ id: "toolu_01", status: "success", truncated: true });
     expect(done!.output).toContain("Cookie: [REDACTED]");
     expect(done!.output).not.toContain("mysecretcookie");
-    expect(done!.output!.length).toBeLessThanOrEqual(2000);
+    // The end of it, as it was printed, with no word about what was cut.
+    expect(done!.output).toHaveLength(20_000);
+    expect(done!.output).not.toContain("truncated");
 
     // Antigravity ACTIVE -> DONE/ERROR updates share the same step id.
     const updates: unknown[] = [];

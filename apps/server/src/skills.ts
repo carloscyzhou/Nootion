@@ -4,6 +4,7 @@ import type { FastifyInstance } from "fastify";
 import {
   MAX_SKILL_INSTRUCTIONS_CHARS,
   MAX_SKILLS,
+  skillFilesIn,
   t,
   type CreateSkillInput,
   type ImportSkillInput,
@@ -32,6 +33,7 @@ const toInfo = (row: typeof agentSkills.$inferSelect): SkillInfo => ({
   instructions: row.instructions,
   tags: Array.isArray(row.tags) ? row.tags : [],
   enabled: row.enabled,
+  version: row.version,
   createdAt: row.createdAt.toISOString(),
   updatedAt: row.updatedAt.toISOString(),
 });
@@ -69,14 +71,14 @@ function parseSkillDocument(url: string, raw: string): { name: string; descripti
           .map((x) => x.trim().replace(/^['"]|['"]$/g, ""))
           .filter(Boolean)
       : [];
-    return { name, description, tags, instructions: (body || raw.trim()).slice(0, MAX_SKILL_INSTRUCTIONS_CHARS) };
+    return { name, description, tags, instructions: body || raw.trim() };
   }
   const heading = raw.match(/^#\s+(.+)$/m)?.[1]?.trim();
   return {
     name: heading || fallbackName,
     description: "",
     tags: [],
-    instructions: raw.trim().slice(0, MAX_SKILL_INSTRUCTIONS_CHARS),
+    instructions: raw.trim(),
   };
 }
 
@@ -92,7 +94,15 @@ export function createSkills(app: FastifyInstance): Skills {
       .all()
       .map(toInfo);
 
+  const sameName = (userId: string, name: string) => list(userId).find((s) => s.name.toLowerCase() === name.trim().toLowerCase());
+  /** Agents call a skill by its name: two of one name, and one is never read. */
+  const requireFree = (userId: string, name: string, id?: string) => {
+    const other = sameName(userId, name);
+    if (other && other.id !== id) throw new HttpError(409, "skill_exists", t("skills.error.exists", { name: other.name }));
+  };
+
   const create = (userId: string, input: CreateSkillInput): SkillResponse => {
+    requireFree(userId, input.name);
     const existing = list(userId);
     if (existing.length >= MAX_SKILLS) {
       throw new HttpError(400, "too_many_skills", t("skills.error.many", { max: MAX_SKILLS }));
@@ -117,10 +127,6 @@ export function createSkills(app: FastifyInstance): Skills {
   };
 
   const importFromUrl = async (userId: string, input: ImportSkillInput): Promise<SkillResponse> => {
-    const existing = list(userId);
-    if (existing.length >= MAX_SKILLS) {
-      throw new HttpError(400, "too_many_skills", t("skills.error.many", { max: MAX_SKILLS }));
-    }
     const targetUrl = normalizeSkillUrl(input.url);
     let res;
     try {
@@ -129,7 +135,8 @@ export function createSkills(app: FastifyInstance): Skills {
         headers: { "user-agent": "Nootion/1.0", accept: "text/markdown, text/plain, */*" },
         timeoutMs: 20_000,
         maxRedirects: 5,
-        maxBytes: MAX_SKILL_INSTRUCTIONS_CHARS * 4,
+        // More than fits, whatever its characters: too long is said, never cut.
+        maxBytes: MAX_SKILL_INSTRUCTIONS_CHARS * 4 + 4,
         agent: savedProxyAgent(app.config.dataDir, app.config.appSecret),
         allowPrivate: getInstanceSettings(app.db).webhookPrivateNetworks || !!app.config.desktop,
       });
@@ -147,11 +154,22 @@ export function createSkills(app: FastifyInstance): Skills {
       throw new HttpError(400, "empty_skill", "The fetched skill document is empty.");
     }
     const parsed = parseSkillDocument(targetUrl, raw);
+    const beside = skillFilesIn(parsed.instructions);
+    const instructions = beside.length
+      ? `Files named below without a full address (${beside[0]}${beside.length > 1 ? ", …" : ""}) are read from ${new URL(".", targetUrl).href}\n\n${parsed.instructions}`
+      : parsed.instructions;
+    if (instructions.length > MAX_SKILL_INSTRUCTIONS_CHARS) {
+      throw new HttpError(400, "skill_too_long", t("skills.error.long", { length: instructions.length, max: MAX_SKILL_INSTRUCTIONS_CHARS }));
+    }
+    const name = (input.name ?? parsed.name).slice(0, 80);
+    const old = input.replace ? sameName(userId, name) : undefined;
+    // What the person wrote about it stays, unless something else is said now.
+    if (old) return update(userId, old.id, { instructions, description: input.description, tags: input.tags, enabled: input.enabled });
     return create(userId, {
-      name: (input.name ?? parsed.name).slice(0, 80),
+      name,
       description: (input.description ?? parsed.description).slice(0, 300),
       tags: input.tags?.length ? input.tags : parsed.tags,
-      instructions: parsed.instructions,
+      instructions,
       enabled: input.enabled ?? true,
     });
   };
@@ -163,6 +181,7 @@ export function createSkills(app: FastifyInstance): Skills {
       .where(and(eq(agentSkills.id, id), eq(agentSkills.ownerUserId, userId)))
       .get();
     if (!found) throw new HttpError(404, "not_found", "Skill not found.");
+    if (input.name !== undefined) requireFree(userId, input.name, id);
     const row = db
       .update(agentSkills)
       .set({
@@ -171,6 +190,7 @@ export function createSkills(app: FastifyInstance): Skills {
         ...(input.instructions !== undefined ? { instructions: input.instructions.trim() } : {}),
         ...(input.tags !== undefined ? { tags: [...new Set(input.tags.map((x) => x.trim()).filter(Boolean))] } : {}),
         ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
+        version: found.version + 1,
         updatedAt: new Date(),
       })
       .where(eq(agentSkills.id, id))

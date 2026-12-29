@@ -4,7 +4,6 @@ import {
   AGENT_TOOL_USE_LIMITS,
   sanitizeAgentText,
   sanitizeSensitiveText,
-  truncateTailWithSummary,
   type AgentToolOutputState,
   type AgentToolUse,
   type AgentToolUseStatus,
@@ -119,7 +118,7 @@ export function summarizeToolInput(input: unknown, cwd: string): { text: string;
   return sanitizeAgentText(parts.join("\n"), AGENT_TOOL_USE_LIMITS.maxInputChars);
 }
 
-/** Extracts and sanitizes a tool result / output payload using tail+summary truncation; optionally writes full sanitized log to `logDir`. */
+/** Extracts and sanitizes a tool result / output payload keeping its end; optionally writes full sanitized log to `logDir`. */
 export function summarizeToolOutput(
   raw: unknown,
   opts?: { logDir?: string; callId?: string; cwd?: string },
@@ -159,21 +158,23 @@ export function summarizeToolOutput(
   } else {
     text = String(raw);
   }
-  const { text: summaryTail, truncated } = truncateTailWithSummary(text, AGENT_TOOL_USE_LIMITS.maxOutputChars);
+  // The end of it, as it was printed: what went wrong is said there.
+  const clean = sanitizeAgentText(text).text;
+  const truncated = clean.length > AGENT_TOOL_USE_LIMITS.maxOutputChars;
   let logFile: string | undefined;
   if (truncated && opts?.logDir) {
     try {
       fs.mkdirSync(opts.logDir, { recursive: true });
       const safeId = (opts.callId || `tool-${Date.now()}`).replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 64);
       const fullPath = path.join(opts.logDir, `${safeId}.log`);
-      fs.writeFileSync(fullPath, sanitizeAgentText(text).text, { encoding: "utf8", mode: 0o600 });
+      fs.writeFileSync(fullPath, clean, { encoding: "utf8", mode: 0o600 });
       logFile = opts.cwd ? path.relative(opts.cwd, fullPath) : fullPath;
     } catch {
       // Best-effort full log persistence; never block tool tracking.
     }
   }
   return {
-    text: logFile ? `${summaryTail}\n[full log: ${logFile}]` : summaryTail,
+    text: clean.slice(-AGENT_TOOL_USE_LIMITS.maxOutputChars),
     truncated,
     ...(logFile ? { logFile } : {}),
   };
@@ -363,7 +364,7 @@ export interface RunProgress {
   model?: string;
 }
 
-/** Reads from Claude Code's events, as they come, what a run has used, its session and its model. */
+/** Reads from the events of Claude Code and Antigravity, as they come, what a run has used, its session and its model. */
 export function watchRun(onProgress: (p: RunProgress) => void) {
   // A message is told once for each of its parts, each time with what all of it used.
   const used = new Map<string, number>();
@@ -375,10 +376,19 @@ export function watchRun(onProgress: (p: RunProgress) => void) {
         ...(typeof event.model === "string" ? { model: event.model } : {}),
       });
     }
+    if (event?.event === "init") {
+      const { model } = record(event.init);
+      onProgress({
+        ...(typeof event.conversation_id === "string" ? { sessionId: event.conversation_id } : {}),
+        ...(typeof model === "string" ? { model } : {}),
+      });
+    }
+    const step = record(event?.event === "step_update" ? event.step_update : null);
     const message = record(event?.type === "assistant" ? event.message : null);
-    const usage = record(message.usage);
-    if (typeof message.id !== "string" || typeof usage.output_tokens !== "number") return;
-    used.set(message.id, Number(usage.input_tokens ?? 0) + usage.output_tokens);
+    const usage = record(message.usage ?? step.usage);
+    const id = message.id ?? step.step_index;
+    if (id === undefined || typeof usage.output_tokens !== "number") return;
+    used.set(String(id), Number(usage.total_tokens ?? Number(usage.input_tokens ?? 0) + usage.output_tokens));
     onProgress({ tokens: [...used.values()].reduce((a, b) => a + b, 0) });
   });
 }

@@ -739,8 +739,12 @@ export function createAgentCollaboration(app: FastifyInstance) {
   const catalogOf = (identity: Pick<IdentityRow, "kind" | "tuning"> | undefined) =>
     identity?.tuning ? modelCatalog(identity.kind, identity.tuning, identity.kind === "claude-code" ? CLAUDE_CODE_MODELS : []) : null;
 
-  /** How a command line is started from its next task on, and how many it does at once: the same in all its spaces. */
-  function tune(row: typeof agents.$inferSelect, input: { model?: string; effort?: string; presets?: AgentPresets; tasksAtOnce?: number }) {
+  /** How a command line is started from its next task on, and how many it does at once: the same in all its spaces. What changes is logged, with who did it. */
+  function tune(
+    row: typeof agents.$inferSelect,
+    input: { model?: string; effort?: string; presets?: AgentPresets; tasksAtOnce?: number },
+    who: { agentId?: string; actorUserId?: string; taskId?: string | null; payload?: Record<string, unknown> },
+  ) {
     if (input.model === undefined && input.effort === undefined && input.presets === undefined && input.tasksAtOnce === undefined) return;
     if (scopeOf(row.identityId) !== "global" || identityOf(row.identityId)?.parentAgentId) {
       throw new HttpError(400, "not_a_command_line", `${row.name} is a conversation: its model is chosen in its app.`);
@@ -749,7 +753,9 @@ export function createAgentCollaboration(app: FastifyInstance) {
     const tuning = catalogOf(identity);
     const now = chosenModel({ model: identity.model, effort: identity.effort, tuning });
     const wanted = chosenModel({ model: input.model ?? now.model, effort: input.effort ?? now.effort, tuning });
-    db.update(agentIdentities)
+    const { model, effort, presets, tasksAtOnce } = identity;
+    const next = db
+      .update(agentIdentities)
       .set({
         // Named together with another effort than the one in its name, the one named counts.
         ...(input.model !== undefined || input.effort !== undefined ? modelToRun(tuning, wanted.model, input.effort || wanted.effort) : {}),
@@ -757,7 +763,11 @@ export function createAgentCollaboration(app: FastifyInstance) {
         ...(input.tasksAtOnce !== undefined ? { tasksAtOnce: input.tasksAtOnce } : {}),
       })
       .where(eq(agentIdentities.id, row.identityId))
-      .run();
+      .returning()
+      .get();
+    const before = { model, effort, presets, tasksAtOnce };
+    const after = { model: next.model, effort: next.effort, presets: next.presets, tasksAtOnce: next.tasksAtOnce };
+    if (JSON.stringify(before) !== JSON.stringify(after)) logEvent(row.spaceId, "tuning_changed", { ...who, agentId: row.id, payload: { ...who.payload, before, after } });
     for (const m of membershipsOf(row.identityId)) notifySpaceUi(m.spaceId);
   }
 
@@ -952,6 +962,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       skipReview: row.skipReview,
       model: row.model,
       effort: row.effort,
+      ran: row.ran,
       dispatchNote: row.dispatchNote,
       priority: row.priority,
       deadline: row.deadline?.toISOString() ?? null,
@@ -1709,7 +1720,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       throw refused(spaceId, { type: "human", userId: actorUserId }, "agent_resume", new HttpError(403, "stopped_by_admin", "An owner of the space stopped it: they let it go on."), { agentId });
     }
     if (input.projectId) projectRow(spaceId, input.projectId);
-    tune(row, input);
+    tune(row, input, { actorUserId, payload: { from: "settings" } });
     const nextPaused = input.paused ?? row.paused;
     const nextPausedReason = input.paused === undefined ? row.pausedReason : input.paused ? (own ? "manual" : "admin") : null;
     if (input.paused === false) actionWindows.delete(row.id);
@@ -2204,6 +2215,9 @@ export function createAgentCollaboration(app: FastifyInstance) {
     if (!self && !ancestorsOf(row.id).includes(me.id)) {
       if (scopeOf(me.identityId) !== "conversation") throw new HttpError(403, "not_yours", "A global agent changes its own profile only: a conversation, or a person, changes the others'.");
     }
+    if ((input.model !== undefined || input.effort !== undefined) && !input.personSaid) {
+      throw new HttpError(400, "person_decides", "What a command line is started with by default is its person's to choose. For one task, set model and effort on that task (task_create, task_update). When the person asked for another default, say so with person_said.");
+    }
     if (!self && input.activity !== undefined) throw new HttpError(403, "forbidden", "Only an agent itself says what it is doing.");
     if (input.project !== undefined && !conversation) throw new HttpError(403, "global_agent", "A global agent works for every project.");
     if (input.name && input.name !== row.name) {
@@ -2225,7 +2239,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
     const projectId = input.project === undefined ? row.projectId : input.project === null ? null : projectNamed(input.project, [spaceId]).id;
     if (projectId !== row.projectId) requireMembers(projectId, [row.id]);
     joinProject(projectId, [row.id], now);
-    tune(row, input);
+    tune(row, input, { taskId: me.currentTaskId, payload: { by: me.name, from: "agent_update", personSaid: input.personSaid } });
     const updated = db
       .update(agents)
       .set({
@@ -3743,6 +3757,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
               : {}),
           ...(input.branch !== undefined ? { branch: input.branch } : {}),
           ...(input.worktree !== undefined ? { worktree: input.worktree } : {}),
+          ...(input.ran ? { ran: input.ran } : {}),
           updatedAt: now,
           version: task.version + 1,
         })
@@ -3870,8 +3885,11 @@ export function createAgentCollaboration(app: FastifyInstance) {
     });
   }
 
-  /** The tools used on a task, the latest at the end; auto-repairs stuck historical running rows. */
-  function listTools(caller: AgentCaller, spaceId: string, taskId: string, now = new Date()): AgentToolUse[] {
+  const brieflyOut = (use: AgentToolUse): AgentToolUse =>
+    (use.output?.length ?? 0) > AGENT_TOOL_USE_LIMITS.listedOutputChars ? { ...use, output: use.output!.slice(-AGENT_TOOL_USE_LIMITS.listedOutputChars), truncated: true } : use;
+
+  /** The tools used on a task, the latest at the end, each with the end of what it answered; `toolId`: that one, with all of it. Auto-repairs stuck historical running rows. */
+  function listTools(caller: AgentCaller, spaceId: string, taskId: string, toolId?: string, now = new Date()): AgentToolUse[] {
     const task = db.select().from(agentTasks).where(and(eq(agentTasks.id, taskId), eq(agentTasks.spaceId, spaceId))).get();
     if (!task) throw noTask(taskId);
     // What someone's computer answered is for those who take part, not for the whole space.
@@ -3911,12 +3929,17 @@ export function createAgentCollaboration(app: FastifyInstance) {
       }
     }
 
-    const rows = db.select().from(agentTaskTools).where(eq(agentTaskTools.taskId, taskId)).orderBy(asc(agentTaskTools.at)).all();
+    const rows = db
+      .select()
+      .from(agentTaskTools)
+      .where(and(eq(agentTaskTools.taskId, taskId), toolId ? eq(agentTaskTools.id, toolId) : undefined))
+      .orderBy(asc(agentTaskTools.at))
+      .all();
     if (!rows.length) {
       const freshTask = db.select().from(agentTasks).where(eq(agentTasks.id, taskId)).get();
-      return freshTask?.activity?.tools ?? [];
+      return (freshTask?.activity?.tools ?? []).filter((x) => !toolId || x.id === toolId);
     }
-    return rows.map(({ id, at, name, what, input, output, ok, ms, status, exitCode, outputState, statusReason }) => {
+    const all = rows.map(({ id, at, name, what, input, output, ok, ms, status, exitCode, outputState, statusReason }) => {
       const resolvedStatus = (status as AgentToolUse["status"]) ?? (ok === true ? "success" : ok === false ? "error" : "running");
       const resolvedOutputState = (outputState as AgentToolUse["outputState"]) ?? (output ? "captured" : resolvedStatus === "running" ? undefined : resolvedStatus === "interrupted" ? "uncollected" : "empty");
       return {
@@ -3935,6 +3958,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         ...(ms !== null ? { ms, durationMs: ms } : {}),
       };
     });
+    return toolId ? all : all.map(brieflyOut);
   }
 
   /** What a runner sees of its command line: a sign of life that takes no word of the agent, and doesn't count as a change of the task. */
@@ -4056,7 +4080,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
       }
     }
 
-    const tools = merged.slice(-AGENT_TOOL_USE_LIMITS.maxToolsPerTask);
+    // Whole in the log of tools (listTools); here, as it is read with each task, the end of it.
+    const tools = merged.slice(-AGENT_TOOL_USE_LIMITS.maxToolsPerTask).map(brieflyOut);
     keepTools(task, touched);
     let logged = before?.logged ?? { at: 0, toolCalls: 0, filesChanged: null };
     const fresh = toolCalls - logged.toolCalls;
@@ -4963,7 +4988,14 @@ export function createAgentCollaboration(app: FastifyInstance) {
       agentId: caller.type === "agent" ? caller.agentId : null,
       actorUserId: caller.type === "human" ? caller.userId : null,
       taskId: task.id,
-      payload: { previousStatus: prevStatus, newStatus: updated.status, assigneeAgentId: updated.assigneeAgentId },
+      payload: {
+        previousStatus: prevStatus,
+        newStatus: updated.status,
+        assigneeAgentId: updated.assigneeAgentId,
+        ...(updated.model !== task.model || updated.effort !== task.effort
+          ? { before: { model: task.model, effort: task.effort }, after: { model: updated.model, effort: updated.effort } }
+          : {}),
+      },
       now,
     });
 
@@ -5773,7 +5805,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       ? app.skills
           .list(actorOwnerId)
           .filter((s) => s.enabled)
-          .map(({ name, description, tags }) => ({ name, description: compact ? description.slice(0, 120) : description, tags }))
+          .map(({ name, description, tags }) => ({ name, description, tags }))
       : [];
     const ownTask = !taskRow.ownerUserId || taskRow.ownerUserId === actorOwnerId;
     const ownerConnectors =
@@ -5831,7 +5863,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
 
     const skillsCached = Boolean(known?.skills && known.skills === sectionHashes.skills && ownerSkills.length);
     if (skillsCached) cachedSections.push("skills");
-    let skills = skillsCached ? [] : ownerSkills;
+    const skills = skillsCached ? [] : ownerSkills;
 
     const memoryCached = Boolean(known?.memory && known.memory === sectionHashes.memory && rawMemory.length);
     if (memoryCached) cachedSections.push("memory");
@@ -5938,9 +5970,11 @@ export function createAgentCollaboration(app: FastifyInstance) {
         if (!truncatedSections.includes("connectors")) truncatedSections.push("connectors");
         pack = assemble();
       }
-      if (sizeOf(pack) > maxChars && skills.length) {
-        skills = skills.map((s) => ({ name: s.name, description: "", tags: [] }));
-        if (!truncatedSections.includes("skills")) truncatedSections.push("skills");
+      // The skills stay whole: without what each is for, none is found. What a page or a note says is one call away.
+      if (sizeOf(pack) > maxChars && (memory.length || relatedPages.length)) {
+        relatedPages = relatedPages.map((p) => (p.cached ? p : { ...p, excerpt: "", files: [], truncated: true }));
+        memory = memory.map((m) => ({ ...m, body: "", truncated: true }));
+        for (const cut of ["relatedPages", "memory"]) if (!truncatedSections.includes(cut)) truncatedSections.push(cut);
         pack = assemble();
       }
     }

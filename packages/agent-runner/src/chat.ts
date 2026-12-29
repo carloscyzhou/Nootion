@@ -1,4 +1,4 @@
-import { AGENT_SECURITY_BOUNDARY, agentChatActionsInput, type AgentChatActions, type AgentChatContext } from "@nootion/shared";
+import { AGENT_SECURITY_BOUNDARY, DISPATCH_RULES, agentChatActionsInput, type AgentChatActions, type AgentChatContext } from "@nootion/shared";
 import { listed, type LocalFile } from "./files.js";
 
 /** Above this many characters, what was said is told in short from then on, but for the last messages. */
@@ -42,13 +42,14 @@ export function buildChatPrompt(ctx: AgentChatContext, input: { name: string; du
     `You are "${input.name}", an agent run by Nootion's runner on this computer, in a conversation with your person${ctx.projectName ? ` about the project "${ctx.projectName}"` : " about all their tasks"}. Never call agent_register, agent_wait or message_send: what you print is your answer.`,
     "Answer the last message, shortly and in its language. Read files here, or Nootion, when that takes it; change nothing yourself. Others may have answered before you: go on from what was said.",
     "",
-    "When the person wants work done, make the tasks for it, and when something should be remembered for the whole project (a decision, how far it is, how the person likes things), write it down. For either, end your answer with one block, and nothing after it:",
+    "What can be done by reading and answering, do now, in your answer: no task for it. When files or pages must change, make a task for it (for something small one, for yourself, and nothing split), and when something should be remembered for the whole project (a decision, how far it is, how the person likes things), write it down. For either, end your answer with one block, and nothing after it:",
     '```json\n{"tasks":[{"title":"…","description":"…","acceptance":"- [ ] …","agents":["name","second choice"],"model":"","effort":"","after":[1],"priority":"medium","why":"…"}],"memory":[{"kind":"decision","title":"…","body":"…"}]}\n```',
-    "- No block when only something is asked or talked over. As few tasks as it takes; those that can be done side by side don't wait for each other. `after`: numbers, from 1, of the tasks before it in your list.",
+    "- No block when only something is asked or talked over. As few tasks as it takes. `after`: numbers, from 1, of the tasks before it in your list; every task but the first has one, unless it is worth doing side by side.",
+    `- ${DISPATCH_RULES}`,
     "- description: all the agent needs and nothing more, for it gets this task only, not the conversation: the goal, the files or pages to look at by name, what was decided, what to leave alone.",
     "- What you give to another agent comes back to you to be accepted, by the acceptance you wrote: make it something one can check.",
     "- agents: only names from the team, the one that fits best first. The rules and what the person says about who does what, or who may not be used, come first; then what is left of each plan (`left`, in percent; null: not known), then the duty. Prefer those with more left.",
-    "- model and effort: empty as a rule. Name a cheaper model or less effort (low) for something small, or when little is left of the plan; one of that agent's own only.",
+    "- model and effort: one of that agent's own only.",
     "- why: in a few words, in the person's language, why this agent, and why this model or effort if you named one.",
     "- memory kinds: progress, decision, habit. No secrets, nothing private word for word.",
     ...(input.duty ? ["", `Your duty: ${input.duty}`] : []),

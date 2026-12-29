@@ -7,6 +7,7 @@ import type {
   AgentOverrides,
   AgentEventType,
   AgentTaskActivity,
+  AgentTaskRun,
   AgentTaskStep,
   TaskHandoff,
   TaskPause,
@@ -1532,6 +1533,7 @@ export const agentTasks = sqliteTable(
     // For this task only; empty: as its agent is set.
     model: text("model").notNull().default(""),
     effort: text("effort").notNull().default(""),
+    ran: text("ran", { mode: "json" }).$type<AgentTaskRun>(),
     dispatchNote: text("dispatch_note"),
     // What was said in a conversation (agent_chats) that it was made for.
     chatMessageId: text("chat_message_id"),
@@ -1717,6 +1719,7 @@ export const agentSkills = sqliteTable(
     instructions: text("instructions").notNull(),
     tags: text("tags", { mode: "json" }).$type<string[]>().notNull().default([]),
     enabled: integer("enabled", { mode: "boolean" }).notNull().default(true),
+    version: integer("version").notNull().default(1),
     createdAt: createdAt(),
     updatedAt: integer("updated_at", { mode: "timestamp_ms" })
       .notNull()

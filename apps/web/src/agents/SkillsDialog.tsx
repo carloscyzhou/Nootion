@@ -173,6 +173,7 @@ function CreateSkill({ onCreated }: { onCreated: (made: SkillResponse) => void }
   const [description, setDescription] = useState("");
   const [tagsText, setTagsText] = useState("");
   const [instructions, setInstructions] = useState("");
+  const [tooLong, setTooLong] = useState("");
   const fileRef = useRef<HTMLInputElement>(null);
   const add = useMutation({
     mutationFn: (body: CreateSkillInput) => api<SkillResponse>("/skills", { method: "POST", body }),
@@ -185,7 +186,10 @@ function CreateSkill({ onCreated }: { onCreated: (made: SkillResponse) => void }
     const parsed = parseMarkdownSkill(file.name, raw);
     setName(parsed.name.slice(0, 80));
     if (parsed.description) setDescription(parsed.description.slice(0, 300));
-    setInstructions(parsed.instructions.slice(0, MAX_SKILL_INSTRUCTIONS_CHARS));
+    // Too long is said, never cut: half of a skill tells the wrong thing.
+    const { length } = parsed.instructions;
+    setTooLong(length > MAX_SKILL_INSTRUCTIONS_CHARS ? t("skills.error.long", { length, max: MAX_SKILL_INSTRUCTIONS_CHARS }) : "");
+    setInstructions(length > MAX_SKILL_INSTRUCTIONS_CHARS ? "" : parsed.instructions);
   };
 
   return (
@@ -293,7 +297,7 @@ function CreateSkill({ onCreated }: { onCreated: (made: SkillResponse) => void }
             data-skill-instructions
           />
         </Section>
-        <ErrorText error={add.error} />
+        <ErrorText error={tooLong ? new Error(tooLong) : add.error} />
       </PaneBody>
       <PaneFoot>
         <span className="flex-1" />

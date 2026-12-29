@@ -16,7 +16,7 @@ import {
   UserPlus,
   type LucideIcon,
 } from "lucide-react";
-import { chosenModel, leastLeft, leftOrHalf, LOW, t, type AgentTaskInfo } from "@nootion/shared";
+import { chosenModel, leastLeft, leftOrHalf, LOW, runFor, t, type AgentInfo, type AgentTaskInfo, type AgentTaskRun } from "@nootion/shared";
 import { ErrorText } from "../components/ui";
 import { Badge } from "../ui/badge";
 import { ask } from "../lib/confirm";
@@ -40,7 +40,7 @@ import {
 import { isAtWork } from "./Board";
 import { CollaborationView } from "./CollaborationView";
 import { AttachButton, ChosenFiles, FileList, moveDraft, useDraft, useFiles, type Files } from "./Files";
-import { canChooseEffort, canChooseModel, EffortPicker, ModelPicker } from "./ModelPicker";
+import { canChooseEffort, canChooseModel, EffortPicker, ModelPicker, runsWith } from "./ModelPicker";
 import { PageTree } from "./PageTree";
 import { AgentMark, agentState, Ago, areaClass, Button, cardClass, Clamp, clock, headingClass, Picker, Segments, StatusText, titleClass } from "./parts";
 import { AgentsPicker, PriorityPicker, ProjectPicker, ReviewerPicker, TasksPicker } from "./pickers";
@@ -299,6 +299,20 @@ const Part = ({ title, data, children }: { title: string; data: string; children
 /** Fills its cell: the value begins where the label does, and all arrows stand at the end of their column. */
 const CELL_PICKER = "h-8 w-[calc(100%+1rem)]";
 
+/** What its command line was really started with; while it runs, whether that isn't what is set now. */
+function Ran({ task, ran, agent }: { task: AgentTaskInfo; ran: AgentTaskRun; agent: AgentInfo }) {
+  const name = ({ model, effort }: { model: string; effort: string }) => runsWith({ tuning: agent.tuning, model, effort });
+  const set = runFor(agent, { ...task, dependsOnCount: task.dependsOn.length, mode: "implement" });
+  const other = isAtWork(task) && !ran.saves && !set.saves && name(set) !== name(ran);
+  const says = other ? t("agents.task.ran.other", { ran: name(ran), set: name(set) }) : name(ran);
+  return (
+    <span className={`flex min-w-0 items-center gap-1.5 ${other ? "text-warn" : ""}`} title={says} aria-label={says} data-ran={other ? "other" : "as-set"}>
+      {other && <AlertTriangle size={14} className="shrink-0" aria-hidden />}
+      <span className="truncate">{name(ran)}</span>
+    </span>
+  );
+}
+
 /** What is set for the task, and what it took so far: one grid, every cell a label over a value of the same height. */
 function Properties({ task, canEdit, update }: { task: AgentTaskInfo; canEdit: boolean; update: (body: Record<string, unknown>) => void }) {
   const { projects, agents, allAgents } = useAgentSpace();
@@ -315,6 +329,7 @@ function Properties({ task, canEdit, update }: { task: AgentTaskInfo; canEdit: b
     .map((a) => (holderIds.length > 1 ? `${a.name}: ${agentState(a)}` : agentState(a)))
     .join(" · ");
   const used = usageText(task.tokensUsed, task.costCentsUsed);
+  const ranBy = task.ran && allAgents.find((a) => a.id === (task.assigneeAgentId ?? task.lastSubmittedByAgentId));
   const pr = task.prUrl && /^https?:/.test(task.prUrl) ? task.prUrl : null;
 
   return (
@@ -347,6 +362,11 @@ function Properties({ task, canEdit, update }: { task: AgentTaskInfo; canEdit: b
         {cli && run && canChooseEffort({ ...run, effort: task.effort || cli.effort }) && (
           <Property label={t("agents.effort")}>
             <EffortPicker agent={run} usual={usual?.effort} task={size} disabled={fixed} onChange={update} className={CELL_PICKER} />
+          </Property>
+        )}
+        {task.ran && ranBy && (
+          <Property label={t("agents.task.ran")}>
+            <Ran task={task} ran={task.ran} agent={ranBy} />
           </Property>
         )}
         <Property label={t("agents.task.reviewer")}>
@@ -696,36 +716,38 @@ function QuestionCard({ task, asked }: { task: AgentTaskInfo; asked: NonNullable
 
           <form
             {...files.target}
-            className="mt-3.5 space-y-2"
+            className="mt-3.5"
             onSubmit={(e) => {
               e.preventDefault();
               answer(text);
             }}
           >
             <div
-              className={`flex items-center gap-1.5 rounded-xl border border-line bg-canvas/70 p-1.5 pl-3 transition-all focus-within:border-accent focus-within:bg-card focus-within:ring-2 focus-within:ring-accent/15 ${
+              className={`rounded-xl border border-line bg-canvas/70 transition-all focus-within:border-accent focus-within:bg-card focus-within:ring-2 focus-within:ring-accent/15 ${
                 files.over ? "ring-2 ring-accent" : ""
               }`}
             >
-              <input
-                value={text}
-                onChange={(e) => setText(() => e.target.value)}
-                placeholder={t("agents.question.answer")}
-                aria-label={t("agents.question.answer")}
-                className="min-w-0 flex-1 bg-transparent text-sm text-ink outline-none placeholder:text-dim"
-                data-question-answer
-              />
-              <AttachButton files={files} />
-              <Button
-                type="submit"
-                small
-                className="h-8 rounded-lg px-3.5 text-xs"
-                disabled={(!text.trim() && !files.ids.length) || files.pending || send.isPending}
-              >
-                {t("agents.message.send")}
-              </Button>
+              <ChosenFiles files={files} className="ag-scroll max-h-32 overflow-y-auto overscroll-contain px-3 pt-2.5 pb-1" />
+              <div className="flex items-center gap-1.5 p-1.5 pl-3">
+                <input
+                  value={text}
+                  onChange={(e) => setText(() => e.target.value)}
+                  placeholder={t("agents.question.answer")}
+                  aria-label={t("agents.question.answer")}
+                  className="min-w-0 flex-1 bg-transparent text-sm text-ink outline-none placeholder:text-dim"
+                  data-question-answer
+                />
+                <AttachButton files={files} />
+                <Button
+                  type="submit"
+                  small
+                  className="h-8 rounded-lg px-3.5 text-xs"
+                  disabled={(!text.trim() && !files.ids.length) || files.pending || send.isPending}
+                >
+                  {t("agents.message.send")}
+                </Button>
+              </div>
             </div>
-            <ChosenFiles files={files} className="max-h-32 overflow-y-auto overscroll-contain" />
           </form>
         </>
       )}

@@ -68,6 +68,7 @@ const SYSTEM = new Set<AgentEventInfo["eventType"]>([
   "quota_exhausted",
   "quota_recovered",
   "duty_changed",
+  "tuning_changed",
   "settings_updated",
   "project_updated",
 ]);
@@ -78,6 +79,20 @@ const isSystem = (e: AgentEventInfo) =>
 /** What the tools were that a command line used, the last ones. */
 const toolsOf = ({ payload }: AgentEventInfo): string[] =>
   Array.isArray(payload.tools) ? (payload.tools as Partial<AgentToolUse>[]).map((u) => [u.name, u.what].filter(Boolean).join(": ")) : [];
+
+type Tuning = Partial<Record<"model" | "effort" | "tasksAtOnce", unknown>> & { presets?: Partial<Record<string, { model: string; effort: string }>> };
+/** What was set before and since: "claude-opus-5-6 high → claude-sonnet-5-6 medium". */
+function tuningChange(before: unknown, after: unknown): string {
+  const say = (x: Tuning) => [
+    [x.model, x.effort].filter(Boolean).join(" ") || t("agents.model.default"),
+    ...Object.entries(x.presets ?? {}).map(([size, p]) => `${size}: ${[p?.model, p?.effort].filter(Boolean).join(" ") || "–"}`),
+    `×${Number(x.tasksAtOnce) || 1}`,
+  ];
+  const [from, to] = [say((before ?? {}) as Tuning), say((after ?? {}) as Tuning)];
+  // Only the parts that aren't the same.
+  const [gone, come] = [from.filter((x) => !to.includes(x)), to.filter((x) => !from.includes(x))];
+  return `${gone.join(", ") || "–"} → ${come.join(", ") || "–"}`;
+}
 
 type Sentence = { who: string | null; what: string; more: string };
 
@@ -101,6 +116,7 @@ function sentence(e: AgentEventInfo, nameOf: (agentId: string) => string = () =>
       | "agent_removed"
       | "role_changed"
       | "duty_changed"
+      | "tuning_changed"
       | "project_created"
       | "project_updated"
       | "project_deleted"
@@ -149,6 +165,8 @@ function sentence(e: AgentEventInfo, nameOf: (agentId: string) => string = () =>
       return null;
     case "duty_changed":
       return { who: by, what: t("agents.event.duty_changed", { name: agent }), more: text(p.duty) };
+    case "tuning_changed":
+      return { who: by, what: t("agents.event.tuning_changed", { name: agent }), more: tuningChange(p.before, p.after) };
     case "task_reviewed":
       if (p.auto) return { who: null, what: t("agents.event.task_auto_done"), more: "" };
       return { who, what: t(p.verdict === "approve" ? "agents.event.task_accepted" : "agents.event.task_sent_back"), more: text(p.comment) };

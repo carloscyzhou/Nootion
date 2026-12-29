@@ -11,9 +11,9 @@ export const skillRoutes: FastifyPluginAsync = async (app) => {
     if (onOthersTask(app, req, userId)) throw new HttpError(403, "others_task", "You are working on someone else's task: your person's skills cannot be modified here.");
   }
 
-  app.get("/skills", async (req): Promise<SkillsResponse> => {
+  app.get<{ Querystring: { all?: string } }>("/skills", async (req): Promise<SkillsResponse> => {
     const list = app.skills.list(requireUser(req).id);
-    return { skills: req.tokenScope ? list.filter((s) => s.enabled) : list };
+    return { skills: req.tokenScope && !req.query.all ? list.filter((s) => s.enabled) : list };
   });
 
   app.post("/skills", async (req): Promise<SkillResponse> => {
@@ -35,7 +35,9 @@ export const skillRoutes: FastifyPluginAsync = async (app) => {
   });
 
   app.delete<Id>("/skills/:id", async (req) => {
-    app.skills.remove(requireUser(req).id, req.params.id);
+    const user = requireUser(req);
+    refuseForOthers(req, user.id);
+    app.skills.remove(user.id, req.params.id);
     return { ok: true };
   });
 };

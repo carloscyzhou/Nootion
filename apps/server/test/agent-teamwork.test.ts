@@ -869,7 +869,17 @@ describe("conversations and command lines", () => {
     const tuning = { model: true, models: [{ id: "m-1", efforts: ["low", "high"] }], efforts: ["low"] };
     expect((await post({ tuning })).json().agent).toMatchObject({ tuning, model: "", effort: "" });
     expect((await admin.patch(url(`/${cli.id}`), { model: "m-1", effort: "high" })).json().agent).toMatchObject({ model: "m-1", effort: "high", tuning });
-    expect((await call("agent_update", { as_agent: talk, agent_id: cli.id, effort: "low" })).json()).toMatchObject({ model: "m-1", effort: "low" });
+    // Its default is the person's: an agent changes it only with their words, and who did it is kept.
+    expect((await call("agent_update", { as_agent: talk, agent_id: cli.id, effort: "low" })).text).toContain("[person_decides]");
+    expect((await call("agent_update", { as_agent: talk, agent_id: cli.id, effort: "low", person_said: "Use little thought" })).json()).toMatchObject({ model: "m-1", effort: "low" });
+    const changes = (await admin.get(url("/events"))).json().events.filter((e: { eventType: string }) => e.eventType === "tuning_changed");
+    expect(changes.map((e: { payload: object }) => e.payload)).toMatchObject([
+      { by: "Lead", personSaid: "Use little thought", before: { effort: "high" }, after: { model: "m-1", effort: "low" } },
+      { from: "settings", before: { model: "", effort: "" }, after: { model: "m-1", effort: "high" } },
+    ]);
+    // For one task: on the task, and the agent stays as it is.
+    const { task } = (await call("task_create", { as_agent: talk, title: "Once", acceptance_criteria: "- done", assignee_agent_ids: [cli.id], model: "m-1", effort: "high" })).json();
+    expect(await taskOf(task.id ?? task.task_id)).toMatchObject({ model: "m-1", effort: "high", ran: null });
     const who = await app.inject({ url: "/api/agents/whoami", headers: { authorization: `Bearer ${cli.token}` } });
     expect(who.json().spaces[0].agent).toMatchObject({ model: "m-1", effort: "low" });
     // No options of a command line come in with a name.

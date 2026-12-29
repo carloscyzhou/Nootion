@@ -42,6 +42,19 @@ describe("what a run has used", () => {
     expect(told[0]).toEqual({ sessionId: "s-1", model: "claude-opus-5-6" });
     expect(told.at(-1)).toEqual({ tokens: 21 });
   });
+  it("is known of Antigravity too, by the steps it takes", () => {
+    const told: RunProgress[] = [];
+    const read = watchRun((p) => told.push(p));
+    const step = (step_index: number, more: object) => ({ event: "step_update", step_update: { step_index, step_type: "agent_response", ...more } });
+    const events = [
+      { event: "init", conversation_id: "c-1", init: { model: "gemini-4-neon-low" } },
+      step(1, { state: "DONE", usage: { input_tokens: 17286, output_tokens: 186, total_tokens: 17472 } }),
+      step(3, { state: "ACTIVE", text_delta: "ok" }),
+      step(3, { state: "DONE", usage: { input_tokens: 2414, output_tokens: 9, total_tokens: 2423 } }),
+    ];
+    for (const e of events) read(Buffer.from(`${JSON.stringify(e)}\n`));
+    expect(told).toEqual([{ sessionId: "c-1", model: "gemini-4-neon-low" }, { tokens: 17472 }, { tokens: 19895 }]);
+  });
 });
 
 describe("what a command line takes by itself", () => {

@@ -170,8 +170,8 @@ export function AttachButton({ files, label, className = "" }: { files: Files; l
 }
 
 /**
- * What goes with it so far: each picture or file with its name, and the button that takes it away beside it, over nothing.
- * With `preview`, pictures are shown larger, as part of a text.
+ * What goes with it so far: inside a message box, fixed-size rounded thumbnails with a corner remove button and compact
+ * file pills; with `preview`, larger cards inside a task description.
  */
 export function ChosenFiles({ files, preview, className = "" }: { files: Files; preview?: boolean; className?: string }) {
   if (!files.items.length) return null;
@@ -182,46 +182,86 @@ export function ChosenFiles({ files, preview, className = "" }: { files: Files; 
       pictures.indexOf(x),
     );
   return (
-    <ul className={`flex flex-wrap gap-2 ${className}`} data-chosen-files>
+    <ul className={`flex flex-wrap items-center gap-2 ${className}`} data-chosen-files>
       {files.items.map((x) => {
         const picture = isPicture(x.mimeType);
         const Icon = iconOf(x.mimeType);
-        const large = preview && picture;
         const says = x.error ? t("editor.uploadFailed", { name: x.name, error: x.error }) : x.name;
-        return (
-          <li
-            key={x.key}
-            className={`flex max-w-full overflow-hidden rounded-lg bg-fill ${large ? "w-44 flex-col" : "h-14 w-60 items-center"} ${x.error ? "ring-2 ring-bad ring-inset" : ""}`}
-            title={says}
-          >
-            {picture ? (
+        if (picture && !preview) {
+          return (
+            <li
+              key={x.key}
+              className={`relative size-14 shrink-0 overflow-hidden rounded-xl border bg-fill ${x.error ? "border-bad ring-1 ring-bad" : "border-line"}`}
+              title={says}
+              data-chosen-kind="picture"
+            >
               <button
                 type="button"
                 onClick={() => open(x)}
                 aria-label={t("agents.files.open", { name: x.name })}
-                className={`shrink-0 overflow-hidden outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset ${large ? "h-28 w-full" : "size-14"} ${x.file ? "" : "opacity-50"}`}
+                className={`block size-full outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset ${x.file ? "" : "opacity-50"}`}
               >
-                <img src={x.url} alt={x.name} className="size-full object-cover" />
+                <img src={x.url} alt={x.name} className="block size-full object-cover" />
               </button>
-            ) : (
-              <span className="flex size-14 shrink-0 items-center justify-center">
-                <Icon size={20} className="text-dim" />
-              </span>
-            )}
-            <span className={`flex min-w-0 items-center gap-1 pr-1 pl-2 ${large ? "h-9 w-full" : "flex-1"}`}>
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-xs font-medium text-ink">{x.name}</span>
-                {!large && <span className={`block truncate text-xs ${x.error ? "text-bad" : "text-dim"}`}>{x.error ?? formatSize(x.size)}</span>}
-              </span>
               <button
                 type="button"
                 onClick={() => files.remove(x.key)}
                 aria-label={`${t("common.remove")} ${x.name}`}
-                className="flex size-8 shrink-0 items-center justify-center rounded-lg text-dim outline-none hover:bg-ink/10 hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
+                className="absolute top-1 right-1 flex size-5 items-center justify-center rounded-full bg-card/90 text-ink ring-1 ring-line outline-none hover:bg-card focus-visible:ring-2 focus-visible:ring-accent"
               >
-                <X size={16} />
+                <X size={12} />
               </button>
-            </span>
+            </li>
+          );
+        }
+        if (picture && preview) {
+          return (
+            <li
+              key={x.key}
+              className={`flex w-44 max-w-full flex-col overflow-hidden rounded-lg bg-fill ${x.error ? "ring-2 ring-bad ring-inset" : ""}`}
+              title={says}
+              data-chosen-kind="preview"
+            >
+              <button
+                type="button"
+                onClick={() => open(x)}
+                aria-label={t("agents.files.open", { name: x.name })}
+                className={`h-28 w-full shrink-0 overflow-hidden outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset ${x.file ? "" : "opacity-50"}`}
+              >
+                <img src={x.url} alt={x.name} className="size-full object-cover" />
+              </button>
+              <span className="flex h-9 w-full min-w-0 items-center gap-1 pr-1 pl-2">
+                <span className="min-w-0 flex-1 truncate text-xs font-medium text-ink">{x.name}</span>
+                <button
+                  type="button"
+                  onClick={() => files.remove(x.key)}
+                  aria-label={`${t("common.remove")} ${x.name}`}
+                  className="flex size-8 shrink-0 items-center justify-center rounded-lg text-dim outline-none hover:bg-ink/10 hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
+                >
+                  <X size={16} />
+                </button>
+              </span>
+            </li>
+          );
+        }
+        return (
+          <li
+            key={x.key}
+            className={`flex h-10 max-w-60 min-w-0 items-center gap-2 rounded-xl border bg-fill pr-1.5 pl-3 ${x.error ? "border-bad ring-1 ring-bad" : "border-line"}`}
+            title={says}
+            data-chosen-kind="file"
+          >
+            <Icon size={16} className={`shrink-0 text-dim ${x.file ? "" : "opacity-50"}`} />
+            <span className={`min-w-0 truncate text-xs font-medium text-ink ${x.file ? "" : "opacity-50"}`}>{x.name}</span>
+            <span className={`shrink-0 text-xs tabular-nums ${x.error ? "max-w-20 truncate text-bad" : "text-dim"}`}>{x.error ?? formatSize(x.size)}</span>
+            <button
+              type="button"
+              onClick={() => files.remove(x.key)}
+              aria-label={`${t("common.remove")} ${x.name}`}
+              className="flex size-6 shrink-0 items-center justify-center rounded-full text-dim outline-none hover:bg-fill-hover hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              <X size={14} />
+            </button>
           </li>
         );
       })}
@@ -232,58 +272,67 @@ export function ChosenFiles({ files, preview, className = "" }: { files: Files; 
 function Card({ name, mimeType, size }: { name: string; mimeType: string; size: number }) {
   const Icon = iconOf(mimeType);
   return (
-    <span className="flex h-14 w-60 max-w-full items-center gap-3 rounded-lg bg-fill px-4 text-left text-sm text-ink">
-      <Icon size={20} className="shrink-0 text-dim" />
+    <span className="flex h-12 max-w-60 min-w-0 items-center gap-2.5 rounded-xl border border-line bg-fill px-3.5 text-left text-sm text-ink">
+      <Icon size={18} className="shrink-0 text-dim" />
       <span className="min-w-0">
-        <span className="block truncate font-medium">{name}</span>
-        <span className="block text-xs text-dim">{formatSize(size)}</span>
+        <span className="block truncate text-xs font-medium">{name}</span>
+        <span className="block text-xs text-dim tabular-nums">{formatSize(size)}</span>
       </span>
     </span>
   );
 }
 
-/** The files of a message or a task: pictures to look at, the others to open. */
-export function FileList({ files, className = "" }: { files: AgentFile[]; className?: string }) {
+/** The files of a message or a task: pictures in a uniform grid to look at, the others to open. */
+export function FileList({ files, align = "start", className = "" }: { files: AgentFile[]; align?: "start" | "end"; className?: string }) {
   if (!files.length) return null;
   const pictures = files.filter((f) => isPicture(f.mimeType));
   const others = files.filter((f) => !isPicture(f.mimeType));
+  const open = (index: number) =>
+    openImageViewer(
+      pictures.map((p) => ({ src: p.url, alt: p.name })),
+      index,
+    );
+  const gridCols = pictures.length === 2 || pictures.length === 4 ? "grid-cols-2" : "grid-cols-3";
   return (
-    <div className={`space-y-2 ${className}`} data-agent-files>
-      {pictures.length > 0 && (
-        <div className="flex flex-wrap gap-2">
+    <div className={`flex flex-col gap-2 ${align === "end" ? "items-end" : "items-start"} ${className}`} data-agent-files data-align={align}>
+      {pictures.length === 1 && (
+        <button
+          key={pictures[0]!.id}
+          type="button"
+          title={pictures[0]!.name}
+          aria-label={t("agents.files.open", { name: pictures[0]!.name })}
+          onClick={() => open(0)}
+          className="block max-w-full overflow-hidden rounded-xl border border-line bg-fill outline-none hover:brightness-95 focus-visible:ring-2 focus-visible:ring-accent"
+        >
+          <img src={pictures[0]!.url} alt={pictures[0]!.name} loading="lazy" className="block max-h-52 max-w-72 object-contain sm:max-w-80" />
+        </button>
+      )}
+      {pictures.length > 1 && (
+        <div className={`grid w-fit max-w-full gap-2 ${gridCols}`} data-picture-grid={pictures.length}>
           {pictures.map((f, i) => (
             <button
               key={f.id}
               type="button"
               title={f.name}
               aria-label={t("agents.files.open", { name: f.name })}
-              onClick={() =>
-                openImageViewer(
-                  pictures.map((p) => ({ src: p.url, alt: p.name })),
-                  i,
-                )
-              }
-              className="max-w-full overflow-hidden rounded-lg bg-fill outline-none hover:brightness-95 focus-visible:ring-2 focus-visible:ring-accent"
+              onClick={() => open(i)}
+              className="size-24 overflow-hidden rounded-xl border border-line bg-fill outline-none hover:brightness-95 focus-visible:ring-2 focus-visible:ring-accent sm:size-28"
             >
-              <img
-                src={f.url}
-                alt={f.name}
-                loading="lazy"
-                className={pictures.length > 1 ? "h-32 max-w-60 object-cover" : "max-h-52 max-w-full object-contain"}
-              />
+              <img src={f.url} alt={f.name} loading="lazy" className="block size-full object-cover" />
             </button>
           ))}
         </div>
       )}
       {others.length > 0 && (
-        <div className="flex flex-wrap gap-2">
+        <div className={`flex flex-wrap gap-2 ${align === "end" ? "justify-end" : ""}`}>
           {others.map((f) => (
             <a
               key={f.id}
               href={f.url}
               target="_blank"
               rel="noopener"
-              className="max-w-full rounded-lg outline-none hover:brightness-95 focus-visible:ring-2 focus-visible:ring-accent"
+              title={f.name}
+              className="max-w-full rounded-xl outline-none hover:brightness-95 focus-visible:ring-2 focus-visible:ring-accent"
             >
               <Card name={f.name} mimeType={f.mimeType} size={f.size} />
             </a>

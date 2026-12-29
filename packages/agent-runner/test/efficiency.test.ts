@@ -22,7 +22,7 @@ describe("Token & speed runner optimizations", () => {
   it("4) keeps tail errors/summary and writes sanitized full log file on truncation", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "nootion-log-"));
     try {
-      const filler = "✓ test/ok.test.ts (10 tests) 12ms\n".repeat(120);
+      const filler = "✓ test/ok.test.ts (10 tests) 12ms\n".repeat(900);
       const tailError =
         "Authorization: Bearer sk-secret1234567890\nFAIL test/broken.test.ts\nAssertionError: expected 1 to be 2\nTests  1 failed | 120 passed (121)\n";
       const fullOutput = `${filler}${tailError}`;
@@ -225,6 +225,10 @@ describe("Token & speed runner optimizations", () => {
     const downgraded = runFor({ ...agent, plan: lowPlan }, { title: "重构并发队列架构", priority: "medium" }, now);
     expect(downgraded).toMatchObject({ model: "claude-sonnet-4-6", effort: "medium", tier: "standard", saves: true });
     // Urgent tasks are not downgraded.
+    // The task, then the kind of work, then the agent's own setting, small work too; and nothing stays from the task before.
+    const plain = { ...agent, presets: {} };
+    expect(runFor(plain, { title: "x", model: "claude-opus-5-6", effort: "high" }, now)).toMatchObject({ model: "claude-opus-5-6", effort: "high" });
+    for (const title of ["翻译登录页文案", "重构并发队列架构"]) expect(runFor(plain, { title }, now)).toMatchObject({ model: "claude-sonnet-4-6", effort: "medium", saves: false });
     const urgentRun = runFor({ ...agent, plan: lowPlan }, { title: "重构并发队列架构", priority: "urgent" }, now);
     expect(urgentRun).toMatchObject({ model: "claude-opus-5-6", effort: "high", tier: "complex", saves: false });
 

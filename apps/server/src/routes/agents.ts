@@ -570,9 +570,9 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
     return { task: app.agentCollab.updateTaskProgress(caller, req.params.spaceId, req.params.taskId, input) };
   });
 
-  app.get<{ Params: { spaceId: string; taskId: string } }>("/spaces/:spaceId/agents/tasks/:taskId/tools", async (req) => {
+  app.get<{ Params: { spaceId: string; taskId: string }; Querystring: { id?: string } }>("/spaces/:spaceId/agents/tasks/:taskId/tools", async (req) => {
     const caller = resolveSpaceCaller(app, req, req.params.spaceId);
-    return { tools: app.agentCollab.listTools(caller, req.params.spaceId, req.params.taskId) };
+    return { tools: app.agentCollab.listTools(caller, req.params.spaceId, req.params.taskId, req.query.id) };
   });
 
   app.post<{ Params: { spaceId: string; taskId: string } }>("/spaces/:spaceId/agents/tasks/:taskId/activity", async (req) => {

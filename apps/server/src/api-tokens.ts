@@ -197,12 +197,12 @@ const ALLOWED: [methods: string, path: RegExp][] = [
   ["GET", /^\/api\/github\/(repos|repo|file|source|raw)$/],
   ["PUT", /^\/api\/github\/(source|page)$/],
   ["GET POST PUT PATCH DELETE", /^\/api\/databases\/[^/]+(\/.*)?$/],
-  // The MCP servers & reusable skills of the person: agents may read, use, and add/import them when asked (deletions stay human-only).
+  // The MCP servers & reusable skills of the person: agents may read, use, and add/import them when asked (deleting: a skill only, and never with an agent's own token).
   ["GET POST", /^\/api\/connectors$/],
   ["POST", /^\/api\/connectors\/[^/]+\/call$/],
   ["GET POST", /^\/api\/skills$/],
   ["POST", /^\/api\/skills\/import$/],
-  ["PATCH", /^\/api\/skills\/[^/]+$/],
+  ["PATCH DELETE", /^\/api\/skills\/[^/]+$/],
   // The memory agents share (routes/memory.ts checks whose it is, and who may remove what).
   ["GET POST", /^\/api\/memory$/],
   ["GET PATCH DELETE", /^\/api\/memory\/[^/]+$/],
@@ -224,6 +224,7 @@ const AGENT_TOKEN_FORBIDDEN: [methods: string, path: RegExp][] = [
   ["PUT DELETE POST", /^\/api\/automations\/[^/]+(\/.*)?$/],
   ["PUT", /^\/api\/github\/source$/],
   ["DELETE", /^\/api\/comments\/[^/]+$/],
+  ["DELETE", /^\/api\/skills\/[^/]+$/],
 ];
 
 /** Why a token can't make this request, or null when it can. */

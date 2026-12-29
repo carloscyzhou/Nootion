@@ -227,14 +227,18 @@ function NewTask({
       <div className="ag-scroll min-h-60 flex-1 overflow-y-auto overscroll-contain">
         {talk ? (
           <div className="space-y-4 px-4 py-5 md:px-6">
-            <p
-              className="ml-auto line-clamp-6 w-fit max-w-xl rounded-2xl bg-fill px-4 py-3 text-sm whitespace-pre-wrap [overflow-wrap:anywhere]"
-              data-plan-asked
-            >
-              {talk.text}
-            </p>
-            {/* With one task they are shown in what it says. */}
-            {talk.items?.length !== 1 && <FileList files={talk.files} className="ml-auto w-fit max-w-xl" />}
+            <div className="flex flex-col items-end gap-1.5">
+              {/* With one task they are shown in what it says. */}
+              {talk.items?.length !== 1 && <FileList files={talk.files} align="end" className="max-w-xl" />}
+              {talk.text && (
+                <p
+                  className="line-clamp-6 w-fit max-w-xl rounded-2xl bg-fill px-4 py-3 text-sm whitespace-pre-wrap [overflow-wrap:anywhere]"
+                  data-plan-asked
+                >
+                  {talk.text}
+                </p>
+              )}
+            </div>
             {talk.items ? (
               <>
                 {talk.note && (

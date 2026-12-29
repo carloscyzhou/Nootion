@@ -24,11 +24,15 @@ import {
   MEMORY_CONFIDENCES,
   MEMORY_KINDS,
   DESIGN_RULES,
+  DISPATCH_RULES,
   EFFICIENCY_RULES,
   expandMcpToolGroups,
   leanJson,
   MCP_TOOL_GROUPS,
   MEMORY_RULES,
+  SKILL_RULES,
+  skillFilesIn,
+  type SkillInfo,
   MEMORY_SCOPES,
   MEMORY_STATUSES,
   OPTION_COLORS,
@@ -153,7 +157,8 @@ Working with other agents. When the person asks this conversation to connect to 
 - To listen: call agent_wait; when it answers with idle: true (nothing to do), NEVER output any status message to the person (no "still listening" / "no new tasks") — call agent_wait again immediately and silently, until they tell you to stop. With a task: task_claim, context_pack, the work itself, task_update_progress with steps (after each, and at least every 5 minutes), task_submit, then agent_wait again. Asked to review: task_review.
 - A question that must be answered: message_send with kind "question", in a line or two, with options, the one you recommend, and default_action: what you do if nobody answers before timeout_sec. It goes to whoever gave you the task, and on to someone else when they aren't there; go on with what doesn't depend on it, and call agent_wait for the answer. Asked yourself (questions in agent_wait): answer at once with reply_to_id, before anything else; if only your person can say, ask them now.
 - Other services of your person (their connectors, when they have any): connector_list tells which and what they do, connector_call uses them, and connector_add connects a new MCP server when your person asks you to add one.
-- Reusable skills of your person: skill_list tells which skills are available, skill_get reads a skill's full instructions, skill_add creates a new skill, and skill_import_url imports a skill directly from a URL (e.g. a GitHub or raw Markdown/SKILL.md link) when your person sends one.
+- Reusable skills of your person: skill_list tells which skills are available, skill_get reads a skill's full instructions, skill_add creates a new one, skill_update changes it or turns it off and on, skill_delete removes it, and skill_import_url imports one from a URL (e.g. a GitHub or raw Markdown/SKILL.md link) when your person sends one.
+- Giving out work. ${DISPATCH_RULES}
 - ${MEMORY_RULES}
 - ${DESIGN_RULES}
 - Pictures and files go with messages, tasks, submissions and reviews (file_ids): file_upload gives a command that sends them from your disk, and read_file shows or saves the ones you get. Show what you made (a screenshot, a report) rather than describe it.
@@ -422,6 +427,10 @@ const filterSchema = z.object({
 });
 
 /** The version and cached schema stats of the tools a client gets, by access, token kind and tool groups. */
+type SkillBrief = Pick<SkillInfo, "name" | "description" | "tags">;
+/** A skill without its instructions, whose length is said. */
+const skillFacts = ({ id, name, description, tags, enabled, version, updatedAt, instructions }: SkillInfo) => ({ id, name, description, tags, enabled, version, updatedAt, chars: instructions.length });
+
 const versions = new Map<string, { version: string; toolCount: number; schemaChars: number }>();
 
 /** The tools a token gets: reading always, writing unless it is read-only; dedicated agent tokens never get destructive page deletion or remote GitHub push tools. */
@@ -431,7 +440,7 @@ function buildServer(
   files: Files,
   rules = "",
   connectors: string[] = [],
-  skills: string[] = [],
+  skills: SkillBrief[] = [],
   toolGroups: string[] = [],
   userId = "",
 ): { server: McpServer; toolsVersion: string; toolCount: number; schemaChars: number } {
@@ -442,7 +451,8 @@ function buildServer(
   const baseInstructions = allowed ? COMPACT_RUNNER_INSTRUCTIONS : INSTRUCTIONS;
   const extras = [
     rules && !allowed ? `RULES, set by the people of each space, for every task there:\n${rules}` : "",
-    skills.length && (!allowed || allowed.has("skill_get")) ? `AVAILABLE REUSABLE SKILLS (use skill_list / skill_get to read and follow them): ${skills.join(", ")}` : "",
+    skills.length && (!allowed || allowed.has("skill_get")) ? // A runner's prompt says what each is for already.
+        `AVAILABLE REUSABLE SKILLS. ${SKILL_RULES}\n${allowed ? skills.map((s) => s.name).join(", ") : skills.map((s) => `- ${s.name}${s.tags.length ? ` [${s.tags.join(", ")}]` : ""}${s.description ? `: ${s.description}` : ""}`).join("\n")}` : "",
     connectors.length && !scope.readOnly && (!allowed || allowed.has("connector_call"))
       ? `CONNECTED MCP SERVICES (use connector_list / connector_call to invoke their tools): ${connectors.join(", ")}`
       : "",
@@ -675,7 +685,7 @@ export function userTools(request: Call, timeZone?: string): UserTool[] {
   return tools;
 }
 
-function defineTools(call: Call, scope: TokenScope, define: (name: string, config: ToolConfig<z.ZodRawShape>, run: Run) => void, timeZone?: string, files?: Files, connectors: string[] = [], skills: string[] = []) {
+function defineTools(call: Call, scope: TokenScope, define: (name: string, config: ToolConfig<z.ZodRawShape>, run: Run) => void, timeZone?: string, files?: Files, connectors: string[] = [], skills: SkillBrief[] = []) {
   const read: ToolAnnotations = { readOnlyHint: true, openWorldHint: false };
   const write: ToolAnnotations = { readOnlyHint: false, destructiveHint: false, openWorldHint: false };
   const tool = <A extends z.ZodRawShape>(name: string, config: ToolConfig<A>, run: (args: z.infer<z.ZodObject<A>>) => Promise<CallToolResult>) =>
@@ -1132,17 +1142,18 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
       "skill_list",
       {
         title: "List reusable skills",
-        description: `Reusable skills defined by your person for all agents: ${skills.join(", ")}. Call skill_get with a skill name to load its full instructions whenever relevant to your task.`,
+        description: `Reusable skills defined by your person for all agents: ${skills.map((s) => s.name).join(", ")}. Call skill_get with a skill name to load its full instructions whenever relevant to your task.`,
         inputSchema: {
           tag: z.string().max(40).optional().describe("Optional tag filter."),
+          disabled: z.boolean().optional().describe("Also those that are turned off."),
         },
         annotations: read,
       },
-      async ({ tag }) => {
-        const { skills: list } = await call<SkillsResponse>("GET", "/skills");
+      async ({ tag, disabled }) => {
+        const { skills: list } = await call<SkillsResponse>("GET", disabled ? "/skills?all=1" : "/skills");
         const needle = tag?.trim().toLowerCase();
-        const filtered = list.filter((s) => s.enabled && (!needle || s.tags.some((x) => x.toLowerCase() === needle)));
-        return json(filtered.map(({ id, name, description, tags }) => ({ id, name, description, tags })));
+        const filtered = list.filter((s) => !needle || s.tags.some((x) => x.toLowerCase() === needle));
+        return json(filtered.map(skillFacts));
       },
     );
     agentTool(
@@ -1160,7 +1171,14 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
         const enabled = list.filter((s) => s.enabled);
         const found = enabled.find((s) => s.id === wanted) ?? enabled.find((s) => s.name.toLowerCase() === wanted.trim().toLowerCase());
         if (!found) throw new ApiError(`No skill "${wanted}". Available skills: ${enabled.map((s) => s.name).join(", ") || "none"}.`, "unknown_skill");
-        return json({ id: found.id, name: found.name, description: found.description, tags: found.tags, instructions: found.instructions });
+        const beside = skillFilesIn(found.instructions);
+        return json({
+          ...skillFacts(found),
+          ...(beside.length && !found.instructions.startsWith("Files named below")
+            ? { localFiles: beside, localFilesNote: "Nootion keeps none of these files. Look for them where skills are installed on this computer (such as ~/.claude/skills); where they aren't, go by the instructions alone and say so in your report." }
+            : {}),
+          instructions: found.instructions,
+        });
       },
     );
   }
@@ -1203,7 +1221,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
       "skill_add",
       {
         title: "Create a reusable platform skill",
-        description: "Creates a new reusable Markdown skill on your person's Nootion account so all of their agents can discover and follow it.",
+        description: "Creates a new reusable Markdown skill on your person's Nootion account so all of their agents can discover and follow it. Refused when there is one of that name: change that one with skill_update.",
         inputSchema: {
           name: z.string().trim().min(1).max(80).describe("Skill name."),
           description: z.string().trim().max(300).optional().describe("Short description of when agents should use this skill."),
@@ -1220,7 +1238,45 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
           ...(tags ? { tags } : {}),
           enabled: true,
         });
-        return json({ id: skill.id, name: skill.name, description: skill.description, tags: skill.tags, enabled: skill.enabled });
+        return json(skillFacts(skill));
+      },
+    );
+    const skillNamed = async (wanted: string) => {
+      const { skills: list } = await call<SkillsResponse>("GET", "/skills?all=1");
+      const found = list.find((s) => s.id === wanted) ?? list.find((s) => s.name.toLowerCase() === wanted.trim().toLowerCase());
+      if (!found) throw new ApiError(`No skill "${wanted}". There are: ${list.map((s) => s.name).join(", ") || "none"}.`, "unknown_skill");
+      return found;
+    };
+    agentTool(
+      "skill_update",
+      {
+        title: "Change a reusable skill",
+        description: "Changes a skill of your person, or turns it off and on (enabled). What is left out stays as it is; its version goes up. Only when your person asks for it, or the skill is the task.",
+        inputSchema: {
+          skill: z.string().min(1).max(80).describe("Skill name or id, also of one that is turned off."),
+          name: z.string().trim().min(1).max(80).optional().describe("A new name."),
+          description: z.string().trim().max(300).optional().describe("When agents should use it: that is what it is found by."),
+          instructions: z.string().trim().min(1).max(MAX_SKILL_INSTRUCTIONS_CHARS).optional().describe("The whole new instructions."),
+          tags: z.array(z.string().trim().min(1).max(40)).max(12).optional(),
+          enabled: z.boolean().optional().describe("false: no agent finds it any more."),
+        },
+        annotations: { ...write, idempotentHint: true },
+      },
+      async ({ skill: wanted, ...changes }) => json(skillFacts((await call<SkillResponse>("PATCH", `/skills/${(await skillNamed(wanted)).id}`, changes)).skill)),
+    );
+    // An agent run by itself turns a skill off; for good is for its person, or a conversation with them.
+    if (!scope.agentId) agentTool(
+      "skill_delete",
+      {
+        title: "Delete a reusable skill",
+        description: "Removes a skill of your person for good. Only when they ask for it: skill_update with enabled false turns it off and keeps it.",
+        inputSchema: { skill: z.string().min(1).max(80).describe("Skill name or id.") },
+        annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
+      },
+      async ({ skill: wanted }) => {
+        const { id, name } = await skillNamed(wanted);
+        await call("DELETE", `/skills/${id}`);
+        return json({ deleted: name });
       },
     );
     agentTool(
@@ -1228,24 +1284,26 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
       {
         title: "Import a reusable skill from a URL",
         description:
-          "Fetches a Markdown/SKILL.md document from an http(s):// URL (GitHub blob/tree links are automatically converted to raw) and saves it as a reusable platform skill for all agents.",
+          "Fetches a Markdown/SKILL.md document from an http(s):// URL (GitHub blob/tree links are automatically converted to raw) and saves it as a reusable platform skill for all agents. Files next to it are not copied: its text says where to read them. Refused when it is too long, or when there is one of that name, unless replace is true.",
         inputSchema: {
           url: z.string().trim().min(1).max(2000).describe("URL of the Markdown / SKILL.md document."),
           name: z.string().trim().min(1).max(80).optional().describe("Optional override name (otherwise parsed from frontmatter/heading/filename)."),
           description: z.string().trim().max(300).optional().describe("Optional override description."),
           tags: z.array(z.string().trim().min(1).max(40)).max(12).optional().describe("Optional override tags."),
+          replace: z.boolean().optional().describe("Puts it in the place of the skill of the same name."),
         },
         annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
       },
-      async ({ url, name, description, tags }) => {
+      async ({ url, name, description, tags, replace }) => {
         const { skill } = await call<SkillResponse>("POST", "/skills/import", {
           url,
           ...(name ? { name } : {}),
           ...(description !== undefined ? { description } : {}),
           ...(tags ? { tags } : {}),
+          ...(replace ? { replace } : {}),
           enabled: true,
         });
-        return json({ id: skill.id, name: skill.name, description: skill.description, tags: skill.tags, enabled: skill.enabled });
+        return json(skillFacts(skill));
       },
     );
   }
@@ -1255,6 +1313,9 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     .max(AGENT_MAX_FILES)
     .optional()
     .describe("Pictures and files that go with it: ids from file_upload, of files you were given, or of files of pages of the space.");
+  const CUT_SHORT = "… (whole: context_pack)";
+  const taskModelParam = z.string().max(120).optional().describe("For this task only: the model, as agent_list's tuning names it. Left out: as its agent is set. A dearer one only when the person asked.");
+  const taskEffortParam = z.string().max(30).optional().describe("For this task only: how hard it thinks. Left out: as its agent is set.");
   const idempotencyParam = z.string().max(128).optional().describe("Optional idempotency key so network retries never duplicate writes.");
 
   agentTool(
@@ -1332,7 +1393,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
       const all = lists.flatMap((l) => l.tasks).sort((a, b) => (key(a) < key(b) ? 1 : -1));
       const brief = ({ handoffNote: _note, activity, description, ...task }: AgentTaskInfo) => ({
         ...task,
-        description: description.length > 300 ? `${description.slice(0, 300)}… (whole: context_pack)` : description,
+        description: description.length > 300 ? `${description.slice(0, 300)}${CUT_SHORT}` : description,
         activity: activity && { at: activity.at, toolCalls: activity.toolCalls, filesChanged: activity.filesChanged },
       });
       return json({ tasks: all.slice(0, limit).map(brief), nextCursor: all.length > limit ? key(all[limit - 1]!) : null });
@@ -2198,7 +2259,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     {
       title: "Change an agent's profile",
       description:
-        "Your own name, duty and what you are doing now (activity): keep them true as the conversation goes on. A conversation also sets the others', as the work or the person asks: agent_id with a duty, a name or another project (global agents work for every project). For a global agent also the model its command line is started with and how hard it thinks (effort), from its next task on: agent_list tells what it offers (tuning); and how many tasks and reviews it does side by side (tasks_at_once).",
+        "Your own name, duty and what you are doing now (activity): keep them true as the conversation goes on. A conversation also sets the others', as the work or the person asks: agent_id with a duty, a name or another project (global agents work for every project). For a global agent also the model its command line is started with by default and how hard it thinks (effort): only when the person asks for another default, and with person_said; for one task, set them on the task; and how many tasks and reviews it does side by side (tasks_at_once).",
       inputSchema: {
         agent_id: z.string().max(64).optional().describe("Whose (see agent_list); left out, yours."),
         name: z.string().min(1).max(80).optional(),
@@ -2207,13 +2268,14 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
         project: z.string().max(120).optional().describe("The project it moves to: its name or id."),
         model: z.string().max(120).optional().describe("Of a global agent: the model, as its command line names it; empty: the one set there."),
         effort: z.string().max(30).optional().describe("Of a global agent: how hard it thinks, one of its tuning's efforts; empty: as set there."),
+        person_said: z.string().min(1).max(500).optional().describe("With model or effort: what the person said when they asked for it. It is kept in the log."),
         tasks_at_once: z.number().int().min(0).max(TASKS_AT_ONCE.max).optional().describe(`Of a global agent: how many tasks and reviews it does side by side, each in a session and a git worktree of its own (${TASKS_AT_ONCE.usual} unless set). 0 or 1: one after the other. Only when the person asks for it.`),
         capabilities: z.array(z.string().min(1).max(64)).max(30).optional(),
         quota: quotaParam,
       },
       annotations: { ...write, idempotentHint: true },
     },
-    async ({ agent_id, quota, tasks_at_once, ...profile }) => {
+    async ({ agent_id, quota, tasks_at_once, person_said, ...profile }) => {
       const me = await call<{ spaceId: string; agent: AgentInfo | null }>("GET", "/agents/whoami");
       const target = agent_id ?? me.agent?.id;
       if (!target) throw new ApiError("Say who you are with as_agent, or call agent_register first.", "register_first");
@@ -2221,7 +2283,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
         if (target !== me.agent?.id) throw new ApiError("Each agent only knows its own plan.", "forbidden");
         await call("POST", "/agents/heartbeat", { quota: quotaBody(quota) });
       }
-      const { agent } = await call<{ agent: AgentInfo }>("POST", `/spaces/${encodeURIComponent(me.spaceId)}/agents/${encodeURIComponent(target)}/profile`, { ...profile, tasksAtOnce: tasks_at_once });
+      const { agent } = await call<{ agent: AgentInfo }>("POST", `/spaces/${encodeURIComponent(me.spaceId)}/agents/${encodeURIComponent(target)}/profile`, { ...profile, tasksAtOnce: tasks_at_once, personSaid: person_said });
       return json({ agent_id: agent.id, name: agent.name, duty: agent.duty, activity: agent.activity, projectId: agent.projectId, status: agent.status, model: agent.model, effort: agent.effort, tasksAtOnce: agent.tasksAtOnce });
     },
   );
@@ -2360,6 +2422,8 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
         deadline: z.string().nullable().optional().describe("Optional ISO-8601 UTC deadline."),
         max_attempts: z.number().int().min(1).max(20).optional().describe("Max review/retry attempts (default 3)."),
         token_budget: z.number().int().min(1000).nullable().optional().describe("Optional per-task token budget cap."),
+        model: taskModelParam,
+        effort: taskEffortParam,
         related_page_ids: z.array(z.string()).max(30).optional().describe("Linked Nootion page ids for context_pack and milestone comments."),
         required_capabilities: z.array(z.string()).max(30).optional().describe("Capability tags required for this task."),
         file_ids: fileIdsParam,
@@ -2390,6 +2454,8 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
         ...(args.deadline !== undefined ? { deadline: args.deadline } : {}),
         ...(args.max_attempts !== undefined ? { maxAttempts: args.max_attempts } : {}),
         ...(args.token_budget !== undefined ? { tokenBudget: args.token_budget } : {}),
+        ...(args.model !== undefined ? { model: args.model } : {}),
+        ...(args.effort !== undefined ? { effort: args.effort } : {}),
         ...(args.related_page_ids ? { relatedPageIds: args.related_page_ids } : {}),
         ...(args.required_capabilities ? { requiredCapabilities: args.required_capabilities } : {}),
         ...(args.parent_task_id !== undefined ? { parentTaskId: args.parent_task_id } : {}),
@@ -2697,12 +2763,15 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
         title: z.string().min(1).max(300).optional(),
         description: z.string().max(AGENT_MAX_BODY_CHARS).optional(),
         acceptance_criteria: z.string().max(AGENT_MAX_BODY_CHARS).optional(),
+        model: taskModelParam,
+        effort: taskEffortParam,
         file_ids: fileIdsParam,
         space_id: spaceParam,
       },
       annotations: write,
     },
     async (args) => {
+      if (args.description?.includes(CUT_SHORT)) throw new ApiError("This description is the short one of a list: the rest would be lost. Take the whole one from context_pack.", "cut_short");
       const sid = await resolveAgentSpace(args.space_id, args.task_id);
       return json(
         await call("PATCH", `/spaces/${encodeURIComponent(sid)}/agents/tasks/${encodeURIComponent(args.task_id)}`, {
@@ -2714,6 +2783,8 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
           ...(args.priority !== undefined ? { priority: args.priority } : {}),
           ...(args.title !== undefined ? { title: args.title } : {}),
           ...(args.description !== undefined ? { description: args.description } : {}),
+          ...(args.model !== undefined ? { model: args.model } : {}),
+          ...(args.effort !== undefined ? { effort: args.effort } : {}),
           ...(args.file_ids ? { fileIds: args.file_ids } : {}),
           ...(args.acceptance_criteria !== undefined ? { acceptanceCriteria: args.acceptance_criteria } : {}),
         }),
@@ -2963,7 +3034,7 @@ export const mcpRoutes: FastifyPluginAsync = async (app) => {
       filesCaller(app, req),
       agentId ? rulesFor(app, agentId) : "",
       app.connectors.list(found.user.id).filter((c) => c.enabled).map((c) => c.name),
-      app.skills.list(found.user.id).filter((s) => s.enabled).map((s) => s.name),
+      app.skills.list(found.user.id).filter((s) => s.enabled).map(({ name, description, tags }) => ({ name, description, tags })),
       toolGroups,
       found.user.id,
     );

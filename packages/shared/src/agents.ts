@@ -119,8 +119,10 @@ export const MAX_SAME_REASON_BLOCK_CYCLES = 3;
 export const AGENT_TOOL_USE_LIMITS = {
   /** Max characters kept for `input` (parameter / command summary) per tool call. */
   maxInputChars: 1000,
-  /** Max characters kept for `output` (result / output summary) per tool call. */
-  maxOutputChars: 1400,
+  /** Max characters kept for `output` per tool call: read whole where one opens it. */
+  maxOutputChars: 20_000,
+  /** Of it, what lists of tools carry: they are read again every few seconds. */
+  listedOutputChars: 1400,
   /** Max tool records retained per task in `task.activity.tools` (sliding window, newest kept). */
   maxToolsPerTask: 100,
   /** Max tool records sent per incremental activity heartbeat payload. */
@@ -493,6 +495,7 @@ export const AGENT_EVENT_TYPES = [
   "agent_added",
   "agent_removed",
   "duty_changed",
+  "tuning_changed",
   "settings_updated",
   "project_created",
   "project_updated",
@@ -531,7 +534,23 @@ export const DESIGN_RULES =
 /** So that whoever waits sees how far it is: told to command lines and conversations alike. */
 export const PROGRESS_RULES =
   "Progress: as soon as you know what the task takes, call task_update_progress with steps, the parts of the work (3 to 8, short, in the language of the task card). " +
-  "Call it again with the whole list each time one is done, and at least every 5 minutes, with a line on what you do now. The bar on the board follows the steps done, not a guess in percent.";
+  "Call it again with the whole list each time one is done, and at least every 5 minutes, with a line on what you do now. The bar on the board follows the steps done, not a guess in percent. " +
+  "Before you end, go through the acceptance criteria as they are now, one by one, and say of each that isn't met that it isn't.";
+
+/** So that a skill is found by what the task is, without anyone naming it, and none is read for nothing. */
+export const SKILL_RULES =
+  "Skills: before you start, hold the task against the list of skills, by what each is for and its tags. " +
+  "Where one fits, also when nobody named it, load it with skill_get before that part of the work and follow it; where none fits, load none. " +
+  "Say in the progress line and in your report which skill you used and how long it was (chars in what skill_get answers).";
+
+/** When work is split, with what, and how its card keeps up with what the person says: for whoever gives out tasks. */
+export const DISPATCH_RULES = [
+  "Something small is done in the conversation, by whoever is asked, not made into tasks for others.",
+  "Work is split only where that is worth it: parts that gain from being done side by side, that take another's skill, or that need a record and acceptance of their own. How long it takes is no reason.",
+  "Tasks go one after the other as a rule; side by side only when that gains much and the plans have room. With little left of a plan (25% or less) its tasks queue.",
+  "Leave model and effort to the agent's own settings, or name a cheaper one for simple work. A dearer one only when the person asked for it, and then on that task alone, never as the agent's setting.",
+  "When the person adds to a task or changes it, bring its description and acceptance_criteria up to date at once, from their whole text (context_pack; lists cut it short). A criterion that no longer holds stays, struck through, with what replaced it.",
+].join(" ");
 
 /** Token & speed discipline injected into headless runner runs. */
 export const EFFICIENCY_RULES =
@@ -919,6 +938,8 @@ export interface AgentTaskInfo {
   /** For this task only; empty: as its agent is set. */
   model: string;
   effort: string;
+  /** What its command line was last started with, as its runner told: empty names leave it to the command line. */
+  ran: AgentTaskRun | null;
   /** Why it was given to this agent with this model, when that was worked out (agent-dispatch.ts). */
   dispatchNote: string | null;
   priority: AgentTaskPriority;
@@ -1311,6 +1332,8 @@ export const agentProfileInput = z.object({
   /** Of a command line. */
   model: modelSchema.optional(),
   effort: effortSchema.optional(),
+  /** What the person said when they asked for another model or effort: kept in the log. */
+  personSaid: z.string().trim().min(1).max(500).optional(),
   /** Of a command line, in all its spaces; 0 and 1: one after the other. */
   tasksAtOnce: tasksAtOnceSchema.optional(),
 });
@@ -1543,6 +1566,8 @@ export const taskClaimInput = z.object({
 });
 export type TaskClaimInput = z.infer<typeof taskClaimInput>;
 
+const taskRunSchema = z.object({ model: modelSchema, effort: effortSchema, /** With less than is set, as little is left of the plan. */ saves: z.boolean().default(false) });
+export type AgentTaskRun = z.infer<typeof taskRunSchema>;
 export const taskUpdateProgressInput = z.object({
   progressNote: z.string().trim().min(1).max(1000),
   /** Counts only while no steps are named. */
@@ -1553,6 +1578,8 @@ export const taskUpdateProgressInput = z.object({
   worktree: z.string().trim().min(1).max(500).nullable().optional(),
   tokensDelta: z.number().int().min(0).max(100_000_000).optional(),
   costCentsDelta: z.number().int().min(0).max(1_000_000).optional(),
+  /** What its runner started the command line with. */
+  ran: taskRunSchema.optional(),
   idempotencyKey: idempotencyKeySchema,
 });
 export type TaskUpdateProgressInput = z.infer<typeof taskUpdateProgressInput>;

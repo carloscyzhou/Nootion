@@ -165,6 +165,8 @@ const MERGE_AGAIN_MS = 10 * 60_000;
 
 /** How often the command line is asked which models it has. */
 const TUNING_EVERY_MS = 6 * 60 * 60_000;
+/** How often what a run has used is told while it goes on. */
+const USED_EVERY_MS = 30_000;
 const tuneOf = (agent: AgentInfo | null) => ({ model: agent?.model ?? "", effort: agent?.effort ?? "" });
 
 const short = (text: string) => text.replace(/\s+/g, " ").slice(0, 120);
@@ -1747,10 +1749,21 @@ export class AgentRunner {
     let totalCostCents = 0;
     /** What the run that goes on has used: it says so in its answer only, which it doesn't give when it is ended. */
     let running = 0;
+    /** Of both, what Nootion knows already. */
+    let told = 0;
+    const tellUsed = () => {
+      const more = totalTokens + running - told;
+      if (more <= 0) return;
+      told += more;
+      // Told with the next one.
+      void this.sendHeartbeat(more, 0, activeTask.id).catch(() => (told -= more));
+    };
+    const telling = setInterval(tellUsed, this.config.activityIntervalMs ?? USED_EVERY_MS);
+    telling.unref?.();
     /** What was used counts for the task, also when it was stopped or goes on with another agent. */
     const count = async () => {
-      const [tokens, cost] = [totalTokens + running, totalCostCents];
-      totalTokens = running = totalCostCents = 0;
+      const [tokens, cost] = [totalTokens + running - told, totalCostCents];
+      totalTokens = running = totalCostCents = told = 0;
       if (tokens > 0 || cost > 0) await this.sendHeartbeat(tokens, cost, activeTask.id).catch((e) => this.log("warn", `Couldn't tell what was used: ${(e as Error).message}`));
     };
     try {
@@ -1774,6 +1787,7 @@ export class AgentRunner {
       const [, files] = await Promise.all([
         this.api("POST", `/spaces/${encodeURIComponent(spaceId)}/agents/tasks/${encodeURIComponent(activeTask.id)}/progress`, {
           progressNote: say("已开始", "Started") + (how && ` · ${how}`),
+          ran: { ...tune, saves: run.saves },
           ...(wt.branch ? { branch: wt.branch } : {}),
           worktree: wt.worktreePath,
         }),
@@ -1956,6 +1970,8 @@ export class AgentRunner {
 
       const sent = await this.sendFiles(spaceId, sendDir);
       const unsent = filesToSend(sendDir, 100).length;
+      // What is left goes with the result: told beside it, it would count twice.
+      clearInterval(telling);
       const said = unsent ? `${lastSummary}\n\n${say(`另有 ${unsent} 个文件没有上传，留在 ${sendDir}`, `${unsent} more file(s) weren't uploaded and are kept in ${sendDir}`)}` : lastSummary;
       await this.api(
         "POST",
@@ -1967,12 +1983,12 @@ export class AgentRunner {
           worktree: wt.worktreePath,
           prUrl: lastPrUrl,
           testResult: lastTestResult,
-          tokensDelta: totalTokens,
+          tokensDelta: Math.max(0, totalTokens - told),
           costCentsDelta: totalCostCents,
           idempotencyKey: `submit-${me.id}-${activeTask.id}-v${activeTask.version}`,
         },
       );
-      totalTokens = totalCostCents = 0;
+      totalTokens = totalCostCents = told = 0;
       this.log("info", `Submitted task "${activeTask.title}" on branch ${wt.branch}`);
     } catch (err) {
       await count();
@@ -2017,6 +2033,8 @@ export class AgentRunner {
       await this.api("POST", `/spaces/${encodeURIComponent(spaceId)}/agents/tasks/${encodeURIComponent(activeTask.id)}/block`, {
         reason: `Execution failed: ${reason}`,
       }).catch((e) => this.log("warn", `Couldn't report the failure: ${(e as Error).message}`));
+    } finally {
+      clearInterval(telling);
     }
   }
 

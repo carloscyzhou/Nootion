@@ -71,6 +71,32 @@ async function run(token: string, executor: AgentExecutor) {
   await runner.start();
 }
 
+describe("what a run is and uses", () => {
+  it("shows while it goes on: its model, its tokens, and all a tool answered", async () => {
+    const worker = await globalAgent("worker");
+    const task = await newTask(worker.id, { model: "claude-opus-5-6", effort: "high" });
+    let end = () => {};
+    const until = new Promise<void>((r) => (end = r));
+    const long = "l".repeat(9000);
+    await run(worker.token, async ({ onProgress, onActivity }) => {
+      onActivity!({ id: "t1", name: "Bash", what: "", status: "success", output: long });
+      onProgress!({ tokens: 700 });
+      await until;
+      onProgress!({ tokens: 900 });
+      return { summary: "done", tokensUsed: 1000, costCentsUsed: 0 };
+    });
+    await expect.poll(async () => (await taskOf(task.id)).tokensUsed, { timeout: 8000 }).toBe(700);
+    expect(await taskOf(task.id)).toMatchObject({ status: "in_progress", ran: { model: "claude-opus-5-6", effort: "high", saves: false } });
+    const tools = async (q = "") => (await admin.get(url(`/tasks/${task.id}/tools${q}`))).json().tools;
+    expect(await tools()).toMatchObject([{ output: long.slice(-1400), truncated: true }]);
+    expect(await tools("?id=t1")).toMatchObject([{ id: "t1", output: long }]);
+    end();
+    // Each counted once.
+    await expect.poll(async () => (await taskOf(task.id)).status, { timeout: 8000 }).toBe("in_review");
+    expect((await taskOf(task.id)).tokensUsed).toBe(1000);
+  });
+});
+
 describe("who reviews a task", () => {
   it("is the person that gave it, with other agents there: from its creation to the end", async () => {
     const [worker, idle, third] = [await globalAgent("worker"), await globalAgent("agy", "antigravity"), await globalAgent("third")];
@@ -191,7 +217,7 @@ describe("how far a task is", () => {
         name: "",
         what: "",
         status: "success",
-        output: `Set-Cookie: sid=supersecret\n${"x".repeat(2500)}`,
+        output: `${"x".repeat(2500)}\nSet-Cookie: sid=supersecret`,
         truncated: true,
       });
       onActivity!({

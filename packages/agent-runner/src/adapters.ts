@@ -7,6 +7,7 @@ import {
   expandMcpToolGroups,
   MCP_TOOL_GROUPS,
   MEMORY_RULES,
+  SKILL_RULES,
   PROGRESS_RULES,
   type AgentContextPack,
   type AgentKind,
@@ -134,7 +135,8 @@ export function buildAgentPrompt(input: CliExecutionInput): string {
     ...(skills?.length
       ? [
           "",
-          "## Reusable Platform Skills (`skill_get` loads full instructions)",
+          "## Reusable Platform Skills",
+          SKILL_RULES,
           ...skills.map((s) => `- **${s.name}**${s.tags.length ? ` [${s.tags.join(", ")}]` : ""}${s.description ? `: ${s.description}` : ""}`),
         ]
       : []),

@@ -46,8 +46,6 @@ const formatToolReason = (reason: string | null | undefined): string => {
 };
 
 const LONG_RUNNING_MS = 5 * 60 * 1000;
-const OUTPUT_FOLD_CHARS = 420;
-const OUTPUT_FOLD_LINES = 8;
 
 /**
  * Refined step checklist + progress summary + fixed-height scrollable tool activity log.
@@ -212,6 +210,7 @@ export function ToolLog({ task }: { task: AgentTaskInfo }) {
                 <ToolRow
                   key={key}
                   use={use}
+                  taskId={task.id}
                   outcome={outcome}
                   open={isOpen}
                   duration={dur}
@@ -242,6 +241,7 @@ export function ToolLog({ task }: { task: AgentTaskInfo }) {
 
 function ToolRow({
   use,
+  taskId,
   outcome,
   open,
   duration,
@@ -249,13 +249,13 @@ function ToolRow({
   onToggle,
 }: {
   use: AgentToolUse;
+  taskId: string;
   outcome: ToolOutcome;
   open: boolean;
   duration: string;
   longRunning: boolean;
   onToggle: () => void;
 }) {
-  const [fullOutput, setFullOutput] = useState(false);
   const statusLabel =
     outcome === "ok"
       ? t("agents.tools.ok")
@@ -280,13 +280,14 @@ function ToolRow({
       <Loader2 size={14} className="shrink-0 animate-spin text-accent motion-reduce:animate-none" aria-label={statusLabel} />
     );
 
-  const output = use.output?.trim() ?? "";
-  const outputLines = output ? output.split("\n") : [];
-  const outputLong = output.length > OUTPUT_FOLD_CHARS || outputLines.length > OUTPUT_FOLD_LINES;
-  const shownOutput =
-    !outputLong || fullOutput
-      ? output
-      : outputLines.slice(0, OUTPUT_FOLD_LINES).join("\n").slice(0, OUTPUT_FOLD_CHARS).trimEnd() + "…";
+  // Lists carry the end of a long answer only: all of it is read once its row is open.
+  const { spaceId } = useAgentSpace();
+  const whole = useQuery({
+    queryKey: ["agents", spaceId, "task-tool", taskId, use.id, use.status],
+    queryFn: () => api<{ tools: AgentToolUse[] }>(spacePath(spaceId, `/tasks/${taskId}/tools?id=${encodeURIComponent(use.id!)}`)),
+    enabled: open && !!use.truncated && !!use.id,
+  });
+  const output = (whole.data?.tools[0]?.output ?? use.output)?.trim() ?? "";
   const reasonText = formatToolReason(use.statusReason);
   const exitCode = typeof use.exitCode === "number" ? use.exitCode : null;
   const emptyOutputLabel =
@@ -359,20 +360,12 @@ function ToolRow({
           <div className="space-y-1">
             <div className="font-medium text-dim">{t("agents.tools.output")}</div>
             {output ? (
-              <>
-                <pre className="ag-scroll max-h-48 overflow-auto rounded-lg bg-fill p-2.5 font-mono text-xs text-ink whitespace-pre-wrap [overflow-wrap:anywhere]">
-                  {shownOutput}
-                </pre>
-                {outputLong && (
-                  <button
-                    type="button"
-                    onClick={() => setFullOutput((v) => !v)}
-                    className="rounded text-xs font-medium text-link outline-none hover:underline focus-visible:ring-2 focus-visible:ring-accent"
-                  >
-                    {t(fullOutput ? "agents.less" : "agents.more")}
-                  </button>
-                )}
-              </>
+              <pre
+                className={`ag-scroll overflow-auto overscroll-contain rounded-lg bg-fill p-2.5 font-mono text-xs text-ink whitespace-pre-wrap [overflow-wrap:anywhere] ${use.truncated ? "h-48" : "max-h-48"}`}
+                data-tool-output
+              >
+                {output}
+              </pre>
             ) : (
               <p className="text-dim" data-tool-empty-output={use.outputState ?? outcome}>
                 {emptyOutputLabel}

@@ -32,7 +32,8 @@ export const waitsForPlan = (agent: Pick<AgentInfo, "plan">, { priority }: Pick<
 };
 
 /**
- * What a task is run with: as the task says, else as its agent is set for this kind of work, else as Nootion fits it.
+ * What a task is run with: as the task says, else as its agent is set for this kind of work, else as its agent is set,
+ * and only where nothing is, as Nootion fits it. Nothing is kept from one task to the next.
  * With little left of the five hours it is run as the next smaller kind, unless it is urgent.
  */
 export function runFor(
@@ -48,9 +49,10 @@ export function runFor(
   const base = chosenModel({ model: agent.model, effort: agent.effort, tuning });
   const preset = (tier !== "standard" && agent.presets?.[tier]) || { model: "", effort: "" };
   const own = chosenModel({ model: task.model ?? "", effort: task.effort ?? "", tuning });
-  // The usual model is no light one: small work takes it only where there is none.
-  const model = own.model || preset.model || (tier === "simple" && lightModel(tuning) ? "" : base.model);
-  let effort = own.effort || preset.effort || (tier === "simple" ? "" : base.effort);
+  // To save, small work takes a light model instead of the agent's, where there is one.
+  const light = saves && tier === "simple";
+  const model = own.model || preset.model || (light && lightModel(tuning) ? "" : base.model);
+  let effort = own.effort || preset.effort || (light ? "" : base.effort);
   // Set for another model than the one it is now.
   const can = tuning?.models.find((m) => m.id === model)?.efforts;
   if (!own.effort && can && !can.includes(effort)) effort = "";
