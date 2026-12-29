@@ -144,4 +144,43 @@ describe("chat taskUpdates, recentDoneTasks context, and multi-agent steering pe
     expect(allowed.status).toBe(200);
     expect((allowed.task as AgentTaskInfo).description).toBe("Updated per lead-steer");
   });
+
+  it("auto-extends task tokenBudget when chat taskUpdates steers or reopens a task", async () => {
+    const lead = await makeAgent("lead-budget-chat");
+    const worker = await makeAgent("worker-budget-chat", "antigravity");
+
+    const task = (
+      await admin.post(url("/tasks"), {
+        title: "Chat-steered task",
+        description: "Base spec",
+        acceptanceCriteria: "- [ ] Done",
+        assigneeAgentIds: [worker.id],
+        tokenBudget: 80_000,
+      })
+    ).json().task as AgentTaskInfo;
+    expect((await worker.api("POST", url(`/tasks/${task.id}/claim`), {})).status).toBe(200);
+    expect(
+      (
+        await worker.api("POST", url(`/tasks/${task.id}/progress`), {
+          progressNote: "Nearly done",
+          percent: 80,
+          tokensDelta: 70_000,
+        })
+      ).status,
+    ).toBe(200);
+
+    const chat = (await admin.post(url("/chats"), { agentId: lead.id, title: "Budget chat" })).json().chat as { id: string };
+    const asked = (await admin.post(url(`/chats/${chat.id}/messages`), { body: "顺便给这个任务补上日志导出" })).json().message as { id: string };
+
+    // Message-only steering from chat should auto-extend tokenBudget to 70k + 80k = 150k
+    const actRes = await lead.api("POST", url(`/chats/${chat.id}/actions`), {
+      messageId: asked.id,
+      tasks: [],
+      taskUpdates: [{ taskId: task.id, message: "用户追加需求：补上日志导出" }],
+      memory: [],
+    });
+    expect(actRes.status).toBe(200);
+    const afterSteer = (await admin.get(url(`/tasks/${task.id}`))).json().task as AgentTaskInfo;
+    expect(afterSteer.tokenBudget).toBe(150_000);
+  });
 });

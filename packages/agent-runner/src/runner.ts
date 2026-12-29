@@ -191,6 +191,8 @@ interface Slot {
   abort: AbortController;
   /** Preempts only the active CLI step so new human instructions are applied immediately. */
   steer?: (message: AgentMessageInfo) => void;
+  /** Syncs the live token budget cap when raised/auto-extended/removed mid-task. */
+  updateBudget?: (budget: number | null) => void;
 }
 
 class HttpStatusError extends Error {
@@ -913,6 +915,7 @@ export class AgentRunner {
     const slot = this.slots.get(task.id);
     const me = this.me.find((s) => s.spaceId === task.spaceId)?.agent.id;
     if (!slot || !me) return;
+    slot.updateBudget?.(task.tokenBudget);
     const gone = ["paused", "cancelled"].includes(task.status) || (slot.kind === "implement" && (task.status === "handoff_pending" || (task.assigneeAgentId !== me && ["todo", "claimed", "in_progress"].includes(task.status))));
     if (gone) slot.abort.abort();
   }
@@ -1829,7 +1832,8 @@ export class AgentRunner {
       const run = runFor(me, { ...contextPack.task, dependsOnCount: contextPack.dependencies.length, mode: "implement" });
       const tune = { model: run.model, effort: run.effort };
       const how = [tune.model, tune.effort, run.saves ? say("5 小时额度偏低，已降档", "little left of 5 hours: a lighter run") : ""].filter(Boolean).join(" · ");
-      const { tokenBudget, tokensUsed } = contextPack.task;
+      let tokenBudget = contextPack.task.tokenBudget;
+      const { tokensUsed } = contextPack.task;
       const toolGroups = selectTaskToolGroups(contextPack, "implement");
       const scopedMcpUrl = `${this.baseUrl}/mcp?tools=${toolGroups.join(",")}`;
 
@@ -1864,6 +1868,9 @@ export class AgentRunner {
       let steerSource: "human" | "agent" = "human";
       const slot = this.slots.get(activeTask.id);
       if (slot) {
+        slot.updateBudget = (next) => {
+          tokenBudget = next;
+        };
         slot.steer = (msg) => {
           if (msg.seq <= seenMessageSeq || pendingSteer.some((m) => m.id === msg.id)) return;
           pendingSteer.push(msg);
@@ -2026,6 +2033,7 @@ export class AgentRunner {
         seenMessageSeq = Math.max(seenMessageSeq, ...freshSteer.map((m) => m.seq));
         // Refresh contextPack so any task card updates made by the user or coordinating agent are reflected too.
         contextPack = await this.fetchContextPack(spaceId, activeTask.id).catch(() => contextPack);
+        tokenBudget = contextPack.task.tokenBudget;
         // Fetch any newly attached files.
         const newFiles = freshSteer.flatMap((m) => (m.files ?? []).map((file) => ({ file, from: `a message of ${m.senderName}` })));
         if (newFiles.length) currentFiles = [...currentFiles, ...(await this.fetchFiles(newFiles, folder))];

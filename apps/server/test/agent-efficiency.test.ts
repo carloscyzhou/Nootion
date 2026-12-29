@@ -404,7 +404,7 @@ describe("Token & speed optimizations (10-point audit)", () => {
       kind: string;
       question?: { options: string[]; budget?: number };
     }>;
-    const budgetQ = msgs.find((m) => m.kind === "question" && (m.question?.options.length ?? 0) === 2);
+    const budgetQ = msgs.find((m) => m.kind === "question" && (m.question?.options.length ?? 0) === 3);
     expect(budgetQ).toBeTruthy();
 
     // Human answers "Go on" -> budget raised to tokensUsed + 50_000 = 110_000 and task unblocked
@@ -431,5 +431,95 @@ describe("Token & speed optimizations (10-point audit)", () => {
     expect(raised).toMatchObject({ status: "in_progress", tokenBudget: 500_000, tokensUsed: 120_000, openQuestion: null });
     const events = (await admin.get(`/api/spaces/${spaceId}/agents/events?types=task_budget_changed&taskId=${taskId}`)).json().events as Array<{ eventType: string; payload: Record<string, unknown> }>;
     expect(events.filter((e) => e.eventType === "task_budget_changed").map((e) => [e.payload.before, e.payload.after]).sort()).toEqual([[110_000, 500_000], [50_000, 110_000]].sort());
+
+    // Choosing the "unlimited" option on a budget question removes the task cap (tokenBudget = null) and unblocks.
+    await fetch(`${base}/api/spaces/${spaceId}/agents/tasks/${taskId}/progress`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${agentToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ progressNote: "Even more", percent: 70, tokensDelta: 400_000 }),
+    });
+    expect((await admin.get(`/api/spaces/${spaceId}/agents/tasks/${taskId}`)).json().task.status).toBe("blocked");
+    const msgs2 = (await admin.get(`/api/spaces/${spaceId}/agents/messages/thread?taskId=${taskId}`)).json().messages as Array<{
+      id: string;
+      kind: string;
+      question?: { options: string[]; budget?: number };
+    }>;
+    const budgetQ2 = [...msgs2].reverse().find((m) => m.kind === "question" && (m.question?.options.length ?? 0) === 3);
+    expect(budgetQ2).toBeTruthy();
+    const unlimReply = await admin.post(`/api/spaces/${spaceId}/agents/messages`, {
+      taskId,
+      replyToId: budgetQ2!.id,
+      body: budgetQ2!.question!.options[1],
+    });
+    expect([200, 201]).toContain(unlimReply.statusCode);
+    const taskUnlim = (await admin.get(`/api/spaces/${spaceId}/agents/tasks/${taskId}`)).json().task;
+    expect(taskUnlim.status).toBe("in_progress");
+    expect(taskUnlim.tokenBudget).toBeNull();
+  });
+
+  it("auto-extends rolling task token budget on human follow-up messages, scope updates, and task reopen", async () => {
+    const { token: agentToken, agent } = (
+      await admin.post(`/api/spaces/${spaceId}/agents/tokens`, { name: "claude-rolling", kind: "claude-code" })
+    ).json() as { token: string; agent: { id: string } };
+    await fetch(`${base}/api/agents/heartbeat`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${agentToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ status: "idle" }),
+    });
+
+    // Create task with 100k cap
+    const taskRes = await admin.post(`/api/spaces/${spaceId}/agents/tasks`, {
+      title: "Iterative task",
+      description: "Initial requirement",
+      acceptanceCriteria: "- [ ] Done",
+      assigneeAgentIds: [agent.id],
+      tokenBudget: 100_000,
+    });
+    const taskId = taskRes.json().task.id as string;
+    await fetch(`${base}/api/spaces/${spaceId}/agents/tasks/${taskId}/claim`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${agentToken}`, "content-type": "application/json" },
+      body: JSON.stringify({}),
+    });
+
+    // Agent uses 75k of 100k (25k remaining < 100k step)
+    await fetch(`${base}/api/spaces/${spaceId}/agents/tasks/${taskId}/progress`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${agentToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ progressNote: "Part 1 done", percent: 50, tokensDelta: 75_000 }),
+    });
+    expect((await admin.get(`/api/spaces/${spaceId}/agents/tasks/${taskId}`)).json().task.tokenBudget).toBe(100_000);
+
+    // 1. Human posts a new requirement in task thread -> auto-extends to 75k + 100k = 175k
+    await admin.post(`/api/spaces/${spaceId}/agents/messages`, {
+      taskId,
+      body: "再顺便加上导出 CSV 的功能",
+    });
+    const afterMsg = (await admin.get(`/api/spaces/${spaceId}/agents/tasks/${taskId}`)).json().task;
+    expect(afterMsg.tokenBudget).toBe(175_000);
+
+    // 2. Agent spends another 90k (total 165k, remaining 10k) and completes the task
+    await fetch(`${base}/api/spaces/${spaceId}/agents/tasks/${taskId}/progress`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${agentToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ progressNote: "CSV done", percent: 100, tokensDelta: 90_000 }),
+    });
+    await admin.patch(`/api/spaces/${spaceId}/agents/tasks/${taskId}`, { status: "done" });
+
+    // 3. Human reopens the completed task with appended description -> auto-extends to 165k + 175k (capped by space default 300k, step = min(175k, 300k) = 175k) = 340k
+    const reopened = (
+      await admin.patch(`/api/spaces/${spaceId}/agents/tasks/${taskId}`, {
+        status: "todo",
+        description: "Initial requirement\n\nAlso add PDF export",
+      })
+    ).json().task;
+    expect(reopened.status).toBe("todo");
+    expect(reopened.tokenBudget).toBe(340_000);
+
+    const events = (await admin.get(`/api/spaces/${spaceId}/agents/events?types=task_budget_changed&taskId=${taskId}`)).json().events as Array<{
+      payload: { before: number; after: number; autoExtended?: boolean; reason?: string };
+    }>;
+    expect(events.some((e) => e.payload.autoExtended && e.payload.reason === "human_message" && e.payload.after === 175_000)).toBe(true);
+    expect(events.some((e) => e.payload.autoExtended && e.payload.reason === "task_reopened" && e.payload.after === 340_000)).toBe(true);
   });
 });

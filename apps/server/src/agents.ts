@@ -1215,11 +1215,79 @@ export function createAgentCollaboration(app: FastifyInstance) {
     return agent;
   }
 
+  const DEFAULT_TASK_BUDGET_STEP = 300_000;
+
+  /**
+   * Computes one budget slice ("step") for a task: capped at the space's default taskTokenBudget
+   * (or 300k when space default is unset) so repeated follow-ups add a steady safety window
+   * rather than doubling exponentially, while respecting a smaller custom task cap.
+   */
+  function budgetStepFor(spaceId: string, currentBudget: number): number {
+    const spaceCap = getSettings(spaceId).taskTokenBudget;
+    return Math.max(1000, Math.min(currentBudget, spaceCap ?? DEFAULT_TASK_BUDGET_STEP));
+  }
+
+  /**
+   * Auto-extends a task's tokenBudget when a person adds new requirements, steers an active task,
+   * or reopens/continues an existing task from chat or the task card.
+   * Guarantees at least one fresh safety slice (`step`) of remaining tokens above `tokensUsed`.
+   */
+  function extendTaskBudgetForFollowUp(
+    task: TaskRow,
+    actor: { userId?: string | null; agentId?: string | null },
+    reason: "human_message" | "task_reopened" | "task_scope_updated" | "chat_followup",
+    now: Date,
+    opts: { emit?: boolean } = {},
+  ): TaskRow {
+    if (!task.tokenBudget || task.tokensUsed <= 0) return task;
+    const step = budgetStepFor(task.spaceId, task.tokenBudget);
+    const remaining = task.tokenBudget - task.tokensUsed;
+    if (remaining >= step) return task;
+    const before = task.tokenBudget;
+    const nextBudget = Math.min(1_000_000_000, task.tokensUsed + step);
+    if (nextBudget <= before) return task;
+    const updated = db
+      .update(agentTasks)
+      .set({
+        tokenBudget: nextBudget,
+        tokenBudgetBy: {
+          type: actor.userId ? "human" : "agent",
+          id: actor.userId ?? actor.agentId ?? null,
+          at: now.toISOString(),
+        },
+        updatedAt: now,
+      })
+      .where(eq(agentTasks.id, task.id))
+      .returning()
+      .get();
+    logEvent(task.spaceId, "task_budget_changed", {
+      agentId: actor.agentId ?? null,
+      actorUserId: actor.userId ?? null,
+      taskId: task.id,
+      payload: { before, after: nextBudget, tokensUsed: task.tokensUsed, autoExtended: true, reason },
+      now,
+    });
+    if (opts.emit !== false) {
+      emitPush({
+        type: "task_updated",
+        spaceId: task.spaceId,
+        taskId: updated.id,
+        targetAgentId: updated.assigneeAgentId,
+        summary: `Task "${updated.title}" token budget auto-extended (${before} → ${nextBudget})`,
+        task: toTaskInfo(updated),
+      });
+    }
+    return updated;
+  }
+
   /** Its budget is used up: a person says whether it goes on, never an agent, nor the time. */
   function askForBudget(agent: AgentRow, task: TaskRow, now: Date) {
     const locale = localeOf(task.ownerUserId || agent.ownerUserId) as Locale;
-    const [used, more] = [task.tokensUsed.toLocaleString("en"), task.tokenBudget!];
+    const used = task.tokensUsed.toLocaleString("en");
+    const cap = task.tokenBudget!;
+    const more = budgetStepFor(task.spaceId, cap);
     const goOn = tIn(locale, "agents.budget.goOn", { tokens: more.toLocaleString("en") });
+    const unlimited = tIn(locale, "agents.budget.unlimited");
     const row = insertMessage({
       spaceId: task.spaceId,
       taskId: task.id,
@@ -1227,8 +1295,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
       fromType: "agent",
       fromAgentId: agent.id,
       kind: "question",
-      body: tIn(locale, "agents.budget.ask", { used, budget: more.toLocaleString("en"), percent: String(task.progressPercent ?? 0) }),
-      question: { options: [goOn, tIn(locale, "agents.budget.stop")], recommended: null, defaultAction: null, deadlineAt: now.getTime(), hungAt: now.getTime(), askedAgentId: null, tried: [], budget: more },
+      body: tIn(locale, "agents.budget.ask", { used, budget: cap.toLocaleString("en"), percent: String(task.progressPercent ?? 0) }),
+      question: { options: [goOn, unlimited, tIn(locale, "agents.budget.stop")], recommended: null, defaultAction: null, deadlineAt: now.getTime(), hungAt: now.getTime(), askedAgentId: null, tried: [], budget: more },
       readBy: [agent.id],
       createdAt: now,
     });
@@ -2578,7 +2646,9 @@ export function createAgentCollaboration(app: FastifyInstance) {
     });
     const task = asked.taskId ? db.select().from(agentTasks).where(eq(agentTasks.id, asked.taskId)).get() : undefined;
     if (task && q.budget) {
-      if (answer.body.trim() === q.options[1]) {
+      const stopOption = q.options[q.options.length - 1];
+      const unlimitedOption = q.options.length >= 3 ? q.options[1] : null;
+      if (stopOption && answer.body.trim() === stopOption) {
         db.update(agentTasks)
           .set({ status: "paused", blockedReason: null, waitsFor: null, paused: { at: now.toISOString(), byName: userNameOf(answer.fromUserId!), byUserId: answer.fromUserId, from: "in_progress" }, updatedAt: now, version: task.version + 1 })
           .where(eq(agentTasks.id, task.id))
@@ -2586,7 +2656,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         return;
       }
       const before = task.tokenBudget;
-      task.tokenBudget = task.tokensUsed + q.budget;
+      task.tokenBudget = unlimitedOption && answer.body.trim() === unlimitedOption ? null : task.tokensUsed + q.budget;
       const by = { agentId: answer.fromAgentId, actorUserId: answer.fromUserId };
       db.update(agentTasks)
         .set({ tokenBudget: task.tokenBudget, tokenBudgetBy: { type: by.actorUserId ? "human" : "agent", id: by.actorUserId ?? by.agentId, at: now.toISOString() } })
@@ -5158,6 +5228,22 @@ export function createAgentCollaboration(app: FastifyInstance) {
     });
 
     tellBudget();
+    // Auto-extend rolling token budget when a person reopens a task or expands its scope without setting an explicit cap.
+    if (caller.type === "human" && input.tokenBudget === undefined) {
+      const reopened = ["done", "in_review", "blocked", "paused", "failed"].includes(prevStatus) && ["todo", "in_progress"].includes(updated.status);
+      const scopeExpanded =
+        (input.description !== undefined && input.description !== task.description) ||
+        (input.acceptanceCriteria !== undefined && input.acceptanceCriteria !== task.acceptanceCriteria);
+      if (reopened || scopeExpanded) {
+        updated = extendTaskBudgetForFollowUp(
+          updated,
+          { userId: caller.userId },
+          reopened ? "task_reopened" : "task_scope_updated",
+          now,
+          { emit: false },
+        );
+      }
+    }
     // Enough again: what was asked about it is settled, and the task goes on.
     if (newBudget && (input.tokenBudget === null || input.tokenBudget! > task.tokensUsed)) {
       const asked = db.select().from(agentMessages).where(and(eq(agentMessages.taskId, task.id), eq(agentMessages.kind, "question"), isNull(agentMessages.answeredAt))).all().filter((q) => q.question?.budget);
@@ -5376,6 +5462,13 @@ export function createAgentCollaboration(app: FastifyInstance) {
         });
       }
       for (const q of settled) settleQuestion(q, row, now);
+      // When a person posts a follow-up requirement or steering message on an active task, ensure a fresh token safety slice.
+      if (caller.type === "human" && effectiveTaskId && !settled.some((q) => Boolean(q.question?.budget))) {
+        const latestTask = db.select().from(agentTasks).where(and(eq(agentTasks.id, effectiveTaskId), eq(agentTasks.spaceId, spaceId))).get();
+        if (latestTask && !["done", "cancelled"].includes(latestTask.status)) {
+          extendTaskBudgetForFollowUp(latestTask, { userId: caller.userId }, "human_message", now);
+        }
+      }
 
       if (input.syncToPage && taskRow && taskRow.relatedPageIds.length > 0) {
         const sender = caller.type === "agent" ? caller.name : caller.userName;
@@ -6717,6 +6810,18 @@ export function createAgentCollaboration(app: FastifyInstance) {
     resumeTask,
     refreshPlans,
     updateTask,
+    /** Ensures a task has at least one fresh safety slice of token budget when continued/steered on behalf of a person. */
+    ensureFollowUpBudget(
+      spaceId: string,
+      taskId: string,
+      actor: { userId?: string | null; agentId?: string | null },
+      reason: "human_message" | "task_reopened" | "task_scope_updated" | "chat_followup",
+      now = new Date(),
+    ): AgentTaskInfo | null {
+      const existing = db.select().from(agentTasks).where(and(eq(agentTasks.id, taskId), eq(agentTasks.spaceId, spaceId))).get();
+      if (!existing) return null;
+      return toTaskInfo(extendTaskBudgetForFollowUp(existing, actor, reason, now));
+    },
     sendMessage,
     mayReadFile,
     /** Refuses an agent that is stopped or paused. */

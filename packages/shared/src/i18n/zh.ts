@@ -3821,6 +3821,7 @@ export const zh: Catalogue = {
   "agents.plan.unavailable": "不可获取",
   "agents.budget.ask": "本任务已用 {used} tokens，超过上限 {budget}，进度 {percent}%。要继续吗？",
   "agents.budget.goOn": "继续，再给 {tokens} tokens",
+  "agents.budget.unlimited": "本任务不设上限并继续",
   "agents.budget.stop": "暂停任务",
   "agents.presets": "按任务类型预设",
   "agents.presets.simple": "简单任务",

@@ -375,6 +375,7 @@ export function createAgentChats(app: FastifyInstance) {
             latest = collab.updateTask(ownerCaller, spaceId, existing.id, patch, new Date());
           }
           if (upd.message?.trim()) {
+            latest = collab.ensureFollowUpBudget(spaceId, existing.id, { userId: chat.ownerUserId }, "chat_followup", new Date()) ?? latest;
             collab.sendMessage(
               caller,
               spaceId,

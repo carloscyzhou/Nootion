@@ -3913,6 +3913,7 @@ export const de: Catalogue = {
   "agents.plan.unavailable": "Nicht verfügbar",
   "agents.budget.ask": "Diese Aufgabe hat {used} Tokens verbraucht, mehr als ihr Limit von {budget}, bei {percent} % Fortschritt. Weitermachen?",
   "agents.budget.goOn": "Weiter, mit {tokens} Tokens mehr",
+  "agents.budget.unlimited": "Limit für diese Aufgabe aufheben & weiter",
   "agents.budget.stop": "Aufgabe pausieren",
   "agents.presets": "Voreinstellungen nach Aufgabentyp",
   "agents.presets.simple": "Einfache Aufgaben",

@@ -543,4 +543,218 @@ describe("mid-task immediate human steering", () => {
     expect(secondPrompt).toContain("方向偏了：请保留兼容接口");
     expect(secondPrompt).not.toContain("self note");
   });
+
+  it("syncs live tokenBudget updates over SSE without aborting on the stale initial cap", async () => {
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), "nootion-budget-"));
+    cleanups.push(() => fs.rmSync(repo, { recursive: true, force: true }));
+    let sseRes: http.ServerResponse | null = null;
+    let submitted = false;
+    let taskObj: AgentTaskInfo = {
+      id: "task-budget-live",
+      spaceId: "space-1",
+      projectId: null,
+      parentTaskId: null,
+      title: "Live budget task",
+      description: "Initial",
+      acceptanceCriteria: "- [ ] Done",
+      status: "todo",
+      priority: "medium",
+      assigneeAgentId: "agent-1",
+      assigneeAgentIds: ["agent-1"],
+      invitedAgentIds: [],
+      assigneeName: "agy-test",
+      reviewerAgentId: null,
+      reviewerName: null,
+      createdByType: "human",
+      createdById: "user-1",
+      createdByName: "Carlos",
+      ownerUserId: "user-1",
+      ownerName: "Carlos",
+      progressPercent: 0,
+      progressNote: "",
+      steps: [],
+      dependsOn: [],
+      relatedPageIds: [],
+      files: [],
+      resultFiles: [],
+      requiredCapabilities: [],
+      attemptCount: 0,
+      maxAttempts: 3,
+      tokensUsed: 0,
+      costCentsUsed: 0,
+      usageBy: [],
+      tokenBudget: 10_000,
+      tokenBudgetBy: null,
+      branch: null,
+      worktree: null,
+      prUrl: null,
+      testResult: null,
+      resultSummary: null,
+      reviewComment: null,
+      blockedReason: null,
+      waitsFor: null,
+      resumesAt: null,
+      handoff: null,
+      paused: null,
+      pendingHandoffToAgentId: null,
+      pendingHandoffToName: null,
+      skipReview: true,
+      model: null,
+      effort: null,
+      ran: null,
+      dispatchNote: null,
+      chatMessageId: null,
+      openQuestion: null,
+      version: 1,
+      deadline: null,
+      claimedAt: null,
+      finishedAt: null,
+      createdAt: "2026-12-30T00:00:00Z",
+      updatedAt: "2026-12-30T00:00:00Z",
+    } as unknown as AgentTaskInfo;
+
+    const agent: AgentInfo = {
+      id: "agent-1",
+      spaceId: "space-1",
+      identityId: "id-1",
+      ownerUserId: "user-1",
+      ownerName: "Carlos",
+      parentAgentId: null,
+      expiresAt: null,
+      accepts: null,
+      quota: null,
+      plan: null,
+      planCheckedAt: null,
+      spaceIds: ["space-1"],
+      newSpaces: false,
+      model: "",
+      effort: "",
+      presets: {},
+      tuning: null,
+      scope: "global",
+      projectId: null,
+      name: "agy-test",
+      kind: "antigravity",
+      duty: "",
+      activity: "",
+      capabilities: [],
+      memoryScope: null,
+      status: "online",
+      paused: false,
+      pausedReason: null,
+      runningTaskIds: [],
+      maxConcurrentTasks: 1,
+      budget: { dailyTokenLimit: null, dailyCostCentsLimit: null, tokensUsedToday: 0, costCentsUsedToday: 0, day: "2026-12-30" },
+      lastSeenAt: "2026-12-30T00:00:00Z",
+      revokedAt: null,
+      createdAt: "2026-12-30T00:00:00Z",
+      updatedAt: "2026-12-30T00:00:00Z",
+    } as unknown as AgentInfo;
+
+    const server = http.createServer((req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (url.pathname === "/api/agents/stream") {
+        res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+        res.write("event: ping\ndata: {}\n\n");
+        sseRes = res;
+        return;
+      }
+      const chunks: Buffer[] = [];
+      req.on("data", (c) => chunks.push(c));
+      req.on("end", () => {
+        const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : {};
+        const json = (obj: unknown, status = 200) => {
+          res.writeHead(status, { "content-type": "application/json" });
+          res.end(JSON.stringify(obj));
+        };
+        if (url.pathname === "/api/agents/register") return json({ agentId: agent.id, agent, spaces: [{ spaceId: "space-1", name: "Main", agent }] });
+        if (url.pathname === "/api/agents/whoami") return json({ callerType: "agent", spaceId: "space-1", agent, locale: "zh", settings: { rules: "" }, limits: { tasksAtOnce: 1 }, spaces: [{ spaceId: "space-1", name: "Main", agent }] });
+        if (url.pathname === "/api/agents/heartbeat") return json({ agent: { ...agent, runningTaskIds: body.runningTaskIds ?? [] } });
+        if (url.pathname.endsWith("/agents/tuning") || url.pathname.endsWith("/agents/events/tool")) return json({ ok: true });
+        if (url.pathname.endsWith("/agents/projects")) return json({ projects: [] });
+        if (url.pathname.endsWith("/agents/messages/inbox")) return json({ messages: [] });
+        if (url.pathname.endsWith("/agents/messages/thread")) return json({ messages: [] });
+        if (url.pathname.endsWith("/agents/tasks") && req.method === "GET") return json({ tasks: submitted ? [] : [taskObj] });
+        if (url.pathname.endsWith(`/agents/tasks/${taskObj.id}`) && req.method === "GET") return json({ task: taskObj });
+        if (url.pathname.endsWith(`/agents/tasks/${taskObj.id}/claim`)) {
+          taskObj = { ...taskObj, status: "in_progress", version: taskObj.version + 1 };
+          return json({ task: taskObj });
+        }
+        if (url.pathname.endsWith(`/agents/tasks/${taskObj.id}/context`)) {
+          return json({
+            contextPack: {
+              generatedAt: "2026-12-30T00:00:00Z",
+              task: taskObj,
+              project: null,
+              spaceRules: "",
+              dependencies: [],
+              relatedPages: [],
+              memory: [],
+              discussionSummary: { totalMessages: 0, maxRoundsSeen: 0, maxThreadRounds: 10, latestReviewFeedback: null, openQuestions: [], recentMessages: [], nextCursor: null },
+              budgetChars: 12_000,
+            },
+          });
+        }
+        if (url.pathname.endsWith(`/agents/tasks/${taskObj.id}/progress`)) return json({ task: taskObj });
+        if (url.pathname.endsWith(`/agents/tasks/${taskObj.id}/submit`)) {
+          submitted = true;
+          taskObj = { ...taskObj, status: "done", version: taskObj.version + 1 };
+          return json({ task: taskObj });
+        }
+        return json({ ok: true });
+      });
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+    cleanups.push(() => {
+      sseRes?.end();
+      server.close();
+    });
+
+    let resolveDone!: () => void;
+    const done = new Promise<void>((r) => {
+      resolveDone = r;
+    });
+    let aborted = false;
+
+    const runner = new AgentRunner({
+      baseUrl: `http://127.0.0.1:${port}`,
+      agentToken: "nta_test",
+      kind: "antigravity",
+      repoDir: repo,
+      disableQuotaProbe: true,
+      heartbeatIntervalMs: 60_000,
+      fallbackPollIntervalMs: 60_000,
+      executor: async (input) => {
+        // Server pushes an auto-extended tokenBudget (50k) over SSE before tokens cross the old 10k cap.
+        taskObj = { ...taskObj, tokenBudget: 50_000, version: taskObj.version + 1 };
+        sseRes?.write(
+          `id: seq:10\nevent: message\ndata: ${JSON.stringify({
+            seq: 10,
+            cursor: "seq:10",
+            type: "task_updated",
+            spaceId: "space-1",
+            taskId: taskObj.id,
+            targetAgentId: "agent-1",
+            summary: "budget raised",
+            task: taskObj,
+            createdAt: "2026-12-30T00:01:00Z",
+          })}\n\n`,
+        );
+        await new Promise((r) => setTimeout(r, 40));
+        input.onProgress?.({ tokens: 25_000 });
+        if (input.signal?.aborted) aborted = true;
+        setTimeout(resolveDone, 40);
+        return { summary: "Finished after budget extension", tokensUsed: 25_000, costCentsUsed: 0 };
+      },
+    });
+    cleanups.push(() => runner.stop());
+
+    await runner.start();
+    await Promise.race([done, new Promise((_, rej) => setTimeout(() => rej(new Error("timed out")), 5000))]);
+
+    expect(aborted).toBe(false);
+    expect(submitted).toBe(true);
+  });
 });

@@ -3884,6 +3884,7 @@ export const en = {
   "agents.plan.unavailable": "Not available",
   "agents.budget.ask": "This task has used {used} tokens, over its limit of {budget}, at {percent}% done. Go on?",
   "agents.budget.goOn": "Go on, with {tokens} tokens more",
+  "agents.budget.unlimited": "Remove limit for this task & continue",
   "agents.budget.stop": "Pause the task",
   "agents.presets": "Presets by task type",
   "agents.presets.simple": "Simple tasks",

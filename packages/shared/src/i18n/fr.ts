@@ -3912,6 +3912,7 @@ export const fr: Messages = {
   "agents.plan.unavailable": "Indisponible",
   "agents.budget.ask": "Cette tâche a utilisé {used} tokens, plus que sa limite de {budget}, à {percent} % d’avancement. Continuer ?",
   "agents.budget.goOn": "Continuer, avec {tokens} tokens de plus",
+  "agents.budget.unlimited": "Supprimer la limite pour cette tâche et continuer",
   "agents.budget.stop": "Mettre la tâche en pause",
   "agents.presets": "Préréglages par type de tâche",
   "agents.presets.simple": "Tâches simples",

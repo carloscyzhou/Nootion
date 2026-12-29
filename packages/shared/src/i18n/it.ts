@@ -3908,6 +3908,7 @@ export const it: Catalogue = {
   "agents.plan.unavailable": "Non disponibile",
   "agents.budget.ask": "Questa attività ha usato {used} token, oltre il limite di {budget}, al {percent}%. Continuare?",
   "agents.budget.goOn": "Continua, con altri {tokens} token",
+  "agents.budget.unlimited": "Rimuovi limite per questa attività e continua",
   "agents.budget.stop": "Metti in pausa l’attività",
   "agents.presets": "Preimpostazioni per tipo di attività",
   "agents.presets.simple": "Attività semplici",

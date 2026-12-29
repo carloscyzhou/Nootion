@@ -3909,6 +3909,7 @@ export const es: Catalogue = {
   "agents.plan.unavailable": "No disponible",
   "agents.budget.ask": "Esta tarea ha usado {used} tokens, más que su límite de {budget}, con un {percent} % hecho. ¿Continuar?",
   "agents.budget.goOn": "Continuar, con {tokens} tokens más",
+  "agents.budget.unlimited": "Quitar límite de esta tarea y continuar",
   "agents.budget.stop": "Pausar la tarea",
   "agents.presets": "Ajustes por tipo de tarea",
   "agents.presets.simple": "Tareas simples",
