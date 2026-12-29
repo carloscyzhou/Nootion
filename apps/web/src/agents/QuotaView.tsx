@@ -1,8 +1,21 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { ChevronRight, Gauge, RefreshCw } from "lucide-react";
-import { estimateTaskTokens, leastLeft, LOW, quotaLow, quotaOut, t, type AgentInfo, type AgentTaskInfo, type MessageKey } from "@nootion/shared";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Check, ChevronRight, Copy, Gauge, Pause, Play, Plus, RefreshCw, Trash2 } from "lucide-react";
+import {
+  estimateTaskTokens,
+  leastLeft,
+  LOW,
+  quotaLow,
+  quotaOut,
+  t,
+  type AgentInfo,
+  type AgentTaskInfo,
+  type MessageKey,
+  type RunnerAccountInfo,
+  type RunnerAccountState,
+} from "@nootion/shared";
 import { SkeletonBar } from "../components/Skeleton";
+import { Modal } from "../components/ui";
 import { api } from "../lib/api";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -121,6 +134,8 @@ export function QuotaView({
         <Section title={t("agents.plan")} action={<RefreshPlans agents={global} />}>
           <PlanUsage agents={global} />
         </Section>
+
+        <RunnerAccountsSection spaceId={spaces[0]?.spaceId ?? null} />
 
         <dl className={METRICS}>
           <Metric label={t("agents.quota.panel.available")} value={`${healthyCount} / ${rows.length}`} />
@@ -350,6 +365,160 @@ function Metric({ label, value, bad }: { label: string; value: string; bad?: boo
       <dt className="truncate text-xs text-dim">{label}</dt>
       <dd className={`truncate text-3xl font-semibold tracking-tight tabular-nums ${bad ? "text-bad" : "text-ink"}`}>{value}</dd>
     </div>
+  );
+}
+
+const ACCOUNT_STATE: Record<RunnerAccountState, { variant: "neutral" | "good" | "warn" | "bad"; label: MessageKey }> = {
+  online: { variant: "good", label: "agents.accounts.state.online" },
+  busy: { variant: "good", label: "agents.accounts.state.busy" },
+  paused: { variant: "warn", label: "agents.accounts.state.paused" },
+  stopped: { variant: "neutral", label: "agents.accounts.state.stopped" },
+  offline: { variant: "neutral", label: "agents.accounts.state.offline" },
+};
+
+const LOGIN_CMD = "node ~/.nootion/runner.mjs accounts login --kind claude-code --label work";
+
+function RunnerAccountsSection({ spaceId }: { spaceId: string | null }) {
+  const qc = useQueryClient();
+  const [showAdd, setShowAdd] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [deleting, setDeleting] = useState<RunnerAccountInfo | null>(null);
+  const [clearConfig, setClearConfig] = useState(false);
+
+  const query = useQuery({
+    queryKey: ["runner-accounts", spaceId],
+    queryFn: () => api<{ accounts: RunnerAccountInfo[] }>(spacePath(spaceId!, "/runner-accounts")),
+    enabled: !!spaceId,
+  });
+
+  const act = useMutation({
+    mutationFn: (vars: { id: string; action: "start" | "stop" | "delete"; clearLocalConfig?: boolean }) =>
+      api<{ account: RunnerAccountInfo }>(spacePath(spaceId!, `/runner-accounts/${vars.id}/action`), {
+        method: "POST",
+        body: { action: vars.action, ...(vars.clearLocalConfig !== undefined ? { clearLocalConfig: vars.clearLocalConfig } : {}) },
+      }),
+    onSuccess: () => {
+      setDeleting(null);
+      setClearConfig(false);
+      void qc.invalidateQueries({ queryKey: ["runner-accounts", spaceId] });
+      void qc.invalidateQueries({ predicate: ({ queryKey: k }) => k[0] === "agents" });
+    },
+  });
+
+  const accounts = query.data?.accounts ?? [];
+  if (!spaceId || (!accounts.length && !showAdd)) return null;
+
+  const copyCmd = () => {
+    void navigator.clipboard?.writeText(LOGIN_CMD);
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1800);
+  };
+
+  return (
+    <Section
+      title={t("agents.accounts.title")}
+      action={
+        <Button variant="plain" size="sm" onClick={() => setShowAdd((v) => !v)}>
+          <Plus size={16} />
+          {t("agents.accounts.add")}
+        </Button>
+      }
+    >
+      <div className="space-y-3" data-runner-accounts>
+        {showAdd && (
+          <div className={`${cardClass} flex h-12 items-center gap-3 px-4`}>
+            <code className="min-w-0 flex-1 truncate font-mono text-xs text-ink" title={LOGIN_CMD}>
+              {LOGIN_CMD}
+            </code>
+            <IconButton label={copied ? t("agents.accounts.copied") : t("agents.accounts.copyCommand")} onClick={copyCmd}>
+              {copied ? <Check size={16} /> : <Copy size={16} />}
+            </IconButton>
+          </div>
+        )}
+        {accounts.length > 0 && (
+          <ul className={`${cardClass} divide-y divide-line overflow-hidden`}>
+            {accounts.map((a) => {
+              const badge = ACCOUNT_STATE[a.state] ?? ACCOUNT_STATE.offline;
+              const meta = [
+                kindName(a.kind),
+                a.maskedHandle,
+                a.machine,
+                a.quota?.resetsAt && t("agents.quota.until", { time: clock(a.quota.resetsAt) }),
+              ]
+                .filter(Boolean)
+                .join(" · ");
+              return (
+                <li key={a.id} className="flex h-16 items-center gap-4 px-4 @3xl:px-5" data-runner-account={a.accountId}>
+                  <AgentMark kind={a.kind} size={32} />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <span className="truncate text-sm font-semibold text-ink" title={a.label}>
+                        {a.label}
+                      </span>
+                      <Badge variant={badge.variant}>{t(badge.label)}</Badge>
+                    </div>
+                    <p className="mt-1 truncate text-xs text-dim" title={meta}>
+                      {meta}
+                    </p>
+                  </div>
+                  <div className="shrink-0 text-right text-xs text-dim tabular-nums @max-3xl:hidden">
+                    {a.lastHeartbeatAt && <Ago at={a.lastHeartbeatAt} />}
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <IconButton
+                      label={a.enabled ? t("agents.accounts.stop") : t("agents.accounts.start")}
+                      disabled={act.isPending}
+                      onClick={() => act.mutate({ id: a.id, action: a.enabled ? "stop" : "start" })}
+                    >
+                      {a.enabled ? <Pause size={16} /> : <Play size={16} />}
+                    </IconButton>
+                    <IconButton
+                      label={t("agents.accounts.delete")}
+                      disabled={act.isPending}
+                      onClick={() => {
+                        setClearConfig(false);
+                        setDeleting(a);
+                      }}
+                    >
+                      <Trash2 size={16} />
+                    </IconButton>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+
+      {deleting && (
+        <Modal title={t("agents.accounts.delete")} onClose={() => setDeleting(null)}>
+          <div className="space-y-4">
+            <p className="text-sm text-ink">{t("agents.accounts.deleteConfirm", { label: deleting.label })}</p>
+            <label className="flex items-center gap-2 text-sm text-dim">
+              <input
+                type="checkbox"
+                checked={clearConfig}
+                onChange={(e) => setClearConfig(e.target.checked)}
+                className="size-4 accent-accent"
+              />
+              <span>{t("agents.accounts.clearConfig")}</span>
+            </label>
+            <div className="flex justify-end gap-2">
+              <Button variant="plain" onClick={() => setDeleting(null)}>
+                {t("common.cancel")}
+              </Button>
+              <Button
+                variant="danger"
+                disabled={act.isPending}
+                onClick={() => act.mutate({ id: deleting.id, action: "delete", clearLocalConfig: clearConfig })}
+              >
+                {t("agents.accounts.delete")}
+              </Button>
+            </div>
+          </div>
+        </Modal>
+      )}
+    </Section>
   );
 }
 

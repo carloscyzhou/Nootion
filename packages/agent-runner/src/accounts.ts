@@ -1,0 +1,465 @@
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import type {
+  AgentKind,
+  AgentPlan,
+  RunnerAccountDesiredAction,
+  RunnerAccountState,
+  RunnerAccountSyncInput,
+} from "@nootion/shared";
+import { accountSummary } from "./account.js";
+import { cliEnv, findCli } from "./clis.js";
+import { readInstanceLock } from "./lock.js";
+import { defaultDataDir } from "./profile.js";
+import { installService, runningInBackground, stopService, type Kept, type ServiceProfile } from "./service.js";
+import { detectGuiSession, type GuiSessionCheck } from "./session.js";
+
+/** A locally managed CLI/runner account with isolated config, identity, runner instance, and persisted enabled state. */
+export interface LocalRunnerAccount {
+  accountId: string;
+  label: string;
+  kind: AgentKind;
+  enabled: boolean;
+  /** Isolated runner state directory (agents.json, projects.json, runner.lock, runner.pid, runner.log, .sessions.json, mcp/). */
+  dataDir: string;
+  /** Isolated CLI configuration & official login session directory (credentials managed strictly by each official CLI). */
+  cliConfigDir: string;
+  /** Default workspace directory for tasks without an explicit repo; never deleted by default when removing an account. */
+  defaultRepoDir: string;
+  /** OS background service identifier suffix (`acct-<accountId>`). */
+  serviceId: string;
+  baseUrl?: string;
+  /** Persisted Nootion agent ID so restart restores the same identity without re-registering duplicates. */
+  agentId?: string;
+  ownerUserId?: string;
+  ownerName?: string;
+  /** Sanitized non-secret account handle (e.g. "ca***s@gmail.com"). */
+  maskedHandle?: string;
+  /** Non-secret hash fingerprint of the signed-in CLI account. */
+  fingerprint?: string;
+  createdAt: string;
+  updatedAt: string;
+  lastStartedAt?: string;
+  lastStoppedAt?: string;
+}
+
+interface AccountRegistryFile {
+  version: 1;
+  accounts: Record<string, LocalRunnerAccount>;
+}
+
+const slugify = (text: string): string =>
+  text
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 36)
+    .replace(/-+$/, "") || "account";
+
+export const accountsRegistryPath = (home = os.homedir()) => path.join(defaultDataDir(home), "accounts.json");
+
+function writePrivateAtomic(file: string, content: string) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  fs.writeFileSync(tmp, content, { mode: 0o600 });
+  fs.renameSync(tmp, file);
+}
+
+function readRegistry(home: string): AccountRegistryFile {
+  try {
+    const raw = JSON.parse(fs.readFileSync(accountsRegistryPath(home), "utf8")) as Partial<AccountRegistryFile>;
+    return {
+      version: 1,
+      accounts: raw.accounts && typeof raw.accounts === "object" ? raw.accounts : {},
+    };
+  } catch {
+    return { version: 1, accounts: {} };
+  }
+}
+
+function writeRegistry(home: string, registry: AccountRegistryFile): void {
+  writePrivateAtomic(accountsRegistryPath(home), `${JSON.stringify(registry, null, 2)}\n`);
+}
+
+export function accountIdFor(kind: AgentKind, labelOrSlug?: string): string {
+  const base = labelOrSlug?.trim() ? slugify(labelOrSlug) : slugify(kind);
+  return base.startsWith(`${slugify(kind)}-`) || base === slugify(kind) ? base : `${slugify(kind)}-${base}`;
+}
+
+export function listAccounts(home = os.homedir()): LocalRunnerAccount[] {
+  return Object.values(readRegistry(home).accounts).sort((a, b) => a.accountId.localeCompare(b.accountId));
+}
+
+export function getAccount(home: string, query: string): LocalRunnerAccount | null {
+  const needle = query.trim().toLowerCase();
+  if (!needle) return null;
+  const all = listAccounts(home);
+  return (
+    all.find((a) => a.accountId.toLowerCase() === needle) ??
+    all.find((a) => a.label.toLowerCase() === needle) ??
+    null
+  );
+}
+
+/**
+ * Isolated CLI environment variables for a managed runner account.
+ * Keeps each account's CLI auth session, settings, and quota logs separated without polluting other accounts or global defaults.
+ */
+export function cliEnvForAccount(account: Pick<LocalRunnerAccount, "accountId" | "kind" | "dataDir" | "cliConfigDir">): Record<string, string> {
+  const env: Record<string, string> = {
+    NOOTION_ACCOUNT_ID: account.accountId,
+    NOOTION_DATA_DIR: account.dataDir,
+    NOOTION_CLI_CONFIG_DIR: account.cliConfigDir,
+  };
+  if (account.kind === "claude-code") {
+    env.CLAUDE_CONFIG_DIR = path.join(account.cliConfigDir, ".claude");
+  } else if (account.kind === "codex") {
+    env.CODEX_HOME = path.join(account.cliConfigDir, ".codex");
+  } else if (account.kind === "gemini-cli" || account.kind === "antigravity") {
+    env.XDG_CONFIG_HOME = path.join(account.cliConfigDir, ".config");
+    env.GEMINI_CLI_HOME = path.join(account.cliConfigDir, ".gemini");
+  } else {
+    env.XDG_CONFIG_HOME = path.join(account.cliConfigDir, ".config");
+    env.XDG_DATA_HOME = path.join(account.cliConfigDir, ".local", "share");
+  }
+  return env;
+}
+
+/** ServiceProfile for running one isolated account via LaunchAgent / systemd / cron / Windows login. */
+export function serviceProfileForAccount(account: LocalRunnerAccount): ServiceProfile {
+  return {
+    dataDir: account.dataDir,
+    serviceId: account.serviceId,
+    cliFlag: "--account",
+    cliValue: account.accountId,
+    env: cliEnvForAccount(account),
+  };
+}
+
+/** Creates and persists a new isolated runner account in `~/.nootion/accounts.json`. */
+export function createAccount(
+  home: string,
+  opts: {
+    kind: AgentKind;
+    accountId?: string;
+    label?: string;
+    enabled?: boolean;
+    baseUrl?: string;
+    agentId?: string;
+    ownerUserId?: string;
+    ownerName?: string;
+  },
+): LocalRunnerAccount {
+  const registry = readRegistry(home);
+  const rawId = opts.accountId ? slugify(opts.accountId) : accountIdFor(opts.kind, opts.label);
+  let accountId = rawId;
+  if (registry.accounts[accountId] && !opts.accountId) {
+    let n = 2;
+    while (registry.accounts[`${rawId}-${n}`]) n += 1;
+    accountId = `${rawId}-${n}`;
+  }
+  const now = new Date().toISOString();
+  const existing = registry.accounts[accountId];
+  const baseDir = path.join(defaultDataDir(home), "accounts", accountId);
+  const cliConfigDir = path.join(baseDir, "cli-home");
+  const defaultRepoDir = path.join(home, "Nootion", "accounts", accountId);
+  fs.mkdirSync(baseDir, { recursive: true, mode: 0o700 });
+  fs.mkdirSync(cliConfigDir, { recursive: true, mode: 0o700 });
+  const env = cliEnvForAccount({ accountId, kind: opts.kind, dataDir: baseDir, cliConfigDir });
+  const summary = accountSummary(opts.kind, home, env);
+
+  const account: LocalRunnerAccount = {
+    ...(existing ?? {}),
+    accountId,
+    label: opts.label?.trim() || existing?.label || accountId,
+    kind: opts.kind,
+    enabled: opts.enabled ?? existing?.enabled ?? true,
+    dataDir: existing?.dataDir ?? baseDir,
+    cliConfigDir: existing?.cliConfigDir ?? cliConfigDir,
+    defaultRepoDir: existing?.defaultRepoDir ?? defaultRepoDir,
+    serviceId: existing?.serviceId ?? `acct-${accountId}`,
+    ...(opts.baseUrl ? { baseUrl: opts.baseUrl } : {}),
+    ...(opts.agentId ? { agentId: opts.agentId } : {}),
+    ...(opts.ownerUserId ? { ownerUserId: opts.ownerUserId } : {}),
+    ...(opts.ownerName ? { ownerName: opts.ownerName } : {}),
+    ...(summary ? { maskedHandle: summary.label, fingerprint: summary.fingerprint } : {}),
+    createdAt: existing?.createdAt ?? now,
+    updatedAt: now,
+  };
+  registry.accounts[accountId] = account;
+  writeRegistry(home, registry);
+  return account;
+}
+
+export function updateAccount(
+  home: string,
+  accountId: string,
+  patch: Partial<
+    Pick<
+      LocalRunnerAccount,
+      "label" | "enabled" | "baseUrl" | "agentId" | "ownerUserId" | "ownerName" | "maskedHandle" | "fingerprint" | "lastStartedAt" | "lastStoppedAt"
+    >
+  >,
+): LocalRunnerAccount {
+  const registry = readRegistry(home);
+  const current = registry.accounts[accountId];
+  if (!current) throw new Error(`Runner account "${accountId}" not found.`);
+  const next: LocalRunnerAccount = {
+    ...current,
+    ...patch,
+    updatedAt: new Date().toISOString(),
+  };
+  registry.accounts[accountId] = next;
+  writeRegistry(home, registry);
+  return next;
+}
+
+/** Official interactive CLI login command for each supported CLI. Never accepts or stores plaintext passwords. */
+export function officialLoginCommand(kind: AgentKind, home = os.homedir()): { binary: string; args: string[] } {
+  const bin = findCli(kind, home) ?? kind;
+  if (kind === "claude-code") return { binary: bin, args: ["auth", "login"] };
+  if (kind === "codex") return { binary: bin, args: ["login"] };
+  if (kind === "antigravity") return { binary: bin, args: ["auth", "login"] };
+  if (kind === "gemini-cli") return { binary: bin, args: ["auth", "login"] };
+  if (kind === "copilot") return { binary: bin, args: ["auth", "login"] };
+  if (kind === "qwen-code") return { binary: bin, args: ["auth", "login"] };
+  if (kind === "grok-build") return { binary: bin, args: ["login"] };
+  if (kind === "opencode") return { binary: bin, args: ["auth", "login"] };
+  return { binary: bin, args: ["login"] };
+}
+
+export type LoginRunner = (binary: string, args: string[], env: NodeJS.ProcessEnv) => { ok: boolean; status: number | null; error?: string };
+
+const defaultLoginRunner: LoginRunner = (binary, args, env) => {
+  const res = spawnSync(binary, args, { stdio: "inherit", env, shell: process.platform === "win32" });
+  return { ok: res.status === 0, status: res.status, error: res.error?.message };
+};
+
+/**
+ * Runs the CLI's official interactive login flow inside the account's isolated `cliConfigDir`.
+ * Plaintext passwords are never requested, echoed, or persisted by Nootion; credentials stay in the CLI's own secure store/session.
+ */
+export function loginAccount(
+  home: string,
+  opts: {
+    kind: AgentKind;
+    accountId?: string;
+    label?: string;
+    runLogin?: LoginRunner;
+  },
+): { account: LocalRunnerAccount; loginOk: boolean; status: number | null; error?: string } {
+  const existing = opts.accountId ? getAccount(home, opts.accountId) : null;
+  const account =
+    existing ??
+    createAccount(home, {
+      kind: opts.kind,
+      accountId: opts.accountId,
+      label: opts.label,
+      enabled: true,
+    });
+  const cmd = officialLoginCommand(account.kind, home);
+  const isolatedEnv = cliEnvForAccount(account);
+  const fullEnv = cliEnv(home, isolatedEnv);
+  const result = (opts.runLogin ?? defaultLoginRunner)(cmd.binary, cmd.args, fullEnv);
+  const summary = accountSummary(account.kind, home, isolatedEnv);
+  const updated = updateAccount(home, account.accountId, {
+    ...(summary ? { maskedHandle: summary.label, fingerprint: summary.fingerprint } : {}),
+  });
+  return { account: updated, loginOk: result.ok, status: result.status, error: result.error };
+}
+
+/** Enables and starts a single account's isolated runner service without affecting other accounts. */
+export function startAccount(
+  home: string,
+  query: string,
+  opts?: {
+    install?: (home: string, profile: ServiceProfile) => Kept;
+  },
+): { account: LocalRunnerAccount; kept: Kept } {
+  const found = getAccount(home, query);
+  if (!found) throw new Error(`Runner account "${query}" not found.`);
+  const kept = (opts?.install ?? installService)(home, serviceProfileForAccount(found));
+  const account = updateAccount(home, found.accountId, {
+    enabled: true,
+    lastStartedAt: new Date().toISOString(),
+  });
+  return { account, kept };
+}
+
+/** Disables and stops a single account's isolated runner service without affecting other accounts. */
+export function stopAccount(
+  home: string,
+  query: string,
+  opts?: {
+    stop?: (home: string, profile: ServiceProfile) => void;
+  },
+): LocalRunnerAccount {
+  const found = getAccount(home, query);
+  if (!found) throw new Error(`Runner account "${query}" not found.`);
+  (opts?.stop ?? stopService)(home, serviceProfileForAccount(found));
+  return updateAccount(home, found.accountId, {
+    enabled: false,
+    lastStoppedAt: new Date().toISOString(),
+  });
+}
+
+/**
+ * Deletes an account from the local registry:
+ * 1. Always stops that account's runner first.
+ * 2. Removes only that account's registry entry (other accounts remain untouched).
+ * 3. Clears local config/data directory ONLY when `clearLocalConfig` is explicitly true.
+ * 4. Never deletes workspace/repository files unless `clearWorkspace` is explicitly true (defaults to false).
+ */
+export function deleteAccount(
+  home: string,
+  query: string,
+  opts?: {
+    clearLocalConfig?: boolean;
+    clearWorkspace?: boolean;
+    stop?: (home: string, profile: ServiceProfile) => void;
+  },
+): {
+  deleted: true;
+  account: LocalRunnerAccount;
+  clearedLocalConfig: boolean;
+  clearedWorkspace: boolean;
+} {
+  const found = getAccount(home, query);
+  if (!found) throw new Error(`Runner account "${query}" not found.`);
+  // 1. Always stop the runner before removing.
+  (opts?.stop ?? stopService)(home, serviceProfileForAccount(found));
+
+  // 2. Remove from registry without touching other accounts.
+  const registry = readRegistry(home);
+  delete registry.accounts[found.accountId];
+  writeRegistry(home, registry);
+
+  // 3. Only clear local config when explicitly requested by the user.
+  let clearedLocalConfig = false;
+  if (opts?.clearLocalConfig === true) {
+    fs.rmSync(found.dataDir, { recursive: true, force: true });
+    if (path.resolve(found.cliConfigDir) !== path.resolve(found.dataDir)) {
+      fs.rmSync(found.cliConfigDir, { recursive: true, force: true });
+    }
+    clearedLocalConfig = true;
+  }
+
+  // 4. Never delete workspace files by default.
+  let clearedWorkspace = false;
+  if (opts?.clearWorkspace === true) {
+    fs.rmSync(found.defaultRepoDir, { recursive: true, force: true });
+    clearedWorkspace = true;
+  }
+
+  return { deleted: true, account: found, clearedLocalConfig, clearedWorkspace };
+}
+
+/**
+ * Restores all enabled accounts after computer reboot or runner restart.
+ * - Uses GUI session detection so SSH sessions never misclassify accounts as signed out.
+ * - Skips accounts already running (live OS service or lock) so restarts never duplicate identities or double-claim tasks.
+ */
+export function restoreEnabledAccounts(
+  home: string,
+  opts?: {
+    guiSession?: GuiSessionCheck;
+    isRunning?: (home: string, profile: ServiceProfile, account: LocalRunnerAccount) => boolean;
+    start?: (home: string, profile: ServiceProfile, account: LocalRunnerAccount) => Kept;
+  },
+): {
+  restored: string[];
+  skippedRunning: string[];
+  skippedDisabled: string[];
+  guiSession: GuiSessionCheck;
+} {
+  const guiSession = opts?.guiSession ?? detectGuiSession({ home });
+  const restored: string[] = [];
+  const skippedRunning: string[] = [];
+  const skippedDisabled: string[] = [];
+  const checkRunning =
+    opts?.isRunning ??
+    ((h: string, profile: ServiceProfile, account: LocalRunnerAccount) => {
+      if (runningInBackground(h, profile)) return true;
+      const lock = readInstanceLock(account.dataDir);
+      if (!lock) return false;
+      try {
+        process.kill(lock.pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    });
+  const starter = opts?.start ?? ((h: string, profile: ServiceProfile) => installService(h, profile));
+
+  for (const account of listAccounts(home)) {
+    if (!account.enabled) {
+      skippedDisabled.push(account.accountId);
+      continue;
+    }
+    const profile = serviceProfileForAccount(account);
+    if (checkRunning(home, profile, account)) {
+      skippedRunning.push(account.accountId);
+      continue;
+    }
+    starter(home, profile, account);
+    updateAccount(home, account.accountId, { lastStartedAt: new Date().toISOString() });
+    restored.push(account.accountId);
+  }
+
+  return { restored, skippedRunning, skippedDisabled, guiSession };
+}
+
+/** Reconciles a server-requested action ("pause" | "resume" | "delete") with the local registry & service state. */
+export function reconcileServerAccountAction(
+  home: string,
+  accountId: string,
+  action: RunnerAccountDesiredAction,
+  opts?: {
+    clearLocalConfig?: boolean;
+    install?: (home: string, profile: ServiceProfile) => Kept;
+    stop?: (home: string, profile: ServiceProfile) => void;
+  },
+): { applied: boolean; action: RunnerAccountDesiredAction } {
+  const existing = getAccount(home, accountId);
+  if (!existing) return { applied: false, action };
+  if (action === "pause") {
+    stopAccount(home, existing.accountId, { stop: opts?.stop });
+    return { applied: true, action };
+  }
+  if (action === "resume") {
+    startAccount(home, existing.accountId, { install: opts?.install });
+    return { applied: true, action };
+  }
+  deleteAccount(home, existing.accountId, { clearLocalConfig: opts?.clearLocalConfig ?? false, stop: opts?.stop });
+  return { applied: true, action };
+}
+
+/** Builds a strictly sanitized payload for syncing account status to Nootion (never includes tokens, passwords, or raw paths). */
+export function toSanitizedSyncPayload(
+  account: LocalRunnerAccount,
+  runtime: {
+    state: RunnerAccountState;
+    machine?: string;
+    agentId?: string | null;
+    quota?: RunnerAccountSyncInput["quota"];
+    plan?: AgentPlan | null;
+    lastHeartbeatAt?: string | null;
+  },
+): RunnerAccountSyncInput {
+  return {
+    accountId: account.accountId,
+    label: account.label,
+    kind: account.kind,
+    machine: runtime.machine ?? os.hostname(),
+    agentId: runtime.agentId ?? account.agentId ?? null,
+    enabled: account.enabled,
+    state: runtime.state,
+    maskedHandle: account.maskedHandle ?? null,
+    fingerprint: account.fingerprint ?? null,
+    quota: runtime.quota ?? null,
+    plan: runtime.plan ?? null,
+    lastHeartbeatAt: runtime.lastHeartbeatAt ?? new Date().toISOString(),
+  };
+}

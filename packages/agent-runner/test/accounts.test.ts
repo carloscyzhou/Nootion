@@ -1,0 +1,275 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  accountOf,
+  accountSummary,
+  acquireInstanceLock,
+  cliEnvForAccount,
+  createAccount,
+  deleteAccount,
+  detectGuiSession,
+  getAccount,
+  launchAgent,
+  listAccounts,
+  loginAccount,
+  reconcileServerAccountAction,
+  restoreEnabledAccounts,
+  serviceProfileForAccount,
+  startAccount,
+  stopAccount,
+  systemdUnit,
+  toSanitizedSyncPayload,
+} from "../src/index.js";
+
+const tmpDirs: string[] = [];
+const mkTmp = () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nootion-acct-test-"));
+  tmpDirs.push(dir);
+  return dir;
+};
+
+afterEach(() => {
+  for (const dir of tmpDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+});
+
+describe("Runner multi-account isolation & parallel execution", () => {
+  it("isolates two accounts of the same CLI with separate config dirs, identities, locks, and LaunchAgent plists", async () => {
+    const home = mkTmp();
+    const work = createAccount(home, { kind: "claude-code", label: "Work" });
+    const personal = createAccount(home, { kind: "claude-code", label: "Personal" });
+
+    expect(work.accountId).not.toBe(personal.accountId);
+    expect(work.dataDir).not.toBe(personal.dataDir);
+    expect(work.cliConfigDir).not.toBe(personal.cliConfigDir);
+    expect(work.serviceId).not.toBe(personal.serviceId);
+
+    const envWork = cliEnvForAccount(work);
+    const envPersonal = cliEnvForAccount(personal);
+    expect(envWork.CLAUDE_CONFIG_DIR).not.toBe(envPersonal.CLAUDE_CONFIG_DIR);
+
+    // Seed distinct official CLI OAuth metadata in each account's isolated CLAUDE_CONFIG_DIR.
+    fs.mkdirSync(envWork.CLAUDE_CONFIG_DIR!, { recursive: true });
+    fs.writeFileSync(
+      path.join(envWork.CLAUDE_CONFIG_DIR!, ".claude.json"),
+      JSON.stringify({ oauthAccount: { accountUuid: "uuid-work-1", organizationUuid: "org-work", emailAddress: "work@company.com" } }),
+    );
+    fs.mkdirSync(envPersonal.CLAUDE_CONFIG_DIR!, { recursive: true });
+    fs.writeFileSync(
+      path.join(envPersonal.CLAUDE_CONFIG_DIR!, ".claude.json"),
+      JSON.stringify({ oauthAccount: { accountUuid: "uuid-personal-2", organizationUuid: "org-personal", emailAddress: "me@home.io" } }),
+    );
+
+    const fpWork = accountOf("claude-code", home, envWork);
+    const fpPersonal = accountOf("claude-code", home, envPersonal);
+    expect(fpWork).toBeTruthy();
+    expect(fpPersonal).toBeTruthy();
+    expect(fpWork).not.toBe(fpPersonal);
+
+    const sumWork = accountSummary("claude-code", home, envWork)!;
+    const sumPersonal = accountSummary("claude-code", home, envPersonal)!;
+    expect(sumWork.label).toContain("wo***k@company.com");
+    expect(sumPersonal.label).toContain("m***@home.io");
+    expect(sumWork.label).not.toContain("work@company.com");
+
+    // Both accounts can acquire their own single-instance lock simultaneously on the same machine.
+    const alive = new Set<number>([4101, 4102]);
+    const lockWork = await acquireInstanceLock({
+      dataDir: work.dataDir,
+      userId: work.accountId,
+      profileId: work.serviceId,
+      pid: 4101,
+      isPidAlive: (p) => alive.has(p),
+      startOfPid: (p) => `s-${p}`,
+      bindPort: false,
+    });
+    const lockPersonal = await acquireInstanceLock({
+      dataDir: personal.dataDir,
+      userId: personal.accountId,
+      profileId: personal.serviceId,
+      pid: 4102,
+      isPidAlive: (p) => alive.has(p),
+      startOfPid: (p) => `s-${p}`,
+      bindPort: false,
+    });
+    expect(lockWork.acquired).toBe(true);
+    expect(lockPersonal.acquired).toBe(true);
+    if (lockWork.acquired) await lockWork.release();
+    if (lockPersonal.acquired) await lockPersonal.release();
+
+    // LaunchAgent & systemd unit isolate label, --account flag, log path, and CLAUDE_CONFIG_DIR.
+    const plistWork = launchAgent(home, "/usr/local/bin/node", "/usr/bin", { USER: "carlos" }, serviceProfileForAccount(work));
+    const plistPersonal = launchAgent(home, "/usr/local/bin/node", "/usr/bin", { USER: "carlos" }, serviceProfileForAccount(personal));
+    expect(plistWork).toContain(`<string>com.nootion.runner.${work.serviceId}</string>`);
+    expect(plistWork).toContain("<key>LimitLoadToSessionType</key><string>Aqua</string>");
+    expect(plistWork).toContain(`<string>--account</string><string>${work.accountId}</string>`);
+    expect(plistWork).toContain(`<key>CLAUDE_CONFIG_DIR</key><string>${envWork.CLAUDE_CONFIG_DIR}</string>`);
+    expect(plistPersonal).toContain(`<string>--account</string><string>${personal.accountId}</string>`);
+    expect(plistPersonal).toContain(`<key>CLAUDE_CONFIG_DIR</key><string>${envPersonal.CLAUDE_CONFIG_DIR}</string>`);
+
+    const unitWork = systemdUnit(home, "/usr/local/bin/node", "/usr/bin", false, serviceProfileForAccount(work));
+    expect(unitWork).toContain(`--account "${work.accountId}"`);
+    expect(unitWork).toContain(`CLAUDE_CONFIG_DIR=${envWork.CLAUDE_CONFIG_DIR}`);
+  });
+
+  it("uses official CLI login flow without storing or echoing plaintext passwords", () => {
+    const home = mkTmp();
+    const invoked: { binary: string; args: string[]; claudeDir?: string }[] = [];
+    const res = loginAccount(home, {
+      kind: "claude-code",
+      label: "Team",
+      runLogin: (binary, args, env) => {
+        invoked.push({ binary, args, claudeDir: env.CLAUDE_CONFIG_DIR });
+        fs.mkdirSync(env.CLAUDE_CONFIG_DIR!, { recursive: true });
+        fs.writeFileSync(
+          path.join(env.CLAUDE_CONFIG_DIR!, ".claude.json"),
+          JSON.stringify({ oauthAccount: { accountUuid: "u-team", emailAddress: "team@example.org" } }),
+        );
+        return { ok: true, status: 0 };
+      },
+    });
+    expect(res.loginOk).toBe(true);
+    expect(invoked).toHaveLength(1);
+    expect(invoked[0]!.args).toEqual(["auth", "login"]);
+    expect(invoked[0]!.claudeDir).toBe(path.join(res.account.cliConfigDir, ".claude"));
+    expect(res.account.maskedHandle).toContain("te***m@example.org");
+    const rawRegistry = fs.readFileSync(path.join(home, ".nootion", "accounts.json"), "utf8");
+    expect(rawRegistry).not.toContain("team@example.org");
+    expect(rawRegistry).not.toContain("password");
+  });
+});
+
+describe("Runner account start/stop, delete safety, and restart recovery", () => {
+  it("stops and deletes one account without affecting others, preserving local config & workspace by default", () => {
+    const home = mkTmp();
+    const a = createAccount(home, { kind: "claude-code", label: "Alpha" });
+    const b = createAccount(home, { kind: "antigravity", label: "Beta" });
+
+    // Create workspace files for account A that must NEVER be deleted by default.
+    fs.mkdirSync(a.defaultRepoDir, { recursive: true });
+    const workspaceFile = path.join(a.defaultRepoDir, "important.txt");
+    fs.writeFileSync(workspaceFile, "keep me");
+    const cfgMarker = path.join(a.dataDir, "config.json");
+    fs.writeFileSync(cfgMarker, "{}");
+
+    const actions: string[] = [];
+    const stoppedA = stopAccount(home, a.accountId, { stop: (_h, p) => actions.push(`stop:${p.serviceId}`) });
+    expect(stoppedA.enabled).toBe(false);
+    expect(getAccount(home, b.accountId)?.enabled).toBe(true);
+
+    // Delete A with default clearLocalConfig=false: stops A first, keeps local config & workspace, leaves B intact.
+    const delA = deleteAccount(home, a.accountId, {
+      stop: (_h, p) => actions.push(`delete-stop:${p.serviceId}`),
+    });
+    expect(delA.deleted).toBe(true);
+    expect(delA.clearedLocalConfig).toBe(false);
+    expect(delA.clearedWorkspace).toBe(false);
+    expect(actions).toEqual([`stop:${a.serviceId}`, `delete-stop:${a.serviceId}`]);
+    expect(getAccount(home, a.accountId)).toBeNull();
+    expect(fs.existsSync(cfgMarker)).toBe(true);
+    expect(fs.existsSync(workspaceFile)).toBe(true);
+    expect(listAccounts(home).map((x) => x.accountId)).toEqual([b.accountId]);
+
+    // Explicit clearLocalConfig=true clears dataDir/cliConfigDir while STILL keeping workspace files.
+    fs.mkdirSync(b.defaultRepoDir, { recursive: true });
+    const bWorkspace = path.join(b.defaultRepoDir, "repo-file.md");
+    fs.writeFileSync(bWorkspace, "still here");
+    const delB = deleteAccount(home, b.accountId, {
+      clearLocalConfig: true,
+      stop: () => {},
+    });
+    expect(delB.clearedLocalConfig).toBe(true);
+    expect(delB.clearedWorkspace).toBe(false);
+    expect(fs.existsSync(b.dataDir)).toBe(false);
+    expect(fs.existsSync(bWorkspace)).toBe(true);
+  });
+
+  it("restores only enabled accounts after reboot/restart, skipping already-running and disabled accounts", () => {
+    const home = mkTmp();
+    const a = createAccount(home, { kind: "claude-code", label: "EnabledA", enabled: true, agentId: "agent-fixed-a" });
+    const b = createAccount(home, { kind: "antigravity", label: "EnabledRunningB", enabled: true, agentId: "agent-fixed-b" });
+    const c = createAccount(home, { kind: "gemini-cli", label: "DisabledC", enabled: false });
+
+    const started: string[] = [];
+    const sshSession = detectGuiSession({
+      platform: "darwin",
+      env: { HOME: home, SSH_CONNECTION: "10.0.0.1 2222 10.0.0.2 22" },
+      home,
+      exec: (bin) =>
+        bin === "launchctl"
+          ? { ok: true, stdout: "Background", stderr: "", exitCode: 0 }
+          : { ok: false, stdout: "", stderr: "User interaction is not allowed.", exitCode: 36 },
+    });
+
+    const first = restoreEnabledAccounts(home, {
+      guiSession: sshSession,
+      isRunning: (_h, _p, acct) => acct.accountId === b.accountId,
+      start: (_h, _p, acct) => {
+        started.push(acct.accountId);
+        return "login";
+      },
+    });
+    expect(first.restored).toEqual([a.accountId]);
+    expect(first.skippedRunning).toEqual([b.accountId]);
+    expect(first.skippedDisabled).toEqual([c.accountId]);
+    expect(first.guiSession.guiAvailable).toBe(false);
+    expect(started).toEqual([a.accountId]);
+    // Persisted agentId stays identical across restarts (no duplicate registration).
+    expect(getAccount(home, a.accountId)?.agentId).toBe("agent-fixed-a");
+
+    // Re-running restore once A is running is idempotent (no duplicate starts or double task claims).
+    const second = restoreEnabledAccounts(home, {
+      guiSession: sshSession,
+      isRunning: (_h, _p, acct) => acct.accountId === a.accountId || acct.accountId === b.accountId,
+      start: (_h, _p, acct) => {
+        started.push(acct.accountId);
+        return "login";
+      },
+    });
+    expect(second.restored).toEqual([]);
+    expect(second.skippedRunning.sort()).toEqual([a.accountId, b.accountId].sort());
+    expect(started).toEqual([a.accountId]);
+  });
+
+  it("reconciles server-side pause/resume/delete actions and emits strictly sanitized sync payloads", () => {
+    const home = mkTmp();
+    const acct = createAccount(home, { kind: "claude-code", label: "SyncAcct", enabled: true });
+    const payload = toSanitizedSyncPayload(acct, { state: "online", machine: "mac-mini" });
+    expect(payload).toMatchObject({
+      accountId: acct.accountId,
+      label: "SyncAcct",
+      kind: "claude-code",
+      machine: "mac-mini",
+      enabled: true,
+      state: "online",
+    });
+    expect("token" in payload).toBe(false);
+    expect("password" in payload).toBe(false);
+
+    const events: string[] = [];
+    reconcileServerAccountAction(home, acct.accountId, "pause", { stop: () => events.push("stopped") });
+    expect(getAccount(home, acct.accountId)?.enabled).toBe(false);
+
+    reconcileServerAccountAction(home, acct.accountId, "resume", {
+      install: () => {
+        events.push("started");
+        return "login";
+      },
+    });
+    expect(getAccount(home, acct.accountId)?.enabled).toBe(true);
+
+    reconcileServerAccountAction(home, acct.accountId, "delete", { stop: () => events.push("deleted-stop") });
+    expect(getAccount(home, acct.accountId)).toBeNull();
+    expect(events).toEqual(["stopped", "started", "deleted-stop"]);
+  });
+
+  it("startAccount persists enabled=true", () => {
+    const home = mkTmp();
+    const acct = createAccount(home, { kind: "antigravity", label: "InitiallyOff", enabled: false });
+    const res = startAccount(home, acct.accountId, { install: () => "login" });
+    expect(res.kept).toBe("login");
+    expect(res.account.enabled).toBe(true);
+    expect(getAccount(home, acct.accountId)?.enabled).toBe(true);
+  });
+});

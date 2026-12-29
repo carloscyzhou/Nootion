@@ -6,9 +6,21 @@ import path from "node:path";
 export interface ServiceProfile {
   /** Directory for runner.log and runner.pid (defaults to `~/.nootion`). */
   dataDir?: string;
-  /** Optional profile suffix for multi-user isolation on the same machine (empty for legacy default profile). */
+  /** Optional profile/account suffix for multi-user or multi-account isolation on the same machine. */
   serviceId?: string;
+  /** CLI selector flag passed to runner.mjs (`--profile` by default, `--account` for managed accounts). */
+  cliFlag?: "--profile" | "--account";
+  /** Value passed after `cliFlag` (defaults to `serviceId`). */
+  cliValue?: string;
+  /** Extra isolated environment variables forwarded to the OS service (e.g. CLAUDE_CONFIG_DIR, GEMINI_CLI_HOME). */
+  env?: Record<string, string>;
 }
+
+const selectorArgs = (profile?: ServiceProfile): string[] => {
+  const val = profile?.cliValue ?? profile?.serviceId;
+  if (!val) return [];
+  return [profile?.cliFlag ?? "--profile", val];
+};
 
 const LABEL = "com.nootion.runner";
 
@@ -44,15 +56,30 @@ const quietly = (binary: string, args: string[]): boolean => {
 
 const xml = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
-const FORWARDED_ENV_KEYS = ["LANG", "LC_ALL", "XDG_CONFIG_HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "NOOTION_DISABLE_QUOTA_PROBE", "NOOTION_CLI_MAX_CONCURRENT"] as const;
+const FORWARDED_ENV_KEYS = [
+  "LANG",
+  "LC_ALL",
+  "XDG_CONFIG_HOME",
+  "XDG_DATA_HOME",
+  "CLAUDE_CONFIG_DIR",
+  "CODEX_HOME",
+  "GEMINI_CLI_HOME",
+  "NOOTION_ACCOUNT_ID",
+  "NOOTION_DATA_DIR",
+  "NOOTION_CLI_CONFIG_DIR",
+  "NOOTION_DISABLE_QUOTA_PROBE",
+  "NOOTION_CLI_MAX_CONCURRENT",
+] as const;
 
 /** What macOS starts at login: the runner in the Aqua GUI session (for Keychain access), inheriting HOME/USER/SHELL/TMPDIR and PATH. */
 export function launchAgent(home: string, node: string, searchPath: string, env: NodeJS.ProcessEnv = process.env, profile?: ServiceProfile): string {
   const label = labelOf(profile?.serviceId);
   const log = dataAt(home, "runner.log", profile);
-  const profileArgs = profile?.serviceId ? `<string>--profile</string><string>${xml(profile.serviceId)}</string>` : "";
-  let user = env.USER || env.LOGNAME || "";
-  let shell = env.SHELL || "";
+  const sel = selectorArgs(profile);
+  const profileArgs = sel.map((a) => `<string>${xml(a)}</string>`).join("");
+  const mergedEnv: Record<string, string | undefined> = { ...env, ...(profile?.env ?? {}) };
+  let user = mergedEnv.USER || mergedEnv.LOGNAME || "";
+  let shell = mergedEnv.SHELL || "";
   try {
     const info = os.userInfo();
     if (!user) user = info.username;
@@ -65,8 +92,8 @@ export function launchAgent(home: string, node: string, searchPath: string, env:
     ["HOME", home],
     ...(user ? ([["USER", user], ["LOGNAME", user]] as [string, string][]) : []),
     ...(shell ? ([["SHELL", shell]] as [string, string][]) : []),
-    ...(env.TMPDIR ? ([["TMPDIR", env.TMPDIR]] as [string, string][]) : []),
-    ...FORWARDED_ENV_KEYS.flatMap((k) => (env[k] ? ([[k, env[k]!]] as [string, string][]) : [])),
+    ...(mergedEnv.TMPDIR ? ([["TMPDIR", mergedEnv.TMPDIR]] as [string, string][]) : []),
+    ...FORWARDED_ENV_KEYS.flatMap((k) => (mergedEnv[k] ? ([[k, mergedEnv[k]!]] as [string, string][]) : [])),
   ];
   const envXml = vars.map(([k, v]) => `<key>${xml(k)}</key><string>${xml(v)}</string>`).join("");
   return `<?xml version="1.0" encoding="UTF-8"?>
@@ -93,14 +120,18 @@ export function launchAgent(home: string, node: string, searchPath: string, env:
 export function systemdUnit(home: string, node: string, searchPath: string, system = false, profile?: ServiceProfile): string {
   const quoted = (text: string) => `"${text.replace(/[\\"]/g, "\\$&").replace(/%/g, "%%")}"`;
   const log = dataAt(home, "runner.log", profile).replace(/%/g, "%%");
-  const profileArgs = profile?.serviceId ? ` --profile ${quoted(profile.serviceId)}` : "";
+  const sel = selectorArgs(profile);
+  const profileArgs = sel.length ? ` ${sel[0]} ${quoted(sel[1]!)}` : "";
+  const extraEnv = Object.entries(profile?.env ?? {})
+    .map(([k, v]) => ` ${quoted(`${k}=${v}`)}`)
+    .join("");
   return `[Unit]
 Description=Nootion agents${profile?.serviceId ? ` (${profile.serviceId})` : ""}
 ${system ? "Wants=network-online.target\nAfter=network-online.target\n" : ""}StartLimitIntervalSec=0
 
 [Service]
 ExecStart=${quoted(node)} ${quoted(scriptAt(home))} --background${profileArgs}
-Environment=${quoted(`PATH=${searchPath}`)} ${quoted(`HOME=${home}`)}
+Environment=${quoted(`PATH=${searchPath}`)} ${quoted(`HOME=${home}`)}${extraEnv}
 StandardOutput=append:${log}
 StandardError=append:${log}
 WorkingDirectory=${home.replace(/%/g, "%%")}
@@ -123,7 +154,8 @@ export function withCron(crontab: string, home: string, node: string, searchPath
     .split("\n")
     .filter((line) => !line.endsWith(mark));
   const quoted = (text: string) => `'${text.replace(/'/g, `'\\''`)}'`;
-  const profileArgs = profile?.serviceId ? ` --profile ${quoted(profile.serviceId)}` : "";
+  const sel = selectorArgs(profile);
+  const profileArgs = sel.length ? ` ${sel[0]} ${quoted(sel[1]!)}` : "";
   // A percent sign ends the command in a crontab.
   const command = `PATH=${quoted(searchPath)} ${quoted(node)} ${quoted(scriptAt(home))} ensure${profileArgs} >/dev/null 2>&1 ${mark}`.replace(/%/g, "\\%");
   const text = [...kept, ...(node ? [`@reboot ${command}`, `*/10 * * * * ${command}`] : [])].join("\n").trim();
@@ -147,7 +179,8 @@ function setWindowsLogin(home: string, on: boolean, profile?: ServiceProfile): b
   const valueName = profile?.serviceId ? `NootionRunner-${profile.serviceId}` : "NootionRunner";
   if (!on) return quietly("reg", ["delete", RUN_KEY, "/v", valueName, "/f"]);
   const quoted = (text: string) => `'${text.replace(/'/g, "''")}'`;
-  const profileArgs = profile?.serviceId ? ` --profile ${quoted(profile.serviceId)}` : "";
+  const sel = selectorArgs(profile);
+  const profileArgs = sel.length ? ` ${sel[0]} ${quoted(sel[1]!)}` : "";
   const command = `powershell -NoProfile -WindowStyle Hidden -Command "& ${quoted(process.execPath)} ${quoted(scriptAt(home))} ensure${profileArgs}"`;
   return quietly("reg", ["add", RUN_KEY, "/v", valueName, "/t", "REG_SZ", "/d", command, "/f"]);
 }
@@ -253,8 +286,14 @@ export function startProcess(home: string, profile?: ServiceProfile) {
   const logFile = dataAt(home, "runner.log", profile);
   fs.mkdirSync(path.dirname(logFile), { recursive: true });
   const log = fs.openSync(logFile, "a", 0o600);
-  const watchArgs = [scriptAt(home), "--watch", ...(profile?.serviceId ? ["--profile", profile.serviceId] : [])];
-  const child = spawn(process.execPath, watchArgs, { cwd: home, detached: true, stdio: ["ignore", log, log], windowsHide: true });
+  const watchArgs = [scriptAt(home), "--watch", ...selectorArgs(profile)];
+  const child = spawn(process.execPath, watchArgs, {
+    cwd: home,
+    env: { ...process.env, ...(profile?.env ?? {}) },
+    detached: true,
+    stdio: ["ignore", log, log],
+    windowsHide: true,
+  });
   child.unref();
   fs.closeSync(log);
   if (child.pid) write(dataAt(home, "runner.pid", profile), JSON.stringify({ pid: child.pid, started: startOf(child.pid) }));
@@ -263,10 +302,10 @@ export function startProcess(home: string, profile?: ServiceProfile) {
 /** Runs the runner, and again whenever it ends in an error: a little later each time it fails at once. */
 export function watch(home: string, profile?: ServiceProfile): void {
   let wait = 5000;
-  const bgArgs = [scriptAt(home), "--background", ...(profile?.serviceId ? ["--profile", profile.serviceId] : [])];
+  const bgArgs = [scriptAt(home), "--background", ...selectorArgs(profile)];
   const run = () => {
     const began = Date.now();
-    const child = spawn(process.execPath, bgArgs, { cwd: home, stdio: "inherit", windowsHide: true });
+    const child = spawn(process.execPath, bgArgs, { cwd: home, env: { ...process.env, ...(profile?.env ?? {}) }, stdio: "inherit", windowsHide: true });
     const stop = () => child.kill();
     process.once("SIGTERM", stop);
     process.once("SIGINT", stop);

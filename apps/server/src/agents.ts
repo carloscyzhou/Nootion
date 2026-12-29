@@ -43,6 +43,10 @@ import {
   type AgentMessageInfo,
   type AgentOverrides,
   type AgentPlan,
+  type RunnerAccountActionInput,
+  type RunnerAccountDesiredAction,
+  type RunnerAccountInfo,
+  type RunnerAccountSyncInput,
   type AgentProfileInput,
   type AgentProject,
   type AgentProjectInput,
@@ -98,6 +102,7 @@ import {
   agents,
   agentTasks,
   agentTaskTools,
+  runnerAccounts,
   attachments,
   comments,
   commentThreads,
@@ -6213,6 +6218,216 @@ export function createAgentCollaboration(app: FastifyInstance) {
     watchdogTimer.unref();
   }
 
+  // --- Runner Multi-Account Sync & Lifecycle ---
+
+  function toRunnerAccountInfo(row: typeof runnerAccounts.$inferSelect): RunnerAccountInfo {
+    return {
+      id: row.id,
+      accountId: row.accountId,
+      ownerUserId: row.ownerUserId,
+      label: row.label,
+      kind: row.kind,
+      machine: row.machine,
+      agentId: row.agentId ?? null,
+      enabled: row.enabled,
+      state: row.state,
+      desiredAction: row.desiredAction ?? null,
+      maskedHandle: row.maskedHandle ?? null,
+      fingerprint: row.fingerprint ?? null,
+      quota: row.quota ?? null,
+      plan: row.plan ?? null,
+      lastHeartbeatAt: row.lastHeartbeatAt ? row.lastHeartbeatAt.toISOString() : null,
+      deletedAt: row.deletedAt ? row.deletedAt.toISOString() : null,
+      createdAt: row.createdAt.toISOString(),
+      updatedAt: row.updatedAt.toISOString(),
+    };
+  }
+
+  function syncRunnerAccount(
+    caller: AgentCaller,
+    input: RunnerAccountSyncInput,
+    now = new Date(),
+  ): { account: RunnerAccountInfo; desiredAction: RunnerAccountDesiredAction | null } {
+    const ownerUserId = caller.userId;
+    const machine = input.machine.trim();
+    const sanitizedLabel = redactSecrets(input.label).slice(0, 120);
+    const sanitizedHandle = input.maskedHandle ? redactSecrets(input.maskedHandle).slice(0, 120) : null;
+    const sanitizedQuota = input.quota
+      ? { ...input.quota, reason: redactSecrets(input.quota.reason ?? "").slice(0, 500), since: now.toISOString() }
+      : null;
+    const lastHeartbeatAt = input.lastHeartbeatAt ? new Date(input.lastHeartbeatAt) : now;
+
+    const existing = db
+      .select()
+      .from(runnerAccounts)
+      .where(and(eq(runnerAccounts.ownerUserId, ownerUserId), eq(runnerAccounts.machine, machine), eq(runnerAccounts.accountId, input.accountId)))
+      .get();
+
+    if (existing) {
+      let nextDesired = existing.desiredAction ?? null;
+      if (existing.deletedAt || nextDesired === "delete") {
+        db.update(runnerAccounts)
+          .set({ lastHeartbeatAt, updatedAt: now })
+          .where(eq(runnerAccounts.id, existing.id))
+          .run();
+        const fresh = db.select().from(runnerAccounts).where(eq(runnerAccounts.id, existing.id)).get()!;
+        return { account: toRunnerAccountInfo(fresh), desiredAction: "delete" };
+      }
+      if (nextDesired === "pause" && !input.enabled) nextDesired = null;
+      if (nextDesired === "resume" && input.enabled) nextDesired = null;
+
+      db.update(runnerAccounts)
+        .set({
+          label: sanitizedLabel,
+          kind: input.kind,
+          agentId: input.agentId ?? existing.agentId,
+          enabled: nextDesired === "pause" ? false : input.enabled,
+          state: nextDesired === "pause" ? "paused" : input.state,
+          desiredAction: nextDesired,
+          maskedHandle: sanitizedHandle ?? existing.maskedHandle,
+          fingerprint: input.fingerprint ?? existing.fingerprint,
+          quota: sanitizedQuota,
+          plan: input.plan ?? existing.plan,
+          lastHeartbeatAt,
+          updatedAt: now,
+        })
+        .where(eq(runnerAccounts.id, existing.id))
+        .run();
+      const updated = db.select().from(runnerAccounts).where(eq(runnerAccounts.id, existing.id)).get()!;
+      return { account: toRunnerAccountInfo(updated), desiredAction: updated.desiredAction ?? null };
+    }
+
+    const id = randomUUID();
+    db.insert(runnerAccounts)
+      .values({
+        id,
+        ownerUserId,
+        accountId: input.accountId,
+        label: sanitizedLabel,
+        kind: input.kind,
+        machine,
+        agentId: input.agentId ?? (caller.type === "agent" ? caller.agentId : null),
+        enabled: input.enabled,
+        state: input.state,
+        desiredAction: null,
+        maskedHandle: sanitizedHandle,
+        fingerprint: input.fingerprint ?? null,
+        quota: sanitizedQuota,
+        plan: input.plan ?? null,
+        lastHeartbeatAt,
+        deletedAt: null,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .run();
+    const created = db.select().from(runnerAccounts).where(eq(runnerAccounts.id, id)).get()!;
+    const spaceId = caller.type === "agent" ? caller.spaceId : null;
+    if (spaceId) {
+      logEvent(spaceId, "runner_account_synced", {
+        agentId: caller.type === "agent" ? caller.agentId : undefined,
+        actorUserId: ownerUserId,
+        payload: { accountId: created.accountId, label: created.label, kind: created.kind, machine: created.machine },
+        now,
+      });
+    }
+    return { account: toRunnerAccountInfo(created), desiredAction: null };
+  }
+
+  function listRunnerAccounts(userId: string): RunnerAccountInfo[] {
+    return db
+      .select()
+      .from(runnerAccounts)
+      .where(and(eq(runnerAccounts.ownerUserId, userId), isNull(runnerAccounts.deletedAt)))
+      .orderBy(asc(runnerAccounts.createdAt))
+      .all()
+      .map(toRunnerAccountInfo);
+  }
+
+  function actOnRunnerAccount(
+    spaceId: string,
+    actorUserId: string,
+    accountRowId: string,
+    input: RunnerAccountActionInput,
+    now = new Date(),
+  ): { account: RunnerAccountInfo } {
+    const row = db.select().from(runnerAccounts).where(eq(runnerAccounts.id, accountRowId)).get();
+    if (!row || row.deletedAt) throw new HttpError(404, "not_found", "Runner account not found.");
+    const role = getWorkspaceRole(db, actorUserId, spaceId);
+    if (!role) throw new HttpError(403, "forbidden", "Space membership required.");
+    if (row.ownerUserId !== actorUserId && role !== "owner") {
+      throw new HttpError(403, "forbidden", "Only the account owner or space owner can manage this runner account.");
+    }
+
+    const linkedAgent = row.agentId ? db.select().from(agents).where(eq(agents.id, row.agentId)).get() : null;
+
+    if (input.action === "stop") {
+      db.update(runnerAccounts)
+        .set({ enabled: false, state: "paused", desiredAction: "pause", updatedAt: now })
+        .where(eq(runnerAccounts.id, row.id))
+        .run();
+      if (linkedAgent) {
+        db.update(agents)
+          .set({ paused: true, pausedReason: row.ownerUserId === actorUserId ? "manual" : "admin", updatedAt: now })
+          .where(eq(agents.identityId, linkedAgent.identityId))
+          .run();
+      }
+      logEvent(spaceId, "runner_account_paused", {
+        actorUserId,
+        agentId: linkedAgent?.id,
+        payload: { id: row.id, accountId: row.accountId, label: row.label, kind: row.kind, machine: row.machine },
+        now,
+      });
+    } else if (input.action === "start") {
+      db.update(runnerAccounts)
+        .set({ enabled: true, state: "online", desiredAction: "resume", updatedAt: now })
+        .where(eq(runnerAccounts.id, row.id))
+        .run();
+      if (linkedAgent) {
+        db.update(agents)
+          .set({ paused: false, pausedReason: null, updatedAt: now })
+          .where(eq(agents.identityId, linkedAgent.identityId))
+          .run();
+      }
+      logEvent(spaceId, "runner_account_resumed", {
+        actorUserId,
+        agentId: linkedAgent?.id,
+        payload: { id: row.id, accountId: row.accountId, label: row.label, kind: row.kind, machine: row.machine },
+        now,
+      });
+    } else {
+      db.update(runnerAccounts)
+        .set({ enabled: false, state: "stopped", desiredAction: "delete", deletedAt: now, updatedAt: now })
+        .where(eq(runnerAccounts.id, row.id))
+        .run();
+      if (linkedAgent) {
+        db.update(agents)
+          .set({ status: "offline", paused: true, pausedReason: "manual", revokedAt: now, updatedAt: now })
+          .where(eq(agents.identityId, linkedAgent.identityId))
+          .run();
+        db.update(agentIdentities)
+          .set({ revokedAt: now })
+          .where(eq(agentIdentities.id, linkedAgent.identityId))
+          .run();
+      }
+      logEvent(spaceId, "runner_account_deleted", {
+        actorUserId,
+        agentId: linkedAgent?.id,
+        payload: {
+          id: row.id,
+          accountId: row.accountId,
+          label: row.label,
+          kind: row.kind,
+          machine: row.machine,
+          clearLocalConfig: Boolean(input.clearLocalConfig),
+        },
+        now,
+      });
+    }
+
+    const updated = db.select().from(runnerAccounts).where(eq(runnerAccounts.id, row.id)).get()!;
+    return { account: toRunnerAccountInfo(updated) };
+  }
+
   function stop() {
     if (watchdogTimer) {
       clearInterval(watchdogTimer);
@@ -6273,6 +6488,9 @@ export function createAgentCollaboration(app: FastifyInstance) {
     updateAgentByHuman,
     registerAgent,
     heartbeatAgent,
+    syncRunnerAccount,
+    listRunnerAccounts,
+    actOnRunnerAccount,
     listAgents,
     whoami,
     createTask,

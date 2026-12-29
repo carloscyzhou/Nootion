@@ -7,6 +7,18 @@ import { chooseProject, repositoryFinder } from "./projects.js";
 import { say } from "./say.js";
 import { installService, runningInBackground, startProcess, stopService, trimLog, watch, type Kept, type ServiceProfile } from "./service.js";
 import { AGENT_CLI_KINDS, agentKindOf, isBuiltInCli, type AgentKind } from "@nootion/shared";
+import {
+  deleteAccount,
+  getAccount,
+  listAccounts,
+  loginAccount,
+  restoreEnabledAccounts,
+  serviceProfileForAccount,
+  startAccount,
+  stopAccount,
+  updateAccount,
+  type LocalRunnerAccount,
+} from "./accounts.js";
 import { detectAvailableClis, findCli, ownClis, saveOwnCli } from "./clis.js";
 import { Fleet } from "./fleet.js";
 import { readInstanceLock } from "./lock.js";
@@ -54,7 +66,22 @@ function warnIfNotGuiSession(home: string) {
   );
 }
 
-function resolveTargetProfile(home: string, profileArg?: string): { dataDir: string; defaultRepoDir: string; service?: ServiceProfile; profileId?: string } {
+function resolveTargetProfile(
+  home: string,
+  profileArg?: string,
+  accountArg?: string,
+): { dataDir: string; defaultRepoDir: string; service?: ServiceProfile; profileId?: string; managedAccount?: LocalRunnerAccount } {
+  if (accountArg) {
+    const acct = getAccount(home, accountArg);
+    if (!acct) throw new Error(say(`未找到本地账号「${accountArg}」。`, `Local runner account "${accountArg}" not found.`));
+    return {
+      dataDir: acct.dataDir,
+      defaultRepoDir: acct.defaultRepoDir,
+      profileId: acct.serviceId,
+      service: serviceProfileForAccount(acct),
+      managedAccount: acct,
+    };
+  }
   if (!profileArg) return { dataDir: defaultDataDir(home), defaultRepoDir: path.join(home, "Nootion") };
   const found = findProfile(home, profileArg);
   if (found) {
@@ -78,6 +105,7 @@ async function main() {
   const args = process.argv.slice(2);
   const home = os.homedir();
   const profileArg = readArg(args, "--profile") ?? readArg(args, "--user") ?? process.env.NOOTION_PROFILE;
+  const accountArg = readArg(args, "--account") ?? process.env.NOOTION_ACCOUNT_ID;
   const takeover = args.includes("--takeover") || args.includes("--replace");
 
   if (args.includes("--detect")) {
@@ -156,6 +184,102 @@ async function main() {
     return;
   }
 
+  if (args[0] === "accounts") {
+    const sub = args[1] ?? "list";
+    if (sub === "list") {
+      const accounts = listAccounts(home);
+      if (!accounts.length) {
+        console.log(say("尚未添加多账号配置。用 `accounts login --kind <cli> --label <名称>` 登录新账号。", "No managed accounts yet. Use `accounts login --kind <cli> --label <name>` to add one."));
+        return;
+      }
+      for (const a of accounts) {
+        const lock = readInstanceLock(a.dataDir);
+        const running = runningInBackground(home, serviceProfileForAccount(a));
+        console.log(
+          `${a.accountId}\tkind=${a.kind}\tlabel=${a.label}\tenabled=${a.enabled}\t${running ? "running" : "stopped"}${lock ? `\tpid=${lock.pid}` : ""}${a.maskedHandle ? `\thandle=${a.maskedHandle}` : ""}\tdir=${a.dataDir}`,
+        );
+      }
+      return;
+    }
+    if (sub === "login") {
+      const kindRaw = readArg(args, "--kind");
+      if (!kindRaw) throw new Error("Missing --kind <cli> (e.g. claude-code, antigravity, gemini-cli).");
+      const kind = agentKindOf(kindRaw);
+      if (!kind) throw new Error(`Invalid --kind "${kindRaw}".`);
+      warnIfNotGuiSession(home);
+      const id = readArg(args, "--id");
+      const label = readArg(args, "--label");
+      const res = loginAccount(home, { kind, accountId: id, label });
+      if (!res.loginOk) {
+        throw new Error(say(`CLI 官方登录未完成（退出码 ${res.status ?? "unknown"}）${res.error ? `：${res.error}` : ""}`, `Official CLI login did not succeed (exit ${res.status ?? "unknown"})${res.error ? `: ${res.error}` : ""}`));
+      }
+      const url = readArg(args, "--url");
+      const code = readArg(args, "--code");
+      if (url && code) {
+        const connected = await connectComputer({
+          baseUrl: url,
+          code,
+          home,
+          dataDir: res.account.dataDir,
+          profile: res.account.serviceId,
+          clis: [kind],
+          name: readArg(args, "--name") ?? res.account.label,
+        });
+        const first = connected[0];
+        if (first) {
+          updateAccount(home, res.account.accountId, {
+            baseUrl: first.baseUrl,
+            ownerUserId: first.ownerUserId,
+            ownerName: first.ownerName,
+          });
+        }
+      }
+      console.log(say(`已登录账号「${res.account.accountId}」（${res.account.kind}，隔离目录 ${res.account.dataDir}）。`, `Logged in account "${res.account.accountId}" (${res.account.kind}, isolated dir ${res.account.dataDir}).`));
+      return;
+    }
+    if (sub === "start") {
+      const id = args[2];
+      if (!id) throw new Error("Usage: accounts start <accountId>");
+      warnIfNotGuiSession(home);
+      const { account, kept } = startAccount(home, id);
+      console.log(say(`已启动账号「${account.accountId}」。`, `Started account "${account.accountId}".`));
+      console.log(keptText(kept, account.serviceId));
+      return;
+    }
+    if (sub === "stop") {
+      const id = args[2];
+      if (!id) throw new Error("Usage: accounts stop <accountId>");
+      const account = stopAccount(home, id);
+      console.log(say(`已停止账号「${account.accountId}」（其他账号不受影响）。`, `Stopped account "${account.accountId}" (other accounts unaffected).`));
+      return;
+    }
+    if (sub === "delete") {
+      const id = args[2];
+      if (!id) throw new Error("Usage: accounts delete <accountId> [--clear-config]");
+      const clearLocalConfig = args.includes("--clear-config");
+      const res = deleteAccount(home, id, { clearLocalConfig });
+      console.log(
+        say(
+          `已停止并删除账号「${res.account.accountId}」（本地配置：${res.clearedLocalConfig ? "已清理" : "已保留"}；工作区文件：已保留）。`,
+          `Stopped and deleted account "${res.account.accountId}" (local config: ${res.clearedLocalConfig ? "cleared" : "kept"}; workspace files: kept).`,
+        ),
+      );
+      return;
+    }
+    if (sub === "restore") {
+      warnIfNotGuiSession(home);
+      const res = restoreEnabledAccounts(home);
+      console.log(
+        say(
+          `已恢复 ${res.restored.length} 个账号，跳过已在运行 ${res.skippedRunning.length} 个，已停用 ${res.skippedDisabled.length} 个。`,
+          `Restored ${res.restored.length} account(s), skipped ${res.skippedRunning.length} already running, ${res.skippedDisabled.length} disabled.`,
+        ),
+      );
+      return;
+    }
+    throw new Error(`Unknown accounts subcommand "${sub}". Expected: list | login | start | stop | delete | restore`);
+  }
+
   if (args[0] === "profiles") {
     const profiles = listProfiles(home);
     if (!profiles.length) {
@@ -176,10 +300,11 @@ async function main() {
     if (args.includes("--all")) {
       stopService(home);
       for (const p of listProfiles(home)) if (p.serviceId) stopService(home, { dataDir: p.dataDir, serviceId: p.serviceId });
-      console.log(say("已停止所有用户 runner。", "Stopped all user runners."));
+      for (const a of listAccounts(home)) stopService(home, serviceProfileForAccount(a));
+      console.log(say("已停止所有用户与账号 runner。", "Stopped all user and account runners."));
       return;
     }
-    const target = resolveTargetProfile(home, profileArg);
+    const target = resolveTargetProfile(home, profileArg, accountArg);
     stopService(home, target.service);
     console.log(say("已停止。", "Stopped."));
     return;
@@ -187,14 +312,19 @@ async function main() {
 
   if (args[0] === "start") {
     warnIfNotGuiSession(home);
-    const target = resolveTargetProfile(home, profileArg);
+    if (args.includes("--all-accounts")) {
+      const res = restoreEnabledAccounts(home);
+      console.log(say(`已恢复 ${res.restored.length} 个已启用账号。`, `Restored ${res.restored.length} enabled account(s).`));
+      return;
+    }
+    const target = resolveTargetProfile(home, profileArg, accountArg);
     console.log(keptText(installService(home, target.service), target.service?.serviceId));
     return;
   }
 
   // What cron and Windows call: it runs, whatever happened to it.
   if (args[0] === "ensure") {
-    const target = resolveTargetProfile(home, profileArg);
+    const target = resolveTargetProfile(home, profileArg, accountArg);
     trimLog(home, undefined, target.service);
     startProcess(home, target.service);
     return;
@@ -202,7 +332,7 @@ async function main() {
 
   if (args[0] === "status") {
     warnIfNotGuiSession(home);
-    const target = resolveTargetProfile(home, profileArg);
+    const target = resolveTargetProfile(home, profileArg, accountArg);
     const log = path.join(target.dataDir, "runner.log");
     const lock = readInstanceLock(target.dataDir);
     console.log(
@@ -215,17 +345,18 @@ async function main() {
   }
 
   if (args.includes("--watch")) {
-    const target = resolveTargetProfile(home, profileArg);
+    const target = resolveTargetProfile(home, profileArg, accountArg);
     watch(home, target.service);
     return;
   }
 
   if (args.includes("--help") || args.includes("-h")) {
     console.log(`Usage:
-  node ~/.nootion/runner.mjs start | stop | status [--profile <id>] [--all]   (in the background; on macOS run in GUI Terminal / Remote Desktop, never SSH)
+  node ~/.nootion/runner.mjs start | stop | status [--profile <id> | --account <id>] [--all] [--all-accounts]
+  node ~/.nootion/runner.mjs accounts list | login --kind <cli> [--id <id>] [--label <name>] | start <id> | stop <id> | delete <id> [--clear-config] | restore
   node ~/.nootion/runner.mjs profiles   (list isolated Nootion user profiles on this computer)
   node ~/.nootion/runner.mjs add <name> <command> <arguments with {prompt}>   (a command line not listed below)
-  node ~/.nootion/runner.mjs [--profile <id>] [--takeover] [--repo </path/to/repo> [--space <name>]] [--kind <kind>]
+  node ~/.nootion/runner.mjs [--profile <id> | --account <id>] [--takeover] [--repo </path/to/repo> [--space <name>]] [--kind <kind>]
   nootion-runner --url <https://nootion.example.com> --token <nta_...> --kind <${AGENT_CLI_KINDS.join("|")}> --repo </path/to/repo> [--name <name>] [--capabilities <a,b>]
   nootion-runner --config <runner.json>
   nootion-runner --detect`);
@@ -235,7 +366,7 @@ async function main() {
   const configPath = readArg(args, "--config");
   const configs: AgentRunnerConfig[] = [];
   let fleet: Fleet | null = null;
-  const target = resolveTargetProfile(home, profileArg);
+  const target = resolveTargetProfile(home, profileArg, accountArg);
 
   const saved = configPath || readArg(args, "--token") || process.env.NOOTION_AGENT_TOKEN ? [] : savedConnections(home, target.dataDir);
 
@@ -262,9 +393,10 @@ async function main() {
       home,
       dataDir: target.dataDir,
       profileId: target.profileId,
+      managedAccount: target.managedAccount,
       takeover,
       background,
-      ...(kind ? { only: (c) => c.kind === kind } : {}),
+      ...(kind ? { only: (c) => c.kind === kind } : target.managedAccount ? { only: (c) => c.kind === target.managedAccount!.kind } : {}),
       configOf: () => ({ repoDir: projectOf(""), repoOf: projectOf, findRepository }),
     });
     // In the background, one may still be installed.

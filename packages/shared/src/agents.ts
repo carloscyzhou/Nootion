@@ -499,6 +499,10 @@ export const AGENT_EVENT_TYPES = [
   "project_deleted",
   "project_member_added",
   "project_member_removed",
+  "runner_account_synced",
+  "runner_account_paused",
+  "runner_account_resumed",
+  "runner_account_deleted",
 ] as const;
 export type AgentEventType = (typeof AGENT_EVENT_TYPES)[number];
 
@@ -1681,3 +1685,82 @@ export const spaceAgentSettingsInput = z.object({
   taskTokenBudget: z.number().int().min(1000).max(1_000_000_000).nullable().optional(),
 });
 export type SpaceAgentSettingsInput = z.infer<typeof spaceAgentSettingsInput>;
+
+export const RUNNER_ACCOUNT_STATES = ["online", "busy", "paused", "stopped", "offline"] as const;
+export type RunnerAccountState = (typeof RUNNER_ACCOUNT_STATES)[number];
+
+export const RUNNER_ACCOUNT_ACTIONS = ["start", "stop", "delete"] as const;
+export type RunnerAccountAction = (typeof RUNNER_ACCOUNT_ACTIONS)[number];
+
+export const RUNNER_ACCOUNT_DESIRED_ACTIONS = ["pause", "resume", "delete"] as const;
+export type RunnerAccountDesiredAction = (typeof RUNNER_ACCOUNT_DESIRED_ACTIONS)[number];
+
+/** Sanitized runner account view synced from a local machine to Nootion (never contains tokens, passwords, or raw credentials). */
+export interface RunnerAccountInfo {
+  id: string;
+  accountId: string;
+  ownerUserId: string;
+  label: string;
+  kind: AgentKind;
+  machine: string;
+  agentId: string | null;
+  enabled: boolean;
+  state: RunnerAccountState;
+  desiredAction: RunnerAccountDesiredAction | null;
+  maskedHandle: string | null;
+  fingerprint: string | null;
+  quota: AgentQuota | null;
+  plan: AgentPlan | null;
+  lastHeartbeatAt: string | null;
+  deletedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export const runnerAccountSyncInput = z
+  .object({
+    accountId: z.string().trim().min(1).max(80),
+    label: z.string().trim().min(1).max(120),
+    kind: kindSchema,
+    machine: z.string().trim().max(120).default(""),
+    agentId: z.string().trim().min(1).max(64).nullable().optional(),
+    enabled: z.boolean(),
+    state: z.enum(RUNNER_ACCOUNT_STATES),
+    maskedHandle: z.string().trim().max(120).nullable().optional(),
+    fingerprint: z.string().trim().max(64).nullable().optional(),
+    quota: z
+      .object({
+        state: z.enum(AGENT_QUOTA_STATES),
+        reason: z.string().trim().max(500).default(""),
+        resetsAt: isoDate.nullable().default(null),
+        probe: quotaProbeSchema.nullable().optional(),
+      })
+      .nullable()
+      .optional(),
+    plan: z
+      .object({
+        at: isoDate,
+        windows: z
+          .array(
+            z.object({
+              name: z.string().trim().max(40).default(""),
+              minutes: z.number().int().min(1).max(1_000_000).nullable(),
+              usedPercent: z.number().min(0).max(1000).nullable(),
+              resetsAt: isoDate.nullable(),
+            }),
+          )
+          .max(8),
+        account: cliAccountSchema.nullable().optional(),
+      })
+      .nullable()
+      .optional(),
+    lastHeartbeatAt: isoDate.nullable().optional(),
+  })
+  .strip();
+export type RunnerAccountSyncInput = z.infer<typeof runnerAccountSyncInput>;
+
+export const runnerAccountActionInput = z.object({
+  action: z.enum(RUNNER_ACCOUNT_ACTIONS),
+  clearLocalConfig: z.boolean().optional(),
+});
+export type RunnerAccountActionInput = z.infer<typeof runnerAccountActionInput>;

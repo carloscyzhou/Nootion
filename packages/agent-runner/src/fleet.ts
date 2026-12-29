@@ -1,6 +1,7 @@
 import path from "node:path";
 import type { AgentKind } from "@nootion/shared";
 import { accountOf, accountSummary, planUsage } from "./account.js";
+import { cliEnvForAccount, reconcileServerAccountAction, type LocalRunnerAccount } from "./accounts.js";
 import { askPlan, planTold } from "./adapters.js";
 import { detectAvailableClis, findCli, defaultsOf, tuningOf } from "./clis.js";
 import { connectFound, savedComputers, savedConnections, type SavedConnection } from "./connect.js";
@@ -30,6 +31,8 @@ export class Fleet {
       dataDir?: string;
       /** Optional profile identifier when running in multi-user mode. */
       profileId?: string;
+      /** Optional managed runner account for multi-account isolation on the same device. */
+      managedAccount?: LocalRunnerAccount;
       /** Replace a live conflicting instance of the same Nootion user instead of exiting. */
       takeover?: boolean;
       /** Enforce single-instance per Nootion user via runner.lock (default true). */
@@ -69,8 +72,12 @@ export class Fleet {
     return this.mine().filter((c) => findCli(c.kind, this.opts.home));
   }
 
+  private get cliEnv(): Record<string, string | undefined> {
+    return this.opts.managedAccount ? { ...process.env, ...cliEnvForAccount(this.opts.managedAccount) } : process.env;
+  }
+
   private queueFor(kind: AgentKind): FairCliQueue {
-    const fp = accountOf(kind, this.opts.home) ?? "default";
+    const fp = accountOf(kind, this.opts.home, this.cliEnv) ?? "default";
     const key = `${kind}-${fp}`;
     let q = this.fairQueues.get(key);
     if (!q) {
@@ -175,10 +182,21 @@ export class Fleet {
           agentToken: c.token,
           kind: c.kind,
           dataDir,
+          managedAccount: this.opts.managedAccount,
+          onAccountAction: this.opts.managedAccount
+            ? async (action) => {
+                const acct = this.opts.managedAccount!;
+                reconcileServerAccountAction(home, acct.accountId, action);
+                if (action === "pause" || action === "delete") {
+                  this.say(`Server requested ${action} for account ${acct.accountId}: stopping local runner`);
+                  await this.stop();
+                }
+              }
+            : undefined,
           mcpConfigPath,
-          account: () => accountOf(c.kind, home),
-          accountSummary: () => accountSummary(c.kind, home),
-          usage: () => planUsage(c.kind, home),
+          account: () => accountOf(c.kind, home, this.cliEnv),
+          accountSummary: () => accountSummary(c.kind, home, this.cliEnv),
+          usage: () => planUsage(c.kind, home, new Date(), this.cliEnv),
           plan: () => planTold(c.kind, home),
           askPlan: () => askPlan(c.kind, home),
           tuning: () => tuningOf(c.kind, home),

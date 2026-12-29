@@ -23,6 +23,8 @@ import {
   atLeast,
   createAgentTokenInput,
   messageSendInput,
+  runnerAccountActionInput,
+  runnerAccountSyncInput,
   spaceAgentSettingsInput,
   taskAcceptHandoffInput,
   taskBlockInput,
@@ -207,6 +209,12 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
     return app.agentCollab.heartbeatAgent(caller, input);
   });
 
+  app.post("/agents/runner-accounts/sync", async (req) => {
+    const input = parseBody(runnerAccountSyncInput, req.body ?? {});
+    const { caller } = resolveDirectAgentCaller(app, req);
+    return app.agentCollab.syncRunnerAccount(caller, input);
+  });
+
   // --- Conversations: agents that join through MCP, one per conversation ---
 
   app.post("/agents/join", async (req) => {
@@ -368,6 +376,18 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
   app.delete<{ Params: { spaceId: string; agentId: string } }>("/spaces/:spaceId/agents/:agentId/token", async (req) => {
     const user = requireHumanSessionEditor(app, req, req.params.spaceId);
     return { agent: app.agentCollab.revokeAgentToken(req.params.spaceId, user.id, req.params.agentId) };
+  });
+
+  app.get<{ Params: { spaceId: string } }>("/spaces/:spaceId/agents/runner-accounts", async (req) => {
+    const caller = resolveSpaceCaller(app, req, req.params.spaceId);
+    return { accounts: app.agentCollab.listRunnerAccounts(caller.userId) };
+  });
+
+  app.post<{ Params: { spaceId: string; accountRowId: string } }>("/spaces/:spaceId/agents/runner-accounts/:accountRowId/action", async (req) => {
+    const caller = resolveSpaceCaller(app, req, req.params.spaceId);
+    if (caller.type !== "human") throw new HttpError(403, "human_only", "Only a person may manage runner accounts.");
+    const input = parseBody(runnerAccountActionInput, req.body ?? {});
+    return app.agentCollab.actOnRunnerAccount(req.params.spaceId, caller.userId, req.params.accountRowId, input);
   });
 
   app.get<{ Params: { spaceId: string } }>("/spaces/:spaceId/agents/settings", async (req) => {

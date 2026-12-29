@@ -30,8 +30,10 @@ import {
   type AgentToolUse,
   type AgentTuning,
   type AgentWhoamiResponse,
+  type RunnerAccountDesiredAction,
 } from "@nootion/shared";
 import type { PlanUsage } from "./account.js";
+import { toSanitizedSyncPayload, type LocalRunnerAccount } from "./accounts.js";
 import type { OnActivity } from "./activity.js";
 import { buildChatFollowUp, buildChatPrompt, buildSummaryPrompt, chatParts, lastThatFit, readChatAnswer, toCompress, type ChatSession } from "./chat.js";
 import { canAnswer } from "./clis.js";
@@ -70,6 +72,10 @@ export interface AgentRunnerConfig {
   worktreesRoot?: string;
   /** Isolated per-Nootion-user runner data directory (defaults to `~/.nootion`). */
   dataDir?: string;
+  /** Optional managed multi-account record (synced sanitized to Nootion, reconciles server pause/delete actions). */
+  managedAccount?: LocalRunnerAccount;
+  /** Callback invoked when the server requests a control action ("pause" | "resume" | "delete") for `managedAccount`. */
+  onAccountAction?: (action: RunnerAccountDesiredAction) => Promise<void> | void;
   /** Optional isolated per-user MCP config file (e.g. for Claude Code `--mcp-config`). */
   mcpConfigPath?: string;
   /** Tells one account of its command line from another, by what it keeps on this computer; null when nobody is signed in. */
@@ -828,6 +834,27 @@ export class AgentRunner {
     const still = res.agent.runningTaskIds;
     if (still && !this.usedUp) for (const slot of sent) if (!still.includes(slot.taskId)) slot.abort.abort();
     this.agentInfo = res.agent;
+    if (this.config.managedAccount) {
+      const state = res.agent.paused ? "paused" : sent.length ? "busy" : "online";
+      try {
+        const synced = await this.api<{ desiredAction?: RunnerAccountDesiredAction | null }>(
+          "POST",
+          "/agents/runner-accounts/sync",
+          toSanitizedSyncPayload(this.config.managedAccount, {
+            state,
+            agentId: res.agent.id,
+            quota: this.quota,
+            plan,
+            lastHeartbeatAt: new Date().toISOString(),
+          }),
+        );
+        if (synced.desiredAction) {
+          await this.config.onAccountAction?.(synced.desiredAction);
+        }
+      } catch {
+        // Best-effort sync; never disrupts task heartbeats.
+      }
+    }
   }
 
   /** Tells Nootion which models there are to choose from: now and then, and with another account, they change. */

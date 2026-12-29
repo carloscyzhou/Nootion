@@ -35,41 +35,49 @@ function subject(token: unknown): unknown {
   }
 }
 
-const claudeFolder = (home: string) => process.env.CLAUDE_CONFIG_DIR || path.join(home, ".claude");
-const codexFolder = (home: string) => process.env.CODEX_HOME || path.join(home, ".codex");
+const claudeFolder = (home: string, env: Record<string, string | undefined> = process.env) =>
+  env.CLAUDE_CONFIG_DIR || path.join(env.NOOTION_CLI_CONFIG_DIR || home, ".claude");
+const codexFolder = (home: string, env: Record<string, string | undefined> = process.env) =>
+  env.CODEX_HOME || path.join(env.NOOTION_CLI_CONFIG_DIR || home, ".codex");
+const geminiFolder = (home: string, env: Record<string, string | undefined> = process.env) =>
+  env.GEMINI_CLI_HOME || path.join(env.NOOTION_CLI_CONFIG_DIR || home, ".gemini");
+const cliHomeOf = (home: string, env: Record<string, string | undefined> = process.env) =>
+  env.NOOTION_CLI_CONFIG_DIR || home;
 
 /** What says who is signed in, so far as it is written in a file: not what changes each time a token is renewed. */
-function signedIn(kind: AgentKind, home: string): unknown {
+function signedIn(kind: AgentKind, home: string, env: Record<string, string | undefined> = process.env): unknown {
+  const cliHome = cliHomeOf(home, env);
   if (kind === "codex") {
-    const auth = readJson(path.join(codexFolder(home), "auth.json"));
+    const auth = readJson(path.join(codexFolder(home, env), "auth.json"));
     return auth && [within(auth, "OPENAI_API_KEY"), within(auth, "tokens", "account_id"), subject(within(auth, "tokens", "id_token"))];
   }
   if (kind === "claude-code") {
-    const file = process.env.CLAUDE_CONFIG_DIR ? path.join(process.env.CLAUDE_CONFIG_DIR, ".claude.json") : path.join(home, ".claude.json");
+    const file = env.CLAUDE_CONFIG_DIR ? path.join(env.CLAUDE_CONFIG_DIR, ".claude.json") : path.join(cliHome, ".claude.json");
     const account = within(readJson(file), "oauthAccount");
     return account && [within(account, "accountUuid"), within(account, "organizationUuid")];
   }
   if (kind === "gemini-cli" || kind === "antigravity") {
+    const gDir = geminiFolder(home, env);
     return (
-      within(readJson(path.join(home, ".gemini", "google_accounts.json")), "active") ??
-      within(readJson(path.join(home, ".gemini", "settings.json")), "security", "auth")
+      within(readJson(path.join(gDir, "google_accounts.json")), "active") ??
+      within(readJson(path.join(gDir, "settings.json")), "security", "auth")
     );
   }
   if (kind === "copilot")
     return (
-      within(readJson(path.join(home, ".copilot", "config.json")), "lastLoggedInUser") ??
-      within(readJson(path.join(home, ".copilot", "config.json")), "last_logged_in_user")
+      within(readJson(path.join(cliHome, ".copilot", "config.json")), "lastLoggedInUser") ??
+      within(readJson(path.join(cliHome, ".copilot", "config.json")), "last_logged_in_user")
     );
-  if (kind === "grok-build") return readText(path.join(home, ".grok", "auth.json"));
+  if (kind === "grok-build") return readText(path.join(cliHome, ".grok", "auth.json"));
   if (kind === "qwen-code")
-    return within(readJson(path.join(home, ".qwen", "settings.json")), "security", "auth") ?? readText(path.join(home, ".qwen", "oauth_creds.json"));
-  if (kind === "opencode") return readText(path.join(home, ".local", "share", "opencode", "auth.json"));
+    return within(readJson(path.join(cliHome, ".qwen", "settings.json")), "security", "auth") ?? readText(path.join(cliHome, ".qwen", "oauth_creds.json"));
+  if (kind === "opencode") return readText(path.join(env.XDG_DATA_HOME || path.join(cliHome, ".local", "share"), "opencode", "auth.json"));
   return null;
 }
 
 /** Tells one account from another, without telling which: null when nobody is signed in, or it isn't known. */
-export function accountOf(kind: AgentKind, home: string): string | null {
-  const who = signedIn(kind, home);
+export function accountOf(kind: AgentKind, home: string, env: Record<string, string | undefined> = process.env): string | null {
+  const who = signedIn(kind, home, env);
   if (!who || (Array.isArray(who) && !who.some(Boolean))) return null;
   return createHash("sha256").update(JSON.stringify(who)).digest("hex").slice(0, 16);
 }
@@ -92,22 +100,23 @@ export function maskAccountHandle(raw: string): string {
  * Returns non-secret CLI account identity (fingerprint + masked human-readable label) so Nootion can show
  * which CLI account backs an agent and which Nootion users share its quota pool.
  */
-export function accountSummary(kind: AgentKind, home: string): AgentCliAccount | null {
-  const fingerprint = accountOf(kind, home);
+export function accountSummary(kind: AgentKind, home: string, env: Record<string, string | undefined> = process.env): AgentCliAccount | null {
+  const fingerprint = accountOf(kind, home, env);
   if (!fingerprint) return null;
+  const cliHome = cliHomeOf(home, env);
   let handle = "";
   if (kind === "claude-code") {
-    const file = process.env.CLAUDE_CONFIG_DIR ? path.join(process.env.CLAUDE_CONFIG_DIR, ".claude.json") : path.join(home, ".claude.json");
+    const file = env.CLAUDE_CONFIG_DIR ? path.join(env.CLAUDE_CONFIG_DIR, ".claude.json") : path.join(cliHome, ".claude.json");
     const account = within(readJson(file), "oauthAccount");
     const email = within(account, "emailAddress");
     const org = within(account, "organizationName");
     if (typeof email === "string" && email.trim()) handle = maskAccountHandle(email);
     else if (typeof org === "string" && org.trim()) handle = org.trim().slice(0, 40);
   } else if (kind === "gemini-cli" || kind === "antigravity") {
-    const active = within(readJson(path.join(home, ".gemini", "google_accounts.json")), "active");
+    const active = within(readJson(path.join(geminiFolder(home, env), "google_accounts.json")), "active");
     if (typeof active === "string" && active.trim()) handle = maskAccountHandle(active);
   } else if (kind === "copilot") {
-    const cfg = readJson(path.join(home, ".copilot", "config.json"));
+    const cfg = readJson(path.join(cliHome, ".copilot", "config.json"));
     const user = within(cfg, "lastLoggedInUser") ?? within(cfg, "last_logged_in_user");
     if (typeof user === "string" && user.trim()) handle = maskAccountHandle(user);
   }
@@ -174,9 +183,9 @@ const parsed = (line: string): Record<string, unknown> | null => {
 };
 
 /** Codex writes with each answer how much of its windows is used: also the one of the desktop app, on the same account. */
-function codexUsage(home: string, now: Date): PlanUsage | null {
+function codexUsage(home: string, now: Date, env: Record<string, string | undefined> = process.env): PlanUsage | null {
   let latest: PlanUsage | null = null;
-  for (const file of recentFiles(path.join(codexFolder(home), "sessions"), 3, now.getTime() - 7 * 24 * HOUR)) {
+  for (const file of recentFiles(path.join(codexFolder(home, env), "sessions"), 3, now.getTime() - 7 * 24 * HOUR)) {
     for (const line of lastLines(file)) {
       if (!line.includes('"rate_limits"')) continue;
       const entry = parsed(line);
@@ -211,10 +220,10 @@ function codexUsage(home: string, now: Date): PlanUsage | null {
 }
 
 /** Claude Code writes an answer of its own when the plan is used up, and may record rate_limit_event windows in session logs. */
-function claudeUsage(home: string, now: Date): PlanUsage | null {
+function claudeUsage(home: string, now: Date, env: Record<string, string | undefined> = process.env): PlanUsage | null {
   let latest: PlanUsage | null = null;
   let latestWindows: { at: Date; windows: AgentPlanWindow[] } | null = null;
-  for (const file of recentFiles(path.join(claudeFolder(home), "projects"), 2, now.getTime() - 7 * 24 * HOUR)) {
+  for (const file of recentFiles(path.join(claudeFolder(home, env), "projects"), 2, now.getTime() - 7 * 24 * HOUR)) {
     const lines = lastLines(file);
     const rateEvents: unknown[] = [];
     let rateAt: Date | null = null;
@@ -258,9 +267,9 @@ function claudeUsage(home: string, now: Date): PlanUsage | null {
 }
 
 /** How the plan stands by what was written last on this computer, by any conversation of the account; null when it isn't known. */
-export function planUsage(kind: AgentKind, home: string, now = new Date()): PlanUsage | null {
+export function planUsage(kind: AgentKind, home: string, now = new Date(), env: Record<string, string | undefined> = process.env): PlanUsage | null {
   try {
-    return kind === "codex" ? codexUsage(home, now) : kind === "claude-code" ? claudeUsage(home, now) : null;
+    return kind === "codex" ? codexUsage(home, now, env) : kind === "claude-code" ? claudeUsage(home, now, env) : null;
   } catch {
     return null;
   }

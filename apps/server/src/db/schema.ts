@@ -16,6 +16,8 @@ import type {
   AgentPlan,
   AgentQuota,
   AgentTuning,
+  RunnerAccountDesiredAction,
+  RunnerAccountState,
   ConnectorState,
   ConnectorTool,
   AgentScope,
@@ -1303,6 +1305,39 @@ export const agentComputers = sqliteTable(
     createdAt: createdAt(),
   },
   (t) => [uniqueIndex("agent_computers_token_hash_unique").on(t.tokenHash), index("agent_computers_owner_idx").on(t.ownerUserId)],
+);
+
+/** Sanitized local runner accounts synced to Nootion (never stores tokens, passwords, or raw CLI credentials). */
+export const runnerAccounts = sqliteTable(
+  "runner_accounts",
+  {
+    id: text("id").primaryKey(),
+    ownerUserId: text("owner_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    accountId: text("account_id").notNull(),
+    label: text("label").notNull(),
+    kind: text("kind").$type<AgentKind>().notNull(),
+    machine: text("machine").notNull().default(""),
+    agentId: text("agent_id"),
+    enabled: integer("enabled", { mode: "boolean" }).notNull().default(true),
+    state: text("state").$type<RunnerAccountState>().notNull().default("offline"),
+    desiredAction: text("desired_action").$type<RunnerAccountDesiredAction | null>(),
+    maskedHandle: text("masked_handle"),
+    fingerprint: text("fingerprint"),
+    quota: text("quota", { mode: "json" }).$type<AgentQuota>(),
+    plan: text("plan", { mode: "json" }).$type<AgentPlan>(),
+    lastHeartbeatAt: integer("last_heartbeat_at", { mode: "timestamp_ms" }),
+    deletedAt: integer("deleted_at", { mode: "timestamp_ms" }),
+    createdAt: createdAt(),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(unixepoch('subsec') * 1000)`),
+  },
+  (t) => [
+    uniqueIndex("runner_accounts_owner_machine_acct_unique").on(t.ownerUserId, t.machine, t.accountId),
+    index("runner_accounts_owner_idx").on(t.ownerUserId, t.deletedAt),
+  ],
 );
 
 /** An MCP server a person connected for their agents, who reach it through Nootion (connectors.ts). */

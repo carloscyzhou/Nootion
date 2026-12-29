@@ -1,0 +1,139 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { FastifyInstance } from "fastify";
+import { eq } from "drizzle-orm";
+import { agentEvents } from "../src/db/schema.js";
+import { Client, makeApp, setupAdmin } from "./helpers.js";
+
+let app: FastifyInstance;
+let admin: Client;
+let spaceId: string;
+
+beforeEach(async () => {
+  app = await makeApp();
+  admin = await setupAdmin(app);
+  spaceId = await admin.personalWorkspace();
+});
+
+afterEach(async () => {
+  await app.close();
+});
+
+async function createAgent(name: string, kind: string) {
+  const res = await admin.post(`/api/spaces/${spaceId}/agents/tokens`, { name, kind });
+  expect(res.statusCode).toBe(200);
+  return res.json() as { token: string; agent: { id: string; name: string } };
+}
+
+describe("Runner multi-account server sync, sanitization, consistency & audit", () => {
+  it("syncs sanitized account state, strips/redacts secrets, and supports server-side start/stop/delete with audit trail", async () => {
+    const a = await createAgent("claude-work", "claude-code");
+    const b = await createAgent("agy-alt", "antigravity");
+
+    // Sync account A (intentionally including disallowed secret keys & secret-like text in reason to verify stripping/redaction).
+    const syncA = await app.inject({
+      method: "POST",
+      url: "/api/agents/runner-accounts/sync",
+      headers: { authorization: `Bearer ${a.token}` },
+      payload: {
+        accountId: "claude-work",
+        label: "Claude Work",
+        kind: "claude-code",
+        machine: "mac-mini",
+        agentId: a.agent.id,
+        enabled: true,
+        state: "online",
+        maskedHandle: "claude-code · ca***s@company.com",
+        fingerprint: "1122334455667788",
+        quota: { state: "low", reason: "Bearer sk-ant-secret1234567890 low", resetsAt: "2026-12-30T05:00:00.000Z" },
+        token: "nta_must_be_stripped",
+        password: "plaintext-password",
+      },
+    });
+    expect(syncA.statusCode).toBe(200);
+    const bodyA = syncA.json();
+    expect(bodyA.desiredAction).toBeNull();
+    expect(bodyA.account.accountId).toBe("claude-work");
+    expect(bodyA.account.maskedHandle).toBe("claude-code · ca***s@company.com");
+    expect(bodyA.account.quota.reason).not.toContain("sk-ant-secret1234567890");
+    expect(JSON.stringify(bodyA)).not.toContain("nta_must_be_stripped");
+    expect(JSON.stringify(bodyA)).not.toContain("plaintext-password");
+
+    // Sync account B on the same machine.
+    const syncB = await app.inject({
+      method: "POST",
+      url: "/api/agents/runner-accounts/sync",
+      headers: { authorization: `Bearer ${b.token}` },
+      payload: {
+        accountId: "agy-alt",
+        label: "Agy Alt",
+        kind: "antigravity",
+        machine: "mac-mini",
+        agentId: b.agent.id,
+        enabled: true,
+        state: "busy",
+        maskedHandle: "antigravity · al***t@gmail.com",
+        fingerprint: "8877665544332211",
+      },
+    });
+    expect(syncB.statusCode).toBe(200);
+
+    // Server readback lists both accounts with sanitized data only.
+    const list1 = await admin.get(`/api/spaces/${spaceId}/agents/runner-accounts`);
+    expect(list1.statusCode).toBe(200);
+    const accounts1 = list1.json().accounts as { id: string; accountId: string; enabled: boolean; state: string }[];
+    expect(accounts1.map((x) => x.accountId)).toEqual(["claude-work", "agy-alt"]);
+    const rowA = accounts1.find((x) => x.accountId === "claude-work")!;
+    const rowB = accounts1.find((x) => x.accountId === "agy-alt")!;
+
+    // Stop account A from server -> pauses account A and its linked agent, does NOT touch account B, writes audit log.
+    const stopRes = await admin.post(`/api/spaces/${spaceId}/agents/runner-accounts/${rowA.id}/action`, { action: "stop" });
+    expect(stopRes.statusCode).toBe(200);
+    expect(stopRes.json().account.enabled).toBe(false);
+    expect(stopRes.json().account.state).toBe("paused");
+    expect(stopRes.json().account.desiredAction).toBe("pause");
+
+    // Next sync from A while still enabled=true receives desiredAction="pause" so local runner reconciles.
+    const reconcilePause = await app.inject({
+      method: "POST",
+      url: "/api/agents/runner-accounts/sync",
+      headers: { authorization: `Bearer ${a.token}` },
+      payload: { accountId: "claude-work", label: "Claude Work", kind: "claude-code", machine: "mac-mini", enabled: true, state: "online" },
+    });
+    expect(reconcilePause.json().desiredAction).toBe("pause");
+
+    // Once A reports enabled=false, desiredAction clears.
+    const ackPause = await app.inject({
+      method: "POST",
+      url: "/api/agents/runner-accounts/sync",
+      headers: { authorization: `Bearer ${a.token}` },
+      payload: { accountId: "claude-work", label: "Claude Work", kind: "claude-code", machine: "mac-mini", enabled: false, state: "paused" },
+    });
+    expect(ackPause.json().desiredAction).toBeNull();
+
+    // Resume account A.
+    const startRes = await admin.post(`/api/spaces/${spaceId}/agents/runner-accounts/${rowA.id}/action`, { action: "start" });
+    expect(startRes.statusCode).toBe(200);
+    expect(startRes.json().account.enabled).toBe(true);
+    expect(startRes.json().account.desiredAction).toBe("resume");
+
+    // Delete account A -> soft-deleted on server, hidden from list, B remains online & untouched.
+    const delRes = await admin.post(`/api/spaces/${spaceId}/agents/runner-accounts/${rowA.id}/action`, {
+      action: "delete",
+      clearLocalConfig: false,
+    });
+    expect(delRes.statusCode).toBe(200);
+    expect(delRes.json().account.state).toBe("stopped");
+    expect(delRes.json().account.deletedAt).toBeTruthy();
+
+    const list2 = await admin.get(`/api/spaces/${spaceId}/agents/runner-accounts`);
+    expect(list2.json().accounts.map((x: { id: string }) => x.id)).toEqual([rowB.id]);
+
+    // Verify audit events were recorded for sync, pause, resume, and delete.
+    const events = app.db.select().from(agentEvents).where(eq(agentEvents.spaceId, spaceId)).all();
+    const types = events.map((e) => e.eventType);
+    expect(types).toContain("runner_account_synced");
+    expect(types).toContain("runner_account_paused");
+    expect(types).toContain("runner_account_resumed");
+    expect(types).toContain("runner_account_deleted");
+  });
+});
