@@ -1,0 +1,296 @@
+import { useEffect, useRef, useState } from "react";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { ArrowDown, CheckCircle2, ChevronRight, Circle, Loader2, Terminal, XCircle } from "lucide-react";
+import { t, type AgentTaskInfo, type AgentToolUse } from "@nootion/shared";
+import { api } from "../lib/api";
+import { Badge } from "../ui/badge";
+import { isAtWork, TaskProgress } from "./Board";
+import { spacePath, useAgentSpace } from "./data";
+import { Ago, clock, LastSign } from "./parts";
+
+/** Format duration in milliseconds cleanly with tabular numbers. */
+export function formatToolDuration(ms: number | undefined): string {
+  if (ms === undefined || ms < 0) return "";
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  const sec = ms / 1000;
+  return sec < 60 ? `${sec.toFixed(sec < 10 ? 1 : 0)}s` : `${Math.floor(sec / 60)}m ${Math.round(sec % 60)}s`;
+}
+
+const OUTPUT_FOLD_CHARS = 420;
+const OUTPUT_FOLD_LINES = 8;
+
+/**
+ * Refined step checklist + progress summary + fixed-height scrollable tool activity log.
+ * Follows DESIGN.md: flat neutral surfaces, single accent, fixed heights, zero CLS.
+ */
+export function ProgressSection({ task }: { task: AgentTaskInfo }) {
+  const active = isAtWork(task);
+  const currentIdx = active ? task.steps.findIndex((s) => !s.done) : -1;
+
+  return (
+    <div className="space-y-4" data-progress-section>
+      {/* Aligned progress bar + step count + activity telemetry */}
+      <div className="space-y-2">
+        <div className="flex min-h-5 items-center gap-3">
+          <div className="min-w-0 flex-1">
+            <TaskProgress task={task} />
+          </div>
+        </div>
+        <div className="flex min-h-5 flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs text-dim">
+          <LastSign task={task} />
+          {task.steps.length > 0 && (
+            <span className="shrink-0 whitespace-nowrap tabular-nums">
+              {t("agents.steps", { done: task.steps.filter((s) => s.done).length, total: task.steps.length })}
+            </span>
+          )}
+        </div>
+      </div>
+
+      {/* Step checklist with distinct hierarchy: current highlighted, done muted, pending quietest */}
+      {task.steps.length > 0 && (
+        <ol className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-canvas" data-step-list>
+          {task.steps.map((step, i) => {
+            const isCurrent = i === currentIdx;
+            const state = step.done ? "done" : isCurrent ? "current" : "todo";
+            return (
+              <li
+                key={`${i}-${step.title}`}
+                data-step-item={state}
+                className={`flex min-h-10 items-start gap-3 px-3 py-2.5 text-sm transition-colors ${isCurrent ? "bg-fill" : ""}`}
+              >
+                <span className="mt-0.5 flex size-4 shrink-0 items-center justify-center">
+                  {step.done ? (
+                    <CheckCircle2 size={16} className="text-good" aria-label={t("agents.tools.stepDone")} />
+                  ) : isCurrent ? (
+                    <span className="relative flex size-3 items-center justify-center" aria-label={t("agents.tools.stepCurrent")}>
+                      <span className="absolute inline-flex size-3 animate-ping rounded-full bg-accent/40 motion-reduce:hidden" />
+                      <span className="relative inline-flex size-2 rounded-full bg-accent" />
+                    </span>
+                  ) : (
+                    <Circle size={15} className="text-dim/40" aria-label={t("agents.tools.stepTodo")} />
+                  )}
+                </span>
+                <span className="mt-0.5 w-5 shrink-0 text-xs text-dim tabular-nums">{i + 1}.</span>
+                <span
+                  className={`min-w-0 flex-1 [overflow-wrap:anywhere] ${
+                    step.done ? "text-dim line-through decoration-dim/40" : isCurrent ? "font-medium text-ink" : "text-dim/70"
+                  }`}
+                >
+                  {step.title}
+                </span>
+                {isCurrent && (
+                  <Badge variant="neutral" className="shrink-0 text-link">
+                    {t("agents.tools.stepCurrent")}
+                  </Badge>
+                )}
+              </li>
+            );
+          })}
+        </ol>
+      )}
+
+      {/* Fixed-height scrollable tool usage log */}
+      <ToolLog task={task} />
+    </div>
+  );
+}
+
+/** Fixed-height scrollable tool activity container with smart auto-scroll and expandable redacted details. */
+export function ToolLog({ task }: { task: AgentTaskInfo }) {
+  const { spaceId } = useAgentSpace();
+  const active = isAtWork(task);
+  const query = useQuery({
+    queryKey: ["agents", spaceId, "task-tools", task.id],
+    queryFn: () => api<{ tools: AgentToolUse[] }>(spacePath(spaceId, `/tasks/${task.id}/tools`)),
+    refetchInterval: active ? 5000 : false,
+    placeholderData: keepPreviousData,
+  });
+
+  const tools = query.data?.tools?.length ? query.data.tools : (task.activity?.tools ?? []);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const pinnedRef = useRef(true);
+  const prevLenRef = useRef(0);
+  const [pinned, setPinned] = useState(true);
+  const [unseen, setUnseen] = useState(0);
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+
+  // Auto-scroll only when the user is already near the bottom; never yank away while reading history.
+  useEffect(() => {
+    const el = scrollRef.current;
+    const prev = prevLenRef.current;
+    prevLenRef.current = tools.length;
+    if (!el || tools.length <= prev) return;
+    if (pinnedRef.current) {
+      el.scrollTop = el.scrollHeight;
+      setUnseen(0);
+    } else if (prev > 0) {
+      setUnseen((n) => n + (tools.length - prev));
+    }
+  }, [tools.length]);
+
+  const handleScroll = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 24;
+    pinnedRef.current = atBottom;
+    setPinned(atBottom);
+    if (atBottom) setUnseen(0);
+  };
+
+  const jumpToBottom = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    pinnedRef.current = true;
+    setPinned(true);
+    setUnseen(0);
+  };
+
+  if (!active && tools.length === 0) return null;
+
+  return (
+    <div className="space-y-2" data-tool-log>
+      <div className="flex h-7 items-center gap-2">
+        <Terminal size={14} className="shrink-0 text-dim" aria-hidden />
+        <h3 className="truncate text-xs font-semibold text-dim">{t("agents.tools.title")}</h3>
+        <Badge className="shrink-0">{t("agents.tools.count", { count: tools.length })}</Badge>
+      </div>
+
+      <div className="relative h-64 overflow-hidden rounded-xl border border-line bg-canvas" data-tool-log-container>
+        {tools.length === 0 ? (
+          <div className="flex h-full items-center justify-center px-4 text-xs text-dim">{t("agents.tools.empty")}</div>
+        ) : (
+          <div ref={scrollRef} onScroll={handleScroll} className="ag-scroll h-full overflow-y-auto overscroll-contain divide-y divide-line" data-live-tools>
+            {tools.map((use, i) => {
+              const key = use.id ? `${use.id}-${i}` : `${use.at}-${i}`;
+              const isOpen = !!expanded[key];
+              const dur = formatToolDuration(use.ms);
+              return (
+                <ToolRow
+                  key={key}
+                  use={use}
+                  active={active}
+                  open={isOpen}
+                  duration={dur}
+                  onToggle={() => setExpanded((prev) => ({ ...prev, [key]: !prev[key] }))}
+                />
+              );
+            })}
+          </div>
+        )}
+
+        {!pinned && tools.length > 0 && (
+          <button
+            type="button"
+            onClick={jumpToBottom}
+            data-tools-scroll-bottom
+            className="absolute right-3 bottom-3 inline-flex h-8 items-center gap-1.5 rounded-full bg-ink px-3 text-xs font-medium text-card transition-opacity outline-none hover:opacity-90 focus-visible:ring-2 focus-visible:ring-accent"
+          >
+            <ArrowDown size={13} aria-hidden />
+            <span>{t("agents.tools.scrollBottom")}</span>
+            {unseen > 0 && <span className="tabular-nums">+{unseen}</span>}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function ToolRow({
+  use,
+  active,
+  open,
+  duration,
+  onToggle,
+}: {
+  use: AgentToolUse;
+  active: boolean;
+  open: boolean;
+  duration: string;
+  onToggle: () => void;
+}) {
+  const [fullOutput, setFullOutput] = useState(false);
+  const statusIcon =
+    use.ok === true ? (
+      <CheckCircle2 size={14} className="shrink-0 text-good" aria-label={t("agents.tools.ok")} />
+    ) : use.ok === false ? (
+      <XCircle size={14} className="shrink-0 text-bad" aria-label={t("agents.tools.failed")} />
+    ) : active ? (
+      <Loader2 size={14} className="shrink-0 animate-spin text-accent motion-reduce:animate-none" aria-label={t("agents.tools.running")} />
+    ) : (
+      <Circle size={14} className="shrink-0 text-dim/50" aria-hidden />
+    );
+
+  const output = use.output?.trim() ?? "";
+  const outputLines = output ? output.split("\n") : [];
+  const outputLong = output.length > OUTPUT_FOLD_CHARS || outputLines.length > OUTPUT_FOLD_LINES;
+  const shownOutput =
+    !outputLong || fullOutput
+      ? output
+      : outputLines.slice(0, OUTPUT_FOLD_LINES).join("\n").slice(0, OUTPUT_FOLD_CHARS).trimEnd() + "…";
+
+  return (
+    <div data-tool-row={use.name}>
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-expanded={open}
+        className="flex h-10 w-full items-center gap-2 px-3 text-left text-xs transition-colors outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
+      >
+        <ChevronRight size={13} className={`shrink-0 text-dim transition-transform ${open ? "rotate-90" : ""}`} aria-hidden />
+        {statusIcon}
+        <span className="shrink-0 font-mono font-medium text-ink">{use.name}</span>
+        <span className="min-w-0 flex-1 truncate font-mono text-dim" title={use.what || use.input || use.name}>
+          {use.what}
+        </span>
+        {duration && <span className="shrink-0 text-dim tabular-nums">{duration}</span>}
+        <Ago at={use.at} className="shrink-0 text-dim tabular-nums" />
+      </button>
+
+      {open && (
+        <div className="space-y-2.5 border-t border-line bg-card px-3 py-3 text-xs" data-tool-detail>
+          <div className="flex flex-wrap items-center gap-2 text-dim">
+            <Badge variant={use.ok === true ? "good" : use.ok === false ? "bad" : "neutral"}>
+              {t(use.ok === true ? "agents.tools.ok" : use.ok === false ? "agents.tools.failed" : "agents.tools.running")}
+            </Badge>
+            <span className="tabular-nums">{clock(use.at)}</span>
+            {duration && <span className="tabular-nums">· {duration}</span>}
+          </div>
+
+          <div className="space-y-1">
+            <div className="font-medium text-dim">{t("agents.tools.input")}</div>
+            {use.input || use.what ? (
+              <pre className="ag-scroll max-h-32 overflow-auto rounded-lg bg-fill p-2.5 font-mono text-xs text-ink whitespace-pre-wrap [overflow-wrap:anywhere]">
+                {use.input || use.what}
+              </pre>
+            ) : (
+              <p className="text-dim">{t("agents.tools.noOutput")}</p>
+            )}
+          </div>
+
+          <div className="space-y-1">
+            <div className="font-medium text-dim">{t("agents.tools.output")}</div>
+            {output ? (
+              <>
+                <pre className="ag-scroll max-h-48 overflow-auto rounded-lg bg-fill p-2.5 font-mono text-xs text-ink whitespace-pre-wrap [overflow-wrap:anywhere]">
+                  {shownOutput}
+                </pre>
+                {outputLong && (
+                  <button
+                    type="button"
+                    onClick={() => setFullOutput((v) => !v)}
+                    className="rounded text-xs font-medium text-link outline-none hover:underline focus-visible:ring-2 focus-visible:ring-accent"
+                  >
+                    {t(fullOutput ? "agents.less" : "agents.more")}
+                  </button>
+                )}
+              </>
+            ) : (
+              <p className="text-dim">{t("agents.tools.noOutput")}</p>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

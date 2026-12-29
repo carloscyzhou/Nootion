@@ -93,6 +93,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Added
 
+- AI agents: plan usage windows across every CLI follow one canonical order — short window before long window (5 hours → 7 days),
+  and Antigravity's pools are fixed as Gemini first, Claude + GPT second.
+- AI agents: project agents are persistent members and stay on their project after tasks finish or while offline, showing
+  historical task counts and project-filtered history (including done, cancelled, and review records) until explicitly removed
+  from the project (with confirmation, audit log, and re-add support).
+- AI agents: task progress shows a clearer step hierarchy (current step highlighted, done muted, pending quiet), a fixed-height
+  scrollable tool activity log with redacted input/output/duration details and jump-to-latest control, and a multi-agent
+  collaboration view with subtask tree, rolled-up progress, and cross-agent exchanges.
+- AI agents: every activity entry shows an avatar, repeated same-reason blocks display fold counts, and the global activity feed
+  groups by task by default with a chronological toggle.
 - AI agents: a new task is told in one's own words. One names agents with "@", adds files and pages, and an agent that is there
   splits the work into tasks (title, description, criteria, agent, order) to check, change and create together; a single task
   is created at once. Priority, reviewer and what comes first are under "Advanced options", closed.

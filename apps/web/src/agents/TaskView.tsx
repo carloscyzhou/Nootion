@@ -36,16 +36,18 @@ import {
   useAgentChanges,
   useAgentSpace,
 } from "./data";
-import { isAtWork, TaskProgress } from "./Board";
+import { isAtWork } from "./Board";
+import { CollaborationView } from "./CollaborationView";
 import { AttachButton, ChosenFiles, FileList, moveDraft, useDraft, useFiles, type Files } from "./Files";
 import { canChooseEffort, canChooseModel, EffortPicker, ModelPicker } from "./ModelPicker";
 import { PageTree } from "./PageTree";
-import { agentState, Ago, areaClass, Button, cardClass, Clamp, clock, headingClass, LastSign, Segments, StatusText, titleClass } from "./parts";
+import { agentState, Ago, areaClass, Button, cardClass, Clamp, clock, headingClass, Segments, StatusText, titleClass } from "./parts";
 import { AgentPicker, AgentsPicker, PriorityPicker, ProjectPicker, TasksPicker } from "./pickers";
 import { ProbeDetails } from "./ProbeDetails";
 import { RichText } from "./RichText";
 import { Section } from "./Split";
 import { Timeline } from "./Timeline";
+import { ProgressSection } from "./ToolLog";
 
 export function TaskView({ task }: { task: AgentTaskInfo }) {
   const space = useAgentSpace();
@@ -89,36 +91,12 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
         </div>
       ) : (
         <>
-          {(task.steps.length > 0 || isAtWork(task)) && (
+          {(task.steps.length > 0 || isAtWork(task) || (task.activity?.toolCalls ?? 0) > 0 || !!task.activity?.tools.length) && (
             <Part title={t("agents.task.progress")} data="progress">
-              <div className="space-y-3">
-                <TaskProgress task={task} />
-                {task.steps.length > 0 && (
-                  <ul className="space-y-2 text-sm">
-                    {task.steps.map((step, i) => (
-                      <li key={i} className="flex items-start gap-2">
-                        {step.done ? <CheckCircle2 size={16} className="mt-0.5 shrink-0 text-good" /> : <Circle size={16} className="mt-0.5 shrink-0 text-dim/50" />}
-                        <span className={`min-w-0 [overflow-wrap:anywhere] ${step.done ? "text-dim" : "text-ink"}`}>{step.title}</span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-                {isAtWork(task) && <LastSign task={task} />}
-                {isAtWork(task) && !!task.activity?.tools.length && (
-                  <ul className="space-y-1 text-xs text-dim" aria-label={t("agents.activity.latest", { count: task.activity.tools.length })} data-live-tools>
-                    {[...task.activity.tools].reverse().map((use, i) => (
-                      <li key={`${use.at}-${i}`} className="flex h-4 items-center gap-2">
-                        <span className="min-w-0 flex-1 truncate" title={use.what || use.name}>
-                          <span className="font-medium text-ink">{use.name}</span> {use.what}
-                        </span>
-                        <Ago at={use.at} className="shrink-0" />
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
+              <ProgressSection task={task} />
             </Part>
           )}
+          <CollaborationView task={task} />
           {(result || tests || task.resultFiles.length > 0) && (
             <Part title={t("agents.task.result")} data="result">
               <Clamp max={420}>

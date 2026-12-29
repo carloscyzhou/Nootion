@@ -1,6 +1,8 @@
 import { z } from "zod";
 import type { MemoryNote } from "./memory.js";
 
+export * from "./agent-redact.js";
+
 /** Prefix of the tokens of agents: each reaches only the spaces its agent was let in. */
 export const AGENT_TOKEN_PREFIX = "nta_";
 
@@ -165,6 +167,27 @@ export interface AgentPlan {
   at: string;
   windows: AgentPlanWindow[];
 }
+/**
+ * Canonical display order of plan usage windows across all CLIs:
+ * - Short window before long window (5 hours -> 7 days; unknown length last).
+ * - Overall (unnamed) windows first; for multi-pool CLIs (Antigravity), Gemini pool before Claude+GPT pool, then others alphabetically.
+ */
+export function sortPlanWindows(windows: readonly AgentPlanWindow[], _kind?: AgentKind): AgentPlanWindow[] {
+  const poolRank = (name: string) => {
+    const clean = name.trim();
+    if (!clean) return 0;
+    if (/gemini/i.test(clean)) return 1;
+    if (/claude|gpt/i.test(clean)) return 2;
+    return 3;
+  };
+  return [...windows].sort((a, b) => {
+    const [ra, rb] = [poolRank(a.name), poolRank(b.name)];
+    if (ra !== rb) return ra - rb;
+    const byName = a.name.trim().localeCompare(b.name.trim());
+    if (byName !== 0) return byName;
+    return (a.minutes ?? Number.MAX_SAFE_INTEGER) - (b.minutes ?? Number.MAX_SAFE_INTEGER);
+  });
+}
 /** The apps whose use of their plan a program can read. */
 export const PLAN_TOLD_BY: readonly string[] = ["codex", "claude-code", "antigravity"];
 
@@ -243,6 +266,8 @@ export const AGENT_EVENT_TYPES = [
   "project_created",
   "project_updated",
   "project_deleted",
+  "project_member_added",
+  "project_member_removed",
 ] as const;
 export type AgentEventType = (typeof AGENT_EVENT_TYPES)[number];
 
@@ -408,6 +433,10 @@ export interface AgentProject {
   /** The agents its new tasks are given to, unless others are named. */
   assigneeAgentIds: string[];
   reviewerAgentId: string | null;
+  /** Who works on it: whoever once had a task of it or joined it stays, also when gone, until a person takes them out. */
+  memberAgentIds: string[];
+  /** Those taken out: they get nothing new of it, until a person lets them in again. */
+  removedAgentIds: string[];
   archivedAt: string | null;
   createdAt: string;
   updatedAt: string;
@@ -468,11 +497,27 @@ export interface AgentTaskActivity {
   tools: AgentToolUse[];
 }
 
-/** A tool a command line used: its name, and what for, never the whole command. */
+/** The most of what a tool was given, and of what it answered, that is kept. */
+export const TOOL_TEXT_MAX = 2000;
+/** How many of its tools a task keeps. */
+export const TOOLS_KEPT = 200;
+
+/**
+ * A tool a command line used: its name, and what for, never the whole command. What it was given and what came out are
+ * without secrets, shortened, and only told where the tools of one task are asked for; a runner may not know them.
+ */
 export interface AgentToolUse {
   at: string;
   name: string;
   what: string;
+  /** The same for the same use, told again once it is over. */
+  id?: string;
+  input?: string;
+  output?: string;
+  /** Whether it went well; left out while it runs, or when that isn't known. */
+  ok?: boolean;
+  /** How long it took. */
+  ms?: number;
 }
 
 export interface AgentTaskInfo {
@@ -1105,7 +1150,20 @@ export const taskActivityInput = z.object({
   at: isoDate,
   toolCalls: z.number().int().min(0).max(100_000),
   filesChanged: z.number().int().min(0).max(1_000_000).nullable(),
-  tools: z.array(z.object({ at: isoDate, name: z.string().trim().min(1).max(80), what: z.string().trim().max(200).default("") })).max(30).default([]),
+  tools: z
+    .array(
+      z.object({
+        at: isoDate,
+        name: z.string().trim().min(1).max(80), what: z.string().trim().max(200).default(""),
+        id: z.string().trim().min(1).max(120).optional(),
+        input: z.string().max(TOOL_TEXT_MAX).optional(),
+        output: z.string().max(TOOL_TEXT_MAX).optional(),
+        ok: z.boolean().optional(),
+        ms: z.number().int().min(0).optional(),
+      }),
+    )
+    .max(30)
+    .default([]),
   /** The command line is through: what isn't in the log yet goes there now. */
   last: z.boolean().default(false),
 });

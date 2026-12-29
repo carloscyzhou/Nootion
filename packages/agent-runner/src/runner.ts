@@ -1298,8 +1298,9 @@ export class AgentRunner {
       seen: (tool) => {
         at = new Date().toISOString();
         if (!tool) return;
-        toolCalls++;
-        tools = [...tools.slice(-29), { at, ...tool }];
+        // Over now: told again as a whole, in place of how it began.
+        if (tool.ok === undefined) toolCalls++;
+        tools = [...tools.filter((x) => !tool.id || x.id !== tool.id).slice(-29), tool];
       },
       stop: async () => {
         clearInterval(timer);

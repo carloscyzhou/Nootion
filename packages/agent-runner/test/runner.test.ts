@@ -385,9 +385,9 @@ describe("@nootion/agent-runner security, CLI adapters, and git worktree isolati
     });
     expect(agyOut.outcome).toBe("signed_out");
     expect(agyOut.error?.signedOut).toBe(true);
-    expect(agyOut.probe.output).toContain("code_challenge=[REDACTED]");
-    expect(agyOut.probe.output).toContain("state=[REDACTED]");
+    expect(agyOut.probe.output).toContain("https://accounts.google.com/[REDACTED]");
     expect(agyOut.probe.output).not.toContain("SECRET123");
+    expect(agyOut.probe.output).not.toContain("STATE456");
 
     // Explicit quota exhaustion.
     const quotaOut = classifyCliFailure({
@@ -403,7 +403,7 @@ describe("@nootion/agent-runner security, CLI adapters, and git worktree isolati
     expect(quotaOut.error?.resetsAt).not.toBeNull();
 
     // Sanitizer and command formatter never leak tokens or prompts.
-    expect(sanitizeProbeOutput("Bearer abc.def nta_secret123 sk-ant-xyz")).toBe("Bearer [REDACTED] nta_[REDACTED] sk-ant-[REDACTED]");
+    expect(sanitizeProbeOutput("Bearer abc.def nta_secret123 sk-ant-xyz123456")).toBe("Bearer [REDACTED] nta_[REDACTED] sk-ant-[REDACTED]");
     expect(formatProbeCommand("claude", ["-p", "secret task prompt body", "--output-format", "json"])).toBe("claude -p <prompt> --output-format json");
 
     // cliEnv populates HOME/USER/SHELL/TMPDIR/PATH even from an empty base env.

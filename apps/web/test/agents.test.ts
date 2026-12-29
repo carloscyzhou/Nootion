@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { setLocaleResolver, type AgentInfo, type AgentQuota, type AgentTaskInfo } from "@nootion/shared";
+import { setLocaleResolver, sortPlanWindows, type AgentInfo, type AgentQuota, type AgentTaskInfo } from "@nootion/shared";
 import {
   agentsOf,
   blockedText,
@@ -10,6 +10,7 @@ import {
   lastSign,
   failure,
   holdersOf,
+  inProject,
   mayChange,
   progressText,
   resultText,
@@ -20,13 +21,15 @@ import {
   type AgentSpace,
 } from "../src/agents/data";
 import { standing } from "../src/agents/Board";
+import { rollupProgress } from "../src/agents/CollaborationView";
 import { agentState, clock, kindName, loadOf, quotaText } from "../src/agents/parts";
 import { matching } from "../src/agents/PageTree";
 import { leastLeft, leftOf, whyNoPlan, windowName } from "../src/agents/PlanUsage";
 import { blocksOf } from "../src/agents/RichText";
 import { mentionedAgents } from "../src/agents/Mentions";
 import { asOne, withoutItem } from "../src/agents/NewTask";
-import { newestFirst } from "../src/agents/Timeline";
+import { groupFeedByTask, newestFirst } from "../src/agents/Timeline";
+import { formatToolDuration } from "../src/agents/ToolLog";
 
 const task = (id: string, status: AgentTaskInfo["status"], extra: Partial<AgentTaskInfo> = {}) =>
   ({ id, status, priority: "medium", updatedAt: "2026-01-01T00:00:00Z", claimedAt: null, resultSummary: null, ...extra }) as AgentTaskInfo;
@@ -381,4 +384,65 @@ it("collapses consecutive same-reason block and agent quota events into a single
   // An agent's own plan keeps things running: folded away with the rest of that.
   expect(shown).toHaveLength(0);
   expect(system).toHaveLength(3);
+});
+
+it("sorts plan windows short-before-long with Gemini pool before Claude+GPT", () => {
+  const orderedAgy = sortPlanWindows(
+    [
+      { name: "Claude + GPT", minutes: 10_080, usedPercent: 20, resetsAt: null },
+      { name: "Gemini", minutes: 10_080, usedPercent: 10, resetsAt: null },
+      { name: "Claude + GPT", minutes: 300, usedPercent: 40, resetsAt: null },
+      { name: "Gemini", minutes: 300, usedPercent: 5, resetsAt: null },
+    ],
+    "antigravity",
+  );
+  expect(orderedAgy.map((w) => `${w.name}:${w.minutes}`)).toEqual(["Gemini:300", "Gemini:10080", "Claude + GPT:300", "Claude + GPT:10080"]);
+
+  const orderedClaude = sortPlanWindows(
+    [
+      { name: "opus", minutes: 10_080, usedPercent: 50, resetsAt: null },
+      { name: "", minutes: 10_080, usedPercent: 30, resetsAt: null },
+      { name: "", minutes: 300, usedPercent: 70, resetsAt: null },
+    ],
+    "claude-code",
+  );
+  expect(orderedClaude.map((w) => `${w.name || "all"}:${w.minutes}`)).toEqual(["all:300", "all:10080", "opus:10080"]);
+});
+
+it("keeps persistent project members until removed, rolls up subtask progress, formats tool duration, and groups feed by task", () => {
+  const member = (id: string, status: AgentInfo["status"] = "offline") => ({
+    id,
+    agent: { id, identityId: id, name: id, spaceId: "s", scope: "global", status, projectId: null, runningTaskIds: [] } as unknown as AgentInfo,
+    members: [{ id, identityId: id, name: id, spaceId: "s", scope: "global", status, projectId: null, runningTaskIds: [] } as unknown as AgentInfo],
+  });
+  const proj = { id: "p1", spaceId: "s", assigneeAgentIds: [], memberAgentIds: ["a1", "a2"], removedAgentIds: ["a2"] };
+  expect(inProject(proj, [member("a1", "offline"), member("a2", "online")], []).map((x) => x.id)).toEqual(["a1"]);
+
+  // Step-weighted rollup across subtasks (cancelled excluded)
+  expect(
+    rollupProgress(
+      { status: "in_progress", steps: [], progressPercent: null },
+      [
+        { status: "done", steps: [{ title: "1", done: true }, { title: "2", done: true }], progressPercent: 100 },
+        { status: "in_progress", steps: [{ title: "3", done: true }, { title: "4", done: false }], progressPercent: 50 },
+        { status: "cancelled", steps: [{ title: "x", done: false }], progressPercent: 0 },
+      ],
+    ),
+  ).toEqual({ percent: 75, mode: "steps", doneSteps: 3, totalSteps: 4, subtaskCount: 2 });
+
+  expect(formatToolDuration(54)).toBe("54ms");
+  expect(formatToolDuration(1460)).toBe("1.5s");
+  expect(formatToolDuration(undefined)).toBe("");
+
+  const groups = groupFeedByTask([
+    { at: "2026-12-29T10:05:00Z", message: null, event: { taskId: "t1", taskTitle: "Task 1" } as unknown as AgentInfo & never },
+    { at: "2026-12-29T10:03:00Z", message: null, event: { taskId: "t2", taskTitle: "Task 2" } as unknown as AgentInfo & never },
+    { at: "2026-12-29T10:01:00Z", message: null, event: { taskId: "t1", taskTitle: "Task 1" } as unknown as AgentInfo & never },
+    { at: "2026-12-29T10:00:00Z", message: null, event: { taskId: null, taskTitle: null } as unknown as AgentInfo & never },
+  ]);
+  expect(groups.map((g) => [g.key, g.items.length])).toEqual([
+    ["t1", 2],
+    ["t2", 1],
+    ["__general__", 1],
+  ]);
 });

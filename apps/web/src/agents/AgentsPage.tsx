@@ -47,10 +47,12 @@ import { ConnectorsDialog } from "./ConnectorsDialog";
 import { ConnectAgentsDialog, type ConnectWay } from "./ConnectAgents";
 import {
   AgentBoardProvider,
+  agentTaskCount,
   agentsOf,
   AgentSpaceProvider,
   heldUp,
-  holdersOf,
+  inProject,
+  presentFirst,
   spacePath,
   stageOf,
   workloadOf,
@@ -123,9 +125,10 @@ export function AgentsPage() {
     setRailOpen(false);
     setParams({ ...(space ? { space } : {}), ...(inProject ? { project: inProject } : {}), ...(task ? { task } : {}) });
   };
-  const openAgent = (agent: string) => {
+  const openAgent = (agent: string, inProject?: string | null) => {
+    const targetProject = inProject === undefined ? project?.id : inProject;
     setRailOpen(false);
-    setParams({ ...(only ? { space: only.id } : {}), ...(project ? { project: project.id } : {}), agent });
+    setParams({ ...(only ? { space: only.id } : {}), ...(targetProject ? { project: targetProject } : {}), agent });
   };
   const closeDialog = () => setDialog(null);
 
@@ -202,16 +205,17 @@ export function AgentsPage() {
   const subsOf = (of: AgentInSpaces, among: AgentInSpaces[]) => among.filter((a) => of.members.some((m) => m.id === a.agent.parentAgentId)).sort(presentFirst);
   const wantedAgent = params.get("agent");
   const agent = [...team, ...theirs].find((a) => a.id === wantedAgent);
-  /** `its`: the tasks of the project it is shown under. */
-  const row = (a: AgentInSpaces, among: AgentInSpaces[], shown = a.agent, doing?: string | null, its?: AgentTaskInfo[]) => (
+  /** `its`: the tasks of the project it is shown under; `inProjectId`: project scope when clicked. */
+  const row = (a: AgentInSpaces, among: AgentInSpaces[], shown = a.agent, doing?: string | null, its?: AgentTaskInfo[], inProjectId?: string | null) => (
     <div key={a.id}>
       <AgentRow
         agent={shown}
         doing={its ? taskIn(a, its) : doing}
         queued={workloadOf(a.members, its ?? every).queued.length}
+        historyCount={its ? agentTaskCount(a.members, its) : undefined}
         node={!!its}
-        active={a.id === agent?.id}
-        onClick={() => openAgent(a.id)}
+        active={a.id === agent?.id && (inProjectId === undefined ? !project : project?.id === inProjectId)}
+        onClick={() => openAgent(a.id, inProjectId ?? null)}
       />
       {subsOf(a, among).map((sub) => (
         <div key={sub.id} className="ml-5 border-l border-line pl-1" data-sub-agent>
@@ -219,9 +223,10 @@ export function AgentsPage() {
             agent={sub.agent}
             doing={its && taskIn(sub, its)}
             queued={workloadOf(sub.members, its ?? every).queued.length}
+            historyCount={its ? agentTaskCount(sub.members, its) : undefined}
             node={!!its}
-            active={sub.id === agent?.id}
-            onClick={() => openAgent(sub.id)}
+            active={sub.id === agent?.id && (inProjectId === undefined ? !project : project?.id === inProjectId)}
+            onClick={() => openAgent(sub.id, inProjectId ?? null)}
           />
         </div>
       ))}
@@ -333,7 +338,7 @@ export function AgentsPage() {
                 </RailRow>
                 {open && (
                   <div className="mb-1 ml-4 border-l border-line pl-1" data-project-agents={p.name}>
-                    {members.map((a) => row(a, team, a.agent, null, its))}
+                    {members.map((a) => row(a, team, a.agent, null, its, p.id))}
                     {canEdit && (
                       <RailRow onClick={() => connect("chat", p.id)} data={{ "data-join": p.name }}>
                         <Plus size={15} className="mx-0.5 shrink-0 text-link" />
@@ -531,7 +536,13 @@ export function AgentsPage() {
                   <TaskView key={task.id} task={task} />
                 </AgentSpaceProvider>
               ) : agent ? (
-                <AgentView key={agent.id} {...agent} onLeave={() => select(null)} onConnect={() => connect("terminal")} />
+                <AgentView
+                  key={`${agent.id}-${project?.id ?? ""}`}
+                  {...agent}
+                  project={project}
+                  onLeave={() => select(null)}
+                  onConnect={() => connect("terminal")}
+                />
               ) : view === QUOTA ? (
                 <QuotaView team={team} tasks={every} spaces={spaces} onOpenAgent={openAgent} onConnect={canEdit ? () => connect("terminal") : null} />
               ) : view === ACTIVITY ? (
@@ -664,30 +675,7 @@ function RailSection({ title, add, children }: { title: string; add: { label: st
   );
 }
 
-/** The agents there now before the others. */
-const presentFirst = (a: AgentInSpaces, b: AgentInSpaces) => {
-  const rank = ({ members }: AgentInSpaces) => (members.every((m) => m.status === "offline") ? 1 : 0);
-  return rank(a) - rank(b) || a.agent.name.localeCompare(b.agent.name);
-};
-
-/** Who is on a project: the conversations that joined it, and the global agents its tasks go to or are with. */
-export const inProject = (
-  project: Pick<AgentProject, "id" | "spaceId" | "assigneeAgentIds">,
-  team: AgentInSpaces[],
-  tasks: Pick<AgentTaskInfo, "id" | "status" | "assigneeAgentId" | "assigneeAgentIds">[],
-): AgentInSpaces[] =>
-  team
-    .flatMap((a) => {
-      const member = a.members.find((m) => m.spaceId === project.spaceId);
-      if (!member) return [];
-      const here =
-        member.scope === "conversation"
-          ? member.projectId === project.id
-          : project.assigneeAgentIds.includes(member.id) ||
-            tasks.some((x) => member.runningTaskIds.includes(x.id) || (stageOf(x) !== "closed" && holdersOf(x).includes(member.id)));
-      return here ? [{ ...a, agent: member }] : [];
-    })
-    .sort(presentFirst);
+export { inProject } from "./data";
 
 /** What it works on among some tasks, with how many more; null when that is nothing. */
 const taskIn = ({ members }: AgentInSpaces, tasks: AgentTaskInfo[]): string | null => {
@@ -699,6 +687,7 @@ function AgentRow({
   agent,
   doing,
   queued,
+  historyCount,
   node,
   active,
   onClick,
@@ -707,6 +696,8 @@ function AgentRow({
   doing?: string | null;
   /** How many tasks wait for it. */
   queued: number;
+  /** Total tasks in this project (including done & cancelled). */
+  historyCount?: number;
   /** Under a project: also what it runs with, and what is left of its plan. */
   node?: boolean;
   active: boolean;
@@ -725,6 +716,11 @@ function AgentRow({
       {queued > 0 && (
         <Badge className="h-4 px-1" title={t("agents.work.queued")} data-queued>
           +{queued}
+        </Badge>
+      )}
+      {node && historyCount !== undefined && historyCount > 0 && (
+        <Badge className="h-4 px-1" title={t("agents.project.historyCount", { count: historyCount })} data-history-count={historyCount}>
+          {historyCount}
         </Badge>
       )}
     </span>

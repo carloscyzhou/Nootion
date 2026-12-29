@@ -1,4 +1,4 @@
-import { intlLocale, PLAN_TOLD_BY, t, type AgentInfo, type AgentPlanWindow } from "@nootion/shared";
+import { intlLocale, PLAN_TOLD_BY, sortPlanWindows, t, type AgentInfo, type AgentPlanWindow } from "@nootion/shared";
 import { SkeletonBar } from "../components/Skeleton";
 import { Progress } from "../ui/progress";
 import type { AgentInSpaces } from "./data";
@@ -85,6 +85,7 @@ export function PlanUsage({ agents }: { agents: AgentInSpaces[] }) {
               </li>
             );
           }
+          const windows = sortPlanWindows(agent.plan!.windows, agent.kind);
           return (
             <li key={id} className={ROW} data-plan-of={agent.name}>
               <div className="flex h-10 items-center gap-3">
@@ -94,9 +95,9 @@ export function PlanUsage({ agents }: { agents: AgentInSpaces[] }) {
                   <Ago at={agent.plan!.at} />
                 </p>
               </div>
-              <ul className={cells(agent.plan!.windows.length)}>
-                {agent.plan!.windows.map((w, i) => (
-                  <Limit key={i} window={w} />
+              <ul className={cells(windows.length)}>
+                {windows.map((w, i) => (
+                  <Limit key={`${w.name}-${w.minutes ?? i}`} window={w} />
                 ))}
               </ul>
             </li>

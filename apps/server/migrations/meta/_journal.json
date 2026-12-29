@@ -589,6 +589,13 @@
       "when": 1798532647495,
       "tag": "0085_agent_task_activity",
       "breakpoints": true
+    },
+    {
+      "idx": 84,
+      "version": "6",
+      "when": 1798536430341,
+      "tag": "0086_agent_project_members",
+      "breakpoints": true
     }
   ]
 }

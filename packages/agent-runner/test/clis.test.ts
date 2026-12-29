@@ -274,6 +274,8 @@ describe("the account of a command line", () => {
     const usage = (groups: unknown) => JSON.stringify({ status: "SUCCESS", command: { name: "usage", data: { groups } } });
     const plan = antigravityPlan(
       usage([
+        // Claude+GPT intentionally listed first and weekly before 5h to prove canonical ordering.
+        { name: "Claude and GPT models", buckets: [{ id: "3p-weekly", remaining_fraction: 0 }, { id: "3p-5h", window: "5h" }] },
         {
           name: "Gemini Models",
           buckets: [
@@ -282,18 +284,16 @@ describe("the account of a command line", () => {
             { id: "gemini-5h", window: "5h", remaining_fraction: 0.58, reset_time: "2026-12-29T12:32:37Z" },
           ],
         },
-        // Nothing told of how much is left, nor of when it begins anew.
-        { name: "Claude and GPT models", buckets: [{ id: "3p-weekly", remaining_fraction: 0 }, { id: "3p-5h", window: "5h" }] },
       ]),
       now,
     );
     expect(plan).toEqual({
       at: now.toISOString(),
       windows: [
-        { name: "Gemini Models", minutes: 10_080, usedPercent: 0, resetsAt: null },
         { name: "Gemini Models", minutes: 300, usedPercent: 42, resetsAt: "2026-12-29T12:32:37.000Z" },
-        { name: "Claude and GPT models", minutes: 10_080, usedPercent: 100, resetsAt: null },
+        { name: "Gemini Models", minutes: 10_080, usedPercent: 0, resetsAt: null },
         { name: "Claude and GPT models", minutes: 300, usedPercent: null, resetsAt: null },
+        { name: "Claude and GPT models", minutes: 10_080, usedPercent: 100, resetsAt: null },
       ],
     });
     // Signed in with an API key, or an answer of another shape: nothing is made up.

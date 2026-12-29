@@ -1,11 +1,11 @@
 import { useRef, useState } from "react";
-import { Folder, GitBranch } from "lucide-react";
+import { Folder, GitBranch, UserMinus, UserPlus } from "lucide-react";
 import { AGENT_MAX_BODY_CHARS, repositoryKey, t, type AgentProject } from "@nootion/shared";
 import { ErrorText, Modal } from "../components/ui";
 import { ask } from "../lib/confirm";
 import { AgentSpaceProvider, useAgentAction, useAgentBoard, useAgentSpace } from "./data";
 import { PageTree } from "./PageTree";
-import { areaClass, Button, Picker } from "./parts";
+import { AgentMark, agentState, areaClass, Button, Picker } from "./parts";
 import { Pane, PaneFoot, Section } from "./Split";
 
 /** A project made, or changed: what all its tasks will have without being told again. */
@@ -77,9 +77,11 @@ function ProjectForm({
   onDeleted: () => void;
   children: React.ReactNode;
 }) {
-  const { spaceId, canEdit } = useAgentSpace();
+  const { spaceId, canEdit, agents, allAgents, projects, openAgent } = useAgentSpace();
+  const liveProject = project ? (projects.find((p) => p.id === project.id) ?? project) : undefined;
   const save = useAgentAction<{ project: AgentProject }>(spaceId);
   const remove = useAgentAction(spaceId);
+  const memberAct = useAgentAction<{ project: AgentProject }>(spaceId);
   const [draft, setDraft] = useState({
     pageIds: project?.pageIds ?? [],
     rules: project?.rules ?? "",
@@ -87,6 +89,13 @@ function ProjectForm({
   });
   const [badRepository, setBadRepository] = useState(false);
   const set = (part: Partial<typeof draft>) => setDraft((d) => ({ ...d, ...part }));
+  const activeMembers = liveProject
+    ? allAgents.filter((a) => !a.revokedAt && liveProject.memberAgentIds?.includes(a.id) && !liveProject.removedAgentIds?.includes(a.id))
+    : [];
+  const removedMembers = liveProject ? allAgents.filter((a) => !a.revokedAt && liveProject.removedAgentIds?.includes(a.id)) : [];
+  const addable = liveProject
+    ? agents.filter((a) => !a.parentAgentId && !liveProject.memberAgentIds?.includes(a.id))
+    : [];
   return (
     <form
       onSubmit={(e) => {
@@ -148,19 +157,112 @@ function ProjectForm({
                 )}
               </Section>
               <label className="flex min-h-0 flex-1 flex-col">
-                <span className="mb-2.5 text-[15px] font-semibold">{t("agents.project.rules")}</span>
+                <span className="mb-2.5 text-sm font-semibold">{t("agents.project.rules")}</span>
                 <textarea
                   value={draft.rules}
                   maxLength={AGENT_MAX_BODY_CHARS}
                   onChange={(e) => set({ rules: e.target.value })}
                   placeholder={t("agents.rules.placeholder")}
-                  className={`${areaClass} min-h-40 flex-1`}
+                  className={`${areaClass} min-h-32 flex-1`}
                   data-project-rules
                 />
               </label>
+              {liveProject && (
+                <Section title={t("agents.project.members")}>
+                  <div className="space-y-2" data-project-members>
+                    {activeMembers.length > 0 && (
+                      <ul className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-canvas">
+                        {activeMembers.map((a) => (
+                          <li key={a.id} className="flex h-11 items-center gap-2.5 px-3 text-sm">
+                            <AgentMark kind={a.kind} size={18} agent={a} />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onClose();
+                                openAgent(a.identityId, liveProject.id);
+                              }}
+                              className="min-w-0 flex-1 truncate text-left font-medium text-ink hover:text-link"
+                              title={a.name}
+                            >
+                              {a.name}
+                            </button>
+                            <span className="shrink-0 text-xs text-dim">{agentState(a)}</span>
+                            {canEdit && (
+                              <Button
+                                type="button"
+                                small
+                                variant="ghost"
+                                disabled={memberAct.isPending}
+                                onClick={async () => {
+                                  if (!(await ask(t("agents.project.confirmRemoveMember", { name: a.name, project: liveProject.name })))) return;
+                                  memberAct.mutate({ path: `/projects/${liveProject.id}/members/${a.id}`, method: "DELETE" });
+                                }}
+                                data-remove-member={a.name}
+                              >
+                                <UserMinus size={14} />
+                                {t("agents.project.removeMember")}
+                              </Button>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    {removedMembers.length > 0 && (
+                      <div className="space-y-1">
+                        <p className="text-xs text-dim">{t("agents.project.removedMembers")}</p>
+                        <ul className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-canvas">
+                          {removedMembers.map((a) => (
+                            <li key={a.id} className="flex h-11 items-center gap-2.5 px-3 text-sm">
+                              <AgentMark kind={a.kind} size={18} agent={a} />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onClose();
+                                  openAgent(a.identityId, liveProject.id);
+                                }}
+                                className="min-w-0 flex-1 truncate text-left text-dim hover:text-link"
+                                title={a.name}
+                              >
+                                {a.name}
+                              </button>
+                              {canEdit && (
+                                <Button
+                                  type="button"
+                                  small
+                                  variant="plain"
+                                  disabled={memberAct.isPending}
+                                  onClick={() => memberAct.mutate({ path: `/projects/${liveProject.id}/members/${a.id}`, method: "PUT" })}
+                                  data-readd-member={a.name}
+                                >
+                                  <UserPlus size={14} />
+                                  {t("agents.project.readdMember")}
+                                </Button>
+                              )}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                    {canEdit && addable.length > 0 && (
+                      <Picker
+                        label={t("agents.project.addMember")}
+                        placeholder={t("agents.project.addMember")}
+                        options={addable.map((a) => ({
+                          value: a.id,
+                          label: a.name,
+                          icon: <AgentMark kind={a.kind} size={16} agent={a} />,
+                          hint: agentState(a),
+                        }))}
+                        value=""
+                        onChange={([id]) => id && memberAct.mutate({ path: `/projects/${liveProject.id}/members/${id}`, method: "PUT" })}
+                      />
+                    )}
+                  </div>
+                </Section>
+              )}
             </div>
           </fieldset>
-          <ErrorText error={save.error ?? remove.error} />
+          <ErrorText error={save.error ?? remove.error ?? memberAct.error} />
         </div>
         <PaneFoot>
           {children}

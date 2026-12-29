@@ -1,8 +1,8 @@
 import path from "node:path";
-import type { AgentToolUse } from "@nootion/shared";
+import { middleCut, readsSecrets, redactSecrets, TOOL_TEXT_MAX, type AgentToolUse } from "@nootion/shared";
 
-/** What a command line does, as it happens: a tool it uses, or null for any other sign of life. */
-export type OnActivity = (tool: Pick<AgentToolUse, "name" | "what"> | null) => void;
+/** What a command line does, as it happens: a tool it uses, again once that is over; or null for any other sign of life. */
+export type OnActivity = (tool: AgentToolUse | null) => void;
 
 type Event = Record<string, unknown>;
 const record = (v: unknown): Event => (v && typeof v === "object" ? (v as Event) : {});
@@ -29,16 +29,54 @@ function purpose(input: Event, cwd: string): string {
   return /^[\w./-]{1,60}$/.test(program) ? path.basename(program) : "";
 }
 
+/** What a tool was given, to be read: the command or the file by itself, else each value under its name. */
+function given(input: Event): string {
+  const command = [input.command, input.CommandLine].find((v) => typeof v === "string") as string | undefined;
+  const said = command ?? Object.entries(input).map(([k, v]) => `${k}: ${middleCut(typeof v === "string" ? v : JSON.stringify(v), 400)}`).join("\n");
+  return middleCut(redactSecrets(said), TOOL_TEXT_MAX);
+}
+
+type Started = Pick<AgentToolUse, "name" | "what"> & { id: string; input: string; /** What it answers is not for telling. */ secret: boolean };
+
 /** The tools an event of Claude Code or Antigravity (`stream-json`) begins to use. */
-export function toolsIn(event: Event, cwd: string): Pick<AgentToolUse, "name" | "what">[] {
-  const use = (name: unknown, input: unknown) => ({ name: String(name).replace(/^mcp__(.+?)__/, "$1 ").slice(0, 80), what: purpose(record(input), cwd) });
+export function toolsIn(event: Event, cwd: string): Started[] {
+  const use = (id: string, name: unknown, input: Event): Started => ({
+    id,
+    name: String(name).replace(/^mcp__(.+?)__/, "$1 ").slice(0, 80),
+    what: purpose(input, cwd),
+    input: given(input),
+    secret: readsSecrets(Object.values(input).filter((v) => typeof v === "string").join("\n")),
+  });
   if (event.type === "assistant") {
     const content = record(event.message).content;
-    return Array.isArray(content) ? content.map(record).filter((c) => c.type === "tool_use" && c.name).map((c) => use(c.name, c.input)) : [];
+    return Array.isArray(content) ? content.map(record).filter((c) => c.type === "tool_use" && c.name).map((c) => use(String(c.id ?? ""), c.name, record(c.input))) : [];
   }
   const step = record(event.step_update);
   if (event.event !== "step_update" || step.step_type !== "tool" || step.state !== "ACTIVE" || !step.tool_name) return [];
-  return [use(step.tool_name, record(step.tool_info).parameters)];
+  return [use(stepId(step), step.tool_name, record(record(step.tool_info).parameters))];
+}
+
+const stepId = (step: Event) => `${String(step.conversation_id ?? "")}:${String(step.step_index ?? "")}`;
+
+/** What the tools answered that an event says are over. `ms`: how long, when it is told. */
+export function resultsIn(event: Event): { id: string; output: string; ok: boolean; ms?: number }[] {
+  if (event.type === "user") {
+    const content = record(event.message).content;
+    if (!Array.isArray(content)) return [];
+    return content
+      .map(record)
+      .filter((c) => c.type === "tool_result" && c.tool_use_id)
+      .map((c) => ({
+        id: String(c.tool_use_id),
+        output: typeof c.content === "string" ? c.content : Array.isArray(c.content) ? c.content.map((x) => (typeof record(x).text === "string" ? record(x).text : `[${String(record(x).type)}]`)).join("\n") : "",
+        ok: c.is_error !== true,
+      }));
+  }
+  const step = record(event.step_update);
+  if (event.event !== "step_update" || step.step_type !== "tool" || !["DONE", "ERROR", "FAILED", "CANCELED", "CANCELLED"].includes(String(step.state))) return [];
+  const output = String(record(step.tool_info).output ?? "");
+  const code = /^Command exited with code (-?\d+)/.exec(output)?.[1];
+  return [{ id: stepId(step), output, ok: step.state === "DONE" && (code ?? "0") === "0", ...(typeof step.duration_seconds === "number" ? { ms: Math.round(step.duration_seconds * 1000) } : {}) }];
 }
 
 /** Reads what is printed as it comes, and tells of each line. */
@@ -54,11 +92,26 @@ export function lineReader(onLine: (line: string) => void) {
   };
 }
 
-export const watchStream = (cwd: string, onActivity: OnActivity) =>
-  lineReader((line) => {
+export const watchStream = (cwd: string, onActivity: OnActivity, now = Date.now) => {
+  const running = new Map<string, { began: number; tool: AgentToolUse; secret: boolean }>();
+  return lineReader((line) => {
     const event = parse(line);
-    for (const tool of event ? toolsIn(event, cwd) : []) onActivity(tool);
+    if (!event) return;
+    for (const { secret, ...use } of toolsIn(event, cwd)) {
+      const began = now();
+      const { id, ...rest } = use;
+      const tool: AgentToolUse = { at: new Date(began).toISOString(), ...rest, ...(id ? { id } : {}) };
+      if (id) running.set(id, { began, tool, secret });
+      onActivity(tool);
+    }
+    for (const { id, output, ok, ms } of resultsIn(event)) {
+      const was = running.get(id);
+      if (!was) continue;
+      running.delete(id);
+      onActivity({ ...was.tool, ok, ms: ms ?? now() - was.began, output: was.secret && output ? "[REDACTED]" : middleCut(redactSecrets(output).trim(), TOOL_TEXT_MAX) });
+    }
   });
+};
 
 /** A stream of events as the one list the rest of the runner reads, Antigravity's answer told as Claude Code's is. */
 export function asOneAnswer(stdout: string): string {

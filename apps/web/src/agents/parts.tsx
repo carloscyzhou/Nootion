@@ -125,7 +125,9 @@ export const agentState = (agent: AgentInfo): string =>
       ? quotaText(agent.quota, agent.scope === "conversation")
       : agent.listening && agent.status === "online"
         ? t("agents.listening")
-        : t(`agents.${agent.status}`);
+        : agent.scope === "conversation" && agent.status === "online"
+          ? t("agents.onDemand")
+          : t(`agents.${agent.status}`);
 
 /** What an agent does now: in its own words, else the task it works on, else whether it is there. */
 export const agentDoing = (agent: AgentInfo): string =>

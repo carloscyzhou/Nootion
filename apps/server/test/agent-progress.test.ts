@@ -5,7 +5,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { AgentRunner, type AgentExecutor } from "@nootion/agent-runner";
-import type { AgentEventInfo, AgentInfo, AgentTaskInfo } from "@nootion/shared";
+import type { AgentEventInfo, AgentInfo, AgentProject, AgentTaskInfo, AgentToolUse } from "@nootion/shared";
 import { Client, makeApp, setupAdmin } from "./helpers.js";
 
 let app: FastifyInstance;
@@ -129,14 +129,16 @@ describe("how far a task is", () => {
   it("is told by the runner while the command line works, without a word of the agent", async () => {
     const worker = await globalAgent("worker");
     const task = await newTask(worker.id);
+    const use = (id: string, name: string, what: string): AgentToolUse => ({ id, at: new Date().toISOString(), name, what, input: `${name} ${what}` });
     let go = () => {};
     const held = new Promise<void>((resolve) => (go = resolve));
     await run(worker.token, async ({ onActivity, worktreePath }) => {
-      onActivity!({ name: "Edit", what: "a.txt" });
-      onActivity!({ name: "Bash", what: "Run the tests" });
+      onActivity!(use("1", "Edit", "a.txt"));
+      onActivity!(use("2", "Bash", "Run the tests"));
       fs.writeFileSync(path.join(worktreePath, "new.txt"), "x");
       await held;
-      onActivity!({ name: "Read", what: "b.txt" });
+      onActivity!({ ...use("2", "Bash", "Run the tests"), ok: false, ms: 9, output: "TOKEN=abc failed" });
+      onActivity!(use("3", "Read", "b.txt"));
       return { summary: "done", tokensUsed: 1, costCentsUsed: 0 };
     });
     await expect.poll(async () => (await taskOf(task.id)).activity, { timeout: 8000 }).toMatchObject({ toolCalls: 2, filesChanged: 1 });
@@ -147,6 +149,9 @@ describe("how far a task is", () => {
     expect(await taskOf(task.id)).toMatchObject({ activity: now.activity, version: now.version });
     go();
     await expect.poll(async () => (await taskOf(task.id)).status, { timeout: 8000 }).toBe("in_review");
+    const tools = (await admin.get(url(`/tasks/${task.id}/tools`))).json().tools as AgentToolUse[];
+    expect(tools).toHaveLength(3);
+    expect(tools.find((x) => x.id === "2")).toMatchObject({ name: "Bash", ok: false, ms: 9, output: "TOKEN=[REDACTED] failed" });
     const events = await eventsOf(`&taskId=${task.id}`);
     expect(events.map((e) => e.eventType).reverse()).toEqual(["task_created", "task_claimed", "task_progress", "task_activity", "task_activity", "task_submitted"]);
     // The log is only added to: each entry has what is new since the one before, and the rest comes at the end.
@@ -165,5 +170,43 @@ describe("how far a task is", () => {
     expect(await worker.on(task.id, "activity", seen)).toEqual({ ok: true });
     // A clock that is ahead doesn't hide a halt.
     expect(new Date((await taskOf(task.id)).activity!.at).getTime()).toBeLessThanOrEqual(Date.now());
+  });
+});
+
+describe("persistent project members", () => {
+  it("keeps agents on a project after tasks end, removes them with audit + eligibility revocation, and allows re-adding", async () => {
+    const worker = await globalAgent("worker");
+    const project = (await admin.post(url("/projects"), { name: "Alpha" })).json().project as AgentProject;
+    const t1 = await newTask(worker.id, { projectId: project.id, title: "Done task" });
+    await worker.on(t1.id, "claim");
+    await worker.on(t1.id, "submit", { resultSummary: "ok" });
+    await admin.post(url(`/tasks/${t1.id}/review`), { verdict: "approve", comment: "great" });
+
+    // Still a persistent member after task is done.
+    const projectsAfterDone = (await admin.get(url("/projects"))).json().projects as AgentProject[];
+    expect(projectsAfterDone[0]!.memberAgentIds).toContain(worker.id);
+    expect(projectsAfterDone[0]!.removedAgentIds).toEqual([]);
+
+    // Also create a queued todo task before removing.
+    const t2 = await newTask(worker.id, { projectId: project.id, title: "Queued task" });
+    const removed = (await admin.delete(url(`/projects/${project.id}/members/${worker.id}`))).json().project as AgentProject;
+    expect(removed.memberAgentIds).not.toContain(worker.id);
+    expect(removed.removedAgentIds).toContain(worker.id);
+    // Queued unstarted task was unassigned, historical task still belongs to worker.
+    expect((await taskOf(t2.id)).assigneeAgentIds).toEqual([]);
+    expect((await taskOf(t1.id)).assigneeAgentId).toBe(worker.id);
+    // Cannot assign a new task to removed member.
+    const refused = await admin.post(url("/tasks"), { title: "Blocked", acceptanceCriteria: "- ok", projectId: project.id, assigneeAgentIds: [worker.id] });
+    expect(refused.statusCode).toBe(409);
+
+    // Re-adding restores eligibility and logs audit event.
+    const readded = (await admin.put(url(`/projects/${project.id}/members/${worker.id}`), {})).json().project as AgentProject;
+    expect(readded.memberAgentIds).toContain(worker.id);
+    expect(readded.removedAgentIds).toEqual([]);
+    const t3 = await newTask(worker.id, { projectId: project.id, title: "After re-add" });
+    expect(t3.assigneeAgentIds).toContain(worker.id);
+
+    const ev = await eventsOf(`&project=${project.id}`);
+    expect(ev.map((e) => e.eventType)).toEqual(expect.arrayContaining(["project_member_removed", "project_member_added"]));
   });
 });

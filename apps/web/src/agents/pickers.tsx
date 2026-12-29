@@ -15,8 +15,9 @@ interface Common {
  * others, whose owner is asked first. Whoever is chosen already stays in the list.
  */
 export function useCandidates(projectId: string | null, chosen: string[], withOthers = true) {
-  const { agents, others, allAgents } = useAgentSpace();
-  const fits = (a: AgentInfo) => chosen.includes(a.id) || !a.parentAgentId;
+  const { agents, others, allAgents, projects } = useAgentSpace();
+  const removed = new Set(projectId ? (projects.find((p) => p.id === projectId)?.removedAgentIds ?? []) : []);
+  const fits = (a: AgentInfo) => chosen.includes(a.id) || (!a.parentAgentId && !removed.has(a.id));
   const near = (a: AgentInfo) => (projectId && a.projectId === projectId ? 0 : 1);
   const own = agents.filter(fits);
   return {

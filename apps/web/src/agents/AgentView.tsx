@@ -1,7 +1,8 @@
 import { useState, type ReactNode } from "react";
-import { Check, ChevronRight, Folder, Layers, Maximize2, Pause, Play, Unplug } from "lucide-react";
+import { Check, ChevronRight, Folder, Layers, Maximize2, Pause, Play, Unplug, UserMinus, UserPlus } from "lucide-react";
 import { AGENT_MAX_BODY_CHARS, TASKS_AT_ONCE, t, type AgentAccepts, type AgentInfo, type AgentProject, type AgentTaskInfo, type WorkspaceSummary } from "@nootion/shared";
 import { ErrorText, Modal } from "../components/ui";
+import { Badge } from "../ui/badge";
 import { ask } from "../lib/confirm";
 import { workspaceName } from "../lib/labels";
 import { useWorkspaces } from "../lib/queries";
@@ -21,14 +22,23 @@ export const mostTelling = ({ agent, members }: AgentInSpaces) => members.find((
 const FINISHED_SHOWN = 8;
 
 /** An agent: fixed top summary bar, independently scrollable workload and configuration panes, and clean mobile tabs. */
-export function AgentView({ id, agent, members, onLeave, onConnect }: AgentInSpaces & { onLeave: () => void; onConnect: () => void }) {
+export function AgentView({
+  id,
+  agent,
+  members,
+  project = null,
+  onLeave,
+  onConnect,
+}: AgentInSpaces & { project?: AgentProject | null; onLeave: () => void; onConnect: () => void }) {
   const board = useAgentBoard();
   const act = useAgentChanges();
   const [all, setAll] = useState(false);
+  const [scope, setScope] = useState<"project" | "all">(project ? "project" : "all");
   const [leftTab, setLeftTab] = useState<"tasks" | "activity">("tasks");
   const [mobileTab, setMobileTab] = useState<"tasks" | "activity" | "settings">("tasks");
   const spaceOf = (m: AgentInfo) => board.find((s) => s.spaceId === m.spaceId);
-  const primarySpace = spaceOf(agent) ?? board[0];
+  const projectMember = project ? members.find((m) => m.spaceId === project.spaceId) : undefined;
+  const primarySpace = (projectMember ? spaceOf(projectMember) : undefined) ?? spaceOf(agent) ?? board[0];
   const memberIds = members.map((m) => m.id);
   const own = members.some((m) => spaceOf(m)?.userId === m.ownerUserId);
   // An owner of the space may stop someone else's agent there, and nothing more.
@@ -41,10 +51,13 @@ export function AgentView({ id, agent, members, onLeave, onConnect }: AgentInSpa
   const everyone = board.flatMap((s) => s.allAgents);
   const parent = agent.parentAgentId ? everyone.find((a) => a.id === agent.parentAgentId) : undefined;
   const subs = everyone.filter((a) => !a.revokedAt && members.some((m) => m.id === a.parentAgentId));
-  const work = workloadOf(
-    members,
-    board.flatMap((s) => s.tasks),
-  );
+  const activeProject = project && scope === "project" ? project : null;
+  const isRemovedFromProject = !!(project && projectMember && project.removedAgentIds?.includes(projectMember.id));
+  const isMemberOfProject = !!(project && projectMember && !isRemovedFromProject && (project.memberAgentIds?.includes(projectMember.id) || projectMember.projectId === project.id || project.assigneeAgentIds.includes(projectMember.id)));
+  const scopedTasks = board
+    .flatMap((s) => s.tasks)
+    .filter((task) => !activeProject || task.project?.id === activeProject.id);
+  const work = workloadOf(members, scopedTasks);
   const doing = agentDoing(shown);
   const hasAnyWork =
     work.running.length > 0 ||
@@ -58,7 +71,7 @@ export function AgentView({ id, agent, members, onLeave, onConnect }: AgentInSpa
   const activityPane = primarySpace ? (
     <AgentSpaceProvider value={primarySpace}>
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-        <Timeline key={agent.id} taskId={null} agentIds={memberIds} />
+        <Timeline key={`${agent.id}-${activeProject?.id ?? "all"}`} taskId={null} projectId={activeProject?.id ?? null} agentIds={memberIds} />
       </div>
     </AgentSpaceProvider>
   ) : null;
@@ -160,8 +173,16 @@ export function AgentView({ id, agent, members, onLeave, onConnect }: AgentInSpa
         <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
           <AgentMark kind={agent.kind} size={52} agent={shown} />
           <div className="min-w-44 flex-1">
-            <AgentName key={agent.name} agent={agent} onRename={canEdit ? (name) => update({ name }) : undefined} />
-            <p className="mt-0.5 text-[14px] text-dim [overflow-wrap:anywhere]">
+            <div className="flex flex-wrap items-center gap-2">
+              <AgentName key={agent.name} agent={agent} onRename={canEdit ? (name) => update({ name }) : undefined} />
+              {project && (
+                <Badge variant={isRemovedFromProject ? "warn" : "neutral"} data-project-membership>
+                  {project.name}
+                  {isRemovedFromProject ? ` · ${t("agents.project.removedBadge")}` : ""}
+                </Badge>
+              )}
+            </div>
+            <p className="mt-0.5 text-sm text-dim [overflow-wrap:anywhere]">
               {[!own && agent.ownerName, kindName(agent.kind), parent && t("agents.sort.sub", { name: parent.name }), agentState(shown)]
                 .filter(Boolean)
                 .join(" · ")}
@@ -172,8 +193,19 @@ export function AgentView({ id, agent, members, onLeave, onConnect }: AgentInSpa
                 </>
               )}
             </p>
-            {doing !== agentState(shown) && doing !== work.running[0]?.title && <p className="mt-0.5 text-[13px] text-dim [overflow-wrap:anywhere]">{doing}</p>}
+            {doing !== agentState(shown) && doing !== work.running[0]?.title && <p className="mt-0.5 text-xs text-dim [overflow-wrap:anywhere]">{doing}</p>}
           </div>
+          {project && (
+            <Segments
+              label={project.name}
+              options={[
+                { value: "project", label: t("agents.project.scopeHere"), data: "scope-project" },
+                { value: "all", label: t("agents.project.scopeAll"), data: "scope-all" },
+              ]}
+              value={scope}
+              onChange={setScope}
+            />
+          )}
           <div className="hidden @4xl:block">
             <Segments
               label={agent.name}
@@ -186,7 +218,34 @@ export function AgentView({ id, agent, members, onLeave, onConnect }: AgentInSpa
             />
           </div>
           {editable.length > 0 && (
-            <div className="flex shrink-0 gap-2">
+            <div className="flex shrink-0 flex-wrap gap-2">
+              {project && projectMember && canEdit && isMemberOfProject && (
+                <Button
+                  small
+                  variant="plain"
+                  disabled={act.isPending}
+                  data-remove-from-project
+                  onClick={async () => {
+                    if (!(await ask(t("agents.project.confirmRemoveMember", { name: agent.name, project: project.name })))) return;
+                    act.mutate([{ spaceId: project.spaceId, path: `/projects/${project.id}/members/${projectMember.id}`, method: "DELETE" }]);
+                  }}
+                >
+                  <UserMinus size={14} />
+                  {t("agents.project.removeMember")}
+                </Button>
+              )}
+              {project && projectMember && canEdit && isRemovedFromProject && (
+                <Button
+                  small
+                  variant="plain"
+                  disabled={act.isPending}
+                  data-readd-to-project
+                  onClick={() => act.mutate([{ spaceId: project.spaceId, path: `/projects/${project.id}/members/${projectMember.id}`, method: "PUT" }])}
+                >
+                  <UserPlus size={14} />
+                  {t("agents.project.readdMember")}
+                </Button>
+              )}
               <Button small variant="plain" onClick={() => update({ paused: !shown.paused })} data-agent-pause>
                 {shown.paused ? <Play size={14} /> : <Pause size={14} />}
                 {t(shown.paused ? "agents.team.resume" : "agents.team.pause")}

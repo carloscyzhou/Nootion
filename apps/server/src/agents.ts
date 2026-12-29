@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { ServerResponse } from "node:http";
-import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, ne, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, ne, notInArray, or, sql } from "drizzle-orm";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import {
   agentKindOf,
@@ -10,7 +10,9 @@ import {
   modelCatalog,
   modelToRun,
   MAX_SAME_REASON_BLOCK_CYCLES,
+  redactSecrets,
   TASKS_AT_ONCE,
+  TOOLS_KEPT,
   AGENT_SECURITY_BOUNDARY,
   AGENT_TOKEN_PREFIX,
   atLeast,
@@ -62,6 +64,7 @@ import {
   type TaskSubmitInput,
   type TaskUnblockInput,
   type TaskUpdateByHumanInput,
+  type AgentToolUse,
   type TaskActivityInput,
   type TaskUpdateProgressInput,
   type UpdateAgentByHumanInput,
@@ -77,9 +80,11 @@ import {
   agentIdempotencyKeys,
   agentIdentities,
   agentMessages,
+  agentProjectMembers,
   agentProjects,
   agents,
   agentTasks,
+  agentTaskTools,
   attachments,
   comments,
   commentThreads,
@@ -322,7 +327,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
 
   /** Whether an open task is there for an agent: of its own person, or of someone it accepts work from. */
   const openFor = (agent: AgentRow, task: TaskRow) =>
-    isOpen(task) && !parentOf(agent.id) && (agent.ownerUserId === task.ownerUserId || acceptsBy(agent, task));
+    isOpen(task) && !parentOf(agent.id) && !isRemoved(task.projectId, agent.id) && (agent.ownerUserId === task.ownerUserId || acceptsBy(agent, task));
 
   /** Whether a message is for a person, or their agents, to read. */
   function messageFor(
@@ -1475,7 +1480,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       const member = addMembership(made, me.spaceId, { capabilities: input.capabilities ?? me.capabilities }, now);
       return db
         .update(agents)
-        .set({ projectId: me.projectId, duty: input.duty, status: "online", lastHeartbeatAt: now, updatedAt: now })
+        .set({ projectId: me.projectId && !isRemoved(me.projectId, me.id) ? me.projectId : null, duty: input.duty, status: "online", lastHeartbeatAt: now, updatedAt: now })
         .where(eq(agents.id, member.id))
         .returning()
         .get();
@@ -1705,8 +1710,90 @@ export function createAgentCollaboration(app: FastifyInstance) {
 
   // --- Projects ---
 
-  const toProject = ({ createdAt, updatedAt, archivedAt, ...p }: typeof agentProjects.$inferSelect): AgentProject => ({
+  const membersOf = (projectId: string) =>
+    db.select().from(agentProjectMembers).where(eq(agentProjectMembers.projectId, projectId)).orderBy(asc(agentProjectMembers.joinedAt)).all();
+
+  /** Whoever gets work of a project is on it from then on; those a person took out stay out. */
+  function joinProject(projectId: string | null | undefined, agentIds: (string | null)[], now: Date) {
+    const ids = agentIds.filter((id) => !!id) as string[];
+    if (projectId && ids.length) db.insert(agentProjectMembers).values(ids.map((agentId) => ({ projectId, agentId, joinedAt: now }))).onConflictDoNothing().run();
+  }
+
+  const isRemoved = (projectId: string | null | undefined, agentId: string): boolean =>
+    !!projectId &&
+    !!db
+      .select({ id: agentProjectMembers.agentId })
+      .from(agentProjectMembers)
+      .where(and(eq(agentProjectMembers.projectId, projectId), eq(agentProjectMembers.agentId, agentId), isNotNull(agentProjectMembers.removedAt)))
+      .get();
+
+  /** Nothing new of a project for those a person took out of it. */
+  function requireMembers(projectId: string | null | undefined, agentIds: string[]) {
+    const out = agentIds.find((id) => isRemoved(projectId, id));
+    if (out) throw new HttpError(409, "removed_from_project", `${agentRow(out)?.name ?? "This agent"} was taken out of the project: a person lets it in again in Nootion, or give this to another agent.`);
+  }
+
+  /** Takes an agent, with its sub-agents, out of a project, or lets it in again. What it did there stays; what it works on, it ends. */
+  function setProjectMember(spaceId: string, actorUserId: string, projectId: string, agentId: string, on: boolean, now = new Date()): AgentProject {
+    const project = projectRow(spaceId, projectId);
+    const agent = agentRow(agentId);
+    if (!agent || agent.spaceId !== spaceId || (!on && !membersOf(projectId).some((m) => m.agentId === agentId))) {
+      throw new HttpError(404, "agent_not_found", `There is no agent "${agentId}" ${on ? "in this space" : "on this project"}.`);
+    }
+    if (membersOf(projectId).some((m) => m.agentId === agentId && !m.removedAt) === on) return toProject(project);
+    const ids = [agentId, ...membersOf(projectId).filter((m) => parentOf(m.agentId) === agentId).map((m) => m.agentId)];
+    const without = (list: string[]) => list.filter((id) => !ids.includes(id));
+    db.transaction(() => {
+      if (on) {
+        db.insert(agentProjectMembers)
+          .values({ projectId, agentId, joinedAt: now })
+          .onConflictDoUpdate({ target: [agentProjectMembers.projectId, agentProjectMembers.agentId], set: { removedAt: null } })
+          .run();
+        logEvent(spaceId, "project_member_added", { agentId, actorUserId, payload: { projectId, project: project.name, name: agent.name }, now });
+        return;
+      }
+      db.update(agentProjectMembers).set({ removedAt: now }).where(and(eq(agentProjectMembers.projectId, projectId), inArray(agentProjectMembers.agentId, ids))).run();
+      db.update(agentProjects)
+        .set({
+          assigneeAgentIds: without(project.assigneeAgentIds),
+          ...(ids.includes(project.reviewerAgentId ?? "") ? { reviewerAgentId: null } : {}),
+          updatedAt: now,
+        })
+        .where(eq(agentProjects.id, projectId))
+        .run();
+      // A conversation goes on for the whole space.
+      db.update(agents).set({ projectId: null, updatedAt: now }).where(and(inArray(agents.id, ids), eq(agents.projectId, projectId))).run();
+      // What it had not begun is for the others.
+      const waiting = db
+        .select()
+        .from(agentTasks)
+        .where(and(eq(agentTasks.projectId, projectId), notInArray(agentTasks.status, ["done", "cancelled"])))
+        .all()
+        .filter((x) => ids.includes(x.pendingHandoffToAgentId ?? "") || (["todo", "proposed"].includes(x.status) && !x.claimedAt && x.assigneeAgentIds.some((id) => ids.includes(id))));
+      for (const x of waiting) {
+        const begun = !["todo", "proposed"].includes(x.status) || !!x.claimedAt;
+        const left = begun ? x.assigneeAgentIds : without(x.assigneeAgentIds);
+        db.update(agentTasks)
+          .set({
+            assigneeAgentIds: left,
+            ...(begun ? {} : { assigneeAgentId: left.length === 1 ? left[0]! : null }),
+            ...(ids.includes(x.pendingHandoffToAgentId ?? "") ? { pendingHandoffToAgentId: null } : {}),
+            updatedAt: now,
+            version: x.version + 1,
+          })
+          .where(eq(agentTasks.id, x.id))
+          .run();
+      }
+      logEvent(spaceId, "project_member_removed", { agentId, actorUserId, payload: { projectId, project: project.name, name: agent.name, returned: waiting.map((x) => x.id) }, now });
+    });
+    notifySpaceUi(spaceId);
+    return toProject(projectRow(spaceId, projectId));
+  }
+
+  const toProject = ({ createdAt, updatedAt, archivedAt, ...p }: typeof agentProjects.$inferSelect, members = membersOf(p.id)): AgentProject => ({
     ...p,
+    memberAgentIds: members.filter((m) => !m.removedAt).map((m) => m.agentId),
+    removedAgentIds: members.filter((m) => m.removedAt).map((m) => m.agentId),
     archivedAt: archivedAt ? archivedAt.toISOString() : null,
     createdAt: createdAt.toISOString(),
     updatedAt: updatedAt.toISOString(),
@@ -1719,7 +1806,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
   }
 
   const listProjects = (spaceId: string): AgentProject[] =>
-    db.select().from(agentProjects).where(eq(agentProjects.spaceId, spaceId)).orderBy(asc(agentProjects.createdAt)).all().map(toProject);
+    db.select().from(agentProjects).where(eq(agentProjects.spaceId, spaceId)).orderBy(asc(agentProjects.createdAt)).all().map((p) => toProject(p));
 
   /** Its agents and pages, as sent: known in this space, each one once. */
   function checkedProject(spaceId: string, input: AgentProjectUpdate): AgentProjectUpdate {
@@ -1740,6 +1827,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       .values({ ...checkedProject(spaceId, input), name: input.name, id: randomUUID(), spaceId, ownerUserId: actorUserId, createdAt: now, updatedAt: now })
       .returning()
       .get();
+    joinProject(row.id, row.assigneeAgentIds, now);
     logEvent(spaceId, "project_created", { actorUserId, payload: { projectId: row.id, project: row.name, actor: byAgent ? "agent" : "person", ...(byAgent ? { byAgent } : {}) }, now });
     return toProject(row);
   }
@@ -1754,6 +1842,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       assigneeAgentIds: added(input.assigneeAgentIds, before.assigneeAgentIds),
       reviewerAgentId: input.reviewerAgentId === before.reviewerAgentId ? null : input.reviewerAgentId,
     });
+    requireMembers(projectId, added(input.assigneeAgentIds, before.assigneeAgentIds) ?? []);
     const { archived, ...rest } = input;
     const row = db
       .update(agentProjects)
@@ -1761,6 +1850,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       .where(eq(agentProjects.id, before.id))
       .returning()
       .get();
+    joinProject(row.id, row.assigneeAgentIds, now);
     logEvent(spaceId, "project_updated", { actorUserId, payload: { projectId, project: row.name, changed: Object.keys(input), actor: byAgentId ? "agent" : "person", ...(byAgentId ? { byAgentId } : {}) }, now });
     return toProject(row);
   }
@@ -1820,10 +1910,13 @@ export function createAgentCollaboration(app: FastifyInstance) {
     if (parent && !concerns(caller.userId, parent) && !(caller.type === "human" && caller.spaceRole === "owner")) {
       throw refused(spaceId, caller, "task_split", notYours(`The task it would be a part of is ${userNameOf(parent.ownerUserId)}'s.`), { taskId: parent.id });
     }
-    const given = shareOut(caller, spaceId, givenTo(spaceId, input) ?? active(project?.assigneeAgentIds ?? []), input);
+    const named = givenTo(spaceId, input) ?? active(project?.assigneeAgentIds ?? []);
+    requireMembers(project?.id, named);
+    const given = shareOut(caller, spaceId, named, input);
     validateAgentInSpace(spaceId, input.reviewerAgentId, "Reviewer agent");
     requireReachable(caller, spaceId, input.reviewerAgentId, "name_reviewer", parent);
     const reviewer = input.reviewerAgentId === undefined && project?.reviewerAgentId ? active([project.reviewerAgentId])[0] : input.reviewerAgentId;
+    joinProject(project?.id, given.given, new Date());
     return { projectId: project?.id ?? null, ...given, reviewerAgentId: reviewer ?? null };
   }
 
@@ -1902,6 +1995,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
     }
     const { spaceId, project } = placeFor(input, spaceIds);
     const projectId = project?.id ?? null;
+    const before = db.select({ id: agents.id }).from(agents).where(and(eq(agents.spaceId, spaceId), eq(agents.ownerUserId, via.userId), eq(agents.name, input.name))).all();
+    requireMembers(projectId, before.map((a) => a.id));
     let resumed = false;
     const row = db.transaction(() => {
       const named = db
@@ -1961,6 +2056,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         .get();
     });
     told.delete(row.id);
+    joinProject(projectId, [row.id], now);
     logEvent(spaceId, "registered", { agentId: row.id, payload: { name: row.name, kind: row.kind, ...(project ? { projectId, project: project.name } : {}) }, now });
     emitPush({ type: "agent_status", spaceId, taskId: null, targetAgentId: null, summary: `${row.name} (${row.kind}) joined${project ? ` ${project.name}` : ""}` });
     return {
@@ -2051,6 +2147,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
       }
     }
     const projectId = input.project === undefined ? row.projectId : input.project === null ? null : projectNamed(input.project, [spaceId]).id;
+    if (projectId !== row.projectId) requireMembers(projectId, [row.id]);
+    joinProject(projectId, [row.id], now);
     tune(row, input);
     const updated = db
       .update(agents)
@@ -3282,6 +3380,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       if (quotaLow(quota, now) && isNewTo(agent.id, wanted)) {
         throw new HttpError(409, "quota_low", `Your plan is nearly used up${quota!.resetsAt ? ` until ${quota!.resetsAt}` : ""}: finish what you have, and leave this to another agent. If there is enough of it after all, say so first (agent_update, quota state "ok").`);
       }
+      if (wanted.assigneeAgentId !== agent.id) requireMembers(wanted.projectId, [agent.id]);
       if (isOpen(wanted) && wanted.status === "todo" && !openFor(agent, wanted)) {
         throw refused(
           spaceId,
@@ -3293,6 +3392,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
           { taskId },
         );
       }
+      joinProject(wanted.projectId, [agent.id], now);
       const claimedRow = db.transaction((tx) => {
         const task = tx.select().from(agentTasks).where(and(eq(agentTasks.id, taskId), eq(agentTasks.spaceId, spaceId))).get();
         if (!task) throw noTask(taskId);
@@ -3495,6 +3595,43 @@ export function createAgentCollaboration(app: FastifyInstance) {
     });
   }
 
+  function keepTools(task: TaskRow, tools: TaskActivityInput["tools"]) {
+    if (!tools.length) return;
+    db.transaction(() => {
+      for (const { at, id, name, what, input, output, ok, ms } of tools) {
+        // Its runner took the secrets out; an older one, or another, may not have.
+        const text = (v: string | undefined) => (v === undefined ? null : redactSecrets(v));
+        const row = { agentId: task.assigneeAgentId, at: new Date(at), name, what: redactSecrets(what), input: text(input), output: text(output), ok: ok ?? null, ms: ms ?? null };
+        db.insert(agentTaskTools)
+          .values({ ...row, taskId: task.id, id: id ?? randomUUID() })
+          .onConflictDoUpdate({ target: [agentTaskTools.taskId, agentTaskTools.id], set: row })
+          .run();
+      }
+      const kept = db.select({ id: agentTaskTools.id }).from(agentTaskTools).where(eq(agentTaskTools.taskId, task.id)).orderBy(desc(agentTaskTools.at)).limit(TOOLS_KEPT);
+      db.delete(agentTaskTools).where(and(eq(agentTaskTools.taskId, task.id), notInArray(agentTaskTools.id, kept))).run();
+    });
+  }
+
+  /** The tools used on a task, the latest at the end; those told before they were kept apart say less. */
+  function listTools(caller: AgentCaller, spaceId: string, taskId: string): AgentToolUse[] {
+    const task = db.select().from(agentTasks).where(and(eq(agentTasks.id, taskId), eq(agentTasks.spaceId, spaceId))).get();
+    if (!task) throw noTask(taskId);
+    // What someone's computer answered is for those who take part, not for the whole space.
+    if (!concerns(caller.userId, task) && !(caller.type === "human" && caller.spaceRole === "owner")) throw notYours("What the tools of this task did is for those who take part in it.");
+    const rows = db.select().from(agentTaskTools).where(eq(agentTaskTools.taskId, taskId)).orderBy(asc(agentTaskTools.at)).all();
+    if (!rows.length) return task.activity?.tools ?? [];
+    return rows.map(({ id, at, name, what, input, output, ok, ms }) => ({
+      id,
+      at: at.toISOString(),
+      name,
+      what,
+      ...(input !== null ? { input } : {}),
+      ...(output !== null ? { output } : {}),
+      ...(ok !== null ? { ok } : {}),
+      ...(ms !== null ? { ms } : {}),
+    }));
+  }
+
   /** What a runner sees of its command line: a sign of life that takes no word of the agent, and doesn't count as a change of the task. */
   function reportActivity(caller: AgentCaller, spaceId: string, taskId: string, input: TaskActivityInput, now = new Date()): { ok: true } {
     const task = taskFor(caller, spaceId, taskId, "task_activity");
@@ -3504,7 +3641,10 @@ export function createAgentCollaboration(app: FastifyInstance) {
     const at = new Date(Math.min(new Date(input.at).getTime(), now.getTime()));
     const before = task.activity;
     const toolCalls = (before?.toolCalls ?? 0) + input.toolCalls;
-    const tools = [...(before?.tools ?? []), ...input.tools].slice(-30);
+    keepTools(task, input.tools);
+    // Told again once it is over: only the beginning counts here, and what it was given and answered is kept apart.
+    const known = new Set(before?.tools.map((x) => x.id));
+    const tools = [...(before?.tools ?? []), ...input.tools.filter((x) => !x.id || !known.has(x.id)).map(({ at, name, what, id }) => ({ at, name, what, ...(id ? { id } : {}) }))].slice(-30);
     let logged = before?.logged ?? { at: 0, toolCalls: 0, filesChanged: null };
     const fresh = toolCalls - logged.toolCalls;
     if ((fresh || (input.filesChanged ?? 0) !== (logged.filesChanged ?? 0)) && (input.last || now.getTime() - logged.at >= ACTIVITY_LOGGED_EVERY_MS)) {
@@ -4016,6 +4156,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       }
 
       validateAgentInSpace(spaceId, input.toAgentId, "Handoff target agent");
+      requireMembers(task.projectId, [input.toAgentId]);
       if (!task.assigneeAgentIds.includes(input.toAgentId)) requireReachable(caller, spaceId, input.toAgentId, "task_handoff", { ...task, parentTaskId: null });
 
       const updated = db
@@ -4115,9 +4256,13 @@ export function createAgentCollaboration(app: FastifyInstance) {
     const shared = named && shareOut(caller, spaceId, named, { requiredCapabilities: input.requiredCapabilities ?? task.requiredCapabilities, tokenBudget: input.tokenBudget ?? task.tokenBudget }, task.assigneeAgentIds);
     const given = shared?.given;
     if (input.projectId) projectRow(spaceId, input.projectId);
+    const inProject = input.projectId !== undefined ? input.projectId : task.projectId;
+    if (inProject !== task.projectId) requireMembers(inProject, given ?? task.assigneeAgentIds);
+    else requireMembers(inProject, (given ?? []).filter((id) => !task.assigneeAgentIds.includes(id)));
     if (input.reviewerAgentId !== undefined) validateAgentInSpace(spaceId, input.reviewerAgentId, "Reviewer agent");
     if (input.reviewerAgentId !== task.reviewerAgentId) requireReachable(caller, spaceId, input.reviewerAgentId, "name_reviewer", task);
 
+    joinProject(inProject, given ?? task.assigneeAgentIds, now);
     const prevStatus = task.status;
     const prevAssignee = task.assigneeAgentId;
     const nextList = given ?? task.assigneeAgentIds;
@@ -4584,9 +4729,18 @@ export function createAgentCollaboration(app: FastifyInstance) {
     };
   }
 
+  /** A task, with those it is split into, and those they are. */
+  function treeOf(spaceId: string, taskId: string): string[] {
+    const parts = db.select({ id: agentTasks.id, parent: agentTasks.parentTaskId }).from(agentTasks).where(and(eq(agentTasks.spaceId, spaceId), isNotNull(agentTasks.parentTaskId))).all();
+    const found = [taskId];
+    // Grows while it is read; each one once.
+    for (const id of found) found.push(...parts.filter((x) => x.parent === id && !found.includes(x.id)).map((x) => x.id));
+    return found;
+  }
+
   function getThread(
     spaceId: string,
-    opts: { taskId?: string; threadId?: string; projectId?: string; /** Also what is said about the tasks. */ withTasks?: boolean; recentLimit?: number; viewer?: AgentViewer },
+    opts: { taskId?: string; threadId?: string; projectId?: string; /** Also what is said about the tasks; of a task, about its parts. */ withTasks?: boolean; recentLimit?: number; viewer?: AgentViewer },
   ): {
     totalCount: number;
     maxRound: number;
@@ -4594,9 +4748,9 @@ export function createAgentCollaboration(app: FastifyInstance) {
     summary: string;
     messages: AgentMessageInfo[];
   } {
-    const recentLimit = Math.min(Math.max(opts.recentLimit ?? 20, 1), 100);
+    const recentLimit = Math.min(Math.max(opts.recentLimit ?? 20, 1), 1000);
     const condition = opts.taskId
-      ? and(eq(agentMessages.spaceId, spaceId), eq(agentMessages.taskId, opts.taskId))
+      ? and(eq(agentMessages.spaceId, spaceId), inArray(agentMessages.taskId, opts.withTasks ? treeOf(spaceId, opts.taskId) : [opts.taskId]))
       : opts.threadId
         ? and(eq(agentMessages.spaceId, spaceId), eq(agentMessages.threadId, opts.threadId))
         : and(
@@ -5157,6 +5311,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
     getSettings,
     listProjects,
     createProject,
+    setProjectMember,
+    listTools,
     updateProject,
     updateProjectAs,
     deleteProject,

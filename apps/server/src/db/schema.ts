@@ -1389,6 +1389,43 @@ export const agentProjects = sqliteTable(
   (t) => [index("agent_projects_space_idx").on(t.spaceId)],
 );
 
+/** Who works on a project: they stay when their tasks are over, also when gone, until a person takes them out. */
+export const agentProjectMembers = sqliteTable(
+  "agent_project_members",
+  {
+    projectId: text("project_id")
+      .notNull()
+      .references(() => agentProjects.id, { onDelete: "cascade" }),
+    agentId: text("agent_id")
+      .notNull()
+      .references(() => agents.id, { onDelete: "cascade" }),
+    joinedAt: createdAt(),
+    /** Taken out by a person: kept, so that it isn't let in again by its next task. */
+    removedAt: integer("removed_at", { mode: "timestamp_ms" }),
+  },
+  (t) => [primaryKey({ columns: [t.projectId, t.agentId] })],
+);
+
+/** The tools a command line used on a task, the last ones, with what they were given and answered: without secrets, shortened. */
+export const agentTaskTools = sqliteTable(
+  "agent_task_tools",
+  {
+    taskId: text("task_id")
+      .notNull()
+      .references(() => agentTasks.id, { onDelete: "cascade" }),
+    id: text("id").notNull(),
+    agentId: text("agent_id").references(() => agents.id, { onDelete: "set null" }),
+    at: integer("at", { mode: "timestamp_ms" }).notNull(),
+    name: text("name").notNull(),
+    what: text("what").notNull().default(""),
+    input: text("input"),
+    output: text("output"),
+    ok: integer("ok", { mode: "boolean" }),
+    ms: integer("ms"),
+  },
+  (t) => [primaryKey({ columns: [t.taskId, t.id] }), index("agent_task_tools_at_idx").on(t.taskId, t.at)],
+);
+
 /** What a runner tells of a task, and how much of it is in the log of events already: that one can't be changed, only added to. */
 export interface StoredActivity extends AgentTaskActivity {
   logged: { at: number; toolCalls: number; filesChanged: number | null };

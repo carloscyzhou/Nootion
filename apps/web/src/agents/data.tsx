@@ -35,7 +35,7 @@ export interface AgentSpace {
   canEdit: boolean;
   canComment: boolean;
   openTask: (id: string | null) => void;
-  openAgent: (identityId: string) => void;
+  openAgent: (identityId: string, projectId?: string | null) => void;
 }
 
 const Context = createContext<AgentSpace | null>(null);
@@ -241,7 +241,12 @@ export function workloadOf(members: Pick<AgentInfo, "id">[], tasks: AgentTaskInf
     else if (task.status === "todo" && (on || (!task.assigneeAgentId && task.assigneeAgentIds.some((id) => ids.has(id))))) load.queued.push(task);
     else if (on && ["blocked", "failed", "proposed"].includes(task.status)) load.stopped.push(task);
     else if (task.status === "in_review" && (on || ids.has(task.reviewerAgentId ?? ""))) load.review.push(task);
-    else if (task.status === "done" && (on || ids.has(task.lastSubmittedByAgentId ?? ""))) load.finished.push(task);
+    else if (
+      (task.status === "done" || task.status === "cancelled") &&
+      (on || ids.has(task.lastSubmittedByAgentId ?? "") || ids.has(task.reviewerAgentId ?? "") || task.assigneeAgentIds.some((id) => ids.has(id)))
+    ) {
+      load.finished.push(task);
+    }
   }
   const latest = (a: AgentTaskInfo, b: AgentTaskInfo) => b.updatedAt.localeCompare(a.updatedAt);
   // In the order they will be taken.
@@ -249,6 +254,47 @@ export function workloadOf(members: Pick<AgentInfo, "id">[], tasks: AgentTaskInf
   for (const list of [load.running, load.asked, load.stopped, load.review, load.finished]) list.sort(latest);
   return load;
 }
+
+/** Total historical and active tasks an agent participated in among a task set (including done and cancelled). */
+export function agentTaskCount(members: Pick<AgentInfo, "id">[], tasks: AgentTaskInfo[]): number {
+  const ids = new Set(members.map((m) => m.id));
+  return tasks.filter(
+    (task) =>
+      ids.has(task.assigneeAgentId ?? "") ||
+      task.assigneeAgentIds.some((id) => ids.has(id)) ||
+      ids.has(task.lastSubmittedByAgentId ?? "") ||
+      ids.has(task.reviewerAgentId ?? "") ||
+      ids.has(task.pendingHandoffToAgentId ?? ""),
+  ).length;
+}
+
+/** The agents there now before the others. */
+export const presentFirst = (a: AgentInSpaces, b: AgentInSpaces) => {
+  const rank = ({ members }: AgentInSpaces) => (members.every((m) => m.status === "offline") ? 1 : 0);
+  return rank(a) - rank(b) || a.agent.name.localeCompare(b.agent.name);
+};
+
+/** Who is on a project: persistent project members (conversations, defaults, and anyone who joined or worked on it) until explicitly removed. */
+export const inProject = (
+  project: Pick<AgentProject, "id" | "spaceId" | "assigneeAgentIds"> & Partial<Pick<AgentProject, "memberAgentIds" | "removedAgentIds">>,
+  team: AgentInSpaces[],
+  tasks: Pick<AgentTaskInfo, "id" | "status" | "assigneeAgentId" | "assigneeAgentIds" | "lastSubmittedByAgentId">[],
+): AgentInSpaces[] => {
+  const removed = new Set(project.removedAgentIds ?? []);
+  const persistent = new Set(project.memberAgentIds ?? []);
+  return team
+    .flatMap((a) => {
+      const member = a.members.find((m) => m.spaceId === project.spaceId);
+      if (!member || removed.has(member.id)) return [];
+      const here =
+        persistent.has(member.id) ||
+        member.projectId === project.id ||
+        project.assigneeAgentIds.includes(member.id) ||
+        tasks.some((x) => member.runningTaskIds.includes(x.id) || holdersOf(x).includes(member.id) || x.lastSubmittedByAgentId === member.id);
+      return here ? [{ ...a, agent: member }] : [];
+    })
+    .sort(presentFirst);
+};
 
 /** When a task last gave a sign of itself: a word of its agent, or what its command line did. */
 export const lastSign = ({ updatedAt, activity }: Pick<AgentTaskInfo, "updatedAt" | "activity">) =>

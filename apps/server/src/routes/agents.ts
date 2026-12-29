@@ -422,6 +422,19 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
     return { ok: true };
   });
 
+  /** Who works on a project is for its people to say: an agent is let in again, or taken out. */
+  for (const method of ["PUT", "DELETE"] as const) {
+    app.route<{ Params: { spaceId: string; projectId: string; agentId: string } }>({
+      method,
+      url: "/spaces/:spaceId/agents/projects/:projectId/members/:agentId",
+      handler: async (req) => {
+        const { spaceId, projectId, agentId } = req.params;
+        const user = requireHumanSessionEditor(app, req, spaceId);
+        return { project: app.agentCollab.setProjectMember(spaceId, user.id, projectId, agentId, method === "PUT") };
+      },
+    });
+  }
+
   // --- Pictures and files of messages and tasks ---
 
   /** With the files it names as whoever sends it may give them. */
@@ -529,6 +542,11 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
     const caller = resolveSpaceCaller(app, req, req.params.spaceId);
     const input = parseBody(taskUpdateProgressInput, req.body);
     return { task: app.agentCollab.updateTaskProgress(caller, req.params.spaceId, req.params.taskId, input) };
+  });
+
+  app.get<{ Params: { spaceId: string; taskId: string } }>("/spaces/:spaceId/agents/tasks/:taskId/tools", async (req) => {
+    const caller = resolveSpaceCaller(app, req, req.params.spaceId);
+    return { tools: app.agentCollab.listTools(caller, req.params.spaceId, req.params.taskId) };
   });
 
   app.post<{ Params: { spaceId: string; taskId: string } }>("/spaces/:spaceId/agents/tasks/:taskId/activity", async (req) => {

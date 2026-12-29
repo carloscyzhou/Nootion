@@ -1,4 +1,4 @@
-import type { AgentPlan, AgentPlanWindow, AgentQuotaProbe } from "@nootion/shared";
+import { redactSecrets, sortPlanWindows, type AgentPlan, type AgentPlanWindow, type AgentQuotaProbe } from "@nootion/shared";
 
 /** The plan of the command line's account is used up: nothing is wrong with the work, it goes on later. */
 export class QuotaError extends Error {
@@ -25,13 +25,7 @@ export class ProbeUnknownError extends Error {
 
 /** Strips tokens, OAuth params, and credentials from CLI stdout/stderr before storing or displaying. */
 export function sanitizeProbeOutput(text: string, maxLen = 800): string {
-  const cleaned = text
-    .replace(/\u001b\[[\d;]*[A-Za-z]/g, "")
-    .replace(/\b(Bearer\s+)[^\s"'`]+/gi, "$1[REDACTED]")
-    .replace(/\b(nta_|sk-ant-|sk-proj-|sk-)[A-Za-z0-9._-]+/g, "$1[REDACTED]")
-    .replace(/([?&](?:code_challenge|client_secret|access_token|refresh_token|id_token|state|token|api_key)=)[^&\s"'`]+/gi, "$1[REDACTED]")
-    .replace(/(\b(?:token|secret|password|api[_-]?key|authorization)\s*[:=]\s*["']?)[^\s"',}]+/gi, "$1[REDACTED]")
-    .trim();
+  const cleaned = redactSecrets(text).trim();
   return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen - 1)}…` : cleaned;
 }
 
@@ -298,7 +292,7 @@ export function claudeRateLimitWindows(events: unknown[]): AgentPlanWindow[] {
     for (const [type, limit] of Object.entries(info.unifiedWindows ?? {})) if (type) hear(type, limit as ClaudeLimit | null);
     hear(typeof info.rateLimitType === "string" ? info.rateLimitType : "", info);
   }
-  return [...windows.values()].slice(0, 8);
+  return sortPlanWindows([...windows.values()], "claude-code").slice(0, 8);
 }
 
 /**
@@ -328,7 +322,7 @@ export function antigravityPlan(stdout: string, now = new Date()): AgentPlan | n
       };
     }),
   );
-  return windows.length ? { at: now.toISOString(), windows: windows.slice(0, 8) } : null;
+  return windows.length ? { at: now.toISOString(), windows: sortPlanWindows(windows, "antigravity").slice(0, 8) } : null;
 }
 
 /** The limits of the plan among all that Claude Code printed while it worked (`rate_limit_event`), each as told last. */

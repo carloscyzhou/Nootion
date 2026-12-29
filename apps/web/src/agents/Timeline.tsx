@@ -17,7 +17,7 @@ import { api } from "../lib/api";
 import { useUserDirectory } from "../lib/queries";
 import { blockedText, holdersOf, isRounds, mayChange, progressText, spacePath, testText, useAgentAction, useAgentSpace } from "./data";
 import { AttachButton, ChosenFiles, FileList, useDraft } from "./Files";
-import { AgentMark, Ago, Button, cardClass, Clamp, clock } from "./parts";
+import { AgentMark, Ago, Button, cardClass, Clamp, clock, Segments, StatusText } from "./parts";
 import { mentionedAgents, useMentions } from "./Mentions";
 import { RichText } from "./RichText";
 import { SkeletonBar } from "../components/Skeleton";
@@ -103,6 +103,8 @@ function sentence(e: AgentEventInfo): Sentence | null {
       | "project_created"
       | "project_updated"
       | "project_deleted"
+      | "project_member_added"
+      | "project_member_removed"
       | "question_asked"
       | "question_answered"
       | "question_reminded"
@@ -138,6 +140,9 @@ function sentence(e: AgentEventInfo): Sentence | null {
     case "project_updated":
     case "project_deleted":
       return { who, what: t(`agents.event.${e.eventType}`, { name: text(p.project) }), more: "" };
+    case "project_member_added":
+    case "project_member_removed":
+      return { who, what: t(`agents.event.${e.eventType}`, { name: agent, project: text(p.project) }), more: "" };
     // Of before, when agents had roles.
     case "role_changed":
       return null;
@@ -243,6 +248,41 @@ const kindOf = ({ message, event }: Item): ActivityKind =>
 
 const LIST = "mx-auto w-full max-w-3xl";
 
+export interface FeedTaskGroup<T> {
+  key: string;
+  taskId: string | null;
+  title: string | null;
+  latestAt: string;
+  items: T[];
+}
+
+/** Groups feed items by taskId, ordered by each group's most recent item first. */
+export function groupFeedByTask<T extends { at: string; message: AgentMessageInfo | null; event: AgentEventInfo | null }>(
+  items: T[],
+  taskTitleOf?: (taskId: string) => string | null,
+): FeedTaskGroup<T>[] {
+  const byKey = new Map<string, FeedTaskGroup<T>>();
+  for (const item of items) {
+    const tid = item.message?.taskId ?? item.event?.taskId ?? null;
+    const key = tid ?? "__general__";
+    const existing = byKey.get(key);
+    if (existing) {
+      existing.items.push(item);
+      if (item.at > existing.latestAt) existing.latestAt = item.at;
+      if (!existing.title && item.event?.taskTitle) existing.title = item.event.taskTitle;
+    } else {
+      byKey.set(key, {
+        key,
+        taskId: tid,
+        title: tid ? (item.event?.taskTitle ?? taskTitleOf?.(tid) ?? null) : null,
+        latestAt: item.at,
+        items: [item],
+      });
+    }
+  }
+  return [...byKey.values()].sort((a, b) => b.latestAt.localeCompare(a.latestAt));
+}
+
 /**
  * What happened: the steps and the messages, in one line of time. The same words and the same folding everywhere; only
  * how much is shown differs: one task, a project, an agent or all of the space.
@@ -264,9 +304,11 @@ export function Timeline({
   sendBack?: number;
   onSentBack?: () => void;
 }) {
-  const { spaceId, canComment, showOthers, allAgents } = useAgentSpace();
+  const { spaceId, canComment, showOthers, allAgents, tasks, openTask } = useAgentSpace();
   const [replyTo, setReplyTo] = useState<AgentMessageInfo | null>(null);
   const [systemOpen, setSystemOpen] = useState(false);
+  const [groupMode, setGroupMode] = useState<"grouped" | "flat">(taskId ? "flat" : "grouped");
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const reply = (message: AgentMessageInfo) => {
     onSentBack?.();
     setReplyTo(message);
@@ -283,15 +325,36 @@ export function Timeline({
   });
   const { items, system } = useMemo(() => {
     const ids = agentIds ? new Set(agentIds) : null;
+    // Include human review records on tasks where this agent worked so project history stays complete.
+    const ownTaskIds = ids
+      ? new Set(
+          tasks
+            .filter(
+              (x) =>
+                ids.has(x.assigneeAgentId ?? "") ||
+                x.assigneeAgentIds.some((id) => ids.has(id)) ||
+                ids.has(x.lastSubmittedByAgentId ?? "") ||
+                ids.has(x.reviewerAgentId ?? ""),
+            )
+            .map((x) => x.id),
+        )
+      : null;
     const isAbout = ({ message: m, event: e }: Item) =>
-      !ids || (m ? [m.fromAgentId, m.toAgentId, ...m.mentions].some((id) => !!id && ids.has(id)) : !!e?.agentId && ids.has(e.agentId));
+      !ids ||
+      (m
+        ? [m.fromAgentId, m.toAgentId, ...m.mentions].some((id) => !!id && ids.has(id))
+        : (!!e?.agentId && ids.has(e.agentId)) || (e?.eventType === "task_reviewed" && !!e.taskId && !!ownTaskIds?.has(e.taskId)));
     const all = newestFirst([
       ...(thread.data?.messages ?? []).filter((m) => !isEcho(m)).map((message): Item => ({ id: message.id, at: message.createdAt, message, event: null })),
       // Latest first as they come: turned round, those of one moment keep their order.
       ...[...(events.data?.events ?? [])].reverse().map((event): Item => ({ id: event.id, at: event.createdAt, message: null, event })),
     ]);
     return { items: all.items.filter((x) => isAbout(x) && (!only || kindOf(x) === only)), system: only ? [] : all.system.filter(isAbout) };
-  }, [thread.data, events.data, agentIds, only]);
+  }, [thread.data, events.data, agentIds, only, tasks]);
+  const taskGroups = useMemo(
+    () => (taskId || groupMode !== "grouped" ? [] : groupFeedByTask(items, (id) => tasks.find((x) => x.id === id)?.title ?? null)),
+    [taskId, groupMode, items, tasks],
+  );
   const error = thread.error ?? events.error;
   const loading = !error && (!thread.data || !events.data);
 
@@ -308,6 +371,21 @@ export function Timeline({
               onReplied={() => setReplyTo(null)}
               sendBack={sendBack}
               onSentBack={onSentBack}
+            />
+          </div>
+        </div>
+      )}
+      {!taskId && !loading && items.length > 0 && (
+        <div className="shrink-0 px-4 pb-2">
+          <div className={`${LIST} flex items-center justify-end`}>
+            <Segments
+              label={t("agents.activity")}
+              options={[
+                { value: "grouped", label: t("agents.activity.groupByTask"), data: "group-by-task" },
+                { value: "flat", label: t("agents.activity.flat"), data: "flat-feed" },
+              ]}
+              value={groupMode}
+              onChange={setGroupMode}
             />
           </div>
         </div>
@@ -330,6 +408,57 @@ export function Timeline({
               </li>
             ))}
           </ol>
+        ) : !taskId && groupMode === "grouped" && taskGroups.length > 0 ? (
+          <div className={`${LIST} space-y-3`} data-activity-grouped>
+            {taskGroups.map((group) => {
+              const collapsed = !!collapsedGroups[group.key];
+              const taskObj = group.taskId ? tasks.find((x) => x.id === group.taskId) : undefined;
+              const heading = group.taskId ? (group.title ?? taskObj?.title ?? group.taskId) : t("agents.activity.general");
+              return (
+                <section key={group.key} className={`${cardClass} overflow-hidden`} data-activity-group={group.key}>
+                  <div className="flex h-11 items-center gap-2 border-b border-line px-3 text-sm">
+                    <button
+                      type="button"
+                      onClick={() => setCollapsedGroups((prev) => ({ ...prev, [group.key]: !prev[group.key] }))}
+                      aria-expanded={!collapsed}
+                      aria-label={heading}
+                      className="flex size-7 shrink-0 items-center justify-center rounded-lg text-dim outline-none hover:bg-fill hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
+                    >
+                      <ChevronRight size={15} className={`transition-transform ${collapsed ? "" : "rotate-90"}`} />
+                    </button>
+                    {group.taskId && taskObj ? (
+                      <button
+                        type="button"
+                        onClick={() => openTask(group.taskId!)}
+                        title={heading}
+                        className="min-w-0 flex-1 truncate text-left font-medium text-ink outline-none hover:text-link focus-visible:ring-2 focus-visible:ring-accent"
+                      >
+                        {heading}
+                      </button>
+                    ) : (
+                      <span className="min-w-0 flex-1 truncate font-medium text-ink" title={heading}>
+                        {heading}
+                      </span>
+                    )}
+                    {taskObj && <StatusText status={taskObj.status} className="shrink-0 text-xs @max-3xl:hidden" />}
+                    <Badge className="shrink-0">{t("agents.activity.items", { count: group.items.length })}</Badge>
+                    <Ago at={group.latestAt} className="shrink-0 text-xs text-dim tabular-nums" />
+                  </div>
+                  {!collapsed && (
+                    <ol className="divide-y divide-line px-4 py-1">
+                      {group.items.map(({ id, message, event, more }) =>
+                        message ? (
+                          <MessageItem key={id} message={message} showTask={false} onReply={canComment ? () => reply(message) : undefined} />
+                        ) : (
+                          <EventItem key={id} event={event!} earlier={more} showTask={false} />
+                        ),
+                      )}
+                    </ol>
+                  )}
+                </section>
+              );
+            })}
+          </div>
         ) : (
           <ol className={LIST}>
             {items.map(({ id, message, event, more }) =>
@@ -470,24 +599,34 @@ function EventItem({ event, earlier, showTask, quiet }: { event: AgentEventInfo;
   const long = event.eventType !== "task_progress" && (s.more.includes("\n") || s.more.length > 120);
   const agent = event.actorUserId ? undefined : allAgents.find((a) => a.id === event.agentId);
   const folded = earlier.length || (tools.length > 1 ? tools.length : 0);
+  const repeatCount = earlier.length > 0 ? earlier.length + 1 : 0;
   return (
-    <li className="flex gap-3 py-2 text-sm" data-agent-event={event.eventType}>
-      <span className="relative flex size-5 shrink-0 items-center justify-center">
+    <li className="flex gap-3 py-2.5 text-sm" data-agent-event={event.eventType}>
+      <span className="relative mt-0.5 flex size-6 shrink-0 items-center justify-center" data-event-avatar>
         {agent ? (
-          <AgentMark kind={agent.kind} size={20} />
+          <AgentMark kind={agent.kind} size={22} />
         ) : event.actorUserId ? (
-          <Avatar name={event.actorUserName ?? ""} url={users.data?.find((u) => u.id === event.actorUserId)?.avatarUrl} size={20} />
-        ) : null}
+          <Avatar name={event.actorUserName ?? ""} url={users.data?.find((u) => u.id === event.actorUserId)?.avatarUrl} size={22} />
+        ) : event.agentId ? (
+          <AgentMark kind="other" size={22} />
+        ) : (
+          <Avatar name={s.who ?? ""} url={null} size={22} />
+        )}
         <span className={`absolute -right-0.5 -bottom-0.5 size-2 rounded-full ring-2 ring-canvas ${quiet ? "bg-dim" : dotOf(event)}`} aria-hidden />
       </span>
       <div className="min-w-0 flex-1">
-        <div className="flex items-baseline gap-3">
+        <div className="flex items-baseline gap-2">
           <p className={`min-w-0 flex-1 [overflow-wrap:anywhere] ${open ? "" : "line-clamp-2"} ${quiet ? "text-dim" : "text-ink"}`} data-event-text>
             <span className="font-medium">{s.who}</span>
             {s.what && <span className="tabular-nums"> {s.what}</span>}
             {s.more && !long && <span className="text-dim"> · {s.more}</span>}
           </p>
-          <Ago at={event.createdAt} className="shrink-0 text-xs text-dim" />
+          {repeatCount > 1 && (
+            <Badge variant={event.eventType === "task_blocked" ? "bad" : "neutral"} className="shrink-0" data-repeat-count={repeatCount}>
+              {t("agents.activity.repeated", { count: repeatCount })}
+            </Badge>
+          )}
+          <Ago at={event.createdAt} className="shrink-0 text-xs text-dim tabular-nums" />
         </div>
         {showTask && <TaskLink id={event.taskId} title={event.taskTitle} />}
         {long && (
