@@ -14,7 +14,7 @@ import {
   UserPlus,
   type LucideIcon,
 } from "lucide-react";
-import { CLAUDE_CODE_MODELS, effortsOf, t, type AgentInfo, type AgentTaskInfo } from "@nootion/shared";
+import { t, type AgentInfo, type AgentTaskInfo } from "@nootion/shared";
 import { ErrorText } from "../components/ui";
 import { ask } from "../lib/confirm";
 import { useWorkspacePages } from "../lib/queries";
@@ -38,18 +38,13 @@ import {
 } from "./data";
 import { isAtWork, TaskProgress } from "./Board";
 import { AttachButton, ChosenFiles, FileList, moveDraft, useDraft, useFiles, type Files } from "./Files";
+import { canChooseEffort, canChooseModel, EffortPicker, ModelPicker } from "./ModelPicker";
 import { PageTree } from "./PageTree";
-import { Ago, areaClass, Button, cardClass, Clamp, clock, headingClass, LastSign, Picker, Segments, StatusText, titleClass } from "./parts";
+import { agentState, Ago, areaClass, Button, cardClass, Clamp, clock, headingClass, LastSign, Segments, StatusText, titleClass } from "./parts";
 import { AgentPicker, AgentsPicker, PriorityPicker, ProjectPicker, TasksPicker } from "./pickers";
 import { RichText } from "./RichText";
 import { Section } from "./Split";
 import { Timeline } from "./Timeline";
-
-const EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"] as const;
-const effortName = (effort: string) => {
-  const known = EFFORTS.find((e) => e === effort);
-  return known ? t(`agents.effort.${known}`) : effort;
-};
 
 export function TaskView({ task }: { task: AgentTaskInfo }) {
   const space = useAgentSpace();
@@ -309,7 +304,7 @@ const Part = ({ title, data, children }: { title: string; data: string; children
 
 /** Structured task metadata grid: assignee, model, thinking effort, reviewer, priority, project, and runtime info. */
 function Properties({ task, canEdit, update }: { task: AgentTaskInfo; canEdit: boolean; update: (body: Record<string, unknown>) => void }) {
-  const { projects, agents } = useAgentSpace();
+  const { projects, agents, allAgents } = useAgentSpace();
   const board = useAgentBoard();
   const actAgent = useAgentChanges();
   const fixed = !canEdit || task.status === "done" || task.status === "cancelled";
@@ -324,14 +319,6 @@ function Properties({ task, canEdit, update }: { task: AgentTaskInfo; canEdit: b
   const canTune = !fixed && !!cliAgent && cliMembers.length > 0;
   const updateAgent = (body: Record<string, unknown>) =>
     cliMembers.length > 0 && actAgent.mutate(cliMembers.map((m) => ({ spaceId: m.spaceId, path: `/${m.id}`, method: "PATCH", body })));
-
-  const tuning = cliAgent?.tuning;
-  const effortsFor = (model: string) => (tuning ? effortsOf(tuning, model) : []);
-  const efforts = cliAgent ? effortsFor(cliAgent.model) : [];
-  const usual = t("agents.model.default");
-  const named = (value: string, known: string[]) => [...new Set([...known, ...(value ? [value] : [])])];
-  const showModel = !!cliAgent && (tuning ? tuning.model : true);
-  const showEffort = !!cliAgent && (efforts.length > 0 || !!cliAgent.effort);
 
   const hasMeta =
     projects.length > 0 ||
@@ -357,41 +344,23 @@ function Properties({ task, canEdit, update }: { task: AgentTaskInfo; canEdit: b
             value={[...holderIds, ...(task.assigneeAgentId ? [] : task.invited.map((i) => i.agentId))]}
             onChange={(assigneeAgentIds) => update({ assigneeAgentIds })}
           />
+          <p className="h-5 truncate px-2 text-xs font-normal text-dim" data-assignee-state>
+            {allAgents
+              .filter((a) => holderIds.includes(a.id) && !a.revokedAt)
+              .map((a) => (holderIds.length > 1 ? `${a.name}: ${agentState(a)}` : agentState(a)))
+              .join(" · ")}
+          </p>
         </Property>
 
-        {showModel && cliAgent && (
+        {cliAgent && canChooseModel(cliAgent) && (
           <Property label={t("agents.model")}>
-            <Picker
-              bare
-              arrow
-              disabled={!canTune}
-              className="mx-0 w-full px-0"
-              label={t("agents.model")}
-              options={[
-                { value: "", label: usual },
-                ...named(cliAgent.model, [...(cliAgent.kind === "claude-code" ? CLAUDE_CODE_MODELS : []), ...(tuning?.models.map((m) => m.id) ?? [])]).map(
-                  (m) => ({ value: m, label: m }),
-                ),
-              ]}
-              value={cliAgent.model}
-              onChange={([model = ""]) => updateAgent({ model, ...(cliAgent.effort && !effortsFor(model).includes(cliAgent.effort) ? { effort: "" } : {}) })}
-              onCustom={(model) => updateAgent({ model })}
-            />
+            <ModelPicker agent={cliAgent} disabled={!canTune} onChange={updateAgent} className="mx-0 w-full px-0" />
           </Property>
         )}
 
-        {showEffort && cliAgent && (
+        {cliAgent && canChooseEffort(cliAgent) && (
           <Property label={t("agents.effort")}>
-            <Picker
-              bare
-              arrow
-              disabled={!canTune}
-              className="mx-0 w-full px-0"
-              label={t("agents.effort")}
-              options={[{ value: "", label: usual }, ...named(cliAgent.effort, efforts).map((e) => ({ value: e, label: effortName(e) }))]}
-              value={cliAgent.effort}
-              onChange={([effort = ""]) => updateAgent({ effort })}
-            />
+            <EffortPicker agent={cliAgent} disabled={!canTune} onChange={updateAgent} className="mx-0 w-full px-0" />
           </Property>
         )}
 

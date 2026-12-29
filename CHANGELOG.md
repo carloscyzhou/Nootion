@@ -93,6 +93,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Added
 
+- AI agents: a new task is told in one's own words. One names agents with "@", adds files and pages, and an agent that is there
+  splits the work into tasks (title, description, criteria, agent, order) to check, change and create together; a single task
+  is created at once. Priority, reviewer and what comes first are under "Advanced options", closed.
+- AI agents: a project shows who works on it: conversations, command lines and their sub-agents, each with its status, current
+  task, model, effort, load and what is left of its plan. A project says how many tasks are blocked or wait for an answer.
+- AI agents: the activity can be narrowed down to a project, an agent or a kind of event.
 - AI agents: one sees how far a task is without its agent saying so. The runner tells every 15 seconds what the command line
   does: tools used, files changed, the last sign of life. Cards say when the last one came, in warning after 5 minutes without
   any; the bar follows the steps done rather than a guess; a task's page shows its steps, the last tools and all of it in its activity.
@@ -469,6 +475,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Changed
 
+- AI agents: each model is listed once, under a readable name, by series; its short names still find it. How hard it thinks is a
+  choice of its own, for Antigravity too, whose names hold both.
+- AI agents: the activity of the space and that of a task are the same lines: who did what. A start, and progress that goes on,
+  are one line each, and what only keeps things running is folded under "System events".
 - AI assistant: an entry of the selection's AI menu (summarise, improve, continue) quotes the passage and writes its
   question in the chat box, to change or send, instead of asking at once. The voice note button is hidden for now.
 - Images in a page you can edit: a click selects them, a double click opens them full screen.

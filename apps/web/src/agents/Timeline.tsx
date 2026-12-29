@@ -1,13 +1,12 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowUp, CheckCheck, Clock, CornerUpLeft, X } from "lucide-react";
+import { ArrowUp, CheckCheck, ChevronRight, Clock, CornerUpLeft, X } from "lucide-react";
 import {
   AGENT_TASK_STATUSES,
   intlLocale,
   t,
   type AgentEventInfo,
   type AgentFile,
-  type AgentInfo,
   type AgentMessageInfo,
   type AgentTaskStatus,
   type AgentToolUse,
@@ -18,8 +17,11 @@ import { api } from "../lib/api";
 import { useUserDirectory } from "../lib/queries";
 import { blockedText, holdersOf, isRounds, mayChange, progressText, spacePath, testText, useAgentAction, useAgentSpace } from "./data";
 import { AttachButton, ChosenFiles, FileList, useDraft } from "./Files";
-import { AgentMark, Ago, cardClass, Clamp, clock } from "./parts";
+import { AgentMark, Ago, Button, cardClass, Clamp, clock } from "./parts";
+import { mentionedAgents, useMentions } from "./Mentions";
 import { RichText } from "./RichText";
+import { SkeletonBar } from "../components/Skeleton";
+import { Badge } from "../ui/badge";
 
 const text = (value: unknown): string => (typeof value === "string" ? value : "");
 
@@ -33,6 +35,32 @@ const isEcho = (m: AgentMessageInfo) =>
 const isQuotaStep = ({ eventType, payload: p }: AgentEventInfo) =>
   (eventType === "task_blocked" && p.waitsFor === "quota") ||
   (eventType === "task_unblocked" && p.by === "itself" && /^The plan of .* is there again$/.test(text(p.note)));
+
+/** What a runner says as it starts a task, with the model it does so with. */
+const startedWith = ({ eventType, payload: p }: AgentEventInfo): string | null => {
+  const m = eventType === "task_progress" ? /^(?:已开始|Started)(?: · (.*))?$/.exec(progressText(text(p.progressNote)).trim()) : null;
+  return m ? (m[1] ?? "") : null;
+};
+
+const SYSTEM = new Set<AgentEventInfo["eventType"]>([
+  "registered",
+  "heartbeat_timeout",
+  "token_created",
+  "agent_added",
+  "task_activity",
+  "question_acked",
+  "question_resumed",
+  "question_reminded",
+  "quota_low",
+  "quota_exhausted",
+  "quota_recovered",
+  "duty_changed",
+  "settings_updated",
+  "project_updated",
+]);
+/** What only keeps things running, or changes nothing one waits for: folded away under one line. */
+const isSystem = (e: AgentEventInfo) =>
+  SYSTEM.has(e.eventType) || (e.eventType === "task_status_changed" && (!e.payload.newStatus || e.payload.newStatus === e.payload.previousStatus));
 
 /** What the tools were that a command line used, the last ones. */
 const toolsOf = ({ payload }: AgentEventInfo): string[] =>
@@ -51,6 +79,7 @@ function sentence(e: AgentEventInfo): Sentence | null {
     key: Exclude<
       AgentEventInfo["eventType"],
       | "task_reviewed"
+      | "task_progress"
       | "task_activity"
       | "task_status_changed"
       | "agent_paused"
@@ -63,9 +92,7 @@ function sentence(e: AgentEventInfo): Sentence | null {
       | "project_updated"
       | "project_deleted"
       | "question_asked"
-      | "question_acked"
       | "question_answered"
-      | "question_resumed"
       | "question_reminded"
       | "question_escalated"
       | "quota_recovered"
@@ -82,17 +109,17 @@ function sentence(e: AgentEventInfo): Sentence | null {
   });
   switch (e.eventType) {
     case "message_sent":
+      return null;
     case "registered":
     case "heartbeat_timeout":
     case "token_created":
-    case "agent_added":
-      return null;
     case "token_revoked":
     case "budget_exceeded":
     case "circuit_breaker":
       return plain(e.eventType, "", agent || who);
     case "agent_paused":
     case "agent_resumed":
+    case "agent_added":
     case "agent_removed":
       return { who, what: t(`agents.event.${e.eventType}`, { name: agent }), more: "" };
     case "project_created":
@@ -112,8 +139,13 @@ function sentence(e: AgentEventInfo): Sentence | null {
         ? { who, what: t("agents.event.task_status_changed", { status: t(`agents.status.${status}`) }), more: "" }
         : { who, what: t("agents.event.task_updated"), more: "" };
     }
-    case "task_progress":
-      return progressText(text(p.progressNote)) ? plain(e.eventType, progressText(text(p.progressNote))) : null;
+    // What it says is the event: no word about its having been said.
+    case "task_progress": {
+      const start = startedWith(e);
+      if (start !== null) return { who, what: t("agents.event.task_started"), more: start };
+      const note = progressText(text(p.progressNote));
+      return note ? { who, what: typeof p.percent === "number" ? `${p.percent}%` : "", more: note } : null;
+    }
     case "task_activity": {
       const files = typeof p.filesChanged === "number" ? p.filesChanged : null;
       const did = [t("agents.activity.tools", { count: Number(p.toolCalls) || 0 }), files !== null && t("agents.activity.files", { count: files })];
@@ -137,9 +169,7 @@ function sentence(e: AgentEventInfo): Sentence | null {
       return plain(e.eventType, text(p.handoffNote));
     // The question itself tells it.
     case "question_asked":
-    case "question_acked":
     case "question_answered":
-    case "question_resumed":
       return null;
     case "question_reminded":
       return { who: t("agents.someone"), what: t("agents.event.question_reminded", { name: text(p.to) }), more: "" };
@@ -185,11 +215,31 @@ function pace(m: AgentMessageInfo): string {
     .join(" · ");
 }
 
-/** What happened to a task, or in the project or the space when no task is given: the steps and the messages, in one line of time. */
+/** What the activity can be narrowed down to. */
+export const ACTIVITY_KINDS = ["progress", "state", "blocked", "review", "message"] as const;
+export type ActivityKind = (typeof ACTIVITY_KINDS)[number];
+const kindOf = ({ message, event }: Item): ActivityKind =>
+  message
+    ? "message"
+    : ["task_progress", "task_claimed"].includes(event!.eventType)
+      ? "progress"
+      : ["task_submitted", "task_reviewed"].includes(event!.eventType)
+        ? "review"
+        : ["task_blocked", "task_unblocked", "task_failed", "question_escalated", "question_defaulted"].includes(event!.eventType)
+          ? "blocked"
+          : "state";
+
+const LIST = "mx-auto w-full max-w-3xl";
+
+/**
+ * What happened: the steps and the messages, in one line of time. The same words and the same folding everywhere; only
+ * how much is shown differs: one task, a project, an agent or all of the space.
+ */
 export function Timeline({
   taskId,
   projectId = null,
   agentIds,
+  only,
   sendBack = 0,
   onSentBack,
 }: {
@@ -197,75 +247,110 @@ export function Timeline({
   projectId?: string | null;
   /** When set, only messages sent by, addressed to, or mentioning these agent IDs (and their events) are shown. */
   agentIds?: string[];
+  only?: ActivityKind;
   /** Not 0: what is written says what must change, and sends the task back. Every new number leads to the message box. */
   sendBack?: number;
   onSentBack?: () => void;
 }) {
-  const { spaceId, canComment, showOthers } = useAgentSpace();
+  const { spaceId, canComment, showOthers, allAgents } = useAgentSpace();
   const [replyTo, setReplyTo] = useState<AgentMessageInfo | null>(null);
+  const [systemOpen, setSystemOpen] = useState(false);
   const reply = (message: AgentMessageInfo) => {
     onSentBack?.();
     setReplyTo(message);
   };
-  const about = taskId ? `&taskId=${encodeURIComponent(taskId)}` : projectId && !agentIds ? `&project=${encodeURIComponent(projectId)}` : "";
+  const about = taskId ? `&taskId=${encodeURIComponent(taskId)}` : projectId ? `&project=${encodeURIComponent(projectId)}` : "";
   const suffix = `${about}${showOthers ? "&others=1" : ""}`;
   const thread = useQuery({
-    queryKey: ["agents", spaceId, "thread", taskId, agentIds ? null : projectId, showOthers],
-    queryFn: () => api<{ messages: AgentMessageInfo[] }>(spacePath(spaceId, `/messages/thread?limit=100${suffix}`)),
+    queryKey: ["agents", spaceId, "thread", taskId, projectId, showOthers],
+    queryFn: () => api<{ messages: AgentMessageInfo[] }>(spacePath(spaceId, `/messages/thread?limit=100${taskId ? "" : "&withTasks=1"}${suffix}`)),
   });
   const events = useQuery({
-    queryKey: ["agents", spaceId, "events", taskId, agentIds ? null : projectId, showOthers],
+    queryKey: ["agents", spaceId, "events", taskId, projectId, showOthers],
     queryFn: () => api<{ events: AgentEventInfo[] }>(spacePath(spaceId, `/events?limit=200${suffix}`)),
   });
-  const items = useMemo(() => {
+  const { items, system } = useMemo(() => {
     const ids = agentIds ? new Set(agentIds) : null;
-    const matchMsg = (m: AgentMessageInfo) =>
-      !ids ||
-      (m.fromAgentId !== null && ids.has(m.fromAgentId)) ||
-      (m.toAgentId !== null && ids.has(m.toAgentId)) ||
-      m.mentions.some((id) => ids.has(id));
-    const matchEvt = (e: AgentEventInfo) => !ids || (e.agentId !== null && ids.has(e.agentId));
-    const list: Item[] = [
-      ...(thread.data?.messages ?? [])
-        .filter((m) => !isEcho(m) && matchMsg(m))
-        .map((message) => ({ id: message.id, at: message.createdAt, message, event: null })),
+    const isAbout = ({ message: m, event: e }: Item) =>
+      !ids || (m ? [m.fromAgentId, m.toAgentId, ...m.mentions].some((id) => !!id && ids.has(id)) : !!e?.agentId && ids.has(e.agentId));
+    const all = newestFirst([
+      ...(thread.data?.messages ?? []).filter((m) => !isEcho(m)).map((message): Item => ({ id: message.id, at: message.createdAt, message, event: null })),
       // Latest first as they come: turned round, those of one moment keep their order.
-      ...[...(events.data?.events ?? [])]
-        .reverse()
-        .filter((e) => e.eventType !== "message_sent" && matchEvt(e))
-        .map((event) => ({ id: event.id, at: event.createdAt, message: null, event })),
-    ];
-    return newestFirst(list);
-  }, [thread.data, events.data, agentIds]);
+      ...[...(events.data?.events ?? [])].reverse().map((event): Item => ({ id: event.id, at: event.createdAt, message: null, event })),
+    ]);
+    return { items: all.items.filter((x) => isAbout(x) && (!only || kindOf(x) === only)), system: only ? [] : all.system.filter(isAbout) };
+  }, [thread.data, events.data, agentIds, only]);
+  const error = thread.error ?? events.error;
+  const loading = !error && (!thread.data || !events.data);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-agents-timeline>
       {canComment && (
         <div className="shrink-0 px-4 pt-1 pb-3">
-          <Composer
-            key={taskId ?? projectId ?? ""}
-            taskId={taskId}
-            projectId={projectId}
-            replyTo={sendBack ? null : replyTo}
-            onReplied={() => setReplyTo(null)}
-            sendBack={sendBack}
-            onSentBack={onSentBack}
-          />
+          <div className={LIST}>
+            <Composer
+              key={taskId ?? projectId ?? ""}
+              taskId={taskId}
+              projectId={projectId ?? allAgents.find((a) => a.id === agentIds?.[0])?.projectId ?? null}
+              replyTo={sendBack ? null : replyTo}
+              onReplied={() => setReplyTo(null)}
+              sendBack={sendBack}
+              onSentBack={onSentBack}
+            />
+          </div>
         </div>
       )}
-      <ErrorText error={thread.error ?? events.error} />
       <div className="ag-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pt-1 pb-6">
-        <ol className="relative space-y-2.5">
-          {items.map(({ id, message, event, more }, i) => {
-            const prev = items[i - 1];
-            const prevWho = prev?.event ? sentence(prev.event)?.who : prev?.message?.senderName;
-            return message ? (
-              <MessageItem key={id} message={message} onReply={canComment ? () => reply(message) : undefined} />
-            ) : (
-              <EventItem key={id} event={event!} earlier={more} showTask={!taskId} sameActor={!!prevWho && prevWho === sentence(event!)?.who} />
-            );
-          })}
-        </ol>
+        {error && (
+          <div className={`${LIST} flex items-center gap-3`}>
+            <ErrorText error={error} />
+            <Button small variant="plain" onClick={() => void Promise.all([thread.refetch(), events.refetch()])}>
+              {t("connectors.retry")}
+            </Button>
+          </div>
+        )}
+        {loading ? (
+          <ol className={`${LIST} nt-skeleton`} role="status" aria-label={t("common.loading")}>
+            {["w-1/2", "w-2/3", "w-2/5", "w-3/5", "w-1/2"].map((width, i) => (
+              <li key={i} className="flex h-12 items-center gap-3">
+                <SkeletonBar className="size-5" />
+                <SkeletonBar className={`h-3 ${width}`} />
+              </li>
+            ))}
+          </ol>
+        ) : (
+          <ol className={LIST}>
+            {items.map(({ id, message, event, more }) =>
+              message ? (
+                <MessageItem key={id} message={message} showTask={!taskId} onReply={canComment ? () => reply(message) : undefined} />
+              ) : (
+                <EventItem key={id} event={event!} earlier={more} showTask={!taskId} />
+              ),
+            )}
+            {!items.length && !error && <li className="py-8 text-center text-sm text-dim">{t("agents.activity.none")}</li>}
+          </ol>
+        )}
+        {!loading && system.length > 0 && (
+          <section className={`${LIST} mt-2 border-t border-line pt-2`} data-system-events={system.length}>
+            <button
+              type="button"
+              onClick={() => setSystemOpen(!systemOpen)}
+              aria-expanded={systemOpen}
+              className="flex h-9 w-full items-center gap-2 rounded-lg text-sm text-dim outline-none hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              <ChevronRight size={16} className={`shrink-0 transition-transform ${systemOpen ? "rotate-90" : ""}`} />
+              {t("agents.activity.system")}
+              <Badge>{system.length}</Badge>
+            </button>
+            {systemOpen && (
+              <ol>
+                {system.map(({ id, event }) => (
+                  <EventItem key={id} event={event!} earlier={[]} showTask={!taskId} quiet />
+                ))}
+              </ol>
+            )}
+          </section>
+        )}
       </div>
     </div>
   );
@@ -278,143 +363,155 @@ interface Item {
   event: AgentEventInfo | null;
 }
 
-/** The latest first. Of what an agent reported in a row, or its plan did to a task, the last stands for all, with those before it folded. */
-export function newestFirst<T extends Item>(items: T[]): (T & { more: AgentEventInfo[] })[] {
-  const shown: (T & { more: AgentEventInfo[] })[] = [];
+/**
+ * The latest first, with what only keeps things running apart. Of what an agent said of its progress on a task until
+ * something else happened to it, the last stands for all, with those before it folded; so does the last of what its plan
+ * did to a task. What happens to other tasks meanwhile changes nothing, so that a task reads the same by itself and among all.
+ */
+export function newestFirst<T extends Item>(items: T[]): { items: (T & { more: AgentEventInfo[] })[]; system: T[] } {
+  type Shown = T & { more: AgentEventInfo[] };
+  const [shown, system]: [Shown[], T[]] = [[], []];
   // Those of one moment keep their order, turned round like the rest.
   const ordered = items
     .map((item, i) => ({ item, i }))
     .sort((a, b) => b.item.at.localeCompare(a.item.at) || b.i - a.i)
     .map(({ item }) => item);
+  const firstStop = new Map<string, string>();
+  for (const { event: e, at } of ordered) if (e?.taskId && isQuotaStep(e)) firstStop.set(e.taskId, at);
+  /** For each task, what the next one before it may be folded into. */
+  const open = new Map<string, { of: "progress" | "start" | "quota"; by: string | null; into: Shown }>();
   for (const item of ordered) {
-    const above = shown[shown.length - 1];
     const e = item.event;
-    if (e?.eventType === "task_progress") {
-      if (!progressText(text(e.payload.progressNote))) continue;
-      if (above?.event?.eventType === "task_progress" && above.event.agentId === e.agentId && above.event.taskId === e.taskId) {
-        above.more.push(e);
-        continue;
-      }
-    }
-    // Told every couple of minutes while a command line works.
-    if (e?.eventType === "task_activity" && above?.event?.eventType === "task_activity" && above.event.agentId === e.agentId && above.event.taskId === e.taskId) {
-      above.more.push(e);
+    if (e && isSystem(e)) {
+      system.push(item);
       continue;
     }
-    if (e && above?.event && isQuotaStep(e) && isQuotaStep(above.event) && above.event.taskId === e.taskId) {
-      above.more.push(e);
+    const by = e && (e.agentId ?? e.actorUserId);
+    const start = !!e && startedWith(e) !== null;
+    if (e?.eventType === "task_progress" && !start && !progressText(text(e.payload.progressNote))) continue;
+    // The questions and messages have cards of their own, or are told by them.
+    if (e && !sentence(e)) continue;
+    const last = e?.taskId ? open.get(e.taskId) : undefined;
+    const of = !e ? null : start ? "start" : e.eventType === "task_progress" ? "progress" : isQuotaStep(e) ? "quota" : null;
+    const again = last?.of === "quota" && (start || e!.eventType === "task_claimed") && item.at > (firstStop.get(e!.taskId!) ?? "");
+    // It was taken, and begun with: one thing.
+    if (last?.of === "start" && last.by === by && e!.eventType === "task_claimed") continue;
+    if (e && last && (again || (of === last.of && of !== "start" && (of === "quota" || last.by === by)))) {
+      last.into.more.push(e);
       continue;
     }
-    shown.push({ ...item, more: [] });
+    const made: Shown = { ...item, more: [] };
+    shown.push(made);
+    if (e?.taskId) {
+      if (of) open.set(e.taskId, { of, by, into: made });
+      else open.delete(e.taskId);
+    }
   }
-  return shown;
+  return { items: shown, system };
 }
 
-function eventDotColor(e: AgentEventInfo): string {
-  if (e.eventType === "task_blocked" || e.eventType === "budget_exceeded" || e.eventType === "circuit_breaker" || e.eventType === "access_refused") {
-    return "bg-bad/80";
-  }
-  if (e.eventType === "task_reviewed") return e.payload.verdict === "approve" ? "bg-good/80" : "bg-warn/90";
-  if (e.eventType === "task_submitted" || e.eventType === "task_unblocked" || e.eventType === "quota_recovered") return "bg-good/80";
-  if (e.eventType === "task_progress" || e.eventType === "task_activity" || e.eventType === "task_claimed" || e.eventType === "task_created") return "bg-accent/80";
-  return "bg-dim/45";
+const DOT: Partial<Record<AgentEventInfo["eventType"], string>> = {
+  task_blocked: "bg-bad",
+  task_failed: "bg-bad",
+  budget_exceeded: "bg-bad",
+  circuit_breaker: "bg-bad",
+  access_refused: "bg-bad",
+  task_submitted: "bg-warn",
+  task_unblocked: "bg-good",
+  task_progress: "bg-accent",
+  task_claimed: "bg-accent",
+};
+const dotOf = (e: AgentEventInfo) =>
+  e.eventType === "task_reviewed" ? (e.payload.verdict === "approve" ? "bg-good" : "bg-warn") : (DOT[e.eventType] ?? "bg-dim");
+
+function TaskLink({ id, title }: { id: string | null; title: string | null | undefined }) {
+  const { openTask, tasks } = useAgentSpace();
+  if (!id || !title) return null;
+  return tasks.some((task) => task.id === id) ? (
+    <button
+      type="button"
+      onClick={() => openTask(id)}
+      title={title}
+      className="block max-w-full truncate rounded text-left text-xs text-link outline-none hover:underline focus-visible:ring-2 focus-visible:ring-accent"
+    >
+      {title}
+    </button>
+  ) : (
+    <span className="block truncate text-xs text-dim">{title}</span>
+  );
 }
 
-function EventItem({ event, earlier, showTask, sameActor }: { event: AgentEventInfo; earlier: AgentEventInfo[]; showTask: boolean; sameActor?: boolean }) {
-  const { allAgents, openTask, tasks } = useAgentSpace();
+/** Who did what, always in this order; what it says of itself after a dot. */
+function EventItem({ event, earlier, showTask, quiet }: { event: AgentEventInfo; earlier: AgentEventInfo[]; showTask: boolean; quiet?: boolean }) {
+  const { allAgents, tasks } = useAgentSpace();
+  const users = useUserDirectory();
   const [open, setOpen] = useState(false);
-  // Among all that happens, the agent's own line says that its plan is used up.
-  const twice = showTask && event.eventType === "task_blocked" && /^(Quota exhausted|Signed out): /.test(text(event.payload.reason));
-  const s = twice ? null : sentence(event);
+  const s = sentence(event);
   if (!s) return null;
   const files = Array.isArray(event.payload.files) ? (event.payload.files as AgentFile[]) : [];
   // Those of the last submission are shown with its result, above.
   const above = !showTask && event.eventType === "task_submitted" && tasks.some((x) => x.resultFiles.some((f) => f.id === files[0]?.id));
-  const visibleFiles = above ? [] : files;
   const tools = toolsOf(event);
-  const shortMore = s.more && !s.more.includes("\n") && s.more.length <= 48;
-  const hasRichCard = (!!s.more && !shortMore) || visibleFiles.length > 0;
-  const actorAgent = event.agentId ? allAgents.find((a) => a.id === event.agentId) : undefined;
-  const taskLink =
-    showTask && event.taskId && event.taskTitle && tasks.some((task) => task.id === event.taskId) ? (
-      <button type="button" onClick={() => openTask(event.taskId)} className="truncate font-medium text-link hover:underline">
-        {event.taskTitle}
-      </button>
-    ) : null;
-
-  if (hasRichCard) {
-    return (
-      <li className="py-0.5" data-agent-event={event.eventType}>
-        <div className="rounded-xl border border-line bg-card p-3.5 shadow-[0_1px_2px_rgb(15_23_42/0.04)]">
-          <div className="flex items-center gap-2">
-            {actorAgent ? (
-              <AgentMark kind={actorAgent.kind} size={20} />
-            ) : (
-              <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-fill">
-                <span className={`size-2 rounded-full ${eventDotColor(event)}`} />
-              </span>
-            )}
-            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[13px]">
-              {s.who && <span className="truncate font-semibold text-ink">{s.who}</span>}
-              <span className="inline-flex items-center gap-1 rounded-md bg-fill px-1.5 py-0.5 text-[11.5px] font-medium text-dim">
-                <span className={`size-1.5 rounded-full ${eventDotColor(event)}`} />
-                {s.what}
-              </span>
-              {taskLink}
-            </div>
-            <Ago at={event.createdAt} className="shrink-0 text-[11.5px] text-dim/70" />
-          </div>
-          {s.more && !shortMore && (
-            <div className="mt-2 text-[13.5px] leading-[1.6] text-ink/90">
-              <Clamp max={110}>
-                <RichText text={s.more} />
-              </Clamp>
-            </div>
-          )}
-          <FileList files={visibleFiles} className="mt-2" />
-        </div>
-      </li>
-    );
-  }
-
+  // A verdict, a handover or a reason in several lines is read as it was written.
+  const long = event.eventType !== "task_progress" && (s.more.includes("\n") || s.more.length > 120);
+  const agent = event.actorUserId ? undefined : allAgents.find((a) => a.id === event.agentId);
+  const folded = earlier.length || (tools.length > 1 ? tools.length : 0);
   return (
-    <li className="flex items-start gap-2.5 px-2.5 py-0.5 text-[12.5px] leading-relaxed" data-agent-event={event.eventType}>
-      <span className="flex w-3.5 shrink-0 justify-center pt-[7px]" aria-hidden>
-        <span className={`size-1.5 rounded-full ${eventDotColor(event)}`} />
+    <li className="flex gap-3 py-2 text-sm" data-agent-event={event.eventType}>
+      <span className="relative flex size-5 shrink-0 items-center justify-center">
+        {agent ? (
+          <AgentMark kind={agent.kind} size={20} />
+        ) : event.actorUserId ? (
+          <Avatar name={event.actorUserName ?? ""} url={users.data?.find((u) => u.id === event.actorUserId)?.avatarUrl} size={20} />
+        ) : null}
+        <span className={`absolute -right-0.5 -bottom-0.5 size-2 rounded-full ring-2 ring-canvas ${quiet ? "bg-dim" : dotOf(event)}`} aria-hidden />
       </span>
-      <div className="min-w-0 flex-1 text-dim">
-        <p className="[overflow-wrap:anywhere]">
-          {s.who && !sameActor && <span className="font-medium text-ink">{s.who} </span>}
-          <span>{s.what}</span>
-          {shortMore && <span className="text-ink/80"> · {s.more}</span>}
-          {taskLink && <> {taskLink}</>}
-          <span className="ml-1.5 inline-block text-[11.5px] text-dim/70">
-            <Ago at={event.createdAt} />
-          </span>
-        </p>
-        {(earlier.length > 0 || tools.length > 1) && (
+      <div className="min-w-0 flex-1">
+        <div className="flex items-baseline gap-3">
+          <p className={`min-w-0 flex-1 [overflow-wrap:anywhere] ${open ? "" : "line-clamp-2"} ${quiet ? "text-dim" : "text-ink"}`} data-event-text>
+            <span className="font-medium">{s.who}</span>
+            {s.what && <span className="tabular-nums"> {s.what}</span>}
+            {s.more && !long && <span className="text-dim"> · {s.more}</span>}
+          </p>
+          <Ago at={event.createdAt} className="shrink-0 text-xs text-dim" />
+        </div>
+        {showTask && <TaskLink id={event.taskId} title={event.taskTitle} />}
+        {long && (
+          <div className="mt-1 text-dim">
+            <Clamp max={110} fade="from-canvas">
+              <RichText text={s.more} className="text-sm" />
+            </Clamp>
+          </div>
+        )}
+        <FileList files={above ? [] : files} className="mt-2" />
+        {folded > 0 && (
           <button
             type="button"
             onClick={() => setOpen(!open)}
             aria-expanded={open}
-            className="mt-1 block rounded text-[12px] font-medium text-link hover:underline"
+            className="block rounded text-xs text-dim outline-none hover:text-ink hover:underline focus-visible:ring-2 focus-visible:ring-accent"
             data-earlier
           >
-            {open ? t("agents.less") : earlier.length > 0 ? t("agents.progress.earlier", { count: earlier.length }) : t("agents.activity.latest", { count: tools.length })}
+            {open ? t("agents.less") : t(earlier.length ? "agents.progress.earlier" : "agents.activity.latest", { count: folded })}
           </button>
         )}
         {open && (
-          <ul className="mt-1.5 space-y-1 border-l-2 border-line pl-3">
-            {[...tools].reverse().map((tool, i) => (
-              <li key={i} className="text-[12.5px] text-dim [overflow-wrap:anywhere]">
-                {tool}
-              </li>
-            ))}
-            {earlier.map((e) => (
-              <li key={e.id} className="text-[12.5px] text-dim">
-                {text(e.payload.progressNote) || sentence(e)?.what} <Ago at={e.createdAt} className="ml-1 text-[11.5px] text-dim/70" />
-              </li>
-            ))}
+          <ul className="mt-1 space-y-1 text-xs text-dim">
+            {earlier.length
+              ? earlier.map((e) => {
+                  const one = sentence(e);
+                  return (
+                    <li key={e.id} className="flex items-baseline gap-3">
+                      <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{[one?.what, one?.more].filter(Boolean).join(" · ")}</span>
+                      <Ago at={e.createdAt} className="shrink-0" />
+                    </li>
+                  );
+                })
+              : [...tools].reverse().map((tool, i) => (
+                  <li key={i} className="[overflow-wrap:anywhere]">
+                    {tool}
+                  </li>
+                ))}
           </ul>
         )}
       </div>
@@ -422,96 +519,85 @@ function EventItem({ event, earlier, showTask, sameActor }: { event: AgentEventI
   );
 }
 
-function MessageItem({ message: m, onReply }: { message: AgentMessageInfo; onReply?: () => void }) {
+function MessageItem({ message: m, showTask, onReply }: { message: AgentMessageInfo; showTask: boolean; onReply?: () => void }) {
   const { allAgents, tasks } = useAgentSpace();
   const users = useUserDirectory();
   const agent = m.fromAgentId ? allAgents.find((a) => a.id === m.fromAgentId) : undefined;
-  const agentById = (id: string) => allAgents.find((a) => a.id === id);
+  const nameOf = (id: string) => allAgents.find((a) => a.id === id)?.name;
+  const task = m.taskId ? tasks.find((x) => x.id === m.taskId) : undefined;
 
-  // Responsible / target agents: explicit recipient + @mentions, or the task's assignee(s) when speaking inside a task.
-  const explicitTargets = [...new Set([...(m.toAgentId ? [m.toAgentId] : []), ...m.mentions])].filter((id) => id !== m.fromAgentId);
-  const taskObj = m.taskId ? tasks.find((x) => x.id === m.taskId) : undefined;
-  const taskTargets =
-    explicitTargets.length === 0 && taskObj
-      ? [...new Set([...(taskObj.assigneeAgentId ? [taskObj.assigneeAgentId] : []), ...taskObj.assigneeAgentIds])].filter((id) => id !== m.fromAgentId)
+  // Whom it is for: those named, or inside a task the ones who have it.
+  const named = [...new Set([...(m.toAgentId ? [m.toAgentId] : []), ...m.mentions])].filter((id) => id !== m.fromAgentId);
+  const targets = named.length
+    ? named
+    : task
+      ? [...new Set([...(task.assigneeAgentId ? [task.assigneeAgentId] : []), ...task.assigneeAgentIds])].filter((id) => id !== m.fromAgentId)
       : [];
-  const targets = explicitTargets.length > 0 ? explicitTargets : taskTargets;
-  const targetNames = targets.map((id) => agentById(id)?.name).filter(Boolean) as string[];
-  const headerRecipients = m.recipientName ? [m.recipientName] : targetNames;
-
-  // Delivery receipts strictly for the responsible/target agent(s).
-  const receivedTargets = targets.filter((id) => m.readBy.includes(id));
-  const pendingTargets = targets.filter((id) => !m.readBy.includes(id));
-  const unassignedHuman = m.fromType === "human" && targets.length === 0;
+  const names = (ids: string[]) => ids.map(nameOf).filter(Boolean).join(", ");
+  const recipients = m.recipientName ?? names(targets);
+  const received = targets.filter((id) => m.readBy.includes(id));
+  const pending = targets.filter((id) => !m.readBy.includes(id));
+  const toNobody = m.fromType === "human" && !targets.length;
   const openQuestion = m.kind === "question" && !m.answeredAt;
-  const hasFooter =
-    receivedTargets.length > 0 ||
-    pendingTargets.length > 0 ||
-    unassignedHuman ||
-    (m.question && pace(m)) ||
-    (m.attachmentUrl && /^https?:/.test(m.attachmentUrl)) ||
-    (openQuestion && onReply);
+  const link = m.attachmentUrl && /^https?:/.test(m.attachmentUrl) ? m.attachmentUrl : null;
+  const speed = m.question ? pace(m) : "";
+  const canReply = openQuestion && onReply;
 
   return (
-    <li className="py-0.5" data-agent-message={m.kind}>
-      <div className={`rounded-xl border bg-card p-3.5 shadow-[0_1px_2px_rgb(15_23_42/0.04)] ${openQuestion ? "border-warn/40" : "border-line"}`}>
-        <div className="flex items-center gap-2">
+    <li className="py-2" data-agent-message={m.kind}>
+      <div className={`${cardClass} p-4 ${openQuestion ? "ring-warn/40" : ""}`}>
+        <div className="flex h-5 items-center gap-2 text-sm">
           {m.fromType === "agent" ? (
             <AgentMark kind={agent?.kind ?? "other"} size={20} />
           ) : (
             <Avatar name={m.senderName} url={users.data?.find((u) => u.id === m.fromUserId)?.avatarUrl} size={20} />
           )}
-          <div className="flex min-w-0 flex-1 items-center gap-1.5 text-[13px]">
-            <span className="truncate font-semibold text-ink">{m.senderName}</span>
-            {headerRecipients.length > 0 && (
-              <span className="truncate text-dim">→ {headerRecipients.join(", ")}</span>
-            )}
-            {m.kind === "question" && (
-              <span className={`shrink-0 rounded-md px-1.5 py-0.5 text-[11px] font-semibold ${openQuestion ? "bg-warn/12 text-warn" : "bg-fill text-dim"}`}>
-                {openQuestion ? t("agents.message.question") : t("agents.message.answered")}
-              </span>
-            )}
-          </div>
-          <Ago at={m.createdAt} className="shrink-0 text-[11.5px] text-dim/70" />
+          <span className="max-w-1/2 shrink-0 truncate font-medium text-ink">{m.senderName}</span>
+          <span className="min-w-0 flex-1 truncate text-dim">{recipients && `→ ${recipients}`}</span>
+          {m.kind === "question" && (
+            <Badge variant={openQuestion ? "warn" : "neutral"}>{t(openQuestion ? "agents.message.question" : "agents.message.answered")}</Badge>
+          )}
+          <Ago at={m.createdAt} className="shrink-0 text-xs text-dim" />
         </div>
-        <div className="mt-2 text-[13.5px] leading-[1.6] text-ink/90">
+        {showTask && <TaskLink id={m.taskId} title={task?.title} />}
+        <div className="mt-2">
           <Clamp max={openQuestion ? 320 : 110}>
-            <RichText text={isRounds(m.body) ? t("agents.question.rounds") : m.body} />
+            <RichText text={isRounds(m.body) ? t("agents.question.rounds") : m.body} className="text-sm" />
           </Clamp>
         </div>
         <FileList files={m.files} className="mt-2" />
-        {hasFooter && (
-          <div className="mt-2.5 flex flex-wrap items-center gap-x-2.5 gap-y-1.5 border-t border-line/60 pt-2 text-[12px] text-dim">
-            {openQuestion && onReply && (
+        {(received.length > 0 || pending.length > 0 || toNobody || speed || link || canReply) && (
+          <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-dim">
+            {canReply && (
               <button
                 type="button"
                 onClick={onReply}
-                className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium text-link hover:bg-link/10"
+                className="inline-flex items-center gap-1 rounded font-medium text-link outline-none hover:underline focus-visible:ring-2 focus-visible:ring-accent"
                 data-reply
               >
-                <CornerUpLeft size={13} /> {t("agents.message.reply")}
+                <CornerUpLeft size={12} /> {t("agents.message.reply")}
               </button>
             )}
-            {receivedTargets.length > 0 && (
-              <span className="inline-flex items-center gap-1 rounded-md bg-good/10 px-1.5 py-0.5 text-[11.5px] font-medium text-good" data-received>
-                <CheckCheck size={12} />
-                {t("agents.message.received")} · {receivedTargets.map((id) => agentById(id)?.name ?? "").filter(Boolean).join(", ")}
+            {received.length > 0 && (
+              <span className="inline-flex min-w-0 items-center gap-1" data-received>
+                <CheckCheck size={12} className="shrink-0 text-good" />
+                <span className="truncate">
+                  {t("agents.message.received")} · {names(received)}
+                </span>
               </span>
             )}
-            {pendingTargets.length > 0 && (
-              <span className="inline-flex items-center gap-1 rounded-md bg-warn/10 px-1.5 py-0.5 text-[11.5px] font-medium text-warn" data-pending>
-                <Clock size={12} />
-                {t("agents.message.pending")} · {pendingTargets.map((id) => agentById(id)?.name ?? "").filter(Boolean).join(", ")}
+            {pending.length > 0 && (
+              <span className="inline-flex min-w-0 items-center gap-1" data-pending>
+                <Clock size={12} className="shrink-0 text-warn" />
+                <span className="truncate">
+                  {t("agents.message.pending")} · {names(pending)}
+                </span>
               </span>
             )}
-            {unassignedHuman && (
-              <span className="inline-flex items-center gap-1 rounded-md bg-fill/80 px-1.5 py-0.5 text-[11.5px] text-dim/85">
-                {t("agents.message.unassignedHint")}
-              </span>
-            )}
-            {m.question && pace(m) && <span className="text-dim/80">{pace(m)}</span>}
-            {m.attachmentUrl && /^https?:/.test(m.attachmentUrl) && (
-              <a href={m.attachmentUrl} target="_blank" rel="noopener noreferrer" className="text-link hover:underline">
+            {toNobody && <span>{t("agents.message.unassignedHint")}</span>}
+            {speed && <span>{speed}</span>}
+            {link && (
+              <a href={link} target="_blank" rel="noopener noreferrer" className="text-link hover:underline">
                 {t("agents.message.attachment")}
               </a>
             )}
@@ -520,20 +606,6 @@ function MessageItem({ message: m, onReply }: { message: AgentMessageInfo; onRep
       </div>
     </li>
   );
-}
-
-/** The agents named in a text by "@name", longest names first: "@codex-2" is not "@codex". */
-export function mentionedAgents(body: string, agents: Pick<AgentInfo, "id" | "name">[]): string[] {
-  let rest = body;
-  const found: { id: string; at: number }[] = [];
-  for (const a of [...agents].sort((x, y) => y.name.length - x.name.length)) {
-    const at = rest.indexOf(`@${a.name}`);
-    if (at < 0) continue;
-    found.push({ id: a.id, at });
-    // Blanked, not removed: the places of the others stay true.
-    rest = rest.split(`@${a.name}`).join(" ".repeat(a.name.length + 1));
-  }
-  return found.sort((x, y) => x.at - y.at).map((f) => f.id);
 }
 
 function Composer({
@@ -557,9 +629,6 @@ function Composer({
   const on = tasks.find((x) => x.id === taskId);
   const agents = [...own, ...others.filter((a) => on && [...on.assigneeAgentIds, on.reviewerAgentId].includes(a.id))];
   const { body, setBody, files, deliver } = useDraft(spaceId, taskId ?? projectId ?? spaceId);
-  const [caret, setCaret] = useState(0);
-  const [active, setActive] = useState(0);
-  const [dismissed, setDismissed] = useState(false);
   const box = useRef<HTMLTextAreaElement>(null);
   const send = useAgentAction(spaceId);
   // Naming one agent on a task that is someone else's: it may be handed to them in the same go.
@@ -571,11 +640,7 @@ function Composer({
   const [handOver, setHandOver] = useState(false);
   const ready = (!!body.trim() || (!sendBack && files.ids.length > 0)) && !files.pending && !send.isPending;
 
-  // After anything but a letter of an e-mail address: Chinese puts no space before the "@".
-  const typed = body.slice(0, caret).match(/(?:^|[^\w.-])@([^\s@]*)$/);
-  const choices = typed && !dismissed ? agents.filter((a) => a.name.toLocaleLowerCase().includes(typed[1]!.toLocaleLowerCase())) : [];
-  const query = typed?.[1];
-  useEffect(() => setActive(0), [query]);
+  const mentions = useMentions({ agents, body, setBody: (next) => setBody(() => next), box });
   useEffect(() => {
     if (replyTo || sendBack) box.current?.focus();
   }, [replyTo, sendBack]);
@@ -588,17 +653,6 @@ function Composer({
     if (el.scrollHeight) el.style.height = `${Math.min(el.scrollHeight, 240)}px`;
   }, [body]);
 
-  const mention = (agent: AgentInfo) => {
-    const start = caret - (typed?.[1]?.length ?? 0);
-    const next = `${body.slice(0, start)}${agent.name} ${body.slice(caret)}`;
-    const at = start + agent.name.length + 1;
-    setBody(() => next);
-    setCaret(at);
-    requestAnimationFrame(() => {
-      box.current?.focus();
-      box.current?.setSelectionRange(at, at);
-    });
-  };
   const submit = async () => {
     if (!ready) return;
     if (sendBack) {
@@ -606,7 +660,7 @@ function Composer({
       if (await deliver(send.mutateAsync({ path: `/tasks/${taskId}/review`, body: review }))) onSentBack?.();
       return;
     }
-    const mentions = mentionedAgents(body, agents);
+    const to = mentionedAgents(body, agents);
     const sent = await deliver(
       send.mutateAsync({
         path: "/messages",
@@ -614,9 +668,9 @@ function Composer({
           taskId,
           projectId,
           replyToId: replyTo?.id ?? null,
-          toAgentId: replyTo?.fromAgentId && agents.some((a) => a.id === replyTo.fromAgentId) ? replyTo.fromAgentId : (mentions[0] ?? null),
-          kind: mentions.length ? "mention" : "message",
-          mentions,
+          toAgentId: replyTo?.fromAgentId && agents.some((a) => a.id === replyTo.fromAgentId) ? replyTo.fromAgentId : (to[0] ?? null),
+          kind: to.length ? "mention" : "message",
+          mentions: to,
           body: body.trim(),
           fileIds: files.ids,
         },
@@ -630,36 +684,10 @@ function Composer({
 
   return (
     <div>
-      <div
-        {...files.target}
-        className={`relative ${cardClass} transition-shadow focus-within:shadow-[0_0_0_2px_var(--ag-accent)] ${files.over ? "ring-2 ring-accent" : ""}`}
-      >
-        {choices.length > 0 && (
-          <div
-            role="listbox"
-            className="absolute top-full left-0 z-10 mt-1.5 max-h-72 w-72 overflow-y-auto rounded-2xl border border-line bg-card p-1.5 shadow-xl"
-            data-mention-list
-          >
-            {choices.map((a, i) => (
-              <div
-                key={a.id}
-                role="option"
-                aria-selected={i === active}
-                onMouseEnter={() => setActive(i)}
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  mention(a);
-                }}
-                className={`flex cursor-pointer items-center gap-2.5 rounded-xl px-2.5 py-2 text-[14px] ${i === active ? "bg-fill" : ""}`}
-              >
-                <AgentMark kind={a.kind} size={20} agent={a} />
-                <span className="truncate">{a.name}</span>
-              </div>
-            ))}
-          </div>
-        )}
+      <div {...files.target} className={`relative ${cardClass} focus-within:ring-2 focus-within:ring-accent ${files.over ? "ring-2 ring-accent" : ""}`}>
+        {mentions.list}
         {replyTo && (
-          <div className="flex items-center gap-2 border-b border-line px-3.5 py-2 text-[12.5px] text-dim">
+          <div className="flex items-center gap-2 border-b border-line px-4 py-2 text-xs text-dim">
             <CornerUpLeft size={13} className="shrink-0 text-link" />
             <span className="min-w-0 flex-1 truncate">
               {replyTo.senderName}: {replyTo.body}
@@ -669,8 +697,8 @@ function Composer({
             </button>
           </div>
         )}
-        <ChosenFiles files={files} className="px-3.5 pt-3" />
-        <div className="flex items-end gap-1.5 p-1.5">
+        <ChosenFiles files={files} className="px-4 pt-3" />
+        <div className="flex items-end gap-2 p-2">
           <AttachButton files={files} />
           <textarea
             ref={box}
@@ -678,39 +706,17 @@ function Composer({
             value={body}
             placeholder={t(sendBack ? "agents.task.changesNeeded" : "agents.message.placeholder")}
             aria-label={t(sendBack ? "agents.task.changesNeeded" : "agents.message.placeholder")}
-            onChange={(e) => {
-              setBody(() => e.target.value);
-              setCaret(e.target.selectionStart);
-              setDismissed(false);
-            }}
-            onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
+            {...mentions.field}
             onKeyDown={(e) => {
               // The Enter that accepts a word of an input method (Chinese, Japanese…) sends nothing.
-              if (e.nativeEvent.isComposing) return;
-              if (choices.length) {
-                if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-                  e.preventDefault();
-                  setActive((i) => (i + (e.key === "ArrowDown" ? 1 : -1) + choices.length) % choices.length);
-                  return;
-                }
-                if (e.key === "Enter" || e.key === "Tab") {
-                  e.preventDefault();
-                  mention(choices[Math.min(active, choices.length - 1)]!);
-                  return;
-                }
-                if (e.key === "Escape") {
-                  e.preventDefault();
-                  setDismissed(true);
-                  return;
-                }
-              }
+              if (e.nativeEvent.isComposing || mentions.onKeyDown(e)) return;
               if (e.key === "Escape" && sendBack) onSentBack?.();
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
                 void submit();
               }
             }}
-            className="min-h-8 min-w-0 flex-1 resize-none bg-transparent px-1 py-1.5 text-[13.5px] leading-[20px] outline-none placeholder:text-dim"
+            className="min-h-8 min-w-0 flex-1 resize-none bg-transparent px-1 py-1.5 text-sm outline-none placeholder:text-dim"
             data-agents-composer
           />
           {sendBack > 0 && (
@@ -719,7 +725,7 @@ function Composer({
               onClick={onSentBack}
               aria-label={t("common.cancel")}
               title={t("common.cancel")}
-              className="flex size-8 shrink-0 items-center justify-center rounded-xl text-dim outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent"
+              className="flex size-8 shrink-0 items-center justify-center rounded-lg text-dim outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent"
             >
               <X size={15} />
             </button>
@@ -730,14 +736,14 @@ function Composer({
             disabled={!ready}
             aria-label={t(sendBack ? "agents.task.requestChanges" : "agents.message.send")}
             title={t(sendBack ? "agents.task.requestChanges" : "agents.message.send")}
-            className={`flex h-8 shrink-0 items-center justify-center rounded-xl bg-accent text-white outline-none enabled:hover:brightness-108 focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 disabled:bg-fill disabled:text-dim ${sendBack ? "max-w-36 px-3 text-[13px] font-medium" : "w-8"}`}
+            className={`flex h-8 shrink-0 items-center justify-center rounded-lg bg-accent text-white outline-none enabled:hover:bg-accent-hover focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 disabled:bg-fill disabled:text-dim ${sendBack ? "max-w-36 px-3 text-sm font-medium" : "w-8"}`}
             data-agents-send
           >
             {sendBack ? <span className="truncate">{t("agents.task.requestChanges")}</span> : <ArrowUp size={16} strokeWidth={2.25} />}
           </button>
         </div>
         {next && (
-          <label className="flex cursor-pointer items-center gap-2 border-t border-line px-3.5 py-2.5 text-[13px]" data-hand-over={next.name}>
+          <label className="flex cursor-pointer items-center gap-2 border-t border-line px-4 py-2 text-sm" data-hand-over={next.name}>
             <input type="checkbox" checked={handOver} onChange={(e) => setHandOver(e.target.checked)} className="size-4 shrink-0 accent-accent" />
             <span className="min-w-0 truncate">{t("agents.message.handOver", { name: next.name })}</span>
           </label>

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useSearchParams } from "react-router-dom";
 import { keepPreviousData, useQueries } from "@tanstack/react-query";
 import {
@@ -7,6 +7,7 @@ import {
   ChevronLeft,
   ChevronRight,
   CircleAlert,
+  CircleHelp,
   Folder,
   Gauge,
   Layers,
@@ -15,6 +16,7 @@ import {
   ScrollText,
   Settings2,
   Sparkles,
+  TriangleAlert,
   Users,
   X,
 } from "lucide-react";
@@ -36,21 +38,35 @@ import { api } from "../lib/api";
 import { workspaceName } from "../lib/labels";
 import { useWorkspaces } from "../lib/queries";
 import { useSession } from "../lib/session";
+import { Badge } from "../ui/badge";
 import { Crossfade } from "../ui/crossfade";
 import { Empty } from "../ui/empty";
 import { AgentView, mostTelling } from "./AgentView";
 import { Board, BoardSkeleton, projectColor, TaskCard } from "./Board";
 import { ConnectorsDialog } from "./ConnectorsDialog";
 import { ConnectAgentsDialog, type ConnectWay } from "./ConnectAgents";
-import { AgentBoardProvider, agentsOf, AgentSpaceProvider, spacePath, stageOf, workloadOf, type AgentInSpaces, type AgentSpace } from "./data";
+import {
+  AgentBoardProvider,
+  agentsOf,
+  AgentSpaceProvider,
+  heldUp,
+  holdersOf,
+  spacePath,
+  stageOf,
+  workloadOf,
+  type AgentInSpaces,
+  type AgentSpace,
+} from "./data";
+import { canChooseModel, tuneText } from "./ModelPicker";
 import { NewTaskDialog } from "./NewTask";
-import { AgentMark, agentDoing, Button, IconButton, loadOf, Picker, Segments } from "./parts";
+import { AgentMark, agentDoing, agentState, Button, IconButton, kindName, loadOf, Picker, Segments } from "./parts";
+import { leastLeft, leftText, LOW } from "./PlanUsage";
 import { ProjectDialog } from "./ProjectDialog";
 import { QuotaSkeleton, QuotaView } from "./QuotaView";
 import { RulesDialog } from "./RulesDialog";
 import { SkillsDialog } from "./SkillsDialog";
 import { TaskView } from "./TaskView";
-import { Timeline } from "./Timeline";
+import { ACTIVITY_KINDS, Timeline, type ActivityKind } from "./Timeline";
 
 /** The address of what happens in the space outside of a task. */
 const ACTIVITY = "activity";
@@ -186,12 +202,27 @@ export function AgentsPage() {
   const subsOf = (of: AgentInSpaces, among: AgentInSpaces[]) => among.filter((a) => of.members.some((m) => m.id === a.agent.parentAgentId)).sort(presentFirst);
   const wantedAgent = params.get("agent");
   const agent = [...team, ...theirs].find((a) => a.id === wantedAgent);
-  const row = (a: AgentInSpaces, among: AgentInSpaces[], shown = a.agent, doing?: string | null) => (
+  /** `its`: the tasks of the project it is shown under. */
+  const row = (a: AgentInSpaces, among: AgentInSpaces[], shown = a.agent, doing?: string | null, its?: AgentTaskInfo[]) => (
     <div key={a.id}>
-      <AgentRow agent={shown} doing={doing} queued={workloadOf(a.members, every).queued.length} active={a.id === agent?.id} onClick={() => openAgent(a.id)} />
+      <AgentRow
+        agent={shown}
+        doing={its ? taskIn(a, its) : doing}
+        queued={workloadOf(a.members, its ?? every).queued.length}
+        node={!!its}
+        active={a.id === agent?.id}
+        onClick={() => openAgent(a.id)}
+      />
       {subsOf(a, among).map((sub) => (
-        <div key={sub.id} className="pl-5" data-sub-agent>
-          <AgentRow agent={sub.agent} queued={workloadOf(sub.members, every).queued.length} active={sub.id === agent?.id} onClick={() => openAgent(sub.id)} />
+        <div key={sub.id} className="ml-5 border-l border-line pl-1" data-sub-agent>
+          <AgentRow
+            agent={sub.agent}
+            doing={its && taskIn(sub, its)}
+            queued={workloadOf(sub.members, its ?? every).queued.length}
+            node={!!its}
+            active={sub.id === agent?.id}
+            onClick={() => openAgent(sub.id)}
+          />
         </div>
       ))}
     </div>
@@ -239,25 +270,31 @@ export function AgentsPage() {
           <Gauge size={16} className="shrink-0 text-dim" />
           <span className="min-w-0 flex-1 truncate">{t("agents.quota.panel.title")}</span>
           {limitedAgents > 0 && (
-            <span className="flex shrink-0 items-center gap-1 text-[12px] font-medium text-bad tabular-nums">
+            <span className="flex shrink-0 items-center gap-1 text-xs font-medium text-bad tabular-nums">
               <span className="size-1.5 rounded-full bg-bad" />
               {limitedAgents}
             </span>
           )}
         </RailRow>
-        <RailRow onClick={() => openModal("rules")} data={{ "data-open-rules": "" }}>
-          <ScrollText size={16} className="shrink-0 text-dim" />
-          <span className="min-w-0 flex-1 truncate">{t("agents.rules.title")}</span>
-        </RailRow>
-        <RailRow onClick={() => openModal("skills")} data={{ "data-open-skills": "" }}>
-          <Sparkles size={16} className="shrink-0 text-dim" />
-          <span className="min-w-0 flex-1 truncate">{t("skills.title")}</span>
-        </RailRow>
-        <RailRow onClick={() => openModal("connectors")} data={{ "data-open-connectors": "" }}>
-          <Plug size={16} className="shrink-0 text-dim" />
-          <span className="min-w-0 flex-1 truncate">{t("connectors.title")}</span>
-        </RailRow>
       </div>
+    </div>
+  );
+
+  /** What all of them work with, under the work itself. */
+  const railFoot = (
+    <div className="shrink-0 space-y-1 border-t border-line px-3 py-2">
+      <RailRow onClick={() => openModal("rules")} data={{ "data-open-rules": "" }}>
+        <ScrollText size={16} className="shrink-0 text-dim" />
+        <span className="min-w-0 flex-1 truncate">{t("agents.rules.title")}</span>
+      </RailRow>
+      <RailRow onClick={() => openModal("skills")} data={{ "data-open-skills": "" }}>
+        <Sparkles size={16} className="shrink-0 text-dim" />
+        <span className="min-w-0 flex-1 truncate">{t("skills.title")}</span>
+      </RailRow>
+      <RailRow onClick={() => openModal("connectors")} data={{ "data-open-connectors": "" }}>
+        <Plug size={16} className="shrink-0 text-dim" />
+        <span className="min-w-0 flex-1 truncate">{t("connectors.title")}</span>
+      </RailRow>
     </div>
   );
 
@@ -285,17 +322,22 @@ export function AgentsPage() {
                   data={{ "data-project": p.name }}
                 >
                   <Folder size={17} className="shrink-0" style={{ color: projectColor(p.id) }} fill="currentColor" fillOpacity={0.2} />
-                  <span className="min-w-0 flex-1 truncate">{p.name}</span>
-                  <Open tasks={its} userId={userId} />
-                  <ChevronRight size={14} className={`shrink-0 text-dim transition-transform ${open ? "rotate-90" : ""}`} />
+                  <span className="min-w-0 flex-1 truncate" title={p.name}>
+                    {p.name}
+                  </span>
+                  <span className="flex shrink-0 items-center gap-1">
+                    <HeldUp tasks={its} />
+                    <Open tasks={its} userId={null} />
+                    <ChevronRight size={16} className={`shrink-0 text-dim transition-transform ${open ? "rotate-90" : ""}`} />
+                  </span>
                 </RailRow>
                 {open && (
-                  <div className="mb-1 pl-4" data-project-agents={p.name}>
-                    {members.map((a) => row(a, a.agent.scope === "conversation" ? team : []))}
+                  <div className="mb-1 ml-4 border-l border-line pl-1" data-project-agents={p.name}>
+                    {members.map((a) => row(a, team, a.agent, null, its))}
                     {canEdit && (
                       <RailRow onClick={() => connect("chat", p.id)} data={{ "data-join": p.name }}>
                         <Plus size={15} className="mx-0.5 shrink-0 text-link" />
-                        <span className="min-w-0 flex-1 truncate text-[14px] text-link">{t("agents.connect.title")}</span>
+                        <span className="min-w-0 flex-1 truncate text-sm text-link">{t("agents.connect.title")}</span>
                       </RailRow>
                     )}
                   </div>
@@ -306,14 +348,14 @@ export function AgentsPage() {
         {!projectList.some(({ project: p }) => !p.archivedAt) && canEdit && (
           <RailRow onClick={() => openModal("project")} data={{ "data-first-project": "" }}>
             <Plus size={16} className="shrink-0 text-link" />
-            <span className="min-w-0 flex-1 truncate text-[14px] text-link">{t("agents.project.new")}</span>
+            <span className="min-w-0 flex-1 truncate text-sm text-link">{t("agents.project.new")}</span>
           </RailRow>
         )}
         {projectList.some(({ project: p }) => !!p.archivedAt) && (
           <div className="pt-1">
             <RailRow onClick={() => setOpened((o) => ({ ...o, __archived: !(o.__archived ?? !!project?.archivedAt) }))} data={{ "data-archived-projects": "" }}>
               <Archive size={15} className="shrink-0 text-dim" />
-              <span className="min-w-0 flex-1 truncate text-[13px] text-dim">
+              <span className="min-w-0 flex-1 truncate text-xs text-dim">
                 {t("agents.project.archived")} ({projectList.filter(({ project: p }) => !!p.archivedAt).length})
               </span>
               <ChevronRight size={13} className={`shrink-0 text-dim transition-transform ${(opened.__archived ?? !!project?.archivedAt) ? "rotate-90" : ""}`} />
@@ -330,7 +372,7 @@ export function AgentsPage() {
                       data={{ "data-project": p.name }}
                     >
                       <Folder size={15} className="shrink-0 text-dim/70" />
-                      <span className="min-w-0 flex-1 truncate text-[13.5px] text-dim">{p.name}</span>
+                      <span className="min-w-0 flex-1 truncate text-sm text-dim">{p.name}</span>
                       <Open tasks={its} userId={userId} />
                     </RailRow>
                   ))}
@@ -349,7 +391,7 @@ export function AgentsPage() {
         {!global.length && canEdit && (
           <RailRow onClick={() => connect("terminal")} data={{ "data-first-agent": "" }}>
             <Plus size={16} className="shrink-0 text-link" />
-            <span className="min-w-0 flex-1 truncate text-[14px] text-link">{t("agents.connect.title")}</span>
+            <span className="min-w-0 flex-1 truncate text-sm text-link">{t("agents.connect.title")}</span>
           </RailRow>
         )}
       </RailSection>
@@ -362,7 +404,7 @@ export function AgentsPage() {
           {!loose.length && (
             <RailRow onClick={() => connect("chat")} data={{ "data-first-chat": "" }}>
               <Plus size={16} className="shrink-0 text-link" />
-              <span className="min-w-0 flex-1 truncate text-[14px] text-link">{t("agents.connect.title")}</span>
+              <span className="min-w-0 flex-1 truncate text-sm text-link">{t("agents.connect.title")}</span>
             </RailRow>
           )}
         </RailSection>
@@ -372,7 +414,7 @@ export function AgentsPage() {
           <RailRow expanded={showOthers} onClick={() => setShowOthers((on) => !on)} data={{ "data-others": "" }}>
             <Users size={17} className="shrink-0 text-dim" />
             <span className="min-w-0 flex-1 truncate">{t("agents.others")}</span>
-            <span className="text-[12px] text-dim tabular-nums">{theirs.length}</span>
+            <span className="text-xs text-dim tabular-nums">{theirs.length}</span>
             <ChevronRight size={14} className={`shrink-0 text-dim transition-transform ${showOthers ? "rotate-90" : ""}`} />
           </RailRow>
           {showOthers &&
@@ -406,15 +448,17 @@ export function AgentsPage() {
   return (
     <Crossfade state="ready">
       <AgentBoardProvider value={spaces}>
-        <div className="flex h-full overflow-hidden bg-canvas text-[15px] text-ink" data-agents-page>
+        <div className="flex h-full overflow-hidden bg-canvas text-sm text-ink" data-agents-page>
           <nav className={RAIL} aria-label={t("agents.title")} data-agents-list>
             {railTop}
             {railBody}
+            {railFoot}
           </nav>
           {railOpen && (
             <RailSheet onClose={() => setRailOpen(false)}>
               {railTop}
               {railBody}
+              {railFoot}
             </RailSheet>
           )}
 
@@ -426,7 +470,7 @@ export function AgentsPage() {
                 <button
                   type="button"
                   onClick={() => select(null)}
-                  className="-ml-1.5 flex min-w-0 items-center gap-0.5 rounded-lg py-1.5 pr-2.5 pl-1 text-[14px] font-medium text-link outline-none hover:bg-link/10 focus-visible:ring-2 focus-visible:ring-accent"
+                  className="-ml-1.5 flex min-w-0 items-center gap-0.5 rounded-lg py-1.5 pr-2.5 pl-1 text-sm font-medium text-link outline-none hover:bg-link/10 focus-visible:ring-2 focus-visible:ring-accent"
                   data-back
                 >
                   <ChevronLeft size={18} className="shrink-0" />
@@ -449,7 +493,7 @@ export function AgentsPage() {
                 type="button"
                 onClick={() => setRailOpen(true)}
                 aria-label={t("agents.title")}
-                className="flex h-9 items-center gap-1 rounded-full bg-fill px-3 text-[13px] font-medium outline-none focus-visible:ring-2 focus-visible:ring-accent md:hidden"
+                className="flex h-9 items-center gap-1 rounded-full bg-fill px-3 text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-accent md:hidden"
                 data-open-rail
               >
                 <Users size={16} />
@@ -491,7 +535,7 @@ export function AgentsPage() {
               ) : view === QUOTA ? (
                 <QuotaView team={team} tasks={every} spaces={spaces} onOpenAgent={openAgent} onConnect={canEdit ? () => connect("terminal") : null} />
               ) : view === ACTIVITY ? (
-                <ActivityView spaces={spaces} project={project} />
+                <ActivityView spaces={spaces} project={project} onProject={(id) => select(ACTIVITY, { project: id })} />
               ) : view === CLOSED ? (
                 <div className="ag-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 @3xl:p-6">
                   {closed.length > 0 ? (
@@ -589,11 +633,11 @@ function RailSheet({ onClose, children }: { onClose: () => void; children: React
         tabIndex={-1}
         role="dialog"
         aria-label={t("agents.title")}
-        className="absolute inset-y-0 right-0 flex w-[min(20rem,88vw)] flex-col overflow-hidden rounded-l-2xl bg-card shadow-2xl outline-none"
+        className="absolute inset-y-0 right-0 flex w-80 max-w-9/10 flex-col overflow-hidden rounded-l-2xl bg-card outline-none"
         data-rail-sheet
       >
         <div className="flex h-12 shrink-0 items-center justify-between border-b border-line px-4">
-          <span className="text-[15px] font-semibold">{t("agents.title")}</span>
+          <span className="text-sm font-semibold">{t("agents.title")}</span>
           <IconButton label={t("common.close")} onClick={onClose} className="size-8">
             <X size={16} />
           </IconButton>
@@ -608,7 +652,7 @@ function RailSection({ title, add, children }: { title: string; add: { label: st
   return (
     <div>
       <div className="mb-1 flex h-7 items-center pl-2.5">
-        <span className="flex-1 truncate text-[12px] font-semibold tracking-wide text-dim uppercase">{title}</span>
+        <span className="flex-1 truncate text-xs font-semibold tracking-wide text-dim uppercase">{title}</span>
         {add && (
           <IconButton label={add.label} onClick={add.onClick} className="size-7 text-link hover:text-link" {...{ [`data-${add.data}`]: "" }}>
             <Plus size={15} />
@@ -626,21 +670,36 @@ const presentFirst = (a: AgentInSpaces, b: AgentInSpaces) => {
   return rank(a) - rank(b) || a.agent.name.localeCompare(b.agent.name);
 };
 
-/** Who is on a project: the conversations that joined it, and the global agents working on one of its tasks. */
-export const inProject = (project: Pick<AgentProject, "id" | "spaceId">, team: AgentInSpaces[], tasks: Pick<AgentTaskInfo, "id">[]): AgentInSpaces[] =>
+/** Who is on a project: the conversations that joined it, and the global agents its tasks go to or are with. */
+export const inProject = (
+  project: Pick<AgentProject, "id" | "spaceId" | "assigneeAgentIds">,
+  team: AgentInSpaces[],
+  tasks: Pick<AgentTaskInfo, "id" | "status" | "assigneeAgentId" | "assigneeAgentIds">[],
+): AgentInSpaces[] =>
   team
     .flatMap((a) => {
       const member = a.members.find((m) => m.spaceId === project.spaceId);
       if (!member) return [];
-      const here = member.scope === "conversation" ? member.projectId === project.id : tasks.some((x) => member.runningTaskIds.includes(x.id));
+      const here =
+        member.scope === "conversation"
+          ? member.projectId === project.id
+          : project.assigneeAgentIds.includes(member.id) ||
+            tasks.some((x) => member.runningTaskIds.includes(x.id) || (stageOf(x) !== "closed" && holdersOf(x).includes(member.id)));
       return here ? [{ ...a, agent: member }] : [];
     })
     .sort(presentFirst);
+
+/** What it works on among some tasks, with how many more; null when that is nothing. */
+const taskIn = ({ members }: AgentInSpaces, tasks: AgentTaskInfo[]): string | null => {
+  const { running } = workloadOf(members, tasks);
+  return running.length ? `${running[0]!.title}${running.length > 1 ? ` +${running.length - 1}` : ""}` : null;
+};
 
 function AgentRow({
   agent,
   doing,
   queued,
+  node,
   active,
   onClick,
 }: {
@@ -648,42 +707,69 @@ function AgentRow({
   doing?: string | null;
   /** How many tasks wait for it. */
   queued: number;
+  /** Under a project: also what it runs with, and what is left of its plan. */
+  node?: boolean;
   active: boolean;
   onClick: () => void;
 }) {
   const away = agent.status === "offline";
-  return (
-    <RailRow tall active={active} onClick={onClick} data={{ "data-agent": agent.name }}>
-      <AgentMark kind={agent.kind} size={20} agent={agent} />
-      <span className={`min-w-0 flex-1 ${away ? "opacity-60" : ""}`}>
-        <span className="block truncate text-[14px]">{agent.name}</span>
-        <span className="block truncate text-[12px] font-normal text-dim">{doing || agentDoing(agent)}</span>
-      </span>
+  const left = leastLeft(agent);
+  const says = doing || (node ? agentState(agent) : agentDoing(agent));
+  const load = (
+    <span className="ml-auto flex shrink-0 items-center gap-1 text-xs font-normal text-dim tabular-nums">
       {loadOf(agent) && (
-        <span className="shrink-0 text-xs font-normal text-dim tabular-nums" title={t("agents.atOnce.now")} data-load>
+        <span title={t("agents.atOnce.now")} data-load>
           {loadOf(agent)}
         </span>
       )}
       {queued > 0 && (
-        <span className="shrink-0 rounded-full bg-fill px-1.5 py-0.5 text-[11px] text-dim tabular-nums" title={t("agents.work.queued")} data-queued>
+        <Badge className="h-4 px-1" title={t("agents.work.queued")} data-queued>
           +{queued}
-        </span>
+        </Badge>
       )}
+    </span>
+  );
+  const runsWith =
+    tuneText(agent) || (agent.scope === "global" && canChooseModel(agent) ? `${t("agents.model")}: ${t("agents.model.default")}` : kindName(agent.kind));
+  return (
+    <RailRow tall={node ? "node" : "two"} active={active} onClick={onClick} data={{ "data-agent": agent.name }}>
+      <AgentMark kind={agent.kind} size={20} agent={agent} />
+      <span className={`min-w-0 flex-1 ${away ? "opacity-60" : ""}`}>
+        <span className="flex h-5 items-center gap-2 text-sm">
+          <span className="truncate" title={agent.name}>
+            {agent.name}
+          </span>
+          {load}
+        </span>
+        <span className="block truncate text-xs font-normal text-dim" title={says}>
+          {says}
+        </span>
+        {node && (
+          <span className="flex h-4 gap-2 text-xs font-normal text-dim" data-node-tune>
+            <span className="truncate" title={runsWith}>
+              {runsWith}
+            </span>
+            {left !== null && <span className={`ml-auto shrink-0 tabular-nums ${left <= LOW ? "text-warn" : ""}`}>{leftText(left)}</span>}
+          </span>
+        )}
+      </span>
     </RailRow>
   );
 }
 
+const ROW_HEIGHT = { one: "h-9", two: "h-12", node: "h-16" };
+
 function RailRow({
   active,
   expanded,
-  tall,
+  tall = "one",
   onClick,
   data,
   children,
 }: {
   active?: boolean;
-  /** For two lines. */
-  tall?: boolean;
+  /** How many lines it has. */
+  tall?: keyof typeof ROW_HEIGHT;
   expanded?: boolean;
   onClick: () => void;
   data: Record<string, string>;
@@ -697,7 +783,7 @@ function RailRow({
       aria-expanded={expanded}
       {...data}
       className={`flex w-full items-center gap-3 rounded-lg px-3 text-left text-sm transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset ${
-        tall ? "h-12" : "h-9"
+        ROW_HEIGHT[tall]
       } ${active ? "bg-fill font-medium text-ink" : "text-ink hover:bg-fill"}`}
     >
       {children}
@@ -705,37 +791,103 @@ function RailRow({
   );
 }
 
+/** How many tasks of a project are stuck, and how many wait for an answer: seen with the project closed too. */
+function HeldUp({ tasks }: { tasks: AgentTaskInfo[] }) {
+  const { blocked, asking } = heldUp(tasks);
+  return (
+    <>
+      {asking > 0 && (
+        <Badge variant="warn" className="gap-1 px-1" title={t("agents.held.asking", { count: asking })} data-asking={asking}>
+          <CircleHelp size={12} aria-label={t("agents.held.asking", { count: asking })} />
+          {asking}
+        </Badge>
+      )}
+      {blocked > 0 && (
+        <Badge variant="bad" className="gap-1 px-1" title={t("agents.held.blocked", { count: blocked })} data-blocked={blocked}>
+          <TriangleAlert size={12} aria-label={t("agents.held.blocked", { count: blocked })} />
+          {blocked}
+        </Badge>
+      )}
+    </>
+  );
+}
+
 /** How many of the tasks are open, marked when some wait for a person. */
-function Open({ tasks, userId }: { tasks: AgentTaskInfo[]; userId: string }) {
+function Open({ tasks, userId }: { tasks: AgentTaskInfo[]; /** Null: what waits is shown beside it. */ userId: string | null }) {
   const open = tasks.filter((x) => stageOf(x) !== "closed");
   if (!open.length) return null;
   return (
-    <span className="flex shrink-0 items-center gap-1.5 text-[12px] font-normal text-dim tabular-nums">
-      {open.some((x) => stageOf(x, userId) === "attention") && <span className="size-1.5 rounded-full bg-bad" title={t("agents.group.attention")} />}
+    <span className="flex shrink-0 items-center gap-1.5 text-xs font-normal text-dim tabular-nums">
+      {userId && open.some((x) => stageOf(x, userId) === "attention") && <span className="size-1.5 rounded-full bg-bad" title={t("agents.group.attention")} />}
       {open.length}
     </span>
   );
 }
 
-function ActivityView({ spaces, project }: { spaces: AgentSpace[]; project: AgentProject | null }) {
+/** All that happens, in the words of the tasks' own feeds; narrowed down by project, agent and kind. */
+function ActivityView({ spaces, project, onProject }: { spaces: AgentSpace[]; project: AgentProject | null; onProject: (id: string | null) => void }) {
   const [chosen, setChosen] = useState<string | null>(null);
+  const [who, setWho] = useState("");
+  const [kind, setKind] = useState<ActivityKind | "">("");
   // Where agents work, rather than a space without any.
   const space = spaces.find((s) => s.spaceId === (project?.spaceId ?? chosen)) ?? spaces.find((s) => s.agents.length) ?? spaces[0]!;
+  const agents = space.showOthers ? [...space.agents, ...space.others] : space.agents;
+  const agent = agents.find((a) => a.id === who);
+  const agentIds = useMemo(() => (agent ? [agent.id] : undefined), [agent]);
   return (
-    <div className="mx-auto flex h-full min-h-0 w-full max-w-4xl flex-1 flex-col overflow-hidden pt-3.5 @3xl:pt-5">
-      {spaces.length > 1 && !project && (
-        <div className="mb-3 shrink-0 px-4">
+    <div className="mx-auto flex h-full min-h-0 w-full max-w-4xl flex-1 flex-col overflow-hidden pt-4">
+      <div className="shrink-0 space-y-3 px-4 pb-3 *:mx-auto *:max-w-3xl">
+        <p className="line-clamp-2 min-h-5 text-sm text-pretty text-dim" data-activity-about>
+          {t("agents.activity.about")}
+        </p>
+        <div className="flex h-9 gap-2 overflow-x-auto [scrollbar-width:none]" role="group" aria-label={t("agents.activity.filter")}>
+          {spaces.length > 1 && !project && (
+            <Picker
+              pill
+              className="shrink-0"
+              label={t("agents.space")}
+              options={spaces.map((s) => ({ value: s.spaceId, label: s.name }))}
+              value={space.spaceId}
+              onChange={([id]) => setChosen(id!)}
+            />
+          )}
           <Picker
             pill
-            label={t("agents.space")}
-            options={spaces.map((s) => ({ value: s.spaceId, label: s.name }))}
-            value={space.spaceId}
-            onChange={([id]) => setChosen(id!)}
+            className="max-w-64 shrink-0"
+            label={t("agents.project")}
+            options={[
+              { value: "", label: t("agents.activity.all") },
+              ...space.projects.filter((p) => !p.archivedAt || p.id === project?.id).map((p) => ({ value: p.id, label: p.name })),
+            ]}
+            value={project?.id ?? ""}
+            onChange={([id]) => {
+              setChosen(space.spaceId);
+              onProject(id || null);
+            }}
+          />
+          <Picker
+            pill
+            className="max-w-64 shrink-0"
+            label={t("agents.activity.agent")}
+            options={[
+              { value: "", label: t("agents.activity.all") },
+              ...agents.map((a) => ({ value: a.id, label: a.name, icon: <AgentMark kind={a.kind} size={16} agent={a} />, hint: agentState(a) })),
+            ]}
+            value={agent?.id ?? ""}
+            onChange={([id = ""]) => setWho(id)}
+          />
+          <Picker
+            pill
+            className="shrink-0"
+            label={t("agents.activity.kind")}
+            options={[{ value: "", label: t("agents.activity.all") }, ...ACTIVITY_KINDS.map((k) => ({ value: k, label: t(`agents.activity.kind.${k}`) }))]}
+            value={kind}
+            onChange={([k = ""]) => setKind(k as ActivityKind | "")}
           />
         </div>
-      )}
+      </div>
       <AgentSpaceProvider value={space}>
-        <Timeline key={project?.id ?? space.spaceId} taskId={null} projectId={project?.id} />
+        <Timeline key={project?.id ?? space.spaceId} taskId={null} projectId={project?.id} agentIds={agentIds} only={kind || undefined} />
       </AgentSpaceProvider>
     </div>
   );

@@ -5,7 +5,7 @@ import { SkeletonBar } from "../components/Skeleton";
 import { Badge } from "../ui/badge";
 import { Progress as Bar } from "../ui/progress";
 import { blockedText, forPeople, groupTasks, holdersOf, isRounds, progressText, stageOf, STAGES, type AgentSpace, type Stage } from "./data";
-import { AgentMark, Ago, clock, holdsBack, isFull, LastSign, loadOf, PriorityMark, quotaText } from "./parts";
+import { AgentMark, agentState, Ago, clock, holdsBack, isFull, LastSign, loadOf, PriorityMark, quotaText } from "./parts";
 
 const PROJECT_COLORS = ["#2563eb", "#0d9488", "#c2410c", "#7c3aed", "#be185d", "#4d7c0f", "#0369a1", "#a16207"];
 /** Always the same one for a project, so that it is told at a glance among others. */
@@ -228,14 +228,19 @@ export function TaskCard({ task, space, place }: { task: AgentTaskInfo; space: A
             {t("agents.task.reviewer")} {task.reviewerName}
           </span>
         ) : on.length > 0 && (
-          <span className="flex min-w-0 items-center gap-2" title={on.map((a) => a.name).join(", ")}>
+          <span className="flex min-w-0 items-center gap-2" title={on.map((a) => (a.revokedAt ? a.name : `${a.name} · ${agentState(a)}`)).join(", ")}>
             {on.slice(0, 4).map((a) => (
-              <AgentMark key={a.id} kind={a.kind} size={16} />
+              <AgentMark key={a.id} kind={a.kind} size={16} agent={a.revokedAt ? undefined : a} />
             ))}
             {on.length === 1 && !pr && (
               <span className="truncate">
                 {reviewer && `${t("agents.task.reviewer")} `}
                 {on[0]!.name}
+              </span>
+            )}
+            {on.length === 1 && !pr && !on[0]!.revokedAt && stage !== "closed" && (
+              <span className="max-w-1/2 shrink-0 truncate" data-agent-state>
+                {agentState(on[0]!)}
               </span>
             )}
             {on.length === 1 && ["active", "review"].includes(stage) && loadOf(on[0]!) && (

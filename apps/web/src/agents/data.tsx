@@ -1,6 +1,15 @@
 import { createContext, useContext, type ReactNode } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { TASK_STALLED_MS, t, type AgentInfo, type AgentProject, type AgentTaskInfo, type AgentTaskStatus, type SpaceAgentSettings } from "@nootion/shared";
+import {
+  modelName,
+  TASK_STALLED_MS,
+  t,
+  type AgentInfo,
+  type AgentProject,
+  type AgentTaskInfo,
+  type AgentTaskStatus,
+  type SpaceAgentSettings,
+} from "@nootion/shared";
 import { api } from "../lib/api";
 
 /** What every part of the page needs about the space shown. */
@@ -132,6 +141,13 @@ export function stageOf(task: Staged, userId?: string): Stage {
 /** Whether a question waits for a person rather than for another agent. */
 export const forPeople = ({ question }: NonNullable<AgentTaskInfo["openQuestion"]>) => !question.askedAgentId || question.hung;
 
+/** What holds up the work of a project: the tasks that are stuck, and those that wait for a person's answer. */
+export function heldUp(tasks: AgentTaskInfo[]): { blocked: number; asking: number } {
+  const open = tasks.filter((x) => stageOf(x) !== "closed");
+  const asking = open.filter((x) => x.openQuestion && forPeople(x.openQuestion));
+  return { asking: asking.length, blocked: open.filter((x) => ["blocked", "failed"].includes(x.status) && !asking.includes(x)).length };
+}
+
 /** The question the server asks itself when agents talk on and on. */
 export const isRounds = (body: string) => body.startsWith("🛑");
 
@@ -176,7 +192,9 @@ export function stepStates(task: Pick<AgentTaskInfo, "status" | "claimedAt" | "r
 /** What older runners wrote about themselves rather than about the work. */
 const MACHINERY = /^(Prepared worktree on branch|Running \S+ in isolated worktree)/;
 /** How far the work is, in the agent's words; empty when only its runner spoke. */
-export const progressText = (note: string | null | undefined) => (note && !MACHINERY.test(note) ? note : "");
+export const progressText = (note: string | null | undefined) =>
+  // Its runner names the model as the command line takes it.
+  note && !MACHINERY.test(note) ? note.replace(/^((?:已开始|Started) · )([a-z][\w.-]*)/, (_, start: string, model: string) => start + modelName(model)) : "";
 
 /** What came out of a task, without the frame older runners put around it. */
 export function resultText(summary: string | null): string {
@@ -233,7 +251,8 @@ export function workloadOf(members: Pick<AgentInfo, "id">[], tasks: AgentTaskInf
 }
 
 /** When a task last gave a sign of itself: a word of its agent, or what its command line did. */
-export const lastSign = ({ updatedAt, activity }: Pick<AgentTaskInfo, "updatedAt" | "activity">) => (activity && activity.at > updatedAt ? activity.at : updatedAt);
+export const lastSign = ({ updatedAt, activity }: Pick<AgentTaskInfo, "updatedAt" | "activity">) =>
+  activity && activity.at > updatedAt ? activity.at : updatedAt;
 export const isStalled = (task: Pick<AgentTaskInfo, "updatedAt" | "activity">, now = Date.now()) => now - new Date(lastSign(task)).getTime() > TASK_STALLED_MS;
 
 /** Whom a task is with: the one working on it, or while nobody is, those it was given to. */

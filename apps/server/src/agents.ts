@@ -5,6 +5,10 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import {
   agentKindOf,
   AGENT_LIMITS,
+  chosenModel,
+  CLAUDE_CODE_MODELS,
+  modelCatalog,
+  modelToRun,
   TASKS_AT_ONCE,
   AGENT_SECURITY_BOUNDARY,
   AGENT_TOKEN_PREFIX,
@@ -61,6 +65,7 @@ import {
   type UpdateAgentByHumanInput,
   type WorkspaceRole,
 } from "@nootion/shared";
+import { PLAN_THREAD } from "./agent-plans.js";
 import { agentFilesOf, toAgentFile } from "./agent-files.js";
 import { currentTokenScope, outsideTokenScope } from "./api-tokens.js";
 import { hashToken, newToken } from "./auth/tokens.js";
@@ -578,6 +583,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
           ? (db.select({ title: agentTasks.title }).from(agentTasks).where(eq(agentTasks.id, row.currentTaskId)).get()?.title ?? null)
           : null;
     const identity = identityOf(row.identityId);
+    const tuning = catalogOf(identity);
+    const chosen = chosenModel({ model: identity?.model ?? "", effort: identity?.effort ?? "", tuning });
     return {
       id: row.id,
       spaceId: row.spaceId,
@@ -591,9 +598,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
       plan: identity?.plan ?? null,
       spaceIds: [],
       newSpaces: false,
-      model: identity?.model ?? "",
-      effort: identity?.effort ?? "",
-      tuning: identity?.tuning ?? null,
+      ...modelToRun(tuning, chosen.model, chosen.effort),
+      tuning,
       scope: scopeOf(row.identityId),
       projectId: row.projectId,
       name: row.name,
@@ -666,16 +672,24 @@ export function createAgentCollaboration(app: FastifyInstance) {
     db.update(agents).set({ currentTaskId: next?.id ?? null, status: next ? "busy" : "online", updatedAt: now }).where(eq(agents.id, agentId)).run();
   }
 
+  /** What can be chosen for a command line, its models as people read them. */
+  const catalogOf = (identity: Pick<IdentityRow, "kind" | "tuning"> | undefined) =>
+    identity?.tuning ? modelCatalog(identity.kind, identity.tuning, identity.kind === "claude-code" ? CLAUDE_CODE_MODELS : []) : null;
+
   /** How a command line is started from its next task on, and how many it does at once: the same in all its spaces. */
   function tune(row: typeof agents.$inferSelect, input: { model?: string; effort?: string; tasksAtOnce?: number }) {
     if (input.model === undefined && input.effort === undefined && input.tasksAtOnce === undefined) return;
     if (scopeOf(row.identityId) !== "global" || identityOf(row.identityId)?.parentAgentId) {
       throw new HttpError(400, "not_a_command_line", `${row.name} is a conversation: its model is chosen in its app.`);
     }
+    const identity = identityOf(row.identityId)!;
+    const tuning = catalogOf(identity);
+    const now = chosenModel({ model: identity.model, effort: identity.effort, tuning });
+    const wanted = chosenModel({ model: input.model ?? now.model, effort: input.effort ?? now.effort, tuning });
     db.update(agentIdentities)
       .set({
-        ...(input.model !== undefined ? { model: input.model } : {}),
-        ...(input.effort !== undefined ? { effort: input.effort } : {}),
+        // Named together with another effort than the one in its name, the one named counts.
+        ...(input.model !== undefined || input.effort !== undefined ? modelToRun(tuning, wanted.model, input.effort || wanted.effort) : {}),
         ...(input.tasksAtOnce !== undefined ? { tasksAtOnce: input.tasksAtOnce } : {}),
       })
       .where(eq(agentIdentities.id, row.identityId))
@@ -4015,7 +4029,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
 
   // --- Messaging & Discussion ---
 
-  function sendMessage(caller: AgentCaller, spaceId: string, input: MessageSendInput, now = new Date()): AgentMessageInfo {
+  /** `threadPrefix`: in a thread of its own kind. */
+  function sendMessage(caller: AgentCaller, spaceId: string, input: MessageSendInput, now = new Date(), threadPrefix = ""): AgentMessageInfo {
     if (input.kind === "answer" && !input.replyToId) throw new HttpError(400, "reply_required", "An answer names the question it answers with reply_to_id.");
     const sender = caller.type === "agent" ? guardAgentAction(caller.agentId, { now }) : null;
     if (caller.type === "human" && !atLeast(WORKSPACE_ROLE_TO_PAGE_ROLE[caller.spaceRole], "commenter")) {
@@ -4064,7 +4079,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       // Talking of a task, the task says which project it is; otherwise inherit the conversation agent's project.
       const projectId = effectiveTaskId ? null : (parentMsg?.projectId ?? input.projectId ?? sender?.projectId ?? null);
       if (projectId) projectRow(spaceId, projectId);
-      const threadId = parentMsg ? parentMsg.threadId : effectiveTaskId ? `task:${effectiveTaskId}` : id;
+      const threadId = parentMsg ? parentMsg.threadId : effectiveTaskId ? `task:${effectiveTaskId}` : threadPrefix + id;
 
       // Count agent/human messages in this thread to compute `round` (§3.3, §7.4).
       const threadRoundCount =
@@ -4405,7 +4420,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
 
   function getThread(
     spaceId: string,
-    opts: { taskId?: string; threadId?: string; projectId?: string; recentLimit?: number; viewer?: AgentViewer },
+    opts: { taskId?: string; threadId?: string; projectId?: string; /** Also what is said about the tasks. */ withTasks?: boolean; recentLimit?: number; viewer?: AgentViewer },
   ): {
     totalCount: number;
     maxRound: number;
@@ -4420,8 +4435,15 @@ export function createAgentCollaboration(app: FastifyInstance) {
         ? and(eq(agentMessages.spaceId, spaceId), eq(agentMessages.threadId, opts.threadId))
         : and(
             eq(agentMessages.spaceId, spaceId),
-            isNull(agentMessages.taskId),
-            opts.projectId ? eq(agentMessages.projectId, opts.projectId) : undefined,
+            opts.withTasks ? undefined : isNull(agentMessages.taskId),
+            opts.projectId
+              ? or(
+                  eq(agentMessages.projectId, opts.projectId),
+                  opts.withTasks ? inArray(agentMessages.taskId, db.select({ id: agentTasks.id }).from(agentTasks).where(eq(agentTasks.projectId, opts.projectId))) : undefined,
+                )
+              : undefined,
+            // How a task was split is between the person and whoever splits it (agent-plans.ts).
+            sql`${agentMessages.threadId} NOT LIKE ${`${PLAN_THREAD}%`}`,
           );
 
     const { viewer } = opts;

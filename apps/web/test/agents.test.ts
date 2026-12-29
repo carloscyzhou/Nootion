@@ -24,7 +24,9 @@ import { agentState, clock, kindName, loadOf, quotaText } from "../src/agents/pa
 import { matching } from "../src/agents/PageTree";
 import { leastLeft, leftOf, whyNoPlan, windowName } from "../src/agents/PlanUsage";
 import { blocksOf } from "../src/agents/RichText";
-import { mentionedAgents, newestFirst } from "../src/agents/Timeline";
+import { mentionedAgents } from "../src/agents/Mentions";
+import { asOne, withoutItem } from "../src/agents/NewTask";
+import { newestFirst } from "../src/agents/Timeline";
 
 const task = (id: string, status: AgentTaskInfo["status"], extra: Partial<AgentTaskInfo> = {}) =>
   ({ id, status, priority: "medium", updatedAt: "2026-01-01T00:00:00Z", claimedAt: null, resultSummary: null, ...extra }) as AgentTaskInfo;
@@ -179,7 +181,7 @@ describe("the agents' tasks", () => {
       ({ id, at, message: null, event: { id, eventType, agentId, taskId: "t", payload: { progressNote: note } } }) as unknown as Parameters<
         typeof newestFirst
       >[0][number];
-    const shown = newestFirst([
+    const { items: shown } = newestFirst([
       event("made", "1", "task_created"),
       event("p1", "2", "task_progress", "one"),
       event("machine", "3", "task_progress", "Prepared worktree on branch x"),
@@ -195,12 +197,39 @@ describe("the agents' tasks", () => {
     ]);
   });
 
+  it("fold a start into one line, and what only keeps things running apart, whatever happens to other tasks", () => {
+    let at = 0;
+    const event = (id: string, eventType: string, payload: object = {}, taskId = "t") =>
+      ({ id, at: String(++at), message: null, event: { id, eventType, agentId: "a", agentName: "a", taskId, payload } }) as unknown as Parameters<typeof newestFirst>[0][number];
+    const { items, system } = newestFirst([
+      event("claim", "task_claimed"),
+      event("start", "task_progress", { progressNote: "Started" }),
+      event("beat", "registered"),
+      event("p1", "task_progress", { progressNote: "one", percent: 10 }),
+      event("else", "task_progress", { progressNote: "hers" }, "u"),
+      event("p2", "task_progress", { progressNote: "two", percent: 20 }),
+      event("same", "task_status_changed", { newStatus: "todo", previousStatus: "todo" }),
+    ]);
+    expect(items.map((x) => [x.id, x.more.map((e) => e.id)])).toEqual([
+      ["p2", ["p1"]],
+      ["else", []],
+      ["start", []],
+    ]);
+    expect(system.map((x) => x.id)).toEqual(["same", "beat"]);
+  });
+
+  it("can be made of one's own words, and taken out of a plan", () => {
+    expect(asOne("修复登录。然后加测试", ["a"])).toMatchObject({ title: "修复登录。", description: "修复登录。然后加测试", assigneeAgentIds: ["a"] });
+    const item = (title: string, dependsOn: number[] = []) => ({ ...asOne(title, []), dependsOn });
+    expect(withoutItem([item("a"), item("b", [0]), item("c", [0, 1])], 0).map((x) => x.dependsOn)).toEqual([[], [0]]);
+  });
+
   it("show a plan that comes and goes as one", () => {
     const event = (id: string, eventType: string, payload: object) =>
       ({ id, at: id, message: null, event: { id, eventType, agentId: "a", taskId: "t", payload } }) as unknown as Parameters<typeof newestFirst>[0][number];
     const out = { reason: "Quota exhausted: a", waitsFor: "quota" };
     const back = { note: "The plan of a is there again", by: "itself" };
-    const shown = newestFirst([
+    const { items: shown } = newestFirst([
       event("1", "task_blocked", { reason: "Awaiting an answer: x", waitsFor: "answer" }),
       event("2", "task_unblocked", { note: "Answered: y", by: "itself" }),
       event("3", "task_blocked", out),

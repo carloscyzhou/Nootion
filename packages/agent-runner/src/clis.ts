@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { AGENT_CLI_KINDS, agentKindOf, isBuiltInCli, type AgentCliKind, type AgentKind, type AgentModel, type AgentTuning } from "@nootion/shared";
+import { AGENT_CLI_KINDS, CLAUDE_CODE_MODELS, agentKindOf, isBuiltInCli, type AgentCliKind, type AgentKind, type AgentModel, type AgentTuning } from "@nootion/shared";
 import { DEFAULT_ALLOWED_COMMANDS } from "./security.js";
 
 export interface CliInvocationSpec {
@@ -88,9 +88,7 @@ const CLIS: Record<AgentCliKind, Cli> = {
     binary: "claude",
     tune: { model: flag("--model"), effort: flag("--effort") },
     efforts: LEVELS,
-    models: ["claude-opus-5-6", "claude-opus-5-5", "claude-sonnet-4-6", "claude-sonnet-4-5", "claude-haiku-4-5", "opus", "sonnet", "haiku", "fable"].map(
-      (id) => ({ id }),
-    ),
+    models: CLAUDE_CODE_MODELS.map((id) => ({ id })),
     dirs: [".claude/local"],
     work: (prompt) => ({
       args: [

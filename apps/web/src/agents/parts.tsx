@@ -275,6 +275,8 @@ export interface PickerOption {
   label: string;
   icon?: ReactNode;
   hint?: string;
+  /** Found by these words too. */
+  keywords?: string;
   /** Under this heading; those of one stand together. */
   group?: string;
 }
@@ -339,7 +341,7 @@ export function Picker({
           e.preventDefault();
           setOpen(true);
         }}
-        className={`group flex min-w-0 items-center gap-2 text-left text-[15px] text-ink disabled:cursor-default ${RING} ${
+        className={`group flex min-w-0 items-center gap-2 text-left text-sm text-ink disabled:cursor-default ${RING} ${
           pill
             ? "h-9 rounded-full bg-fill px-4 enabled:hover:bg-ink/10"
             : bare
@@ -419,8 +421,8 @@ function PickerList({
   const id = useId();
   const [query, setQuery] = useState("");
   const needle = query.trim().toLocaleLowerCase();
-  const found = options.filter((o) => !needle || o.label.toLocaleLowerCase().includes(needle)).slice(0, MAX_SHOWN);
-  const custom = onCustom && needle && !options.some((o) => o.value.toLocaleLowerCase() === needle) ? query.trim() : "";
+  const found = options.filter((o) => !needle || `${o.label} ${o.keywords ?? ""}`.toLocaleLowerCase().includes(needle)).slice(0, MAX_SHOWN);
+  const custom = onCustom && needle && !options.some((o) => [o.value, ...(o.keywords?.split(" ") ?? [])].some((v) => v.toLocaleLowerCase() === needle)) ? query.trim() : "";
   const list = custom ? [...found, { value: custom, label: t("agents.pick.use", { text: custom }) }] : found;
   const [active, setActive] = useState(() =>
     Math.max(

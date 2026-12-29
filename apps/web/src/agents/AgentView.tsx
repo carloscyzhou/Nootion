@@ -1,12 +1,13 @@
 import { useState, type ReactNode } from "react";
 import { Check, ChevronRight, Folder, Layers, Maximize2, Pause, Play, Unplug } from "lucide-react";
-import { AGENT_MAX_BODY_CHARS, CLAUDE_CODE_MODELS, TASKS_AT_ONCE, effortsOf, t, type AgentAccepts, type AgentInfo, type AgentProject, type AgentTaskInfo, type WorkspaceSummary } from "@nootion/shared";
+import { AGENT_MAX_BODY_CHARS, TASKS_AT_ONCE, t, type AgentAccepts, type AgentInfo, type AgentProject, type AgentTaskInfo, type WorkspaceSummary } from "@nootion/shared";
 import { ErrorText, Modal } from "../components/ui";
 import { ask } from "../lib/confirm";
 import { workspaceName } from "../lib/labels";
 import { useWorkspaces } from "../lib/queries";
 import { isAtWork, projectColor, standing, TaskProgress } from "./Board";
 import { AgentSpaceProvider, common, holdersOf, progressText, useAgentBoard, useAgentChanges, workloadOf, type AgentInSpaces } from "./data";
+import { canChooseEffort, canChooseModel, EffortPicker, ModelPicker } from "./ModelPicker";
 import { AgentMark, agentDoing, agentState, Ago, areaClass, Button, cardClass, clock, headingClass, inputClass, kindName, LastSign, Picker, Segments, Switch } from "./parts";
 import { useDraft } from "./RulesDialog";
 import { Pane, PaneFoot } from "./Split";
@@ -56,7 +57,7 @@ export function AgentView({ id, agent, members, onLeave, onConnect }: AgentInSpa
   const activityPane = primarySpace ? (
     <AgentSpaceProvider value={primarySpace}>
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-        <Timeline key={agent.id} taskId={null} projectId={agent.projectId} agentIds={memberIds} />
+        <Timeline key={agent.id} taskId={null} agentIds={memberIds} />
       </div>
     </AgentSpaceProvider>
   ) : null;
@@ -346,13 +347,6 @@ const Line = ({ label, children, ...data }: { label: string; children: ReactNode
   </div>
 );
 
-const EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"] as const;
-/** How hard it thinks, by the names the command lines give it. */
-const effortName = (effort: string) => {
-  const known = EFFORTS.find((e) => e === effort);
-  return known ? t(`agents.effort.${known}`) : effort;
-};
-
 function Settings({
   agent,
   members,
@@ -375,49 +369,20 @@ function Settings({
   const projects = spaceOf(agent)?.projects ?? [];
   const shared = members.filter((m) => canEdit && spaceOf(m)?.canEdit && !spaceOf(m)?.personal);
   const { tuning } = agent;
-  const effortsFor = (model: string) => (tuning ? effortsOf(tuning, model) : []);
-  const efforts = effortsFor(agent.model);
-  const usual = t("agents.model.default");
-  const named = (value: string, known: string[]) => [...new Set([...known, ...(value ? [value] : [])])];
   return (
     <>
-      {!conversation && !parent && (canEdit || agent.model || agent.effort) && (tuning ? tuning.model || efforts.length > 0 : true) && (
+      {!conversation && !parent && (canEdit || agent.model || agent.effort) && (canChooseModel(agent) || canChooseEffort(agent)) && (
         <Group>
           {tuning || agent.model || agent.effort ? (
             <>
-              {(tuning?.model ?? true) && (
+              {canChooseModel(agent) && (
                 <Line label={t("agents.model")} data-agent-model="">
-                  <Picker
-                    bare
-                    arrow
-                    disabled={!canEdit}
-                    className="mx-0"
-                    label={t("agents.model")}
-                    options={[
-                      { value: "", label: usual },
-                      ...named(agent.model, [
-                        ...(agent.kind === "claude-code" ? CLAUDE_CODE_MODELS : []),
-                        ...(tuning?.models.map((m) => m.id) ?? []),
-                      ]).map((m) => ({ value: m, label: m })),
-                    ]}
-                    value={agent.model}
-                    onChange={([model = ""]) => update({ model, ...(agent.effort && !effortsFor(model).includes(agent.effort) ? { effort: "" } : {}) })}
-                    onCustom={(model) => update({ model })}
-                  />
+                  <ModelPicker agent={agent} disabled={!canEdit} onChange={update} className="mx-0" />
                 </Line>
               )}
-              {(efforts.length > 0 || agent.effort) && (
+              {canChooseEffort(agent) && (
                 <Line label={t("agents.effort")} data-agent-effort="">
-                  <Picker
-                    bare
-                    arrow
-                    disabled={!canEdit}
-                    className="mx-0"
-                    label={t("agents.effort")}
-                    options={[{ value: "", label: usual }, ...named(agent.effort, efforts).map((e) => ({ value: e, label: effortName(e) }))]}
-                    value={agent.effort}
-                    onChange={([effort = ""]) => update({ effort })}
-                  />
+                  <EffortPicker agent={agent} disabled={!canEdit} onChange={update} className="mx-0" />
                 </Line>
               )}
             </>

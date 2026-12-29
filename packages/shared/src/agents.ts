@@ -27,17 +27,20 @@ export type KnownAgentKind = (typeof AGENT_KINDS)[number];
 export type AgentKind = KnownAgentKind | (string & {});
 export const isKnownKind = (kind: string): kind is KnownAgentKind => (AGENT_KINDS as readonly string[]).includes(kind);
 
-/** Concrete Claude Code models shown in model pickers alongside short aliases. */
+/** The models of Claude Code, which it can't be asked for, and the short names that stand for the latest of each family. */
 export const CLAUDE_CODE_MODELS = [
+  "claude-fable-5-2",
   "claude-opus-5-6",
   "claude-opus-5-5",
+  "claude-sonnet-5-6",
   "claude-sonnet-4-6",
   "claude-sonnet-4-5",
+  "claude-haiku-5-5",
   "claude-haiku-4-5",
+  "fable",
   "opus",
   "sonnet",
   "haiku",
-  "fable",
 ] as const;
 
 /** A tool's name as a kind: "Roo Code" is "roo-code". Grok Build was called Cursor until the end of 2026. */
@@ -74,6 +77,12 @@ export const RUNNER_HEADER = "x-nootion-runner";
 export interface AgentModel {
   id: string;
   efforts?: string[];
+  /** How the server shows it (agent-models.ts): for people, under the heading of its series, with its other names. */
+  name?: string;
+  group?: string;
+  aliases?: string[];
+  /** Its command line takes the effort as the end of its name: "gemini-4-neon-high". */
+  effortInId?: boolean;
 }
 /** What can be chosen for a command line, told by its runner. */
 export interface AgentTuning {
@@ -941,6 +950,61 @@ export const taskCreateInput = z.object({
   idempotencyKey: idempotencyKeySchema,
 });
 export type TaskCreateInput = z.infer<typeof taskCreateInput>;
+
+/** The most tasks one is offered from what one wrote. */
+export const TASK_PLAN_MAX = 12;
+
+/** Work told in a few sentences, for one's agents to cut into tasks. */
+export const taskPlanInput = z.object({
+  text: z.string().trim().min(1).max(8000),
+  projectId: projectIdSchema,
+  /** Those named in it. */
+  agentIds: z.array(z.string().trim().min(1).max(64)).max(20).default([]),
+  relatedPageIds: z.array(z.string().trim().min(1).max(64)).max(30).default([]),
+  fileIds: fileIdsSchema.optional(),
+});
+export type TaskPlanInput = z.infer<typeof taskPlanInput>;
+
+/** The tasks of a plan as one agreed to them. */
+export const plannedTasksInput = z.object({
+  tasks: z
+    .array(
+      taskCreateInput
+        .pick({ projectId: true, title: true, description: true, acceptanceCriteria: true, assigneeAgentIds: true, reviewerAgentId: true, priority: true, relatedPageIds: true, fileIds: true })
+        .extend({
+          /** Places in this list, from 0, of tasks before it. */
+          dependsOn: z.array(z.number().int().min(0)).max(TASK_PLAN_MAX).default([]),
+          /** Tasks there already. */
+          waitsFor: z.array(z.string().trim().min(1).max(64)).max(30).default([]),
+        }),
+    )
+    .min(1)
+    .max(TASK_PLAN_MAX),
+  /** Sent twice, they are made once. */
+  key: z.string().trim().min(1).max(64).optional(),
+});
+export type PlannedTasksInput = z.infer<typeof plannedTasksInput>;
+
+/** A task an agent proposes. */
+export interface TaskPlanItem {
+  title: string;
+  description: string;
+  acceptanceCriteria: string;
+  assigneeAgentIds: string[];
+  dependsOn: number[];
+  relatedPageIds: string[];
+}
+
+export interface TaskPlan {
+  id: string;
+  /** The agent that cuts the work. */
+  coordinator: string;
+  /** Unreadable: it answered with something other than tasks. */
+  state: "waiting" | "ready" | "unreadable";
+  /** What it said instead, or meanwhile. */
+  note: string;
+  tasks: TaskPlanItem[];
+}
 
 export const taskProposeInput = taskCreateInput.extend({
   acceptanceCriteria: z.string().trim().min(1).max(AGENT_MAX_BODY_CHARS),

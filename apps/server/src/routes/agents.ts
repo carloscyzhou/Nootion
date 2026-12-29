@@ -22,6 +22,8 @@ import {
   taskAcceptHandoffInput,
   taskBlockInput,
   taskClaimInput,
+  taskPlanInput,
+  plannedTasksInput,
   taskCreateInput,
   taskHandoffInput,
   taskInvitationInput,
@@ -37,6 +39,7 @@ import {
   RUNNER_HEADER,
   type AgentTaskStatus,
 } from "@nootion/shared";
+import { createAgentPlans } from "../agent-plans.js";
 import { agentCallerIn, conversationScope, kindOfClient, MCP_CLIENT_HEADER, resolveSpaceCaller, WAIT_HEADER, waits, type AgentCaller } from "../agents.js";
 import { connectScript, PAIRING_CODE, runnerSource } from "../agent-pairing.js";
 import { findTokenUser } from "../api-tokens.js";
@@ -470,6 +473,28 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
     return { task: app.agentCollab.createTask(caller, req.params.spaceId, await withFiles(caller, req.params.spaceId, input)) };
   });
 
+  // Work told in a few sentences: one of the person's agents proposes tasks, the person makes them.
+  const plans = createAgentPlans(app);
+  app.post<{ Params: { spaceId: string } }>("/spaces/:spaceId/agents/plans", async (req) => {
+    requireHumanSessionEditor(app, req, req.params.spaceId);
+    const caller = resolveSpaceCaller(app, req, req.params.spaceId);
+    const input = parseBody(taskPlanInput, req.body);
+    return { plan: plans.start(caller, req.params.spaceId, await withFiles(caller, req.params.spaceId, input)) };
+  });
+
+  app.get<{ Params: { spaceId: string; planId: string } }>("/spaces/:spaceId/agents/plans/:planId", async (req) => {
+    requireHumanSessionEditor(app, req, req.params.spaceId);
+    return { plan: plans.get(resolveSpaceCaller(app, req, req.params.spaceId), req.params.spaceId, req.params.planId) };
+  });
+
+  app.post<{ Params: { spaceId: string } }>("/spaces/:spaceId/agents/tasks/planned", async (req) => {
+    requireHumanSessionEditor(app, req, req.params.spaceId);
+    const caller = resolveSpaceCaller(app, req, req.params.spaceId);
+    const input = parseBody(plannedTasksInput, req.body);
+    const tasks = await Promise.all(input.tasks.map((task) => withFiles(caller, req.params.spaceId, task)));
+    return { tasks: plans.create(caller, req.params.spaceId, { ...input, tasks }) };
+  });
+
   app.post<{ Params: { spaceId: string } }>("/spaces/:spaceId/agents/tasks/propose", async (req) => {
     const caller = resolveSpaceCaller(app, req, req.params.spaceId);
     const input = parseBody(taskProposeInput, req.body);
@@ -588,7 +613,7 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
     },
   );
 
-  app.get<{ Params: { spaceId: string }; Querystring: { taskId?: string; threadId?: string; project?: string; limit?: string; others?: string } }>(
+  app.get<{ Params: { spaceId: string }; Querystring: { taskId?: string; threadId?: string; project?: string; withTasks?: string; limit?: string; others?: string } }>(
     "/spaces/:spaceId/agents/messages/thread",
     async (req) => {
       const caller = resolveSpaceCaller(app, req, req.params.spaceId);
@@ -598,6 +623,7 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
         taskId: req.query.taskId || undefined,
         threadId: req.query.threadId || undefined,
         projectId: req.query.project || undefined,
+        withTasks: req.query.withTasks === "1",
         recentLimit: Number.isFinite(limit) ? limit : 30,
         viewer: app.agentCollab.viewerOf(caller, others(req.query)),
       });
