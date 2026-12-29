@@ -69,6 +69,7 @@ import {
   type TaskBlockInput,
   type TaskClaimInput,
   type TaskCreateInput,
+  type TaskHandoff,
   type TaskHandoffInput,
   type TaskProposeInput,
   type TaskReviewInput,
@@ -80,6 +81,7 @@ import {
   type UpdateAgentByHumanInput,
   type WorkspaceRole,
 } from "@nootion/shared";
+import { CHAT_THREAD } from "./agent-chats.js";
 import { PLAN_THREAD } from "./agent-plans.js";
 import { agentFilesOf, toAgentFile } from "./agent-files.js";
 import { currentTokenScope, outsideTokenScope } from "./api-tokens.js";
@@ -227,7 +229,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
   const userNameOf = (userId: string) => db.select({ name: users.name }).from(users).where(eq(users.id, userId)).get()?.name ?? "";
   const identityOf = (identityId: string) => db.select().from(agentIdentities).where(eq(agentIdentities.id, identityId)).get();
   const quotaOf = (agent: Pick<typeof agents.$inferSelect, "identityId">) => identityOf(agent.identityId)?.quota ?? null;
-  const agentRow = (agentId: string) => db.select().from(agents).where(eq(agents.id, agentId)).get();
+  const agentRow = (agentId: string | null | undefined) => (agentId ? db.select().from(agents).where(eq(agents.id, agentId)).get() : undefined);
   // Begun anywhere, so that a restart doesn't give the numbers of before again.
   let pushSeqCounter = Math.floor(Math.random() * 900_000);
   let watchdogTimer: NodeJS.Timeout | null = null;
@@ -357,6 +359,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
   function mayHear(agentId: string, event: Pick<AgentStreamPushEvent, "type" | "message" | "taskId">): boolean {
     const userId = ownerOf(agentId);
     if (!userId || event.type === "agent_status") return false;
+    // Asked of it by its own person.
+    if (event.type === "refresh_plan") return true;
     if (event.message) return messageFor({ userId, agentId }, event.message);
     if (!event.taskId) return false;
     const task = db.select().from(agentTasks).where(eq(agentTasks.id, event.taskId)).get();
@@ -614,6 +618,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       accepts: row.accepts ?? null,
       quota: identity?.quota ?? null,
       plan: identity?.plan?.windows?.length ? identity.plan : null,
+      planCheckedAt: identity?.planCheckedAt?.toISOString() ?? null,
       ...(sharedAccount ? { sharedAccount } : {}),
       spaceIds: [],
       newSpaces: false,
@@ -924,10 +929,22 @@ export function createAgentCollaboration(app: FastifyInstance) {
       progressNote: row.progressNote,
       progressPercent: row.progressPercent,
       steps: row.steps,
-      activity: row.activity && { at: row.activity.at, toolCalls: row.activity.toolCalls, filesChanged: row.activity.filesChanged, tools: row.activity.tools.slice(-5) },
+      activity: row.activity && {
+        at: row.activity.at,
+        toolCalls: row.activity.toolCalls,
+        filesChanged: row.activity.filesChanged,
+        tools: row.activity.tools.slice(-5),
+        ...(row.activity.commits ? { commits: row.activity.commits } : {}),
+      },
       blockedReason: row.blockedReason,
       blockedProbe: row.status === "blocked" ? blockedProbeOf(row) : null,
       handoffNote: row.handoffNote,
+      handoff: row.handoff,
+      paused: row.paused,
+      skipReview: row.skipReview,
+      model: row.model,
+      effort: row.effort,
+      dispatchNote: row.dispatchNote,
       priority: row.priority,
       deadline: row.deadline?.toISOString() ?? null,
       attemptCount: row.attemptCount,
@@ -1905,6 +1922,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
    */
   function updateProjectAs(caller: AgentCaller, spaceId: string, projectId: string, input: AgentProjectUpdate, now = new Date()): AgentProject {
     const project = projectRow(spaceId, projectId);
+    if (input.skipReview) throw new HttpError(403, "review_required", "Only a person, in Nootion, says that nobody reviews what is done in a project.");
     if (caller.type === "human") {
       if (!atLeast(WORKSPACE_ROLE_TO_PAGE_ROLE[caller.spaceRole], "editor")) {
         throw refused(spaceId, caller, "project_update", new HttpError(403, "forbidden", "Only those who can edit the space change its projects."));
@@ -2009,7 +2027,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
     db
       .select()
       .from(agentTasks)
-      .where(and(eq(agentTasks.spaceId, spaceId), inArray(agentTasks.status, ["todo", "claimed", "in_progress", "in_review", "blocked"])))
+      .where(and(eq(agentTasks.spaceId, spaceId), inArray(agentTasks.status, ["todo", "claimed", "in_progress", "in_review", "blocked", "paused", "handoff_pending"])))
       .all()
       .filter((t) => t.assigneeAgentId === agentId || t.reviewerAgentId === agentId || t.assigneeAgentIds.includes(agentId));
 
@@ -2265,7 +2283,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
     const low = quotaLow(quotaOf(row), now);
     const tasks = pick((t) => {
       if (low && isNewTo(row.id, t)) return null;
-      if (t.pendingHandoffToAgentId === row.id) return "handoff";
+      if (t.pendingHandoffToAgentId === row.id) return t.status === "paused" ? null : "handoff";
       if (t.assigneeAgentId === row.id && ["claimed", "in_progress"].includes(t.status)) return waits.has(t.id) ? null : `active:${t.attemptCount}`;
       // Given to nobody, it is there for whoever claims it first: a conversation that looks after a project hears of that one's only, and may claim any other.
       const open = openFor(row, t) && !row.currentTaskId && inPlace(t.projectId);
@@ -2754,6 +2772,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
           reclaim(m, "left", now);
           continue;
         }
+        tellTakenOver(m, before!.since, now);
         for (const t of tasks) if (t.status === "blocked" && t.waitsFor === "quota") letGoOn(t, `The plan of ${m.name} is there again`, now);
       } else if (next?.state === "low" && before?.state !== "low") {
         logEvent(m.spaceId, "quota_low", { agentId: m.id, payload: { reason: next.reason, resetsAt: next.resetsAt }, now });
@@ -2974,6 +2993,10 @@ export function createAgentCollaboration(app: FastifyInstance) {
       throw new HttpError(403, "forbidden", "An agent can only send heartbeats for its own identity.");
     }
     if (input.quota !== undefined) setQuota(mine[0]!.identityId, input.quota, now);
+    if (input.plan !== undefined || input.planChecked) {
+      db.update(agentIdentities).set({ planCheckedAt: now }).where(eq(agentIdentities.id, mine[0]!.identityId)).run();
+      for (const m of mine) notifySpaceUi(m.spaceId);
+    }
     if (input.plan !== undefined || input.account !== undefined) {
       const id = mine[0]!.identityId;
       const existingPlan = identityOf(id)?.plan ?? null;
@@ -2997,7 +3020,9 @@ export function createAgentCollaboration(app: FastifyInstance) {
       db.update(agentIdentities).set({ plan: nextPlan }).where(eq(agentIdentities.id, id)).run();
     }
     if (input.tuning && scopeOf(mine[0]!.identityId) === "global") {
-      db.update(agentIdentities).set({ tuning: input.tuning }).where(eq(agentIdentities.id, mine[0]!.identityId)).run();
+      // An older runner doesn't say what its command line takes by itself.
+      const defaults = input.tuning.defaults ?? identityOf(mine[0]!.identityId)?.tuning?.defaults;
+      db.update(agentIdentities).set({ tuning: { ...input.tuning, ...(defaults ? { defaults } : {}) } }).where(eq(agentIdentities.id, mine[0]!.identityId)).run();
     }
     if (input.runningTaskIds) return heartbeatOfRunner(mine, caller.agentId, { ...input, runningTaskIds: input.runningTaskIds }, now);
     // The space is the one of the task it works on; it is alive in the others as well.
@@ -3007,7 +3032,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
     // Heartbeats do not consume the message/tool circuit-breaker quota so idle heartbeats never trip rate limits.
     const current = guardAgentAction(here.id, { countRate: false, now });
     // Given to someone else meanwhile, or called off: it isn't on it any more, and learns so from the answer.
-    const gone = !!worksOn && (["done", "cancelled"].includes(worksOn.status) || (worksOn.assigneeAgentId !== here.id && worksOn.reviewerAgentId !== here.id));
+    const gone = !!worksOn && (["done", "cancelled", "paused", "handoff_pending"].includes(worksOn.status) || (worksOn.assigneeAgentId !== here.id && worksOn.reviewerAgentId !== here.id));
     const nextTaskId = gone || quotaOut(quotaOf(current)) ? null : input.currentTaskId !== undefined ? input.currentTaskId : current.currentTaskId;
     // An app that only says it is open keeps the task it claimed.
     const nextStatus: AgentStatus = (input.status === "busy" && !gone) || (!input.status && nextTaskId) ? "busy" : "online";
@@ -3052,7 +3077,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
     // Given to someone else meanwhile, called off, or a review that is over: not its any more.
     const still = said.filter((t) => {
       const here = memberOf(t.spaceId)?.id;
-      return !!here && ((t.assigneeAgentId === here && !["done", "cancelled"].includes(t.status)) || (t.reviewerAgentId === here && t.status === "in_review"));
+      return !!here && ((t.assigneeAgentId === here && !["done", "cancelled", "paused", "handoff_pending"].includes(t.status)) || (t.reviewerAgentId === here && t.status === "in_review"));
     });
     const running = quotaOut(quotaOf(me)) ? [] : input.runningTaskIds.filter((id) => still.some((t) => t.id === id));
     db.update(agentIdentities).set({ runningTaskIds: running }).where(eq(agentIdentities.id, me.identityId)).run();
@@ -3113,7 +3138,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       ...toAgentInfo(r, titles, now),
       ...(scopeOf(r.identityId) === "app" && !r.revokedAt ? { revokedAt: r.updatedAt.toISOString() } : {}),
       // Where else an agent works, and how much of their plan is used, is its owner's business.
-      ...(opts.viewer && r.ownerUserId !== opts.viewer.userId ? { overrides: {}, accepts: null, plan: null, runningTaskIds: r.currentTaskId ? [r.currentTaskId] : [] } : {}),
+      ...(opts.viewer && r.ownerUserId !== opts.viewer.userId ? { overrides: {}, accepts: null, plan: null, planCheckedAt: null, runningTaskIds: r.currentTaskId ? [r.currentTaskId] : [] } : {}),
       ...(r.ownerUserId === opts.viewer?.userId
         ? { spaceIds: membershipsOf(r.identityId).map((m) => m.spaceId), newSpaces: identities.get(r.identityId)?.newSpaces ?? false }
         : {}),
@@ -3227,10 +3252,21 @@ export function createAgentCollaboration(app: FastifyInstance) {
   /** How many open subtasks agents may hang on one task. */
   const MAX_OPEN_SUBTASKS = 20;
 
-  function createTask(caller: AgentCaller, spaceId: string, input: TaskCreateInput, now = new Date()): AgentTaskInfo {
+  /** Whether what someone makes is done once submitted: what a person makes themselves in Nootion, unless the project, or they, say otherwise. */
+  function skipsReview(caller: AgentCaller, spaceId: string, input: Pick<TaskCreateInput, "skipReview" | "reviewerAgentId">, projectId: string | null, reviewerAgentId: string | null): boolean {
+    const person = caller.type === "human" && !caller.tokenId;
+    if (input.skipReview !== undefined) {
+      if (input.skipReview && !person) throw new HttpError(403, "review_required", "Only a person, in Nootion, says that nobody reviews a task.");
+      return input.skipReview;
+    }
+    return person && !reviewerAgentId && (!projectId || projectRow(spaceId, projectId).skipReview);
+  }
+
+  /** `at`: made at the word of a person, in a conversation (whatever else that agent does), and why it went to whom. */
+  function createTask(caller: AgentCaller, spaceId: string, input: TaskCreateInput, now = new Date(), at?: { dispatchNote: string; messageId: string }): AgentTaskInfo {
     if (caller.type === "agent") {
       const agent = guardAgentAction(caller.agentId, { now });
-      if (!givesWork(agent)) {
+      if (!at && !givesWork(agent)) {
         // At work on a task, it may split it; other work is for someone else to decide.
         const parent = input.parentTaskId
           ? db.select().from(agentTasks).where(and(eq(agentTasks.id, input.parentTaskId), eq(agentTasks.spaceId, spaceId))).get()
@@ -3245,7 +3281,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         const open = db
           .select({ id: agentTasks.id })
           .from(agentTasks)
-          .where(and(eq(agentTasks.parentTaskId, parent.id), inArray(agentTasks.status, ["proposed", "todo", "claimed", "in_progress", "in_review", "blocked"])))
+          .where(and(eq(agentTasks.parentTaskId, parent.id), inArray(agentTasks.status, ["proposed", "todo", "claimed", "in_progress", "in_review", "blocked", "paused", "handoff_pending"])))
           .all().length;
         if (open >= MAX_OPEN_SUBTASKS) {
           throw new HttpError(429, "subtask_limit_reached", `This task already has ${open} open subtasks: finish some first.`);
@@ -3285,6 +3321,12 @@ export function createAgentCollaboration(app: FastifyInstance) {
           deadline: input.deadline ? new Date(input.deadline) : null,
           maxAttempts: input.maxAttempts,
           tokenBudget: input.tokenBudget ?? null,
+          // What an agent made for its person and does itself is accepted as if they had made it.
+          skipReview: at && caller.type === "agent" && given.length === 1 && given[0] === caller.agentId ? !projectId || projectRow(spaceId, projectId).skipReview : skipsReview(caller, spaceId, input, projectId, reviewerAgentId),
+          model: input.model ?? "",
+          effort: input.effort ?? "",
+          dispatchNote: at?.dispatchNote || null,
+          chatMessageId: at?.messageId ?? null,
           createdAt: now,
           updatedAt: now,
         })
@@ -3481,17 +3523,19 @@ export function createAgentCollaboration(app: FastifyInstance) {
 
         // Pending handoff confirmation (§4.2 task_handoff): receiver claiming/accepting completes the handoff!
         if (task.pendingHandoffToAgentId === agent.id) {
+          if (task.status === "paused") throw pausedNow(task);
           requireRoom(agent, task.id);
           const prevAssignee = task.assigneeAgentId;
-          const nextStatus: AgentTaskStatus = task.status === "blocked" || task.status === "todo" ? "claimed" : "in_progress";
+          const nextStatus: AgentTaskStatus = task.status === "todo" ? "claimed" : "in_progress";
           const updated = tx
             .update(agentTasks)
             .set({
               assigneeAgentId: agent.id,
               // Handed over: whoever had it is off it.
               assigneeAgentIds: [...new Set([...task.assigneeAgentIds.filter((id) => id !== prevAssignee), agent.id])],
-              ...(prevAssignee !== agent.id ? { progressNote: null, progressPercent: null, steps: [], activity: null } : {}),
               pendingHandoffToAgentId: null,
+              handoff: task.handoff && { ...task.handoff, toAgentId: agent.id, toName: agent.name, acceptedAt: now.toISOString() },
+              finishedAt: null,
               status: nextStatus,
               branch: input.branch ?? task.branch,
               worktree: input.worktree ?? task.worktree,
@@ -3511,12 +3555,13 @@ export function createAgentCollaboration(app: FastifyInstance) {
           logEvent(spaceId, "task_handoff_accepted", {
             agentId: agent.id,
             taskId: task.id,
-            payload: { fromAgentId: prevAssignee, branch: updated.branch },
+            payload: { fromAgentId: prevAssignee, branch: updated.branch, percent: updated.progressPercent, number: updated.handoff?.number },
             now,
           });
           return updated;
         }
 
+        if (task.status === "paused") throw pausedNow(task);
         if (task.status !== "todo") {
           throw new HttpError(409, "task_not_claimable", `Task "${task.title}" cannot be claimed because its status is "${task.status}".`);
         }
@@ -3575,6 +3620,13 @@ export function createAgentCollaboration(app: FastifyInstance) {
           .where(eq(agents.id, agent.id))
           .run();
 
+        // Left by someone who had begun: this one goes on from there.
+        if (task.handoff && !task.handoff.acceptedAt) {
+          tx.update(agentTasks)
+            .set({ handoff: { ...task.handoff, toAgentId: agent.id, toName: agent.name, acceptedAt: now.toISOString() } })
+            .where(eq(agentTasks.id, task.id))
+            .run();
+        }
         const updated = tx.select().from(agentTasks).where(eq(agentTasks.id, task.id)).get()!;
         logEvent(spaceId, "task_claimed", {
           agentId: agent.id,
@@ -3630,6 +3682,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       } else if (!atLeast(WORKSPACE_ROLE_TO_PAGE_ROLE[caller.spaceRole], "editor")) {
         throw new HttpError(403, "forbidden", "Editor access required.");
       }
+      if (caller.type === "agent") requireMine(task);
       if (!["claimed", "in_progress"].includes(task.status)) {
         throw new HttpError(409, "invalid_task_state", `Cannot update progress while task status is "${task.status}".`);
       }
@@ -3739,7 +3792,9 @@ export function createAgentCollaboration(app: FastifyInstance) {
     const task = taskFor(caller, spaceId, taskId, "task_activity");
     if (caller.type !== "agent" || task.assigneeAgentId !== caller.agentId) throw new HttpError(403, "not_task_assignee", "Only the agent on this task can tell what it does.");
     const agent = guardAgentAction(caller.agentId, { countRate: false, now });
-    if (!["claimed", "in_progress"].includes(task.status)) throw new HttpError(409, "invalid_task_state", `The task is "${task.status}".`);
+    // The last word of a run that was just stopped: what it had committed goes with the task.
+    const stopped = !!input.last && ["paused", "handoff_pending"].includes(task.status);
+    if (!stopped && !["claimed", "in_progress"].includes(task.status)) throw new HttpError(409, "invalid_task_state", `The task is "${task.status}".`);
     const identity = identityOf(agent.identityId);
     const at = new Date(Math.min(new Date(input.at).getTime(), now.getTime()));
     const before = task.activity;
@@ -3833,7 +3888,18 @@ export function createAgentCollaboration(app: FastifyInstance) {
       logged = { at: now.getTime(), toolCalls, filesChanged: input.filesChanged };
     }
     db.update(agentTasks)
-      .set({ activity: { at: at.toISOString(), toolCalls, filesChanged: input.filesChanged, tools, logged } })
+      .set({
+        activity: {
+          at: at.toISOString(),
+          toolCalls,
+          filesChanged: input.filesChanged,
+          tools,
+          logged,
+          commits: input.commits?.map((c) => ({ id: c.id, title: sanitizeSensitiveText(c.title, 200) })) ?? before?.commits,
+          files: input.files ?? before?.files,
+        },
+        ...(stopped && task.handoff && !task.handoff.acceptedAt ? { handoff: { ...task.handoff, commits: input.commits ?? task.handoff.commits, files: input.files ?? task.handoff.files } } : {}),
+      })
       .where(eq(agentTasks.id, task.id))
       .run();
     notifySpaceUi(spaceId);
@@ -3868,6 +3934,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         submitterName = caller.userName;
       }
 
+      if (caller.type === "agent") requireMine(task);
       if (!["claimed", "in_progress"].includes(task.status)) {
         throw new HttpError(409, "invalid_task_state", `Cannot submit task while its status is "${task.status}".`);
       }
@@ -3886,10 +3953,11 @@ export function createAgentCollaboration(app: FastifyInstance) {
         if (barredFromReview(input.reviewerAgentId, submitterAgentId)) throw new HttpError(400, "self_review_forbidden", SAME_TREE);
       }
 
-      const designatedReviewer =
-        input.reviewerAgentId ??
+      const designatedReviewer = task.skipReview
+        ? null
+        : (input.reviewerAgentId ??
         (task.reviewerAgentId && !barredFromReview(task.reviewerAgentId, submitterAgentId) ? task.reviewerAgentId : null) ??
-        giverOf(task, submitterAgentId);
+        giverOf(task, submitterAgentId));
 
       const updated = db
         .update(agentTasks)
@@ -3949,9 +4017,9 @@ export function createAgentCollaboration(app: FastifyInstance) {
           fromAgentId: caller.type === "agent" ? caller.agentId : null,
           fromUserId: caller.type === "human" ? caller.userId : null,
           toAgentId: designatedReviewer,
-          kind: "review_request",
+          kind: task.skipReview ? "status_update" : "review_request",
           body: [
-            `**${submitterName}** submitted **${updated.title}** for review.`,
+            task.skipReview ? `**${submitterName}** finished **${updated.title}**.` : `**${submitterName}** submitted **${updated.title}** for review.`,
             updated.branch ? `- Branch: \`${updated.branch}\`` : null,
             updated.prUrl ? `- PR: ${updated.prUrl}` : null,
             updated.testResult ? `- Tests: ${updated.testResult}` : null,
@@ -3979,8 +4047,9 @@ export function createAgentCollaboration(app: FastifyInstance) {
         );
       }
 
-      const info = toTaskInfo(updated);
       const msgInfo = toMessageInfo(msgRow);
+      if (task.skipReview) return finish(updated, null, { seq: msgInfo.seq, summary: `${submitterName} finished "${updated.title}"`, message: msgInfo }, now);
+      const info = toTaskInfo(updated);
       emitPush({
         seq: msgInfo.seq,
         type: "task_review_requested",
@@ -3993,6 +4062,58 @@ export function createAgentCollaboration(app: FastifyInstance) {
       });
       return info;
     });
+  }
+
+  /** A task is done: approved by someone (`by`), or because nobody has to. Those that waited for it can begin. */
+  function finish(
+    task: TaskRow,
+    by: { agentId: string | null; userId: string | null; comment: string; fileIds?: string[] } | null,
+    tell: { seq: number; summary: string; message: AgentMessageInfo },
+    now: Date,
+  ): AgentTaskInfo {
+    const { spaceId } = task;
+    const updated = db
+      .update(agentTasks)
+      .set({ status: "done", reviewerAgentId: by?.agentId ?? task.reviewerAgentId, finishedAt: now, blockedReason: null, updatedAt: now, version: task.version + 1 })
+      .where(eq(agentTasks.id, task.id))
+      .returning()
+      .get();
+    if (task.assigneeAgentId) release(task.assigneeAgentId, task.id, now);
+    logEvent(spaceId, "task_reviewed", {
+      agentId: by?.agentId ?? null,
+      actorUserId: by?.userId ?? null,
+      taskId: task.id,
+      payload: by ? { verdict: "approve", comment: by.comment, ...(by.fileIds?.length ? { files: agentFilesOf(db, by.fileIds) } : {}) } : { verdict: "approve", auto: true },
+      now,
+    });
+    const info = toTaskInfo(updated);
+    emitPush({ ...tell, type: "task_updated", spaceId, taskId: updated.id, targetAgentId: task.assigneeAgentId, task: info });
+
+    // Notify assignees of any downstream todo tasks whose dependencies just became all done!
+    const waiting = db
+      .select()
+      .from(agentTasks)
+      .where(and(eq(agentTasks.spaceId, spaceId), eq(agentTasks.status, "todo")))
+      .all()
+      .filter((t) => t.dependsOn.includes(updated.id));
+    for (const w of waiting) {
+      const allDone = db
+        .select({ status: agentTasks.status })
+        .from(agentTasks)
+        .where(and(eq(agentTasks.spaceId, spaceId), inArray(agentTasks.id, w.dependsOn)))
+        .all()
+        .every((d) => d.status === "done");
+      if (!allDone) continue;
+      emitPush({
+        type: w.assigneeAgentId ? "task_assigned" : "task_created",
+        spaceId,
+        taskId: w.id,
+        targetAgentId: w.assigneeAgentId,
+        summary: `Dependencies completed for "${w.title}" — ready to claim`,
+        task: toTaskInfo(w),
+      });
+    }
+    return info;
   }
 
   /** A token whose app did the work doesn't pass for a person to approve it. */
@@ -4051,30 +4172,6 @@ export function createAgentCollaboration(app: FastifyInstance) {
       }
 
       if (input.verdict === "approve") {
-        const updated = db
-          .update(agentTasks)
-          .set({
-            status: "done",
-            reviewerAgentId: reviewerAgentId ?? task.reviewerAgentId,
-            finishedAt: now,
-            blockedReason: null,
-            updatedAt: now,
-            version: task.version + 1,
-          })
-          .where(eq(agentTasks.id, task.id))
-          .returning()
-          .get();
-
-        if (task.assigneeAgentId) release(task.assigneeAgentId, task.id, now);
-
-        logEvent(spaceId, "task_reviewed", {
-          agentId: reviewerAgentId,
-          actorUserId: caller.type === "human" ? caller.userId : null,
-          taskId: task.id,
-          payload: { verdict: "approve", comment: input.comment, ...(input.fileIds?.length ? { files: agentFilesOf(db, input.fileIds) } : {}) },
-          now,
-        });
-
         const seq =
           ((db.$client.prepare("SELECT COALESCE(MAX(seq), 0) + 1 AS s FROM agent_messages").get() as { s: number } | undefined)?.s ?? 1);
         const msgRow = db
@@ -4100,57 +4197,22 @@ export function createAgentCollaboration(app: FastifyInstance) {
           .returning()
           .get();
 
-        if (input.syncToPage && updated.relatedPageIds.length > 0) {
+        if (input.syncToPage && task.relatedPageIds.length > 0) {
           postMilestoneToPageComment(
             spaceId,
-            updated.relatedPageIds[0]!,
+            task.relatedPageIds[0]!,
             commentOwnerUserId,
-            `[Review Approved by ${reviewerName}] "${updated.title}" is Done`,
+            `[Review Approved by ${reviewerName}] "${task.title}" is Done`,
             input.comment,
           );
         }
 
-        const info = toTaskInfo(updated);
-        emitPush({
-          seq: msgRow.seq,
-          type: "task_updated",
-          spaceId,
-          taskId: updated.id,
-          targetAgentId: task.assigneeAgentId,
-          summary: `${reviewerName} approved "${updated.title}"`,
-          task: info,
-          message: toMessageInfo(msgRow),
-        });
-
-        // Notify assignees of any downstream todo tasks whose dependencies just became all done!
-        const waiting = db
-          .select()
-          .from(agentTasks)
-          .where(and(eq(agentTasks.spaceId, spaceId), eq(agentTasks.status, "todo")))
-          .all()
-          .filter((t) => t.dependsOn.includes(updated.id));
-        for (const w of waiting) {
-          const allDone =
-            w.dependsOn.length === 0 ||
-            db
-              .select({ status: agentTasks.status })
-              .from(agentTasks)
-              .where(and(eq(agentTasks.spaceId, spaceId), inArray(agentTasks.id, w.dependsOn)))
-              .all()
-              .every((d) => d.status === "done");
-          if (allDone) {
-            emitPush({
-              type: w.assigneeAgentId ? "task_assigned" : "task_created",
-              spaceId,
-              taskId: w.id,
-              targetAgentId: w.assigneeAgentId,
-              summary: `Dependencies completed for "${w.title}" — ready to claim`,
-              task: toTaskInfo(w),
-            });
-          }
-        }
-
-        return info;
+        return finish(
+          task,
+          { agentId: reviewerAgentId, userId: caller.type === "human" ? caller.userId : null, comment: input.comment, fileIds: input.fileIds },
+          { seq: msgRow.seq, summary: `${reviewerName} approved "${task.title}"`, message: toMessageInfo(msgRow) },
+          now,
+        );
       }
 
       // verdict === "request_changes"
@@ -4233,6 +4295,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
         throw new HttpError(403, "forbidden", "Editor access required.");
       }
 
+      if (caller.type === "agent") requireMine(task);
+      if (task.status === "paused") throw pausedNow(task);
       // Answered in the meantime: nobody would say anything more.
       if (
         input.waitsFor === "answer" &&
@@ -4275,6 +4339,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         throw new HttpError(403, "forbidden", "Editor access required.");
       }
 
+      if (task.status === "paused" || task.status === "handoff_pending") throw pausedNow(task);
       const nextStatus: AgentTaskStatus = task.assigneeAgentId ? "in_progress" : "todo";
       // Any open question on this task is dismissed when someone explicitly unblocks it,
       // otherwise the task stays stuck in "needs attention" waiting for an answer.
@@ -4340,66 +4405,227 @@ export function createAgentCollaboration(app: FastifyInstance) {
       requireMembers(task.projectId, [input.toAgentId]);
       if (!task.assigneeAgentIds.includes(input.toAgentId)) requireReachable(caller, spaceId, input.toAgentId, "task_handoff", { ...task, parentTaskId: null });
 
-      const updated = db
-        .update(agentTasks)
-        .set({
-          pendingHandoffToAgentId: input.toAgentId,
-          handoffNote: input.handoffNote,
-          ...(input.branch !== undefined ? { branch: input.branch } : {}),
-          ...(input.worktree !== undefined ? { worktree: input.worktree } : {}),
-          updatedAt: now,
-          version: task.version + 1,
-        })
-        .where(eq(agentTasks.id, task.id))
-        .returning()
-        .get();
-
-      logEvent(spaceId, "task_handoff_requested", {
-        agentId: caller.type === "agent" ? caller.agentId : null,
-        actorUserId: caller.type === "human" ? caller.userId : null,
-        taskId: task.id,
-        payload: { toAgentId: input.toAgentId, handoffNote: input.handoffNote },
-        now,
-      });
-
-      const fromName = caller.type === "agent" ? caller.name : caller.userName;
-      const seq =
-        ((db.$client.prepare("SELECT COALESCE(MAX(seq), 0) + 1 AS s FROM agent_messages").get() as { s: number } | undefined)?.s ?? 1);
-      const msgRow = db
-        .insert(agentMessages)
-        .values({
-          id: randomUUID(),
-          seq,
-          spaceId,
-          taskId: task.id,
-          threadId: `task:${task.id}`,
-          fromType: caller.type,
-          fromAgentId: caller.type === "agent" ? caller.agentId : null,
-          fromUserId: caller.type === "human" ? caller.userId : null,
-          toAgentId: input.toAgentId,
-          kind: "mention",
-          body: `🤝 **Handoff requested** from **${fromName}** on **${task.title}** (call \`task_claim\` to confirm & accept):\n\n${input.handoffNote}`,
-          mentions: [input.toAgentId],
-          round: 1,
-          readBy: caller.type === "agent" ? [caller.agentId] : [],
-          createdAt: now,
-        })
-        .returning()
-        .get();
-
-      const info = toTaskInfo(updated);
-      emitPush({
-        seq: msgRow.seq,
-        type: "task_handoff_requested",
-        spaceId,
-        taskId: updated.id,
-        targetAgentId: input.toAgentId,
-        summary: `${fromName} requested handoff of "${updated.title}"`,
-        task: info,
-        message: toMessageInfo(msgRow),
-      });
-      return info;
+      if (["done", "cancelled"].includes(task.status)) throw new HttpError(409, "invalid_task_state", `Task "${task.title}" is "${task.status}": there is nothing to hand on.`);
+      return handOn(caller, task, agentRow(input.toAgentId)!, { note: input.handoffNote, why: "asked", branch: input.branch, worktree: input.worktree }, now);
     });
+  }
+
+  // --- One way for a task to change hands or to stop: whoever changes it, and why ---
+
+  /** Work was done on it: whoever goes on must know which. */
+  const begun = (task: TaskRow) => !!task.claimedAt || task.steps.length > 0 || task.tokensUsed > 0;
+
+  function pausedNow(task: TaskRow): HttpError {
+    if (task.status === "paused") return new HttpError(409, "task_paused", `${task.paused?.byName ?? "A person"} paused this task: stop working on it. It goes on once they resume it.`);
+    return new HttpError(409, "task_handed_on", `This task goes on with ${agentRow(task.pendingHandoffToAgentId)?.name ?? "another agent"}: stop working on it. What you did is kept and handed over; don't do it again.`);
+  }
+  /** An agent goes on writing only while the task is neither stopped nor on its way to another. */
+  function requireMine(task: TaskRow) {
+    if (task.status === "paused" || task.status === "handoff_pending") throw pausedNow(task);
+  }
+
+  /** Where a task stands now, for whoever goes on with it. Nothing of the task itself is changed or lost. */
+  function packOf(task: TaskRow, opts: { why: TaskHandoff["why"]; to: AgentRow | null; note?: string | null }, now: Date): TaskHandoff {
+    // Handed on again before anyone took it: still from the one that worked on it.
+    const open = task.handoff && !task.handoff.acceptedAt ? task.handoff : null;
+    const { seq } = db.$client.prepare("SELECT COALESCE(MAX(seq), 0) AS seq FROM agent_messages WHERE task_id = ?").get(task.id) as { seq: number };
+    const left = task.steps.filter((s) => !s.done).map((s) => s.title);
+    const from = agentRow(task.assigneeAgentId);
+    return {
+      at: now.toISOString(),
+      why: opts.why === "paused" && open ? open.why : opts.why,
+      fromAgentId: from?.id ?? open?.fromAgentId ?? null,
+      fromName: from?.name ?? open?.fromName ?? null,
+      toAgentId: opts.to?.id ?? null,
+      toName: opts.to?.name ?? null,
+      acceptedAt: null,
+      percent: task.progressPercent,
+      done: task.steps.filter((s) => s.done).map((s) => s.title),
+      left,
+      next: left[0] ?? null,
+      branch: task.branch,
+      worktree: task.worktree,
+      commits: task.activity?.commits ?? [],
+      files: task.activity?.files ?? [],
+      testResult: task.testResult,
+      stoppedBy: task.blockedReason ?? open?.stoppedBy ?? null,
+      lastNote: task.progressNote,
+      note: opts.note ?? open?.note ?? null,
+      tokensUsed: task.tokensUsed,
+      seq,
+      number: open?.number ?? (task.handoff?.number ?? 0) + 1,
+    };
+  }
+
+  /** From one agent to another, by a person, an agent, or because a plan is used up: it waits for the next one with all that was done. */
+  function handOn(
+    caller: AgentCaller,
+    task: TaskRow,
+    to: AgentRow,
+    opts: { note?: string | null; why: TaskHandoff["why"]; branch?: string | null; worktree?: string | null; set?: Partial<TaskRow> },
+    now: Date,
+  ): AgentTaskInfo {
+    const from = agentRow(task.assigneeAgentId);
+    const why = opts.why === "reassigned" && (task.waitsFor === "quota" || (from && quotaOut(quotaOf(from)))) ? "quota" : opts.why;
+    // One it can't take: as the next agent is set.
+    const known = catalogOf(identityOf(to.identityId))?.models.some((m) => m.id === task.model || m.aliases?.includes(task.model));
+    const started = begun(task) || !["proposed", "todo"].includes(task.status);
+    const place = { ...task, ...(opts.branch !== undefined ? { branch: opts.branch } : {}), ...(opts.worktree !== undefined ? { worktree: opts.worktree } : {}) };
+    const updated = db
+      .update(agentTasks)
+      .set({
+        ...opts.set,
+        branch: place.branch,
+        worktree: place.worktree,
+        status: task.status === "paused" ? "paused" : started ? "handoff_pending" : task.status,
+        assigneeAgentId: task.assigneeAgentId,
+        pendingHandoffToAgentId: to.id,
+        handoff: started ? packOf(place, { ...opts, why, to }, now) : task.handoff,
+        ...(opts.note !== undefined ? { handoffNote: opts.note } : {}),
+        ...(task.model && !known ? { model: "", effort: "" } : {}),
+        blockedReason: null,
+        waitsFor: null,
+        resumesAt: null,
+        updatedAt: now,
+        version: task.version + 1,
+      })
+      .where(eq(agentTasks.id, task.id))
+      .returning()
+      .get();
+    if (started && task.assigneeAgentId) release(task.assigneeAgentId, task.id, now);
+
+    const pack = started ? updated.handoff : null;
+    logEvent(task.spaceId, "task_handoff_requested", {
+      agentId: caller.type === "agent" ? caller.agentId : null,
+      actorUserId: caller.type === "human" ? caller.userId : null,
+      taskId: task.id,
+      payload: { toAgentId: to.id, fromAgentId: task.assigneeAgentId, handoffNote: opts.note ?? undefined, ...(pack ? { why: pack.why, percent: pack.percent, tokensUsed: pack.tokensUsed, number: pack.number, commits: pack.commits.length } : {}) },
+      now,
+    });
+
+    const fromName = caller.type === "agent" ? caller.name : caller.userName;
+    const msgRow = insertMessage({
+      spaceId: task.spaceId,
+      taskId: task.id,
+      threadId: `task:${task.id}`,
+      fromType: caller.type,
+      fromAgentId: caller.type === "agent" ? caller.agentId : null,
+      fromUserId: caller.type === "human" ? caller.userId : null,
+      toAgentId: to.id,
+      kind: "mention",
+      body: `🤝 **Handoff requested** from **${fromName}** on **${task.title}** (call \`task_claim\` to confirm & accept)${opts.note ? `:\n\n${opts.note}` : "."}`,
+      mentions: [to.id],
+      readBy: caller.type === "agent" ? [caller.agentId] : [],
+      createdAt: now,
+    });
+    const info = toTaskInfo(updated);
+    // The one that had it stops at once; the next one takes it, unless it is paused.
+    emitPush({ type: "task_updated", spaceId: task.spaceId, taskId: task.id, targetAgentId: task.assigneeAgentId, summary: `Task "${task.title}" goes on with ${to.name}`, task: info });
+    if (updated.status !== "paused") {
+      emitPush({ seq: msgRow.seq, type: "task_handoff_requested", spaceId: task.spaceId, taskId: task.id, targetAgentId: to.id, summary: `${fromName} requested handoff of "${task.title}"`, task: info, message: toMessageInfo(msgRow) });
+    }
+    return info;
+  }
+
+  const PAUSABLE: AgentTaskStatus[] = ["todo", "claimed", "in_progress", "blocked", "handoff_pending", "in_review"];
+
+  function requireDecides(caller: AgentCaller, task: TaskRow, now: Date) {
+    if (caller.type === "agent") {
+      if (!decidesOn(guardAgentAction(caller.agentId, { now }), task)) throw new HttpError(403, "not_yours", "Only a person, the agent that gave this task, or a conversation can do that.");
+    } else if (!atLeast(WORKSPACE_ROLE_TO_PAGE_ROLE[caller.spaceRole], "editor") || !ownsTask(caller, task)) {
+      throw refused(task.spaceId, caller, "task_pause", notYours(`This is ${userNameOf(task.ownerUserId)}'s task: they stop it.`), { taskId: task.id });
+    }
+  }
+
+  /** Stops a task where it stands: its agent is told to drop it now, and nobody takes it until it is resumed. */
+  function pauseTask(caller: AgentCaller, spaceId: string, taskId: string, now = new Date()): AgentTaskInfo {
+    const task = taskFor(caller, spaceId, taskId, "task_pause");
+    requireDecides(caller, task, now);
+    if (task.status === "paused") return toTaskInfo(task);
+    if (!PAUSABLE.includes(task.status)) throw new HttpError(409, "invalid_task_state", `A task that is "${task.status}" can't be paused.`);
+    const updated = db
+      .update(agentTasks)
+      .set({
+        status: "paused",
+        paused: { at: now.toISOString(), byName: caller.type === "agent" ? caller.name : caller.userName, byUserId: caller.type === "human" ? caller.userId : null, from: task.status },
+        ...(begun(task) && !task.pendingHandoffToAgentId ? { handoff: packOf(task, { why: "paused", to: agentRow(task.assigneeAgentId) ?? null }, now) } : {}),
+        updatedAt: now,
+        version: task.version + 1,
+      })
+      .where(eq(agentTasks.id, task.id))
+      .returning()
+      .get();
+    if (task.assigneeAgentId) release(task.assigneeAgentId, task.id, now);
+    logEvent(spaceId, "task_paused", { agentId: caller.type === "agent" ? caller.agentId : null, actorUserId: caller.type === "human" ? caller.userId : null, taskId, payload: { from: task.status, percent: task.progressPercent }, now });
+    const info = toTaskInfo(updated);
+    emitPush({ type: "task_updated", spaceId, taskId, targetAgentId: null, summary: `Task "${task.title}" was paused`, task: info });
+    return info;
+  }
+
+  function resumeTask(caller: AgentCaller, spaceId: string, taskId: string, now = new Date()): AgentTaskInfo {
+    const task = taskFor(caller, spaceId, taskId, "task_resume");
+    requireDecides(caller, task, now);
+    if (task.status !== "paused") throw new HttpError(409, "invalid_task_state", `Task "${task.title}" is "${task.status}", not paused.`);
+    const from = task.paused?.from ?? "todo";
+    const agent = agentRow(task.assigneeAgentId);
+    const out = agent && quotaOut(quotaOf(agent));
+    const asks = () =>
+      !!db.select({ id: agentMessages.id }).from(agentMessages).where(and(eq(agentMessages.taskId, taskId), eq(agentMessages.kind, "question"), isNull(agentMessages.answeredAt))).get();
+    // What it waited for may have come meanwhile.
+    const stillBlocked = from === "blocked" && (task.waitsFor === "quota" ? !!out : task.waitsFor === "answer" ? asks() : true);
+    const status: AgentTaskStatus = task.pendingHandoffToAgentId
+      ? begun(task) || from !== "todo" ? "handoff_pending" : "todo"
+      : from === "in_review" ? "in_review"
+      : !agent || from === "todo" ? "todo"
+      : stillBlocked ? "blocked"
+      : "in_progress";
+    const own = status === "in_progress" && task.handoff && !task.handoff.acceptedAt;
+    let updated = db
+      .update(agentTasks)
+      .set({
+        status,
+        paused: null,
+        ...(own ? { handoff: { ...task.handoff!, acceptedAt: now.toISOString() } } : {}),
+        ...(status !== "blocked" ? { blockedReason: null, waitsFor: null, resumesAt: null } : {}),
+        updatedAt: now,
+        version: task.version + 1,
+      })
+      .where(eq(agentTasks.id, task.id))
+      .returning()
+      .get();
+    logEvent(spaceId, "task_resumed", { agentId: caller.type === "agent" ? caller.agentId : null, actorUserId: caller.type === "human" ? caller.userId : null, taskId, payload: { nextStatus: status, percent: task.progressPercent }, now });
+    if (status === "in_progress" && out) {
+      setBlocked(updated, { reason: `Quota exhausted: ${agent.name}`, waitsFor: "quota", resumesAt: quotaOf(agent)!.resetsAt }, now);
+      updated = db.select().from(agentTasks).where(eq(agentTasks.id, taskId)).get()!;
+    }
+    const info = toTaskInfo(updated);
+    const summary = `Task "${task.title}" goes on`;
+    if (updated.pendingHandoffToAgentId) emitPush({ type: "task_handoff_requested", spaceId, taskId, targetAgentId: updated.pendingHandoffToAgentId, summary, task: info });
+    else if (status === "in_review") emitPush({ type: "task_review_requested", spaceId, taskId, targetAgentId: updated.reviewerAgentId, summary, task: info });
+    else if (status === "in_progress" || updated.assigneeAgentIds.length) pushAssigned(info, status === "in_progress" ? [updated.assigneeAgentId!] : updated.assigneeAgentIds, summary);
+    else emitPush({ type: "task_created", spaceId, taskId, targetAgentId: null, summary, task: info });
+    return info;
+  }
+
+  /** An agent is there again: it hears what others went on with meanwhile, so that it doesn't do it once more. */
+  function tellTakenOver(agent: AgentRow, since: string, now: Date) {
+    const gone = db
+      .select()
+      .from(agentTasks)
+      .where(and(eq(agentTasks.spaceId, agent.spaceId), isNotNull(agentTasks.handoff), sql`json_extract(${agentTasks.handoff}, '$.fromAgentId') = ${agent.id}`))
+      .all()
+      .filter((t) => t.handoff!.at >= since && t.assigneeAgentId !== agent.id);
+    if (!gone.length) return;
+    const lines = gone.map((t) => `- "${t.title}" (${t.id}): ${t.status === "done" ? "done by" : "goes on with"} ${agentRow(t.assigneeAgentId)?.name ?? t.handoff!.toName ?? "another agent"}`);
+    insertSystemMessage(agent.spaceId, { toAgentId: agent.id, body: `Your plan is there again. Meanwhile others went on with what you had begun: leave it to them.\n${lines.join("\n")}`, now });
+  }
+
+  /** Asks the runners of someone's command lines here to look at their plans now. */
+  function refreshPlans(userId: string, spaceId: string): { asked: number } {
+    const mine = db.select().from(agents).where(and(eq(agents.spaceId, spaceId), eq(agents.ownerUserId, userId), isNull(agents.revokedAt), ne(agents.status, "offline"))).all()
+      .filter((a) => scopeOf(a.identityId) === "global" && !parentOf(a.id));
+    for (const a of mine) emitPush({ type: "refresh_plan", spaceId, taskId: null, targetAgentId: a.id, summary: "Look at your plan now" });
+    return { asked: mine.length };
   }
 
   function updateTask(
@@ -4433,6 +4659,10 @@ export function createAgentCollaboration(app: FastifyInstance) {
     if (input.dependsOn) validateTaskRelations(spaceId, input.dependsOn, input.relatedPageIds ?? [], task.id);
     else if (input.relatedPageIds) validateTaskRelations(spaceId, [], input.relatedPageIds, task.id);
     if (input.status === "done" && task.status !== "done") forbidOwnApproval(caller, task);
+    if (input.status && input.status !== task.status && ["paused", "handoff_pending"].includes(input.status)) {
+      throw new HttpError(400, "invalid_task_state", "Pause a task with its own action, and hand it on by naming another agent.");
+    }
+    if (input.skipReview && (caller.type === "agent" || caller.tokenId)) throw new HttpError(403, "review_required", "Only a person, in Nootion, says that nobody reviews a task.");
     const named = givenTo(spaceId, input);
     const shared = named && shareOut(caller, spaceId, named, { requiredCapabilities: input.requiredCapabilities ?? task.requiredCapabilities, tokenBudget: input.tokenBudget ?? task.tokenBudget }, task.assigneeAgentIds);
     const given = shared?.given;
@@ -4449,11 +4679,24 @@ export function createAgentCollaboration(app: FastifyInstance) {
     const nextList = given ?? task.assigneeAgentIds;
     // Whoever is on it stays on it while they are among those it is given to; back in the queue, any of them may take it.
     const keeps = !!prevAssignee && nextList.includes(prevAssignee) && !(input.status && ["proposed", "todo"].includes(input.status));
-    const nextAssignee = given || nextList.length ? (keeps ? prevAssignee : nextList.length === 1 ? nextList[0]! : null) : prevAssignee;
+    // Stopped, or on its way to another one: whose it is changes only when someone is named.
+    const held = ["paused", "handoff_pending"].includes(task.status) && !input.status && !given;
+    const nextAssignee = held ? prevAssignee : given || nextList.length ? (keeps ? prevAssignee : nextList.length === 1 ? nextList[0]! : null) : prevAssignee;
     // Given to someone else, it waits for them to take it, also when it had stopped with the one before.
     const moved = !!given && nextAssignee !== prevAssignee;
     const stopped = (task.status === "blocked" && task.waitsFor !== "answer") || (task.status === "failed" && caller.type === "human");
-    const nextStatus = input.status ?? (moved && (["claimed", "in_progress"].includes(task.status) || (stopped && given.length > 0)) ? "todo" : !nextAssignee && ["claimed", "in_progress"].includes(task.status) ? "todo" : task.status);
+    const back = task.status === "handoff_pending" && !!given && !moved;
+    const nextStatus =
+      input.status ??
+      (task.status === "paused"
+        ? "paused"
+        : back
+          ? "in_progress"
+          : moved && (["claimed", "in_progress", "handoff_pending"].includes(task.status) || (stopped && given.length > 0))
+            ? "todo"
+            : !nextAssignee && ["claimed", "in_progress"].includes(task.status)
+              ? "todo"
+              : task.status);
 
     // If a human resets a failed task back to todo/in_progress without specifying maxAttempts, ensure attemptCount allows retrying.
     const resetAttempts =
@@ -4461,18 +4704,12 @@ export function createAgentCollaboration(app: FastifyInstance) {
         ? Math.max(0, task.maxAttempts - 1)
         : task.attemptCount;
 
-    const updated = db
-      .update(agentTasks)
-      .set({
+    const changes = {
         ...(input.projectId !== undefined ? { projectId: input.projectId } : {}),
         ...(input.title !== undefined ? { title: input.title } : {}),
         ...(input.description !== undefined ? { description: input.description } : {}),
         ...(input.acceptanceCriteria !== undefined ? { acceptanceCriteria: input.acceptanceCriteria } : {}),
-        status: nextStatus,
-        assigneeAgentId: nextAssignee,
-        ...(shared ? { assigneeAgentIds: shared.given, invitedAgentIds: shared.invited, pendingHandoffToAgentId: null } : {}),
-        // What the one before said of its progress isn't the next one's.
-        ...(moved && nextStatus === "todo" ? { claimedAt: null, progressNote: null, progressPercent: null, steps: [], activity: null } : {}),
+        ...(shared ? { assigneeAgentIds: shared.given, invitedAgentIds: shared.invited } : {}),
         ...(input.reviewerAgentId !== undefined ? { reviewerAgentId: input.reviewerAgentId } : {}),
         ...(input.priority !== undefined ? { priority: input.priority } : {}),
         ...(input.deadline !== undefined ? { deadline: input.deadline ? new Date(input.deadline) : null } : {}),
@@ -4482,6 +4719,34 @@ export function createAgentCollaboration(app: FastifyInstance) {
         ...(input.relatedPageIds !== undefined ? { relatedPageIds: [...new Set(input.relatedPageIds)] } : {}),
         ...(input.fileIds !== undefined ? { fileIds: input.fileIds } : {}),
         ...(input.requiredCapabilities !== undefined ? { requiredCapabilities: [...new Set(input.requiredCapabilities)] } : {}),
+        ...(input.skipReview !== undefined ? { skipReview: input.skipReview } : {}),
+        ...(input.model !== undefined ? { model: input.model } : {}),
+        ...(input.effort !== undefined ? { effort: input.effort } : {}),
+    };
+    // Begun, and given to one other agent: it goes there with all that was done (a queue of several takes it with that, too).
+    const next = given?.length === 1 ? agentRow(given[0]!) : undefined;
+    const goesOn = moved && !input.status && begun(task) && !["proposed", "in_review", "done", "cancelled"].includes(task.status);
+    // In the queue with nobody on it, there is nobody to hand it on from: the next one takes it from there.
+    if (goesOn && next && !(task.status === "todo" && !prevAssignee)) {
+      if (task.pendingHandoffToAgentId !== next.id) {
+        tellInvited(caller, task, shared!.invited.filter((id) => !task.invitedAgentIds.includes(id)), now);
+        return handOn(caller, task, next, { why: "reassigned", set: { ...changes, attemptCount: resetAttempts } }, now);
+      }
+      // Said once more: it waits for that one already.
+      return toTaskInfo(db.update(agentTasks).set({ ...changes, updatedAt: now, version: task.version + 1 }).where(eq(agentTasks.id, task.id)).returning().get());
+    }
+    const updated = db
+      .update(agentTasks)
+      .set({
+        ...changes,
+        status: nextStatus,
+        assigneeAgentId: nextAssignee,
+        ...(shared || !["paused", "handoff_pending"].includes(nextStatus) ? { pendingHandoffToAgentId: shared || input.status ? null : task.pendingHandoffToAgentId } : {}),
+        ...(nextStatus !== "paused" ? { paused: null } : {}),
+        ...(begun(task) && (goesOn || (nextStatus === "todo" && ["claimed", "in_progress", "blocked", "failed", "handoff_pending", "paused"].includes(prevStatus)))
+          ? { handoff: packOf(task, { why: "reassigned", to: next ?? null }, now) }
+          : {}),
+        ...(back && task.handoff ? { handoff: { ...task.handoff, toAgentId: prevAssignee, toName: agentRow(prevAssignee)?.name ?? null, acceptedAt: now.toISOString() } } : {}),
         ...(input.blockedReason !== undefined ? { blockedReason: input.blockedReason } : {}),
         ...(nextStatus === "done" ? { finishedAt: task.finishedAt ?? now } : {}),
         // Opened again: no longer finished.
@@ -4495,6 +4760,9 @@ export function createAgentCollaboration(app: FastifyInstance) {
       .where(eq(agentTasks.id, task.id))
       .returning()
       .get();
+
+    const holder = back ? agentRow(prevAssignee) : undefined;
+    if (holder && quotaOut(quotaOf(holder))) return setBlocked(updated, { reason: `Quota exhausted: ${holder.name}`, waitsFor: "quota", resumesAt: quotaOf(holder)!.resetsAt }, now);
 
     if (prevAssignee && (prevAssignee !== updated.assigneeAgentId || ["done", "cancelled", "todo", "blocked"].includes(updated.status))) {
       release(prevAssignee, task.id, now);
@@ -4515,14 +4783,15 @@ export function createAgentCollaboration(app: FastifyInstance) {
     const summary = `Task "${updated.title}" updated (${updated.status})`;
     const added = nextList.filter((id) => !task.assigneeAgentIds.includes(id) && id !== prevAssignee);
     if (added.length) pushAssigned(info, added, summary);
+    if (holder) pushAssigned(info, [holder.id], summary);
     emitPush({ type: "task_updated", spaceId, taskId: updated.id, targetAgentId: updated.assigneeAgentId, summary, task: info });
     return info;
   }
 
   // --- Messaging & Discussion ---
 
-  /** `threadPrefix`: in a thread of its own kind. */
-  function sendMessage(caller: AgentCaller, spaceId: string, input: MessageSendInput, now = new Date(), threadPrefix = ""): AgentMessageInfo {
+  /** `threadPrefix`: in a thread of its own kind; `threadId`: in that one. */
+  function sendMessage(caller: AgentCaller, spaceId: string, input: MessageSendInput, now = new Date(), { threadPrefix = "", threadId: inThread }: { threadPrefix?: string; threadId?: string } = {}): AgentMessageInfo {
     if (input.kind === "answer" && !input.replyToId) throw new HttpError(400, "reply_required", "An answer names the question it answers with reply_to_id.");
     const sender = caller.type === "agent" ? guardAgentAction(caller.agentId, { now }) : null;
     if (caller.type === "human" && !atLeast(WORKSPACE_ROLE_TO_PAGE_ROLE[caller.spaceRole], "commenter")) {
@@ -4552,7 +4821,9 @@ export function createAgentCollaboration(app: FastifyInstance) {
       const id = randomUUID();
       const effectiveTaskId = input.taskId ?? parentMsg?.taskId ?? null;
       const about = effectiveTaskId ? taskFor(caller, spaceId, effectiveTaskId, "message_send") : undefined;
-      const mentions = parseMentionsFromBody(spaceId, input.body, [
+      // In a conversation of two, a name is only talked about.
+      const talk = (inThread ?? parentMsg?.threadId ?? "").startsWith("chat");
+      const mentions = parseMentionsFromBody(spaceId, talk ? "" : input.body, [
         ...input.mentions,
         ...(input.toAgentId ? [input.toAgentId] : []),
       ]);
@@ -4571,7 +4842,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       // Talking of a task, the task says which project it is; otherwise inherit the conversation agent's project.
       const projectId = effectiveTaskId ? null : (parentMsg?.projectId ?? input.projectId ?? sender?.projectId ?? null);
       if (projectId) projectRow(spaceId, projectId);
-      const threadId = parentMsg ? parentMsg.threadId : effectiveTaskId ? `task:${effectiveTaskId}` : threadPrefix + id;
+      const threadId = parentMsg ? parentMsg.threadId : effectiveTaskId ? `task:${effectiveTaskId}` : (inThread ?? threadPrefix + id);
 
       // Count agent/human messages in this thread to compute `round` (§3.3, §7.4).
       const threadRoundCount =
@@ -5007,6 +5278,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
               : undefined,
             // How a task was split is between the person and whoever splits it (agent-plans.ts).
             sql`${agentMessages.threadId} NOT LIKE ${`${PLAN_THREAD}%`}`,
+            // Conversations have a page of their own (agent-chats.ts).
+            sql`${agentMessages.threadId} NOT LIKE ${`${CHAT_THREAD}%`}`,
           );
 
     const { viewer } = opts;
@@ -5297,7 +5570,10 @@ export function createAgentCollaboration(app: FastifyInstance) {
 
     const signalMsgs = compact ? allTaskMsgs.filter((m) => !isThreadNoise(m)) : allTaskMsgs;
     const noiseFiltered = allTaskMsgs.length - signalMsgs.length;
-    const afterCursor = opts?.sinceSeq !== undefined ? signalMsgs.filter((m) => m.seq > opts.sinceSeq!) : signalMsgs;
+    // Taken over from another agent: where it stands is in task.handoff, so that only what is new since is told, and the rest in short.
+    const takenOver = compact && !!taskRow.handoff?.acceptedAt && taskRow.handoff.fromAgentId !== taskRow.handoff.toAgentId;
+    const from = opts?.sinceSeq ?? (takenOver ? taskRow.handoff!.seq : undefined);
+    const afterCursor = from !== undefined ? signalMsgs.filter((m) => m.seq > from) : signalMsgs;
     const boundedLimit = Math.min(Math.max(recentMessages, 1), compact ? 12 : 25);
     const recentRaw = afterCursor.slice(-boundedLimit).map((m) => toMessageInfo(m, names));
     const effectiveSpec = compact ? buildEffectiveSpec(taskRow, allTaskMsgs) : "";
@@ -5436,6 +5712,12 @@ export function createAgentCollaboration(app: FastifyInstance) {
       sectionHashes,
       ...(cachedSections.length ? { cachedSections } : {}),
     });
+
+    if (takenOver) {
+      relatedPages = relatedPages.map((p) => (p.cached ? p : { ...p, excerpt: p.excerpt.slice(0, 120), truncated: true }));
+      memory = memory.map((m) => ({ ...m, body: m.body.slice(0, 140), truncated: m.truncated || m.body.length > 140 }));
+      dependencies = dependencies.map((d) => ({ ...d, resultSummary: d.resultSummary && d.resultSummary.length > 160 ? `${d.resultSummary.slice(0, 160)}…` : d.resultSummary, files: [] }));
+    }
 
     // Enforce hard char budget in compact mode via progressive relevance-preserving trimming.
     let pack = assemble();
@@ -5787,6 +6069,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
     connectAgent,
     revokeAgentToken,
     setAgentSpaces,
+    identityIdOf: (agentId: string) => agentRow(agentId)?.identityId ?? null,
     settingsForAgent: (agentId: string) => {
       const row = db.select().from(agents).where(eq(agents.id, agentId)).get();
       return row ? settingsOf(row) : null;
@@ -5820,6 +6103,9 @@ export function createAgentCollaboration(app: FastifyInstance) {
     blockTask,
     unblockTask,
     handoffTask,
+    pauseTask,
+    resumeTask,
+    refreshPlans,
     updateTask,
     sendMessage,
     mayReadFile,

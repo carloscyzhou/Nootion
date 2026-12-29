@@ -44,6 +44,8 @@ export * from "./onboarding.js";
 export * from "./history.js";
 export * from "./pdf.js";
 export * from "./agents.js";
+export * from "./agent-chats.js";
+export * from "./agent-dispatch.js";
 export * from "./connectors.js";
 export * from "./memory.js";
 export * from "./skills.js";

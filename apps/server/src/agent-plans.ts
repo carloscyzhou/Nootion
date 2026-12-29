@@ -122,7 +122,7 @@ export function createAgentPlans(app: FastifyInstance) {
           syncToPage: false,
         },
         undefined,
-        PLAN_THREAD,
+        { threadPrefix: PLAN_THREAD },
       );
       return { id: message.threadId.slice(PLAN_THREAD.length), coordinator: who.name, state: "waiting", note: "", tasks: [] };
     },

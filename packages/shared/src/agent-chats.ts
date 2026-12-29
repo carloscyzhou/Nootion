@@ -1,0 +1,91 @@
+import { z } from "zod";
+import { AGENT_TASK_PRIORITIES, effortSchema, modelSchema, type AgentMessageInfo } from "./agents.js";
+
+/** A conversation of a person with one of their agents, about a project or, without one, about all tasks. */
+export interface AgentChatInfo {
+  id: string;
+  spaceId: string;
+  projectId: string | null;
+  title: string;
+  agentId: string | null;
+  /** Empty: as the agent is set. */
+  model: string;
+  effort: string;
+  /** What was said before, in short, since it was too long to be read again every time. */
+  summary: string;
+  summarizedSeq: number;
+  /** An answer is on its way. */
+  waiting: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+const id = z.string().trim().min(1).max(64);
+
+export const agentChatInput = z.object({
+  projectId: id.nullable().default(null),
+  title: z.string().trim().max(120).default(""),
+  agentId: id,
+  model: modelSchema.default(""),
+  effort: effortSchema.default(""),
+});
+export const agentChatUpdateInput = z.object({
+  title: z.string().trim().min(1).max(120).optional(),
+  agentId: id.optional(),
+  model: modelSchema.optional(),
+  effort: effortSchema.optional(),
+  archived: z.boolean().optional(),
+});
+
+export const agentChatMessageInput = z
+  .object({
+    body: z.string().trim().max(20_000).default(""),
+    fileIds: z.array(id).max(20).default([]),
+    /** Said over again from this message of one's own on: it and what came after it go. */
+    replaceId: id.optional(),
+  })
+  .refine((m) => m.body || m.fileIds.length, { message: "Empty message" });
+
+export const agentChatSummaryInput = z.object({ summary: z.string().trim().min(1).max(12_000), seq: z.number().int().min(0) });
+
+/** What an agent can do with its answer, besides saying something (CHAT_ACTIONS). */
+export const agentChatActionsInput = z.object({
+  /** The message it answers: what is asked for twice is done once. */
+  messageId: id,
+  tasks: z
+    .array(
+      z.object({
+        title: z.string().trim().min(1).max(300),
+        description: z.string().trim().max(20_000).default(""),
+        acceptance: z.string().trim().max(10_000).default(""),
+        /** Names, the one that fits best first: with little left of its plan, the next one does it. */
+        agents: z.array(z.string().trim().min(1).max(120)).max(8).default([]),
+        model: modelSchema.optional(),
+        effort: effortSchema.optional(),
+        priority: z.enum(AGENT_TASK_PRIORITIES).default("medium"),
+        /** Numbers in this list, from 1, of tasks before it. */
+        after: z.array(z.number().int().min(1)).max(20).default([]),
+        why: z.string().trim().max(300).default(""),
+      }),
+    )
+    .max(12)
+    .default([]),
+  memory: z
+    .array(z.object({ kind: z.enum(["progress", "decision", "habit"]), title: z.string().trim().min(1).max(200), body: z.string().trim().min(1).max(4000) }))
+    .max(5)
+    .default([]),
+});
+export type AgentChatActions = z.infer<typeof agentChatActionsInput>;
+
+/** What a runner answers a message of a conversation with. */
+export interface AgentChatContext {
+  chat: AgentChatInfo;
+  projectName: string | null;
+  /** Of the space, then of the project. */
+  rules: string;
+  /** Since the summary, up to the message to answer. */
+  messages: Pick<AgentMessageInfo, "id" | "seq" | "fromType" | "senderName" | "body">[];
+  memory: { kind: string; title: string; body: string }[];
+  team: { name: string; kind: string; duty: string; online: boolean; /** Of its plan, in percent; null: not known. */ left: number | null; models: string[]; efforts: string[] }[];
+  tasks: { title: string; status: string; agent: string | null; percent: number | null }[];
+}

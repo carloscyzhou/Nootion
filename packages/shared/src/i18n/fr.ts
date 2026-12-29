@@ -3805,4 +3805,7 @@ export const fr: Messages = {
   "agents.activity.items": "{count} éléments",
   "agents.activity.general": "Activité du projet et de l'espace",
   "agents.activity.repeated": "×{count}",
+  "agents.dispatch.instead": "{from} n’a presque plus de forfait, la tâche passe donc à {to}.",
+  "agents.dispatch.saves": "Il reste {percent} du forfait de {name} : un modèle plus léger ou moins de réflexion.",
+  "agents.dispatch.left": "Il reste {percent} du forfait de {name}.",
 };

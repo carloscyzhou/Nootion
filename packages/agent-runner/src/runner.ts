@@ -7,11 +7,15 @@ import {
   AGENT_MAX_FILES,
   AGENT_TOOL_USE_LIMITS,
   MAX_SAME_REASON_BLOCK_CYCLES,
+  chosenModel,
+  lightModel,
+  modelToRun,
   recommendModelAndEffort,
   RUNNER_HEADER,
   quotaLow,
   quotaOut,
   sanitizeSensitiveText,
+  type AgentChatContext,
   type AgentCliAccount,
   type AgentContextPack,
   type AgentFile,
@@ -29,6 +33,7 @@ import {
 } from "@nootion/shared";
 import type { PlanUsage } from "./account.js";
 import type { OnActivity } from "./activity.js";
+import { buildChatPrompt, buildSummaryPrompt, lastThatFit, readChatAnswer, toCompress } from "./chat.js";
 import { canAnswer } from "./clis.js";
 import type { FairCliQueue } from "./fair-queue.js";
 import { fetchFiles, filesFolder, filesOf, filesToSend, optimizeScreenshotsForSend, removeFolder, type LocalFile } from "./files.js";
@@ -83,6 +88,8 @@ export interface AgentRunnerConfig {
   askPlan?: () => Promise<void>;
   /** What can be chosen for its command line: its models, and how hard it can think. */
   tuning?: () => Promise<AgentTuning | null>;
+  /** What it takes when nothing is chosen, read from its settings. */
+  defaults?: () => NonNullable<AgentTuning["defaults"]>;
   /** How often both are looked at (default a minute). */
   lookIntervalMs?: number;
   /** Heartbeat interval in milliseconds (default 30_000 per §4.1). */
@@ -214,6 +221,12 @@ export class AgentRunner {
   private readonly slots = new Map<string, Slot>();
   /** What was last told of the models of the command line, and when it was asked for them. */
   private tuningTold = "";
+  private tuningNow: AgentTuning | null = null;
+  /** The model its command line took by itself, last time. */
+  private usualModel: string | undefined;
+  /** It has looked at the plan since Nootion was last told so. */
+  private planLooked = false;
+  private refreshing = false;
   private tuningAt = 0;
   private cursor: string | null = null;
   private readonly answerer: AgentAnswerer;
@@ -525,7 +538,7 @@ export class AgentRunner {
     this.tuningTimer.unref?.();
 
     if (this.config.askPlan && !this.probeDisabled) {
-      const ask = () => void this.config.askPlan!().catch((err) => this.log("warn", `Couldn't ask for the plan: ${(err as Error).message.slice(0, 300)}`));
+      const ask = () => void this.config.askPlan!().then(() => (this.planLooked = true)).catch((err) => this.log("warn", `Couldn't ask for the plan: ${(err as Error).message.slice(0, 300)}`));
       ask();
       this.planTimer = setInterval(ask, ASK_PLAN_EVERY_MS);
       this.planTimer.unref?.();
@@ -786,12 +799,15 @@ export class AgentRunner {
     const accountKey = account ? `${account.fingerprint}:${account.label}` : "";
     const accountChanged = accountKey !== this.accountSentKey;
     const sent = [...this.slots.values()];
+    const planChecked = this.planLooked;
+    this.planLooked = false;
     const res = await this.api<{ agent: AgentInfo }>("POST", "/agents/heartbeat", {
       status: sent.length ? "busy" : "idle",
       currentTaskId: usedFor,
       runningTaskIds: sent.map((s) => s.taskId),
       quota: this.quota,
       ...(news ? { plan } : {}),
+      ...(planChecked ? { planChecked } : {}),
       ...(accountChanged ? { account } : {}),
       ...(tokensDelta > 0 ? { tokensDelta } : {}),
       ...(costCentsDelta > 0 ? { costCentsDelta } : {}),
@@ -806,13 +822,48 @@ export class AgentRunner {
 
   /** Tells Nootion which models there are to choose from: now and then, and with another account, they change. */
   private async tellTuning(): Promise<void> {
-    if (!this.config.tuning || Date.now() - this.tuningAt < TUNING_EVERY_MS) return;
-    this.tuningAt = Date.now();
-    const tuning = await this.config.tuning();
+    if (!this.config.tuning) return;
+    if (Date.now() - this.tuningAt >= TUNING_EVERY_MS) {
+      this.tuningAt = Date.now();
+      this.tuningNow = await this.config.tuning();
+    }
+    // Its own settings are a file: looked at each time, so that a change shows at once.
+    const defaults = { ...(this.usualModel ? { model: this.usualModel } : {}), ...this.config.defaults?.() };
+    const tuning = this.tuningNow && { ...this.tuningNow, defaults };
     const told = JSON.stringify(tuning);
     if (!tuning || told === this.tuningTold) return;
     await this.api("POST", "/agents/heartbeat", { tuning });
     this.tuningTold = told;
+  }
+
+  /** Someone wants to know now: the plan is looked at, and tried when it was used up, and what came of it is told. */
+  private async refreshPlan(): Promise<void> {
+    if (this.refreshing) return;
+    this.refreshing = true;
+    try {
+      if (!this.probeDisabled) await this.config.askPlan?.().catch((err) => this.log("warn", `Couldn't ask for the plan: ${(err as Error).message.slice(0, 300)}`));
+      await this.lookAtPlan();
+      this.planLooked = true;
+      await this.sendHeartbeat();
+      if (this.usedUp && !this.probeDisabled) {
+        this.loopStopped = false;
+        this.sameReasonCycles = 0;
+        await this.tryPlan();
+      }
+    } catch (err) {
+      this.log("warn", `Couldn't refresh the plan: ${(err as Error).message}`);
+    } finally {
+      this.refreshing = false;
+    }
+  }
+
+  /** Stopped, or given to someone else: what runs for it is ended at once, not with the next heartbeat. */
+  private stopIfGone(task: AgentTaskInfo): void {
+    const slot = this.slots.get(task.id);
+    const me = this.me.find((s) => s.spaceId === task.spaceId)?.agent.id;
+    if (!slot || !me) return;
+    const gone = ["paused", "cancelled"].includes(task.status) || (slot.kind === "implement" && (task.status === "handoff_pending" || (task.assigneeAgentId !== me && ["todo", "claimed", "in_progress"].includes(task.status))));
+    if (gone) slot.abort.abort();
   }
 
   /**
@@ -890,6 +941,8 @@ export class AgentRunner {
         if (oldest !== undefined) this.seenSeqs.delete(oldest);
       }
       this.cursor = ev.cursor;
+      if (ev.type === "refresh_plan") return void this.refreshPlan();
+      if (ev.task) this.stopIfGone(ev.task);
       if (ev.message) void this.readMessages();
       void this.reconcileAndWork();
     } catch {
@@ -1029,12 +1082,15 @@ export class AgentRunner {
 
   private async answer(spaceId: string, message: AgentMessageInfo): Promise<void> {
     const url = `/spaces/${encodeURIComponent(spaceId)}/agents`;
+    // Said over again since.
+    if (message.threadId.startsWith("chat-old:")) return;
     const who = await this.api<AgentWhoamiResponse>("GET", `/agents/whoami?spaceId=${encodeURIComponent(spaceId)}`);
     speak(who.locale);
     if (!who.agent || who.agent.paused) return this.log("info", `Paused: ${message.senderName} gets no answer`);
     let answer;
     let folder: string | null = null;
     try {
+      if (message.threadId.startsWith("chat:")) return await this.answerInChat(spaceId, message, who.agent);
       const { messages } = await this.api<{ messages: AgentMessageInfo[] }>("GET", `${url}/messages/thread?threadId=${encodeURIComponent(message.threadId)}&limit=20`);
       if (message.kind === "question" && messages.find((m) => m.id === message.id)?.answeredAt) return this.log("info", `${message.senderName} was answered meanwhile`);
       const task = message.taskId ? (await this.api<{ task: AgentTaskInfo }>("GET", `${url}/tasks/${encodeURIComponent(message.taskId)}`)).task : null;
@@ -1076,6 +1132,65 @@ export class AgentRunner {
     });
     this.log("info", `Answered ${message.senderName}: ${short(answer.text)}`);
     if (answer.tokensUsed > 0 || answer.costCentsUsed > 0) await this.sendHeartbeat(answer.tokensUsed, answer.costCentsUsed);
+  }
+
+  /** In a conversation: with all that was said in it, whoever answered before, and with the tasks and notes the answer asks for. */
+  private async answerInChat(spaceId: string, message: AgentMessageInfo, me: AgentInfo): Promise<void> {
+    const url = `/spaces/${encodeURIComponent(spaceId)}/agents`;
+    const chatUrl = `${url}/chats/${encodeURIComponent(message.threadId.slice("chat:".length))}`;
+    const read = async () => (await this.api<{ context: AgentChatContext }>("GET", `${chatUrl}/context`)).context;
+    let ctx = await read();
+    const now = ctx.messages.find((m) => m.id === message.id);
+    // Said over again meanwhile.
+    if (!now) return;
+    const wished = chosenModel({ model: ctx.chat.model || me.model, effort: ctx.chat.effort || me.effort, tuning: me.tuning });
+    const tune = modelToRun(me.tuning, wished.model, wished.effort);
+    const cwd = this.config.repoOf?.(spaceId) ?? this.config.repoDir;
+    const ask = async (prompt: string, tuned: { model: string; effort: string }) => {
+      const said = await this.answerer({ kind: this.config.kind, cwd, name: me.name, duty: me.duty, rules: "", from: message.senderName, body: message.body, before: [], doing: "", prompt, tune: tuned });
+      if (said.tokensUsed > 0 || said.costCentsUsed > 0) await this.sendHeartbeat(said.tokensUsed, said.costCentsUsed);
+      return said.text.trim();
+    };
+
+    let before = ctx.messages.filter((m) => m.seq < now.seq);
+    const compress = toCompress(before);
+    if (compress) {
+      const light = lightModel(me.tuning);
+      try {
+        const summary = await ask(buildSummaryPrompt(ctx.chat.summary, compress.older), light ? modelToRun(me.tuning, light.id, "low") : tune);
+        if (!summary) throw new Error("the summary is empty");
+        await this.api("POST", `${chatUrl}/summary`, { summary: summary.slice(0, 12_000), seq: compress.older.at(-1)!.seq });
+        ctx = await read();
+        before = compress.recent;
+      } catch (err) {
+        if (err instanceof QuotaError) throw err;
+        this.log("warn", `Couldn't sum up the conversation: ${(err as Error).message}`);
+        before = lastThatFit(before);
+      }
+    }
+
+    const folder = message.files?.length ? filesFolder(cwd, message.id) : null;
+    let text: string;
+    try {
+      const files = folder ? await this.fetchFiles(message.files.map((file) => ({ file, from: "the message" })), folder) : [];
+      text = await ask(buildChatPrompt(ctx, { name: me.name, duty: me.duty, message: now, before, files }), tune);
+    } finally {
+      if (folder) removeFolder(folder);
+    }
+    const answer = readChatAnswer(text, message.id);
+    let said = answer.text;
+    if (answer.actions) {
+      try {
+        const { tasks } = await this.api<{ tasks: AgentTaskInfo[] }>("POST", `${chatUrl}/actions`, answer.actions);
+        if (!said) said = tasks.length ? say(`已创建 ${tasks.length} 个任务。`, `Made ${tasks.length} task(s).`) : say("已记下。", "Noted.");
+      } catch (err) {
+        if (!(err instanceof HttpStatusError)) throw err;
+        if (err.code === "message_replaced") return;
+        said = [said, say(`任务没有创建：${err.message}`, `The tasks weren't made: ${err.message}`)].filter(Boolean).join("\n\n");
+      }
+    }
+    await this.api("POST", `${url}/messages`, { replyToId: message.id, body: said.slice(0, 19_000) || say("收到。", "Got it."), idempotencyKey: `answer-${message.id}` });
+    this.log("info", `Answered ${message.senderName}: ${short(said)}`);
   }
 
   /**
@@ -1211,7 +1326,7 @@ export class AgentRunner {
     // The rest of a plan nearly used up is for what it has already; new work waits, or goes to someone else.
     if (this.lowNow) return;
 
-    for (const t of tasks) if (t.pendingHandoffToAgentId === me.id && !this.full) await start(t, true);
+    for (const t of tasks) if (t.pendingHandoffToAgentId === me.id && t.status !== "paused" && !this.full) await start(t, true);
 
     const depsDone = (t: AgentTaskInfo) =>
       // One that isn't listed is someone else's: Nootion says at the claim whether it is done.
@@ -1367,7 +1482,7 @@ export class AgentRunner {
         .map((id) => records.get(id))
         .filter((r): r is AgentToolUse => Boolean(r))
         .slice(-AGENT_TOOL_USE_LIMITS.maxToolsPerBatch);
-      const told = { at: at ?? since, last, toolCalls, filesChanged: before?.count ?? null, tools: dirtyList };
+      const told = { at: at ?? since, last, toolCalls, filesChanged: before?.count ?? null, tools: dirtyList, ...(before ? { commits: before.commits, files: before.files } : {}) };
       since = told.at;
       const sentIds = dirtyList.map((r) => r.id).filter((id): id is string => Boolean(id));
       [toolCalls, at] = [0, null];
@@ -1515,11 +1630,22 @@ export class AgentRunner {
       const { task: now } = await this.api<{ task: AgentTaskInfo }>("GET", taskUrl);
       return now.assigneeAgentId === me.id && (now.status === "claimed" || now.status === "in_progress") ? null : now;
     };
+    let totalTokens = 0;
+    let totalCostCents = 0;
+    /** What the run that goes on has used: it says so in its answer only, which it doesn't give when it is ended. */
+    let running = 0;
+    /** What was used counts for the task, also when it was stopped or goes on with another agent. */
+    const count = async () => {
+      const [tokens, cost] = [totalTokens + running, totalCostCents];
+      totalTokens = running = totalCostCents = 0;
+      if (tokens > 0 || cost > 0) await this.sendHeartbeat(tokens, cost, activeTask.id).catch((e) => this.log("warn", `Couldn't tell what was used: ${(e as Error).message}`));
+    };
     try {
       // Fetch the budget-bounded context_pack before starting execution (§4.4, §5).
       const contextPack = await this.fetchContextPack(spaceId, activeTask.id);
 
-      const recommended = recommendModelAndEffort(me.tuning, tuneOf(me), {
+      const { model, effort } = contextPack.task;
+      const recommended = recommendModelAndEffort(me.tuning, { model: model || me.model, effort: effort || me.effort }, {
         title: contextPack.task.title,
         description: contextPack.task.description,
         acceptanceCriteria: contextPack.task.acceptanceCriteria,
@@ -1551,8 +1677,6 @@ export class AgentRunner {
       let currentSessionId = this.getTaskSession(me.kind, activeTask.id);
       let seenMessageSeq = Number(contextPack.discussionSummary.nextCursor?.replace("seq:", "") ?? 0) || Math.max(0, ...contextPack.discussionSummary.recentMessages.map((m) => m.seq));
       let followUpPrompt: string | undefined;
-      let totalTokens = 0;
-      let totalCostCents = 0;
       let lastSummary = "";
       let lastStderr = "";
       let lastPrUrl: string | null = null;
@@ -1588,6 +1712,15 @@ export class AgentRunner {
             tune,
             ...(currentSessionId ? { sessionId: currentSessionId } : {}),
             ...(followUpPrompt ? { followUpPrompt } : {}),
+            onProgress: (p) => {
+              if (p.tokens !== undefined) running = p.tokens;
+              // Kept at once: stopped halfway, it goes on in the same session.
+              if (p.sessionId) this.setTaskSession(me.kind, activeTask.id, p.sessionId);
+              if (p.model && !tune.model && p.model !== this.usualModel) {
+                this.usualModel = p.model;
+                void this.tellTuning().catch(() => {});
+              }
+            },
             signal,
           });
         } catch (err) {
@@ -1598,7 +1731,8 @@ export class AgentRunner {
           await activity.stop(execFailed);
         }
 
-        totalTokens += execRes.tokensUsed;
+        totalTokens += execRes.tokensUsed || running;
+        running = 0;
         totalCostCents += execRes.costCentsUsed;
         if (execRes.summary) lastSummary = execRes.summary;
         if (execRes.stderr) lastStderr = execRes.stderr;
@@ -1615,7 +1749,7 @@ export class AgentRunner {
         const approval = execRes.needsApprovalQuestion;
         const question = execRes.question ?? (approval ? { body: approval } : null);
         if (question) {
-          if (totalTokens > 0 || totalCostCents > 0) await this.sendHeartbeat(totalTokens, totalCostCents, activeTask.id);
+          await count();
           await this.api("POST", `/spaces/${encodeURIComponent(spaceId)}/agents/messages`, {
             taskId: activeTask.id,
             kind: "question",
@@ -1640,7 +1774,7 @@ export class AgentRunner {
         const now = await movedOn();
         if (now) {
           if (target && now.status === "in_review") markSubmitted(wt.worktreePath, activeTask.id);
-          if (totalTokens > 0 || totalCostCents > 0) await this.sendHeartbeat(totalTokens, totalCostCents, activeTask.id);
+          await count();
           this.log("info", `Task "${activeTask.title}" is ${now.status} already`);
           return;
         }
@@ -1690,7 +1824,7 @@ export class AgentRunner {
         } catch (err) {
           if (err instanceof MergeConflictError) {
             this.log("warn", `"${activeTask.title}" waits: ${err.message}`);
-            if (totalTokens > 0 || totalCostCents > 0) await this.sendHeartbeat(totalTokens, totalCostCents, activeTask.id);
+            await count();
             await this.blockOnConflict(activeTask, err, lastSummary);
             return;
           }
@@ -1718,8 +1852,10 @@ export class AgentRunner {
           idempotencyKey: `submit-${me.id}-${activeTask.id}-v${activeTask.version}`,
         },
       );
+      totalTokens = totalCostCents = 0;
       this.log("info", `Submitted task "${activeTask.title}" on branch ${wt.branch}`);
     } catch (err) {
+      await count();
       if (signal.aborted) throw err;
       if (err instanceof QuotaError) {
         const session = this.checkSession();

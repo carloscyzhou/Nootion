@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { setLocaleResolver, sanitizeAgentText, sortPlanWindows, type AgentInfo, type AgentQuota, type AgentTaskInfo } from "@nootion/shared";
+import { leastLeft, leftOf, setLocaleResolver, sanitizeAgentText, sortPlanWindows, type AgentInfo, type AgentQuota, type AgentTaskInfo } from "@nootion/shared";
 import {
   agentsOf,
   blockedText,
@@ -24,7 +24,7 @@ import { standing } from "../src/agents/Board";
 import { rollupProgress } from "../src/agents/CollaborationView";
 import { agentState, clock, kindName, loadOf, quotaText } from "../src/agents/parts";
 import { matching } from "../src/agents/PageTree";
-import { leastLeft, leftOf, whyNoPlan, windowName } from "../src/agents/PlanUsage";
+import { whyNoPlan, windowName } from "../src/agents/PlanUsage";
 import { blocksOf } from "../src/agents/RichText";
 import { mentionedAgents } from "../src/agents/Mentions";
 import { asOne, withoutItem } from "../src/agents/NewTask";

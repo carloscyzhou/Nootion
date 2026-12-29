@@ -32,7 +32,7 @@ const url = (rest = "") => `/api/spaces/${team}/agents${rest}`;
 const taskOf = async (id: string) => (await admin.get(url(`/tasks/${id}`))).json().task as AgentTaskInfo;
 const eventsOf = async (query: string) => (await admin.get(url(`/events?limit=50${query}`))).json().events as AgentEventInfo[];
 const newTask = async (agentId: string, more = {}) =>
-  (await admin.post(url("/tasks"), { title: "T", acceptanceCriteria: "- ok", assigneeAgentIds: [agentId], ...more })).json().task as AgentTaskInfo;
+  (await admin.post(url("/tasks"), { title: "T", acceptanceCriteria: "- ok", skipReview: false, assigneeAgentIds: [agentId], ...more })).json().task as AgentTaskInfo;
 
 async function globalAgent(name: string, kind = "codex") {
   const { token, agent } = (await admin.post(url("/tokens"), { name, kind })).json() as { token: string; agent: AgentInfo };

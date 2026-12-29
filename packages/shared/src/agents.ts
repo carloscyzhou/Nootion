@@ -94,6 +94,8 @@ export interface AgentTuning {
   models: AgentModel[];
   /** How hard it can think, from the least to the most; none: it can't be told. */
   efforts: string[];
+  /** What it takes by itself when neither is named, as set on its computer. */
+  defaults?: { model?: string; effort?: string };
 }
 /** How hard an agent can think with a model, or with the one its command line takes by itself. */
 export const effortsOf = (tuning: AgentTuning, model: string): string[] => tuning.models.find((m) => m.id === model)?.efforts ?? tuning.efforts;
@@ -420,6 +422,10 @@ export const AGENT_TASK_STATUSES = [
   "in_review",
   "done",
   "blocked",
+  /** Stopped by a person: nobody works on it, nor takes it, until it is resumed. */
+  "paused",
+  /** On its way from one agent to another, with all that was done (TaskHandoff). */
+  "handoff_pending",
   "failed",
   "cancelled",
 ] as const;
@@ -457,6 +463,8 @@ export const AGENT_EVENT_TYPES = [
   "task_unblocked",
   "task_handoff_requested",
   "task_handoff_accepted",
+  "task_paused",
+  "task_resumed",
   "task_status_changed",
   "task_failed",
   "message_sent",
@@ -603,6 +611,8 @@ export interface AgentInfo {
   quota: AgentQuota | null;
   /** What its app last told of its plan; null when it told nothing. */
   plan: AgentPlan | null;
+  /** When it last looked at its plan, whether anything had changed or not. */
+  planCheckedAt: string | null;
   /** Shared CLI account source when known (identifies which CLI account and which Nootion users share its quota). */
   sharedAccount?: AgentSharedAccount | null;
   /** The spaces it was let in, told to its owner only (empty to others). */
@@ -660,6 +670,8 @@ export interface AgentProject {
   repository: string;
   /** Who made it: their agents may change it when asked to. */
   ownerUserId: string | null;
+  /** What people make in it themselves is done once it is submitted; what agents give is reviewed by whoever gave it. */
+  skipReview: boolean;
   /** The agents its new tasks are given to, unless others are named. */
   assigneeAgentIds: string[];
   reviewerAgentId: string | null;
@@ -725,6 +737,53 @@ export interface AgentTaskActivity {
   filesChanged: number | null;
   /** The last ones, the latest at the end. */
   tools: AgentToolUse[];
+  /** What it committed on its branch so far, the latest first, and the files it touched. */
+  commits?: TaskCommit[];
+  files?: string[];
+}
+
+export interface TaskCommit {
+  id: string;
+  title: string;
+}
+
+/** Where a task stood when it was stopped or went to another agent: all that whoever goes on must read, but for what was said since. */
+export interface TaskHandoff {
+  at: string;
+  why: "reassigned" | "asked" | "quota" | "paused";
+  fromAgentId: string | null;
+  fromName: string | null;
+  toAgentId: string | null;
+  toName: string | null;
+  /** When whoever it goes to took it; null as long as nobody did. */
+  acceptedAt: string | null;
+  percent: number | null;
+  done: string[];
+  left: string[];
+  next: string | null;
+  branch: string | null;
+  worktree: string | null;
+  commits: TaskCommit[];
+  files: string[];
+  testResult: string | null;
+  /** What it had stopped at, if anything. */
+  stoppedBy: string | null;
+  lastNote: string | null;
+  /** In the words of whoever handed it on. */
+  note: string | null;
+  /** Used until then: goes on counting from there. */
+  tokensUsed: number;
+  /** The last message it takes in: only those after it are new. */
+  seq: number;
+  /** Which one it is, from 1: a task may be handed on again and again. */
+  number: number;
+}
+
+export interface TaskPause {
+  at: string;
+  byName: string;
+  byUserId: string | null;
+  from: AgentTaskStatus;
 }
 
 /** The most of what a tool was given, and of what it answered, that is kept. */
@@ -832,6 +891,16 @@ export interface AgentTaskInfo {
   /** Latest sanitized probe diagnostics associated with this block, when blocked by auth/quota. */
   blockedProbe?: AgentQuotaProbe | null;
   handoffNote: string | null;
+  handoff: TaskHandoff | null;
+  /** Who stopped it by hand, and where it stood; null while it isn't. */
+  paused: TaskPause | null;
+  /** Done once submitted, without anyone looking at it first. */
+  skipReview: boolean;
+  /** For this task only; empty: as its agent is set. */
+  model: string;
+  effort: string;
+  /** Why it was given to this agent with this model, when that was worked out (agent-dispatch.ts). */
+  dispatchNote: string | null;
   priority: AgentTaskPriority;
   deadline: string | null;
   attemptCount: number;
@@ -1018,6 +1087,8 @@ export interface AgentStreamPushEvent {
     | "task_handoff_requested"
     | "message_received"
     | "agent_status"
+    /** Asks runners to look at their plans now. */
+    | "refresh_plan"
     | "system_alert";
   spaceId: string;
   taskId: string | null;
@@ -1099,12 +1170,12 @@ export interface NewAgentPairing extends AgentPairing {
 const rulesSchema = z.string().trim().max(AGENT_MAX_BODY_CHARS);
 const dutySchema = z.string().trim().max(500);
 /** Given to a command line as an argument: never one of its options. */
-const modelSchema = z
+export const modelSchema = z
   .string()
   .trim()
   .max(120)
   .regex(/^(?:[A-Za-z0-9][\w.:/@+[\]-]*)?$/, "Not the name of a model.");
-const effortSchema = z
+export const effortSchema = z
   .string()
   .trim()
   .max(30)
@@ -1114,6 +1185,7 @@ const tuningSchema = z.object({
   model: z.boolean(),
   models: z.array(z.object({ id: modelSchema.min(1), efforts: z.array(effortSchema.min(1)).max(12).optional() })).max(300),
   efforts: z.array(effortSchema.min(1)).max(12),
+  defaults: z.object({ model: modelSchema.optional(), effort: effortSchema.optional() }).optional(),
 });
 
 export const updateAgentByHumanInput = z.object({
@@ -1298,6 +1370,8 @@ export const agentHeartbeatInput = z.object({
   account: cliAccountSchema.nullable().optional(),
   /** What a runner found that can be chosen for its command line. */
   tuning: tuningSchema.optional(),
+  /** It has just looked at its plan. */
+  planChecked: z.boolean().optional(),
 });
 export type AgentHeartbeatInput = z.infer<typeof agentHeartbeatInput>;
 
@@ -1314,6 +1388,7 @@ const projectFields = {
     .refine((v) => !v || repositoryKey(v) !== null, { message: "Not a repository: give owner/name, or its address." }),
   assigneeAgentIds: z.array(z.string().trim().min(1).max(64)).max(20),
   reviewerAgentId: z.string().trim().min(1).max(64).nullable(),
+  skipReview: z.boolean(),
 };
 export const agentProjectInput = z.object({ ...projectFields }).partial().required({ name: true });
 export type AgentProjectInput = z.infer<typeof agentProjectInput>;
@@ -1324,6 +1399,13 @@ const projectIdSchema = z.string().trim().min(1).max(64).nullable().optional();
 
 /** Files sent before, by their ids. */
 const fileIdsSchema = z.array(z.string().trim().min(1).max(64)).max(AGENT_MAX_FILES);
+
+/** How a task is run and accepted, for itself. Only a person says that nobody reviews it. */
+const taskRunFields = {
+  skipReview: z.boolean().optional(),
+  model: modelSchema.optional(),
+  effort: effortSchema.optional(),
+};
 
 export const taskCreateInput = z.object({
   /** Left out, a subtask is in the project of its parent. */
@@ -1343,6 +1425,7 @@ export const taskCreateInput = z.object({
   fileIds: fileIdsSchema.optional(),
   requiredCapabilities: capabilitiesSchema,
   parentTaskId: z.string().trim().min(1).max(64).nullable().optional(),
+  ...taskRunFields,
   idempotencyKey: idempotencyKeySchema,
 });
 export type TaskCreateInput = z.infer<typeof taskCreateInput>;
@@ -1425,6 +1508,7 @@ export const taskUpdateByHumanInput = z.object({
   fileIds: fileIdsSchema.optional(),
   requiredCapabilities: z.array(capabilityTag).max(30).optional(),
   blockedReason: z.string().trim().max(2000).nullable().optional(),
+  ...taskRunFields,
 });
 export type TaskUpdateByHumanInput = z.infer<typeof taskUpdateByHumanInput>;
 
@@ -1477,6 +1561,9 @@ export const taskActivityInput = z.object({
   toolCalls: z.number().int().min(0).max(100_000),
   filesChanged: z.number().int().min(0).max(1_000_000).nullable(),
   tools: z.array(toolUseInputSchema).max(AGENT_TOOL_USE_LIMITS.maxToolsPerBatch).default([]),
+  /** Where the work stands on its branch, for whoever goes on with it. */
+  commits: z.array(z.object({ id: z.string().trim().min(1).max(64), title: z.string().trim().max(200) })).max(20).optional(),
+  files: z.array(z.string().trim().min(1).max(300)).max(60).optional(),
   /** The command line is through: what isn't in the log yet goes there now. */
   last: z.boolean().default(false),
 });

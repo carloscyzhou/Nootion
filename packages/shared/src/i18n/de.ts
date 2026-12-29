@@ -3806,4 +3806,7 @@ export const de: Catalogue = {
   "agents.activity.items": "{count} Einträge",
   "agents.activity.general": "Projekt- & Bereichsaktivität",
   "agents.activity.repeated": "×{count}",
+  "agents.dispatch.instead": "{from} hat kaum noch etwas von seinem Kontingent, daher geht es an {to}.",
+  "agents.dispatch.saves": "{name} hat noch {percent} seines Kontingents: ein leichteres Modell oder weniger Denkaufwand.",
+  "agents.dispatch.left": "{name} hat noch {percent} seines Kontingents.",
 };

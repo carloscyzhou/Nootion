@@ -15,7 +15,7 @@ export async function bundleRunner() {
     legalComments: "none",
     write: false,
     // Only what agents share with the server, not the interface's texts in every language.
-    alias: { "@nootion/shared": at("../../packages/shared/src/agents.ts") },
+    alias: { "@nootion/shared": at("../../packages/shared/src/agent-runner.ts") },
   });
   return outputFiles[0].text;
 }

@@ -1,0 +1,279 @@
+import { randomUUID } from "node:crypto";
+import { and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull } from "drizzle-orm";
+import type { FastifyInstance } from "fastify";
+import {
+  dispatch,
+  leastLeft,
+  t,
+  type AgentChatActions,
+  type AgentChatContext,
+  type AgentChatInfo,
+  type AgentMessageInfo,
+  type AgentTaskInfo,
+  type Dispatch,
+  type Locale,
+} from "@nootion/shared";
+import type { z } from "zod";
+import type { agentChatInput, agentChatMessageInput, agentChatSummaryInput, agentChatUpdateInput } from "@nootion/shared";
+import type { AgentCaller } from "./agents.js";
+import { agentChats, agentMessages, agentProjects, agentTasks, users } from "./db/schema.js";
+import { HttpError } from "./http.js";
+import { withLocale } from "./i18n.js";
+
+/**
+ * Conversations of a person with their agents, about a project or about all tasks. What is said are messages like any
+ * other, in a thread of its own; whoever answers gets what was said, so that another agent or model can go on with it.
+ */
+export const CHAT_THREAD = "chat";
+const threadOf = (id: string) => `chat:${id}`;
+/** What was said over again is kept, and shown nowhere. */
+const oldThreadOf = (id: string) => `chat-old:${id}`;
+
+type Row = typeof agentChats.$inferSelect;
+
+/** Why a task went to whom, with what: in words for the person. */
+export function whyDispatched(d: Dispatch, why: string): string {
+  const percent = d.left === null ? "" : `${d.left}%`;
+  return [
+    why,
+    d.insteadOf ? t("agents.dispatch.instead", { from: d.insteadOf.name, to: d.agent.name }) : "",
+    d.saves ? t("agents.dispatch.saves", { name: d.agent.name, percent }) : percent && !d.insteadOf ? t("agents.dispatch.left", { name: d.agent.name, percent }) : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
+export function createAgentChats(app: FastifyInstance) {
+  const { db } = app;
+  const collab = app.agentCollab;
+
+  /** An answer is awaited while the person said the last thing: that it was received isn't an answer. */
+  const waiting = (id: string) => {
+    const last = db.select().from(agentMessages).where(eq(agentMessages.threadId, threadOf(id))).orderBy(desc(agentMessages.seq)).limit(10).all().find((m) => m.kind !== "status_update");
+    return last?.fromType === "human";
+  };
+  const toInfo = ({ ownerUserId: _, archivedAt: __, createdAt, updatedAt, ...row }: Row): AgentChatInfo => ({
+    ...row,
+    waiting: waiting(row.id),
+    createdAt: createdAt.toISOString(),
+    updatedAt: updatedAt.toISOString(),
+  });
+
+  const row = (spaceId: string, id: string) => db.select().from(agentChats).where(and(eq(agentChats.id, id), eq(agentChats.spaceId, spaceId))).get();
+  function own(caller: AgentCaller, spaceId: string, id: string): Row {
+    const chat = row(spaceId, id);
+    if (!chat || caller.type !== "human" || chat.ownerUserId !== caller.userId) throw new HttpError(404, "not_found", "There is no such conversation.");
+    return chat;
+  }
+  /** The agent that answers in it, now or for a message it was given before another took over. */
+  function answered(caller: AgentCaller, spaceId: string, id: string): Row {
+    const chat = row(spaceId, id);
+    const its =
+      chat &&
+      caller.type === "agent" &&
+      chat.ownerUserId === caller.userId &&
+      (chat.agentId === caller.agentId ||
+        !!db.select({ id: agentMessages.id }).from(agentMessages).where(and(eq(agentMessages.threadId, threadOf(id)), eq(agentMessages.toAgentId, caller.agentId))).get());
+    if (!its) throw new HttpError(404, "not_found", "There is no such conversation of yours.");
+    return chat;
+  }
+
+  const teamOf = (userId: string, spaceId: string) => collab.listAgents(spaceId, { viewer: { userId, all: false } }).filter((a) => !a.parentAgentId && !a.revokedAt);
+  function requireAgent(userId: string, spaceId: string, agentId: string) {
+    if (!teamOf(userId, spaceId).some((a) => a.id === agentId)) throw new HttpError(400, "unknown_agent", "Talk with one of your own agents in this space.");
+  }
+  function requireProject(spaceId: string, projectId: string | null) {
+    if (projectId && !db.select({ id: agentProjects.id }).from(agentProjects).where(and(eq(agentProjects.id, projectId), eq(agentProjects.spaceId, spaceId))).get()) {
+      throw new HttpError(404, "unknown_project", "There is no such project in this space.");
+    }
+  }
+
+  return {
+    list(caller: AgentCaller, spaceId: string): AgentChatInfo[] {
+      return db
+        .select()
+        .from(agentChats)
+        .where(and(eq(agentChats.spaceId, spaceId), eq(agentChats.ownerUserId, caller.userId), isNull(agentChats.archivedAt)))
+        .orderBy(desc(agentChats.updatedAt))
+        .limit(200)
+        .all()
+        .map(toInfo);
+    },
+
+    create(caller: AgentCaller, spaceId: string, input: z.output<typeof agentChatInput>, now = new Date()): AgentChatInfo {
+      requireProject(spaceId, input.projectId);
+      requireAgent(caller.userId, spaceId, input.agentId);
+      return toInfo(db.insert(agentChats).values({ ...input, id: randomUUID(), spaceId, ownerUserId: caller.userId, createdAt: now, updatedAt: now }).returning().get());
+    },
+
+    update(caller: AgentCaller, spaceId: string, id: string, { archived, ...input }: z.output<typeof agentChatUpdateInput>, now = new Date()): AgentChatInfo {
+      const chat = own(caller, spaceId, id);
+      if (input.agentId && input.agentId !== chat.agentId) requireAgent(caller.userId, spaceId, input.agentId);
+      return toInfo(
+        db
+          .update(agentChats)
+          .set({ ...input, ...(archived !== undefined ? { archivedAt: archived ? now : null } : {}) })
+          .where(eq(agentChats.id, chat.id))
+          .returning()
+          .get(),
+      );
+    },
+
+    read(caller: AgentCaller, spaceId: string, id: string): { chat: AgentChatInfo; messages: AgentMessageInfo[]; tasks: Record<string, AgentTaskInfo[]> } {
+      const chat = own(caller, spaceId, id);
+      const { messages } = collab.getThread(spaceId, { threadId: threadOf(id), recentLimit: 500, viewer: collab.viewerOf(caller, false) });
+      const made = messages.length
+        ? db
+            .select({ id: agentTasks.id, for: agentTasks.chatMessageId })
+            .from(agentTasks)
+            .where(and(eq(agentTasks.spaceId, spaceId), isNotNull(agentTasks.chatMessageId), inArray(agentTasks.chatMessageId, messages.map((m) => m.id))))
+            .orderBy(asc(agentTasks.createdAt))
+            .all()
+        : [];
+      const tasks: Record<string, AgentTaskInfo[]> = {};
+      for (const m of made) (tasks[m.for!] ??= []).push(collab.getTask(spaceId, m.id, caller));
+      return { chat: toInfo(chat), messages, tasks };
+    },
+
+    /** Says something; with `replaceId`, instead of what was said from there on. */
+    send(caller: AgentCaller, spaceId: string, id: string, { body, fileIds, replaceId }: z.output<typeof agentChatMessageInput>, now = new Date()): AgentMessageInfo {
+      const chat = own(caller, spaceId, id);
+      if (!chat.agentId) throw new HttpError(409, "no_agent", "Choose who answers first.");
+      return db.transaction(() => {
+        if (replaceId) {
+          const from = db.select().from(agentMessages).where(and(eq(agentMessages.id, replaceId), eq(agentMessages.threadId, threadOf(id)))).get();
+          if (!from || from.fromType !== "human") throw new HttpError(404, "not_found", "There is no such message of yours here.");
+          db.update(agentMessages)
+            .set({ threadId: oldThreadOf(id) })
+            .where(and(eq(agentMessages.threadId, threadOf(id)), gte(agentMessages.seq, from.seq)))
+            .run();
+          // The short version would still tell what is no longer said.
+          if (chat.summarizedSeq >= from.seq) db.update(agentChats).set({ summary: "", summarizedSeq: 0 }).where(eq(agentChats.id, id)).run();
+        }
+        const message = collab.sendMessage(
+          caller,
+          spaceId,
+          { toAgentId: chat.agentId!, projectId: chat.projectId, kind: "message", body, fileIds, mentions: [], syncToPage: false },
+          now,
+          { threadId: threadOf(id) },
+        );
+        db.update(agentChats)
+          .set({ updatedAt: now, ...(chat.title ? {} : { title: body.split("\n")[0]!.slice(0, 60) }) })
+          .where(eq(agentChats.id, id))
+          .run();
+        return message;
+      });
+    },
+
+    /** All that is needed to answer, whoever answered before: what was said since the summary, the memory, the rules and the team. */
+    context(caller: AgentCaller, spaceId: string, id: string): AgentChatContext {
+      const chat = answered(caller, spaceId, id);
+      const project = chat.projectId ? collab.listProjects(spaceId).find((p) => p.id === chat.projectId) : undefined;
+      const names = new Map(collab.listAgents(spaceId, { includeRevoked: true }).map((a) => [a.id, a.name]));
+      const said = db
+        .select()
+        .from(agentMessages)
+        .where(and(eq(agentMessages.threadId, threadOf(id)), gt(agentMessages.seq, chat.summarizedSeq)))
+        .orderBy(asc(agentMessages.seq))
+        .all()
+        .filter((m) => m.kind !== "status_update");
+      const rules = collab.settingsForAgent(caller.type === "agent" ? caller.agentId : "")?.rules;
+      return {
+        chat: toInfo(chat),
+        projectName: project?.name ?? null,
+        rules: [rules, project?.rules].filter(Boolean).join("\n\n"),
+        messages: said.map((m) => ({ id: m.id, seq: m.seq, fromType: m.fromType, senderName: m.fromAgentId ? (names.get(m.fromAgentId) ?? "") : "", body: m.body })),
+        memory: app.memory
+          .notesFor({ spaceId, projectId: chat.projectId, userId: chat.ownerUserId, text: `${chat.title}\n${said.at(-1)?.body ?? ""}` })
+          .map(({ kind, title, body }) => ({ kind, title, body })),
+        team: teamOf(chat.ownerUserId, spaceId)
+          .filter((a) => !a.paused)
+          .map((a) => ({
+            name: a.name,
+            kind: a.kind,
+            duty: a.duty,
+            online: a.status !== "offline",
+            left: a.quota?.state === "exhausted" ? 0 : leastLeft(a),
+            models: (a.tuning?.models ?? []).map((m) => m.id).slice(0, 12),
+            efforts: a.tuning?.efforts ?? [],
+          })),
+        tasks: collab
+          .listTasks(spaceId, { projectId: chat.projectId ?? undefined, viewer: { userId: chat.ownerUserId, all: false }, limit: 200 })
+          .filter((x) => !["done", "cancelled"].includes(x.status))
+          .slice(0, 25)
+          .map((x) => ({ title: x.title, status: x.status, agent: x.assigneeName, percent: x.progressPercent })),
+      };
+    },
+
+    /** What was said up to a message, in short: kept with the conversation, whoever goes on with it. */
+    summarize(caller: AgentCaller, spaceId: string, id: string, { summary, seq }: z.output<typeof agentChatSummaryInput>): AgentChatInfo {
+      const chat = answered(caller, spaceId, id);
+      // Said over again meanwhile, or summed up further by another answer.
+      const there = db.select({ id: agentMessages.id }).from(agentMessages).where(and(eq(agentMessages.threadId, threadOf(id)), eq(agentMessages.seq, seq))).get();
+      if (!there || seq <= chat.summarizedSeq) return toInfo(chat);
+      return toInfo(db.update(agentChats).set({ summary, summarizedSeq: seq }).where(eq(agentChats.id, id)).returning().get());
+    },
+
+    /** Makes the tasks an answer came with, each for whoever has enough left of their plan, and writes down what is to be remembered. */
+    act(caller: AgentCaller, spaceId: string, id: string, input: AgentChatActions): { tasks: AgentTaskInfo[]; memory: number } {
+      const chat = answered(caller, spaceId, id);
+      if (caller.type !== "agent") throw new HttpError(403, "forbidden", "Agents only.");
+      const asked = db.select().from(agentMessages).where(and(eq(agentMessages.id, input.messageId), eq(agentMessages.threadId, threadOf(id)))).get();
+      if (!asked || asked.fromType !== "human" || asked.toAgentId !== caller.agentId) throw new HttpError(409, "message_replaced", "This message was not asked of you, or was said over again: nothing was made.");
+      const team = teamOf(caller.userId, spaceId).filter((a) => !a.paused);
+      const locale = db.select({ locale: users.locale }).from(users).where(eq(users.id, chat.ownerUserId)).get()!.locale as Locale;
+      const made = db.transaction(() => {
+        const tasks: AgentTaskInfo[] = [];
+        input.tasks.forEach((task, i) => {
+          // Only those it named, or itself: who may not be used is in the rules it was given.
+          const named = task.agents.map((name) => {
+            const found = team.find((a) => a.name.toLowerCase() === name.replace(/^@/, "").toLowerCase());
+            if (!found) throw new HttpError(400, "unknown_agent", `There is no agent "${name}". There are: ${team.map((a) => a.name).join(", ")}.`);
+            return found;
+          });
+          const self = team.filter((a) => a.id === caller.agentId);
+          const chosen = dispatch(named.length ? named : self, { title: task.title, description: task.description, acceptanceCriteria: task.acceptance, priority: task.priority }, task);
+          if (!chosen) throw new HttpError(400, "unknown_agent", "Nobody can do this task.");
+          if (task.after.some((n) => n > i)) throw new HttpError(400, "invalid_input", "A task can only come after those before it.");
+          tasks.push(
+            collab.createTask(
+              caller,
+              spaceId,
+              {
+                projectId: chat.projectId,
+                title: task.title,
+                description: task.description,
+                acceptanceCriteria: task.acceptance,
+                assigneeAgentIds: [chosen.agent.id],
+                priority: task.priority,
+                model: chosen.model,
+                effort: chosen.effort,
+                dependsOn: task.after.map((n) => tasks[n - 1]!.id),
+                fileIds: asked.fileIds,
+                relatedPageIds: [],
+                requiredCapabilities: [],
+                maxAttempts: 3,
+                idempotencyKey: `chat-${asked.id}-${i}`,
+              },
+              new Date(),
+              { dispatchNote: withLocale(locale, () => whyDispatched(chosen, task.why)), messageId: asked.id },
+            ),
+          );
+        });
+        return tasks;
+      });
+      let memory = 0;
+      for (const note of input.memory) {
+        try {
+          const place = chat.projectId ? { scope: "project" as const, projectId: chat.projectId } : { scope: "space" as const, spaceId };
+          app.memory.create({ userId: caller.userId, agentId: collab.identityIdOf(caller.agentId), onOthersTask: false }, { ...note, ...place, tags: [], confidence: "inferred", force: false });
+          memory++;
+        } catch (err) {
+          // Known already.
+          if (!(err instanceof HttpError) || err.code !== "memory_duplicate") throw err;
+        }
+      }
+      return { tasks: made, memory };
+    },
+  };
+}

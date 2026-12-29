@@ -3802,4 +3802,7 @@ export const es: Catalogue = {
   "agents.activity.items": "{count} elementos",
   "agents.activity.general": "Actividad del proyecto y espacio",
   "agents.activity.repeated": "×{count}",
+  "agents.dispatch.instead": "A {from} casi no le queda plan, así que pasa a {to}.",
+  "agents.dispatch.saves": "A {name} le queda el {percent} del plan: un modelo más ligero o menos razonamiento.",
+  "agents.dispatch.left": "A {name} le queda el {percent} del plan.",
 };

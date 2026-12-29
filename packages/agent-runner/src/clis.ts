@@ -359,6 +359,34 @@ export async function tuningOf(kind: AgentKind, home = os.homedir()): Promise<Ag
   return { model: !!cli.tune.model, models: known, efforts: cli.tune.effort ? cli.efforts : [] };
 }
 
+/** What a command line takes when nothing is named, as set in its own settings; empty where it doesn't say. */
+export function defaultsOf(kind: AgentKind, home = os.homedir()): NonNullable<AgentTuning["defaults"]> {
+  const read = (file: string) => {
+    try {
+      return fs.readFileSync(file, "utf8");
+    } catch {
+      return "";
+    }
+  };
+  const named = (v: unknown) => (typeof v === "string" && /^[A-Za-z0-9][\w.:/@+[\]-]{0,119}$/.test(v) ? v : undefined);
+  const told = (model: unknown, effort: unknown) => ({ ...(named(model) ? { model: named(model) } : {}), ...(named(effort) ? { effort: named(effort)!.toLowerCase() } : {}) });
+  if (kind === "claude-code") {
+    try {
+      const set = JSON.parse(read(path.join(process.env.CLAUDE_CONFIG_DIR || path.join(home, ".claude"), "settings.json"))) as { model?: unknown; effortLevel?: unknown };
+      return told(set.model, set.effortLevel);
+    } catch {
+      return {};
+    }
+  }
+  if (kind === "codex") {
+    // Only what is said before the first table: a profile's own model isn't the usual one.
+    const top = read(path.join(process.env.CODEX_HOME || path.join(home, ".codex"), "config.toml")).split(/^\s*\[/m)[0]!;
+    const value = (key: string) => new RegExp(`^\\s*${key}\\s*=\\s*["']([^"']+)["']`, "m").exec(top)?.[1];
+    return told(value("model"), value("model_reasoning_effort"));
+  }
+  return {};
+}
+
 // --- Finding them ---
 
 /** Where command lines are when they aren't in the PATH, which is the one of when the computer was connected. */

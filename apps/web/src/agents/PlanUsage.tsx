@@ -1,4 +1,4 @@
-import { intlLocale, PLAN_TOLD_BY, sortPlanWindows, t, type AgentInfo, type AgentPlanWindow } from "@nootion/shared";
+import { intlLocale, LOW, leftOf, PLAN_TOLD_BY, sortPlanWindows, t, type AgentInfo, type AgentPlanWindow } from "@nootion/shared";
 import { SkeletonBar } from "../components/Skeleton";
 import { Badge } from "../ui/badge";
 import { Progress } from "../ui/progress";
@@ -19,21 +19,6 @@ export function windowName({ name, minutes }: Pick<AgentPlanWindow, "name" | "mi
         : unit(minutes, "minute");
   return name ? `${length} · ${name.replaceAll("_", " ")}` : length;
 }
-
-/** What is left of a limit now, in percent: null when that isn't known, or no longer. */
-export function leftOf(w: AgentPlanWindow, now = new Date()): { percent: number | null; begun: boolean } {
-  const begun = !!w.resetsAt && new Date(w.resetsAt) <= now;
-  return { begun, percent: begun || w.usedPercent === null ? null : Math.round(Math.min(100, Math.max(0, 100 - w.usedPercent))) };
-}
-
-/** What is left of the limit that is reached first, in percent; null when nothing is known. */
-export function leastLeft({ plan }: Pick<AgentInfo, "plan">, now = new Date()): number | null {
-  const known = (plan?.windows ?? []).flatMap((w) => leftOf(w, now).percent ?? []);
-  return known.length ? Math.min(...known) : null;
-}
-
-/** At this much, in percent, or less, little is left. */
-export const LOW = 10;
 
 /** "60% left". */
 export const leftText = (percent: number) =>

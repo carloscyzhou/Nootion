@@ -12,9 +12,10 @@ import {
   type AgentKind,
   type AgentPlan,
   type AgentQuotaProbe,
+  type TaskHandoff,
 } from "@nootion/shared";
 import { planUsage } from "./account.js";
-import { asOneAnswer, watchToolStream, type OnActivity } from "./activity.js";
+import { asOneAnswer, watchRun, watchToolStream, type OnActivity, type RunProgress } from "./activity.js";
 import { cliEnv, findCli, invocation, canResume, type CliInvocationSpec, type CliTune } from "./clis.js";
 import { listed, type LocalFile } from "./files.js";
 import { antigravityPlan, classifyCliFailure, formatProbeCommand, nearlyUsedUp, planIn, ProbeUnknownError, QuotaError, sanitizeProbeOutput } from "./quota.js";
@@ -45,6 +46,8 @@ export interface CliExecutionInput {
   followUpPrompt?: string;
   /** Told of what the command line does, while it does it. */
   onActivity?: OnActivity;
+  /** Told what it has used, and its session, while it runs. */
+  onProgress?: (progress: RunProgress) => void;
   /** Ends it: the task was given to someone else, or called off. */
   signal?: AbortSignal;
 }
@@ -92,6 +95,28 @@ export function selectTaskToolGroups(contextPack: AgentContextPack, mode: "imple
     .filter((tool) => !listed.has(tool) && !RUNNERS_OWN.has(tool) && (words.has(tool) || (tool === "read_page" && relatedPages.length > 0)));
   return [...always, ...new Set(named)];
 }
+
+/** What another agent did on the task, or this one before it was stopped: read in place of the files and pages it had read. */
+export function handoffSection(pack: TaskHandoff, sameAgent: boolean): string[] {
+  const list = (title: string, items: string[]) => (items.length ? [`${title}:`, ...items.map((x) => `- ${x}`)] : []);
+  return [
+    "",
+    `### Where It Stands (handoff ${pack.number}${pack.fromName && !sameAgent ? `, from ${pack.fromName}` : ""})`,
+    "The work goes on, it doesn't start anew. Don't do again what is done, and don't read again what was read for it: begin with the next step. Look only at the files named here, at `git log` and `git diff` where you need them, and at what was said since. Send the steps with those done kept (`task_update_progress`).",
+    `- Progress: ${pack.percent ?? 0}%${pack.lastNote ? `; last said: ${pack.lastNote}` : ""}`,
+    ...list("- Done", pack.done),
+    ...list("- Left", pack.left),
+    ...(pack.next ? [`- Next step: ${pack.next}`] : []),
+    ...(pack.branch ? [`- Branch: ${pack.branch}`] : []),
+    ...list("- Commits", pack.commits.map((c) => `${c.id} ${c.title}`)),
+    ...(pack.files.length ? [`- Files changed: ${pack.files.join(", ")}`] : []),
+    ...(pack.testResult ? [`- Tests: ${pack.testResult}`] : []),
+    ...(pack.stoppedBy ? [`- It had stopped at: ${pack.stoppedBy}`] : []),
+    ...(pack.note ? [`- Note: ${pack.note}`] : []),
+  ];
+}
+/** A task in the hands of whoever took it over: not what a finished handoff said when it was reviewed since. */
+const goesOn = ({ handoff, lastSubmittedByAgentId }: AgentContextPack["task"]) => (handoff?.acceptedAt && !lastSubmittedByAgentId ? handoff : null);
 
 /** Builds the headless prompt sent to `codex exec`, `claude -p`, or `agy -p` with full security boundary & context pack. */
 export function buildAgentPrompt(input: CliExecutionInput): string {
@@ -151,7 +176,9 @@ export function buildAgentPrompt(input: CliExecutionInput): string {
     );
   }
 
-  if (task.handoffNote) {
+  const pack = goesOn(task);
+  if (pack) sections.push(...handoffSection(pack, pack.fromAgentId === pack.toAgentId));
+  if (task.handoffNote && task.handoffNote !== pack?.note) {
     sections.push("", "### Handoff Note from Previous Agent", task.handoffNote);
   }
   const answers = discussionSummary.recentMessages.filter((m) => m.kind === "answer" && m.answerTo);
@@ -201,7 +228,9 @@ export function buildResumePrompt(input: CliExecutionInput): string {
     "Apply the latest feedback, answers, or requirement changes below, verify your changes, and summarize concisely what you updated.",
     PROGRESS_RULES,
   ];
-  if (task.handoffNote) sections.push("", "### Where It Stood", task.handoffNote);
+  const pack = goesOn(task);
+  if (pack) sections.push(...handoffSection(pack, pack.fromAgentId === pack.toAgentId));
+  if (task.handoffNote && task.handoffNote !== pack?.note) sections.push("", "### Where It Stood", task.handoffNote);
   if (effectiveSpec) sections.push("", "### What the Task's Person Added (all in force, latest last)", effectiveSpec);
   if (recent.length > 0) {
     sections.push("", "### Latest Messages & Feedback", ...recent.map((m) => `- [${m.kind}] ${m.senderName}: ${m.body}`));
@@ -348,12 +377,15 @@ export interface CliAnswerInput {
   before: { from: string; body: string }[];
   /** What it is doing at the moment, if anything. */
   doing: string;
+  /** Said to the command line as it is, instead of all this (chat.ts). */
+  prompt?: string;
   tune?: CliTune;
 }
 
 export type AgentAnswerer = (input: CliAnswerInput) => Promise<{ text: string; tokensUsed: number; costCentsUsed: number }>;
 
 export function buildAnswerPrompt(input: CliAnswerInput): string {
+  if (input.prompt) return input.prompt;
   return [
     AGENT_SECURITY_BOUNDARY,
     "",
@@ -411,7 +443,7 @@ export const defaultCliExecutor: AgentExecutor = async (input) => {
     const resumePrompt = input.followUpPrompt || buildResumePrompt(input);
     const resumeSpec = buildCliInvocation(input, resumePrompt, input.sessionId);
     try {
-      const out = await runCli(input.kind, resumeSpec, input.worktreePath, { signal: input.signal, onActivity: input.onActivity, logDir: input.logDir });
+      const out = await runCli(input.kind, resumeSpec, input.worktreePath, { signal: input.signal, onActivity: input.onActivity, onProgress: input.onProgress, logDir: input.logDir });
       stdout = out.stdout;
       stderr = out.stderr;
       resumed = true;
@@ -424,7 +456,7 @@ export const defaultCliExecutor: AgentExecutor = async (input) => {
   if (!resumed) {
     const freshPrompt = input.followUpPrompt ? `${buildAgentPrompt(input)}\n\n### New Instructions from User\n${input.followUpPrompt}` : buildAgentPrompt(input);
     const spec = buildCliInvocation(input, freshPrompt);
-    const out = await runCli(input.kind, spec, input.worktreePath, { signal: input.signal, onActivity: input.onActivity, logDir: input.logDir });
+    const out = await runCli(input.kind, spec, input.worktreePath, { signal: input.signal, onActivity: input.onActivity, onProgress: input.onProgress, logDir: input.logDir });
     stdout = out.stdout;
     stderr = out.stderr;
   }
@@ -477,7 +509,7 @@ async function runCli(
   kind: AgentKind,
   spec: CliInvocationSpec,
   cwd: string,
-  { onActivity, probe, logDir, ...opts }: { timeout?: number; signal?: AbortSignal; onActivity?: OnActivity; probe?: boolean; logDir?: string } = {},
+  { onActivity, onProgress, probe, logDir, ...opts }: { timeout?: number; signal?: AbortSignal; onActivity?: OnActivity; onProgress?: (p: RunProgress) => void; probe?: boolean; logDir?: string } = {},
 ): Promise<{ stdout: string; stderr: string }> {
   const streams = spec.args.includes("stream-json");
   const stdoutChunks: Buffer[] = [];
@@ -497,6 +529,7 @@ async function runCli(
       });
       child.stdout.on("data", (chunk: Buffer) => stdoutChunks.push(chunk));
       child.stderr.on("data", (chunk: Buffer) => stderrChunks.push(chunk));
+      if (onProgress && streams) child.stdout.on("data", watchRun(onProgress));
       if (onActivity) {
         if (streams) child.stdout.on("data", watchToolStream(cwd, onActivity, logDir));
         for (const out of [child.stdout, child.stderr]) out.on("data", () => onActivity(null));

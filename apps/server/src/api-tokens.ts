@@ -209,8 +209,8 @@ const ALLOWED: [methods: string, path: RegExp][] = [
   ["POST", /^\/api\/memory\/[^/]+\/supersede$/],
   // Multi-agent collaboration endpoints (token management & space safety settings mutations stay human-only).
   ["GET POST", /^\/api\/agents\/(register|heartbeat|whoami|stream|ws|join|leave|wait|spawn|conversations)$/],
-  ["GET", /^\/api\/spaces\/[^/]+\/agents(\/(settings|events|projects|tasks(\/[^/]+(\/context)?)?|messages(\/(inbox|thread))?))?$/],
-  ["POST", /^\/api\/spaces\/[^/]+\/agents\/([^/]+\/profile|files(\/link)?|projects|tasks(\/propose|\/[^/]+\/(claim|progress|activity|submit|review|block|unblock|handoff|accept-handoff))?|messages)$/],
+  ["GET", /^\/api\/spaces\/[^/]+\/agents(\/(settings|events|projects|tasks(\/[^/]+(\/context)?)?|messages(\/(inbox|thread))?|chats\/[^/]+\/context))?$/],
+  ["POST", /^\/api\/spaces\/[^/]+\/agents\/([^/]+\/profile|files(\/link)?|projects|tasks(\/propose|\/[^/]+\/(claim|progress|activity|submit|review|block|unblock|handoff|accept-handoff|pause|resume))?|messages|chats\/[^/]+\/(summary|actions))$/],
   ["PATCH", /^\/api\/spaces\/[^/]+\/agents\/(tasks|projects)\/[^/]+$/],
 ];
 // Reading with a request body: allowed to read-only tokens.

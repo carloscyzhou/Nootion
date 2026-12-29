@@ -2,6 +2,11 @@ import type { FastifyInstance, FastifyPluginAsync, FastifyRequest } from "fastif
 import {
   AGENT_EVENT_TYPES,
   AGENT_TASK_STATUSES,
+  agentChatActionsInput,
+  agentChatInput,
+  agentChatMessageInput,
+  agentChatSummaryInput,
+  agentChatUpdateInput,
   agentHeartbeatInput,
   agentJoinInput,
   agentFoundInput,
@@ -39,6 +44,7 @@ import {
   RUNNER_HEADER,
   type AgentTaskStatus,
 } from "@nootion/shared";
+import { createAgentChats } from "../agent-chats.js";
 import { createAgentPlans } from "../agent-plans.js";
 import { agentCallerIn, conversationScope, kindOfClient, MCP_CLIENT_HEADER, resolveSpaceCaller, WAIT_HEADER, waits, type AgentCaller } from "../agents.js";
 import { connectScript, PAIRING_CODE, runnerSource } from "../agent-pairing.js";
@@ -583,6 +589,52 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
     const input = parseBody(taskHandoffInput, req.body);
     return { task: app.agentCollab.handoffTask(caller, req.params.spaceId, req.params.taskId, input) };
   });
+
+  for (const [path, change] of [
+    ["pause", app.agentCollab.pauseTask],
+    ["resume", app.agentCollab.resumeTask],
+  ] as const) {
+    app.post<{ Params: { spaceId: string; taskId: string } }>(`/spaces/:spaceId/agents/tasks/:taskId/${path}`, async (req) => ({
+      task: change(resolveSpaceCaller(app, req, req.params.spaceId), req.params.spaceId, req.params.taskId),
+    }));
+  }
+
+  app.post<{ Params: { spaceId: string } }>("/spaces/:spaceId/agents/refresh-plans", async (req) =>
+    app.agentCollab.refreshPlans(requireHumanSessionEditor(app, req, req.params.spaceId).id, req.params.spaceId),
+  );
+
+  // --- Conversations of a person with their agents (agent-chats.ts) ---
+
+  const chats = createAgentChats(app);
+  type InChat = { Params: { spaceId: string; chatId: string } };
+  /** A person's conversations are theirs to open and to talk in: signed in, not through a token. */
+  const inPerson = (req: FastifyRequest, spaceId: string) => {
+    requireHumanSessionEditor(app, req, spaceId);
+    return resolveSpaceCaller(app, req, spaceId);
+  };
+  app.get<{ Params: { spaceId: string } }>("/spaces/:spaceId/agents/chats", async (req) => ({ chats: chats.list(inPerson(req, req.params.spaceId), req.params.spaceId) }));
+  app.post<{ Params: { spaceId: string } }>("/spaces/:spaceId/agents/chats", async (req) => ({
+    chat: chats.create(inPerson(req, req.params.spaceId), req.params.spaceId, parseBody(agentChatInput, req.body)),
+  }));
+  app.get<InChat>("/spaces/:spaceId/agents/chats/:chatId", async (req) => chats.read(inPerson(req, req.params.spaceId), req.params.spaceId, req.params.chatId));
+  app.patch<InChat>("/spaces/:spaceId/agents/chats/:chatId", async (req) => ({
+    chat: chats.update(inPerson(req, req.params.spaceId), req.params.spaceId, req.params.chatId, parseBody(agentChatUpdateInput, req.body)),
+  }));
+  app.post<InChat>("/spaces/:spaceId/agents/chats/:chatId/messages", async (req) => {
+    const caller = inPerson(req, req.params.spaceId);
+    const input = await withFiles(caller, req.params.spaceId, parseBody(agentChatMessageInput, req.body));
+    return { message: chats.send(caller, req.params.spaceId, req.params.chatId, input) };
+  });
+  // For the agent that answers.
+  app.get<InChat>("/spaces/:spaceId/agents/chats/:chatId/context", async (req) => ({
+    context: chats.context(resolveSpaceCaller(app, req, req.params.spaceId), req.params.spaceId, req.params.chatId),
+  }));
+  app.post<InChat>("/spaces/:spaceId/agents/chats/:chatId/summary", async (req) => ({
+    chat: chats.summarize(resolveSpaceCaller(app, req, req.params.spaceId), req.params.spaceId, req.params.chatId, parseBody(agentChatSummaryInput, req.body)),
+  }));
+  app.post<InChat>("/spaces/:spaceId/agents/chats/:chatId/actions", async (req) =>
+    chats.act(resolveSpaceCaller(app, req, req.params.spaceId), req.params.spaceId, req.params.chatId, parseBody(agentChatActionsInput, req.body)),
+  );
 
   app.post<{ Params: { spaceId: string; taskId: string } }>("/spaces/:spaceId/agents/tasks/:taskId/accept-handoff", async (req) => {
     const caller = resolveSpaceCaller(app, req, req.params.spaceId);

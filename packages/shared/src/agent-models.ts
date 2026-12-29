@@ -142,6 +142,10 @@ export function classifyTaskComplexity(task: TaskTierInput): { tier: TaskComplex
   return { tier: "standard", effort: "medium", reason: "standard task scope" };
 }
 
+/** The cheapest to run of what a command line takes. */
+export const lightModel = (tuning: AgentTuning | null | undefined): AgentModel | undefined =>
+  tuning?.models.find((m) => /\b(haiku|flash|mini|lite)\b/i.test(m.id));
+
 /**
  * The model and the effort a task is started with. What was chosen in Nootion stands; what was left open follows the task:
  * a small change gets a light model and little thought, a complex one much thought. Else the command line's own model stays.
@@ -156,7 +160,7 @@ export function recommendModelAndEffort(
   const pinned = chosenModel({ ...configured, tuning: tuning ?? null });
   if (!tuning || (pinned.model && pinned.effort)) return as(configured);
 
-  const light = tier === "simple" ? tuning.models.find((m) => /\b(haiku|flash|mini|lite)\b/i.test(m.id)) : undefined;
+  const light = tier === "simple" ? lightModel(tuning) : undefined;
   const model = pinned.model || light?.id || "";
   const found = tuning.models.find((m) => m.id === model);
   // Where the name says how hard it thinks, there is nothing to say about a model that isn't named.

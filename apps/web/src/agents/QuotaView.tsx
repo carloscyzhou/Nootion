@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { ChevronRight, Gauge } from "lucide-react";
-import { quotaLow, quotaOut, t, type AgentInfo, type AgentTaskInfo, type MessageKey } from "@nootion/shared";
+import { leastLeft, LOW, quotaLow, quotaOut, t, type AgentInfo, type AgentTaskInfo, type MessageKey } from "@nootion/shared";
 import { SkeletonBar } from "../components/Skeleton";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -9,7 +9,7 @@ import { Progress } from "../ui/progress";
 import { mostTelling } from "./AgentView";
 import { type AgentInSpaces, type AgentSpace } from "./data";
 import { AgentMark, cardClass, clock, kindName, quotaText, StatusText } from "./parts";
-import { hasPlan, leastLeft, leftText, LOW, PlanSkeleton, PlanUsage } from "./PlanUsage";
+import { hasPlan, leftText, PlanSkeleton, PlanUsage } from "./PlanUsage";
 import { ProbeDetails } from "./ProbeDetails";
 import { usageText } from "./TaskView";
 

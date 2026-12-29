@@ -22,6 +22,8 @@ import {
 } from "lucide-react";
 import {
   atLeast,
+  leastLeft,
+  LOW,
   quotaLow,
   quotaOut,
   t,
@@ -62,7 +64,7 @@ import {
 import { canChooseModel, tuneText } from "./ModelPicker";
 import { NewTaskDialog } from "./NewTask";
 import { AgentMark, agentDoing, agentState, Button, IconButton, kindName, loadOf, Picker, Segments } from "./parts";
-import { leastLeft, leftText, LOW } from "./PlanUsage";
+import { leftText } from "./PlanUsage";
 import { ProjectDialog } from "./ProjectDialog";
 import { QuotaSkeleton, QuotaView } from "./QuotaView";
 import { RulesDialog } from "./RulesDialog";

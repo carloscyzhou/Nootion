@@ -7,6 +7,8 @@ import type {
   AgentEventType,
   AgentTaskActivity,
   AgentTaskStep,
+  TaskHandoff,
+  TaskPause,
   AgentKind,
   AgentMessageKind,
   AgentPauseReason,
@@ -1251,6 +1253,8 @@ export const agentIdentities = sqliteTable(
     quota: text("quota", { mode: "json" }).$type<AgentQuota>(),
     // How much of that plan was used, as its app last told.
     plan: text("plan", { mode: "json" }).$type<AgentPlan>(),
+    // When it last looked at it, whether anything had changed or not.
+    planCheckedAt: integer("plan_checked_at", { mode: "timestamp_ms" }),
     // How its command line is started; empty: as set there.
     model: text("model").notNull().default(""),
     effort: text("effort").notNull().default(""),
@@ -1380,6 +1384,8 @@ export const agentProjects = sqliteTable(
     repository: text("repository").notNull().default(""),
     assigneeAgentIds: text("assignee_agent_ids", { mode: "json" }).$type<string[]>().notNull().default([]),
     reviewerAgentId: text("reviewer_agent_id").references(() => agents.id, { onDelete: "set null" }),
+    // What people make in it themselves is done once it is submitted.
+    skipReview: integer("skip_review", { mode: "boolean" }).notNull().default(true),
     archivedAt: integer("archived_at", { mode: "timestamp_ms" }),
     createdAt: createdAt(),
     updatedAt: integer("updated_at", { mode: "timestamp_ms" })
@@ -1476,6 +1482,16 @@ export const agentTasks = sqliteTable(
     waitsFor: text("waits_for", { enum: ["quota", "answer"] }),
     resumesAt: integer("resumes_at", { mode: "timestamp_ms" }),
     handoffNote: text("handoff_note"),
+    // Where it stood when it last went to another agent, or was stopped.
+    handoff: text("handoff", { mode: "json" }).$type<TaskHandoff>(),
+    paused: text("paused", { mode: "json" }).$type<TaskPause>(),
+    skipReview: integer("skip_review", { mode: "boolean" }).notNull().default(false),
+    // For this task only; empty: as its agent is set.
+    model: text("model").notNull().default(""),
+    effort: text("effort").notNull().default(""),
+    dispatchNote: text("dispatch_note"),
+    // What was said in a conversation (agent_chats) that it was made for.
+    chatMessageId: text("chat_message_id"),
     priority: text("priority").$type<AgentTaskPriority>().notNull().default("medium"),
     deadline: integer("deadline", { mode: "timestamp_ms" }),
     attemptCount: integer("attempt_count").notNull().default(0),
@@ -1551,6 +1567,37 @@ export const agentMessages = sqliteTable(
     index("agent_messages_thread_idx").on(t.threadId, t.seq),
     index("agent_messages_to_idx").on(t.toAgentId, t.seq),
   ],
+);
+
+/**
+ * A conversation of a person with one of their agents, about a project or about all tasks. Its messages are in
+ * agent_messages, in the thread "chat:<id>"; what was written over again goes to "chat-old:<id>".
+ */
+export const agentChats = sqliteTable(
+  "agent_chats",
+  {
+    id: text("id").primaryKey(),
+    spaceId: text("space_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    projectId: text("project_id").references(() => agentProjects.id, { onDelete: "cascade" }),
+    ownerUserId: text("owner_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    title: text("title").notNull().default(""),
+    agentId: text("agent_id").references(() => agents.id, { onDelete: "set null" }),
+    model: text("model").notNull().default(""),
+    effort: text("effort").notNull().default(""),
+    // What was said up to a message, in short, once it was too long to be read again every time.
+    summary: text("summary").notNull().default(""),
+    summarizedSeq: integer("summarized_seq").notNull().default(0),
+    archivedAt: integer("archived_at", { mode: "timestamp_ms" }),
+    createdAt: createdAt(),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(unixepoch('subsec') * 1000)`),
+  },
+  (t) => [index("agent_chats_owner_idx").on(t.spaceId, t.ownerUserId, t.updatedAt)],
 );
 
 /**

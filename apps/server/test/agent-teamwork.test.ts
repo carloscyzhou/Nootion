@@ -43,7 +43,7 @@ const roster = async (who = admin, q = "") => (await who.get(url(q))).json() as 
 const events = async (types: string, who = admin, q = "") => (await who.get(url(`/events?types=${types}${q}`))).json().events as AgentEventInfo[];
 const taskOf = async (id: string, who = admin) => (await who.get(url(`/tasks/${id}`))).json().task as AgentTaskInfo;
 const newTask = async (who: Client, body: Record<string, unknown> = {}) =>
-  (await who.post(url("/tasks"), { title: "T", acceptanceCriteria: "- ok", ...body })).json().task as AgentTaskInfo;
+  (await who.post(url("/tasks"), { title: "T", acceptanceCriteria: "- ok", skipReview: false, ...body })).json().task as AgentTaskInfo;
 const later = (sec: number) => app.agentCollab.sweepTimeouts(new Date(Date.now() + sec * 1000));
 
 async function mcp(token: string) {
@@ -834,7 +834,7 @@ describe("conversations and command lines", () => {
     expect((await made(free)).project).toBeNull();
   });
 
-  it("a task given to someone else is theirs alone, and starts anew", async () => {
+  it("a task given to someone else goes on where it stood", async () => {
     const [a, b] = [await globalAgent(admin, "codex-a"), await globalAgent(admin, "codex-b")];
     const beat = async (token: string, body: object) =>
       (await app.inject({ method: "POST", url: "/api/agents/heartbeat", headers: { authorization: `Bearer ${token}` }, payload: body })).json()
@@ -844,12 +844,12 @@ describe("conversations and command lines", () => {
     await a.call("task_update_progress", { task_id: task.id, progress_note: "Half", percent: 50 });
     expect((await admin.patch(url(`/tasks/${task.id}`), { assigneeAgentIds: [b.id] })).statusCode).toBe(200);
     expect(await taskOf(task.id)).toMatchObject({
-      status: "todo",
+      status: "handoff_pending",
       assigneeAgentIds: [b.id],
-      assigneeAgentId: b.id,
-      progressPercent: null,
-      progressNote: null,
-      claimedAt: null,
+      pendingHandoffToAgentId: b.id,
+      progressPercent: 50,
+      progressNote: "Half",
+      handoff: { fromAgentId: a.id, toAgentId: b.id, percent: 50, number: 1, acceptedAt: null },
     });
     // The runner of the first one learns it, and doesn't come back on it.
     expect(await beat(a.token, { status: "busy", currentTaskId: task.id })).toMatchObject({ currentTaskId: null, status: "online" });
@@ -858,7 +858,7 @@ describe("conversations and command lines", () => {
     await b.call("task_claim", { task_id: task.id });
     await b.call("task_block", { task_id: task.id, reason: "No key" });
     await admin.patch(url(`/tasks/${task.id}`), { assigneeAgentIds: [a.id] });
-    expect(await taskOf(task.id)).toMatchObject({ status: "todo", assigneeAgentIds: [a.id], blockedReason: null });
+    expect(await taskOf(task.id)).toMatchObject({ status: "handoff_pending", assigneeAgentIds: [a.id], blockedReason: null, handoff: { stoppedBy: "No key", number: 2 } });
   });
 
   it("a command line is told its model and effort, a conversation has its own", async () => {
@@ -936,7 +936,7 @@ describe("conversations and command lines", () => {
     await expect.poll(async () => (await taskOf(task.id)).status, { timeout: 5000 }).toBe("in_progress");
     await admin.patch(url(`/tasks/${task.id}`), { assigneeAgentIds: [b.id] });
     await expect.poll(() => ended, { timeout: 5000 }).toBe(1);
-    expect(await taskOf(task.id)).toMatchObject({ status: "todo", assigneeAgentIds: [b.id] });
+    expect(await taskOf(task.id)).toMatchObject({ status: "handoff_pending", assigneeAgentIds: [b.id] });
     blocks = true;
     const next = await newTask(admin, { assigneeAgentIds: [a.id] });
     await expect.poll(async () => (await taskOf(next.id)).status, { timeout: 5000 }).toBe("blocked");
@@ -1303,6 +1303,7 @@ describe("SSH session fallback, single-instance lock, and multi-user isolation",
         const projB = (await lea.post(`/api/spaces/${leaSpace}/agents/projects`, { name: "LeaSecretProj" })).json().project as AgentProject;
         const taskA = (
           await admin.post(`/api/spaces/${adminSpace}/agents/tasks`, {
+            skipReview: false,
             title: "Admin task",
             acceptanceCriteria: "- ok",
             projectId: projA.id,
@@ -1311,6 +1312,7 @@ describe("SSH session fallback, single-instance lock, and multi-user isolation",
         ).json().task as AgentTaskInfo;
         const taskB = (
           await lea.post(`/api/spaces/${leaSpace}/agents/tasks`, {
+            skipReview: false,
             title: "Lea task",
             acceptanceCriteria: "- ok",
             projectId: projB.id,

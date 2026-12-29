@@ -33,7 +33,7 @@ const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd,
 const agentOf = async (id: string) => ((await admin.get(url())).json().agents as AgentInfo[]).find((a) => a.id === id)!;
 const taskOf = async (id: string) => (await admin.get(url(`/tasks/${id}`))).json().task as AgentTaskInfo;
 const newTask = async (title: string, agentId: string, more = {}) =>
-  (await admin.post(url("/tasks"), { title, acceptanceCriteria: "- ok", assigneeAgentIds: [agentId], ...more })).json().task as AgentTaskInfo;
+  (await admin.post(url("/tasks"), { title, acceptanceCriteria: "- ok", skipReview: false, assigneeAgentIds: [agentId], ...more })).json().task as AgentTaskInfo;
 const status = (id: string, wanted: string) => expect.poll(async () => (await taskOf(id)).status, { timeout: 8000 }).toBe(wanted);
 
 async function globalAgent(name: string) {

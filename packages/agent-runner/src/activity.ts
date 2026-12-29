@@ -269,6 +269,35 @@ export const watchToolStream = (cwd: string, onActivity: OnActivity, logDir?: st
     for (const tool of event ? toolEventsIn(event, cwd, logDir) : []) onActivity(tool);
   });
 
+/** What is known of a run while it goes on: kept when it is ended before it could answer. */
+export interface RunProgress {
+  /** Used so far, as its answer would count it. */
+  tokens?: number;
+  sessionId?: string;
+  /** The model it took. */
+  model?: string;
+}
+
+/** Reads from Claude Code's events, as they come, what a run has used, its session and its model. */
+export function watchRun(onProgress: (p: RunProgress) => void) {
+  // A message is told once for each of its parts, each time with what all of it used.
+  const used = new Map<string, number>();
+  return lineReader((line) => {
+    const event = parse(line);
+    if (event?.type === "system" && event.subtype === "init") {
+      onProgress({
+        ...(typeof event.session_id === "string" ? { sessionId: event.session_id } : {}),
+        ...(typeof event.model === "string" ? { model: event.model } : {}),
+      });
+    }
+    const message = record(event?.type === "assistant" ? event.message : null);
+    const usage = record(message.usage);
+    if (typeof message.id !== "string" || typeof usage.output_tokens !== "number") return;
+    used.set(message.id, Number(usage.input_tokens ?? 0) + usage.output_tokens);
+    onProgress({ tokens: [...used.values()].reduce((a, b) => a + b, 0) });
+  });
+}
+
 /** A stream of events as the one list the rest of the runner reads, Antigravity's answer told as Claude Code's is. */
 export function asOneAnswer(stdout: string): string {
   const events = stdout

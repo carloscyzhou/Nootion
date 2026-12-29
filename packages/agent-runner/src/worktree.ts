@@ -205,12 +205,15 @@ export function prepareTaskWorktree(opts: {
 
 /** Summarizes modified/committed files in a worktree relative to baseCommit without dumping huge raw diffs (§7.8). */
 /** How many files are changed since a commit, and what tells one state of them from the next. */
-export function filesTouched(worktreePath: string, baseCommit: string): { count: number; state: string } | null {
+export function filesTouched(worktreePath: string, baseCommit: string): { count: number; state: string; files: string[]; commits: { id: string; title: string }[] } | null {
   try {
     const list = (args: string[]) => gitRaw(worktreePath, ["-c", "core.quotepath=off", ...args]).split("\0").filter(Boolean);
     const files = [...new Set([...list(["diff", "--name-only", "-z", baseCommit]), ...list(["ls-files", "--others", "--exclude-standard", "-z"])])];
     const changedAt = (file: string) => fs.statSync(path.join(worktreePath, file), { throwIfNoEntry: false })?.mtimeMs ?? 0;
-    return { count: files.length, state: files.map((f) => `${f}:${changedAt(f)}`).join("\n") };
+    const commits = git(worktreePath, ["log", "--no-merges", "--format=%h%x09%s", "-20", `${baseCommit}..HEAD`])
+      .split("\n")
+      .flatMap((l) => (l ? [{ id: l.split("\t")[0]!, title: l.split("\t").slice(1).join(" ").slice(0, 200) }] : []));
+    return { count: files.length, state: [commits[0]?.id, ...files.map((f) => `${f}:${changedAt(f)}`)].join("\n"), files: files.filter((f) => f.length <= 300).slice(0, 60), commits };
   } catch {
     // Git is busy with it: next time.
     return null;

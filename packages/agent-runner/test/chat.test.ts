@@ -1,0 +1,87 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { dispatch, type AgentInfo } from "@nootion/shared";
+import { watchRun, type RunProgress } from "../src/activity.js";
+import { CHAT_WHOLE_CHARS, lastThatFit, readChatAnswer, toCompress } from "../src/chat.js";
+import { defaultsOf } from "../src/clis.js";
+
+const said = (lengths: number[]) => lengths.map((n, i) => ({ id: `m${i}`, seq: i + 1, fromType: "human" as const, senderName: "", body: "x".repeat(n) }));
+
+describe("what was said in a conversation", () => {
+  it("stays whole until it is long; then all but the last messages are summed up", () => {
+    expect(toCompress(said(Array(20).fill(100)))).toBeNull();
+    const { older, recent } = toCompress(said(Array(20).fill(2000)))!;
+    expect([older.length, recent.length, recent.at(-1)!.id]).toEqual([14, 6, "m19"]);
+    // Few, but very long: nothing older to sum up; only what fits is told.
+    const few = said([CHAT_WHOLE_CHARS, 10, 20]);
+    expect(toCompress(few)).toBeNull();
+    expect(lastThatFit(few).map((m) => m.id)).toEqual(["m1", "m2"]);
+  });
+
+  it("an answer is told apart from what it asks to be made", () => {
+    const block = '```json\n{"tasks":[{"title":"Build","agents":["B"]}]}\n```';
+    expect(readChatAnswer(`Fine.\n\n${block}`, "m1")).toMatchObject({ text: "Fine.", actions: { messageId: "m1", tasks: [{ title: "Build", agents: ["B"], priority: "medium", after: [] }], memory: [] } });
+    expect(readChatAnswer("Fine.\n{\"memory\":[{\"kind\":\"habit\",\"title\":\"T\",\"body\":\"B\"}]}", "m1").actions!.memory).toHaveLength(1);
+    // Shown as it is, rather than lost: broken, of another kind, or in the middle of what is explained.
+    for (const text of ['Fine.\n```json\n{"tasks":[{"title":\n```', 'Like this:\n```json\n{"a":1}\n```', `${block}\nThat is how it looks.`]) {
+      expect(readChatAnswer(text, "m1")).toEqual({ text, actions: null });
+    }
+  });
+});
+
+describe("what a run has used", () => {
+  it("is known before it answers, each message counted once", () => {
+    const told: RunProgress[] = [];
+    const read = watchRun((p) => told.push(p));
+    const message = (id: string, input_tokens: number, output_tokens: number) => ({ type: "assistant", message: { id, usage: { input_tokens, output_tokens }, content: [] } });
+    for (const e of [{ type: "system", subtype: "init", session_id: "s-1", model: "claude-opus-5-6" }, message("a", 10, 5), message("a", 10, 8), message("b", 1, 2)]) read(Buffer.from(`${JSON.stringify(e)}\n`));
+    expect(told[0]).toEqual({ sessionId: "s-1", model: "claude-opus-5-6" });
+    expect(told.at(-1)).toEqual({ tokens: 21 });
+  });
+});
+
+describe("what a command line takes by itself", () => {
+  afterEach(() => vi.unstubAllEnvs());
+  it("is read from its own settings", () => {
+    vi.stubEnv("CLAUDE_CONFIG_DIR", "");
+    vi.stubEnv("CODEX_HOME", "");
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "nootion-defaults-"));
+    expect([defaultsOf("claude-code", home), defaultsOf("codex", home), defaultsOf("antigravity", home)]).toEqual([{}, {}, {}]);
+    fs.mkdirSync(path.join(home, ".claude"));
+    fs.mkdirSync(path.join(home, ".codex"));
+    fs.writeFileSync(path.join(home, ".claude", "settings.json"), '{"model":"opus","effortLevel":"High","env":{"KEY":"x"}}');
+    fs.writeFileSync(path.join(home, ".codex", "config.toml"), 'model = "gpt-6"\nmodel_reasoning_effort = "medium"\n[profiles.x]\nmodel = "other"\n');
+    expect(defaultsOf("claude-code", home)).toEqual({ model: "opus", effort: "high" });
+    expect(defaultsOf("codex", home)).toEqual({ model: "gpt-6", effort: "medium" });
+  });
+});
+
+describe("who does a task", () => {
+  const now = new Date("2026-12-30T00:00:00Z");
+  const agent = (id: string, used: number | null, state?: "exhausted") =>
+    ({
+      id,
+      name: id,
+      quota: state ? { state, reason: "", resetsAt: null, since: "" } : null,
+      plan: used === null ? null : { at: "", windows: [{ name: "", minutes: 300, usedPercent: used, resetsAt: null }] },
+      tuning: { model: true, models: [{ id: "claude-opus-5-6" }, { id: "claude-haiku-5-5" }], efforts: ["low", "high"] },
+    }) as unknown as AgentInfo;
+  const hard = { title: "Migration of the schema", priority: "urgent" };
+
+  it("is the first one named, as long as it has enough left", () => {
+    expect(dispatch([agent("a", 40), agent("b", 0)], hard, {}, now)).toMatchObject({ agent: { id: "a" }, insteadOf: null, model: "", effort: "", saves: false });
+    expect(dispatch([agent("a", 95), agent("b", null)], hard, {}, now)).toMatchObject({ agent: { id: "b" }, insteadOf: { id: "a" } });
+    expect(dispatch([agent("a", null, "exhausted"), agent("b", 50)], hard, {}, now)).toMatchObject({ agent: { id: "b" } });
+    // Nobody has more: it stays, and saves.
+    expect(dispatch([agent("a", 95), agent("b", 99)], hard, {}, now)).toMatchObject({ agent: { id: "a" }, insteadOf: null, model: "claude-haiku-5-5", effort: "low", saves: true });
+    expect(dispatch([], hard, {}, now)).toBeNull();
+  });
+
+  it("takes the model and the effort asked for, also with little left", () => {
+    expect(dispatch([agent("a", 80)], hard, { model: "claude-opus-5-6", effort: "high" }, now)).toMatchObject({ model: "claude-opus-5-6", effort: "high", saves: false });
+    // Another agent's model isn't one of its own.
+    expect(dispatch([agent("a", 95), agent("b", 10)], hard, { model: "claude-opus-5-6" }, now)).toMatchObject({ agent: { id: "b" }, model: "" });
+  });
+});

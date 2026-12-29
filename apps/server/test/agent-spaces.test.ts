@@ -47,7 +47,7 @@ afterEach(async () => {
 const newSpace = async (name: string) => (await admin.post("/api/workspaces", { name })).json().workspace.id as string;
 const roster = async (space: string, who = admin) => (await who.get(`/api/spaces/${space}/agents`)).json().agents as AgentInfo[];
 const newTask = async (space: string, body: Record<string, unknown> = {}) =>
-  (await admin.post(`/api/spaces/${space}/agents/tasks`, { title: "T", acceptanceCriteria: "- ok", ...body })).json().task as AgentTaskInfo;
+  (await admin.post(`/api/spaces/${space}/agents/tasks`, { title: "T", acceptanceCriteria: "- ok", skipReview: false, ...body })).json().task as AgentTaskInfo;
 
 async function mcp(token: string, name = "test") {
   const client = new McpClient({ name, version: "1" });

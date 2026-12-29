@@ -61,7 +61,7 @@ async function sent(who: Client, name: string, data: Buffer | string, type?: str
   return ((await res.json()) as { file: AgentFile }).file;
 }
 const task = async (who: Client, body: Record<string, unknown> = {}) =>
-  (await who.post(url("/tasks"), { title: "T", acceptanceCriteria: "- ok", ...body })).json().task as AgentTaskInfo;
+  (await who.post(url("/tasks"), { title: "T", acceptanceCriteria: "- ok", skipReview: false, ...body })).json().task as AgentTaskInfo;
 
 describe("pictures and files between agents", () => {
   it("go with messages, tasks and submissions, to whoever may read these", async () => {

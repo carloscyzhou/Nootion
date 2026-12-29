@@ -2,7 +2,7 @@ import path from "node:path";
 import type { AgentKind } from "@nootion/shared";
 import { accountOf, accountSummary, planUsage } from "./account.js";
 import { askPlan, planTold } from "./adapters.js";
-import { detectAvailableClis, findCli, tuningOf } from "./clis.js";
+import { detectAvailableClis, findCli, defaultsOf, tuningOf } from "./clis.js";
 import { connectFound, savedComputers, savedConnections, type SavedConnection } from "./connect.js";
 import { FairCliQueue } from "./fair-queue.js";
 import { acquireInstanceLock, type AcquiredInstanceLock } from "./lock.js";
@@ -182,6 +182,7 @@ export class Fleet {
           plan: () => planTold(c.kind, home),
           askPlan: () => askPlan(c.kind, home),
           tuning: () => tuningOf(c.kind, home),
+          defaults: () => defaultsOf(c.kind, home),
           fairQueue: this.queueFor(c.kind),
           disableQuotaProbe: isQuotaProbeDisabled(home, process.env, dataDir),
           ...this.opts.configOf(c),
