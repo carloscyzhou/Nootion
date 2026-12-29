@@ -24,8 +24,18 @@ describe("what was said in a conversation", () => {
 
   it("an answer is told apart from what it asks to be made", () => {
     const block = '```json\n{"tasks":[{"title":"Build","agents":["B"]}]}\n```';
-    expect(readChatAnswer(`Fine.\n\n${block}`, "m1")).toMatchObject({ text: "Fine.", actions: { messageId: "m1", tasks: [{ title: "Build", agents: ["B"], priority: "medium", after: [] }], memory: [] } });
+    expect(readChatAnswer(`Fine.\n\n${block}`, "m1")).toMatchObject({ text: "Fine.", actions: { messageId: "m1", tasks: [{ title: "Build", agents: ["B"], priority: "medium", after: [] }], taskUpdates: [], memory: [] } });
     expect(readChatAnswer("Fine.\n{\"memory\":[{\"kind\":\"habit\",\"title\":\"T\",\"body\":\"B\"}]}", "m1").actions!.memory).toHaveLength(1);
+    const updateBlock = '```json\n{"taskUpdates":[{"taskId":"t-done-1","appendDescription":"Add export","appendAcceptance":"- [ ] Export works","message":"Continue on this","reopen":true}]}\n```';
+    expect(readChatAnswer(`Continuing existing task.\n\n${updateBlock}`, "m2")).toMatchObject({
+      text: "Continuing existing task.",
+      actions: {
+        messageId: "m2",
+        tasks: [],
+        taskUpdates: [{ taskId: "t-done-1", appendDescription: "Add export", appendAcceptance: "- [ ] Export works", message: "Continue on this", reopen: true }],
+        memory: [],
+      },
+    });
     // Shown as it is, rather than lost: broken, of another kind, or in the middle of what is explained.
     for (const text of ['Fine.\n```json\n{"tasks":[{"title":\n```', 'Like this:\n```json\n{"a":1}\n```', `${block}\nThat is how it looks.`]) {
       expect(readChatAnswer(text, "m1")).toEqual({ text, actions: null });
@@ -112,7 +122,8 @@ describe("persistent conversation session reuse", () => {
         { id: "a1", name: "claude-macmini", duty: "Backend & runner", left: 65, model: "claude-sonnet-4-6", effort: "medium" },
         { id: "a2", name: "agy-macmini", duty: "Frontend & UI", left: 88, model: "gemini-4-neon", effort: "medium" },
       ] as never,
-      tasks: Array.from({ length: 8 }, (_, i) => ({ id: `t${i}`, title: `Open task ${i + 1}`, status: "in_progress", assigneeName: "agy-macmini" })) as never,
+      tasks: Array.from({ length: 8 }, (_, i) => ({ id: `t${i}`, title: `Open task ${i + 1}`, status: "in_progress", agent: "agy-macmini", percent: 40 })) as never,
+      recentDoneTasks: [{ id: "t-done-1", title: "Previous diff viewer task", agent: "agy-macmini", finishedAt: "2026-12-30T04:00:00Z", summary: "Added diff drawer" }],
       memory: Array.from({ length: 6 }, (_, i) => ({ kind: "decision", title: `Decision ${i + 1}`, body: "Keep fixed height and CLS near zero." })) as never,
       messages: [
         { id: "m1", seq: 1, fromType: "human", senderName: "Carlos", body: "先帮我拆一下前端优化任务" },
@@ -131,6 +142,10 @@ describe("persistent conversation session reuse", () => {
     expect(fullTurn1).toContain("comes back to you to be accepted");
     expect(fullTurn1).not.toContain("change nothing yourself");
     expect(fullTurn1).toContain("full CLI capabilities");
+    expect(fullTurn1).toContain("## Recent completed tasks");
+    expect(fullTurn1).toContain("Previous diff viewer task");
+    expect(fullTurn1).toContain("taskUpdates");
+    expect(fullTurn1).toContain("reopen: true");
 
     const session = {
       id: "sess-12345678",

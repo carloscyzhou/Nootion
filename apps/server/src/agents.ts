@@ -4982,15 +4982,25 @@ export function createAgentCollaboration(app: FastifyInstance) {
           .map(([k]) => k);
         const isActiveAssignee = task.assigneeAgentId === agent.id && (task.status === "claimed" || task.status === "in_progress");
         const onlySteeringFields = providedKeys.length > 0 && providedKeys.every((k) => steeringKeys.has(k));
-        const hasHumanSteering =
+        const hasSteeringMessage =
           isActiveAssignee &&
           onlySteeringFields &&
           !!db
             .select({ id: agentMessages.id })
             .from(agentMessages)
-            .where(and(eq(agentMessages.spaceId, spaceId), eq(agentMessages.taskId, task.id), eq(agentMessages.fromType, "human")))
+            .where(
+              and(
+                eq(agentMessages.spaceId, spaceId),
+                eq(agentMessages.taskId, task.id),
+                inArray(agentMessages.kind, ["message", "mention", "question"]),
+                or(
+                  eq(agentMessages.fromType, "human"),
+                  and(eq(agentMessages.fromType, "agent"), ne(agentMessages.fromAgentId, agent.id)),
+                ),
+              ),
+            )
             .get();
-        if (!hasHumanSteering) {
+        if (!hasSteeringMessage) {
           throw new HttpError(403, "not_yours", "Only the agent that gave this task, a conversation or a person can change it.");
         }
       }

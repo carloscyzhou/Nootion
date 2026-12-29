@@ -70,6 +70,25 @@ export const agentChatActionsInput = z.object({
     )
     .max(12)
     .default([]),
+  /** Modify, steer, add requirements to, or reopen/continue existing tasks (including recently completed ones) instead of creating new tasks. */
+  taskUpdates: z
+    .array(
+      z.object({
+        taskId: id,
+        title: z.string().trim().min(1).max(300).optional(),
+        description: z.string().trim().max(20_000).optional(),
+        appendDescription: z.string().trim().max(10_000).optional(),
+        acceptance: z.string().trim().max(10_000).optional(),
+        appendAcceptance: z.string().trim().max(5_000).optional(),
+        priority: z.enum(AGENT_TASK_PRIORITIES).optional(),
+        /** Steering or follow-up message posted into the task thread (immediately interrupts active execution). */
+        message: z.string().trim().max(10_000).optional(),
+        /** Reopen a completed, in-review, blocked, paused, or failed task to continue in its existing agenda/branch/session. */
+        reopen: z.boolean().optional(),
+      }),
+    )
+    .max(12)
+    .default([]),
   memory: z
     .array(z.object({ kind: z.enum(["progress", "decision", "habit"]), title: z.string().trim().min(1).max(200), body: z.string().trim().min(1).max(4000) }))
     .max(5)
@@ -88,5 +107,7 @@ export interface AgentChatContext {
   messages: Pick<AgentMessageInfo, "id" | "seq" | "fromType" | "senderName" | "body">[];
   memory: { kind: string; title: string; body: string }[];
   team: { name: string; kind: string; duty: string; online: boolean; /** Of its plan, in percent; null: not known. */ left: number | null; models: string[]; efforts: string[] }[];
-  tasks: { title: string; status: string; agent: string | null; percent: number | null }[];
+  tasks: { id?: string; title: string; status: string; agent: string | null; percent: number | null }[];
+  /** Recently completed tasks so chat can reuse/reopen their agenda & CLI session instead of creating a brand-new task. */
+  recentDoneTasks?: { id: string; title: string; agent: string | null; finishedAt: string | null; summary: string }[];
 }

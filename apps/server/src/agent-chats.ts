@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import {
+  AGENT_MAX_BODY_CHARS,
   dispatch,
   leastLeft,
   t,
@@ -248,6 +249,7 @@ export function createAgentChats(app: FastifyInstance) {
         .all()
         .filter((m) => m.kind !== "status_update");
       const rules = collab.settingsForAgent(caller.type === "agent" ? caller.agentId : "")?.rules;
+      const allTasks = collab.listTasks(spaceId, { projectId: chat.projectId ?? undefined, viewer: { userId: chat.ownerUserId, all: false }, limit: 200 });
       return {
         chat: toInfo(chat),
         projectName: project?.name ?? null,
@@ -268,11 +270,15 @@ export function createAgentChats(app: FastifyInstance) {
             models: (a.tuning?.models ?? []).map((m) => m.id).slice(0, 12),
             efforts: a.tuning?.efforts ?? [],
           })),
-        tasks: collab
-          .listTasks(spaceId, { projectId: chat.projectId ?? undefined, viewer: { userId: chat.ownerUserId, all: false }, limit: 200 })
+        tasks: allTasks
           .filter((x) => !["done", "cancelled"].includes(x.status))
           .slice(0, 25)
-          .map((x) => ({ title: x.title, status: x.status, agent: x.assigneeName, percent: x.progressPercent })),
+          .map((x) => ({ id: x.id, title: x.title, status: x.status, agent: x.assigneeName, percent: x.progressPercent })),
+        recentDoneTasks: allTasks
+          .filter((x) => x.status === "done")
+          .sort((a, b) => (b.finishedAt ?? b.updatedAt).localeCompare(a.finishedAt ?? a.updatedAt))
+          .slice(0, 10)
+          .map((x) => ({ id: x.id, title: x.title, agent: x.assigneeName, finishedAt: x.finishedAt, summary: trimReceiptText(x.resultSummary, 160) })),
       };
     },
 
@@ -285,15 +291,17 @@ export function createAgentChats(app: FastifyInstance) {
       return toInfo(db.update(agentChats).set({ summary, summarizedSeq: seq }).where(eq(agentChats.id, id)).returning().get());
     },
 
-    /** Makes the tasks an answer came with, each for whoever has enough left of their plan, and writes down what is to be remembered. */
-    act(caller: AgentCaller, spaceId: string, id: string, input: AgentChatActions): { tasks: AgentTaskInfo[]; memory: number } {
+    /** Makes or updates the tasks an answer came with, each for whoever has enough left of their plan, and writes down what is to be remembered. */
+    act(caller: AgentCaller, spaceId: string, id: string, input: AgentChatActions): { tasks: AgentTaskInfo[]; updatedTasks: AgentTaskInfo[]; memory: number } {
       const chat = answered(caller, spaceId, id);
       if (caller.type !== "agent") throw new HttpError(403, "forbidden", "Agents only.");
       const asked = db.select().from(agentMessages).where(and(eq(agentMessages.id, input.messageId), eq(agentMessages.threadId, threadOf(id)))).get();
       if (!asked || asked.fromType !== "human" || asked.toAgentId !== caller.agentId) throw new HttpError(409, "message_replaced", "This message was not asked of you, or was said over again: nothing was made.");
       const team = teamOf(caller.userId, spaceId).filter((a) => !a.paused);
-      const locale = db.select({ locale: users.locale }).from(users).where(eq(users.id, chat.ownerUserId)).get()!.locale as Locale;
-      const made = db.transaction(() => {
+      const owner = db.select({ name: users.name, locale: users.locale }).from(users).where(eq(users.id, chat.ownerUserId)).get()!;
+      const locale = owner.locale as Locale;
+      const ownerCaller: AgentCaller = { type: "human", userId: chat.ownerUserId, userName: owner.name, spaceRole: "owner" };
+      const { made, updatedTasks } = db.transaction(() => {
         const tasks: AgentTaskInfo[] = [];
         input.tasks.forEach((task, i) => {
           // Only those it named, or itself: who may not be used is in the rules it was given.
@@ -331,7 +339,61 @@ export function createAgentChats(app: FastifyInstance) {
             ),
           );
         });
-        return tasks;
+        const updated: AgentTaskInfo[] = [];
+        for (const [idx, upd] of input.taskUpdates.entries()) {
+          const existing = collab.getTask(spaceId, upd.taskId, ownerCaller);
+          if (existing.ownerUserId !== chat.ownerUserId) {
+            throw new HttpError(403, "not_yours", "You can only modify your own tasks from chat.");
+          }
+          const nextDescription =
+            upd.description !== undefined
+              ? upd.description
+              : upd.appendDescription
+                ? [existing.description, upd.appendDescription].filter(Boolean).join("\n\n").slice(0, AGENT_MAX_BODY_CHARS)
+                : undefined;
+          const nextAcceptance =
+            upd.acceptance !== undefined
+              ? upd.acceptance
+              : upd.appendAcceptance
+                ? [existing.acceptanceCriteria, upd.appendAcceptance].filter(Boolean).join("\n").slice(0, 10_000)
+                : undefined;
+          const shouldReopen = Boolean(upd.reopen && ["done", "in_review", "blocked", "paused", "failed"].includes(existing.status));
+          const patch: Parameters<typeof collab.updateTask>[3] = {
+            ...(upd.title !== undefined ? { title: upd.title } : {}),
+            ...(nextDescription !== undefined ? { description: nextDescription } : {}),
+            ...(nextAcceptance !== undefined ? { acceptanceCriteria: nextAcceptance } : {}),
+            ...(upd.priority !== undefined ? { priority: upd.priority } : {}),
+            ...(shouldReopen
+              ? {
+                  status: "todo",
+                  ...(existing.attemptCount >= existing.maxAttempts ? { maxAttempts: existing.attemptCount + 1 } : {}),
+                }
+              : {}),
+          };
+          let latest = existing;
+          if (Object.keys(patch).length > 0) {
+            latest = collab.updateTask(ownerCaller, spaceId, existing.id, patch, new Date());
+          }
+          if (upd.message?.trim()) {
+            collab.sendMessage(
+              caller,
+              spaceId,
+              {
+                taskId: existing.id,
+                ...(latest.assigneeAgentId ? { toAgentId: latest.assigneeAgentId } : {}),
+                kind: "message",
+                body: upd.message.trim(),
+                fileIds: asked.fileIds,
+                mentions: [],
+                syncToPage: false,
+                idempotencyKey: `chat-steer-${asked.id}-${idx}`,
+              },
+              new Date(),
+            );
+          }
+          updated.push(latest);
+        }
+        return { made: tasks, updatedTasks: updated };
       });
       let memory = 0;
       for (const note of input.memory) {
@@ -344,7 +406,7 @@ export function createAgentChats(app: FastifyInstance) {
           if (!(err instanceof HttpError) || err.code !== "memory_duplicate") throw err;
         }
       }
-      return { tasks: made, memory };
+      return { tasks: made, updatedTasks, memory };
     },
   };
 }

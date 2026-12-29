@@ -171,6 +171,15 @@ const tuneOf = (agent: AgentInfo | null) => ({ model: agent?.model ?? "", effort
 
 const short = (text: string) => text.replace(/\s+/g, " ").slice(0, 120);
 
+/** Whether a task-thread message should immediately preempt & steer an active implementation step (human or another agent, never self). */
+const isSteerMessage = (message: AgentMessageInfo, selfAgentId?: string | null): boolean => {
+  if (!message.taskId) return false;
+  if (!["message", "mention", "question"].includes(message.kind)) return false;
+  if (message.body.startsWith("🤝") || message.id.startsWith("rcpt-")) return false;
+  if (message.fromType === "human") return true;
+  return message.fromType === "agent" && !!message.fromAgentId && message.fromAgentId !== selfAgentId;
+};
+
 /** A task or a review under way. */
 interface Slot {
   taskId: string;
@@ -1035,12 +1044,17 @@ export class AgentRunner {
         if (this.config.onMessage) {
           await Promise.resolve(this.config.onMessage(message)).catch((e) => this.log("warn", `onMessage handler error: ${(e as Error).message}`));
         }
-        // A human message on the task we are actively executing preempts the current step immediately.
+        // A steering message (from a human or another agent, e.g. the task creator) on a task we are actively implementing preempts the current step immediately.
         if (this.maybeSteerTask(message)) {
           await this.notice(
             spaceId,
             message,
-            say("已收到你的新指示，正在立即中断当前步骤并按新要求纠偏。", "Got your new instructions — interrupting the current step now to steer immediately."),
+            message.fromType === "human"
+              ? say("已收到你的新指示，正在立即中断当前步骤并按新要求纠偏。", "Got your new instructions — interrupting the current step now to steer immediately.")
+              : say(
+                  `已收到 ${message.senderName} 的纠偏指示，正在立即中断当前步骤并按新要求调整。`,
+                  `Got steering instructions from ${message.senderName} — interrupting the current step now to adjust immediately.`,
+                ),
             "midtask-ack",
           ).catch((e) => this.log("warn", `Couldn't acknowledge mid-task message: ${(e as Error).message}`));
           continue;
@@ -1052,11 +1066,11 @@ export class AgentRunner {
     }
   }
 
-  /** If a human speaks in a task we are actively implementing, immediately preempt the running step to steer. */
+  /** If a human or another agent (especially the task creator/coordinator) speaks in a task we are actively implementing, immediately preempt the running step to steer. */
   private maybeSteerTask(message: AgentMessageInfo): boolean {
-    if (!message.taskId || message.fromType !== "human") return false;
-    if (!["message", "mention", "question"].includes(message.kind) || message.body.startsWith("🤝")) return false;
-    const slot = this.slots.get(message.taskId);
+    const me = this.me.find((s) => s.spaceId === message.spaceId)?.agent;
+    if (!isSteerMessage(message, me?.id ?? this.agentId)) return false;
+    const slot = this.slots.get(message.taskId!);
     if (!slot || slot.kind !== "implement" || !slot.steer) return false;
     slot.steer(message);
     return true;
@@ -1280,14 +1294,19 @@ export class AgentRunner {
     let said = answer.text;
     if (answer.actions) {
       try {
-        const { tasks } = await this.api<{ tasks: AgentTaskInfo[] }>("POST", `${chatUrl}/actions`, answer.actions);
-        if (!said) said = tasks.length ? say(`已创建 ${tasks.length} 个任务。`, `Made ${tasks.length} task(s).`) : say("已记下。", "Noted.");
+        const { tasks, updatedTasks = [] } = await this.api<{ tasks: AgentTaskInfo[]; updatedTasks?: AgentTaskInfo[] }>("POST", `${chatUrl}/actions`, answer.actions);
+        if (!said) {
+          const parts: string[] = [];
+          if (tasks.length) parts.push(say(`已创建 ${tasks.length} 个任务`, `Made ${tasks.length} task(s)`));
+          if (updatedTasks.length) parts.push(say(`已更新 ${updatedTasks.length} 个任务`, `Updated ${updatedTasks.length} task(s)`));
+          said = parts.length ? `${parts.join("，")}。` : say("已记下。", "Noted.");
+        }
       } catch (err) {
         if (!(err instanceof HttpStatusError)) throw err;
         if (err.code === "message_replaced") return;
         // It believes they were made: the next message tells it what was said in the end.
         session = null;
-        said = [said, say(`任务没有创建：${err.message}`, `The tasks weren't made: ${err.message}`)].filter(Boolean).join("\n\n");
+        said = [said, say(`任务操作未完成：${err.message}`, `The task actions weren't applied: ${err.message}`)].filter(Boolean).join("\n\n");
       }
     }
     const sent = await this.api<{ message?: AgentMessageInfo }>("POST", `${url}/messages`, { replyToId: message.id, body: said.slice(0, 19_000) || say("收到。", "Got it."), idempotencyKey: `answer-${message.id}` });
@@ -1842,15 +1861,17 @@ export class AgentRunner {
       const pendingSteer: AgentMessageInfo[] = [];
       let activeStepAbort: AbortController | null = null;
       let steeredThisRound = false;
+      let steerSource: "human" | "agent" = "human";
       const slot = this.slots.get(activeTask.id);
       if (slot) {
         slot.steer = (msg) => {
           if (msg.seq <= seenMessageSeq || pendingSteer.some((m) => m.id === msg.id)) return;
           pendingSteer.push(msg);
           steeredThisRound = true;
+          steerSource = msg.fromType === "human" ? "human" : "agent";
           if (activeStepAbort && !activeStepAbort.signal.aborted) {
-            this.log("info", `Interrupting current step of "${activeTask.title}" for immediate human steering`);
-            activeStepAbort.abort("human_steer");
+            this.log("info", `Interrupting current step of "${activeTask.title}" for immediate steering from ${msg.senderName} (${msg.fromType})`);
+            activeStepAbort.abort(msg.fromType === "human" ? "human_steer" : "agent_steer");
           }
         };
       }
@@ -1912,7 +1933,7 @@ export class AgentRunner {
           });
         } catch (err) {
           if (!signal.aborted && steeredThisRound) {
-            stopReason = "human_steer";
+            stopReason = steerSource === "human" ? "human_steer" : "agent_steer";
           } else {
             execFailed = true;
             const msg = err instanceof Error ? err.message : String(err);
@@ -1985,47 +2006,57 @@ export class AgentRunner {
           return;
         }
 
-        // Check incrementally (since cursor + noise filtered) + any immediate SSE steering queue.
+        // Check incrementally (since cursor + noise filtered) + any immediate SSE steering queue (human or other agents).
         const thread = await this.api<{ messages: AgentMessageInfo[] }>(
           "GET",
           `/spaces/${encodeURIComponent(spaceId)}/agents/messages/thread?taskId=${encodeURIComponent(activeTask.id)}&limit=50&excludeNoise=1${seenMessageSeq > 0 ? `&since=seq:${seenMessageSeq}` : ""}`,
         ).catch(() => ({ messages: [] as AgentMessageInfo[] }));
         const merged = new Map<string, AgentMessageInfo>();
         for (const m of [...pendingSteer.splice(0), ...thread.messages]) {
-          if (m.seq > seenMessageSeq && m.fromType === "human" && ["message", "mention", "question"].includes(m.kind) && !m.body.startsWith("🤝")) {
+          if (m.seq > seenMessageSeq && isSteerMessage(m, me.id)) {
             merged.set(m.id, m);
           }
         }
-        const freshHuman = [...merged.values()].sort((a, b) => a.seq - b.seq);
-        if (!freshHuman.length) {
+        const freshSteer = [...merged.values()].sort((a, b) => a.seq - b.seq);
+        if (!freshSteer.length) {
           if (steeredThisRound) continue;
           break;
         }
 
-        seenMessageSeq = Math.max(seenMessageSeq, ...freshHuman.map((m) => m.seq));
-        // Refresh contextPack so any task card updates made by the user are reflected too.
+        seenMessageSeq = Math.max(seenMessageSeq, ...freshSteer.map((m) => m.seq));
+        // Refresh contextPack so any task card updates made by the user or coordinating agent are reflected too.
         contextPack = await this.fetchContextPack(spaceId, activeTask.id).catch(() => contextPack);
         // Fetch any newly attached files.
-        const newFiles = freshHuman.flatMap((m) => (m.files ?? []).map((file) => ({ file, from: `a message of ${m.senderName}` })));
+        const newFiles = freshSteer.flatMap((m) => (m.files ?? []).map((file) => ({ file, from: `a message of ${m.senderName}` })));
         if (newFiles.length) currentFiles = [...currentFiles, ...(await this.fetchFiles(newFiles, folder))];
+        const hasHuman = freshSteer.some((m) => m.fromType === "human");
+        const senders = [...new Set(freshSteer.map((m) => m.senderName).filter(Boolean))].join(", ");
         await this.api(
           "POST",
           `/spaces/${encodeURIComponent(spaceId)}/agents/tasks/${encodeURIComponent(activeTask.id)}/progress`,
           {
-            progressNote: say("收到真人纠偏指示，已中断旧步骤，正在按新要求立即调整并同步任务卡", "Preempted previous step for human steering — applying updated instructions and syncing task card"),
+            progressNote: hasHuman
+              ? say("收到真人纠偏指示，已中断旧步骤，正在按新要求立即调整并同步任务卡", "Preempted previous step for human steering — applying updated instructions and syncing task card")
+              : say(`收到 ${senders || "其他 Agent"} 的纠偏指示，已中断旧步骤，正在立即调整并同步任务卡`, `Preempted previous step for steering from ${senders || "another agent"} — adjusting immediately and syncing task card`),
           },
         ).catch(() => {});
+        const tagOf = (m: AgentMessageInfo) =>
+          m.fromType === "human"
+            ? "[Human]"
+            : activeTask.createdByType === "agent" && m.fromAgentId === activeTask.createdById
+              ? "[Task Creator Agent]"
+              : "[Agent]";
         followUpPrompt = [
-          `IMMEDIATE STEERING FROM USER on Task "${activeTask.title}" (${activeTask.id}):`,
-          "The previous step was interrupted so you can immediately pivot to the user's new instructions below. Do NOT continue obsolete work.",
-          "1. If the new instructions change the goal, scope, or acceptance criteria, immediately call `task_update` to update `description` and/or `acceptance_criteria` on the Task Card (strike through superseded criteria and append the new ones).",
+          `IMMEDIATE STEERING (${hasHuman ? "USER" : "AGENT"}) on Task "${activeTask.title}" (${activeTask.id}):`,
+          "The previous step was interrupted so you can immediately pivot to the new steering instructions below. Do NOT continue obsolete work.",
+          "1. If the steering instructions (from a human, the task creator/coordinator, or a valid correction in scope) change the goal, scope, or acceptance criteria, immediately call `task_update` to update `description` and/or `acceptance_criteria` on the Task Card (strike through superseded criteria and append the new ones).",
           "2. Immediately call `task_update_progress` with an updated `steps` list reflecting the revised plan.",
           "3. Execute the updated instructions, verify your changes, and summarize what you updated.",
           "",
-          "### New Human Instructions",
-          ...freshHuman.map((m) => `- ${m.senderName}: ${m.body}`),
+          "### New Steering Instructions",
+          ...freshSteer.map((m) => `- ${tagOf(m)} ${m.senderName}: ${m.body}`),
         ].join("\n\n");
-        this.log("info", `Steering task "${activeTask.title}" immediately for ${freshHuman.length} new human message(s)`);
+        this.log("info", `Steering task "${activeTask.title}" immediately for ${freshSteer.length} new message(s) from ${senders || "steering source"}`);
       }
 
       const changedFiles = wt.baseCommit

@@ -256,10 +256,291 @@ describe("mid-task immediate human steering", () => {
 
     expect(firstAborted).toBe(true);
     expect(calls).toBe(2);
-    expect(secondPrompt).toContain("IMMEDIATE STEERING FROM USER");
+    expect(secondPrompt).toContain("IMMEDIATE STEERING (USER)");
     expect(secondPrompt).toContain("task_update");
     expect(secondPrompt).toContain("task_update_progress");
     expect(secondPrompt).toContain("改一下方向：不要做旧方案");
     expect(submittedSummary).toContain("已按新方案完成并同步任务卡");
+  });
+
+  it("also interrupts immediately when another agent (such as the task creator) posts steering instructions, while ignoring self messages", async () => {
+    const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), "nootion-steer-agent-"));
+    cleanups.push(() => fs.rmSync(repoDir, { recursive: true, force: true }));
+
+    const agent: AgentInfo = {
+      id: "agent-1",
+      spaceId: "space-1",
+      identityId: "id-1",
+      ownerUserId: "user-1",
+      ownerName: "Carlos",
+      parentAgentId: null,
+      expiresAt: null,
+      accepts: null,
+      quota: null,
+      plan: null,
+      planCheckedAt: null,
+      spaceIds: ["space-1"],
+      newSpaces: false,
+      model: "",
+      effort: "",
+      presets: {},
+      tuning: null,
+      scope: "global",
+      projectId: null,
+      name: "agy-worker",
+      kind: "antigravity",
+      duty: "",
+      activity: "",
+      capabilities: [],
+      memoryScope: null,
+      status: "online",
+      listening: true,
+      paused: false,
+      pausedReason: null,
+      lastHeartbeatAt: null,
+      currentTaskId: null,
+      currentTaskTitle: null,
+      tasksAtOnce: 1,
+      runningTaskIds: [],
+      revokedAt: null,
+      budget: { tokensUsedToday: 0, costCentsUsedToday: 0, usageResetDay: "2026-12-30" },
+      overrides: {},
+      createdAt: "2026-12-30T00:00:00Z",
+      updatedAt: "2026-12-30T00:00:00Z",
+    };
+
+    const task: AgentTaskInfo = {
+      id: "task-2",
+      spaceId: "space-1",
+      project: null,
+      parentTaskId: null,
+      title: "Refactor API",
+      description: "Initial description",
+      acceptanceCriteria: "- [ ] Initial criterion",
+      status: "todo",
+      priority: "high",
+      assigneeAgentId: "agent-1",
+      assigneeAgentIds: ["agent-1"],
+      assigneeName: "agy-worker",
+      invited: [],
+      reviewerAgentId: "lead-agent",
+      reviewerName: "claude-lead",
+      skipReview: false,
+      createdByType: "agent",
+      createdById: "lead-agent",
+      createdByName: "claude-lead",
+      ownerUserId: "user-1",
+      ownerName: "Carlos",
+      branch: null,
+      worktree: null,
+      prUrl: null,
+      model: "",
+      effort: "",
+      ran: null,
+      dependsOn: [],
+      relatedPageIds: [],
+      requiredCapabilities: [],
+      files: [],
+      resultFiles: [],
+      progressPercent: 0,
+      progressNote: null,
+      steps: [],
+      activity: null,
+      handoff: null,
+      resultSummary: null,
+      testResult: null,
+      blockedReason: null,
+      blockedProbe: null,
+      waitsFor: null,
+      resumesAt: null,
+      paused: null,
+      handoffNote: null,
+      dispatchNote: null,
+      pendingHandoffToAgentId: null,
+      lastSubmittedByAgentId: null,
+      openQuestion: null,
+      attemptCount: 0,
+      maxAttempts: 3,
+      tokensUsed: 0,
+      costCentsUsed: 0,
+      usageBy: [],
+      tokenBudget: null,
+      tokenBudgetBy: null,
+      version: 1,
+      claimedAt: null,
+      finishedAt: null,
+      createdAt: "2026-12-30T00:00:00Z",
+      updatedAt: "2026-12-30T00:00:00Z",
+    } as unknown as AgentTaskInfo;
+
+    const messages: AgentMessageInfo[] = [];
+    let sseRes: http.ServerResponse | null = null;
+
+    const server = http.createServer((req, res) => {
+      const url = new URL(req.url!, "http://127.0.0.1");
+      const chunks: Buffer[] = [];
+      req.on("data", (c) => chunks.push(c));
+      req.on("end", () => {
+        const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : {};
+        const sendJson = (obj: unknown) => {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify(obj));
+        };
+        if (url.pathname === "/api/agents/stream") {
+          res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+          res.write("event: ping\ndata: {}\n\n");
+          sseRes = res;
+          return;
+        }
+        if (url.pathname === "/api/agents/register") return sendJson({ agentId: agent.id, agent, spaces: [{ spaceId: "space-1", name: "Main", agent }] });
+        if (url.pathname === "/api/agents/whoami") return sendJson({ callerType: "agent", spaceId: "space-1", agent, locale: "zh", settings: { rules: "" }, limits: { tasksAtOnce: 1 }, spaces: [{ spaceId: "space-1", name: "Main", agent }] });
+        if (url.pathname === "/api/agents/heartbeat") return sendJson({ agent: { ...agent, runningTaskIds: body.runningTaskIds ?? [] } });
+        if (url.pathname === "/api/spaces/space-1/agents/tasks") return sendJson({ tasks: [task] });
+        if (url.pathname === "/api/spaces/space-1/agents/tasks/task-2/claim") {
+          task.status = "in_progress";
+          task.version++;
+          return sendJson({ task });
+        }
+        if (url.pathname === "/api/spaces/space-1/agents/tasks/task-2") return sendJson({ task });
+        if (url.pathname === "/api/spaces/space-1/agents/tasks/task-2/context") {
+          return sendJson({
+            contextPack: {
+              generatedAt: "2026-12-30T00:00:00Z",
+              task,
+              dependencies: [],
+              relatedPages: [],
+              discussionSummary: { totalMessages: messages.length, maxRoundsSeen: 0, maxThreadRounds: 10, latestReviewFeedback: null, openQuestions: [], recentMessages: messages, nextCursor: messages.length ? `seq:${messages.at(-1)!.seq}` : null },
+            },
+          });
+        }
+        if (url.pathname === "/api/spaces/space-1/agents/tasks/task-2/progress") return sendJson({ task });
+        if (url.pathname === "/api/spaces/space-1/agents/tasks/task-2/activity") return sendJson({ ok: true });
+        if (url.pathname === "/api/spaces/space-1/agents/tasks/task-2/submit") {
+          task.status = "in_review";
+          return sendJson({ task });
+        }
+        if (url.pathname === "/api/spaces/space-1/agents/messages/inbox") return sendJson({ messages });
+        if (url.pathname === "/api/spaces/space-1/agents/messages/thread") return sendJson({ messages });
+        if (url.pathname === "/api/spaces/space-1/agents/messages") return sendJson({ message: { id: "ack-2", seq: 99 } });
+        sendJson({});
+      });
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+    cleanups.push(() => new Promise((r) => server.close(() => r())));
+
+    let calls = 0;
+    let firstAborted = false;
+    let secondPrompt = "";
+    let resolveDone!: () => void;
+    const done = new Promise<void>((r) => (resolveDone = r));
+
+    const runner = new AgentRunner({
+      baseUrl: `http://127.0.0.1:${port}`,
+      agentToken: "nta_test",
+      kind: "antigravity",
+      repoDir,
+      disableQuotaProbe: true,
+      heartbeatIntervalMs: 60_000,
+      fallbackPollIntervalMs: 60_000,
+      executor: async (input) => {
+        calls++;
+        if (calls === 1) {
+          const selfMsg: AgentMessageInfo = {
+            id: "msg-self-1",
+            seq: 4,
+            spaceId: "space-1",
+            projectId: null,
+            taskId: "task-2",
+            threadId: "task:task-2",
+            fromType: "agent",
+            fromUserId: "user-1",
+            fromAgentId: "agent-1",
+            senderName: "agy-worker",
+            toAgentId: null,
+            replyToId: null,
+            kind: "message",
+            body: "self note",
+            files: [],
+            mentions: [],
+            readBy: [],
+            question: null,
+            createdAt: "2026-12-30T00:00:30Z",
+          } as unknown as AgentMessageInfo;
+          const creatorSteerMsg: AgentMessageInfo = {
+            id: "msg-lead-steer",
+            seq: 6,
+            spaceId: "space-1",
+            projectId: null,
+            taskId: "task-2",
+            threadId: "task:task-2",
+            fromType: "agent",
+            fromUserId: "user-1",
+            fromAgentId: "lead-agent",
+            senderName: "claude-lead",
+            toAgentId: "agent-1",
+            replyToId: null,
+            kind: "message",
+            body: "方向偏了：请保留兼容接口并补充迁移测试。",
+            files: [],
+            mentions: [],
+            readBy: [],
+            question: null,
+            createdAt: "2026-12-30T00:01:00Z",
+          } as unknown as AgentMessageInfo;
+          messages.push(selfMsg, creatorSteerMsg);
+          setTimeout(() => {
+            sseRes?.write(
+              `id: seq:4\nevent: message\ndata: ${JSON.stringify({
+                seq: 4,
+                cursor: "seq:4",
+                type: "message_received",
+                spaceId: "space-1",
+                taskId: "task-2",
+                targetAgentId: null,
+                summary: selfMsg.body,
+                message: selfMsg,
+                createdAt: selfMsg.createdAt,
+              })}\n\n`,
+            );
+            sseRes?.write(
+              `id: seq:6\nevent: message\ndata: ${JSON.stringify({
+                seq: 6,
+                cursor: "seq:6",
+                type: "message_received",
+                spaceId: "space-1",
+                taskId: "task-2",
+                targetAgentId: "agent-1",
+                summary: creatorSteerMsg.body,
+                message: creatorSteerMsg,
+                createdAt: creatorSteerMsg.createdAt,
+              })}\n\n`,
+            );
+          }, 30);
+
+          await new Promise<void>((_, reject) => {
+            input.signal?.addEventListener("abort", () => {
+              firstAborted = true;
+              reject(new Error("aborted"));
+            });
+          });
+        }
+        secondPrompt = input.followUpPrompt ?? "";
+        setTimeout(resolveDone, 50);
+        return { summary: "已按派单 Agent 纠偏完成", tokensUsed: 80, costCentsUsed: 0 };
+      },
+    });
+    cleanups.push(() => runner.stop());
+
+    await runner.start();
+    await Promise.race([done, new Promise((_, rej) => setTimeout(() => rej(new Error("timed out")), 5000))]);
+
+    expect(firstAborted).toBe(true);
+    expect(calls).toBe(2);
+    expect(secondPrompt).toContain("IMMEDIATE STEERING (AGENT)");
+    expect(secondPrompt).toContain("[Task Creator Agent] claude-lead");
+    expect(secondPrompt).toContain("方向偏了：请保留兼容接口");
+    expect(secondPrompt).not.toContain("self note");
   });
 });
