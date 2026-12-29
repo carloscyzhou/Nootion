@@ -1,10 +1,11 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import {
   dispatch,
   leastLeft,
   t,
+  tIn,
   type AgentChatActions,
   type AgentChatContext,
   type AgentChatInfo,
@@ -25,9 +26,71 @@ import { withLocale } from "./i18n.js";
  * other, in a thread of its own; whoever answers gets what was said, so that another agent or model can go on with it.
  */
 export const CHAT_THREAD = "chat";
+export const CHAT_RECEIPT_PREFIX = "rcpt-";
 const threadOf = (id: string) => `chat:${id}`;
 /** What was said over again is kept, and shown nowhere. */
 const oldThreadOf = (id: string) => `chat-old:${id}`;
+
+export type ChatReceiptStatus = "done" | "in_review" | "blocked";
+
+/** Deterministic message id for a task status receipt so the same state is never written twice. */
+export function chatReceiptId(taskId: string, status: ChatReceiptStatus, attemptCount: number, reasonKey = ""): string {
+  const key =
+    status === "done"
+      ? `${taskId}:done`
+      : status === "in_review"
+        ? `${taskId}:in_review:${attemptCount}`
+        : `${taskId}:blocked:${attemptCount}:${reasonKey}`;
+  return `${CHAT_RECEIPT_PREFIX}${createHash("sha256").update(key).digest("hex").slice(0, 32)}`;
+}
+
+const trimReceiptText = (value: string | null | undefined, max: number) => {
+  const text = (value ?? "").trim();
+  if (!text) return "";
+  return text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text;
+};
+
+/** Concise status receipt written back to the originating conversation thread. */
+export function formatChatTaskReceipt(
+  locale: Locale,
+  input: {
+    title: string;
+    status: ChatReceiptStatus;
+    resultSummary?: string | null;
+    reviewComment?: string | null;
+    blockedReason?: string | null;
+    branch?: string | null;
+    prUrl?: string | null;
+    testResult?: string | null;
+    reviewerName?: string | null;
+  },
+): string {
+  const statusLabel = tIn(locale, `agents.status.${input.status}`);
+  const meta: string[] = [];
+  if (input.branch?.trim()) meta.push(`- ${tIn(locale, "agents.task.branch")}: \`${input.branch.trim()}\``);
+  if (input.prUrl?.trim()) meta.push(`- ${tIn(locale, "agents.task.prUrl")}: ${input.prUrl.trim()}`);
+  const tests = trimReceiptText(input.testResult, 300);
+  if (tests) meta.push(`- ${tIn(locale, "agents.task.testResult")}: ${tests}`);
+  if (input.status === "in_review" && input.reviewerName?.trim()) {
+    meta.push(`- ${tIn(locale, "agents.task.reviewer")}: ${input.reviewerName.trim()}`);
+  }
+
+  const parts = [`**${input.title}** · ${statusLabel}`];
+  if (meta.length) parts.push(meta.join("\n"));
+
+  if (input.status === "blocked") {
+    const reason = trimReceiptText(input.blockedReason, 1000);
+    if (reason) parts.push(reason);
+  } else {
+    const summary = trimReceiptText(input.resultSummary, 1200);
+    if (summary) parts.push(summary);
+    if (input.status === "done") {
+      const comment = trimReceiptText(input.reviewComment, 400);
+      if (comment && comment !== summary) parts.push(comment);
+    }
+  }
+  return parts.join("\n\n").slice(0, 4000);
+}
 
 type Row = typeof agentChats.$inferSelect;
 
@@ -49,7 +112,14 @@ export function createAgentChats(app: FastifyInstance) {
 
   /** An answer is awaited while the person said the last thing: that it was received isn't an answer. */
   const waiting = (id: string) => {
-    const last = db.select().from(agentMessages).where(eq(agentMessages.threadId, threadOf(id))).orderBy(desc(agentMessages.seq)).limit(10).all().find((m) => m.kind !== "status_update");
+    const last = db
+      .select()
+      .from(agentMessages)
+      .where(eq(agentMessages.threadId, threadOf(id)))
+      .orderBy(desc(agentMessages.seq))
+      .limit(20)
+      .all()
+      .find((m) => m.kind !== "status_update" && !m.id.startsWith(CHAT_RECEIPT_PREFIX));
     return last?.fromType === "human";
   };
   const toInfo = ({ ownerUserId: _, archivedAt: __, createdAt, updatedAt, ...row }: Row): AgentChatInfo => ({

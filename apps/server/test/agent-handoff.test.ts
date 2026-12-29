@@ -423,4 +423,107 @@ describe("conversations with agents", () => {
       effort: "low",
     });
   });
+
+  it("posts deduplicated status receipts back to the originating chat on blocked, in_review, and done without triggering loops", async () => {
+    const [a, b] = [await agent("A"), await agent("B")];
+    let chatAnswers = 0;
+    await runner(a.token, {
+      answerer: async () => {
+        chatAnswers++;
+        return {
+          text: `Dispatched to B.\n\`\`\`json\n${JSON.stringify({
+            tasks: [{ title: "Ship feature", description: "Implement it", acceptance: "- [ ] works", agents: ["B"], why: "Owns it." }],
+            memory: [],
+          })}\n\`\`\``,
+          tokensUsed: 1,
+          costCentsUsed: 0,
+        };
+      },
+    });
+
+    const { id } = await chat({ agentId: a.id });
+    const asked = await say(id, "Please ship the feature.");
+    const afterAsk = await answers(id, 1);
+    const task = afterAsk.tasks[asked.id]![0]!;
+    expect(task).toMatchObject({ title: "Ship feature", assigneeAgentId: b.id });
+    expect(chatAnswers).toBe(1);
+
+    // Claim and block -> receipt written once; duplicate block with same reason is deduplicated.
+    await b.api("POST", url(`/tasks/${task.id}/claim`), {});
+    await b.api("POST", url(`/tasks/${task.id}/block`), { reason: "Waiting on API schema" });
+    await b.api("POST", url(`/tasks/${task.id}/block`), { reason: "Waiting on API schema" });
+
+    const afterBlock = await read(id);
+    const blockReceipts = afterBlock.messages.filter((m) => m.id.startsWith("rcpt-"));
+    expect(blockReceipts).toHaveLength(1);
+    expect(blockReceipts[0]!.body).toContain("Ship feature");
+    expect(blockReceipts[0]!.body).toContain("Waiting on API schema");
+    expect(afterBlock.tasks[asked.id]![0]!.status).toBe("blocked");
+    // Receipt must not leak into the task's own thread.
+    const taskThread = (await admin.get(url(`/messages/thread?taskId=${task.id}`))).json().messages as AgentMessageInfo[];
+    expect(taskThread.some((m) => m.id.startsWith("rcpt-"))).toBe(false);
+
+    // Unblock, claim, and submit for review -> in_review receipt written.
+    await admin.post(url(`/tasks/${task.id}/unblock`), { note: "Schema ready" });
+    await b.api("POST", url(`/tasks/${task.id}/claim`), {});
+    await b.api("POST", url(`/tasks/${task.id}/submit`), {
+      resultSummary: "Implemented feature and added unit tests.",
+      branch: "develop",
+      testResult: "3 passed",
+    });
+
+    const afterSubmit = await read(id);
+    const submitReceipts = afterSubmit.messages.filter((m) => m.id.startsWith("rcpt-"));
+    expect(submitReceipts).toHaveLength(2);
+    expect(submitReceipts[1]!.body).toContain("Ship feature");
+    expect(submitReceipts[1]!.body).toContain("Implemented feature and added unit tests.");
+    expect(submitReceipts[1]!.body).toContain("develop");
+    expect(afterSubmit.tasks[asked.id]![0]!.status).toBe("in_review");
+
+    // Approve -> done receipt written; patching status=done again does not duplicate.
+    await admin.post(url(`/tasks/${task.id}/review`), { verdict: "approve", comment: "LGTM, merged." });
+    await admin.patch(url(`/tasks/${task.id}`), { status: "done" });
+
+    const afterDone = await read(id);
+    const doneReceipts = afterDone.messages.filter((m) => m.id.startsWith("rcpt-"));
+    expect(doneReceipts).toHaveLength(3);
+    expect(doneReceipts[2]!.body).toContain("Ship feature");
+    expect(doneReceipts[2]!.body).toContain("LGTM, merged.");
+    expect(afterDone.tasks[asked.id]![0]!.status).toBe("done");
+    expect(afterDone.chat.waiting).toBe(false);
+
+    // Ensure no receipt triggered the chat agent runner to answer again.
+    await new Promise((r) => setTimeout(r, 250));
+    expect(chatAnswers).toBe(1);
+  });
+
+  it("writes only a single done receipt when a chat-dispatched skipReview task is submitted", async () => {
+    const [a, b] = [await agent("A"), await agent("B")];
+    await runner(a.token, {
+      answerer: async () => ({
+        text: `On it.\n\`\`\`json\n${JSON.stringify({
+          tasks: [{ title: "Quick fix", description: "Fix typo", acceptance: "- [ ] fixed", agents: ["B"], why: "Fast." }],
+          memory: [],
+        })}\n\`\`\``,
+        tokensUsed: 1,
+        costCentsUsed: 0,
+      }),
+    });
+
+    const { id } = await chat({ agentId: a.id });
+    const asked = await say(id, "Fix the typo.");
+    const afterAsk = await answers(id, 1);
+    const task = afterAsk.tasks[asked.id]![0]!;
+
+    await admin.patch(url(`/tasks/${task.id}`), { skipReview: true });
+    await b.api("POST", url(`/tasks/${task.id}/claim`), {});
+    await b.api("POST", url(`/tasks/${task.id}/submit`), { resultSummary: "Fixed typo in header." });
+
+    const afterSubmit = await read(id);
+    const receipts = afterSubmit.messages.filter((m) => m.id.startsWith("rcpt-"));
+    expect(receipts).toHaveLength(1);
+    expect(receipts[0]!.body).toContain("Quick fix");
+    expect(receipts[0]!.body).toContain("Fixed typo in header.");
+    expect(afterSubmit.tasks[asked.id]![0]!.status).toBe("done");
+  });
 });

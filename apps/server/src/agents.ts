@@ -86,13 +86,14 @@ import {
   type UpdateAgentByHumanInput,
   type WorkspaceRole,
 } from "@nootion/shared";
-import { CHAT_THREAD } from "./agent-chats.js";
+import { CHAT_THREAD, chatReceiptId, formatChatTaskReceipt } from "./agent-chats.js";
 import { PLAN_THREAD } from "./agent-plans.js";
 import { agentFilesOf, toAgentFile } from "./agent-files.js";
 import { currentTokenScope, outsideTokenScope } from "./api-tokens.js";
 import { hashToken, newToken } from "./auth/tokens.js";
 import type { ProseMirrorNode } from "./collab.js";
 import {
+  agentChats,
   agentEvents,
   agentIdempotencyKeys,
   agentIdentities,
@@ -499,7 +500,10 @@ export function createAgentCollaboration(app: FastifyInstance) {
       body: `**${userNameOf(userId)}** ${accept ? "accepted" : "declined"} for **${agent.name}** to work on **${task.title}**.`,
       now,
     });
-    if (nobody && userId !== task.ownerUserId) notifyBlocked(updated, updated.blockedReason!);
+    if (nobody) {
+      if (userId !== task.ownerUserId) notifyBlocked(updated, updated.blockedReason!);
+      writeChatTaskReceipt(updated, { now });
+    }
     const info = toTaskInfo(updated);
     if (accept && updated.status === "todo") pushAssigned(info, [agentId], message.body);
     emitPush({ seq: message.seq, type: "task_updated", spaceId, taskId, targetAgentId: giver, summary: message.body, task: info, message });
@@ -1028,6 +1032,87 @@ export function createAgentCollaboration(app: FastifyInstance) {
     };
   }
 
+  /**
+   * When a task dispatched from a conversation reaches done, in_review, or blocked, posts a single
+   * deduplicated receipt back to the originating chat thread without waking up the chat agent.
+   */
+  function writeChatTaskReceipt(
+    task: TaskRow,
+    opts: { now?: Date; reviewComment?: string | null } = {},
+  ): AgentMessageInfo | null {
+    if (!task.chatMessageId) return null;
+    if (task.status !== "done" && task.status !== "in_review" && task.status !== "blocked") return null;
+
+    const origin = db
+      .select({ threadId: agentMessages.threadId })
+      .from(agentMessages)
+      .where(and(eq(agentMessages.id, task.chatMessageId), eq(agentMessages.spaceId, task.spaceId)))
+      .get();
+    if (!origin || !origin.threadId.startsWith(`${CHAT_THREAD}:`)) return null;
+
+    const chatId = origin.threadId.slice(`${CHAT_THREAD}:`.length);
+    const chat = db
+      .select()
+      .from(agentChats)
+      .where(and(eq(agentChats.id, chatId), eq(agentChats.spaceId, task.spaceId), isNull(agentChats.archivedAt)))
+      .get();
+    if (!chat) return null;
+
+    const reasonKey = task.status === "blocked" ? blockReasonKey(task.blockedReason ?? "") : "";
+    const id = chatReceiptId(task.id, task.status, task.attemptCount, reasonKey);
+    if (db.select({ id: agentMessages.id }).from(agentMessages).where(eq(agentMessages.id, id)).get()) return null;
+
+    const now = opts.now ?? new Date();
+    const locale = (db.select({ locale: users.locale }).from(users).where(eq(users.id, chat.ownerUserId)).get()?.locale ?? "en") as Locale;
+    const executorId = task.lastSubmittedByAgentId ?? task.assigneeAgentId;
+    const senderAgent = executorId && ownerOf(executorId) === chat.ownerUserId ? agentRow(executorId) : undefined;
+    const reviewerName = task.reviewerAgentId ? agentRow(task.reviewerAgentId)?.name ?? null : null;
+
+    const body = formatChatTaskReceipt(locale, {
+      title: task.title,
+      status: task.status,
+      resultSummary: task.resultSummary,
+      reviewComment: opts.reviewComment ?? null,
+      blockedReason: task.blockedReason,
+      branch: task.branch,
+      prUrl: task.prUrl,
+      testResult: task.testResult,
+      reviewerName,
+    });
+
+    const seq =
+      ((db.$client.prepare("SELECT COALESCE(MAX(seq), 0) + 1 AS s FROM agent_messages").get() as { s: number } | undefined)?.s ?? 1);
+    const inserted = db
+      .insert(agentMessages)
+      .values({
+        id,
+        seq,
+        spaceId: task.spaceId,
+        taskId: null,
+        projectId: chat.projectId,
+        threadId: origin.threadId,
+        fromType: senderAgent ? "agent" : "system",
+        fromAgentId: senderAgent ? senderAgent.id : null,
+        fromUserId: null,
+        toAgentId: null,
+        kind: senderAgent ? "message" : "system",
+        body,
+        fileIds: [],
+        mentions: [],
+        round: 1,
+        readBy: senderAgent ? [senderAgent.id] : [],
+        createdAt: now,
+      })
+      .onConflictDoNothing()
+      .returning()
+      .get();
+    if (!inserted) return null;
+
+    db.update(agentChats).set({ updatedAt: now }).where(eq(agentChats.id, chat.id)).run();
+    notifySpaceUi(task.spaceId);
+    return toMessageInfo(inserted);
+  }
+
   function insertSystemMessage(
     spaceId: string,
     opts: {
@@ -1196,10 +1281,12 @@ export function createAgentCollaboration(app: FastifyInstance) {
       const taskCap = taskRow.tokenBudget;
       if (taskRow.tokensUsed > taskCap) {
         const reason = `Task token budget exceeded (${taskRow.tokensUsed} > ${taskCap})`;
-        db.update(agentTasks)
+        const blockedRow = db
+          .update(agentTasks)
           .set({ status: "blocked", blockedReason: reason, waitsFor: "answer", updatedAt: now, version: taskRow.version + 1 })
           .where(eq(agentTasks.id, taskRow.id))
-          .run();
+          .returning()
+          .get();
         release(agent.id, taskRow.id, now);
         logEvent(agent.spaceId, "budget_exceeded", {
           agentId: agent.id,
@@ -1208,6 +1295,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
           now,
         });
         askForBudget(agent, taskRow, now);
+        writeChatTaskReceipt(blockedRow, { now });
         return { budgetExceeded: true, reason };
       }
     }
@@ -1498,10 +1586,13 @@ export function createAgentCollaboration(app: FastifyInstance) {
       .where(and(eq(agentTasks.assigneeAgentId, row.id), inArray(agentTasks.status, ["claimed", "in_progress"])))
       .all();
     for (const t of activeTasks) {
-      db.update(agentTasks)
+      const blockedRow = db
+        .update(agentTasks)
         .set({ status: "blocked", blockedReason: `Agent "${row.name}" was removed from the space`, updatedAt: now, version: t.version + 1 })
         .where(eq(agentTasks.id, t.id))
-        .run();
+        .returning()
+        .get();
+      writeChatTaskReceipt(blockedRow, { now });
     }
     // Offered to it, or handed over: no longer.
     for (const t of db.select().from(agentTasks).where(and(eq(agentTasks.spaceId, row.spaceId), sql`${agentTasks.invitedAgentIds} LIKE ${`%"${row.id}"%`}`)).all()) {
@@ -1599,10 +1690,13 @@ export function createAgentCollaboration(app: FastifyInstance) {
       const next = others.length ? others : back ? [back] : [];
       if (!next.length) {
         if (t.status !== "todo") continue;
-        db.update(agentTasks)
+        const blockedRow = db
+          .update(agentTasks)
           .set({ status: "blocked", blockedReason: `Agent "${row.name}" was removed from the space`, updatedAt: now, version: t.version + 1 })
           .where(eq(agentTasks.id, t.id))
-          .run();
+          .returning()
+          .get();
+        writeChatTaskReceipt(blockedRow, { now });
         continue;
       }
       db.update(agentTasks)
@@ -2928,6 +3022,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
     });
     const info = toTaskInfo(updated);
     emitPush({ seq: sysMsg.seq, type: "system_alert", spaceId: task.spaceId, taskId: updated.id, targetAgentId: null, summary: sysMsg.body, task: info, message: sysMsg });
+    writeChatTaskReceipt(updated, { now });
     // Waiting for an answer is told by the question itself; what someone blocks themself is no news to them.
     if (finalWaitsFor !== "answer" && (by?.agentId || by?.userId !== task.ownerUserId)) {
       if (loopStopped) {
@@ -4290,6 +4385,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         task: info,
         message: msgInfo,
       });
+      writeChatTaskReceipt(updated, { now });
       return info;
     });
   }
@@ -4318,6 +4414,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
     });
     const info = toTaskInfo(updated);
     emitPush({ ...tell, type: "task_updated", spaceId, taskId: updated.id, targetAgentId: task.assigneeAgentId, task: info });
+    writeChatTaskReceipt(updated, { now, reviewComment: by?.comment });
 
     // Notify assignees of any downstream todo tasks whose dependencies just became all done!
     const waiting = db
@@ -5052,6 +5149,9 @@ export function createAgentCollaboration(app: FastifyInstance) {
     if (added.length) pushAssigned(info, added, summary);
     if (holder) pushAssigned(info, [holder.id], summary);
     emitPush({ type: "task_updated", spaceId, taskId: updated.id, targetAgentId: updated.assigneeAgentId, summary, task: info });
+    if (updated.status !== prevStatus && (updated.status === "done" || updated.status === "in_review" || updated.status === "blocked")) {
+      writeChatTaskReceipt(updated, { now });
+    }
     return info;
   }
 
@@ -6142,12 +6242,15 @@ export function createAgentCollaboration(app: FastifyInstance) {
 
       for (const t of orphaned) {
         const reason = `Agent "${agent.name}" heartbeat timed out (> ${allowed}s)`;
-        db.update(agentTasks)
+        const blockedRow = db
+          .update(agentTasks)
           .set({ status: "blocked", blockedReason: reason, updatedAt: now, version: t.version + 1 })
           .where(eq(agentTasks.id, t.id))
-          .run();
+          .returning()
+          .get();
         finalizeRunningTools(t.id, "agent_offline", now);
         notifyBlocked(t, reason);
+        writeChatTaskReceipt(blockedRow, { now });
       }
 
       logEvent(agent.spaceId, "heartbeat_timeout", {

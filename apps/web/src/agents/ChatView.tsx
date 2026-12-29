@@ -23,6 +23,7 @@ const HEAD = "flex h-12 shrink-0 items-center gap-1 border-b border-line px-3";
 const ROW = "flex h-14 w-full items-center gap-3 rounded-lg px-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset";
 /** Not yet begun: it is made with its first message. */
 const NEW = "new";
+const isReceipt = (m: AgentMessageInfo) => m.id.startsWith("rcpt-");
 
 type Read = { chat: AgentChatInfo; messages: AgentMessageInfo[]; tasks: Record<string, AgentTaskInfo[]> };
 
@@ -167,7 +168,12 @@ function Conversation({
     queryFn: () => api<Read>(spacePath(spaceId, `/chats/${chat!.id}`)),
     enabled: !!chat,
     // News come by themselves; this only makes up for a lost one.
-    refetchInterval: (q) => (q.state.data?.chat.waiting ? 5000 : false),
+    refetchInterval: (q) => {
+      const data = q.state.data;
+      if (!data) return false;
+      if (data.chat.waiting) return 5000;
+      return Object.values(data.tasks).some((list) => list.some((x) => !["done", "cancelled"].includes(x.status))) ? 10_000 : false;
+    },
   });
   const box = useRef<HTMLTextAreaElement>(null);
 
@@ -183,7 +189,8 @@ function Conversation({
 
   const messages = (read.data?.messages ?? []).filter((m) => m.kind !== "status_update");
   const last = messages.at(-1);
-  const waiting = last?.fromType === "human";
+  const lastTalk = [...messages].reverse().find((m) => !isReceipt(m));
+  const waiting = lastTalk?.fromType === "human";
   const ready = !!agent && (!!body.trim() || files.ids.length > 0) && !files.pending && !say.isPending && !act.isPending;
   const mentions = useMentions({ agents: team, body, setBody: (next) => setBody(() => next), box, above: true });
 
@@ -290,22 +297,27 @@ function Conversation({
             </div>
           ) : (
             <ol className="mx-auto max-w-3xl space-y-4">
-              {messages.map((m, i) => (
-                <Fragment key={m.id}>
-                  {read.data.chat.summary && m.seq > read.data.chat.summarizedSeq && (messages[i - 1]?.seq ?? 0) <= read.data.chat.summarizedSeq && (
-                    <Summary text={read.data.chat.summary} />
-                  )}
-                  <Said
-                    message={m}
-                    // Made for what was asked: shown under the answer, once there is one.
-                    tasks={read.data.tasks[(m.fromType === "agent" ? messages[i - 1]?.id : messages[i + 1]?.fromType === "agent" ? "" : m.id) ?? ""] ?? []}
-                    editing={editing === m.id}
-                    onEdit={(on) => setEditing(on ? m.id : null)}
-                    onAgain={canEdit ? (text) => void again(m, text) : undefined}
-                    busy={say.isPending}
-                  />
-                </Fragment>
-              ))}
+              {messages.map((m, i) => {
+                const prevTalk = messages.slice(0, i).reverse().find((x) => !isReceipt(x));
+                const nextTalk = messages.slice(i + 1).find((x) => !isReceipt(x));
+                const forMessageId = isReceipt(m) ? "" : m.fromType === "agent" ? prevTalk?.id : nextTalk?.fromType === "agent" ? "" : m.id;
+                return (
+                  <Fragment key={m.id}>
+                    {read.data.chat.summary && m.seq > read.data.chat.summarizedSeq && (messages[i - 1]?.seq ?? 0) <= read.data.chat.summarizedSeq && (
+                      <Summary text={read.data.chat.summary} />
+                    )}
+                    <Said
+                      message={m}
+                      // Made for what was asked: shown under the answer, once there is one.
+                      tasks={read.data.tasks[forMessageId ?? ""] ?? []}
+                      editing={editing === m.id}
+                      onEdit={(on) => setEditing(on ? m.id : null)}
+                      onAgain={canEdit ? (text) => void again(m, text) : undefined}
+                      busy={say.isPending}
+                    />
+                  </Fragment>
+                );
+              })}
               {waiting && agent && (
                 <li className="flex h-6 items-center gap-2 text-sm text-dim" role="status" data-chat-waiting>
                   <AgentMark kind={agent.kind} size={20} agent={agent} />
@@ -410,14 +422,21 @@ function Said({
   useEffect(() => setText(m.body), [m.body, editing]);
   const agent = allAgents.find((a) => a.id === m.fromAgentId);
   if (m.fromType !== "human") {
+    const receipt = isReceipt(m);
     return (
-      <li className="space-y-2" data-chat-message="agent">
+      <li className="space-y-2" data-chat-message={receipt ? "receipt" : "agent"}>
         <div className="flex h-5 items-center gap-2 text-xs text-dim">
-          <AgentMark kind={agent?.kind ?? "other"} size={20} />
+          <AgentMark kind={agent?.kind ?? "other"} size={20} agent={agent} />
           <span className="truncate font-medium text-ink">{m.senderName}</span>
-          <Ago at={m.createdAt} />
+          <Ago at={m.createdAt} className="shrink-0" />
         </div>
-        <RichText text={m.body} className="text-sm" />
+        {receipt ? (
+          <div className={`${cardClass} px-4 py-3`}>
+            <RichText text={m.body} className="text-sm" />
+          </div>
+        ) : (
+          <RichText text={m.body} className="text-sm" />
+        )}
         <FileList files={m.files} />
         <Made tasks={tasks} />
       </li>
@@ -466,11 +485,12 @@ function Said({
 
 /** The tasks an answer made: whose they are, why, and how they stand. */
 function Made({ tasks }: { tasks: AgentTaskInfo[] }) {
-  const { openTask, allAgents } = useAgentSpace();
+  const { openTask, allAgents, tasks: liveTasks } = useAgentSpace();
   if (!tasks.length) return null;
   return (
     <ul className={`${cardClass} w-full divide-y divide-line overflow-hidden`} data-chat-tasks={tasks.length}>
-      {tasks.map((x) => {
+      {tasks.map((item) => {
+        const x = liveTasks.find((t) => t.id === item.id) ?? item;
         const who = allAgents.find((a) => a.id === (x.assigneeAgentId ?? x.assigneeAgentIds[0]));
         return (
           <li key={x.id}>
