@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { Client as McpClient } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { AgentRunner, ProbeUnknownError, QuotaError } from "@nootion/agent-runner";
+import { AgentRunner, connectComputer, Fleet, listProfiles, ProbeUnknownError, QuotaError, savedConnections } from "@nootion/agent-runner";
 import {
   AGENT_LIMITS,
   MAX_SAME_REASON_BLOCK_CYCLES,
@@ -1106,4 +1106,253 @@ describe("conversations", () => {
     expect((await hers.call("project_create", { name: "No" })).error).toBe(true);
     expect((await call("project_list")).json().projects.find((p: AgentProject) => p.id === own.id).rules).toBe("c");
   });
+});
+
+describe("SSH session fallback, single-instance lock, and multi-user isolation", () => {
+  it("reports non-blocking unknown with GUI session hint when started over SSH, never falsely blocking tasks", async () => {
+    const { token, id } = await globalAgent(admin, "claude-ssh");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nootion-ssh-"));
+    const sshCheck = {
+      guiAvailable: false,
+      isSsh: true,
+      managerName: "Background",
+      keychainReachable: false,
+      sessionType: "ssh",
+      reason: "SSH session (SSH_CONNECTION); launchctl managername=Background (expected Aqua); Keychain unreachable",
+      hint: "需在 GUI 登录会话中启动 runner（请通过远程桌面/本地 GUI 终端或 macOS LaunchAgent 启动，勿通过 SSH 启动）",
+      command: "launchctl managername && security show-keychain-info",
+      output: "launchctl managername => Background",
+      exitCode: 36,
+    };
+    const runner = new AgentRunner({
+      baseUrl: base,
+      agentToken: token,
+      kind: "claude-code",
+      repoDir: dir,
+      heartbeatIntervalMs: 150,
+      fallbackPollIntervalMs: 150,
+      detectSession: () => sshCheck,
+      log: () => {},
+      executor: async () => ({ summary: "ran fine in ssh", tokensUsed: 5, costCentsUsed: 0 }),
+    });
+    try {
+      await runner.start();
+      const agent = (await roster()).agents.find((a) => a.id === id)!;
+      expect(agent.quota?.state).toBe("unknown");
+      expect(agent.quota?.probe?.sessionType).toBe("ssh");
+      expect(agent.quota?.probe?.sessionHint).toContain("GUI");
+      expect(agent.listening).toBe(true);
+
+      // Task is still claimed and executed without being falsely blocked.
+      const task = await newTask(admin, { title: "SSH task", assigneeAgentIds: [id] });
+      await expect.poll(async () => (await taskOf(task.id)).status, { timeout: 6000 }).toBe("in_review");
+      expect(await events("task_blocked", admin, `&taskId=${task.id}`)).toHaveLength(0);
+    } finally {
+      await runner.stop();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }, 20_000);
+
+  it("enforces one runner per Nootion user on a machine while isolating two Nootion users sharing the same CLI account", async () => {
+    app.config.appUrl = base;
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "nootion-multiuser-"));
+    const adminSpace = await admin.personalWorkspace();
+    const leaSpace = await lea.personalWorkspace();
+
+    const pair = async (client: Client, spaceId: string) => {
+      const p = (await client.post(`/api/spaces/${spaceId}/agents/pairings`, {})).json().pairing as { command: string };
+      return /connect\/([A-Z2-9]+)/.exec(p.command)![1]!;
+    };
+
+    // Connect Alice (admin) first, then Bob (lea) on the exact same machine & home directory.
+    const adminConns = await connectComputer({
+      baseUrl: base,
+      code: await pair(admin, adminSpace),
+      home,
+      machine: "macmini",
+      clis: ["claude-code"],
+      run: () => {},
+      log: () => {},
+    });
+    const leaConns = await connectComputer({
+      baseUrl: base,
+      code: await pair(lea, leaSpace),
+      home,
+      machine: "macmini",
+      clis: ["claude-code"],
+      run: () => {},
+      log: () => {},
+    });
+
+    const profiles = listProfiles(home);
+    expect(profiles).toHaveLength(2);
+    const adminProf = profiles.find((p) => p.ownerUserId === adminConns[0]!.ownerUserId)!;
+    const leaProf = profiles.find((p) => p.ownerUserId === leaConns[0]!.ownerUserId)!;
+    expect(adminProf.dataDir).not.toBe(leaProf.dataDir);
+    expect(savedConnections(home, adminProf.dataDir)[0]!.token).toBe(adminConns[0]!.token);
+    expect(savedConnections(home, leaProf.dataDir)[0]!.token).toBe(leaConns[0]!.token);
+
+    // Same Nootion user starting a second Fleet on the same machine exits cleanly without duplicating work.
+    const adminExecuted: string[] = [];
+    const leaExecuted: string[] = [];
+    const sharedCliAccount = { fingerprint: "sharedfp12345678", label: "claude-code · ca***s@gmail.com" };
+
+    const fleetAdmin1 = new Fleet({
+      home,
+      dataDir: adminProf.dataDir,
+      profileId: adminProf.profileId,
+      background: false,
+      log: () => {},
+      configOf: () => ({
+        repoDir: path.join(home, "repo-admin"),
+        heartbeatIntervalMs: 150,
+        fallbackPollIntervalMs: 150,
+        accountSummary: () => sharedCliAccount,
+        executor: async ({ contextPack }) => {
+          adminExecuted.push(contextPack.task.id);
+          return { summary: "done by admin", tokensUsed: 1, costCentsUsed: 0 };
+        },
+      }),
+    });
+    const fleetAdminDup = new Fleet({
+      home,
+      dataDir: adminProf.dataDir,
+      profileId: adminProf.profileId,
+      background: false,
+      log: () => {},
+      configOf: () => ({
+        repoDir: path.join(home, "repo-admin"),
+        executor: async () => {
+          adminExecuted.push("DUP-SHOULD-NOT-RUN");
+          return { summary: "dup", tokensUsed: 0, costCentsUsed: 0 };
+        },
+      }),
+    });
+    const fleetLea = new Fleet({
+      home,
+      dataDir: leaProf.dataDir,
+      profileId: leaProf.profileId,
+      background: false,
+      log: () => {},
+      configOf: () => ({
+        repoDir: path.join(home, "repo-lea"),
+        heartbeatIntervalMs: 150,
+        fallbackPollIntervalMs: 150,
+        accountSummary: () => sharedCliAccount,
+        executor: async ({ contextPack }) => {
+          leaExecuted.push(contextPack.task.id);
+          return { summary: "done by lea", tokensUsed: 1, costCentsUsed: 0 };
+        },
+      }),
+    });
+
+    fs.mkdirSync(path.join(home, "repo-admin"), { recursive: true });
+    fs.mkdirSync(path.join(home, "repo-lea"), { recursive: true });
+
+    try {
+      expect((await fleetAdmin1.start()).started).toBe(true);
+      const dupRes = await fleetAdminDup.start();
+      expect(dupRes.started).toBe(false);
+      expect(dupRes.alreadyRunning).toBeTruthy();
+
+      expect((await fleetLea.start()).started).toBe(true);
+
+      // Start isolated runners directly if claude binary isn't in PATH in CI, or use fleet runners if present.
+      const adminAgent = ((await admin.get(`/api/spaces/${adminSpace}/agents`)).json().agents as AgentInfo[])[0]!;
+      const leaAgent = ((await lea.get(`/api/spaces/${leaSpace}/agents`)).json().agents as AgentInfo[])[0]!;
+
+      const extraRunners: AgentRunner[] = [];
+      if (!fleetAdmin1.running.length) {
+        const rA = new AgentRunner({
+          baseUrl: base,
+          agentToken: adminConns[0]!.token,
+          kind: "claude-code",
+          dataDir: adminProf.dataDir,
+          repoDir: path.join(home, "repo-admin"),
+          heartbeatIntervalMs: 150,
+          fallbackPollIntervalMs: 150,
+          accountSummary: () => sharedCliAccount,
+          log: () => {},
+          executor: async ({ contextPack }) => {
+            adminExecuted.push(contextPack.task.id);
+            return { summary: "done by admin", tokensUsed: 1, costCentsUsed: 0 };
+          },
+        });
+        const rB = new AgentRunner({
+          baseUrl: base,
+          agentToken: leaConns[0]!.token,
+          kind: "claude-code",
+          dataDir: leaProf.dataDir,
+          repoDir: path.join(home, "repo-lea"),
+          heartbeatIntervalMs: 150,
+          fallbackPollIntervalMs: 150,
+          accountSummary: () => sharedCliAccount,
+          log: () => {},
+          executor: async ({ contextPack }) => {
+            leaExecuted.push(contextPack.task.id);
+            return { summary: "done by lea", tokensUsed: 1, costCentsUsed: 0 };
+          },
+        });
+        extraRunners.push(rA, rB);
+        await Promise.all([rA.start(), rB.start()]);
+      }
+
+      try {
+        // Each user creates a private project and task: never visible to the other user, never cross-claimed.
+        const projA = (await admin.post(`/api/spaces/${adminSpace}/agents/projects`, { name: "AdminSecretProj" })).json().project as AgentProject;
+        const projB = (await lea.post(`/api/spaces/${leaSpace}/agents/projects`, { name: "LeaSecretProj" })).json().project as AgentProject;
+        const taskA = (
+          await admin.post(`/api/spaces/${adminSpace}/agents/tasks`, {
+            title: "Admin task",
+            acceptanceCriteria: "- ok",
+            projectId: projA.id,
+            assigneeAgentIds: [adminAgent.id],
+          })
+        ).json().task as AgentTaskInfo;
+        const taskB = (
+          await lea.post(`/api/spaces/${leaSpace}/agents/tasks`, {
+            title: "Lea task",
+            acceptanceCriteria: "- ok",
+            projectId: projB.id,
+            assigneeAgentIds: [leaAgent.id],
+          })
+        ).json().task as AgentTaskInfo;
+
+        await expect
+          .poll(async () => (await admin.get(`/api/spaces/${adminSpace}/agents/tasks/${taskA.id}`)).json().task.status, { timeout: 6000 })
+          .toBe("in_review");
+        await expect
+          .poll(async () => (await lea.get(`/api/spaces/${leaSpace}/agents/tasks/${taskB.id}`)).json().task.status, { timeout: 6000 })
+          .toBe("in_review");
+
+        expect(adminExecuted).toEqual([taskA.id]);
+        expect(leaExecuted).toEqual([taskB.id]);
+
+        // Cross-user isolation: admin cannot read lea's space projects, and vice versa.
+        expect((await admin.get(`/api/spaces/${leaSpace}/agents/projects`)).statusCode).toBe(404);
+        expect((await lea.get(`/api/spaces/${adminSpace}/agents/projects`)).statusCode).toBe(404);
+
+        // Shared CLI account is transparently surfaced to both users without leaking tasks/projects.
+        await expect
+          .poll(
+            async () => ((await admin.get(`/api/spaces/${adminSpace}/agents`)).json().agents as AgentInfo[]).find((a) => a.id === adminAgent.id)?.sharedAccount,
+            { timeout: 5000 },
+          )
+          .toMatchObject({
+            fingerprint: sharedCliAccount.fingerprint,
+            label: sharedCliAccount.label,
+            isShared: true,
+          });
+        const sharedInfo = ((await admin.get(`/api/spaces/${adminSpace}/agents`)).json().agents as AgentInfo[]).find((a) => a.id === adminAgent.id)!.sharedAccount!;
+        expect(sharedInfo.sharedWith).toHaveLength(2);
+      } finally {
+        await Promise.all(extraRunners.map((r) => r.stop()));
+      }
+    } finally {
+      await fleetAdmin1.stop();
+      await fleetAdminDup.stop();
+      await fleetLea.stop();
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  }, 25_000);
 });

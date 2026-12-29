@@ -4,12 +4,13 @@ import os from "node:os";
 import path from "node:path";
 import type { AgentKind, AgentPairInput, AgentPairResponse } from "@nootion/shared";
 import { detectAvailableClis, findCli } from "./clis.js";
+import { defaultDataDir, registerProfile, resolveUserProfile, writeUserMcpConfig, type RunnerProfile } from "./profile.js";
 import { say } from "./say.js";
 
 /** The name of the MCP server added to each CLI. Not "nootion": that one may be the person's own access. */
 export const MCP_NAME = "nootion-agent";
 
-/** An agent of this computer, kept in ~/.nootion/agents.json, that only its owner can read. */
+/** An agent of this computer, kept in agents.json (per-user dataDir), that only its owner can read. */
 export interface SavedConnection {
   baseUrl: string;
   /** The spaces it was let in when it was connected. They may have changed since: the server knows. */
@@ -17,6 +18,11 @@ export interface SavedConnection {
   kind: AgentKind;
   name: string;
   token: string;
+  /** Owning Nootion user ID & name for multi-user isolation on a shared machine. */
+  ownerUserId?: string;
+  ownerName?: string;
+  /** Profile ID this connection belongs to. */
+  profileId?: string;
 }
 
 /** Connections as they were kept when each space needed its own. */
@@ -26,7 +32,7 @@ type Run = (binary: string, args: string[]) => void;
 
 const quietly: Run = (binary, args) => void execFileSync(binary, args, { stdio: "ignore", shell: process.platform === "win32" });
 
-const storePath = (home: string) => path.join(home, ".nootion", "agents.json");
+const storePath = (home: string, dataDir?: string) => path.join(dataDir ?? defaultDataDir(home), "agents.json");
 
 /** Writes a file that holds a token: whole or not at all, readable by its owner only. */
 function writePrivate(file: string, text: string) {
@@ -44,15 +50,15 @@ interface Store {
   computers?: Record<string, string>;
 }
 
-function readStore(home: string): Store {
-  const file = storePath(home);
+function readStore(home: string, dataDir?: string): Store {
+  const file = storePath(home, dataDir);
   return fs.existsSync(file) ? (JSON.parse(fs.readFileSync(file, "utf8")) as Store) : {};
 }
 
-export const savedComputers = (home = os.homedir()): Record<string, string> => readStore(home).computers ?? {};
+export const savedComputers = (home = os.homedir(), dataDir?: string): Record<string, string> => readStore(home, dataDir).computers ?? {};
 
-export function savedConnections(home = os.homedir()): SavedConnection[] {
-  const { connections = [] } = readStore(home);
+export function savedConnections(home = os.homedir(), dataDir?: string): SavedConnection[] {
+  const { connections = [] } = readStore(home, dataDir);
   return connections.map(({ spaceId, spaceName, ...c }) => ({ ...c, spaces: c.spaces ?? (spaceId ? [{ id: spaceId, name: spaceName ?? "" }] : []) }));
 }
 
@@ -149,12 +155,18 @@ export async function connectComputer(opts: {
   baseUrl: string;
   code: string;
   home?: string;
+  /** Optional explicit user profile slug (creates ~/.nootion/users/<profile>/). */
+  profile?: string;
+  /** Optional explicit data directory override (for tests or isolated profiles). */
+  dataDir?: string;
   machine?: string;
   clis?: AgentKind[];
   /** What to call its agents, in place of the name of the computer. */
   name?: string;
   run?: Run;
   log?: (message: string) => void;
+  /** Receives the resolved per-user profile after pairing succeeds. */
+  onProfile?: (profile: RunnerProfile) => void;
 }): Promise<SavedConnection[]> {
   const home = opts.home ?? os.homedir();
   const log = opts.log ?? ((m) => console.log(m));
@@ -168,12 +180,13 @@ export async function connectComputer(opts: {
     );
   }
 
-  const saved = savedConnections(home);
+  const initialDir = opts.dataDir ?? (opts.profile ? path.join(defaultDataDir(home), "users", opts.profile) : defaultDataDir(home));
+  const saved = savedConnections(home, initialDir);
   const body: AgentPairInput = {
     code: opts.code,
     machine: opts.machine ?? os.hostname(),
     ...(opts.name ? { name: opts.name } : {}),
-    ...(savedComputers(home)[opts.baseUrl] ? { computerToken: savedComputers(home)[opts.baseUrl] } : {}),
+    ...(savedComputers(home, initialDir)[opts.baseUrl] ? { computerToken: savedComputers(home, initialDir)[opts.baseUrl] } : {}),
     agents: clis.map((kind) => ({
       kind,
       previousTokens: saved.filter((c) => c.kind === kind && c.baseUrl === opts.baseUrl).map((c) => c.token),
@@ -193,31 +206,62 @@ export async function connectComputer(opts: {
     );
   }
 
-  const connected = keep(answer, home);
+  const firstAgent = answer.agents[0]?.agent;
+  const profile: RunnerProfile = opts.dataDir
+    ? {
+        profileId: opts.profile ?? firstAgent?.ownerUserId ?? "default",
+        ownerUserId: firstAgent?.ownerUserId ?? "",
+        ownerName: firstAgent?.ownerName ?? "",
+        baseUrl: answer.baseUrl,
+        dataDir: opts.dataDir,
+        defaultRepoDir: path.join(home, "Nootion"),
+        serviceId: opts.profile ?? "",
+        updatedAt: new Date().toISOString(),
+      }
+    : resolveUserProfile(home, {
+        baseUrl: answer.baseUrl,
+        ownerUserId: firstAgent?.ownerUserId ?? "",
+        ownerName: firstAgent?.ownerName ?? "",
+        explicitProfile: opts.profile,
+      });
+
+  if (firstAgent?.ownerUserId) registerProfile(home, profile);
+  opts.onProfile?.(profile);
+
+  const connected = keep(answer, home, profile.dataDir, profile.profileId);
   forgetApps(home);
-  setUp(connected, home, opts.run ?? quietly, log);
+  // Write isolated per-user MCP configs (e.g. Claude `--mcp-config`) and only touch global CLI config for primary single-user profile.
+  for (const c of connected) writeUserMcpConfig(profile.dataDir, c.kind, c.baseUrl, c.token);
+  if (!profile.serviceId) {
+    setUp(connected, home, opts.run ?? quietly, log);
+  } else {
+    for (const c of connected) log(`✓ ${c.name} (${profile.profileId})`);
+  }
   const spaces = connected[0]?.spaces.map((s) => s.name).join(say("、", ", "));
   log(say(`可用空间：${spaces}`, `Spaces: ${spaces}`));
   return connected;
 }
 
 /** Keeps what was connected, before the CLIs are set up: a CLI that can't be must not lose its identity. */
-function keep(answer: AgentPairResponse, home: string): SavedConnection[] {
+function keep(answer: AgentPairResponse, home: string, dataDir?: string, profileId?: string): SavedConnection[] {
   const connected: SavedConnection[] = answer.agents.map(({ token, agent, spaces }) => ({
     baseUrl: answer.baseUrl,
     spaces,
     kind: agent.kind,
     name: agent.name,
     token,
+    ...(agent.ownerUserId ? { ownerUserId: agent.ownerUserId } : {}),
+    ...(agent.ownerName ? { ownerName: agent.ownerName } : {}),
+    ...(profileId ? { profileId } : {}),
   }));
   // Those of desktop apps, from before, are of no use any more.
   const replaced = (c: SavedConnection) =>
     c.baseUrl === answer.baseUrl && (connected.some((n) => n.kind === c.kind) || ["claude-desktop", "other"].includes(c.kind));
   const store = {
-    computers: { ...savedComputers(home), ...(answer.computerToken ? { [answer.baseUrl]: answer.computerToken } : {}) },
-    connections: [...savedConnections(home).filter((c) => !replaced(c)), ...connected],
+    computers: { ...savedComputers(home, dataDir), ...(answer.computerToken ? { [answer.baseUrl]: answer.computerToken } : {}) },
+    connections: [...savedConnections(home, dataDir).filter((c) => !replaced(c)), ...connected],
   };
-  writePrivate(storePath(home), `${JSON.stringify(store, null, 2)}\n`);
+  writePrivate(storePath(home, dataDir), `${JSON.stringify(store, null, 2)}\n`);
   return connected;
 }
 
@@ -240,11 +284,15 @@ export async function connectFound(opts: {
   baseUrl: string;
   kinds: AgentKind[];
   home?: string;
+  dataDir?: string;
+  profileId?: string;
+  isolated?: boolean;
   run?: Run;
   log?: (message: string) => void;
 }): Promise<SavedConnection[]> {
   const home = opts.home ?? os.homedir();
-  const computerToken = savedComputers(home)[opts.baseUrl];
+  const dataDir = opts.dataDir ?? defaultDataDir(home);
+  const computerToken = savedComputers(home, dataDir)[opts.baseUrl];
   if (!computerToken || !opts.kinds.length) return [];
   const res = await fetch(`${opts.baseUrl}/api/agents/pair/found`, {
     method: "POST",
@@ -254,7 +302,8 @@ export async function connectFound(opts: {
   const answer = (await res.json().catch(() => ({}))) as AgentPairResponse & { message?: string };
   if (!res.ok) throw Object.assign(new Error(answer.message ?? `HTTP ${res.status}`), { status: res.status });
   if (!answer.agents.length) return [];
-  const connected = keep(answer, home);
-  setUp(connected, home, opts.run ?? quietly, opts.log ?? ((m) => console.log(m)));
+  const connected = keep(answer, home, dataDir, opts.profileId);
+  for (const c of connected) writeUserMcpConfig(dataDir, c.kind, c.baseUrl, c.token);
+  if (!opts.isolated) setUp(connected, home, opts.run ?? quietly, opts.log ?? ((m) => console.log(m)));
   return connected;
 }

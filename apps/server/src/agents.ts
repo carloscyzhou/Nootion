@@ -5,6 +5,7 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import {
   agentKindOf,
   AGENT_LIMITS,
+  AGENT_TOOL_USE_LIMITS,
   chosenModel,
   CLAUDE_CODE_MODELS,
   modelCatalog,
@@ -18,9 +19,12 @@ import {
   atLeast,
   quotaLow,
   quotaOut,
+  sanitizeAgentText,
+  sanitizeSensitiveText,
   tIn,
   WORKSPACE_ROLE_TO_PAGE_ROLE,
   type AgentBudget,
+  type AgentCliAccount,
   type AgentContextPack,
   type AgentConversation,
   type AgentEventInfo,
@@ -33,6 +37,7 @@ import {
   type AgentKind,
   type AgentMessageInfo,
   type AgentOverrides,
+  type AgentPlan,
   type AgentProfileInput,
   type AgentProject,
   type AgentProjectInput,
@@ -42,11 +47,13 @@ import {
   type AgentQuotaProbe,
   type AgentRegisterInput,
   type AgentScope,
+  type AgentSharedAccount,
   type AgentSpawnInput,
   type AgentStatus,
   type AgentStreamPushEvent,
   type AgentTaskInfo,
   type AgentTaskStatus,
+  type AgentToolUse,
   type AgentWhoamiResponse,
   type AgentWork,
   type CreateAgentTokenInput,
@@ -64,7 +71,6 @@ import {
   type TaskSubmitInput,
   type TaskUnblockInput,
   type TaskUpdateByHumanInput,
-  type AgentToolUse,
   type TaskActivityInput,
   type TaskUpdateProgressInput,
   type UpdateAgentByHumanInput,
@@ -592,6 +598,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
     const identity = identityOf(row.identityId);
     const tuning = catalogOf(identity);
     const chosen = chosenModel({ model: identity?.model ?? "", effort: identity?.effort ?? "", tuning });
+    const sharedAccount = sharedAccountOf(identity);
     return {
       id: row.id,
       spaceId: row.spaceId,
@@ -602,7 +609,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
       expiresAt: identity?.expiresAt?.toISOString() ?? null,
       accepts: row.accepts ?? null,
       quota: identity?.quota ?? null,
-      plan: identity?.plan ?? null,
+      plan: identity?.plan?.windows?.length ? identity.plan : null,
+      ...(sharedAccount ? { sharedAccount } : {}),
       spaceIds: [],
       newSpaces: false,
       ...modelToRun(tuning, chosen.model, chosen.effort),
@@ -638,6 +646,38 @@ export function createAgentCollaboration(app: FastifyInstance) {
   }
 
   type IdentityRow = typeof agentIdentities.$inferSelect;
+
+  /** Computes shared CLI account info across Nootion users on this server without exposing any other user's tasks or projects. */
+  function sharedAccountOf(identity: IdentityRow | undefined): AgentSharedAccount | null {
+    const account = identity?.plan?.account;
+    if (!identity || !account?.fingerprint) return null;
+    const peers = db
+      .select({
+        ownerUserId: agentIdentities.ownerUserId,
+        name: agentIdentities.name,
+        plan: agentIdentities.plan,
+      })
+      .from(agentIdentities)
+      .where(and(eq(agentIdentities.kind, identity.kind), isNull(agentIdentities.revokedAt), isNotNull(agentIdentities.plan)))
+      .all()
+      .filter((p) => p.plan?.account?.fingerprint === account.fingerprint);
+    const byUser = new Map<string, { userId: string; userName: string; agentNames: string[] }>();
+    for (const p of peers) {
+      let entry = byUser.get(p.ownerUserId);
+      if (!entry) {
+        entry = { userId: p.ownerUserId, userName: userNameOf(p.ownerUserId), agentNames: [] };
+        byUser.set(p.ownerUserId, entry);
+      }
+      if (!entry.agentNames.includes(p.name)) entry.agentNames.push(p.name);
+    }
+    const sharedWith = [...byUser.values()].sort((a, b) => a.userName.localeCompare(b.userName));
+    return {
+      fingerprint: account.fingerprint,
+      label: account.label,
+      sharedWith,
+      isShared: sharedWith.length > 1,
+    };
+  }
 
   /** How many tasks and reviews an agent does at once: a command line as many as set for it, a conversation one. */
   const tasksAtOnceOf = (identity: Pick<IdentityRow, "scope" | "parentAgentId" | "tasksAtOnce">) =>
@@ -2631,12 +2671,26 @@ export function createAgentCollaboration(app: FastifyInstance) {
 
   // --- The plan of an agent's app: used up, it stays, and goes on once it is there again ---
 
+  /** Sanitizes probe diagnostic strings as defense-in-depth before persistence or display. */
+  const sanitizeProbe = (probe: AgentQuotaProbe | null | undefined): AgentQuotaProbe | null =>
+    probe
+      ? {
+          ...probe,
+          command: sanitizeSensitiveText(probe.command, 300),
+          output: sanitizeSensitiveText(probe.output, 2000),
+          basis: sanitizeSensitiveText(probe.basis, 400),
+          ...(probe.sessionHint ? { sessionHint: sanitizeSensitiveText(probe.sessionHint, 400) } : {}),
+        }
+      : null;
+
   /** What the runner says of the plan, for the agent in all its spaces, and for the sub-agents that live on the same plan. */
   function setQuota(identityId: string, input: Exclude<AgentHeartbeatInput["quota"], undefined>, now: Date, inferred = false, fromParent = false) {
     const before = identityOf(identityId)!.quota ?? null;
     if (!input && !before) return;
     const next: AgentQuota | null = input && {
       ...input,
+      reason: sanitizeSensitiveText(input.reason, 500),
+      ...(input.probe !== undefined ? { probe: sanitizeProbe(input.probe) } : {}),
       ...(inferred ? { inferred } : {}),
       since:
         before && quotaOut(before) === quotaOut(input) && before.state === input.state && !(input.state === "low" && scopeOf(identityId) !== "global")
@@ -2712,8 +2766,11 @@ export function createAgentCollaboration(app: FastifyInstance) {
     now: Date,
     by: { agentId: string | null; userId: string | null; name: string } | null = null,
   ): AgentTaskInfo {
-    const reasonKey = blockReasonKey(why.reason);
-    const isQuotaBlock = why.waitsFor === "quota" || /^(Signed out|Quota exhausted):/i.test(why.reason);
+    const cleanReason = sanitizeSensitiveText(why.reason, 4000);
+    const cleanNote = why.note !== undefined ? sanitizeSensitiveText(why.note, 20_000) : undefined;
+    const cleanProbe = sanitizeProbe(why.probe);
+    const reasonKey = blockReasonKey(cleanReason);
+    const isQuotaBlock = why.waitsFor === "quota" || /^(Signed out|Quota exhausted):/i.test(cleanReason);
 
     // Deduplicate: already blocked with the same normalized reason and wait mode -> update metadata silently without spamming events or messages.
     if (task.status === "blocked" && blockReasonKey(task.blockedReason ?? "") === reasonKey && (task.waitsFor ?? null) === (why.waitsFor ?? null)) {
@@ -2721,7 +2778,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         .update(agentTasks)
         .set({
           resumesAt: why.resumesAt ? new Date(why.resumesAt) : task.resumesAt,
-          ...(why.note ? { handoffNote: why.note } : {}),
+          ...(cleanNote ? { handoffNote: cleanNote } : {}),
           updatedAt: now,
         })
         .where(eq(agentTasks.id, task.id))
@@ -2731,12 +2788,12 @@ export function createAgentCollaboration(app: FastifyInstance) {
     }
 
     let cycleCount = 1;
-    let loopStopped = Boolean(why.probe?.loopStopped);
+    let loopStopped = Boolean(cleanProbe?.loopStopped);
     let finalWaitsFor = why.waitsFor ?? null;
     let finalResumesAt = why.resumesAt ?? null;
-    let finalReason = why.reason;
+    let finalReason = cleanReason;
     if (isQuotaBlock) {
-      cycleCount = Math.max(consecutiveSameReasonBlocks(task.id, reasonKey) + 1, why.probe?.cycleCount ?? 1);
+      cycleCount = Math.max(consecutiveSameReasonBlocks(task.id, reasonKey) + 1, cleanProbe?.cycleCount ?? 1);
       if (cycleCount >= MAX_SAME_REASON_BLOCK_CYCLES) loopStopped = true;
       if (loopStopped) {
         finalWaitsFor = null;
@@ -2746,8 +2803,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
         }
       }
     }
-    const probePayload = why.probe
-      ? { ...why.probe, ...(isQuotaBlock ? { cycleCount, ...(loopStopped ? { loopStopped: true } : {}) } : {}) }
+    const probePayload = cleanProbe
+      ? { ...cleanProbe, ...(isQuotaBlock ? { cycleCount, ...(loopStopped ? { loopStopped: true } : {}) } : {}) }
       : null;
 
     const updated = db
@@ -2758,7 +2815,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         blockedReason: finalReason,
         waitsFor: finalWaitsFor,
         resumesAt: finalResumesAt ? new Date(finalResumesAt) : null,
-        ...(why.note ? { handoffNote: why.note } : {}),
+        ...(cleanNote ? { handoffNote: cleanNote } : {}),
         updatedAt: now,
         version: task.version + 1,
       })
@@ -2913,7 +2970,28 @@ export function createAgentCollaboration(app: FastifyInstance) {
       throw new HttpError(403, "forbidden", "An agent can only send heartbeats for its own identity.");
     }
     if (input.quota !== undefined) setQuota(mine[0]!.identityId, input.quota, now);
-    if (input.plan !== undefined) db.update(agentIdentities).set({ plan: input.plan }).where(eq(agentIdentities.id, mine[0]!.identityId)).run();
+    if (input.plan !== undefined || input.account !== undefined) {
+      const id = mine[0]!.identityId;
+      const existingPlan = identityOf(id)?.plan ?? null;
+      const nextAccount: AgentCliAccount | null | undefined =
+        input.account !== undefined ? input.account : input.plan !== undefined ? (input.plan?.account ?? existingPlan?.account ?? null) : undefined;
+      let nextPlan: AgentPlan | null;
+      if (input.plan !== undefined) {
+        nextPlan = input.plan
+          ? { ...input.plan, ...(nextAccount ? { account: nextAccount } : {}) }
+          : nextAccount
+            ? { at: now.toISOString(), windows: [], account: nextAccount }
+            : null;
+      } else {
+        // Account update alone: preserve existing plan windows if any, or persist account metadata with empty windows.
+        nextPlan = nextAccount
+          ? { at: existingPlan?.at ?? now.toISOString(), windows: existingPlan?.windows ?? [], account: nextAccount }
+          : existingPlan?.windows?.length
+            ? { at: existingPlan.at, windows: existingPlan.windows }
+            : null;
+      }
+      db.update(agentIdentities).set({ plan: nextPlan }).where(eq(agentIdentities.id, id)).run();
+    }
     if (input.tuning && scopeOf(mine[0]!.identityId) === "global") {
       db.update(agentIdentities).set({ tuning: input.tuning }).where(eq(agentIdentities.id, mine[0]!.identityId)).run();
     }
@@ -3598,10 +3676,12 @@ export function createAgentCollaboration(app: FastifyInstance) {
   function keepTools(task: TaskRow, tools: TaskActivityInput["tools"]) {
     if (!tools.length) return;
     db.transaction(() => {
-      for (const { at, id, name, what, input, output, ok, ms } of tools) {
+      for (const { at, id, name, what, input, output, ok, ms, status, durationMs } of tools) {
         // Its runner took the secrets out; an older one, or another, may not have.
         const text = (v: string | undefined) => (v === undefined ? null : redactSecrets(v));
-        const row = { agentId: task.assigneeAgentId, at: new Date(at), name, what: redactSecrets(what), input: text(input), output: text(output), ok: ok ?? null, ms: ms ?? null };
+        const resolvedOk = ok !== undefined ? ok : status === "success" ? true : status === "error" ? false : null;
+        const resolvedMs = ms !== undefined ? ms : durationMs ?? null;
+        const row = { agentId: task.assigneeAgentId, at: new Date(at), name, what: redactSecrets(what), input: text(input), output: text(output), ok: resolvedOk, ms: resolvedMs };
         db.insert(agentTaskTools)
           .values({ ...row, taskId: task.id, id: id ?? randomUUID() })
           .onConflictDoUpdate({ target: [agentTaskTools.taskId, agentTaskTools.id], set: row })
@@ -3627,8 +3707,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
       what,
       ...(input !== null ? { input } : {}),
       ...(output !== null ? { output } : {}),
-      ...(ok !== null ? { ok } : {}),
-      ...(ms !== null ? { ms } : {}),
+      ...(ok !== null ? { ok, status: ok ? ("success" as const) : ("error" as const) } : {}),
+      ...(ms !== null ? { ms, durationMs: ms } : {}),
     }));
   }
 
@@ -3636,19 +3716,96 @@ export function createAgentCollaboration(app: FastifyInstance) {
   function reportActivity(caller: AgentCaller, spaceId: string, taskId: string, input: TaskActivityInput, now = new Date()): { ok: true } {
     const task = taskFor(caller, spaceId, taskId, "task_activity");
     if (caller.type !== "agent" || task.assigneeAgentId !== caller.agentId) throw new HttpError(403, "not_task_assignee", "Only the agent on this task can tell what it does.");
-    guardAgentAction(caller.agentId, { countRate: false, now });
+    const agent = guardAgentAction(caller.agentId, { countRate: false, now });
     if (!["claimed", "in_progress"].includes(task.status)) throw new HttpError(409, "invalid_task_state", `The task is "${task.status}".`);
+    const identity = identityOf(agent.identityId);
     const at = new Date(Math.min(new Date(input.at).getTime(), now.getTime()));
     const before = task.activity;
     const toolCalls = (before?.toolCalls ?? 0) + input.toolCalls;
+    // Upsert by tool `id` so running -> success/error updates in-place without duplicating entries; enforce retention cap.
+    const merged: AgentToolUse[] = [...(before?.tools ?? [])];
+    const indexById = new Map<string, number>();
+    for (let i = 0; i < merged.length; i++) {
+      const id = merged[i]?.id;
+      if (id) indexById.set(id, i);
+    }
+
+    for (const incoming of input.tools) {
+      const cleanWhat = sanitizeSensitiveText(incoming.what ?? "", 200);
+      const cleanInput = incoming.input !== undefined ? sanitizeAgentText(incoming.input, AGENT_TOOL_USE_LIMITS.maxInputChars) : null;
+      const cleanOutput = incoming.output !== undefined ? sanitizeAgentText(incoming.output, AGENT_TOOL_USE_LIMITS.maxOutputChars) : null;
+      const incomingStatus = incoming.status ?? (incoming.ok === true ? "success" : incoming.ok === false ? "error" : undefined);
+      const incomingDuration = incoming.durationMs !== undefined ? incoming.durationMs : incoming.ms;
+      const existingIdx = incoming.id ? indexById.get(incoming.id) : undefined;
+      if (existingIdx !== undefined) {
+        const prev = merged[existingIdx]!;
+        const nextStatus = incomingStatus ?? prev.status;
+        const startedAt = prev.startedAt ?? prev.at;
+        const finishedAt = incoming.finishedAt !== undefined ? incoming.finishedAt : prev.finishedAt;
+        const computedDuration =
+          incomingDuration !== undefined
+            ? incomingDuration
+            : finishedAt
+              ? Math.max(0, Date.parse(finishedAt) - Date.parse(startedAt))
+              : prev.durationMs;
+        merged[existingIdx] = {
+          ...prev,
+          name: incoming.name || prev.name,
+          what: cleanWhat || prev.what,
+          ...(nextStatus ? { status: nextStatus } : {}),
+          ...(incoming.ok !== undefined ? { ok: incoming.ok } : nextStatus === "success" ? { ok: true } : nextStatus === "error" ? { ok: false } : {}),
+          startedAt,
+          ...(finishedAt !== undefined ? { finishedAt } : {}),
+          ...(computedDuration !== undefined ? { durationMs: computedDuration, ...(computedDuration !== null ? { ms: computedDuration } : {}) } : {}),
+          ...(cleanInput ? { input: cleanInput.text } : {}),
+          ...(cleanOutput ? { output: cleanOutput.text } : {}),
+          ...(prev.truncated || incoming.truncated || cleanInput?.truncated || cleanOutput?.truncated ? { truncated: true } : {}),
+          taskId: task.id,
+          parentTaskId: task.parentTaskId ?? null,
+          agentId: agent.id,
+          agentName: agent.name,
+          parentAgentId: identity?.parentAgentId ?? null,
+        };
+      } else {
+        const entry: AgentToolUse = {
+          ...(incoming.id ? { id: incoming.id } : {}),
+          at: incoming.at,
+          name: incoming.name,
+          what: cleanWhat,
+          ...(incomingStatus ? { status: incomingStatus } : {}),
+          ...(incoming.ok !== undefined ? { ok: incoming.ok } : incomingStatus === "success" ? { ok: true } : incomingStatus === "error" ? { ok: false } : {}),
+          startedAt: incoming.startedAt ?? incoming.at,
+          ...(incoming.finishedAt !== undefined ? { finishedAt: incoming.finishedAt } : {}),
+          ...(incomingDuration !== undefined ? { durationMs: incomingDuration, ...(incomingDuration !== null ? { ms: incomingDuration } : {}) } : {}),
+          ...(cleanInput ? { input: cleanInput.text } : {}),
+          ...(cleanOutput ? { output: cleanOutput.text } : {}),
+          ...(incoming.truncated || cleanInput?.truncated || cleanOutput?.truncated ? { truncated: true } : {}),
+          taskId: task.id,
+          parentTaskId: task.parentTaskId ?? null,
+          agentId: agent.id,
+          agentName: agent.name,
+          parentAgentId: identity?.parentAgentId ?? null,
+        };
+        if (entry.id) indexById.set(entry.id, merged.length);
+        merged.push(entry);
+      }
+    }
+
+    const tools = merged.slice(-AGENT_TOOL_USE_LIMITS.maxToolsPerTask);
     keepTools(task, input.tools);
-    // Told again once it is over: only the beginning counts here, and what it was given and answered is kept apart.
-    const known = new Set(before?.tools.map((x) => x.id));
-    const tools = [...(before?.tools ?? []), ...input.tools.filter((x) => !x.id || !known.has(x.id)).map(({ at, name, what, id }) => ({ at, name, what, ...(id ? { id } : {}) }))].slice(-30);
     let logged = before?.logged ?? { at: 0, toolCalls: 0, filesChanged: null };
     const fresh = toolCalls - logged.toolCalls;
     if ((fresh || (input.filesChanged ?? 0) !== (logged.filesChanged ?? 0)) && (input.last || now.getTime() - logged.at >= ACTIVITY_LOGGED_EVERY_MS)) {
-      logEvent(spaceId, "task_activity", { agentId: caller.agentId, taskId: task.id, payload: { toolCalls: fresh, filesChanged: input.filesChanged, tools: fresh ? tools.slice(-fresh) : [] }, now });
+      logEvent(spaceId, "task_activity", {
+        agentId: caller.agentId,
+        taskId: task.id,
+        payload: {
+          toolCalls: fresh,
+          filesChanged: input.filesChanged,
+          tools: fresh ? tools.slice(-fresh).map((t) => ({ id: t.id, at: t.at, name: t.name, what: t.what, status: t.status, durationMs: t.durationMs })) : [],
+        },
+        now,
+      });
       logged = { at: now.getTime(), toolCalls, filesChanged: input.filesChanged };
     }
     db.update(agentTasks)

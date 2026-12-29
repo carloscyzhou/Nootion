@@ -10,3 +10,8 @@ export * from "./quota.js";
 export * from "./clis.js";
 export * from "./account.js";
 export * from "./fleet.js";
+export * from "./session.js";
+export * from "./profile.js";
+export * from "./lock.js";
+export * from "./fair-queue.js";
+export * from "./activity.js";

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { setLocaleResolver, sortPlanWindows, type AgentInfo, type AgentQuota, type AgentTaskInfo } from "@nootion/shared";
+import { setLocaleResolver, sanitizeAgentText, sortPlanWindows, type AgentInfo, type AgentQuota, type AgentTaskInfo } from "@nootion/shared";
 import {
   agentsOf,
   blockedText,
@@ -445,4 +445,20 @@ it("keeps persistent project members until removed, rolls up subtask progress, f
     ["t2", 1],
     ["__general__", 1],
   ]);
+});
+
+it("redacts OAuth URLs, cookies, bearer tokens, and private keys before reporting", () => {
+  const raw = [
+    "Visit https://accounts.google.com/o/oauth2/auth?access_type=offline&code_challenge=secret123&state=abc",
+    "Authorization: Bearer nta_abcdef123456",
+    "Cookie: session=mysecretcookie; theme=dark",
+  ].join("\n");
+  const { text, truncated } = sanitizeAgentText(raw, 400);
+  expect(truncated).toBe(false);
+  expect(text).toContain("https://accounts.google.com/o/oauth2/auth?[REDACTED]");
+  expect(text).toContain("Bearer [REDACTED]");
+  expect(text).toContain("Cookie: [REDACTED]");
+  expect(text).not.toContain("secret123");
+  expect(text).not.toContain("nta_abcdef123456");
+  expect(text).not.toContain("mysecretcookie");
 });

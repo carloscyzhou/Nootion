@@ -7,19 +7,20 @@ import { say } from "./say.js";
 /** Where agents work: a project for all spaces ("*"), or one of its own for a space. */
 type Projects = Record<string, string>;
 
-const storePath = (home: string) => path.join(home, ".nootion", "projects.json");
+const storePath = (home: string, dataDir?: string) => path.join(dataDir ?? path.join(home, ".nootion"), "projects.json");
 
-export function savedProjects(home: string): Projects {
+export function savedProjects(home: string, dataDir?: string): Projects {
   try {
-    return JSON.parse(fs.readFileSync(storePath(home), "utf8")) as Projects;
+    return JSON.parse(fs.readFileSync(storePath(home, dataDir), "utf8")) as Projects;
   } catch {
     return {};
   }
 }
 
-export function saveProject(home: string, space: string, dir: string) {
-  fs.mkdirSync(path.dirname(storePath(home)), { recursive: true });
-  fs.writeFileSync(storePath(home), `${JSON.stringify({ ...savedProjects(home), [space]: dir }, null, 2)}\n`);
+export function saveProject(home: string, space: string, dir: string, dataDir?: string) {
+  const file = storePath(home, dataDir);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `${JSON.stringify({ ...savedProjects(home, dataDir), [space]: dir }, null, 2)}\n`);
 }
 
 /** The git repository a folder is in, if any. */
@@ -92,8 +93,8 @@ export function findRepositories(home: string, limit = 15): string[] {
 }
 
 /** A folder for work that isn't in any project: a repository too, so that each task still has its own copy. */
-function emptyProject(home: string): string {
-  const dir = path.join(home, "Nootion");
+function emptyProject(home: string, defaultRepoDir?: string): string {
+  const dir = defaultRepoDir ?? path.join(home, "Nootion");
   fs.mkdirSync(dir, { recursive: true });
   if (!fs.existsSync(path.join(dir, ".git"))) {
     const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, stdio: "ignore" });
@@ -107,17 +108,17 @@ function emptyProject(home: string): string {
  * The repository agents work in for tasks whose project has none: the one given, the one chosen before, or a folder of
  * their own. Nothing is asked. A space can have its own.
  */
-export function chooseProject(opts: { home: string; repo?: string; space?: string }): (spaceId: string) => string {
-  const { home } = opts;
+export function chooseProject(opts: { home: string; dataDir?: string; defaultRepoDir?: string; repo?: string; space?: string }): (spaceId: string) => string {
+  const { home, dataDir, defaultRepoDir } = opts;
   if (opts.repo) {
     const given = path.resolve(opts.repo);
     const repository = fs.existsSync(given) ? repositoryOf(given) : null;
     if (!repository) throw new Error(say(`${given} 不是 git 仓库。`, `${given} is not a git repository.`));
     // Kept: the runner in the background works there too.
-    saveProject(home, opts.space ?? "*", repository);
+    saveProject(home, opts.space ?? "*", repository, dataDir);
     if (!opts.space) return () => repository;
   }
-  const saved = Object.fromEntries(Object.entries(savedProjects(home)).filter(([, dir]) => fs.existsSync(dir)));
-  const main = saved["*"] ?? emptyProject(home);
+  const saved = Object.fromEntries(Object.entries(savedProjects(home, dataDir)).filter(([, dir]) => fs.existsSync(dir)));
+  const main = saved["*"] ?? emptyProject(home, defaultRepoDir);
   return (spaceId) => saved[spaceId] ?? main;
 }

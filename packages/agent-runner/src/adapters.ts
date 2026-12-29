@@ -2,10 +2,11 @@ import { execFile, spawn } from "node:child_process";
 import os from "node:os";
 import { AGENT_SECURITY_BOUNDARY, DESIGN_RULES, MEMORY_RULES, PROGRESS_RULES, type AgentContextPack, type AgentKind, type AgentPlan, type AgentQuotaProbe } from "@nootion/shared";
 import { planUsage } from "./account.js";
-import { asOneAnswer, watchStream, type OnActivity } from "./activity.js";
+import { asOneAnswer, watchToolStream, type OnActivity } from "./activity.js";
 import { cliEnv, findCli, invocation, canResume, type CliInvocationSpec, type CliTune } from "./clis.js";
 import { listed, type LocalFile } from "./files.js";
 import { antigravityPlan, classifyCliFailure, formatProbeCommand, nearlyUsedUp, planIn, ProbeUnknownError, QuotaError, sanitizeProbeOutput } from "./quota.js";
+import { detectGuiSession, guiSessionUnknownProbe, type GuiSessionCheck } from "./session.js";
 
 export interface CliExecutionInput {
   kind: AgentKind;
@@ -21,6 +22,8 @@ export interface CliExecutionInput {
   files?: LocalFile[];
   /** A folder whose files go with what it submits, asks or reviews. */
   sendDir?: string;
+  /** Optional isolated per-user MCP config file (e.g. for Claude Code `--mcp-config`) when multiple Nootion users share one machine. */
+  mcpConfigPath?: string;
   tune?: CliTune;
   /** Existing CLI session ID for this task, to continue in-place instead of starting a new session. */
   sessionId?: string;
@@ -198,8 +201,11 @@ export function extractSessionId(stdout: string, stderr = ""): string | undefine
 /** The command that does a task (§2, §7.7): with Nootion's address and this agent's token; the CLI's own sign-in stays its own (§1.1, §6). */
 export function buildCliInvocation(input: CliExecutionInput, prompt: string, sessionId?: string): CliInvocationSpec {
   const spec = invocation(input.kind, "work", prompt, input.worktreePath, undefined, input.tune, sessionId);
+  const args =
+    input.kind === "claude-code" && input.mcpConfigPath ? ["--mcp-config", input.mcpConfigPath, ...spec.args] : spec.args;
   return {
     ...spec,
+    args,
     env: {
       NOOTION_MCP_URL: input.mcpUrl,
       NOOTION_AGENT_TOKEN: input.agentToken,
@@ -335,8 +341,12 @@ export const defaultCliAnswerer: AgentAnswerer = async (input) => {
   return { text, tokensUsed, costCentsUsed };
 };
 
-/** Asks a command line for a word, to see whether its plan is there again. Throws QuotaError only on explicit auth/quota errors; throws ProbeUnknownError otherwise. */
-export async function defaultCliProbe(kind: AgentKind, cwd: string, tune?: CliTune): Promise<AgentQuotaProbe> {
+/** Asks a command line for a word, to see whether its plan is there again. Throws QuotaError only on explicit auth/quota errors; throws ProbeUnknownError otherwise (always unknown in SSH/non-GUI sessions). */
+export async function defaultCliProbe(kind: AgentKind, cwd: string, tune?: CliTune, sessionCheck?: GuiSessionCheck): Promise<AgentQuotaProbe> {
+  const session = sessionCheck ?? detectGuiSession();
+  if (!session.guiAvailable) {
+    throw new ProbeUnknownError(guiSessionUnknownProbe(session));
+  }
   const spec = buildAnswerInvocation(kind, cwd, "Reply with: ok", tune);
   const { stdout } = await runCli(kind, spec, cwd, { timeout: 3 * 60_000, probe: true });
   return {
@@ -448,7 +458,7 @@ async function runCli(
       child.stdout.on("data", (chunk: Buffer) => stdoutChunks.push(chunk));
       child.stderr.on("data", (chunk: Buffer) => stderrChunks.push(chunk));
       if (onActivity) {
-        if (streams) child.stdout.on("data", watchStream(cwd, onActivity));
+        if (streams) child.stdout.on("data", watchToolStream(cwd, onActivity));
         for (const out of [child.stdout, child.stderr]) out.on("data", () => onActivity(null));
       }
       child.on("error", reject);
@@ -488,9 +498,9 @@ async function runCli(
     if (classified.error) throw classified.error;
     if (probe) throw new ProbeUnknownError(classified.probe);
   }
-  if (failed) throw new Error(`${spec.binary}: ${failed.slice(0, 800)}`);
+  if (failed) throw new Error(`${spec.binary}: ${sanitizeProbeOutput(failed, 800)}`);
   if (exitCode !== 0) {
-    throw new Error(`${spec.binary} exited with code ${exitCode ?? "signal"}: ${(stderr || stdout).slice(0, 800)}`);
+    throw new Error(`${spec.binary} exited with code ${exitCode ?? "signal"}: ${sanitizeProbeOutput(stderr || stdout, 800)}`);
   }
   return { stdout, stderr };
 }

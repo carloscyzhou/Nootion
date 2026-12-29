@@ -110,6 +110,70 @@ export const AGENT_QUOTA_STATES = ["low", "exhausted", "probing", "signed_out", 
 /** Maximum consecutive same-reason quota/auth block-unblock cycles before stopping auto-resume and alerting the owner. */
 export const MAX_SAME_REASON_BLOCK_CYCLES = 3;
 
+/** Storage & truncation limits for tool usage records (enforced on runner and server). */
+export const AGENT_TOOL_USE_LIMITS = {
+  /** Max characters kept for `input` (parameter / command summary) per tool call. */
+  maxInputChars: 1000,
+  /** Max characters kept for `output` (result / output summary) per tool call. */
+  maxOutputChars: 2000,
+  /** Max tool records retained per task in `task.activity.tools` (sliding window, newest kept). */
+  maxToolsPerTask: 100,
+  /** Max tool records sent per incremental activity heartbeat payload. */
+  maxToolsPerBatch: 50,
+} as const;
+
+/**
+ * Redacts tokens, OAuth/auth URLs, credentials, cookies, and private keys before text is stored in tool records,
+ * probe diagnostics, activity events, or blockedReason. Returns both sanitized text and whether truncation occurred.
+ */
+export function sanitizeAgentText(text: string, maxLen?: number): { text: string; truncated: boolean } {
+  const cleaned = text
+    .replace(/\u001b\[[\d;]*[A-Za-z]/g, "")
+    .replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g, "[REDACTED_PRIVATE_KEY]")
+    .replace(/\b([a-z][a-z0-9+.-]*:\/\/)([^/\s:@]+):([^/\s@]+)@/gi, "$1[REDACTED]@")
+    .replace(
+      /(https?:\/\/[^\s"'`<>?]+)\?([^\s"'`<>]*\b(?:code_challenge|code_verifier|client_secret|access_token|refresh_token|id_token|oauth|authorization_code)\b[^\s"'`<>]*)/gi,
+      "$1?[REDACTED]",
+    )
+    .replace(/(https?:\/\/[^\s"'`<>?]*\/oauth[^\s"'`<>?]*)\?[^\s"'`<>]+/gi, "$1?[REDACTED]")
+    .replace(/\b(Bearer\s+|Basic\s+)[^\s"'`<>]+/gi, "$1[REDACTED]")
+    .replace(/\b(nta_|nt_|ntc_|sk-ant-|sk-proj-|sk-|ghp_|gho_|ghu_|ghs_|github_pat_|xoxb-|xoxp-|AIza|ya29\.)[A-Za-z0-9._-]+/g, "$1[REDACTED]")
+    .replace(
+      /([?&](?:code_challenge|code_verifier|client_secret|access_token|refresh_token|id_token|state|token|api_key|apikey|secret|password|sig|signature)=)[^&\s"'`<>]+/gi,
+      "$1[REDACTED]",
+    )
+    .replace(/(\b(?:set-cookie|cookie)\s*[:=]\s*["']?)[^\r\n"']+/gi, "$1[REDACTED]")
+    .replace(
+      /(\b(?:token|secret|password|passwd|api[_-]?key|apikey|access[_-]?key|private[_-]?key|client[_-]?secret|x-api-key)\s*[:=]\s*["']?)[^\s"',;}\r\n]+/gi,
+      "$1[REDACTED]",
+    )
+    .replace(/(\bauthorization\s*[:=]\s*["']?(?:(?:Bearer|Basic)\s+)?)[^\s"',;}\r\n]+/gi, "$1[REDACTED]")
+    .trim();
+  if (maxLen && cleaned.length > maxLen) {
+    return { text: `${cleaned.slice(0, Math.max(1, maxLen - 1))}…`, truncated: true };
+  }
+  return { text: cleaned, truncated: false };
+}
+
+/** Convenience wrapper returning only the sanitized string. */
+export const sanitizeSensitiveText = (text: string, maxLen?: number): string => sanitizeAgentText(text, maxLen).text;
+
+/** Non-secret identifier for the local CLI account backing an agent, used to surface shared quota pools. */
+export interface AgentCliAccount {
+  /** 16-char SHA-256 hash of the CLI account identity (never contains raw tokens). */
+  fingerprint: string;
+  /** Masked human-readable label (e.g. "claude-code · c***s@gmail.com"). */
+  label: string;
+}
+
+/** Shared CLI quota source surfaced when one or more Nootion users share a CLI account on a machine. */
+export interface AgentSharedAccount extends AgentCliAccount {
+  /** Distinct Nootion users currently sharing this CLI account. */
+  sharedWith: { userId: string; userName: string; agentNames: string[] }[];
+  /** True when 2 or more distinct Nootion users share this CLI account. */
+  isShared: boolean;
+}
+
 /** Sanitized diagnostic evidence of the latest quota/auth probe or CLI failure. */
 export interface AgentQuotaProbe {
   /** Confirmed outcome, or "unknown" when the probe failed without explicit auth/quota evidence (never blocks). */
@@ -130,6 +194,10 @@ export interface AgentQuotaProbe {
   cycleCount?: number;
   /** True when loop protection halted auto-resume awaiting human action. */
   loopStopped?: boolean;
+  /** Actionable GUI/Keychain session hint when runner was started over SSH or without GUI keychain access. */
+  sessionHint?: string;
+  /** Detected session type (e.g. "ssh", "background", "keychain_locked", "aqua"). */
+  sessionType?: string;
 }
 
 export interface AgentQuota {
@@ -166,6 +234,8 @@ export interface AgentPlanWindow {
 export interface AgentPlan {
   at: string;
   windows: AgentPlanWindow[];
+  /** Non-secret CLI account metadata (fingerprint + masked label) persisted alongside plan data. */
+  account?: AgentCliAccount | null;
 }
 /**
  * Canonical display order of plan usage windows across all CLIs:
@@ -375,6 +445,8 @@ export interface AgentInfo {
   quota: AgentQuota | null;
   /** What its app last told of its plan; null when it told nothing. */
   plan: AgentPlan | null;
+  /** Shared CLI account source when known (identifies which CLI account and which Nootion users share its quota). */
+  sharedAccount?: AgentSharedAccount | null;
   /** The spaces it was let in, told to its owner only (empty to others). */
   spaceIds: string[];
   /** Whether it is let in the spaces its owner gets later. */
@@ -502,22 +574,50 @@ export const TOOL_TEXT_MAX = 2000;
 /** How many of its tools a task keeps. */
 export const TOOLS_KEPT = 200;
 
+export const AGENT_TOOL_USE_STATUSES = ["running", "success", "error"] as const;
+export type AgentToolUseStatus = (typeof AGENT_TOOL_USE_STATUSES)[number];
+
 /**
- * A tool a command line used: its name, and what for, never the whole command. What it was given and what came out are
- * without secrets, shortened, and only told where the tools of one task are asked for; a runner may not know them.
+ * A tool a command line used, updated in-place by `id` from "running" -> "success" | "error".
+ * Sensitive values in `input`, `output`, and `what` are sanitized before reporting.
  */
 export interface AgentToolUse {
-  at: string;
-  name: string;
-  what: string;
-  /** The same for the same use, told again once it is over. */
+  /** Stable call ID within the task so running -> success/error updates in-place without duplicating. */
   id?: string;
+  /** Backwards-compatible timestamp (matches startedAt). */
+  at: string;
+  /** Tool name (e.g. "Read", "Bash", "run_command", "nootion-agent task_list"). */
+  name: string;
+  /** Short one-line summary of what the tool targets. */
+  what: string;
+  /** Current execution status: "running" -> "success" | "error". */
+  status?: AgentToolUseStatus;
+  /** ISO timestamp when the tool invocation started. */
+  startedAt?: string;
+  /** ISO timestamp when the tool invocation finished (null while running). */
+  finishedAt?: string | null;
+  /** Execution duration in milliseconds (null while running). */
+  durationMs?: number | null;
+  /** Sanitized parameter / command summary (truncated to AGENT_TOOL_USE_LIMITS.maxInputChars). */
   input?: string;
+  /** Sanitized result / output summary (truncated to AGENT_TOOL_USE_LIMITS.maxOutputChars). */
   output?: string;
-  /** Whether it went well; left out while it runs, or when that isn't known. */
+  /** True when `input` or `output` was truncated to fit storage limits. */
+  truncated?: boolean;
+  /** Backwards-compatible boolean outcome (mirrors status === "success"/"error"). */
   ok?: boolean;
-  /** How long it took. */
+  /** Backwards-compatible duration in milliseconds (mirrors durationMs). */
   ms?: number;
+  /** Owning task ID (authoritatively populated by server). */
+  taskId?: string;
+  /** Parent task ID when this task is a subtask (for collaboration tree aggregation). */
+  parentTaskId?: string | null;
+  /** Executing agent ID (authoritatively populated by server). */
+  agentId?: string;
+  /** Executing agent display name (authoritatively populated by server). */
+  agentName?: string;
+  /** Parent agent ID when executed by a spawned sub-agent (for collaboration tree aggregation). */
+  parentAgentId?: string | null;
 }
 
 export interface AgentTaskInfo {
@@ -954,6 +1054,13 @@ const quotaProbeSchema = z.object({
   source: z.enum(["probe", "execution", "usage_log"]).optional(),
   cycleCount: z.number().int().min(0).max(1000).optional(),
   loopStopped: z.boolean().optional(),
+  sessionHint: z.string().trim().max(400).optional(),
+  sessionType: z.string().trim().max(64).optional(),
+});
+
+const cliAccountSchema = z.object({
+  fingerprint: z.string().trim().min(4).max(64),
+  label: z.string().trim().min(1).max(120),
 });
 
 export const agentHeartbeatInput = z.object({
@@ -989,9 +1096,12 @@ export const agentHeartbeatInput = z.object({
           }),
         )
         .max(8),
+      account: cliAccountSchema.nullable().optional(),
     })
     .nullable()
     .optional(),
+  /** Non-secret CLI account fingerprint + masked label, for shared quota display across Nootion users. */
+  account: cliAccountSchema.nullable().optional(),
   /** What a runner found that can be chosen for its command line. */
   tuning: tuningSchema.optional(),
 });
@@ -1145,25 +1255,33 @@ export const taskUpdateProgressInput = z.object({
 });
 export type TaskUpdateProgressInput = z.infer<typeof taskUpdateProgressInput>;
 
+const toolUseInputSchema = z.object({
+  id: z.string().trim().min(1).max(128).optional(),
+  at: isoDate,
+  name: z.string().trim().min(1).max(80),
+  what: z.string().trim().max(200).default(""),
+  status: z.enum(AGENT_TOOL_USE_STATUSES).optional(),
+  startedAt: isoDate.optional(),
+  finishedAt: isoDate.nullable().optional(),
+  durationMs: z.number().int().min(0).max(86_400_000).nullable().optional(),
+  input: z.string().max(AGENT_TOOL_USE_LIMITS.maxInputChars + 200).optional(),
+  output: z.string().max(AGENT_TOOL_USE_LIMITS.maxOutputChars + 200).optional(),
+  truncated: z.boolean().optional(),
+  ok: z.boolean().optional(),
+  ms: z.number().int().min(0).max(86_400_000).optional(),
+  taskId: z.string().trim().min(1).max(64).optional(),
+  parentTaskId: z.string().trim().min(1).max(64).nullable().optional(),
+  agentId: z.string().trim().min(1).max(64).optional(),
+  agentName: z.string().trim().min(1).max(80).optional(),
+  parentAgentId: z.string().trim().min(1).max(64).nullable().optional(),
+});
+
 /** What a runner saw since it last told. */
 export const taskActivityInput = z.object({
   at: isoDate,
   toolCalls: z.number().int().min(0).max(100_000),
   filesChanged: z.number().int().min(0).max(1_000_000).nullable(),
-  tools: z
-    .array(
-      z.object({
-        at: isoDate,
-        name: z.string().trim().min(1).max(80), what: z.string().trim().max(200).default(""),
-        id: z.string().trim().min(1).max(120).optional(),
-        input: z.string().max(TOOL_TEXT_MAX).optional(),
-        output: z.string().max(TOOL_TEXT_MAX).optional(),
-        ok: z.boolean().optional(),
-        ms: z.number().int().min(0).optional(),
-      }),
-    )
-    .max(30)
-    .default([]),
+  tools: z.array(toolUseInputSchema).max(AGENT_TOOL_USE_LIMITS.maxToolsPerBatch).default([]),
   /** The command line is through: what isn't in the log yet goes there now. */
   last: z.boolean().default(false),
 });

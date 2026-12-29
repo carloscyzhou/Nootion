@@ -137,7 +137,7 @@ describe("how far a task is", () => {
       onActivity!(use("2", "Bash", "Run the tests"));
       fs.writeFileSync(path.join(worktreePath, "new.txt"), "x");
       await held;
-      onActivity!({ ...use("2", "Bash", "Run the tests"), ok: false, ms: 9, output: "TOKEN=abc failed" });
+      onActivity!({ ...use("2", "Bash", "Run the tests"), status: "error", durationMs: 9, output: "TOKEN=abc failed" });
       onActivity!(use("3", "Read", "b.txt"));
       return { summary: "done", tokensUsed: 1, costCentsUsed: 0 };
     });
@@ -170,6 +170,87 @@ describe("how far a task is", () => {
     expect(await worker.on(task.id, "activity", seen)).toEqual({ ok: true });
     // A clock that is ahead doesn't hide a halt.
     expect(new Date((await taskOf(task.id)).activity!.at).getTime()).toBeLessThanOrEqual(Date.now());
+  });
+
+  it("upserts running -> success/error tool records in-place with duration, hierarchy, truncation, and redaction", async () => {
+    const worker = await globalAgent("worker");
+    const parent = await newTask(worker.id, { title: "Parent" });
+    const child = await newTask(worker.id, { title: "Child", parentTaskId: parent.id });
+
+    await run(worker.token, async ({ onActivity }) => {
+      onActivity!({
+        id: "call_01",
+        name: "Bash",
+        what: "Run auth check",
+        status: "running",
+        input: "$ curl -H 'Authorization: Bearer nta_secret999' https://accounts.google.com/o/oauth2/auth?code_challenge=abc&state=123",
+      });
+      await new Promise((r) => setTimeout(r, 80));
+      onActivity!({
+        id: "call_01",
+        name: "",
+        what: "",
+        status: "success",
+        output: `Set-Cookie: sid=supersecret\n${"x".repeat(2500)}`,
+        truncated: true,
+      });
+      onActivity!({
+        id: "call_02",
+        name: "Read",
+        what: "a.txt",
+        status: "running",
+      });
+      // call_02 left running until executor returns -> auto-finalized to success on stop().
+      return { summary: "done", tokensUsed: 2, costCentsUsed: 0 };
+    });
+
+    await expect.poll(async () => (await taskOf(child.id)).status, { timeout: 8000 }).toBe("in_review");
+    const finalChild = await taskOf(child.id);
+    const tools = finalChild.activity?.tools ?? [];
+    // Exactly 2 records (call_01 updated in-place from running -> success, never duplicated).
+    expect(tools).toHaveLength(2);
+    expect(finalChild.activity?.toolCalls).toBe(2);
+
+    const first = tools.find((t) => t.id === "call_01")!;
+    expect(first).toMatchObject({
+      id: "call_01",
+      name: "Bash",
+      what: "Run auth check",
+      status: "success",
+      truncated: true,
+      taskId: child.id,
+      parentTaskId: parent.id,
+      agentId: worker.id,
+      agentName: "worker",
+      parentAgentId: null,
+    });
+    expect(first.startedAt).toBeTruthy();
+    expect(first.finishedAt).toBeTruthy();
+    expect(first.durationMs).toBeGreaterThanOrEqual(0);
+    expect(first.input).toContain("Bearer [REDACTED]");
+    expect(first.input).toContain("https://accounts.google.com/o/oauth2/auth?[REDACTED]");
+    expect(first.input).not.toContain("nta_secret999");
+    expect(first.input).not.toContain("code_challenge=abc");
+    expect(first.output).toContain("Set-Cookie: [REDACTED]");
+    expect(first.output).not.toContain("supersecret");
+    expect(first.output!.length).toBeLessThanOrEqual(2000);
+
+    const second = tools.find((t) => t.id === "call_02")!;
+    expect(second.status).toBe("success");
+    expect(second.finishedAt).toBeTruthy();
+
+    // Server also redacts OAuth URLs and tokens in blockedReason.
+    const worker2 = await globalAgent("worker2");
+    const blocked = await newTask(worker2.id, { title: "OAuth leak check" });
+    await worker2.on(blocked.id, "claim");
+    await worker2.on(blocked.id, "block", {
+      reason: "Execution failed: visit https://accounts.google.com/o/oauth2/auth?client_secret=topsecret&code_challenge=xyz with Bearer sk-ant-secret123",
+    });
+    const blockedTask = await taskOf(blocked.id);
+    expect(blockedTask.blockedReason).toContain("https://accounts.google.com/o/oauth2/auth?[REDACTED]");
+    expect(blockedTask.blockedReason).toContain("Bearer [REDACTED]");
+    expect(blockedTask.blockedReason).not.toContain("topsecret");
+    expect(blockedTask.blockedReason).not.toContain("sk-ant-secret123");
   });
 });
 

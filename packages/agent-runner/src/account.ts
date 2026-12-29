@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import type { AgentKind, AgentPlanWindow } from "@nootion/shared";
+import type { AgentCliAccount, AgentKind, AgentPlanWindow } from "@nootion/shared";
 import { claudeRateLimitWindows, nearlyUsedUp, quotaIn } from "./quota.js";
 
 // What the command lines keep on this computer about their account and its plan. It is read here and stays here: only
@@ -72,6 +72,47 @@ export function accountOf(kind: AgentKind, home: string): string | null {
   const who = signedIn(kind, home);
   if (!who || (Array.isArray(who) && !who.some(Boolean))) return null;
   return createHash("sha256").update(JSON.stringify(who)).digest("hex").slice(0, 16);
+}
+
+/** Masks an email address (e.g. "carlos@gmail.com" -> "ca***s@gmail.com") so operators recognize the account without exposing PII. */
+export function maskAccountHandle(raw: string): string {
+  const text = raw.trim();
+  if (!text) return "";
+  const at = text.indexOf("@");
+  if (at > 0) {
+    const local = text.slice(0, at);
+    const domain = text.slice(at + 1);
+    const shown = local.length <= 2 ? `${local[0] ?? "*"}***` : `${local.slice(0, 2)}***${local.slice(-1)}`;
+    return `${shown}@${domain}`;
+  }
+  return text.length <= 4 ? `${text[0] ?? "*"}***` : `${text.slice(0, 2)}***${text.slice(-2)}`;
+}
+
+/**
+ * Returns non-secret CLI account identity (fingerprint + masked human-readable label) so Nootion can show
+ * which CLI account backs an agent and which Nootion users share its quota pool.
+ */
+export function accountSummary(kind: AgentKind, home: string): AgentCliAccount | null {
+  const fingerprint = accountOf(kind, home);
+  if (!fingerprint) return null;
+  let handle = "";
+  if (kind === "claude-code") {
+    const file = process.env.CLAUDE_CONFIG_DIR ? path.join(process.env.CLAUDE_CONFIG_DIR, ".claude.json") : path.join(home, ".claude.json");
+    const account = within(readJson(file), "oauthAccount");
+    const email = within(account, "emailAddress");
+    const org = within(account, "organizationName");
+    if (typeof email === "string" && email.trim()) handle = maskAccountHandle(email);
+    else if (typeof org === "string" && org.trim()) handle = org.trim().slice(0, 40);
+  } else if (kind === "gemini-cli" || kind === "antigravity") {
+    const active = within(readJson(path.join(home, ".gemini", "google_accounts.json")), "active");
+    if (typeof active === "string" && active.trim()) handle = maskAccountHandle(active);
+  } else if (kind === "copilot") {
+    const cfg = readJson(path.join(home, ".copilot", "config.json"));
+    const user = within(cfg, "lastLoggedInUser") ?? within(cfg, "last_logged_in_user");
+    if (typeof user === "string" && user.trim()) handle = maskAccountHandle(user);
+  }
+  const label = handle ? `${kind} · ${handle}` : `${kind} · #${fingerprint.slice(0, 6)}`;
+  return { fingerprint, label: label.slice(0, 120) };
 }
 
 /** How the plan stood at a moment, as the command line wrote it down itself. */

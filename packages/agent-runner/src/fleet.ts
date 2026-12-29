@@ -1,11 +1,15 @@
+import path from "node:path";
 import type { AgentKind } from "@nootion/shared";
-import { accountOf, planUsage } from "./account.js";
+import { accountOf, accountSummary, planUsage } from "./account.js";
 import { askPlan, planTold } from "./adapters.js";
 import { detectAvailableClis, findCli, tuningOf } from "./clis.js";
 import { connectFound, savedComputers, savedConnections, type SavedConnection } from "./connect.js";
+import { FairCliQueue } from "./fair-queue.js";
+import { acquireInstanceLock, type AcquiredInstanceLock } from "./lock.js";
+import { defaultDataDir, writeUserMcpConfig } from "./profile.js";
 import { AgentRunner, isQuotaProbeDisabled, type AgentRunnerConfig } from "./runner.js";
 
-/** The agents of a computer, one runner for each command line: started as those come, and stopped as they go. */
+/** The agents of a computer for one Nootion user profile, one runner per command line: started as those come, stopped as they go. */
 export class Fleet {
   private readonly runners = new Map<string, AgentRunner>();
   private readonly starting = new Set<string>();
@@ -13,6 +17,8 @@ export class Fleet {
   private readonly refused = new Set<string>();
   /** Asked for already, by the kind and the Nootion: it said no, or yes. */
   private readonly asked = new Set<string>();
+  private readonly fairQueues = new Map<string, FairCliQueue>();
+  private lock: AcquiredInstanceLock | null = null;
   private timer: NodeJS.Timeout | null = null;
   private stopped = false;
   private unreachable = "";
@@ -20,6 +26,16 @@ export class Fleet {
   constructor(
     private readonly opts: {
       home: string;
+      /** Isolated per-Nootion-user data directory (defaults to `~/.nootion`). */
+      dataDir?: string;
+      /** Optional profile identifier when running in multi-user mode. */
+      profileId?: string;
+      /** Replace a live conflicting instance of the same Nootion user instead of exiting. */
+      takeover?: boolean;
+      /** Enforce single-instance per Nootion user via runner.lock (default true). */
+      useLock?: boolean;
+      /** Maximum concurrent CLI executions across Nootion users sharing one CLI account (default 3). */
+      maxCliConcurrent?: number;
       /** Where each works, and what else its runner is told. */
       configOf: (c: SavedConnection) => Partial<AgentRunnerConfig> & Pick<AgentRunnerConfig, "repoDir">;
       /** Those this runner is for. */
@@ -31,12 +47,21 @@ export class Fleet {
     },
   ) {}
 
+  private get dataDir(): string {
+    return this.opts.dataDir ?? defaultDataDir(this.opts.home);
+  }
+
   get running(): AgentKind[] {
-    return savedConnections(this.opts.home).flatMap((c) => (this.runners.has(c.token) ? [c.kind] : []));
+    return savedConnections(this.opts.home, this.dataDir).flatMap((c) => (this.runners.has(c.token) ? [c.kind] : []));
+  }
+
+  /** Whether this Fleet currently holds the per-Nootion-user single-instance lock. */
+  get locked(): boolean {
+    return this.lock !== null;
   }
 
   private mine(): SavedConnection[] {
-    return savedConnections(this.opts.home).filter((c) => !this.opts.only || this.opts.only(c));
+    return savedConnections(this.opts.home, this.dataDir).filter((c) => !this.opts.only || this.opts.only(c));
   }
 
   /** Those that can work here now. */
@@ -44,12 +69,51 @@ export class Fleet {
     return this.mine().filter((c) => findCli(c.kind, this.opts.home));
   }
 
-  async start(lookEveryMs = 60_000): Promise<void> {
+  private queueFor(kind: AgentKind): FairCliQueue {
+    const fp = accountOf(kind, this.opts.home) ?? "default";
+    const key = `${kind}-${fp}`;
+    let q = this.fairQueues.get(key);
+    if (!q) {
+      const envMax = Number(process.env.NOOTION_CLI_MAX_CONCURRENT);
+      const maxConcurrent = this.opts.maxCliConcurrent ?? (Number.isInteger(envMax) && envMax > 0 ? envMax : 3);
+      q = new FairCliQueue({
+        queueDir: path.join(defaultDataDir(this.opts.home), "cli-queue", key),
+        maxConcurrent,
+      });
+      this.fairQueues.set(key, q);
+    }
+    return q;
+  }
+
+  async start(lookEveryMs = 60_000): Promise<{ started: boolean; alreadyRunning?: string }> {
+    const conns = this.mine();
+    if (this.opts.useLock !== false) {
+      const first = conns[0];
+      const userId = first?.ownerUserId || this.opts.profileId || "default";
+      const result = await acquireInstanceLock({
+        dataDir: this.dataDir,
+        userId,
+        userName: first?.ownerName ?? "",
+        profileId: this.opts.profileId ?? first?.profileId ?? userId,
+        baseUrl: first?.baseUrl ?? "",
+        takeover: this.opts.takeover,
+      });
+      if (!result.acquired) {
+        this.say(result.message);
+        return { started: false, alreadyRunning: result.message };
+      }
+      if (result.reclaimedFrom) {
+        this.say(`Reclaimed stale runner lock from dead PID ${result.reclaimedFrom.pid} (user ${result.reclaimedFrom.userName || result.reclaimedFrom.userId})`);
+      }
+      this.lock = result;
+    }
+
     if (this.opts.background) {
       this.timer = setInterval(() => void this.look().catch((err) => this.say((err as Error).message)), lookEveryMs);
       void this.look().catch((err) => this.say((err as Error).message));
     }
     await Promise.all(this.present().map((c) => this.run(c)));
+    return { started: true };
   }
 
   private say(message: string) {
@@ -59,14 +123,23 @@ export class Fleet {
   /** What was installed, removed or connected since. */
   async look(): Promise<void> {
     const { home } = this.opts;
+    const dataDir = this.dataDir;
     const found = detectAvailableClis(home);
-    for (const baseUrl of Object.keys(savedComputers(home))) {
-      const has = new Set(savedConnections(home).flatMap((c) => (c.baseUrl === baseUrl ? [c.kind] : [])));
+    for (const baseUrl of Object.keys(savedComputers(home, dataDir))) {
+      const has = new Set(savedConnections(home, dataDir).flatMap((c) => (c.baseUrl === baseUrl ? [c.kind] : [])));
       const kinds = found.map((f) => f.kind).filter((kind) => !has.has(kind) && !this.asked.has(`${kind} ${baseUrl}`));
       if (!kinds.length || this.opts.only) continue;
       let added: SavedConnection[] = [];
       try {
-        added = await connectFound({ baseUrl, kinds, home, log: () => {} });
+        added = await connectFound({
+          baseUrl,
+          kinds,
+          home,
+          dataDir,
+          profileId: this.opts.profileId,
+          isolated: Boolean(this.opts.profileId),
+          log: () => {},
+        });
         this.unreachable = "";
       } catch (err) {
         const { message, status } = err as { message: string; status?: number };
@@ -93,18 +166,24 @@ export class Fleet {
     if (this.runners.has(c.token) || this.starting.has(c.token)) return;
     this.starting.add(c.token);
     const { home, background } = this.opts;
+    const dataDir = this.dataDir;
+    const mcpConfigPath = writeUserMcpConfig(dataDir, c.kind, c.baseUrl, c.token) ?? undefined;
     try {
       while (!this.stopped) {
         const runner = new AgentRunner({
           baseUrl: c.baseUrl,
           agentToken: c.token,
           kind: c.kind,
+          dataDir,
+          mcpConfigPath,
           account: () => accountOf(c.kind, home),
+          accountSummary: () => accountSummary(c.kind, home),
           usage: () => planUsage(c.kind, home),
           plan: () => planTold(c.kind, home),
           askPlan: () => askPlan(c.kind, home),
           tuning: () => tuningOf(c.kind, home),
-          disableQuotaProbe: isQuotaProbeDisabled(home),
+          fairQueue: this.queueFor(c.kind),
+          disableQuotaProbe: isQuotaProbeDisabled(home, process.env, dataDir),
           ...this.opts.configOf(c),
         });
         try {
@@ -132,5 +211,9 @@ export class Fleet {
     this.timer = null;
     await Promise.all([...this.runners.values()].map((r) => r.stop()));
     this.runners.clear();
+    if (this.lock) {
+      await this.lock.release();
+      this.lock = null;
+    }
   }
 }

@@ -4,10 +4,13 @@ import os from "node:os";
 import path from "node:path";
 import {
   AGENT_MAX_FILES,
+  AGENT_TOOL_USE_LIMITS,
   MAX_SAME_REASON_BLOCK_CYCLES,
   RUNNER_HEADER,
   quotaLow,
   quotaOut,
+  sanitizeSensitiveText,
+  type AgentCliAccount,
   type AgentContextPack,
   type AgentFile,
   type AgentInfo,
@@ -25,11 +28,13 @@ import {
 import type { PlanUsage } from "./account.js";
 import type { OnActivity } from "./activity.js";
 import { canAnswer } from "./clis.js";
+import type { FairCliQueue } from "./fair-queue.js";
 import { fetchFiles, filesFolder, filesOf, filesToSend, removeFolder, type LocalFile } from "./files.js";
 import { nextTry, ProbeUnknownError, QuotaError, sanitizeProbeOutput } from "./quota.js";
 import { defaultCliAnswerer, defaultCliExecutor, defaultCliProbe, type AgentAnswerer, type AgentExecutor } from "./adapters.js";
 import { say, speak } from "./say.js";
 import { formatResult } from "./security.js";
+import { detectGuiSession, guiSessionUnknownProbe, type GuiSessionCheck } from "./session.js";
 import { filesTouched, inspectWorktreeChanges, markSubmitted, MergeConflictError, mergeSubmitted, mergeTarget, prepareDirectRepo, prepareTaskWorktree, PROTECTED_BRANCHES, syncWithTarget, type PreparedWorktree } from "./worktree.js";
 
 export interface AgentRunnerConfig {
@@ -56,8 +61,18 @@ export interface AgentRunnerConfig {
   isolateWorktree?: boolean;
   /** Directory under which per-task git worktrees are created. */
   worktreesRoot?: string;
+  /** Isolated per-Nootion-user runner data directory (defaults to `~/.nootion`). */
+  dataDir?: string;
+  /** Optional isolated per-user MCP config file (e.g. for Claude Code `--mcp-config`). */
+  mcpConfigPath?: string;
   /** Tells one account of its command line from another, by what it keeps on this computer; null when nobody is signed in. */
   account?: () => string | null;
+  /** Non-secret CLI account fingerprint + masked label reported to Nootion for shared-quota display. */
+  accountSummary?: () => AgentCliAccount | null;
+  /** Optional macOS GUI / Keychain session detector (defaults to `detectGuiSession`). */
+  detectSession?: () => GuiSessionCheck;
+  /** Optional fair cross-user concurrency queue shared across Nootion users on the same CLI account. */
+  fairQueue?: FairCliQueue;
   /** What was last written on this computer about the plan of its account, by any conversation. */
   usage?: () => PlanUsage | null;
   /** How much of each limit of the plan was used when last told, for people to see. */
@@ -160,17 +175,21 @@ class HttpStatusError extends Error {
   }
 }
 
-/** Reads whether quota/auth probing is disabled via env var or ~/.nootion/config.json. */
-export function isQuotaProbeDisabled(home = os.homedir(), env: NodeJS.ProcessEnv = process.env): boolean {
+/** Reads whether quota/auth probing is disabled via env var or `<dataDir>/config.json` / `~/.nootion/config.json`. */
+export function isQuotaProbeDisabled(home = os.homedir(), env: NodeJS.ProcessEnv = process.env, dataDir?: string): boolean {
   const flag = (env.NOOTION_DISABLE_QUOTA_PROBE ?? "").trim().toLowerCase();
   if (flag === "1" || flag === "true" || flag === "yes") return true;
   if (flag === "0" || flag === "false" || flag === "no") return false;
-  try {
-    const cfg = JSON.parse(fs.readFileSync(path.join(home, ".nootion", "config.json"), "utf8")) as { disableQuotaProbe?: unknown };
-    return cfg.disableQuotaProbe === true;
-  } catch {
-    return false;
+  const candidates = dataDir ? [path.join(dataDir, "config.json"), path.join(home, ".nootion", "config.json")] : [path.join(home, ".nootion", "config.json")];
+  for (const file of candidates) {
+    try {
+      const cfg = JSON.parse(fs.readFileSync(file, "utf8")) as { disableQuotaProbe?: unknown };
+      if (typeof cfg.disableQuotaProbe === "boolean") return cfg.disableQuotaProbe;
+    } catch {
+      // Not present.
+    }
   }
+  return false;
 }
 
 /** Normalizes a quota/auth failure reason for same-reason cycle counting. */
@@ -220,6 +239,8 @@ export class AgentRunner {
   private lastSwitch = 0;
   /** When what Nootion knows of the plan was told; after a switch of accounts, null until it was told that nothing is known. */
   private planSentAt: string | null = "";
+  /** Last CLI account summary sent to Nootion (`fingerprint:label`), so heartbeats send it once and on changes. */
+  private accountSentKey = "";
   /** Other failures while looking for the plan, in a row. */
   private oddTries = 0;
   /** Said to be answered later. */
@@ -246,7 +267,7 @@ export class AgentRunner {
     this.baseUrl = config.baseUrl.replace(/\/+$/, "");
     this.executor = config.executor ?? defaultCliExecutor;
     this.answerer = config.answerer ?? defaultCliAnswerer;
-    this.probeDisabled = config.disableQuotaProbe ?? isQuotaProbeDisabled();
+    this.probeDisabled = config.disableQuotaProbe ?? isQuotaProbeDisabled(os.homedir(), process.env, config.dataDir);
     this.maxCycles = Math.max(1, config.maxSameReasonCycles ?? MAX_SAME_REASON_BLOCK_CYCLES);
     this.log =
       config.log ??
@@ -319,8 +340,12 @@ export class AgentRunner {
     return this.agentInfo?.tasksAtOnce ?? 1;
   }
 
+  private checkSession(): GuiSessionCheck {
+    return this.config.detectSession ? this.config.detectSession() : detectGuiSession();
+  }
+
   private sessionStoreDir(): string {
-    return this.config.worktreesRoot ?? path.join(os.homedir(), ".nootion");
+    return this.config.worktreesRoot ?? this.config.dataDir ?? path.join(os.homedir(), ".nootion");
   }
 
   private sessionStorePath(): string {
@@ -420,7 +445,13 @@ export class AgentRunner {
     this.lastAlive = Date.now();
     this.log("info", `Registered online as ${reg.agent.name} (${reg.agent.kind}) in ${reg.spaces.map((s) => s.name || s.spaceId).join(", ")}`);
 
-    if (quotaOut(reg.agent.quota)) {
+    const initialSession = this.checkSession();
+    if (!initialSession.guiAvailable) {
+      const probe = guiSessionUnknownProbe(initialSession);
+      this.quota = { state: "unknown", reason: initialSession.hint, resetsAt: null, probe };
+      this.log("warn", `${initialSession.hint} (${initialSession.reason}); login/quota probes will report unknown without blocking tasks`);
+      await this.sendHeartbeat().catch(() => {});
+    } else if (quotaOut(reg.agent.quota)) {
       if (this.probeDisabled) {
         this.log("info", "Quota probing is disabled (NOOTION_DISABLE_QUOTA_PROBE): clearing prior quota hold and accepting tasks directly");
         this.quota = null;
@@ -523,6 +554,19 @@ export class AgentRunner {
 
   /** The command line said that its plan is used up: nothing is started until it is there again. */
   private async outOfQuota(err: QuotaError, countCycle = false): Promise<void> {
+    const session = this.checkSession();
+    if (!session.guiAvailable) {
+      if (this.probeTimer) {
+        clearTimeout(this.probeTimer);
+        this.probeTimer = null;
+      }
+      this.tries = 0;
+      this.loopStopped = false;
+      this.quota = { state: "unknown", reason: session.hint, resetsAt: null, probe: guiSessionUnknownProbe(session) };
+      this.log("warn", `${session.hint} (${session.reason}); downgraded probe/auth signal to unknown (non-blocking)`);
+      await this.sendHeartbeat().catch((e) => this.log("warn", `Heartbeat failed: ${(e as Error).message}`));
+      return;
+    }
     const wasOut = this.usedUp;
     if (!wasOut) this.tries = 0;
     const key = quotaReasonKey(err.signedOut, err.message);
@@ -586,11 +630,25 @@ export class AgentRunner {
 
   private async tryPlan(): Promise<void> {
     if (!this.running || !this.usedUp || this.probeDisabled || this.loopStopped) return;
+    const session = this.checkSession();
+    if (!session.guiAvailable) {
+      const unknownProbe = guiSessionUnknownProbe(session);
+      this.quota = { state: "unknown", reason: session.hint, resetsAt: null, probe: unknownProbe };
+      this.tries = 0;
+      this.oddTries = 0;
+      this.log("warn", `${session.hint} (${session.reason}); skipping probe and reporting unknown (non-blocking)`);
+      await this.sendHeartbeat().catch((e) => this.log("warn", `Heartbeat failed: ${(e as Error).message}`));
+      this.toAnswer.push(...this.postponed.splice(0));
+      void this.answerNext();
+      void this.readMessages();
+      void this.reconcileAndWork();
+      return;
+    }
     const signedOut = this.quota!.state === "signed_out";
     if (!signedOut) this.quota = { ...this.quota!, state: "probing" };
     await this.sendHeartbeat().catch(() => {});
     try {
-      await (this.config.probe ?? (() => defaultCliProbe(this.config.kind, this.config.repoDir, tuneOf(this.agentInfo))))();
+      await (this.config.probe ?? (() => defaultCliProbe(this.config.kind, this.config.repoDir, tuneOf(this.agentInfo), session)))();
     } catch (err) {
       // Trying may have renewed what the account is told by.
       this.signedInAs = this.config.account?.() ?? this.signedInAs;
@@ -662,7 +720,7 @@ export class AgentRunner {
         this.noteLow(null);
       }
     }
-    if (this.probeDisabled) return;
+    if (this.probeDisabled || !this.checkSession().guiAvailable) return;
     const usage = this.config.usage?.();
     if (!usage || this.usedUp || usage.at.getTime() <= this.planKnownSince) return;
     if (usage.state === "exhausted") {
@@ -712,6 +770,9 @@ export class AgentRunner {
     // Told before the account was switched, it is the other one's.
     const plan = told && new Date(told.at).getTime() > this.lastSwitch ? told : null;
     const news = plan ? plan.at !== this.planSentAt : this.planSentAt === null;
+    const account = this.config.accountSummary?.() ?? null;
+    const accountKey = account ? `${account.fingerprint}:${account.label}` : "";
+    const accountChanged = accountKey !== this.accountSentKey;
     const sent = [...this.slots.values()];
     const res = await this.api<{ agent: AgentInfo }>("POST", "/agents/heartbeat", {
       status: sent.length ? "busy" : "idle",
@@ -719,10 +780,12 @@ export class AgentRunner {
       runningTaskIds: sent.map((s) => s.taskId),
       quota: this.quota,
       ...(news ? { plan } : {}),
+      ...(accountChanged ? { account } : {}),
       ...(tokensDelta > 0 ? { tokensDelta } : {}),
       ...(costCentsDelta > 0 ? { costCentsDelta } : {}),
     });
     if (news) this.planSentAt = plan?.at ?? "";
+    if (accountChanged) this.accountSentKey = accountKey;
     // Before anything else of it is used: a task that isn't named any more isn't this agent's.
     const still = res.agent.runningTaskIds;
     if (still && !this.usedUp) for (const slot of sent) if (!still.includes(slot.taskId)) slot.abort.abort();
@@ -1268,42 +1331,130 @@ export class AgentRunner {
     );
   }
 
-  /** Tells what the command line does on a task, without its agent having to say so. `seen` takes it in; `stop` tells the rest. */
-  private followActivity(taskUrl: string, wt: PreparedWorktree): { seen: OnActivity; stop: () => Promise<void> } {
+  /** Tells what the command line does on a task, without its agent having to say so. `seen` takes it in; `stop` finalizes running tools and flushes the rest. */
+  private followActivity(
+    taskUrl: string,
+    wt: PreparedWorktree,
+    meta: { taskId: string; parentTaskId: string | null; agentId: string; agentName: string; parentAgentId: string | null },
+  ): { seen: OnActivity; stop: (failed?: boolean) => Promise<void> } {
     const look = () => (wt.baseCommit ? filesTouched(wt.worktreePath, wt.baseCommit) : null);
-    let [toolCalls, tools, at, telling]: [number, AgentToolUse[], string | null, Promise<void> | null] = [0, [], new Date().toISOString(), null];
+    let [toolCalls, at, telling]: [number, string | null, Promise<void> | null] = [0, new Date().toISOString(), null];
+    const records = new Map<string, AgentToolUse>();
+    const startedMs = new Map<string, number>();
+    const dirtyIds = new Set<string>();
+    let seq = 0;
     let before = look();
     let since = new Date().toISOString();
+
     const tell = async (last: boolean) => {
       const files = look();
       if (files && files.state !== before?.state) at = new Date().toISOString();
       before = files ?? before;
       if (!at && !last) return;
-      const told = { at: at ?? since, last, toolCalls, filesChanged: before?.count ?? null, tools: tools.slice(-30) };
+      const dirtyList = [...dirtyIds]
+        .map((id) => records.get(id))
+        .filter((r): r is AgentToolUse => Boolean(r))
+        .slice(-AGENT_TOOL_USE_LIMITS.maxToolsPerBatch);
+      const told = { at: at ?? since, last, toolCalls, filesChanged: before?.count ?? null, tools: dirtyList };
       since = told.at;
-      [toolCalls, tools, at] = [0, [], null];
+      const sentIds = dirtyList.map((r) => r.id).filter((id): id is string => Boolean(id));
+      [toolCalls, at] = [0, null];
+      for (const id of sentIds) dirtyIds.delete(id);
       try {
         await this.api("POST", `${taskUrl}/activity`, told);
       } catch (err) {
         // Told with the next one. A task that isn't in progress any more has nothing to tell.
         if (err instanceof HttpStatusError && err.status < 500) return;
         toolCalls += told.toolCalls;
-        tools = [...told.tools, ...tools];
+        for (const id of sentIds) dirtyIds.add(id);
         at ??= told.at;
       }
     };
-    const tellOnce = (last = false) => (telling ??= tell(last).catch((e) => this.log("warn", `Couldn't tell what it does: ${(e as Error).message}`)).finally(() => (telling = null)));
+    const tellOnce = (last = false) =>
+      (telling ??= tell(last)
+        .catch((e) => this.log("warn", `Couldn't tell what it does: ${(e as Error).message}`))
+        .finally(() => (telling = null)));
     const timer = setInterval(() => void tellOnce(), this.config.activityIntervalMs ?? 15_000);
     return {
       seen: (tool) => {
-        at = new Date().toISOString();
+        const nowMs = Date.now();
+        const nowIso = new Date(nowMs).toISOString();
+        at = nowIso;
         if (!tool) return;
-        // Over now: told again as a whole, in place of how it began.
-        if (tool.ok === undefined) toolCalls++;
-        tools = [...tools.filter((x) => !tool.id || x.id !== tool.id).slice(-29), tool];
+        const id = tool.id?.trim() || `tool-${++seq}`;
+        const existing = records.get(id);
+        const terminal = tool.status === "success" || tool.status === "error";
+        if (!existing) {
+          toolCalls++;
+          const startIso = tool.startedAt ?? nowIso;
+          const startNum = Date.parse(startIso) || nowMs;
+          startedMs.set(id, startNum);
+          const entry: AgentToolUse = {
+            id,
+            at: startIso,
+            name: (tool.name || "tool").slice(0, 80),
+            what: sanitizeSensitiveText(tool.what || "", 200),
+            status: tool.status ?? "running",
+            startedAt: startIso,
+            finishedAt: terminal ? (tool.finishedAt ?? nowIso) : null,
+            durationMs: terminal ? (tool.durationMs ?? Math.max(0, nowMs - startNum)) : null,
+            ...(tool.input ? { input: sanitizeSensitiveText(tool.input, AGENT_TOOL_USE_LIMITS.maxInputChars) } : {}),
+            ...(tool.output ? { output: sanitizeSensitiveText(tool.output, AGENT_TOOL_USE_LIMITS.maxOutputChars) } : {}),
+            ...(tool.truncated ? { truncated: true } : {}),
+            taskId: meta.taskId,
+            parentTaskId: meta.parentTaskId,
+            agentId: meta.agentId,
+            agentName: meta.agentName,
+            parentAgentId: meta.parentAgentId,
+          };
+          records.set(id, entry);
+          if (records.size > AGENT_TOOL_USE_LIMITS.maxToolsPerTask) {
+            const oldest = records.keys().next().value;
+            if (oldest !== undefined) {
+              records.delete(oldest);
+              startedMs.delete(oldest);
+            }
+          }
+        } else {
+          const startNum = startedMs.get(id) ?? (Date.parse(existing.startedAt ?? existing.at) || nowMs);
+          const nextStatus = tool.status ?? existing.status ?? "running";
+          const nextTerminal = nextStatus === "success" || nextStatus === "error";
+          const updated: AgentToolUse = {
+            ...existing,
+            name: tool.name ? tool.name.slice(0, 80) : existing.name,
+            what: tool.what ? sanitizeSensitiveText(tool.what, 200) : existing.what,
+            status: nextStatus,
+            ...(tool.input ? { input: sanitizeSensitiveText(tool.input, AGENT_TOOL_USE_LIMITS.maxInputChars) } : {}),
+            ...(tool.output ? { output: sanitizeSensitiveText(tool.output, AGENT_TOOL_USE_LIMITS.maxOutputChars) } : {}),
+            ...(existing.truncated || tool.truncated ? { truncated: true } : {}),
+            ...(nextTerminal
+              ? {
+                  finishedAt: tool.finishedAt ?? existing.finishedAt ?? nowIso,
+                  durationMs: tool.durationMs ?? existing.durationMs ?? Math.max(0, nowMs - startNum),
+                }
+              : {}),
+          };
+          records.set(id, updated);
+        }
+        dirtyIds.add(id);
       },
-      stop: async () => {
+      stop: async (failed = false) => {
         clearInterval(timer);
+        const nowMs = Date.now();
+        const nowIso = new Date(nowMs).toISOString();
+        for (const [id, rec] of records) {
+          if (rec.status === "running") {
+            const startNum = startedMs.get(id) ?? (Date.parse(rec.startedAt ?? rec.at) || nowMs);
+            records.set(id, {
+              ...rec,
+              status: failed ? "error" : "success",
+              finishedAt: nowIso,
+              durationMs: Math.max(0, nowMs - startNum),
+            });
+            dirtyIds.add(id);
+            at = nowIso;
+          }
+        }
         await telling;
         await tellOnce(true);
       },
@@ -1362,24 +1513,42 @@ export class AgentRunner {
       let currentFiles = files;
 
       for (let round = 0; round < 6; round++) {
-        const activity = this.followActivity(taskUrl, wt);
-        const execRes = await this.executor({
-          onActivity: activity.seen,
-          kind: me.kind,
-          mode: "implement",
-          files: currentFiles,
-          sendDir,
-          worktreePath: wt.worktreePath,
-          branch: wt.branch,
-          isolated,
-          mcpUrl: `${this.baseUrl}/mcp`,
-          agentToken: this.config.agentToken,
-          contextPack,
-          tune,
-          ...(currentSessionId ? { sessionId: currentSessionId } : {}),
-          ...(followUpPrompt ? { followUpPrompt } : {}),
-          signal,
-        }).finally(activity.stop);
+        const activity = this.followActivity(taskUrl, wt, {
+          taskId: activeTask.id,
+          parentTaskId: activeTask.parentTaskId ?? null,
+          agentId: me.id,
+          agentName: me.name,
+          parentAgentId: me.parentAgentId ?? null,
+        });
+        const releaseFairSlot = this.config.fairQueue ? await this.config.fairQueue.acquire(me.ownerUserId, signal) : null;
+        let execFailed = false;
+        let execRes;
+        try {
+          execRes = await this.executor({
+            onActivity: activity.seen,
+            kind: me.kind,
+            mode: "implement",
+            files: currentFiles,
+            sendDir,
+            mcpConfigPath: this.config.mcpConfigPath,
+            worktreePath: wt.worktreePath,
+            branch: wt.branch,
+            isolated,
+            mcpUrl: `${this.baseUrl}/mcp`,
+            agentToken: this.config.agentToken,
+            contextPack,
+            tune,
+            ...(currentSessionId ? { sessionId: currentSessionId } : {}),
+            ...(followUpPrompt ? { followUpPrompt } : {}),
+            signal,
+          });
+        } catch (err) {
+          execFailed = true;
+          throw err;
+        } finally {
+          releaseFairSlot?.();
+          await activity.stop(execFailed);
+        }
 
         totalTokens += execRes.tokensUsed;
         totalCostCents += execRes.costCentsUsed;
@@ -1502,13 +1671,21 @@ export class AgentRunner {
     } catch (err) {
       if (signal.aborted) throw err;
       if (err instanceof QuotaError) {
+        const session = this.checkSession();
+        if (!session.guiAvailable) {
+          // Never mark signed_out / quota_exhausted or enter a block loop when started over SSH / without Keychain.
+          this.slots.delete(activeTask.id);
+          await this.outOfQuota(err, false);
+          return;
+        }
         const changed = wt.baseCommit ? inspectWorktreeChanges(wt.worktreePath, wt.baseCommit).changedFiles : [];
         const what = err.signedOut ? "Signed out" : "Quota exhausted";
         const key = quotaReasonKey(err.signedOut, err.message);
         const nextCycles = key === this.lastOutKey ? this.sameReasonCycles + 1 : 1;
         const willStopLoop = nextCycles >= this.maxCycles;
+        const safeErrMsg = sanitizeSensitiveText(err.message, 300);
         const note = [
-          `Stopped where ${me.name} hit ${what.toLowerCase()} (${err.message}). Branch ${wt.branch}, worktree ${wt.worktreePath}.`,
+          `Stopped where ${me.name} hit ${what.toLowerCase()} (${safeErrMsg}). Branch ${wt.branch}, worktree ${wt.worktreePath}.`,
           changed.length ? `Changed so far:\n${changed.slice(0, 50).map((f) => `- ${f}`).join("\n")}` : "Nothing was changed yet.",
           ...(activeTask.handoffNote && !activeTask.handoffNote.startsWith("Stopped where") ? [activeTask.handoffNote] : []),
         ].join("\n\n");
@@ -1527,8 +1704,8 @@ export class AgentRunner {
         return;
       }
       if (await movedOn().catch(() => null)) return;
-      // The task is handed back with the reason, rather than left "in progress" with nobody on it.
-      const reason = (err as Error).message.slice(0, 1500);
+      // The task is handed back with the sanitized reason, rather than left "in progress" with nobody on it.
+      const reason = sanitizeSensitiveText((err as Error).message, 1500);
       this.log("error", `Task "${activeTask.title}" failed: ${reason}`);
       await this.api("POST", `/spaces/${encodeURIComponent(spaceId)}/agents/tasks/${encodeURIComponent(activeTask.id)}/block`, {
         reason: `Execution failed: ${reason}`,

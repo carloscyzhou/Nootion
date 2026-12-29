@@ -9,12 +9,15 @@ import { spacePath, useAgentSpace } from "./data";
 import { Ago, clock, LastSign } from "./parts";
 
 /** Format duration in milliseconds cleanly with tabular numbers. */
-export function formatToolDuration(ms: number | undefined): string {
-  if (ms === undefined || ms < 0) return "";
+export function formatToolDuration(ms: number | null | undefined): string {
+  if (ms == null || ms < 0) return "";
   if (ms < 1000) return `${Math.round(ms)}ms`;
   const sec = ms / 1000;
   return sec < 60 ? `${sec.toFixed(sec < 10 ? 1 : 0)}s` : `${Math.floor(sec / 60)}m ${Math.round(sec % 60)}s`;
 }
+
+const toolOutcome = (use: AgentToolUse): "ok" | "failed" | "running" =>
+  use.status === "success" || use.ok === true ? "ok" : use.status === "error" || use.ok === false ? "failed" : "running";
 
 const OUTPUT_FOLD_CHARS = 420;
 const OUTPUT_FOLD_LINES = 8;
@@ -164,7 +167,7 @@ export function ToolLog({ task }: { task: AgentTaskInfo }) {
             {tools.map((use, i) => {
               const key = use.id ? `${use.id}-${i}` : `${use.at}-${i}`;
               const isOpen = !!expanded[key];
-              const dur = formatToolDuration(use.ms);
+              const dur = formatToolDuration(use.durationMs ?? use.ms);
               return (
                 <ToolRow
                   key={key}
@@ -210,10 +213,11 @@ function ToolRow({
   onToggle: () => void;
 }) {
   const [fullOutput, setFullOutput] = useState(false);
+  const outcome = toolOutcome(use);
   const statusIcon =
-    use.ok === true ? (
+    outcome === "ok" ? (
       <CheckCircle2 size={14} className="shrink-0 text-good" aria-label={t("agents.tools.ok")} />
-    ) : use.ok === false ? (
+    ) : outcome === "failed" ? (
       <XCircle size={14} className="shrink-0 text-bad" aria-label={t("agents.tools.failed")} />
     ) : active ? (
       <Loader2 size={14} className="shrink-0 animate-spin text-accent motion-reduce:animate-none" aria-label={t("agents.tools.running")} />
@@ -250,8 +254,8 @@ function ToolRow({
       {open && (
         <div className="space-y-2.5 border-t border-line bg-card px-3 py-3 text-xs" data-tool-detail>
           <div className="flex flex-wrap items-center gap-2 text-dim">
-            <Badge variant={use.ok === true ? "good" : use.ok === false ? "bad" : "neutral"}>
-              {t(use.ok === true ? "agents.tools.ok" : use.ok === false ? "agents.tools.failed" : "agents.tools.running")}
+            <Badge variant={outcome === "ok" ? "good" : outcome === "failed" ? "bad" : "neutral"}>
+              {t(outcome === "ok" ? "agents.tools.ok" : outcome === "failed" ? "agents.tools.failed" : "agents.tools.running")}
             </Badge>
             <span className="tabular-nums">{clock(use.at)}</span>
             {duration && <span className="tabular-nums">· {duration}</span>}

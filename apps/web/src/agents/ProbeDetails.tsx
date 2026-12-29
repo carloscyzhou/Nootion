@@ -39,6 +39,12 @@ export function ProbeDetails({
         <p className="text-xs font-medium text-bad">{t("agents.quota.probe.loopStopped", { count: probe.cycleCount ?? 3 })}</p>
       )}
 
+      {(probe.sessionHint || (probe.sessionType && probe.sessionType !== "aqua" && probe.sessionType !== "ok")) && (
+        <p className="text-xs font-medium text-pretty text-warn" data-probe-session-hint>
+          {t("agents.quota.probe.guiSessionHint")}
+        </p>
+      )}
+
       <dl className="grid grid-cols-1 gap-2 text-xs">
         {probe.command && (
           <div className="min-w-0">

@@ -1,0 +1,187 @@
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import type { AgentKind } from "@nootion/shared";
+
+/** Isolated local runner profile for one Nootion user on this machine. */
+export interface RunnerProfile {
+  profileId: string;
+  ownerUserId: string;
+  ownerName: string;
+  baseUrl: string;
+  /** Directory storing agents.json, projects.json, config.json, runner.lock, runner.pid, runner.log, .sessions.json, mcp/. */
+  dataDir: string;
+  /** Default workspace repository folder for tasks without a project repo. */
+  defaultRepoDir: string;
+  /** Service label suffix: "" for legacy single-user default profile, profileId for multi-user isolated profiles. */
+  serviceId: string;
+  updatedAt: string;
+}
+
+interface ProfileIndex {
+  profiles: Record<string, RunnerProfile>;
+}
+
+const slugify = (text: string): string =>
+  text
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 24)
+    .replace(/-+$/, "") || "user";
+
+const normalizeBaseUrl = (url: string) => url.trim().replace(/\/+$/, "").toLowerCase();
+
+/** Deterministic, filesystem-safe profile identifier scoped to (baseUrl, ownerUserId). */
+export function profileIdFor(baseUrl: string, ownerUserId: string, ownerName = ""): string {
+  const hash = createHash("sha256").update(`${normalizeBaseUrl(baseUrl)}::${ownerUserId}`).digest("hex").slice(0, 8);
+  return `${slugify(ownerName || "user")}-${hash}`;
+}
+
+export const defaultDataDir = (home = os.homedir()) => path.join(home, ".nootion");
+const indexPath = (home: string) => path.join(defaultDataDir(home), "profiles.json");
+
+function writePrivateAtomic(file: string, content: string) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.tmp-${process.pid}-${Date.now()}`;
+  fs.writeFileSync(tmp, content, { mode: 0o600 });
+  fs.renameSync(tmp, file);
+}
+
+function readIndex(home: string): ProfileIndex {
+  try {
+    const raw = JSON.parse(fs.readFileSync(indexPath(home), "utf8")) as Partial<ProfileIndex>;
+    return { profiles: raw.profiles && typeof raw.profiles === "object" ? raw.profiles : {} };
+  } catch {
+    return { profiles: {} };
+  }
+}
+
+export function listProfiles(home = os.homedir()): RunnerProfile[] {
+  return Object.values(readIndex(home).profiles).sort((a, b) => a.profileId.localeCompare(b.profileId));
+}
+
+export function registerProfile(home: string, profile: RunnerProfile): void {
+  const index = readIndex(home);
+  index.profiles[profile.profileId] = { ...profile, updatedAt: new Date().toISOString() };
+  writePrivateAtomic(indexPath(home), `${JSON.stringify(index, null, 2)}\n`);
+}
+
+export function findProfile(home: string, query: string): RunnerProfile | null {
+  const needle = query.trim().toLowerCase();
+  if (!needle) return null;
+  const all = listProfiles(home);
+  return (
+    all.find((p) => p.profileId.toLowerCase() === needle) ??
+    all.find((p) => p.ownerUserId.toLowerCase() === needle) ??
+    all.find((p) => p.ownerName.toLowerCase() === needle) ??
+    null
+  );
+}
+
+function legacyOwnerIds(home: string): string[] {
+  const file = path.join(defaultDataDir(home), "agents.json");
+  if (!fs.existsSync(file)) return [];
+  try {
+    const store = JSON.parse(fs.readFileSync(file, "utf8")) as { connections?: { ownerUserId?: string; baseUrl?: string }[] };
+    return [...new Set((store.connections ?? []).map((c) => c.ownerUserId).filter((v): v is string => Boolean(v)))];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Resolves the isolated data directory for a Nootion user on this machine:
+ * - Single-user installs (or reconnecting the same user) keep `~/.nootion/` for backwards compatibility.
+ * - Connecting a second distinct Nootion user (or passing `explicitProfile`) automatically allocates
+ *   `~/.nootion/users/<profileId>/` with separate credentials, config, lock, logs, sessions, default repo, and OS service.
+ */
+export function resolveUserProfile(
+  home: string,
+  opts: { baseUrl: string; ownerUserId: string; ownerName?: string; explicitProfile?: string },
+): RunnerProfile {
+  const baseUrl = normalizeBaseUrl(opts.baseUrl);
+  const existing = listProfiles(home);
+
+  if (opts.explicitProfile) {
+    const explicitId = slugify(opts.explicitProfile);
+    const byId = existing.find((p) => p.profileId === explicitId);
+    if (byId) return byId;
+    return {
+      profileId: explicitId,
+      ownerUserId: opts.ownerUserId,
+      ownerName: opts.ownerName ?? "",
+      baseUrl,
+      dataDir: path.join(defaultDataDir(home), "users", explicitId),
+      defaultRepoDir: path.join(home, "Nootion", "users", explicitId),
+      serviceId: explicitId,
+      updatedAt: new Date().toISOString(),
+    };
+  }
+
+  const matched = existing.find((p) => p.ownerUserId === opts.ownerUserId && normalizeBaseUrl(p.baseUrl) === baseUrl);
+  if (matched) return { ...matched, ownerName: opts.ownerName || matched.ownerName };
+
+  const profileId = profileIdFor(baseUrl, opts.ownerUserId, opts.ownerName);
+  const legacyDir = defaultDataDir(home);
+  const legacyFile = path.join(legacyDir, "agents.json");
+  const legacyOwners = legacyOwnerIds(home);
+  const legacyClaimedByOther =
+    existing.some((p) => path.resolve(p.dataDir) === path.resolve(legacyDir) && (p.ownerUserId !== opts.ownerUserId || normalizeBaseUrl(p.baseUrl) !== baseUrl)) ||
+    (fs.existsSync(legacyFile) && legacyOwners.length > 0 && !legacyOwners.includes(opts.ownerUserId));
+
+  if (!legacyClaimedByOther) {
+    return {
+      profileId,
+      ownerUserId: opts.ownerUserId,
+      ownerName: opts.ownerName ?? "",
+      baseUrl,
+      dataDir: legacyDir,
+      defaultRepoDir: path.join(home, "Nootion"),
+      serviceId: "",
+      updatedAt: new Date().toISOString(),
+    };
+  }
+
+  return {
+    profileId,
+    ownerUserId: opts.ownerUserId,
+    ownerName: opts.ownerName ?? "",
+    baseUrl,
+    dataDir: path.join(defaultDataDir(home), "users", profileId),
+    defaultRepoDir: path.join(home, "Nootion", "users", profileId),
+    serviceId: profileId,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+/**
+ * Writes an isolated per-user MCP server configuration file inside `dataDir/mcp/` so multiple Nootion users
+ * sharing the same CLI binary (e.g. Claude Code) never overwrite each other's `nootion-agent` auth token.
+ */
+export function writeUserMcpConfig(dataDir: string, kind: AgentKind, baseUrl: string, token: string): string | null {
+  const url = `${baseUrl.replace(/\/+$/, "")}/mcp`;
+  if (kind === "claude-code") {
+    const file = path.join(dataDir, "mcp", "claude.json");
+    const content = JSON.stringify(
+      {
+        mcpServers: {
+          "nootion-agent": {
+            type: "http",
+            url,
+            headers: { Authorization: `Bearer ${token}` },
+          },
+        },
+      },
+      null,
+      2,
+    );
+    writePrivateAtomic(file, `${content}\n`);
+    return file;
+  }
+  return null;
+}
+
+/** Returns true when more than one Nootion user profile is configured on this machine. */
+export const isMultiUserHost = (home = os.homedir()): boolean => listProfiles(home).length > 1;

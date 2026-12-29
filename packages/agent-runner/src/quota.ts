@@ -1,4 +1,4 @@
-import { redactSecrets, sortPlanWindows, type AgentPlan, type AgentPlanWindow, type AgentQuotaProbe } from "@nootion/shared";
+import { sanitizeSensitiveText, sortPlanWindows, type AgentPlan, type AgentPlanWindow, type AgentQuotaProbe } from "@nootion/shared";
 
 /** The plan of the command line's account is used up: nothing is wrong with the work, it goes on later. */
 export class QuotaError extends Error {
@@ -23,10 +23,9 @@ export class ProbeUnknownError extends Error {
   }
 }
 
-/** Strips tokens, OAuth params, and credentials from CLI stdout/stderr before storing or displaying. */
+/** Strips tokens, OAuth URLs, cookies, and credentials from CLI stdout/stderr before storing or displaying. */
 export function sanitizeProbeOutput(text: string, maxLen = 800): string {
-  const cleaned = redactSecrets(text).trim();
-  return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen - 1)}…` : cleaned;
+  return sanitizeSensitiveText(text, maxLen);
 }
 
 /** Formats a CLI command for diagnostics while redacting the prompt body. */
