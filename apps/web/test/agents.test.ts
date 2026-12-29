@@ -238,8 +238,7 @@ describe("the agents' tasks", () => {
     ]);
     expect(shown.map((x) => [x.id, x.more.map((e) => e.id)])).toEqual([
       ["5", ["4", "3"]],
-      ["2", []],
-      ["1", []],
+      ["2", ["1"]],
     ]);
   });
 
@@ -320,6 +319,7 @@ it("says how the plan of an agent stands, and names tools it doesn't know", () =
   expect(quotaText(quota({ resetsAt: at(-1) }), true)).toContain("说一声");
   expect(quotaText(null)).toBe("");
   expect(quotaText(quota({ state: "low", resetsAt: soon }))).toBe(`额度将尽 · ${clock(soon)} 恢复`);
+  expect(quotaText(quota({ state: "unknown" }))).toBe("探测未确认（照常运行）");
   const agent = (part: Partial<AgentInfo>) => ({ status: "offline", scope: "global", paused: false, quota: quota({}), ...part }) as AgentInfo;
   // Its runner is gone: that comes first. A conversation is silent because of it.
   expect(agentState(agent({}))).toBe("离线");
@@ -345,4 +345,40 @@ it("finds pages in the tree with the ones above them", () => {
   const found = matching(tree, "api");
   expect(found).toHaveLength(1);
   expect(found[0]!.children).toHaveLength(1);
+});
+
+it("collapses consecutive same-reason block and agent quota events into a single timeline row", () => {
+  const mk = (id: string, at: string, eventType: "task_blocked" | "quota_exhausted" | "quota_recovered", payload: Record<string, unknown>) => ({
+    id,
+    at,
+    message: null,
+    event: {
+      id,
+      spaceId: "s",
+      agentId: "a1",
+      agentName: "claude-macmini",
+      actorUserId: null,
+      actorUserName: null,
+      taskId: eventType === "task_blocked" ? "t1" : null,
+      taskTitle: eventType === "task_blocked" ? "Fix" : null,
+      eventType,
+      payload,
+      createdAt: at,
+    },
+  });
+  const { items: collapsedBlocks } = newestFirst([
+    mk("1", "2026-12-29T08:41:00Z", "task_blocked", { reason: "Signed out: claude-macmini" }),
+    mk("2", "2026-12-29T08:42:00Z", "task_blocked", { reason: "Signed out: claude-macmini (2x — auto-resume paused)" }),
+  ]);
+  expect(collapsedBlocks).toHaveLength(1);
+  expect(collapsedBlocks[0]!.more).toHaveLength(1);
+
+  const { items: shown, system } = newestFirst([
+    mk("q1", "2026-12-29T08:41:00Z", "quota_exhausted", { state: "signed_out" }),
+    mk("q2", "2026-12-29T08:42:00Z", "quota_recovered", { afterMs: 60000 }),
+    mk("q3", "2026-12-29T08:42:01Z", "quota_exhausted", { state: "signed_out" }),
+  ]);
+  // An agent's own plan keeps things running: folded away with the rest of that.
+  expect(shown).toHaveLength(0);
+  expect(system).toHaveLength(3);
 });

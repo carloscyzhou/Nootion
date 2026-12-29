@@ -9,6 +9,7 @@ import {
   CLAUDE_CODE_MODELS,
   modelCatalog,
   modelToRun,
+  MAX_SAME_REASON_BLOCK_CYCLES,
   TASKS_AT_ONCE,
   AGENT_SECURITY_BOUNDARY,
   AGENT_TOKEN_PREFIX,
@@ -36,6 +37,7 @@ import {
   type AgentProjectUpdate,
   type AgentQuestion,
   type AgentQuota,
+  type AgentQuotaProbe,
   type AgentRegisterInput,
   type AgentScope,
   type AgentSpawnInput,
@@ -875,6 +877,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       steps: row.steps,
       activity: row.activity && { at: row.activity.at, toolCalls: row.activity.toolCalls, filesChanged: row.activity.filesChanged, tools: row.activity.tools.slice(-5) },
       blockedReason: row.blockedReason,
+      blockedProbe: row.status === "blocked" ? blockedProbeOf(row) : null,
       handoffNote: row.handoffNote,
       priority: row.priority,
       deadline: row.deadline?.toISOString() ?? null,
@@ -2447,8 +2450,74 @@ export function createAgentCollaboration(app: FastifyInstance) {
     );
   }
 
+  /** Latest probe evidence for a blocked task: from the task's latest task_blocked event or its assignee's quota probe. */
+  function blockedProbeOf(row: TaskRow): AgentQuotaProbe | null {
+    const ev = db
+      .select({ payload: agentEvents.payload })
+      .from(agentEvents)
+      .where(and(eq(agentEvents.taskId, row.id), eq(agentEvents.eventType, "task_blocked")))
+      .orderBy(desc(agentEvents.createdAt))
+      .limit(1)
+      .get();
+    const fromEvent = ev?.payload?.probe as AgentQuotaProbe | undefined;
+    if (fromEvent && typeof fromEvent === "object" && typeof fromEvent.at === "string") return fromEvent;
+    if (row.assigneeAgentId && (row.waitsFor === "quota" || /^(Signed out|Quota exhausted):/i.test(row.blockedReason ?? ""))) {
+      const a = agentRow(row.assigneeAgentId);
+      const fromAgent = a ? quotaOf(a)?.probe : null;
+      if (fromAgent) return fromAgent;
+    }
+    return null;
+  }
+
+  /** Normalizes a block reason so repeated same-reason cycles can be counted reliably. */
+  const blockReasonKey = (reason: string) =>
+    reason
+      .replace(/\s*\(\d+x\s*—[^)]*\)\s*$/, "")
+      .toLowerCase()
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 120);
+
+  /** Counts consecutive same-reason quota/auth blocks on a task since its last real progress or human unblock. */
+  function consecutiveSameReasonBlocks(taskId: string, reasonKey: string): number {
+    const recent = db
+      .select({ eventType: agentEvents.eventType, actorUserId: agentEvents.actorUserId, payload: agentEvents.payload })
+      .from(agentEvents)
+      .where(eq(agentEvents.taskId, taskId))
+      .orderBy(desc(agentEvents.createdAt))
+      .limit(40)
+      .all();
+    let count = 0;
+    for (const ev of recent) {
+      if (ev.eventType === "task_blocked") {
+        const r = typeof ev.payload.reason === "string" ? blockReasonKey(ev.payload.reason) : "";
+        if (r === reasonKey) {
+          count++;
+          continue;
+        }
+        break;
+      }
+      if (ev.eventType === "task_unblocked") {
+        // Automatic unblock without human intervention is part of the same loop; human unblock resets only if followed by real work,
+        // wait: allow human unblock to reset one fresh attempt window so Carlos can manually retry after fixing.
+        if (ev.actorUserId) break;
+        continue;
+      }
+      if (ev.eventType === "task_progress") {
+        const note = typeof ev.payload.progressNote === "string" ? ev.payload.progressNote.trim() : "";
+        // Runner's automatic "Started" progress note before failing immediately doesn't count as real progress.
+        if (/^(已开始|Started)\b/i.test(note)) continue;
+        break;
+      }
+      if (ev.eventType === "task_submitted" || ev.eventType === "task_reviewed") break;
+    }
+    return count;
+  }
+
   /** A conversation does something: its model answers, whatever was said or thought of its plan before. */
   function spokeAgain(identityId: string, now: Date) {
+    // Global runners poll inbox/tasks every 30s while signed out or quota exhausted; never treat runner API calls as CLI recovery.
+    if (scopeOf(identityId) === "global") return;
     const quota = identityOf(identityId)?.quota;
     // A sub-agent thinks with the plan of the conversation that made it: that one's is there again too.
     const above = db.select({ parentAgentId: agentIdentities.parentAgentId }).from(agentIdentities).where(eq(agentIdentities.id, identityId)).get()?.parentAgentId;
@@ -2468,47 +2537,129 @@ export function createAgentCollaboration(app: FastifyInstance) {
   function setQuota(identityId: string, input: Exclude<AgentHeartbeatInput["quota"], undefined>, now: Date, inferred = false, fromParent = false) {
     const before = identityOf(identityId)!.quota ?? null;
     if (!input && !before) return;
-    const next: AgentQuota | null = input && { ...input, ...(inferred ? { inferred } : {}), since: before && quotaOut(before) === quotaOut(input) && !(input.state === "low" && scopeOf(identityId) !== "global") ? before.since : now.toISOString() };
+    const next: AgentQuota | null = input && {
+      ...input,
+      ...(inferred ? { inferred } : {}),
+      since:
+        before && quotaOut(before) === quotaOut(input) && before.state === input.state && !(input.state === "low" && scopeOf(identityId) !== "global")
+          ? before.since
+          : now.toISOString(),
+    };
     db.update(agentIdentities).set({ quota: next }).where(eq(agentIdentities.id, identityId)).run();
     const out = quotaOut(next);
     const what = next?.state === "signed_out" ? "Signed out" : "Quota exhausted";
     for (const m of membershipsOf(identityId)) {
       const tasks = db.select().from(agentTasks).where(and(eq(agentTasks.spaceId, m.spaceId), eq(agentTasks.assigneeAgentId, m.id))).all();
       if (out) {
-        if (!quotaOut(before) && !fromParent) logEvent(m.spaceId, "quota_exhausted", { agentId: m.id, payload: { state: next!.state, reason: next!.reason, resetsAt: next!.resetsAt, ...(inferred ? { inferred } : {}) }, now });
+        if (!quotaOut(before) && !fromParent) {
+          logEvent(m.spaceId, "quota_exhausted", {
+            agentId: m.id,
+            payload: {
+              state: next!.state,
+              reason: next!.reason,
+              resetsAt: next!.resetsAt,
+              ...(next!.probe ? { probe: next!.probe } : {}),
+              ...(inferred ? { inferred } : {}),
+            },
+            now,
+          });
+        }
         for (const t of tasks) {
-          if (["claimed", "in_progress"].includes(t.status)) setBlocked(t, { reason: `${what}: ${m.name}`, waitsFor: "quota", resumesAt: next!.resetsAt }, now);
-          else if (t.waitsFor === "quota") db.update(agentTasks).set({ resumesAt: next!.resetsAt ? new Date(next!.resetsAt) : null }).where(eq(agentTasks.id, t.id)).run();
+          if (["claimed", "in_progress"].includes(t.status)) {
+            setBlocked(
+              t,
+              {
+                reason: `${what}: ${m.name}`,
+                waitsFor: next!.probe?.loopStopped ? undefined : "quota",
+                resumesAt: next!.probe?.loopStopped ? null : next!.resetsAt,
+                probe: next!.probe ?? null,
+              },
+              now,
+            );
+          } else if (t.waitsFor === "quota") {
+            db.update(agentTasks)
+              .set({ resumesAt: next!.resetsAt ? new Date(next!.resetsAt) : null })
+              .where(eq(agentTasks.id, t.id))
+              .run();
+          }
         }
       } else if (quotaOut(before)) {
-        if (!fromParent) logEvent(m.spaceId, "quota_recovered", { agentId: m.id, payload: { afterMs: now.getTime() - new Date(before!.since).getTime() }, now });
-        else if (m.status === "offline") {
+        if (!fromParent) {
+          logEvent(m.spaceId, "quota_recovered", {
+            agentId: m.id,
+            payload: {
+              afterMs: now.getTime() - new Date(before!.since).getTime(),
+              ...(next?.state === "unknown" ? { outcome: "unknown", probe: next.probe ?? null } : {}),
+            },
+            now,
+          });
+        } else if (m.status === "offline") {
           // Gone meanwhile: what it had goes back to the one that made it.
           reclaim(m, "left", now);
           continue;
         }
         for (const t of tasks) if (t.status === "blocked" && t.waitsFor === "quota") letGoOn(t, `The plan of ${m.name} is there again`, now);
-      } else if (next && !before) logEvent(m.spaceId, "quota_low", { agentId: m.id, payload: { reason: next.reason, resetsAt: next.resetsAt }, now });
+      } else if (next?.state === "low" && before?.state !== "low") {
+        logEvent(m.spaceId, "quota_low", { agentId: m.id, payload: { reason: next.reason, resetsAt: next.resetsAt }, now });
+      }
       if (out || quotaOut(before)) for (const child of childrenOf(m.id)) setQuota(child.identityId, out ? input : null, now, inferred, true);
       notifySpaceUi(m.spaceId);
     }
   }
 
-  /** Stops a task where it stands, and tells who gave it. */
+  /** Stops a task where it stands, and tells who gave it. Deduplicates identical blocks and stops auto-resume loops after MAX_SAME_REASON_BLOCK_CYCLES. */
   function setBlocked(
     task: TaskRow,
-    why: { reason: string; waitsFor?: "answer" | "quota"; resumesAt?: string | null; note?: string },
+    why: { reason: string; waitsFor?: "answer" | "quota"; resumesAt?: string | null; note?: string; probe?: AgentQuotaProbe | null },
     now: Date,
     by: { agentId: string | null; userId: string | null; name: string } | null = null,
   ): AgentTaskInfo {
+    const reasonKey = blockReasonKey(why.reason);
+    const isQuotaBlock = why.waitsFor === "quota" || /^(Signed out|Quota exhausted):/i.test(why.reason);
+
+    // Deduplicate: already blocked with the same normalized reason and wait mode -> update metadata silently without spamming events or messages.
+    if (task.status === "blocked" && blockReasonKey(task.blockedReason ?? "") === reasonKey && (task.waitsFor ?? null) === (why.waitsFor ?? null)) {
+      const updated = db
+        .update(agentTasks)
+        .set({
+          resumesAt: why.resumesAt ? new Date(why.resumesAt) : task.resumesAt,
+          ...(why.note ? { handoffNote: why.note } : {}),
+          updatedAt: now,
+        })
+        .where(eq(agentTasks.id, task.id))
+        .returning()
+        .get();
+      return toTaskInfo(updated);
+    }
+
+    let cycleCount = 1;
+    let loopStopped = Boolean(why.probe?.loopStopped);
+    let finalWaitsFor = why.waitsFor ?? null;
+    let finalResumesAt = why.resumesAt ?? null;
+    let finalReason = why.reason;
+    if (isQuotaBlock) {
+      cycleCount = Math.max(consecutiveSameReasonBlocks(task.id, reasonKey) + 1, why.probe?.cycleCount ?? 1);
+      if (cycleCount >= MAX_SAME_REASON_BLOCK_CYCLES) loopStopped = true;
+      if (loopStopped) {
+        finalWaitsFor = null;
+        finalResumesAt = null;
+        if (!/\(\d+x\s*—/.test(finalReason)) {
+          finalReason = `${finalReason} (${cycleCount}x — auto-resume paused)`;
+        }
+      }
+    }
+    const probePayload = why.probe
+      ? { ...why.probe, ...(isQuotaBlock ? { cycleCount, ...(loopStopped ? { loopStopped: true } : {}) } : {}) }
+      : null;
+
     const updated = db
       .update(agentTasks)
       .set({
         status: "blocked",
         finishedAt: null,
-        blockedReason: why.reason,
-        waitsFor: why.waitsFor ?? null,
-        resumesAt: why.resumesAt ? new Date(why.resumesAt) : null,
+        blockedReason: finalReason,
+        waitsFor: finalWaitsFor,
+        resumesAt: finalResumesAt ? new Date(finalResumesAt) : null,
         ...(why.note ? { handoffNote: why.note } : {}),
         updatedAt: now,
         version: task.version + 1,
@@ -2521,22 +2672,37 @@ export function createAgentCollaboration(app: FastifyInstance) {
       agentId: by ? by.agentId : task.assigneeAgentId,
       actorUserId: by?.userId,
       taskId: task.id,
-      payload: { reason: why.reason, ...(why.waitsFor ? { waitsFor: why.waitsFor, resumesAt: why.resumesAt ?? null } : {}) },
+      payload: {
+        reason: finalReason,
+        ...(finalWaitsFor ? { waitsFor: finalWaitsFor, resumesAt: finalResumesAt } : {}),
+        ...(probePayload ? { probe: probePayload } : {}),
+        ...(isQuotaBlock && cycleCount > 1 ? { cycleCount, loopStopped } : {}),
+      },
       now,
     });
     const giver = task.createdByType === "agent" && task.createdById !== by?.agentId ? task.createdById : null;
-    const until = why.waitsFor === "quota" ? ` It goes on by itself${why.resumesAt ? ` at ${why.resumesAt}` : " once the plan is there again"}.` : "";
+    const until = finalWaitsFor === "quota" ? ` It goes on by itself${finalResumesAt ? ` at ${finalResumesAt}` : " once the plan is there again"}.` : "";
     const sysMsg = insertSystemMessage(task.spaceId, {
       taskId: task.id,
       // Waiting for an answer is told by the question itself.
-      mentions: giver && why.waitsFor !== "answer" ? [giver] : [],
-      body: `⚠️ Task **${task.title}** blocked${by ? ` by **${by.name}**` : ""}: ${why.reason}${until}`,
+      mentions: giver && finalWaitsFor !== "answer" ? [giver] : [],
+      body: `⚠️ Task **${task.title}** blocked${by ? ` by **${by.name}**` : ""}: ${finalReason}${until}`,
       now,
     });
     const info = toTaskInfo(updated);
     emitPush({ seq: sysMsg.seq, type: "system_alert", spaceId: task.spaceId, taskId: updated.id, targetAgentId: null, summary: sysMsg.body, task: info, message: sysMsg });
     // Waiting for an answer is told by the question itself; what someone blocks themself is no news to them.
-    if (why.waitsFor !== "answer" && (by?.agentId || by?.userId !== task.ownerUserId)) notifyBlocked(task, why.reason);
+    if (finalWaitsFor !== "answer" && (by?.agentId || by?.userId !== task.ownerUserId)) {
+      if (loopStopped) {
+        // Always alert the task owner when auto-resume loop protection halts retries.
+        notify(task.ownerUserId, { tag: `task-loop:${task.id}`, spaceId: task.spaceId, taskId: task.id }, (locale) => ({
+          title: tIn(locale, "push.blocked", { task: task.title }),
+          body: finalReason,
+        }));
+      } else {
+        notifyBlocked(task, finalReason);
+      }
+    }
     return info;
   }
 

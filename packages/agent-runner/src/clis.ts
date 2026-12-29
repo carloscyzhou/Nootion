@@ -347,7 +347,7 @@ export async function tuningOf(kind: AgentKind, home = os.homedir()): Promise<Ag
     const { args, read } = cli.models;
     try {
       const out = await new Promise<string>((resolve, reject) => {
-        const child = execFile(file, args, { cwd: home, timeout: 30_000, maxBuffer: 32 * 1024 * 1024 }, (err, stdout) => (err ? reject(err) : resolve(stdout)));
+        const child = execFile(file, args, { cwd: home, env: cliEnv(home), timeout: 30_000, maxBuffer: 32 * 1024 * 1024 }, (err, stdout) => (err ? reject(err) : resolve(stdout)));
         child.stdin?.end();
       });
       models = read(out);
@@ -384,6 +384,28 @@ function runnable(file: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** Child process environment that inherits the user's login session variables (HOME, USER, LOGNAME, SHELL, TMPDIR, PATH) so CLIs can access Keychain and config dirs. */
+export function cliEnv(home = os.homedir(), extra: Record<string, string> = {}, base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  let user = base.USER || base.LOGNAME || "";
+  let shell = base.SHELL || "";
+  try {
+    const info = os.userInfo();
+    if (!user) user = info.username;
+    if (!shell && info.shell) shell = info.shell;
+  } catch {
+    // Fallback when userInfo is unavailable.
+  }
+  return {
+    ...base,
+    HOME: base.HOME || home,
+    ...(user ? { USER: base.USER || user, LOGNAME: base.LOGNAME || user } : {}),
+    ...(shell ? { SHELL: shell } : {}),
+    TMPDIR: base.TMPDIR || os.tmpdir(),
+    PATH: enrichedPath(base.PATH, home),
+    ...extra,
+  };
 }
 
 /** PATH extended with common installer locations (Homebrew, ~/.local/bin, Node's bin) so background runners find gh, node, etc. */

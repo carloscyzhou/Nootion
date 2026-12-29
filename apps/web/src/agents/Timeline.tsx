@@ -33,8 +33,20 @@ const isEcho = (m: AgentMessageInfo) =>
 
 /** Stopped by the plan, or going on because it is there again: near its end that may go back and forth. */
 const isQuotaStep = ({ eventType, payload: p }: AgentEventInfo) =>
-  (eventType === "task_blocked" && p.waitsFor === "quota") ||
+  (eventType === "task_blocked" && (p.waitsFor === "quota" || /^(Signed out|Quota exhausted):/i.test(text(p.reason)))) ||
   (eventType === "task_unblocked" && p.by === "itself" && /^The plan of .* is there again$/.test(text(p.note)));
+
+/** Why each stop of a task was, also for the word that it goes on; the plan of an agent is one reason, whatever is said of it. */
+function stopReasons(latestFirst: Item[]): Map<string, string> {
+  const [why, last] = [new Map<string, string>(), new Map<string, string>()];
+  for (const { event: e } of [...latestFirst].reverse()) {
+    if (!e?.taskId || (e.eventType !== "task_blocked" && e.eventType !== "task_unblocked")) continue;
+    // How often it was tried is told at its end.
+    if (e.eventType === "task_blocked") last.set(e.taskId, isQuotaStep(e) ? "stop:quota" : `stop:${text(e.payload.reason).replace(/\s*\(\d+x\s*—[^)]*\)\s*$/, "")}`);
+    why.set(e.id, last.get(e.taskId) ?? (isQuotaStep(e) ? "stop:quota" : `stop:${e.id}`));
+  }
+  return why;
+}
 
 /** What a runner says as it starts a task, with the model it does so with. */
 const startedWith = ({ eventType, payload: p }: AgentEventInfo): string | null => {
@@ -365,8 +377,8 @@ interface Item {
 
 /**
  * The latest first, with what only keeps things running apart. Of what an agent said of its progress on a task until
- * something else happened to it, the last stands for all, with those before it folded; so does the last of what its plan
- * did to a task. What happens to other tasks meanwhile changes nothing, so that a task reads the same by itself and among all.
+ * something else happened to it, the last stands for all, with those before it folded; so does the last of the times it
+ * stood still for one reason and went on again. What happens to other tasks meanwhile changes nothing, so that a task reads the same by itself and among all.
  */
 export function newestFirst<T extends Item>(items: T[]): { items: (T & { more: AgentEventInfo[] })[]; system: T[] } {
   type Shown = T & { more: AgentEventInfo[] };
@@ -376,10 +388,11 @@ export function newestFirst<T extends Item>(items: T[]): { items: (T & { more: A
     .map((item, i) => ({ item, i }))
     .sort((a, b) => b.item.at.localeCompare(a.item.at) || b.i - a.i)
     .map(({ item }) => item);
+  const why = stopReasons(ordered);
   const firstStop = new Map<string, string>();
-  for (const { event: e, at } of ordered) if (e?.taskId && isQuotaStep(e)) firstStop.set(e.taskId, at);
+  for (const { event: e, at } of ordered) if (e && why.has(e.id)) firstStop.set(`${e.taskId}|${why.get(e.id)}`, at);
   /** For each task, what the next one before it may be folded into. */
-  const open = new Map<string, { of: "progress" | "start" | "quota"; by: string | null; into: Shown }>();
+  const open = new Map<string, { of: string; by: string | null; into: Shown }>();
   for (const item of ordered) {
     const e = item.event;
     if (e && isSystem(e)) {
@@ -392,11 +405,12 @@ export function newestFirst<T extends Item>(items: T[]): { items: (T & { more: A
     // The questions and messages have cards of their own, or are told by them.
     if (e && !sentence(e)) continue;
     const last = e?.taskId ? open.get(e.taskId) : undefined;
-    const of = !e ? null : start ? "start" : e.eventType === "task_progress" ? "progress" : isQuotaStep(e) ? "quota" : null;
-    const again = last?.of === "quota" && (start || e!.eventType === "task_claimed") && item.at > (firstStop.get(e!.taskId!) ?? "");
+    const of = !e ? null : start ? "start" : e.eventType === "task_progress" ? "progress" : (why.get(e.id) ?? null);
+    const stopped = !!last && last.of !== "start" && last.of !== "progress";
+    const again = stopped && (start || e!.eventType === "task_claimed") && item.at > (firstStop.get(`${e!.taskId}|${last.of}`) ?? "");
     // It was taken, and begun with: one thing.
     if (last?.of === "start" && last.by === by && e!.eventType === "task_claimed") continue;
-    if (e && last && (again || (of === last.of && of !== "start" && (of === "quota" || last.by === by)))) {
+    if (e && last && (again || (of === last.of && of !== "start" && (stopped || last.by === by)))) {
       last.into.more.push(e);
       continue;
     }

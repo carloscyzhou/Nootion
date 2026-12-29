@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import {
   AGENT_MAX_FILES,
+  MAX_SAME_REASON_BLOCK_CYCLES,
   RUNNER_HEADER,
   quotaLow,
   quotaOut,
@@ -14,6 +15,7 @@ import {
   type AgentMessageInfo,
   type AgentPlan,
   type AgentQuota,
+  type AgentQuotaProbe,
   type AgentStreamPushEvent,
   type AgentTaskInfo,
   type AgentToolUse,
@@ -24,7 +26,7 @@ import type { PlanUsage } from "./account.js";
 import type { OnActivity } from "./activity.js";
 import { canAnswer } from "./clis.js";
 import { fetchFiles, filesFolder, filesOf, filesToSend, removeFolder, type LocalFile } from "./files.js";
-import { nextTry, QuotaError } from "./quota.js";
+import { nextTry, ProbeUnknownError, QuotaError, sanitizeProbeOutput } from "./quota.js";
 import { defaultCliAnswerer, defaultCliExecutor, defaultCliProbe, type AgentAnswerer, type AgentExecutor } from "./adapters.js";
 import { say, speak } from "./say.js";
 import { formatResult } from "./security.js";
@@ -78,10 +80,14 @@ export interface AgentRunnerConfig {
   executor?: AgentExecutor;
   /** Answers messages (defaults to the same CLI, reading only). */
   answerer?: AgentAnswerer;
-  /** Sees whether the plan is there again, throwing QuotaError while it isn't (defaults to a word from the same CLI). */
-  probe?: () => Promise<void>;
+  /** Sees whether the plan is there again, throwing QuotaError only on confirmed auth/quota errors; ProbeUnknownError or other errors default to unknown (non-blocking). */
+  probe?: () => Promise<AgentQuotaProbe | void>;
   /** How long to wait before looking again whether the plan is there; for tests. */
   probeDelay?: (tries: number, resetsAt: Date | null) => number;
+  /** Disable background quota/auth probing & passive session-log blocking (also controlled via NOOTION_DISABLE_QUOTA_PROBE=1 or ~/.nootion/config.json). */
+  disableQuotaProbe?: boolean;
+  /** Max consecutive same-reason block/unblock cycles before halting auto-resume (default MAX_SAME_REASON_BLOCK_CYCLES). */
+  maxSameReasonCycles?: number;
   /** Optional callback invoked when messages arrive for this agent. */
   onMessage?: (msg: AgentMessageInfo) => Promise<void> | void;
   /** Optional logger. */
@@ -154,6 +160,23 @@ class HttpStatusError extends Error {
   }
 }
 
+/** Reads whether quota/auth probing is disabled via env var or ~/.nootion/config.json. */
+export function isQuotaProbeDisabled(home = os.homedir(), env: NodeJS.ProcessEnv = process.env): boolean {
+  const flag = (env.NOOTION_DISABLE_QUOTA_PROBE ?? "").trim().toLowerCase();
+  if (flag === "1" || flag === "true" || flag === "yes") return true;
+  if (flag === "0" || flag === "false" || flag === "no") return false;
+  try {
+    const cfg = JSON.parse(fs.readFileSync(path.join(home, ".nootion", "config.json"), "utf8")) as { disableQuotaProbe?: unknown };
+    return cfg.disableQuotaProbe === true;
+  } catch {
+    return false;
+  }
+}
+
+/** Normalizes a quota/auth failure reason for same-reason cycle counting. */
+const quotaReasonKey = (signedOut: boolean, reason: string) =>
+  `${signedOut ? "signed_out" : "exhausted"}:${reason.toLowerCase().replace(/\s+/g, " ").trim().slice(0, 80)}`;
+
 export class AgentRunner {
   private readonly baseUrl: string;
   /** Which of the runners of this agent it is, should there be several. */
@@ -180,9 +203,15 @@ export class AgentRunner {
   private readAgain = false;
   private me: AgentWhoamiResponse["spaces"] = [];
   /** The plan, when it isn't as usual: kept by Nootion too, so that a restart goes on waiting. */
-  private quota: Pick<AgentQuota, "state" | "reason" | "resetsAt"> | null = null;
+  private quota: (Pick<AgentQuota, "state" | "reason" | "resetsAt"> & { probe?: AgentQuotaProbe | null }) | null = null;
   private probeTimer: NodeJS.Timeout | null = null;
   private tries = 0;
+  /** Consecutive same-reason block/unblock cycles without a successful task run, to break loops. */
+  private sameReasonCycles = 0;
+  private lastOutKey = "";
+  private loopStopped = false;
+  private readonly probeDisabled: boolean;
+  private readonly maxCycles: number;
   private lookTimer: NodeJS.Timeout | null = null;
   private signedInAs: string | null = null;
   /** Since when the account is this one, and when the plan was last seen to work: what was written before no longer counts. */
@@ -217,6 +246,8 @@ export class AgentRunner {
     this.baseUrl = config.baseUrl.replace(/\/+$/, "");
     this.executor = config.executor ?? defaultCliExecutor;
     this.answerer = config.answerer ?? defaultCliAnswerer;
+    this.probeDisabled = config.disableQuotaProbe ?? isQuotaProbeDisabled();
+    this.maxCycles = Math.max(1, config.maxSameReasonCycles ?? MAX_SAME_REASON_BLOCK_CYCLES);
     this.log =
       config.log ??
       ((level, msg) => {
@@ -390,10 +421,27 @@ export class AgentRunner {
     this.log("info", `Registered online as ${reg.agent.name} (${reg.agent.kind}) in ${reg.spaces.map((s) => s.name || s.spaceId).join(", ")}`);
 
     if (quotaOut(reg.agent.quota)) {
-      this.quota = { ...reg.agent.quota!, state: reg.agent.quota!.state === "signed_out" ? "signed_out" : "exhausted" };
-      const at = this.quota.resetsAt ? new Date(this.quota.resetsAt) : null;
-      this.log("info", `The plan was used up${at ? ` until ${at.toISOString()}` : ""}: waiting for it`);
-      this.planProbe(at && at > new Date() ? undefined : 5000);
+      if (this.probeDisabled) {
+        this.log("info", "Quota probing is disabled (NOOTION_DISABLE_QUOTA_PROBE): clearing prior quota hold and accepting tasks directly");
+        this.quota = null;
+        await this.sendHeartbeat().catch(() => {});
+      } else {
+        this.quota = {
+          state: reg.agent.quota!.state === "signed_out" ? "signed_out" : "exhausted",
+          reason: reg.agent.quota!.reason,
+          resetsAt: reg.agent.quota!.resetsAt,
+          probe: reg.agent.quota!.probe ?? null,
+        };
+        if (reg.agent.quota!.probe?.loopStopped) {
+          this.loopStopped = true;
+          this.sameReasonCycles = reg.agent.quota!.probe.cycleCount ?? this.maxCycles;
+          this.log("warn", `Prior ${this.quota.state} halted auto-resume after ${this.sameReasonCycles} cycles; waiting for manual action or account switch`);
+        } else {
+          const at = this.quota.resetsAt ? new Date(this.quota.resetsAt) : null;
+          this.log("info", `The plan was used up${at ? ` until ${at.toISOString()}` : ""}: waiting for it`);
+          this.planProbe(at && at > new Date() ? undefined : 5000);
+        }
+      }
     }
 
     const hbMs = this.config.heartbeatIntervalMs ?? 30_000;
@@ -433,7 +481,7 @@ export class AgentRunner {
     this.tuningTimer = setInterval(tell, 60_000);
     this.tuningTimer.unref?.();
 
-    if (this.config.askPlan) {
+    if (this.config.askPlan && !this.probeDisabled) {
       const ask = () => void this.config.askPlan!().catch((err) => this.log("warn", `Couldn't ask for the plan: ${(err as Error).message.slice(0, 300)}`));
       ask();
       this.planTimer = setInterval(ask, ASK_PLAN_EVERY_MS);
@@ -474,16 +522,54 @@ export class AgentRunner {
   }
 
   /** The command line said that its plan is used up: nothing is started until it is there again. */
-  private async outOfQuota(err: QuotaError): Promise<void> {
-    if (!this.usedUp) this.tries = 0;
+  private async outOfQuota(err: QuotaError, countCycle = false): Promise<void> {
+    const wasOut = this.usedUp;
+    if (!wasOut) this.tries = 0;
+    const key = quotaReasonKey(err.signedOut, err.message);
+    if (countCycle) {
+      this.sameReasonCycles = key === this.lastOutKey ? this.sameReasonCycles + 1 : 1;
+      this.lastOutKey = key;
+    }
+    const stopped = this.sameReasonCycles >= this.maxCycles;
+    this.loopStopped = stopped;
     const wait = this.probeIn(err.resetsAt);
+    const probe: AgentQuotaProbe = err.probe
+      ? {
+          ...err.probe,
+          ...(this.sameReasonCycles > 0 ? { cycleCount: this.sameReasonCycles } : {}),
+          ...(stopped ? { loopStopped: true } : {}),
+        }
+      : {
+          outcome: err.signedOut ? "signed_out" : "exhausted",
+          command: this.config.kind,
+          exitCode: null,
+          output: sanitizeProbeOutput(err.message, 400),
+          basis: err.signedOut ? `Sign-out error: ${sanitizeProbeOutput(err.message, 200)}` : `Quota error: ${sanitizeProbeOutput(err.message, 200)}`,
+          at: new Date().toISOString(),
+          source: "execution",
+          ...(this.sameReasonCycles > 0 ? { cycleCount: this.sameReasonCycles } : {}),
+          ...(stopped ? { loopStopped: true } : {}),
+        };
     // Signed out, it isn't a matter of time: nothing is said of when.
     this.quota = err.signedOut
-      ? { state: "signed_out", reason: err.message, resetsAt: null }
-      : { state: "exhausted", reason: err.message, resetsAt: (err.resetsAt ?? new Date(Date.now() + wait)).toISOString() };
-    if (err.signedOut) this.log("warn", `Nobody is signed in to the command line: ${err.message}. Going on once someone is; still listening meanwhile`);
-    else this.log("warn", `The plan is used up: ${err.message}. Trying again ${this.quota.resetsAt}; still listening meanwhile`);
-    this.planProbe(wait);
+      ? { state: "signed_out", reason: err.message, resetsAt: null, probe }
+      : { state: "exhausted", reason: err.message, resetsAt: stopped ? null : (err.resetsAt ?? new Date(Date.now() + wait)).toISOString(), probe };
+    if (stopped) {
+      if (this.probeTimer) {
+        clearTimeout(this.probeTimer);
+        this.probeTimer = null;
+      }
+      this.log(
+        "warn",
+        `Same ${this.quota.state} reason recurred ${this.sameReasonCycles}/${this.maxCycles} times (${err.message}): pausing automatic probe retries until account switches or runner restarts`,
+      );
+    } else if (err.signedOut) {
+      this.log("warn", `Nobody is signed in to the command line: ${err.message}. Going on once someone is; still listening meanwhile`);
+      if (!this.probeDisabled) this.planProbe(wait);
+    } else {
+      this.log("warn", `The plan is used up: ${err.message}. Trying again ${this.quota.resetsAt}; still listening meanwhile`);
+      if (!this.probeDisabled) this.planProbe(wait);
+    }
     await this.sendHeartbeat().catch((e) => this.log("warn", `Heartbeat failed: ${(e as Error).message}`));
   }
 
@@ -492,13 +578,14 @@ export class AgentRunner {
   }
 
   private planProbe(wait = this.probeIn(this.quota?.resetsAt ? new Date(this.quota.resetsAt) : null)): void {
+    if (this.probeDisabled || this.loopStopped) return;
     if (this.probeTimer) clearTimeout(this.probeTimer);
     this.probeTimer = setTimeout(() => void this.tryPlan(), wait);
     this.probeTimer.unref?.();
   }
 
   private async tryPlan(): Promise<void> {
-    if (!this.running || !this.usedUp) return;
+    if (!this.running || !this.usedUp || this.probeDisabled || this.loopStopped) return;
     const signedOut = this.quota!.state === "signed_out";
     if (!signedOut) this.quota = { ...this.quota!, state: "probing" };
     await this.sendHeartbeat().catch(() => {});
@@ -507,10 +594,36 @@ export class AgentRunner {
     } catch (err) {
       // Trying may have renewed what the account is told by.
       this.signedInAs = this.config.account?.() ?? this.signedInAs;
-      this.tries++;
-      this.oddTries = err instanceof QuotaError ? 0 : this.oddTries + 1;
-      // Failing in another way each time, it isn't the plan: the work shows what it is.
-      if (this.oddTries < 3) return this.outOfQuota(err instanceof QuotaError ? err : new QuotaError(this.quota!.reason, null, signedOut));
+      if (err instanceof QuotaError) {
+        // Explicit auth/quota evidence from CLI: stay blocked and back off exponentially.
+        this.tries++;
+        this.oddTries = 0;
+        return this.outOfQuota(err, false);
+      }
+      // Probe failed without explicit signed_out/quota_exhausted evidence (timeout, empty output, unknown error):
+      // default to non-blocking `unknown` and decouple from real execution so tasks can still be claimed & run.
+      const unknownProbe: AgentQuotaProbe =
+        err instanceof ProbeUnknownError
+          ? err.probe
+          : {
+              outcome: "unknown",
+              command: this.config.kind,
+              exitCode: null,
+              output: sanitizeProbeOutput((err as Error)?.message ?? "", 400),
+              basis: "Probe failed without explicit auth/quota evidence — defaulted to unknown (non-blocking)",
+              at: new Date().toISOString(),
+              source: "probe",
+            };
+      this.quota = { state: "unknown", reason: unknownProbe.basis, resetsAt: null, probe: unknownProbe };
+      this.tries = 0;
+      this.oddTries = 0;
+      this.log("warn", `Probe inconclusive (${unknownProbe.basis}); defaulting to unknown (non-blocking) and letting real execution decide`);
+      await this.sendHeartbeat().catch((e) => this.log("warn", `Heartbeat failed: ${(e as Error).message}`));
+      this.toAnswer.push(...this.postponed.splice(0));
+      void this.answerNext();
+      void this.readMessages();
+      void this.reconcileAndWork();
+      return;
     }
     this.signedInAs = this.config.account?.() ?? this.signedInAs;
     this.planKnownSince = Date.now();
@@ -542,14 +655,28 @@ export class AgentRunner {
         this.tuningAt = 0;
         this.log("info", "Another account is signed in: its plan counts from now on");
         this.tries = 0;
+        this.sameReasonCycles = 0;
+        this.lastOutKey = "";
+        this.loopStopped = false;
         if (this.usedUp) return this.planProbe(0);
         this.noteLow(null);
       }
     }
+    if (this.probeDisabled) return;
     const usage = this.config.usage?.();
     if (!usage || this.usedUp || usage.at.getTime() <= this.planKnownSince) return;
-    if (usage.state === "exhausted") await this.outOfQuota(new QuotaError(usage.reason, usage.resetsAt));
-    else this.noteLow(usage.state === "low" ? usage.reason : null, usage.resetsAt);
+    if (usage.state === "exhausted") {
+      const probe: AgentQuotaProbe = {
+        outcome: "exhausted",
+        command: `${this.config.kind} session log`,
+        exitCode: null,
+        output: sanitizeProbeOutput(usage.reason, 400),
+        basis: `Local session log recorded quota exhaustion: ${sanitizeProbeOutput(usage.reason, 200)}`,
+        at: usage.at.toISOString(),
+        source: "usage_log",
+      };
+      await this.outOfQuota(new QuotaError(usage.reason, usage.resetsAt, false, probe), true);
+    } else this.noteLow(usage.state === "low" ? usage.reason : null, usage.resetsAt);
   }
 
   /** Nearly used up: the agent finishes what it has, and takes nothing new on. */
@@ -559,6 +686,14 @@ export class AgentRunner {
 
   /** What a run that worked says of the plan; without a word in it, what is written down on the computer counts, read before the next task. */
   private planAfterRun(low: string | null | undefined): void {
+    // A real CLI run succeeded: clear loop counters and any inconclusive `unknown` probe notice.
+    this.sameReasonCycles = 0;
+    this.lastOutKey = "";
+    this.loopStopped = false;
+    if (this.quota?.state === "unknown") {
+      this.quota = null;
+      void this.sendHeartbeat().catch(() => {});
+    }
     if (low) this.planKnownSince = Date.now();
     if (low || !this.config.usage?.()) this.noteLow(low);
   }
@@ -849,7 +984,7 @@ export class AgentRunner {
     } catch (err) {
       if (err instanceof QuotaError) {
         this.postponed.push({ spaceId, message });
-        await this.outOfQuota(err);
+        await this.outOfQuota(err, true);
         return this.sayLater(spaceId, message);
       }
       // They learn that it arrived, and why there is no answer; the detail stays in the log of this computer.
@@ -1367,19 +1502,27 @@ export class AgentRunner {
       if (signal.aborted) throw err;
       if (err instanceof QuotaError) {
         const changed = wt.baseCommit ? inspectWorktreeChanges(wt.worktreePath, wt.baseCommit).changedFiles : [];
+        const what = err.signedOut ? "Signed out" : "Quota exhausted";
+        const key = quotaReasonKey(err.signedOut, err.message);
+        const nextCycles = key === this.lastOutKey ? this.sameReasonCycles + 1 : 1;
+        const willStopLoop = nextCycles >= this.maxCycles;
         const note = [
-          `Stopped where the plan of ${me.name} was used up. Branch ${wt.branch}, worktree ${wt.worktreePath}.`,
+          `Stopped where ${me.name} hit ${what.toLowerCase()} (${err.message}). Branch ${wt.branch}, worktree ${wt.worktreePath}.`,
           changed.length ? `Changed so far:\n${changed.slice(0, 50).map((f) => `- ${f}`).join("\n")}` : "Nothing was changed yet.",
-          ...(activeTask.handoffNote && !activeTask.handoffNote.startsWith("Stopped where the plan") ? [activeTask.handoffNote] : []),
+          ...(activeTask.handoffNote && !activeTask.handoffNote.startsWith("Stopped where") ? [activeTask.handoffNote] : []),
         ].join("\n\n");
+        const probePayload: AgentQuotaProbe | null = err.probe
+          ? { ...err.probe, cycleCount: nextCycles, ...(willStopLoop ? { loopStopped: true } : {}) }
+          : null;
         await this.api("POST", `${taskUrl}/block`, {
-          reason: `Quota exhausted: ${me.name}`,
-          waitsFor: "quota",
-          resumesAt: err.resetsAt?.toISOString() ?? null,
+          reason: `${what}: ${me.name}`,
+          ...(willStopLoop ? {} : { waitsFor: "quota" as const }),
+          resumesAt: willStopLoop ? null : (err.resetsAt?.toISOString() ?? null),
           note,
+          ...(probePayload ? { probe: probePayload } : {}),
         }).catch((e) => this.log("warn", `Couldn't say that the task waits: ${(e as Error).message}`));
         this.slots.delete(activeTask.id);
-        await this.outOfQuota(err);
+        await this.outOfQuota(err, true);
         return;
       }
       if (await movedOn().catch(() => null)) return;
@@ -1424,7 +1567,7 @@ export class AgentRunner {
       if (!(err instanceof QuotaError)) throw err;
       // Reviewed later, by itself.
       this.reviewedTaskVersions.delete(`${task.id}:v${task.version}`);
-      return this.outOfQuota(err);
+      return this.outOfQuota(err, true);
     } finally {
       removeFolder(folder);
     }

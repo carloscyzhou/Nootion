@@ -90,6 +90,7 @@ export function clock(at: string): string {
 /** How the plan of an agent stands; empty as long as it answers as usual. */
 export function quotaText(quota: AgentQuota | null, conversation = false): string {
   if (!quota) return "";
+  if (quota.state === "unknown") return t("agents.quota.unknown");
   if (quota.state === "low") {
     return [t("agents.quota.low"), quota.resetsAt && t("agents.quota.until", { time: clock(quota.resetsAt) })].filter(Boolean).join(" · ");
   }

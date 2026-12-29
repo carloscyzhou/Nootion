@@ -9,6 +9,7 @@ import { isAtWork, projectColor, standing, TaskProgress } from "./Board";
 import { AgentSpaceProvider, common, holdersOf, progressText, useAgentBoard, useAgentChanges, workloadOf, type AgentInSpaces } from "./data";
 import { canChooseEffort, canChooseModel, EffortPicker, ModelPicker } from "./ModelPicker";
 import { AgentMark, agentDoing, agentState, Ago, areaClass, Button, cardClass, clock, headingClass, inputClass, kindName, LastSign, Picker, Segments, Switch } from "./parts";
+import { ProbeDetails } from "./ProbeDetails";
 import { useDraft } from "./RulesDialog";
 import { Pane, PaneFoot } from "./Split";
 import { usageText } from "./TaskView";
@@ -136,6 +137,13 @@ export function AgentView({ id, agent, members, onLeave, onConnect }: AgentInSpa
 
   const settingsPane = (
     <div className="space-y-5">
+      {shown.quota?.probe && (
+        <Group title={t("agents.quota.probe.title")}>
+          <div className="p-4">
+            <ProbeDetails probe={shown.quota.probe} />
+          </div>
+        </Group>
+      )}
       <Settings {...{ agent, members, canEdit, update, onConnect, parent: !!parent }} />
       {(tokens > 0 || cents > 0) && (
         <Group title={t("agents.team.today")}>

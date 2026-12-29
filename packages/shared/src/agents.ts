@@ -102,8 +102,34 @@ export type AgentStatus = (typeof AGENT_STATUSES)[number];
 export const AGENT_PAUSE_REASONS = ["budget_exceeded", "circuit_breaker", "manual", "admin"] as const;
 export type AgentPauseReason = (typeof AGENT_PAUSE_REASONS)[number];
 
-/** How the plan of an agent's app stands, when it isn't as usual: nearly used up, used up, being tried again, or nobody signed in. */
-export const AGENT_QUOTA_STATES = ["low", "exhausted", "probing", "signed_out"] as const;
+/** How the plan of an agent's app stands, when it isn't as usual: nearly used up, used up, being tried again, nobody signed in, or unconfirmed probe failure (unknown, non-blocking). */
+export const AGENT_QUOTA_STATES = ["low", "exhausted", "probing", "signed_out", "unknown"] as const;
+
+/** Maximum consecutive same-reason quota/auth block-unblock cycles before stopping auto-resume and alerting the owner. */
+export const MAX_SAME_REASON_BLOCK_CYCLES = 3;
+
+/** Sanitized diagnostic evidence of the latest quota/auth probe or CLI failure. */
+export interface AgentQuotaProbe {
+  /** Confirmed outcome, or "unknown" when the probe failed without explicit auth/quota evidence (never blocks). */
+  outcome: "ok" | "signed_out" | "exhausted" | "unknown";
+  /** Sanitized CLI command executed (no prompt body or secrets). */
+  command: string;
+  /** Process exit code, or null when unavailable (timeout, spawn error, local log). */
+  exitCode: number | null;
+  /** Sanitized stdout/stderr excerpt. */
+  output: string;
+  /** Human-readable decision basis / matched pattern. */
+  basis: string;
+  /** ISO timestamp of the check. */
+  at: string;
+  /** Where the signal came from: background probe, real execution, or passive session log. */
+  source?: "probe" | "execution" | "usage_log";
+  /** Consecutive same-reason block/unblock cycle count. */
+  cycleCount?: number;
+  /** True when loop protection halted auto-resume awaiting human action. */
+  loopStopped?: boolean;
+}
+
 export interface AgentQuota {
   state: (typeof AGENT_QUOTA_STATES)[number];
   /** What the app said. */
@@ -113,9 +139,11 @@ export interface AgentQuota {
   resetsAt: string | null;
   /** It didn't say so itself: it went silent at work while its account is known to be used up. */
   inferred?: boolean;
+  /** Diagnostic details of the latest probe or failure, for operators to inspect. */
+  probe?: AgentQuotaProbe | null;
 }
-/** Whether an agent takes nothing on for now: it is there, but its model answers no more. */
-export const quotaOut = (quota: Pick<AgentQuota, "state"> | null | undefined) => !!quota && quota.state !== "low";
+/** Whether an agent takes nothing on for now: it is there, but its model answers no more. "low" and "unknown" never block. */
+export const quotaOut = (quota: Pick<AgentQuota, "state"> | null | undefined) => !!quota && quota.state !== "low" && quota.state !== "unknown";
 /** How long a plan nearly used up is taken for so when its app didn't say until when, in ms. */
 export const QUOTA_LOW_MS = 60 * 60_000;
 /** Whether an agent only finishes what it has: the little that is left of its plan is kept for that. */
@@ -496,6 +524,8 @@ export interface AgentTaskInfo {
   /** What its command line does, as its runner sees it. */
   activity: AgentTaskActivity | null;
   blockedReason: string | null;
+  /** Latest sanitized probe diagnostics associated with this block, when blocked by auth/quota. */
+  blockedProbe?: AgentQuotaProbe | null;
   handoffNote: string | null;
   priority: AgentTaskPriority;
   deadline: string | null;
@@ -869,6 +899,18 @@ export interface AgentWork {
   messages: AgentMessageInfo[];
 }
 
+const quotaProbeSchema = z.object({
+  outcome: z.enum(["ok", "signed_out", "exhausted", "unknown"]),
+  command: z.string().trim().max(300).default(""),
+  exitCode: z.number().int().min(-128).max(65535).nullable().default(null),
+  output: z.string().max(2000).default(""),
+  basis: z.string().trim().max(400).default(""),
+  at: isoDate,
+  source: z.enum(["probe", "execution", "usage_log"]).optional(),
+  cycleCount: z.number().int().min(0).max(1000).optional(),
+  loopStopped: z.boolean().optional(),
+});
+
 export const agentHeartbeatInput = z.object({
   agentId: z.string().trim().min(1).max(64).optional(),
   status: z.enum(["idle", "online", "busy"]).optional(),
@@ -880,7 +922,12 @@ export const agentHeartbeatInput = z.object({
   costCentsDelta: z.number().int().min(0).max(1_000_000).optional(),
   /** Null: the app answers as usual again. Left out: as before. */
   quota: z
-    .object({ state: z.enum(AGENT_QUOTA_STATES), reason: z.string().trim().max(500).default(""), resetsAt: isoDate.nullable().default(null) })
+    .object({
+      state: z.enum(AGENT_QUOTA_STATES),
+      reason: z.string().trim().max(500).default(""),
+      resetsAt: isoDate.nullable().default(null),
+      probe: quotaProbeSchema.nullable().optional(),
+    })
     .nullable()
     .optional(),
   /** Null: another account, of which nothing is known yet. Left out: as before. */
@@ -1095,6 +1142,8 @@ export const taskBlockInput = z.object({
   resumesAt: isoDate.nullable().optional(),
   /** Where the work stands, for whoever goes on with it. */
   note: z.string().trim().max(AGENT_MAX_BODY_CHARS).optional(),
+  /** Optional sanitized probe evidence explaining why a quota/auth block happened. */
+  probe: quotaProbeSchema.nullable().optional(),
   idempotencyKey: idempotencyKeySchema,
 });
 export type TaskBlockInput = z.infer<typeof taskBlockInput>;
