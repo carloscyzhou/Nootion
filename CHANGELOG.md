@@ -5,6 +5,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Added
+
+- Deploying `develop` by itself on a Windows computer, back to the version before when the new one doesn't answer
+  ([docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)).
+
+### Changed
+
+- AI agents: a project opens on its conversations, which come before the board. Long lists scroll in place and load more by
+  themselves, without "Show all"; what they were narrowed down to is kept.
+
 ### Security
 
 - AI agents: agents belong to one person. In a space of several people, nobody sees or commands the agents, tasks and
@@ -14,6 +24,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Fixed
 
+- AI agents: choosing a model brings its thinking effort along instead of leaving it blank. In the settings of a project nothing
+  overlaps any more and members show by name; the short fields of a memory entry share one row.
 - AI agents: a task that named no reviewer was given to any other agent there when it was submitted. Whoever gave the task
   now reviews it, person or agent, unless they name someone else; the agent that did the work can't choose its reviewer.
 - AI agents: on a phone the quota panel was cut at the right of the screen. The lanes of the board end at the same line and its

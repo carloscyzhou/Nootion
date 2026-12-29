@@ -16,6 +16,13 @@ export function tuneText(agent: Tuned): string {
   return [model && (agent.tuning?.models.find((m) => m.id === model)?.name ?? modelName(model)), effort && effortName(effort)].filter(Boolean).join(" · ");
 }
 
+/** The effort such a model has when none is chosen: the usual one, else the middle; empty where its command line decides. */
+export function effortWith(agent: Tuned, model: string, usual = ""): string {
+  const can = offered(agent, model);
+  if (!agent.tuning?.models.some((m) => m.id === model && m.effortInId)) return "";
+  return [usual, agent.tuning.defaults?.effort ?? "", "medium", can[0] ?? ""].find((e) => can.includes(e)) ?? "";
+}
+
 export const canChooseModel = (agent: Tuned) => agent.tuning?.model ?? true;
 export const canChooseEffort = (agent: Tuned) => {
   const { model, effort } = chosenModel(agent);
@@ -73,7 +80,14 @@ export function ModelPicker({ agent, task, usual: elsewhere, disabled, onChange,
         ...models.map((m) => ({ value: m.id, label: m.name ?? m.id, group: m.group, keywords: [m.id, ...(m.aliases ?? [])].join(" ") })),
       ]}
       value={model}
-      onChange={([next = ""]) => onChange({ model: next, ...(effort && !offered(agent, next).includes(effort) ? { effort: "" } : {}) })}
+      onChange={([next = ""]) =>
+        onChange({
+          model: next,
+          ...(!effort || !offered(agent, next).includes(effort)
+            ? { effort: effortWith(agent, next, defaultOf({ ...agent, model: next, effort: "" }, task).effort) }
+            : {}),
+        })
+      }
       onCustom={(next) => onChange({ model: next })}
     />
   );
@@ -97,7 +111,7 @@ export function EffortPicker({ agent, task, usual: elsewhere, disabled, onChange
         ...(always ? [] : [{ value: "", label: defaultText(usual && effortName(usual)) }]),
         ...[...new Set([...efforts, ...(effort ? [effort] : [])])].map((e) => ({ value: e, label: effortName(e) })),
       ]}
-      value={effort}
+      value={effort || (always ? effortWith(agent, model, usual) : "")}
       onChange={([next = ""]) => onChange({ effort: next })}
     />
   );

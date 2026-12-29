@@ -5,11 +5,13 @@ import { AGENT_MAX_BODY_CHARS, TASKS_AT_ONCE, t, type AgentAccepts, type AgentIn
 import { ErrorText, Modal } from "../components/ui";
 import { Badge } from "../ui/badge";
 import { ask } from "../lib/confirm";
+import { useKept } from "../lib/kept";
 import { workspaceName } from "../lib/labels";
 import { useWorkspaces } from "../lib/queries";
 import { isAtWork, projectColor, standing, TaskProgress } from "./Board";
 import { ChatView } from "./ChatView";
 import { AgentSpaceProvider, common, holdersOf, progressText, useAgentBoard, useAgentChanges, workloadOf, type AgentInSpaces } from "./data";
+import { LazyScroll } from "./LazyScroll";
 import { canChooseEffort, canChooseModel, EffortPicker, ModelPicker } from "./ModelPicker";
 import { AgentMark, agentDoing, agentState, Ago, areaClass, Button, cardClass, clock, headingClass, inputClass, kindName, LastSign, Picker, Segments, Switch } from "./parts";
 import { ProbeDetails } from "./ProbeDetails";
@@ -20,8 +22,6 @@ import { Timeline } from "./Timeline";
 
 /** Paused somewhere is worth telling before anything else, then working. */
 export const mostTelling = ({ agent, members }: AgentInSpaces) => members.find((m) => m.paused) ?? members.find((m) => m.status === "busy") ?? agent;
-
-const FINISHED_SHOWN = 8;
 
 /** An agent: fixed top summary bar, independently scrollable workload and configuration panes, and clean mobile tabs. */
 export function AgentView({
@@ -34,8 +34,7 @@ export function AgentView({
 }: AgentInSpaces & { project?: AgentProject | null; onLeave: () => void; onConnect: () => void }) {
   const board = useAgentBoard();
   const act = useAgentChanges();
-  const [all, setAll] = useState(false);
-  const [scope, setScope] = useState<"project" | "all">(project ? "project" : "all");
+  const [scope, setScope] = useKept<"project" | "all">(`agent:${id}:${project?.id ?? ""}:scope`, project ? "project" : "all");
   // An address with a conversation in it leads there.
   const first = useSearchParams()[0].has("chat") ? "chats" : "tasks";
   const [leftTab, setLeftTab] = useState<"tasks" | "chats" | "activity">(first);
@@ -125,16 +124,11 @@ export function AgentView({
           </div>
         </Work>
       )}
-      <Tasks title={t("agents.work.asked")} data="asked" tasks={work.asked} />
-      <Tasks title={t("agents.work.stopped")} data="stopped" tasks={work.stopped} />
-      <Tasks title={t("agents.work.queued")} data="queued" tasks={work.queued} numbered />
-      <Tasks title={t("agents.group.review")} data="review" tasks={work.review} />
-      <Tasks
-        title={t("agents.work.finished")}
-        data="finished"
-        tasks={all ? work.finished : work.finished.slice(0, FINISHED_SHOWN)}
-        more={!all && work.finished.length > FINISHED_SHOWN ? () => setAll(true) : undefined}
-      />
+      <Tasks list={`${id}:${activeProject?.id ?? "all"}`} title={t("agents.work.asked")} data="asked" tasks={work.asked} />
+      <Tasks list={`${id}:${activeProject?.id ?? "all"}`} title={t("agents.work.stopped")} data="stopped" tasks={work.stopped} />
+      <Tasks list={`${id}:${activeProject?.id ?? "all"}`} title={t("agents.work.queued")} data="queued" tasks={work.queued} numbered />
+      <Tasks list={`${id}:${activeProject?.id ?? "all"}`} title={t("agents.group.review")} data="review" tasks={work.review} />
+      <Tasks list={`${id}:${activeProject?.id ?? "all"}`} title={t("agents.work.finished")} data="finished" tasks={work.finished} />
       {subs.length > 0 && (
         <Work title={t("agents.work.subs")} data="subs">
           <ul className={`${cardClass} divide-y divide-line overflow-hidden`}>
@@ -210,7 +204,7 @@ export function AgentView({
                 { value: "all", label: t("agents.project.scopeAll"), data: "scope-all" },
               ]}
               value={scope}
-              onChange={setScope}
+              onChange={(next) => setScope(() => next)}
             />
           )}
           <div className="hidden @4xl:block">
@@ -336,7 +330,7 @@ function LinkRow({ onClick, children, ...data }: { onClick: () => void; children
       type="button"
       onClick={onClick}
       {...data}
-      className="flex w-full items-center gap-3 px-4 py-3 text-left text-[14px] outline-none hover:bg-fill/60 focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
+      className="flex h-16 w-full items-center gap-3 px-4 text-left text-sm outline-none hover:bg-fill/60 focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
     >
       {children}
       <ChevronRight size={15} className="shrink-0 text-dim/70" />
@@ -369,40 +363,43 @@ function Running({ task }: { task: AgentTaskInfo }) {
   );
 }
 
-function Tasks({ title, data, tasks, numbered, more }: { title: string; data: string; tasks: AgentTaskInfo[]; numbered?: boolean; more?: () => void }) {
+function Tasks({ list, title, data, tasks, numbered }: { list: string; title: string; data: string; tasks: AgentTaskInfo[]; numbered?: boolean }) {
   const board = useAgentBoard();
   if (!tasks.length) return null;
   return (
     <Work title={title} data={data}>
-      <ul className={`${cardClass} divide-y divide-line overflow-hidden`}>
-        {tasks.map((task, i) => {
-          const space = board.find((s) => s.spaceId === task.spaceId)!;
-          const { says, color } = standing(task, space);
-          // Given to several, it is for whoever comes first.
-          const others = space.allAgents.filter((a) => holdersOf(task).includes(a.id));
-          return (
-            <li key={task.id}>
-              <LinkRow onClick={() => space.openTask(task.id)} data-work-task={task.id}>
-                {numbered && <span className="w-5 shrink-0 text-center text-dim tabular-nums">{i + 1}</span>}
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate font-medium">{task.title}</span>
-                  <span className="block truncate text-[13px] text-dim">
-                    {task.project?.name ?? space.name}
-                    {task.status !== "done" && task.status !== "todo" && <span className={color}> · {says}</span>}
-                    {numbered && others.length > 1 && ` · ${others.map((a) => a.name).join(" / ")}`}
-                  </span>
-                </span>
-                <Ago at={task.finishedAt ?? task.updatedAt} className="shrink-0 text-[12px] text-dim" />
-              </LinkRow>
-            </li>
-          );
-        })}
-      </ul>
-      {more && (
-        <Button variant="ghost" small className="mt-2" onClick={more}>
-          {t("agents.more")}
-        </Button>
-      )}
+      <div className={`${cardClass} overflow-hidden`}>
+        <LazyScroll key={list} name={`work:${list}:${data}`} total={tasks.length} className="max-h-96">
+          {(shown) => (
+            <ul className="divide-y divide-line">
+              {tasks.slice(0, shown).map((task, i) => {
+                const space = board.find((s) => s.spaceId === task.spaceId)!;
+                const { says, color } = standing(task, space);
+                // Given to several, it is for whoever comes first.
+                const others = space.allAgents.filter((a) => holdersOf(task).includes(a.id));
+                return (
+                  <li key={task.id}>
+                    <LinkRow onClick={() => space.openTask(task.id)} data-work-task={task.id}>
+                      {numbered && <span className="w-5 shrink-0 text-center text-dim tabular-nums">{i + 1}</span>}
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate font-medium" title={task.title}>
+                          {task.title}
+                        </span>
+                        <span className="block truncate text-xs text-dim">
+                          {task.project?.name ?? space.name}
+                          {task.status !== "done" && task.status !== "todo" && <span className={color}> · {says}</span>}
+                          {numbered && others.length > 1 && ` · ${others.map((a) => a.name).join(" / ")}`}
+                        </span>
+                      </span>
+                      <Ago at={task.finishedAt ?? task.updatedAt} className="shrink-0 text-xs text-dim" />
+                    </LinkRow>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </LazyScroll>
+      </div>
     </Work>
   );
 }

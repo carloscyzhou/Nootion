@@ -39,6 +39,7 @@ import { SkeletonBar, SkeletonLines } from "../components/Skeleton";
 import { api } from "../lib/api";
 import { workspaceName } from "../lib/labels";
 import { useWorkspaces } from "../lib/queries";
+import { useKept } from "../lib/kept";
 import { useSession } from "../lib/session";
 import { Badge } from "../ui/badge";
 import { Crossfade } from "../ui/crossfade";
@@ -65,6 +66,7 @@ import {
 import { canChooseModel, runsWith, tuneText } from "./ModelPicker";
 import { NewTaskDialog } from "./NewTask";
 import { AgentMark, agentDoing, agentState, Button, IconButton, kindName, loadOf, Picker, Segments } from "./parts";
+import { LazyScroll } from "./LazyScroll";
 import { leftText } from "./PlanUsage";
 import { ProjectDialog } from "./ProjectDialog";
 import { QuotaSkeleton, QuotaView } from "./QuotaView";
@@ -78,6 +80,8 @@ const ACTIVITY = "activity";
 const CLOSED = "closed";
 const QUOTA = "quota";
 const CHAT = "chat";
+const BOARD = "board";
+const isView = (task: string | null) => task === ACTIVITY || task === CLOSED || task === QUOTA || task === CHAT || task === BOARD;
 
 const RAIL = "flex h-full w-64 shrink-0 flex-col overflow-hidden border-r border-line bg-card max-md:hidden lg:w-68";
 /** Always as tall, whatever is loaded. */
@@ -122,11 +126,14 @@ export function AgentsPage() {
     })),
   });
   const selected = params.get("task");
+  // Where one was before a task was opened: back leads there.
+  const [lastView, setLastView] = useState(isView(selected) ? selected : null);
   const project = projects.flatMap((q) => q.data ?? []).find((p) => p.id === params.get("project")) ?? null;
   const select = (task: string | null, to: { space?: string; project?: string | null } = {}) => {
     const space = to.space ?? only?.id;
     const inProject = to.project === undefined ? project?.id : to.project;
     setRailOpen(false);
+    if (!task || isView(task)) setLastView(task === QUOTA ? null : task);
     setParams({ ...(space ? { space } : {}), ...(inProject ? { project: inProject } : {}), ...(task ? { task } : {}) });
   };
   const openAgent = (agent: string, inProject?: string | null) => {
@@ -163,7 +170,7 @@ export function AgentsPage() {
           setDialog(null);
           // A task of another project is shown among its own.
           const its = work.find((x) => x.id === id)?.project?.id ?? null;
-          select(id, id && project && its !== project.id ? { project: its } : {});
+          select(id ?? lastView, id && project && its !== project.id ? { project: its } : {});
         },
       },
     ];
@@ -174,7 +181,13 @@ export function AgentsPage() {
     return (
       <Crossfade state="loading">
         <PageSkeleton tabs={shownView !== QUOTA} title={title}>
-          {shownView === QUOTA ? <QuotaSkeleton /> : shownView ? <SkeletonLines count={6} className="p-6" /> : <BoardSkeleton />}
+          {shownView === QUOTA ? (
+            <QuotaSkeleton />
+          ) : (shownView ? shownView !== BOARD : params.has("project")) ? (
+            <SkeletonLines count={6} className="p-6" />
+          ) : (
+            <BoardSkeleton />
+          )}
         </PageSkeleton>
       </Crossfade>
     );
@@ -241,7 +254,7 @@ export function AgentsPage() {
   const canEdit = spaces.some((s) => s.canEdit);
   const task = every.find((x) => x.id === selected);
   const taskSpace = spaces.find((s) => s.spaceId === task?.spaceId);
-  const view = selected === ACTIVITY || selected === CLOSED || selected === QUOTA || selected === CHAT ? selected : "board";
+  const view = isView(selected) ? selected! : project ? CHAT : BOARD;
   const closed = all.filter((x) => stageOf(x) === "closed").sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const projectList = spaces.flatMap((s) => s.projects.map((p) => ({ project: p, tasks: s.tasks.filter((x) => x.project?.id === p.id) })));
   const place = view === QUOTA ? t("agents.quota.panel.title") : (project?.name ?? t("agents.back"));
@@ -446,13 +459,13 @@ export function AgentsPage() {
       className={className}
       label={place}
       options={[
-        { value: "board", label: t("agents.board"), data: "board" },
         { value: CHAT, label: t("agents.chat"), data: CHAT },
+        { value: BOARD, label: t("agents.board"), data: BOARD },
         { value: CLOSED, label: closed.length ? `${t("agents.group.closed")} ${closed.length}` : t("agents.group.closed"), data: CLOSED },
         { value: ACTIVITY, label: t("agents.activity"), data: ACTIVITY },
       ]}
       value={view}
-      onChange={(v) => select(v === "board" ? null : v)}
+      onChange={(v) => select(v)}
     />
   );
 
@@ -480,7 +493,7 @@ export function AgentsPage() {
               {inside ? (
                 <button
                   type="button"
-                  onClick={() => select(null)}
+                  onClick={() => select(lastView)}
                   className="-ml-1.5 flex min-w-0 items-center gap-0.5 rounded-lg py-1.5 pr-2.5 pl-1 text-sm font-medium text-link outline-none hover:bg-link/10 focus-visible:ring-2 focus-visible:ring-accent"
                   data-back
                 >
@@ -534,7 +547,7 @@ export function AgentsPage() {
                   key={`${agent.id}-${project?.id ?? ""}`}
                   {...agent}
                   project={project}
-                  onLeave={() => select(null)}
+                  onLeave={() => select(lastView)}
                   onConnect={() => connect("terminal")}
                 />
               ) : view === QUOTA ? (
@@ -544,17 +557,19 @@ export function AgentsPage() {
               ) : view === ACTIVITY ? (
                 <ActivityView spaces={spaces} project={project} onProject={(id) => select(ACTIVITY, { project: id })} />
               ) : view === CLOSED ? (
-                <div className="ag-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 @3xl:p-6">
-                  {closed.length > 0 ? (
-                    <div className="mx-auto grid max-w-7xl grid-cols-1 gap-3 @xl:grid-cols-2 @4xl:grid-cols-3 @6xl:grid-cols-4">
-                      {closed.map((x) => (
-                        <TaskCard key={x.id} task={x} space={spaces.find((s) => s.spaceId === x.spaceId)!} place={!project} />
-                      ))}
-                    </div>
-                  ) : (
-                    <Empty icon={Archive} title={t("agents.board.empty")} />
-                  )}
-                </div>
+                closed.length > 0 ? (
+                  <LazyScroll key={project?.id ?? "all"} name={`closed:${project?.id ?? "all"}`} total={closed.length} className="min-h-0 flex-1 p-4 @3xl:p-6">
+                    {(shown) => (
+                      <div className="mx-auto grid max-w-7xl grid-cols-1 gap-3 @xl:grid-cols-2 @4xl:grid-cols-3 @6xl:grid-cols-4">
+                        {closed.slice(0, shown).map((x) => (
+                          <TaskCard key={x.id} task={x} space={spaces.find((s) => s.spaceId === x.spaceId)!} place={!project} />
+                        ))}
+                      </div>
+                    )}
+                  </LazyScroll>
+                ) : (
+                  <Empty icon={Archive} title={t("agents.board.empty")} />
+                )
               ) : (
                 <Board tasks={all} spaces={spaces} inProject={!!project} />
               )}
@@ -565,7 +580,7 @@ export function AgentsPage() {
           <NewTaskDialog
             project={project ?? projectList.find(({ project: p }) => p.id === task?.project?.id)?.project ?? null}
             onClose={closeDialog}
-            onCreated={(made) => select(null, project ? { project: made.project?.id ?? null } : {})}
+            onCreated={(made) => select(BOARD, project ? { project: made.project?.id ?? null } : {})}
           />
         )}
         {typeof dialog === "object" && dialog && "connect" in dialog && (
@@ -818,8 +833,8 @@ function Open({ tasks, userId }: { tasks: AgentTaskInfo[]; /** Null: what waits 
 /** All that happens, in the words of the tasks' own feeds; narrowed down by project, agent and kind. */
 function ActivityView({ spaces, project, onProject }: { spaces: AgentSpace[]; project: AgentProject | null; onProject: (id: string | null) => void }) {
   const [chosen, setChosen] = useState<string | null>(null);
-  const [who, setWho] = useState("");
-  const [kind, setKind] = useState<ActivityKind | "">("");
+  const [who, setWho] = useKept("agents:activity:who", "");
+  const [kind, setKind] = useKept<ActivityKind | "">("agents:activity:kind", "");
   // Where agents work, rather than a space without any.
   const space = spaces.find((s) => s.spaceId === (project?.spaceId ?? chosen)) ?? spaces.find((s) => s.agents.length) ?? spaces[0]!;
   const agents = space.showOthers ? [...space.agents, ...space.others] : space.agents;
@@ -862,7 +877,7 @@ function ActivityView({ spaces, project, onProject }: { spaces: AgentSpace[]; pr
               ...agents.map((a) => ({ value: a.id, label: a.name, icon: <AgentMark kind={a.kind} size={16} agent={a} />, hint: agentState(a) })),
             ]}
             value={agent?.id ?? ""}
-            onChange={([id = ""]) => setWho(id)}
+            onChange={([id = ""]) => setWho(() => id)}
           />
           <Picker
             pill
@@ -870,7 +885,7 @@ function ActivityView({ spaces, project, onProject }: { spaces: AgentSpace[]; pr
             label={t("agents.activity.kind")}
             options={[{ value: "", label: t("agents.activity.all") }, ...ACTIVITY_KINDS.map((k) => ({ value: k, label: t(`agents.activity.kind.${k}`) }))]}
             value={kind}
-            onChange={([k = ""]) => setKind(k as ActivityKind | "")}
+            onChange={([k = ""]) => setKind(() => k as ActivityKind | "")}
           />
         </div>
       </div>

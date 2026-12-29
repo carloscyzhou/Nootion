@@ -27,7 +27,7 @@ import { matching } from "../src/agents/PageTree";
 import { whyNoPlan, windowName } from "../src/agents/PlanUsage";
 import { blocksOf } from "../src/agents/RichText";
 import { mentionedAgents } from "../src/agents/Mentions";
-import { defaultOf } from "../src/agents/ModelPicker";
+import { defaultOf, effortWith } from "../src/agents/ModelPicker";
 import { asOne, withoutItem } from "../src/agents/NewTask";
 import { groupFeedByTask, newestFirst } from "../src/agents/Timeline";
 import { formatToolDuration } from "../src/agents/ToolLog";
@@ -476,6 +476,16 @@ describe("what runs where nothing is chosen", () => {
     // Chosen, there is no default; not known, nothing is made up.
     expect(defaultOf({ model: "claude-haiku-5-5", effort: "high", tuning })).toEqual({ model: "", effort: "" });
     expect(defaultOf({ model: "", effort: "", tuning: null })).toEqual({ model: "", effort: "" });
+  });
+});
+
+describe("the thinking effort of a model just chosen", () => {
+  const tuning = { model: true, efforts: ["low", "high"], models: [{ id: "gemini-4-neon", efforts: ["low", "medium", "high"], effortInId: true }, { id: "claude-opus-5-6", efforts: ["low", "high"] }] };
+  it("is never blank where its name says it", () => {
+    const agent = { model: "", effort: "", tuning } as never;
+    expect([effortWith(agent, "gemini-4-neon"), effortWith(agent, "gemini-4-neon", "high"), effortWith(agent, "gemini-4-neon", "max")]).toEqual(["medium", "high", "medium"]);
+    // Left to its command line: the picker says so.
+    expect(effortWith(agent, "claude-opus-5-6")).toBe("");
   });
 });
 

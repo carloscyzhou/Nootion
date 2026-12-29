@@ -5,6 +5,7 @@ import { SkeletonBar } from "../components/Skeleton";
 import { Badge } from "../ui/badge";
 import { Progress as Bar } from "../ui/progress";
 import { blockedText, forPeople, groupTasks, holdersOf, isRounds, progressText, stageOf, STAGES, type AgentSpace, type Stage } from "./data";
+import { LazyScroll } from "./LazyScroll";
 import { AgentMark, agentState, Ago, clock, holdsBack, isFull, LastSign, loadOf, PriorityMark, quotaText } from "./parts";
 
 const PROJECT_COLORS = ["#2563eb", "#0d9488", "#c2410c", "#7c3aed", "#be185d", "#4d7c0f", "#0369a1", "#a16207"];
@@ -19,7 +20,8 @@ const OPEN_STAGES = STAGES.filter((s): s is OpenStage => s !== "closed");
 const BOARD = "flex h-full min-h-0 flex-1 flex-col overflow-hidden p-4 @3xl:p-6";
 /** Rows of the same height whatever is in them: all lanes end at the same line, empty ones too. */
 const LANES = "hidden min-h-0 flex-1 gap-4 @2xl:grid @2xl:grid-cols-2 @2xl:grid-rows-2 @4xl:grid-cols-4 @4xl:grid-rows-1";
-const LANE_BODY = "ag-scroll min-h-0 flex-1 space-y-2 overflow-y-auto overscroll-contain px-2 pb-2";
+const LANE_ROWS = "min-h-0 flex-1 space-y-2 px-2 pb-2";
+const LANE_BODY = `${LANE_ROWS} overflow-hidden`;
 /** Every card is as tall, with or without a project, a second line or a progress bar. */
 const CARD = "flex h-44 w-full flex-col rounded-xl bg-card p-4 text-left";
 
@@ -72,16 +74,18 @@ export function Board({ tasks, spaces, inProject }: { tasks: AgentTaskInfo[]; sp
     groups.attention.length ? "attention" : groups.active.length ? "active" : groups.review.length ? "review" : "todo",
   );
 
-  const renderLane = (stage: OpenStage) => {
+  const renderLane = (stage: OpenStage, place: string) => {
     const items = groups[stage];
     return (
       <Lane key={stage} stage={stage} count={<Badge variant={stage === "attention" && items.length ? "bad" : "neutral"}>{items.length}</Badge>}>
         {items.length > 0 ? (
-          <div className={LANE_BODY}>
-            {items.map((task) => (
-              <TaskCard key={task.id} task={task} space={spaces.find((s) => s.spaceId === task.spaceId)!} place={!inProject} />
-            ))}
-          </div>
+          <LazyScroll name={`${place}:${stage}:${inProject ? tasks[0]?.project?.id : "all"}`} total={items.length} className={LANE_ROWS}>
+            {(shown) =>
+              items
+                .slice(0, shown)
+                .map((task) => <TaskCard key={task.id} task={task} space={spaces.find((s) => s.spaceId === task.spaceId)!} place={!inProject} />)
+            }
+          </LazyScroll>
         ) : (
           <p className="flex min-h-0 flex-1 items-center justify-center pb-12 text-sm text-dim">{t("agents.board.empty")}</p>
         )}
@@ -113,8 +117,8 @@ export function Board({ tasks, spaces, inProject }: { tasks: AgentTaskInfo[]; sp
           );
         })}
       </div>
-      <div className="min-h-0 flex-1 @2xl:hidden">{renderLane(mobileStage)}</div>
-      <div className={LANES}>{OPEN_STAGES.map(renderLane)}</div>
+      <div className="min-h-0 flex-1 @2xl:hidden">{renderLane(mobileStage, "lane")}</div>
+      <div className={LANES}>{OPEN_STAGES.map((stage) => renderLane(stage, "board"))}</div>
     </div>
   );
 }

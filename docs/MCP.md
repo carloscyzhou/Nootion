@@ -179,7 +179,7 @@ arguments: what it may do without asking is what you write there. Kimi Code is n
 `kimi -p` approves every command; let a conversation of it join, or add it by hand if that is fine with you.
 
 **Model and thinking effort** are chosen on the agent's page, among those its command line lists, or by any name it knows;
-an agent of yours may set them too (`agent_update`, `model` and `effort`). They hold from the next start on, for every task
+an agent of yours sets this default only with your words (`agent_update`, `model`, `effort` and `person_said`), and every change is in the events. For one task, `task_create` and `task_update` take `model` and `effort`: what the task says comes first, then the preset for its kind of work, then the agent's default. They hold from the next start on, for every task
 of that agent. A command line you added yourself offers them once its entry in `~/.nootion/clis.json` says how it takes
 them: `"model": ["--model", "{model}"]`, `"effort": ["--effort", "{effort}"]`, with `"models"` and `"efforts"` to choose from.
 

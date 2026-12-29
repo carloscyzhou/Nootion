@@ -5,7 +5,7 @@ import { ErrorText, Modal } from "../components/ui";
 import { ask } from "../lib/confirm";
 import { AgentSpaceProvider, useAgentAction, useAgentBoard, useAgentSpace } from "./data";
 import { PageTree } from "./PageTree";
-import { AgentMark, agentState, areaClass, Button, Picker, Switch } from "./parts";
+import { AgentMark, agentState, areaClass, Button, IconButton, Picker, Switch } from "./parts";
 import { Pane, PaneFoot, Section } from "./Split";
 
 /** A project made, or changed: what all its tasks will have without being told again. */
@@ -127,13 +127,17 @@ function ProjectForm({
               onChange={(e) => setName(e.target.value)}
               placeholder={t("agents.connect.name")}
               aria-label={t("agents.connect.name")}
-              className="w-full min-w-0 flex-1 bg-transparent text-[28px] font-semibold tracking-tight outline-none placeholder:text-dim/50"
+              className="w-full min-w-0 flex-1 bg-transparent text-3xl font-semibold tracking-tight outline-none placeholder:text-dim/50"
               data-project-name
             />
           </fieldset>
-          <fieldset disabled={!canEdit} className="grid min-h-0 min-w-0 flex-1 gap-5 md:grid-cols-2 md:gap-7">
+          <fieldset disabled={!canEdit} className="grid min-w-0 grid-cols-1 gap-5 md:min-h-0 md:flex-1 md:grid-cols-2 md:grid-rows-[minmax(0,1fr)] md:gap-7">
             <PageTree className="max-md:h-64" value={draft.pageIds} onChange={(pageIds) => set({ pageIds })} />
-            <div className="flex min-h-0 min-w-0 flex-col gap-5">
+            {/* Scrolls by itself: nothing in it gives way to what stands beside it. */}
+            <div
+              className="ag-scroll -m-1 flex min-w-0 flex-col gap-5 p-1 *:shrink-0 md:min-h-0 md:overflow-y-auto md:overscroll-contain"
+              data-project-settings
+            >
               <Section title={t("agents.project.repository")}>
                 <label className="flex min-w-0 items-center gap-2.5 rounded-xl bg-fill px-3.5 focus-within:ring-2 focus-within:ring-accent">
                   <GitBranch size={15} className="shrink-0 text-dim" />
@@ -147,24 +151,24 @@ function ProjectForm({
                     placeholder="owner/name"
                     aria-label={t("agents.project.repository")}
                     aria-invalid={badRepository || undefined}
-                    className="w-full min-w-0 bg-transparent py-2.5 text-[15px] outline-none placeholder:text-dim"
+                    className="w-full min-w-0 bg-transparent py-2.5 text-sm outline-none placeholder:text-dim"
                     data-project-repository
                   />
                 </label>
                 {badRepository && (
-                  <p role="alert" className="mt-1.5 text-[14px] text-bad">
+                  <p role="alert" className="mt-1.5 text-sm text-bad">
                     {t("agents.project.badRepository")}
                   </p>
                 )}
               </Section>
-              <label className="flex min-h-0 flex-1 flex-col">
+              <label className="flex flex-col">
                 <span className="mb-2.5 text-sm font-semibold">{t("agents.project.rules")}</span>
                 <textarea
                   value={draft.rules}
                   maxLength={AGENT_MAX_BODY_CHARS}
                   onChange={(e) => set({ rules: e.target.value })}
                   placeholder={t("agents.rules.placeholder")}
-                  className={`${areaClass} min-h-32 flex-1`}
+                  className={`${areaClass} h-40 overflow-y-auto overscroll-contain`}
                   data-project-rules
                 />
               </label>
@@ -177,7 +181,7 @@ function ProjectForm({
                     {activeMembers.length > 0 && (
                       <ul className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-canvas">
                         {activeMembers.map((a) => (
-                          <li key={a.id} className="flex h-11 items-center gap-2.5 px-3 text-sm">
+                          <li key={a.id} className="flex h-14 items-center gap-3 px-3 text-sm">
                             <AgentMark kind={a.kind} size={18} agent={a} />
                             <button
                               type="button"
@@ -185,17 +189,18 @@ function ProjectForm({
                                 onClose();
                                 openAgent(a.identityId, liveProject.id);
                               }}
-                              className="min-w-0 flex-1 truncate text-left font-medium text-ink hover:text-link"
+                              className="min-w-0 flex-1 rounded-lg text-left outline-none hover:text-link focus-visible:ring-2 focus-visible:ring-accent"
                               title={a.name}
                             >
-                              {a.name}
+                              <span className="block truncate font-medium">{a.name}</span>
+                              <span className="block truncate text-xs text-dim" title={agentState(a)}>
+                                {agentState(a)}
+                              </span>
                             </button>
-                            <span className="shrink-0 text-xs text-dim">{agentState(a)}</span>
                             {canEdit && (
-                              <Button
-                                type="button"
-                                small
-                                variant="ghost"
+                              <IconButton
+                                label={t("agents.project.removeMember")}
+                                className="size-8 shrink-0 rounded-lg"
                                 disabled={memberAct.isPending}
                                 onClick={async () => {
                                   if (!(await ask(t("agents.project.confirmRemoveMember", { name: a.name, project: liveProject.name })))) return;
@@ -203,9 +208,8 @@ function ProjectForm({
                                 }}
                                 data-remove-member={a.name}
                               >
-                                <UserMinus size={14} />
-                                {t("agents.project.removeMember")}
-                              </Button>
+                                <UserMinus size={16} />
+                              </IconButton>
                             )}
                           </li>
                         ))}

@@ -116,6 +116,26 @@ The version running shows at the bottom of the sidebar and of the Administration
 out, administrators see a ⚠ next to "Administration" and a notice at the top of that page, which they can hide
 until the next release.
 
+### Deploying develop by itself on Windows
+
+For a Nootion that runs from a clone of the repository, as a Windows service (made with nssm, say).
+`.github/workflows/deploy-windows.yml` runs `scripts/deploy-windows.ps1` on that computer after each push to `develop`, or
+by hand (*Actions › Deploy (Windows) › Run workflow*). The script builds in a folder of its own while Nootion goes on, stops
+the service, switches, starts it and asks `/api/health` for up to about two minutes. Without a good answer it puts the version before
+back, starts that, and the run fails. The log of the run tells every step. It touches nothing when the clone holds changes
+that aren't committed. The database isn't put back: its migrations only go forward, so keep your backups.
+
+To set it up once:
+
+1. *Settings › Actions › Runners › New self-hosted runner* (Windows): run the commands shown there on the computer, with the
+   extra label `nootion`, as a service. Its account needs Git, Node.js 22 and pnpm in its `PATH`, may write to the clone, and may stop and
+   start the service.
+2. *Settings › Secrets and variables › Actions › Variables*: `WINDOWS_DEPLOY` = `true`. Until then the workflow is skipped.
+   If they aren't the usual ones: `NOOTION_ROOT` (`D:\nootion`), `NOOTION_SERVICE` (`Nootion`), `NOOTION_HEALTH_URL` (else the
+   `PORT` nssm gives the service, or 3000).
+3. In a public repository, *Settings › Actions › General*: require approval for the workflows of all outside contributors. The
+   workflow itself never runs for a pull request, but a changed one could ask for this computer.
+
 ### Building the image from the source code
 
 ```bash

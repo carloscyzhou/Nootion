@@ -1,0 +1,34 @@
+# Puts develop on the Windows computer Nootion runs on, with a self-hosted runner there (docs/DEPLOYMENT.md).
+# Only for pushes and by hand: a pull request, which anyone can open, never reaches that computer.
+name: Deploy (Windows)
+
+on:
+  push:
+    branches: [develop]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One at a time, and one under way is never cut off half done.
+concurrency:
+  group: deploy-windows
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    # Off until the runner is there: without one, every push would wait for it for a day.
+    if: vars.WINDOWS_DEPLOY == 'true' && github.ref == 'refs/heads/develop'
+    runs-on: [self-hosted, windows, nootion]
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Build, switch, check
+        shell: powershell
+        env:
+          NOOTION_ROOT: ${{ vars.NOOTION_ROOT }}
+          NOOTION_SERVICE: ${{ vars.NOOTION_SERVICE }}
+          NOOTION_HEALTH_URL: ${{ vars.NOOTION_HEALTH_URL }}
+        run: ./scripts/deploy-windows.ps1 -Commit $env:GITHUB_SHA

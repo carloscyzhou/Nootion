@@ -125,22 +125,24 @@ function Form({ start, busy, onSave, onCancel }: { start: Draft; busy: boolean; 
       }}
       data-memory-form
     >
-      <Picker
-        pill
-        label={t("agents.memory.kind")}
-        options={kinds.map((k) => ({ value: k, label: t(`agents.memory.kind.${k}`) }))}
-        value={draft.kind}
-        onChange={([k]) => set({ kind: k as Draft["kind"] })}
-      />
-      <input
-        autoFocus
-        value={draft.title}
-        maxLength={200}
-        onChange={(e) => set({ title: e.target.value })}
-        placeholder={t("agents.memory.title")}
-        aria-label={t("agents.memory.title")}
-        className={inputClass}
-      />
+      <div className="flex items-center gap-2">
+        <Picker
+          className="w-28 shrink-0"
+          label={t("agents.memory.kind")}
+          options={kinds.map((k) => ({ value: k, label: t(`agents.memory.kind.${k}`) }))}
+          value={draft.kind}
+          onChange={([k]) => set({ kind: k as Draft["kind"] })}
+        />
+        <input
+          autoFocus
+          value={draft.title}
+          maxLength={200}
+          onChange={(e) => set({ title: e.target.value })}
+          placeholder={t("agents.memory.title")}
+          aria-label={t("agents.memory.title")}
+          className={`${inputClass} h-11 min-w-0 flex-1`}
+        />
+      </div>
       <textarea
         value={draft.body}
         maxLength={8000}

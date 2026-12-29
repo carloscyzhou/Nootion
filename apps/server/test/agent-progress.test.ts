@@ -88,7 +88,7 @@ describe("what a run is and uses", () => {
     await expect.poll(async () => (await taskOf(task.id)).tokensUsed, { timeout: 8000 }).toBe(700);
     expect(await taskOf(task.id)).toMatchObject({ status: "in_progress", ran: { model: "claude-opus-5-6", effort: "high", saves: false } });
     const tools = async (q = "") => (await admin.get(url(`/tasks/${task.id}/tools${q}`))).json().tools;
-    expect(await tools()).toMatchObject([{ output: long.slice(-1400), truncated: true }]);
+    await expect.poll(() => tools(), { timeout: 5000 }).toMatchObject([{ output: long.slice(-1400), truncated: true }]);
     expect(await tools("?id=t1")).toMatchObject([{ id: "t1", output: long }]);
     end();
     // Each counted once.
