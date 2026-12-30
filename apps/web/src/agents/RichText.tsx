@@ -178,7 +178,7 @@ function inline(text: string, onOpenFile: ((target: FileLinkTarget) => void) | n
 }
 
 export type Block =
-  | { type: "code" | "text" | "heading"; text: string }
+  | { type: "code" | "text" | "heading" | "quote"; text: string }
   | { type: "list"; items: { text: string; depth: number; mark: string }[] }
   | { type: "table"; rows: string[][] };
 
@@ -219,6 +219,12 @@ export function blocksOf(text: string): Block[] {
       for (i += 2; i < lines.length && lines[i]!.includes("|"); i++) rows.push(cells(lines[i]!));
       i--;
       blocks.push({ type: "table", rows });
+      continue;
+    }
+    const quote = /^>\s?(.*)$/.exec(line);
+    if (quote) {
+      if (last?.type === "quote") last.text += `\n${quote[1]!}`;
+      else blocks.push({ type: "quote", text: quote[1]! });
       continue;
     }
     const item = ITEM.exec(line);
@@ -267,6 +273,12 @@ export function RichText({
             <h4 key={i} className="pt-2 text-base font-semibold tracking-tight first:pt-0">
               {inline(block.text, onOpenFile)}
             </h4>
+          );
+        if (block.type === "quote")
+          return (
+            <blockquote key={i} className="border-l-2 border-line pl-3 whitespace-pre-wrap text-dim">
+              {inline(block.text, onOpenFile)}
+            </blockquote>
           );
         if (block.type === "list")
           return (

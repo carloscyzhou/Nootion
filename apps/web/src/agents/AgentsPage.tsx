@@ -11,6 +11,8 @@ import {
   Folder,
   Gauge,
   Layers,
+  PanelLeftClose,
+  PanelLeftOpen,
   Plug,
   Plus,
   ScrollText,
@@ -66,6 +68,7 @@ import {
 } from "./data";
 import { canChooseModel, runsWith, tuneText } from "./ModelPicker";
 import { NewTaskDialog } from "./NewTask";
+import { PaneResizeHandle, usePaneState } from "./pane";
 import { AgentMark, agentDoing, agentState, Button, IconButton, isChatting, kindName, loadOf, Picker, Segments } from "./parts";
 import { LazyScroll } from "./LazyScroll";
 import { leftText } from "./PlanUsage";
@@ -84,7 +87,8 @@ const CHAT = "chat";
 const BOARD = "board";
 const isView = (task: string | null) => task === ACTIVITY || task === CLOSED || task === QUOTA || task === CHAT || task === BOARD;
 
-const RAIL = "flex h-full w-64 shrink-0 flex-col overflow-hidden border-r border-line bg-card max-md:hidden lg:w-68";
+const RAIL = "relative flex h-full shrink-0 flex-col border-r border-line bg-card max-md:hidden";
+const RAIL_BOUNDS = { defaultWidth: 264, min: 200, max: 340 } as const;
 /** Always as tall, whatever is loaded. */
 const HEADER = "flex h-14 shrink-0 items-center gap-2 border-b border-line bg-card px-4 @3xl:px-6";
 
@@ -102,6 +106,7 @@ export function AgentsPage() {
   const [opened, setOpened] = useState<Record<string, boolean>>({});
   // On a phone the rail comes over the page.
   const [railOpen, setRailOpen] = useState(false);
+  const rail = usePaneState("nootion-agents-rail", RAIL_BOUNDS);
   const [showOthers, setShowOthers] = useState(false);
   const userId = useSession().user?.id ?? "";
   const list = workspaces.data ?? [];
@@ -181,7 +186,7 @@ export function AgentsPage() {
   if (workspaces.isPending || waiting) {
     return (
       <Crossfade state="loading">
-        <PageSkeleton tabs={shownView !== QUOTA} title={title}>
+        <PageSkeleton tabs={shownView !== QUOTA} title={title} railCollapsed={rail.collapsed} railWidth={rail.width}>
           {shownView === QUOTA ? (
             <QuotaSkeleton />
           ) : (shownView ? shownView !== BOARD : params.has("project")) ? (
@@ -276,15 +281,27 @@ export function AgentsPage() {
 
   const railTop = (
     <div className="shrink-0 space-y-2 border-b border-line/70 px-3 py-3">
-      {list.length > 1 && (
-        <Picker
-          label={t("agents.space")}
-          options={[{ value: "", label: t("tokens.allSpaces") }, ...list.map((w) => ({ value: w.id, label: workspaceName(w) }))]}
-          value={only?.id ?? ""}
-          onChange={([id]) => select(null, { space: id, project: null })}
-          className="w-full shrink-0"
-        />
-      )}
+      <div className="flex h-8 items-center gap-1">
+        {list.length > 1 ? (
+          <Picker
+            label={t("agents.space")}
+            options={[{ value: "", label: t("tokens.allSpaces") }, ...list.map((w) => ({ value: w.id, label: workspaceName(w) }))]}
+            value={only?.id ?? ""}
+            onChange={([id]) => select(null, { space: id, project: null })}
+            className="min-w-0 flex-1"
+          />
+        ) : (
+          <span className="min-w-0 flex-1 truncate px-2 text-xs font-semibold tracking-wide text-dim uppercase">{t("agents.title")}</span>
+        )}
+        <IconButton
+          label={t("agents.sidebar.collapse")}
+          onClick={rail.toggle}
+          className="size-8 shrink-0 rounded-lg max-md:hidden"
+          data-agents-rail-toggle=""
+        >
+          <PanelLeftClose size={16} />
+        </IconButton>
+      </div>
       <div className="space-y-0.5">
         <RailRow active={!project && !agent && !task && view !== QUOTA} onClick={() => select(null, { project: null })} data={{ "data-project": "all" }}>
           <Layers size={16} className="shrink-0 text-dim" />
@@ -475,12 +492,15 @@ export function AgentsPage() {
   return (
     <Crossfade state="ready">
       <AgentBoardProvider value={spaces}>
-        <div className="flex h-full overflow-hidden bg-canvas text-sm text-ink" data-agents-page>
-          <nav className={RAIL} aria-label={t("agents.title")} data-agents-list>
-            {railTop}
-            {railBody}
-            {railFoot}
-          </nav>
+        <div className={`flex h-full overflow-hidden bg-canvas text-sm text-ink ${rail.resizing ? "cursor-col-resize select-none" : ""}`} data-agents-page>
+          {!rail.collapsed && (
+            <nav className={RAIL} style={{ width: rail.width }} aria-label={t("agents.title")} data-agents-list>
+              {railTop}
+              {railBody}
+              {railFoot}
+              <PaneResizeHandle pane={rail} label={t("agents.sidebar.resize")} data-agents-rail-resize="" />
+            </nav>
+          )}
           {railOpen && (
             <RailSheet onClose={() => setRailOpen(false)}>
               {railTop}
@@ -493,6 +513,16 @@ export function AgentsPage() {
             {/* Fixed top bar — never shifts when list data updates */}
             <header className={HEADER}>
               <MenuButton />
+              {rail.collapsed && (
+                <IconButton
+                  label={t("agents.sidebar.expand")}
+                  onClick={rail.toggle}
+                  className="size-8 shrink-0 rounded-lg max-md:hidden"
+                  data-agents-rail-toggle=""
+                >
+                  <PanelLeftOpen size={16} />
+                </IconButton>
+              )}
               {inside ? (
                 <button
                   type="button"
@@ -623,19 +653,34 @@ export function AgentsPage() {
 }
 
 /** The page while it loads: the rail, the header and what is asked for, each where it will be. */
-function PageSkeleton({ title, tabs, children }: { title: string; /** With the views to choose from. */ tabs: boolean; children: ReactNode }) {
+function PageSkeleton({
+  title,
+  tabs,
+  railCollapsed,
+  railWidth,
+  children,
+}: {
+  title: string;
+  /** With the views to choose from. */
+  tabs: boolean;
+  railCollapsed: boolean;
+  railWidth: number;
+  children: ReactNode;
+}) {
   return (
     <div className="flex h-full overflow-hidden bg-canvas text-ink" role="status" aria-label={t("common.loading")} aria-busy data-agents-loading>
-      <div className={RAIL}>
-        <div className="nt-skeleton space-y-0.5 p-3">
-          {Array.from({ length: 10 }, (_, i) => (
-            <div key={i} className="flex h-9 items-center gap-3 px-3">
-              <SkeletonBar className="size-4" />
-              <SkeletonBar className={`h-3 ${["w-24", "w-32", "w-20"][i % 3]}`} />
-            </div>
-          ))}
+      {!railCollapsed && (
+        <div className={RAIL} style={{ width: railWidth }}>
+          <div className="nt-skeleton space-y-0.5 p-3">
+            {Array.from({ length: 10 }, (_, i) => (
+              <div key={i} className="flex h-9 items-center gap-3 px-3">
+                <SkeletonBar className="size-4" />
+                <SkeletonBar className={`h-3 ${["w-24", "w-32", "w-20"][i % 3]}`} />
+              </div>
+            ))}
+          </div>
         </div>
-      </div>
+      )}
       <div className="@container flex h-full min-w-0 flex-1 flex-col overflow-hidden">
         <header className={HEADER}>
           <MenuButton />

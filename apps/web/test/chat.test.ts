@@ -2,9 +2,10 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { AgentInfo, AgentMessageInfo, AgentToolUse } from "@nootion/shared";
-import { inTurn, turnOf } from "../src/agents/ChatView";
+import { formatMessageQuote, inTurn, turnOf } from "../src/agents/ChatView";
 import { quoteOf } from "../src/agents/FileViewer";
 import { matchFiles } from "../src/agents/fileLinks";
+import { clampPaneWidth, isAgentsRoute, readPaneCollapsed, readPaneWidth, readSidebarCollapsed } from "../src/agents/pane";
 import { agentDoing, agentState } from "../src/agents/parts";
 import { RichText } from "../src/agents/RichText";
 import { ChatProcessLog } from "../src/agents/ToolLog";
@@ -65,5 +66,44 @@ describe("files of the workspace", () => {
   it("are quoted with their place", () => {
     expect(quoteOf("a.ts", "1\n2\n3", { line: 2, endLine: 3 })).toBe("`a.ts:2-3`\n```\n2\n3\n```\n");
     expect(quoteOf("a.ts", "1", null)).toBe("`a.ts` ");
+  });
+});
+
+describe("three-tier sidebars & message quoting", () => {
+  const storeOf = (entries: Record<string, string> = {}) => ({
+    getItem: (k: string) => (k in entries ? entries[k]! : null),
+  });
+
+  it("defaults Layer 1 sidebar collapsed on /agents and open elsewhere, persisting overrides", () => {
+    expect(isAgentsRoute("/agents")).toBe(true);
+    expect(isAgentsRoute("/agents/123")).toBe(true);
+    expect(isAgentsRoute("/page/123")).toBe(false);
+    expect(readSidebarCollapsed(true, storeOf())).toBe(true);
+    expect(readSidebarCollapsed(false, storeOf())).toBe(false);
+    expect(readSidebarCollapsed(true, storeOf({ "nootion-agents-sidebar-collapsed": "0" }))).toBe(false);
+    expect(readSidebarCollapsed(false, storeOf({ "nootion-sidebar-collapsed": "1" }))).toBe(true);
+  });
+
+  it("clamps and reads persisted widths and collapsed states for Layer 2 & 3 panes", () => {
+    const bounds = { defaultWidth: 264, min: 200, max: 340 };
+    expect(clampPaneWidth(120, 200, 340)).toBe(200);
+    expect(clampPaneWidth(500, 200, 340)).toBe(340);
+    expect(readPaneWidth("nootion-agents-rail", bounds, storeOf())).toBe(264);
+    expect(readPaneWidth("nootion-agents-rail", bounds, storeOf({ "nootion-agents-rail-width": "310" }))).toBe(310);
+    expect(readPaneWidth("nootion-agents-rail", bounds, storeOf({ "nootion-agents-rail-width": "999" }))).toBe(340);
+    expect(readPaneCollapsed("nootion-agents-chats", false, storeOf())).toBe(false);
+    expect(readPaneCollapsed("nootion-agents-chats", false, storeOf({ "nootion-agents-chats-collapsed": "1" }))).toBe(true);
+  });
+
+  it("formats message quotes with optional annotations and renders blockquotes in RichText", () => {
+    expect(formatMessageQuote("claude", "  ")).toBe("");
+    expect(formatMessageQuote("claude", "first line\nsecond line")).toBe("> claude: first line\n> second line\n\n");
+    expect(formatMessageQuote("claude", "use polling", "switch to SSE")).toBe("> claude: use polling\nswitch to SSE\n\n");
+    const clipped = formatMessageQuote("claude", "a".repeat(1300));
+    expect(clipped.endsWith("…\n\n")).toBe(true);
+    const html = renderToStaticMarkup(createElement(RichText, { text: "> claude: quoted text\nfollow up" }));
+    expect(html).toContain("<blockquote");
+    expect(html).toContain("claude: quoted text");
+    expect(html).toContain("follow up");
   });
 });

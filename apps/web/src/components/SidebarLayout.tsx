@@ -13,6 +13,7 @@ import { useLocation } from "react-router-dom";
 import { ChevronsLeft, ChevronsRight, Menu } from "lucide-react";
 import { isMac } from "./QuickCapture";
 import { t } from "@nootion/shared";
+import { isAgentsRoute, readSidebarCollapsed, sidebarCollapsedKey } from "../agents/pane";
 import { getTabs } from "../lib/tabs";
 import { onLeftUsed, onSidebarClick, RightHalf, UsedLine } from "./SplitView";
 
@@ -25,7 +26,6 @@ interface SidebarState {
   peek: (on: boolean) => void;
 }
 const SidebarContext = createContext<SidebarState | null>(null);
-const COLLAPSED_KEY = "nootion-sidebar-collapsed";
 /** How long the page takes to fade in (--nt-dur-slow in index.css). */
 const SLIDE_MS = 240;
 /** How far a finger moves before it is known whether it scrolls the page or pulls the drawer. */
@@ -60,14 +60,6 @@ function readWidth() {
   }
 }
 
-function readCollapsed() {
-  try {
-    return localStorage.getItem(COLLAPSED_KEY) === "1";
-  } catch {
-    return false;
-  }
-}
-
 /**
  * Sidebar next to the content on wide screens, which can be put away (« or Ctrl+\) and then shows over the content
  * when the menu button or the left edge is hovered, as in Notion. On phones it slides in over the content from the
@@ -83,11 +75,18 @@ export function SidebarLayout({
   top?: ReactNode;
   children: ReactNode;
 }) {
+  const location = useLocation();
+  const onAgents = isAgentsRoute(location.pathname);
   const [open, setOpen] = useState(false);
-  const [collapsed, setCollapsed] = useState(readCollapsed);
+  const [collapsed, setCollapsed] = useState(() => readSidebarCollapsed(onAgents));
   const [width, setWidth] = useState(readWidth);
   const [resizing, setResizing] = useState(false);
   const [peeking, setPeeking] = useState(false);
+  // Entering /agents defaults Layer 1 collapsed; leaving restores the normal workspace state.
+  useEffect(() => {
+    setPeeking(false);
+    setCollapsed(readSidebarCollapsed(onAgents));
+  }, [onAgents]);
   // Put away, it floats as a card over the content when hovered; it only takes that shape once it has slid out,
   // so that putting it away is one smooth movement.
   const [floating, setFloating] = useState(collapsed);
@@ -98,7 +97,6 @@ export function SidebarLayout({
     return () => window.clearTimeout(timer);
   }, [collapsed]);
   const hideTimer = useRef<number | undefined>(undefined);
-  const location = useLocation();
   const main = useRef<HTMLElement>(null);
   useEffect(() => setOpen(false), [location.pathname]);
   // A gentle fade when moving to another page; nothing is remounted for it. Not to another tab: its page is there already.
@@ -187,14 +185,15 @@ export function SidebarLayout({
   const toggle = useCallback(() => {
     setPeeking(false);
     setCollapsed((c) => {
+      const next = !c;
       try {
-        localStorage.setItem(COLLAPSED_KEY, c ? "0" : "1");
+        localStorage.setItem(sidebarCollapsedKey(onAgents), next ? "1" : "0");
       } catch {
         // Private browsing: not remembered.
       }
-      return !c;
+      return next;
     });
-  }, []);
+  }, [onAgents]);
   // Ctrl+\ (⌘\ on a Mac), as in Notion.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
