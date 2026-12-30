@@ -1142,7 +1142,12 @@ describe("conversations", () => {
     const g = await globalAgent(admin, "codex-a");
     expect((await g.call("project_update", { project_id: project.id, rules: "x" })).error).toBe(true);
     // A conversation's change is written down as an agent's.
-    expect((await events("project_updated"))[0]!.payload).toMatchObject({ actor: "agent", byAgentId: as_agent });
+    for (const type of ["project_created", "project_updated"]) {
+      const its = { agentId: as_agent, agentName: "Lead", actorUserId: null, actorUserName: null, payload: { actor: "agent", byAgentId: as_agent } };
+      expect((await events(type))[0]).toMatchObject(its);
+      // Everyone of the space sees it, as before.
+      expect((await events(type, lea))[0]).toMatchObject(its);
+    }
     // As many as the work takes: nobody is stopped at a number.
     for (let n = 1; n <= 12; n++) expect((await call("project_create", { as_agent, name: `P${n}` })).error).toBe(false);
   });
@@ -1158,7 +1163,7 @@ describe("conversations", () => {
     expect((await call("project_list")).json().projects).toMatchObject([{ id: project.id, rules: "Final.", repository: "acme/acl" }]);
     const [event] = await events("project_updated");
     expect(event).toMatchObject({ agentId: null, actorUserId: project.ownerUserId, payload: { actor: "person", changed: ["rules"] } });
-    expect((await events("project_created"))[0]!.payload.actor).toBe("person");
+    expect((await events("project_created"))[0]).toMatchObject({ agentId: null, actorUserId: project.ownerUserId, payload: { actor: "person" } });
 
     // An editor: their own only. An owner of the space: theirs too.
     expect((await hers.call("project_update", { as_agent: "me", project_id: project.id, rules: "x" })).text).toContain("[not_yours]");

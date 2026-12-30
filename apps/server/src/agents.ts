@@ -2232,15 +2232,17 @@ export function createAgentCollaboration(app: FastifyInstance) {
     };
   }
 
-  /** `byAgent`: at the word of an agent. */
-  function createProject(spaceId: string, actorUserId: string, input: AgentProjectInput, now = new Date(), byAgent = false): AgentProject {
+  const projectActor = (userId: string, agentId?: string) => (agentId ? { agentId, actorUserId: null } : { actorUserId: userId });
+
+  /** `byAgentId`: made by that agent, for its person, who owns it. */
+  function createProject(spaceId: string, actorUserId: string, input: AgentProjectInput, now = new Date(), byAgentId?: string): AgentProject {
     const row = db
       .insert(agentProjects)
       .values({ ...checkedProject(spaceId, input), name: input.name, id: randomUUID(), spaceId, ownerUserId: actorUserId, createdAt: now, updatedAt: now })
       .returning()
       .get();
     joinProject(row.id, row.assigneeAgentIds, now);
-    logEvent(spaceId, "project_created", { actorUserId, payload: { projectId: row.id, project: row.name, actor: byAgent ? "agent" : "person", ...(byAgent ? { byAgent } : {}) }, now });
+    logEvent(spaceId, "project_created", { ...projectActor(actorUserId, byAgentId), payload: { projectId: row.id, project: row.name, actor: byAgentId ? "agent" : "person", ...(byAgentId ? { byAgentId } : {}) }, now });
     return toProject(row);
   }
 
@@ -2263,7 +2265,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       .returning()
       .get();
     joinProject(row.id, row.assigneeAgentIds, now);
-    logEvent(spaceId, "project_updated", { actorUserId, payload: { projectId, project: row.name, changed: Object.keys(input), actor: byAgentId ? "agent" : "person", ...(byAgentId ? { byAgentId } : {}) }, now });
+    logEvent(spaceId, "project_updated", { ...projectActor(actorUserId, byAgentId), payload: { projectId, project: row.name, changed: Object.keys(input), actor: byAgentId ? "agent" : "person", ...(byAgentId ? { byAgentId } : {}) }, now });
     return toProject(row);
   }
 
@@ -6217,7 +6219,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
           eq(agentEvents.actorUserId, userId),
           inArray(agentEvents.agentId, own),
           tasks.length ? sql`${agentEvents.taskId} IN (SELECT value FROM json_each(${JSON.stringify(tasks)}))` : undefined,
-          // What was set for everyone.
+          // What was set for everyone, a project by an agent too.
+          inArray(agentEvents.eventType, ["project_created", "project_updated"]),
           and(isNull(agentEvents.agentId), isNull(agentEvents.taskId), ne(agentEvents.eventType, "access_refused")),
         )!,
       );

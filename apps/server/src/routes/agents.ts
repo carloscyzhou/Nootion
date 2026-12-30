@@ -444,7 +444,7 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
             }
           : {};
       return {
-        project: app.agentCollab.createProject(req.params.spaceId, caller.userId, { name, ...(pageIds ? { pageIds } : {}), ...told }, new Date(), caller.type === "agent"),
+        project: app.agentCollab.createProject(req.params.spaceId, caller.userId, { name, ...(pageIds ? { pageIds } : {}), ...told }, new Date(), caller.type === "agent" ? caller.agentId : undefined),
       };
     }
     const user = requireHumanSessionEditor(app, req, req.params.spaceId);

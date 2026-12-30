@@ -498,7 +498,9 @@ describe("an agent joined through MCP", () => {
     expect(task).toMatchObject({ createdByType: "agent", createdById: as_agent, createdByName: row.name });
     expect((await call(client, "message_send", { as_agent, task_id: task.id, body: "Hello" })).json().message).toMatchObject({ fromType: "agent", fromAgentId: as_agent });
     expect((await call(client, "memory_write", { as_agent, scope: "user", kind: "fact", title: "x" })).json().entry.sourceName).toBe(row.name);
-    for (const type of ["task_created", "message_sent"]) expect(events().find((e) => e.eventType === type)).toMatchObject({ agentId: as_agent, actorUserId: null });
+    const { project } = (await call(client, "project_create", { as_agent, name: "P", space_id: personal })).json();
+    await call(client, "project_update", { as_agent, project_id: project.id, rules: "R", space_id: personal });
+    for (const type of ["task_created", "message_sent", "project_created", "project_updated"]) expect(events().find((e) => e.eventType === type)).toMatchObject({ agentId: as_agent, actorUserId: null });
 
     // Pages, rows and comments: said, or as the only one there.
     const page = (await call(client, "create_page", { as_agent, spaceId: personal, title: "Page", markdown: "a" })).json().id;
