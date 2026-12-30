@@ -7374,6 +7374,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
     resumeTask,
     refreshPlans,
     abortChat,
+    barredFromReview,
     updateTask,
     /** Ensures a task has at least one fresh safety slice of token budget when continued/steered on behalf of a person. */
     ensureFollowUpBudget(

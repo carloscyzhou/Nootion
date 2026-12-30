@@ -734,7 +734,12 @@ export function createAgentChats(app: FastifyInstance) {
                 ? [existing.acceptanceCriteria, upd.appendAcceptance].filter(Boolean).join("\n").slice(0, 10_000)
                 : undefined;
           const shouldReopen = Boolean(upd.reopen && ["done", "in_review", "blocked", "paused", "failed"].includes(existing.status));
+          // A follow-up belongs to the agent handling this conversation, even across chats.
+          const followUp = shouldReopen || nextDescription !== undefined || nextAcceptance !== undefined || upd.message?.trim();
+          const takeReview = followUp && (shouldReopen || !["done", "cancelled", "failed"].includes(existing.status))
+            && ![existing.assigneeAgentId, existing.lastSubmittedByAgentId].some((id) => collab.barredFromReview(caller.agentId, id));
           const patch: Parameters<typeof collab.updateTask>[3] = {
+            ...(takeReview ? { reviewerAgentId: caller.agentId, skipReview: false } : {}),
             ...(upd.title !== undefined ? { title: upd.title } : {}),
             ...(nextDescription !== undefined ? { description: nextDescription } : {}),
             ...(nextAcceptance !== undefined ? { acceptanceCriteria: nextAcceptance } : {}),

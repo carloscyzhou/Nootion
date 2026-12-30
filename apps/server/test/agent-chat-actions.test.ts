@@ -95,6 +95,7 @@ describe("chat taskUpdates, recentDoneTasks context, and multi-agent steering pe
     expect(actRes.updatedTasks).toHaveLength(2);
 
     const updatedOpen = (await admin.get(url(`/tasks/${openTask.id}`))).json().task as AgentTaskInfo;
+    expect(updatedOpen.reviewerAgentId).toBe(lead.id);
     expect(updatedOpen.description).toContain("Original spec");
     expect(updatedOpen.description).toContain("Revised direction from chat");
     expect(updatedOpen.acceptanceCriteria).toContain("- [ ] Criterion B");
@@ -104,6 +105,10 @@ describe("chat taskUpdates, recentDoneTasks context, and multi-agent steering pe
 
     const reopenedDone = (await admin.get(url(`/tasks/${doneTask.id}`))).json().task as AgentTaskInfo;
     expect(reopenedDone.status).toBe("todo");
+    expect(reopenedDone.reviewerAgentId).toBe(lead.id);
+    expect((await worker.api("POST", url(`/tasks/${doneTask.id}/claim`), {})).status).toBe(200);
+    expect((await worker.api("POST", url(`/tasks/${doneTask.id}/submit`), { resultSummary: "Added jump" })).status).toBe(200);
+    expect((await admin.get(url(`/tasks/${doneTask.id}`))).json().task).toMatchObject({ status: "in_review", reviewerAgentId: lead.id });
     expect(reopenedDone.description).toContain("Add line jump support");
     expect(reopenedDone.acceptanceCriteria).toContain("- [ ] Click line jumps cleanly");
   });
