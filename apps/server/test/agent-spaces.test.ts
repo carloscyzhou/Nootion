@@ -191,7 +191,7 @@ describe("one agent in several spaces", () => {
     expect(await roster(team)).toHaveLength(1);
   });
 
-  it("goes no further than its owner, and others only take it out of their space", async () => {
+  it("goes no further than its owner, and others cannot disconnect it", async () => {
     const lea = await inviteUser(app, admin, { name: "Lea", email: "lea@example.com", password: "a-long-password-1" });
     const leaId = (await lea.get("/api/auth/me")).json().user.id;
     await admin.put(`/api/workspaces/${team}/members`, { userId: leaId, role: "editor" });
@@ -206,7 +206,9 @@ describe("one agent in several spaces", () => {
     expect((await admin.put(`/api/spaces/${team}/agents/${made.agent.id}/spaces`, { spaceIds: [team] })).statusCode).toBe(403);
     expect((await lea.put(`/api/spaces/${team}/agents/${made.agent.id}/spaces`, { spaceIds: [team, third] })).statusCode).toBe(403);
 
-    await admin.delete(`/api/spaces/${team}/agents/${made.agent.id}/token`);
+    expect((await admin.delete(`/api/spaces/${team}/agents/${made.agent.id}/token`)).statusCode).toBe(403);
+    expect(await roster(team, lea)).toHaveLength(1);
+    await lea.put(`/api/spaces/${team}/agents/${made.agent.id}/spaces`, { spaceIds: [leasOwn], newSpaces: false });
     expect(await roster(team, admin)).toEqual([]);
     expect(await roster(leasOwn, lea)).toHaveLength(1);
     expect((await (await mcp(made.token)).call("agent_whoami")).json().spaceId).toBe(leasOwn);
@@ -610,7 +612,7 @@ describe("projects", () => {
 
     // From the board, and by an agent that names the project only.
     const task = await newTask(team, { projectId: project.id, relatedPageIds: [own] });
-    expect(task).toMatchObject({ project: { id: project.id, name: "Site" }, assigneeAgentIds: [a.id, b.id], reviewerAgentId: lead.id, relatedPageIds: [own] });
+    expect(task).toMatchObject({ project: { id: project.id, name: "Site" }, assigneeAgentIds: [a.id, b.id], reviewerAgentId: null, relatedPageIds: [own] });
     expect((await lead.call("project_list")).json().projects).toMatchObject([{ id: project.id, pageIds: [spec] }]);
     const byLead = (await lead.call("task_create", { title: "x", acceptance_criteria: "- y", project_id: project.id })).json().task as AgentTaskInfo;
     expect(byLead.assigneeAgentIds).toEqual([a.id, b.id]);

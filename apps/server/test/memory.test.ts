@@ -91,9 +91,10 @@ describe("the memory agents share", () => {
     const pack = await packOf(agy.call, task);
     expect(pack.rules).toBe("Use pnpm.");
     expect(pack.memory![0]).toMatchObject({ id: entry.id, kind: "decision", sourceName: "claude" });
-    // Some of the person's, the ones the task speaks of first, though others are newer.
-    expect(pack.memory!.filter((m) => m.scope === "user")).toHaveLength(10);
-    expect(pack.memory![1]!.id).toBe(habit.id);
+    expect(pack.memory!.filter((m) => m.scope === "user")).toHaveLength(0);
+    const personal = await packOf(agy.call, await newTask(admin, { title: "登录页面", assigneeAgentIds: [agy.id] }));
+    expect(personal.memory!.filter((m) => m.scope === "user")).toHaveLength(10);
+    expect(personal.memory![0]!.id).toBe(habit.id);
     const prompt = buildAgentPrompt({ kind: "antigravity", mode: "implement", worktreePath: "/tmp", branch: "b", contextPack: pack } as Parameters<
       typeof buildAgentPrompt
     >[0]);
@@ -126,6 +127,8 @@ describe("the memory agents share", () => {
     // At work for someone else, an agent leaves its person's own out: it neither reads nor writes it.
     await admin.patch(url(`/${mine.id}`), { accepts: { capabilities: [], tokenBudget: null, until: null } });
     const task = await newTask(lea, { assigneeAgentIds: [mine.id] });
+    expect((await mine.call("task_claim", { task_id: task.id })).error).toBe(true);
+    expect((await admin.post(url(`/tasks/${task.id}/invitation`), { agentId: mine.id, accept: true })).statusCode).toBe(200);
     expect((await mine.call("task_claim", { task_id: task.id })).error).toBe(false);
     expect((await packOf(mine.call, task)).memory).toBeUndefined();
     expect((await list(mine.call)).total).toBe(0);

@@ -60,7 +60,7 @@ export const attachmentRoutes: FastifyPluginAsync = async (app) => {
   // A link that gives the file for some minutes without signing in: for the command line of an agent.
   app.get<{ Params: { id: string } }>("/attachments/:id/link", async (req) => {
     const user = requireUser(req);
-    return app.agentFiles.downloadLink(readable(req, user.id, req.params.id));
+    return app.agentFiles.downloadLink(user.id, readable(req, user.id, req.params.id));
   });
 
   // What a link to a file is, so the app opens it the right way (PDF viewer, image viewer or download).

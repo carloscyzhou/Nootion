@@ -36,7 +36,11 @@ beforeEach(async () => {
   base = await app.listen({ port: 0, host: "127.0.0.1" });
   app.config.appUrl = base;
 });
-afterEach(() => app.close());
+afterEach(async () => {
+  // Runner event streams can outlive stop() and keep Fastify waiting for shutdown.
+  app.server.closeAllConnections();
+  await app.close();
+});
 
 const url = (rest = "") => `/api/spaces/${team}/agents${rest}`;
 const roster = async (who = admin, q = "") => (await who.get(url(q))).json() as { agents: AgentInfo[]; others: number };
@@ -113,15 +117,15 @@ describe("agents of several people in one space", () => {
     expect((await events("access_refused", lea)).length).toBeGreaterThanOrEqual(6);
   });
 
-  it("archives a CLI without revoking it or clearing an administrator pause", async () => {
+  it("archives a CLI without revoking it or clearing a manual pause", async () => {
     const cli = await globalAgent(lea, "archive-cli");
     const path = url(`/${cli.id}`);
     expect((await admin.patch(path, { archived: true })).statusCode).toBe(403);
     expect((await lea.patch(path, { archived: true })).json().agent).toMatchObject({ archived: true, paused: true, revokedAt: null });
     expect((await lea.patch(path, { archived: false })).json().agent).toMatchObject({ archived: false, paused: false });
-    await admin.patch(path, { paused: true });
+    await lea.patch(path, { paused: true });
     await lea.patch(path, { archived: true });
-    expect((await lea.patch(path, { archived: false })).json().agent).toMatchObject({ paused: true, pausedReason: "admin" });
+    expect((await lea.patch(path, { archived: false })).json().agent).toMatchObject({ paused: true, pausedReason: "manual" });
   });
 
   it("saves and resets project colors", async () => {
@@ -137,16 +141,19 @@ describe("agents of several people in one space", () => {
     // Lea edits the space, and is no owner of it.
     for (const change of [{ name: "x" }, { duty: "x" }, { paused: true }]) expect((await lea.patch(url(`/${mine.id}`), change)).statusCode).toBe(403);
     expect((await lea.delete(url(`/${mine.id}/token`))).statusCode).toBe(403);
-    expect((await events("access_refused", lea)).map((e) => [e.payload.action, e.payload.about])).toContainEqual(["agent_disconnect", "codex-a"]);
-    // An owner of the space stops hers there, and lets it go on; no more than that.
-    expect((await admin.patch(url(`/${hers.id}`), { duty: "x" })).statusCode).toBe(403);
-    expect((await admin.patch(url(`/${hers.id}`), { paused: true })).json().agent.pausedReason).toBe("admin");
-    expect((await lea.patch(url(`/${hers.id}`), { paused: false })).json().error).toBe("stopped_by_admin");
-    expect((await admin.patch(url(`/${hers.id}`), { paused: false })).json().agent.paused).toBe(false);
+    for (const change of [{ duty: "x" }, { paused: true }, { paused: false }]) {
+      expect((await admin.patch(url(`/${hers.id}`), change)).statusCode).toBe(403);
+    }
+    expect((await admin.delete(url(`/${hers.id}/token`))).statusCode).toBe(403);
+    const project = (await admin.post(url("/projects"), { name: "Shared" })).json().project;
+    const member = url(`/projects/${project.id}/members/${hers.id}`);
+    expect((await admin.put(member, {})).statusCode).toBe(403);
+    expect((await lea.put(member, {})).statusCode).toBe(200);
+    expect((await admin.delete(member)).statusCode).toBe(403);
+    expect((await admin.patch(url(`/projects/${project.id}`), { assigneeAgentIds: [hers.id] })).statusCode).toBe(403);
 
-    // Lea's conversation can't command them; when auto-accept is off, it can't write to them or have them review without invitation.
     await admin.patch(url(`/${mine.id}`), { accepts: null });
-    await lea.patch(url(`/${hers.id}`), { accepts: null });
+
     const { call, join } = await talks(lea);
     const as_agent = await join("Lea's");
     expect((await call("agent_update", { as_agent, agent_id: mine.id, duty: "x" })).text).toContain("[not_yours]");
@@ -162,11 +169,11 @@ describe("agents of several people in one space", () => {
     expect((await mine.call("task_claim", { task_id: task.id })).error).toBe(false);
   });
 
-  it("take part in others' work once their person says so, or said so beforehand", async () => {
+  it("take part in others' work only once their person says so", async () => {
     const [mine, hers] = [await globalAgent(admin, "codex-a"), await globalAgent(lea, "codex-l")];
-    // By default, agents directly accept delegated tasks from space members.
+    // Legacy auto-accept settings cannot authorize another member.
     const auto = await newTask(admin, { title: "Auto accepted", assigneeAgentIds: [hers.id] });
-    expect(auto.assigneeAgentIds).toEqual([hers.id]);
+    expect(auto.assigneeAgentIds).toEqual([]);
     // Turning auto-accept off requires explicit approval from the agent's owner.
     await lea.patch(url(`/${hers.id}`), { accepts: null });
     const task = await newTask(admin, { title: "Together", assigneeAgentIds: [hers.id] });
@@ -192,10 +199,10 @@ describe("agents of several people in one space", () => {
     const no = await newTask(admin, { assigneeAgentIds: [hers.id] });
     expect((await answer(lea, false, no.id)).json().task).toMatchObject({ status: "blocked", invited: [] });
 
-    // Beforehand: these kinds of tasks, up to so many tokens.
+    // Even a matching legacy rule needs owner approval.
     await lea.patch(url(`/${hers.id}`), { accepts: { capabilities: ["tests"], tokenBudget: 1000, until: null } });
     const given = (more: object) => newTask(admin, { assigneeAgentIds: [hers.id], ...more });
-    expect((await given({ requiredCapabilities: ["tests"], tokenBudget: 1000 })).assigneeAgentIds).toEqual([hers.id]);
+    expect((await given({ requiredCapabilities: ["tests"], tokenBudget: 1000 })).assigneeAgentIds).toEqual([]);
     expect((await given({ requiredCapabilities: ["tests"], tokenBudget: 5000 })).assigneeAgentIds).toEqual([]);
     expect((await given({ requiredCapabilities: ["deploy"], tokenBudget: 1000 })).assigneeAgentIds).toEqual([]);
     await lea.patch(url(`/${hers.id}`), { accepts: { capabilities: [], tokenBudget: null, until: new Date(Date.now() - 1000).toISOString() } });

@@ -355,21 +355,12 @@ export function createAgentCollaboration(app: FastifyInstance) {
     return !!task && concerns(userId, task);
   };
 
-  /** Whether an agent may be given something by others without its owner being asked: only what the owner said beforehand. */
-  function acceptsBy(agent: AgentRow, task: { requiredCapabilities: string[]; tokenBudget?: number | null }, now = new Date()): boolean {
-    const rule = agent.accepts;
-    if (!rule || (rule.until && new Date(rule.until) <= now)) return false;
-    if (rule.tokenBudget !== null && (!task.tokenBudget || task.tokenBudget > rule.tokenBudget)) return false;
-    const allowed = rule.capabilities.map((c) => c.toLowerCase());
-    return !allowed.length || (task.requiredCapabilities.length > 0 && task.requiredCapabilities.every((c) => allowed.includes(c.toLowerCase())));
-  }
-
   /** Given to nobody, and offered to nobody: for whoever claims it first. */
   const isOpen = (task: TaskRow) => !task.assigneeAgentId && !task.assigneeAgentIds.length && !task.invitedAgentIds.length;
 
-  /** Whether an open task is there for an agent: of its own person, or of someone it accepts work from. */
+  /** Whether an open task is there for an agent: only of its own person. */
   const openFor = (agent: AgentRow, task: TaskRow) =>
-    isOpen(task) && !parentOf(agent.id) && !isRemoved(task.projectId, agent.id) && (agent.ownerUserId === task.ownerUserId || acceptsBy(agent, task));
+    isOpen(task) && !parentOf(agent.id) && !isRemoved(task.projectId, agent.id) && agent.ownerUserId === task.ownerUserId;
 
   /** Whether a message is for a person, or their agents, to read. */
   function messageFor(
@@ -431,15 +422,20 @@ export function createAgentCollaboration(app: FastifyInstance) {
     caller.type === "human" && (!task.ownerUserId || task.ownerUserId === caller.userId || caller.spaceRole === "owner");
 
   /**
-   * The agents named for a task: one's own, and those that accept such work, are given it; for the others, their owner is
+   * The agents named for a task: only one's own are given it; for the others, their owner is
    * asked. An agent doesn't give work to one whose plan is used up, or nearly.
    */
-  function shareOut(caller: AgentCaller, spaceId: string, ids: string[], task: { requiredCapabilities: string[]; tokenBudget?: number | null }, already: string[] = []) {
+  function shareOut(caller: AgentCaller, spaceId: string, ids: string[], already: string[] = []) {
     const [given, invited]: [string[], string[]] = [[], []];
     for (const id of new Set(ids)) {
       const agent = agentRow(id)!;
+      if (agent.ownerUserId !== caller.userId && !already.includes(id)) {
+        if (caller.type === "agent") throw refused(spaceId, caller, "task_assign", notYours("Choose your own agent."));
+        invited.push(id);
+        continue;
+      }
       if (caller.type === "agent" && caller.agentId !== id && !already.includes(id)) requirePlan(agent);
-      (already.includes(id) || agent.ownerUserId === caller.userId || acceptsBy(agent, task) ? given : invited).push(id);
+      given.push(id);
     }
     return { given, invited };
   }
@@ -458,17 +454,13 @@ export function createAgentCollaboration(app: FastifyInstance) {
     return !on(task) && !(task.parentTaskId && on(db.select().from(agentTasks).where(eq(agentTasks.id, task.parentTaskId)).get()));
   }
 
-  /** Someone else's agent reviews, or is written to, only by agreement. */
-  function requireReachable(caller: AgentCaller, spaceId: string, agentId: string | null | undefined, action: string, task?: TaskRow) {
+  function requireReachable(caller: AgentCaller, spaceId: string, agentId: string | null | undefined, action: string) {
     if (!agentId || ownerOf(agentId) === caller.userId) return;
-    const agent = agentRow(agentId)!;
-    if (task && peopleOf(task, false).has(agent.ownerUserId)) return;
-    if (acceptsBy(agent, { requiredCapabilities: [], tokenBudget: 1, ...task })) return;
     throw refused(
       spaceId,
       caller,
       action,
-      new HttpError(403, "invitation_needed", `${agent.name} is ${userNameOf(agent.ownerUserId)}'s: name it in a task's assignee_agent_ids, and they are asked whether it takes part.`),
+      new HttpError(403, "invitation_needed", "Choose your own agent."),
       { agentId },
     );
   }
@@ -2097,10 +2089,9 @@ export function createAgentCollaboration(app: FastifyInstance) {
     return memberships.map((m) => toAgentInfo(m, undefined, now));
   }
 
-  /** An agent obeys its owner; an owner of the space may only stop it there. */
   function requireManager(spaceId: string, actorUserId: string, row: AgentRow, action: string) {
-    if (row.ownerUserId === actorUserId || (row.spaceId === spaceId && getWorkspaceRole(db, actorUserId, spaceId) === "owner")) return;
-    throw refused(spaceId, { type: "human", userId: actorUserId }, action, notYours(`${row.name} is ${userNameOf(row.ownerUserId)}'s: only they can change it.`), { agentId: row.id });
+    if (row.ownerUserId === actorUserId && row.spaceId === spaceId) return;
+    throw refused(spaceId, { type: "human", userId: actorUserId }, action, notYours("Only the agent owner can change it."));
   }
 
   function updateAgentByHuman(
@@ -2112,11 +2103,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
   ): AgentInfo {
     const row = db.select().from(agents).where(and(eq(agents.id, agentId), eq(agents.spaceId, spaceId))).get();
     if (!row) throw notFound();
-    const own = row.ownerUserId === actorUserId;
     requireManager(spaceId, actorUserId, row, "agent_update");
-    if (!own && Object.keys(input).some((k) => k !== "paused")) {
-      throw refused(spaceId, { type: "human", userId: actorUserId }, "agent_update", notYours(`${row.name} is ${userNameOf(row.ownerUserId)}'s: you can stop it in this space, not change it.`), { agentId });
-    }
     if (input.archived !== undefined) {
       if (row.revokedAt || toAgentInfo(row, undefined, now).parentAgentId || scopeOf(row.identityId) !== "global" || Object.keys(input).length !== 1)
         throw new HttpError(400, "invalid_archive", "Only an active CLI can be archived separately.");
@@ -2139,13 +2126,10 @@ export function createAgentCollaboration(app: FastifyInstance) {
       return toAgentInfo(db.select().from(agents).where(eq(agents.id, row.id)).get()!, undefined, now);
     }
     if (row.archived && input.paused === false) throw new HttpError(409, "agent_archived", "Restore this CLI first.");
-    if (own && input.paused === false && row.pausedReason === "admin" && getWorkspaceRole(db, actorUserId, spaceId) !== "owner") {
-      throw refused(spaceId, { type: "human", userId: actorUserId }, "agent_resume", new HttpError(403, "stopped_by_admin", "An owner of the space stopped it: they let it go on."), { agentId });
-    }
     if (input.projectId) projectRow(spaceId, input.projectId);
     tune(row, input, { actorUserId, payload: { from: "settings" } });
     const nextPaused = input.paused ?? row.paused;
-    const nextPausedReason = input.paused === undefined ? row.pausedReason : input.paused ? (own ? "manual" : "admin") : null;
+    const nextPausedReason = input.paused === undefined ? row.pausedReason : input.paused ? "manual" : null;
     if (input.paused === false) actionWindows.delete(row.id);
     const ownRules = input.overrides?.rules === undefined ? row.overrides.rules : input.overrides.rules;
     const overrides: AgentOverrides = ownRules ? { rules: ownRules } : {};
@@ -2251,6 +2235,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
     if (!agent || agent.spaceId !== spaceId || (!on && !membersOf(projectId).some((m) => m.agentId === agentId))) {
       throw new HttpError(404, "agent_not_found", `There is no agent "${agentId}" ${on ? "in this space" : "on this project"}.`);
     }
+    requireManager(spaceId, actorUserId, agent, "project_member");
     if (membersOf(projectId).some((m) => m.agentId === agentId && !m.removedAt) === on) return toProject(project);
     const ids = [agentId, ...membersOf(projectId).filter((m) => parentOf(m.agentId) === agentId).map((m) => m.agentId)];
     const without = (list: string[]) => list.filter((id) => !ids.includes(id));
@@ -2320,9 +2305,12 @@ export function createAgentCollaboration(app: FastifyInstance) {
     db.select().from(agentProjects).where(eq(agentProjects.spaceId, spaceId)).orderBy(asc(agentProjects.createdAt)).all().map((p) => toProject(p));
 
   /** Its agents and pages, as sent: known in this space, each one once. */
-  function checkedProject(spaceId: string, input: AgentProjectUpdate): AgentProjectUpdate {
+  function checkedProject(spaceId: string, actorUserId: string, input: AgentProjectUpdate): AgentProjectUpdate {
     for (const id of input.assigneeAgentIds ?? []) validateAgentInSpace(spaceId, id, "Assignee agent");
     validateAgentInSpace(spaceId, input.reviewerAgentId, "Reviewer agent");
+    for (const id of [...(input.assigneeAgentIds ?? []), input.reviewerAgentId]) {
+      if (id && ownerOf(id) !== actorUserId) throw notYours("Choose your own agent.");
+    }
     if (input.pageIds) validateTaskRelations(spaceId, [], input.pageIds);
     return {
       ...input,
@@ -2337,7 +2325,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
   function createProject(spaceId: string, actorUserId: string, input: AgentProjectInput, now = new Date(), byAgentId?: string): AgentProject {
     const row = db
       .insert(agentProjects)
-      .values({ ...checkedProject(spaceId, input), name: input.name, id: randomUUID(), spaceId, ownerUserId: actorUserId, createdAt: now, updatedAt: now })
+      .values({ ...checkedProject(spaceId, actorUserId, input), name: input.name, id: randomUUID(), spaceId, ownerUserId: actorUserId, createdAt: now, updatedAt: now })
       .returning()
       .get();
     joinProject(row.id, row.assigneeAgentIds, now);
@@ -2350,7 +2338,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
     const before = projectRow(spaceId, projectId);
     // What it had stays allowed: an agent disconnected or a page put in the trash since doesn't block the rest.
     const added = <T,>(next: T[] | undefined, had: T[]) => next?.filter((x) => !had.includes(x));
-    checkedProject(spaceId, {
+    checkedProject(spaceId, actorUserId, {
       pageIds: added(input.pageIds, before.pageIds),
       assigneeAgentIds: added(input.assigneeAgentIds, before.assigneeAgentIds),
       reviewerAgentId: input.reviewerAgentId === before.reviewerAgentId ? null : input.reviewerAgentId,
@@ -2412,26 +2400,16 @@ export function createAgentCollaboration(app: FastifyInstance) {
     // Of its parent, or of the conversation that makes it, unless told otherwise.
     const id = input.projectId !== undefined ? input.projectId : parent ? parent.projectId : caller.type === "agent" ? agentRow(caller.agentId)?.projectId : null;
     const project = id ? projectRow(spaceId, id) : null;
-    // Those disconnected since are left out.
-    const active = (ids: string[]) => {
-      const here = db
-        .select({ id: agents.id })
-        .from(agents)
-        .where(and(eq(agents.spaceId, spaceId), isNull(agents.revokedAt)))
-        .all();
-      return ids.filter((id) => here.some((a) => a.id === id));
-    };
     if (parent && !concerns(caller.userId, parent) && !(caller.type === "human" && caller.spaceRole === "owner")) {
       throw refused(spaceId, caller, "task_split", notYours(`The task it would be a part of is ${userNameOf(parent.ownerUserId)}'s.`), { taskId: parent.id });
     }
-    const named = givenTo(spaceId, input) ?? active(project?.assigneeAgentIds ?? []);
+    const named = givenTo(spaceId, input) ?? (project?.assigneeAgentIds ?? []).filter((id) => ownerOf(id) === caller.userId && !agentRow(id)?.revokedAt);
     requireMembers(project?.id, named);
-    const given = shareOut(caller, spaceId, named, input);
+    const given = shareOut(caller, spaceId, named);
     validateAgentInSpace(spaceId, input.reviewerAgentId, "Reviewer agent");
-    requireReachable(caller, spaceId, input.reviewerAgentId, "name_reviewer", parent);
-    const reviewer = input.reviewerAgentId === undefined && project?.reviewerAgentId ? active([project.reviewerAgentId])[0] : input.reviewerAgentId;
+    requireReachable(caller, spaceId, input.reviewerAgentId, "name_reviewer");
     joinProject(project?.id, given.given, new Date());
-    return { projectId: project?.id ?? null, ...given, reviewerAgentId: reviewer ?? null };
+    return { projectId: project?.id ?? null, ...given, reviewerAgentId: input.reviewerAgentId ?? null };
   }
 
   // --- Conversations: agents that join by themselves through MCP ---
@@ -2868,8 +2846,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
    * that gave the task, the one that gives work there, then any conversation of the same person. Null: people.
    */
   function whoAnswers(asker: AgentRow, task: TaskRow | undefined, projectId: string | null, tried: string[]): string | null {
-    const ownerUserId = task?.ownerUserId || asker.ownerUserId;
-    const free = (id: string | null | undefined): id is string => !!id && id !== asker.id && !tried.includes(id) && isPresent(agentRow(id));
+    const ownerUserId = asker.ownerUserId;
+    const free = (id: string | null | undefined): id is string => !!id && id !== asker.id && !tried.includes(id) && ownerOf(id) === ownerUserId && isPresent(agentRow(id));
     const above = ancestorsOf(asker.id).find(free);
     if (above) return above;
     if (task?.createdByType === "agent" && free(task.createdById)) return task.createdById;
@@ -4741,7 +4719,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
           throw new HttpError(400, "self_review_forbidden", "An agent cannot assign itself as the reviewer of its own task.");
         }
         validateAgentInSpace(spaceId, input.reviewerAgentId, "Reviewer agent");
-        requireReachable(caller, spaceId, input.reviewerAgentId, "name_reviewer", task);
+        requireReachable(caller, spaceId, input.reviewerAgentId, "name_reviewer");
         // Who reviews is for the one that gave the task to say, not for the one that did it.
         const said = task.reviewerAgentId ?? giverOf(task, submitterAgentId);
         if (caller.type === "agent" && input.reviewerAgentId !== said && !(task.createdByType === "agent" && task.createdById === caller.agentId)) {
@@ -5201,15 +5179,12 @@ export function createAgentCollaboration(app: FastifyInstance) {
         if (input.toAgentId === agent.id) {
           throw new HttpError(400, "invalid_handoff_target", "Cannot hand off a task to yourself.");
         }
-        const to = agentRow(input.toAgentId);
-        if (to?.spaceId === spaceId && !to.revokedAt) requirePlan(to, now);
       } else if (!atLeast(WORKSPACE_ROLE_TO_PAGE_ROLE[caller.spaceRole], "editor")) {
         throw new HttpError(403, "forbidden", "Editor access required.");
       }
 
       validateAgentInSpace(spaceId, input.toAgentId, "Handoff target agent");
       requireMembers(task.projectId, [input.toAgentId]);
-      if (!task.assigneeAgentIds.includes(input.toAgentId)) requireReachable(caller, spaceId, input.toAgentId, "task_handoff", { ...task, parentTaskId: null });
 
       if (["done", "cancelled"].includes(task.status)) throw new HttpError(409, "invalid_task_state", `Task "${task.title}" is "${task.status}": there is nothing to hand on.`);
       return handOn(caller, task, agentRow(input.toAgentId)!, { note: input.handoffNote, why: "asked", branch: input.branch, worktree: input.worktree }, now);
@@ -5271,6 +5246,9 @@ export function createAgentCollaboration(app: FastifyInstance) {
     opts: { note?: string | null; why: TaskHandoff["why"]; branch?: string | null; worktree?: string | null; set?: Partial<TaskRow> },
     now: Date,
   ): AgentTaskInfo {
+    requireReachable(caller, task.spaceId, to.id, "task_handoff");
+    requireReachable(caller, task.spaceId, task.assigneeAgentId, "task_handoff");
+    if (caller.type === "agent") requirePlan(to, now);
     const from = agentRow(task.assigneeAgentId);
     const why = opts.why === "reassigned" && (task.waitsFor === "quota" || (from && quotaOut(quotaOf(from)))) ? "quota" : opts.why;
     // One it can't take: as the next agent is set.
@@ -5526,14 +5504,14 @@ export function createAgentCollaboration(app: FastifyInstance) {
     }
     if (input.skipReview && (caller.type === "agent" || caller.tokenId)) throw new HttpError(403, "review_required", "Only a person, in Nootion, says that nobody reviews a task.");
     const named = givenTo(spaceId, input);
-    const shared = named && shareOut(caller, spaceId, named, { requiredCapabilities: input.requiredCapabilities ?? task.requiredCapabilities, tokenBudget: input.tokenBudget ?? task.tokenBudget }, task.assigneeAgentIds);
+    const shared = named && shareOut(caller, spaceId, named, task.assigneeAgentIds);
     const given = shared?.given;
     if (input.projectId) projectRow(spaceId, input.projectId);
     const inProject = input.projectId !== undefined ? input.projectId : task.projectId;
     if (inProject !== task.projectId) requireMembers(inProject, given ?? task.assigneeAgentIds);
     else requireMembers(inProject, (given ?? []).filter((id) => !task.assigneeAgentIds.includes(id)));
     if (input.reviewerAgentId !== undefined) validateAgentInSpace(spaceId, input.reviewerAgentId, "Reviewer agent");
-    if (input.reviewerAgentId !== task.reviewerAgentId) requireReachable(caller, spaceId, input.reviewerAgentId, "name_reviewer", task);
+    if (input.reviewerAgentId !== task.reviewerAgentId) requireReachable(caller, spaceId, input.reviewerAgentId, "name_reviewer");
 
     joinProject(inProject, given ?? task.assigneeAgentIds, now);
     const prevStatus = task.status;
@@ -5788,7 +5766,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       ]);
       for (const m of mentions) {
         validateAgentInSpace(spaceId, m, "Mentioned agent");
-        requireReachable(caller, spaceId, m, "message_send", about);
+        requireReachable(caller, spaceId, m, "message_send");
       }
       // Whether it answers a question: from anyone but whoever asked; among agents, whoever is asked or decides there.
       const answers =
@@ -6505,8 +6483,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
 
   /** Whether a file was sent by someone's agents or themselves, or goes with a message or a task they may read. */
   function mayReadFile(caller: AgentCaller, file: { id: string; spaceId: string; ownerUserId: string | null }): boolean {
-    // People look at everything of their space, in Nootion itself.
-    if (file.ownerUserId === caller.userId || (caller.type === "human" && !caller.tokenId)) return true;
+    if (!getWorkspaceRole(db, caller.userId, file.spaceId)) return false;
+    if (file.ownerUserId === caller.userId) return true;
     const names = (column: typeof agentTasks.fileIds | typeof agentTasks.resultFileIds | typeof agentMessages.fileIds) =>
       sql`EXISTS (SELECT 1 FROM json_each(${column}) WHERE value = ${file.id})`;
     const agent = caller.type === "agent" ? agentRow(caller.agentId) : undefined;
@@ -6516,13 +6494,13 @@ export function createAgentCollaboration(app: FastifyInstance) {
         .from(agentTasks)
         .where(and(eq(agentTasks.spaceId, file.spaceId), or(names(agentTasks.fileIds), names(agentTasks.resultFileIds))))
         .all()
-        .some((task) => concerns(caller.userId, task) || (!!agent && openFor(agent, task))) ||
+        .some((task) => !!task.projectId || concerns(caller.userId, task) || (!!agent && openFor(agent, task))) ||
       db
         .select()
         .from(agentMessages)
         .where(and(eq(agentMessages.spaceId, file.spaceId), names(agentMessages.fileIds)))
         .all()
-        .some((m) => messageFor(viewerOf(caller), m))
+        .some((m) => !/^chat(?:-old)?:/.test(m.threadId ?? "") && messageFor(viewerOf(caller), m))
     );
   }
 
@@ -6863,8 +6841,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
     const page = db.select({ workspaceId: pages.workspaceId, title: pages.title }).from(pages).where(eq(pages.id, opts.pageId)).get();
     if (!page) return [];
     const by = opts.byIdentityId ? db.select().from(agents).where(and(eq(agents.identityId, opts.byIdentityId), eq(agents.spaceId, page.workspaceId))).get() : undefined;
-    // One's own agents, and those that take what others give them.
-    const mentionedAgentIds = parseMentionsFromBody(page.workspaceId, opts.body).filter((id) => ownerOf(id) === opts.authorId || acceptsBy(agentRow(id)!, { requiredCapabilities: [], tokenBudget: 1 })).filter((id) => id !== by?.id);
+    const mentionedAgentIds = parseMentionsFromBody(page.workspaceId, opts.body).filter((id) => ownerOf(id) === opts.authorId).filter((id) => id !== by?.id);
     if (!mentionedAgentIds.length) return [];
 
     const now = opts.now ?? new Date();
@@ -7491,11 +7468,12 @@ export function createAgentCollaboration(app: FastifyInstance) {
     input: RunnerAccountActionInput,
     now = new Date(),
   ): { account: RunnerAccountInfo } {
+    if (!getWorkspaceRole(db, actorUserId, spaceId)) throw new HttpError(403, "forbidden", "Space membership required.");
     let row = db.select().from(runnerAccounts).where(eq(runnerAccounts.id, accountRowId)).get();
     if (!row && accountRowId.startsWith("host-identity:")) {
       const identId = accountRowId.slice("host-identity:".length);
       const ident = db.select().from(agentIdentities).where(and(eq(agentIdentities.id, identId), isNull(agentIdentities.revokedAt))).get();
-      if (ident && ident.ownerUserId) {
+      if (ident && ident.ownerUserId === actorUserId) {
         const rep = db.select().from(agents).where(and(eq(agents.identityId, ident.id), isNull(agents.revokedAt))).get();
         const machine = ident.computerId
           ? (db.select({ machine: agentComputers.machine }).from(agentComputers).where(eq(agentComputers.id, ident.computerId)).get()?.machine ?? "")
@@ -7539,11 +7517,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       }
     }
     if (!row || row.deletedAt) throw new HttpError(404, "not_found", "Runner account not found.");
-    const role = getWorkspaceRole(db, actorUserId, spaceId);
-    if (!role) throw new HttpError(403, "forbidden", "Space membership required.");
-    if (row.ownerUserId !== actorUserId && role !== "owner") {
-      throw new HttpError(403, "forbidden", "Only the account owner or space owner can manage this runner account.");
-    }
+    if (row.ownerUserId !== actorUserId) throw notYours("Only the account owner can manage this runner account.");
 
     const linkedAgent = row.agentId ? db.select().from(agents).where(eq(agents.id, row.agentId)).get() : null;
 
@@ -7554,7 +7528,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         .run();
       if (linkedAgent) {
         db.update(agents)
-          .set({ paused: true, pausedReason: row.ownerUserId === actorUserId ? "manual" : "admin", updatedAt: now })
+          .set({ paused: true, pausedReason: "manual", updatedAt: now })
           .where(eq(agents.identityId, linkedAgent.identityId))
           .run();
       }

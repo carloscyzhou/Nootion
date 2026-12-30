@@ -32,7 +32,10 @@ beforeEach(async () => {
   base = await app.listen({ port: 0, host: "127.0.0.1" });
   app.config.appUrl = base;
 });
-afterEach(() => app.close());
+afterEach(async () => {
+  app.server.closeAllConnections();
+  await app.close();
+});
 
 const url = (rest = "") => `/api/spaces/${team}/agents${rest}`;
 type Content = { type: string; text: string; data: string; mimeType: string };
@@ -92,11 +95,12 @@ describe("pictures and files between agents", () => {
     const thread = (await codex.call("message_thread", { task_id: given.id })).json().messages as AgentMessageInfo[];
     expect(thread.map((m) => [m.kind, m.files.length])).toEqual(expect.arrayContaining([["review_request", 1], ["review_result", 1]])); // prettier-ignore
 
-    // Someone else's agent gets neither the file nor a way to pass it on; people of the space see it in Nootion.
+    // Someone else's agent gets neither the file nor a way to pass it on; a private task does not grant space-wide access.
     expect((await hers.call("read_file", { fileId: brief.id })).error).toBe(true);
     expect((await hers.call("read_file", { fileId: brief.id, link: true })).error).toBe(true);
     expect((await hers.call("task_create", { title: "T", acceptance_criteria: "- ok", file_ids: [brief.id] })).text).toContain("[file_not_found]");
-    expect((await lea.get(`/api/attachments/${brief.id}`)).statusCode).toBe(200);
+    expect((await lea.get(brief.url)).statusCode).toBe(404);
+    expect((await lea.get(brief.url + "/link")).statusCode).toBe(404);
     const elsewhere = (await admin.post("/api/workspaces", { name: "Other" })).json().workspace.id;
     expect((await admin.post(`/api/spaces/${elsewhere}/agents/tasks`, { title: "T", acceptanceCriteria: "- ok", fileIds: [brief.id] })).json().error).toBe(
       "file_not_found",
@@ -105,9 +109,12 @@ describe("pictures and files between agents", () => {
     const theirs = await task(admin, { assigneeAgentIds: [hers.id], fileIds: [brief.id] });
     expect(theirs.invited).toHaveLength(1);
     expect((await hers.call("read_file", { fileId: brief.id })).content.type).toBe("image");
+    const link = (await lea.get(brief.url + "/link")).json().url;
+    expect((await fetch(link)).status).toBe(200);
     // Out of the space, out of reach.
     const leaId = (await lea.get("/api/auth/me")).json().user.id;
     await admin.delete(`/api/workspaces/${team}/members/${leaId}`);
+    expect((await fetch(link)).status).toBe(404);
     expect((await lea.get(`/api/attachments/${brief.id}`)).statusCode).toBe(404);
   });
 
@@ -218,7 +225,8 @@ describe("pictures and files between agents", () => {
 
     await admin.post(url("/messages"), { toAgentId: id, fileIds: [one.id] });
     await expect.poll(() => asked, { timeout: 8000 }).toMatchObject({ body: "notes.txt=one" });
-    await expect.poll(() => fs.existsSync(path.join(dir, ".nootion-files"))).toBe(false);
+    // Unsent task outputs remain. Only the incoming message files should disappear.
+    await expect.poll(() => asked?.files?.some((file) => fs.existsSync(file.path))).toBe(false);
     await runner.stop();
     fs.rmSync(dir, { recursive: true, force: true });
   });

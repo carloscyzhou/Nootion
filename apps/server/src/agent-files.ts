@@ -37,7 +37,7 @@ const MAX_LINKS = 5000;
 
 type Link = { expiresAt: number } & (
   | { kind: "up"; spaceId: string; userId: string; agentId: string | null; tokenId: string | null }
-  | { kind: "down"; file: Pick<AttachmentRow, "id" | "filename" | "mimeType"> }
+  | { kind: "down"; userId: string; file: Pick<AttachmentRow, "id" | "filename" | "mimeType"> }
 );
 
 /**
@@ -169,8 +169,17 @@ export function createAgentFiles(app: FastifyInstance) {
     },
 
     /** For a file whose reader was checked. */
-    downloadLink: (file: Pick<AttachmentRow, "id" | "filename" | "mimeType">) => makeLink({ kind: "down", expiresAt: Date.now() + LINK_MS, file }),
-    download: (token: string) => openLink(token, "down").file,
+    downloadLink: (userId: string, file: Pick<AttachmentRow, "id" | "filename" | "mimeType">) => makeLink({ kind: "down", userId, expiresAt: Date.now() + LINK_MS, file }),
+    download(token: string) {
+      const { userId, file } = openLink(token, "down");
+      const page = db.select({ id: attachments.pageId }).from(attachments).where(eq(attachments.id, file.id)).get();
+      const shared = db.select({ space: agentFiles.spaceId }).from(agentFiles).where(eq(agentFiles.id, file.id)).get();
+      if (page ? !getPageRole(db, userId, page.id) : !shared || !getWorkspaceRole(db, userId, shared.space)) {
+        links.delete(token);
+        throw new HttpError(404, "link_expired", "File no longer available.");
+      }
+      return file;
+    },
   };
 }
 

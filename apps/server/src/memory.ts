@@ -295,11 +295,11 @@ export function createMemory(app: FastifyInstance) {
         .orderBy(desc(memoryEntries.updatedAt));
     const here = and(
       eq(memoryEntries.spaceId, place.spaceId),
-      or(eq(memoryEntries.scope, "space"), place.projectId ? eq(memoryEntries.projectId, place.projectId) : undefined),
+      or(eq(memoryEntries.scope, "space"), place.projectId ? and(eq(memoryEntries.scope, "project"), eq(memoryEntries.projectId, place.projectId)) : undefined),
     );
     const about = wordsOf(place.text);
     const score = (r: Row) => [...wordsOf(`${r.title} ${r.tags.join(" ")}`)].filter((w) => about.has(w)).length;
-    const own = place.userId ? active(["habit", "preference", "correction"], eq(memoryEntries.ownerUserId, place.userId)).all() : [];
+    const own = !place.projectId && place.userId ? active(["habit", "preference", "correction"], eq(memoryEntries.ownerUserId, place.userId)).all() : [];
     const rows = [
       ...active(["decision", "correction"], here).limit(10).all(),
       ...active(["progress"], here).limit(5).all(),

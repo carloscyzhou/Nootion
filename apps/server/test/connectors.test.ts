@@ -185,6 +185,8 @@ describe("connectors", () => {
     await admin.patch(`/api/spaces/${team}/agents/${agent.id}`, { accepts: { capabilities: [], tokenBudget: null, until: null } });
     const task = (await lea.post(`/api/spaces/${team}/agents/tasks`, { title: "T", acceptanceCriteria: "- ok", assigneeAgentIds: [agent.id] })).json()
       .task as AgentTaskInfo;
+    expect(await agent.call("task_claim", { task_id: task.id })).toMatchObject({ error: true });
+    await admin.post(`/api/spaces/${team}/agents/tasks/${task.id}/invitation`, { agentId: agent.id, accept: true });
     expect(await agent.call("task_claim", { task_id: task.id })).toMatchObject({ error: false });
     expect((await agent.call("connector_call", { connector: "Board", tool: "find_card", arguments: { q: "secret" } })).text).toContain("[others_task]");
     expect((await agent.call("connector_add", { name: "Sneaky", url: board.url })).text).toContain("[others_task]");
