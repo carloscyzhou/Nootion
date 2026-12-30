@@ -152,7 +152,7 @@ function ProjectForm({
       data-project-form
     >
       <Pane onClose={onClose}>
-        <div className="shrink-0 border-b border-line px-6 py-4 pr-14 md:px-8">
+        <div className="shrink-0 border-b border-line py-4 pl-6 pr-16 md:pl-8 md:pr-16">
           <fieldset disabled={!canEdit} className="flex min-w-0 items-center gap-3">
             <label
               className="relative flex size-9 shrink-0 items-center justify-center rounded-lg hover:bg-fill focus-within:ring-2 focus-within:ring-accent"
@@ -208,7 +208,6 @@ function ProjectForm({
                         disabled={!canEdit}
                         className="max-w-48 shrink-0"
                         label={t("github.mine")}
-                        placeholder={t("github.mine")}
                         options={githubRepos.data!.repos.map((r) => ({
                           value: r.name,
                           label: r.name,
