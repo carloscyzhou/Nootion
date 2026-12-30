@@ -80,7 +80,7 @@ export interface AgentRunnerConfig {
   /** Optional managed multi-account record (synced sanitized to Nootion, reconciles server pause/delete actions). */
   managedAccount?: LocalRunnerAccount;
   /** Callback invoked when the server requests a control action ("pause" | "resume" | "delete") for `managedAccount`. */
-  onAccountAction?: (action: RunnerAccountDesiredAction) => Promise<void> | void;
+  onAccountAction?: (action: RunnerAccountDesiredAction, opts?: { clearLocalConfig?: boolean }) => Promise<void> | void;
   /** Optional isolated per-user MCP config file (e.g. for Claude Code `--mcp-config`). */
   mcpConfigPath?: string;
   /** Tells one account of its command line from another, by what it keeps on this computer; null when nobody is signed in. */
@@ -903,10 +903,10 @@ export class AgentRunner {
     const still = res.agent.runningTaskIds;
     if (still && !this.usedUp) for (const slot of sent) if (!still.includes(slot.taskId)) slot.abort.abort();
     this.agentInfo = res.agent;
+    const state = res.agent.paused ? "paused" : sent.length ? "busy" : "online";
     if (this.config.managedAccount) {
-      const state = res.agent.paused ? "paused" : sent.length ? "busy" : "online";
       try {
-        const synced = await this.api<{ desiredAction?: RunnerAccountDesiredAction | null }>(
+        const synced = await this.api<{ desiredAction?: RunnerAccountDesiredAction | null; clearLocalConfig?: boolean }>(
           "POST",
           "/agents/runner-accounts/sync",
           toSanitizedSyncPayload(this.config.managedAccount, {
@@ -918,7 +918,34 @@ export class AgentRunner {
           }),
         );
         if (synced.desiredAction) {
-          await this.config.onAccountAction?.(synced.desiredAction);
+          await this.config.onAccountAction?.(synced.desiredAction, { clearLocalConfig: synced.clearLocalConfig });
+        }
+      } catch {
+        // Best-effort sync; never disrupts task heartbeats.
+      }
+    } else if (this.config.kind) {
+      try {
+        const synced = await this.api<{ desiredAction?: RunnerAccountDesiredAction | null; clearLocalConfig?: boolean }>(
+          "POST",
+          "/agents/runner-accounts/sync",
+          {
+            accountId: `host-${this.config.kind}`,
+            label: res.agent.name || this.config.kind,
+            kind: this.config.kind,
+            environment: "host",
+            machine: os.hostname(),
+            agentId: res.agent.id,
+            enabled: !res.agent.paused,
+            state,
+            maskedHandle: account?.label ?? null,
+            fingerprint: account?.fingerprint ?? null,
+            quota: this.quota,
+            plan,
+            lastHeartbeatAt: new Date().toISOString(),
+          },
+        );
+        if (synced.desiredAction) {
+          await this.config.onAccountAction?.(synced.desiredAction, { clearLocalConfig: false });
         }
       } catch {
         // Best-effort sync; never disrupts task heartbeats.

@@ -673,6 +673,13 @@
       "when": 1798584000000,
       "tag": "0097_agent_identity_account_fingerprint",
       "breakpoints": true
+    },
+    {
+      "idx": 96,
+      "version": "6",
+      "when": 1798587600000,
+      "tag": "0098_runner_account_environment",
+      "breakpoints": true
     }
   ]
 }

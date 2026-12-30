@@ -86,7 +86,9 @@ import {
   type UsedInput,
   type UpdateAgentByHumanInput,
   type WorkspaceRole,
+  type RunnerAccountState,
   CHAT_WORK,
+  isBuiltInCli,
   isChatWork,
   unanswered,
 } from "@nootion/shared";
@@ -107,6 +109,7 @@ import { hashToken, newToken } from "./auth/tokens.js";
 import type { ProseMirrorNode } from "./collab.js";
 import {
   agentChats,
+  agentComputers,
   agentEvents,
   agentIdempotencyKeys,
   agentIdentities,
@@ -3338,6 +3341,59 @@ export function createAgentCollaboration(app: FastifyInstance) {
         .set({ plan: nextPlan, ...(nextAccount?.fingerprint ? { accountFingerprint: nextAccount.fingerprint } : {}) })
         .where(eq(agentIdentities.id, id))
         .run();
+
+      // Runtime 1-account-1-agent enforcement: if another online/busy identity of the same user & CLI
+      // already holds this exact account fingerprint, automatically pause this duplicate identity.
+      const fp = nextAccount?.fingerprint?.trim();
+      if (fp) {
+        const myIdentity = identityOf(id);
+        if (myIdentity && myIdentity.scope === "global" && myIdentity.ownerUserId) {
+          const siblingIdentities = db
+            .select({ id: agentIdentities.id, accountFingerprint: agentIdentities.accountFingerprint, plan: agentIdentities.plan })
+            .from(agentIdentities)
+            .where(
+              and(
+                eq(agentIdentities.ownerUserId, myIdentity.ownerUserId),
+                eq(agentIdentities.kind, myIdentity.kind),
+                isNull(agentIdentities.revokedAt),
+              ),
+            )
+            .all()
+            .filter((row) => row.id !== id && (row.accountFingerprint === fp || row.plan?.account?.fingerprint === fp));
+
+          const hasActiveConflict = siblingIdentities.some((sib) => {
+            const sibAgents = db
+              .select({ status: agents.status, paused: agents.paused, revokedAt: agents.revokedAt })
+              .from(agents)
+              .where(and(eq(agents.identityId, sib.id), isNull(agents.revokedAt)))
+              .all();
+            return sibAgents.some((a) => !a.paused && a.status !== "offline");
+          });
+
+          if (hasActiveConflict) {
+            db.update(agents)
+              .set({ paused: true, pausedReason: "account_conflict", status: "offline", updatedAt: now })
+              .where(and(eq(agents.identityId, id), isNull(agents.revokedAt)))
+              .run();
+            for (const m of mine) {
+              m.paused = true;
+              m.pausedReason = "account_conflict";
+              m.status = "offline";
+            }
+          } else if (mine.some((m) => m.paused && m.pausedReason === "account_conflict")) {
+            db.update(agents)
+              .set({ paused: false, pausedReason: null, updatedAt: now })
+              .where(and(eq(agents.identityId, id), eq(agents.pausedReason, "account_conflict"), isNull(agents.revokedAt)))
+              .run();
+            for (const m of mine) {
+              if (m.pausedReason === "account_conflict") {
+                m.paused = false;
+                m.pausedReason = null;
+              }
+            }
+          }
+        }
+      }
     }
     if (input.tuning && scopeOf(mine[0]!.identityId) === "global") {
       // An older runner doesn't say what its command line takes by itself.
@@ -6648,15 +6704,21 @@ export function createAgentCollaboration(app: FastifyInstance) {
 
   // --- Runner Multi-Account Sync & Lifecycle ---
 
-  function toRunnerAccountInfo(row: typeof runnerAccounts.$inferSelect): RunnerAccountInfo {
+  function toRunnerAccountInfo(
+    row: typeof runnerAccounts.$inferSelect,
+    extra?: { agentName?: string | null; conflictReason?: string | null },
+  ): RunnerAccountInfo {
     return {
       id: row.id,
       accountId: row.accountId,
       ownerUserId: row.ownerUserId,
       label: row.label,
       kind: row.kind,
+      environment: row.environment ?? "isolated",
       machine: row.machine,
       agentId: row.agentId ?? null,
+      agentName: extra?.agentName ?? null,
+      conflictReason: extra?.conflictReason ?? null,
       enabled: row.enabled,
       state: row.state,
       desiredAction: row.desiredAction ?? null,
@@ -6675,9 +6737,10 @@ export function createAgentCollaboration(app: FastifyInstance) {
     caller: AgentCaller,
     input: RunnerAccountSyncInput,
     now = new Date(),
-  ): { account: RunnerAccountInfo; desiredAction: RunnerAccountDesiredAction | null } {
+  ): { account: RunnerAccountInfo; desiredAction: RunnerAccountDesiredAction | null; clearLocalConfig?: boolean } {
     const ownerUserId = caller.userId;
     const machine = input.machine.trim();
+    const environment = input.environment ?? (input.accountId.startsWith("host-") ? "host" : "isolated");
     const sanitizedLabel = redactSecrets(input.label).slice(0, 120);
     const sanitizedHandle = input.maskedHandle ? redactSecrets(input.maskedHandle).slice(0, 120) : null;
     const sanitizedQuota = input.quota
@@ -6735,7 +6798,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
             .where(eq(runnerAccounts.id, existing.id))
             .run();
           const fresh = db.select().from(runnerAccounts).where(eq(runnerAccounts.id, existing.id)).get()!;
-          return { account: toRunnerAccountInfo(fresh), desiredAction: "delete" };
+          return { account: toRunnerAccountInfo(fresh), desiredAction: "delete", clearLocalConfig: Boolean(fresh.clearOnDelete) };
         }
         nextDesired = null;
       }
@@ -6746,11 +6809,13 @@ export function createAgentCollaboration(app: FastifyInstance) {
         .set({
           label: sanitizedLabel,
           kind: input.kind,
+          environment,
           agentId: input.agentId ?? existing.agentId,
           enabled: nextDesired === "pause" ? false : input.enabled,
           state: nextDesired === "pause" ? "paused" : input.state,
           desiredAction: nextDesired,
           deletedAt: null,
+          clearOnDelete: false,
           maskedHandle: sanitizedHandle ?? existing.maskedHandle,
           fingerprint: input.fingerprint ?? existing.fingerprint,
           quota: sanitizedQuota,
@@ -6761,7 +6826,11 @@ export function createAgentCollaboration(app: FastifyInstance) {
         .where(eq(runnerAccounts.id, existing.id))
         .run();
       const updated = db.select().from(runnerAccounts).where(eq(runnerAccounts.id, existing.id)).get()!;
-      return { account: toRunnerAccountInfo(updated), desiredAction: updated.desiredAction ?? null };
+      return {
+        account: toRunnerAccountInfo(updated),
+        desiredAction: updated.desiredAction ?? null,
+        clearLocalConfig: Boolean(updated.clearOnDelete),
+      };
     }
 
     const id = randomUUID();
@@ -6772,11 +6841,13 @@ export function createAgentCollaboration(app: FastifyInstance) {
         accountId: input.accountId,
         label: sanitizedLabel,
         kind: input.kind,
+        environment,
         machine,
         agentId: input.agentId === undefined ? (caller.type === "agent" ? caller.agentId : null) : input.agentId,
         enabled: input.enabled,
         state: input.state,
         desiredAction: null,
+        clearOnDelete: false,
         maskedHandle: sanitizedHandle,
         fingerprint: input.fingerprint ?? null,
         quota: sanitizedQuota,
@@ -6793,21 +6864,104 @@ export function createAgentCollaboration(app: FastifyInstance) {
       logEvent(spaceId, "runner_account_synced", {
         agentId: caller.type === "agent" ? caller.agentId : undefined,
         actorUserId: ownerUserId,
-        payload: { accountId: created.accountId, label: created.label, kind: created.kind, machine: created.machine },
+        payload: { accountId: created.accountId, label: created.label, kind: created.kind, environment: created.environment, machine: created.machine },
         now,
       });
     }
-    return { account: toRunnerAccountInfo(created), desiredAction: null };
+    return { account: toRunnerAccountInfo(created), desiredAction: null, clearLocalConfig: false };
   }
 
   function listRunnerAccounts(userId: string): RunnerAccountInfo[] {
-    return db
+    const rows = db
       .select()
       .from(runnerAccounts)
       .where(and(eq(runnerAccounts.ownerUserId, userId), isNull(runnerAccounts.deletedAt)))
       .orderBy(asc(runnerAccounts.createdAt))
-      .all()
-      .map(toRunnerAccountInfo);
+      .all();
+
+    const userIdentities = db
+      .select()
+      .from(agentIdentities)
+      .where(and(eq(agentIdentities.ownerUserId, userId), eq(agentIdentities.scope, "global"), isNull(agentIdentities.revokedAt)))
+      .all();
+    const identityById = new Map(userIdentities.map((i) => [i.id, i]));
+    const allAgents = userIdentities.length
+      ? db
+          .select()
+          .from(agents)
+          .where(and(inArray(agents.identityId, userIdentities.map((i) => i.id)), isNull(agents.revokedAt)))
+          .all()
+      : [];
+    const agentById = new Map(allAgents.map((a) => [a.id, a]));
+    const agentsByIdentity = new Map<string, typeof allAgents>();
+    for (const a of allAgents) {
+      const list = agentsByIdentity.get(a.identityId) ?? [];
+      list.push(a);
+      agentsByIdentity.set(a.identityId, list);
+    }
+
+    const coveredIdentityIds = new Set<string>();
+    const results: RunnerAccountInfo[] = rows.map((row) => {
+      const linked = row.agentId ? agentById.get(row.agentId) : undefined;
+      const ident = linked ? identityById.get(linked.identityId) : undefined;
+      if (ident) coveredIdentityIds.add(ident.id);
+      const conflict = linked?.paused && linked.pausedReason === "account_conflict" ? "account_conflict" : null;
+      return toRunnerAccountInfo(row, {
+        agentName: linked?.name ?? null,
+        conflictReason: conflict,
+      });
+    });
+
+    // Include host-environment CLI agents that haven't explicitly synced a runner_accounts row yet so the list is unified.
+    const computerById = new Map(
+      db
+        .select({ id: agentComputers.id, machine: agentComputers.machine })
+        .from(agentComputers)
+        .where(eq(agentComputers.ownerUserId, userId))
+        .all()
+        .map((c) => [c.id, c.machine]),
+    );
+    for (const ident of userIdentities) {
+      if (coveredIdentityIds.has(ident.id)) continue;
+      if (!isBuiltInCli(ident.kind)) continue;
+      const members = agentsByIdentity.get(ident.id) ?? [];
+      const rep = members.find((m) => m.status === "busy") ?? members.find((m) => m.status === "online") ?? members[0];
+      if (!rep) continue;
+      const state: RunnerAccountState = rep.paused
+        ? "paused"
+        : rep.status === "busy"
+          ? "busy"
+          : rep.status === "online"
+            ? "online"
+            : "offline";
+      const fp = ident.accountFingerprint ?? ident.plan?.account?.fingerprint ?? null;
+      const handle = ident.plan?.account?.label ?? null;
+      results.push({
+        id: `host-identity:${ident.id}`,
+        accountId: `host-${ident.kind}`,
+        ownerUserId: userId,
+        label: rep.name,
+        kind: ident.kind,
+        environment: "host",
+        machine: (ident.computerId ? computerById.get(ident.computerId) : "") ?? "",
+        agentId: rep.id,
+        agentName: rep.name,
+        conflictReason: rep.paused && rep.pausedReason === "account_conflict" ? "account_conflict" : null,
+        enabled: !rep.paused,
+        state,
+        desiredAction: null,
+        maskedHandle: handle,
+        fingerprint: fp,
+        quota: quotaOf(rep),
+        plan: ident.plan ?? null,
+        lastHeartbeatAt: rep.lastHeartbeatAt ? rep.lastHeartbeatAt.toISOString() : null,
+        deletedAt: null,
+        createdAt: ident.createdAt.toISOString(),
+        updatedAt: rep.updatedAt.toISOString(),
+      });
+    }
+
+    return results.sort((a, b) => (a.environment === b.environment ? a.label.localeCompare(b.label) : a.environment === "host" ? -1 : 1));
   }
 
   function actOnRunnerAccount(
@@ -6817,7 +6971,53 @@ export function createAgentCollaboration(app: FastifyInstance) {
     input: RunnerAccountActionInput,
     now = new Date(),
   ): { account: RunnerAccountInfo } {
-    const row = db.select().from(runnerAccounts).where(eq(runnerAccounts.id, accountRowId)).get();
+    let row = db.select().from(runnerAccounts).where(eq(runnerAccounts.id, accountRowId)).get();
+    if (!row && accountRowId.startsWith("host-identity:")) {
+      const identId = accountRowId.slice("host-identity:".length);
+      const ident = db.select().from(agentIdentities).where(and(eq(agentIdentities.id, identId), isNull(agentIdentities.revokedAt))).get();
+      if (ident && ident.ownerUserId) {
+        const rep = db.select().from(agents).where(and(eq(agents.identityId, ident.id), isNull(agents.revokedAt))).get();
+        const machine = ident.computerId
+          ? (db.select({ machine: agentComputers.machine }).from(agentComputers).where(eq(agentComputers.id, ident.computerId)).get()?.machine ?? "")
+          : "";
+        const accountId = `host-${ident.kind}`;
+        const existingHost = db
+          .select()
+          .from(runnerAccounts)
+          .where(and(eq(runnerAccounts.ownerUserId, ident.ownerUserId), eq(runnerAccounts.machine, machine), eq(runnerAccounts.accountId, accountId)))
+          .get();
+        if (existingHost) {
+          row = existingHost;
+        } else {
+          const newId = randomUUID();
+          db.insert(runnerAccounts)
+            .values({
+              id: newId,
+              ownerUserId: ident.ownerUserId,
+              accountId,
+              label: rep?.name ?? ident.kind,
+              kind: ident.kind,
+              environment: "host",
+              machine,
+              agentId: rep?.id ?? null,
+              enabled: rep ? !rep.paused : false,
+              state: rep?.paused ? "paused" : rep?.status === "busy" ? "busy" : rep?.status === "online" ? "online" : "offline",
+              desiredAction: null,
+              clearOnDelete: false,
+              maskedHandle: ident.plan?.account?.label ?? null,
+              fingerprint: ident.accountFingerprint ?? ident.plan?.account?.fingerprint ?? null,
+              quota: rep ? quotaOf(rep) : null,
+              plan: ident.plan ?? null,
+              lastHeartbeatAt: rep?.lastHeartbeatAt ?? null,
+              deletedAt: null,
+              createdAt: now,
+              updatedAt: now,
+            })
+            .run();
+          row = db.select().from(runnerAccounts).where(eq(runnerAccounts.id, newId)).get();
+        }
+      }
+    }
     if (!row || row.deletedAt) throw new HttpError(404, "not_found", "Runner account not found.");
     const role = getWorkspaceRole(db, actorUserId, spaceId);
     if (!role) throw new HttpError(403, "forbidden", "Space membership required.");
@@ -6862,8 +7062,9 @@ export function createAgentCollaboration(app: FastifyInstance) {
         now,
       });
     } else {
+      const clearOnDelete = row.environment === "isolated" ? input.clearLocalConfig !== false : false;
       db.update(runnerAccounts)
-        .set({ enabled: false, state: "stopped", desiredAction: "delete", deletedAt: now, updatedAt: now })
+        .set({ enabled: false, state: "stopped", desiredAction: "delete", clearOnDelete, deletedAt: now, updatedAt: now })
         .where(eq(runnerAccounts.id, row.id))
         .run();
       if (linkedAgent) {
@@ -6884,8 +7085,10 @@ export function createAgentCollaboration(app: FastifyInstance) {
           accountId: row.accountId,
           label: row.label,
           kind: row.kind,
+          environment: row.environment,
           machine: row.machine,
-          clearLocalConfig: Boolean(input.clearLocalConfig),
+          clearLocalConfig: clearOnDelete,
+          clearWorkspace: clearOnDelete && input.clearWorkspace !== false,
         },
         now,
       });

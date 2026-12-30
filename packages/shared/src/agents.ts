@@ -106,7 +106,7 @@ export const AGENT_STATUSES = ["online", "busy", "offline"] as const;
 export type AgentStatus = (typeof AGENT_STATUSES)[number];
 
 /** "admin": by an owner of the space, for someone else's agent; only an owner of the space lets it go on. */
-export const AGENT_PAUSE_REASONS = ["budget_exceeded", "circuit_breaker", "manual", "admin"] as const;
+export const AGENT_PAUSE_REASONS = ["budget_exceeded", "circuit_breaker", "manual", "admin", "account_conflict"] as const;
 export type AgentPauseReason = (typeof AGENT_PAUSE_REASONS)[number];
 
 /** How the plan of an agent's app stands, when it isn't as usual: nearly used up, used up, being tried again, nobody signed in, or unconfirmed probe failure (unknown, non-blocking). */
@@ -1853,6 +1853,9 @@ export type RunnerAccountAction = (typeof RUNNER_ACCOUNT_ACTIONS)[number];
 export const RUNNER_ACCOUNT_DESIRED_ACTIONS = ["pause", "resume", "delete"] as const;
 export type RunnerAccountDesiredAction = (typeof RUNNER_ACCOUNT_DESIRED_ACTIONS)[number];
 
+export const RUNNER_ACCOUNT_ENVIRONMENTS = ["host", "isolated"] as const;
+export type RunnerAccountEnvironment = (typeof RUNNER_ACCOUNT_ENVIRONMENTS)[number];
+
 /** Sanitized runner account view synced from a local machine to Nootion (never contains tokens, passwords, or raw credentials). */
 export interface RunnerAccountInfo {
   id: string;
@@ -1860,8 +1863,11 @@ export interface RunnerAccountInfo {
   ownerUserId: string;
   label: string;
   kind: AgentKind;
+  environment: RunnerAccountEnvironment;
   machine: string;
   agentId: string | null;
+  agentName?: string | null;
+  conflictReason?: string | null;
   enabled: boolean;
   state: RunnerAccountState;
   desiredAction: RunnerAccountDesiredAction | null;
@@ -1880,6 +1886,7 @@ export const runnerAccountSyncInput = z
     accountId: z.string().trim().min(1).max(80),
     label: z.string().trim().min(1).max(120),
     kind: kindSchema,
+    environment: z.enum(RUNNER_ACCOUNT_ENVIRONMENTS).default("isolated"),
     machine: z.string().trim().max(120).default(""),
     agentId: z.string().trim().min(1).max(64).nullable().optional(),
     enabled: z.boolean(),
@@ -1920,5 +1927,6 @@ export type RunnerAccountSyncInput = z.infer<typeof runnerAccountSyncInput>;
 export const runnerAccountActionInput = z.object({
   action: z.enum(RUNNER_ACCOUNT_ACTIONS),
   clearLocalConfig: z.boolean().optional(),
+  clearWorkspace: z.boolean().optional(),
 });
 export type RunnerAccountActionInput = z.infer<typeof runnerAccountActionInput>;

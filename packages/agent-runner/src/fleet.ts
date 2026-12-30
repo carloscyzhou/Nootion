@@ -191,15 +191,23 @@ export class Fleet {
           dataDir,
           managedAccount: this.opts.managedAccount,
           onAccountAction: this.opts.managedAccount
-            ? async (action) => {
+            ? async (action, opts) => {
                 const acct = this.opts.managedAccount!;
-                reconcileServerAccountAction(home, acct.accountId, action);
+                reconcileServerAccountAction(home, acct.accountId, action, { clearLocalConfig: opts?.clearLocalConfig });
                 if (action === "pause" || action === "delete") {
                   this.say(`Server requested ${action} for account ${acct.accountId}: stopping local runner`);
                   await this.stop();
                 }
               }
-            : undefined,
+            : async (action) => {
+                if (action === "delete") {
+                  this.say(`Server requested delete for host ${c.kind}: stopping runner and removing local connection`);
+                  this.refused.add(c.token);
+                  const active = this.runners.get(c.token);
+                  this.runners.delete(c.token);
+                  if (active) await active.stop();
+                }
+              },
           mcpConfigPath,
           account: () => accountOf(c.kind, home, this.cliEnv),
           accountSummary: () => accountSummary(c.kind, home, this.cliEnv),

@@ -521,7 +521,11 @@ export function reconcileServerAccountAction(
     startAccount(home, existing.accountId, { install: opts?.install });
     return { applied: true, action };
   }
-  deleteAccount(home, existing.accountId, { clearLocalConfig: opts?.clearLocalConfig ?? false, stop: opts?.stop });
+  deleteAccount(home, existing.accountId, {
+    clearLocalConfig: opts?.clearLocalConfig ?? false,
+    clearWorkspace: opts?.clearLocalConfig ?? false,
+    stop: opts?.stop,
+  });
   return { applied: true, action };
 }
 
@@ -541,6 +545,7 @@ export function toSanitizedSyncPayload(
     accountId: account.accountId,
     label: account.label,
     kind: account.kind,
+    environment: "isolated",
     machine: runtime.machine ?? os.hostname(),
     agentId: runtime.agentId ?? account.agentId ?? null,
     enabled: account.enabled,
@@ -682,9 +687,14 @@ export async function syncLocalAccounts(
       }
       synced += 1;
       if (opts.reconcile !== false) {
-        const body = (await res.json().catch(() => null)) as { desiredAction?: RunnerAccountDesiredAction | null } | null;
+        const body = (await res.json().catch(() => null)) as {
+          desiredAction?: RunnerAccountDesiredAction | null;
+          clearLocalConfig?: boolean;
+        } | null;
         if (body?.desiredAction) {
-          reconcileServerAccountAction(home, account.accountId, body.desiredAction);
+          reconcileServerAccountAction(home, account.accountId, body.desiredAction, {
+            clearLocalConfig: body.clearLocalConfig,
+          });
         }
       }
     } catch {

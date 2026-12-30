@@ -469,7 +469,9 @@ function RunnerAccountsSection({ spaceId }: { spaceId: string | null }) {
           <ul className={`${cardClass} divide-y divide-line overflow-hidden`}>
             {accounts.map((a) => {
               const badge = ACCOUNT_STATE[a.state] ?? ACCOUNT_STATE.offline;
+              const envLabel = a.environment === "host" ? "agents.accounts.env.host" : "agents.accounts.env.isolated";
               const meta = [
+                a.agentName && a.agentName !== a.label ? a.agentName : null,
                 kindName(a.kind),
                 a.maskedHandle,
                 a.machine,
@@ -485,7 +487,12 @@ function RunnerAccountsSection({ spaceId }: { spaceId: string | null }) {
                       <span className="truncate text-sm font-semibold text-ink" title={a.label}>
                         {a.label}
                       </span>
-                      <Badge variant={badge.variant}>{t(badge.label)}</Badge>
+                      <Badge variant="neutral">{t(envLabel)}</Badge>
+                      {a.conflictReason === "account_conflict" ? (
+                        <Badge variant="bad">{t("agents.accounts.conflict")}</Badge>
+                      ) : (
+                        <Badge variant={badge.variant}>{t(badge.label)}</Badge>
+                      )}
                     </div>
                     <p className="mt-1 truncate text-xs text-dim" title={meta}>
                       {meta}
@@ -506,7 +513,7 @@ function RunnerAccountsSection({ spaceId }: { spaceId: string | null }) {
                       label={t("agents.accounts.delete")}
                       disabled={act.isPending}
                       onClick={() => {
-                        setClearConfig(false);
+                        setClearConfig(a.environment === "isolated");
                         setDeleting(a);
                       }}
                     >
@@ -524,15 +531,19 @@ function RunnerAccountsSection({ spaceId }: { spaceId: string | null }) {
         <Modal title={t("agents.accounts.delete")} onClose={() => setDeleting(null)}>
           <div className="space-y-4">
             <p className="text-sm text-ink">{t("agents.accounts.deleteConfirm", { label: deleting.label })}</p>
-            <label className="flex items-center gap-2 text-sm text-dim">
-              <input
-                type="checkbox"
-                checked={clearConfig}
-                onChange={(e) => setClearConfig(e.target.checked)}
-                className="size-4 accent-accent"
-              />
-              <span>{t("agents.accounts.clearConfig")}</span>
-            </label>
+            {deleting.environment === "isolated" ? (
+              <label className="flex items-center gap-2 text-sm text-dim">
+                <input
+                  type="checkbox"
+                  checked={clearConfig}
+                  onChange={(e) => setClearConfig(e.target.checked)}
+                  className="size-4 accent-accent"
+                />
+                <span>{t("agents.accounts.clearConfig")}</span>
+              </label>
+            ) : (
+              <p className="text-xs text-dim">{t("agents.accounts.deleteHostNote")}</p>
+            )}
             <div className="flex justify-end gap-2">
               <Button variant="plain" onClick={() => setDeleting(null)}>
                 {t("common.cancel")}
@@ -540,7 +551,13 @@ function RunnerAccountsSection({ spaceId }: { spaceId: string | null }) {
               <Button
                 variant="danger"
                 disabled={act.isPending}
-                onClick={() => act.mutate({ id: deleting.id, action: "delete", clearLocalConfig: clearConfig })}
+                onClick={() =>
+                  act.mutate({
+                    id: deleting.id,
+                    action: "delete",
+                    clearLocalConfig: deleting.environment === "isolated" ? clearConfig : false,
+                  })
+                }
               >
                 {t("agents.accounts.delete")}
               </Button>
