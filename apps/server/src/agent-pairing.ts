@@ -10,6 +10,8 @@ import { canEditSpace } from "./permissions.js";
 
 /** How long the command shown by "Connect agents" works. */
 const PAIRING_MS = 15 * 60_000;
+/** Max redemptions for a multi-use account pairing within its 15-minute window. */
+const MAX_MULTI_USES = 20;
 /** Letters and digits that can't be mistaken for one another: 32 of them, 5 bits each. */
 const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 export const PAIRING_CODE = /^[A-Z2-9]{20}$/;
@@ -42,6 +44,8 @@ interface Pairing {
   kinds: AgentKind[];
   userId: string;
   expiresAt: number;
+  multiUse: boolean;
+  uses: number;
   agents: AgentPairing["agents"] | null;
 }
 
@@ -74,7 +78,16 @@ export function createAgentPairing(app: FastifyInstance) {
 
   const view = (p: Pairing, now: number): AgentPairing => ({
     id: p.id,
-    status: p.agents ? "connected" : now >= p.expiresAt ? "expired" : "waiting",
+    status:
+      now >= p.expiresAt
+        ? "expired"
+        : p.multiUse
+          ? p.uses >= MAX_MULTI_USES
+            ? "connected"
+            : "waiting"
+          : p.agents
+            ? "connected"
+            : "waiting",
     expiresAt: new Date(p.expiresAt).toISOString(),
     spaceIds: p.spaceIds,
     newSpaces: p.newSpaces,
@@ -85,7 +98,7 @@ export function createAgentPairing(app: FastifyInstance) {
     spaceId: string,
     userId: string,
     now = Date.now(),
-    chosen: { spaceIds?: string[]; newSpaces?: boolean; machine?: string; kinds?: AgentKind[] } = {},
+    chosen: { spaceIds?: string[]; newSpaces?: boolean; multiUse?: boolean; machine?: string; kinds?: AgentKind[] } = {},
   ): NewAgentPairing {
     forgetOld(now);
     const code = [...randomBytes(20)].map((b) => ALPHABET[b % 32]).join("");
@@ -99,6 +112,8 @@ export function createAgentPairing(app: FastifyInstance) {
       kinds: chosen.kinds ?? [],
       userId,
       expiresAt: now + PAIRING_MS,
+      multiUse: chosen.multiUse ?? false,
+      uses: 0,
       agents: null,
     };
     pairings.set(pairing.id, pairing);
@@ -143,8 +158,14 @@ export function createAgentPairing(app: FastifyInstance) {
   ): AgentPairResponse {
     const hash = hashToken(input.code);
     const p = [...pairings.values()].find((x) => x.codeHash === hash);
-    if (!p || p.agents || now >= p.expiresAt) {
-      throw new HttpError(410, "pairing_expired", "This command was already used or has expired: get a new one in Nootion.");
+    if (!p) {
+      throw new HttpError(410, "pairing_not_found", "This pairing code is no longer valid (the server may have restarted): get a new one in Nootion.");
+    }
+    if (now >= p.expiresAt) {
+      throw new HttpError(410, "pairing_expired", "This command has expired: get a new one in Nootion.");
+    }
+    if (p.multiUse ? p.uses >= MAX_MULTI_USES : !!p.agents) {
+      throw new HttpError(410, "pairing_used", "This command was already used: get a new one in Nootion.");
     }
     // The person may have lost their access since they asked for the command.
     const user = db.select({ disabled: users.disabled }).from(users).where(eq(users.id, p.userId)).get();
@@ -202,7 +223,9 @@ export function createAgentPairing(app: FastifyInstance) {
         spaces: memberships.map((m) => ({ id: m.spaceId, name: nameOf.get(m.spaceId) ?? "" })),
       };
     });
-    p.agents = connected.map(({ agent }) => ({ id: agent.id, name: agent.name, kind: agent.kind }));
+    p.uses += 1;
+    const added = connected.map(({ agent }) => ({ id: agent.id, name: agent.name, kind: agent.kind }));
+    p.agents = p.multiUse && p.agents ? [...p.agents, ...added] : added;
     for (const id of new Set([p.spaceId, ...connected.flatMap((c) => c.spaces.map((x) => x.id))])) app.liveEvents.notifyAgentsChanged(id);
     return { baseUrl: app.config.appUrl, computerToken, agents: connected };
   }

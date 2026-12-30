@@ -3530,6 +3530,8 @@ export const en = {
   "agents.guide.label": "Account label",
   "agents.guide.accountId": "Account ID (optional)",
   "agents.guide.connectNow": "Connect to selected spaces right after login",
+  "agents.guide.refreshCode": "Refresh code",
+  "agents.guide.refreshingCode": "Refreshing pairing code…",
   "agents.guide.autoStart": "Start background runner right after login",
   "agents.guide.action": "Action",
   "agents.guide.action.list": "List",

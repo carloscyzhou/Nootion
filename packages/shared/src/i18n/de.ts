@@ -3559,6 +3559,8 @@ export const de: Catalogue = {
   "agents.guide.label": "Kontobezeichnung",
   "agents.guide.accountId": "Konto-ID (optional)",
   "agents.guide.connectNow": "Nach der Anmeldung direkt verbinden",
+  "agents.guide.refreshCode": "Code aktualisieren",
+  "agents.guide.refreshingCode": "Neuer Verbindungscode wird geladen…",
   "agents.guide.autoStart": "Nach der Anmeldung sofort im Hintergrund starten",
   "agents.guide.action": "Aktion",
   "agents.guide.action.list": "Liste",

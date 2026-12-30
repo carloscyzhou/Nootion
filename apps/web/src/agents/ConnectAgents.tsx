@@ -46,10 +46,18 @@ export function ConnectAgentsDialog({ first, projectId, onClose }: { first: Conn
     queryFn: () => api<{ accounts: RunnerAccountInfo[] }>(spacePath(spaceId, "/runner-accounts")),
     enabled: way === "accounts",
   });
-  // One pairing for as long as the dialog is open, renewed when it expires unused.
+  // Separate pairings for terminal (single-use) vs accounts guide (multi-use within 15 min),
+  // so running `curl | sh` never consumes the code shown in the accounts tab.
+  const pairingScope = way === "accounts" ? "accounts" : "terminal";
   const made = useQuery({
-    queryKey: ["agent-pairing", spaceId],
-    queryFn: async () => (await api<{ pairing: NewAgentPairing }>(spacePath(spaceId, "/pairings"), { method: "POST", body: reach })).pairing,
+    queryKey: ["agent-pairing", spaceId, pairingScope],
+    queryFn: async () =>
+      (
+        await api<{ pairing: NewAgentPairing }>(spacePath(spaceId, "/pairings"), {
+          method: "POST",
+          body: pairingScope === "accounts" ? { ...reach, multiUse: true } : reach,
+        })
+      ).pairing,
     staleTime: Infinity,
     gcTime: 0,
     retry: false,
@@ -60,7 +68,7 @@ export function ConnectAgentsDialog({ first, projectId, onClose }: { first: Conn
   const live = useQuery({
     queryKey: ["agents", spaceId, "pairing", id],
     queryFn: async () => (await api<{ pairing: AgentPairing }>(spacePath(spaceId, `/pairings/${id}`))).pairing,
-    enabled: !!id,
+    enabled: !!id && !made.isFetching,
     gcTime: 0,
     refetchInterval: (query) => (query.state.data?.status === "connected" ? false : 3000),
   });
@@ -74,9 +82,13 @@ export function ConnectAgentsDialog({ first, projectId, onClose }: { first: Conn
   };
   useEffect(() => {
     if (status === "expired" || live.isError || (way === "accounts" && status === "connected")) {
-      void qc.invalidateQueries({ queryKey: ["agent-pairing", spaceId] });
+      void qc.invalidateQueries({ queryKey: ["agent-pairing", spaceId, pairingScope] });
     }
-  }, [status, live.isError, way, qc, spaceId]);
+  }, [status, live.isError, way, qc, spaceId, pairingScope]);
+  const accountsPairingCode =
+    made.isFetching || status === "expired" || live.isError || status === "connected"
+      ? null
+      : pairingCodeFromCommand(made.data?.command);
 
   const agents = agentsOf(board);
   // Those that came while the dialog was open.
@@ -115,7 +127,9 @@ export function ConnectAgentsDialog({ first, projectId, onClose }: { first: Conn
             ) : way === "accounts" ? (
               <RunnerGuide
                 accounts={runnerAccounts.data?.accounts ?? []}
-                pairingCode={pairingCodeFromCommand(made.data?.command)}
+                pairingCode={accountsPairingCode}
+                pairingLoading={made.isFetching}
+                onRefreshPairing={() => void qc.invalidateQueries({ queryKey: ["agent-pairing", spaceId, "accounts"] })}
                 windows={windows}
                 onWindowsChange={setWindows}
               />
@@ -159,7 +173,7 @@ export function ConnectAgentsDialog({ first, projectId, onClose }: { first: Conn
                 {status === "connected" ? (
                   <Joined agents={live.data?.agents ?? []} />
                 ) : (
-                  made.data && (
+                  made.data && !made.isFetching && (
                     <Section
                       title={t("agents.connect.paste")}
                       aside={

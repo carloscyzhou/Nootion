@@ -1290,7 +1290,12 @@ const spaceIdsSchema = z.array(z.string().trim().min(1).max(64)).min(1).max(100)
 
 const pairingChoices = { machine: z.string().trim().max(40).optional(), kinds: z.array(z.enum(AGENT_CLI_KINDS)).max(10).optional() };
 /** The spaces the agents being connected may work in. */
-export const agentPairingInput = z.object({ spaceIds: spaceIdsSchema.optional(), newSpaces: z.boolean().default(false), ...pairingChoices });
+export const agentPairingInput = z.object({
+  spaceIds: spaceIdsSchema.optional(),
+  newSpaces: z.boolean().default(false),
+  multiUse: z.boolean().default(false),
+  ...pairingChoices,
+});
 export const agentSpacesInput = z.object({ spaceIds: spaceIdsSchema, newSpaces: z.boolean().default(false) });
 /** Changed while the command is on the screen: the spaces, what to call its agents, and which command lines to connect. */
 export const agentPairingUpdate = agentSpacesInput.extend(pairingChoices);

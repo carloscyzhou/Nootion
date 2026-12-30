@@ -3467,6 +3467,8 @@ export const zh: Catalogue = {
   "agents.guide.label": "账号标签",
   "agents.guide.accountId": "账号 ID（可选）",
   "agents.guide.connectNow": "登录完成后自动接入当前空间",
+  "agents.guide.refreshCode": "刷新连接码",
+  "agents.guide.refreshingCode": "正在获取新连接码…",
   "agents.guide.autoStart": "登录后立即启动后台运行",
   "agents.guide.action": "选择操作",
   "agents.guide.action.list": "列表",

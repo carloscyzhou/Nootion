@@ -197,13 +197,16 @@ export async function connectComputer(opts: {
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
   });
-  const answer = (await res.json().catch(() => ({}))) as AgentPairResponse & { message?: string };
+  const answer = (await res.json().catch(() => ({}))) as AgentPairResponse & { error?: string; code?: string; message?: string };
   if (!res.ok) {
-    throw new Error(
-      res.status === 410
-        ? say("这条命令已经用过或已过期，请在 Nootion 里重新获取。", "This command was already used or has expired: get a new one in Nootion.")
-        : (answer.message ?? `HTTP ${res.status}`),
-    );
+    const errCode = answer.error ?? answer.code;
+    const gone =
+      errCode === "pairing_used"
+        ? say("这条连接码已经被使用过了，请在 Nootion 里刷新获取新连接码。", "This pairing code was already used: refresh to get a new one in Nootion.")
+        : errCode === "pairing_not_found"
+          ? say("这条连接码已失效（服务端可能刚重启），请在 Nootion 里重新获取。", "This pairing code is no longer valid (the server may have restarted): get a new one in Nootion.")
+          : say("这条命令已经用过或已过期，请在 Nootion 里重新获取。", "This command was already used or has expired: get a new one in Nootion.");
+    throw new Error(res.status === 410 ? gone : (answer.message ?? `HTTP ${res.status}`));
   }
 
   const firstAgent = answer.agents[0]?.agent;

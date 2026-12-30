@@ -9,8 +9,10 @@ import {
   quotaOut,
   t,
   type AgentInfo,
+  type AgentPairing,
   type AgentTaskInfo,
   type MessageKey,
+  type NewAgentPairing,
   type RunnerAccountInfo,
   type RunnerAccountState,
 } from "@nootion/shared";
@@ -26,7 +28,7 @@ import { spacePath, type AgentInSpaces, type AgentSpace } from "./data";
 import { AgentMark, Ago, cardClass, clock, IconButton, kindName, quotaText, StatusText } from "./parts";
 import { hasPlan, leftText, PlanSkeleton, PlanUsage } from "./PlanUsage";
 import { ProbeDetails } from "./ProbeDetails";
-import { RunnerGuide } from "./RunnerGuide";
+import { pairingCodeFromCommand, RunnerGuide } from "./RunnerGuide";
 import { fmtTokens, splitText, sumUsage, usageText, usageToday } from "./Usage";
 
 
@@ -389,6 +391,41 @@ function RunnerAccountsSection({ spaceId }: { spaceId: string | null }) {
     enabled: !!spaceId,
   });
 
+  const pairing = useQuery({
+    queryKey: ["agent-pairing", spaceId, "accounts"],
+    queryFn: async () =>
+      (
+        await api<{ pairing: NewAgentPairing }>(spacePath(spaceId!, "/pairings"), {
+          method: "POST",
+          body: { spaceIds: [spaceId!], newSpaces: true, multiUse: true },
+        })
+      ).pairing,
+    enabled: showAdd && !!spaceId,
+    staleTime: Infinity,
+    gcTime: 0,
+    retry: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  });
+  const pairingId = pairing.data?.id;
+  const pairingLive = useQuery({
+    queryKey: ["agents", spaceId, "pairing", pairingId],
+    queryFn: async () => (await api<{ pairing: AgentPairing }>(spacePath(spaceId!, `/pairings/${pairingId}`))).pairing,
+    enabled: showAdd && !!spaceId && !!pairingId && !pairing.isFetching,
+    gcTime: 0,
+    refetchInterval: 3000,
+  });
+  const pairingStatus = pairingLive.data?.status ?? "waiting";
+  useEffect(() => {
+    if (showAdd && spaceId && (pairingStatus === "expired" || pairingStatus === "connected" || pairingLive.isError)) {
+      void qc.invalidateQueries({ queryKey: ["agent-pairing", spaceId, "accounts"] });
+    }
+  }, [showAdd, spaceId, pairingStatus, pairingLive.isError, qc]);
+  const pairingCode =
+    pairing.isFetching || pairingStatus === "expired" || pairingStatus === "connected" || pairingLive.isError
+      ? null
+      : pairingCodeFromCommand(pairing.data?.command);
+
   const act = useMutation({
     mutationFn: (vars: { id: string; action: "start" | "stop" | "delete"; clearLocalConfig?: boolean }) =>
       api<{ account: RunnerAccountInfo }>(spacePath(spaceId!, `/runner-accounts/${vars.id}/action`), {
@@ -419,7 +456,13 @@ function RunnerAccountsSection({ spaceId }: { spaceId: string | null }) {
       <div className="space-y-3" data-runner-accounts>
         {showAdd && (
           <div className={`${cardClass} p-4`}>
-            <RunnerGuide accounts={accounts} compact />
+            <RunnerGuide
+              accounts={accounts}
+              pairingCode={pairingCode}
+              pairingLoading={pairing.isFetching}
+              onRefreshPairing={() => void qc.invalidateQueries({ queryKey: ["agent-pairing", spaceId, "accounts"] })}
+              compact
+            />
           </div>
         )}
         {accounts.length > 0 && (

@@ -3555,6 +3555,8 @@ export const es: Catalogue = {
   "agents.guide.label": "Etiqueta de cuenta",
   "agents.guide.accountId": "ID de cuenta (opcional)",
   "agents.guide.connectNow": "Conectar a los espacios tras iniciar sesión",
+  "agents.guide.refreshCode": "Actualizar código",
+  "agents.guide.refreshingCode": "Obteniendo nuevo código…",
   "agents.guide.autoStart": "Iniciar en segundo plano tras iniciar sesión",
   "agents.guide.action": "Acción",
   "agents.guide.action.list": "Listar",

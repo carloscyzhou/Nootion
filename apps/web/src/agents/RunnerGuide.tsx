@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { AGENT_CLI_KINDS, t, type AgentCliKind, type RunnerAccountInfo } from "@nootion/shared";
-import { Check } from "lucide-react";
+import { Check, LoaderCircle, RefreshCw } from "lucide-react";
 import { AgentMark, CopyLine, inputClass, kindName, Segments, Switch } from "./parts";
 import { Section } from "./Split";
 
@@ -125,6 +125,8 @@ export function buildRunnerCommand(input: BuildRunnerCommandInput): string {
 export function RunnerGuide({
   accounts = [],
   pairingCode = null,
+  pairingLoading = false,
+  onRefreshPairing,
   defaultMode = "login",
   windows: controlledWindows,
   onWindowsChange,
@@ -132,6 +134,8 @@ export function RunnerGuide({
 }: {
   accounts?: RunnerAccountInfo[];
   pairingCode?: string | null;
+  pairingLoading?: boolean;
+  onRefreshPairing?: () => void;
   defaultMode?: RunnerGuideMode;
   windows?: boolean;
   onWindowsChange?: (windows: boolean) => void;
@@ -180,6 +184,9 @@ export function RunnerGuide({
   );
 
   const needsAccount = mode === "manage" && (manageAction === "connect" || manageAction === "start" || manageAction === "stop" || manageAction === "delete");
+  const hasPairing = Boolean(pairingCode || pairingLoading);
+  const usesPairing = (mode === "login" && connectNow) || (mode === "manage" && manageAction === "connect");
+  const waitingForCode = usesPairing && pairingLoading && !pairingCode;
 
   return (
     <div className={compact ? "space-y-4" : "space-y-6"} data-runner-guide={mode}>
@@ -260,7 +267,7 @@ export function RunnerGuide({
           </div>
 
           <div className="space-y-2">
-            {pairingCode && <Switch label={t("agents.guide.connectNow")} checked={connectNow} onChange={setConnectNow} />}
+            {hasPairing && <Switch label={t("agents.guide.connectNow")} checked={connectNow} onChange={setConnectNow} />}
             <Switch label={t("agents.guide.autoStart")} checked={autoStart} onChange={setAutoStart} />
           </div>
         </div>
@@ -273,7 +280,7 @@ export function RunnerGuide({
               label={t("agents.guide.action")}
               options={[
                 { value: "list" as const, label: t("agents.guide.action.list") },
-                ...(pairingCode ? [{ value: "connect" as const, label: t("agents.guide.action.connect") }] : []),
+                ...(hasPairing ? [{ value: "connect" as const, label: t("agents.guide.action.connect") }] : []),
                 { value: "start" as const, label: t("agents.guide.action.start") },
                 { value: "stop" as const, label: t("agents.guide.action.stop") },
                 { value: "delete" as const, label: t("agents.guide.action.delete") },
@@ -357,8 +364,31 @@ export function RunnerGuide({
         </div>
       )}
 
-      <Section title={t("agents.connect.paste")}>
-        <CopyLine label={t("agents.connect.paste")} text={command} />
+      <Section
+        title={t("agents.connect.paste")}
+        aside={
+          onRefreshPairing && usesPairing ? (
+            <button
+              type="button"
+              disabled={pairingLoading}
+              onClick={onRefreshPairing}
+              className="inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-xs font-medium text-dim transition-colors hover:bg-fill hover:text-ink disabled:opacity-50"
+              data-guide-refresh-code
+            >
+              <RefreshCw size={13} className={pairingLoading ? "animate-spin" : ""} />
+              {t("agents.guide.refreshCode")}
+            </button>
+          ) : undefined
+        }
+      >
+        {waitingForCode ? (
+          <div className="flex h-12 items-center gap-2 rounded-2xl bg-fill px-4 text-sm text-dim" data-guide-code-loading>
+            <LoaderCircle size={15} className="animate-spin" />
+            {t("agents.guide.refreshingCode")}
+          </div>
+        ) : (
+          <CopyLine label={t("agents.connect.paste")} text={command} />
+        )}
       </Section>
     </div>
   );

@@ -133,13 +133,20 @@ describe("connecting agents without a key", () => {
 
   it("refuses wrong and expired codes, other people's pairings and agents asking for one", async () => {
     const pair = (code: string) => app.inject({ method: "POST", url: "/api/agents/pair", payload: { code, machine: "x", agents: [{ kind: "codex" }] } });
-    expect((await pair("AAAAAAAAAAAAAAAAAAAA")).statusCode).toBe(410);
+    const missing = await pair("AAAAAAAAAAAAAAAAAAAA");
+    expect(missing.statusCode).toBe(410);
+    expect(missing.json().error).toBe("pairing_not_found");
     const old = app.agentPairing.create(space, (await admin.get("/api/auth/me")).json().user.id, Date.now() - 16 * 60_000);
-    expect((await pair(codeOf(old))).statusCode).toBe(410);
+    const expired = await pair(codeOf(old));
+    expect(expired.statusCode).toBe(410);
+    expect(expired.json().error).toBe("pairing_expired");
     expect((await app.inject({ method: "GET", url: `/api/agents/connect/${encodeURIComponent('A"; rm -rf /')}` })).statusCode).toBe(404);
     expect((await app.inject({ method: "POST", url: `/api/spaces/${space}/agents/pairings`, payload: {} })).statusCode).toBe(401);
     const p = await pairing();
     const token = (await pair(codeOf(p))).json().agents[0].token as string;
+    const used = await pair(codeOf(p));
+    expect(used.statusCode).toBe(410);
+    expect(used.json().error).toBe("pairing_used");
     const asAgent = await app.inject({
       method: "POST",
       url: `/api/spaces/${space}/agents/pairings`,
@@ -147,6 +154,27 @@ describe("connecting agents without a key", () => {
       payload: {},
     });
     expect(asAgent.statusCode).toBe(403);
+  });
+
+  it("allows multiUse account pairings to connect multiple accounts within TTL", async () => {
+    const p = (await admin.post(`/api/spaces/${space}/agents/pairings`, { multiUse: true })).json().pairing as NewAgentPairing;
+    const code = codeOf(p);
+    const first = await app.inject({
+      method: "POST",
+      url: "/api/agents/pair",
+      payload: { code, machine: "mac-mini", name: "claude-work", agents: [{ kind: "claude-code" }] },
+    });
+    expect(first.statusCode).toBe(200);
+    // Still waiting for more accounts within the 15-minute window.
+    const mid = (await admin.get(`/api/spaces/${space}/agents/pairings/${p.id}`)).json().pairing;
+    expect(mid.status).toBe("waiting");
+    const second = await app.inject({
+      method: "POST",
+      url: "/api/agents/pair",
+      payload: { code, machine: "mac-mini", name: "agy-work", agents: [{ kind: "antigravity" }] },
+    });
+    expect(second.statusCode).toBe(200);
+    expect(second.json().agents[0].agent.name).toBe("agy-work");
   });
 
   it("works from the command itself, with the runner the server gives", async () => {

@@ -3558,6 +3558,8 @@ export const fr: Messages = {
   "agents.guide.label": "Libellé du compte",
   "agents.guide.accountId": "ID de compte (optionnel)",
   "agents.guide.connectNow": "Connecter aux espaces juste après la connexion",
+  "agents.guide.refreshCode": "Actualiser le code",
+  "agents.guide.refreshingCode": "Actualisation du code…",
   "agents.guide.autoStart": "Démarrer en arrière-plan juste après la connexion",
   "agents.guide.action": "Action",
   "agents.guide.action.list": "Lister",
