@@ -1,4 +1,5 @@
-import { execFile, spawnSync } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
+import { createInterface } from "node:readline";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -368,6 +369,39 @@ export function invocation(
   return { ...spec, args: [...spec.args.slice(0, at), ...options, ...spec.args.slice(at)] };
 }
 
+// The debug catalog has no default marker. Ask this account's CLI without starting a turn.
+async function codexDefault(file: string, home: string, env: NodeJS.ProcessEnv): Promise<AgentTuning["defaults"]> {
+  const child = spawn(file, ["app-server"], { cwd: home, env, timeout: 15_000, stdio: ["pipe", "pipe", "ignore"] });
+  const lines = createInterface({ input: child.stdout });
+  child.on("error", () => lines.close());
+  child.stdin.on("error", () => lines.close());
+  const send = (id: number | undefined, method: string, params: object) =>
+    child.stdin.write(JSON.stringify({ id, method, params }) + "\n");
+  try {
+    send(1, "initialize", { clientInfo: { name: "nootion", version: "1" } });
+    for await (const line of lines) {
+      const response = JSON.parse(line);
+      if (response.error) break;
+      if (response.id === 1) {
+        send(undefined, "initialized", {});
+        send(2, "model/list", {});
+      } else if (response.id === 2) {
+        const item = response.result?.data?.find((m: { isDefault?: boolean }) => m.isDefault === true);
+        if (typeof item?.id === "string" && /^[A-Za-z0-9][\w.:/@+[\]-]{0,119}$/.test(item.id)) {
+          const effort = item.defaultReasoningEffort;
+          return { model: item.id, ...(typeof effort === "string" && /^[a-z]{1,20}$/.test(effort) ? { effort } : {}) };
+        }
+        break;
+      }
+    }
+  } finally {
+    lines.close();
+    child.stdin.end();
+    child.kill();
+  }
+  return undefined;
+}
+
 /** What can be chosen for a command line of this computer; its models are asked for, for half a minute at most. */
 export async function tuningOf(kind: AgentKind, home = os.homedir()): Promise<AgentTuning | null> {
   const cli = cliOf(kind, home);
@@ -390,7 +424,10 @@ export async function tuningOf(kind: AgentKind, home = os.homedir()): Promise<Ag
     }
   }
   const known = models.filter((m) => m.id.length <= 120 && /^[A-Za-z0-9][\w.:/@+[\]-]*$/.test(m.id)).slice(0, 300);
-  return { model: !!cli.tune.model, models: known, efforts: cli.tune.effort ? cli.efforts : [] };
+  const defaults = kind === "codex" && !defaultsOf(kind, home).model
+    ? await codexDefault(file, home, isolatedCliSpawnEnv(kind, home, cliEnv(home))).catch(() => undefined)
+    : undefined;
+  return { ...(defaults ? { defaults } : {}), model: !!cli.tune.model, models: known, efforts: cli.tune.effort ? cli.efforts : [] };
 }
 
 /** What a command line takes when nothing is named, as set in its own settings; empty where it doesn't say. */

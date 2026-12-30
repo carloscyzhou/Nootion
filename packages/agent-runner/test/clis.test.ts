@@ -40,7 +40,8 @@ const put = (file: string, value: unknown) => {
 
 beforeEach(() => {
   home = fs.mkdtempSync(path.join(os.tmpdir(), "nootion-clis-"));
-  for (const name of ["CODEX_HOME", "CLAUDE_CONFIG_DIR"]) vi.stubEnv(name, "");
+  for (const name of ["CODEX_HOME", "CLAUDE_CONFIG_DIR", "NOOTION_CLI_CONFIG_DIR"]) vi.stubEnv(name, "");
+  vi.stubEnv("HOME", home);
   vi.stubEnv("PATH", "/nowhere");
 });
 afterEach(() => {
@@ -315,4 +316,25 @@ describe("the account of a command line", () => {
     // Signed in with an API key, or an answer of another shape: nothing is made up.
     for (const out of ["", "usage is not available", usage([]), usage(undefined), '{"status":"ERROR"}']) expect(antigravityPlan(out, now)).toBeNull();
   });
+});
+
+it("asks Codex for the marked default in the isolated home, respecting explicit settings", async () => {
+  const file = install("codex");
+  const dir = path.join(home, "isolated");
+  fs.mkdirSync(dir);
+  vi.stubEnv("CODEX_HOME", dir);
+  fs.writeFileSync(file, `#!/bin/sh
+[ "$CODEX_HOME" = "${dir}" ] || exit 1
+if [ "$1" = debug ]; then echo '{"models":[{"slug":"first"},{"slug":"actual"}]}'; exit; fi
+[ "$1" = app-server ] || exit 1
+read -r init
+echo '{"id":1,"result":{}}'
+read -r initialized
+read -r models
+case "$models" in *model/list*) echo '{"id":2,"result":{"data":[{"id":"first"},{"id":"actual","isDefault":true,"defaultReasoningEffort":"low"}]}}';; esac
+`);
+  expect((await tuningOf("codex", home))?.defaults).toEqual({ model: "actual", effort: "low" });
+  put("isolated/config.toml", 'model = "chosen"');
+  expect((await tuningOf("codex", home))?.defaults).toBeUndefined();
+  expect(defaultsOf("codex", home)).toEqual({ model: "chosen" });
 });

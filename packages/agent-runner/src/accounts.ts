@@ -45,6 +45,7 @@ export interface LocalRunnerAccount {
   fingerprint?: string;
   createdAt: string;
   updatedAt: string;
+  loginPending?: boolean;
   lastStartedAt?: string;
   lastStoppedAt?: string;
 }
@@ -93,7 +94,7 @@ export function accountIdFor(kind: AgentKind, labelOrSlug?: string): string {
 }
 
 export function listAccounts(home = os.homedir()): LocalRunnerAccount[] {
-  return Object.values(readRegistry(home).accounts).sort((a, b) => a.accountId.localeCompare(b.accountId));
+  return Object.values(readRegistry(home).accounts).filter((a) => !a.loginPending).sort((a, b) => a.accountId.localeCompare(b.accountId));
 }
 
 export function getAccount(home: string, query: string): LocalRunnerAccount | null {
@@ -180,6 +181,7 @@ export function createAccount(
     kind: AgentKind;
     accountId?: string;
     label?: string;
+    loginPending?: boolean;
     enabled?: boolean;
     baseUrl?: string;
     agentId?: string;
@@ -197,6 +199,7 @@ export function createAccount(
   }
   const now = new Date().toISOString();
   const existing = registry.accounts[accountId];
+  if (existing?.loginPending) throw new Error("Account login already in progress.");
   const baseDir = path.join(defaultDataDir(home), "accounts", accountId);
   const cliConfigDir = path.join(baseDir, "cli-home");
   const defaultRepoDir = path.join(home, "Nootion", "accounts", accountId);
@@ -205,6 +208,7 @@ export function createAccount(
 
   const account: LocalRunnerAccount = {
     ...(existing ?? {}),
+    ...(opts.loginPending ? { loginPending: true } : {}),
     accountId,
     label: opts.label?.trim() || existing?.label || accountId,
     kind: opts.kind,
@@ -232,7 +236,7 @@ export function updateAccount(
   patch: Partial<
     Pick<
       LocalRunnerAccount,
-      "label" | "enabled" | "baseUrl" | "agentId" | "ownerUserId" | "ownerName" | "maskedHandle" | "fingerprint" | "lastStartedAt" | "lastStoppedAt"
+      "loginPending" | "label" | "enabled" | "baseUrl" | "agentId" | "ownerUserId" | "ownerName" | "maskedHandle" | "fingerprint" | "lastStartedAt" | "lastStoppedAt"
     >
   >,
 ): LocalRunnerAccount {
@@ -464,7 +468,7 @@ export async function loginAccount(
   const derivedId = accountIdFor(opts.kind, opts.label);
   const existing = hasExplicitTarget
     ? ((opts.accountId ? getAccount(home, opts.accountId) : null) ??
-        listAccounts(home).find((a) => a.kind === opts.kind && a.accountId === derivedId) ??
+        (!opts.accountId ? listAccounts(home).find((a) => a.kind === opts.kind && a.accountId === derivedId) : null) ??
         null)
     : null;
   const wasCreated = !existing;
@@ -475,11 +479,28 @@ export async function loginAccount(
       accountId: opts.accountId,
       label: opts.label,
       enabled: true,
+      loginPending: true,
     });
-  const cmd = officialLoginCommand(account.kind, home);
-  const isolatedEnv = ensureAccountCliDirs(account);
-  const fullEnv = isolatedCliSpawnEnv(account.kind, home, cliEnv(home, isolatedEnv));
-  const result = await (opts.runLogin ?? createInteractiveLoginRunner(account.kind))(cmd.binary, cmd.args, fullEnv);
+  let result: LoginRunnerResult | undefined;
+  const isolatedEnv = cliEnvForAccount(account);
+  let fullEnv: NodeJS.ProcessEnv;
+  try {
+    const cmd = officialLoginCommand(account.kind, home);
+    ensureAccountCliDirs(account);
+    fullEnv = isolatedCliSpawnEnv(account.kind, home, cliEnv(home, isolatedEnv));
+    result = await (opts.runLogin ?? createInteractiveLoginRunner(account.kind))(cmd.binary, cmd.args, fullEnv);
+    if (!result.ok) return { account, loginOk: false, status: result.status, error: result.error };
+  } finally {
+    // Release only our reservation. A failed retry must never remove an existing login or workspace.
+    if (wasCreated && !result?.ok) {
+      const registry = readRegistry(home);
+      const pending = registry.accounts[account.accountId];
+      if (pending?.loginPending && pending.createdAt === account.createdAt) {
+        delete registry.accounts[account.accountId];
+        writeRegistry(home, registry);
+      }
+    }
+  }
   let summary = accountSummary(account.kind, home, isolatedEnv);
   if (!summary && result.ok && account.kind === "antigravity" && !opts.runLogin) {
     summary = probeAntigravityAccount(home, account.cliConfigDir, fullEnv);
@@ -528,6 +549,7 @@ export async function loginAccount(
       ? summary.label.replace(/^[^·]+·\s*/, "").trim() || account.label
       : undefined;
   const updated = updateAccount(home, account.accountId, {
+    loginPending: false,
     ...(autoLabel ? { label: autoLabel } : {}),
     ...(summary ? { maskedHandle: summary.label, fingerprint: summary.fingerprint } : {}),
   });
@@ -746,7 +768,7 @@ export function toSanitizedSyncPayload(
   };
 }
 
-/** Deduplicates local accounts that represent the same CLI identity (same fingerprint/handle, or identical uninitialized kind+label). */
+/** Deduplicates local accounts that represent the same CLI identity (same fingerprint/handle). */
 export function dedupeAccountsForSync(
   accounts: { account: LocalRunnerAccount; running: boolean }[],
 ): { account: LocalRunnerAccount; running: boolean }[] {
@@ -760,9 +782,7 @@ export function dedupeAccountsForSync(
       ? `${a.kind}:fp:${a.fingerprint}`
       : a.maskedHandle
         ? `${a.kind}:h:${a.maskedHandle.toLowerCase()}`
-        : !a.agentId && !item.running
-          ? `${a.kind}:anon:${a.label.trim().toLowerCase()}`
-          : `${a.kind}:id:${a.accountId}`;
+        : `${a.kind}:id:${a.accountId}`;
     const prev = byKey.get(key);
     if (!prev) {
       byKey.set(key, item);
@@ -851,7 +871,20 @@ export async function syncLocalAccounts(
     return { account, running: checkRunning(home, serviceProfileForAccount(account), account) };
   });
 
-  const unique = dedupeAccountsForSync(enriched);
+  const unique = dedupeAccountsForSync(enriched.filter(({ account, running }) => {
+    if (running || account.agentId || account.fingerprint || account.maskedHandle || savedConnections(home, account.dataDir).length) return true;
+    // Older Codex login failures left bare registrations. Keep any files and all linked accounts.
+    if (account.kind === "codex" && !account.baseUrl && !account.ownerUserId && !account.lastStartedAt &&
+        !fs.existsSync(path.join(account.cliConfigDir, ".codex", "auth.json")) &&
+        !fs.existsSync(path.join(account.dataDir, "agents.json"))) {
+      const registry = readRegistry(home);
+      if (registry.accounts[account.accountId]?.updatedAt === account.updatedAt) {
+        delete registry.accounts[account.accountId];
+        writeRegistry(home, registry);
+      }
+    }
+    return false;
+  }));
 
   let synced = 0;
   let failed = 0;

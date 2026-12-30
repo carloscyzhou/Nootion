@@ -81,7 +81,7 @@ describe("Runner multi-account server sync, sanitization, consistency & audit", 
     const list1 = await admin.get(`/api/spaces/${spaceId}/agents/runner-accounts`);
     expect(list1.statusCode).toBe(200);
     const accounts1 = list1.json().accounts as { id: string; accountId: string; enabled: boolean; state: string }[];
-    expect(accounts1.map((x) => x.accountId)).toEqual(["claude-work", "agy-alt"]);
+    expect(accounts1.map((x) => x.accountId)).toEqual(["agy-alt", "claude-work"]);
     const rowA = accounts1.find((x) => x.accountId === "claude-work")!;
     const rowB = accounts1.find((x) => x.accountId === "agy-alt")!;
 
@@ -155,6 +155,9 @@ describe("Runner multi-account server sync, sanitization, consistency & audit", 
     });
     expect(sync.statusCode).toBe(200);
     expect(sync.json().account.agentId).toBeNull();
+    const list = await admin.get(`/api/spaces/${spaceId}/agents/runner-accounts`);
+    expect(list.statusCode).toBe(200);
+    expect(list.json().accounts).not.toContainEqual(expect.objectContaining({ accountId: "antigravity-work" }));
 
     const rowId = sync.json().account.id as string;
     const del = await admin.post(`/api/spaces/${spaceId}/agents/runner-accounts/${rowId}/action`, { action: "delete" });
@@ -210,7 +213,10 @@ describe("Runner multi-account server sync, sanitization, consistency & audit", 
     expect(dup.json().account.id).toBe(first.json().account.id);
 
     const list = await admin.get(`/api/spaces/${spaceId}/agents/runner-accounts`);
-    expect(list.json().accounts).toHaveLength(1);
+    expect(list.json().accounts).toEqual([
+      expect.objectContaining({ environment: "host", agentId: main.agent.id }),
+      expect.objectContaining({ environment: "isolated", id: first.json().account.id }),
+    ]);
   });
 
   it("revives a previously soft-deleted runner account when a brand-new active agent reconnects with the same accountId", async () => {

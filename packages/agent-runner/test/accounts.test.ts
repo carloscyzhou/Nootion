@@ -26,6 +26,7 @@ import {
   syncLocalAccounts,
   systemdUnit,
   toSanitizedSyncPayload,
+  updateAccount,
 } from "../src/index.js";
 
 const tmpDirs: string[] = [];
@@ -278,12 +279,36 @@ describe("Runner account start/stop, delete safety, and restart recovery", () =>
     expect(getAccount(home, acct.accountId)?.enabled).toBe(true);
   });
 
-  it("syncLocalAccounts imports stopped local accounts with agentId=null and deduplicates same-identity/uninitialized duplicates", async () => {
+  it("hides pending logins, rolls back failed reservations and preserves existing accounts", async () => {
+    const home = mkTmp();
+    const failed = await loginAccount(home, {
+      kind: "codex",
+      runLogin: async () => {
+        expect(listAccounts(home)).toEqual([]);
+        expect((await syncLocalAccounts(home, { baseUrl: "https://example.invalid", token: "test" })).synced).toBe(0);
+        return { ok: false, status: 1 };
+      },
+    });
+    expect(failed.loginOk).toBe(false);
+    expect(createAccount(home, { kind: "codex" }).accountId).toBe("codex");
+    const fail = () => { throw new Error("cancelled"); };
+    await expect(loginAccount(home, { kind: "codex", accountId: "codex", runLogin: fail })).rejects.toThrow("cancelled");
+    await expect(loginAccount(home, { kind: "claude-code", runLogin: fail })).rejects.toThrow("cancelled");
+    expect(listAccounts(home).map((a) => a.accountId)).toEqual(["codex"]);
+    expect(createAccount(home, { kind: "claude-code" }).accountId).toBe("claude-code");
+  });
+
+  it("skips uninitialized duplicates and prunes legacy empty Codex registrations without removing files", async () => {
     const home = mkTmp();
     createAccount(home, { kind: "antigravity", label: "work", enabled: true });
     createAccount(home, { kind: "antigravity", label: "work", enabled: true }); // creates antigravity-work-2
     createAccount(home, { kind: "antigravity", label: "work", enabled: true }); // creates antigravity-work-3
-    expect(listAccounts(home)).toHaveLength(3);
+    for (const a of listAccounts(home)) updateAccount(home, a.accountId, { fingerprint: "same-account", maskedHandle: "masked" });
+    createAccount(home, { kind: "claude-code" });
+    const empty = createAccount(home, { kind: "codex" });
+    const valid = createAccount(home, { kind: "codex" });
+    fs.writeFileSync(path.join(valid.cliConfigDir, ".codex", "auth.json"), JSON.stringify({ tokens: { account_id: "test" } }));
+    expect(listAccounts(home)).toHaveLength(6);
 
     const sent: Record<string, unknown>[] = [];
     const res = await syncLocalAccounts(home, {
@@ -296,13 +321,14 @@ describe("Runner account start/stop, delete safety, and restart recovery", () =>
         return { ok: true, json: async () => ({ desiredAction: null }) } as Response;
       }) as typeof fetch,
     });
-    expect(res).toEqual({ synced: 1, failed: 0, removedDuplicates: ["antigravity-work-2", "antigravity-work-3"] });
-    expect(listAccounts(home).map((a) => a.accountId)).toEqual(["antigravity-work"]);
-    expect(sent).toHaveLength(1);
-    expect(sent[0]).toMatchObject({
-      accountId: "antigravity-work",
-      kind: "antigravity",
-      label: "work",
+    expect(res).toEqual({ synced: 2, failed: 0, removedDuplicates: ["antigravity-work-2", "antigravity-work-3"] });
+    expect(listAccounts(home).map((a) => a.accountId)).toEqual(["antigravity-work", "claude-code", "codex-2"]);
+    expect(fs.existsSync(empty.dataDir)).toBe(true);
+    expect(sent).toHaveLength(2);
+    expect(sent[0]).toMatchObject({ accountId: "antigravity-work", agentId: null });
+    expect(sent[1]).toMatchObject({
+      accountId: "codex-2",
+      kind: "codex",
       agentId: null,
       state: "stopped",
       enabled: true,

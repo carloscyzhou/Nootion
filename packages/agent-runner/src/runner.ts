@@ -959,7 +959,7 @@ export class AgentRunner {
   }
 
   /** What runs when none is chosen, as far as it is known. */
-  private usualModelNow = (): string => this.config.defaults?.().model ?? this.usualModel ?? "";
+  private usualModelNow = (): string => this.config.defaults?.().model ?? this.tuningNow?.defaults?.model ?? this.usualModel ?? "";
 
   /** What an answer took, and the model that ran, else the one asked for. */
   private usedIn(res: Pick<CliExecutionResult, "tokensUsed" | "inputTokens" | "outputTokens" | "model" | "costCentsUsed">, asked: string): Used {
@@ -974,7 +974,12 @@ export class AgentRunner {
       this.tuningNow = await this.config.tuning();
     }
     // Its own settings are a file: looked at each time, so that a change shows at once.
-    const defaults = { ...(this.usualModel ? { model: this.usualModel } : {}), ...this.config.defaults?.() };
+    const configured = this.config.defaults?.();
+    const defaults = {
+      ...(this.usualModel ? { model: this.usualModel } : {}),
+      ...(!configured?.model ? this.tuningNow?.defaults : {}),
+      ...configured,
+    };
     const tuning = this.tuningNow && { ...this.tuningNow, defaults };
     const told = JSON.stringify(tuning);
     if (!tuning || told === this.tuningTold) return;

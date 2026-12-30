@@ -6928,7 +6928,9 @@ export function createAgentCollaboration(app: FastifyInstance) {
       .from(runnerAccounts)
       .where(and(eq(runnerAccounts.ownerUserId, userId), isNull(runnerAccounts.deletedAt)))
       .orderBy(asc(runnerAccounts.createdAt))
-      .all();
+      .all()
+      // Old runners synced failed, unpaired logins as stopped accounts. Allow later sync to fill them in.
+      .filter((row) => row.environment === "host" || row.state !== "stopped" || row.agentId || row.fingerprint || row.maskedHandle);
 
     const userIdentities = db
       .select()
