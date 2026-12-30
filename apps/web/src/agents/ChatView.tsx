@@ -871,7 +871,12 @@ function Conversation({
         }
         const res = await api<{ message: AgentMessageInfo }>(spacePath(spaceId, `/chats/${id}/messages`), {
           method: "POST",
-          body: { body: opt.body, fileIds: opt.files.map((f) => f.id), ...(sendInterrupt ? { mode: "interrupt" } : { mode: "queue" }) },
+          body: {
+            body: opt.body,
+            fileIds: opt.files.map((f) => f.id),
+            idempotencyKey: opt.tempId,
+            ...(sendInterrupt ? { mode: "interrupt" } : { mode: "queue" }),
+          },
         });
         qc.setQueryData<Read>(["agents", spaceId, "chat", id], (now) => {
           if (!now) return now;
@@ -881,6 +886,20 @@ function Conversation({
         });
         keep(sendingOf(`chat:${id}`), NONE_SENT, (all) => all.filter((x) => x.tempId !== opt.tempId));
       } catch (err) {
+        if (id) {
+          try {
+            // Reconcile before marking failed: a dropped/timed-out response may still have persisted on the server.
+            const latest = await api<Read>(spacePath(spaceId, `/chats/${id}`));
+            qc.setQueryData<Read>(["agents", spaceId, "chat", id], latest);
+            const recentHuman = latest.messages.filter((m) => m.fromType === "human");
+            if (matchesServerOptimistic(opt, recentHuman)) {
+              keep(sendingOf(`chat:${id}`), NONE_SENT, (all) => all.filter((x) => x.tempId !== opt.tempId));
+              return;
+            }
+          } catch {
+            // Still unreachable: fall through to mark failed.
+          }
+        }
         settle({ status: "failed", error: err instanceof Error ? err.message : String(err) });
       }
     })();

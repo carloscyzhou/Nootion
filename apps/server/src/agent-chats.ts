@@ -208,6 +208,8 @@ export function createAgentChats(app: FastifyInstance) {
   const collab = app.agentCollab;
   /** In-memory live thinking/tool activity per active chat turn, cleared once persisted onto the reply message. */
   const liveActivity = new Map<string, AgentChatActivity>();
+  /** Short-lived client idempotency key -> messageId map to prevent duplicate messages on retry. */
+  const sentByKey = new Map<string, { messageId: string; at: number }>();
 
   /** An answer is awaited as long as a message of the person's has none. */
   const waiting = (id: string) =>
@@ -441,13 +443,49 @@ export function createAgentChats(app: FastifyInstance) {
     },
 
     /** Says something; with `replaceId`, instead of what was said from there on. */
-    send(caller: AgentCaller, spaceId: string, id: string, { body, fileIds, replaceId, mode }: z.output<typeof agentChatMessageInput>, now = new Date()): AgentMessageInfo {
+    send(
+      caller: AgentCaller,
+      spaceId: string,
+      id: string,
+      { body, fileIds, replaceId, mode, idempotencyKey }: z.output<typeof agentChatMessageInput>,
+      now = new Date(),
+    ): AgentMessageInfo {
       const chat = own(caller, spaceId, id);
       if (!chat.agentId) throw new HttpError(409, "no_agent", "Choose who answers first.");
+      const dedupeKey = !replaceId && idempotencyKey ? `${spaceId}:${id}:${idempotencyKey}` : null;
+      const sameFiles = (a: string[], b: string[]) => a.length === b.length && a.every((x, i) => x === b[i]);
       const busy = waiting(id);
-      // One that waits its turn leaves what is being done for the one before it.
-      if (!busy || mode === "interrupt" || replaceId) liveActivity.delete(id);
       return db.transaction(() => {
+        if (!replaceId) {
+          const viewer = collab.viewerOf(caller, false);
+          const recentInfos = collab.getThread(spaceId, { threadId: threadOf(id), recentLimit: 50, viewer }).messages;
+          const existingId = dedupeKey ? sentByKey.get(dedupeKey)?.messageId : undefined;
+          if (existingId) {
+            const hit = recentInfos.find((m) => m.id === existingId);
+            if (hit) return hit;
+          }
+          // Short-window content dedupe: if the same human already sent an identical unanswered message within 60s, return it.
+          const openInfos = unanswered(recentInfos);
+          const dup = [...openInfos]
+            .reverse()
+            .find(
+              (m) =>
+                m.fromType === "human" &&
+                m.fromUserId === caller.userId &&
+                m.body === body &&
+                now.getTime() - new Date(m.createdAt).getTime() <= 60_000 &&
+                sameFiles(
+                  m.files.map((f) => f.id),
+                  fileIds,
+                ),
+            );
+          if (dup) {
+            if (dedupeKey) sentByKey.set(dedupeKey, { messageId: dup.id, at: now.getTime() });
+            return dup;
+          }
+        }
+        // One that waits its turn leaves what is being done for the one before it.
+        if (!busy || mode === "interrupt" || replaceId) liveActivity.delete(id);
         let replacedTitle: string | null = null;
         if (replaceId) {
           const from = db.select().from(agentMessages).where(and(eq(agentMessages.id, replaceId), eq(agentMessages.threadId, threadOf(id)))).get();
@@ -472,6 +510,13 @@ export function createAgentChats(app: FastifyInstance) {
           .set({ updatedAt: now, ...(!chat.title || chat.title === replacedTitle ? { title: firstTitle(body) } : {}) })
           .where(eq(agentChats.id, id))
           .run();
+        if (dedupeKey) {
+          sentByKey.set(dedupeKey, { messageId: message.id, at: now.getTime() });
+          if (sentByKey.size > 500) {
+            const cutoff = now.getTime() - 5 * 60_000;
+            for (const [k, v] of sentByKey) if (v.at < cutoff) sentByKey.delete(k);
+          }
+        }
         return message;
       });
     },
