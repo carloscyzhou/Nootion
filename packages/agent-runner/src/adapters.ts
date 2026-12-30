@@ -671,9 +671,11 @@ async function runCli(
       const pollTimer = transcriptWatcher ? setInterval(() => transcriptWatcher.poll(), 500) : null;
       pollTimer?.unref();
       let toolWatcher: ReturnType<typeof watchToolStream> | null = null;
+      let runWatcher: ReturnType<typeof watchRun> | null = null;
       const finishWatchers = () => {
         if (pollTimer) clearInterval(pollTimer);
         toolWatcher?.flush();
+        runWatcher?.flush();
         transcriptWatcher?.flush();
       };
       const child = spawn(binary, spawnArgs, {
@@ -684,7 +686,10 @@ async function runCli(
       });
       child.stdout.on("data", (chunk: Buffer) => stdoutChunks.push(chunk));
       child.stderr.on("data", (chunk: Buffer) => stderrChunks.push(chunk));
-      if (onProgress && streams) child.stdout.on("data", watchRun(onProgress));
+      if (onProgress && streams) {
+        runWatcher = watchRun(onProgress);
+        child.stdout.on("data", runWatcher);
+      }
       if (onActivity) {
         if (streams) {
           toolWatcher = watchToolStream(
@@ -701,6 +706,7 @@ async function runCli(
           child.stdout.on("data", toolWatcher);
           child.stdout.on("end", () => {
             toolWatcher?.flush();
+            runWatcher?.flush();
             transcriptWatcher?.poll();
           });
         }

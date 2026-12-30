@@ -1,9 +1,10 @@
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { asOneAnswer, createAntigravityTranscriptWatcher, lineReader, toolEventsIn, toolsIn, watchStream, watchToolStream, type ToolActivityUpdate } from "../src/activity.js";
-import { invocation, extractSessionId, parseCliUsageAndOutput } from "../src/index.js";
+import { AgentRunner, invocation, extractSessionId, parseCliUsageAndOutput } from "../src/index.js";
 
 const lines = (...events: object[]) => events.map((e) => JSON.stringify(e)).join("\n");
 const claude = (name: string, input: object) => ({ type: "assistant", message: { content: [{ type: "text", text: "x" }, { type: "tool_use", name, input }] } });
@@ -450,5 +451,233 @@ describe("the plan of a run", () => {
       { title: "测试", status: "pending" },
     ]);
     expect(out.filter((u) => u.id !== "plan")).toMatchObject([{ name: "Thinking", output: "先看代码" }, { name: "run_command", status: "running" }]);
+  });
+
+  it("finalizes streamed agy reasoning_delta on DONE without trailing delta, normalizes tool_call, and polls transcript immediately on ACTIVE tool start", () => {
+    // 1. reasoning_delta on agent_response finishes when DONE arrives without another delta
+    const out: ToolActivityUpdate[] = [];
+    const reader = watchToolStream("/w", (u) => u && out.push(u));
+    reader(
+      Buffer.from(
+        [
+          JSON.stringify({ event: "step_update", step_update: { step_index: 6, step_type: "agent_response", state: "ACTIVE", reasoning_delta: "Checking runner flush" } }),
+          JSON.stringify({ event: "step_update", step_update: { step_index: 6, step_type: "agent_response", state: "DONE" } }),
+          JSON.stringify({ event: "step_update", step_update: { step_index: 7, step_type: "TOOL_CALL", state: "ACTIVE", tool_info: { name: "read_file", parameters: { Path: "/w/a.ts" } } } }),
+        ].join("\n") + "\n",
+      ),
+    );
+    expect(out.filter((u) => u.id === "think-step-6").map((u) => u.status)).toEqual(["running", "success"]);
+    expect(out.find((u) => u.id === "step-7")).toMatchObject({ name: "read_file", what: "a.ts", status: "running" });
+
+    // 2. Transcript watcher polls immediately on tool ACTIVE before emitting the tool, preserving Thinking -> Tool order
+    const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "nootion-agy-active-"));
+    try {
+      const convId = "a1b2c3d4-e5f6-4789-abcd-1234567890ab";
+      const logDir = path.join(fakeHome, ".gemini", "antigravity-cli", "brain", convId, ".system_generated", "logs");
+      fs.mkdirSync(logDir, { recursive: true });
+      const transcriptFile = path.join(logDir, "transcript_full.jsonl");
+
+      const seenStreamIds = new Set<string>();
+      const timeline: ToolActivityUpdate[] = [];
+      const watcher = createAntigravityTranscriptWatcher({
+        home: fakeHome,
+        cwd: "/w",
+        onActivity: (u) => u && timeline.push(u),
+        seenStreamIds,
+      });
+      const streamWatcher = watchToolStream("/w", (u) => u && timeline.push(u), undefined, {
+        onEvent: (ev) => watcher.observeEvent(ev),
+        onThinkingId: (id) => seenStreamIds.add(id),
+      });
+
+      streamWatcher(
+        Buffer.from(
+          [
+            JSON.stringify({ event: "init", init: { conversation_id: convId, cwd: "/w" } }),
+            JSON.stringify({ event: "step_update", step_update: { step_index: 0, state: "DONE", step_type: "user_input" } }),
+          ].join("\n") + "\n",
+        ),
+      );
+
+      // Model finishes thinking and writes PLANNER_RESPONSE right before starting tool step 2
+      fs.writeFileSync(
+        transcriptFile,
+        [
+          JSON.stringify({ step_index: 0, type: "USER_INPUT", status: "DONE", content: "fix agy" }),
+          JSON.stringify({ step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", thinking: "Inspect activity.ts first" }),
+        ].join("\n") + "\n",
+      );
+
+      // Only ACTIVE arrives (tool still running) — transcript must be polled immediately and emitted before the tool
+      streamWatcher(
+        Buffer.from(
+          JSON.stringify({
+            event: "step_update",
+            step_update: { step_index: 2, step_type: "tool", state: "ACTIVE", tool_name: "read_file", tool_info: { parameters: { Path: "/w/src/activity.ts" } } },
+          }) + "\n",
+        ),
+      );
+
+      expect(timeline.map((u) => [u.id, u.name, u.status])).toEqual([
+        ["think-step-1", "Thinking", "success"],
+        ["step-2", "read_file", "running"],
+      ]);
+    } finally {
+      fs.rmSync(fakeHome, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("real-time activity flush throttling and serialization", () => {
+  it("flushes task tool starts, thinking updates, and in-flight follow-ups promptly without waiting 45s", async () => {
+    const posts: { tools: { id?: string; name: string; status?: string }[]; last: boolean }[] = [];
+    let releaseFirst: (() => void) | null = null;
+    const server = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { tools: { id?: string; name: string; status?: string }[]; last: boolean };
+        posts.push(body);
+        const reply = () => {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ ok: true }));
+        };
+        // Hold the first POST in-flight briefly so we can verify follow-up dirty events are never dropped
+        if (posts.length === 1) releaseFirst = reply;
+        else reply();
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+    try {
+      const runner = new AgentRunner({
+        baseUrl: `http://127.0.0.1:${port}`,
+        agentToken: "nta_test",
+        kind: "antigravity",
+        repoDir: process.cwd(),
+        activityIntervalMs: 45_000,
+      });
+      const follow = (
+        runner as unknown as {
+          followActivity: (
+            taskUrl: string,
+            wt: { worktreePath: string; branch: string; baseCommit: string },
+            meta: { taskId: string; parentTaskId: null; agentId: string; agentName: string; parentAgentId: null },
+          ) => { seen: (t: ToolActivityUpdate | null) => void; stop: () => Promise<void> };
+        }
+      ).followActivity(
+        "/spaces/s1/agents/tasks/t1",
+        { worktreePath: process.cwd(), branch: "develop", baseCommit: "" },
+        { taskId: "t1", parentTaskId: null, agentId: "a1", agentName: "agy", parentAgentId: null },
+      );
+
+      // 1. First tool start flushes immediately (0ms, not 45s)
+      follow.seen({ id: "step-1", name: "read_file", what: "activity.ts", status: "running" });
+      await new Promise((r) => setTimeout(r, 30));
+      expect(posts).toHaveLength(1);
+      expect(posts[0]!.tools).toMatchObject([{ id: "step-1", name: "read_file", status: "running" }]);
+
+      // 2. While first POST is still in-flight, tool finishes and Thinking starts -> must NOT be dropped
+      follow.seen({ id: "step-1", name: "read_file", what: "activity.ts", status: "success", output: "ok" });
+      follow.seen({ id: "think-2", name: "Thinking", what: "Next step", status: "running", output: "Next step" });
+      releaseFirst!();
+
+      // Wait just past the 400ms coalesce window (way less than 45_000ms)
+      await new Promise((r) => setTimeout(r, 500));
+      expect(posts.length).toBeGreaterThanOrEqual(2);
+      const sentAfterFirst = posts.slice(1).flatMap((p) => p.tools);
+      expect(sentAfterFirst).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ id: "step-1", status: "success" }),
+          expect.objectContaining({ id: "think-2", name: "Thinking", status: "running" }),
+        ]),
+      );
+
+      await follow.stop();
+      expect(posts.at(-1)?.last).toBe(true);
+    } finally {
+      server.close();
+    }
+  });
+
+  it("serializes chat live activity flushes so in-flight updates never overtake the final last=true snapshot", async () => {
+    const activityOrder: { last: boolean; messageId?: string; tools: { id?: string; name: string; status?: string }[] }[] = [];
+    let releaseFirstActivity: (() => void) | null = null;
+    const server = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        const raw = Buffer.concat(chunks).toString("utf8");
+        const body = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+        const sendJson = (obj: unknown) => {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify(obj));
+        };
+        if (req.url?.endsWith("/activity")) {
+          activityOrder.push(body as (typeof activityOrder)[number]);
+          if (activityOrder.length === 1) {
+            releaseFirstActivity = () => sendJson({ ok: true });
+            return;
+          }
+          return sendJson({ ok: true });
+        }
+        if (req.url?.endsWith("/messages")) {
+          return sendJson({ message: { id: "reply-1", seq: 2 } });
+        }
+        sendJson({ ok: true });
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+    try {
+      const runner = new AgentRunner({
+        baseUrl: `http://127.0.0.1:${port}`,
+        agentToken: "nta_test",
+        kind: "antigravity",
+        repoDir: process.cwd(),
+        answerer: async (input) => {
+          // Emit tool start -> triggers immediate leading-edge flush (held in-flight)
+          input.onActivity?.({ id: "step-1", name: "read_file", what: "a.ts", status: "running" });
+          await new Promise((r) => setTimeout(r, 30));
+          // Emit tool completion while first POST is still in-flight, then finish turn immediately
+          input.onActivity?.({ id: "step-1", name: "read_file", what: "a.ts", status: "success", output: "done" });
+          setTimeout(() => releaseFirstActivity?.(), 40);
+          return { text: "All set.", tokensUsed: 0, costCentsUsed: 0 };
+        },
+      });
+      const msg = {
+        id: "m1",
+        seq: 1,
+        threadId: "chat:c1",
+        spaceId: "s1",
+        fromType: "human",
+        senderName: "Carlos",
+        body: "check",
+        kind: "message",
+        createdAt: new Date().toISOString(),
+        mentions: [],
+        readBy: [],
+      };
+      const ctx = {
+        chat: { id: "c1", spaceId: "s1", projectId: null, title: "Chat", summary: "", summarySeq: 0, model: "", effort: "" },
+        rules: "",
+        team: [],
+        tasks: [],
+        memory: [],
+        messages: [{ id: "m1", seq: 1, fromType: "human", senderName: "Carlos", body: "check" }],
+      };
+      const me = { id: "a1", name: "agy", kind: "antigravity", duty: "", model: "", effort: "", capabilities: [] };
+      await (
+        runner as unknown as {
+          answerTogether: (s: string, b: unknown[], c: unknown, r: () => Promise<unknown>, m: unknown, sig: AbortSignal) => Promise<void>;
+        }
+      ).answerTogether("s1", [msg], ctx, async () => ctx, me, new AbortController().signal);
+
+      expect(activityOrder.length).toBeGreaterThanOrEqual(2);
+      expect(activityOrder[0]).toMatchObject({ last: false, tools: [{ id: "step-1", status: "running" }] });
+      expect(activityOrder.at(-1)).toMatchObject({ last: true, messageId: "reply-1", tools: [{ id: "step-1", status: "success" }] });
+    } finally {
+      server.close();
+    }
   });
 });
