@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, ChevronRight, Copy, Gauge, Pause, Play, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { ChevronRight, Gauge, Pause, Play, Plus, RefreshCw, Trash2 } from "lucide-react";
 import {
   estimateTaskTokens,
   leastLeft,
@@ -26,6 +26,7 @@ import { spacePath, type AgentInSpaces, type AgentSpace } from "./data";
 import { AgentMark, Ago, cardClass, clock, IconButton, kindName, quotaText, StatusText } from "./parts";
 import { hasPlan, leftText, PlanSkeleton, PlanUsage } from "./PlanUsage";
 import { ProbeDetails } from "./ProbeDetails";
+import { RunnerGuide } from "./RunnerGuide";
 import { usageText } from "./TaskView";
 
 const fmtTokens = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(2)}M` : n >= 1_000 ? `${(n / 1_000).toFixed(1)}K` : String(n));
@@ -376,12 +377,9 @@ const ACCOUNT_STATE: Record<RunnerAccountState, { variant: "neutral" | "good" | 
   offline: { variant: "neutral", label: "agents.accounts.state.offline" },
 };
 
-const LOGIN_CMD = "node ~/.nootion/runner.mjs accounts login --kind claude-code --label work";
-
 function RunnerAccountsSection({ spaceId }: { spaceId: string | null }) {
   const qc = useQueryClient();
   const [showAdd, setShowAdd] = useState(false);
-  const [copied, setCopied] = useState(false);
   const [deleting, setDeleting] = useState<RunnerAccountInfo | null>(null);
   const [clearConfig, setClearConfig] = useState(false);
 
@@ -406,13 +404,7 @@ function RunnerAccountsSection({ spaceId }: { spaceId: string | null }) {
   });
 
   const accounts = query.data?.accounts ?? [];
-  if (!spaceId || (!accounts.length && !showAdd)) return null;
-
-  const copyCmd = () => {
-    void navigator.clipboard?.writeText(LOGIN_CMD);
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1800);
-  };
+  if (!spaceId) return null;
 
   return (
     <Section
@@ -426,13 +418,8 @@ function RunnerAccountsSection({ spaceId }: { spaceId: string | null }) {
     >
       <div className="space-y-3" data-runner-accounts>
         {showAdd && (
-          <div className={`${cardClass} flex h-12 items-center gap-3 px-4`}>
-            <code className="min-w-0 flex-1 truncate font-mono text-xs text-ink" title={LOGIN_CMD}>
-              {LOGIN_CMD}
-            </code>
-            <IconButton label={copied ? t("agents.accounts.copied") : t("agents.accounts.copyCommand")} onClick={copyCmd}>
-              {copied ? <Check size={16} /> : <Copy size={16} />}
-            </IconButton>
+          <div className={`${cardClass} p-4`}>
+            <RunnerGuide accounts={accounts} compact />
           </div>
         )}
         {accounts.length > 0 && (

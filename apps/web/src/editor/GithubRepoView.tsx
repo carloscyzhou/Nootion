@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import { t } from "@nootion/shared";
 import { api, ApiError } from "../lib/api";
+import { SwapLabel } from "../ui/swap";
 import { ask } from "../lib/confirm";
 import { RichText } from "../plugins/RichText";
 import { resolveLanguage } from "./codeLanguages";
@@ -747,7 +748,21 @@ export function GithubRepoView({ node, updateAttributes, deleteNode, editor, get
                         });
                       }}
                     >
-                      {copied ? <Check size={12} /> : <Link2 size={12} />} {copied ? t("github.copied") : t("github.copy")}
+                      <SwapLabel
+                        swapped={copied}
+                        idle={
+                          <>
+                            <Link2 size={12} />
+                            {t("github.copy")}
+                          </>
+                        }
+                        done={
+                          <>
+                            <Check size={12} />
+                            {t("github.copied")}
+                          </>
+                        }
+                      />
                     </button>
                   </span>
                 </div>

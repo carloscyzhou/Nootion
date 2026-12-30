@@ -6,6 +6,7 @@ import { t, type ConnectorInfo, type ConnectorResponse, type ConnectorsResponse,
 import { AuthCard, ErrorText, Modal } from "../components/ui";
 import { ApiError, api } from "../lib/api";
 import { copyText } from "../lib/browser";
+import { SwapLabel } from "../ui/swap";
 import { ask } from "../lib/confirm";
 import { externalAddress, openExternal } from "../lib/externalLinks";
 import { useSession } from "../lib/session";
@@ -376,8 +377,21 @@ function Connector({
                     {t("connectors.signIn", { name: c.name })}
                   </Button>
                   <Button variant="plain" onClick={copySignInLink} disabled={busy} data-connector-copy-link>
-                    {copiedLink ? <Check size={15} /> : <Copy size={15} />}
-                    {copiedLink ? t("common.copied") : t("connectors.copyLink")}
+                    <SwapLabel
+                      swapped={copiedLink}
+                      idle={
+                        <>
+                          <Copy size={15} />
+                          {t("connectors.copyLink")}
+                        </>
+                      }
+                      done={
+                        <>
+                          <Check size={15} />
+                          {t("common.copied")}
+                        </>
+                      }
+                    />
                   </Button>
                 </div>
                 {c.loopback ? (

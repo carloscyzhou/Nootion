@@ -3,6 +3,7 @@ import { Copy, ImagePlus, LayoutPanelLeft, Trash2 } from "lucide-react";
 import { SITE_DESCRIPTION_MAX, SITE_TITLE_MAX, t, type PublicSiteInfo, type PublicSiteInput, type PublicSitePolicy } from "@nootion/shared";
 import { pickFiles, uploadFile } from "../editor/upload";
 import { copyText } from "../lib/browser";
+import { SwapLabel } from "../ui/swap";
 import { Button, ErrorText } from "./ui";
 
 const inputClass =
@@ -92,8 +93,27 @@ export function SiteSettings({
           {site.domain && policy.domains && (
             <div className="flex items-center gap-2 rounded-md bg-neutral-100 p-2 dark:bg-neutral-800" data-site-url>
               <code className="flex-1 break-all">{site.url}</code>
-              <Button variant="ghost" onClick={async () => setCopied(await copyText(site.url))} title={t("common.copy")}>
-                <Copy size={16} /> {copied ? t("common.copied") : ""}
+              <Button
+                variant="ghost"
+                onClick={async () => setCopied(await copyText(site.url))}
+                title={copied ? t("common.copied") : t("common.copy")}
+                aria-label={copied ? t("common.copied") : t("common.copy")}
+              >
+                <SwapLabel
+                  swapped={copied}
+                  idle={
+                    <>
+                      <Copy size={16} />
+                      {t("common.copy")}
+                    </>
+                  }
+                  done={
+                    <>
+                      <Copy size={16} />
+                      {t("common.copied")}
+                    </>
+                  }
+                />
               </Button>
             </div>
           )}

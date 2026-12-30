@@ -8,6 +8,7 @@ import { useWorkspaces } from "../lib/queries";
 import { workspaceName } from "../lib/labels";
 import { Button, ErrorText, Field, Select } from "./ui";
 import { copyText } from "../lib/browser";
+import { SwapLabel } from "../ui/swap";
 import { ask } from "../lib/confirm";
 
 const DOCS_URL = "https://github.com/btronquo/Nootion/blob/main/docs/API.md";
@@ -313,7 +314,21 @@ function NewToken({ token, onDone }: { token: string; onDone: () => void }) {
           className="min-w-0 flex-1 rounded border border-neutral-300 bg-white px-2 py-1 font-mono text-xs dark:border-neutral-700 dark:bg-neutral-900"
         />
         <Button type="button" variant="ghost" onClick={copy}>
-          {copied ? <Check size={14} /> : <Copy size={14} />} {copied ? t("tokens.copied") : t("tokens.copy")}
+          <SwapLabel
+            swapped={copied}
+            idle={
+              <>
+                <Copy size={14} />
+                {t("tokens.copy")}
+              </>
+            }
+            done={
+              <>
+                <Check size={14} />
+                {t("tokens.copied")}
+              </>
+            }
+          />
         </Button>
       </div>
       <Button type="button" variant="ghost" onClick={onDone}>
@@ -347,7 +362,21 @@ export function McpConnect() {
             data-mcp-url
           />
           <Button type="button" variant="ghost" onClick={() => void copyText(url).then(setCopied)}>
-            {copied ? <Check size={14} /> : <Copy size={14} />} {copied ? t("tokens.copied") : t("tokens.copy")}
+            <SwapLabel
+              swapped={copied}
+              idle={
+                <>
+                  <Copy size={14} />
+                  {t("tokens.copy")}
+                </>
+              }
+              done={
+                <>
+                  <Check size={14} />
+                  {t("tokens.copied")}
+                </>
+              }
+            />
           </Button>
         </div>
       </div>

@@ -19,6 +19,7 @@ import { Popover } from "../database/Popover";
 import { copyText } from "../lib/browser";
 import { isStalled, lastSign } from "./data";
 import { Button as UiButton } from "../ui/button";
+import { SwapLabel } from "../ui/swap";
 import antigravityLogo from "./logos/antigravity.svg";
 import claudeCodeLogo from "./logos/claude-code.svg";
 import claudeLogo from "./logos/claude-desktop.svg";
@@ -567,8 +568,21 @@ export function CopyLine({ text, label, prose }: { text: string; label: string; 
         {text}
       </code>
       <Button small onClick={() => void copyText(text).then(setCopied)} aria-label={`${t("common.copy")}: ${label}`}>
-        {copied ? <Check size={14} /> : <Copy size={14} />}
-        {copied ? t("common.copied") : t("common.copy")}
+        <SwapLabel
+          swapped={copied}
+          idle={
+            <>
+              <Copy size={14} />
+              {t("common.copy")}
+            </>
+          }
+          done={
+            <>
+              <Check size={14} />
+              {t("common.copied")}
+            </>
+          }
+        />
       </Button>
     </div>
   );

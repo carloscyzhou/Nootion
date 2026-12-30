@@ -1,19 +1,27 @@
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, CheckCircle2, Folder, Layers, LoaderCircle, MessageSquareText, SquareTerminal, type LucideIcon } from "lucide-react";
-import { AGENT_CLI_KINDS, AGENT_KINDS, t, type AgentCliKind, type AgentInfo, type AgentPairing, type NewAgentPairing } from "@nootion/shared";
+import { Check, CheckCircle2, Folder, Layers, LoaderCircle, MessageSquareText, SquareTerminal, UserPlus, type LucideIcon } from "lucide-react";
+import {
+  AGENT_CLI_KINDS,
+  AGENT_KINDS,
+  t,
+  type AgentCliKind,
+  type AgentInfo,
+  type AgentPairing,
+  type NewAgentPairing,
+  type RunnerAccountInfo,
+} from "@nootion/shared";
 import { ErrorText, Modal } from "../components/ui";
 import { api } from "../lib/api";
 import { useWorkspaces } from "../lib/queries";
 import { SpaceChoices } from "./AgentView";
 import { agentsOf, spacePath, useAgentBoard, useAgentChanges } from "./data";
 import { AgentMark, CopyLine, inputClass, kindName, Picker, Segments, Switch } from "./parts";
+import { detectWindows, pairingCodeFromCommand, RunnerGuide } from "./RunnerGuide";
 import { Pane, PaneBody, Section, Side } from "./Split";
 
-const onWindows = () => /win/i.test(navigator.platform) && !/darwin/i.test(navigator.platform);
-
-/** The command lines of a computer, or a conversation of any app. */
-export type ConnectWay = "terminal" | "chat";
+/** The command lines of a computer, managed runner accounts, or a conversation of any app. */
+export type ConnectWay = "terminal" | "accounts" | "chat";
 
 /** Connects agents, with no key to handle: a command to run on a computer, or words to send to a conversation. */
 export function ConnectAgentsDialog({ first, projectId, onClose }: { first: ConnectWay; projectId: string | null; onClose: () => void }) {
@@ -31,7 +39,13 @@ export function ConnectAgentsDialog({ first, projectId, onClose }: { first: Conn
   }));
   const choose = useAgentChanges();
   const qc = useQueryClient();
-  const [windows, setWindows] = useState(onWindows);
+  const [windows, setWindows] = useState(detectWindows);
+  const [backgroundService, setBackgroundService] = useState(true);
+  const runnerAccounts = useQuery({
+    queryKey: ["runner-accounts", spaceId],
+    queryFn: () => api<{ accounts: RunnerAccountInfo[] }>(spacePath(spaceId, "/runner-accounts")),
+    enabled: way === "accounts",
+  });
   // One pairing for as long as the dialog is open, renewed when it expires unused.
   const made = useQuery({
     queryKey: ["agent-pairing", spaceId],
@@ -73,6 +87,7 @@ export function ConnectAgentsDialog({ first, projectId, onClose }: { first: Conn
         <Side title={t("agents.connect.title")}>
           <div className="space-y-1" role="radiogroup" aria-label={t("agents.connect.title")}>
             <Way icon={SquareTerminal} way="terminal" chosen={way === "terminal"} onChoose={setWay} />
+            <Way icon={UserPlus} way="accounts" chosen={way === "accounts"} onChoose={setWay} />
             <Way icon={MessageSquareText} way="chat" chosen={way === "chat"} onChoose={setWay} />
           </div>
         </Side>
@@ -80,7 +95,7 @@ export function ConnectAgentsDialog({ first, projectId, onClose }: { first: Conn
           <PaneBody>
             {way === "terminal" ? (
               <Clis value={reach.kinds} onChange={status === "connected" ? undefined : (kinds) => change({ kinds })} />
-            ) : (
+            ) : way === "accounts" ? null : (
               <div className="grid grid-cols-[repeat(auto-fill,minmax(5.5rem,1fr))] gap-x-2 gap-y-4 pr-8">
                 {AGENT_KINDS.map((kind) => (
                   <span key={kind} className="flex flex-col items-center gap-2 text-center text-[13px] text-dim">
@@ -95,6 +110,13 @@ export function ConnectAgentsDialog({ first, projectId, onClose }: { first: Conn
                 <JoinByChat projectId={projectId} />
                 <Joined agents={joined} />
               </>
+            ) : way === "accounts" ? (
+              <RunnerGuide
+                accounts={runnerAccounts.data?.accounts ?? []}
+                pairingCode={pairingCodeFromCommand(made.data?.command)}
+                windows={windows}
+                onWindowsChange={setWindows}
+              />
             ) : (
               <>
                 {status !== "connected" && (
@@ -114,13 +136,21 @@ export function ConnectAgentsDialog({ first, projectId, onClose }: { first: Conn
                 <Section title={t("agents.connect.spaces")}>
                   <div data-connect-spaces>
                     <SpaceChoices spaces={editable} value={reach.spaceIds} onChange={status === "connected" ? undefined : (spaceIds) => change({ spaceIds })} />
-                    <div className="mt-3">
+                    <div className="mt-3 space-y-2">
                       <Switch
                         label={t("tokens.newSpaces")}
                         checked={reach.newSpaces}
                         disabled={status === "connected"}
                         onChange={(newSpaces) => change({ newSpaces })}
                       />
+                      {!windows && (
+                        <Switch
+                          label={t("agents.connect.backgroundService")}
+                          checked={backgroundService}
+                          disabled={status === "connected"}
+                          onChange={setBackgroundService}
+                        />
+                      )}
                     </div>
                   </div>
                 </Section>
@@ -142,12 +172,16 @@ export function ConnectAgentsDialog({ first, projectId, onClose }: { first: Conn
                         />
                       }
                     >
-                      <CopyLine label={t("agents.connect.paste")} text={windows ? made.data.windowsCommand : made.data.command} />
-                      {!windows && (
-                        <p className="mt-2 text-xs text-pretty text-dim" data-connect-gui-note>
-                          {t("agents.connect.guiNote")}
-                        </p>
-                      )}
+                      <CopyLine
+                        label={t("agents.connect.paste")}
+                        text={
+                          windows
+                            ? made.data.windowsCommand
+                            : backgroundService
+                              ? made.data.command
+                              : made.data.command.replace(/\|\s*sh$/, "| sh -s -- --no-service")
+                        }
+                      />
                       <p className="mt-3 flex items-center gap-2 text-[15px] text-dim">
                         <LoaderCircle size={15} className="animate-spin" /> {t("agents.connect.waiting")}
                       </p>

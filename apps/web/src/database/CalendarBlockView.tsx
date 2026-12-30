@@ -27,6 +27,7 @@ import { colorLabel, OPTION_CLASSES } from "./format";
 import { dbKey, useDatabaseList } from "./hooks";
 import { Popover } from "./Popover";
 import { copyText } from "../lib/browser";
+import { SwapLabel } from "../ui/swap";
 import { pageIcon } from "../lib/icons";
 import { tell } from "../lib/confirm";
 import { markNewPage } from "../lib/newPage";
@@ -339,7 +340,7 @@ function FeedPanel({ anchor, pageId, blockId, onClose }: { anchor: HTMLElement; 
                   setCopied(await copyText(feed.data!.url));
                 }}
               >
-                {copied ? t("calendarBlock.copied") : t("calendarBlock.copy")}
+                <SwapLabel swapped={copied} idle={t("calendarBlock.copy")} done={t("calendarBlock.copied")} />
               </button>
               <a className={`${btn} bg-neutral-100 dark:bg-neutral-800`} href={feed.data.url.replace(/^https?:/, "webcal:")}>
                 {t("calendarBlock.openInApp")}

@@ -26,6 +26,7 @@ import { pageRoleLabel } from "../lib/labels";
 import { Button, CancelButton, ErrorText, Field, Modal, Select } from "./ui";
 import { t } from "@nootion/shared";
 import { copyText } from "../lib/browser";
+import { SwapLabel } from "../ui/swap";
 
 const ROLES_DESC = [...PAGE_ROLES].reverse();
 /** A guest can't manage a page: no "Full access" for them. */
@@ -245,9 +246,24 @@ export function ShareDialog({ page, onClose }: { page: PageDetail; onClose: () =
                 onClick={async () => {
                   setCopied(await copyText(link.data!.url));
                 }}
-                title={t("common.copy")}
+                title={copied ? t("common.copied") : t("common.copy")}
+                aria-label={copied ? t("common.copied") : t("common.copy")}
               >
-                <Copy size={16} /> {copied ? t("common.copied") : ""}
+                <SwapLabel
+                  swapped={copied}
+                  idle={
+                    <>
+                      <Copy size={16} />
+                      {t("common.copy")}
+                    </>
+                  }
+                  done={
+                    <>
+                      <Copy size={16} />
+                      {t("common.copied")}
+                    </>
+                  }
+                />
               </Button>
             </div>
             <label className="flex items-center gap-2 text-sm text-neutral-600 dark:text-neutral-400">
@@ -346,8 +362,27 @@ function InviteGuest({ pageId, onInvited }: { pageId: string; onInvited: () => P
           {result.url && (
             <div className="flex items-center gap-2 rounded-md bg-neutral-100 p-2 dark:bg-neutral-800">
               <code className="flex-1 break-all text-xs">{result.url}</code>
-              <Button variant="ghost" onClick={async () => setCopied(await copyText(result.url!))} title={t("common.copy")}>
-                <Copy size={16} /> {copied ? t("common.copied") : ""}
+              <Button
+                variant="ghost"
+                onClick={async () => setCopied(await copyText(result.url!))}
+                title={copied ? t("common.copied") : t("common.copy")}
+                aria-label={copied ? t("common.copied") : t("common.copy")}
+              >
+                <SwapLabel
+                  swapped={copied}
+                  idle={
+                    <>
+                      <Copy size={16} />
+                      {t("common.copy")}
+                    </>
+                  }
+                  done={
+                    <>
+                      <Copy size={16} />
+                      {t("common.copied")}
+                    </>
+                  }
+                />
               </Button>
             </div>
           )}

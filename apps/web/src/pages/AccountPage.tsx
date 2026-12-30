@@ -59,6 +59,7 @@ import { ColorThemes } from "../components/ColorThemes";
 import { clearOfflineData } from "../lib/offline";
 import { clearStartupLog, readStartupLog, type StartupEntry } from "../lib/startupLog";
 import { copyText } from "../lib/browser";
+import { SwapLabel } from "../ui/swap";
 import { useRefreshPages, useWorkspaces } from "../lib/queries";
 import { workspaceName } from "../lib/labels";
 import { ask } from "../lib/confirm";
@@ -482,7 +483,7 @@ function TwoFactorSection() {
               void navigator.clipboard?.writeText(codes.join("\n")).then(() => setCopied(true));
             }}
           >
-            {copied ? t("common.copied") : t("common.copy")}
+            <SwapLabel swapped={copied} idle={t("common.copy")} done={t("common.copied")} />
           </Button>
           <Button
             onClick={() => {
@@ -1014,7 +1015,7 @@ function DiagnosticsSection() {
               if (await copyText(text)) setCopied(true);
             }}
           >
-            {copied ? t("common.copied") : t("common.copy")}
+            <SwapLabel swapped={copied} idle={t("common.copy")} done={t("common.copied")} />
           </Button>
           <Button
             variant="ghost"

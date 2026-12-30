@@ -18,6 +18,7 @@ import { pageIcon } from "../lib/icons";
 import { useIsTouch } from "../lib/mobile";
 import { usePlugins } from "../plugins/registry";
 import { Popover } from "../database/Popover";
+import { SwapLabel } from "../ui/swap";
 import { baseExtensions } from "./extensions";
 import { createSuggestionExtension } from "./suggestion";
 import { mentionItems, slashItems, type CommandContext } from "./commands";
@@ -128,7 +129,10 @@ function SyncedContent({
                 window.setTimeout(() => setCopied(false), 1500);
               }}
             >
-              <Copy size={12} /> <span className="max-sm:hidden">{copied ? t("synced.copied") : t("synced.copy")}</span>
+              <Copy size={12} />{" "}
+              <span className="max-sm:hidden">
+                <SwapLabel swapped={copied} idle={t("synced.copy")} done={t("synced.copied")} />
+              </span>
             </button>
             <button type="button" className={tool} title={t("synced.unsyncHint")} aria-label={t("synced.unsync")} onClick={onUnsync}>
               <Unlink size={12} /> <span className="max-sm:hidden">{t("synced.unsync")}</span>

@@ -4,6 +4,7 @@ import { Check, ChevronDown, Copy, Pencil, WrapText } from "lucide-react";
 import { t } from "@nootion/shared";
 import { Popover } from "../database/Popover";
 import { copyText } from "../lib/browser";
+import { SwapLabel } from "../ui/swap";
 import { CODE_LANGUAGES, MERMAID, PLAIN_TEXT, isMermaid, languageLabel, resolveLanguage } from "./codeLanguages";
 import { MermaidPreview } from "./MermaidPreview";
 
@@ -124,8 +125,21 @@ export function CodeBlockView({ node, updateAttributes, editor, decorations, get
             </button>
           )}
           <button type="button" className={barButton} onClick={copy} title={t("codeBlock.copy")} aria-label={t("codeBlock.copy")}>
-            {copied ? <Check size={14} /> : <Copy size={14} />}
-            <span>{copied ? t("codeBlock.copied") : t("codeBlock.copy")}</span>
+            <SwapLabel
+              swapped={copied}
+              idle={
+                <>
+                  <Copy size={14} />
+                  <span>{t("codeBlock.copy")}</span>
+                </>
+              }
+              done={
+                <>
+                  <Check size={14} />
+                  <span>{t("codeBlock.copied")}</span>
+                </>
+              }
+            />
           </button>
         </span>
       </div>
