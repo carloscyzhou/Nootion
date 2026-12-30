@@ -18,3 +18,4 @@ export * from "./fair-queue.js";
 export * from "./activity.js";
 export * from "./files.js";
 export * from "./skills.js";
+export * from "./self-update.js";

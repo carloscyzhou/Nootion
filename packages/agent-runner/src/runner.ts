@@ -352,6 +352,11 @@ export class AgentRunner {
     return this.cursor;
   }
 
+  /** True when executing any task, chat turn, or queued message so auto-update never interrupts live work. */
+  get isBusy(): boolean {
+    return this.slots.size > 0 || this.answering || this.toAnswer.length > 0 || this.postponed.length > 0 || this.working;
+  }
+
   private async api<T>(method: "GET" | "POST" | "PATCH" | "PUT" | "DELETE", apiPath: string, body?: unknown): Promise<T> {
     const res = await fetch(`${this.baseUrl}/api${apiPath}`, {
       method,

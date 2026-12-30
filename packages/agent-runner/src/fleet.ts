@@ -9,6 +9,13 @@ import { FairCliQueue } from "./fair-queue.js";
 import { acquireInstanceLock, type AcquiredInstanceLock } from "./lock.js";
 import { defaultDataDir, writeUserMcpConfig } from "./profile.js";
 import { AgentRunner, isQuotaProbeDisabled, type AgentRunnerConfig } from "./runner.js";
+import {
+  checkAndStageRunnerUpdate,
+  installedRunnerPath,
+  isRunningInstalledRunner,
+  restartRunnerProcess,
+  sha256File,
+} from "./self-update.js";
 
 /** The agents of a computer for one Nootion user profile, one runner per command line: started as those come, stopped as they go. */
 export class Fleet {
@@ -23,6 +30,9 @@ export class Fleet {
   private timer: NodeJS.Timeout | null = null;
   private stopped = false;
   private unreachable = "";
+  private startedRunnerHash: string | null = null;
+  private updatePending = false;
+  private checkingUpdate = false;
 
   constructor(
     private readonly opts: {
@@ -116,6 +126,9 @@ export class Fleet {
     }
 
     if (this.opts.background) {
+      if (isRunningInstalledRunner(this.opts.home)) {
+        this.startedRunnerHash = sha256File(installedRunnerPath(this.opts.home));
+      }
       this.timer = setInterval(() => void this.look().catch((err) => this.say((err as Error).message)), lookEveryMs);
       void this.look().catch((err) => this.say((err as Error).message));
     }
@@ -173,6 +186,39 @@ export class Fleet {
       for (const [baseUrl, token] of byBase) {
         await syncLocalAccounts(home, { baseUrl, token }).catch(() => {});
       }
+    }
+    await this.maybeAutoUpdate();
+  }
+
+  private async maybeAutoUpdate(): Promise<void> {
+    if (!this.opts.background || !this.startedRunnerHash || this.checkingUpdate || this.stopped) return;
+    const baseUrl = savedConnections(this.opts.home, this.dataDir)[0]?.baseUrl;
+    if (!baseUrl) return;
+    this.checkingUpdate = true;
+    try {
+      if (!this.updatePending) {
+        const res = await checkAndStageRunnerUpdate({
+          baseUrl,
+          runnerPath: installedRunnerPath(this.opts.home),
+          startedHash: this.startedRunnerHash,
+        }).catch(() => ({ updated: false, downloaded: false }));
+        if (res.updated) {
+          this.updatePending = true;
+          this.say(
+            res.downloaded
+              ? `Downloaded updated runner.mjs from ${baseUrl}; will restart automatically once idle.`
+              : "Detected updated runner.mjs on disk; will restart automatically once idle.",
+          );
+        }
+      }
+      if (!this.updatePending) return;
+      const busy = [...this.runners.values()].some((r) => r.isBusy);
+      if (busy) return;
+      this.say("All agents idle: restarting runner to apply update.");
+      await this.stop();
+      restartRunnerProcess();
+    } finally {
+      this.checkingUpdate = false;
     }
   }
 

@@ -30,6 +30,7 @@ import { Fleet } from "./fleet.js";
 import { readInstanceLock } from "./lock.js";
 import { defaultDataDir, findProfile, listProfiles, pruneAccountProfiles, type RunnerProfile } from "./profile.js";
 import { AgentRunner, type AgentRunnerConfig } from "./runner.js";
+import { checkAndStageRunnerUpdate, installedRunnerPath, sha256File } from "./self-update.js";
 import { detectGuiSession } from "./session.js";
 
 interface RunnerConfigFile {
@@ -463,6 +464,22 @@ async function main() {
     const target = resolveTargetProfile(home, profileArg, accountArg);
     trimLog(home, undefined, target.service);
     startProcess(home, target.service);
+    return;
+  }
+
+  if (args[0] === "update") {
+    const baseUrl = readArg(args, "--url") ?? savedConnections(home)[0]?.baseUrl;
+    if (!baseUrl) {
+      throw new Error(say("未找到已连接的 Nootion 服务器地址，请加 --url <地址>。", "No connected Nootion server URL found. Pass --url <url>."));
+    }
+    const runnerPath = installedRunnerPath(home);
+    const currentHash = sha256File(runnerPath) ?? "";
+    const res = await checkAndStageRunnerUpdate({ baseUrl, runnerPath, startedHash: currentHash });
+    console.log(
+      res.updated
+        ? say(`runner.mjs 已更新至最新版本（${res.nextHash?.slice(0, 8)}），后台服务将在空闲时自动重启生效。`, `Updated runner.mjs (${res.nextHash?.slice(0, 8)}); background services will restart automatically when idle.`)
+        : say("runner.mjs 已是最新版本。", "runner.mjs is already up to date."),
+    );
     return;
   }
 

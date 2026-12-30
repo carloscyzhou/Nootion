@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { FastifyInstance, FastifyPluginAsync, FastifyRequest } from "fastify";
 import {
   AGENT_EVENT_TYPES,
@@ -181,12 +182,20 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
       .send(connectScript(app.config.appUrl, code, windows ? "ps1" : "sh"));
   });
 
-  app.get("/agents/runner.mjs", async (_req, reply) =>
+  app.get("/agents/runner.mjs", async (req, reply) => {
+    const source = await runnerSource();
+    const sha256 = createHash("sha256").update(source, "utf8").digest("hex");
+    const etag = `"${sha256}"`;
+    const ifNoneMatch = req.headers["if-none-match"];
     reply
-      .type("text/javascript; charset=utf-8")
-      .header("cache-control", "no-cache")
-      .send(await runnerSource()),
-  );
+      .header("etag", etag)
+      .header("x-runner-sha256", sha256)
+      .header("cache-control", "no-cache");
+    if (typeof ifNoneMatch === "string" && ifNoneMatch.replace(/^W\//, "").trim() === etag) {
+      return reply.code(304).send();
+    }
+    return reply.type("text/javascript; charset=utf-8").send(source);
+  });
 
   app.post("/agents/pair", { config: { rateLimit: { max: 20, timeWindow: "1 minute" } } }, async (req, reply) => {
     reply.header("cache-control", "no-store");

@@ -1,0 +1,102 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { checkAndStageRunnerUpdate, isRunningInstalledRunner, sha256Text } from "../src/index.js";
+
+const tmpDirs: string[] = [];
+const mkTmp = () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nootion-self-update-"));
+  tmpDirs.push(dir);
+  return dir;
+};
+
+afterEach(() => {
+  while (tmpDirs.length) fs.rmSync(tmpDirs.pop()!, { recursive: true, force: true });
+});
+
+describe("Runner automatic self-update", () => {
+  it("only enables auto-update when running the installed ~/.nootion/runner.mjs", () => {
+    const home = mkTmp();
+    const installed = path.join(home, ".nootion", "runner.mjs");
+    expect(isRunningInstalledRunner(home, ["node", installed], {})).toBe(true);
+    expect(isRunningInstalledRunner(home, ["node", installed], { NOOTION_DISABLE_AUTO_UPDATE: "1" })).toBe(false);
+    expect(isRunningInstalledRunner(home, ["node", "/tmp/dev-runner.ts"], {})).toBe(false);
+  });
+
+  it("sends If-None-Match ETag and skips download on 304 Not Modified", async () => {
+    const home = mkTmp();
+    const runnerPath = path.join(home, ".nootion", "runner.mjs");
+    const v1 = `// runner v1\n${"a".repeat(2048)}`;
+    fs.mkdirSync(path.dirname(runnerPath), { recursive: true });
+    fs.writeFileSync(runnerPath, v1, "utf8");
+    const h1 = sha256Text(v1);
+
+    let seenIfNoneMatch = "";
+    const res = await checkAndStageRunnerUpdate({
+      baseUrl: "https://nootion.example.com",
+      runnerPath,
+      startedHash: h1,
+      fetchFn: (async (_url: unknown, init?: RequestInit) => {
+        seenIfNoneMatch = (init?.headers as Record<string, string>)["if-none-match"] ?? "";
+        return { status: 304, ok: false, headers: new Headers() } as Response;
+      }) as typeof fetch,
+    });
+    expect(seenIfNoneMatch).toBe(`"${h1}"`);
+    expect(res).toEqual({ updated: false, downloaded: false });
+  });
+
+  it("downloads and atomically replaces runner.mjs on 200 OK when SHA-256 matches, and rejects corrupted payload", async () => {
+    const home = mkTmp();
+    const runnerPath = path.join(home, ".nootion", "runner.mjs");
+    const v1 = `// runner v1\n${"a".repeat(2048)}`;
+    const v2 = `// runner v2\n${"b".repeat(2048)}`;
+    fs.mkdirSync(path.dirname(runnerPath), { recursive: true });
+    fs.writeFileSync(runnerPath, v1, "utf8");
+    const h1 = sha256Text(v1);
+    const h2 = sha256Text(v2);
+
+    // Corrupted checksum is rejected without touching runner.mjs.
+    const bad = await checkAndStageRunnerUpdate({
+      baseUrl: "https://nootion.example.com",
+      runnerPath,
+      startedHash: h1,
+      fetchFn: (async () =>
+        ({
+          status: 200,
+          ok: true,
+          headers: new Headers({ "x-runner-sha256": "deadbeef" }),
+          text: async () => v2,
+        }) as Response) as typeof fetch,
+    });
+    expect(bad.updated).toBe(false);
+    expect(fs.readFileSync(runnerPath, "utf8")).toBe(v1);
+
+    // Valid checksum stages the new runner atomically.
+    const good = await checkAndStageRunnerUpdate({
+      baseUrl: "https://nootion.example.com",
+      runnerPath,
+      startedHash: h1,
+      fetchFn: (async () =>
+        ({
+          status: 200,
+          ok: true,
+          headers: new Headers({ "x-runner-sha256": h2 }),
+          text: async () => v2,
+        }) as Response) as typeof fetch,
+    });
+    expect(good).toEqual({ updated: true, downloaded: true, nextHash: h2 });
+    expect(fs.readFileSync(runnerPath, "utf8")).toBe(v2);
+
+    // A sibling runner process that started with h1 immediately sees the staged file without re-downloading.
+    const sibling = await checkAndStageRunnerUpdate({
+      baseUrl: "https://nootion.example.com",
+      runnerPath,
+      startedHash: h1,
+      fetchFn: (async () => {
+        throw new Error("should not fetch when already staged on disk");
+      }) as typeof fetch,
+    });
+    expect(sibling).toEqual({ updated: true, downloaded: false, nextHash: h2 });
+  });
+});
