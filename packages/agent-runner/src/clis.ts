@@ -377,9 +377,11 @@ export async function tuningOf(kind: AgentKind, home = os.homedir()): Promise<Ag
   if (Array.isArray(cli.models)) models = cli.models;
   else {
     const { args, read } = cli.models;
+    const spawnEnv = isolatedCliSpawnEnv(kind, home, cliEnv(home));
+    const spawnArgs = kind === "antigravity" ? antigravityIsolationArgs(args, spawnEnv) : args;
     try {
       const out = await new Promise<string>((resolve, reject) => {
-        const child = execFile(file, args, { cwd: home, env: cliEnv(home), timeout: 30_000, maxBuffer: 32 * 1024 * 1024 }, (err, stdout) => (err ? reject(err) : resolve(stdout)));
+        const child = execFile(file, spawnArgs, { cwd: home, env: spawnEnv, timeout: 30_000, maxBuffer: 32 * 1024 * 1024 }, (err, stdout) => (err ? reject(err) : resolve(stdout)));
         child.stdin?.end();
       });
       models = read(out);
@@ -467,6 +469,42 @@ export function cliEnv(home = os.homedir(), extra: Record<string, string> = {}, 
     PATH: enrichedPath(base.PATH, home),
     ...extra,
   };
+}
+
+/**
+ * Returns child-process env with per-account HOME isolation for CLIs that store auth under `$HOME` (notably Antigravity `agy`).
+ * Never alters the parent runner's own HOME; preserves git identity and SSH keys for workspace operations.
+ */
+export function isolatedCliSpawnEnv(
+  kind: AgentKind,
+  realHome = os.homedir(),
+  env: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+  const cliDir = env.NOOTION_CLI_CONFIG_DIR;
+  if (kind !== "antigravity" || !cliDir) return env;
+  try {
+    fs.mkdirSync(cliDir, { recursive: true, mode: 0o700 });
+    const realSsh = path.join(realHome, ".ssh");
+    const isoSsh = path.join(cliDir, ".ssh");
+    if (fs.existsSync(realSsh) && !fs.existsSync(isoSsh)) {
+      fs.symlinkSync(realSsh, isoSsh, "dir");
+    }
+  } catch {
+    // Best-effort setup; CLI can still run.
+  }
+  const gitConfig = path.join(realHome, ".gitconfig");
+  return {
+    ...env,
+    HOME: cliDir,
+    ...(process.platform === "win32" ? { USERPROFILE: cliDir } : {}),
+    ...(!env.GIT_CONFIG_GLOBAL && fs.existsSync(gitConfig) ? { GIT_CONFIG_GLOBAL: gitConfig } : {}),
+  };
+}
+
+/** Prepends `--no-server` for isolated Antigravity accounts so they never attach to the global shared `agy server`. */
+export function antigravityIsolationArgs(args: string[], env: NodeJS.ProcessEnv = process.env): string[] {
+  if (!env.NOOTION_CLI_CONFIG_DIR || args.includes("--no-server")) return args;
+  return ["--no-server", ...args];
 }
 
 /** PATH extended with common installer locations (Homebrew, ~/.local/bin, Node's bin) so background runners find gh, node, etc. */

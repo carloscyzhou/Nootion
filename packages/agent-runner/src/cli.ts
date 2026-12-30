@@ -158,6 +158,14 @@ async function main() {
     const suffix = prof?.serviceId ? ` --profile ${prof.serviceId}` : "";
     // From here on they are there for every project: they work in the background, also after a restart.
     const how = args.includes("--no-service") ? null : installService(home, serviceProfile);
+    if (!args.includes("--no-service")) {
+      const restored = restoreEnabledAccounts(home, {
+        isRunning: (h, p, a) => savedConnections(h, a.dataDir).length === 0 || runningInBackground(h, p),
+      });
+      if (restored.restored.length > 0) {
+        console.log(say(`已恢复 ${restored.restored.length} 个已接入本地账号的后台运行。`, `Restored ${restored.restored.length} connected local account(s).`));
+      }
+    }
     console.log("");
     if (prof?.serviceId) {
       console.log(say(`已为 Nootion 用户「${prof.ownerName || prof.ownerUserId}」创建独立隔离配置：${prof.dataDir}`, `Created isolated profile for Nootion user "${prof.ownerName || prof.ownerUserId}": ${prof.dataDir}`));

@@ -17,7 +17,7 @@ import {
 } from "@nootion/shared";
 import { planUsage } from "./account.js";
 import { asOneAnswer, readUsage, watchRun, watchToolStream, type OnActivity, type RunProgress } from "./activity.js";
-import { cliEnv, findCli, invocation, canResume, canResumeAnswer, noteAntigravityUsual, type CliInvocationSpec, type CliTune } from "./clis.js";
+import { antigravityIsolationArgs, cliEnv, findCli, invocation, isolatedCliSpawnEnv, canResume, canResumeAnswer, noteAntigravityUsual, type CliInvocationSpec, type CliTune } from "./clis.js";
 import { listed, type LocalFile } from "./files.js";
 import { formatCachedSkillsLines, type CachedSkill } from "./skills.js";
 import { antigravityPlan, classifyCliFailure, formatProbeCommand, nearlyUsedUp, planIn, ProbeUnknownError, QuotaError, sanitizeProbeOutput } from "./quota.js";
@@ -612,9 +612,10 @@ export function planTold(kind: AgentKind, home: string): AgentPlan | null {
 export async function askPlan(kind: AgentKind, home: string): Promise<void> {
   const file = kind === "antigravity" ? findCli(kind, home) : null;
   if (!file) return;
+  const spawnEnv = isolatedCliSpawnEnv(kind, home, cliEnv(home));
   const ask = (args: string[]) =>
     new Promise<string>((resolve, reject) => {
-      const child = execFile(file, args, { cwd: home, env: cliEnv(home), timeout: 30_000 }, (err, stdout) => (err ? reject(err) : resolve(stdout)));
+      const child = execFile(file, antigravityIsolationArgs(args, spawnEnv), { cwd: home, env: spawnEnv, timeout: 30_000 }, (err, stdout) => (err ? reject(err) : resolve(stdout)));
       child.stdin?.end();
     });
   const [major = 0, minor = 0, patch = 0] = (/\d+\.\d+\.\d+/.exec(await ask(["--version"]))?.[0] ?? "").split(".").map(Number);
@@ -623,7 +624,7 @@ export async function askPlan(kind: AgentKind, home: string): Promise<void> {
   const since = new Date();
   const plan = antigravityPlan(await ask(hasUsage ? ["usage", "--json"] : ["-p", "/usage", "--output-format", "json"]));
   if (plan) plansSaid.set(kind, plan);
-  noteAntigravityUsual(home, since);
+  noteAntigravityUsual(spawnEnv.HOME || home, since);
 }
 
 /** Runs a command line to its end, and gives what it printed. */
@@ -637,15 +638,17 @@ async function runCli(
   const stdoutChunks: Buffer[] = [];
   const stderrChunks: Buffer[] = [];
   const binary = findCli(kind) ?? spec.binary;
-  const command = formatProbeCommand(binary, spec.args);
+  const spawnEnv = isolatedCliSpawnEnv(kind, os.homedir(), cliEnv(os.homedir(), spec.env));
+  const spawnArgs = kind === "antigravity" ? antigravityIsolationArgs(spec.args, spawnEnv) : spec.args;
+  const command = formatProbeCommand(binary, spawnArgs);
   const source = probe ? "probe" : "execution";
 
   let exitCode: number | null;
   try {
     exitCode = await new Promise<number | null>((resolve, reject) => {
-      const child = spawn(binary, spec.args, {
+      const child = spawn(binary, spawnArgs, {
         cwd,
-        env: cliEnv(os.homedir(), spec.env),
+        env: spawnEnv,
         stdio: ["ignore", "pipe", "pipe"],
         ...opts,
       });

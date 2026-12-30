@@ -57,6 +57,11 @@ function signedIn(kind: AgentKind, home: string, env: Record<string, string | un
     return account && [within(account, "accountUuid"), within(account, "organizationUuid")];
   }
   if (kind === "gemini-cli" || kind === "antigravity") {
+    if (kind === "antigravity") {
+      const cached = readJson(path.join(cliHome, ".nootion-account.json"));
+      const fp = within(cached, "fingerprint");
+      if (typeof fp === "string" && fp.trim()) return fp.trim();
+    }
     const gDir = geminiFolder(home, env);
     return (
       within(readJson(path.join(gDir, "google_accounts.json")), "active") ??
@@ -101,9 +106,17 @@ export function maskAccountHandle(raw: string): string {
  * which CLI account backs an agent and which Nootion users share its quota pool.
  */
 export function accountSummary(kind: AgentKind, home: string, env: Record<string, string | undefined> = process.env): AgentCliAccount | null {
+  const cliHome = cliHomeOf(home, env);
+  if (kind === "antigravity") {
+    const cached = readJson(path.join(cliHome, ".nootion-account.json"));
+    const fp = within(cached, "fingerprint");
+    const lbl = within(cached, "label");
+    if (typeof fp === "string" && fp.trim() && typeof lbl === "string" && lbl.trim()) {
+      return { fingerprint: fp.trim(), label: lbl.trim().slice(0, 120) };
+    }
+  }
   const fingerprint = accountOf(kind, home, env);
   if (!fingerprint) return null;
-  const cliHome = cliHomeOf(home, env);
   let handle = "";
   if (kind === "claude-code") {
     const file = env.CLAUDE_CONFIG_DIR ? path.join(env.CLAUDE_CONFIG_DIR, ".claude.json") : path.join(cliHome, ".claude.json");

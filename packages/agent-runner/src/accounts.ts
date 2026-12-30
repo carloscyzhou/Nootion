@@ -1,16 +1,18 @@
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type {
+  AgentCliAccount,
   AgentKind,
   AgentPlan,
   RunnerAccountDesiredAction,
   RunnerAccountState,
   RunnerAccountSyncInput,
 } from "@nootion/shared";
-import { accountSummary } from "./account.js";
-import { cliEnv, findCli } from "./clis.js";
+import { accountSummary, maskAccountHandle } from "./account.js";
+import { cliEnv, findCli, isolatedCliSpawnEnv } from "./clis.js";
 import { readInstanceLock } from "./lock.js";
 import { defaultDataDir } from "./profile.js";
 import { installService, runningInBackground, stopService, type Kept, type ServiceProfile } from "./service.js";
@@ -221,7 +223,7 @@ export function officialLoginCommand(kind: AgentKind, home = os.homedir()): { bi
   const bin = findCli(kind, home) ?? kind;
   if (kind === "claude-code") return { binary: bin, args: ["auth", "login"] };
   if (kind === "codex") return { binary: bin, args: ["login"] };
-  if (kind === "antigravity") return { binary: bin, args: ["login"] };
+  if (kind === "antigravity") return { binary: bin, args: ["--no-server", "login"] };
   if (kind === "gemini-cli") return { binary: bin, args: ["auth", "login"] };
   if (kind === "copilot") return { binary: bin, args: ["auth", "login"] };
   if (kind === "qwen-code") return { binary: bin, args: ["auth", "login"] };
@@ -236,6 +238,30 @@ const defaultLoginRunner: LoginRunner = (binary, args, env) => {
   const res = spawnSync(binary, args, { stdio: "inherit", env, shell: process.platform === "win32" });
   return { ok: res.status === 0, status: res.status, error: res.error?.message };
 };
+
+/** Parses `Signed in as <email> (...)` from `agy --no-server login --status` and caches non-secret fingerprint/maskedHandle. */
+export function probeAntigravityAccount(home: string, cliConfigDir: string, spawnEnv: NodeJS.ProcessEnv): AgentCliAccount | null {
+  const bin = findCli("antigravity", home);
+  if (!bin) return null;
+  try {
+    const res = spawnSync(bin, ["--no-server", "login", "--status"], {
+      env: spawnEnv,
+      encoding: "utf8",
+      timeout: 5000,
+      shell: process.platform === "win32",
+    });
+    const out = `${res.stdout ?? ""}\n${res.stderr ?? ""}`;
+    const match = out.match(/Signed in as\s+([^\s(]+)/i);
+    if (!match?.[1]) return null;
+    const raw = match[1].trim();
+    const fingerprint = createHash("sha256").update(`antigravity:${raw.toLowerCase()}`).digest("hex").slice(0, 16);
+    const label = `antigravity · ${maskAccountHandle(raw)}`.slice(0, 120);
+    writePrivateAtomic(path.join(cliConfigDir, ".nootion-account.json"), `${JSON.stringify({ fingerprint, label })}\n`);
+    return { fingerprint, label };
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Runs the CLI's official interactive login flow inside the account's isolated `cliConfigDir`.
@@ -268,9 +294,12 @@ export function loginAccount(
     });
   const cmd = officialLoginCommand(account.kind, home);
   const isolatedEnv = cliEnvForAccount(account);
-  const fullEnv = cliEnv(home, isolatedEnv);
+  const fullEnv = isolatedCliSpawnEnv(account.kind, home, cliEnv(home, isolatedEnv));
   const result = (opts.runLogin ?? defaultLoginRunner)(cmd.binary, cmd.args, fullEnv);
-  const summary = accountSummary(account.kind, home, isolatedEnv);
+  let summary = accountSummary(account.kind, home, isolatedEnv);
+  if (!summary && result.ok && account.kind === "antigravity" && !opts.runLogin) {
+    summary = probeAntigravityAccount(home, account.cliConfigDir, fullEnv);
+  }
 
   // If the signed-in identity matches another existing account of the same CLI, merge into it instead of keeping duplicates.
   if (summary && wasCreated) {
@@ -565,7 +594,11 @@ export async function syncLocalAccounts(
   const enriched = accounts.map((raw) => {
     let account = raw;
     if (!account.maskedHandle || !account.fingerprint) {
-      const summary = accountSummary(account.kind, home, cliEnvForAccount(account));
+      const isoEnv = cliEnvForAccount(account);
+      let summary = accountSummary(account.kind, home, isoEnv);
+      if (!summary && account.kind === "antigravity" && fs.existsSync(path.join(account.cliConfigDir, ".gemini", "antigravity-cli"))) {
+        summary = probeAntigravityAccount(home, account.cliConfigDir, isolatedCliSpawnEnv("antigravity", home, cliEnv(home, isoEnv)));
+      }
       if (summary) {
         account = updateAccount(home, account.accountId, { maskedHandle: summary.label, fingerprint: summary.fingerprint });
       }

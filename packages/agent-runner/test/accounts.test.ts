@@ -6,11 +6,13 @@ import {
   accountOf,
   accountSummary,
   acquireInstanceLock,
+  antigravityIsolationArgs,
   cliEnvForAccount,
   createAccount,
   deleteAccount,
   detectGuiSession,
   getAccount,
+  isolatedCliSpawnEnv,
   launchAgent,
   listAccounts,
   loginAccount,
@@ -341,5 +343,24 @@ describe("Runner account start/stop, delete safety, and restart recovery", () =>
     expect(dupLabel.deduplicated).toBe(true);
     expect(dupLabel.account.accountId).toBe("antigravity-work");
     expect(listAccounts(home)).toHaveLength(1);
+  });
+
+  it("isolates Antigravity HOME, adds --no-server, and reads cached non-secret account identity", () => {
+    const home = mkTmp();
+    fs.writeFileSync(path.join(home, ".gitconfig"), "[user]\n\tname = Test\n");
+    const acct = createAccount(home, { kind: "antigravity", label: "alt" });
+    const baseEnv = { HOME: home, ...cliEnvForAccount(acct) };
+    const spawnEnv = isolatedCliSpawnEnv("antigravity", home, baseEnv);
+
+    expect(spawnEnv.HOME).toBe(acct.cliConfigDir);
+    expect(spawnEnv.GIT_CONFIG_GLOBAL).toBe(path.join(home, ".gitconfig"));
+    expect(antigravityIsolationArgs(["usage", "--json"], spawnEnv)).toEqual(["--no-server", "usage", "--json"]);
+    expect(antigravityIsolationArgs(["--no-server", "login"], spawnEnv)).toEqual(["--no-server", "login"]);
+
+    fs.writeFileSync(path.join(acct.cliConfigDir, ".nootion-account.json"), JSON.stringify({ fingerprint: "0123456789abcdef", label: "antigravity · al***t@gmail.com" }));
+    expect(accountSummary("antigravity", home, cliEnvForAccount(acct))).toEqual({
+      fingerprint: "0123456789abcdef",
+      label: "antigravity · al***t@gmail.com",
+    });
   });
 });
