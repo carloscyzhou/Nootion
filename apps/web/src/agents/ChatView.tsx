@@ -73,7 +73,7 @@ import { FilePreviewProvider, useWorkspaceTree, WorkspaceFilesDrawer, type FileS
 import { MemoryPanel } from "./Memory";
 import { projectPages, useMentions, type SlashCommand } from "./Mentions";
 import { ComposerErrorBar, MessageBox, SendButton } from "./MessageBox";
-import { canChooseEffort, canChooseModel, EffortPicker, ModelPicker, tuneText } from "./ModelPicker";
+import { AgentCascadeMenu, AgentCascadePicker, canChooseEffort, canChooseModel, compactTuneSummary, EffortPicker, ModelPicker } from "./ModelPicker";
 import { PaneResizeHandle, usePaneState } from "./pane";
 import { AgentMark, Ago, agentState, Button, cardClass, clock, IconButton, Picker, QuotaRing, StatusText } from "./parts";
 import { FileTypeIcon, inlineImage, RichText } from "./RichText";
@@ -664,6 +664,15 @@ function Conversation({
       return Object.values(data.tasks).some((list) => list.some((x) => !["done", "cancelled"].includes(x.status))) ? 10_000 : false;
     },
   });
+  const chatStamp = chat ? `${chat.waiting ? "1" : "0"}:${chat.updatedAt}:${chat.title}:${chat.agentId ?? ""}` : "";
+  const readStamp = read.data ? `${read.data.chat.waiting ? "1" : "0"}:${read.data.chat.updatedAt}:${read.data.chat.title}:${read.data.chat.agentId ?? ""}` : "";
+  useEffect(() => {
+    if (!chat?.id || !read.data || read.isFetching) return;
+    if (chatStamp !== readStamp) {
+      void qc.invalidateQueries({ queryKey: ["agents", spaceId, "chat", chat.id], exact: true });
+    }
+  }, [chat?.id, chatStamp, readStamp, read.data, read.isFetching, qc, spaceId]);
+  const liveTaskById = useMemo(() => new Map(liveTasks.map((item) => [item.id, item])), [liveTasks]);
   const box = useRef<HTMLTextAreaElement>(null);
 
   const team = agentsOf([{ agents }])
@@ -1006,8 +1015,6 @@ function Conversation({
   const handleRetryOptStable = useCallback((opt: OptimisticMessage) => handlersRef.current.retryOptimistic(opt), []);
   const handleRefillOptStable = useCallback((opt: OptimisticMessage) => handlersRef.current.refillOptimistic(opt), []);
 
-  const chosen = agent && chosenModel(agent);
-  const run = agent && { tuning: agent.tuning, model: set.model || chosen?.model || agent.model, effort: set.effort };
   return (
     <FilePreviewProvider onOpenFile={openFilePreview}>
       <section className="flex min-w-0 flex-1 flex-col bg-card" data-conversation={chat?.id ?? NEW}>
@@ -1209,7 +1216,7 @@ function Conversation({
                       <Said
                         message={m}
                         // Made for what was asked: shown under the answer, once there is one.
-                        tasks={read.data?.tasks[forMessageId ?? ""] ?? NO_TASKS}
+                        tasks={(read.data?.tasks[forMessageId ?? ""] ?? NO_TASKS).map((item) => liveTaskById.get(item.id) ?? item)}
                         talks={read.data?.talks?.[m.id] ?? NO_TALKS}
                         editing={editing === m.id}
                         onEdit={(on) => setEditing(on ? m.id : null)}
@@ -1363,40 +1370,22 @@ function Conversation({
                   }
                   tools={
                     <>
-                      <Picker
-                        chip
-                        className="w-28 shrink-0 @lg:w-40"
-                        label={t("agents.activity.agent")}
-                        placeholder={t("agents.task.none")}
-                        options={(agent && !team.some((a) => a.id === agent.id) ? [agent, ...team] : team).map(option)}
-                        value={agent?.id ?? ""}
-                        // Another one knows other models.
-                        onChange={([id]) =>
-                          id &&
-                          id !== agent?.id &&
-                          tune({ agentId: id, backupAgentId: null, backupModel: "", backupEffort: "", model: "", effort: "" })
-                        }
+                      <AgentCascadePicker
+                        agents={team}
+                        selectedAgent={agent}
+                        model={set.model}
+                        effort={set.effort}
+                        onSelect={({ agentId, model, effort }) => {
+                          if (!agentId) return;
+                          const switched = agentId !== agent?.id;
+                          tune({
+                            agentId,
+                            model,
+                            effort,
+                            ...(switched ? { backupAgentId: null, backupModel: "", backupEffort: "" } : {}),
+                          });
+                        }}
                       />
-                      {agent && canChooseModel(agent) && (
-                        <ModelPicker
-                          chip
-                          className="w-28 shrink-0 @lg:w-44"
-                          agent={{ tuning: agent.tuning, model: set.model, effort: set.effort, plan: agent.plan, quota: agent.quota, kind: agent.kind }}
-                          usual={chosen?.model}
-                          disabled={false}
-                          onChange={tune}
-                        />
-                      )}
-                      {run && canChooseEffort({ ...run, effort: set.effort || agent.effort }) && (
-                        <EffortPicker
-                          chip
-                          className="w-20 shrink-0 @lg:w-28"
-                          agent={run}
-                          usual={chosen?.effort}
-                          disabled={false}
-                          onChange={tune}
-                        />
-                      )}
                       <ChatBackupPopover
                         candidates={team.filter(
                           (a) => a.id !== agent?.id && !a.archived && a.scope === "global" && isBuiltInCli(a.kind) && !project?.removedAgentIds.includes(a.id),
@@ -1692,9 +1681,12 @@ export function ChatBackupPopover({
     ? (candidates.find((a) => a.id === backupAgentId) ?? allAgents.find((a) => a.id === backupAgentId && !a.revokedAt))
     : undefined;
   const list = chosenBackup && !candidates.some((a) => a.id === chosenBackup.id) ? [chosenBackup, ...candidates] : candidates;
-  const backupTuningSummary = chosenBackup ? tuneText({ tuning: chosenBackup.tuning, model: backupModel, effort: backupEffort }) : "";
+  const backupChosen = chosenBackup ? chosenModel(chosenBackup) : undefined;
+  const backupSummary = chosenBackup
+    ? compactTuneSummary({ tuning: chosenBackup.tuning, model: backupModel, effort: backupEffort }, backupChosen?.model, backupChosen?.effort)
+    : "";
   const triggerTitle = chosenBackup
-    ? `${t("agents.chat.backupTitle")}: ${chosenBackup.name}${backupTuningSummary ? ` · ${backupTuningSummary}` : ""}`
+    ? `${t("agents.chat.backupTitle")}: ${[chosenBackup.name, backupSummary].filter(Boolean).join(" ")}`
     : `${t("agents.chat.backupTitle")}: ${t("agents.chat.noBackup")}`;
   const close = () => {
     setOpen(false);
@@ -1714,21 +1706,30 @@ export function ChatBackupPopover({
         data-chat-backup-trigger={chosenBackup ? "set" : "unset"}
         className={`flex h-7 shrink-0 items-center rounded-full border text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent ${
           chosenBackup
-            ? "max-w-36 gap-1.5 border-line bg-fill px-2.5 font-medium text-ink hover:bg-fill-hover"
+            ? "max-w-48 gap-1.5 border-line bg-fill px-2.5 text-ink hover:bg-fill-hover"
             : "w-7 justify-center border-line bg-card text-dim hover:bg-fill-hover hover:text-ink"
         }`}
       >
         <ArrowRightLeft size={13} className={`shrink-0 ${chosenBackup ? "text-accent" : ""}`} aria-hidden />
-        {chosenBackup && <span className="truncate">{chosenBackup.name}</span>}
+        {chosenBackup && <span className="truncate font-medium">{chosenBackup.name}</span>}
+        {chosenBackup && backupSummary && <span className="hidden truncate text-dim @md:inline">{backupSummary}</span>}
       </button>
       {open && (
-        <Popover anchor={button.current} onClose={close} width={300}>
-          <ChatBackupPanel
-            list={list}
-            chosenBackup={chosenBackup}
-            backupModel={backupModel}
-            backupEffort={backupEffort}
-            onChange={onChange}
+        <Popover anchor={button.current} onClose={close} width={580}>
+          <AgentCascadeMenu
+            agents={list}
+            selectedAgentId={chosenBackup?.id ?? null}
+            selectedModel={backupModel}
+            selectedEffort={backupEffort}
+            allowNone
+            noneLabel={t("agents.chat.noBackup")}
+            onSelect={({ agentId, model, effort }) =>
+              onChange({
+                backupAgentId: agentId,
+                backupModel: agentId ? model : "",
+                backupEffort: agentId ? effort : "",
+              })
+            }
             onClose={close}
           />
         </Popover>
