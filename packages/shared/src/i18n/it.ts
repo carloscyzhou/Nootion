@@ -3860,6 +3860,7 @@ export const it: Catalogue = {
   "agents.activity.flat": "Cronologico",
   "agents.activity.items": "{count} elementi",
   "agents.activity.general": "Attività di progetto e spazio",
+  "agents.activity.talk": "Conversazione completa ({count})",
   "agents.activity.repeated": "×{count}",
   "agents.dispatch.instead": "{from} ha quasi esaurito il piano, quindi passa a {to}.",
   "agents.dispatch.saves": "A {name} resta il {percent} del piano: un modello più leggero o meno ragionamento.",

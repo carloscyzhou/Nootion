@@ -3773,6 +3773,7 @@ export const zh: Catalogue = {
   "agents.activity.flat": "按时间展开",
   "agents.activity.items": "{count} 条",
   "agents.activity.general": "项目与全局动态",
+  "agents.activity.talk": "完整对话（{count} 条）",
   "agents.activity.repeated": "×{count}",
   "agents.dispatch.instead": "{from} 的额度所剩无几，改派 {to}。",
   "agents.dispatch.saves": "{name} 剩余额度 {percent}，改用更省的模型或降低思考强度。",

@@ -1100,6 +1100,17 @@ export interface AgentMessageInfo {
   createdAt: string;
 }
 
+/** A thread in which agents talk to each other. */
+export interface AgentTalkInfo {
+  threadId: string;
+  /** All that was said in it, by whomever. */
+  count: number;
+  /** Who said something, or was spoken to. */
+  agentIds: string[];
+  /** The last thing one agent said to another. */
+  last: AgentMessageInfo;
+}
+
 export interface AgentEventInfo {
   id: string;
   spaceId: string;

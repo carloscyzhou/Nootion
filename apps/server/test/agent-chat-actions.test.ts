@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { CHAT_WAKEUP_PREFIX, MEMORY_RULES, type AgentChatContext, type AgentChatInfo, type AgentInfo, type AgentMessageInfo, type AgentTaskInfo } from "@nootion/shared";
-import { makeApp, setupAdmin, type Client } from "./helpers.js";
+import { CHAT_WAKEUP_PREFIX, MEMORY_RULES, type AgentChatContext, type AgentChatInfo, type AgentInfo, type AgentMessageInfo, type AgentTalkInfo, type AgentTaskInfo } from "@nootion/shared";
+import { inviteUser, makeApp, setupAdmin, type Client } from "./helpers.js";
 
 let app: FastifyInstance;
 let admin: Client;
@@ -375,5 +375,44 @@ describe("chat taskUpdates, recentDoneTasks context, and multi-agent steering pe
     expect((await worker.api("POST", url(`/tasks/${taskId}/submit`), { resultSummary: "Done" })).status).toBe(200);
     expect((await listChat()).runningTasksCount).toBe(0);
     expect((await readChat()).runningTasksCount).toBe(0);
+  });
+
+  it("shows in the activity of a project what agents say to each other, whole and by thread", async () => {
+    const [lead, helper] = [await makeAgent("lead-talk"), await makeAgent("helper-talk", "antigravity")];
+    const project = async (name: string) => (await admin.post(url("/projects"), { name })).json().project.id as string;
+    const [paper, other] = [await project("Paper"), await project("Other")];
+    const talks = async (id: string, who = admin) => (await who.get(url(`/messages/talks?project=${id}`))).json().threads as AgentTalkInfo[];
+
+    // Sent out of a conversation about a project, without saying which.
+    const chat = (await admin.post(url("/chats"), { agentId: lead.id, projectId: paper })).json().chat as AgentChatInfo;
+    await admin.post(url(`/chats/${chat.id}/messages`), { body: "Ask the helper" });
+    await lead.api("POST", "/api/agents/heartbeat", { status: "busy", runningTaskIds: [`chat:${chat.id}`] });
+    const asked = (await lead.api("POST", url("/messages"), { toAgentId: helper.id, body: "Which figure?" })).message as AgentMessageInfo;
+    expect(asked.projectId).toBe(paper);
+    const long = "Figure 2. ".repeat(900).trim();
+    expect((await helper.api("POST", url("/messages"), { replyToId: asked.id, toAgentId: lead.id, body: long })).status).toBe(200);
+
+    const [talk, ...more] = await talks(paper);
+    expect(more).toEqual([]);
+    expect(talk).toMatchObject({ threadId: asked.threadId, count: 2, last: { senderName: "helper-talk", recipientName: "lead-talk", body: long } });
+    expect([...talk!.agentIds].sort()).toEqual([lead.id, helper.id].sort());
+    expect(await talks(other)).toEqual([]);
+    const thread = (await admin.get(url(`/messages/thread?threadId=${talk!.threadId}`))).json().messages as AgentMessageInfo[];
+    expect(thread.map((m) => m.body)).toEqual(["Which figure?", long]);
+    const { events } = (await admin.get(url(`/events?project=${paper}&types=message_sent`))).json() as { events: unknown[] };
+    expect(events).toHaveLength(2);
+
+    // About a task: of its project. What only a person and an agent say is no such talk.
+    const task = (await admin.post(url("/tasks"), { title: "T", acceptanceCriteria: "- ok", projectId: other, assigneeAgentIds: [helper.id] })).json().task as AgentTaskInfo;
+    await admin.post(url("/messages"), { taskId: task.id, toAgentId: helper.id, body: "Hello" });
+    expect(await talks(other)).toEqual([]);
+    await lead.api("POST", url("/messages"), { taskId: task.id, toAgentId: helper.id, body: "Mind the tests" });
+    expect(await talks(other)).toMatchObject([{ threadId: `task:${task.id}`, count: 2, last: { body: "Mind the tests" } }]);
+
+    // Someone else of the space doesn't see it unasked.
+    const lea = await inviteUser(app, admin, { name: "Lea", email: "lea@example.com", password: "a-long-password-1" });
+    const leaId = (await lea.get("/api/auth/me")).json().user.id;
+    await admin.put(`/api/workspaces/${space}/members`, { userId: leaId, role: "editor" });
+    expect(await talks(paper, lea)).toEqual([]);
   });
 });

@@ -60,6 +60,7 @@ import {
   type AgentSpawnInput,
   type AgentStatus,
   type AgentStreamPushEvent,
+  type AgentTalkInfo,
   type AgentTaskInfo,
   type AgentTaskStatus,
   type AgentToolUse,
@@ -5454,6 +5455,23 @@ export function createAgentCollaboration(app: FastifyInstance) {
   // --- Messaging & Discussion ---
 
   /** `threadPrefix`: in a thread of its own kind; `threadId`: in that one. */
+  /** The project an agent talks to others about when it doesn't say: that of the work it is on, else the only one they are all on. */
+  function projectOfTalk(sender: AgentRow, others: string[]): string | null {
+    const running = runningOf(identityOf(sender.identityId)!);
+    const chatIds = running.filter(isChatWork).map((id) => id.slice(CHAT_WORK.length));
+    const work = [
+      ...db.select({ projectId: agentTasks.projectId }).from(agentTasks).where(and(eq(agentTasks.spaceId, sender.spaceId), inArray(agentTasks.id, running))).all(),
+      ...db.select({ projectId: agentChats.projectId }).from(agentChats).where(and(eq(agentChats.spaceId, sender.spaceId), inArray(agentChats.id, chatIds))).all(),
+    ];
+    const doing = new Set(work.map((w) => w.projectId));
+    if (doing.size) return doing.size === 1 ? [...doing][0]! : null;
+    const all = [...new Set([sender.id, ...others])];
+    if (all.length < 2) return null;
+    const on = db.select().from(agentProjectMembers).where(and(inArray(agentProjectMembers.agentId, all), isNull(agentProjectMembers.removedAt))).all();
+    const shared = [...new Set(on.map((m) => m.projectId))].filter((p) => on.filter((m) => m.projectId === p).length === all.length);
+    return shared.length === 1 ? shared[0]! : null;
+  }
+
   function sendMessage(caller: AgentCaller, spaceId: string, input: MessageSendInput, now = new Date(), { threadPrefix = "", threadId: inThread, interrupt = false }: { threadPrefix?: string; threadId?: string; interrupt?: boolean } = {}): AgentMessageInfo {
     if (input.kind === "answer" && !input.replyToId) throw new HttpError(400, "reply_required", "An answer names the question it answers with reply_to_id.");
     const sender = caller.type === "agent" ? guardAgentAction(caller.agentId, { now }) : null;
@@ -5504,7 +5522,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         (!sender || (parentMsg.fromAgentId !== sender.id && (parentMsg.toAgentId === sender.id || (!!parentMsg.fromAgentId && ownerOf(parentMsg.fromAgentId) === sender.ownerUserId))));
       const asks = input.kind === "question" && !!sender;
       // Talking of a task, the task says which project it is; otherwise inherit the conversation agent's project.
-      const projectId = effectiveTaskId ? null : (parentMsg?.projectId ?? input.projectId ?? sender?.projectId ?? null);
+      const projectId = effectiveTaskId ? null : (parentMsg?.projectId ?? input.projectId ?? sender?.projectId ?? (sender && !parentMsg && !talk ? projectOfTalk(sender, mentions) : null));
       if (projectId) projectRow(spaceId, projectId);
       const threadId = parentMsg ? parentMsg.threadId : effectiveTaskId ? `task:${effectiveTaskId}` : (inThread ?? threadPrefix + id);
 
@@ -5635,7 +5653,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         agentId: caller.type === "agent" ? caller.agentId : null,
         actorUserId: caller.type === "human" ? caller.userId : null,
         taskId: effectiveTaskId,
-        payload: { messageId: row.id, kind: row.kind, toAgentId: row.toAgentId, mentions, round: row.round },
+        payload: { messageId: row.id, threadId, kind: row.kind, toAgentId: row.toAgentId, mentions, round: row.round, ...(projectId && !talk ? { projectId } : {}) },
         now,
       });
       if (asks) {
@@ -5939,16 +5957,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         : and(
             eq(agentMessages.spaceId, spaceId),
             opts.withTasks ? undefined : isNull(agentMessages.taskId),
-            opts.projectId
-              ? or(
-                  eq(agentMessages.projectId, opts.projectId),
-                  opts.withTasks ? inArray(agentMessages.taskId, db.select({ id: agentTasks.id }).from(agentTasks).where(eq(agentTasks.projectId, opts.projectId))) : undefined,
-                )
-              : undefined,
-            // How a task was split is between the person and whoever splits it (agent-plans.ts).
-            sql`${agentMessages.threadId} NOT LIKE ${`${PLAN_THREAD}%`}`,
-            // Conversations have a page of their own (agent-chats.ts).
-            sql`${agentMessages.threadId} NOT LIKE ${`${CHAT_THREAD}%`}`,
+            inDiscussion(opts.projectId, opts.withTasks),
           );
 
     const { viewer } = opts;
@@ -6008,6 +6017,48 @@ export function createAgentCollaboration(app: FastifyInstance) {
       effectiveSpec,
       messages: recent,
     };
+  }
+
+  /** What is said beside the plans and conversations, of a project or of all. */
+  const inDiscussion = (projectId: string | undefined, withTasks: boolean | undefined) =>
+    and(
+      projectId
+        ? or(
+            eq(agentMessages.projectId, projectId),
+            withTasks ? inArray(agentMessages.taskId, db.select({ id: agentTasks.id }).from(agentTasks).where(eq(agentTasks.projectId, projectId))) : undefined,
+          )
+        : undefined,
+      // How a task was split is between the person and whoever splits it (agent-plans.ts).
+      sql`${agentMessages.threadId} NOT LIKE ${`${PLAN_THREAD}%`}`,
+      // Conversations have a page of their own (agent-chats.ts).
+      sql`${agentMessages.threadId} NOT LIKE ${`${CHAT_THREAD}%`}`,
+    );
+
+  /** What agents say to each other, by thread, the latest first: its last word in full; getThread has the rest. */
+  function listTalks(spaceId: string, opts: { projectId?: string; limit?: number; viewer?: AgentViewer } = {}): { threads: AgentTalkInfo[] } {
+    const limit = Math.min(Math.max(opts.limit ?? 50, 1), 200);
+    const { viewer } = opts;
+    const isConcerned = concernedIn(spaceId);
+    const names = nameMaps(spaceId);
+    const byThread = new Map<string, (typeof agentMessages.$inferSelect)[]>();
+    const rows = db.select().from(agentMessages).where(and(eq(agentMessages.spaceId, spaceId), inDiscussion(opts.projectId, true), ne(agentMessages.fromType, "system"))).orderBy(asc(agentMessages.seq)).all();
+    for (const m of rows) {
+      if (viewer && !viewer.all && !messageFor(viewer, m, isConcerned)) continue;
+      const said = byThread.get(m.threadId);
+      if (said) said.push(m);
+      else byThread.set(m.threadId, [m]);
+    }
+    const threads: AgentTalkInfo[] = [];
+    for (const [threadId, said] of byThread) {
+      // Submissions, verdicts and word of progress are told by the events.
+      const last = said.filter(
+        (m) => m.fromType === "agent" && ["message", "mention", "question", "answer"].includes(m.kind) && [m.toAgentId, ...m.mentions].some((id) => !!id && id !== m.fromAgentId),
+      ).at(-1);
+      if (!last) continue;
+      const agentIds = [...new Set(said.flatMap((m) => [m.fromAgentId, m.toAgentId, ...m.mentions]).filter((id): id is string => !!id))];
+      threads.push({ threadId, count: said.length, agentIds, last: toMessageInfo(last, names) });
+    }
+    return { threads: threads.sort((a, b) => b.last.seq - a.last.seq).slice(0, limit) };
   }
 
   function listEvents(
@@ -7200,6 +7251,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
     requireActive: (agentId: string) => void guardAgentAction(agentId, { countRate: false }),
     getInbox,
     getThread,
+    listTalks,
     listEvents,
     buildContextPack,
     onPageCommentAdded,

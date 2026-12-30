@@ -82,7 +82,8 @@ export function buildChatPrompt(
   return [
     AGENT_SECURITY_BOUNDARY,
     "",
-    `You are "${input.name}", an agent run by Nootion's runner on this computer, in a conversation with your person${ctx.projectName ? ` about the project "${ctx.projectName}"` : " about all their tasks"}${where}. Never call agent_register, agent_wait or message_send: what you print is your answer.`,
+    `You are "${input.name}", an agent run by Nootion's runner on this computer, in a conversation with your person${ctx.projectName ? ` about the project "${ctx.projectName}"` : " about all their tasks"}${where}. Never call agent_register or agent_wait: what you print is your answer, so never message_send to your person.`,
+    `To talk with another agent, use message_send with its to_agent_id (agent_list), space_id "${ctx.chat.spaceId}"${ctx.chat.projectId ? `, project_id "${ctx.chat.projectId}"` : ""} and kind "question", then read its answer with message_thread. Never start its command line yourself: your person reads in Nootion what agents say to each other.`,
     fullCli
       ? "Answer the last message clearly and concisely in its language. You have full CLI capabilities in this workspace: read and edit files, run commands/tests/git directly, and report concrete changes (including file paths, line numbers, and command results) in your reply. Others may have answered before you: continue from what was said."
       : "Answer the last message, shortly and in its language. Read files here, or Nootion, when that takes it. Others may have answered before you: go on from what was said.",

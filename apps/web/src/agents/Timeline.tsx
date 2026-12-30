@@ -8,6 +8,7 @@ import {
   type AgentEventInfo,
   type AgentFile,
   type AgentMessageInfo,
+  type AgentTalkInfo,
   type AgentTaskStatus,
   type AgentToolUse,
 } from "@nootion/shared";
@@ -355,6 +356,12 @@ export function Timeline({
     queryKey: ["agents", spaceId, "events", taskId, projectId, showOthers],
     queryFn: () => api<{ events: AgentEventInfo[] }>(spacePath(spaceId, `/events?limit=200${suffix}`)),
   });
+  // A task shows all that is said about it anyway.
+  const talks = useQuery({
+    queryKey: ["agents", spaceId, "talks", projectId, showOthers],
+    queryFn: () => api<{ threads: AgentTalkInfo[] }>(spacePath(spaceId, `/messages/talks?limit=50${suffix}`)),
+    enabled: !taskId,
+  });
   const { items, system } = useMemo(() => {
     const ids = agentIds ? new Set(agentIds) : null;
     // Include human review records on tasks where this agent worked so project history stays complete.
@@ -371,24 +378,25 @@ export function Timeline({
             .map((x) => x.id),
         )
       : null;
-    const isAbout = ({ message: m, event: e }: Item) =>
+    const isAbout = ({ message: m, event: e, talk }: Item) =>
       !ids ||
+      talk?.agentIds.some((id) => ids.has(id)) ||
       (m
         ? [m.fromAgentId, m.toAgentId, ...m.mentions].some((id) => !!id && ids.has(id))
         : (!!e?.agentId && ids.has(e.agentId)) || (e?.eventType === "task_reviewed" && !!e.taskId && !!ownTaskIds?.has(e.taskId)));
     const all = newestFirst([
-      ...(thread.data?.messages ?? []).filter((m) => !isEcho(m)).map((message): Item => ({ id: message.id, at: message.createdAt, message, event: null })),
+      ...foldTalks((thread.data?.messages ?? []).filter((m) => !isEcho(m)), talks.data?.threads ?? []),
       // Latest first as they come: turned round, those of one moment keep their order.
       ...[...(events.data?.events ?? [])].reverse().map((event): Item => ({ id: event.id, at: event.createdAt, message: null, event })),
     ]);
     return { items: all.items.filter((x) => isAbout(x) && (!only || kindOf(x) === only)), system: only ? [] : all.system.filter(isAbout) };
-  }, [thread.data, events.data, agentIds, only, tasks]);
+  }, [thread.data, talks.data, events.data, agentIds, only, tasks]);
   const taskGroups = useMemo(
     () => (taskId || groupMode !== "grouped" ? [] : groupFeedByTask(items, (id) => tasks.find((x) => x.id === id)?.title ?? null)),
     [taskId, groupMode, items, tasks],
   );
-  const error = thread.error ?? events.error;
-  const loading = !error && (!thread.data || !events.data);
+  const error = thread.error ?? events.error ?? talks.error;
+  const loading = !error && (!thread.data || !events.data || (!taskId && !talks.data));
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-agents-timeline>
@@ -426,7 +434,7 @@ export function Timeline({
         {error && (
           <div className={`${LIST} flex items-center gap-3`}>
             <ErrorText error={error} />
-            <Button small variant="plain" onClick={() => void Promise.all([thread.refetch(), events.refetch()])}>
+            <Button small variant="plain" onClick={() => void Promise.all([thread.refetch(), events.refetch(), ...(taskId ? [] : [talks.refetch()])])}>
               {t("connectors.retry")}
             </Button>
           </div>
@@ -478,9 +486,9 @@ export function Timeline({
                   </div>
                   {!collapsed && (
                     <ol className="divide-y divide-line px-4 py-1">
-                      {group.items.map(({ id, message, event, more }) =>
+                      {group.items.map(({ id, message, event, more, talk }) =>
                         message ? (
-                          <MessageItem key={id} message={message} showTask={false} onReply={canComment ? () => reply(message) : undefined} />
+                          <MessageItem key={id} message={message} talk={talk} showTask={false} onReply={canComment ? () => reply(message) : undefined} />
                         ) : (
                           <EventItem key={id} event={event!} earlier={more} showTask={false} />
                         ),
@@ -493,9 +501,9 @@ export function Timeline({
           </div>
         ) : (
           <ol className={LIST}>
-            {items.map(({ id, message, event, more }) =>
+            {items.map(({ id, message, event, more, talk }) =>
               message ? (
-                <MessageItem key={id} message={message} showTask={!taskId} onReply={canComment ? () => reply(message) : undefined} />
+                <MessageItem key={id} message={message} talk={talk} showTask={!taskId} onReply={canComment ? () => reply(message) : undefined} />
               ) : (
                 <EventItem key={id} event={event!} earlier={more} showTask={!taskId} />
               ),
@@ -534,6 +542,19 @@ interface Item {
   at: string;
   message: AgentMessageInfo | null;
   event: AgentEventInfo | null;
+  /** The thread of agents the message is the last word of. */
+  talk?: AgentTalkInfo;
+}
+
+/** What agents say to each other, one item a thread; what still waits for an answer, and what people say, stay by themselves. */
+export function foldTalks(messages: AgentMessageInfo[], talks: AgentTalkInfo[]): Item[] {
+  const threads = new Set(talks.map((x) => x.threadId));
+  const shown = new Set(talks.map((x) => x.last.id));
+  const waits = (m: AgentMessageInfo) => m.kind === "question" && !m.answeredAt;
+  return [
+    ...messages.filter((m) => !shown.has(m.id) && (m.fromType !== "agent" || waits(m) || !threads.has(m.threadId))).map((message): Item => ({ id: message.id, at: message.createdAt, message, event: null })),
+    ...talks.map((talk): Item => ({ id: talk.last.id, at: talk.last.createdAt, message: talk.last, event: null, talk })),
+  ].sort((a, b) => a.message!.seq - b.message!.seq);
 }
 
 /**
@@ -708,7 +729,67 @@ function EventItem({ event, earlier, showTask, quiet }: { event: AgentEventInfo;
   );
 }
 
-function MessageItem({ message: m, showTask, onReply }: { message: AgentMessageInfo; showTask: boolean; onReply?: () => void }) {
+/** All that was said in a thread, oldest first, nothing cut. */
+function Talk({ talk }: { talk: AgentTalkInfo }) {
+  const { spaceId, showOthers, allAgents } = useAgentSpace();
+  const users = useUserDirectory();
+  const thread = useQuery({
+    // Asked for anew with every word said in it.
+    queryKey: ["agents", spaceId, "talk", talk.threadId, showOthers, talk.count],
+    queryFn: () => api<{ messages: AgentMessageInfo[] }>(spacePath(spaceId, `/messages/thread?threadId=${encodeURIComponent(talk.threadId)}&limit=1000${showOthers ? "&others=1" : ""}`)),
+    placeholderData: (before) => before,
+  });
+  if (thread.error) {
+    return (
+      <div className="flex items-center gap-3">
+        <ErrorText error={thread.error} />
+        <Button small variant="plain" onClick={() => void thread.refetch()}>
+          {t("connectors.retry")}
+        </Button>
+      </div>
+    );
+  }
+  if (!thread.data) {
+    return (
+      <div className="nt-skeleton space-y-3" role="status" aria-label={t("common.loading")}>
+        <SkeletonBar className="h-3 w-1/2" />
+        <SkeletonBar className="h-3 w-2/3" />
+      </div>
+    );
+  }
+  return (
+    <ol className="divide-y divide-line" data-agent-talk={talk.threadId}>
+      {thread.data.messages
+        .filter((m) => m.fromType !== "system")
+        .map((m) => {
+          const to = m.recipientName ?? m.mentions.flatMap((id) => allAgents.find((a) => a.id === id)?.name ?? []).join(", ");
+          return (
+            <li key={m.id} className="py-3 first:pt-0 last:pb-0">
+              <div className="flex h-5 items-center gap-2 text-sm">
+                {m.fromType === "agent" ? (
+                  <AgentMark kind={allAgents.find((a) => a.id === m.fromAgentId)?.kind ?? "other"} size={20} />
+                ) : (
+                  <Avatar name={m.senderName} url={users.data?.find((u) => u.id === m.fromUserId)?.avatarUrl} size={20} />
+                )}
+                <span className="max-w-1/2 shrink-0 truncate font-medium text-ink" title={m.senderName}>
+                  {m.senderName}
+                </span>
+                <span className="min-w-0 flex-1 truncate text-dim" title={to}>
+                  {to && `→ ${to}`}
+                </span>
+                <Ago at={m.createdAt} className="shrink-0 text-xs text-dim" />
+              </div>
+              <RichText text={isRounds(m.body) ? t("agents.question.rounds") : m.body} className="mt-2 text-sm" />
+              <FileList files={m.files} className="mt-2" />
+            </li>
+          );
+        })}
+    </ol>
+  );
+}
+
+function MessageItem({ message: m, talk, showTask, onReply }: { message: AgentMessageInfo; talk?: AgentTalkInfo; showTask: boolean; onReply?: () => void }) {
+  const [talkOpen, setTalkOpen] = useState(false);
   const { allAgents, tasks } = useAgentSpace();
   const users = useUserDirectory();
   const agent = m.fromAgentId ? allAgents.find((a) => a.id === m.fromAgentId) : undefined;
@@ -749,12 +830,32 @@ function MessageItem({ message: m, showTask, onReply }: { message: AgentMessageI
           <Ago at={m.createdAt} className="shrink-0 text-xs text-dim" />
         </div>
         {showTask && <TaskLink id={m.taskId} title={task?.title} />}
-        <div className="mt-2">
-          <Clamp max={openQuestion ? 320 : 110}>
-            <RichText text={isRounds(m.body) ? t("agents.question.rounds") : m.body} className="text-sm" />
-          </Clamp>
-        </div>
-        <FileList files={m.files} className="mt-2" />
+        {talkOpen && talk ? (
+          <div className="mt-3 border-t border-line pt-3">
+            <Talk talk={talk} />
+          </div>
+        ) : (
+          <>
+            <div className="mt-2">
+              <Clamp max={openQuestion ? 320 : 110}>
+                <RichText text={isRounds(m.body) ? t("agents.question.rounds") : m.body} className="text-sm" />
+              </Clamp>
+            </div>
+            <FileList files={m.files} className="mt-2" />
+          </>
+        )}
+        {talk && talk.count > 1 && (
+          <button
+            type="button"
+            onClick={() => setTalkOpen(!talkOpen)}
+            aria-expanded={talkOpen}
+            className="mt-2 flex h-7 items-center gap-1 rounded text-xs font-medium text-link outline-none hover:underline focus-visible:ring-2 focus-visible:ring-accent"
+            data-talk-toggle
+          >
+            <ChevronRight size={12} className={`shrink-0 transition-transform ${talkOpen ? "rotate-90" : ""}`} />
+            {talkOpen ? t("agents.less") : t("agents.activity.talk", { count: talk.count })}
+          </button>
+        )}
         {(received.length > 0 || pending.length > 0 || toNobody || speed || link || canReply) && (
           <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-dim">
             {canReply && (

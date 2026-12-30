@@ -849,6 +849,17 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
     });
   });
 
+  app.get<{ Params: { spaceId: string }; Querystring: { project?: string; limit?: string; others?: string } }>("/spaces/:spaceId/agents/messages/talks", async (req) => {
+    const caller = resolveSpaceCaller(app, req, req.params.spaceId);
+    app.agentCollab.requireOwnView(caller, req.params.spaceId, { all: others(req.query) }, "message_thread");
+    const limit = Number(req.query.limit || 50);
+    return app.agentCollab.listTalks(req.params.spaceId, {
+      projectId: req.query.project || undefined,
+      limit: Number.isFinite(limit) ? limit : 50,
+      viewer: app.agentCollab.viewerOf(caller, others(req.query)),
+    });
+  });
+
   app.get<{
     Params: { spaceId: string };
     Querystring: { taskId?: string; agentId?: string; project?: string; types?: string; cursor?: string; limit?: string; others?: string };

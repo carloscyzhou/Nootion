@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { chosenModel, leastLeft, leftOf, setLocaleResolver, sanitizeAgentText, sortPlanWindows, type AgentInfo, type AgentQuota, type AgentTaskInfo } from "@nootion/shared";
+import { chosenModel, leastLeft, leftOf, setLocaleResolver, sanitizeAgentText, sortPlanWindows, type AgentInfo, type AgentMessageInfo, type AgentQuota, type AgentTaskInfo } from "@nootion/shared";
 import {
   agentBlockedCount,
   agentsOf,
@@ -31,7 +31,7 @@ import { blocksOf } from "../src/agents/RichText";
 import { mentionedAgents } from "../src/agents/Mentions";
 import { defaultOf, effortWith } from "../src/agents/ModelPicker";
 import { asOne, withoutItem } from "../src/agents/NewTask";
-import { groupFeedByTask, newestFirst } from "../src/agents/Timeline";
+import { foldTalks, groupFeedByTask, newestFirst } from "../src/agents/Timeline";
 import { formatToolDuration } from "../src/agents/ToolLog";
 
 const task = (id: string, status: AgentTaskInfo["status"], extra: Partial<AgentTaskInfo> = {}) =>
@@ -522,4 +522,14 @@ describe("the account and usage panel", () => {
     expect(healthOf({ status: "offline", scope: "conversation", quota: null } as AgentInfo)).toBe("offline");
     expect(healthOf({ status: "online", scope: "conversation", quota: null } as AgentInfo)).toBe("ok");
   });
+});
+
+it("folds what agents say to each other into one item a thread", () => {
+  const said = (id: string, seq: number, more = {}) =>
+    ({ id, seq, threadId: "a", fromType: "agent", kind: "message", answeredAt: null, createdAt: `2026-12-30T10:0${seq}:00Z`, ...more }) as AgentMessageInfo;
+  const [first, open, person, last, alone] = [said("1", 1), said("2", 2, { kind: "question" }), said("3", 3, { fromType: "human" }), said("4", 4), said("5", 5, { threadId: "b" })];
+  const talk = { threadId: "a", count: 4, agentIds: ["x", "y"], last };
+  const items = foldTalks([first, open, person, last, alone], [talk]);
+  // An open question can still be answered, and people's words stay.
+  expect(items.map((x) => [x.id, x.talk?.count])).toEqual([["2", undefined], ["3", undefined], ["4", 4], ["5", undefined]]);
 });

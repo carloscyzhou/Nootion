@@ -3836,6 +3836,7 @@ export const en = {
   "agents.activity.flat": "Chronological",
   "agents.activity.items": "{count} items",
   "agents.activity.general": "Project & space activity",
+  "agents.activity.talk": "Whole conversation ({count})",
   "agents.activity.repeated": "×{count}",
   "agents.dispatch.instead": "{from} has hardly any of its plan left, so it goes to {to}.",
   "agents.dispatch.saves": "{name} has {percent} of its plan left: a lighter model or less thought.",
