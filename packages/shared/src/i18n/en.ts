@@ -3736,7 +3736,7 @@ export const en = {
   "skills.error.many": "At most {max} skills.",
   "skills.error.exists": "There is a skill named “{name}” already: change that one.",
   "skills.error.long": "This skill has {length} characters, at most {max} fit: nothing was saved.",
-  "agents.quota.panel.title": "Quota & Usage",
+  "agents.quota.panel.title": "Accounts & Usage",
   "agents.quota.panel.available": "Available agents",
   "agents.quota.panel.limited": "Quota limited",
   "agents.quota.panel.tokensToday": "Tokens today",

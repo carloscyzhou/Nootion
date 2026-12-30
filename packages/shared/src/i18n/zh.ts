@@ -3673,7 +3673,7 @@ export const zh: Catalogue = {
   "skills.error.many": "最多 {max} 个技能。",
   "skills.error.exists": "已有名为「{name}」的技能，请直接修改它。",
   "skills.error.long": "技能有 {length} 个字符，上限 {max}：没有保存。",
-  "agents.quota.panel.title": "额度面板",
+  "agents.quota.panel.title": "账号与用量",
   "agents.quota.panel.available": "可用 Agent",
   "agents.quota.panel.limited": "额度受限",
   "agents.quota.panel.tokensToday": "今日 Tokens",

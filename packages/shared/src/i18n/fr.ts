@@ -3764,7 +3764,7 @@ export const fr: Messages = {
   "skills.error.many": "Au maximum {max} compétences.",
   "skills.error.exists": "Il existe déjà une compétence « {name} » : modifiez-la.",
   "skills.error.long": "Cette compétence a {length} caractères, {max} au maximum : rien n'a été enregistré.",
-  "agents.quota.panel.title": "Quotas et consommation",
+  "agents.quota.panel.title": "Comptes et utilisation",
   "agents.quota.panel.available": "Agents disponibles",
   "agents.quota.panel.limited": "Quota limité",
   "agents.quota.panel.tokensToday": "Tokens aujourd’hui",

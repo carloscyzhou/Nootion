@@ -26,6 +26,7 @@ import { rollupProgress } from "../src/agents/CollaborationView";
 import { agentState, clock, kindName, loadOf, quotaText } from "../src/agents/parts";
 import { matching } from "../src/agents/PageTree";
 import { whyNoPlan, windowName } from "../src/agents/PlanUsage";
+import { healthOf } from "../src/agents/QuotaView";
 import { blocksOf } from "../src/agents/RichText";
 import { mentionedAgents } from "../src/agents/Mentions";
 import { defaultOf, effortWith } from "../src/agents/ModelPicker";
@@ -332,11 +333,11 @@ it("says how the plan of an agent stands, and names tools it doesn't know", () =
   const at = (min: number) => new Date(Date.now() + min * 60_000).toISOString();
   const quota = (part: Partial<AgentQuota>) => ({ state: "exhausted", reason: "", since: at(-5), resetsAt: null, ...part }) as AgentQuota;
   const soon = at(1);
-  expect(quotaText(quota({ resetsAt: soon }))).toBe(`额度用尽 · ${clock(soon)} 恢复`);
+  expect(quotaText(quota({ resetsAt: soon }))).toBe(`额度用尽 ${clock(soon)} 恢复`);
   expect(quotaText(quota({ inferred: true }))).toBe("可能额度用尽");
   expect(quotaText(quota({ resetsAt: at(-1) }), true)).toContain("说一声");
   expect(quotaText(null)).toBe("");
-  expect(quotaText(quota({ state: "low", resetsAt: soon }))).toBe(`额度将尽 · ${clock(soon)} 恢复`);
+  expect(quotaText(quota({ state: "low", resetsAt: soon }))).toBe(`额度将尽 ${clock(soon)} 恢复`);
   expect(quotaText(quota({ state: "unknown" }))).toBe("探测未确认（照常运行）");
   const agent = (part: Partial<AgentInfo>) => ({ status: "offline", scope: "global", paused: false, quota: quota({}), ...part }) as AgentInfo;
   // Its runner is gone: that comes first. A conversation is silent because of it.
@@ -513,5 +514,12 @@ describe("a task that is paused or handed on", () => {
     expect(stageOf({ status: "handoff_pending" })).toBe("active");
     expect(stepStates({ ...task, status: "paused" })).toEqual(["past", "past", "current", "next", "next"]);
     expect(holdersOf({ assigneeAgentId: "a", assigneeAgentIds: ["a"], pendingHandoffToAgentId: "b" })).toEqual(["b"]);
+  });
+});
+
+describe("the account and usage panel", () => {
+  it("counts an offline agent as offline, conversations too", () => {
+    expect(healthOf({ status: "offline", scope: "conversation", quota: null } as AgentInfo)).toBe("offline");
+    expect(healthOf({ status: "online", scope: "conversation", quota: null } as AgentInfo)).toBe("ok");
   });
 });

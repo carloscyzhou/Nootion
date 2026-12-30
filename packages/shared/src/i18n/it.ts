@@ -3760,7 +3760,7 @@ export const it: Catalogue = {
   "skills.error.many": "Al massimo {max} skill.",
   "skills.error.exists": "Esiste già una skill chiamata «{name}»: modifica quella.",
   "skills.error.long": "Questa skill ha {length} caratteri, al massimo {max}: non è stato salvato nulla.",
-  "agents.quota.panel.title": "Quota e consumi",
+  "agents.quota.panel.title": "Account e utilizzo",
   "agents.quota.panel.available": "Agenti disponibili",
   "agents.quota.panel.limited": "Quota limitata",
   "agents.quota.panel.tokensToday": "Token oggi",
