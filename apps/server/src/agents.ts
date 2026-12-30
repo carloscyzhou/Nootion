@@ -6671,12 +6671,26 @@ export function createAgentCollaboration(app: FastifyInstance) {
     if (existing) {
       let nextDesired = existing.desiredAction ?? null;
       if (existing.deletedAt || nextDesired === "delete") {
-        db.update(runnerAccounts)
-          .set({ lastHeartbeatAt, updatedAt: now })
-          .where(eq(runnerAccounts.id, existing.id))
-          .run();
-        const fresh = db.select().from(runnerAccounts).where(eq(runnerAccounts.id, existing.id)).get()!;
-        return { account: toRunnerAccountInfo(fresh), desiredAction: "delete" };
+        const incomingAgentId = input.agentId ?? null;
+        const isReconnectedNewAgent =
+          Boolean(incomingAgentId) &&
+          incomingAgentId !== existing.agentId &&
+          Boolean(
+            db
+              .select({ id: agents.id })
+              .from(agents)
+              .where(and(eq(agents.id, incomingAgentId!), isNull(agents.revokedAt)))
+              .get(),
+          );
+        if (!isReconnectedNewAgent) {
+          db.update(runnerAccounts)
+            .set({ lastHeartbeatAt, updatedAt: now })
+            .where(eq(runnerAccounts.id, existing.id))
+            .run();
+          const fresh = db.select().from(runnerAccounts).where(eq(runnerAccounts.id, existing.id)).get()!;
+          return { account: toRunnerAccountInfo(fresh), desiredAction: "delete" };
+        }
+        nextDesired = null;
       }
       if (nextDesired === "pause" && !input.enabled) nextDesired = null;
       if (nextDesired === "resume" && input.enabled) nextDesired = null;
@@ -6689,6 +6703,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
           enabled: nextDesired === "pause" ? false : input.enabled,
           state: nextDesired === "pause" ? "paused" : input.state,
           desiredAction: nextDesired,
+          deletedAt: null,
           maskedHandle: sanitizedHandle ?? existing.maskedHandle,
           fingerprint: input.fingerprint ?? existing.fingerprint,
           quota: sanitizedQuota,

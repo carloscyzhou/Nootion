@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -472,6 +472,30 @@ export function cliEnv(home = os.homedir(), extra: Record<string, string> = {}, 
 }
 
 /**
+ * Initializes an isolated macOS login keychain inside `cliDir/Library/Keychains/login.keychain-db`
+ * so `agy` running with `HOME=cliDir` never triggers the macOS "Keychain Not Found" modal dialog
+ * and never collides with the user's real login keychain.
+ */
+function ensureIsolatedMacKeychain(cliDir: string, spawnEnv: NodeJS.ProcessEnv): void {
+  if (process.platform !== "darwin") return;
+  const kcDir = path.join(cliDir, "Library", "Keychains");
+  const prefDir = path.join(cliDir, "Library", "Preferences");
+  const kcPath = path.join(kcDir, "login.keychain-db");
+  if (fs.existsSync(kcPath)) return;
+  try {
+    fs.mkdirSync(kcDir, { recursive: true, mode: 0o700 });
+    fs.mkdirSync(prefDir, { recursive: true, mode: 0o700 });
+    const opts = { env: spawnEnv, stdio: "ignore" as const, timeout: 5000 };
+    spawnSync("security", ["create-keychain", "-p", "nootion-isolated", kcPath], opts);
+    spawnSync("security", ["set-keychain-settings", kcPath], opts);
+    spawnSync("security", ["list-keychains", "-d", "user", "-s", kcPath], opts);
+    spawnSync("security", ["default-keychain", "-d", "user", "-s", kcPath], opts);
+  } catch {
+    // Best-effort; agy still falls back to file-based token storage.
+  }
+}
+
+/**
  * Returns child-process env with per-account HOME isolation for CLIs that store auth under `$HOME` (notably Antigravity `agy`).
  * Never alters the parent runner's own HOME; preserves git identity and SSH keys for workspace operations.
  */
@@ -493,12 +517,14 @@ export function isolatedCliSpawnEnv(
     // Best-effort setup; CLI can still run.
   }
   const gitConfig = path.join(realHome, ".gitconfig");
-  return {
+  const nextEnv: NodeJS.ProcessEnv = {
     ...env,
     HOME: cliDir,
     ...(process.platform === "win32" ? { USERPROFILE: cliDir } : {}),
     ...(!env.GIT_CONFIG_GLOBAL && fs.existsSync(gitConfig) ? { GIT_CONFIG_GLOBAL: gitConfig } : {}),
   };
+  ensureIsolatedMacKeychain(cliDir, nextEnv);
+  return nextEnv;
 }
 
 /** Prepends `--no-server` for isolated Antigravity accounts so they never attach to the global shared `agy server`. */

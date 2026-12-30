@@ -314,7 +314,18 @@ export function loginAccount(
     if (duplicate) {
       if (fs.existsSync(account.cliConfigDir)) {
         fs.mkdirSync(duplicate.cliConfigDir, { recursive: true, mode: 0o700 });
-        fs.cpSync(account.cliConfigDir, duplicate.cliConfigDir, { recursive: true, force: true });
+        try {
+          fs.cpSync(account.cliConfigDir, duplicate.cliConfigDir, {
+            recursive: true,
+            force: true,
+            filter: (src) => {
+              const rel = path.relative(account.cliConfigDir, src);
+              return rel !== ".ssh" && !rel.startsWith(`.ssh${path.sep}`) && rel !== "Library" && !rel.startsWith(`Library${path.sep}`);
+            },
+          });
+        } catch {
+          // Best-effort credential merge.
+        }
       }
       const merged = updateAccount(home, duplicate.accountId, {
         enabled: true,
