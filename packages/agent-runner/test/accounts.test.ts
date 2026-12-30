@@ -294,7 +294,8 @@ describe("Runner account start/stop, delete safety, and restart recovery", () =>
         return { ok: true, json: async () => ({ desiredAction: null }) } as Response;
       }) as typeof fetch,
     });
-    expect(res).toEqual({ synced: 1, failed: 0 });
+    expect(res).toEqual({ synced: 1, failed: 0, removedDuplicates: ["antigravity-work-2", "antigravity-work-3"] });
+    expect(listAccounts(home).map((a) => a.accountId)).toEqual(["antigravity-work"]);
     expect(sent).toHaveLength(1);
     expect(sent[0]).toMatchObject({
       accountId: "antigravity-work",

@@ -13,6 +13,7 @@ import type {
 } from "@nootion/shared";
 import { accountSummary, maskAccountHandle } from "./account.js";
 import { cliEnv, findCli, isolatedCliSpawnEnv } from "./clis.js";
+import { savedConnections } from "./connect.js";
 import { readInstanceLock } from "./lock.js";
 import { defaultDataDir } from "./profile.js";
 import { installService, runningInBackground, stopService, type Kept, type ServiceProfile } from "./service.js";
@@ -340,10 +341,16 @@ export function startAccount(
   query: string,
   opts?: {
     install?: (home: string, profile: ServiceProfile) => Kept;
+    requireConnected?: boolean;
   },
 ): { account: LocalRunnerAccount; kept: Kept } {
   const found = getAccount(home, query);
   if (!found) throw new Error(`Runner account "${query}" not found.`);
+  if (opts?.requireConnected && savedConnections(home, found.dataDir).length === 0) {
+    throw new Error(
+      `Account "${found.accountId}" is not connected to Nootion yet (no agents.json). Run \`accounts connect ${found.accountId} --url <url> --code <code>\` first.`,
+    );
+  }
   const kept = (opts?.install ?? installService)(home, serviceProfileForAccount(found));
   const account = updateAccount(home, found.accountId, {
     enabled: true,
@@ -431,17 +438,20 @@ export function restoreEnabledAccounts(
     guiSession?: GuiSessionCheck;
     isRunning?: (home: string, profile: ServiceProfile, account: LocalRunnerAccount) => boolean;
     start?: (home: string, profile: ServiceProfile, account: LocalRunnerAccount) => Kept;
+    requireConnected?: boolean;
   },
 ): {
   restored: string[];
   skippedRunning: string[];
   skippedDisabled: string[];
+  skippedUnconnected: string[];
   guiSession: GuiSessionCheck;
 } {
   const guiSession = opts?.guiSession ?? detectGuiSession({ home });
   const restored: string[] = [];
   const skippedRunning: string[] = [];
   const skippedDisabled: string[] = [];
+  const skippedUnconnected: string[] = [];
   const checkRunning =
     opts?.isRunning ??
     ((h: string, profile: ServiceProfile, account: LocalRunnerAccount) => {
@@ -462,6 +472,10 @@ export function restoreEnabledAccounts(
       skippedDisabled.push(account.accountId);
       continue;
     }
+    if (opts?.requireConnected && savedConnections(home, account.dataDir).length === 0) {
+      skippedUnconnected.push(account.accountId);
+      continue;
+    }
     const profile = serviceProfileForAccount(account);
     if (checkRunning(home, profile, account)) {
       skippedRunning.push(account.accountId);
@@ -472,7 +486,7 @@ export function restoreEnabledAccounts(
     restored.push(account.accountId);
   }
 
-  return { restored, skippedRunning, skippedDisabled, guiSession };
+  return { restored, skippedRunning, skippedDisabled, skippedUnconnected, guiSession };
 }
 
 /** Reconciles a server-requested action ("pause" | "resume" | "delete") with the local registry & service state. */
@@ -559,9 +573,35 @@ export function dedupeAccountsForSync(
   return [...byKey.values()];
 }
 
+/** Stops and removes duplicate local account entries from `~/.nootion/accounts.json`, keeping the best canonical entry per identity. */
+export function cleanupDuplicateLocalAccounts(
+  home: string,
+  opts?: {
+    isRunning?: (home: string, profile: ServiceProfile, account: LocalRunnerAccount) => boolean;
+    stop?: (home: string, profile: ServiceProfile) => void;
+  },
+): { removed: string[]; kept: LocalRunnerAccount[] } {
+  const accounts = listAccounts(home);
+  if (accounts.length <= 1) return { removed: [], kept: accounts };
+  const checkRunning = opts?.isRunning ?? ((h: string, profile: ServiceProfile) => runningInBackground(h, profile));
+  const items = accounts.map((account) => ({
+    account,
+    running: checkRunning(home, serviceProfileForAccount(account), account),
+  }));
+  const kept = dedupeAccountsForSync(items).map((x) => x.account);
+  const keptIds = new Set(kept.map((a) => a.accountId));
+  const removed: string[] = [];
+  for (const account of accounts) {
+    if (keptIds.has(account.accountId)) continue;
+    deleteAccount(home, account.accountId, { clearLocalConfig: savedConnections(home, account.dataDir).length === 0, stop: opts?.stop });
+    removed.push(account.accountId);
+  }
+  return { removed, kept };
+}
+
 /**
  * Syncs all locally registered accounts in `~/.nootion/accounts.json` to Nootion using an existing runner token.
- * Deduplicates accounts sharing the same CLI identity so duplicates are never imported.
+ * Deduplicates accounts sharing the same CLI identity (and cleans local duplicates) so duplicates are never imported.
  */
 export async function syncLocalAccounts(
   home: string,
@@ -572,9 +612,10 @@ export async function syncLocalAccounts(
     reconcile?: boolean;
     isRunning?: (home: string, profile: ServiceProfile, account: LocalRunnerAccount) => boolean;
   },
-): Promise<{ synced: number; failed: number }> {
+): Promise<{ synced: number; failed: number; removedDuplicates: string[] }> {
+  const { removed: removedDuplicates } = cleanupDuplicateLocalAccounts(home, { isRunning: opts.isRunning });
   const accounts = listAccounts(home);
-  if (!accounts.length) return { synced: 0, failed: 0 };
+  if (!accounts.length) return { synced: 0, failed: 0, removedDuplicates };
   const doFetch = opts.fetchFn ?? fetch;
   const url = `${opts.baseUrl.replace(/\/$/, "")}/api/agents/runner-accounts/sync`;
   const checkRunning =
@@ -639,5 +680,5 @@ export async function syncLocalAccounts(
       failed += 1;
     }
   }
-  return { synced, failed };
+  return { synced, failed, removedDuplicates };
 }

@@ -8,6 +8,7 @@ import { say } from "./say.js";
 import { installService, runningInBackground, startProcess, stopService, trimLog, watch, type Kept, type ServiceProfile } from "./service.js";
 import { AGENT_CLI_KINDS, agentKindOf, isBuiltInCli, type AgentKind } from "@nootion/shared";
 import {
+  cleanupDuplicateLocalAccounts,
   deleteAccount,
   getAccount,
   listAccounts,
@@ -148,6 +149,9 @@ async function main() {
         token: connected[0].token,
         reconcile: false,
       });
+      if (imported.removedDuplicates.length > 0) {
+        console.log(say(`已自动清理 ${imported.removedDuplicates.length} 个重复本地账号（${imported.removedDuplicates.join("、")}）。`, `Cleaned up ${imported.removedDuplicates.length} duplicate local account(s) (${imported.removedDuplicates.join(", ")}).`));
+      }
       if (imported.synced > 0) {
         console.log(say(`已自动同步 ${imported.synced} 个本地账号到 Nootion。`, `Synced ${imported.synced} local account(s) to Nootion.`));
       }
@@ -307,7 +311,7 @@ async function main() {
       const id = args[2];
       if (!id) throw new Error("Usage: accounts start <accountId>");
       warnIfNotGuiSession(home);
-      const { account, kept } = startAccount(home, id);
+      const { account, kept } = startAccount(home, id, { requireConnected: true });
       console.log(say(`已启动账号「${account.accountId}」。`, `Started account "${account.accountId}".`));
       console.log(keptText(kept, account.serviceId));
       return;
@@ -334,13 +338,25 @@ async function main() {
     }
     if (sub === "restore") {
       warnIfNotGuiSession(home);
-      const res = restoreEnabledAccounts(home);
+      const cleaned = cleanupDuplicateLocalAccounts(home);
+      const res = restoreEnabledAccounts(home, { requireConnected: true });
+      if (cleaned.removed.length) {
+        console.log(say(`已自动清理重复账号：${cleaned.removed.join("、")}`, `Cleaned up duplicate account(s): ${cleaned.removed.join(", ")}`));
+      }
       console.log(
         say(
-          `已恢复 ${res.restored.length} 个账号，跳过已在运行 ${res.skippedRunning.length} 个，已停用 ${res.skippedDisabled.length} 个。`,
-          `Restored ${res.restored.length} account(s), skipped ${res.skippedRunning.length} already running, ${res.skippedDisabled.length} disabled.`,
+          `已恢复 ${res.restored.length} 个账号，跳过已在运行 ${res.skippedRunning.length} 个，未接入 Nootion ${res.skippedUnconnected.length} 个，已停用 ${res.skippedDisabled.length} 个。`,
+          `Restored ${res.restored.length} account(s), skipped ${res.skippedRunning.length} already running, ${res.skippedUnconnected.length} unconnected, ${res.skippedDisabled.length} disabled.`,
         ),
       );
+      if (res.skippedUnconnected.length) {
+        console.log(
+          say(
+            `未接入账号请先在 Nootion「接入 Agent → 账号与指令」复制登录/接入命令执行：${res.skippedUnconnected.join("、")}`,
+            `Connect unconnected account(s) first from Nootion "Connect agents → Accounts & CLI": ${res.skippedUnconnected.join(", ")}`,
+          ),
+        );
+      }
       return;
     }
     throw new Error(`Unknown accounts subcommand "${sub}". Expected: list | login | connect | start | stop | delete | restore`);
