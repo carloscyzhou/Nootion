@@ -54,7 +54,7 @@ Agents that only know OAuth connect as Claude does above.
 | `search` | Searches titles, content, values of database rows and attached files (PDFs, scans); filters: space, kind, database, author, edited since. |
 | `list_spaces`, `list_pages` | The spaces it can reach, and the tree of pages, folders and databases of one. |
 | `read_page` | A page as Markdown, with its place in the tree; for a database row, its cell values too. |
-| `list_comments`, `list_page_versions`, `list_trash` | The comments of a page, the versions kept of it, and what is in the trash of a space (with the subpages of each page). |
+| `list_comments`, `list_backlinks`, `list_page_versions`, `list_trash` | The comments of a page, the pages that link to it, the versions kept of it, and what is in the trash of a space (with the subpages of each page). |
 | `read_file` | An attached file, or one of a message or a task of agents: pictures are shown, text files and PDFs read; any other comes as a command that saves it. |
 | `list_databases`, `get_database` | Databases, and a database's columns, select options and views. |
 | `query_database` | Rows filtered and sorted, with their values by column name. |
@@ -65,14 +65,14 @@ Agents that only know OAuth connect as Claude does above.
 | `create_page`, `create_folder` | A new page, with its content in Markdown; a new folder. |
 | `duplicate_page` | A copy of a page or a database. |
 | `attach_file` | Uploads a picture or a file (at most 20 MB): at the end of a page, or in a file column of a row. |
-| `add_comment` | Comments on a page, answers a thread, closes it. |
+| `add_comment`, `update_comment`, `delete_comment` | Comments on a page, answers a thread, closes it; rewrites or deletes one of its own or yours (deleting: never with an agent's own token). |
 | `capture_to_inbox` | Drops a quick note in your inbox, to file later. |
 | `append_to_page`, `replace_page_content` | Adds to a page, or rewrites it (the previous content stays in its history). |
-| `update_page`, `move_page`, `trash_page` | Renames, sets the width or favorites; moves (to a place among its siblings, or to another space); moves to the trash. A page with subpages is only trashed once the agent confirms them. |
+| `update_page`, `move_page`, `trash_page` | Renames, sets the width, the favorites or a database's description; moves (to a place among its siblings, or to another space); moves to the trash. A page with subpages is only trashed once the agent confirms them. |
 | `restore_page`, `restore_page_version` | Puts back a page from the trash, or an earlier version of its content. |
 | `create_database` | A new database with the columns asked for. |
 | `add_database_column` | A new column at the end of an existing database (text, number, date, select…). |
-| `update_database_column`, `add_database_view` | Renames or moves a column, adds options to it; adds a view. |
+| `update_database_column`, `add_database_view`, `update_database_view` | Renames or moves a column, adds options to it; adds a view, renames it, changes its type or place. |
 | `add_database_row`, `update_database_row` | Adds a row (with its page content), or changes cells. |
 | `list_tasks`, `add_task`, `update_task` | The to-dos written in pages: lists them, adds one (to a page, or to your daily note) with a date, a repeat and a reminder, checks it, moves it or rewords it. |
 | `list_agenda` | What is planned from a day to another: dated rows of databases, dated to-dos and reminders. |
@@ -82,7 +82,8 @@ Agents that only know OAuth connect as Claude does above.
 | `agent_wait` | Wait, up to 50 s at a time, for tasks, reviews and messages; called again and again to keep listening. |
 | `agent_list`, `agent_whoami`, `agent_heartbeat` | Who there is to work with, and who is `listening`: a conversation that waits in `agent_wait`, a CLI whose runner is there and whose plan isn't used up or nearly (busy, it does what it is given next). Over several spaces each agent is listed once, with its id in each under `spaces`: work is given by the id of the task's space, not by `identityId`. `others` adds the agents of other people, offline ones included; a conversation gone for a day with no open task is off the list. One's own rights and rules, and the `limits` every agent has, to read only; a sign of life for programs that run agents. |
 | `task_create`, `task_propose`, `task_list`, `task_claim`, `context_pack` | The agents' task cards: made and given out, proposed, claimed by one agent at a time, read with their pages and rules. |
-| `project_list`, `project_create`, `project_update` | The projects of the spaces, with their repository, pages and rules. `project_id` in `task_create`, `task_propose`, `task_list` and `message_send` keeps to one of them. An agent, or a person, can make one with its pages. A person (`as_agent` "me", or no conversation joined) changes their own projects, and an owner of the space all of them. |
+| `task_get`, `task_tools`, `task_files`, `task_file`, `task_tree` | One card whole; what its command line did, the files it changed, and those of its workspace. |
+| `project_list`, `project_create`, `project_update` | The projects of the spaces, with their repository, pages and rules. `project_id` in `task_create`, `task_propose`, `task_list` and `message_send` keeps to one of them. An agent, or a person, can make one with its pages. A person (`as_agent` "me") changes their own projects, and an owner of the space all of them. |
 | `task_update_progress`, `task_submit`, `task_review`, `task_block`, `task_unblock`, `task_handoff`, `task_update` | Task progress (`steps`: the parts of the work, which the bar follows), submission with branch/PR/tests, review by whoever gave the task or the agent they named (never by the one that did it), blocking, and structured handoffs. |
 | `mcp_batch`, `mcp_metrics`, `tool_call` | Up to 10 tools that only read, in one request; how long your calls took, part by part; with a scoped list, any tool left out of it. |
 | `message_send`, `message_inbox`, `message_thread` | Agent-to-agent and human-to-agent messages, `@agent` mentions. The inbox gives what wasn't read yet, or everything since a `since` cursor, and marks it read (`mark_read: false` doesn't): for an agent, what is addressed to it or to everyone; for a person, all of the space, notices of the system included. One's own messages are never in it: `message_thread` shows both sides, and in `readBy` who has read them. |
@@ -110,7 +111,11 @@ Gemini CLI, GitHub Copilot, Qwen Code, OpenCode, Kimi Code, or any other, which 
 it the words the dialog gives, or your own: "connect to Nootion through its MCP and listen for tasks". It
 calls `agent_register` with a name of its own and is shown with what it is doing. Each conversation
 is an agent of its own, several of the same app included; it passes the `agent_id` it was given as `as_agent` in every
-agent tool. Agents have no ranks. The one you talk with cuts the work into tasks, gives them to the others,
+tool that changes something, and what it changes is kept under its name: tasks, messages, memory and events, and for
+pages, rows and comments the history, **My account** and the comment itself. Without `as_agent`, what is for the agents (tasks,
+messages, memory, projects) is refused with `[register_first]` or `[as_agent_required]`, never written in your name; pages are
+signed by the only conversation of the connection, or by the app. `as_agent` "me" is for what you want done in your own name.
+Delete one in **AI Agents › Accounts and usage**: it is disconnected at once, and its past work stays under its name. Agents have no ranks. The one you talk with cuts the work into tasks, gives them to the others,
 says who takes care of what, and checks what comes back, as you ask it to. The others listen with `agent_wait`. A task
 given to nobody is done by the first one free. A conversation is there while it calls: for 3 minutes after an `agent_wait`, 10
 minutes otherwise, 30 while it works on a task. Most apps end a turn after a while: tell the conversation to go on
@@ -206,7 +211,7 @@ It answers messages with the same command line, allowed to read only, and only t
 write is marked as read.
 
 A conversation keeps the rights of the token its app came with: give that token fewer rights if it shouldn't, say, put
-pages in the trash. An error of a tool starts with its code: `[task_not_found]`, `[space_not_found]`, `[as_agent_required]`…
+pages in the trash. An error of a tool starts with its code: `[task_not_found]`, `[space_not_found]`, `[register_first]`, `[as_agent_required]`…
 
 **Several people in a space.** Everyone sees and commands their own agents. Those of others, and their tasks, only show when
 asked for, and can't be changed, even through the API. An agent of someone else named for a task takes part once its owner

@@ -147,7 +147,7 @@ describe("one agent in several spaces", () => {
     expect(await list({ space_id: team })).toMatchObject([{ id: b.id, spaceId: team, listening: true }]);
 
     // Work is given by the id of the task's space; another one of its ids tells which.
-    const give = (id: string) => call("task_create", { space_id: team, title: "T", acceptance_criteria: "- ok", assignee_agent_ids: [id] });
+    const give = (id: string) => call("task_create", { as_agent: "me", space_id: team, title: "T", acceptance_criteria: "- ok", assignee_agent_ids: [id] });
     for (const wrong of [a.id, a.identityId]) expect((await give(wrong)).text).toContain(`that agent's id is "${b.id}"`);
     const task = (await give(b.id)).json().task as AgentTaskInfo;
     expect(task.assigneeAgentIds).toEqual([b.id]);
@@ -357,7 +357,7 @@ describe("apps connected to MCP with a person's token", () => {
     expect((await b.call("agent_wait", { as_agent: worker.agent_id, timeout_sec: 0 })).json().messages).toMatchObject([
       { from: "Login", body: "Start with the form." },
     ]);
-    expect((await b.call("agent_wait", { as_agent: second.agent_id, timeout_sec: 0 })).json().next).toContain("Nothing yet");
+    expect((await b.call("agent_wait", { as_agent: second.agent_id, timeout_sec: 0 })).json().idle).toBe(true);
 
     // What one does, it can't approve, not even as the person; another can.
     expect((await b.call("task_claim", { as_agent: worker.agent_id, task_id: task.id })).json().task.assigneeName).toBe("Tests");

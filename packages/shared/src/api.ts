@@ -65,6 +65,8 @@ export const AGENT_ACTIONS = [
   "row.update",
   "row.trash",
   "comment.add",
+  "comment.edit",
+  "comment.delete",
   "comment.resolve",
   "recurrence.set",
   "recurrence.remove",

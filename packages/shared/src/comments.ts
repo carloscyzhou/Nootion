@@ -10,6 +10,8 @@ export interface CommentInfo {
   authorId: string;
   authorName: string;
   authorAvatarUrl: string | null;
+  /** The agent or app that wrote it for that person, if one did. */
+  agentName: string | null;
   body: string;
   createdAt: string;
   editedAt: string | null;

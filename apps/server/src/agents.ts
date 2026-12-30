@@ -106,7 +106,7 @@ import {
 } from "./agent-chats.js";
 import { PLAN_THREAD } from "./agent-plans.js";
 import { agentFilesOf, toAgentFile } from "./agent-files.js";
-import { currentTokenScope, outsideTokenScope } from "./api-tokens.js";
+import { currentTokenScope, outsideTokenScope, type TokenScope } from "./api-tokens.js";
 import { hashToken, newToken } from "./auth/tokens.js";
 import type { ProseMirrorNode } from "./collab.js";
 import {
@@ -1452,10 +1452,17 @@ export function createAgentCollaboration(app: FastifyInstance) {
     return { budgetExceeded: false };
   }
 
+  /** The agent a comment is signed by, for its person. */
+  const signedBy = (agentId: string | null) => {
+    const row = agentId ? agentRow(agentId) : undefined;
+    return row ? { agentId: row.identityId, agentName: row.name } : {};
+  };
+
   function postMilestoneToPageComment(
     spaceId: string,
     pageId: string,
     authorUserId: string,
+    agentId: string | null,
     heading: string,
     details: string,
   ) {
@@ -1465,7 +1472,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
     const commentId = randomUUID();
     const body = `${heading}\n${details}`.trim().slice(0, 9500);
     db.insert(commentThreads).values({ id: threadId, pageId: page.id, anchorStart: null, anchorEnd: null, quote: "" }).run();
-    db.insert(comments).values({ id: commentId, threadId, authorId: authorUserId, body }).run();
+    db.insert(comments).values({ id: commentId, threadId, authorId: authorUserId, ...signedBy(agentId), body }).run();
   }
 
   function parseMentionsFromBody(spaceId: string, body: string, explicit: string[] = []): string[] {
@@ -2503,7 +2510,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
   }
 
   /** The conversation an app says it is, checked: it joined with the same token. */
-  function conversationOf(agentId: string, via: { tokenId: string }): { agentId: string; spaceId: string } {
+  function conversationOf(agentId: string, via: { tokenId: string }): { agentId: string; spaceId: string; name: string } {
     const found = db
       .select({ agent: agents, identity: agentIdentities })
       .from(agents)
@@ -2514,7 +2521,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
     if (found.agent.revokedAt || found.identity.revokedAt) {
       throw new HttpError(403, "agent_disconnected", `${found.agent.name} left, or was disconnected in Nootion. Only if the person wants you back, call agent_register with the same name.`);
     }
-    return { agentId: found.identity.id, spaceId: found.agent.spaceId };
+    return { agentId: found.identity.id, spaceId: found.agent.spaceId, name: found.agent.name };
   }
 
   /** An agent changes its own profile, or a conversation the one of another agent of the same person. */
@@ -3848,6 +3855,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
           maxAttempts: input.maxAttempts,
           tokenBudget: input.tokenBudget ?? null,
           tokenBudgetBy: input.tokenBudget === undefined ? null : setBy(caller, now),
+          model: input.model ?? "",
+          effort: input.effort ?? "",
           createdAt: now,
           updatedAt: now,
         })
@@ -4667,6 +4676,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
           spaceId,
           updated.relatedPageIds[0]!,
           ownerUserIdForComment,
+          caller.type === "agent" ? caller.agentId : null,
           `[Agent ${submitterName}] Submitted task "${updated.title}" for review`,
           `${updated.prUrl ? `PR: ${updated.prUrl}\n` : ""}${updated.testResult ? `Tests: ${updated.testResult}\n` : ""}${updated.resultSummary ?? ""}`,
         );
@@ -4829,6 +4839,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
             spaceId,
             task.relatedPageIds[0]!,
             commentOwnerUserId,
+            caller.type === "agent" ? caller.agentId : null,
             `[Review Approved by ${reviewerName}] "${task.title}" is Done`,
             input.comment,
           );
@@ -5730,7 +5741,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
             ? (db.select({ ownerUserId: agents.ownerUserId }).from(agents).where(eq(agents.id, caller.agentId)).get()?.ownerUserId ??
               caller.userId)
             : caller.userId;
-        postMilestoneToPageComment(spaceId, taskRow.relatedPageIds[0]!, ownerId, `[${sender} on "${taskRow.title}"]`, input.body);
+        postMilestoneToPageComment(spaceId, taskRow.relatedPageIds[0]!, ownerId, caller.type === "agent" ? caller.agentId : null, `[${sender} on "${taskRow.title}"]`, input.body);
       }
 
       // Asked in a comment of a page: answered there as well.
@@ -5738,7 +5749,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         const thread = db.select({ pageId: commentThreads.pageId }).from(commentThreads).where(eq(commentThreads.id, parentMsg.commentThreadId)).get();
         if (thread && atLeast(getPageRole(db, caller.userId, thread.pageId), "commenter")) {
           db.insert(comments)
-            .values({ id: randomUUID(), threadId: parentMsg.commentThreadId, authorId: caller.userId, body: `[${caller.name}] ${input.body}`.slice(0, 9500) })
+            .values({ id: randomUUID(), threadId: parentMsg.commentThreadId, authorId: caller.userId, ...signedBy(caller.agentId), body: `[${caller.name}] ${input.body}`.slice(0, 9500) })
             .run();
         }
       }
@@ -6610,11 +6621,12 @@ export function createAgentCollaboration(app: FastifyInstance) {
 
   // --- Page Comment @agent Bridge (§3.5, §9.7) ---
 
-  function onPageCommentAdded(opts: { pageId: string; threadId: string; authorId: string; body: string; now?: Date }) {
+  function onPageCommentAdded(opts: { pageId: string; threadId: string; authorId: string; /** The identity of the agent that wrote it. */ byIdentityId?: string; body: string; now?: Date }) {
     const page = db.select({ workspaceId: pages.workspaceId, title: pages.title }).from(pages).where(eq(pages.id, opts.pageId)).get();
     if (!page) return [];
+    const by = opts.byIdentityId ? db.select().from(agents).where(and(eq(agents.identityId, opts.byIdentityId), eq(agents.spaceId, page.workspaceId))).get() : undefined;
     // One's own agents, and those that take what others give them.
-    const mentionedAgentIds = parseMentionsFromBody(page.workspaceId, opts.body).filter((id) => ownerOf(id) === opts.authorId || acceptsBy(agentRow(id)!, { requiredCapabilities: [], tokenBudget: 1 }));
+    const mentionedAgentIds = parseMentionsFromBody(page.workspaceId, opts.body).filter((id) => ownerOf(id) === opts.authorId || acceptsBy(agentRow(id)!, { requiredCapabilities: [], tokenBudget: 1 })).filter((id) => id !== by?.id);
     if (!mentionedAgentIds.length) return [];
 
     const now = opts.now ?? new Date();
@@ -6633,8 +6645,9 @@ export function createAgentCollaboration(app: FastifyInstance) {
           spaceId: page.workspaceId,
           taskId: null,
           threadId: `comment:${opts.threadId}`,
-          fromType: "human",
-          fromUserId: opts.authorId,
+          fromType: by ? "agent" : "human",
+          fromAgentId: by?.id ?? null,
+          fromUserId: by ? null : opts.authorId,
           toAgentId: agentId,
           kind: "mention",
           body: `[Page comment on "${page.title || "Untitled"}" (/page/${opts.pageId})]\n${opts.body}`.slice(0, 19_500),
@@ -6642,16 +6655,16 @@ export function createAgentCollaboration(app: FastifyInstance) {
           round: 1,
           pageId: opts.pageId,
           commentThreadId: opts.threadId,
-          readBy: [`human:${opts.authorId}`],
+          readBy: [by ? `agent:${by.id}` : `human:${opts.authorId}`],
           createdAt: now,
         })
         .returning()
         .get();
 
       logEvent(page.workspaceId, "message_sent", {
-        actorUserId: opts.authorId,
-        agentId,
-        payload: { source: "page_comment", pageId: opts.pageId, commentThreadId: opts.threadId, authorName: author?.name ?? null },
+        actorUserId: by ? null : opts.authorId,
+        agentId: by?.id ?? agentId,
+        payload: { source: "page_comment", pageId: opts.pageId, commentThreadId: opts.threadId, authorName: by?.name ?? author?.name ?? null, ...(by ? { toAgentId: agentId } : {}) },
         now,
       });
 
@@ -7472,7 +7485,7 @@ export function kindOfClient(client: unknown): AgentKind {
 type Caller = Pick<FastifyRequest, "user" | "tokenScope" | "headers" | "method">;
 
 /** The conversation a request is made for, if any, and where it is. */
-export function conversationScope(app: FastifyInstance, req: Caller): { agentId: string; spaceId: string; workspaceIds: string[] } | null {
+export function conversationScope(app: FastifyInstance, req: Caller): { agentId: string; spaceId: string; name: string; workspaceIds: string[] } | null {
   const scope = req.tokenScope;
   const as = req.headers[AS_AGENT_HEADER];
   if (!scope || scope.readOnly || typeof as !== "string" || as === "me") return null;
@@ -7480,30 +7493,46 @@ export function conversationScope(app: FastifyInstance, req: Caller): { agentId:
   return { ...found, workspaceIds: scope.workspaceIds };
 }
 
-/** Through the MCP server, once a conversation joined with a personal token, what changes something must say who it is for. */
+/** The conversations that joined with a token and weren't disconnected since, silent for a while or not. */
+const joinedWith = (app: FastifyInstance, tokenId: string) =>
+  app.db
+    .select({ id: agents.id, identityId: agentIdentities.id, name: agents.name })
+    .from(agents)
+    .innerJoin(agentIdentities, eq(agentIdentities.id, agents.identityId))
+    .where(and(eq(agentIdentities.apiTokenId, tokenId), eq(agentIdentities.scope, "conversation"), isNull(agentIdentities.parentAgentId), isNull(agentIdentities.revokedAt), isNull(agents.revokedAt)))
+    .all();
+
+/**
+ * The scope of a request that changes something, under the name of the agent that makes it: the one of `as_agent`, or,
+ * through the MCP server, the only one that joined with its token. Otherwise under the token's name.
+ */
+export function actingScope(app: FastifyInstance, req: Caller): TokenScope {
+  const scope = req.tokenScope!;
+  if (scope.readOnly || req.method === "GET" || req.method === "HEAD") return scope;
+  const said = conversationScope(app, req);
+  if (said) return { ...scope, name: said.name, actorId: said.agentId };
+  if (scope.agentId || req.headers[AS_AGENT_HEADER] || !req.headers[MCP_CLIENT_HEADER]) return scope;
+  const joined = joinedWith(app, scope.tokenId);
+  return joined.length === 1 ? { ...scope, name: joined[0]!.name, actorId: joined[0]!.identityId } : scope;
+}
+
+/** Through the MCP server, what changes something among the agents must say who it is for: never the person by default. */
 export function requireSaidWho(app: FastifyInstance, req: Caller): void {
-  if (req.tokenScope && req.method !== "GET" && req.headers[MCP_CLIENT_HEADER] && !req.headers[AS_AGENT_HEADER]) {
-    const joined = app.db
-      .select({ id: agents.id, name: agents.name })
-      .from(agents)
-      .innerJoin(agentIdentities, eq(agentIdentities.id, agents.identityId))
-      .where(
-        and(
-          eq(agentIdentities.apiTokenId, req.tokenScope.tokenId),
-          eq(agentIdentities.scope, "conversation"),
-          isNull(agentIdentities.parentAgentId),
-          isNull(agents.revokedAt),
-          ne(agents.status, "offline"),
-        ),
-      )
-      .all();
-    if (joined.length) {
-      throw new HttpError(
-        409,
-        "as_agent_required",
-        `Say who you are: as_agent with the agent_id agent_register gave this conversation (${joined.map((a) => `${a.name}: ${a.id}`).join(", ")}), or "me" to act as the person, if this conversation never joined.`,
-      );
-    }
+  if (!req.tokenScope || req.method === "GET" || !req.headers[MCP_CLIENT_HEADER] || req.headers[AS_AGENT_HEADER]) return;
+  const joined = joinedWith(app, req.tokenScope.tokenId);
+  if (joined.length) {
+    throw new HttpError(
+      409,
+      "as_agent_required",
+      `Say who you are: as_agent with the agent_id agent_register gave this conversation (${joined.map((a) => `${a.name}: ${a.id}`).join(", ")}). If you are none of them, call agent_register first. "me" only when the person asked for it to be done in their own name.`,
+    );
+  }
+  if (!req.tokenScope.agentId) {
+    throw new HttpError(
+      409,
+      "register_first",
+      'Say who you are first: call agent_register with a name of your own (and kind, your app), then pass the agent_id it answers as as_agent in every tool that changes something, so that it is kept under your name. as_agent "me" only when the person asked for it to be done in their own name.',
+    );
   }
 }
 
@@ -7521,7 +7550,7 @@ export function onOthersTask(app: FastifyInstance, req: Caller, userId: string):
 
 /**
  * Who calls a route of a space: a conversation that says so, the agent of a token, or a person. Through the MCP server,
- * once a conversation joined with a personal token, what changes something must say whether it is for it or the person.
+ * what changes something with a personal token must say whether it is for a conversation or the person.
  */
 export function resolveSpaceCaller(app: FastifyInstance, req: Caller, spaceId: string): AgentCaller {
   if (!req.user) throw new HttpError(401, "unauthorized", "Authentication required.");
