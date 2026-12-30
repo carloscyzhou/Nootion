@@ -4083,4 +4083,7 @@ export const es: Catalogue = {
   "agents.accounts.state.paused": "En pausa",
   "agents.accounts.state.stopped": "Detenido",
   "agents.accounts.state.offline": "Sin conexión",
+  "agents.quota.window.short": "Corto plazo",
+  "agents.quota.window.daily": "Diario",
+  "agents.quota.window.weekly": "Semanal",
 };

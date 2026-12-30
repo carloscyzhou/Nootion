@@ -4087,4 +4087,7 @@ export const de: Catalogue = {
   "agents.accounts.state.paused": "Pausiert",
   "agents.accounts.state.stopped": "Gestoppt",
   "agents.accounts.state.offline": "Offline",
+  "agents.quota.window.short": "Kurzfristig",
+  "agents.quota.window.daily": "Täglich",
+  "agents.quota.window.weekly": "Wöchentlich",
 };

@@ -216,11 +216,11 @@ export function AgentCascadeMenu({
 
   return (
     <div
-      className="flex max-w-full overflow-x-auto divide-x divide-line"
+      className="flex h-80 max-w-full overflow-x-auto divide-x divide-line"
       data-agent-cascade-menu=""
     >
       {/* Level 1: Agents */}
-      <div className="max-h-80 w-52 shrink-0 overflow-y-auto p-1.5" role="listbox" aria-label={t("agents.activity.agent")}>
+      <div className="h-full w-56 shrink-0 overflow-y-auto p-1.5" role="listbox" aria-label={t("agents.activity.agent")}>
         <div className="px-2.5 pt-1 pb-1.5 text-xs font-medium text-dim">{t("agents.activity.agent")}</div>
         {allowNone && (
           <button
@@ -276,7 +276,7 @@ export function AgentCascadeMenu({
 
       {/* Level 2: Models for focused agent */}
       {showModels && activeAgent && (
-        <div className="max-h-80 w-56 shrink-0 overflow-y-auto p-1.5" role="listbox" aria-label={t("agents.model")}>
+        <div className="h-full w-56 shrink-0 overflow-y-auto p-1.5" role="listbox" aria-label={t("agents.model")}>
           <div className="truncate px-2.5 pt-1 pb-1.5 text-xs font-medium text-dim">{t("agents.model")}</div>
           <button
             type="button"
@@ -342,7 +342,7 @@ export function AgentCascadeMenu({
 
       {/* Level 3: Effort for focused model */}
       {showEfforts && activeAgent && (
-        <div className="max-h-80 w-36 shrink-0 overflow-y-auto p-1.5" role="listbox" aria-label={t("agents.effort")}>
+        <div className="h-full w-36 shrink-0 overflow-y-auto p-1.5" role="listbox" aria-label={t("agents.effort")}>
           <div className="truncate px-2.5 pt-1 pb-1.5 text-xs font-medium text-dim">{t("agents.effort")}</div>
           {!alwaysEffort && (
             <button
@@ -427,7 +427,7 @@ export function AgentCascadePicker({
         <ChevronDown size={13} className="shrink-0 text-dim" aria-hidden />
       </button>
       {open && (
-        <Popover anchor={button.current} onClose={close} width={580}>
+        <Popover anchor={button.current} onClose={close} width={604}>
           <AgentCascadeMenu
             agents={list}
             selectedAgentId={selectedAgent?.id ?? null}

@@ -1739,7 +1739,7 @@ export function ChatBackupPopover({
         {chosenBackup && backupSummary && <span className="hidden truncate text-dim @md:inline">{backupSummary}</span>}
       </button>
       {open && (
-        <Popover anchor={button.current} onClose={close} width={580}>
+        <Popover anchor={button.current} onClose={close} width={604}>
           <AgentCascadeMenu
             agents={list}
             selectedAgentId={chosenBackup?.id ?? null}

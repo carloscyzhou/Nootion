@@ -4058,4 +4058,7 @@ export const en = {
   "agents.accounts.state.paused": "Paused",
   "agents.accounts.state.stopped": "Stopped",
   "agents.accounts.state.offline": "Offline",
+  "agents.quota.window.short": "Short-term",
+  "agents.quota.window.daily": "Daily",
+  "agents.quota.window.weekly": "Weekly",
 } as const;

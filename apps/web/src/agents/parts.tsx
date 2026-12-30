@@ -303,11 +303,28 @@ export function LastSign({ task, className = "" }: { task: AgentTaskInfo; classN
 const RING_RADIUS = 7;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 
-function windowPeriod(minutes: number | null): string {
+export type QuotaWindowKind = "short" | "daily" | "weekly";
+
+export function quotaWindowKind(minutes: number | null): QuotaWindowKind | null {
+  if (!minutes || minutes <= 0) return null;
+  if (minutes < 1440) return "short";
+  if (minutes >= 7 * 1440) return "weekly";
+  return "daily";
+}
+
+export function quotaWindowPeriod(minutes: number | null): string {
   if (!minutes || minutes <= 0) return "";
   if (minutes % 1440 === 0) return `${minutes / 1440}d`;
   if (minutes % 60 === 0) return `${minutes / 60}h`;
   return `${minutes}m`;
+}
+
+export function quotaWindowScopeLabel(minutes: number | null): string {
+  const k = quotaWindowKind(minutes);
+  if (k === "short") return t("agents.quota.window.short");
+  if (k === "weekly") return t("agents.quota.window.weekly");
+  if (k === "daily") return t("agents.quota.window.daily");
+  return "";
 }
 
 function matchingWindows(windows: readonly AgentPlanWindow[], model?: string): AgentPlanWindow[] {
@@ -323,7 +340,44 @@ function matchingWindows(windows: readonly AgentPlanWindow[], model?: string): A
   return [...windows];
 }
 
-/** Compact circular remaining-quota indicator (lowest remaining window), color-coded by urgency with full details on hover. */
+/** Pick the limiting (lowest remaining) window from sorted windows, preferring shorter windows on ties. */
+export function limitingWindow(
+  plan?: AgentPlan | null,
+  kind?: AgentKind,
+  model?: string,
+): { windows: AgentPlanWindow[]; lowest: AgentPlanWindow | null; percent: number | null } {
+  const windows = plan?.windows?.length ? sortPlanWindows(matchingWindows(plan.windows, model), kind) : [];
+  let lowest: AgentPlanWindow | null = null;
+  let percent: number | null = null;
+  for (const w of windows) {
+    const p = leftOf(w).percent;
+    if (p === null) continue;
+    if (percent === null || p < percent) {
+      percent = p;
+      lowest = w;
+    }
+  }
+  return { windows, lowest, percent };
+}
+
+/** Multi-line localized breakdown of every plan window, clearly distinguishing short-term vs weekly quota. */
+export function quotaWindowDetails(windows: readonly AgentPlanWindow[], quota?: AgentQuota | null, fallbackPct?: number | null): string {
+  const lines = windows
+    .map((w) => {
+      const left = leftOf(w).percent;
+      const scope = quotaWindowScopeLabel(w.minutes);
+      const period = quotaWindowPeriod(w.minutes);
+      const scopeWithPeriod = scope && period ? `${scope} (${period})` : scope || period;
+      const label = [scopeWithPeriod, w.name.trim()].filter(Boolean).join(" ") || t("agents.quota.panel.title");
+      const val = left !== null ? `${Math.max(0, Math.min(100, Math.round(left)))}%` : "–";
+      const reset = w.resetsAt ? ` (${t("agents.quota.until", { time: clock(w.resetsAt) })})` : "";
+      return `${label}: ${val}${reset}`;
+    })
+    .filter(Boolean);
+  return lines.length ? lines.join("\n") : quotaText(quota ?? null, false) || (fallbackPct != null ? `${fallbackPct}%` : "");
+}
+
+/** Compact circular remaining-quota indicator (lowest remaining window), color-coded by urgency with window-type tag and full details on hover. */
 export function QuotaRing({
   plan,
   quota,
@@ -336,31 +390,24 @@ export function QuotaRing({
   model?: string;
 }) {
   const exhausted = quotaOut(quota ?? null);
-  const windows = plan?.windows?.length ? sortPlanWindows(matchingWindows(plan.windows, model), kind) : [];
-  const lefts = windows.map((w) => leftOf(w).percent).filter((v): v is number => v !== null);
-  const raw = exhausted ? 0 : lefts.length ? Math.min(...lefts) : null;
+  const { windows, lowest, percent } = limitingWindow(plan, kind, model);
+  const raw = exhausted ? 0 : percent;
   if (raw === null) return null;
   const pct = Math.max(0, Math.min(100, Math.round(raw)));
   const tone = pct <= 10 ? "text-bad" : pct <= 25 ? "text-warn" : "text-good";
-  const lines = windows
-    .map((w) => {
-      const left = leftOf(w).percent;
-      const label = [w.name.trim(), windowPeriod(w.minutes)].filter(Boolean).join(" ") || t("agents.quota.panel.title");
-      const val = left !== null ? `${Math.max(0, Math.min(100, Math.round(left)))}%` : "–";
-      const reset = w.resetsAt ? ` (${t("agents.quota.until", { time: clock(w.resetsAt) })})` : "";
-      return `${label}: ${val}${reset}`;
-    })
-    .filter(Boolean);
-  const details = lines.length ? lines.join("\n") : quotaText(quota ?? null, false) || `${pct}%`;
+  const details = quotaWindowDetails(windows, quota, pct);
+  const windowKind = lowest ? quotaWindowKind(lowest.minutes) : null;
+  const period = lowest ? quotaWindowPeriod(lowest.minutes) : "";
 
   return (
     <span
-      className={`inline-flex shrink-0 items-center gap-1.5 text-xs font-medium tabular-nums ${tone}`}
+      className={`inline-flex shrink-0 items-center gap-1 text-xs font-medium tabular-nums ${tone}`}
       title={details}
       aria-label={details}
       data-quota-ring={String(pct)}
+      data-quota-window={windowKind ?? undefined}
     >
-      <svg className="size-4 -rotate-90" viewBox="0 0 18 18" aria-hidden>
+      <svg className="size-4 shrink-0 -rotate-90" viewBox="0 0 18 18" aria-hidden>
         <circle cx="9" cy="9" r={RING_RADIUS} fill="none" stroke="currentColor" strokeWidth="2.2" className="opacity-20" />
         <circle
           cx="9"
@@ -375,6 +422,15 @@ export function QuotaRing({
         />
       </svg>
       <span>{pct}%</span>
+      {period && (
+        <span
+          className={`rounded px-1 text-xs leading-4 ${
+            windowKind === "weekly" ? "border border-line bg-card font-medium text-ink" : "bg-fill font-normal text-dim"
+          }`}
+        >
+          {period}
+        </span>
+      )}
     </span>
   );
 }

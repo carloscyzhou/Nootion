@@ -240,15 +240,15 @@ export function AgentsPage() {
   const subsOf = (of: AgentInSpaces, among: AgentInSpaces[]) => among.filter((a) => of.members.some((m) => m.id === a.agent.parentAgentId)).sort(presentFirst);
   const wantedAgent = params.get("agent");
   const agent = [...team, ...theirs].find((a) => a.id === wantedAgent);
-  const row = (a: AgentInSpaces, among: AgentInSpaces[], shown = a.agent, doing?: string | null) => {
+  const row = (a: AgentInSpaces, among: AgentInSpaces[], shown = a.agent, doing?: string | null, inProject: string | null = null) => {
     const item = (entry: AgentInSpaces, display = entry.agent, work?: string | null) => (
       <AgentRow
         agent={display}
         doing={work}
         queued={workloadOf(entry.members, every).queued.length}
         blocked={agentBlockedCount(entry.members, every)}
-        active={entry.id === agent?.id && !project}
-        onClick={() => openAgent(entry.id, null)}
+        active={entry.id === agent?.id && (inProject ? project?.id === inProject : !project)}
+        onClick={() => openAgent(entry.id, inProject)}
       />
     );
     return (
@@ -262,10 +262,13 @@ export function AgentsPage() {
       </div>
     );
   };
+  const activeProjectIds = new Set(spaces.flatMap((s) => s.projects.filter((p) => !p.archivedAt).map((p) => p.id)));
   const cli = top.filter((a) => a.agent.scope !== "conversation");
   const archivedCli = cli.filter((a) => a.agent.archived);
   const global = cli.filter((a) => !a.agent.archived).sort(presentFirst);
-  const loose = top.filter((a) => a.agent.scope === "conversation" && !a.agent.projectId).sort(presentFirst);
+  const loose = top
+    .filter((a) => a.agent.scope === "conversation" && (!a.agent.projectId || !activeProjectIds.has(a.agent.projectId)))
+    .sort(presentFirst);
   const canEdit = spaces.some((s) => s.canEdit);
   const task = every.find((x) => x.id === selected);
   const taskSpace = spaces.find((s) => s.spaceId === task?.spaceId);
@@ -367,6 +370,7 @@ export function AgentsPage() {
             const here = p.id === project?.id;
             const open = opened[p.id] ?? (here || agent?.agent.projectId === p.id);
             const threads = conversations.filter((c) => c.projectId === p.id);
+            const projectAgents = top.filter((a) => a.agent.scope === "conversation" && a.agent.projectId === p.id).sort(presentFirst);
             const current = here && !agent && !task && view === CHAT ? params.get("chat") ?? threads[0]?.id : null;
             const query = chats[wanted.findIndex((w) => w.id === p.spaceId)];
             const children = new Map(its.filter((x) => stageOf(x) !== "closed").map((x) => [x.id, x]));
@@ -388,7 +392,13 @@ export function AgentsPage() {
                         {p.name}
                       </span>
                       <span className="flex shrink-0 items-center gap-1">
-                        <ChatRunningIcon active={threads.some(isChatActive) || its.some(isAtWork)} />
+                        <ChatRunningIcon
+                          active={
+                            threads.some(isChatActive) ||
+                            its.some(isAtWork) ||
+                            projectAgents.some((a) => a.members.some((m) => m.status === "busy"))
+                          }
+                        />
                         <HeldUp tasks={its} />
                         <Open tasks={its} userId={null} />
                         <ChevronRight size={16} className={`shrink-0 text-dim transition-transform ${open ? "rotate-90" : ""}`} />
@@ -441,6 +451,15 @@ export function AgentsPage() {
                         })}
                       </div>
                     ))}
+                    {projectAgents.map((a) =>
+                      row(
+                        a,
+                        team,
+                        mostTelling(a),
+                        a.members.find((m) => m.status === "busy" && m.currentTaskTitle && !quotaOut(m.quota))?.currentTaskTitle,
+                        p.id,
+                      ),
+                    )}
                   </div>
                 )}
               </div>

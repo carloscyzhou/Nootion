@@ -4082,4 +4082,7 @@ export const it: Catalogue = {
   "agents.accounts.state.paused": "In pausa",
   "agents.accounts.state.stopped": "Fermato",
   "agents.accounts.state.offline": "Offline",
+  "agents.quota.window.short": "Breve termine",
+  "agents.quota.window.daily": "Giornaliero",
+  "agents.quota.window.weekly": "Settimanale",
 };

@@ -3995,4 +3995,7 @@ export const zh: Catalogue = {
   "agents.accounts.state.paused": "已暂停",
   "agents.accounts.state.stopped": "已停止",
   "agents.accounts.state.offline": "离线",
+  "agents.quota.window.short": "短时",
+  "agents.quota.window.daily": "日额",
+  "agents.quota.window.weekly": "周额",
 };

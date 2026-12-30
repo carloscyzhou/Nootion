@@ -3,7 +3,6 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronRight, Gauge, Pause, Play, Plus, RefreshCw, Trash2 } from "lucide-react";
 import {
   estimateTaskTokens,
-  leastLeft,
   LOW,
   type MessageKey,
   quotaLow,
@@ -13,6 +12,7 @@ import {
   type AgentInfo,
   type AgentKind,
   type AgentPairing,
+  type AgentPlanWindow,
   type AgentTaskInfo,
   type NewAgentPairing,
   type RunnerAccountInfo,
@@ -26,7 +26,21 @@ import { Empty } from "../ui/empty";
 import { Progress } from "../ui/progress";
 import { mostTelling } from "./AgentView";
 import { spacePath, type AgentInSpaces, type AgentSpace } from "./data";
-import { AgentMark, Ago, cardClass, clock, IconButton, kindName, quotaText, StatusText } from "./parts";
+import {
+  AgentMark,
+  Ago,
+  cardClass,
+  clock,
+  IconButton,
+  kindName,
+  limitingWindow,
+  quotaText,
+  quotaWindowDetails,
+  quotaWindowKind,
+  quotaWindowPeriod,
+  quotaWindowScopeLabel,
+  StatusText,
+} from "./parts";
 import { hasPlan, leftText, Limit, PlanSkeleton, PlanUsage, whyNoPlan } from "./PlanUsage";
 import { ProbeDetails } from "./ProbeDetails";
 import { pairingCodeFromCommand, RunnerGuide } from "./RunnerGuide";
@@ -418,7 +432,10 @@ export function AgentRow({
           : shown?.quota?.state === "unknown"
             ? { variant: "neutral" as const, label: "agents.quota.unknown" }
             : { variant: HEALTH[r.health].variant, label: HEALTH[r.health].label };
-  const left = shown && r.health !== "out" ? leastLeft(shown) : null;
+  const limiting = shown && r.health !== "out" ? limitingWindow(shown.plan, shown.kind) : null;
+  const left = limiting?.percent ?? null;
+  const leftWindow = limiting?.lowest ?? null;
+  const leftDetails = limiting ? quotaWindowDetails(limiting.windows, shown?.quota, left) : "";
   const qText = shown ? quotaText(shown.quota, shown.scope === "conversation") : "";
   const shared = shown?.sharedAccount?.isShared ? shown.sharedAccount : null;
   const env: MessageKey | null = r.account ? (r.account.environment === "host" ? "agents.accounts.env.host" : "agents.accounts.env.isolated") : null;
@@ -438,12 +455,12 @@ export function AgentRow({
         <div className="flex min-w-0 flex-1">
           {r.entry ? (
             <button type="button" aria-expanded={open} aria-controls={expandId} onClick={onToggle} className="flex min-w-0 flex-1 items-center gap-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset @3xl:gap-4">
-              <RowMain row={r} badge={badge} env={env} shared={shared} meta={meta} spent={spent} left={left} usage={usage} />
+              <RowMain row={r} badge={badge} env={env} shared={shared} meta={meta} spent={spent} left={left} leftWindow={leftWindow} leftDetails={leftDetails} usage={usage} />
               <ChevronRight size={16} className={`shrink-0 text-dim transition-transform motion-reduce:transition-none ${open ? "rotate-90" : ""}`} />
             </button>
           ) : (
             <div className="flex min-w-0 flex-1 items-center gap-3 @3xl:gap-4">
-              <RowMain row={r} badge={badge} env={env} shared={shared} meta={meta} spent={spent} left={left} usage={usage} />
+              <RowMain row={r} badge={badge} env={env} shared={shared} meta={meta} spent={spent} left={left} leftWindow={leftWindow} leftDetails={leftDetails} usage={usage} />
             </div>
           )}
         </div>
@@ -509,6 +526,8 @@ function RowMain({
   meta,
   spent,
   left,
+  leftWindow,
+  leftDetails,
   usage,
 }: {
   row: Row;
@@ -518,10 +537,14 @@ function RowMain({
   meta: string[];
   spent: string;
   left: number | null;
+  leftWindow: AgentPlanWindow | null;
+  leftDetails: string;
   usage: { inputTokens: number; outputTokens: number }[];
 }) {
   const input = usage.reduce((s, u) => s + u.inputTokens, 0);
   const output = usage.reduce((s, u) => s + u.outputTokens, 0);
+  const leftKind = leftWindow ? quotaWindowKind(leftWindow.minutes) : null;
+  const leftBadge = leftWindow ? [quotaWindowScopeLabel(leftWindow.minutes), quotaWindowPeriod(leftWindow.minutes)].filter(Boolean).join(" ") : "";
   return (
     <>
       <AgentMark kind={r.kind} size={32} agent={r.shown ?? undefined} />
@@ -544,9 +567,21 @@ function RowMain({
         </span>
       </span>
       {left !== null && (
-        <span className="hidden w-32 shrink-0 @3xl:block" data-left-cell>
-          <span className="block text-xs font-medium text-ink tabular-nums" data-left>
-            {leftText(left)}
+        <span className="hidden w-40 shrink-0 @3xl:block" title={leftDetails || undefined} data-left-cell>
+          <span className="flex items-center justify-between gap-2 text-xs tabular-nums">
+            <span className="truncate font-medium text-ink" data-left>
+              {leftText(left)}
+            </span>
+            {leftBadge && (
+              <span
+                data-left-window={leftKind ?? undefined}
+                className={`shrink-0 rounded px-1.5 text-xs leading-4 ${
+                  leftKind === "weekly" ? "border border-line bg-card font-medium text-ink" : "bg-fill text-dim"
+                }`}
+              >
+                {leftBadge}
+              </span>
+            )}
           </span>
           <Progress value={left} low={left <= LOW} aria-hidden className="mt-2" />
         </span>
@@ -728,7 +763,7 @@ export function QuotaSkeleton() {
                   <SkeletonBar className="h-3 w-40" />
                   <SkeletonBar className="h-3 w-28" />
                 </div>
-                <SkeletonBar className="h-1 w-32 @max-3xl:hidden" />
+                <SkeletonBar className="h-1 w-40 @max-3xl:hidden" />
                 <SkeletonBar className="h-3 w-36 @max-3xl:hidden" />
               </div>
             ))}

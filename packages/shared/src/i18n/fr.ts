@@ -4086,4 +4086,7 @@ export const fr: Messages = {
   "agents.accounts.state.paused": "En pause",
   "agents.accounts.state.stopped": "Arrêté",
   "agents.accounts.state.offline": "Hors ligne",
+  "agents.quota.window.short": "Court terme",
+  "agents.quota.window.daily": "Quotidien",
+  "agents.quota.window.weekly": "Hebdomadaire",
 };
