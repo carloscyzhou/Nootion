@@ -219,10 +219,11 @@ export async function listWorkspaceChanges(
     fallbackFiles?: string[];
     fallbackCommits?: TaskCommit[];
     fallbackBranch?: string | null;
+    linkedOnly?: boolean;
     preferFallbackCommit?: boolean;
   } = {},
 ): Promise<WorkspaceChangesResponse> {
-  const commit = validateCommit(opts.commit);
+  let commit = validateCommit(opts.commit);
   if (!rootDir || !fs.existsSync(rootDir)) {
     return {
       available: false,
@@ -269,6 +270,13 @@ export async function listWorkspaceChanges(
   const mergedCommits: TaskCommit[] = [...gitCommits];
   for (const fc of validFallbackCommits) {
     if (!mergedCommits.some((c) => sameCommitId(c.id, fc.id))) mergedCommits.push(fc);
+  }
+
+  // An answer cannot claim another turn's working tree or the repository HEAD.
+  if (opts.linkedOnly) {
+    const linked = validFallbackCommits[0];
+    if (!linked) return { available: true, rootLabel, branch, commits: [], files: [] };
+    commit = linked.id;
   }
 
   const fileMap = new Map<string, WorkspaceChangedFile>();
@@ -358,7 +366,7 @@ export async function listWorkspaceChanges(
     available: true,
     rootLabel,
     branch,
-    commits: mergedCommits.length ? mergedCommits : (opts.fallbackCommits ?? []),
+    commits: opts.linkedOnly ? validFallbackCommits : mergedCommits.length ? mergedCommits : (opts.fallbackCommits ?? []),
     files: [...fileMap.values()].slice(0, MAX_FILES),
     diffMode,
     resolvedCommit,
@@ -526,6 +534,7 @@ export async function resolveLocalWorkspace(
     spaceId: string;
     projectId: string | null;
     worktree?: string | null;
+    chat?: boolean;
     handoffWorktree?: string | null;
     repository?: string | null;
   },
@@ -535,7 +544,7 @@ export async function resolveLocalWorkspace(
   }
 
   if (opts.repository) {
-    if (fs.existsSync(opts.repository)) return path.resolve(opts.repository);
+    if (!opts.chat && fs.existsSync(opts.repository)) return path.resolve(opts.repository);
     const key = repositoryKey(opts.repository);
     if (key) {
       const candidates = new Set<string>();
@@ -559,6 +568,8 @@ export async function resolveLocalWorkspace(
       }
     }
   }
+
+  if (opts.chat) return null;
 
   if (opts.projectId) {
     const recent = app.db

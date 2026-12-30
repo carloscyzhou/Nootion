@@ -1,3 +1,4 @@
+import { chatDirectory } from "../src/runner.js";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -260,4 +261,20 @@ describe("messages that waited", () => {
     expect(both).toMatchObject({ id: "m2", seq: 2 });
     expect(both.body.indexOf("one")).toBeLessThan(both.body.lastIndexOf("two"));
   });
+});
+
+it("keeps unbound project chats separate and refuses missing checkouts", () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "chat-scope-"));
+  try {
+    const config = { dataDir, repoDir: process.cwd() };
+    const chat = { spaceId: "s", projectId: "p", id: "a" };
+    expect(() => chatDirectory(config, chat, "owner/missing")).toThrow(/repository unavailable/);
+    const dir = chatDirectory(config, chat);
+    expect(dir).not.toBe(config.repoDir);
+    expect(chatDirectory(config, { ...chat, id: "b" })).not.toBe(dir);
+    expect(chatDirectory(config, { ...chat, projectId: "q" })).not.toBe(dir);
+    expect(chatDirectory(config, chat)).toBe(dir);
+  } finally {
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
 });

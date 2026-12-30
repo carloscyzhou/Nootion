@@ -674,8 +674,8 @@ function Conversation({
     setOptimistic((prev) => prev.filter((opt) => !(opt.realId && serverIds.has(opt.realId))));
   }, [serverMessages, optimistic, setOptimistic]);
   const chatFiles = useQuery({
-    queryKey: ["agents", spaceId, "chat-files", chat?.id],
-    queryFn: () => api<WorkspaceChangesResponse>(spacePath(spaceId, `/chats/${chat!.id}/files`)),
+    queryKey: ["agents", spaceId, "chat-files", chat?.id, "summary"],
+    queryFn: () => api<WorkspaceChangesResponse>(spacePath(spaceId, `/chats/${chat!.id}/files?summary=1`)),
     enabled: !!chat,
     staleTime: 30_000,
     retry: false,

@@ -1283,7 +1283,7 @@ export class AgentRunner {
       if (message.threadId.startsWith("chat:")) {
         // Someone waits for it: it takes a place, but never waits for one itself. No new task begins in that place meanwhile.
         const abort = new AbortController();
-        this.slots.set(message.threadId, { taskId: message.threadId, title: `${message.senderName}: ${short(message.body)}`, kind: "chat", dir: this.config.repoOf?.(spaceId) ?? this.config.repoDir, abort });
+        this.slots.set(message.threadId, { taskId: message.threadId, title: `${message.senderName}: ${short(message.body)}`, kind: "chat", dir: "", abort });
         const tell = () => void this.sendHeartbeat().catch((e) => this.log("warn", `Heartbeat failed: ${(e as Error).message}`));
         tell();
         try {
@@ -1396,8 +1396,9 @@ export class AgentRunner {
     if (batch.length > 1) this.log("info", `Answering ${batch.length} messages of this conversation together`);
     // Left open: what a task of no special size gets, so that the default shown is the one that runs.
     const tune = runFor(me, { title: "", model: ctx.chat.model, effort: ctx.chat.effort });
-    const projectRepo = ctx.projectRepository ? (this.config.findRepository?.(ctx.projectRepository) ?? null) : null;
-    const cwd = projectRepo ?? this.config.repoOf?.(spaceId) ?? this.config.repoDir;
+    const cwd = chatDirectory(this.config, ctx.chat, ctx.projectRepository);
+    const slot = this.slots.get(message.threadId);
+    if (slot) slot.dir = cwd;
     const fullAccess = Boolean(cwd && fs.existsSync(cwd));
     // Track live thinking & tool calls during this chat turn and flush every ~1.5s to Nootion.
     const liveTools: AgentToolUse[] = [];
@@ -1518,7 +1519,7 @@ export class AgentRunner {
       return { text: said.text.trim(), sessionId: said.sessionId };
     };
     const keyOf = (part: string) => createHash("sha256").update(part).digest("hex").slice(0, 12);
-    const sessionKey = `chat:${ctx.chat.id}`;
+    const sessionKey = `chat:${ctx.chat.id}:${keyOf(cwd)}`;
     let session = this.chatSession(sessionKey);
     // What it last read was said over again: it would still go by what no longer stands.
     if (session && !ctx.messages.some((m) => m.seq === session!.seq)) session = null;
@@ -2575,4 +2576,24 @@ export class AgentRunner {
     });
     this.log("info", `Reviewed task "${task.title}": ${verdict}`);
   }
+}
+
+/** Never run a project conversation in an unrelated space checkout. */
+export function chatDirectory(
+  config: Pick<AgentRunnerConfig, "findRepository" | "dataDir" | "repoDir" | "repoOf">,
+  chat: Pick<AgentChatContext["chat"], "id" | "spaceId" | "projectId">,
+  repository?: string | null,
+): string {
+  if (repository) {
+    const dir = config.findRepository?.(repository);
+    if (!dir || !fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory()) {
+      throw new Error("Project repository unavailable on this runner. Check the project repository and local checkout.");
+    }
+    return dir;
+  }
+  if (!chat.projectId) return config.repoOf?.(chat.spaceId) ?? config.repoDir;
+  const key = createHash("sha256").update(JSON.stringify([chat.spaceId, chat.projectId, chat.id])).digest("hex");
+  const dir = path.join(config.dataDir ?? path.join(os.homedir(), ".nootion"), "chat-workspaces", key);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  return dir;
 }

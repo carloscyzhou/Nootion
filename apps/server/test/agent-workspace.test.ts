@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { listWorkspaceChanges, listWorkspaceTree, readWorkspaceFile, resolveWorkspaceFilePath, WORKSPACE_MAX_BYTES } from "../src/agent-workspace.js";
+import { resolveLocalWorkspace, listWorkspaceChanges, listWorkspaceTree, readWorkspaceFile, resolveWorkspaceFilePath, WORKSPACE_MAX_BYTES } from "../src/agent-workspace.js";
 
 let repoDir: string;
 
@@ -170,4 +170,19 @@ describe("agent-workspace security and diff/file reading", () => {
     expect(branchChanges.resolvedCommit).toBeNull();
     expect(branchChanges.files).toEqual([expect.objectContaining({ path: "src/app.ts", status: "modified", additions: 1, deletions: 1 })]);
   });
+});
+
+it("never borrows the server checkout for an unbound chat", async () => {
+  const opts = { chat: true, spaceId: "s", projectId: "paper" };
+  expect(await resolveLocalWorkspace({} as never, opts)).toBeNull();
+  expect(await resolveLocalWorkspace({} as never, { ...opts, repository: repoDir })).toBeNull();
+});
+
+it("only attributes linked commits to a chat, even with unrelated local edits", async () => {
+  const id = git("rev-parse", "HEAD").trim();
+  expect((await listWorkspaceChanges(repoDir, { linkedOnly: true })).files).toEqual([]);
+  fs.writeFileSync(path.join(repoDir, "other.txt"), "another conversation");
+  expect((await listWorkspaceChanges(repoDir, { linkedOnly: true })).files).toEqual([]);
+  const linked = await listWorkspaceChanges(repoDir, { linkedOnly: true, fallbackCommits: [{ id, title: "init" }] });
+  expect(linked.files.map((f) => f.path)).toEqual(["src/app.ts"]);
 });
