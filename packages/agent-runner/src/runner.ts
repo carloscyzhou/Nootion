@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { cloneRepository } from "./projects.js";
 import {
   ACTIVITY_THROTTLE,
   AGENT_MAX_FILES,
@@ -1448,7 +1449,8 @@ export class AgentRunner {
     if (batch.length > 1) this.log("info", `Answering ${batch.length} messages of this conversation together`);
     // Left open: what a task of no special size gets, so that the default shown is the one that runs.
     const tune = runFor(me, { title: "", model: ctx.chat.model, effort: ctx.chat.effort });
-    const cwd = chatDirectory(this.config, ctx.chat, ctx.projectRepository);
+    const resolvedRepo = ctx.projectRepository ? await this.ensureRepository(ctx.projectRepository) : null;
+    const cwd = resolvedRepo ?? chatDirectory(this.config, ctx.chat, ctx.projectRepository);
     const slot = this.slots.get(message.threadId);
     if (slot) slot.dir = cwd;
     const fullAccess = Boolean(cwd && fs.existsSync(cwd));
@@ -1818,11 +1820,43 @@ export class AgentRunner {
     return this.tasksAtOnce > 1;
   }
 
+  private clonedRepos = new Map<string, string>();
+  private cloneInFlight = new Map<string, Promise<string | null>>();
+
+  /** Finds a project repository locally, or auto-clones it via Nootion's configured GitHub token. */
+  private async ensureRepository(address: string): Promise<string | null> {
+    const existing = this.clonedRepos.get(address) ?? this.config.findRepository?.(address) ?? null;
+    if (existing && fs.statSync(existing, { throwIfNoEntry: false })?.isDirectory()) return existing;
+    if (this.missing.has(address)) return null;
+    const pending = this.cloneInFlight.get(address);
+    if (pending) return pending;
+    const task = (async () => {
+      try {
+        const cred = await this.api<{ owner: string; repo: string; cloneUrl: string; token: string | null }>(
+          "GET",
+          `/github/clone-credential?url=${encodeURIComponent(address)}`,
+        );
+        const dir = cloneRepository(os.homedir(), cred);
+        this.clonedRepos.set(address, dir);
+        this.log("info", `Auto-cloned ${address} to ${dir}`);
+        return dir;
+      } catch (err) {
+        this.missing.add(address);
+        this.log("warn", `Failed to auto-clone ${address}: ${err instanceof Error ? err.message : String(err)}`);
+        return null;
+      } finally {
+        this.cloneInFlight.delete(address);
+      }
+    })();
+    this.cloneInFlight.set(address, task);
+    return task;
+  }
+
   /** Where the code of a task is on this computer: its project's repository, or the one of its space. */
   private repoFor(task: Pick<AgentTaskInfo, "spaceId" | "project">): string | null {
     const address = task.project?.repository;
     if (!address) return this.config.repoOf?.(task.spaceId) ?? this.config.repoDir;
-    const found = this.config.findRepository?.(address) ?? null;
+    const found = this.clonedRepos.get(address) ?? this.config.findRepository?.(address) ?? null;
     if (!found && !this.missing.has(address)) {
       this.missing.add(address);
       this.log("warn", `${address} isn't on this computer: the tasks of ${task.project!.name} are left to other computers.`);
@@ -1838,6 +1872,11 @@ export class AgentRunner {
     );
     for (const t of all) if (t.status === "done" && t.lastSubmittedByAgentId === me.id) await this.mergeAccepted(t);
     const taskById = new Map(all.map((t) => [t.id, t]));
+    for (const t of all) {
+      if (t.status !== "done" && t.status !== "cancelled" && t.project?.repository) {
+        await this.ensureRepository(t.project.repository);
+      }
+    }
     // Not in another project's code: a task whose repository isn't on this computer is for another one.
     const tasks = all.filter((t) => t.status !== "done" && t.status !== "cancelled" && !this.slots.has(t.id) && this.repoFor(t) !== null);
     /** One that can't be started, as its worktree can't be made, doesn't keep the others from it. */

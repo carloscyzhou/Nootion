@@ -36,6 +36,45 @@ export function saveReposDir(home: string, dir: string | null): string | null {
   return resolved;
 }
 
+/** Clones a GitHub repository into the machine-wide reposDir (or ~/GitHub) without writing tokens to .git/config. */
+export function cloneRepository(
+  home: string,
+  info: { owner: string; repo: string; cloneUrl: string; token?: string | null },
+): string {
+  const baseDir = savedReposDir(home) ?? path.join(home, "GitHub");
+  fs.mkdirSync(baseDir, { recursive: true });
+  const safeName = info.repo.replace(/[^A-Za-z0-9._-]/g, "_") || "repo";
+  const safeOwner = info.owner.replace(/[^A-Za-z0-9._-]/g, "_") || "owner";
+  let target = path.join(baseDir, safeName);
+  if (fs.existsSync(target)) {
+    const existing = repositoryOf(target);
+    if (existing) {
+      try {
+        const remotes = execFileSync("git", ["remote", "-v"], { cwd: existing, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+        const wanted = repositoryKey(info.cloneUrl);
+        if (wanted && remotes.split("\n").some((line) => repositoryKey(line.split(/\s+/)[1] ?? "") === wanted)) {
+          return existing;
+        }
+      } catch {
+        // Fall through to owner-prefixed directory name.
+      }
+    }
+    target = path.join(baseDir, `${safeOwner}-${safeName}`);
+  }
+  const args: string[] = [];
+  if (info.token) {
+    const basic = Buffer.from(`x-access-token:${info.token}`, "utf8").toString("base64");
+    args.push("-c", `http.extraheader=Authorization: Basic ${basic}`);
+  }
+  args.push("clone", info.cloneUrl, target);
+  execFileSync("git", args, {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+    env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" },
+  });
+  return target;
+}
+
 export function savedProjects(home: string, dataDir?: string): Projects {
   try {
     return JSON.parse(fs.readFileSync(storePath(home, dataDir), "utf8")) as Projects;

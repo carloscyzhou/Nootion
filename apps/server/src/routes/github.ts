@@ -950,6 +950,15 @@ export const githubRoutes: FastifyPluginAsync = async (app) => {
   app.get("/tokens", async (req) => gh.tokensOf(requireUser(req).id));
   // What each of them opens, asked to GitHub now.
   app.get("/tokens/check", async (req) => ({ checks: await gh.checkTokens(requireUser(req).id) }));
+  // Clone URL and the calling user's GitHub token (if any) so a local runner can auto-clone a missing project repo.
+  app.get<{ Querystring: { url?: string } }>("/clone-credential", async (req) => {
+    const user = requireUser(req);
+    const parsed = parseRepo(String(req.query.url ?? ""));
+    if (!parsed) throw new HttpError(400, "github_bad_url", "Not a GitHub repository address.");
+    const { owner, repo } = parsed;
+    const token = gh.ownTokens(user.id, owner, repo)[0] ?? null;
+    return { owner, repo, cloneUrl: `https://github.com/${owner}/${repo}.git`, token };
+  });
   app.put<{ Body: { token?: string | null } }>("/tokens/all", async (req) => {
     const user = requireUser(req);
     const token = typeof req.body?.token === "string" ? req.body.token.trim() : null;
