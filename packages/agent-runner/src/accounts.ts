@@ -316,12 +316,40 @@ export async function replayLoopbackCallback(
   let lastError = "Connection failed";
   for (const target of candidates) {
     try {
-      const res = await fetchFn(target, {
+      let currentUrl = target;
+      let res = await fetchFn(currentUrl, {
         method: "GET",
         redirect: "manual",
         signal: AbortSignal.timeout(10_000),
       });
-      return { ok: true, status: res.status, url: target };
+      // Follow loopback-only 3xx redirects (e.g. Codex redirects /auth/callback -> /success and waits for /success before exiting).
+      for (let hops = 0; hops < 5 && res.status >= 300 && res.status < 400; hops += 1) {
+        const location = res.headers?.get?.("location");
+        if (!location) break;
+        let resolved: string;
+        try {
+          resolved = new URL(location, currentUrl).toString();
+        } catch {
+          break;
+        }
+        const nextParsed = parseLoopbackCallbackUrl(resolved);
+        if (!nextParsed) break;
+        currentUrl = nextParsed.toString();
+        if (nextParsed.hostname.toLowerCase() === "localhost") {
+          const currentHost = new URL(target).hostname;
+          if (currentHost !== "localhost") {
+            const rewritten = new URL(currentUrl);
+            rewritten.hostname = currentHost;
+            currentUrl = rewritten.toString();
+          }
+        }
+        res = await fetchFn(currentUrl, {
+          method: "GET",
+          redirect: "manual",
+          signal: AbortSignal.timeout(10_000),
+        });
+      }
+      return { ok: true, status: res.status, url: currentUrl };
     } catch (err) {
       lastError = err instanceof Error ? err.message : String(err);
     }

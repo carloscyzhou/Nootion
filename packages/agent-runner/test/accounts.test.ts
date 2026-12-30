@@ -450,18 +450,23 @@ describe("Runner account start/stop, delete safety, and restart recovery", () =>
 
     const tried: string[] = [];
     const res = await replayLoopbackCallback("http://localhost:1455/auth/callback?code=abc", (async (url: unknown) => {
-      tried.push(String(url));
+      const u = String(url);
+      tried.push(u);
       if (tried.length === 1) throw new Error("ECONNREFUSED");
-      return { status: 302 } as Response;
+      if (u.includes("/auth/callback")) {
+        return { status: 302, headers: new Headers({ location: "http://localhost:1455/success?ok=1" }) } as Response;
+      }
+      return { status: 200, headers: new Headers() } as Response;
     }) as typeof fetch);
     expect(res).toEqual({
       ok: true,
-      status: 302,
-      url: "http://127.0.0.1:1455/auth/callback?code=abc",
+      status: 200,
+      url: "http://127.0.0.1:1455/success?ok=1",
     });
     expect(tried).toEqual([
       "http://localhost:1455/auth/callback?code=abc",
       "http://127.0.0.1:1455/auth/callback?code=abc",
+      "http://127.0.0.1:1455/success?ok=1",
     ]);
 
     const rejected = await replayLoopbackCallback("https://example.com:1455/cb");
