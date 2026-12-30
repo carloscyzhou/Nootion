@@ -1,8 +1,18 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import type { AgentInfo, AgentMessageInfo, AgentToolUse } from "@nootion/shared";
-import { formatMessageQuote, inTurn, mergeOptimisticMessages, messageStates, parseReceipt, turnOf } from "../src/agents/ChatView";
+import type { AgentInfo, AgentMessageInfo, AgentTaskInfo, AgentToolUse } from "@nootion/shared";
+import {
+  chatTaskList,
+  composeMessageBody,
+  formatMessageQuote,
+  inTurn,
+  mergeOptimisticMessages,
+  messageStates,
+  parseReceipt,
+  resolveChatAgent,
+  turnOf,
+} from "../src/agents/ChatView";
 import { CodeContentView, isMarkdownPath, MarkdownPreviewView, quoteOf } from "../src/agents/FileViewer";
 import { loadLanguage } from "../src/editor/codeLanguages";
 import { matchFiles } from "../src/agents/fileLinks";
@@ -34,17 +44,17 @@ describe("a conversation", () => {
     expect(nextState.human.get("b")).toMatchObject({ status: "processing" });
     expect(nextState.human.get("c")).toMatchObject({ status: "queued", queuePosition: 1 });
 
-    // Interrupt message marks earlier unanswered messages as interrupted and marks itself direct
+    // Interrupt message marks earlier unanswered messages as merged (never interrupted) and marks itself direct
     const d = message("d", 5, { interrupt: true });
     const interruptState = messageStates([a, b, d]);
-    expect(interruptState.human.get("a")).toMatchObject({ status: "interrupted" });
-    expect(interruptState.human.get("b")).toMatchObject({ status: "interrupted" });
+    expect(interruptState.human.get("a")).toMatchObject({ status: "merged" });
+    expect(interruptState.human.get("b")).toMatchObject({ status: "merged" });
     expect(interruptState.human.get("d")).toMatchObject({ status: "processing", direct: true, mergedCount: 2 });
 
-    // Completed interrupt reply attributes all settled messages
+    // Completed interrupt reply attributes all settled messages without marking prior ones interrupted
     const doneInterrupt = messageStates([a, b, d, answer("rd", 6, "d")]);
-    expect(doneInterrupt.human.get("a")).toMatchObject({ status: "interrupted" });
-    expect(doneInterrupt.human.get("b")).toMatchObject({ status: "interrupted" });
+    expect(doneInterrupt.human.get("a")).toMatchObject({ status: "merged" });
+    expect(doneInterrupt.human.get("b")).toMatchObject({ status: "merged" });
     expect(doneInterrupt.human.get("d")).toMatchObject({ status: "done", direct: true });
     expect(doneInterrupt.reply.get("rd")).toMatchObject({ settledCount: 3 });
   });
@@ -88,6 +98,45 @@ describe("a conversation", () => {
     expect(html([tool, plan], true)).toContain("1/2");
     expect(html([tool, plan], true)).toContain('data-step-item="current"');
     expect(html([tool, plan], true)).toContain("Bash · render");
+
+    // Expanded process log renders Thinking directly as prose interleaved chronologically with tool calls
+    const thought2: AgentToolUse = { id: "th2", at: "2026-12-30T00:01:50.000Z", name: "Thinking", what: "Verify fix", status: "success", output: "Verify fix" };
+    const expandedHtml = renderToStaticMarkup(createElement(ChatProcessLog, { tools: [thought, tool, thought2], active: false, defaultOpen: true }));
+    expect(expandedHtml).toContain("data-chat-thinking-prose");
+    expect(expandedHtml).toContain("Analyze bug");
+    expect(expandedHtml).toContain("Verify fix");
+    expect(expandedHtml.indexOf("Analyze bug")).toBeLessThan(expandedHtml.indexOf("Bash"));
+    expect(expandedHtml.indexOf("Bash")).toBeLessThan(expandedHtml.indexOf("Verify fix"));
+  });
+
+  it("resolves chat agent stably, composes compact quotes, and sorts conversation tasks live", () => {
+    const a1 = { id: "a1", name: "agy", revokedAt: null } as unknown as AgentInfo;
+    const a2 = { id: "a2", name: "claude", revokedAt: null } as unknown as AgentInfo;
+    const revoked = { id: "a3", name: "old-agent", revokedAt: "2026-12-29T00:00:00.000Z" } as unknown as AgentInfo;
+    expect(resolveChatAgent("a2", [a1, a2, revoked], [a1, a2], false)?.id).toBe("a2");
+    // Existing chat keeps revoked agent visible instead of showing blank
+    expect(resolveChatAgent("a3", [a1, a2, revoked], [a1, a2], false)?.id).toBe("a3");
+    // New chat falls back to active team agent
+    expect(resolveChatAgent("a3", [a1, a2, revoked], [a1, a2], true)?.id).toBe("a1");
+
+    expect(
+      composeMessageBody(
+        [
+          { id: "q1", sender: "claude", text: "headscale nodes tag -i <id>" },
+          { id: "q2", sender: "", text: "a.ts:1-2", raw: "`a.ts:1-2`\n```\ncode\n```" },
+        ],
+        "please update this",
+      ),
+    ).toBe("> claude: headscale nodes tag -i <id>\n\n`a.ts:1-2`\n```\ncode\n```\n\nplease update this");
+
+    const tDone = { id: "t1", title: "Done task", status: "done", updatedAt: "2026-12-30T12:00:00.000Z" } as AgentTaskInfo;
+    const tRun = { id: "t2", title: "Active task", status: "in_progress", updatedAt: "2026-12-30T11:00:00.000Z" } as AgentTaskInfo;
+    const tRunLive = { ...tRun, progressNote: "halfway" };
+    const list = chatTaskList({ m1: [tDone, tRun], m2: [tRun] }, [tRunLive]);
+    expect(list.map((x) => [x.id, x.progressNote])).toEqual([
+      ["t2", "halfway"],
+      ["t1", undefined],
+    ]);
   });
 
   it("is what its agent is in while it answers", () => {

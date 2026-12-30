@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { ArrowDown, Ban, Brain, CheckCircle2, ChevronRight, Circle, Clock, Loader2, Terminal, XCircle } from "lucide-react";
+import { ArrowDown, Ban, CheckCircle2, ChevronRight, Circle, Clock, Loader2, Terminal, XCircle } from "lucide-react";
 import { PLAN_TOOL_ID, t, type AgentPlanStep, type AgentTaskInfo, type AgentToolUse } from "@nootion/shared";
 import { api } from "../lib/api";
 import { Badge } from "../ui/badge";
@@ -384,10 +384,22 @@ function ToolRow({
  * How an answer comes, or came, about, in a line: for how long, and what it does now. Its plan, where the agent made one,
  * is under it while it works; its thoughts and tools are for who opens it.
  */
-export function ChatProcessLog({ tools: all, active, since }: { tools: AgentToolUse[]; active: boolean; /** When it was asked. */ since?: string }) {
+export function ChatProcessLog({
+  tools: all,
+  active,
+  since,
+  defaultOpen = false,
+}: {
+  tools: AgentToolUse[];
+  active: boolean;
+  /** When it was asked. */
+  since?: string;
+  /** Starts expanded (useful in tests). */
+  defaultOpen?: boolean;
+}) {
   const steps = all.find((u) => u.id === PLAN_TOOL_ID)?.steps ?? [];
   const tools = all.filter((u) => u.id !== PLAN_TOOL_ID);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(defaultOpen);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -434,14 +446,29 @@ export function ChatProcessLog({ tools: all, active, since }: { tools: AgentTool
   const list = (
     <div
       ref={scrollRef}
-      className="ag-scroll max-h-64 overflow-y-auto overscroll-contain divide-y divide-line rounded-xl border border-line bg-canvas"
+      className="ag-scroll max-h-96 space-y-2 overflow-y-auto overscroll-contain rounded-xl border border-line bg-canvas p-3"
       data-chat-process-list
     >
       {tools.map((use, i) => {
         const key = use.id ? `${use.id}-${i}` : `${use.at}-${i}`;
         const isThinking = use.name === "Thinking";
-        const isOpen = expanded[key] ?? isThinking;
         const outcome = toolOutcome(use, active);
+        if (isThinking) {
+          const prose = (use.output || use.what || "").trim();
+          if (!prose) return null;
+          return (
+            <div
+              key={key}
+              data-chat-process-item="Thinking"
+              data-chat-thinking-prose=""
+              className="flex items-start gap-2 text-xs leading-relaxed text-dim"
+            >
+              {outcome === "running" && <Loader2 size={13} className="mt-0.5 shrink-0 animate-spin text-accent motion-reduce:animate-none" aria-hidden />}
+              <p className="min-w-0 flex-1 whitespace-pre-wrap [overflow-wrap:anywhere]">{prose}</p>
+            </div>
+          );
+        }
+        const isOpen = !!expanded[key];
         const startedNum = Date.parse(use.startedAt ?? use.at);
         const elapsedMs = outcome === "running" && Number.isFinite(startedNum) ? Math.max(0, nowMs - startedNum) : null;
         const dur = formatToolDuration(outcome === "running" ? elapsedMs : (use.durationMs ?? use.ms));
@@ -449,8 +476,6 @@ export function ChatProcessLog({ tools: all, active, since }: { tools: AgentTool
         const icon =
           outcome === "running" ? (
             <Loader2 size={14} className="shrink-0 animate-spin text-accent motion-reduce:animate-none" aria-hidden />
-          ) : isThinking ? (
-            <Brain size={14} className="shrink-0 text-dim" aria-hidden />
           ) : outcome === "ok" ? (
             <CheckCircle2 size={14} className="shrink-0 text-good" aria-hidden />
           ) : outcome === "failed" ? (
@@ -462,7 +487,7 @@ export function ChatProcessLog({ tools: all, active, since }: { tools: AgentTool
           );
 
         return (
-          <div key={key} data-chat-process-item={use.name}>
+          <div key={key} className="overflow-hidden rounded-lg border border-line bg-card" data-chat-process-item={use.name}>
             <button
               type="button"
               onClick={() => setExpanded((prev) => ({ ...prev, [key]: !prev[key] }))}
@@ -471,10 +496,8 @@ export function ChatProcessLog({ tools: all, active, since }: { tools: AgentTool
             >
               <ChevronRight size={13} className={`shrink-0 text-dim transition-transform ${isOpen ? "rotate-90" : ""}`} aria-hidden />
               {icon}
-              <span className={`shrink-0 ${isThinking ? "font-medium text-ink" : "font-mono font-medium text-ink"}`}>
-                {isThinking ? t("agents.chat.thinking") : use.name}
-              </span>
-              <span className={`min-w-0 flex-1 truncate text-dim ${isThinking ? "" : "font-mono"}`} title={use.what || use.input || use.name}>
+              <span className="shrink-0 font-mono font-medium text-ink">{use.name}</span>
+              <span className="min-w-0 flex-1 truncate font-mono text-dim" title={use.what || use.input || use.name}>
                 {use.what}
               </span>
               {exitCode !== null && exitCode !== 0 && (
@@ -483,30 +506,22 @@ export function ChatProcessLog({ tools: all, active, since }: { tools: AgentTool
               {dur && <span className={`shrink-0 whitespace-nowrap tabular-nums ${outcome === "running" ? "text-accent" : "text-dim"}`}>{dur}</span>}
             </button>
             {isOpen && (
-              <div className="space-y-2 border-t border-line bg-card px-3 py-2.5 text-xs">
-                {isThinking ? (
-                  <pre className="ag-scroll max-h-48 overflow-auto rounded-lg bg-fill p-2.5 font-sans text-xs text-ink whitespace-pre-wrap [overflow-wrap:anywhere]">
-                    {use.output || use.what}
-                  </pre>
-                ) : (
-                  <>
-                    {(use.input || use.what) && (
-                      <div className="space-y-1">
-                        <div className="font-medium text-dim">{t("agents.tools.input")}</div>
-                        <pre className="ag-scroll max-h-28 overflow-auto rounded-lg bg-fill p-2 font-mono text-xs text-ink whitespace-pre-wrap [overflow-wrap:anywhere]">
-                          {use.input || use.what}
-                        </pre>
-                      </div>
-                    )}
-                    {use.output && (
-                      <div className="space-y-1">
-                        <div className="font-medium text-dim">{t("agents.tools.output")}</div>
-                        <pre className="ag-scroll max-h-40 overflow-auto rounded-lg bg-fill p-2 font-mono text-xs text-ink whitespace-pre-wrap [overflow-wrap:anywhere]">
-                          {use.output}
-                        </pre>
-                      </div>
-                    )}
-                  </>
+              <div className="space-y-2 border-t border-line bg-canvas px-3 py-2.5 text-xs">
+                {(use.input || use.what) && (
+                  <div className="space-y-1">
+                    <div className="font-medium text-dim">{t("agents.tools.input")}</div>
+                    <pre className="ag-scroll max-h-28 overflow-auto rounded-lg bg-fill p-2 font-mono text-xs text-ink whitespace-pre-wrap [overflow-wrap:anywhere]">
+                      {use.input || use.what}
+                    </pre>
+                  </div>
+                )}
+                {use.output && (
+                  <div className="space-y-1">
+                    <div className="font-medium text-dim">{t("agents.tools.output")}</div>
+                    <pre className="ag-scroll max-h-40 overflow-auto rounded-lg bg-fill p-2 font-mono text-xs text-ink whitespace-pre-wrap [overflow-wrap:anywhere]">
+                      {use.output}
+                    </pre>
+                  </div>
                 )}
               </div>
             )}

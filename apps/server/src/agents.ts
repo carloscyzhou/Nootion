@@ -380,7 +380,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
     const userId = ownerOf(agentId);
     if (!userId || event.type === "agent_status") return false;
     // Asked of it by its own person.
-    if (event.type === "refresh_plan") return true;
+    if (event.type === "refresh_plan" || event.type === "chat_abort") return true;
     if (event.message) return messageFor({ userId, agentId }, event.message);
     if (!event.taskId) return false;
     const task = db.select().from(agentTasks).where(eq(agentTasks.id, event.taskId)).get();
@@ -5150,6 +5150,11 @@ export function createAgentCollaboration(app: FastifyInstance) {
     return { asked: mine.length };
   }
 
+  /** Pushes an immediate abort signal to the runner currently answering a conversation. */
+  function abortChat(spaceId: string, agentId: string, chatId: string): void {
+    emitPush({ type: "chat_abort", spaceId, taskId: `${CHAT_WORK}${chatId}`, targetAgentId: agentId, summary: "Chat turn aborted" });
+  }
+
   /** Who set the token limit of a task, for its card. */
   const setBy = (caller: AgentCaller, now: Date): NonNullable<TaskRow["tokenBudgetBy"]> => ({
     type: caller.type,
@@ -6972,6 +6977,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
     pauseTask,
     resumeTask,
     refreshPlans,
+    abortChat,
     updateTask,
     /** Ensures a task has at least one fresh safety slice of token budget when continued/steered on behalf of a person. */
     ensureFollowUpBudget(

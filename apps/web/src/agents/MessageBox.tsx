@@ -95,13 +95,13 @@ export function MessageBox({
             }}
             placeholder={placeholder}
             aria-label={placeholder}
-            className={`${TEXT} ${files.items.length || files.lastRemoved ? "pt-1.5" : "pt-3"}`}
+            className={`${TEXT} ${head || files.items.length || files.lastRemoved ? "pt-1.5" : "pt-3"}`}
             data-message-text
           />
         </div>
         <div className="flex h-11 items-center gap-1.5 px-2.5 pb-1.5">
           <AttachButton files={files} />
-          <div className="flex min-w-0 flex-1 items-center gap-1.5">{tools}</div>
+          <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto [scrollbar-width:none]">{tools}</div>
           {actions}
         </div>
         {foot}

@@ -293,3 +293,34 @@ it("lets go of messages it couldn't answer together, so that they can be taken b
   expect((await admin.post(url(`/chats/${chat.id}/queue`), { action: "remove", messageId: b.id })).statusCode).toBe(200);
   expect(turns).toBe(2);
 });
+
+it("force-recalls an actively processing chat message, aborts the turn, and clears waiting state", async () => {
+  let aborted = false;
+  const { chat, say, read, me } = await begin(async ({ prompt, signal }) => {
+    if (naming(prompt)) return result("收回测试");
+    await new Promise<void>((_, fail) => {
+      signal?.addEventListener("abort", () => {
+        aborted = true;
+        fail(new Error("aborted"));
+      });
+    });
+    return result("never");
+  });
+
+  const asked = await say("wrong wording while processing");
+  await soon(async () => {
+    const now = await me();
+    expect(now.runningTaskIds).toContain(`chat:${chat.id}`);
+  });
+
+  const recalled = await admin.post(url(`/chats/${chat.id}/recall`), { messageId: asked.id });
+  expect(recalled.statusCode).toBe(200);
+  expect(recalled.json().ok).toBe(true);
+  expect(recalled.json().chat.waiting).toBe(false);
+  expect((await read()).messages.some((m) => m.id === asked.id)).toBe(false);
+  // Recalling the same message again returns 404
+  expect((await admin.post(url(`/chats/${chat.id}/recall`), { messageId: asked.id })).statusCode).toBe(404);
+  // Agent runningTaskIds cleared immediately, so runner aborts on next sync
+  expect((await me()).runningTaskIds).not.toContain(`chat:${chat.id}`);
+  await soon(async () => expect(aborted).toBe(true));
+});

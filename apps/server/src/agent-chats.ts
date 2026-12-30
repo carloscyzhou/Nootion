@@ -18,6 +18,7 @@ import {
   type AgentChatContext,
   type AgentChatInfo,
   type AgentChatQueueInput,
+  type AgentChatRecallInput,
   type AgentMessageInfo,
   type AgentTaskInfo,
   type AgentToolUse,
@@ -634,6 +635,7 @@ export function createAgentChats(app: FastifyInstance) {
         }
       });
       liveActivity.delete(id);
+      if (chat.agentId) collab.abortChat(spaceId, chat.agentId, id);
       app.liveEvents?.notifyAgentsChanged(spaceId);
       const updated = row(spaceId, id)!;
       return { chat: toInfo(updated), paused: true };
@@ -686,6 +688,37 @@ export function createAgentChats(app: FastifyInstance) {
         return message;
       });
       return { ok: true, message: promoted };
+    },
+
+    /** Force-recalls an in-flight (or still unanswered) human message so the user can edit and resend it: aborts the active turn and drops chat work from the agent. */
+    recall(caller: AgentCaller, spaceId: string, id: string, input: AgentChatRecallInput, now = new Date()): { ok: true; chat: AgentChatInfo } {
+      const chat = own(caller, spaceId, id);
+      const all = db.select().from(agentMessages).where(eq(agentMessages.threadId, threadOf(id))).orderBy(asc(agentMessages.seq)).all();
+      const open = unanswered(all);
+      const target = open.find((m) => m.id === input.messageId && m.fromType === "human");
+      if (!target) throw new HttpError(404, "not_found", "This message is no longer being processed.");
+      db.transaction(() => {
+        db.update(agentMessages).set({ threadId: oldThreadOf(id) }).where(eq(agentMessages.id, target.id)).run();
+        if (chat.summarizedSeq >= target.seq) db.update(agentChats).set({ summary: "", summarizedSeq: 0 }).where(eq(agentChats.id, id)).run();
+        db.update(agentChats).set({ updatedAt: now }).where(eq(agentChats.id, id)).run();
+        if (chat.agentId) {
+          const agentRow = db.select({ identityId: agents.identityId }).from(agents).where(eq(agents.id, chat.agentId)).get();
+          if (agentRow) {
+            const ident = db.select({ runningTaskIds: agentIdentities.runningTaskIds }).from(agentIdentities).where(eq(agentIdentities.id, agentRow.identityId)).get();
+            const workId = `${CHAT_WORK}${id}`;
+            if (ident?.runningTaskIds?.includes(workId)) {
+              db.update(agentIdentities)
+                .set({ runningTaskIds: ident.runningTaskIds.filter((x) => x !== workId) })
+                .where(eq(agentIdentities.id, agentRow.identityId))
+                .run();
+            }
+          }
+        }
+      });
+      liveActivity.delete(id);
+      if (chat.agentId) collab.abortChat(spaceId, chat.agentId, id);
+      app.liveEvents?.notifyAgentsChanged(spaceId);
+      return { ok: true, chat: toInfo(row(spaceId, id)!) };
     },
   };
 }

@@ -1223,6 +1223,8 @@ export interface AgentStreamPushEvent {
     | "agent_status"
     /** Asks runners to look at their plans now. */
     | "refresh_plan"
+    /** Immediately aborts an in-flight chat turn (recall or pause). */
+    | "chat_abort"
     | "system_alert";
   spaceId: string;
   taskId: string | null;

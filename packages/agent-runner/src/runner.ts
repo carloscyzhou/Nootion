@@ -1058,6 +1058,14 @@ export class AgentRunner {
       }
       this.cursor = ev.cursor;
       if (ev.type === "refresh_plan") return void this.refreshPlan();
+      if (ev.type === "chat_abort" && ev.taskId) {
+        const slot = this.slots.get(ev.taskId);
+        if (slot) slot.abort.abort();
+        for (let i = this.toAnswer.length - 1; i >= 0; i--) {
+          if (this.toAnswer[i]!.message.threadId === ev.taskId) this.toAnswer.splice(i, 1);
+        }
+        return;
+      }
       if (ev.task) this.stopIfGone(ev.task);
       if (ev.message) {
         this.maybeSteerTask(ev.message);

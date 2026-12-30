@@ -98,6 +98,11 @@ export const agentChatQueueInput = z.object({
 });
 export type AgentChatQueueInput = z.infer<typeof agentChatQueueInput>;
 
+export const agentChatRecallInput = z.object({
+  messageId: id,
+});
+export type AgentChatRecallInput = z.infer<typeof agentChatRecallInput>;
+
 export const agentChatSummaryInput = z.object({ summary: z.string().trim().min(1).max(12_000), seq: z.number().int().min(0) });
 
 /** What an agent can do with its answer, besides saying something (CHAT_ACTIONS). */
