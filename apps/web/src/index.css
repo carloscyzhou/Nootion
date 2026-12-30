@@ -781,7 +781,8 @@ body {
   }
 }
 /* Colours of the code, after GitHub's light and dark themes. */
-.nootion-content pre {
+.nootion-content pre,
+.ag-code {
   --hl-keyword: #cf222e;
   --hl-string: #0a3069;
   --hl-number: #0550ae;
@@ -793,7 +794,8 @@ body {
   --hl-addition-bg: #dafbe1;
   --hl-deletion-bg: #ffebe9;
 }
-.dark .nootion-content pre {
+.dark .nootion-content pre,
+.dark .ag-code {
   --hl-keyword: #ff7b72;
   --hl-string: #a5d6ff;
   --hl-number: #79c0ff;

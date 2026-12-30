@@ -82,6 +82,10 @@ const ALIASES: Record<string, string> = {
   node: "javascript",
   ts: "typescript",
   tsx: "typescript",
+  mts: "typescript",
+  cts: "typescript",
+  jsonc: "json",
+  less: "css",
   py: "python",
   python3: "python",
   sh: "bash",
@@ -102,6 +106,7 @@ const ALIASES: Record<string, string> = {
   vue: "xml",
   yml: "yaml",
   md: "markdown",
+  mdx: "markdown",
   rb: "ruby",
   rs: "rust",
   kt: "kotlin",
@@ -165,4 +170,60 @@ export function loadLanguage(id: string): Promise<void> {
     loading.set(id, promise);
   }
   return promise;
+}
+
+const FILENAME_LANGUAGES: Record<string, string> = {
+  dockerfile: "dockerfile",
+  makefile: "makefile",
+  gnumakefile: "makefile",
+  ".prettierrc": "json",
+  ".eslintrc": "json",
+  ".babelrc": "json",
+  ".editorconfig": "ini",
+  ".env": "ini",
+};
+
+/** The highlight language id for a workspace file path, or null when plain/unsupported. */
+export function languageForPath(path: string | null | undefined): string | null {
+  if (!path) return null;
+  const base = path.split("/").pop()?.toLowerCase() ?? "";
+  if (!base) return null;
+  if (FILENAME_LANGUAGES[base]) return FILENAME_LANGUAGES[base]!;
+  if (base.startsWith("dockerfile.")) return "dockerfile";
+  if (base.startsWith(".env.")) return "ini";
+  const dot = base.lastIndexOf(".");
+  if (dot <= 0) return null;
+  const id = resolveLanguage(base.slice(dot + 1));
+  return id && id !== PLAIN_TEXT && id !== MERMAID ? id : null;
+}
+
+export type HighlightToken = { text: string; className?: string };
+
+const MAX_HIGHLIGHT_LENGTH = 100_000;
+
+type HastNode = { type: string; value?: string; children?: HastNode[]; properties?: { className?: string[] } };
+
+/** Highlights text into per-line token arrays when the language grammar is loaded; returns null otherwise. */
+export function highlightLines(content: string, language: string | null): HighlightToken[][] | null {
+  if (!language || language === PLAIN_TEXT || language === MERMAID || !content || content.length > MAX_HIGHLIGHT_LENGTH || !isLoaded(language)) {
+    return null;
+  }
+  const tree = lowlight.highlight(language, content);
+  const lines: HighlightToken[][] = [[]];
+  const walk = (nodes: HastNode[], classes: string[]) => {
+    for (const n of nodes) {
+      if (n.type === "text") {
+        const parts = (n.value ?? "").split("\n");
+        const className = classes.length ? classes.join(" ") : undefined;
+        parts.forEach((part, idx) => {
+          if (idx > 0) lines.push([]);
+          if (part) lines[lines.length - 1]!.push(className ? { text: part, className } : { text: part });
+        });
+      } else if (n.children) {
+        walk(n.children, n.properties?.className ? [...classes, ...n.properties.className] : classes);
+      }
+    }
+  };
+  walk(tree.children as HastNode[], []);
+  return lines;
 }

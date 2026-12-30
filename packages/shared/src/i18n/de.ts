@@ -4000,6 +4000,8 @@ export const de: Catalogue = {
   "agents.files.pick": "Datei wählen",
   "agents.files.partial": "Nur die ersten {count} Dateien",
   "agents.files.quote": "Zitieren",
+  "agents.files.preview": "Vorschau",
+  "agents.files.source": "Quelltext",
   "agents.plan.empty": "Noch keine Daten",
   "agents.plan.unavailable": "Nicht verfügbar",
   "agents.budget.ask": "Diese Aufgabe hat {used} Tokens verbraucht, mehr als ihr Limit von {budget}, bei {percent} % Fortschritt. Weitermachen?",

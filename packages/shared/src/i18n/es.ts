@@ -3996,6 +3996,8 @@ export const es: Catalogue = {
   "agents.files.pick": "Elige un archivo",
   "agents.files.partial": "Solo los primeros {count} archivos",
   "agents.files.quote": "Citar",
+  "agents.files.preview": "Vista previa",
+  "agents.files.source": "Código fuente",
   "agents.plan.empty": "Aún sin datos",
   "agents.plan.unavailable": "No disponible",
   "agents.budget.ask": "Esta tarea ha usado {used} tokens, más que su límite de {budget}, con un {percent} % hecho. ¿Continuar?",

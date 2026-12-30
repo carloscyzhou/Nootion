@@ -3971,6 +3971,8 @@ export const en = {
   "agents.files.pick": "Choose a file",
   "agents.files.partial": "Only the first {count} files are listed",
   "agents.files.quote": "Quote",
+  "agents.files.preview": "Preview",
+  "agents.files.source": "Source",
   "agents.plan.empty": "No data yet",
   "agents.plan.unavailable": "Not available",
   "agents.budget.ask": "This task has used {used} tokens, over its limit of {budget}, at {percent}% done. Go on?",
