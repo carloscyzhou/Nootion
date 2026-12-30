@@ -1,36 +1,45 @@
+import { lazy, Suspense, type ComponentType } from "react";
 import { Navigate, Route, Routes, useLocation, type Location } from "react-router-dom";
+import { t } from "@nootion/shared";
 import { useSession } from "./lib/session";
-import { SetupPage } from "./pages/SetupPage";
-import { ForgotPasswordPage, ResetPasswordPage } from "./pages/PasswordPages";
-import { LoginPage } from "./pages/LoginPage";
-import { InvitePage } from "./pages/InvitePage";
 import { AppShell } from "./components/AppShell";
 import { TabPanes } from "./components/TabPanes";
-import { GuestHomePage, HomePage } from "./pages/HomePage";
-import { AdminPage } from "./pages/AdminPage";
-import { SetupAssistantPage } from "./pages/SetupAssistant";
-import { PagePage } from "./pages/PagePage";
-import { WorkspacePage } from "./pages/WorkspacePage";
-import { TrashPage } from "./pages/TrashPage";
-import { RemindersPage } from "./pages/RemindersPage";
-import { CapturePage } from "./components/QuickCapture";
-import { PublicPage } from "./pages/PublicPage";
 import { domainSiteToken } from "./lib/site";
-import { AccountPage } from "./pages/AccountPage";
-import { OauthAuthorizePage } from "./pages/OauthAuthorizePage";
-import { PublicFormPage } from "./pages/PublicFormPage";
-import { DatabaseFormPage } from "./pages/DatabaseFormPage";
-import { t } from "@nootion/shared";
-import { LibraryPage } from "./pages/LibraryPage";
-import { SyncPage } from "./pages/SyncPage";
-import { TasksPage } from "./tasks/TasksPage";
-import { AgentsPage } from "./agents/AgentsPage";
-import { ConnectorCallbackPage } from "./agents/ConnectorsDialog";
-import { WidgetPage } from "./pages/WidgetPage";
-import { lazy, Suspense } from "react";
 
-// The graph (and its layout code) loads only when opened.
-const GraphPage = lazy(() => import("./pages/GraphPage").then((m) => ({ default: m.GraphPage })));
+function lazyNamed<T extends Record<string, unknown>, K extends keyof T>(loader: () => Promise<T>, key: K) {
+  return lazy(() => loader().then((m) => ({ default: m[key] as ComponentType })));
+}
+
+const SetupPage = lazyNamed(() => import("./pages/SetupPage"), "SetupPage");
+const ForgotPasswordPage = lazyNamed(() => import("./pages/PasswordPages"), "ForgotPasswordPage");
+const ResetPasswordPage = lazyNamed(() => import("./pages/PasswordPages"), "ResetPasswordPage");
+const LoginPage = lazyNamed(() => import("./pages/LoginPage"), "LoginPage");
+const InvitePage = lazyNamed(() => import("./pages/InvitePage"), "InvitePage");
+const GuestHomePage = lazyNamed(() => import("./pages/HomePage"), "GuestHomePage");
+const HomePage = lazyNamed(() => import("./pages/HomePage"), "HomePage");
+const AdminPage = lazyNamed(() => import("./pages/AdminPage"), "AdminPage");
+const SetupAssistantPage = lazyNamed(() => import("./pages/SetupAssistant"), "SetupAssistantPage");
+const PagePage = lazyNamed(() => import("./pages/PagePage"), "PagePage");
+const WorkspacePage = lazyNamed(() => import("./pages/WorkspacePage"), "WorkspacePage");
+const TrashPage = lazyNamed(() => import("./pages/TrashPage"), "TrashPage");
+const RemindersPage = lazyNamed(() => import("./pages/RemindersPage"), "RemindersPage");
+const CapturePage = lazyNamed(() => import("./components/QuickCapture"), "CapturePage");
+const PublicPage = lazyNamed(() => import("./pages/PublicPage"), "PublicPage");
+const AccountPage = lazyNamed(() => import("./pages/AccountPage"), "AccountPage");
+const OauthAuthorizePage = lazyNamed(() => import("./pages/OauthAuthorizePage"), "OauthAuthorizePage");
+const PublicFormPage = lazyNamed(() => import("./pages/PublicFormPage"), "PublicFormPage");
+const DatabaseFormPage = lazyNamed(() => import("./pages/DatabaseFormPage"), "DatabaseFormPage");
+const LibraryPage = lazyNamed(() => import("./pages/LibraryPage"), "LibraryPage");
+const SyncPage = lazyNamed(() => import("./pages/SyncPage"), "SyncPage");
+const TasksPage = lazyNamed(() => import("./tasks/TasksPage"), "TasksPage");
+const AgentsPage = lazyNamed(() => import("./agents/AgentsPage"), "AgentsPage");
+const ConnectorCallbackPage = lazyNamed(() => import("./agents/ConnectorsDialog"), "ConnectorCallbackPage");
+const WidgetPage = lazyNamed(() => import("./pages/WidgetPage"), "WidgetPage");
+const GraphPage = lazyNamed(() => import("./pages/GraphPage"), "GraphPage");
+
+function RouteFallback() {
+  return <div className="flex h-full min-h-48 items-center justify-center text-sm text-muted-foreground">{t("common.loading")}</div>;
+}
 
 export function App() {
   const location = useLocation();
@@ -38,35 +47,43 @@ export function App() {
   // So are forms opened from their public link.
   if (location.pathname.startsWith("/f/")) {
     return (
-      <Routes>
-        <Route path="/f/:token" element={<PublicFormPage />} />
-      </Routes>
+      <Suspense fallback={<RouteFallback />}>
+        <Routes>
+          <Route path="/f/:token" element={<PublicFormPage />} />
+        </Routes>
+      </Suspense>
     );
   }
   // And the public forms of databases.
   if (location.pathname.startsWith("/form/")) {
     return (
-      <Routes>
-        <Route path="/form/:token" element={<DatabaseFormPage />} />
-      </Routes>
+      <Suspense fallback={<RouteFallback />}>
+        <Routes>
+          <Route path="/form/:token" element={<DatabaseFormPage />} />
+        </Routes>
+      </Suspense>
     );
   }
   // A mini-site on a domain of its own: that domain only shows the site.
   if (domainSiteToken() && !location.pathname.startsWith("/p/")) {
     return (
-      <Routes>
-        <Route path="/" element={<PublicPage />} />
-        <Route path="/:pageId" element={<PublicPage />} />
-        <Route path="*" element={<Navigate to="/" replace />} />
-      </Routes>
+      <Suspense fallback={<RouteFallback />}>
+        <Routes>
+          <Route path="/" element={<PublicPage />} />
+          <Route path="/:pageId" element={<PublicPage />} />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
+      </Suspense>
     );
   }
   if (location.pathname.startsWith("/p/")) {
     return (
-      <Routes>
-        <Route path="/p/:token" element={<PublicPage />} />
-        <Route path="/p/:token/:pageId" element={<PublicPage />} />
-      </Routes>
+      <Suspense fallback={<RouteFallback />}>
+        <Routes>
+          <Route path="/p/:token" element={<PublicPage />} />
+          <Route path="/p/:token/:pageId" element={<PublicPage />} />
+        </Routes>
+      </Suspense>
     );
   }
   return <PrivateApp />;
@@ -79,44 +96,56 @@ function PrivateApp() {
 
   if (needsSetup) {
     return (
-      <Routes>
-        <Route path="/setup" element={<SetupPage />} />
-        <Route path="*" element={<Navigate to="/setup" replace />} />
-      </Routes>
+      <Suspense fallback={<RouteFallback />}>
+        <Routes>
+          <Route path="/setup" element={<SetupPage />} />
+          <Route path="*" element={<Navigate to="/setup" replace />} />
+        </Routes>
+      </Suspense>
     );
   }
 
   // Back from signing in to a service for the agents; the page sends to the login itself where one is needed.
-  if (location.pathname === "/connectors/callback") return <ConnectorCallbackPage />;
+  if (location.pathname === "/connectors/callback") {
+    return (
+      <Suspense fallback={<RouteFallback />}>
+        <ConnectorCallbackPage />
+      </Suspense>
+    );
+  }
 
   if (!user) {
     return (
-      <Routes>
-        <Route path="/login" element={<LoginPage />} />
-        <Route path="/invite/:token" element={<InvitePage />} />
-        <Route path="/forgot" element={<ForgotPasswordPage />} />
-        <Route path="/reset/:token" element={<ResetPasswordPage />} />
-        <Route path="*" element={<Navigate to="/login" replace state={{ from: location.pathname + location.search }} />} />
-      </Routes>
+      <Suspense fallback={<RouteFallback />}>
+        <Routes>
+          <Route path="/login" element={<LoginPage />} />
+          <Route path="/invite/:token" element={<InvitePage />} />
+          <Route path="/forgot" element={<ForgotPasswordPage />} />
+          <Route path="/reset/:token" element={<ResetPasswordPage />} />
+          <Route path="*" element={<Navigate to="/login" replace state={{ from: location.pathname + location.search }} />} />
+        </Routes>
+      </Suspense>
     );
   }
 
   return (
-    <Routes>
-      <Route path="/oauth/authorize" element={<OauthAuthorizePage />} />
-      {/* The setup assistant takes the whole screen, without the sidebar. */}
-      {user.role === "admin" && <Route path="/admin/setup" element={<SetupAssistantPage />} />}
-      {/* The desktop app's menu bar view, alone in its small window. */}
-      <Route path="/widget" element={<WidgetPage />} />
-      <Route
-        path="*"
-        element={
-          <AppShell>
-            <TabPanes routes={ShellRoutes} />
-          </AppShell>
-        }
-      />
-    </Routes>
+    <Suspense fallback={<RouteFallback />}>
+      <Routes>
+        <Route path="/oauth/authorize" element={<OauthAuthorizePage />} />
+        {/* The setup assistant takes the whole screen, without the sidebar. */}
+        {user.role === "admin" && <Route path="/admin/setup" element={<SetupAssistantPage />} />}
+        {/* The desktop app's menu bar view, alone in its small window. */}
+        <Route path="/widget" element={<WidgetPage />} />
+        <Route
+          path="*"
+          element={
+            <AppShell>
+              <TabPanes routes={ShellRoutes} />
+            </AppShell>
+          }
+        />
+      </Routes>
+    </Suspense>
   );
 }
 
@@ -124,28 +153,23 @@ function PrivateApp() {
 function ShellRoutes({ location }: { location: Location }) {
   const { user } = useSession();
   return (
-    <Routes location={location}>
-      <Route index element={user?.role === "guest" ? <GuestHomePage /> : <HomePage />} />
-      <Route path="/page/:id" element={<PagePage />} />
-      <Route path="/workspace/:id" element={<WorkspacePage />} />
-      <Route path="/trash" element={<TrashPage />} />
-      <Route path="/pages" element={<LibraryPage />} />
-      <Route
-        path="/graph"
-        element={
-          <Suspense fallback={null}>
-            <GraphPage />
-          </Suspense>
-        }
-      />
-      <Route path="/reminders" element={<RemindersPage />} />
-      <Route path="/tasks" element={<TasksPage />} />
-      <Route path="/agents/*" element={<AgentsPage />} />
-      <Route path="/capture" element={<CapturePage />} />
-      <Route path="/account" element={<AccountPage />} />
-      <Route path="/sync" element={<SyncPage />} />
-      {user?.role === "admin" && <Route path="/admin/:section?" element={<AdminPage />} />}
-      <Route path="*" element={<Navigate to="/" replace />} />
-    </Routes>
+    <Suspense fallback={<RouteFallback />}>
+      <Routes location={location}>
+        <Route index element={user?.role === "guest" ? <GuestHomePage /> : <HomePage />} />
+        <Route path="/page/:id" element={<PagePage />} />
+        <Route path="/workspace/:id" element={<WorkspacePage />} />
+        <Route path="/trash" element={<TrashPage />} />
+        <Route path="/pages" element={<LibraryPage />} />
+        <Route path="/graph" element={<GraphPage />} />
+        <Route path="/reminders" element={<RemindersPage />} />
+        <Route path="/tasks" element={<TasksPage />} />
+        <Route path="/agents/*" element={<AgentsPage />} />
+        <Route path="/capture" element={<CapturePage />} />
+        <Route path="/account" element={<AccountPage />} />
+        <Route path="/sync" element={<SyncPage />} />
+        {user?.role === "admin" && <Route path="/admin/:section?" element={<AdminPage />} />}
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Routes>
+    </Suspense>
   );
 }

@@ -1,3 +1,4 @@
+import { registerResponseCompression } from "./compression.js";
 import { createSearchIndexer } from "./search-index.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -526,6 +527,8 @@ export async function buildApp(opts: {
   await registerCollabRoute(app, collab);
   await pluginManager.start();
 
+  registerResponseCompression(app);
+
   const webDir = opts.config.webDir;
   if (webDir && fs.existsSync(path.join(webDir, "index.html"))) {
     // The page and the manifest carry the instance's name and logo: they are made below, not served as they are.
@@ -533,6 +536,7 @@ export async function buildApp(opts: {
       root: webDir,
       wildcard: false,
       index: false,
+      preCompressed: true,
       globIgnore: ["index.html", "manifest.webmanifest"],
       cacheControl: false,
       setHeaders: (res, file) => {

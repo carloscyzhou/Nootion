@@ -7,7 +7,7 @@ import type { SelectionPanel } from "../editor/selectionPanel";
 import type { JSONContent } from "@tiptap/core";
 import { Button, Modal } from "../components/ui";
 import { ask } from "../lib/confirm";
-import { RichText, blocksToHTML } from "./RichText";
+import type { RichText as RichTextComponent } from "./RichText";
 import type { UploadedFile } from "../editor/upload";
 
 /** What a plugin block's component receives. */
@@ -195,7 +195,7 @@ export interface ClientPluginApi {
     /** Shows what `render` draws above the page, until it calls `close(value)`; resolves with that value. */
     showDialog: <T>(render: (close: (value?: T) => void) => React.ReactNode) => Promise<T | undefined>;
     /** Editor blocks (JSON) drawn read-only, as in a page: { content }. */
-    RichText: typeof RichText;
+    RichText: typeof RichTextComponent;
     /** The same blocks as HTML, as the editor copies them: pasted into a page, they keep their formatting. */
     toHTML: (content: JSONContent[]) => string;
   };
@@ -273,6 +273,7 @@ let aiLanguage: string | null = null;
 export const setAiLanguage = (tag: string | null) => void (aiLanguage = tag);
 
 async function loadClient(p: ClientPluginInfo) {
+  const { RichText, blocksToHTML } = await import("./RichText");
   const sdk: ClientPluginApi = {
     id: p.id,
     React,
