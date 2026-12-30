@@ -15,7 +15,7 @@ export function Side({ title, children }: { title: string; children: ReactNode }
 
 export function Pane({ onClose, children }: { onClose: () => void; children: ReactNode }) {
   return (
-    <div className="flex min-w-0 flex-1 flex-col bg-card text-ink md:min-h-0">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-card text-ink">
       {children}
       <IconButton onClick={onClose} label={t("common.close")} className="absolute top-4 right-4 bg-fill hover:bg-ink/10">
         <X size={17} strokeWidth={2.25} />

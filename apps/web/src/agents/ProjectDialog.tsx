@@ -189,12 +189,12 @@ function ProjectForm({
         <div className="flex min-h-0 flex-1 flex-col gap-4 px-6 py-5 max-md:overflow-y-auto md:px-8 md:py-6">
           <fieldset
             disabled={!canEdit}
-            className="grid min-w-0 grid-cols-1 gap-6 md:min-h-0 md:flex-1 md:grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)] md:grid-rows-[minmax(0,1fr)]"
+            className="grid min-h-0 min-w-0 flex-1 grid-cols-1 gap-6 md:grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)] md:grid-rows-[minmax(0,1fr)]"
           >
             <PageTree className="max-md:h-64" value={draft.pageIds} onChange={(pageIds) => set({ pageIds })} />
-            {/* Right column: repository + full-height rules editor (+ removed members if any). */}
+            {/* Right column: repository + full-height rules editor (+ removed members if any). -m-1 p-1 keeps focus rings unclipped. */}
             <div
-              className="ag-scroll flex min-w-0 flex-col gap-5 md:min-h-0 md:overflow-y-auto md:overscroll-contain"
+              className="ag-scroll -m-1 flex min-h-0 min-w-0 flex-col gap-5 p-1 md:overflow-y-auto md:overscroll-contain"
               data-project-settings
             >
               <Section
@@ -286,7 +286,7 @@ function ProjectForm({
                   maxLength={AGENT_MAX_BODY_CHARS}
                   onChange={(e) => set({ rules: e.target.value })}
                   placeholder={t("agents.rules.placeholder")}
-                  className={`${areaClass} min-h-64 flex-1 overflow-y-auto overscroll-contain`}
+                  className={`${areaClass} min-h-40 flex-1 overflow-y-auto overscroll-contain`}
                   data-project-rules
                 />
               </div>
