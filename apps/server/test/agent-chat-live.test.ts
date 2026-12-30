@@ -190,3 +190,39 @@ it("streams live thinking/tool activity with replyToId and persists it onto the 
     expect(reply?.activity?.some((t) => t.name === "Read" && t.status === "success")).toBe(true);
   });
 });
+
+it("supports pausing an active chat turn and managing queued messages (reorder, remove, promote)", async () => {
+  const { chat, say, read } = await begin(null);
+  const m1 = await say("first active");
+  const m2 = await say("queued A");
+  const m3 = await say("queued B");
+  expect((await read()).chat.waiting).toBe(true);
+
+  // Reorder: move queued B up ahead of queued A
+  const reordered = await admin.post(url(`/chats/${chat.id}/queue`), { action: "reorder", messageId: m3.id, direction: "up" });
+  expect(reordered.statusCode).toBe(200);
+  const afterReorder = (await read()).messages.filter((m) => m.fromType === "human").map((m) => m.body);
+  expect(afterReorder).toEqual(["first active", "queued B", "queued A"]);
+
+  // Remove queued A from queue
+  const removed = await admin.post(url(`/chats/${chat.id}/queue`), { action: "remove", messageId: m2.id });
+  expect(removed.statusCode).toBe(200);
+  const afterRemove = (await read()).messages.filter((m) => m.fromType === "human").map((m) => m.body);
+  expect(afterRemove).toEqual(["first active", "queued B"]);
+
+  // Promote queued B to immediate send (interrupt: true)
+  const promoted = await admin.post(url(`/chats/${chat.id}/queue`), { action: "promote", messageId: m3.id });
+  expect(promoted.statusCode).toBe(200);
+  const promotedMsg = promoted.json().message as AgentMessageInfo;
+  expect(promotedMsg.interrupt).toBe(true);
+  expect(promotedMsg.body).toBe("queued B");
+  expect(m1.id).toBeTruthy();
+
+  // Pause active chat: settles waiting state, leaves record in chat, creates no closed task
+  const paused = await admin.post(url(`/chats/${chat.id}/pause`), {});
+  expect(paused.statusCode).toBe(200);
+  expect(paused.json().paused).toBe(true);
+  expect((await read()).chat.waiting).toBe(false);
+  const tasks = (await admin.get(url("/tasks"))).json().tasks as unknown[];
+  expect(tasks).toHaveLength(0);
+});

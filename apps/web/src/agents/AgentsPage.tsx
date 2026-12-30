@@ -30,6 +30,7 @@ import {
   quotaOut,
   t,
   WORKSPACE_ROLE_TO_PAGE_ROLE,
+  type AgentChatInfo,
   type AgentInfo,
   type AgentProject,
   type AgentTaskInfo,
@@ -129,6 +130,12 @@ export function AgentsPage() {
     queries: wanted.map((w) => ({
       queryKey: ["agents", w.id, "projects"],
       queryFn: async () => (await api<{ projects: AgentProject[] }>(spacePath(w.id, "/projects"))).projects,
+    })),
+  });
+  const chats = useQueries({
+    queries: wanted.map((w) => ({
+      queryKey: ["agents", w.id, "chats"],
+      queryFn: async () => (await api<{ chats: AgentChatInfo[] }>(spacePath(w.id, "/chats"))).chats,
     })),
   });
   const selected = params.get("task");
@@ -264,6 +271,10 @@ export function AgentsPage() {
   const taskSpace = spaces.find((s) => s.spaceId === task?.spaceId);
   const view = isView(selected) ? selected! : project ? CHAT : BOARD;
   const closed = all.filter((x) => stageOf(x) === "closed").sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  const activeChats = chats
+    .flatMap((q) => q.data ?? [])
+    .filter((c) => c.waiting && (!project || c.projectId === project.id))
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const projectList = spaces.flatMap((s) => s.projects.map((p) => ({ project: p, tasks: s.tasks.filter((x) => x.project?.id === p.id) })));
   const place = view === QUOTA ? t("agents.quota.panel.title") : (project?.name ?? t("agents.back"));
   const limitedAgents = team.filter((a) => {
@@ -604,7 +615,20 @@ export function AgentsPage() {
                   <Empty icon={Archive} title={t("agents.board.empty")} />
                 )
               ) : (
-                <Board tasks={all} spaces={spaces} inProject={!!project} />
+                <Board
+                  tasks={all}
+                  activeChats={activeChats}
+                  spaces={spaces}
+                  inProject={!!project}
+                  onOpenChat={(chat) =>
+                    setParams({
+                      ...(only ? { space: only.id } : {}),
+                      ...(chat.projectId ? { project: chat.projectId } : {}),
+                      task: CHAT,
+                      chat: chat.id,
+                    })
+                  }
+                />
               )}
             </div>
           </section>

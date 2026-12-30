@@ -6,6 +6,7 @@ import {
   agentChatActivityInput,
   agentChatInput,
   agentChatMessageInput,
+  agentChatQueueInput,
   agentChatSummaryInput,
   agentChatUpdateInput,
   agentHeartbeatInput,
@@ -708,6 +709,12 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
     const input = await withFiles(caller, req.params.spaceId, parseBody(agentChatMessageInput, req.body));
     return { message: chats.send(caller, req.params.spaceId, req.params.chatId, input) };
   });
+  app.post<InChat>("/spaces/:spaceId/agents/chats/:chatId/pause", async (req) =>
+    chats.pause(inPerson(req, req.params.spaceId), req.params.spaceId, req.params.chatId),
+  );
+  app.post<InChat>("/spaces/:spaceId/agents/chats/:chatId/queue", async (req) =>
+    chats.manageQueue(inPerson(req, req.params.spaceId), req.params.spaceId, req.params.chatId, parseBody(agentChatQueueInput, req.body)),
+  );
   // For the agent that answers.
   app.get<InChat>("/spaces/:spaceId/agents/chats/:chatId/context", async (req) => ({
     context: chats.context(resolveSpaceCaller(app, req, req.params.spaceId), req.params.spaceId, req.params.chatId),

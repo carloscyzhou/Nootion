@@ -1,9 +1,10 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { useQueries, useQuery } from "@tanstack/react-query";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
 import {
   Activity,
   ArrowDown,
+  ArrowUp,
   Brain,
   Check,
   ChevronRight,
@@ -20,6 +21,7 @@ import {
   Minimize2,
   PanelLeftClose,
   PanelLeftOpen,
+  PauseCircle,
   Pencil,
   Plus,
   RotateCcw,
@@ -39,6 +41,7 @@ import {
   unanswered,
   type AgentChatActivity,
   type AgentChatInfo,
+  type AgentFile,
   type AgentInfo,
   type AgentMessageInfo,
   type AgentProject,
@@ -88,25 +91,141 @@ export function formatMessageQuote(sender: string, text: string, note?: string):
   return comment ? `${quoted}\n${comment}\n\n` : `${quoted}\n\n`;
 }
 
-/** Reads the current text selection if it lies inside a message body within `within`. */
-function selectedInMessage(within: HTMLElement | null): { text: string; sender: string; top: number; left: number } | null {
+/** Reads the current text selection if it intersects a message body within `within`. */
+export function selectedInMessage(within: HTMLElement | null): { text: string; sender: string; top: number; left: number } | null {
   const sel = window.getSelection();
   if (!within || !sel || sel.isCollapsed || !sel.rangeCount) return null;
   const text = sel.toString().trim();
   if (!text) return null;
+  const isEditable = (node: Node | null) => {
+    const el = node instanceof Element ? node : node?.parentElement;
+    return Boolean(el?.closest("input, textarea, [contenteditable='true']"));
+  };
+  const range = sel.getRangeAt(0);
+  if (isEditable(sel.anchorNode) || isEditable(sel.focusNode) || isEditable(range.startContainer) || isEditable(range.endContainer)) {
+    return null;
+  }
   const bodyOf = (node: Node | null) => {
     const el = (node instanceof Element ? node : node?.parentElement)?.closest<HTMLElement>("[data-chat-message-body]");
     return el && within.contains(el) ? el : null;
   };
-  const a = bodyOf(sel.anchorNode);
-  const b = bodyOf(sel.focusNode);
-  if (!a || !b) return null;
-  const rect = sel.getRangeAt(0).getBoundingClientRect();
-  if (!rect.width && !rect.height) return null;
-  const sender = a === b ? (a.dataset.sender ?? "") : "";
+  const a = bodyOf(range.startContainer) ?? bodyOf(sel.anchorNode);
+  const b = bodyOf(range.endContainer) ?? bodyOf(sel.focusNode);
+  const hit = a ?? b;
+  if (!hit) return null;
+  let rect = range.getBoundingClientRect();
+  if (!rect.width && !rect.height) {
+    const first = range.getClientRects()[0];
+    if (!first) return null;
+    rect = first;
+  }
+  const sender = a && b && a !== b ? "" : (hit.dataset.sender ?? "");
   const left = Math.max(96, Math.min(window.innerWidth - 96, rect.left + rect.width / 2));
   const top = Math.max(52, rect.top - 8);
   return { text, sender, top, left };
+}
+
+export interface ParsedReceipt {
+  title: string;
+  status: string;
+  tone: "good" | "warn" | "bad" | "dim";
+  summary: string;
+  hasDetail: boolean;
+}
+
+/** Extracts compact single-row header fields (title, status, brief summary) from a task completion/status receipt body. */
+export function parseReceipt(body: string): ParsedReceipt {
+  const lines = body
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const first = lines[0] ?? "";
+  const headerMatch = /^\*\*(.+?)\*\*(?:\s*[·•]\s*(.+))?$/.exec(first);
+  const title = (headerMatch?.[1] ?? first.replace(/[*`#]/g, "")).trim();
+  const status = (headerMatch?.[2] ?? "").trim();
+  const lowerStatus = status.toLowerCase();
+  const tone: ParsedReceipt["tone"] =
+    /done|已完成|completed|abgeschlossen|completad|terminé|completat/.test(lowerStatus)
+      ? "good"
+      : /block|阻塞|fail|失败|error|fehler|bloque/.test(lowerStatus)
+        ? "bad"
+        : /review|验收|prüf|revis|révis/.test(lowerStatus)
+          ? "warn"
+          : "dim";
+  const rest = lines.slice(1);
+  const summaryLine =
+    rest.find((l) => !l.startsWith("- ") && !/^自动唤醒|^Auto-wakeup/i.test(l)) ??
+    rest.find((l) => l.startsWith("- "))?.replace(/^-\s*/, "") ??
+    "";
+  const summary = briefText(summaryLine.replace(/[*`]/g, ""), 80);
+  return { title: title || briefText(body, 48), status, tone, summary, hasDetail: rest.length > 0 };
+}
+
+export interface OptimisticMessage {
+  tempId: string;
+  body: string;
+  files: AgentFile[];
+  mode: "queue" | "interrupt";
+  createdAt: string;
+  status: "sending" | "failed";
+  error?: string;
+  realId?: string;
+}
+
+/** Merges optimistic local messages onto server messages, deduplicating by realId or recent identical body+timestamp. */
+export function mergeOptimisticMessages(
+  serverMessages: AgentMessageInfo[],
+  optimistic: OptimisticMessage[],
+  spaceId: string,
+  threadId: string,
+): { messages: AgentMessageInfo[]; optimisticById: Map<string, OptimisticMessage> } {
+  const optimisticById = new Map<string, OptimisticMessage>();
+  if (!optimistic.length) return { messages: serverMessages, optimisticById };
+  const serverIds = new Set(serverMessages.map((m) => m.id));
+  const recentHuman = serverMessages.filter((m) => m.fromType === "human");
+  const maxSeq = serverMessages.reduce((n, m) => Math.max(n, m.seq), 0);
+  const merged = [...serverMessages];
+  let offset = 1;
+  for (const opt of optimistic) {
+    if (opt.realId && serverIds.has(opt.realId)) continue;
+    if (opt.status === "sending" && !opt.realId) {
+      const optMs = Date.parse(opt.createdAt);
+      const sseDup = recentHuman.some((m) => m.body.trim() === opt.body.trim() && Math.abs(Date.parse(m.createdAt) - optMs) <= 10_000);
+      if (sseDup) continue;
+    }
+    optimisticById.set(opt.tempId, opt);
+    merged.push({
+      id: opt.tempId,
+      seq: maxSeq + offset++,
+      cursor: opt.tempId,
+      spaceId,
+      taskId: null,
+      projectId: null,
+      threadId,
+      fromType: "human",
+      fromAgentId: null,
+      fromUserId: null,
+      toAgentId: null,
+      recipientName: null,
+      senderName: "",
+      kind: "message",
+      body: opt.body,
+      files: opt.files,
+      attachmentUrl: null,
+      replyToId: null,
+      mentions: [],
+      round: 0,
+      pageId: null,
+      commentThreadId: null,
+      answeredAt: null,
+      question: null,
+      answerTo: null,
+      readBy: [],
+      interrupt: opt.mode === "interrupt",
+      createdAt: opt.createdAt,
+    });
+  }
+  return { messages: merged, optimisticById };
 }
 
 /** Each answer right after what it answers, also when more was asked before it came. */
@@ -128,7 +247,7 @@ export function turnOf(
   return { now: open[active], queued: open.slice(active + 1) };
 }
 
-export type HumanMessageStatus = "processing" | "queued" | "done" | "merged";
+export type HumanMessageStatus = "processing" | "queued" | "done" | "merged" | "interrupted";
 
 export interface HumanMessageState {
   status: HumanMessageStatus;
@@ -170,8 +289,9 @@ export function messageStates(
       pending = pending.filter((p) => p.seq > limit);
       for (const p of settled) {
         if (p.fromType !== "human") continue;
+        const interrupted = Boolean(p.activity?.length) || Boolean(target?.interrupt && p.id !== target.id);
         const isMerged = Boolean(target && p.id !== target.id);
-        human.set(p.id, { status: isMerged ? "merged" : "done", direct: Boolean(p.interrupt) });
+        human.set(p.id, { status: interrupted ? "interrupted" : isMerged ? "merged" : "done", direct: Boolean(p.interrupt) });
       }
       if (target || settled.length > 0) {
         reply.set(m.id, { ...(target ? { target } : {}), settledCount: Math.max(settled.length, target ? 1 : 0) });
@@ -187,7 +307,8 @@ export function messageStates(
     if (now && m.id === now.id) {
       human.set(m.id, { status: "processing", direct: Boolean(m.interrupt), ...(mergedOpenCount > 0 ? { mergedCount: mergedOpenCount } : {}) });
     } else if (nowIdx >= 0 && i < nowIdx) {
-      human.set(m.id, { status: "merged", direct: Boolean(m.interrupt) });
+      const preempted = Boolean(now?.interrupt || m.activity?.length);
+      human.set(m.id, { status: preempted ? "interrupted" : "merged", direct: Boolean(m.interrupt) });
     } else {
       const pos = queued.findIndex((q) => q.id === m.id);
       human.set(m.id, { status: "queued", queuePosition: pos >= 0 ? pos + 1 : i + 1, direct: Boolean(m.interrupt) });
@@ -370,9 +491,11 @@ function Conversation({
   onTasks: () => void;
 }) {
   const { spaceId, agents, allAgents, canEdit } = useAgentSpace();
+  const qc = useQueryClient();
   const draftName = `chat:${chat?.id ?? `${projectId ?? spaceId}:${agentIds?.join() ?? ""}`}`;
-  const { body, setBody, files, deliver } = useDraft(spaceId, draftName);
+  const { body, setBody, files } = useDraft(spaceId, draftName);
   const [begun, setBegun] = useKept(`${draftName}:tune`, NO_TUNE);
+  const [optimistic, setOptimistic] = useState<OptimisticMessage[]>([]);
   const [memory, setMemory] = useState(false);
   const [filesOpen, setFilesOpen] = useState(false);
   const [fileTarget, setFileTarget] = useState<FileLinkTarget | null>(null);
@@ -412,17 +535,26 @@ function Conversation({
   const tune = (part: Partial<typeof NO_TUNE>) =>
     chat ? act.mutate({ path: `/chats/${chat.id}`, method: "PATCH", body: part }) : setBegun((now) => ({ ...now, agentId: agent?.id ?? "", ...part }));
 
-  const messages = inTurn((read.data?.messages ?? []).filter((m) => m.kind !== "status_update"));
+  const serverMessages = inTurn((read.data?.messages ?? []).filter((m) => m.kind !== "status_update"));
+  const { messages, optimisticById } = mergeOptimisticMessages(serverMessages, optimistic, spaceId, `chat:${chat?.id ?? NEW}`);
   const last = messages.at(-1);
   const lastTalk = [...messages].reverse().find((m) => !isReceipt(m));
   const liveReplyToId = read.data?.liveActivity?.replyToId;
   const { now: answered, queued } = turnOf(messages, liveReplyToId);
+  const serverQueued = turnOf(serverMessages, liveReplyToId).queued.filter((m) => m.fromType === "human");
   const states = messageStates(messages, liveReplyToId);
   const waiting = !!answered;
-  /** What becomes of a message sent while another one is being answered. */
-  const [mode, setMode] = useState<"queue" | "interrupt">("queue");
+  /** Remembered default send mode across sessions without interrupting with a modal. */
+  const [mode, setMode] = useKept<"queue" | "interrupt">("nootion-chat-send-mode", "queue");
+  const queueAct = useAgentAction<{ ok: true; message?: AgentMessageInfo }>(spaceId);
   const scope: FileScope = { kind: "chat", id: chat?.id ?? NEW, projectId };
-  const ready = !!agent && (!!body.trim() || files.ids.length > 0) && !files.pending && !say.isPending && !act.isPending;
+  const ready = !!agent && (!!body.trim() || files.ids.length > 0) && !files.pending && !act.isPending;
+
+  useEffect(() => {
+    if (!optimistic.length) return;
+    const serverIds = new Set(serverMessages.map((m) => m.id));
+    setOptimistic((prev) => prev.filter((opt) => !(opt.realId && serverIds.has(opt.realId))));
+  }, [serverMessages]);
   const chatFiles = useQuery({
     queryKey: ["agents", spaceId, "chat-files", chat?.id],
     queryFn: () => api<WorkspaceChangesResponse>(spacePath(spaceId, `/chats/${chat!.id}/files`)),
@@ -463,19 +595,57 @@ function Conversation({
     above: true,
   });
 
+  const submitOptimistic = (opt: OptimisticMessage, sendInterrupt: boolean) => {
+    void (async () => {
+      try {
+        let id = chat?.id;
+        if (!id) {
+          id = (await act.mutateAsync({ path: "/chats", body: { projectId, agentId: agent!.id, model: begun.model, effort: begun.effort } })).chat.id;
+        }
+        const res = await api<{ message: AgentMessageInfo }>(spacePath(spaceId, `/chats/${id}/messages`), {
+          method: "POST",
+          body: { body: opt.body, fileIds: opt.files.map((f) => f.id), ...(sendInterrupt ? { mode: "interrupt" } : { mode: "queue" }) },
+        });
+        setOptimistic((prev) => prev.map((x) => (x.tempId === opt.tempId ? { ...x, realId: res.message.id } : x)));
+        void qc.invalidateQueries({ queryKey: ["agents", spaceId, "chat", id] });
+        void qc.invalidateQueries({ queryKey: ["agents", spaceId, "chats"] });
+        if (!chat) onOpen(id);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setOptimistic((prev) => prev.map((x) => (x.tempId === opt.tempId ? { ...x, status: "failed", error: msg } : x)));
+      }
+    })();
+  };
+
   const send = () => {
     if (!ready) return;
+    const text = body.trim();
+    const sentFiles = files.items.flatMap((x) => (x.file ? [x.file] : []));
+    const sendMode = mode;
+    const opt: OptimisticMessage = {
+      tempId: `opt-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      body: text,
+      files: sentFiles,
+      mode: sendMode,
+      createdAt: new Date().toISOString(),
+      status: "sending",
+    };
+    setBody(() => "");
+    files.clear();
     setAtBottom(true);
-    // Chosen for this one: the next stops nothing by accident.
-    setMode("queue");
-    void deliver(
-      (async () => {
-        let id = chat?.id;
-        if (!id) id = (await act.mutateAsync({ path: "/chats", body: { projectId, agentId: agent!.id, model: begun.model, effort: begun.effort } })).chat.id;
-        await say.mutateAsync({ path: `/chats/${id}/messages`, body: { body: body.trim(), fileIds: files.ids, ...(waiting ? { mode } : {}) } });
-        if (!chat) onOpen(id);
-      })(),
-    );
+    setOptimistic((prev) => [...prev, opt]);
+    submitOptimistic(opt, waiting && sendMode === "interrupt");
+  };
+
+  const retryOptimistic = (opt: OptimisticMessage) => {
+    setOptimistic((prev) => prev.map((x) => (x.tempId === opt.tempId ? { ...x, status: "sending", error: undefined } : x)));
+    submitOptimistic(opt, waiting && opt.mode === "interrupt");
+  };
+
+  const refillOptimistic = (opt: OptimisticMessage) => {
+    setOptimistic((prev) => prev.filter((x) => x.tempId !== opt.tempId));
+    setBody((now) => (now.trim() ? `${now.trimEnd()}\n${opt.body}` : opt.body));
+    requestAnimationFrame(() => box.current?.focus());
   };
   const again = async (m: AgentMessageInfo, text: string) => {
     // Its own answer goes without a word; more than that is asked about.
@@ -503,8 +673,17 @@ function Conversation({
       if (annotating) return;
       setSelection(selectedInMessage(scroller.current));
     };
+    const syncSoon = () => requestAnimationFrame(syncSelection);
     document.addEventListener("selectionchange", syncSelection);
-    return () => document.removeEventListener("selectionchange", syncSelection);
+    document.addEventListener("mouseup", syncSoon);
+    document.addEventListener("keyup", syncSoon);
+    document.addEventListener("touchend", syncSoon);
+    return () => {
+      document.removeEventListener("selectionchange", syncSelection);
+      document.removeEventListener("mouseup", syncSoon);
+      document.removeEventListener("keyup", syncSoon);
+      document.removeEventListener("touchend", syncSoon);
+    };
   }, [canEdit, annotating]);
 
   const quoteMessage = (sender: string, text: string, comment?: string) => {
@@ -657,6 +836,7 @@ function Conversation({
                   const nextTalk = messages.slice(i + 1).find((x) => !isReceipt(x));
                   const forMessageId = isReceipt(m) ? "" : m.fromType === "agent" ? (m.replyToId ?? prevTalk?.id) : nextTalk?.fromType === "agent" ? "" : m.id;
                   const humanState = m.fromType === "human" ? states.human.get(m.id) : undefined;
+                  const opt = optimisticById.get(m.id);
                   const replyInfo = m.fromType === "agent" ? states.reply.get(m.id) : undefined;
                   const showReplyContext = Boolean(replyInfo && (replyInfo.settledCount > 1 || (replyInfo.target && prevTalk?.id !== replyInfo.target.id)));
                   const liveTools = !liveReplyToId || liveReplyToId === m.id ? (read.data.liveActivity?.tools ?? []) : [];
@@ -671,10 +851,13 @@ function Conversation({
                         tasks={read.data.tasks[forMessageId ?? ""] ?? []}
                         editing={editing === m.id}
                         onEdit={(on) => setEditing(on ? m.id : null)}
-                        onAgain={canEdit ? (text) => void again(m, text) : undefined}
+                        onAgain={canEdit && !opt ? (text) => void again(m, text) : undefined}
                         onQuote={canEdit ? quoteMessage : undefined}
                         busy={say.isPending}
                         humanState={humanState}
+                        optimistic={opt}
+                        onRetryOptimistic={opt ? () => retryOptimistic(opt) : undefined}
+                        onRefillOptimistic={opt ? () => refillOptimistic(opt) : undefined}
                         replyInfo={showReplyContext ? replyInfo : undefined}
                       />
                       {m === answered && agent && (
@@ -732,7 +915,14 @@ function Conversation({
                 )}
               </div>
               <div className="mx-auto max-w-3xl">
-                <ErrorText error={say.error ?? act.error} />
+                {chat && serverQueued.length > 0 && (
+                  <PendingQueueBar
+                    items={serverQueued}
+                    busy={queueAct.isPending}
+                    onAction={(body) => queueAct.mutate({ path: `/chats/${chat.id}/queue`, method: "POST", body })}
+                  />
+                )}
+                <ErrorText error={say.error ?? act.error ?? queueAct.error} />
                 <MessageBox
                   box={box}
                   body={body}
@@ -764,7 +954,7 @@ function Conversation({
                       {run && canChooseEffort({ ...run, effort: set.effort || agent.effort }) && (
                         <EffortPicker chip agent={run} usual={chosen?.effort} disabled={false} onChange={tune} />
                       )}
-                      {waiting && <SendMode mode={mode} onChange={setMode} />}
+                      <SendMode mode={mode} onChange={(next) => setMode(() => next)} />
                     </>
                   }
                   actions={<SendButton label={t("agents.message.send")} disabled={!ready} onClick={send} data-chat-send="" />}
@@ -928,6 +1118,120 @@ function Summary({ text }: { text: string }) {
   );
 }
 
+/** Visible pending message queue above the composer: reorder, withdraw, or promote to immediate send. */
+function PendingQueueBar({
+  items,
+  busy,
+  onAction,
+}: {
+  items: AgentMessageInfo[];
+  busy: boolean;
+  onAction: (body: { action: "remove" | "reorder" | "promote"; messageId: string; direction?: "up" | "down" }) => void;
+}) {
+  return (
+    <div className="mb-2 overflow-hidden rounded-xl border border-line bg-card" data-chat-queue-bar="">
+      <div className="flex h-8 items-center gap-2 border-b border-line px-3 text-xs text-dim">
+        <ListEnd size={13} className="shrink-0 text-warn" aria-hidden />
+        <span className="font-medium text-ink">{t("agents.chat.queue.title", { count: items.length })}</span>
+      </div>
+      <ul className="ag-scroll max-h-36 divide-y divide-line overflow-y-auto overscroll-contain">
+        {items.map((m, idx) => (
+          <li key={m.id} className="flex h-9 items-center gap-2 px-3 text-xs" data-chat-queue-item={m.id}>
+            <span className="w-5 shrink-0 font-mono text-dim tabular-nums">#{idx + 1}</span>
+            <span className="min-w-0 flex-1 truncate text-ink" title={m.body}>
+              {briefText(m.body, 80) || m.files[0]?.name || t("agents.files.add")}
+            </span>
+            <span className="shrink-0 whitespace-nowrap text-warn">{t("agents.chat.queued")}</span>
+            <div className="flex shrink-0 items-center gap-0.5">
+              <IconButton
+                label={t("agents.chat.queue.up")}
+                disabled={busy || idx === 0}
+                onClick={() => onAction({ action: "reorder", messageId: m.id, direction: "up" })}
+                className="size-6 rounded-md disabled:opacity-40"
+                data-queue-up={m.id}
+              >
+                <ArrowUp size={13} />
+              </IconButton>
+              <IconButton
+                label={t("agents.chat.queue.down")}
+                disabled={busy || idx === items.length - 1}
+                onClick={() => onAction({ action: "reorder", messageId: m.id, direction: "down" })}
+                className="size-6 rounded-md disabled:opacity-40"
+                data-queue-down={m.id}
+              >
+                <ArrowDown size={13} />
+              </IconButton>
+              <IconButton
+                label={t("agents.chat.queue.promote")}
+                disabled={busy}
+                onClick={() => onAction({ action: "promote", messageId: m.id })}
+                className="size-6 rounded-md text-accent hover:text-accent disabled:opacity-40"
+                data-queue-promote={m.id}
+              >
+                <Zap size={13} />
+              </IconButton>
+              <IconButton
+                label={t("agents.chat.queue.remove")}
+                disabled={busy}
+                onClick={() => onAction({ action: "remove", messageId: m.id })}
+                className="size-6 rounded-md hover:text-bad disabled:opacity-40"
+                data-queue-remove={m.id}
+              >
+                <Trash2 size={13} />
+              </IconButton>
+            </div>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/** Compact single-row collapsible card for task completion/status receipts written back to chat. */
+function ReceiptCard({ message: m, tasks }: { message: AgentMessageInfo; tasks: AgentTaskInfo[] }) {
+  const [open, setOpen] = useState(false);
+  const parsed = parseReceipt(m.body);
+  const toneColor = { good: "text-good", warn: "text-warn", bad: "text-bad", dim: "text-dim" }[parsed.tone];
+  return (
+    <li className="space-y-1.5" data-chat-message="receipt">
+      <div className="overflow-hidden rounded-xl border border-line bg-card" data-chat-receipt-card="">
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-label={open ? t("agents.chat.receipt.collapse") : t("agents.chat.receipt.expand")}
+          onClick={() => setOpen((v) => !v)}
+          className="flex h-10 w-full items-center gap-2 px-3 text-left text-xs transition-colors outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
+          data-chat-receipt-toggle=""
+        >
+          <ChevronRight size={14} className={`shrink-0 text-dim transition-transform ${open ? "rotate-90" : ""}`} aria-hidden />
+          <span className="max-w-64 shrink-0 truncate font-medium text-ink" title={parsed.title}>
+            {parsed.title}
+          </span>
+          {parsed.status && <span className={`shrink-0 font-medium whitespace-nowrap ${toneColor}`}>{parsed.status}</span>}
+          {!open && parsed.summary && (
+            <span className="min-w-0 flex-1 truncate text-dim" title={parsed.summary}>
+              · {parsed.summary}
+            </span>
+          )}
+          <Ago at={m.createdAt} className="ml-auto shrink-0 text-dim" />
+        </button>
+        {open && (
+          <div
+            className="border-t border-line px-3.5 py-3"
+            data-chat-message-body=""
+            data-sender={m.senderName}
+            data-chat-receipt-detail=""
+          >
+            <RichText text={m.body} className="text-sm" />
+            <FileList files={m.files.filter((f) => !m.body.includes(`](${f.url})`) || !f.mimeType.startsWith("image/"))} />
+          </div>
+        )}
+      </div>
+      <Made tasks={tasks} />
+    </li>
+  );
+}
+
 function Said({
   message: m,
   tasks,
@@ -937,6 +1241,9 @@ function Said({
   onQuote,
   busy,
   humanState,
+  optimistic,
+  onRetryOptimistic,
+  onRefillOptimistic,
   replyInfo,
 }: {
   message: AgentMessageInfo;
@@ -948,8 +1255,12 @@ function Said({
   /** Quotes the selected text in this message, or the whole message, into the composer. */
   onQuote?: (sender: string, text: string) => void;
   busy: boolean;
-  /** Processing/queue/done/merged status for a human message. */
+  /** Processing/queue/done/merged/interrupted status for a human message. */
   humanState?: HumanMessageState;
+  /** Local optimistic state while sending or if submission failed. */
+  optimistic?: OptimisticMessage;
+  onRetryOptimistic?: () => void;
+  onRefillOptimistic?: () => void;
   /** Attribution when an agent reply settled multiple messages or answered a non-adjacent prompt. */
   replyInfo?: ReplyAttribution;
 }) {
@@ -975,8 +1286,9 @@ function Said({
   };
   if (m.fromType !== "human") {
     const receipt = isReceipt(m);
+    if (receipt) return <ReceiptCard message={m} tasks={tasks} />;
     return (
-      <li className="group space-y-2" data-chat-message={receipt ? "receipt" : "agent"}>
+      <li className="group space-y-2" data-chat-message="agent">
         <div className="flex h-6 items-center gap-2 text-xs text-dim">
           <AgentMark kind={agent?.kind ?? "other"} size={20} agent={agent} />
           <span className="truncate font-medium text-ink">{m.senderName}</span>
@@ -1012,15 +1324,9 @@ function Said({
             </button>
           )}
         </div>
-        {!receipt && m.activity?.length ? <ChatProcessLog tools={m.activity} active={false} /> : null}
+        {m.activity?.length ? <ChatProcessLog tools={m.activity} active={false} /> : null}
         <div ref={bodyRef} data-chat-message-body="" data-sender={m.senderName}>
-          {receipt ? (
-            <div className={`${cardClass} px-4 py-3`}>
-              <RichText text={m.body} className="text-sm" />
-            </div>
-          ) : (
-            <RichText text={m.body} className="text-sm" />
-          )}
+          <RichText text={m.body} className="text-sm" />
         </div>
         {/* Pictures shown in the text aren't shown again under it. */}
         <FileList files={m.files.filter((f) => !m.body.includes(`](${f.url})`) || !f.mimeType.startsWith("image/"))} />
@@ -1029,7 +1335,7 @@ function Said({
     );
   }
   return (
-    <li className="group flex flex-col items-end gap-1.5" data-chat-message="human">
+    <li className="group flex flex-col items-end gap-1.5" data-chat-message="human" data-optimistic={optimistic?.status ?? undefined}>
       <FileList files={m.files} align="end" className="max-w-xl" />
       {editing ? (
         <div className="w-full max-w-xl space-y-2">
@@ -1053,46 +1359,96 @@ function Said({
         </div>
       ) : (
         m.body && (
-          <div ref={bodyRef} data-chat-message-body="" data-sender={m.senderName} className="max-w-xl rounded-2xl bg-fill px-4 py-3">
+          <div
+            ref={bodyRef}
+            data-chat-message-body=""
+            data-sender={m.senderName}
+            className={`max-w-xl rounded-2xl px-4 py-3 ${optimistic?.status === "failed" ? "bg-fill ring-1 ring-bad" : "bg-fill"}`}
+          >
             <RichText text={m.body} className="text-sm" />
           </div>
         )
       )}
-      {humanState && (
-        <div className="flex h-5 flex-wrap items-center justify-end gap-2 text-xs" data-chat-status={humanState.status}>
-          {humanState.direct && (
-            <span className="inline-flex items-center gap-1 whitespace-nowrap text-ink" data-chat-direct>
-              <Zap size={12} className="shrink-0 text-accent" aria-hidden />
-              {t("agents.chat.status.direct")}
-            </span>
-          )}
-          {humanState.status === "processing" && (
-            <span className="inline-flex items-center gap-1 whitespace-nowrap font-medium text-accent" data-chat-processing>
+      {optimistic ? (
+        <div className="flex h-6 flex-wrap items-center justify-end gap-2 text-xs" data-chat-status={optimistic.status}>
+          {optimistic.status === "sending" ? (
+            <span className="inline-flex items-center gap-1 whitespace-nowrap text-dim">
               <Loader2 size={12} className="shrink-0 animate-spin motion-reduce:animate-none" aria-hidden />
-              {t("agents.chat.status.processing")}
+              {t("agents.chat.status.sending")}
             </span>
-          )}
-          {humanState.status === "queued" && (
-            <span className="inline-flex items-center gap-1 whitespace-nowrap text-warn tabular-nums" data-chat-queued>
-              <ListEnd size={12} className="shrink-0" aria-hidden />
-              {humanState.queuePosition && humanState.queuePosition > 1
-                ? t("agents.chat.status.queuedAt", { position: humanState.queuePosition })
-                : t("agents.chat.queued")}
-            </span>
-          )}
-          {humanState.status === "merged" && (
-            <span className="inline-flex items-center gap-1 whitespace-nowrap text-dim" data-chat-merged>
-              <CornerDownRight size={12} className="shrink-0" aria-hidden />
-              {t("agents.chat.status.merged")}
-            </span>
-          )}
-          {humanState.status === "done" && (
-            <span className="inline-flex items-center gap-1 whitespace-nowrap text-dim" data-chat-done>
-              <Check size={12} className="shrink-0 text-good" aria-hidden />
-              {t("agents.chat.status.done")}
-            </span>
+          ) : (
+            <>
+              <span className="inline-flex items-center gap-1 whitespace-nowrap text-bad" title={optimistic.error}>
+                <CircleAlert size={12} className="shrink-0" aria-hidden />
+                {t("agents.chat.status.failed")}
+              </span>
+              {onRetryOptimistic && (
+                <button
+                  type="button"
+                  onClick={onRetryOptimistic}
+                  className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 font-medium text-ink outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent"
+                  data-chat-optimistic-retry=""
+                >
+                  <RotateCcw size={12} aria-hidden />
+                  {t("connectors.retry")}
+                </button>
+              )}
+              {onRefillOptimistic && (
+                <button
+                  type="button"
+                  onClick={onRefillOptimistic}
+                  className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-dim outline-none hover:bg-fill hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
+                  data-chat-optimistic-refill=""
+                >
+                  {t("agents.chat.refill")}
+                </button>
+              )}
+            </>
           )}
         </div>
+      ) : (
+        humanState && (
+          <div className="flex h-5 flex-wrap items-center justify-end gap-2 text-xs" data-chat-status={humanState.status}>
+            {humanState.direct && (
+              <span className="inline-flex items-center gap-1 whitespace-nowrap text-ink" data-chat-direct>
+                <Zap size={12} className="shrink-0 text-accent" aria-hidden />
+                {t("agents.chat.status.direct")}
+              </span>
+            )}
+            {humanState.status === "processing" && (
+              <span className="inline-flex items-center gap-1 whitespace-nowrap font-medium text-accent" data-chat-processing>
+                <Loader2 size={12} className="shrink-0 animate-spin motion-reduce:animate-none" aria-hidden />
+                {t("agents.chat.status.processing")}
+              </span>
+            )}
+            {humanState.status === "queued" && (
+              <span className="inline-flex items-center gap-1 whitespace-nowrap text-warn tabular-nums" data-chat-queued>
+                <ListEnd size={12} className="shrink-0" aria-hidden />
+                {humanState.queuePosition && humanState.queuePosition > 1
+                  ? t("agents.chat.status.queuedAt", { position: humanState.queuePosition })
+                  : t("agents.chat.queued")}
+              </span>
+            )}
+            {humanState.status === "interrupted" && (
+              <span className="inline-flex items-center gap-1 whitespace-nowrap text-warn" data-chat-interrupted>
+                <PauseCircle size={12} className="shrink-0" aria-hidden />
+                {t("agents.chat.status.interrupted")}
+              </span>
+            )}
+            {humanState.status === "merged" && (
+              <span className="inline-flex items-center gap-1 whitespace-nowrap text-dim" data-chat-merged>
+                <CornerDownRight size={12} className="shrink-0" aria-hidden />
+                {t("agents.chat.status.merged")}
+              </span>
+            )}
+            {humanState.status === "done" && (
+              <span className="inline-flex items-center gap-1 whitespace-nowrap text-dim" data-chat-done>
+                <Check size={12} className="shrink-0 text-good" aria-hidden />
+                {t("agents.chat.status.done")}
+              </span>
+            )}
+          </div>
+        )
       )}
       {/* What was done for it until another message took its place. */}
       {!!m.activity?.length && (

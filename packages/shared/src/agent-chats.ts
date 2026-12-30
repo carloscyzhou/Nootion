@@ -33,6 +33,12 @@ export interface AgentChatInfo {
   summarizedSeq: number;
   /** An answer is on its way. */
   waiting: boolean;
+  /** Total tokens spent in this conversation so far. */
+  tokensUsed?: number;
+  /** Brief live progress/status text while the agent is actively answering. */
+  liveStatus?: string | null;
+  /** Number of tool/thinking events in the active turn. */
+  liveToolCount?: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -84,6 +90,13 @@ export const agentChatMessageInput = z
     mode: z.enum(["queue", "interrupt"]).default("queue"),
   })
   .refine((m) => m.body || m.fileIds.length, { message: "Empty message" });
+
+export const agentChatQueueInput = z.object({
+  action: z.enum(["remove", "reorder", "promote"]),
+  messageId: id,
+  direction: z.enum(["up", "down"]).optional(),
+});
+export type AgentChatQueueInput = z.infer<typeof agentChatQueueInput>;
 
 export const agentChatSummaryInput = z.object({ summary: z.string().trim().min(1).max(12_000), seq: z.number().int().min(0) });
 

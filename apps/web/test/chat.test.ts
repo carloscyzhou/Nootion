@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { AgentInfo, AgentMessageInfo, AgentToolUse } from "@nootion/shared";
-import { formatMessageQuote, inTurn, messageStates, turnOf } from "../src/agents/ChatView";
+import { formatMessageQuote, inTurn, mergeOptimisticMessages, messageStates, parseReceipt, turnOf } from "../src/agents/ChatView";
 import { quoteOf } from "../src/agents/FileViewer";
 import { matchFiles } from "../src/agents/fileLinks";
 import { clampPaneWidth, isAgentsRoute, readPaneCollapsed, readPaneWidth, readSidebarCollapsed } from "../src/agents/pane";
@@ -33,19 +33,45 @@ describe("a conversation", () => {
     expect(nextState.human.get("b")).toMatchObject({ status: "processing" });
     expect(nextState.human.get("c")).toMatchObject({ status: "queued", queuePosition: 1 });
 
-    // Interrupt message merges earlier unanswered messages and marks itself direct
+    // Interrupt message marks earlier unanswered messages as interrupted and marks itself direct
     const d = message("d", 5, { interrupt: true });
     const interruptState = messageStates([a, b, d]);
-    expect(interruptState.human.get("a")).toMatchObject({ status: "merged" });
-    expect(interruptState.human.get("b")).toMatchObject({ status: "merged" });
+    expect(interruptState.human.get("a")).toMatchObject({ status: "interrupted" });
+    expect(interruptState.human.get("b")).toMatchObject({ status: "interrupted" });
     expect(interruptState.human.get("d")).toMatchObject({ status: "processing", direct: true, mergedCount: 2 });
 
     // Completed interrupt reply attributes all settled messages
     const doneInterrupt = messageStates([a, b, d, answer("rd", 6, "d")]);
-    expect(doneInterrupt.human.get("a")).toMatchObject({ status: "merged" });
-    expect(doneInterrupt.human.get("b")).toMatchObject({ status: "merged" });
+    expect(doneInterrupt.human.get("a")).toMatchObject({ status: "interrupted" });
+    expect(doneInterrupt.human.get("b")).toMatchObject({ status: "interrupted" });
     expect(doneInterrupt.human.get("d")).toMatchObject({ status: "done", direct: true });
     expect(doneInterrupt.reply.get("rd")).toMatchObject({ settledCount: 3 });
+  });
+
+  it("parses compact task completion receipts and deduplicates optimistic messages", () => {
+    const parsed = parseReceipt("**修复登录页** · 已完成\n\n- 分支: `fix/login`\n\n已修复表单校验与跳转问题。");
+    expect(parsed).toMatchObject({ title: "修复登录页", status: "已完成", tone: "good", summary: "已修复表单校验与跳转问题。", hasDetail: true });
+
+    const blocked = parseReceipt("**部署脚本** · 已阻塞\n\n缺少环境变量");
+    expect(blocked).toMatchObject({ title: "部署脚本", status: "已阻塞", tone: "bad", hasDetail: true });
+
+    const now = "2026-12-30T10:00:00.000Z";
+    const s1 = message("m1", 1, { body: "hello", createdAt: now });
+    // Deduplicates by realId and by SSE timestamp+body, keeps failed items
+    const merged = mergeOptimisticMessages(
+      [s1],
+      [
+        { tempId: "opt-1", body: "hello", files: [], mode: "queue", createdAt: now, status: "sending", realId: "m1" },
+        { tempId: "opt-2", body: "hello", files: [], mode: "queue", createdAt: now, status: "sending" },
+        { tempId: "opt-3", body: "new msg", files: [], mode: "interrupt", createdAt: now, status: "sending" },
+        { tempId: "opt-4", body: "bad msg", files: [], mode: "queue", createdAt: now, status: "failed", error: "network" },
+      ],
+      "sp1",
+      "chat:c1",
+    );
+    expect(merged.messages.map((m) => m.id)).toEqual(["m1", "opt-3", "opt-4"]);
+    expect(merged.optimisticById.get("opt-3")?.status).toBe("sending");
+    expect(merged.optimisticById.get("opt-4")?.status).toBe("failed");
   });
 
   it("counts the steps of the plan, never the tools, and keeps those folded", () => {

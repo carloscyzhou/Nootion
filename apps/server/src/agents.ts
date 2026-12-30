@@ -88,6 +88,7 @@ import {
   type WorkspaceRole,
   CHAT_WORK,
   isChatWork,
+  unanswered,
 } from "@nootion/shared";
 import { addUsage, usageList, usedIn } from "./agent-usage.js";
 import {
@@ -3356,9 +3357,28 @@ export function createAgentCollaboration(app: FastifyInstance) {
       const here = memberOf(t.spaceId)?.id;
       return !!here && ((t.assigneeAgentId === here && !["done", "cancelled", "paused", "handoff_pending"].includes(t.status)) || (t.reviewerAgentId === here && t.status === "in_review"));
     });
-    // A conversation it answers takes a place among them, as "chat:<id>".
+    // A conversation it answers takes a place among them, as "chat:<id>", only while it still awaits an answer.
     const chatIds = input.runningTaskIds.filter(isChatWork).map((id) => id.slice(CHAT_WORK.length));
-    const chats = chatIds.length ? db.select({ id: agentChats.id, agentId: agentChats.agentId }).from(agentChats).where(inArray(agentChats.id, chatIds)).all().filter((c) => mine.some((m) => m.id === c.agentId)) : [];
+    const chats = chatIds.length
+      ? db
+          .select({ id: agentChats.id, agentId: agentChats.agentId })
+          .from(agentChats)
+          .where(inArray(agentChats.id, chatIds))
+          .all()
+          .filter(
+            (c) =>
+              mine.some((m) => m.id === c.agentId) &&
+              unanswered(
+                db
+                  .select()
+                  .from(agentMessages)
+                  .where(eq(agentMessages.threadId, `${CHAT_WORK}${c.id}`))
+                  .orderBy(desc(agentMessages.seq))
+                  .limit(50)
+                  .all(),
+              ).length > 0,
+          )
+      : [];
     const running = quotaOut(quotaOf(me)) ? [] : input.runningTaskIds.filter((id) => still.some((t) => t.id === id) || chats.some((c) => id === `${CHAT_WORK}${c.id}`));
     db.update(agentIdentities).set({ runningTaskIds: running }).where(eq(agentIdentities.id, me.identityId)).run();
     for (const m of mine) {

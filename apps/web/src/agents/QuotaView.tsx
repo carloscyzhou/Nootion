@@ -51,7 +51,8 @@ const COLUMN = "mx-auto max-w-5xl space-y-10";
 const METRICS = "grid grid-cols-2 gap-px overflow-hidden rounded-2xl bg-line ring-1 ring-line @3xl:grid-cols-3";
 const METRIC = "flex h-24 min-w-0 flex-col justify-center gap-1 bg-card px-4 @max-3xl:last:col-span-2 @3xl:px-5";
 const AGENT_ROW = "grid h-18 w-full grid-cols-[2rem_minmax(0,1fr)] items-center gap-x-4 px-4 @3xl:grid-cols-[2rem_minmax(0,1fr)_9rem_13rem_1rem] @3xl:px-5";
-const TASK_ROW = "flex h-12 w-full items-center gap-4 px-4 @3xl:px-5";
+const TASK_ROW =
+  "grid h-12 w-full grid-cols-[minmax(0,1fr)_7.5rem] items-center gap-x-3 px-4 @3xl:grid-cols-[minmax(0,1fr)_4.5rem_5.5rem_7.5rem_8.5rem_1rem] @3xl:px-5";
 const HOVER = "text-left transition-colors outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset";
 
 /** How many rows there were last time, so that what stands there while it loads is as tall as what comes. */
@@ -255,19 +256,17 @@ export function QuotaView({
                 return (
                   <li key={task.id}>
                     <button type="button" onClick={() => spaces.find((s) => s.spaceId === task.spaceId)?.openTask(task.id)} className={`${TASK_ROW} ${HOVER}`}>
-                      <span className="min-w-0 flex-1 truncate text-sm font-medium text-ink" title={task.title}>
+                      <span className="min-w-0 truncate text-sm font-medium text-ink" title={task.title}>
                         {task.title}
                       </span>
-                      <StatusText status={task.status} className="shrink-0 text-xs @max-3xl:hidden" />
-                      {over && (
-                        <Badge variant="warn" className="shrink-0 @max-3xl:hidden">
-                          {t("agents.quota.panel.overBudget")}
-                        </Badge>
-                      )}
-                      <span className="shrink-0 text-right text-xs whitespace-nowrap text-dim tabular-nums @3xl:w-28 @max-3xl:hidden" title={limitTip} data-task-estimate>
+                      <StatusText status={task.status} className="truncate text-xs @max-3xl:hidden" />
+                      <span className="flex min-w-0 justify-end @max-3xl:hidden" data-task-over-slot>
+                        {over && <Badge variant="warn">{t("agents.quota.panel.overBudget")}</Badge>}
+                      </span>
+                      <span className="min-w-0 truncate text-right text-xs whitespace-nowrap text-dim tabular-nums @max-3xl:hidden" title={limitTip} data-task-estimate>
                         {estText}
                       </span>
-                      <span className="shrink-0 text-right text-xs whitespace-nowrap text-dim tabular-nums @3xl:w-36" title={limitTip}>
+                      <span className="min-w-0 truncate text-right text-xs whitespace-nowrap text-dim tabular-nums" title={limitTip}>
                         {usageText(task.tokensUsed)}
                       </span>
                       <ChevronRight size={16} className="shrink-0 text-dim @max-3xl:hidden" />
@@ -553,7 +552,11 @@ export function QuotaSkeleton() {
                 <div key={i}>
                   <div className={TASK_ROW}>
                     <SkeletonBar className="h-3 w-1/2" />
-                    <SkeletonBar className="ml-auto h-3 w-24" />
+                    <SkeletonBar className="h-3 w-12 @max-3xl:hidden" />
+                    <span className="@max-3xl:hidden" />
+                    <SkeletonBar className="ml-auto h-3 w-16 @max-3xl:hidden" />
+                    <SkeletonBar className="ml-auto h-3 w-20" />
+                    <span className="@max-3xl:hidden" />
                   </div>
                 </div>
               ))}

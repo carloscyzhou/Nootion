@@ -901,7 +901,7 @@ export class AgentRunner {
     if (accountChanged) this.accountSentKey = accountKey;
     // Before anything else of it is used: a task that isn't named any more isn't this agent's.
     const still = res.agent.runningTaskIds;
-    if (still && !this.usedUp) for (const slot of sent) if (slot.kind !== "chat" && !still.includes(slot.taskId)) slot.abort.abort();
+    if (still && !this.usedUp) for (const slot of sent) if (!still.includes(slot.taskId)) slot.abort.abort();
     this.agentInfo = res.agent;
     if (this.config.managedAccount) {
       const state = res.agent.paused ? "paused" : sent.length ? "busy" : "online";
@@ -1305,8 +1305,21 @@ export class AgentRunner {
     const read = async () => (await this.api<{ context: AgentChatContext }>("GET", `${chatUrl}/context`)).context;
     let ctx = await read();
     const now = ctx.messages.find((m) => m.id === message.id);
-    // Said over again meanwhile.
+    // Said over again or withdrawn meanwhile.
     if (!now) return;
+    // If queued messages were reordered on the server while we were busy, respect the new order.
+    if (!message.interrupt) {
+      const earlierIdx = this.toAnswer.findIndex((item) => {
+        if (item.spaceId !== spaceId || item.message.threadId !== message.threadId) return false;
+        const found = ctx.messages.find((m) => m.id === item.message.id);
+        return !!found && found.seq < now.seq;
+      });
+      if (earlierIdx >= 0) {
+        const [earlier] = this.toAnswer.splice(earlierIdx, 1);
+        this.toAnswer.unshift(earlier!, { spaceId, message });
+        return;
+      }
+    }
     // Left open: what a task of no special size gets, so that the default shown is the one that runs.
     const tune = runFor(me, { title: "", model: ctx.chat.model, effort: ctx.chat.effort });
     const projectRepo = ctx.projectRepository ? (this.config.findRepository?.(ctx.projectRepository) ?? null) : null;

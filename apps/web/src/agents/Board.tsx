@@ -1,12 +1,13 @@
 import { useState, type ReactNode } from "react";
-import { GitPullRequest } from "lucide-react";
-import { t, type AgentInfo, type AgentTaskInfo } from "@nootion/shared";
+import { GitPullRequest, MessageSquareText, Pause } from "lucide-react";
+import { t, type AgentChatInfo, type AgentInfo, type AgentTaskInfo } from "@nootion/shared";
 import { SkeletonBar } from "../components/Skeleton";
 import { Badge } from "../ui/badge";
 import { Progress as Bar } from "../ui/progress";
-import { blockedText, forPeople, groupTasks, holdersOf, isRounds, progressText, stageOf, STAGES, type AgentSpace, type Stage } from "./data";
+import { blockedText, forPeople, groupTasks, holdersOf, isRounds, progressText, stageOf, STAGES, useAgentAction, type AgentSpace, type Stage } from "./data";
 import { LazyScroll } from "./LazyScroll";
-import { AgentMark, agentState, Ago, clock, holdsBack, isFull, LastSign, loadOf, PriorityMark, quotaText } from "./parts";
+import { AgentMark, agentState, Ago, clock, holdsBack, IconButton, isFull, LastSign, loadOf, PriorityMark, quotaText } from "./parts";
+import { fmtTokens } from "./Usage";
 
 const PROJECT_COLORS = ["#2563eb", "#0d9488", "#c2410c", "#7c3aed", "#be185d", "#4d7c0f", "#0369a1", "#a16207"];
 /** Always the same one for a project, so that it is told at a glance among others. */
@@ -68,23 +69,43 @@ export function BoardSkeleton() {
 }
 
 /** What the agents work on, by who has to move next; each lane scrolls by itself. */
-export function Board({ tasks, spaces, inProject }: { tasks: AgentTaskInfo[]; spaces: AgentSpace[]; inProject: boolean }) {
+export function Board({
+  tasks,
+  activeChats = [],
+  spaces,
+  inProject,
+  onOpenChat,
+}: {
+  tasks: AgentTaskInfo[];
+  activeChats?: AgentChatInfo[];
+  spaces: AgentSpace[];
+  inProject: boolean;
+  onOpenChat?: (chat: AgentChatInfo) => void;
+}) {
   const groups = groupTasks(tasks, spaces[0]?.userId);
   const [mobileStage, setMobileStage] = useState<OpenStage>(() =>
-    groups.attention.length ? "attention" : groups.active.length ? "active" : groups.review.length ? "review" : "todo",
+    groups.attention.length ? "attention" : groups.active.length + activeChats.length ? "active" : groups.review.length ? "review" : "todo",
   );
 
   const renderLane = (stage: OpenStage, place: string) => {
     const items = groups[stage];
+    const chatsHere = stage === "active" ? activeChats : [];
+    const totalCount = items.length + chatsHere.length;
     return (
-      <Lane key={stage} stage={stage} count={<Badge variant={stage === "attention" && items.length ? "bad" : "neutral"}>{items.length}</Badge>}>
-        {items.length > 0 ? (
-          <LazyScroll name={`${place}:${stage}:${inProject ? tasks[0]?.project?.id : "all"}`} total={items.length} className={LANE_ROWS}>
-            {(shown) =>
-              items
-                .slice(0, shown)
-                .map((task) => <TaskCard key={task.id} task={task} space={spaces.find((s) => s.spaceId === task.spaceId)!} place={!inProject} />)
-            }
+      <Lane key={stage} stage={stage} count={<Badge variant={stage === "attention" && totalCount ? "bad" : "neutral"}>{totalCount}</Badge>}>
+        {totalCount > 0 ? (
+          <LazyScroll name={`${place}:${stage}:${inProject ? tasks[0]?.project?.id : "all"}`} total={totalCount} className={LANE_ROWS}>
+            {(shown) => (
+              <>
+                {chatsHere.slice(0, shown).map((chat) => {
+                  const sp = spaces.find((s) => s.spaceId === chat.spaceId);
+                  return sp ? <ActiveChatCard key={`chat:${chat.id}`} chat={chat} space={sp} place={!inProject} onOpen={onOpenChat} /> : null;
+                })}
+                {items
+                  .slice(0, Math.max(0, shown - chatsHere.length))
+                  .map((task) => <TaskCard key={task.id} task={task} space={spaces.find((s) => s.spaceId === task.spaceId)!} place={!inProject} />)}
+              </>
+            )}
           </LazyScroll>
         ) : (
           <p className="flex min-h-0 flex-1 items-center justify-center pb-12 text-sm text-dim">{t("agents.board.empty")}</p>
@@ -99,7 +120,7 @@ export function Board({ tasks, spaces, inProject }: { tasks: AgentTaskInfo[]; sp
       <div className="mb-4 flex h-8 shrink-0 items-center gap-2 overflow-x-auto [scrollbar-width:none] @2xl:hidden" role="tablist">
         {OPEN_STAGES.map((stage) => {
           const active = mobileStage === stage;
-          const count = groups[stage].length;
+          const count = groups[stage].length + (stage === "active" ? activeChats.length : 0);
           return (
             <button
               key={stage}
@@ -264,5 +285,88 @@ export function TaskCard({ task, space, place }: { task: AgentTaskInfo; space: A
         <span className="ml-auto shrink-0 tabular-nums">{atWork ? <span data-steps>{howFar(task)}</span> : <Ago at={task.updatedAt} />}</span>
       </span>
     </button>
+  );
+}
+
+/** Lightweight entry for an actively running conversation in the active lane: distinct from task cards, never enters closed. */
+export function ActiveChatCard({
+  chat,
+  space,
+  place,
+  onOpen,
+}: {
+  chat: AgentChatInfo;
+  space: AgentSpace;
+  place: boolean;
+  onOpen?: (chat: AgentChatInfo) => void;
+}) {
+  const act = useAgentAction(chat.spaceId);
+  const who = space.allAgents.find((a) => a.id === chat.agentId);
+  const proj = chat.projectId ? space.projects.find((p) => p.id === chat.projectId) : null;
+  const statusLine = chat.liveStatus
+    ? chat.liveToolCount
+      ? `${chat.liveStatus} · ${t("agents.activity.tools", { count: chat.liveToolCount })}`
+      : chat.liveStatus
+    : t("agents.chat.runningStatus");
+  const tokens = chat.tokensUsed ?? 0;
+
+  return (
+    <div
+      className="flex h-32 w-full flex-col rounded-xl bg-card p-3.5 text-left ring-1 ring-line transition-colors hover:ring-dim/50"
+      data-active-chat-card={chat.id}
+    >
+      <div className="flex h-5 items-center gap-1.5 text-xs">
+        <MessageSquareText size={13} className="shrink-0 text-accent" aria-hidden />
+        <Badge variant="neutral">{t("agents.chat.runningBadge")}</Badge>
+        {place && proj && (
+          <span className="flex min-w-0 items-center gap-1 truncate text-dim">
+            <span className="size-1.5 shrink-0 rounded-full" style={{ background: projectColor(proj.id) }} />
+            <span className="truncate">{proj.name}</span>
+          </span>
+        )}
+        {space.canEdit && (
+          <IconButton
+            label={t("agents.task.pause")}
+            disabled={act.isPending}
+            onClick={(e) => {
+              e.stopPropagation();
+              act.mutate({ path: `/chats/${chat.id}/pause`, method: "POST" });
+            }}
+            className="ml-auto size-6 rounded-lg"
+            data-pause-chat={chat.id}
+          >
+            <Pause size={13} />
+          </IconButton>
+        )}
+      </div>
+      <button
+        type="button"
+        onClick={() => onOpen?.(chat)}
+        className="mt-1.5 flex min-w-0 flex-1 flex-col text-left outline-none focus-visible:ring-2 focus-visible:ring-accent"
+      >
+        <span className="truncate text-sm font-semibold text-ink" title={chat.title || t("agents.chat.new")}>
+          {chat.title || t("agents.chat.new")}
+        </span>
+        <span className="mt-1 truncate text-xs text-dim" title={statusLine}>
+          {statusLine}
+        </span>
+      </button>
+      <div className="mt-auto flex h-5 items-center gap-2 text-xs text-dim">
+        {who && (
+          <span className="flex min-w-0 items-center gap-1.5" title={`${who.name} · ${agentState(who)}`}>
+            <AgentMark kind={who.kind} size={16} agent={who} />
+            <span className="truncate">{who.name}</span>
+            {loadOf(who) && (
+              <span className="shrink-0 tabular-nums" title={t("agents.atOnce.now")} data-load>
+                {loadOf(who)}
+              </span>
+            )}
+          </span>
+        )}
+        <span className="ml-auto shrink-0 tabular-nums" data-chat-tokens>
+          {tokens > 0 ? fmtTokens(tokens) : <Ago at={chat.updatedAt} />}
+        </span>
+      </div>
+    </div>
   );
 }
