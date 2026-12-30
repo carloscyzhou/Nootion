@@ -546,7 +546,7 @@ it("retries a failed review after a minute and suppresses completed versions", a
   let run: () => Promise<void>;
   const runner = {
     api: async () => ({ tasks: [{ id: "t", version: 1, status: "in_review", reviewerAgentId: "lead", assigneeAgentId: "worker" }] }),
-    config: {}, slots: new Map(), reviewedTaskVersions: new Map(), lowNow: true,
+    config: {}, stopIfGone: vi.fn(), slots: new Map(), reviewedTaskVersions: new Map(), lowNow: true,
     repoFor: () => "/tmp", executeReview,
     occupy: vi.fn((_slot, fn) => { run = fn; }),
   };

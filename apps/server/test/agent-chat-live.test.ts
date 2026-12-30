@@ -37,7 +37,7 @@ afterEach(async () => {
 async function begin(answerer: AgentAnswerer | null) {
   const { token, agent } = (await admin.post(url("/tokens"), { name: "claude", kind: "claude-code" })).json() as { token: string; agent: AgentInfo };
   const baseUrl = await app.listen({ port: 0, host: "127.0.0.1" });
-  if (answerer) runner = new AgentRunner({ baseUrl, agentToken: token, kind: "claude-code", repoDir, dataDir: repoDir, answerer, disableQuotaProbe: true, fallbackPollIntervalMs: 200, log: () => {} });
+  if (answerer) runner = new AgentRunner({ baseUrl, agentToken: token, kind: "claude-code", repoDir, dataDir: repoDir, answerer, autoReview: false, disableQuotaProbe: true, fallbackPollIntervalMs: 200, log: () => {} });
   await runner?.start();
   const chat = (await admin.post(url("/chats"), { agentId: agent.id })).json().chat as AgentChatInfo;
   const say = async (body: string, more: object = {}) => (await admin.post(url(`/chats/${chat.id}/messages`), { body, ...more })).json().message as AgentMessageInfo;

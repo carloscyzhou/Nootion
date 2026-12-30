@@ -96,6 +96,7 @@ import { brandIndexHtml, brandManifest, getBranding, logoType } from "./branding
 import { domainUrl, previewTags, siteForHost, sitePageHtml } from "./sites.js";
 import { agentAction, findTokenUser, recordActivity, tokenRefusal, withTokenScope, type TokenScope } from "./api-tokens.js";
 import { actingScope, createAgentCollaboration, type AgentCollaboration } from "./agents.js";
+import { createAgentChats, type AgentChats } from "./agent-chats.js";
 import { createConnectors, type Connectors } from "./connectors.js";
 import { createMemory, type Memory } from "./memory.js";
 import { createSkills, type Skills } from "./skills.js";
@@ -124,6 +125,7 @@ declare module "fastify" {
     liveEvents: LiveEvents;
     coverSearch: CoverSearch;
     agentCollab: AgentCollaboration;
+    agentChats: AgentChats;
     connectors: Connectors;
     skills: Skills;
     memory: Memory;
@@ -270,6 +272,7 @@ export async function buildApp(opts: {
   app.addHook("preClose", async () => liveEvents.stop());
   const agentCollab = createAgentCollaboration(app);
   app.decorate("agentCollab", agentCollab);
+  app.decorate("agentChats", createAgentChats(app));
   app.decorate("connectors", createConnectors(app));
   app.decorate("skills", createSkills(app));
   app.decorate("memory", createMemory(app));

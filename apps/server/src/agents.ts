@@ -15,6 +15,7 @@ import {
   modelToRun,
   MAX_SAME_REASON_BLOCK_CYCLES,
   redactSecrets,
+  TASK_STALLED_MS,
   TASKS_AT_ONCE,
   TOOLS_KEPT,
   AGENT_SECURITY_BOUNDARY,
@@ -65,6 +66,7 @@ import {
   type AgentTaskInfo,
   type AgentTaskStatus,
   type AgentToolUse,
+  type AgentUnresponsiveInfo,
   type AgentWhoamiResponse,
   type AgentWork,
   type CreateAgentTokenInput,
@@ -99,10 +101,12 @@ import {
   CHAT_THREAD,
   CHAT_WAKEUP_MAX_BLOCKED,
   CHAT_WAKEUP_MAX_REVIEW,
+  CHAT_WAKEUP_MAX_UNRESPONSIVE,
   chatReceiptId,
   chatWakeupId,
   chatWakeupTaskPrefix,
   formatChatTaskReceipt,
+  type ChatReceiptStatus,
 } from "./agent-chats.js";
 import { PLAN_THREAD } from "./agent-plans.js";
 import { agentFilesOf, toAgentFile } from "./agent-files.js";
@@ -973,6 +977,9 @@ export function createAgentCollaboration(app: FastifyInstance) {
       steps: row.steps,
       activity: row.activity && {
         at: row.activity.at,
+        ...(row.activity.progressAt ? { progressAt: row.activity.progressAt } : {}),
+        ...(row.activity.heartbeatAt ? { heartbeatAt: row.activity.heartbeatAt } : {}),
+        ...(row.activity.unresponsive && ["claimed", "in_progress"].includes(row.status) ? { unresponsive: row.activity.unresponsive } : {}),
         toolCalls: row.activity.toolCalls,
         filesChanged: row.activity.filesChanged,
         tools: row.activity.tools.slice(-5),
@@ -1054,16 +1061,41 @@ export function createAgentCollaboration(app: FastifyInstance) {
     };
   }
 
+  /** Concise human-readable summary of a task's latest substantive progress. */
+  function describeTaskLastProgress(task: TaskRow, locale: Locale): string {
+    const tools = task.activity?.tools ?? [];
+    const latestTool = [...tools].reverse().find((u) => u.status === "running") ?? tools.at(-1);
+    if (latestTool) {
+      const detail = latestTool.what?.trim() ? `${latestTool.name}: ${latestTool.what.trim()}` : latestTool.name;
+      return detail.slice(0, 240);
+    }
+    if (task.progressNote?.trim()) return task.progressNote.trim().slice(0, 240);
+    const activeStep = task.steps.find((s) => !s.done) ?? task.steps.at(-1);
+    if (activeStep?.title) return activeStep.title.slice(0, 240);
+    return locale === "zh" ? "尚未上报实质进展" : "no substantive progress reported yet";
+  }
+
   /**
-   * When a task dispatched from a conversation reaches done, in_review, or blocked, posts a deduplicated
-   * message back to the originating chat thread and automatically wakes up the chat agent (with per-task
-   * anti-loop limits: blocked max 2 auto-wakeups before escalating to human, in_review max 2, done once).
+   * When a task dispatched from a conversation reaches done, in_review, blocked, cancelled, unresponsive, or recovered,
+   * posts a deduplicated message back to the originating chat thread and automatically wakes up the chat agent where appropriate.
    */
   function writeChatTaskReceipt(
     task: TaskRow,
-    opts: { now?: Date; reviewComment?: string | null } = {},
+    opts: {
+      now?: Date;
+      reviewComment?: string | null;
+      overrideStatus?: ChatReceiptStatus;
+      reasonKey?: string;
+      actorAgentId?: string | null;
+      cancelledByName?: string | null;
+      lastProgress?: string | null;
+      lastProgressAt?: string | null;
+      actionsText?: string | null;
+    } = {},
   ): AgentMessageInfo | null {
-    if (task.status !== "done" && task.status !== "in_review" && task.status !== "blocked") return null;
+    const status = opts.overrideStatus ?? (task.status as ChatReceiptStatus);
+    if (!["done", "in_review", "blocked", "cancelled", "unresponsive", "recovered"].includes(status)) return null;
+
     const route = db.select().from(agentTaskChats).where(and(eq(agentTaskChats.taskId, task.id), eq(agentTaskChats.reviewing, true))).get();
     const origin = route ? { threadId: `${CHAT_THREAD}:${route.chatId}` } : task.chatMessageId
       ? db.select({ threadId: agentMessages.threadId }).from(agentMessages)
@@ -1078,24 +1110,40 @@ export function createAgentCollaboration(app: FastifyInstance) {
       .get();
     if (!chat) return null;
 
-    const reasonKey = task.status === "blocked" ? blockReasonKey(task.blockedReason ?? "") : "";
-    const wakeId = chatWakeupId(task.id, task.status, task.attemptCount, reasonKey);
-    const rcptId = chatReceiptId(task.id, task.status, task.attemptCount, reasonKey);
+    const reasonKey = opts.reasonKey ?? (status === "blocked" ? blockReasonKey(task.blockedReason ?? "") : "");
+    const wakeId = chatWakeupId(task.id, status, task.attemptCount, reasonKey);
+    const rcptId = chatReceiptId(task.id, status, task.attemptCount, reasonKey);
     if (db.select({ id: agentMessages.id }).from(agentMessages).where(inArray(agentMessages.id, [wakeId, rcptId])).get()) return null;
 
     const targetAgent = chat.agentId ? agentRow(chat.agentId) : undefined;
     const canWake = Boolean(targetAgent && !targetAgent.revokedAt && !targetAgent.paused && targetAgent.ownerUserId === chat.ownerUserId);
-    const maxWakeups = task.status === "blocked" ? CHAT_WAKEUP_MAX_BLOCKED : task.status === "in_review" ? CHAT_WAKEUP_MAX_REVIEW : 1;
+    const maxWakeups =
+      status === "blocked"
+        ? CHAT_WAKEUP_MAX_BLOCKED
+        : status === "in_review"
+          ? CHAT_WAKEUP_MAX_REVIEW
+          : status === "unresponsive"
+            ? CHAT_WAKEUP_MAX_UNRESPONSIVE
+            : status === "recovered"
+              ? 0
+              : 1;
     const priorWakeups =
-      task.status === "done"
+      status === "done" || status === "recovered" || status === "cancelled"
         ? 0
-        : db
-            .select({ id: agentMessages.id })
-            .from(agentMessages)
-            .where(and(eq(agentMessages.threadId, origin.threadId), like(agentMessages.id, `${chatWakeupTaskPrefix(task.id, task.status)}%`)))
-            .all().length;
-    const limitReached = canWake && priorWakeups >= maxWakeups;
-    const shouldWake = canWake && !limitReached;
+        : status === "unresponsive"
+          ? db
+              .select({ id: agentMessages.id })
+              .from(agentMessages)
+              .where(and(eq(agentMessages.threadId, origin.threadId), eq(agentMessages.id, wakeId)))
+              .all().length
+          : db
+              .select({ id: agentMessages.id })
+              .from(agentMessages)
+              .where(and(eq(agentMessages.threadId, origin.threadId), like(agentMessages.id, `${chatWakeupTaskPrefix(task.id, status)}%`)))
+              .all().length;
+    const selfCancelled = status === "cancelled" && Boolean(opts.actorAgentId && targetAgent && opts.actorAgentId === targetAgent.id);
+    const limitReached = canWake && maxWakeups > 0 && priorWakeups >= maxWakeups;
+    const shouldWake = canWake && maxWakeups > 0 && !limitReached && !selfCancelled;
 
     const now = opts.now ?? new Date();
     const locale = (db.select({ locale: users.locale }).from(users).where(eq(users.id, chat.ownerUserId)).get()?.locale ?? "en") as Locale;
@@ -1106,7 +1154,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
     const body = formatChatTaskReceipt(locale, {
       taskId: task.id,
       title: task.title,
-      status: task.status,
+      status,
       resultSummary: task.resultSummary,
       reviewComment: opts.reviewComment ?? null,
       blockedReason: task.blockedReason,
@@ -1114,8 +1162,12 @@ export function createAgentCollaboration(app: FastifyInstance) {
       prUrl: task.prUrl,
       testResult: task.testResult,
       reviewerName,
+      cancelledByName: opts.cancelledByName ?? null,
+      lastProgress: opts.lastProgress ?? null,
+      lastProgressAt: opts.lastProgressAt ?? null,
+      actionsText: opts.actionsText ?? null,
       wakeup: shouldWake ? { attempt: priorWakeups + 1, max: maxWakeups } : null,
-      wakeupLimitReached: limitReached && task.status === "blocked" ? maxWakeups : null,
+      wakeupLimitReached: limitReached && status === "blocked" ? maxWakeups : null,
     });
 
     const id = shouldWake ? wakeId : rcptId;
@@ -1130,11 +1182,11 @@ export function createAgentCollaboration(app: FastifyInstance) {
         taskId: null,
         projectId: chat.projectId,
         threadId: origin.threadId,
-        fromType: shouldWake ? "system" : senderAgent ? "agent" : "system",
-        fromAgentId: shouldWake ? null : senderAgent ? senderAgent.id : null,
+        fromType: shouldWake ? "system" : status === "unresponsive" || status === "recovered" || status === "cancelled" ? "system" : senderAgent ? "agent" : "system",
+        fromAgentId: shouldWake || status === "unresponsive" || status === "recovered" || status === "cancelled" ? null : senderAgent ? senderAgent.id : null,
         fromUserId: null,
         toAgentId: shouldWake ? targetAgent!.id : null,
-        kind: shouldWake ? "system" : senderAgent ? "message" : "system",
+        kind: shouldWake ? "system" : status === "recovered" ? "status_update" : status === "unresponsive" || status === "cancelled" ? "system" : senderAgent ? "message" : "system",
         body,
         fileIds: [],
         mentions: [],
@@ -1163,6 +1215,55 @@ export function createAgentCollaboration(app: FastifyInstance) {
       notifySpaceUi(task.spaceId);
     }
     return info;
+  }
+
+  /** Emits deduplicated recovery notices when a previously unresponsive task resumes substantive progress. */
+  function notifyTaskRecovered(task: TaskRow, unresponsiveSince: string, progressSummary: string, now: Date): void {
+    const locale = (db.select({ locale: users.locale }).from(users).where(eq(users.id, task.ownerUserId)).get()?.locale ?? "zh") as Locale;
+    const recMsgId = `task-rec-${createHash("sha256").update(`${task.id}:${unresponsiveSince}`).digest("hex").slice(0, 24)}`;
+    if (!db.select({ id: agentMessages.id }).from(agentMessages).where(eq(agentMessages.id, recMsgId)).get()) {
+      const seq =
+        ((db.$client.prepare("SELECT COALESCE(MAX(seq), 0) + 1 AS s FROM agent_messages").get() as { s: number } | undefined)?.s ?? 1);
+      const mentions = [...new Set([task.assigneeAgentId, task.createdByType === "agent" ? task.createdById : null].filter((id): id is string => Boolean(id)))];
+      const inserted = db
+        .insert(agentMessages)
+        .values({
+          id: recMsgId,
+          seq,
+          spaceId: task.spaceId,
+          taskId: task.id,
+          threadId: `task:${task.id}`,
+          fromType: "system",
+          kind: "status_update",
+          body: tIn(locale, "agents.task.recoveredNote", { title: task.title, progress: progressSummary }),
+          mentions,
+          round: 1,
+          readBy: [],
+          createdAt: now,
+        })
+        .onConflictDoNothing()
+        .returning()
+        .get();
+      if (inserted) {
+        const info = toMessageInfo(inserted);
+        emitPush({
+          seq: info.seq,
+          type: "task_updated",
+          spaceId: task.spaceId,
+          taskId: task.id,
+          targetAgentId: null,
+          summary: info.body.slice(0, 140),
+          task: toTaskInfo(task),
+          message: info,
+        });
+      }
+    }
+    writeChatTaskReceipt(task, {
+      now,
+      overrideStatus: "recovered",
+      reasonKey: unresponsiveSince,
+      lastProgress: progressSummary,
+    });
   }
 
   function insertSystemMessage(
@@ -4088,7 +4189,10 @@ export function createAgentCollaboration(app: FastifyInstance) {
 
         // Left by someone who had begun: this one goes on from there.
         const handoff = task.handoff && !task.handoff.acceptedAt ? { ...task.handoff, toAgentId: agent.id, toName: agent.name, acceptedAt: now.toISOString() } : task.handoff;
-        tx.update(agentTasks).set({ handoff, usageBy: addUsage(task.usageBy, agent.id) }).where(eq(agentTasks.id, task.id)).run();
+        const clearedActivity = task.activity
+          ? { ...task.activity, at: now.toISOString(), progressAt: now.toISOString(), heartbeatAt: now.toISOString(), unresponsive: null }
+          : undefined;
+        tx.update(agentTasks).set({ handoff, usageBy: addUsage(task.usageBy, agent.id), ...(clearedActivity ? { activity: clearedActivity } : {}) }).where(eq(agentTasks.id, task.id)).run();
         const updated = tx.select().from(agentTasks).where(eq(agentTasks.id, task.id)).get()!;
         logEvent(spaceId, "task_claimed", {
           agentId: agent.id,
@@ -4158,13 +4262,34 @@ export function createAgentCollaboration(app: FastifyInstance) {
           ? input.percent
           : task.progressPercent;
       const statusChanged = task.status !== "in_progress";
+      const stepsChanged =
+        prevDone !== nextDone ||
+        task.steps.length !== steps.length ||
+        steps.some((s, i) => s.title !== task.steps[i]?.title || s.done !== task.steps[i]?.done);
       const meaningChanged =
         statusChanged ||
         task.progressNote !== input.progressNote ||
         task.progressPercent !== nextPercent ||
-        prevDone !== nextDone ||
-        task.steps.length !== steps.length;
+        stepsChanged;
       const withinDedupWindow = now.getTime() - task.updatedAt.getTime() < ACTIVITY_THROTTLE.progressDedupMs;
+      const nowIso = now.toISOString();
+      const prevUnresponsiveSince = task.activity?.unresponsive?.since ?? null;
+      const nextActivity = meaningChanged
+        ? {
+            at: nowIso,
+            progressAt: nowIso,
+            heartbeatAt: nowIso,
+            unresponsive: null,
+            toolCalls: task.activity?.toolCalls ?? 0,
+            filesChanged: task.activity?.filesChanged ?? null,
+            tools: task.activity?.tools ?? [],
+            logged: task.activity?.logged ?? { at: 0, toolCalls: 0, filesChanged: null },
+            ...(task.activity?.commits ? { commits: task.activity.commits } : {}),
+            ...(task.activity?.files ? { files: task.activity.files } : {}),
+          }
+        : task.activity
+          ? { ...task.activity, heartbeatAt: nowIso }
+          : undefined;
 
       const updated = db
         .update(agentTasks)
@@ -4180,7 +4305,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
           ...(input.branch !== undefined ? { branch: input.branch } : {}),
           ...(input.worktree !== undefined ? { worktree: input.worktree } : {}),
           ...(input.ran ? { ran: input.ran } : {}),
-          updatedAt: now,
+          ...(nextActivity !== undefined ? { activity: nextActivity } : {}),
+          ...(meaningChanged ? { updatedAt: now } : {}),
           version: task.version + 1,
         })
         .where(eq(agentTasks.id, task.id))
@@ -4206,6 +4332,9 @@ export function createAgentCollaboration(app: FastifyInstance) {
       }
 
       const finalTask = db.select().from(agentTasks).where(eq(agentTasks.id, task.id)).get()!;
+      if (meaningChanged && prevUnresponsiveSince) {
+        notifyTaskRecovered(finalTask, prevUnresponsiveSince, input.progressNote.slice(0, 240), now);
+      }
       notifySpaceUi(spaceId);
       return toTaskInfo(finalTask);
     });
@@ -4407,6 +4536,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
     }
 
     const touched: AgentToolUse[] = [];
+    let toolProgressed = false;
     for (const incoming of input.tools) {
       const cleanWhat = sanitizeSensitiveText(incoming.what ?? "", 200);
       const cleanInput = incoming.input !== undefined ? sanitizeAgentText(incoming.input, AGENT_TOOL_USE_LIMITS.maxInputChars) : null;
@@ -4459,9 +4589,19 @@ export function createAgentCollaboration(app: FastifyInstance) {
           agentName: agent.name,
           parentAgentId: identity?.parentAgentId ?? null,
         };
+        if (
+          updatedEntry.status !== prev.status ||
+          updatedEntry.what !== prev.what ||
+          updatedEntry.output !== prev.output ||
+          updatedEntry.exitCode !== prev.exitCode ||
+          JSON.stringify(updatedEntry.steps ?? null) !== JSON.stringify(prev.steps ?? null)
+        ) {
+          toolProgressed = true;
+        }
         merged[existingIdx] = updatedEntry;
         touched.push(updatedEntry);
       } else {
+        toolProgressed = true;
         const nextOk =
           incoming.ok !== undefined
             ? incoming.ok
@@ -4507,6 +4647,21 @@ export function createAgentCollaboration(app: FastifyInstance) {
     keepTools(task, touched);
     let logged = before?.logged ?? { at: 0, toolCalls: 0, filesChanged: null };
     const fresh = toolCalls - logged.toolCalls;
+    const filesProgressed =
+      (input.filesChanged !== null && input.filesChanged !== (before?.filesChanged ?? null)) ||
+      (input.commits !== undefined && JSON.stringify(input.commits) !== JSON.stringify(before?.commits ?? null)) ||
+      (input.files !== undefined && JSON.stringify(input.files) !== JSON.stringify(before?.files ?? null));
+    const prevProgressIso = before?.progressAt ?? before?.at ?? (task.claimedAt ?? task.updatedAt).toISOString();
+    const isSubstantive =
+      input.substantive === false
+        ? false
+        : input.toolCalls > 0 ||
+          toolProgressed ||
+          filesProgressed ||
+          Boolean(input.progressAt && Date.parse(input.progressAt) > Date.parse(prevProgressIso));
+    const rawProgressMs = input.progressAt ? Math.min(new Date(input.progressAt).getTime(), now.getTime()) : at.getTime();
+    const nextProgressIso = isSubstantive ? new Date(rawProgressMs).toISOString() : prevProgressIso;
+    const prevUnresponsiveSince = before?.unresponsive?.since ?? null;
     if ((fresh || (input.filesChanged ?? 0) !== (logged.filesChanged ?? 0)) && (input.last || now.getTime() - logged.at >= ACTIVITY_LOGGED_EVERY_MS)) {
       logEvent(spaceId, "task_activity", {
         agentId: caller.agentId,
@@ -4520,10 +4675,14 @@ export function createAgentCollaboration(app: FastifyInstance) {
       });
       logged = { at: now.getTime(), toolCalls, filesChanged: input.filesChanged };
     }
-    db.update(agentTasks)
+    const updatedTask = db
+      .update(agentTasks)
       .set({
         activity: {
-          at: at.toISOString(),
+          at: nextProgressIso,
+          progressAt: nextProgressIso,
+          heartbeatAt: at.toISOString(),
+          unresponsive: isSubstantive || stopped ? null : (before?.unresponsive ?? null),
           toolCalls,
           filesChanged: input.filesChanged,
           tools,
@@ -4534,7 +4693,12 @@ export function createAgentCollaboration(app: FastifyInstance) {
         ...(stopped && task.handoff && !task.handoff.acceptedAt ? { handoff: { ...task.handoff, commits: input.commits ?? task.handoff.commits, files: input.files ?? task.handoff.files } } : {}),
       })
       .where(eq(agentTasks.id, task.id))
-      .run();
+      .returning()
+      .get();
+    if (isSubstantive && !stopped && prevUnresponsiveSince && updatedTask) {
+      const locale = (db.select({ locale: users.locale }).from(users).where(eq(users.id, task.ownerUserId)).get()?.locale ?? "zh") as Locale;
+      notifyTaskRecovered(updatedTask, prevUnresponsiveSince, describeTaskLastProgress(updatedTask, locale), now);
+    }
     notifySpaceUi(spaceId);
     return { ok: true };
   }
@@ -4866,6 +5030,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
           // What is to be done now is named anew.
           progressPercent: null,
           steps: [],
+          ...(task.activity ? { activity: { ...task.activity, at: now.toISOString(), progressAt: now.toISOString(), heartbeatAt: now.toISOString(), unresponsive: null } } : {}),
           updatedAt: now,
           version: task.version + 1,
         })
@@ -4994,6 +5159,9 @@ export function createAgentCollaboration(app: FastifyInstance) {
           waitsFor: null,
           resumesAt: null,
           ...(input.note ? { progressNote: input.note } : {}),
+          ...(nextStatus === "in_progress" && task.activity
+            ? { activity: { ...task.activity, at: now.toISOString(), progressAt: now.toISOString(), heartbeatAt: now.toISOString(), unresponsive: null } }
+            : {}),
           updatedAt: now,
           version: task.version + 1,
         })
@@ -5227,6 +5395,9 @@ export function createAgentCollaboration(app: FastifyInstance) {
         paused: null,
         ...(own ? { handoff: { ...task.handoff!, acceptedAt: now.toISOString() } } : {}),
         ...(status !== "blocked" ? { blockedReason: null, waitsFor: null, resumesAt: null } : {}),
+        ...(status === "in_progress" && task.activity
+          ? { activity: { ...task.activity, at: now.toISOString(), progressAt: now.toISOString(), heartbeatAt: now.toISOString(), unresponsive: null } }
+          : {}),
         updatedAt: now,
         version: task.version + 1,
       })
@@ -5271,6 +5442,19 @@ export function createAgentCollaboration(app: FastifyInstance) {
   /** Pushes an immediate abort signal to the runner currently answering a conversation. */
   function abortChat(spaceId: string, agentId: string, chatId: string, recalledMessageId?: string): void {
     emitPush({ type: "chat_abort", recalledMessageId, spaceId, taskId: `${CHAT_WORK}${chatId}`, targetAgentId: agentId, summary: "Chat turn aborted" });
+  }
+
+  /** Pushes an alert event when a waiting conversation goes unresponsive without substantive progress. */
+  function notifyChatAlert(spaceId: string, chatId: string, agentId: string | null, message: AgentMessageInfo): void {
+    emitPush({
+      seq: message.seq,
+      type: "system_alert",
+      spaceId,
+      taskId: `${CHAT_WORK}${chatId}`,
+      targetAgentId: agentId,
+      summary: message.body.slice(0, 140),
+      message,
+    });
   }
 
   /** Who set the token limit of a task, for its card. */
@@ -5436,9 +5620,10 @@ export function createAgentCollaboration(app: FastifyInstance) {
           : {}),
         ...(back && task.handoff ? { handoff: { ...task.handoff, toAgentId: prevAssignee, toName: agentRow(prevAssignee)?.name ?? null, acceptedAt: now.toISOString() } } : {}),
         ...(input.blockedReason !== undefined ? { blockedReason: input.blockedReason } : {}),
-        ...(nextStatus === "done" ? { finishedAt: task.finishedAt ?? now } : {}),
+        ...(nextStatus === "done" || nextStatus === "cancelled" ? { finishedAt: task.finishedAt ?? now } : {}),
         // Opened again: no longer finished.
         ...(["proposed", "todo", "claimed", "in_progress", "in_review"].includes(nextStatus) ? { finishedAt: null } : {}),
+        ...(task.activity?.unresponsive && !["claimed", "in_progress"].includes(nextStatus) ? { activity: { ...task.activity, unresponsive: null } } : {}),
         ...(nextStatus !== "blocked" && input.blockedReason === undefined ? { blockedReason: null } : {}),
         ...(nextStatus !== "blocked" || nextAssignee !== prevAssignee ? { waitsFor: null, resumesAt: null } : {}),
         attemptCount: resetAttempts,
@@ -5454,6 +5639,10 @@ export function createAgentCollaboration(app: FastifyInstance) {
 
     if (prevAssignee && (prevAssignee !== updated.assigneeAgentId || ["done", "cancelled", "todo", "blocked"].includes(updated.status))) {
       release(prevAssignee, task.id, now);
+    }
+    if (updated.status === "cancelled" && prevStatus !== "cancelled") {
+      finalizeRunningTools(task.id, "task_cancelled", now);
+      updated = db.select().from(agentTasks).where(eq(agentTasks.id, task.id)).get()!;
     }
 
     const eventType: AgentEventType =
@@ -5506,9 +5695,37 @@ export function createAgentCollaboration(app: FastifyInstance) {
     const added = nextList.filter((id) => !task.assigneeAgentIds.includes(id) && id !== prevAssignee);
     if (added.length) pushAssigned(info, added, summary);
     if (holder) pushAssigned(info, [holder.id], summary);
-    emitPush({ type: "task_updated", spaceId, taskId: updated.id, targetAgentId: updated.assigneeAgentId, summary, task: info });
-    if (updated.status !== prevStatus && (updated.status === "done" || updated.status === "in_review" || updated.status === "blocked")) {
-      writeChatTaskReceipt(updated, { now });
+    if (updated.status === "cancelled" && prevStatus !== "cancelled") {
+      const actorName = caller.type === "human" ? caller.userName : caller.name;
+      const locale = (db.select({ locale: users.locale }).from(users).where(eq(users.id, updated.ownerUserId)).get()?.locale ?? "zh") as Locale;
+      const notifyAgents = [...new Set([prevAssignee, updated.assigneeAgentId, updated.reviewerAgentId, updated.createdByType === "agent" ? updated.createdById : null].filter((id): id is string => Boolean(id) && (caller.type !== "agent" || id !== caller.agentId)))];
+      const cancelMsg = insertSystemMessage(spaceId, {
+        taskId: updated.id,
+        mentions: notifyAgents,
+        body: tIn(locale, "agents.task.cancelledNote", { title: updated.title, by: actorName }),
+        now,
+      });
+      emitPush({
+        seq: cancelMsg.seq,
+        type: "task_updated",
+        spaceId,
+        taskId: updated.id,
+        targetAgentId: null,
+        summary: cancelMsg.body.slice(0, 140),
+        task: info,
+        message: cancelMsg,
+      });
+      writeChatTaskReceipt(updated, {
+        now,
+        actorAgentId: caller.type === "agent" ? caller.agentId : null,
+        cancelledByName: actorName,
+      });
+    } else {
+      const broadcastUpdate = prevAssignee !== updated.assigneeAgentId;
+      emitPush({ type: "task_updated", spaceId, taskId: updated.id, targetAgentId: broadcastUpdate ? null : updated.assigneeAgentId, summary, task: info });
+      if (updated.status !== prevStatus && (updated.status === "done" || updated.status === "in_review" || updated.status === "blocked")) {
+        writeChatTaskReceipt(updated, { now });
+      }
     }
     return info;
   }
@@ -5710,6 +5927,9 @@ export function createAgentCollaboration(app: FastifyInstance) {
         .returning()
         .get();
 
+      if (caller.type === "agent" && threadId.startsWith(`${CHAT_THREAD}:`) && effectiveKind !== "status_update") {
+        app.agentChats?.clearUnresponsive(threadId.slice(`${CHAT_THREAD}:`.length));
+      }
       logEvent(spaceId, "message_sent", {
         agentId: caller.type === "agent" ? caller.agentId : null,
         actorUserId: caller.type === "human" ? caller.userId : null,
@@ -6686,8 +6906,9 @@ export function createAgentCollaboration(app: FastifyInstance) {
 
   // --- Watchdog: Heartbeat Timeouts (§7.2) & Question Escalation (§7.4, §7.7) ---
 
-  function sweepTimeouts(now = new Date()): { timedOutAgents: string[]; escalatedQuestions: string[] } {
+  function sweepTimeouts(now = new Date()): { timedOutAgents: string[]; escalatedQuestions: string[]; unresponsiveTasks: string[]; unresponsiveChats: string[] } {
     const timedOutAgents: string[] = [];
+    const unresponsiveTasks: string[] = [];
     clearConversations(now);
     stopOrphans(undefined, now);
     const nowMs = now.getTime();
@@ -6793,8 +7014,101 @@ export function createAgentCollaboration(app: FastifyInstance) {
       if (why && !agentRow(agent.id)!.revokedAt) reclaim(agent, why, now);
     }
 
+    // Detect active tasks that have gone >= TASK_STALLED_MS without substantive progress (distinct from ordinary heartbeats).
+    const activeTasks = db
+      .select()
+      .from(agentTasks)
+      .where(inArray(agentTasks.status, ["claimed", "in_progress"]))
+      .all();
+    for (const task of activeTasks) {
+      const assignee = task.assigneeAgentId ? agentRow(task.assigneeAgentId) : undefined;
+      if (assignee && (assignee.status === "offline" || quotaOut(quotaOf(assignee)))) continue;
+      const lastProgressIso = task.activity?.progressAt ?? task.activity?.at ?? (task.claimedAt ?? task.updatedAt).toISOString();
+      const lastProgressMs = Date.parse(lastProgressIso);
+      if (!Number.isFinite(lastProgressMs) || nowMs - lastProgressMs < TASK_STALLED_MS) continue;
+      if (task.activity?.unresponsive?.lastProgressAt === lastProgressIso) continue;
+      const locale = (db.select({ locale: users.locale }).from(users).where(eq(users.id, task.ownerUserId)).get()?.locale ?? "zh") as Locale;
+      const minutes = Math.max(1, Math.floor((nowMs - lastProgressMs) / 60_000));
+      const lastProgress = describeTaskLastProgress(task, locale);
+      const actionsText = tIn(locale, "agents.task.unresponsiveActions");
+      const unresponsiveInfo: AgentUnresponsiveInfo = {
+        since: now.toISOString(),
+        lastProgressAt: lastProgressIso,
+        lastProgress,
+        heartbeatAt: task.activity?.heartbeatAt ?? assignee?.lastHeartbeatAt?.toISOString() ?? null,
+        actions: ["steer", "pause", "reassign", "cancel"],
+      };
+      const updatedTask = db
+        .update(agentTasks)
+        .set({
+          activity: {
+            at: lastProgressIso,
+            progressAt: lastProgressIso,
+            ...(task.activity?.heartbeatAt ? { heartbeatAt: task.activity.heartbeatAt } : {}),
+            unresponsive: unresponsiveInfo,
+            toolCalls: task.activity?.toolCalls ?? 0,
+            filesChanged: task.activity?.filesChanged ?? null,
+            tools: task.activity?.tools ?? [],
+            logged: task.activity?.logged ?? { at: 0, toolCalls: 0, filesChanged: null },
+            ...(task.activity?.commits ? { commits: task.activity.commits } : {}),
+            ...(task.activity?.files ? { files: task.activity.files } : {}),
+          },
+        })
+        .where(eq(agentTasks.id, task.id))
+        .returning()
+        .get();
+      if (!updatedTask) continue;
+      const stallMsgId = `task-stall-${createHash("sha256").update(`${task.id}:${lastProgressIso}`).digest("hex").slice(0, 24)}`;
+      const mentions = [...new Set([task.assigneeAgentId, task.createdByType === "agent" ? task.createdById : null].filter((id): id is string => Boolean(id)))];
+      const body = tIn(locale, "agents.task.unresponsiveNote", { title: task.title, minutes, lastProgress, actions: actionsText });
+      const seq =
+        ((db.$client.prepare("SELECT COALESCE(MAX(seq), 0) + 1 AS s FROM agent_messages").get() as { s: number } | undefined)?.s ?? 1);
+      const inserted = db
+        .insert(agentMessages)
+        .values({
+          id: stallMsgId,
+          seq,
+          spaceId: task.spaceId,
+          taskId: task.id,
+          threadId: `task:${task.id}`,
+          fromType: "system",
+          kind: "system",
+          body,
+          mentions,
+          round: 1,
+          readBy: [],
+          createdAt: now,
+        })
+        .onConflictDoNothing()
+        .returning()
+        .get();
+      const info = toTaskInfo(updatedTask);
+      const msgInfo = inserted ? toMessageInfo(inserted) : undefined;
+      emitPush({
+        ...(msgInfo ? { seq: msgInfo.seq } : {}),
+        type: "system_alert",
+        spaceId: task.spaceId,
+        taskId: task.id,
+        targetAgentId: null,
+        summary: body.slice(0, 140),
+        task: info,
+        ...(msgInfo ? { message: msgInfo } : {}),
+      });
+      notifySpaceUi(task.spaceId);
+      writeChatTaskReceipt(updatedTask, {
+        now,
+        overrideStatus: "unresponsive",
+        reasonKey: lastProgressIso,
+        lastProgress,
+        lastProgressAt: lastProgressIso,
+        actionsText,
+      });
+      unresponsiveTasks.push(task.id);
+    }
+
+    const unresponsiveChats = app.agentChats?.sweepUnresponsive(now) ?? [];
     const escalatedQuestions = sweepQuestions(now);
-    return { timedOutAgents, escalatedQuestions };
+    return { timedOutAgents, escalatedQuestions, unresponsiveTasks, unresponsiveChats };
   }
 
   // --- SSE & WebSocket Push Subscription + Cursor Catch-up (§7.1) ---
@@ -7372,6 +7686,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
     resumeTask,
     refreshPlans,
     abortChat,
+    notifyChatAlert,
     barredFromReview,
     updateTask,
     /** Ensures a task has at least one fresh safety slice of token budget when continued/steered on behalf of a person. */

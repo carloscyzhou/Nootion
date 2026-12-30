@@ -636,6 +636,7 @@ describe("real-time activity flush throttling and serialization", () => {
         kind: "antigravity",
         repoDir: process.cwd(),
         answerer: async (input) => {
+          if (input.prompt?.includes("Name the conversation")) return { text: "Chat", tokensUsed: 0, costCentsUsed: 0 };
           // Emit tool start -> triggers immediate leading-edge flush (held in-flight)
           input.onActivity?.({ id: "step-1", name: "read_file", what: "a.ts", status: "running" });
           await new Promise((r) => setTimeout(r, 30));
@@ -676,6 +677,70 @@ describe("real-time activity flush throttling and serialization", () => {
       expect(activityOrder.length).toBeGreaterThanOrEqual(2);
       expect(activityOrder[0]).toMatchObject({ last: false, tools: [{ id: "step-1", status: "running" }] });
       expect(activityOrder.at(-1)).toMatchObject({ last: true, messageId: "reply-1", tools: [{ id: "step-1", status: "success" }] });
+    } finally {
+      server.close();
+    }
+  });
+
+  it("marks raw stdout liveness as substantive=false while advancing progressAt on real tool updates and retrying after 503 disconnect", async () => {
+    const posts: { substantive?: boolean; progressAt?: string; tools: { id?: string; name: string }[]; last: boolean }[] = [];
+    let failNext = false;
+    const server = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        if (failNext) {
+          failNext = false;
+          res.writeHead(503, { "content-type": "application/json" });
+          res.end(JSON.stringify({ error: "unavailable" }));
+          return;
+        }
+        posts.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true }));
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+    try {
+      const runner = new AgentRunner({
+        baseUrl: `http://127.0.0.1:${port}`,
+        agentToken: "nta_test",
+        kind: "antigravity",
+        repoDir: process.cwd(),
+        activityIntervalMs: 80,
+      });
+      const follow = (
+        runner as unknown as {
+          followActivity: (
+            taskUrl: string,
+            wt: { worktreePath: string; branch: string; baseCommit: string },
+            meta: { taskId: string; parentTaskId: null; agentId: string; agentName: string; parentAgentId: null },
+          ) => { seen: (t: ToolActivityUpdate | null) => void; stop: () => Promise<void> };
+        }
+      ).followActivity(
+        "/spaces/s1/agents/tasks/t1",
+        { worktreePath: process.cwd(), branch: "develop", baseCommit: "" },
+        { taskId: "t1", parentTaskId: null, agentId: "a1", agentName: "agy", parentAgentId: null },
+      );
+
+      // 1. Raw stdout liveness (null) produces a heartbeat-only payload without progressAt.
+      follow.seen(null);
+      await new Promise((r) => setTimeout(r, 120));
+      expect(posts.length).toBeGreaterThanOrEqual(1);
+      expect(posts[0]).toMatchObject({ substantive: false, tools: [] });
+      expect(posts[0]!.progressAt).toBeUndefined();
+
+      // 2. Real tool progress fails transiently with 503 -> re-queued and delivered on retry with substantive=true & progressAt.
+      failNext = true;
+      follow.seen({ id: "step-9", name: "read_file", what: "runner.ts", status: "running" });
+      await new Promise((r) => setTimeout(r, 220));
+      const realPost = posts.find((p) => p.tools.some((t) => t.id === "step-9"));
+      expect(realPost).toBeTruthy();
+      expect(realPost!.substantive).toBe(true);
+      expect(typeof realPost!.progressAt).toBe("string");
+
+      await follow.stop();
     } finally {
       server.close();
     }

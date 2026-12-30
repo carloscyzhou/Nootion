@@ -188,6 +188,21 @@ describe("persistent conversation session reuse", () => {
     expect(incrementalTurn2).not.toContain("Rule 1: Always follow DESIGN.md.");
     expect(incrementalTurn2.length).toBeLessThan(fullTurn2WithoutReuse.length * 0.25);
 
+    // When a task is cancelled or becomes unresponsive, chatParts diffs surface it in incremental follow-ups.
+    const ctxWithCancel: AgentChatContext = {
+      ...ctx,
+      tasks: [{ id: "t0", title: "Open task 1", status: "in_progress", agent: "agy-macmini", percent: 40, lastProgress: "Bash: pnpm test", unresponsiveSince: "2026-12-30T05:00:00Z" }],
+      recentCancelledTasks: [{ id: "t-cancel-1", title: "Obsolete migration", agent: "agy-macmini", cancelledAt: "2026-12-30T05:01:00Z" }],
+    };
+    const fullWithCancel = buildChatPrompt(ctxWithCancel, { name: "lead", duty: "Coordinator", message: ctx.messages[2]!, before: [] });
+    expect(fullWithCancel).toContain("## Recent cancelled tasks");
+    expect(fullWithCancel).toContain("Obsolete migration");
+    expect(fullWithCancel).toContain("Never report a cancelled task as succeeded");
+    const followUpWithCancel = buildChatFollowUp(ctxWithCancel, session, { message: ctx.messages[2]!, before: ctx.messages.slice(0, 2), keyOf });
+    expect(followUpWithCancel).toContain("## Recent cancelled tasks, as it is now");
+    expect(followUpWithCancel).toContain("Obsolete migration");
+    expect(followUpWithCancel).toContain("unresponsiveSince");
+
     // Resumable CLIs receive their resume flag; non-resumable CLIs fall back cleanly.
     expect(canResumeAnswer("claude-code")).toBe(true);
     expect(canResumeAnswer("antigravity")).toBe(true);

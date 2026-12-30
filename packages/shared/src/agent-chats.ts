@@ -1,9 +1,18 @@
 import { z } from "zod";
-import { AGENT_TASK_PRIORITIES, effortSchema, modelSchema, toolUseInputSchema, type AgentMessageInfo, type AgentToolUse } from "./agents.js";
+import { AGENT_TASK_PRIORITIES, TASK_STALLED_MS, effortSchema, modelSchema, toolUseInputSchema, type AgentMessageInfo, type AgentToolUse, type AgentUnresponsiveInfo } from "./agents.js";
+
+/** Without substantive progress on an active chat turn for this long, proactively alert the user. */
+export const CHAT_STALLED_MS = TASK_STALLED_MS;
 
 /** Live or persisted thinking & tool call trace for a conversation turn. */
 export interface AgentChatActivity {
   at: string;
+  /** Timestamp of the last substantive progress (tool/thinking/plan update) in this turn. */
+  progressAt?: string;
+  /** Timestamp of the last ordinary liveness/heartbeat ping (does not clear stall). */
+  heartbeatAt?: string;
+  /** Non-null while this turn is flagged unresponsive; cleared when progress resumes or turn settles. */
+  unresponsive?: AgentUnresponsiveInfo | null;
   tools: AgentToolUse[];
   /** The user/wakeup message currently being answered by this live trace. */
   replyToId?: string;
@@ -11,6 +20,8 @@ export interface AgentChatActivity {
 
 export const agentChatActivityInput = z.object({
   at: z.string().datetime({ offset: true }),
+  progressAt: z.string().datetime({ offset: true }).optional(),
+  substantive: z.boolean().optional(),
   tools: z.array(toolUseInputSchema).max(60).default([]),
   last: z.boolean().default(false),
   messageId: z.string().trim().min(1).max(64).optional(),
@@ -47,6 +58,10 @@ export interface AgentChatInfo {
   liveStatus?: string | null;
   /** Number of tool/thinking events in the active turn. */
   liveToolCount?: number;
+  /** Timestamp of the last substantive progress in the active waiting turn. */
+  lastProgressAt?: string | null;
+  /** Active unresponsive alert info while waiting without substantive progress. */
+  unresponsive?: AgentUnresponsiveInfo | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -182,7 +197,9 @@ export interface AgentChatContext {
   messages: Pick<AgentMessageInfo, "id" | "seq" | "fromType" | "senderName" | "body">[];
   memory: { kind: string; title: string; body: string }[];
   team: { name: string; kind: string; duty: string; online: boolean; /** Of its plan, in percent; null: not known. */ left: number | null; models: string[]; efforts: string[] }[];
-  tasks: { id?: string; title: string; status: string; agent: string | null; percent: number | null }[];
+  tasks: { id?: string; title: string; status: string; agent: string | null; percent: number | null; lastProgressAt?: string | null; lastProgress?: string | null; unresponsiveSince?: string | null }[];
   /** Recently completed tasks so chat can reuse/reopen their agenda & CLI session instead of creating a brand-new task. */
   recentDoneTasks?: { id: string; title: string; agent: string | null; finishedAt: string | null; summary: string }[];
+  /** Recently cancelled tasks so chat knows they were stopped and never misreports them as succeeded. */
+  recentCancelledTasks?: { id: string; title: string; agent: string | null; cancelledAt: string | null; reason?: string | null }[];
 }

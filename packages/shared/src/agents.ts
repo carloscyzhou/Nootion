@@ -789,9 +789,28 @@ export interface AgentTaskStep {
   done: boolean;
 }
 
+export interface AgentUnresponsiveInfo {
+  /** When the unresponsive alert was raised. */
+  since: string;
+  /** Timestamp of the last substantive progress before stalling. */
+  lastProgressAt: string;
+  /** Concise summary of the last substantive progress. */
+  lastProgress: string;
+  /** Timestamp of the last ordinary heartbeat/liveness signal, if any. */
+  heartbeatAt?: string | null;
+  /** Suggested recovery actions for operators or coordinating agents. */
+  actions: string[];
+}
+
 export interface AgentTaskActivity {
-  /** Its last sign of life: a tool used, something printed, a file changed. */
+  /** Its last substantive progress timestamp (kept aligned with progressAt so ordinary heartbeats don't mask stalls). */
   at: string;
+  /** Explicit timestamp of the last substantive progress (tool/thinking/step/file change). */
+  progressAt?: string;
+  /** Timestamp of the last ordinary liveness/heartbeat ping (does not count as substantive progress). */
+  heartbeatAt?: string;
+  /** Non-null while the task has exceeded TASK_STALLED_MS without substantive progress; cleared on recovery. */
+  unresponsive?: AgentUnresponsiveInfo | null;
   toolCalls: number;
   /** Null where the folder isn't a git repository. */
   filesChanged: number | null;
@@ -1776,6 +1795,10 @@ export const toolUseInputSchema = z.object({
 /** What a runner saw since it last told. */
 export const taskActivityInput = z.object({
   at: isoDate,
+  /** Explicit timestamp of last substantive progress (omitted or older than `at` on heartbeat-only updates). */
+  progressAt: isoDate.optional(),
+  /** Explicitly marks whether this payload represents substantive progress (false = heartbeat/liveness only). */
+  substantive: z.boolean().optional(),
   toolCalls: z.number().int().min(0).max(100_000),
   filesChanged: z.number().int().min(0).max(1_000_000).nullable(),
   tools: z.array(toolUseInputSchema).max(AGENT_TOOL_USE_LIMITS.maxToolsPerBatch).default([]),
