@@ -173,6 +173,15 @@ describe("persistent conversation session reuse", () => {
       keyOf,
     });
 
+    const batch = { message: asOne([ctx.messages[2]!, { ...ctx.messages[2]!, id: "m4", seq: 4, body: "再支持图片" }]), before: [] };
+    for (const prompt of [
+      ...[true, false].map((fullCli) => buildChatPrompt(ctx, { ...batch, name: "lead", duty: "", fullCli })),
+      buildChatFollowUp(ctx, session, { ...batch, keyOf }),
+    ]) {
+      expect(prompt).not.toContain("Answer the last message");
+      expect(prompt).toMatch(/Message 1\n再加一个额度预计消耗的列[\s\S]*Message 2\n再支持图片[\s\S]*check all 2 messages/);
+    }
+
     // Unchanged rules/team/tasks/memory are omitted; only the new message is sent.
     expect(incrementalTurn2).toContain("再加一个额度预计消耗的列");
     expect(incrementalTurn2).not.toContain("Rule 1: Always follow DESIGN.md.");

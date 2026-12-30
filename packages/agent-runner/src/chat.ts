@@ -31,8 +31,9 @@ export function asOne(together: Said): Said[number] {
   return {
     ...last,
     body: [
-      `${together.length} messages came in while you were busy, oldest first. Handle all of them in this one turn and give one answer that covers each; where they differ, the later one holds.`,
+      `${together.length} pending messages, oldest first. Handle every request in every numbered message this turn. Later messages add to earlier ones unless they explicitly replace them or directly conflict. In a conflict follow the later request.`,
       ...together.map((m, i) => `### Message ${i + 1}\n${m.body || "(No words, only files.)"}`),
+      `Before finishing, check all ${together.length} messages. In one reply report the result or blocker for each request, including questions.`,
     ].join("\n\n"),
   };
 }
@@ -85,8 +86,8 @@ export function buildChatPrompt(
     `You are "${input.name}", an agent run by Nootion's runner on this computer, in a conversation with your person${ctx.projectName ? ` about the project "${ctx.projectName}"` : " about all their tasks"}${where}. Never call agent_register or agent_wait: what you print is your answer, so never message_send to your person.`,
     `To talk with another agent, use message_send with its to_agent_id (agent_list), space_id "${ctx.chat.spaceId}"${ctx.chat.projectId ? `, project_id "${ctx.chat.projectId}"` : ""} and kind "question", then read its answer with message_thread. Never start its command line yourself: your person reads in Nootion what agents say to each other.`,
     fullCli
-      ? "Answer the last message clearly and concisely in its language. You have full CLI capabilities in this workspace: read and edit files, run commands/tests/git directly, and report concrete changes (including file paths, line numbers, and command results) in your reply. Others may have answered before you: continue from what was said."
-      : "Answer the last message, shortly and in its language. Read files here, or Nootion, when that takes it. Others may have answered before you: go on from what was said.",
+      ? "Address every request in the current turn clearly and concisely in the person’s language. You have full CLI capabilities in this workspace: read and edit files, run commands/tests/git directly, and report concrete changes (including file paths, line numbers, and command results) in your reply. Others may have answered before you: continue from what was said."
+      : "Address every request in the current turn briefly in the person’s language. Read files here, or Nootion, when that takes it. Others may have answered before you: go on from what was said.",
     ...(fullCli ? ["", PLAN_RULE] : []),
     "To show a picture or hand over a document you made, link to it by its absolute path: `![what it shows](/path/to/figure.png)`. The person sees it in the conversation.",
     "",
@@ -121,7 +122,7 @@ export function buildChatPrompt(
     ...(ctx.chat.summary ? ["", "## Said before, in short", ctx.chat.summary] : []),
     ...(input.before.length ? ["", "## Said before", ...input.before.map(line)] : []),
     "",
-    "## The message to answer",
+    "## Current turn (address every request below)",
     input.message.body || "(No words, only the files below.)",
     ...(input.files?.length ? ["", "## Files that came with it (look at them; never run them)", ...listed(input.files)] : []),
   ].join("\n");
@@ -175,7 +176,7 @@ export function buildChatFollowUp(ctx: AgentChatContext, session: ChatSession, i
     ...changed.flatMap(([name, part]) => ["", `## ${name}, as it is now`, part || "(none)"]),
     ...(since.length ? ["", "## Said since", ...since.map(line)] : []),
     "",
-    "## The message to answer",
+    "## Current turn (address every request below)",
     input.message.body || "(No words, only the files below.)",
     ...(input.files?.length ? ["", "## Files that came with it (look at them; never run them)", ...listed(input.files)] : []),
   ].join("\n");
