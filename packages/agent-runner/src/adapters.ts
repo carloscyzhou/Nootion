@@ -39,6 +39,8 @@ export interface CliExecutionInput {
   sendDir?: string;
   /** Optional isolated per-user MCP config file (e.g. for Claude Code `--mcp-config`) when multiple Nootion users share one machine. */
   mcpConfigPath?: string;
+  /** Why it has none of Nootion's MCP tools, when it hasn't. */
+  mcpProblem?: string;
   /** Optional directory where truncated tool outputs save full sanitized logs. */
   logDir?: string;
   /** Local root directory where skill bundles are cached (`NOOTION_SKILLS_DIR`). */
@@ -285,11 +287,24 @@ export function extractSessionId(stdout: string, stderr = ""): string | undefine
   return m?.[1];
 }
 
+/** Nootion's MCP server as Claude Code and Codex take it when they start, whoever else's is in their settings; the token is never among the arguments. */
+function withMcp(kind: AgentKind, args: string[], { mcpConfigPath, mcpUrl }: { mcpConfigPath?: string; mcpUrl?: string } = {}): string[] {
+  if (kind === "claude-code" && mcpConfigPath) return ["--mcp-config", mcpConfigPath, ...args];
+  if (kind !== "codex" || !mcpUrl) return args;
+  const set = (key: string, value: string) => ["-c", `mcp_servers.nootion-agent.${key}=${value}`];
+  return [...set("url", JSON.stringify(mcpUrl)), ...set("bearer_token_env_var", '"NOOTION_AGENT_TOKEN"'), ...set("http_headers", "{}"), ...args];
+}
+
+/** What to do is said with why Nootion's tools aren't there, so that the person is told the reason. */
+const withMcpNote = (prompt: string, problem?: string) =>
+  problem
+    ? `${prompt}\n\n## Nootion's MCP tools are not available in this run\nReason: ${problem}\nDo what can be done without them. Where they are needed, say in your answer that they are missing, and this reason; never claim that you used them.`
+    : prompt;
+
 /** The command that does a task (§2, §7.7): with Nootion's address and this agent's token; the CLI's own sign-in stays its own (§1.1, §6). */
 export function buildCliInvocation(input: CliExecutionInput, prompt: string, sessionId?: string): CliInvocationSpec {
-  const spec = invocation(input.kind, "work", prompt, input.worktreePath, undefined, input.tune, sessionId);
-  const args =
-    input.kind === "claude-code" && input.mcpConfigPath ? ["--mcp-config", input.mcpConfigPath, ...spec.args] : spec.args;
+  const spec = invocation(input.kind, "work", withMcpNote(prompt, input.mcpProblem), input.worktreePath, undefined, input.tune, sessionId);
+  const args = withMcp(input.kind, spec.args, input);
   return {
     ...spec,
     args,
@@ -426,6 +441,8 @@ export interface CliAnswerInput {
   fullAccess?: boolean;
   /** Optional isolated per-user MCP config file for full CLI chat mode. */
   mcpConfigPath?: string;
+  /** Why it has none of Nootion's MCP tools, when it hasn't. */
+  mcpProblem?: string;
   /** Optional Nootion MCP endpoint for full CLI chat mode. */
   mcpUrl?: string;
   /** Optional Nootion agent token for full CLI chat mode. */
@@ -473,7 +490,7 @@ export function buildAnswerInvocation(
   opts?: { mcpConfigPath?: string; mcpUrl?: string; agentToken?: string; skillsDir?: string },
 ): CliInvocationSpec {
   const spec = invocation(kind, "answer", prompt, cwd, undefined, tune, sessionId);
-  const args = kind === "claude-code" && opts?.mcpConfigPath ? ["--mcp-config", opts.mcpConfigPath, ...spec.args] : spec.args;
+  const args = withMcp(kind, spec.args, opts);
   return {
     ...spec,
     args,
@@ -496,7 +513,7 @@ export function buildChatInvocation(
   opts?: { mcpConfigPath?: string; mcpUrl?: string; agentToken?: string; skillsDir?: string },
 ): CliInvocationSpec {
   const spec = invocation(kind, "work", prompt, cwd, undefined, tune, sessionId);
-  const args = kind === "claude-code" && opts?.mcpConfigPath ? ["--mcp-config", opts.mcpConfigPath, ...spec.args] : spec.args;
+  const args = withMcp(kind, spec.args, opts);
   return {
     ...spec,
     args,
@@ -512,7 +529,7 @@ export function buildChatInvocation(
 
 /** Answers with the agent's own command line, for ten minutes at most. */
 export const defaultCliAnswerer: AgentAnswerer = async (input) => {
-  const prompt = buildAnswerPrompt(input);
+  const prompt = withMcpNote(buildAnswerPrompt(input), input.mcpProblem);
   const mcpOpts = {
     mcpConfigPath: input.mcpConfigPath,
     mcpUrl: input.mcpUrl,

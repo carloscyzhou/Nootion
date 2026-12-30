@@ -2,7 +2,8 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { AgentRunner } from "../src/runner.js";
 import type { AgentContextPack } from "@nootion/shared";
 import { chooseProject } from "../src/projects.js";
 import { launchAgent, systemdUnit, trimLog, withCron } from "../src/service.js";
@@ -164,7 +165,17 @@ describe("@nootion/agent-runner security, CLI adapters, and git worktree isolati
       prompt,
     );
     expect(codexSpec.binary).toBe("codex");
-    expect(codexSpec.args.slice(0, 3)).toEqual(["exec", "--cd", "/tmp/wt"]);
+    // Nootion's MCP server with this agent's own token, whatever is in config.toml; the token itself isn't in the arguments.
+    expect(codexSpec.args.slice(0, 9)).toEqual([
+      ...["-c", 'mcp_servers.nootion-agent.url="http://localhost:3000/mcp"'],
+      ...["-c", 'mcp_servers.nootion-agent.bearer_token_env_var="NOOTION_AGENT_TOKEN"'],
+      ...["-c", "mcp_servers.nootion-agent.http_headers={}"],
+      ...["exec", "--cd", "/tmp/wt"],
+    ]);
+    expect(codexSpec.args.join(" ")).not.toContain("nta_secret");
+    expect(codexSpec.env).toMatchObject({ NOOTION_AGENT_TOKEN: "nta_secret" });
+    const without = { kind: "codex", mode: "implement", worktreePath: "/tmp/wt", branch: "b", mcpUrl: "u", agentToken: "t", contextPack: sampleContextPack, mcpProblem: "HTTP 502" } as const;
+    for (const session of [undefined, "session-1"]) expect(buildCliInvocation(without, "Go on", session).args.at(-1)).toContain("Reason: HTTP 502");
 
     const claudeSpec = buildCliInvocation(
       {
@@ -528,4 +539,31 @@ describe("@nootion/agent-runner security, CLI adapters, and git worktree isolati
     );
     expect(parseQuestion("No question here")).toBeUndefined();
   });
+});
+
+it("retries a failed review after a minute and suppresses completed versions", async () => {
+  const executeReview = vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValue(undefined);
+  let run: () => Promise<void>;
+  const runner = {
+    api: async () => ({ tasks: [{ id: "t", version: 1, status: "in_review", reviewerAgentId: "lead", assigneeAgentId: "worker" }] }),
+    config: {}, slots: new Map(), reviewedTaskVersions: new Map(), lowNow: true,
+    repoFor: () => "/tmp", executeReview,
+    occupy: vi.fn((_slot, fn) => { run = fn; }),
+  };
+  const poll = () => Reflect.get(AgentRunner.prototype, "workIn").call(runner, "space", { id: "lead" });
+  const clock = vi.spyOn(Date, "now").mockReturnValue(1000);
+  try {
+    await poll();
+    await expect(run!()).rejects.toThrow("offline");
+    await poll();
+    expect(runner.occupy).toHaveBeenCalledTimes(1);
+    clock.mockReturnValue(61000);
+    await poll();
+    expect(runner.occupy).toHaveBeenCalledTimes(2);
+    await run!();
+    await poll();
+    expect(runner.occupy).toHaveBeenCalledTimes(2);
+  } finally {
+    clock.mockRestore();
+  }
 });

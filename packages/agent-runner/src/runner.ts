@@ -84,6 +84,8 @@ export interface AgentRunnerConfig {
   onAccountAction?: (action: RunnerAccountDesiredAction, opts?: { clearLocalConfig?: boolean }) => Promise<void> | void;
   /** Optional isolated per-user MCP config file (e.g. for Claude Code `--mcp-config`). */
   mcpConfigPath?: string;
+  /** Before each start of the command line: sees to its access to Nootion's MCP tools, and says why when there is none. */
+  prepareMcp?: () => Promise<string | undefined>;
   /** Tells one account of its command line from another, by what it keeps on this computer; null when nobody is signed in. */
   account?: () => string | null;
   /** Non-secret CLI account fingerprint + masked label reported to Nootion for shared-quota display. */
@@ -314,7 +316,7 @@ export class AgentRunner {
   private lastAlive = 0;
   private beating = true;
   private readonly seenSeqs = new Set<number>();
-  private readonly reviewedTaskVersions = new Set<string>();
+  private readonly reviewedTaskVersions = new Map<string, number>();
   private readonly processedTaskVersions = new Set<string>();
   /** When the merge of an accepted task failed. */
   private readonly mergeFailed = new Map<string, number>();
@@ -333,8 +335,11 @@ export class AgentRunner {
 
   constructor(private readonly config: AgentRunnerConfig) {
     this.baseUrl = config.baseUrl.replace(/\/+$/, "");
-    this.executor = config.executor ?? defaultCliExecutor;
-    this.answerer = config.answerer ?? defaultCliAnswerer;
+    const [execute, answer] = [config.executor ?? defaultCliExecutor, config.answerer ?? defaultCliAnswerer];
+    // Whatever it is started for, it has Nootion's tools, or is told why not.
+    this.executor = async (input) => execute({ ...input, mcpProblem: await config.prepareMcp?.() });
+    this.answerer = async (input) =>
+      answer({ mcpConfigPath: config.mcpConfigPath, mcpUrl: `${this.baseUrl}/mcp`, agentToken: config.agentToken, ...input, mcpProblem: await config.prepareMcp?.() });
     this.probeDisabled = config.disableQuotaProbe ?? isQuotaProbeDisabled(os.homedir(), process.env, config.dataDir);
     this.maxCycles = Math.max(1, config.maxSameReasonCycles ?? MAX_SAME_REASON_BLOCK_CYCLES);
     this.log =
@@ -1623,9 +1628,6 @@ export class AgentRunner {
         ...(opts?.fullAccess ? { fullAccess: true } : {}),
         ...(opts?.trackActivity ? { onActivity: onChatActivity } : {}),
         signal,
-        mcpConfigPath: this.config.mcpConfigPath,
-        mcpUrl: `${this.baseUrl}/mcp`,
-        agentToken: this.config.agentToken,
         skillsDir: this.skillsDir(),
         cachedSkills: this.cachedSkills,
         ...(sessionId ? { sessionId } : {}),
@@ -1909,13 +1911,22 @@ export class AgentRunner {
           t.assigneeAgentId !== me.id &&
           t.lastSubmittedByAgentId !== me.id &&
           t.reviewerAgentId === me.id &&
-          !this.reviewedTaskVersions.has(`${t.id}:v${t.version}`),
+          (this.reviewedTaskVersions.get(`${t.id}:v${t.version}`) ?? 0) <= Date.now(),
       );
       for (const target of reviewCandidates) {
         if (this.full) return;
-        this.reviewedTaskVersions.add(`${target.id}:v${target.version}`);
+        const key = `${target.id}:v${target.version}`;
         const dir = target.worktree && fs.existsSync(target.worktree) ? target.worktree : (this.repoFor(target) ?? this.config.repoDir);
-        this.occupy({ taskId: target.id, title: target.title, kind: "review", dir }, (signal) => this.executeReview(spaceId, me, target, dir, signal));
+        this.occupy({ taskId: target.id, title: target.title, kind: "review", dir }, async (signal) => {
+          this.reviewedTaskVersions.set(key, Infinity);
+          try {
+            await this.executeReview(spaceId, me, target, dir, signal);
+          } catch (err) {
+            // A failed context fetch, executor or verdict POST must not suppress this version forever.
+            this.reviewedTaskVersions.set(key, Date.now() + 60_000);
+            throw err;
+          }
+        });
       }
     }
 

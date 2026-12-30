@@ -3,14 +3,17 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { Client as McpClient } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import {
   connectComputer,
   connectFound,
+  defaultCliAnswerer,
   Fleet,
+  isolatedCliSpawnEnv,
+  prepareMcp,
   runningInBackground,
   savedComputers,
   saveOwnCli,
@@ -35,8 +38,13 @@ beforeEach(async () => {
   base = await app.listen({ port: 0, host: "127.0.0.1" });
   app.config.appUrl = base;
   home = fs.mkdtempSync(path.join(os.tmpdir(), "nootion-home-"));
+  vi.stubEnv("CODEX_HOME", path.join(home, ".codex"));
+  for (const key of ["NOOTION_ACCOUNT_ID", "NOOTION_AGENT_TOKEN", "NOOTION_CLI_CONFIG_DIR", "NOOTION_CREDENTIAL_URL", "NOOTION_DATA_DIR", "NOOTION_MCP_URL", "NOOTION_SKILLS_DIR", "NOOTION_WORKTREE"]) {
+    vi.stubEnv(key, undefined);
+  }
 });
 afterEach(async () => {
+  vi.unstubAllEnvs();
   await app.close();
   fs.rmSync(home, { recursive: true, force: true });
 });
@@ -223,6 +231,81 @@ describe("connecting agents without a key", () => {
     // profiles.json must never contain acct-* sub-accounts.
     const profilesRaw = fs.readFileSync(path.join(home, ".nootion", "profiles.json"), "utf8");
     expect(profilesRaw).not.toContain("acct-antigravity-work");
+  });
+
+  it("gives each account kept apart Nootion's tools with its own token, also when connected before, and says why when it can't", async () => {
+    const dirs = ["a", "b"].map((id) => path.join(home, ".nootion", "accounts", id));
+    await connectComputer({
+      baseUrl: base,
+      code: codeOf(await pairing()),
+      home,
+      clis: ["antigravity"],
+      subAccounts: dirs.map((dataDir, i) => ({ accountId: `acc-${i}`, kind: "antigravity", label: `acc-${i}`, dataDir, serviceId: `acct-${i}`, fingerprint: `fp-${i}` })),
+      log: () => {},
+    });
+    const own = path.join(home, ".gemini", "config", "mcp_config.json");
+    const before = fs.readFileSync(own, "utf8");
+    const [main] = savedConnections(home);
+    const accounts = dirs.map((dataDir) => ({ c: savedConnections(home, dataDir)[0]!, cli: path.join(dataDir, "cli-home") }));
+    expect(new Set([main!, ...accounts.map((a) => a.c)].map((c) => c.token)).size).toBe(3);
+
+    // As they were left by earlier versions: signed in and connected, without the server; what else is there stays.
+    const fileOf = (cli: string) => path.join(isolatedCliSpawnEnv("antigravity", home, { NOOTION_CLI_CONFIG_DIR: cli }).HOME!, ".gemini", "config", "mcp_config.json");
+    fs.mkdirSync(path.dirname(fileOf(accounts[0]!.cli)), { recursive: true });
+    fs.writeFileSync(fileOf(accounts[0]!.cli), '{"mcpServers":{"mine":{"command":"x"}}}');
+    for (const { c, cli } of accounts) {
+      expect(await prepareMcp(c, home, cli)).toBeUndefined();
+      const text = fs.readFileSync(fileOf(cli), "utf8");
+      const server = JSON.parse(text).mcpServers["nootion-agent"] as { serverUrl: string; headers: { Authorization: string } };
+      expect(server).toEqual({ serverUrl: `${base}/mcp`, headers: { Authorization: `Bearer ${c.token}` } });
+      for (const other of [main!, ...accounts.map((a) => a.c)]) if (other !== c) expect(text).not.toContain(other.token);
+      expect(fs.statSync(fileOf(cli)).mode & 0o777).toBe(0o600);
+      // With what is written there: the tools are found, and used as this agent.
+      const { client, call } = await mcp(server.headers.Authorization.slice("Bearer ".length));
+      expect((await client.listTools()).tools.map((t) => t.name)).toEqual(expect.arrayContaining(["message_send", "agent_list", "message_thread"]));
+      expect((await call("agent_list")).text).toContain(c.name);
+      expect(await call("message_send", { body: `Hello from ${c.name}`, space_id: space })).toMatchObject({ error: false });
+      expect((await call("message_thread", { space_id: space })).text).toContain(`Hello from ${c.name}`);
+    }
+    expect(JSON.parse(fs.readFileSync(fileOf(accounts[0]!.cli), "utf8")).mcpServers.mine).toEqual({ command: "x" });
+
+    // The person's own settings are read, never written.
+    expect(await prepareMcp(main!, home)).toBeUndefined();
+    fs.writeFileSync(own, "{}");
+    expect(await prepareMcp(main!, home)).toContain(own);
+    expect(fs.readFileSync(own, "utf8")).toBe("{}");
+    fs.writeFileSync(own, before);
+
+    // Why it can't, without a word of a token.
+    const [{ c, cli }] = accounts as [(typeof accounts)[0]];
+    const reasons = [await prepareMcp({ ...c, baseUrl: "http://127.0.0.1:1" }, home, path.join(home, "elsewhere"))];
+    fs.writeFileSync(fileOf(cli), `{"broken ${c.token}`);
+    reasons.push(await prepareMcp(c, home, cli));
+    expect(fs.readFileSync(fileOf(cli), "utf8")).toContain("broken");
+    fs.rmSync(fileOf(cli));
+    await admin.delete(`/api/spaces/${space}/agents/${(await roster()).find((a) => a.name === c.name)!.id}/token`);
+    reasons.push(await prepareMcp(c, home, cli));
+    expect(reasons).toEqual([expect.stringMatching(/reached|连不上/), expect.stringMatching(/JSON/), expect.stringMatching(/refuses|不认/)]);
+    expect(reasons.join()).not.toContain("nta_");
+  });
+
+  it("tells a command line why it has none of Nootion's tools, whether its session is new or goes on", async () => {
+    const bin = path.join(home, "bin");
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, "agy"), `#!/bin/sh\nprintf '%s' "$*" > "${home}/said"\necho ok\n`, { mode: 0o755 });
+    const { PATH } = process.env;
+    process.env.PATH = `${bin}:/usr/bin:/bin`;
+    try {
+      const input = { kind: "antigravity", cwd: home, name: "a", duty: "", rules: "", from: "c", body: "hi", before: [], doing: "", prompt: "Hi", fullAccess: true };
+      for (const sessionId of [undefined, "session-1"]) {
+        await defaultCliAnswerer({ ...input, sessionId, mcpProblem: "HTTP 502" });
+        expect(fs.readFileSync(path.join(home, "said"), "utf8")).toContain("Reason: HTTP 502");
+      }
+      await defaultCliAnswerer(input);
+      expect(fs.readFileSync(path.join(home, "said"), "utf8")).not.toContain("not available");
+    } finally {
+      process.env.PATH = PATH;
+    }
   });
 
   it("works from the command itself, with the runner the server gives", async () => {

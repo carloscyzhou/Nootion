@@ -172,7 +172,7 @@ describe("Token & speed runner optimizations", () => {
     expect(selectTaskToolGroups({ ...pack, effectiveSpec: "Fix query_database for 数据库, not agent_wait" }, "review")).toEqual(["review", "memory", "query_database"]);
     expect(groups).toEqual(["task", "memory"]);
     const allowed = expandMcpToolGroups(groups)!;
-    expect(allowed.size).toBe(17);
+    expect(allowed.size).toBe(18);
     expect(allowed.has("context_pack")).toBe(true);
     expect(allowed.has("create_database")).toBe(false);
   });
