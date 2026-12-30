@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { asOneAnswer, lineReader, toolEventsIn, toolsIn, watchStream, watchToolStream } from "../src/activity.js";
+import { asOneAnswer, lineReader, toolEventsIn, toolsIn, watchStream, watchToolStream, type ToolActivityUpdate } from "../src/activity.js";
 import { invocation, extractSessionId, parseCliUsageAndOutput } from "../src/index.js";
 
 const lines = (...events: object[]) => events.map((e) => JSON.stringify(e)).join("\n");
@@ -223,5 +223,30 @@ describe("what a command line does", () => {
       status: "running",
       outputState: "captured",
     });
+  });
+});
+
+describe("the plan of a run", () => {
+  const seen = (events: object[]) => {
+    const out: ToolActivityUpdate[] = [];
+    const watch = watchToolStream("/w", (tool) => tool && out.push(tool));
+    for (const e of events) watch(Buffer.from(`${JSON.stringify(e)}\n`));
+    return out;
+  };
+  it("comes from the plan tool of the agent, not from how many tools it used", () => {
+    const [plan] = seen([
+      { type: "assistant", message: { id: "m", content: [{ type: "tool_use", id: "t", name: "TodoWrite", input: { todos: [{ content: "Read", status: "completed" }, { content: "Write", status: "in_progress" }, { content: "Test", status: "pending" }] } }] } },
+    ]);
+    expect(plan).toMatchObject({ id: "plan", steps: [{ title: "Read", status: "done" }, { title: "Write", status: "running" }, { title: "Test", status: "pending" }] });
+  });
+  it("or from a checklist Antigravity writes in pieces; what it says between tools is a thought", () => {
+    const say = (text_delta: string) => ({ event: "step_update", step_update: { step_index: 1, step_type: "agent_response", state: "ACTIVE", text_delta } });
+    const out = seen([say("先看代码\n- [x] 读代码\n- [ ] 改代"), say("码\n- [ ] 测试\n"), { event: "step_update", step_update: { step_index: 2, step_type: "tool", state: "ACTIVE", tool_name: "run_command", tool_info: { parameters: { CommandLine: "ls" } } } }]);
+    expect(out.filter((u) => u.id === "plan").at(-1)!.steps).toEqual([
+      { title: "读代码", status: "done" },
+      { title: "改代码", status: "running" },
+      { title: "测试", status: "pending" },
+    ]);
+    expect(out.slice(-2)).toMatchObject([{ name: "Thinking", output: "先看代码" }, { name: "run_command", status: "running" }]);
   });
 });

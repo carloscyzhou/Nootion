@@ -197,7 +197,7 @@ describe("@nootion/agent-runner security, CLI adapters, and git worktree isolati
     expect(agySpec.binary).toBe("agy");
     // Refused every tool otherwise; answering a message changes nothing, and stays without it.
     expect(agySpec.args).toEqual(["-p", prompt, "--dangerously-skip-permissions", "--output-format", "stream-json"]);
-    expect(buildAnswerInvocation("antigravity", "/tmp/wt", prompt).args).toEqual(["-p", prompt, "--output-format", "json"]);
+    expect(buildAnswerInvocation("antigravity", "/tmp/wt", prompt).args).toEqual(["-p", prompt, "--output-format", "stream-json"]);
 
     const parsed = parseCliUsageAndOutput(
       JSON.stringify({

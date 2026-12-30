@@ -1,11 +1,14 @@
-import { useEffect, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
-import { FileCode2, Slash } from "lucide-react";
+import { useEffect, useMemo, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import type { LucideIcon } from "lucide-react";
 import type { AgentInfo } from "@nootion/shared";
+import { matchFiles } from "./fileLinks";
 import { AgentMark, agentState } from "./parts";
+import { FileTypeIcon } from "./RichText";
 
 export interface SlashCommand {
   name: string;
   label: string;
+  icon: LucideIcon;
   run: () => void;
 }
 
@@ -23,6 +26,8 @@ export function mentionedAgents(body: string, agents: Pick<AgentInfo, "id" | "na
   return found.sort((x, y) => x.at - y.at).map((f) => f.id);
 }
 
+const NO_FILES: string[] = [];
+
 type Choice =
   | { kind: "agent"; key: string; agent: AgentInfo }
   | { kind: "file"; key: string; path: string }
@@ -31,7 +36,7 @@ type Choice =
 /** Names agents or files as one types "@", and runs slash commands as one types "/". */
 export function useMentions({
   agents,
-  files = [],
+  files = NO_FILES,
   commands = [],
   body,
   setBody,
@@ -62,6 +67,9 @@ export function useMentions({
   const query = atTyped?.[1] ?? slashTyped?.[1];
   const q = (query ?? "").toLocaleLowerCase();
 
+  const naming = !!atTyped;
+  const found = useMemo(() => (naming ? matchFiles(files, q, 20) : NO_FILES), [files, q, naming]);
+
   const choices: Choice[] = dismissed
     ? []
     : atTyped
@@ -69,10 +77,7 @@ export function useMentions({
           ...agents
             .filter((a) => a.name.toLocaleLowerCase().includes(q))
             .map((agent): Choice => ({ kind: "agent", key: `a:${agent.id}`, agent })),
-          ...files
-            .filter((f) => f.toLocaleLowerCase().includes(q))
-            .slice(0, 12)
-            .map((p): Choice => ({ kind: "file", key: `f:${p}`, path: p })),
+          ...found.map((p): Choice => ({ kind: "file", key: `f:${p}`, path: p })),
         ]
       : slashTyped
         ? commands
@@ -109,7 +114,7 @@ export function useMentions({
     list: choices.length > 0 && (
       <div
         role="listbox"
-        className={`absolute left-0 z-10 max-h-72 w-80 max-w-full overflow-y-auto rounded-xl bg-card p-1.5 shadow-sm ring-1 ring-line ${above ? "bottom-full mb-2" : "top-full mt-2"}`}
+        className={`absolute left-0 z-10 max-h-72 w-96 max-w-full overflow-y-auto rounded-xl bg-card p-1.5 ring-1 ring-line ${above ? "bottom-full mb-2" : "top-full mt-2"}`}
         data-mention-list
       >
         {choices.map((c, i) => (
@@ -117,6 +122,7 @@ export function useMentions({
             key={c.key}
             role="option"
             aria-selected={i === active}
+            ref={i === active ? (el) => el?.scrollIntoView({ block: "nearest" }) : undefined}
             onMouseEnter={() => setActive(i)}
             onMouseDown={(e) => {
               e.preventDefault();
@@ -134,13 +140,16 @@ export function useMentions({
               </>
             ) : c.kind === "file" ? (
               <>
-                <FileCode2 size={16} className="shrink-0 text-dim" aria-hidden />
-                <span className="min-w-0 flex-1 truncate font-mono text-xs text-ink">{c.path}</span>
+                <FileTypeIcon path={c.path} className="w-6" />
+                <span className="flex min-w-0 flex-1 items-baseline gap-2" title={c.path}>
+                  <span className="max-w-3/4 shrink-0 truncate text-sm">{c.path.split("/").pop()}</span>
+                  <span className="min-w-0 truncate text-xs text-dim">{c.path.split("/").slice(0, -1).join("/")}</span>
+                </span>
               </>
             ) : (
               <>
-                <Slash size={15} className="shrink-0 text-dim" aria-hidden />
-                <span className="shrink-0 font-mono text-xs font-medium text-ink">/{c.command.name}</span>
+                <c.command.icon size={16} className="shrink-0 text-dim" aria-hidden />
+                <span className="w-20 shrink-0 text-sm">/{c.command.name}</span>
                 <span className="min-w-0 flex-1 truncate text-xs text-dim">{c.command.label}</span>
               </>
             )}

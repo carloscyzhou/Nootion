@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { listWorkspaceChanges, readWorkspaceFile, resolveWorkspaceFilePath, WORKSPACE_MAX_BYTES } from "../src/agent-workspace.js";
+import { listWorkspaceChanges, listWorkspaceTree, readWorkspaceFile, resolveWorkspaceFilePath, WORKSPACE_MAX_BYTES } from "../src/agent-workspace.js";
 
 let repoDir: string;
 
@@ -46,6 +46,17 @@ describe("agent-workspace security and diff/file reading", () => {
     } finally {
       fs.rmSync(outside, { recursive: true, force: true });
     }
+  });
+
+  it("lists all files but the ignored ones, and keeps the list for a moment", () => {
+    fs.writeFileSync(path.join(repoDir, ".gitignore"), "secret.env\n");
+    fs.writeFileSync(path.join(repoDir, "secret.env"), "x");
+    fs.writeFileSync(path.join(repoDir, "src/名字.ts"), "x");
+    expect(listWorkspaceTree(repoDir, 1000)).toEqual({ available: true, files: [".gitignore", "src/app.ts", "src/名字.ts"], truncated: false });
+    fs.writeFileSync(path.join(repoDir, "later.ts"), "x");
+    expect(listWorkspaceTree(repoDir, 2000).files).not.toContain("later.ts");
+    expect(listWorkspaceTree(repoDir, 60_000).files).toContain("later.ts");
+    expect(listWorkspaceTree(null)).toEqual({ available: false, files: [], truncated: false });
   });
 
   it("lists modified and untracked files and returns unified diff + file content", () => {

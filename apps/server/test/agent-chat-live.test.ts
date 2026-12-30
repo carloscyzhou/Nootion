@@ -1,0 +1,121 @@
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import type { FastifyInstance } from "fastify";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { AgentRunner, type AgentAnswerer } from "@nootion/agent-runner";
+import type { AgentChatInfo, AgentInfo, AgentMessageInfo } from "@nootion/shared";
+import { makeApp, setupAdmin, type Client } from "./helpers.js";
+
+vi.setConfig({ testTimeout: 20_000 });
+let app: FastifyInstance;
+let admin: Client;
+let space: string;
+let repoDir: string;
+let runner: AgentRunner | null = null;
+
+const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+const url = (rest: string) => `/api/spaces/${space}/agents${rest}`;
+
+beforeEach(async () => {
+  app = await makeApp();
+  admin = await setupAdmin(app);
+  space = (await admin.post("/api/workspaces", { name: "Team" })).json().workspace.id;
+  repoDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "nootion-chat-")));
+  execFileSync("git", ["init", "-q"], { cwd: repoDir });
+});
+afterEach(async () => {
+  await runner?.stop();
+  runner = null;
+  await app.close();
+  fs.rmSync(repoDir, { recursive: true, force: true });
+});
+
+async function begin(answerer: AgentAnswerer | null) {
+  const { token, agent } = (await admin.post(url("/tokens"), { name: "claude", kind: "claude-code" })).json() as { token: string; agent: AgentInfo };
+  const baseUrl = await app.listen({ port: 0, host: "127.0.0.1" });
+  if (answerer) runner = new AgentRunner({ baseUrl, agentToken: token, kind: "claude-code", repoDir, dataDir: repoDir, answerer, disableQuotaProbe: true, fallbackPollIntervalMs: 200, log: () => {} });
+  await runner?.start();
+  const chat = (await admin.post(url("/chats"), { agentId: agent.id })).json().chat as AgentChatInfo;
+  const say = async (body: string, more: object = {}) => (await admin.post(url(`/chats/${chat.id}/messages`), { body, ...more })).json().message as AgentMessageInfo;
+  const read = async () => (await admin.get(url(`/chats/${chat.id}`))).json() as { chat: AgentChatInfo; messages: AgentMessageInfo[] };
+  const me = async () => ((await admin.get(url(""))).json().agents as AgentInfo[]).find((a) => a.id === agent.id)!;
+  return { token, chat, say, read, me };
+}
+const soon = <T>(check: () => Promise<T>) => vi.waitFor(check, { timeout: 8000, interval: 50 });
+const result = (text: string) => ({ text, tokensUsed: 0, costCentsUsed: 0 });
+const naming = (prompt = "") => prompt.includes("Name the conversation");
+
+it("shows a picture on the agent's computer in the answer, and names the conversation, unless a person did", async () => {
+  fs.writeFileSync(path.join(repoDir, "fig 1.png"), PNG);
+  const { chat, say, read } = await begin(async ({ prompt }) => result(naming(prompt) ? "「动机图与总览图」" : `图好了：\n![图1](${repoDir}/fig 1.png)\n\`![x](${repoDir}/fig 1.png)\``));
+  await say("帮我画两张图，一张动机图一张总览图，放在论文里");
+  const answer = await soon(async () => {
+    const found = (await read()).messages.find((m) => m.fromType === "agent");
+    expect(found).toBeTruthy();
+    return found!;
+  });
+  expect(answer.files).toHaveLength(1);
+  expect(answer.body).toContain(`![图1](${answer.files[0]!.url})`);
+  // In code it is no picture.
+  expect(answer.body).toContain(`\`![x](${repoDir}/fig 1.png)\``);
+  expect((await admin.get(answer.files[0]!.url)).statusCode).toBe(200);
+  expect(fs.existsSync(path.join(repoDir, "fig 1.png"))).toBe(true);
+  await soon(async () => expect((await read()).chat.title).toBe("动机图与总览图"));
+
+  await admin.patch(url(`/chats/${chat.id}`), { title: "Mine" });
+  await say("再来一次");
+  await soon(async () => expect((await read()).messages.filter((m) => m.fromType === "agent")).toHaveLength(2));
+  expect((await read()).chat.title).toBe("Mine");
+});
+
+it("answers one after the other, or stops at once for a message that interrupts; meanwhile the agent is in conversation", async () => {
+  const asked: string[] = [];
+  let release = () => {};
+  const { chat, say, read, me } = await begin(async ({ prompt, signal, onProgress }) => {
+    if (naming(prompt)) return result("名字");
+    onProgress?.({ tokens: 9, inputTokens: 7, outputTokens: 2, model: "claude-opus-5-6" });
+    const last = ["slow one", "waits", "stop that"].filter((x) => prompt!.includes(x)).at(-1)!;
+    asked.push(last);
+    if (asked.length === 1)
+      await new Promise<void>((done, fail) => {
+        release = done;
+        signal?.addEventListener("abort", () => fail(new Error("aborted")));
+      });
+    return result(`did: ${last}`);
+  });
+  const slow = await say("slow one");
+  await soon(async () => {
+    const now = await me();
+    expect(now).toMatchObject({ status: "busy", runningTaskIds: [`chat:${chat.id}`] });
+  });
+  await say("waits");
+  expect((await read()).chat.waiting).toBe(true);
+  expect(asked).toEqual(["slow one"]);
+
+  const last = await say("stop that", { mode: "interrupt" });
+  expect(last.interrupt).toBe(true);
+  await soon(async () => expect((await read()).chat.waiting).toBe(false));
+  release();
+  const answers = (await read()).messages.filter((m) => m.fromType === "agent");
+  // Those before it are part of what the one answer is about.
+  expect(answers.map((m) => [m.replyToId, m.body])).toEqual([[last.id, "did: stop that"]]);
+  expect(answers.some((m) => m.replyToId === slow.id)).toBe(false);
+  await soon(async () => expect(await me()).toMatchObject({ status: "online", runningTaskIds: [] }));
+  // What the stopped one took counts too.
+  expect((await admin.get(url(`/chats/${chat.id}`))).json().usageBy).toContainEqual(expect.objectContaining({ model: "claude-opus-5-6", inputTokens: 7, outputTokens: 2, totalTokens: 9 }));
+});
+
+it("lists the workspace for a person; an agent only names its own conversation", async () => {
+  const { token, chat } = await begin(null);
+  const other = (await admin.post(url("/tokens"), { name: "other", kind: "codex" })).json().token as string;
+  const as = (bearer: string, payload: object) => app.inject({ method: "PATCH", url: url(`/chats/${chat.id}`), headers: { authorization: `Bearer ${bearer}` }, payload });
+  expect((await as(token, { title: "A name" })).statusCode).toBe(200);
+  expect((await as(token, { archived: true })).statusCode).toBe(400);
+  expect((await as(other, { title: "Not mine" })).statusCode).toBeGreaterThanOrEqual(400);
+  const tree = await admin.get(url(`/chats/${chat.id}/tree`));
+  expect(tree.statusCode).toBe(200);
+  expect(tree.json()).toMatchObject({ files: expect.any(Array), truncated: false });
+  expect((await app.inject({ method: "GET", url: url(`/chats/${chat.id}/tree`) })).statusCode).toBe(401);
+});

@@ -2,8 +2,10 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   AGENT_TOOL_USE_LIMITS,
+  PLAN_TOOL_ID,
   sanitizeAgentText,
   sanitizeSensitiveText,
+  type AgentPlanStep,
   type AgentToolOutputState,
   type AgentToolUse,
   type AgentToolUseStatus,
@@ -18,7 +20,7 @@ export type ToolActivityUpdate = Pick<AgentToolUse, "name" | "what"> &
   Partial<
     Pick<
       AgentToolUse,
-      "id" | "status" | "statusReason" | "exitCode" | "outputState" | "input" | "output" | "truncated" | "logFile" | "startedAt" | "finishedAt" | "durationMs"
+      "id" | "status" | "statusReason" | "exitCode" | "outputState" | "input" | "output" | "truncated" | "logFile" | "startedAt" | "finishedAt" | "durationMs" | "steps"
     >
   >;
 
@@ -68,6 +70,35 @@ export function extractExitCode(raw: unknown, text = ""): number | null {
     if (Number.isInteger(parsed) && parsed >= -1000 && parsed <= 1000) return parsed;
   }
   return null;
+}
+
+const planUpdate = (steps: AgentPlanStep[]): ToolActivityUpdate => {
+  const now = steps.find((s) => s.status === "running") ?? steps.find((s) => s.status === "pending");
+  return { id: PLAN_TOOL_ID, name: "Plan", what: (now ?? steps.at(-1))?.title.slice(0, 120) ?? "", status: now ? "running" : "success", steps };
+};
+
+/** The plan a tool was given: `update_steps` of Antigravity, `TodoWrite` of Claude Code, `update_plan` of others. */
+function planFromTool(name: unknown, input: unknown): ToolActivityUpdate | null {
+  if (!/^(?:update_steps|todo_?write|update_plan|write_todos)$/i.test(String(name))) return null;
+  const given = record(input);
+  const list = [given.steps, given.todos, given.plan].find(Array.isArray) as unknown[] | undefined;
+  const steps = (list ?? []).map(record).flatMap((s): AgentPlanStep[] => {
+    const title = [s.title, s.content, s.step, s.description, s.text].find((v) => typeof v === "string" && v.trim()) as string | undefined;
+    if (!title) return [];
+    const status = String(s.status ?? "").toLowerCase();
+    return [{ title: sanitizeSensitiveText(title.trim(), 200), status: /^(?:done|completed?|cancelled)$/.test(status) ? "done" : /progress|active|running/.test(status) ? "running" : "pending" }];
+  });
+  return steps.length ? planUpdate(steps.slice(0, 30)) : null;
+}
+
+/** The plan in what an agent writes, for one without a tool for it: a checklist, whose first open step is the one it is at. */
+export function planFromText(text: string): ToolActivityUpdate | null {
+  const found = [...text.matchAll(/^\s*[-*] \[([ xX])\] +(.+)$/gm)];
+  if (found.length < 2) return null;
+  const steps = found.slice(0, 30).map((m): AgentPlanStep => ({ title: sanitizeSensitiveText(m[2]!.replace(/\*\*|`/g, "").trim(), 200), status: m[1] === " " ? "pending" : "done" }));
+  const next = steps.find((s) => s.status === "pending");
+  if (next) next.status = "running";
+  return planUpdate(steps);
 }
 
 /** What a tool is used for, in a few words. Never leaks raw secrets/tokens/passwords. */
@@ -221,6 +252,11 @@ export function toolEventsIn(event: Event, cwd: string, logDir?: string): ToolAc
           ...(clean.truncated ? { truncated: true } : {}),
         });
       } else if (c.type === "tool_use" && c.name) {
+        const plan = planFromTool(c.name, c.input);
+        if (plan) {
+          out.push(plan);
+          continue;
+        }
         const inp = summarizeToolInput(c.input, cwd);
         out.push({
           ...(typeof c.id === "string" && c.id ? { id: c.id.slice(0, 128) } : {}),
@@ -302,6 +338,8 @@ export function toolEventsIn(event: Event, cwd: string, logDir?: string): ToolAc
   }
   if (event.event === "step_update" && step.step_type === "tool" && step.tool_name) {
     const info = record(step.tool_info);
+    const plan = planFromTool(step.tool_name, info.parameters);
+    if (plan) return [plan];
     const rawId = step.step_id ?? step.id ?? info.call_id ?? (step.step_index !== undefined ? `step-${step.step_index}` : undefined);
     const id = rawId !== undefined ? String(rawId).slice(0, 128) : undefined;
     const state = String(step.state ?? "").toUpperCase();
@@ -389,12 +427,52 @@ export const watchStream = (cwd: string, onActivity: OnActivity) =>
     for (const tool of event ? toolsIn(event, cwd) : []) onActivity(tool);
   });
 
-/** Rich stream watcher emitting full tool lifecycle updates (running -> success/error, sanitized tail+summary output, optional full log file). */
-export const watchToolStream = (cwd: string, onActivity: OnActivity, logDir?: string) =>
-  lineReader((line) => {
+/** What an agent writes in an event, by the message it is part of: Claude Code tells a text whole, Antigravity in pieces. */
+function textIn(event: Event): { id: string; text: string } | null {
+  if (event.type === "assistant") {
+    const message = record(event.message);
+    const text = (Array.isArray(message.content) ? message.content : [])
+      .map(record)
+      .filter((c) => c.type === "text" && typeof c.text === "string")
+      .map((c) => c.text)
+      .join("\n");
+    return text ? { id: String(message.id ?? ""), text } : null;
+  }
+  const step = record(event.step_update);
+  if (event.event !== "step_update" || step.step_type !== "agent_response" || typeof step.text_delta !== "string") return null;
+  return { id: `step-${step.step_index}`, text: step.text_delta };
+}
+
+/**
+ * Rich stream watcher emitting full tool lifecycle updates (running -> success/error, sanitized tail+summary output,
+ * optional full log file). What the agent says between two tools is told as a thought, once the next tool begins: what it
+ * says last is its answer.
+ */
+export const watchToolStream = (cwd: string, onActivity: OnActivity, logDir?: string) => {
+  let said = { id: "", text: "" };
+  return lineReader((line) => {
     const event = parse(line);
-    for (const tool of event ? toolEventsIn(event, cwd, logDir) : []) onActivity(tool);
+    if (!event) return;
+    // What sub-agents say and plan is theirs.
+    const own = !event.parent_tool_use_id;
+    const text = own ? textIn(event) : null;
+    if (text) {
+      said = text.id && text.id === said.id ? { id: said.id, text: said.text + text.text } : text;
+      const plan = planFromText(said.text);
+      if (plan) onActivity(plan);
+    }
+    for (const tool of toolEventsIn(event, cwd, logDir)) {
+      if (tool.id === PLAN_TOOL_ID && !own) continue;
+      const aside = tool.status === "running" && tool.id !== PLAN_TOOL_ID && own ? said.text.replace(/^\s*[-*] \[[ xX]\] .*$/gm, "").trim() : "";
+      if (aside) {
+        const { text: clean } = sanitizeAgentText(aside, AGENT_TOOL_USE_LIMITS.maxOutputChars);
+        onActivity({ id: `said-${said.id}`.slice(0, 128), name: "Thinking", what: clean.split("\n").find((l) => l.trim())?.trim().slice(0, 120) ?? "", status: "success", outputState: "captured", output: clean });
+        said = { id: "", text: "" };
+      }
+      onActivity(tool);
+    }
   });
+};
 
 const count = (v: unknown) => (typeof v === "number" && v > 0 ? Math.round(v) : 0);
 

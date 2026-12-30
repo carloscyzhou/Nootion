@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -164,6 +165,61 @@ export function optimizeScreenshotsForSend(
     kept.push(chosen);
   }
   return { paths: kept, droppedImages, compressedCount, savedBytes };
+}
+
+/** What the page can't open from the workspace by itself, unlike code and text. */
+const DOCUMENT_EXT = /\.(?:pdf|docx?|pptx?|xlsx?|zip|mp4|webm|mp3|wav|svg)$/i;
+const PICTURE_EXT = /\.(?:png|jpe?g|gif|webp|avif)$/i;
+const MAX_LINKED_BYTES = 25 * 1024 * 1024;
+
+/** The file of this computer a link in an answer means; null for anything else. Documents only from the workspace and the folder for temporary files. */
+function linkedFile(href: string, cwd: string): string | null {
+  let place = href.trim().replace(/^<(.*)>$/, "$1").replace(/\s+"[^"]*"$/, "").replace(/^file:\/\//i, "");
+  if (/^[a-z][a-z0-9+.-]+:|^#|^\/api\//i.test(place)) return null;
+  try {
+    if (!fs.existsSync(path.resolve(cwd, place))) place = decodeURIComponent(place);
+    // Where a link on the disk leads counts, not its name.
+    const file = fs.realpathSync(path.resolve(cwd, place));
+    const stat = fs.statSync(file);
+    if (!stat.isFile() || !stat.size || stat.size > MAX_LINKED_BYTES) return null;
+    if (PICTURE_EXT.test(file)) return file;
+    const inside = [cwd, os.tmpdir()].some((dir) => file.startsWith(fs.realpathSync(dir) + path.sep));
+    return inside && DOCUMENT_EXT.test(file) ? file : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Sends the pictures and documents an answer links to by their path, and links to those sent instead. What can't be sent stays as written. */
+export async function sendLinked(
+  text: string,
+  cwd: string,
+  max: number,
+  send: (file: string) => Promise<AgentFile>,
+  failed: (file: string, err: Error) => void,
+): Promise<{ text: string; fileIds: string[] }> {
+  const sent = new Map<string, AgentFile | null>();
+  let out = "";
+  let at = 0;
+  // Code is matched first, so that a link in it is none.
+  for (const m of text.matchAll(/```[\s\S]*?(?:```|$)|`[^`\n]+`|(!?\[[^\]\n]*\])\((<[^>\n]+>|(?:[^()\n]|\([^()\n]*\))+)\)/g)) {
+    const file = m[1] && linkedFile(m[2]!, cwd);
+    if (!file) continue;
+    if (!sent.has(file) && sent.size < max) {
+      sent.set(
+        file,
+        await send(file).catch((err: Error) => {
+          failed(file, err);
+          return null;
+        }),
+      );
+    }
+    const there = sent.get(file);
+    if (!there) continue;
+    out += `${text.slice(at, m.index)}${m[1]}(${there.url})`;
+    at = m.index + m[0].length;
+  }
+  return { text: out + text.slice(at), fileIds: [...sent.values()].flatMap((f) => (f ? [f.id] : [])) };
 }
 
 /** What the prompt says about them. */

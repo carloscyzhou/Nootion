@@ -86,6 +86,8 @@ import {
   type UsedInput,
   type UpdateAgentByHumanInput,
   type WorkspaceRole,
+  CHAT_WORK,
+  isChatWork,
 } from "@nootion/shared";
 import { addUsage, usageList, usedIn } from "./agent-usage.js";
 import { CHAT_THREAD, chatReceiptId, formatChatTaskReceipt } from "./agent-chats.js";
@@ -729,7 +731,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
     const reviews = said.length
       ? db.select({ id: agentTasks.id }).from(agentTasks).where(and(inArray(agentTasks.id, said), eq(agentTasks.status, "in_review"), inArray(agentTasks.reviewerAgentId, ids))).all().length
       : 0;
-    const count = onTasks(identity.id).filter((t) => t.id !== taskId).length + reviews;
+    const count = onTasks(identity.id).filter((t) => t.id !== taskId).length + reviews + said.filter(isChatWork).length;
     if (count >= limit) throw new HttpError(409, "concurrency_limit_reached", `Agent "${agent.name}" already has ${count} active task(s) (limit: ${limit}).`);
   }
 
@@ -1031,6 +1033,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       answerTo: row.kind === "answer" && row.replyToId ? (db.select({ body: agentMessages.body }).from(agentMessages).where(eq(agentMessages.id, row.replyToId)).get()?.body ?? null) : null,
       readBy: row.readBy,
       ...(row.activity?.length ? { activity: row.activity } : {}),
+      ...(row.interrupt ? { interrupt: true } : {}),
       createdAt: row.createdAt.toISOString(),
     };
   }
@@ -3312,14 +3315,17 @@ export function createAgentCollaboration(app: FastifyInstance) {
       const here = memberOf(t.spaceId)?.id;
       return !!here && ((t.assigneeAgentId === here && !["done", "cancelled", "paused", "handoff_pending"].includes(t.status)) || (t.reviewerAgentId === here && t.status === "in_review"));
     });
-    const running = quotaOut(quotaOf(me)) ? [] : input.runningTaskIds.filter((id) => still.some((t) => t.id === id));
+    // A conversation it answers takes a place among them, as "chat:<id>".
+    const chatIds = input.runningTaskIds.filter(isChatWork).map((id) => id.slice(CHAT_WORK.length));
+    const chats = chatIds.length ? db.select({ id: agentChats.id, agentId: agentChats.agentId }).from(agentChats).where(inArray(agentChats.id, chatIds)).all().filter((c) => mine.some((m) => m.id === c.agentId)) : [];
+    const running = quotaOut(quotaOf(me)) ? [] : input.runningTaskIds.filter((id) => still.some((t) => t.id === id) || chats.some((c) => id === `${CHAT_WORK}${c.id}`));
     db.update(agentIdentities).set({ runningTaskIds: running }).where(eq(agentIdentities.id, me.identityId)).run();
     for (const m of mine) {
       if (m.paused) continue;
       const here = running.filter((id) => still.some((t) => t.id === id && t.spaceId === m.spaceId));
       const current = m.currentTaskId && here.includes(m.currentTaskId) ? m.currentTaskId : (here.at(-1) ?? null);
       db.update(agents)
-        .set({ status: current ? "busy" : "online", currentTaskId: current, lastHeartbeatAt: now, updatedAt: now })
+        .set({ status: current || (running.some(isChatWork) && chats.some((c) => c.agentId === m.id)) ? "busy" : "online", currentTaskId: current, lastHeartbeatAt: now, updatedAt: now })
         .where(eq(agents.id, m.id))
         .run();
       notifySpaceUi(m.spaceId);
@@ -5284,7 +5290,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
   // --- Messaging & Discussion ---
 
   /** `threadPrefix`: in a thread of its own kind; `threadId`: in that one. */
-  function sendMessage(caller: AgentCaller, spaceId: string, input: MessageSendInput, now = new Date(), { threadPrefix = "", threadId: inThread }: { threadPrefix?: string; threadId?: string } = {}): AgentMessageInfo {
+  function sendMessage(caller: AgentCaller, spaceId: string, input: MessageSendInput, now = new Date(), { threadPrefix = "", threadId: inThread, interrupt = false }: { threadPrefix?: string; threadId?: string; interrupt?: boolean } = {}): AgentMessageInfo {
     if (input.kind === "answer" && !input.replyToId) throw new HttpError(400, "reply_required", "An answer names the question it answers with reply_to_id.");
     const sender = caller.type === "agent" ? guardAgentAction(caller.agentId, { now }) : null;
     if (caller.type === "human" && !atLeast(WORKSPACE_ROLE_TO_PAGE_ROLE[caller.spaceRole], "commenter")) {
@@ -5441,6 +5447,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
           replyToId: input.replyToId ?? answered?.id ?? null,
           mentions,
           round: talked + (talks ? 1 : 0),
+          interrupt,
           ...(asks
             ? {
                 question: {

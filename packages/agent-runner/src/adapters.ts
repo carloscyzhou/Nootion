@@ -430,12 +430,16 @@ export interface CliAnswerInput {
   mcpUrl?: string;
   /** Optional Nootion agent token for full CLI chat mode. */
   agentToken?: string;
+  /** Told what it has used while it runs: an answer that is stopped never says so. */
+  onProgress?: (progress: RunProgress) => void;
   /** Optional live activity callback for streaming thinking & tool calls during chat answers. */
   onActivity?: OnActivity;
   /** Local root directory where skill bundles are cached (`NOOTION_SKILLS_DIR`). */
   skillsDir?: string;
   /** Locally cached skill bundles available on disk without re-downloading. */
   cachedSkills?: CachedSkill[];
+  /** Ends the command line before it has answered. */
+  signal?: AbortSignal;
   tune?: CliTune;
 }
 
@@ -518,7 +522,7 @@ export const defaultCliAnswerer: AgentAnswerer = async (input) => {
   const spec = input.fullAccess
     ? buildChatInvocation(input.kind, input.cwd, prompt, input.tune, input.sessionId, mcpOpts)
     : buildAnswerInvocation(input.kind, input.cwd, prompt, input.tune, input.sessionId, mcpOpts);
-  const { stdout, stderr } = await runCli(input.kind, spec, input.cwd, { timeout: 10 * 60_000, onActivity: input.onActivity });
+  const { stdout, stderr } = await runCli(input.kind, spec, input.cwd, { timeout: 10 * 60_000, onActivity: input.onActivity, onProgress: input.onProgress, signal: input.signal });
   const { text, tokensUsed, inputTokens, outputTokens, model, costCentsUsed } = parseCliUsageAndOutput(stdout);
   const resumable = input.fullAccess ? canResume(input.kind) || canResumeAnswer(input.kind) : canResumeAnswer(input.kind);
   const sessionId = resumable ? extractSessionId(stdout, stderr) : undefined;

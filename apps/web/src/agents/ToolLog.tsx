@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { ArrowDown, Ban, Brain, CheckCircle2, ChevronRight, Circle, Clock, Loader2, Terminal, XCircle } from "lucide-react";
-import { t, type AgentTaskInfo, type AgentToolUse } from "@nootion/shared";
+import { PLAN_TOOL_ID, t, type AgentPlanStep, type AgentTaskInfo, type AgentToolUse } from "@nootion/shared";
 import { api } from "../lib/api";
 import { Badge } from "../ui/badge";
 import { isAtWork, TaskProgress } from "./Board";
@@ -75,52 +75,57 @@ export function ProgressSection({ task }: { task: AgentTaskInfo }) {
         </div>
       </div>
 
-      {/* Step checklist with distinct hierarchy: current highlighted, done muted, pending quietest */}
       {task.steps.length > 0 && (
-        <ol className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-canvas" data-step-list>
-          {task.steps.map((step, i) => {
-            const isCurrent = i === currentIdx;
-            const state = step.done ? "done" : isCurrent ? "current" : "todo";
-            return (
-              <li
-                key={`${i}-${step.title}`}
-                data-step-item={state}
-                className={`flex min-h-10 items-start gap-3 px-3 py-2.5 text-sm transition-colors ${isCurrent ? "bg-fill" : ""}`}
-              >
-                <span className="mt-0.5 flex size-4 shrink-0 items-center justify-center">
-                  {step.done ? (
-                    <CheckCircle2 size={16} className="text-good" aria-label={t("agents.tools.stepDone")} />
-                  ) : isCurrent ? (
-                    <span className="relative flex size-3 items-center justify-center" aria-label={t("agents.tools.stepCurrent")}>
-                      <span className="absolute inline-flex size-3 animate-ping rounded-full bg-accent/40 motion-reduce:hidden" />
-                      <span className="relative inline-flex size-2 rounded-full bg-accent" />
-                    </span>
-                  ) : (
-                    <Circle size={15} className="text-dim/40" aria-label={t("agents.tools.stepTodo")} />
-                  )}
-                </span>
-                <span className="mt-0.5 w-5 shrink-0 text-xs text-dim tabular-nums">{i + 1}.</span>
-                <span
-                  className={`min-w-0 flex-1 [overflow-wrap:anywhere] ${
-                    step.done ? "text-dim line-through decoration-dim/40" : isCurrent ? "font-medium text-ink" : "text-dim/70"
-                  }`}
-                >
-                  {step.title}
-                </span>
-                {isCurrent && (
-                  <Badge variant="neutral" className="shrink-0 text-link">
-                    {t("agents.tools.stepCurrent")}
-                  </Badge>
-                )}
-              </li>
-            );
-          })}
-        </ol>
+        <StepList steps={task.steps.map((step, i) => ({ title: step.title, status: step.done ? "done" : i === currentIdx ? "running" : "pending" }))} />
       )}
 
       {/* Fixed-height scrollable tool usage log */}
       <ToolLog task={task} />
     </div>
+  );
+}
+
+/** The parts of the work: the one it is at stands out, those done step back, those to come are the quietest. */
+function StepList({ steps }: { steps: AgentPlanStep[] }) {
+  return (
+    <ol className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-canvas" data-step-list>
+      {steps.map((step, i) => {
+        const [done, isCurrent] = [step.status === "done", step.status === "running"];
+        return (
+          <li
+            key={`${i}-${step.title}`}
+            data-step-item={done ? "done" : isCurrent ? "current" : "todo"}
+            className={`flex min-h-10 items-start gap-3 px-3 py-2.5 text-sm transition-colors ${isCurrent ? "bg-fill" : ""}`}
+          >
+            <span className="mt-0.5 flex size-4 shrink-0 items-center justify-center">
+              {done ? (
+                <CheckCircle2 size={16} className="text-good" aria-label={t("agents.tools.stepDone")} />
+              ) : isCurrent ? (
+                <span className="relative flex size-3 items-center justify-center" aria-label={t("agents.tools.stepCurrent")}>
+                  <span className="absolute inline-flex size-3 animate-ping rounded-full bg-accent/40 motion-reduce:hidden" />
+                  <span className="relative inline-flex size-2 rounded-full bg-accent" />
+                </span>
+              ) : (
+                <Circle size={15} className="text-dim/40" aria-label={t("agents.tools.stepTodo")} />
+              )}
+            </span>
+            <span className="mt-0.5 w-5 shrink-0 text-xs text-dim tabular-nums">{i + 1}.</span>
+            <span
+              className={`min-w-0 flex-1 [overflow-wrap:anywhere] ${
+                done ? "text-dim line-through decoration-dim/40" : isCurrent ? "font-medium text-ink" : "text-dim/70"
+              }`}
+            >
+              {step.title}
+            </span>
+            {isCurrent && (
+              <Badge variant="neutral" className="shrink-0 text-link">
+                {t("agents.tools.stepCurrent")}
+              </Badge>
+            )}
+          </li>
+        );
+      })}
+    </ol>
   );
 }
 
@@ -313,9 +318,7 @@ function ToolRow({
           {use.what}
         </span>
         {exitCode !== null && exitCode !== 0 && (
-          <span className="shrink-0 whitespace-nowrap font-mono text-bad tabular-nums">
-            {t("agents.tools.exitCode", { code: exitCode })}
-          </span>
+          <span className="shrink-0 whitespace-nowrap font-mono text-bad tabular-nums">{t("agents.tools.exitCode", { code: exitCode })}</span>
         )}
         {duration && (
           <span
@@ -335,9 +338,7 @@ function ToolRow({
             <Badge variant={statusVariant}>{statusLabel}</Badge>
             {reasonText && <span className="text-ink">{reasonText}</span>}
             {exitCode !== null && (
-              <span className={`font-mono tabular-nums ${exitCode === 0 ? "text-dim" : "text-bad"}`}>
-                {t("agents.tools.exitCode", { code: exitCode })}
-              </span>
+              <span className={`font-mono tabular-nums ${exitCode === 0 ? "text-dim" : "text-bad"}`}>{t("agents.tools.exitCode", { code: exitCode })}</span>
             )}
             <span className="tabular-nums">{clock(use.at)}</span>
             {duration && (
@@ -379,33 +380,37 @@ function ToolRow({
   );
 }
 
-/** Compact collapsible thinking & tool call trace with total working duration for conversation messages. */
-export function ChatProcessLog({ tools, active }: { tools: AgentToolUse[]; active: boolean }) {
-  const hasRunning = active && tools.some((u) => toolOutcome(u, active) === "running");
-  const [open, setOpen] = useState(active);
+/**
+ * How an answer comes, or came, about, in a line: for how long, and what it does now. Its plan, where the agent made one,
+ * is under it while it works; its thoughts and tools are for who opens it.
+ */
+export function ChatProcessLog({ tools: all, active, since }: { tools: AgentToolUse[]; active: boolean; /** When it was asked. */ since?: string }) {
+  const steps = all.find((u) => u.id === PLAN_TOOL_ID)?.steps ?? [];
+  const tools = all.filter((u) => u.id !== PLAN_TOOL_ID);
+  const [open, setOpen] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const scrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!active && !hasRunning) return;
+    if (!active) return;
     setNowMs(Date.now());
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(id);
-  }, [active, hasRunning]);
+  }, [active]);
 
   useEffect(() => {
     const el = scrollRef.current;
     if (active && open && el) el.scrollTop = el.scrollHeight;
   }, [active, open, tools.length]);
 
-  if (!tools.length) return null;
+  if (!all.length && !active) return null;
 
-  const firstStart = Date.parse(tools[0]!.startedAt ?? tools[0]!.at);
+  const firstStart = Date.parse(since ?? all[0]?.startedAt ?? all[0]?.at ?? "");
   const lastEnd = active
     ? nowMs
     : Math.max(
-        ...tools.map((u) => {
+        ...all.map((u) => {
           const end = Date.parse(u.finishedAt ?? u.at);
           const start = Date.parse(u.startedAt ?? u.at);
           return Number.isFinite(end) ? end : Number.isFinite(start) ? start + (u.durationMs ?? u.ms ?? 0) : 0;
@@ -413,12 +418,13 @@ export function ChatProcessLog({ tools, active }: { tools: AgentToolUse[]; activ
       );
   const totalMs = Number.isFinite(firstStart) && lastEnd >= firstStart ? lastEnd - firstStart : null;
   const totalDur = formatToolDuration(totalMs);
-  const doneCount = tools.filter((u) => toolOutcome(u, active) !== "running").length;
+  const now = active ? ([...tools].reverse().find((u) => toolOutcome(u, active) === "running") ?? tools.at(-1)) : undefined;
+  const doing = now && [now.name === "Thinking" ? t("agents.chat.thinking") : now.name, now.what].filter(Boolean).join(" · ");
 
   const list = (
     <div
       ref={scrollRef}
-      className="ag-scroll mt-1.5 max-h-64 overflow-y-auto overscroll-contain divide-y divide-line rounded-xl border border-line bg-canvas"
+      className="ag-scroll max-h-64 overflow-y-auto overscroll-contain divide-y divide-line rounded-xl border border-line bg-canvas"
       data-chat-process-list
     >
       {tools.map((use, i) => {
@@ -462,15 +468,9 @@ export function ChatProcessLog({ tools, active }: { tools: AgentToolUse[]; activ
                 {use.what}
               </span>
               {exitCode !== null && exitCode !== 0 && (
-                <span className="shrink-0 whitespace-nowrap font-mono text-bad tabular-nums">
-                  {t("agents.tools.exitCode", { code: exitCode })}
-                </span>
+                <span className="shrink-0 whitespace-nowrap font-mono text-bad tabular-nums">{t("agents.tools.exitCode", { code: exitCode })}</span>
               )}
-              {dur && (
-                <span className={`shrink-0 whitespace-nowrap tabular-nums ${outcome === "running" ? "text-accent" : "text-dim"}`}>
-                  {dur}
-                </span>
-              )}
+              {dur && <span className={`shrink-0 whitespace-nowrap tabular-nums ${outcome === "running" ? "text-accent" : "text-dim"}`}>{dur}</span>}
             </button>
             {isOpen && (
               <div className="space-y-2 border-t border-line bg-card px-3 py-2.5 text-xs">
@@ -507,28 +507,34 @@ export function ChatProcessLog({ tools, active }: { tools: AgentToolUse[]; activ
   );
 
   return (
-    <div data-chat-process>
+    <div className="space-y-2" data-chat-process>
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
-        className="inline-flex h-7 items-center gap-1.5 rounded-lg px-1.5 text-xs text-dim transition-colors outline-none hover:bg-fill hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
+        disabled={!tools.length}
+        className="-mx-1.5 flex h-7 max-w-full items-center gap-1.5 rounded-lg px-1.5 text-xs text-dim transition-colors outline-none enabled:hover:bg-fill enabled:hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
       >
         {active ? (
-          <Loader2 size={13} className="shrink-0 animate-spin text-accent motion-reduce:animate-none" aria-hidden />
+          <Loader2 size={14} className="shrink-0 animate-spin text-accent motion-reduce:animate-none" aria-hidden />
         ) : (
-          <Clock size={13} className="shrink-0" aria-hidden />
+          <Clock size={14} className="shrink-0" aria-hidden />
         )}
-        <span className="tabular-nums">
-          {totalDur ? (active ? `正在工作 ${totalDur}` : `已工作 ${totalDur}`) : t("agents.chat.process", { count: tools.length })}
-        </span>
-        <ChevronRight size={13} className={`shrink-0 transition-transform ${open ? "rotate-90" : ""}`} aria-hidden />
-        <span className="inline-flex items-center gap-1 text-dim tabular-nums">
-          <CheckCircle2 size={12} className="shrink-0 text-dim/80" aria-hidden />
-          {doneCount}/{tools.length} steps
-        </span>
+        <span className="shrink-0 whitespace-nowrap tabular-nums">{t(active ? "agents.chat.working" : "agents.chat.worked", { duration: totalDur })}</span>
+        {steps.length > 0 && (
+          <span className="shrink-0 whitespace-nowrap tabular-nums" data-chat-steps>
+            · {t("agents.steps", { done: steps.filter((s) => s.status === "done").length, total: steps.length })}
+          </span>
+        )}
+        {doing && (
+          <span className="min-w-0 truncate" title={doing} data-chat-doing>
+            · {doing}
+          </span>
+        )}
+        {tools.length > 0 && <ChevronRight size={14} className={`shrink-0 transition-transform ${open ? "rotate-90" : ""}`} aria-hidden />}
       </button>
-      {open && list}
+      {steps.length > 0 && (active || open) && <StepList steps={steps} />}
+      {open && tools.length > 0 && list}
     </div>
   );
 }

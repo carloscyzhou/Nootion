@@ -1612,6 +1612,7 @@ export const agentMessages = sqliteTable(
     question: text("question", { mode: "json" }).$type<StoredQuestion>(),
     readBy: text("read_by", { mode: "json" }).$type<string[]>().notNull().default([]),
     activity: text("activity", { mode: "json" }).$type<AgentToolUse[] | null>(),
+    interrupt: integer("interrupt", { mode: "boolean" }).notNull().default(false),
     createdAt: createdAt(),
   },
   (t) => [

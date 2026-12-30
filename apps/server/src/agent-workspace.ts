@@ -11,6 +11,7 @@ import {
   type WorkspaceChangesResponse,
   type WorkspaceFileDetail,
   type WorkspaceFileStatus,
+  type WorkspaceTreeResponse,
 } from "@nootion/shared";
 import { agentTasks } from "./db/schema.js";
 import { HttpError } from "./http.js";
@@ -19,6 +20,8 @@ import { HttpError } from "./http.js";
 export const WORKSPACE_MAX_BYTES = 200 * 1024;
 const COMMIT_RE = /^[0-9a-f]{6,40}$/i;
 const MAX_FILES = 300;
+const MAX_TREE_FILES = 20_000;
+const TREE_TTL_MS = 10_000;
 
 function runGit(cwd: string, args: string[], maxBuffer = 4 * 1024 * 1024): string {
   return execFileSync("git", ["-c", `safe.directory=${cwd}`, "-c", "core.quotepath=off", ...args], {
@@ -287,6 +290,28 @@ export function listWorkspaceChanges(
     commits: gitCommits.length ? gitCommits : (opts.fallbackCommits ?? []),
     files: [...fileMap.values()].slice(0, MAX_FILES),
   };
+}
+
+const trees = new Map<string, { at: number; tree: WorkspaceTreeResponse }>();
+
+/** All files of the repository, tracked or not, without those it ignores. Kept for a moment: it is asked for as one types. */
+export function listWorkspaceTree(rootDir: string | null, now = Date.now()): WorkspaceTreeResponse {
+  if (!rootDir || !isGitRepo(rootDir)) return { available: false, files: [], truncated: false };
+  const root = path.resolve(rootDir);
+  const kept = trees.get(root);
+  if (kept && now - kept.at < TREE_TTL_MS) return kept.tree;
+  // Worktrees come and go: none is remembered for longer than it counts.
+  for (const [dir, { at }] of trees) if (now - at >= TREE_TTL_MS) trees.delete(dir);
+  let listed: string;
+  try {
+    listed = runGit(root, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], 32 * 1024 * 1024);
+  } catch {
+    return { available: false, files: [], truncated: false };
+  }
+  const all = [...new Set(listed.split("\0").filter(Boolean))].sort();
+  const tree = { available: true, files: all.slice(0, MAX_TREE_FILES), truncated: all.length > MAX_TREE_FILES };
+  trees.set(root, { at: now, tree });
+  return tree;
 }
 
 export function readWorkspaceFile(

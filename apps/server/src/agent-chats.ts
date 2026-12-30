@@ -4,9 +4,11 @@ import type { FastifyInstance } from "fastify";
 import {
   AGENT_MAX_BODY_CHARS,
   dispatch,
+  lastTools,
   leastLeft,
   t,
   tIn,
+  unanswered,
   type AgentChatActions,
   type AgentChatActivity,
   type AgentChatActivityInput,
@@ -100,6 +102,18 @@ export function formatChatTaskReceipt(
 
 type Row = typeof agentChats.$inferSelect;
 
+/** What a conversation is called until its agent finds a better name: its first sentence. */
+export function firstTitle(body: string): string {
+  const clean = body
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/https?:\/\/\S+/g, " ")
+    .replace(/[#>*`[\]()]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const first = clean.split(/[。！？!?\n]/).find((s) => s.trim())?.trim() ?? clean;
+  return first.length > 36 ? `${first.slice(0, 35).trimEnd()}…` : first;
+}
+
 /** Why a task went to whom, with what: in words for the person. */
 export function whyDispatched(d: Dispatch, why: string): string {
   const percent = d.left === null ? "" : `${d.left}%`;
@@ -118,18 +132,17 @@ export function createAgentChats(app: FastifyInstance) {
   /** In-memory live thinking/tool activity per active chat turn, cleared once persisted onto the reply message. */
   const liveActivity = new Map<string, AgentChatActivity>();
 
-  /** An answer is awaited while the person said the last thing: that it was received isn't an answer. */
-  const waiting = (id: string) => {
-    const last = db
-      .select()
-      .from(agentMessages)
-      .where(eq(agentMessages.threadId, threadOf(id)))
-      .orderBy(desc(agentMessages.seq))
-      .limit(20)
-      .all()
-      .find((m) => m.kind !== "status_update" && !m.id.startsWith(CHAT_RECEIPT_PREFIX));
-    return last?.fromType === "human";
-  };
+  /** An answer is awaited as long as a message of the person's has none. */
+  const waiting = (id: string) =>
+    unanswered(
+      db
+        .select()
+        .from(agentMessages)
+        .where(eq(agentMessages.threadId, threadOf(id)))
+        .orderBy(desc(agentMessages.seq))
+        .limit(50)
+        .all(),
+    ).length > 0;
   const toInfo = ({ ownerUserId: _, archivedAt: __, usageBy: ___, createdAt, updatedAt, ...row }: Row): AgentChatInfo => ({
     ...row,
     waiting: waiting(row.id),
@@ -197,6 +210,20 @@ export function createAgentChats(app: FastifyInstance) {
       );
     },
 
+    /** A name found by its agent, instead of the first sentence: never of one a person named. */
+    name(caller: AgentCaller, spaceId: string, id: string, title: string): AgentChatInfo {
+      const chat = answered(caller, spaceId, id);
+      const first = db
+        .select({ body: agentMessages.body })
+        .from(agentMessages)
+        .where(and(eq(agentMessages.threadId, threadOf(id)), eq(agentMessages.fromType, "human")))
+        .orderBy(asc(agentMessages.seq))
+        .limit(1)
+        .get();
+      if (chat.title && chat.title !== firstTitle(first?.body ?? "")) return toInfo(chat);
+      return toInfo(db.update(agentChats).set({ title }).where(eq(agentChats.id, id)).returning().get());
+    },
+
     read(caller: AgentCaller, spaceId: string, id: string): { chat: AgentChatInfo; usageBy: AgentUsage[]; messages: AgentMessageInfo[]; tasks: Record<string, AgentTaskInfo[]>; liveActivity: AgentChatActivity | null } {
       const chat = own(caller, spaceId, id);
       const { messages } = collab.getThread(spaceId, { threadId: threadOf(id), recentLimit: 500, viewer: collab.viewerOf(caller, false) });
@@ -216,14 +243,18 @@ export function createAgentChats(app: FastifyInstance) {
     },
 
     /** Says something; with `replaceId`, instead of what was said from there on. */
-    send(caller: AgentCaller, spaceId: string, id: string, { body, fileIds, replaceId }: z.output<typeof agentChatMessageInput>, now = new Date()): AgentMessageInfo {
+    send(caller: AgentCaller, spaceId: string, id: string, { body, fileIds, replaceId, mode }: z.output<typeof agentChatMessageInput>, now = new Date()): AgentMessageInfo {
       const chat = own(caller, spaceId, id);
       if (!chat.agentId) throw new HttpError(409, "no_agent", "Choose who answers first.");
-      liveActivity.delete(id);
+      const busy = waiting(id);
+      // One that waits its turn leaves what is being done for the one before it.
+      if (!busy || mode === "interrupt" || replaceId) liveActivity.delete(id);
       return db.transaction(() => {
+        let replacedTitle: string | null = null;
         if (replaceId) {
           const from = db.select().from(agentMessages).where(and(eq(agentMessages.id, replaceId), eq(agentMessages.threadId, threadOf(id)))).get();
           if (!from || from.fromType !== "human") throw new HttpError(404, "not_found", "There is no such message of yours here.");
+          replacedTitle = firstTitle(from.body);
           db.update(agentMessages)
             .set({ threadId: oldThreadOf(id) })
             .where(and(eq(agentMessages.threadId, threadOf(id)), gte(agentMessages.seq, from.seq)))
@@ -236,20 +267,11 @@ export function createAgentChats(app: FastifyInstance) {
           spaceId,
           { toAgentId: chat.agentId!, projectId: chat.projectId, kind: "message", body, fileIds, mentions: [], syncToPage: false },
           now,
-          { threadId: threadOf(id) },
+          // What is said over again needs no answer any more.
+          { threadId: threadOf(id), interrupt: (mode === "interrupt" || !!replaceId) && busy },
         );
-        const autoTitle = (() => {
-          const clean = body
-            .replace(/```[\s\S]*?```/g, " ")
-            .replace(/https?:\/\/\S+/g, " ")
-            .replace(/[#>*`[\]()]/g, " ")
-            .replace(/\s+/g, " ")
-            .trim();
-          const first = clean.split(/[。！？!?\n]/).find((s) => s.trim())?.trim() ?? clean;
-          return first.length > 36 ? `${first.slice(0, 35).trimEnd()}…` : first;
-        })();
         db.update(agentChats)
-          .set({ updatedAt: now, ...(chat.title ? {} : { title: autoTitle }) })
+          .set({ updatedAt: now, ...(!chat.title || chat.title === replacedTitle ? { title: firstTitle(body) } : {}) })
           .where(eq(agentChats.id, id))
           .run();
         return message;
@@ -455,6 +477,7 @@ export function createAgentChats(app: FastifyInstance) {
           ...(item.input !== undefined ? { input: item.input } : {}),
           ...(item.output !== undefined ? { output: item.output } : {}),
           ...(item.truncated !== undefined ? { truncated: item.truncated } : {}),
+          ...(item.steps ? { steps: item.steps } : {}),
         };
         const existingIdx = clean.id ? byId.get(clean.id) : undefined;
         if (existingIdx !== undefined) {
@@ -471,7 +494,7 @@ export function createAgentChats(app: FastifyInstance) {
           merged.push(clean);
         }
       }
-      const trimmed = merged.slice(-60);
+      const trimmed = lastTools(merged, 60);
       if (input.last) {
         const finalized = trimmed.map((t) =>
           t.status === "running" || !t.status

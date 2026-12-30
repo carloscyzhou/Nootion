@@ -6,8 +6,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { dispatch, type AgentChatContext, type AgentInfo } from "@nootion/shared";
 import { watchRun, type RunProgress } from "../src/activity.js";
 import { buildAnswerInvocation, buildChatInvocation } from "../src/adapters.js";
-import { buildChatFollowUp, buildChatPrompt, CHAT_WHOLE_CHARS, chatParts, lastThatFit, readChatAnswer, toCompress } from "../src/chat.js";
+import { buildChatFollowUp, buildChatPrompt, CHAT_WHOLE_CHARS, chatParts, lastThatFit, readChatAnswer, readTitle, toCompress } from "../src/chat.js";
 import { canResumeAnswer, defaultsOf } from "../src/clis.js";
+import { sendLinked } from "../src/files.js";
 
 const said = (lengths: number[]) => lengths.map((n, i) => ({ id: `m${i}`, seq: i + 1, fromType: "human" as const, senderName: "", body: "x".repeat(n) }));
 
@@ -196,5 +197,40 @@ describe("persistent conversation session reuse", () => {
       NOOTION_MCP_URL: "https://nootion.example.com/mcp",
       NOOTION_AGENT_TOKEN: "ntn_test_token",
     });
+  });
+});
+
+describe("the name of a conversation", () => {
+  it("is read from what a model answers, short enough for the list", () => {
+    expect(readTitle("标题：「修复登录页跳转」。\n因为……")).toBe("修复登录页跳转");
+    expect(readTitle('"Fix the login redirect."')).toBe("Fix the login redirect");
+    expect(readTitle("把整个对话页面的输入框文件树和斜杠命令全部重做一遍")!.length).toBeLessThanOrEqual(15);
+    expect(readTitle(" \n")).toBeNull();
+  });
+});
+
+describe("files an answer links to", () => {
+  it("are sent when they are pictures or documents of the workspace, once each; code, secrets and web links stay as they are", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nootion-links-"));
+    try {
+      for (const name of ["a.png", "report.pdf", "app.ts", ".env"]) fs.writeFileSync(path.join(dir, name), "x");
+      fs.symlinkSync(path.join(dir, ".env"), path.join(dir, "fake.png"));
+      const sent: string[] = [];
+      const send = async (file: string) => {
+        sent.push(path.basename(file));
+        return { id: path.basename(file), url: `/api/attachments/${sent.length}` } as never;
+      };
+      const text = `![a](${dir}/a.png) ![again](a.png) [r](report.pdf) [c](app.ts:3) [e](.env) ![f](fake.png) ![w](https://x.y/a.png) ![none](gone.png)\n\`\`\`\n![a](a.png)\n\`\`\``;
+      const out = await sendLinked(text, dir, 5, send, () => {});
+      expect(sent).toEqual(["a.png", "report.pdf"]);
+      expect(out.fileIds).toEqual(["a.png", "report.pdf"]);
+      expect(out.text).toBe(
+        "![a](/api/attachments/1) ![again](/api/attachments/1) [r](/api/attachments/2) [c](app.ts:3) [e](.env) ![f](fake.png) ![w](https://x.y/a.png) ![none](gone.png)\n```\n![a](a.png)\n```",
+      );
+      const failed = await sendLinked("![a](a.png)", dir, 5, () => Promise.reject(new Error("no")), () => {});
+      expect(failed).toEqual({ text: "![a](a.png)", fileIds: [] });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

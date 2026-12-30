@@ -107,18 +107,18 @@ describe("what a run is and uses", () => {
     await expect.poll(async () => (await taskOf(task.id)).status, { timeout: 8000 }).toBe("in_review");
     const opus = { agentId: worker.id, model: "claude-opus-5-6", inputTokens: 35, outputTokens: 15, totalTokens: 50 };
     expect((await taskOf(task.id)).usageBy).toMatchObject([opus]);
-    const beat = (body: object) => worker.api("/api/agents/heartbeat", { runningTaskIds: [], currentTaskId: task.id, ...body });
-    // Its runner gone, another one tells.
-    await runners.pop()!.stop();
+    // Told by hand: another model goes on, then an older runner that knows the sum only.
+    const hand = await globalAgent("hand");
+    const other = await newTask(hand.id);
+    await hand.on(other.id, "claim");
+    const beat = (body: object) => hand.api("/api/agents/heartbeat", { runningTaskIds: [other.id], currentTaskId: other.id, ...body });
+    await beat({ model: "claude-opus-5-6", inputTokensDelta: 35, outputTokensDelta: 15 });
     await beat({ model: "claude-haiku-5-5", inputTokensDelta: 4, outputTokensDelta: 1 });
-    // An older runner tells the sum only.
     await beat({ tokensDelta: 6 });
-    const now = await taskOf(task.id);
+    const now = await taskOf(other.id);
     expect(now.tokensUsed).toBe(61);
-    expect(now.usageBy).toHaveLength(3);
-    expect(now.usageBy).toEqual(
-      expect.arrayContaining([expect.objectContaining(opus), expect.objectContaining({ model: "claude-haiku-5-5", inputTokens: 4, outputTokens: 1, totalTokens: 5 }), expect.objectContaining({ model: "", inputTokens: 0, totalTokens: 6 })]),
-    );
+    const by = Object.fromEntries(now.usageBy.map((u) => [u.model, [u.inputTokens, u.outputTokens, u.totalTokens]]));
+    expect(by).toEqual({ "claude-opus-5-6": [35, 15, 50], "claude-haiku-5-5": [4, 1, 5], "": [0, 0, 6] });
   });
 });
 

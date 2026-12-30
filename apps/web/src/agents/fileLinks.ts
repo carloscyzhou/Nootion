@@ -154,3 +154,25 @@ export function parseFileLink(raw: string): FileLinkTarget | null {
 
   return { path: body, ...(line ? { line } : {}), ...(endLine ? { endLine } : {}) };
 }
+
+/** The files whose path fits what is typed, best first: by the name's start, anywhere in the name, in the path, then its letters in this order. */
+export function matchFiles(files: string[], typed: string, max: number): string[] {
+  const q = typed.trim().toLowerCase();
+  if (!q) return files.slice(0, max);
+  const letters = [...q];
+  const found: { path: string; rank: number }[] = [];
+  for (const path of files) {
+    const low = path.toLowerCase();
+    const at = low.lastIndexOf("/") + 1;
+    const rank = low.startsWith(q, at) ? 0 : low.includes(q, at) ? 1 : low.includes(q) ? 2 : 3;
+    if (rank === 3) {
+      let from = 0;
+      if (!letters.every((c) => (from = low.indexOf(c, from) + 1) > 0)) continue;
+    }
+    found.push({ path, rank });
+  }
+  return found
+    .sort((a, b) => a.rank - b.rank || a.path.length - b.path.length || a.path.localeCompare(b.path))
+    .slice(0, max)
+    .map((f) => f.path);
+}

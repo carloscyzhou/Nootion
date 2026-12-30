@@ -65,7 +65,7 @@ import {
 } from "./data";
 import { canChooseModel, runsWith, tuneText } from "./ModelPicker";
 import { NewTaskDialog } from "./NewTask";
-import { AgentMark, agentDoing, agentState, Button, IconButton, kindName, loadOf, Picker, Segments } from "./parts";
+import { AgentMark, agentDoing, agentState, Button, IconButton, isChatting, kindName, loadOf, Picker, Segments } from "./parts";
 import { LazyScroll } from "./LazyScroll";
 import { leftText } from "./PlanUsage";
 import { ProjectDialog } from "./ProjectDialog";
@@ -594,7 +594,17 @@ export function AgentsPage() {
             }}
           />
         )}
-        {dialog === "skills" && <SkillsDialog onClose={closeDialog} />}
+        {(dialog === "skills" || params.has("skills")) && (
+          <SkillsDialog
+            onClose={() => {
+              closeDialog();
+              if (!params.has("skills")) return;
+              const next = new URLSearchParams(params);
+              next.delete("skills");
+              setParams(next);
+            }}
+          />
+        )}
         {dialog === "rules" && <RulesDialog onClose={closeDialog} />}
         {(dialog === "project" || (typeof dialog === "object" && dialog && "pageIds" in dialog)) && (
           <ProjectDialog
@@ -716,7 +726,7 @@ function AgentRow({
 }) {
   const away = agent.status === "offline";
   const left = leastLeft(agent);
-  const says = doing || (node ? agentState(agent) : agentDoing(agent));
+  const says = isChatting(agent) ? [t("agents.chatting"), doing].filter(Boolean).join(" · ") : doing || (node ? agentState(agent) : agentDoing(agent));
   const load = (
     <span className="ml-auto flex shrink-0 items-center gap-1 text-xs font-normal text-dim tabular-nums">
       {loadOf(agent) && (
