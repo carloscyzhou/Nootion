@@ -71,10 +71,10 @@ export function MessageBox({
     <div {...data}>
       <div
         {...files.target}
-        className={`@container relative rounded-2xl bg-fill transition-shadow ${files.over ? "ring-2 ring-accent" : "ring-1 ring-line focus-within:ring-dim/50"}`}
+        className={`@container relative rounded-2xl border bg-card transition-colors ${files.over ? "border-accent ring-1 ring-accent" : "border-line focus-within:border-dim/50"}`}
       >
         {mentions.list}
-        <div className="m-1 rounded-xl bg-card">
+        <div>
           {head}
           <ChosenFiles files={files} className="ag-scroll max-h-36 overflow-y-auto overscroll-contain px-3 pt-3 pb-1" />
           <RemovedFileBar files={files} />
@@ -95,11 +95,11 @@ export function MessageBox({
             }}
             placeholder={placeholder}
             aria-label={placeholder}
-            className={`${TEXT} ${files.items.length || files.lastRemoved ? "pt-1" : "pt-2.5"}`}
+            className={`${TEXT} ${files.items.length || files.lastRemoved ? "pt-1.5" : "pt-3"}`}
             data-message-text
           />
         </div>
-        <div className="flex h-10 items-center gap-1.5 px-2 pb-1">
+        <div className="flex h-11 items-center gap-1.5 px-2.5 pb-1.5">
           <AttachButton files={files} />
           <div className="flex min-w-0 flex-1 items-center gap-1.5">{tools}</div>
           {actions}

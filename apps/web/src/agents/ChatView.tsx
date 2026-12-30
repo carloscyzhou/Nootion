@@ -805,9 +805,9 @@ function Conversation({
             setAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight <= 48);
             if (selection) setSelection(null);
           }}
-          className={`ag-scroll min-h-0 flex-1 overflow-y-auto flex flex-col overscroll-contain px-4 pt-5 ${memory ? "@max-5xl:hidden" : ""}`}
+          className={`ag-scroll min-h-0 flex-1 overflow-y-auto flex flex-col overscroll-contain px-6 pt-6 ${memory ? "@max-5xl:hidden" : ""}`}
         >
-          <div className="shrink-0 grow">
+          <div className="shrink-0 grow pb-6">
             {!chat ? (
               agent ? (
                 <Empty icon={MessageSquareText} title={t("agents.chat.new")} text={t("agents.chat.start")} />
@@ -894,9 +894,9 @@ function Conversation({
           </div>
           {canEdit && (
             // Inside what scrolls, so that it is exactly as wide as the messages, with or without a scrollbar.
-            <div className="sticky bottom-0 z-10 shrink-0 bg-canvas pb-4">
+            <div className="sticky bottom-0 z-10 shrink-0 bg-canvas pt-1 pb-5">
               {/* A place of its own: over the text it would hide it. */}
-              <div className="flex h-9 items-center justify-center">
+              <div className="flex h-8 items-center justify-center">
                 {!atBottom && chat && (
                   <button
                     type="button"

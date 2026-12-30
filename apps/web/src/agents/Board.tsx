@@ -312,12 +312,12 @@ export function ActiveChatCard({
 
   return (
     <div
-      className="flex h-32 w-full flex-col rounded-xl bg-card p-3.5 text-left ring-1 ring-line transition-colors hover:ring-dim/50"
+      className="flex h-32 w-full flex-col rounded-xl border border-line bg-card p-3.5 text-left transition-colors hover:border-dim/50"
       data-active-chat-card={chat.id}
     >
       <div className="flex h-5 items-center gap-1.5 text-xs">
         <MessageSquareText size={13} className="shrink-0 text-accent" aria-hidden />
-        <Badge variant="neutral">{t("agents.chat.runningBadge")}</Badge>
+        <span className="shrink-0 font-medium text-dim">{t("agents.chat.runningBadge")}</span>
         {place && proj && (
           <span className="flex min-w-0 items-center gap-1 truncate text-dim">
             <span className="size-1.5 shrink-0 rounded-full" style={{ background: projectColor(proj.id) }} />
