@@ -3,6 +3,9 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { AgentInfo, AgentMessageInfo, AgentTaskInfo, AgentToolUse } from "@nootion/shared";
 import {
+  applyChatTune,
+  ChatBackupPanel,
+  ChatBackupPopover,
   ChatQuotaNotice,
   ChatRunningIcon,
   chatTaskList,
@@ -400,4 +403,108 @@ it("renders thinking/progress and process list above the step checklist and comp
 
   expect(scrollDeltaToClearBottom(820, 900, 180)).toBe(116);
   expect(scrollDeltaToClearBottom(600, 900, 180)).toBe(0);
+});
+
+it("renders compact quota-handoff trigger, model/effort popover panel, and applies optimistic tune updates cleanly", () => {
+  const backupAgent = {
+    id: "b1",
+    name: "claude-macmini",
+    kind: "claude-code",
+    status: "online",
+    scope: "global",
+    paused: false,
+    listening: true,
+    quota: null,
+    runningTaskIds: [],
+    tasksAtOnce: 3,
+    model: "",
+    effort: "",
+    revokedAt: null,
+    tuning: {
+      model: true,
+      efforts: ["low", "medium", "high"],
+      models: [{ id: "claude-opus-4-6", name: "Claude Opus 4.6" }],
+    },
+  } as unknown as AgentInfo;
+
+  const unsetTrigger = renderToStaticMarkup(
+    createElement(ChatBackupPopover, {
+      candidates: [backupAgent],
+      allAgents: [backupAgent],
+      backupAgentId: null,
+      backupModel: "",
+      backupEffort: "",
+      onChange: () => {},
+    }),
+  );
+  expect(unsetTrigger).toContain('data-chat-backup-trigger="unset"');
+  expect(unsetTrigger).toContain("w-7");
+  expect(unsetTrigger).not.toContain("claude-macmini");
+
+  const setTrigger = renderToStaticMarkup(
+    createElement(ChatBackupPopover, {
+      candidates: [backupAgent],
+      allAgents: [backupAgent],
+      backupAgentId: "b1",
+      backupModel: "claude-opus-4-6",
+      backupEffort: "high",
+      onChange: () => {},
+    }),
+  );
+  expect(setTrigger).toContain('data-chat-backup-trigger="set"');
+  expect(setTrigger).toContain("claude-macmini");
+  expect(setTrigger).toContain("Claude Opus 4.6");
+
+  const unsetPanel = renderToStaticMarkup(
+    createElement(ChatBackupPanel, {
+      list: [backupAgent],
+      chosenBackup: undefined,
+      backupModel: "",
+      backupEffort: "",
+      onChange: () => {},
+      onClose: () => {},
+    }),
+  );
+  expect(unsetPanel).toContain("data-chat-backup-popover");
+  expect(unsetPanel).not.toContain("data-chat-backup-model");
+  expect(unsetPanel).not.toContain("data-chat-backup-effort");
+
+  const setPanel = renderToStaticMarkup(
+    createElement(ChatBackupPanel, {
+      list: [backupAgent],
+      chosenBackup: backupAgent,
+      backupModel: "claude-opus-4-6",
+      backupEffort: "high",
+      onChange: () => {},
+      onClose: () => {},
+    }),
+  );
+  expect(setPanel).toContain("data-chat-backup-popover");
+  expect(setPanel).toContain("data-chat-backup-model");
+  expect(setPanel).toContain("data-chat-backup-effort");
+  expect(setPanel).toContain("Claude Opus 4.6");
+
+  const baseChat = {
+    id: "c1",
+    spaceId: "s1",
+    projectId: null,
+    title: "Test",
+    agentId: "a1",
+    backupAgentId: null,
+    backupModel: "",
+    backupEffort: "",
+    model: "",
+    effort: "",
+    summary: "",
+    summarizedSeq: 0,
+    waiting: false,
+    createdAt: "2026-12-30T00:00:00.000Z",
+    updatedAt: "2026-12-30T00:00:00.000Z",
+  };
+  const staged = applyChatTune(baseChat, { backupAgentId: "b1", backupModel: "claude-opus-4-6", backupEffort: "high" });
+  expect(staged).toMatchObject({ backupAgentId: "b1", backupModel: "claude-opus-4-6", backupEffort: "high" });
+  const switched = applyChatTune(staged, { backupAgentId: "b2" });
+  expect(switched).toMatchObject({ backupAgentId: "b2", backupModel: "", backupEffort: "" });
+  const cleared = applyChatTune(staged, { backupAgentId: null });
+  expect(cleared).toMatchObject({ backupAgentId: null, backupModel: "", backupEffort: "" });
 });

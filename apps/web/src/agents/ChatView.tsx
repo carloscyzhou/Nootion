@@ -4,6 +4,7 @@ import { useSearchParams } from "react-router-dom";
 import {
   Activity,
   ArrowDown,
+  ArrowRightLeft,
   ArrowUp,
   Brain,
   Check,
@@ -56,6 +57,7 @@ import {
   type WorkspaceChangesResponse,
 } from "@nootion/shared";
 import { SkeletonBar, SkeletonLines } from "../components/Skeleton";
+import { Popover } from "../database/Popover";
 import { api } from "../lib/api";
 import { ask } from "../lib/confirm";
 import { keep, takeKept, useKept } from "../lib/kept";
@@ -70,7 +72,7 @@ import { FilePreviewProvider, useWorkspaceTree, WorkspaceFilesDrawer, type FileS
 import { MemoryPanel } from "./Memory";
 import { projectPages, useMentions, type SlashCommand } from "./Mentions";
 import { ComposerErrorBar, MessageBox, SendButton } from "./MessageBox";
-import { canChooseEffort, canChooseModel, EffortPicker, ModelPicker } from "./ModelPicker";
+import { canChooseEffort, canChooseModel, EffortPicker, ModelPicker, tuneText } from "./ModelPicker";
 import { PaneResizeHandle, usePaneState } from "./pane";
 import { AgentMark, Ago, agentState, Button, cardClass, clock, IconButton, Picker, StatusText } from "./parts";
 import { FileTypeIcon, inlineImage, RichText } from "./RichText";
@@ -572,7 +574,26 @@ export function ChatView({ spaces, project, agentIds }: { spaces: AgentSpace[]; 
 /** Being sent, or not sent for some reason: still there when the conversation is left for a moment. */
 const sendingOf = (draft: string) => `${draft}:sending`;
 const NONE_SENT: OptimisticMessage[] = [];
-const NO_TUNE = { backupAgentId: null as string | null, agentId: "", model: "", effort: "" };
+const NO_TUNE = { backupAgentId: null as string | null, backupModel: "", backupEffort: "", agentId: "", model: "", effort: "" };
+export type ChatTune = typeof NO_TUNE;
+
+/** Applies a composer tuning patch (agent/backup/model/effort) to a cached chat object without leaving stale backup tuning behind. */
+export function applyChatTune(chat: AgentChatInfo, part: Partial<ChatTune>): AgentChatInfo {
+  const cleared = part.backupAgentId === null;
+  const switched = part.backupAgentId !== undefined && part.backupAgentId !== (chat.backupAgentId ?? null);
+  return {
+    ...chat,
+    ...part,
+    ...(cleared
+      ? { backupModel: "", backupEffort: "" }
+      : switched
+        ? {
+            ...(part.backupModel === undefined ? { backupModel: "" } : {}),
+            ...(part.backupEffort === undefined ? { backupEffort: "" } : {}),
+          }
+        : {}),
+  };
+}
 
 function Conversation({
   chat,
@@ -648,8 +669,61 @@ function Conversation({
   const activeChat = read.data?.chat ?? chat;
   const set = activeChat ?? begun;
   const agent = resolveChatAgent(set.agentId, allAgents, team, !activeChat, agentIds);
-  const tune = (part: Partial<typeof NO_TUNE>) =>
-    chat ? act.mutate({ path: `/chats/${chat.id}`, method: "PATCH", body: part }) : setBegun((now) => ({ ...now, agentId: agent?.id ?? "", ...part }));
+  const tuneInFlight = useRef(0);
+  const tuneAct = useMutation({
+    mutationFn: ({ chatId, part }: { chatId: string; part: Partial<ChatTune> }) =>
+      api<{ chat: AgentChatInfo }>(spacePath(spaceId, `/chats/${chatId}`), { method: "PATCH", body: part }),
+    onMutate: ({ chatId, part }) => {
+      tuneInFlight.current += 1;
+      const chatKey = ["agents", spaceId, "chat", chatId] as const;
+      const listKey = ["agents", spaceId, "chats"] as const;
+      void qc.cancelQueries({ queryKey: chatKey, exact: true });
+      const prevChat = qc.getQueryData<Read>(chatKey);
+      const prevList = qc.getQueryData<AgentChatInfo[]>(listKey);
+      qc.setQueryData<Read>(chatKey, (now) => (now ? { ...now, chat: applyChatTune(now.chat, part) } : now));
+      qc.setQueryData<AgentChatInfo[]>(listKey, (all) => all?.map((c) => (c.id === chatId ? applyChatTune(c, part) : c)));
+      return { chatKey, listKey, prevChat, prevList };
+    },
+    onSuccess: ({ chat: updated }, { chatId }) => {
+      if (tuneInFlight.current > 1) return;
+      const chatKey = ["agents", spaceId, "chat", chatId] as const;
+      const listKey = ["agents", spaceId, "chats"] as const;
+      qc.setQueryData<Read>(chatKey, (now) => (now ? { ...now, chat: { ...now.chat, ...updated } } : now));
+      qc.setQueryData<AgentChatInfo[]>(listKey, (all) => all?.map((c) => (c.id === chatId ? { ...c, ...updated } : c)));
+    },
+    onError: (_err, _vars, ctx) => {
+      if (!ctx) return;
+      if (tuneInFlight.current > 1) {
+        void qc.invalidateQueries({ queryKey: ctx.chatKey, exact: true });
+        return;
+      }
+      if (ctx.prevChat !== undefined) qc.setQueryData(ctx.chatKey, ctx.prevChat);
+      if (ctx.prevList !== undefined) qc.setQueryData(ctx.listKey, ctx.prevList);
+    },
+    onSettled: () => {
+      tuneInFlight.current = Math.max(0, tuneInFlight.current - 1);
+    },
+  });
+  const tune = (part: Partial<ChatTune>) =>
+    chat
+      ? tuneAct.mutate({ chatId: chat.id, part })
+      : setBegun((now) => {
+          const cleared = part.backupAgentId === null;
+          const switched = part.backupAgentId !== undefined && part.backupAgentId !== now.backupAgentId;
+          return {
+            ...now,
+            agentId: agent?.id ?? "",
+            ...part,
+            ...(cleared
+              ? { backupModel: "", backupEffort: "" }
+              : switched
+                ? {
+                    ...(part.backupModel === undefined ? { backupModel: "" } : {}),
+                    ...(part.backupEffort === undefined ? { backupEffort: "" } : {}),
+                  }
+                : {}),
+          };
+        });
 
   const convTasks = chatTaskList(read.data?.tasks, liveTasks);
   const showTasksDesktop = Boolean(chat && !memory && tasksPref === "open");
@@ -751,10 +825,20 @@ function Conversation({
         if (!id) {
           const { chat: made } = await api<{ chat: AgentChatInfo }>(spacePath(spaceId, "/chats"), {
             method: "POST",
-            body: { projectId, agentId: agent!.id, backupAgentId: begun.backupAgentId, model: begun.model, effort: begun.effort },
+            body: {
+              projectId,
+              agentId: agent!.id,
+              backupAgentId: begun.backupAgentId,
+              backupModel: begun.backupModel,
+              backupEffort: begun.backupEffort,
+              model: begun.model,
+              effort: begun.effort,
+            },
           });
           id = made.id;
-          if (begun.backupAgentId) setBegun((now) => ({ ...now, backupAgentId: null }));
+          if (begun.backupAgentId || begun.backupModel || begun.backupEffort) {
+            setBegun((now) => ({ ...now, backupAgentId: null, backupModel: "", backupEffort: "" }));
+          }
           // Opened at once with what is being said in it, without asking for anything first.
           keep(sendingOf(`chat:${id}`), NONE_SENT, () => takeKept(sendingOf(draftName), NONE_SENT));
           qc.setQueryData<AgentChatInfo[]>(["agents", spaceId, "chats"], (all) => [made, ...(all ?? []).filter((c) => c.id !== made.id)]);
@@ -1180,7 +1264,7 @@ function Conversation({
           </div>
           {canEdit && (
             // Inside what scrolls, so that it is exactly as wide as the messages, with or without a scrollbar.
-            <div className="sticky bottom-0 z-10 shrink-0 bg-canvas pt-1 pb-5" data-chat-composer-dock="">
+            <div className="sticky bottom-0 z-10 shrink-0 bg-card pt-1 pb-5" data-chat-composer-dock="">
               {/* A place of its own: over the text it would hide it. */}
               <div className="flex h-8 items-center justify-center">
                 {!atBottom && chat && (
@@ -1202,10 +1286,11 @@ function Conversation({
               </div>
               <div className="relative mx-auto max-w-3xl">
                 <ComposerErrorBar
-                  error={say.error ?? act.error ?? queueAct.error}
+                  error={say.error ?? act.error ?? tuneAct.error ?? queueAct.error}
                   onDismiss={() => {
                     say.reset();
                     act.reset();
+                    tuneAct.reset();
                     queueAct.reset();
                   }}
                 />
@@ -1276,19 +1361,21 @@ function Conversation({
                         options={(agent && !team.some((a) => a.id === agent.id) ? [agent, ...team] : team).map(option)}
                         value={agent?.id ?? ""}
                         // Another one knows other models.
-                        onChange={([id]) => id && id !== agent?.id && tune({ agentId: id, backupAgentId: null, model: "", effort: "" })}
+                        onChange={([id]) =>
+                          id &&
+                          id !== agent?.id &&
+                          tune({ agentId: id, backupAgentId: null, backupModel: "", backupEffort: "", model: "", effort: "" })
+                        }
                       />
-                      <Picker
-                        chip
-                        className="w-32 shrink-0 @lg:w-44"
-                        label={t("agents.chat.backup")}
-                        value={set.backupAgentId ?? ""}
-                        options={[
-                          { value: "", label: t("agents.chat.noBackup") },
-                          ...team.filter((a) => a.id !== agent?.id && !a.archived && a.scope === "global" && isBuiltInCli(a.kind) && !project?.removedAgentIds.includes(a.id))
-                            .map((a) => ({ ...option(a), label: t("agents.chat.backup") + " " + a.name })),
-                        ]}
-                        onChange={([id]) => tune({ backupAgentId: id || null })}
+                      <ChatBackupPopover
+                        candidates={team.filter(
+                          (a) => a.id !== agent?.id && !a.archived && a.scope === "global" && isBuiltInCli(a.kind) && !project?.removedAgentIds.includes(a.id),
+                        )}
+                        allAgents={allAgents}
+                        backupAgentId={set.backupAgentId ?? null}
+                        backupModel={set.backupModel ?? ""}
+                        backupEffort={set.backupEffort ?? ""}
+                        onChange={tune}
                       />
                       {agent && canChooseModel(agent) && (
                         <ModelPicker
@@ -1468,6 +1555,171 @@ function SendMode({ mode, onChange }: { mode: "queue" | "interrupt"; onChange: (
 }
 
 const option = (a: AgentInfo) => ({ value: a.id, label: a.name, icon: <AgentMark kind={a.kind} size={16} agent={a} />, hint: agentState(a) });
+
+const BACKUP_PICKER = "h-8 w-[calc(100%+1rem)]";
+
+/** Popover contents for selecting quota-exhaustion handoff agent, model, and effort. */
+export function ChatBackupPanel({
+  list,
+  chosenBackup,
+  backupModel,
+  backupEffort,
+  onChange,
+  onClose,
+}: {
+  list: AgentInfo[];
+  chosenBackup: AgentInfo | undefined;
+  backupModel: string;
+  backupEffort: string;
+  onChange: (part: Partial<Pick<ChatTune, "backupAgentId" | "backupModel" | "backupEffort">>) => void;
+  onClose: () => void;
+}) {
+  const backupChosen = chosenBackup && chosenModel(chosenBackup);
+  const backupRun = chosenBackup && {
+    tuning: chosenBackup.tuning,
+    model: backupModel || backupChosen?.model || chosenBackup.model,
+    effort: backupEffort,
+  };
+  return (
+    <div className="px-3 py-2" data-chat-backup-popover="">
+      <div className="flex h-7 items-center justify-between gap-2 border-b border-line pb-2">
+        <span className="truncate text-xs font-semibold text-ink">{t("agents.chat.backupTitle")}</span>
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label={t("common.close")}
+          className="flex size-6 shrink-0 items-center justify-center rounded-md text-dim transition-colors outline-none hover:bg-fill hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
+        >
+          <X size={13} aria-hidden />
+        </button>
+      </div>
+      <dl className="mt-2.5 grid grid-cols-1 gap-2.5">
+        <div className="min-w-0">
+          <dt className="mb-1 h-4 truncate text-xs text-dim">{t("agents.chat.backupAgent")}</dt>
+          <dd className="min-w-0">
+            <Picker
+              bare
+              arrow
+              className={BACKUP_PICKER}
+              label={t("agents.chat.backupAgent")}
+              value={chosenBackup?.id ?? ""}
+              options={[{ value: "", label: t("agents.chat.noBackup") }, ...list.map(option)]}
+              onChange={([id]) =>
+                onChange(
+                  id
+                    ? { backupAgentId: id, ...(id !== chosenBackup?.id ? { backupModel: "", backupEffort: "" } : {}) }
+                    : { backupAgentId: null, backupModel: "", backupEffort: "" },
+                )
+              }
+            />
+          </dd>
+        </div>
+        {chosenBackup && canChooseModel(chosenBackup) && (
+          <div className="min-w-0" data-chat-backup-model="">
+            <dt className="mb-1 h-4 truncate text-xs text-dim">{t("agents.model")}</dt>
+            <dd className="min-w-0">
+              <ModelPicker
+                className={BACKUP_PICKER}
+                agent={{ tuning: chosenBackup.tuning, model: backupModel, effort: backupEffort }}
+                usual={backupChosen?.model}
+                disabled={false}
+                onChange={(part) =>
+                  onChange({
+                    ...(part.model !== undefined ? { backupModel: part.model } : {}),
+                    ...(part.effort !== undefined ? { backupEffort: part.effort } : {}),
+                  })
+                }
+              />
+            </dd>
+          </div>
+        )}
+        {chosenBackup && backupRun && canChooseEffort({ ...backupRun, effort: backupEffort || chosenBackup.effort }) && (
+          <div className="min-w-0" data-chat-backup-effort="">
+            <dt className="mb-1 h-4 truncate text-xs text-dim">{t("agents.effort")}</dt>
+            <dd className="min-w-0">
+              <EffortPicker
+                className={BACKUP_PICKER}
+                agent={backupRun}
+                usual={backupChosen?.effort}
+                disabled={false}
+                onChange={(part) => {
+                  if (part.effort !== undefined) onChange({ backupEffort: part.effort });
+                }}
+              />
+            </dd>
+          </div>
+        )}
+      </dl>
+    </div>
+  );
+}
+
+/** Compact toolbar trigger + flat popover for configuring quota-exhaustion handoff agent, model, and effort. */
+export function ChatBackupPopover({
+  candidates,
+  allAgents,
+  backupAgentId,
+  backupModel,
+  backupEffort,
+  onChange,
+}: {
+  candidates: AgentInfo[];
+  allAgents: AgentInfo[];
+  backupAgentId: string | null;
+  backupModel: string;
+  backupEffort: string;
+  onChange: (part: Partial<Pick<ChatTune, "backupAgentId" | "backupModel" | "backupEffort">>) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const button = useRef<HTMLButtonElement>(null);
+  const chosenBackup = backupAgentId
+    ? (candidates.find((a) => a.id === backupAgentId) ?? allAgents.find((a) => a.id === backupAgentId && !a.revokedAt))
+    : undefined;
+  const list = chosenBackup && !candidates.some((a) => a.id === chosenBackup.id) ? [chosenBackup, ...candidates] : candidates;
+  const backupTuningSummary = chosenBackup ? tuneText({ tuning: chosenBackup.tuning, model: backupModel, effort: backupEffort }) : "";
+  const triggerTitle = chosenBackup
+    ? `${t("agents.chat.backupTitle")}: ${chosenBackup.name}${backupTuningSummary ? ` · ${backupTuningSummary}` : ""}`
+    : `${t("agents.chat.backupTitle")}: ${t("agents.chat.noBackup")}`;
+  const close = () => {
+    setOpen(false);
+    button.current?.focus();
+  };
+
+  return (
+    <>
+      <button
+        ref={button}
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-label={triggerTitle}
+        title={triggerTitle}
+        data-chat-backup-trigger={chosenBackup ? "set" : "unset"}
+        className={`flex h-7 shrink-0 items-center rounded-full border text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+          chosenBackup
+            ? "max-w-36 gap-1.5 border-line bg-fill px-2.5 font-medium text-ink hover:bg-fill-hover"
+            : "w-7 justify-center border-line bg-card text-dim hover:bg-fill-hover hover:text-ink"
+        }`}
+      >
+        <ArrowRightLeft size={13} className={`shrink-0 ${chosenBackup ? "text-accent" : ""}`} aria-hidden />
+        {chosenBackup && <span className="truncate">{chosenBackup.name}</span>}
+      </button>
+      {open && (
+        <Popover anchor={button.current} onClose={close} width={300}>
+          <ChatBackupPanel
+            list={list}
+            chosenBackup={chosenBackup}
+            backupModel={backupModel}
+            backupEffort={backupEffort}
+            onChange={onChange}
+            onClose={close}
+          />
+        </Popover>
+      )}
+    </>
+  );
+}
 
 /** What was said before, as whoever answers gets it: all of it is still there above. */
 function Summary({ text }: { text: string }) {

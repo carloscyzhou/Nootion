@@ -308,18 +308,34 @@ export function createAgentChats(app: FastifyInstance) {
       requireProject(spaceId, input.projectId);
       requireAgent(caller.userId, spaceId, input.agentId);
       if (input.backupAgentId) requireAgent(caller.userId, spaceId, input.backupAgentId);
-      return toInfo(db.insert(agentChats).values({ ...input, id: randomUUID(), spaceId, ownerUserId: caller.userId, createdAt: now, updatedAt: now }).returning().get());
+      const backup = input.backupAgentId
+        ? { backupAgentId: input.backupAgentId, backupModel: input.backupModel, backupEffort: input.backupEffort }
+        : { backupAgentId: null, backupModel: "", backupEffort: "" };
+      return toInfo(db.insert(agentChats).values({ ...input, ...backup, id: randomUUID(), spaceId, ownerUserId: caller.userId, createdAt: now, updatedAt: now }).returning().get());
     },
 
     update(caller: AgentCaller, spaceId: string, id: string, { archived, ...input }: z.output<typeof agentChatUpdateInput>, now = new Date()): AgentChatInfo {
       const chat = own(caller, spaceId, id);
       if (input.backupAgentId) requireAgent(caller.userId, spaceId, input.backupAgentId);
       if (input.agentId && input.agentId !== chat.agentId) requireAgent(caller.userId, spaceId, input.agentId);
+      const cleared = input.backupAgentId === null;
+      const switched = input.backupAgentId !== undefined && input.backupAgentId !== chat.backupAgentId;
+      const patch = {
+        ...input,
+        ...(cleared
+          ? { backupModel: "", backupEffort: "" }
+          : switched
+            ? {
+                ...(input.backupModel === undefined ? { backupModel: "" } : {}),
+                ...(input.backupEffort === undefined ? { backupEffort: "" } : {}),
+              }
+            : {}),
+      };
       return toInfo(
         db
           .update(agentChats)
           .set({
-            ...input,
+            ...patch,
             ...(archived !== undefined ? { archivedAt: archived ? now : null } : {}),
             // Bring a restored chat back into the 200 most recent conversations.
             ...(archived === false && chat.archivedAt ? { updatedAt: now } : {}),
@@ -452,7 +468,18 @@ export function createAgentChats(app: FastifyInstance) {
       if (!next) return { moved: false };
       db.transaction(() => {
         db.update(agentMessages).set({ toAgentId: next.id }).where(inArray(agentMessages.id, open.map((m) => m.id))).run();
-        db.update(agentChats).set({ agentId: next.id, backupAgentId: null, model: "", effort: "", updatedAt: new Date() }).where(eq(agentChats.id, id)).run();
+        db.update(agentChats)
+          .set({
+            agentId: next.id,
+            model: chat.backupModel,
+            effort: chat.backupEffort,
+            backupAgentId: null,
+            backupModel: "",
+            backupEffort: "",
+            updatedAt: new Date(),
+          })
+          .where(eq(agentChats.id, id))
+          .run();
       });
       liveActivity.delete(id);
       app.liveEvents?.notifyAgentsChanged(spaceId);

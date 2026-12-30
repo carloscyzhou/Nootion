@@ -3616,6 +3616,8 @@ export const de: Catalogue = {
   "agents.activity.filter": "Filtern",
   "agents.activity.all": "Alle",
   "agents.chat.backup": "Ersatz bei Limit",
+  "agents.chat.backupTitle": "Übergabe bei Limit",
+  "agents.chat.backupAgent": "Übergeben an",
   "agents.chat.noBackup": "Keine Übergabe",
   "agents.activity.agent": "Agent",
   "agents.activity.kind": "Art",
