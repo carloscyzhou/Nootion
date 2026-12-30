@@ -800,6 +800,8 @@ export interface TaskCommit {
 
 export type WorkspaceFileStatus = "added" | "modified" | "deleted" | "renamed" | "untracked";
 
+export type WorkspaceDiffMode = "working" | "branch" | "commit";
+
 export interface WorkspaceChangedFile {
   path: string;
   status: WorkspaceFileStatus;
@@ -813,6 +815,12 @@ export interface WorkspaceChangesResponse {
   branch: string | null;
   commits: TaskCommit[];
   files: WorkspaceChangedFile[];
+  /** What `files` represent: working tree edits, branch diff vs base, or a specific/latest commit. */
+  diffMode?: WorkspaceDiffMode;
+  /** Commit represented by `files` when `diffMode === "commit"` (explicitly selected or auto-fallback when clean). */
+  resolvedCommit?: TaskCommit | null;
+  /** Whether the working tree currently has uncommitted (staged, unstaged, or untracked) changes. */
+  hasUncommitted?: boolean;
   reason?: string;
 }
 
@@ -835,6 +843,8 @@ export interface WorkspaceFileDetail {
   diff: string | null;
   diffTruncated: boolean;
   status: WorkspaceFileStatus | null;
+  /** Commit that produced `diff` when viewing a committed diff (explicit commit or latest commit touching this file). */
+  diffCommit?: TaskCommit | null;
 }
 
 /** Where a task stood when it was stopped or went to another agent: all that whoever goes on must read, but for what was said since. */

@@ -1,5 +1,8 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { asOneAnswer, lineReader, toolEventsIn, toolsIn, watchStream, watchToolStream, type ToolActivityUpdate } from "../src/activity.js";
+import { asOneAnswer, createAntigravityTranscriptWatcher, lineReader, toolEventsIn, toolsIn, watchStream, watchToolStream, type ToolActivityUpdate } from "../src/activity.js";
 import { invocation, extractSessionId, parseCliUsageAndOutput } from "../src/index.js";
 
 const lines = (...events: object[]) => events.map((e) => JSON.stringify(e)).join("\n");
@@ -257,6 +260,113 @@ describe("what a command line does", () => {
     expect(codexCmd).toMatchObject({ name: "Bash", status: "success", exitCode: 0, output: "All passed" });
     const codexEdit = out.find((u) => u.id === "fc_1");
     expect(codexEdit).toMatchObject({ name: "Edit", what: "src/a.ts", status: "success" });
+  });
+
+  it("parses Antigravity reasoning/top-level thinking events and tails transcript.jsonl without replaying prior turns", () => {
+    // 1. Stream-json reasoning_delta & top-level thinking event
+    const streamed: ToolActivityUpdate[] = [];
+    const reader = watchToolStream("/w", (u) => u && streamed.push(u));
+    reader(
+      Buffer.from(
+        [
+          JSON.stringify({ event: "step_update", step_update: { step_index: 4, step_type: "agent_response", state: "ACTIVE", reasoning_delta: "Checking diff " } }),
+          JSON.stringify({ event: "step_update", step_update: { step_index: 4, step_type: "agent_response", state: "DONE", reasoning_delta: "fallback" } }),
+          JSON.stringify({ event: "thinking", id: "think-top-1", state: "DONE", reasoning: "Top-level thought text" }),
+        ].join("\n") + "\n",
+      ),
+    );
+    expect(streamed.filter((u) => u.id === "think-step-4").at(-1)).toMatchObject({
+      name: "Thinking",
+      what: "Checking diff fallback",
+      status: "success",
+      output: "Checking diff fallback",
+    });
+    expect(streamed.find((u) => u.id === "think-top-1")).toMatchObject({
+      name: "Thinking",
+      what: "Top-level thought text",
+      status: "success",
+    });
+
+    // 2. Real agy transcript.jsonl tailing (fresh conversation + secret redaction + dedupe + resumed conversation)
+    const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "nootion-agy-think-"));
+    try {
+      const convId = "c055e7c8-6bd7-48ba-bae1-9d0dd0c4d899";
+      const logDir = path.join(fakeHome, ".gemini", "antigravity-cli", "brain", convId, ".system_generated", "logs");
+      fs.mkdirSync(logDir, { recursive: true });
+      const transcriptFile = path.join(logDir, "transcript.jsonl");
+
+      const seenStreamIds = new Set<string>(["think-step-2"]);
+      const freshOut: ToolActivityUpdate[] = [];
+      const watcher = createAntigravityTranscriptWatcher({
+        home: fakeHome,
+        cwd: "/w",
+        onActivity: (u) => u && freshOut.push(u),
+        seenStreamIds,
+      });
+      const streamWatcher = watchToolStream("/w", (u) => u && freshOut.push(u), undefined, {
+        onEvent: (ev) => watcher.observeEvent(ev),
+        onThinkingId: (id) => seenStreamIds.add(id),
+      });
+
+      streamWatcher(
+        Buffer.from(
+          [
+            JSON.stringify({ event: "init", conversation_id: convId, init: { cwd: "/w" } }),
+            JSON.stringify({ event: "step_update", step_update: { conversation_id: convId, step_index: 0, state: "DONE", step_type: "user_input" } }),
+          ].join("\n") + "\n",
+        ),
+      );
+
+      // agy writes step 1 thinking (with a secret to redact), step 2 (already emitted via stream-json), and step 3 without trailing newline yet
+      fs.writeFileSync(
+        transcriptFile,
+        [
+          JSON.stringify({ step_index: 0, type: "USER_INPUT", status: "DONE", content: "hi" }),
+          JSON.stringify({ step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", thinking: "Inspect adapters.ts\nBearer nta_secret123456" }),
+          JSON.stringify({ step_index: 2, type: "PLANNER_RESPONSE", status: "DONE", thinking: "Already streamed" }),
+        ].join("\n") +
+          "\n" +
+          JSON.stringify({ step_index: 3, type: "PLANNER_RESPONSE", status: "DONE", thinking: "Final verification step" }),
+      );
+
+      // Trigger poll via step_update DONE -> picks up complete lines (step 1), skips deduped step 2
+      streamWatcher(Buffer.from(JSON.stringify({ event: "step_update", step_update: { conversation_id: convId, step_index: 1, state: "DONE", step_type: "agent_response" } }) + "\n"));
+      expect(freshOut).toHaveLength(1);
+      expect(freshOut[0]).toMatchObject({ id: "think-step-1", name: "Thinking", what: "Inspect adapters.ts", status: "success", outputState: "captured" });
+      expect(freshOut[0]!.output).toContain("Bearer [REDACTED]");
+      expect(freshOut[0]!.output).not.toContain("nta_secret123456");
+
+      // flush() on process exit picks up trailing line without \n (step 3)
+      watcher.flush();
+      expect(freshOut.map((u) => u.id)).toEqual(["think-step-1", "think-step-3"]);
+      expect(freshOut[1]).toMatchObject({ id: "think-step-3", name: "Thinking", what: "Final verification step", status: "success" });
+
+      // 3. Resumed conversation: prior turns in transcript.jsonl MUST NOT be replayed
+      fs.appendFileSync(transcriptFile, "\n");
+      const resumedOut: ToolActivityUpdate[] = [];
+      const resumedWatcher = createAntigravityTranscriptWatcher({
+        home: fakeHome,
+        cwd: "/w",
+        onActivity: (u) => u && resumedOut.push(u),
+        resumeConversationId: convId,
+      });
+      resumedWatcher.observeEvent({ event: "step_update", step_update: { conversation_id: convId, step_index: 4, state: "DONE", step_type: "user_input" } });
+      resumedWatcher.poll();
+      expect(resumedOut).toHaveLength(0);
+
+      fs.appendFileSync(
+        transcriptFile,
+        JSON.stringify({ step_index: 4, type: "USER_INPUT", status: "DONE", content: "next" }) +
+          "\n" +
+          JSON.stringify({ step_index: 5, type: "PLANNER_RESPONSE", status: "DONE", thinking: "Turn 2 thought" }) +
+          "\n",
+      );
+      resumedWatcher.poll();
+      expect(resumedOut).toHaveLength(1);
+      expect(resumedOut[0]).toMatchObject({ id: "think-step-5", name: "Thinking", what: "Turn 2 thought", status: "success" });
+    } finally {
+      fs.rmSync(fakeHome, { recursive: true, force: true });
+    }
   });
 });
 

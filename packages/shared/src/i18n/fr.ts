@@ -4008,6 +4008,7 @@ export const fr: Messages = {
   "agents.files.filter": "Filtrer les fichiers",
   "agents.files.noMatch": "Aucun fichier correspondant",
   "agents.files.noUncommitted": "Aucun changement non validé",
+  "agents.files.latestCommit": "Dernier commit {commit}",
   "agents.files.pick": "Choisir un fichier",
   "agents.files.partial": "Seulement les {count} premiers fichiers",
   "agents.files.quote": "Citer",

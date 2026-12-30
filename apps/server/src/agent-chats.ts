@@ -304,6 +304,37 @@ export function createAgentChats(app: FastifyInstance) {
 
     projectOf: (caller: AgentCaller, spaceId: string, id: string) => own(caller, spaceId, id).projectId,
 
+    /** Commits produced by tasks linked to this conversation, newest first. */
+    commitsOf(caller: AgentCaller, spaceId: string, id: string): { id: string; title: string }[] {
+      own(caller, spaceId, id);
+      const msgIds = db
+        .select({ id: agentMessages.id })
+        .from(agentMessages)
+        .where(and(eq(agentMessages.spaceId, spaceId), eq(agentMessages.threadId, threadOf(id))))
+        .all()
+        .map((m) => m.id);
+      if (!msgIds.length) return [];
+      const linked = db
+        .select({ id: agentTasks.id })
+        .from(agentTasks)
+        .where(and(eq(agentTasks.spaceId, spaceId), isNotNull(agentTasks.chatMessageId), inArray(agentTasks.chatMessageId, msgIds)))
+        .orderBy(desc(agentTasks.updatedAt))
+        .limit(10)
+        .all();
+      const out: { id: string; title: string }[] = [];
+      const seen = new Set<string>();
+      for (const rowTask of linked) {
+        const task = collab.getTask(spaceId, rowTask.id, caller);
+        for (const c of [...(task.activity?.commits ?? []), ...(task.handoff?.commits ?? [])]) {
+          if (!seen.has(c.id)) {
+            seen.add(c.id);
+            out.push(c);
+          }
+        }
+      }
+      return out.slice(0, 10);
+    },
+
     /** Says something; with `replaceId`, instead of what was said from there on. */
     send(caller: AgentCaller, spaceId: string, id: string, { body, fileIds, replaceId, mode }: z.output<typeof agentChatMessageInput>, now = new Date()): AgentMessageInfo {
       const chat = own(caller, spaceId, id);

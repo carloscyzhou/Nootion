@@ -4009,6 +4009,7 @@ export const de: Catalogue = {
   "agents.files.filter": "Dateien filtern",
   "agents.files.noMatch": "Keine passende Datei",
   "agents.files.noUncommitted": "Keine nicht committeten Änderungen",
+  "agents.files.latestCommit": "Letzter Commit {commit}",
   "agents.files.pick": "Datei wählen",
   "agents.files.partial": "Nur die ersten {count} Dateien",
   "agents.files.quote": "Zitieren",

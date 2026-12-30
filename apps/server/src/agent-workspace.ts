@@ -10,6 +10,7 @@ import {
   type TaskCommit,
   type WorkspaceChangedFile,
   type WorkspaceChangesResponse,
+  type WorkspaceDiffMode,
   type WorkspaceFileDetail,
   type WorkspaceFileStatus,
   type WorkspaceTreeResponse,
@@ -189,6 +190,28 @@ function syntheticAddedDiff(relPath: string, content: string): string {
   return header + lines.map((l) => `+${l}`).join("\n");
 }
 
+function parseCommitLine(line: string): TaskCommit | null {
+  const trimmed = line.trim();
+  if (!trimmed) return null;
+  const tab = trimmed.indexOf("\t");
+  const id = (tab >= 0 ? trimmed.slice(0, tab) : trimmed).trim();
+  if (!id || !COMMIT_RE.test(id)) return null;
+  const title = (tab >= 0 ? trimmed.slice(tab + 1) : "").trim().slice(0, 200);
+  return { id, title };
+}
+
+async function resolveCommitInfo(rootDir: string, ref: string): Promise<TaskCommit | null> {
+  if (!COMMIT_RE.test(ref)) return null;
+  const raw = await tryGit(rootDir, ["show", "-s", "--format=%h%x09%s", `${ref}^{commit}`]);
+  return raw ? parseCommitLine(raw.split("\n")[0] ?? "") : null;
+}
+
+function sameCommitId(a: string, b: string): boolean {
+  const la = a.toLowerCase();
+  const lb = b.toLowerCase();
+  return la === lb || la.startsWith(lb) || lb.startsWith(la);
+}
+
 export async function listWorkspaceChanges(
   rootDir: string | null,
   opts: {
@@ -196,6 +219,7 @@ export async function listWorkspaceChanges(
     fallbackFiles?: string[];
     fallbackCommits?: TaskCommit[];
     fallbackBranch?: string | null;
+    preferFallbackCommit?: boolean;
   } = {},
 ): Promise<WorkspaceChangesResponse> {
   const commit = validateCommit(opts.commit);
@@ -225,15 +249,27 @@ export async function listWorkspaceChanges(
   const branch = (await tryGit(resolvedRoot, ["rev-parse", "--abbrev-ref", "HEAD"]))?.trim() || opts.fallbackBranch || null;
   const base = await findBaseRef(resolvedRoot, branch);
 
-  const logRange = base ? [`${base}..HEAD`, "-20"] : ["-15"];
-  const logRaw = (await tryGit(resolvedRoot, ["log", "--no-merges", "--format=%h%x09%s", ...logRange])) ?? "";
+  let logRaw = (await tryGit(resolvedRoot, ["log", "--no-merges", "--format=%h%x09%s", ...(base ? [`${base}..HEAD`, "-20"] : ["-20"])])) ?? "";
+  if (!logRaw.trim() && base) {
+    // Branch has no commits ahead of base (e.g. just merged or freshly branched): still expose recent branch history.
+    logRaw = (await tryGit(resolvedRoot, ["log", "--no-merges", "--format=%h%x09%s", "-20"])) ?? "";
+  }
   const gitCommits: TaskCommit[] = logRaw
     .split("\n")
-    .filter(Boolean)
-    .map((line) => {
-      const tab = line.indexOf("\t");
-      return { id: (tab >= 0 ? line.slice(0, tab) : line).trim(), title: (tab >= 0 ? line.slice(tab + 1) : "").trim().slice(0, 200) };
-    });
+    .map(parseCommitLine)
+    .filter((c): c is TaskCommit => Boolean(c));
+
+  const validFallbackCommits: TaskCommit[] = [];
+  for (const fc of (opts.fallbackCommits ?? []).slice(0, 10)) {
+    const resolved = await resolveCommitInfo(resolvedRoot, fc.id);
+    if (resolved && !validFallbackCommits.some((c) => sameCommitId(c.id, resolved.id))) {
+      validFallbackCommits.push(resolved);
+    }
+  }
+  const mergedCommits: TaskCommit[] = [...gitCommits];
+  for (const fc of validFallbackCommits) {
+    if (!mergedCommits.some((c) => sameCommitId(c.id, fc.id))) mergedCommits.push(fc);
+  }
 
   const fileMap = new Map<string, WorkspaceChangedFile>();
 
@@ -272,13 +308,28 @@ export async function listWorkspaceChanges(
     }
   };
 
+  const loadCommitFiles = async (commitId: string) => {
+    parseNameStatus((await tryGit(resolvedRoot, ["show", "--first-parent", "--format=", "--name-status", commitId])) ?? "");
+    parseNumstat((await tryGit(resolvedRoot, ["show", "--first-parent", "--format=", "--numstat", commitId])) ?? "");
+  };
+
+  const porcelain = (await tryGit(resolvedRoot, ["status", "--porcelain"])) ?? "";
+  const hasUncommitted = porcelain.trim().length > 0;
+  let diffMode: WorkspaceDiffMode = "working";
+  let resolvedCommit: TaskCommit | null = null;
+
   if (commit) {
-    parseNameStatus((await tryGit(resolvedRoot, ["show", "--format=", "--name-status", commit])) ?? "");
-    parseNumstat((await tryGit(resolvedRoot, ["show", "--format=", "--numstat", commit])) ?? "");
+    await loadCommitFiles(commit);
+    diffMode = "commit";
+    resolvedCommit =
+      mergedCommits.find((c) => sameCommitId(c.id, commit)) ??
+      (await resolveCommitInfo(resolvedRoot, commit)) ?? { id: commit, title: "" };
   } else {
     const diffTarget = base ?? "HEAD";
-    parseNameStatus((await tryGit(resolvedRoot, ["diff", "--name-status", diffTarget])) ?? "");
-    parseNumstat((await tryGit(resolvedRoot, ["diff", "--numstat", diffTarget])) ?? "");
+    const nameStatus = (await tryGit(resolvedRoot, ["diff", "--name-status", diffTarget])) ?? (await tryGit(resolvedRoot, ["diff", "--cached", "--name-status"])) ?? "";
+    const numstat = (await tryGit(resolvedRoot, ["diff", "--numstat", diffTarget])) ?? (await tryGit(resolvedRoot, ["diff", "--cached", "--numstat"])) ?? "";
+    parseNameStatus(nameStatus);
+    parseNumstat(numstat);
     const untracked = (await tryGit(resolvedRoot, ["ls-files", "--others", "--exclude-standard"])) ?? "";
     for (const filePath of untracked
       .split("\n")
@@ -288,14 +339,30 @@ export async function listWorkspaceChanges(
         fileMap.set(filePath, { path: filePath, status: "untracked", additions: null, deletions: null });
       }
     }
+    if (fileMap.size > 0) {
+      diffMode = base && !hasUncommitted ? "branch" : "working";
+    } else {
+      // Working tree is clean and branch is even with base: fall back to the associated task commit or latest HEAD commit.
+      const fallback = (opts.preferFallbackCommit ? validFallbackCommits[0] : null) ?? gitCommits[0] ?? validFallbackCommits[0] ?? null;
+      if (fallback) {
+        await loadCommitFiles(fallback.id);
+        if (fileMap.size > 0) {
+          diffMode = "commit";
+          resolvedCommit = fallback;
+        }
+      }
+    }
   }
 
   return {
     available: true,
     rootLabel,
     branch,
-    commits: gitCommits.length ? gitCommits : (opts.fallbackCommits ?? []),
+    commits: mergedCommits.length ? mergedCommits : (opts.fallbackCommits ?? []),
     files: [...fileMap.values()].slice(0, MAX_FILES),
+    diffMode,
+    resolvedCommit,
+    hasUncommitted,
   };
 }
 
@@ -382,25 +449,51 @@ export async function readWorkspaceFile(rootDir: string | null, rawPath: string,
   let diff: string | null = null;
   let diffTruncated = false;
   let status: WorkspaceFileStatus | null = null;
+  let diffCommit: TaskCommit | null = null;
 
   if (gitRepo) {
     let rawDiff: string | null = null;
     if (commit) {
-      rawDiff = await tryGit(resolvedRoot, ["show", "--no-color", "--format=", "-U3", commit, "--", relPath]);
-      const st = (await tryGit(resolvedRoot, ["show", "--format=", "--name-status", commit, "--", relPath]))?.trim();
+      rawDiff = await tryGit(resolvedRoot, ["show", "--first-parent", "--no-color", "--format=", "-U3", commit, "--", relPath]);
+      const st = (await tryGit(resolvedRoot, ["show", "--first-parent", "--format=", "--name-status", commit, "--", relPath]))?.trim();
       if (st) status = statusFromCode(st.split("\t")[0] ?? "M");
+      if (rawDiff?.trim()) {
+        diffCommit = (await resolveCommitInfo(resolvedRoot, commit)) ?? { id: commit, title: "" };
+      }
     } else {
       const branch = (await tryGit(resolvedRoot, ["rev-parse", "--abbrev-ref", "HEAD"]))?.trim() || null;
       const base = await findBaseRef(resolvedRoot, branch);
       const diffTarget = base ?? "HEAD";
-      rawDiff = await tryGit(resolvedRoot, ["diff", "--no-color", "-U3", diffTarget, "--", relPath]);
-      const st = (await tryGit(resolvedRoot, ["diff", "--name-status", diffTarget, "--", relPath]))?.trim();
+      rawDiff =
+        (await tryGit(resolvedRoot, ["diff", "--no-color", "-U3", diffTarget, "--", relPath])) ??
+        (await tryGit(resolvedRoot, ["diff", "--cached", "--no-color", "-U3", "--", relPath]));
+      const st = (
+        (await tryGit(resolvedRoot, ["diff", "--name-status", diffTarget, "--", relPath])) ??
+        (await tryGit(resolvedRoot, ["diff", "--cached", "--name-status", "--", relPath]))
+      )?.trim();
       if (st) status = statusFromCode(st.split("\t")[0] ?? "M");
       if (!rawDiff?.trim() && exists) {
         const untracked = (await tryGit(resolvedRoot, ["ls-files", "--others", "--exclude-standard", "--", relPath]))?.trim();
         if (untracked) {
           status = "untracked";
           if (!binary && content !== null) rawDiff = syntheticAddedDiff(relPath, content);
+        }
+      }
+      if (!rawDiff?.trim()) {
+        // Working tree is clean for this file: show the most recent commit that touched it so "Diff" isn't blank.
+        const lastLog =
+          (await tryGit(resolvedRoot, ["log", "-n", "1", "--no-merges", "--format=%h%x09%s", "--", relPath]))?.trim() ||
+          (await tryGit(resolvedRoot, ["log", "-n", "1", "--format=%h%x09%s", "--", relPath]))?.trim() ||
+          "";
+        const lastCommit = parseCommitLine(lastLog.split("\n")[0] ?? "");
+        if (lastCommit) {
+          const committedDiff = await tryGit(resolvedRoot, ["show", "--first-parent", "--no-color", "--format=", "-U3", lastCommit.id, "--", relPath]);
+          if (committedDiff?.trim()) {
+            rawDiff = committedDiff;
+            diffCommit = lastCommit;
+            const cst = (await tryGit(resolvedRoot, ["show", "--first-parent", "--format=", "--name-status", lastCommit.id, "--", relPath]))?.trim();
+            if (cst) status = statusFromCode(cst.split("\t")[0] ?? "M");
+          }
         }
       }
     }
@@ -422,6 +515,7 @@ export async function readWorkspaceFile(rootDir: string | null, rawPath: string,
     diff,
     diffTruncated,
     status,
+    diffCommit,
   };
 }
 

@@ -96,4 +96,78 @@ describe("agent-workspace security and diff/file reading", () => {
     expect(readHuge.truncated).toBe(true);
     expect(Buffer.byteLength(readHuge.content ?? "", "utf8")).toBeLessThanOrEqual(WORKSPACE_MAX_BYTES);
   });
+
+  it("shows latest commit files and diffs when working tree is clean on develop/main, and supports historical commit diffs", async () => {
+    const firstSha = git("rev-parse", "--short", "HEAD").trim();
+    // Commit a second change so working tree is completely clean
+    fs.writeFileSync(path.join(repoDir, "src/app.ts"), "export const a = 42;\nexport const b = 2;\n");
+    fs.writeFileSync(path.join(repoDir, "src/added.ts"), "export const added = true;\n");
+    git("add", ".");
+    git("commit", "-m", "feat: update app and add module");
+    const secondSha = git("rev-parse", "--short", "HEAD").trim();
+
+    // Commit a third change touching only a different file
+    fs.writeFileSync(path.join(repoDir, "src/other.ts"), "export const other = 1;\n");
+    git("add", ".");
+    git("commit", "-m", "chore: add other file");
+    const thirdSha = git("rev-parse", "--short", "HEAD").trim();
+
+    // 1. Default clean workspace falls back to latest commit (HEAD)
+    const cleanChanges = await listWorkspaceChanges(repoDir);
+    expect(cleanChanges.available).toBe(true);
+    expect(cleanChanges.hasUncommitted).toBe(false);
+    expect(cleanChanges.diffMode).toBe("commit");
+    expect(cleanChanges.resolvedCommit).toMatchObject({ id: thirdSha, title: "chore: add other file" });
+    expect(cleanChanges.files).toEqual([expect.objectContaining({ path: "src/other.ts", status: "added", additions: 1, deletions: 0 })]);
+    expect(cleanChanges.commits.map((c) => c.id)).toEqual([thirdSha, secondSha, firstSha]);
+
+    // 2. Reading a file from HEAD returns its commit diff + diffCommit
+    const latestFile = await readWorkspaceFile(repoDir, "src/other.ts");
+    expect(latestFile.diff).toContain("+export const other = 1;");
+    expect(latestFile.diffCommit).toMatchObject({ id: thirdSha, title: "chore: add other file" });
+
+    // 3. Reading an older file not touched in HEAD still shows the latest commit that modified it
+    const olderFile = await readWorkspaceFile(repoDir, "src/app.ts");
+    expect(olderFile.diff).toContain("-export const a = 1;");
+    expect(olderFile.diff).toContain("+export const a = 42;");
+    expect(olderFile.diffCommit).toMatchObject({ id: secondSha, title: "feat: update app and add module" });
+
+    // 4. Explicitly selecting a historical commit returns that commit's files and diff
+    const histChanges = await listWorkspaceChanges(repoDir, { commit: secondSha });
+    expect(histChanges.diffMode).toBe("commit");
+    expect(histChanges.resolvedCommit).toMatchObject({ id: secondSha });
+    expect(histChanges.files).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ path: "src/app.ts", status: "modified", additions: 1, deletions: 1 }),
+        expect.objectContaining({ path: "src/added.ts", status: "added", additions: 1, deletions: 0 }),
+      ]),
+    );
+    const histFile = await readWorkspaceFile(repoDir, "src/app.ts", { commit: secondSha });
+    expect(histFile.diff).toContain("+export const a = 42;");
+    expect(histFile.diffCommit).toMatchObject({ id: secondSha });
+
+    // 5. Completed task preferring its associated commit over a newer HEAD commit
+    const taskChanges = await listWorkspaceChanges(repoDir, {
+      fallbackCommits: [{ id: secondSha, title: "feat: update app and add module" }],
+      preferFallbackCommit: true,
+    });
+    expect(taskChanges.diffMode).toBe("commit");
+    expect(taskChanges.resolvedCommit).toMatchObject({ id: secondSha });
+    expect(taskChanges.files.map((f) => f.path).sort()).toEqual(["src/added.ts", "src/app.ts"]);
+  });
+
+  it("shows combined branch diff when on a feature branch ahead of develop with clean working tree", async () => {
+    git("checkout", "-b", "develop");
+    git("checkout", "-b", "agent/test-branch");
+    fs.writeFileSync(path.join(repoDir, "src/app.ts"), "export const a = 99;\nexport const b = 2;\n");
+    git("add", ".");
+    git("commit", "-m", "feat: branch change");
+
+    const branchChanges = await listWorkspaceChanges(repoDir);
+    expect(branchChanges.branch).toBe("agent/test-branch");
+    expect(branchChanges.hasUncommitted).toBe(false);
+    expect(branchChanges.diffMode).toBe("branch");
+    expect(branchChanges.resolvedCommit).toBeNull();
+    expect(branchChanges.files).toEqual([expect.objectContaining({ path: "src/app.ts", status: "modified", additions: 1, deletions: 1 })]);
+  });
 });

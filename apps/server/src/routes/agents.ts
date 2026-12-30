@@ -603,6 +603,7 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
       fallbackFiles: task.activity?.files ?? task.handoff?.files ?? [],
       fallbackCommits: task.activity?.commits ?? task.handoff?.commits ?? [],
       fallbackBranch: task.branch ?? task.handoff?.branch ?? null,
+      preferFallbackCommit: true,
     });
   });
 
@@ -741,7 +742,13 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
     return resolveLocalWorkspace(app, { spaceId, projectId: project?.id ?? null, repository: project?.repository ?? null });
   };
   app.get<InChat & { Querystring: { projectId?: string } }>("/spaces/:spaceId/agents/chats/:chatId/tree", async (req) => listWorkspaceTree(await chatRoot(req)));
-  app.get<InChat & { Querystring: { projectId?: string; commit?: string } }>("/spaces/:spaceId/agents/chats/:chatId/files", async (req) => listWorkspaceChanges(await chatRoot(req), { commit: req.query.commit }));
+  app.get<InChat & { Querystring: { projectId?: string; commit?: string } }>("/spaces/:spaceId/agents/chats/:chatId/files", async (req) => {
+    const { spaceId, chatId } = req.params;
+    const caller = inPerson(req, spaceId);
+    const root = await chatRoot(req);
+    const fallbackCommits = chatId === "new" ? [] : chats.commitsOf(caller, spaceId, chatId);
+    return listWorkspaceChanges(root, { commit: req.query.commit, fallbackCommits });
+  });
   app.get<InChat & { Querystring: { projectId?: string; path?: string; commit?: string } }>("/spaces/:spaceId/agents/chats/:chatId/file", async (req) => {
     const root = await chatRoot(req);
     const filePath = req.query.path?.trim();

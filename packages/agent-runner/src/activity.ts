@@ -311,17 +311,48 @@ export function toolEventsIn(event: Event, cwd: string, logDir?: string): ToolAc
       });
   }
 
-  // 3. Antigravity: step_update (thinking/thought/planner + tool steps)
+  // 3. Antigravity: step_update (thinking/thought/reasoning/planner + tool steps) & top-level thinking events
+  const topKind = String(event.event ?? event.type ?? "").toLowerCase();
+  if (["thought", "thinking", "reasoning"].includes(topKind)) {
+    const thoughtText = [event.thinking, event.thought, event.reasoning, event.text, event.content].find((v) => typeof v === "string" && v.trim()) as string | undefined;
+    if (thoughtText) {
+      const rawId = event.id ?? event.step_id ?? (event.step_index !== undefined ? `think-step-${event.step_index}` : undefined);
+      const id = rawId !== undefined ? String(rawId).slice(0, 128) : "think-event";
+      const state = String(event.state ?? event.status ?? "").toUpperCase();
+      const isRunning = state === "ACTIVE" || state === "RUNNING" || state === "PENDING";
+      const clean = summarizeToolOutput(thoughtText, { logDir, callId: id, cwd });
+      const firstLine = clean.text.split("\n").map((l) => l.trim()).find(Boolean) ?? "";
+      return [
+        {
+          id,
+          name: "Thinking",
+          what: firstLine.slice(0, 120),
+          status: isRunning ? "running" : "success",
+          outputState: "captured",
+          output: clean.text,
+          ...(clean.truncated ? { truncated: true } : {}),
+        },
+      ];
+    }
+  }
   const step = record(event.step_update);
   if (event.event === "step_update") {
     const stepType = String(step.step_type ?? "").toLowerCase();
     const planner = record(step.planner_response);
-    const isThoughtType = ["thought", "thinking", "reasoning", "planner_thought"].includes(stepType);
+    const agentResp = record(step.agent_response);
+    const isThoughtType = ["thought", "thinking", "reasoning", "planner_thought", "agent_thought", "model_thought"].includes(stepType);
     const thoughtText = [
       step.thought,
       step.thinking,
+      step.reasoning,
+      step.thought_summary,
+      step.thinking_summary,
       planner.thought,
       planner.thinking,
+      planner.reasoning,
+      agentResp.thought,
+      agentResp.thinking,
+      agentResp.reasoning,
       isThoughtType ? (step.text ?? step.content) : undefined,
     ].find((v) => typeof v === "string" && v.trim()) as string | undefined;
     if (thoughtText && stepType !== "tool") {
@@ -573,17 +604,34 @@ function thinkingDeltaIn(event: Event): { id: string; delta: string; done?: bool
     }
     return null;
   }
+  const topKind = String(event.event ?? event.type ?? "").toLowerCase();
+  if (["thought", "thinking", "reasoning"].includes(topKind)) {
+    const delta = [event.delta, event.thought_delta, event.thinking_delta, event.reasoning_delta, event.text_delta].find((v) => typeof v === "string") as string | undefined;
+    const rawId = event.id ?? event.step_id ?? (event.step_index !== undefined ? `think-step-${event.step_index}` : undefined);
+    const id = rawId !== undefined ? String(rawId).slice(0, 128) : "think-event";
+    const state = String(event.state ?? event.status ?? "").toUpperCase();
+    const done = ["DONE", "COMPLETED", "SUCCESS"].includes(state);
+    if (delta) return { id, delta, done };
+    if (done) return { id, delta: "", done: true };
+    return null;
+  }
   const step = record(event.step_update);
   if (event.event !== "step_update") return null;
   const stepType = String(step.step_type ?? "").toLowerCase();
   if (stepType === "tool") return null;
   const planner = record(step.planner_response);
-  const isThoughtType = ["thought", "thinking", "reasoning", "planner_thought"].includes(stepType);
+  const agentResp = record(step.agent_response);
+  const isThoughtType = ["thought", "thinking", "reasoning", "planner_thought", "agent_thought", "model_thought"].includes(stepType);
   const delta = [
     step.thought_delta,
     step.thinking_delta,
+    step.reasoning_delta,
     planner.thought_delta,
     planner.thinking_delta,
+    planner.reasoning_delta,
+    agentResp.thought_delta,
+    agentResp.thinking_delta,
+    agentResp.reasoning_delta,
     isThoughtType ? step.text_delta : undefined,
   ].find((v) => typeof v === "string") as string | undefined;
   const rawId = step.step_id ?? step.id ?? (step.step_index !== undefined ? `think-step-${step.step_index}` : undefined);
@@ -595,12 +643,147 @@ function thinkingDeltaIn(event: Event): { id: string; delta: string; done?: bool
   return null;
 }
 
+const SAFE_CONV_ID = /^[A-Za-z0-9_-]{8,128}$/;
+
+/**
+ * Watches Antigravity's per-conversation `transcript.jsonl` (`<home>/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript.jsonl`)
+ * to capture model `thinking` / `thought` / `reasoning` entries that `agy --output-format stream-json` omits from stdout.
+ * Only emits steps belonging to the current turn (never replays prior turns on resumed conversations) and deduplicates against stream-emitted IDs.
+ */
+export function createAntigravityTranscriptWatcher(opts: {
+  home: string;
+  cwd: string;
+  onActivity: OnActivity;
+  logDir?: string;
+  resumeConversationId?: string;
+  seenStreamIds?: Set<string>;
+}): { observeEvent: (event: Event) => void; poll: () => void; flush: () => void } {
+  let conversationId: string | null = opts.resumeConversationId && SAFE_CONV_ID.test(opts.resumeConversationId) ? opts.resumeConversationId : null;
+  let minStepIndex: number | null = null;
+  let partial = Buffer.alloc(0);
+  let fallbackSeq = 0;
+  const emitted = new Map<string, string>();
+
+  const transcriptPath = (convId: string) =>
+    path.join(opts.home, ".gemini", "antigravity-cli", "brain", convId, ".system_generated", "logs", "transcript.jsonl");
+
+  // When resuming an existing conversation, start from the current end of transcript.jsonl so prior turns are never replayed.
+  let offset = 0;
+  if (conversationId) {
+    try {
+      offset = fs.statSync(transcriptPath(conversationId)).size;
+    } catch {
+      offset = 0;
+    }
+  }
+
+  const processLine = (line: string) => {
+    const entry = parse(line);
+    if (!entry) return;
+    const stepIndex = typeof entry.step_index === "number" ? entry.step_index : null;
+    if (minStepIndex !== null && stepIndex !== null && stepIndex <= minStepIndex) return;
+    const thoughtText = [entry.thinking, entry.thought, entry.reasoning].find((v) => typeof v === "string" && v.trim()) as string | undefined;
+    if (!thoughtText) return;
+    const id = stepIndex !== null ? `think-step-${stepIndex}` : `think-transcript-${++fallbackSeq}`;
+    if (opts.seenStreamIds?.has(id)) return;
+    const clean = summarizeToolOutput(thoughtText, { logDir: opts.logDir, callId: id, cwd: opts.cwd });
+    if (!clean.text.trim() || emitted.get(id) === clean.text) return;
+    emitted.set(id, clean.text);
+    const firstLine = clean.text.split("\n").map((l) => l.trim()).find(Boolean) ?? "";
+    const statusStr = String(entry.status ?? "").toUpperCase();
+    const status: AgentToolUseStatus = statusStr === "ACTIVE" || statusStr === "RUNNING" || statusStr === "PENDING" ? "running" : "success";
+    opts.onActivity({
+      id,
+      name: "Thinking",
+      what: firstLine.slice(0, 120),
+      status,
+      outputState: "captured",
+      output: clean.text,
+      ...(clean.truncated ? { truncated: true } : {}),
+    });
+  };
+
+  const poll = () => {
+    if (!conversationId) return;
+    const filePath = transcriptPath(conversationId);
+    let fd: number | null = null;
+    try {
+      const stat = fs.statSync(filePath);
+      if (stat.size < offset) {
+        offset = 0;
+        partial = Buffer.alloc(0);
+      }
+      if (stat.size === offset) return;
+      const toRead = stat.size - offset;
+      fd = fs.openSync(filePath, "r");
+      const chunk = Buffer.alloc(toRead);
+      const bytesRead = fs.readSync(fd, chunk, 0, toRead, offset);
+      offset += bytesRead;
+      if (bytesRead <= 0) return;
+      partial = Buffer.concat([partial, chunk.subarray(0, bytesRead)]);
+      for (let end = partial.indexOf(10); end >= 0; end = partial.indexOf(10)) {
+        processLine(partial.subarray(0, end).toString("utf8"));
+        partial = partial.subarray(end + 1);
+      }
+    } catch {
+      // Transcript not created yet or unreadable; ignore until next poll.
+    } finally {
+      if (fd !== null) {
+        try {
+          fs.closeSync(fd);
+        } catch {
+          // Ignore close errors.
+        }
+      }
+    }
+  };
+
+  const flush = () => {
+    poll();
+    if (partial.length) {
+      processLine(partial.toString("utf8"));
+      partial = Buffer.alloc(0);
+    }
+  };
+
+  const observeEvent = (event: Event) => {
+    const step = record(event.step_update);
+    const res = record(event.result);
+    const foundId = [event.conversation_id, step.conversation_id, res.conversation_id].find(
+      (v): v is string => typeof v === "string" && SAFE_CONV_ID.test(v),
+    );
+    if (foundId && !conversationId) {
+      conversationId = foundId;
+      offset = 0;
+    }
+    if (event.event === "step_update") {
+      const stepType = String(step.step_type ?? "").toLowerCase();
+      if (stepType === "user_input" && typeof step.step_index === "number") {
+        minStepIndex = step.step_index;
+      }
+      const state = String(step.state ?? "").toUpperCase();
+      if (["DONE", "COMPLETED", "SUCCESS", "ERROR", "FAILED"].includes(state)) {
+        poll();
+      }
+    } else if (event.event === "result") {
+      poll();
+    }
+  };
+
+  return { observeEvent, poll, flush };
+}
+
 /**
  * Rich stream watcher emitting full tool lifecycle updates (running -> success/error, sanitized tail+summary output,
  * optional full log file). What the agent says between two tools is told as a thought, once the next tool begins: what it
  * says last is its answer.
  */
-export const watchToolStream = (cwd: string, onActivity: OnActivity, logDir?: string) => {
+export const watchToolStream = (
+  cwd: string,
+  onActivity: OnActivity,
+  logDir?: string,
+  opts?: { onEvent?: (event: Event) => void; onThinkingId?: (id: string) => void },
+) => {
   let said = { id: "", text: "" };
   const thoughts = new Map<string, string>();
   return lineReader((line) => {
@@ -608,6 +791,7 @@ export const watchToolStream = (cwd: string, onActivity: OnActivity, logDir?: st
     if (!event) return;
     // What sub-agents say and plan is theirs.
     const own = !event.parent_tool_use_id;
+    let emittedThoughtId: string | null = null;
     const thought = own ? thinkingDeltaIn(event) : null;
     if (thought) {
       const next = (thoughts.get(thought.id) ?? "") + thought.delta;
@@ -615,6 +799,8 @@ export const watchToolStream = (cwd: string, onActivity: OnActivity, logDir?: st
         thoughts.set(thought.id, next);
         const clean = summarizeToolOutput(next, { logDir, callId: thought.id, cwd });
         const firstLine = clean.text.split("\n").map((l) => l.trim()).find(Boolean) ?? "";
+        emittedThoughtId = thought.id;
+        opts?.onThinkingId?.(thought.id);
         onActivity({
           id: thought.id,
           name: "Thinking",
@@ -635,6 +821,8 @@ export const watchToolStream = (cwd: string, onActivity: OnActivity, logDir?: st
     }
     for (const tool of toolEventsIn(event, cwd, logDir)) {
       if (tool.id === PLAN_TOOL_ID && !own) continue;
+      if (tool.name === "Thinking" && tool.id && tool.id === emittedThoughtId) continue;
+      if (tool.name === "Thinking" && tool.id) opts?.onThinkingId?.(tool.id);
       const aside = tool.status === "running" && tool.id !== PLAN_TOOL_ID && tool.name !== "Thinking" && own ? said.text.replace(/^\s*[-*] \[[ xX]\] .*$/gm, "").trim() : "";
       if (aside) {
         const { text: clean } = sanitizeAgentText(aside, AGENT_TOOL_USE_LIMITS.maxOutputChars);
@@ -643,6 +831,7 @@ export const watchToolStream = (cwd: string, onActivity: OnActivity, logDir?: st
       }
       onActivity(tool);
     }
+    opts?.onEvent?.(event);
   });
 };
 

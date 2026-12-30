@@ -4004,6 +4004,7 @@ export const it: Catalogue = {
   "agents.files.filter": "Filtra i file",
   "agents.files.noMatch": "Nessun file corrispondente",
   "agents.files.noUncommitted": "Nessuna modifica non salvata in un commit",
+  "agents.files.latestCommit": "Ultimo commit {commit}",
   "agents.files.pick": "Scegli un file",
   "agents.files.partial": "Solo i primi {count} file",
   "agents.files.quote": "Cita",

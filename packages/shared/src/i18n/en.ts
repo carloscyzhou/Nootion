@@ -3980,6 +3980,7 @@ export const en = {
   "agents.files.filter": "Filter files",
   "agents.files.noMatch": "No matching file",
   "agents.files.noUncommitted": "No uncommitted changes",
+  "agents.files.latestCommit": "Latest commit {commit}",
   "agents.files.pick": "Choose a file",
   "agents.files.partial": "Only the first {count} files are listed",
   "agents.files.quote": "Quote",

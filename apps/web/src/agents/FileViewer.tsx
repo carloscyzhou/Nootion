@@ -1,6 +1,6 @@
 import { createContext, Fragment, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { AlertCircle, ChevronRight, FileDiff, FileText, FolderTree, GitBranch, Search, TextQuote, X } from "lucide-react";
+import { AlertCircle, ChevronRight, FileDiff, FileText, FolderTree, GitBranch, GitCommitHorizontal, Search, TextQuote, X } from "lucide-react";
 import { t, type WorkspaceChangedFile, type WorkspaceChangesResponse, type WorkspaceFileDetail, type WorkspaceTreeResponse } from "@nootion/shared";
 import { SkeletonLines } from "../components/Skeleton";
 import { highlightLines, isLoaded, languageForPath, loadLanguage } from "../editor/codeLanguages";
@@ -218,8 +218,15 @@ export function WorkspaceFilesDrawer({
   const [lines, setLines] = useState<{ line: number; endLine: number } | null>(null);
   const code = useRef<HTMLDivElement>(null);
 
+  const currentScopeKey = scopeKey(scope);
+  useEffect(() => {
+    setCommit("");
+    setChosen(null);
+    setListed(null);
+  }, [currentScopeKey]);
+
   const changesQuery = useQuery({
-    queryKey: ["agents", spaceId, scope.kind, scope.id, "workspace-files", scopeKey(scope), commit],
+    queryKey: ["agents", spaceId, scope.kind, scope.id, "workspace-files", currentScopeKey, commit],
     queryFn: () => api<WorkspaceChangesResponse>(pathIn(spaceId, scope, "files", { commit })),
     enabled: open,
   });
@@ -229,7 +236,11 @@ export function WorkspaceFilesDrawer({
   const files = changesQuery.data?.files ?? [];
   const changed = useMemo(() => new Map((changesQuery.data?.files ?? []).map((f) => [f.path, f])), [changesQuery.data]);
   const commits = changesQuery.data?.commits ?? [];
+  const diffMode = changesQuery.data?.diffMode;
+  const resolvedCommit = changesQuery.data?.resolvedCommit ?? null;
+  const hasUncommitted = changesQuery.data?.hasUncommitted;
   const activePath = target?.path ?? files[0]?.path ?? null;
+  const effectiveCommit = commit || (diffMode === "commit" && activePath && changed.has(activePath) ? (resolvedCommit?.id ?? "") : "");
 
   // Close on Escape.
   useEffect(() => {
@@ -242,19 +253,25 @@ export function WorkspaceFilesDrawer({
   }, [open, onClose]);
 
   const fileQuery = useQuery({
-    queryKey: ["agents", spaceId, scope.kind, scope.id, "workspace-file", scopeKey(scope), activePath, commit],
-    queryFn: async () => (await api<{ file: WorkspaceFileDetail }>(pathIn(spaceId, scope, "file", { path: activePath, commit }))).file,
+    queryKey: ["agents", spaceId, scope.kind, scope.id, "workspace-file", scopeKey(scope), activePath, effectiveCommit],
+    queryFn: async () => (await api<{ file: WorkspaceFileDetail }>(pathIn(spaceId, scope, "file", { path: activePath, commit: effectiveCommit }))).file,
     enabled: open && Boolean(activePath) && changesQuery.data?.available !== false,
   });
 
   const file = fileQuery.data;
   // A line is found in the file; else what changed is shown, where something did. What one chooses then holds for this file.
-  const shownFile = `${activePath}:${target?.line ?? ""}:${commit}`;
-  const mode = chosen?.of === shownFile ? chosen.mode : target?.line || (activePath ? file && !file.diff : tree.length > 0) ? "content" : "diff";
+  const shownFile = `${activePath}:${target?.line ?? ""}:${effectiveCommit}`;
+  const mode =
+    chosen?.of === shownFile
+      ? chosen.mode
+      : target?.line || (activePath ? file && !file.diff : !changesQuery.isLoading && tree.length > 0)
+        ? "content"
+        : "diff";
   const isMarkdown = mode === "content" && isMarkdownPath(activePath);
   const markdownView = mdView?.of === shownFile ? mdView.view : target?.line ? "source" : "preview";
   const list = listed ?? (changesQuery.data && !files.length ? "all" : "changed");
-  const noDiff = t(commit ? "agents.files.noDiff" : "agents.files.noUncommitted");
+  const noDiff = t(commit || diffMode === "commit" ? "agents.files.noDiff" : "agents.files.noUncommitted");
+  const shownDiffCommit = file?.diffCommit ?? (diffMode === "commit" ? resolvedCommit : null);
 
   const quotes = !!onQuote;
   // Lines selected in one file or view say nothing of the next.
@@ -268,7 +285,11 @@ export function WorkspaceFilesDrawer({
 
   if (!open) return null;
 
-  const commitOptions = [{ value: "", label: t("agents.files.allChanges") }, ...commits.map((c) => ({ value: c.id, label: `${c.id.slice(0, 7)} ${c.title}` }))];
+  const defaultCommitLabel =
+    hasUncommitted === false && diffMode === "commit" && resolvedCommit
+      ? t("agents.files.latestCommit", { commit: resolvedCommit.id.slice(0, 7) })
+      : t("agents.files.allChanges");
+  const commitOptions = [{ value: "", label: defaultCommitLabel }, ...commits.map((c) => ({ value: c.id, label: `${c.id.slice(0, 7)} ${c.title}` }))];
 
   return (
     <div className="fixed inset-0 z-50 flex justify-end bg-ink/25" onClick={onClose} data-file-viewer>
@@ -294,10 +315,15 @@ export function WorkspaceFilesDrawer({
               bare
               arrow
               className="mx-0 h-8 max-w-56 min-w-0"
-              label={t("agents.files.allChanges")}
+              label={defaultCommitLabel}
               options={commitOptions}
               value={commit}
-              onChange={([v = ""]) => setCommit(v)}
+              onChange={([v = ""]) => {
+                setCommit(v);
+                setChosen(null);
+                setListed("changed");
+                onSelectTarget(null);
+              }}
             />
           )}
           <div className="min-w-0 flex-1" />
@@ -377,42 +403,55 @@ export function WorkspaceFilesDrawer({
               ) : files.length === 0 ? (
                 <p className="px-2 py-3 text-xs text-dim">{noDiff}</p>
               ) : (
-                <ul className="space-y-0.5">
-                  {matchFiles(
-                    files.map((f) => f.path),
-                    typed,
-                    files.length,
-                  ).map((path) => {
-                    const f = changed.get(path)!;
-                    const meta = STATUS_META[f.status];
-                    const dirName = path.split("/").slice(0, -1).join("/");
-                    return (
-                      <li key={path}>
-                        <button
-                          type="button"
-                          onClick={() => onSelectTarget({ path })}
-                          aria-current={path === activePath || undefined}
-                          title={path}
-                          className={`flex h-11 w-full items-center gap-2 rounded-lg px-2 text-left text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset ${
-                            path === activePath ? "bg-fill" : "hover:bg-fill"
-                          }`}
-                          data-file-item={path}
-                        >
-                          <FileTypeIcon path={path} className="w-7" />
-                          <span className="min-w-0 flex-1">
-                            <span className="block truncate text-sm">{path.split("/").pop()}</span>
-                            <span className="block h-4 truncate text-xs text-dim">{dirName}</span>
-                          </span>
-                          <span className="flex shrink-0 items-center gap-1 font-mono text-xs tabular-nums">
-                            {f.additions ? <span className="text-good">+{f.additions}</span> : null}
-                            {f.deletions ? <span className="text-bad">-{f.deletions}</span> : null}
-                            <span className={`font-semibold ${meta.tone}`}>{meta.code}</span>
-                          </span>
-                        </button>
-                      </li>
-                    );
-                  })}
-                </ul>
+                <>
+                  {diffMode === "commit" && resolvedCommit && (
+                    <div
+                      className="mb-1.5 flex h-7 items-center gap-1.5 rounded-lg bg-fill px-2 text-xs text-dim"
+                      title={`${resolvedCommit.id} ${resolvedCommit.title}`}
+                      data-diff-commit-banner
+                    >
+                      <GitCommitHorizontal size={13} className="shrink-0" aria-hidden />
+                      <span className="shrink-0 font-mono text-ink">{resolvedCommit.id.slice(0, 7)}</span>
+                      {resolvedCommit.title && <span className="min-w-0 flex-1 truncate">{resolvedCommit.title}</span>}
+                    </div>
+                  )}
+                  <ul className="space-y-0.5">
+                    {matchFiles(
+                      files.map((f) => f.path),
+                      typed,
+                      files.length,
+                    ).map((path) => {
+                      const f = changed.get(path)!;
+                      const meta = STATUS_META[f.status];
+                      const dirName = path.split("/").slice(0, -1).join("/");
+                      return (
+                        <li key={path}>
+                          <button
+                            type="button"
+                            onClick={() => onSelectTarget({ path })}
+                            aria-current={path === activePath || undefined}
+                            title={path}
+                            className={`flex h-11 w-full items-center gap-2 rounded-lg px-2 text-left text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset ${
+                              path === activePath ? "bg-fill" : "hover:bg-fill"
+                            }`}
+                            data-file-item={path}
+                          >
+                            <FileTypeIcon path={path} className="w-7" />
+                            <span className="min-w-0 flex-1">
+                              <span className="block truncate text-sm">{path.split("/").pop()}</span>
+                              <span className="block h-4 truncate text-xs text-dim">{dirName}</span>
+                            </span>
+                            <span className="flex shrink-0 items-center gap-1 font-mono text-xs tabular-nums">
+                              {f.additions ? <span className="text-good">+{f.additions}</span> : null}
+                              {f.deletions ? <span className="text-bad">-{f.deletions}</span> : null}
+                              <span className={`font-semibold ${meta.tone}`}>{meta.code}</span>
+                            </span>
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </>
               )}
             </div>
           </aside>
@@ -426,6 +465,16 @@ export function WorkspaceFilesDrawer({
                   {activePath}
                   {target?.line ? `:${target.line}${target.endLine && target.endLine > target.line ? `-${target.endLine}` : ""}` : ""}
                 </span>
+                {mode === "diff" && shownDiffCommit && (
+                  <Badge
+                    className="hidden shrink-0 font-mono @md:inline-flex"
+                    title={`${shownDiffCommit.id} ${shownDiffCommit.title}`}
+                    data-file-diff-commit={shownDiffCommit.id}
+                  >
+                    <GitCommitHorizontal size={12} className="mr-1" aria-hidden />
+                    {shownDiffCommit.id.slice(0, 7)}
+                  </Badge>
+                )}
                 {(file?.truncated || (mode === "diff" && file?.diffTruncated)) && (
                   <Badge variant="warn" className="shrink-0">
                     {t("agents.files.truncated")}

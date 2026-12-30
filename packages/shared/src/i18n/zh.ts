@@ -3917,6 +3917,7 @@ export const zh: Catalogue = {
   "agents.files.filter": "筛选文件",
   "agents.files.noMatch": "没有匹配的文件",
   "agents.files.noUncommitted": "当前无未提交差异",
+  "agents.files.latestCommit": "最近提交 {commit}",
   "agents.files.pick": "选择一个文件",
   "agents.files.partial": "仅列出前 {count} 个文件",
   "agents.files.quote": "引用",

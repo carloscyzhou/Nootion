@@ -4005,6 +4005,7 @@ export const es: Catalogue = {
   "agents.files.filter": "Filtrar archivos",
   "agents.files.noMatch": "Ningún archivo coincide",
   "agents.files.noUncommitted": "No hay cambios sin confirmar",
+  "agents.files.latestCommit": "Último commit {commit}",
   "agents.files.pick": "Elige un archivo",
   "agents.files.partial": "Solo los primeros {count} archivos",
   "agents.files.quote": "Citar",
