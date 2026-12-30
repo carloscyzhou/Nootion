@@ -3,6 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import {
   AppWindow,
   Bell,
+  Bot,
   Database,
   FilePlus,
   Globe,
@@ -164,6 +165,7 @@ export function useAppActions({
       go("home", "/", () => t("home.title"), <Home size={16} />),
       go("reminders", "/reminders", () => t("reminders.title"), <Bell size={16} />),
       go("tasks", "/tasks", () => t("tasks.title"), <ListChecks size={16} />, () => !guest),
+      go("agents", "/agents", () => t("agents.title"), <Bot size={16} />, () => !guest),
       go("library", "/pages", () => t("library.title"), <Library size={16} />, () => !guest),
       go("graph", "/graph", () => t("graph.title"), <Waypoints size={16} />, () => !guest),
       go("trash", "/trash", () => t("trash.title"), <Trash2 size={16} />, () => !guest),

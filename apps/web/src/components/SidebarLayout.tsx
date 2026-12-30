@@ -98,7 +98,10 @@ export function SidebarLayout({
   }, [collapsed]);
   const hideTimer = useRef<number | undefined>(undefined);
   const main = useRef<HTMLElement>(null);
-  useEffect(() => setOpen(false), [location.pathname]);
+  useEffect(() => setOpen(false), [location.pathname, location.search]);
+  useEffect(() => {
+    if (onAgents && main.current) main.current.scrollTop = 0;
+  }, [onAgents]);
   // A gentle fade when moving to another page; nothing is remounted for it. Not to another tab: its page is there already.
   const fadedTab = useRef(getTabs().active);
   useEffect(() => {
@@ -212,7 +215,7 @@ export function SidebarLayout({
     else hideTimer.current = window.setTimeout(() => setPeeking(false), 300);
   }, []);
   // Following a link from it puts it away.
-  useEffect(() => setPeeking(false), [location.pathname]);
+  useEffect(() => setPeeking(false), [location.pathname, location.search]);
   const saveWidth = useCallback((w: number) => {
     try {
       localStorage.setItem(WIDTH_KEY, String(w));
@@ -356,14 +359,14 @@ export function SidebarLayout({
           aria-hidden
         />
         {/* A plugin's page panel (PagePanels.tsx) docked at the right takes its width from the page. */}
-        <div onPointerDownCapture={onLeftUsed} className="flex min-w-0 flex-1 flex-col md:mr-(--nt-page-panel) print:m-0 print:block">
+        <div onPointerDownCapture={onLeftUsed} className="flex min-h-0 min-w-0 flex-1 flex-col md:mr-(--nt-page-panel) print:m-0 print:block">
           <UsedLine side="left" />
           {top}
           {/* Sideways, a finger on the page pulls the drawer (wide tables still scroll by themselves). */}
           <main
             ref={main}
             onPointerDown={onDrawerDown}
-            className="min-h-0 min-w-0 flex-1 overflow-y-auto max-md:[touch-action:pan-y_pinch-zoom] print:overflow-visible"
+            className={`min-h-0 min-w-0 flex-1 max-md:[touch-action:pan-y_pinch-zoom] print:overflow-visible ${onAgents ? "overflow-hidden" : "overflow-y-auto"}`}
           >
             {children}
           </main>
@@ -380,6 +383,7 @@ export function MenuButton({ className = "" }: { className?: string }) {
   if (!ctx) return null;
   return (
     <button
+      type="button"
       onClick={() =>
         window.matchMedia?.("(min-width: 768px)").matches
           ? ctx.toggle()
@@ -389,7 +393,7 @@ export function MenuButton({ className = "" }: { className?: string }) {
       onMouseLeave={() => ctx.collapsed && ctx.peek(false)}
       aria-label={t("sidebar.open")}
       data-menu-button
-      className={`-ml-1 rounded-md p-2 text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800 ${ctx.collapsed ? "" : "md:hidden"} ${className}`}
+      className={`-ml-1 rounded-lg p-2 text-dim outline-none transition-colors hover:bg-fill hover:text-ink focus-visible:ring-2 focus-visible:ring-accent ${ctx.collapsed ? "" : "md:hidden"} ${className}`}
     >
       <Menu size={20} />
     </button>

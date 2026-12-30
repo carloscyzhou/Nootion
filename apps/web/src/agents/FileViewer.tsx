@@ -5,6 +5,7 @@ import { t, type WorkspaceChangedFile, type WorkspaceChangesResponse, type Works
 import { SkeletonLines } from "../components/Skeleton";
 import { highlightLines, isLoaded, languageForPath, loadLanguage } from "../editor/codeLanguages";
 import { api } from "../lib/api";
+import { useShown } from "../lib/shown";
 import { Badge } from "../ui/badge";
 import { Empty } from "../ui/empty";
 import { spacePath } from "./data";
@@ -210,14 +211,15 @@ export function WorkspaceFilesDrawer({
   /** Puts the file, or the lines selected in it, into the message being written. */
   onQuote?: (text: string) => void;
 }) {
+  const shown = useShown();
   const [viewport, setViewport] = useState(() => globalThis.innerWidth || 1024);
   useEffect(() => {
-    if (!open) return;
+    if (!open || !shown) return;
     const resize = () => setViewport(window.innerWidth);
     resize();
     window.addEventListener("resize", resize);
     return () => window.removeEventListener("resize", resize);
-  }, [open]);
+  }, [open, shown]);
   const pane = usePaneState("nootion-workspace-files", { min: 640, max: Number.MAX_SAFE_INTEGER, defaultWidth: 1024 });
   const drawer = { ...pane, min: Math.min(640, viewport), max: viewport, width: Math.min(pane.width, viewport) };
   const [commit, setCommit] = useState("");
@@ -256,13 +258,13 @@ export function WorkspaceFilesDrawer({
 
   // Close on Escape.
   useEffect(() => {
-    if (!open) return;
+    if (!open || !shown) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
+  }, [open, shown, onClose]);
 
   const fileQuery = useQuery({
     queryKey: ["agents", spaceId, scope.kind, scope.id, "workspace-file", scopeKey(scope), activePath, effectiveCommit],
@@ -291,11 +293,11 @@ export function WorkspaceFilesDrawer({
   // Lines selected in one file or view say nothing of the next.
   useEffect(() => {
     setLines(null);
-    if (!open || !quotes || (isMarkdown && markdownView === "preview")) return;
+    if (!open || !shown || !quotes || (isMarkdown && markdownView === "preview")) return;
     const look = () => setLines(selectedLines(code.current));
     document.addEventListener("selectionchange", look);
     return () => document.removeEventListener("selectionchange", look);
-  }, [open, activePath, quotes, isMarkdown, markdownView]);
+  }, [open, shown, activePath, quotes, isMarkdown, markdownView]);
 
   if (!open) return null;
 

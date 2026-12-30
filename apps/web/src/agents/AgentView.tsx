@@ -1,11 +1,11 @@
 import { useState, type ReactNode } from "react";
-import { useSearchParams } from "react-router-dom";
 import { Archive, ArchiveRestore, Check, ChevronRight, Folder, Layers, Maximize2, Pause, Play, Unplug, UserMinus, UserPlus } from "lucide-react";
 import { AGENT_MAX_BODY_CHARS, TASKS_AT_ONCE, t, type AgentAccepts, type AgentInfo, type AgentProject, type AgentTaskInfo, type WorkspaceSummary } from "@nootion/shared";
 import { ErrorText, Modal } from "../components/ui";
 import { Badge } from "../ui/badge";
 import { ask } from "../lib/confirm";
 import { useKept } from "../lib/kept";
+import { usePaneSearchParams } from "../lib/shown";
 import { workspaceName } from "../lib/labels";
 import { useWorkspaces } from "../lib/queries";
 import { isAtWork, projectColor, standing, TaskProgress } from "./Board";
@@ -36,7 +36,7 @@ export function AgentView({
   const act = useAgentChanges();
   const [scope, setScope] = useKept<"project" | "all">(`agent:${id}:${project?.id ?? ""}:scope`, project ? "project" : "all");
   // An address with a conversation in it leads there.
-  const first = useSearchParams()[0].has("chat") ? "chats" : "tasks";
+  const first = usePaneSearchParams()[0].has("chat") ? "chats" : "tasks";
   const [leftTab, setLeftTab] = useState<"tasks" | "chats" | "activity">(first);
   const [mobileTab, setMobileTab] = useState<"tasks" | "chats" | "activity" | "settings">(first);
   const spaceOf = (m: AgentInfo) => board.find((s) => s.spaceId === m.spaceId);

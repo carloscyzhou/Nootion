@@ -6,6 +6,7 @@ import { githubReposKey } from "../components/GithubRepos";
 import { ErrorText, Modal } from "../components/ui";
 import { api } from "../lib/api";
 import { ask } from "../lib/confirm";
+import { useShown } from "../lib/shown";
 import { AgentSpaceProvider, useAgentAction, useAgentBoard, useAgentSpace } from "./data";
 import { projectColor } from "./Board";
 import { PageTree } from "./PageTree";
@@ -142,8 +143,9 @@ function ProjectForm({
   const set = (part: Partial<typeof draft>) => setDraft((d) => ({ ...d, ...part }));
   const removedMembers = liveProject ? allAgents.filter((a) => !a.revokedAt && liveProject.removedAgentIds?.includes(a.id)) : [];
 
+  const shown = useShown();
   useEffect(() => {
-    if (!rulesFullscreen) return;
+    if (!rulesFullscreen || !shown) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       e.preventDefault();
@@ -152,7 +154,7 @@ function ProjectForm({
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [rulesFullscreen]);
+  }, [rulesFullscreen, shown]);
 
   const hasGithubRepos = !!(githubRepos.data?.token && githubRepos.data.repos.length > 0);
 

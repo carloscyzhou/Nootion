@@ -36,21 +36,52 @@ function ordered(tabs: Tab[]): Tab[] {
 
 const pinnedCount = (tabs: Tab[]) => tabs.filter((t) => t.pinned).length;
 
+/** The places of the app a tab can show (not the setup assistant, public links or the API). */
+const TAB_PATH = /^\/(page\/[^/]+|workspace\/[^/]+|trash|pages|graph|reminders|tasks|agents(\/[^/]+)*|capture|account|sync|admin(\/(?!setup(\/|$))[^/]+)?)?\/?$/;
+export const isTabPath = (pathname: string) => TAB_PATH.test(pathname);
+
+/**
+ * Normalizes a tab path so equivalent addresses (trailing slashes, reordered query params, or `/agents?task=board`
+ * vs `/agents`) are recognized as the same place for deduplication and tab matching.
+ */
+export function canonicalTabPath(path: string): string {
+  const withoutHash = path.split("#")[0] ?? "";
+  const qIndex = withoutHash.indexOf("?");
+  const rawPath = qIndex >= 0 ? withoutHash.slice(0, qIndex) : withoutHash;
+  const rawSearch = qIndex >= 0 ? withoutHash.slice(qIndex + 1) : "";
+  const pathname = (rawPath || "/").replace(/(.)\/+$/, "$1");
+  if (!rawSearch) return pathname;
+  const params = new URLSearchParams(rawSearch);
+  const isAgents = pathname === "/agents" || pathname.startsWith("/agents/");
+  const entries: [string, string][] = [];
+  for (const [k, v] of params.entries()) {
+    if (!v) continue;
+    if (isAgents && k === "task" && v === "board") continue;
+    entries.push([k, v]);
+  }
+  if (!entries.length) return pathname;
+  entries.sort(([ak, av], [bk, bv]) => ak.localeCompare(bk) || av.localeCompare(bv));
+  const sorted = new URLSearchParams(entries);
+  return `${pathname}?${sorted.toString()}`;
+}
+
+export const sameTabPath = (a: string, b: string) => canonicalTabPath(a) === canonicalTabPath(b);
+
 /**
  * The app went to `path`, from a link, the browser's back button or a tab chosen: the active tab follows, unless it is
  * pinned (another tab opens, or the one already showing that place). With no tab yet, the first one opens.
  */
 export function follow(state: TabsState, path: string): TabsState {
   const active = state.tabs.find((t) => t.id === state.active);
-  if (active?.path === path) return state;
+  if (active && sameTabPath(active.path, path)) return state;
   if (!active) {
-    const existing = state.tabs.find((t) => t.path === path);
+    const existing = state.tabs.find((t) => sameTabPath(t.path, path));
     if (existing) return { ...state, active: existing.id, insertAt: undefined };
     const tab = { id: newId(), path, pinned: false };
     return { ...state, tabs: [...state.tabs, tab], active: tab.id, insertAt: undefined };
   }
   if (active.pinned) {
-    const existing = state.tabs.find((t) => t.path === path);
+    const existing = state.tabs.find((t) => sameTabPath(t.path, path));
     if (existing) return { ...state, active: existing.id, insertAt: undefined };
     const tab = { id: newId(), path, pinned: false };
     const tabs = [...state.tabs];
@@ -167,15 +198,20 @@ export function keepPanes(kept: { id: string; used: number }[], id: string, turn
  */
 export function arrive(state: TabsState, path: string): TabsState {
   const current = state.tabs.find((t) => t.id === state.active);
-  if (current && path === "/") return state;
-  if (!current || current.path === path) return follow(state, path);
-  const existing = state.tabs.find((t) => t.path === path);
+  if (current && canonicalTabPath(path) === "/") return state;
+  if (!current || sameTabPath(current.path, path)) return follow(state, path);
+  const existing = state.tabs.find((t) => sameTabPath(t.path, path));
   return existing ? activate(state, existing.id) : open(state, path);
 }
 
 /** The tabs of the right half come back at the end of the bar when it is put away; not the places already there. */
 export function bringBack(state: TabsState, tabs: Tab[]): TabsState {
-  const added = tabs.filter((t, i) => t.path !== "/" && !state.tabs.some((x) => x.path === t.path) && tabs.findIndex((x) => x.path === t.path) === i);
+  const added = tabs.filter(
+    (t, i) =>
+      canonicalTabPath(t.path) !== "/" &&
+      !state.tabs.some((x) => sameTabPath(x.path, t.path)) &&
+      tabs.findIndex((x) => sameTabPath(x.path, t.path)) === i,
+  );
   if (!added.length) return state;
   return { ...state, tabs: [...state.tabs, ...added.map((t) => ({ id: newId(), path: t.path, pinned: false }))], insertAt: undefined };
 }
@@ -307,6 +343,10 @@ export function updateTabs(change: (s: TabsState) => TabsState) {
 }
 
 export const getTabs = () => state;
+/** Opens a place of the app in a background tab, keeping the current page on screen. */
+export function openInTab(path: string) {
+  updateTabs((s) => open(s, path, { background: true, current: location.pathname + location.search }));
+}
 /** The tab shown goes to the other half. */
 export const leaveTab = () => updateTabs((s) => leave(s, seen));
 /** The places of the tabs the right half has. */

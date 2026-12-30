@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import {
   Link,
   NavLink,
+  useLocation,
   useMatch,
   useNavigate,
   useSearchParams,
@@ -80,6 +81,7 @@ import { MobileBar, SidebarLayout } from "./SidebarLayout";
 import { HalfLayout, useSplitMessages } from "./SplitView";
 import { ThemeSwitch } from "./ThemeSwitch";
 import { IN_SPLIT } from "../lib/split";
+import { isAgentsRoute } from "../agents/pane";
 import { journalShortcutLabel, useDailyNotes, useJournalShortcut, useOpenDailyNote } from "./Journal";
 import { PeekProvider, RowPeek } from "./RowPeek";
 import { useIsTouch } from "../lib/mobile";
@@ -113,9 +115,10 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [capturing, setCapturing] = useState(false);
   const touch = useIsTouch();
   // Pages, the home page and the agents' page have their own header with the menu button.
+  const location = useLocation();
   const onPageRoute = useMatch("/page/:id");
   const onHome = useMatch({ path: "/", end: true });
-  const onAgents = useMatch("/agents");
+  const onAgents = isAgentsRoute(location.pathname);
   const onPage = onPageRoute || onHome || onAgents;
   useSearchShortcut(useCallback(() => setSearching(true), []));
   useCaptureShortcut(useCallback(() => setCapturing(true), []));

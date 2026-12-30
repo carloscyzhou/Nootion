@@ -1,5 +1,26 @@
 import { describe, expect, it } from "vitest";
-import { activate, arrive, bringBack, close, EMPTY, follow, insertNear, keepPanes, leave, move, open, othersOf, rightOf, togglePin, type TabsState } from "../src/lib/tabs";
+import type { AgentChatInfo, AgentInfo, AgentProject, AgentTaskInfo, WorkspaceSummary } from "@nootion/shared";
+import {
+  activate,
+  arrive,
+  bringBack,
+  canonicalTabPath,
+  close,
+  EMPTY,
+  follow,
+  insertNear,
+  isTabPath,
+  keepPanes,
+  leave,
+  move,
+  open,
+  othersOf,
+  rightOf,
+  sameTabPath,
+  togglePin,
+  type TabsState,
+} from "../src/lib/tabs";
+import { resolveAgentsTab, type AgentsTabMeta } from "../src/agents/tabMeta";
 
 const paths = (s: TabsState) => s.tabs.map((t) => `${t.pinned ? "📌" : ""}${t.path}`);
 const activePath = (s: TabsState) => s.tabs.find((t) => t.id === s.active)?.path;
@@ -142,5 +163,87 @@ describe("pages kept behind the tab shown", () => {
   it("lets go of the longest unseen past eight, and of closed tabs", () => {
     expect(visit([0, 1, 2, 3, 4, 5, 6, 7, 0, 8])).toEqual(["t0", "t2", "t3", "t4", "t5", "t6", "t7", "t8"]);
     expect(keepPanes([{ id: "gone", used: 1 }], "t0", 2, tabs).map((k) => k.id)).toEqual(["t0"]);
+  });
+});
+
+describe("agents tabs matching, deduplication and titles", () => {
+  it("normalizes trailing slashes, query ordering, and default /agents board view", () => {
+    expect(canonicalTabPath("/agents/")).toBe("/agents");
+    expect(canonicalTabPath("/agents?task=board")).toBe("/agents");
+    expect(canonicalTabPath("/agents?project=p1&task=board")).toBe("/agents?project=p1");
+    expect(sameTabPath("/agents?project=p1&task=chat&chat=c1", "/agents?chat=c1&task=chat&project=p1")).toBe(true);
+    expect(sameTabPath("/agents?project=p1&task=chat&chat=c1", "/agents?project=p1&task=chat&chat=c2")).toBe(false);
+    expect(isTabPath("/agents")).toBe(true);
+    expect(isTabPath("/agents/")).toBe(true);
+    expect(isTabPath("/agents/sub")).toBe(true);
+    expect(isTabPath("/admin/setup")).toBe(false);
+  });
+
+  it("deduplicates equivalent /agents query URLs across pinned tabs, arrive, and split bringBack", () => {
+    let s = follow({ ...EMPTY, enabled: true }, "/agents?project=p1&task=chat&chat=c1");
+    s = togglePin(s, s.active!);
+    // Same canonical place in different query order stays on the pinned tab instead of duplicating.
+    expect(follow(s, "/agents?chat=c1&project=p1&task=chat")).toBe(s);
+    // Navigating to a different view opens a separate unpinned tab.
+    s = follow(s, "/agents?project=p1&task=quota");
+    expect(paths(s)).toEqual(["📌/agents?project=p1&task=chat&chat=c1", "/agents?project=p1&task=quota"]);
+    // Returning tabs from the right split half deduplicates equivalent query order & default task=board.
+    const merged = bringBack(s, [
+      { id: "r1", path: "/agents?task=chat&chat=c1&project=p1", pinned: false },
+      { id: "r2", path: "/agents?project=p2&task=board", pinned: false },
+      { id: "r3", path: "/agents?project=p2", pinned: false },
+    ]);
+    expect(paths(merged)).toEqual([
+      "📌/agents?project=p1&task=chat&chat=c1",
+      "/agents?project=p1&task=quota",
+      "/agents?project=p2&task=board",
+    ]);
+    // Arriving at equivalent URL activates existing tab.
+    expect(arrive(merged, "/agents?project=p2").active).toBe(merged.tabs[2]!.id);
+  });
+
+  it("resolves accurate titles, tooltips, and icons for /agents sub-views", () => {
+    const project = { id: "p1", name: "Nootion Core", color: "#2563eb" } as AgentProject;
+    const chat = { id: "c1", projectId: "p1", title: "TabBar adaptation" } as AgentChatInfo;
+    const task = { id: "t1", title: "Fix SplitView height", project: { id: "p1", name: "Nootion Core" } } as AgentTaskInfo;
+    const agent = { id: "a1", name: "agy-macmini" } as AgentInfo;
+    const workspaces = [
+      { id: "w1", name: "Personal", kind: "personal", role: "owner" },
+      { id: "w2", name: "Team Space", kind: "shared", role: "owner" },
+    ] as WorkspaceSummary[];
+    const meta: AgentsTabMeta = {
+      workspaces,
+      projects: new Map([[project.id, project]]),
+      tasks: new Map([[task.id, task]]),
+      chats: new Map([[chat.id, chat]]),
+      agents: new Map([[agent.id, agent]]),
+    };
+
+    expect(resolveAgentsTab("/agents", meta)).toMatchObject({ title: "AI Agents", icon: "agents" });
+    expect(resolveAgentsTab("/agents?space=w2", meta)).toMatchObject({ title: "AI Agents / Team Space", icon: "agents" });
+    expect(resolveAgentsTab("/agents?project=p1", meta)).toMatchObject({ title: "Nootion Core", icon: "project", projectColor: "#2563eb" });
+    expect(resolveAgentsTab("/agents?project=p1&task=board", meta)).toMatchObject({ title: "Nootion Core", icon: "project" });
+    expect(resolveAgentsTab("/agents?project=p1&task=chat&chat=c1", meta)).toMatchObject({
+      title: "TabBar adaptation",
+      tooltip: "Nootion Core / TabBar adaptation",
+      icon: "chat",
+    });
+    expect(resolveAgentsTab("/agents?project=p1&task=chat&chat=new", meta)).toMatchObject({
+      title: "Nootion Core / New chat",
+      icon: "chat",
+    });
+    expect(resolveAgentsTab("/agents?project=p1&task=t1", meta)).toMatchObject({
+      title: "Fix SplitView height",
+      tooltip: "Nootion Core / Fix SplitView height",
+      icon: "task",
+    });
+    expect(resolveAgentsTab("/agents?project=p1&agent=a1", meta)).toMatchObject({
+      title: "agy-macmini",
+      tooltip: "Nootion Core / agy-macmini",
+      icon: "agent",
+    });
+    expect(resolveAgentsTab("/agents?task=quota", meta)).toMatchObject({ title: "Accounts & Usage", icon: "quota" });
+    expect(resolveAgentsTab("/agents?project=p1&task=activity", meta)).toMatchObject({ title: "Nootion Core / Activity", icon: "activity" });
+    expect(resolveAgentsTab("/agents?project=p1&task=closed", meta)).toMatchObject({ title: "Nootion Core / Closed", icon: "closed" });
   });
 });

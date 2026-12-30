@@ -1,6 +1,5 @@
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useSearchParams } from "react-router-dom";
 import {
   Activity,
   ArrowDown,
@@ -62,6 +61,8 @@ import { Popover } from "../database/Popover";
 import { api } from "../lib/api";
 import { ask } from "../lib/confirm";
 import { keep, takeKept, useKept } from "../lib/kept";
+import { usePaneSearchParams, useShown } from "../lib/shown";
+import { IN_SPLIT } from "../lib/split";
 import { Crossfade } from "../ui/crossfade";
 import { Empty } from "../ui/empty";
 import { TaskProgress } from "./Board";
@@ -74,7 +75,7 @@ import { MemoryPanel } from "./Memory";
 import { projectPages, useMentions, type SlashCommand } from "./Mentions";
 import { ComposerErrorBar, MessageBox, SendButton } from "./MessageBox";
 import { AgentCascadeMenu, AgentCascadePicker, canChooseEffort, canChooseModel, compactTuneSummary, EffortPicker, ModelPicker } from "./ModelPicker";
-import { PaneResizeHandle, usePaneState } from "./pane";
+import { PaneResizeHandle, splitPaneKey, usePaneState } from "./pane";
 import { AgentMark, Ago, agentState, Button, cardClass, clock, IconButton, Picker, QuotaRing, StatusText } from "./parts";
 import { FileTypeIcon, inlineImage, RichText } from "./RichText";
 import { Talk } from "./Timeline";
@@ -422,9 +423,9 @@ type Read = { chat: AgentChatInfo; usageBy?: AgentUsage[]; messages: AgentMessag
 
 /** The conversations about a project, or about all tasks, or those with one agent: which ones there are, and the one that is open. */
 export function ChatView({ spaces, project, agentIds }: { spaces: AgentSpace[]; project: AgentProject | null; agentIds?: string[] }) {
-  const [params, setParams] = useSearchParams();
+  const [params, setParams] = usePaneSearchParams();
   const separateList = !project || !!project.archivedAt;
-  const chatList = usePaneState("nootion-agents-chats", CHAT_LIST_BOUNDS);
+  const chatList = usePaneState(splitPaneKey("nootion-agents-chats", IN_SPLIT), { ...CHAT_LIST_BOUNDS, defaultCollapsed: IN_SPLIT });
   const go = (key: string, value: string) =>
     setParams((p) => {
       const next = new URLSearchParams(p);
@@ -558,7 +559,7 @@ export function ChatView({ spaces, project, agentIds }: { spaces: AgentSpace[]; 
                 onOpen={open}
                 onSkills={() => go("skills", "1")}
                 onTasks={() =>
-                  setParams({ ...(params.get("space") ? { space: params.get("space")! } : {}), ...(project ? { project: project.id } : {}), task: "board" })
+                  setParams({ ...(params.get("space") ? { space: params.get("space")! } : {}), ...(project ? { project: project.id } : {}) })
                 }
                 chats={chats}
                 place={
@@ -951,6 +952,7 @@ function Conversation({
   };
 
   const shown = !!read.data;
+  const paneShown = useShown();
   const scroller = useRef<HTMLDivElement>(null);
   const [atBottom, setAtBottom] = useState(true);
   const [selection, setSelection] = useState<{ text: string; sender: string; top: number; left: number } | null>(null);
@@ -958,11 +960,11 @@ function Conversation({
   const [note, setNote] = useState("");
   useLayoutEffect(() => {
     const el = scroller.current;
-    if (el && atBottom) el.scrollTop = el.scrollHeight;
-  }, [last?.id, waiting, shown, read.data?.liveActivity?.tools.length]);
+    if (el && paneShown && atBottom) el.scrollTop = el.scrollHeight;
+  }, [last?.id, waiting, shown, paneShown, atBottom, read.data?.liveActivity?.tools.length]);
 
   useEffect(() => {
-    if (!canEdit) return;
+    if (!canEdit || !paneShown) return;
     const syncSelection = () => {
       if (annotating) return;
       setSelection(selectedInMessage(scroller.current));
@@ -978,7 +980,7 @@ function Conversation({
       document.removeEventListener("keyup", syncSoon);
       document.removeEventListener("touchend", syncSoon);
     };
-  }, [canEdit, annotating]);
+  }, [canEdit, paneShown, annotating]);
 
   const addQuote = (entry: Omit<ChatQuote, "id">) => {
     const clean = entry.text.trim();

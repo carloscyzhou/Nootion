@@ -26,6 +26,27 @@ const AGENTS_NAV_COLLAPSED_KEY = "nootion-agents-sidebar-collapsed";
 
 export const isAgentsRoute = (pathname: string) => pathname === "/agents" || pathname.startsWith("/agents/");
 
+/** Isolates persisted pane layout (collapsed/width) for the right half of SplitView so it never overwrites the left half. */
+export const splitPaneKey = (key: string, inSplit = false) => (inSplit ? `${key}-split` : key);
+
+/** Builds a canonical `/agents` path with deterministic query order and omitting default `task=board`. */
+export function buildAgentsPath(next: {
+  space?: string | null;
+  project?: string | null;
+  task?: string | null;
+  chat?: string | null;
+  agent?: string | null;
+}): string {
+  const params = new URLSearchParams();
+  if (next.space) params.set("space", next.space);
+  if (next.project) params.set("project", next.project);
+  if (next.task && next.task !== "board") params.set("task", next.task);
+  if (next.chat) params.set("chat", next.chat);
+  if (next.agent) params.set("agent", next.agent);
+  const qs = params.toString();
+  return qs ? `/agents?${qs}` : "/agents";
+}
+
 export const sidebarCollapsedKey = (agents: boolean) => (agents ? AGENTS_NAV_COLLAPSED_KEY : NAV_COLLAPSED_KEY);
 
 export function readSidebarCollapsed(agents: boolean, storage?: Pick<Storage, "getItem"> | null): boolean {

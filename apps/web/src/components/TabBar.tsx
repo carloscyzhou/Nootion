@@ -1,7 +1,32 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useQueries } from "@tanstack/react-query";
-import { Bell, Bot, Columns2, Copy, PanelRight, Home, Inbox, Library, ListChecks, Pin, PinOff, Plus, RefreshCw, Settings, Trash2, User, Users, Waypoints, X } from "lucide-react";
+import {
+  Activity,
+  Archive,
+  Bell,
+  Bot,
+  Columns2,
+  Copy,
+  Folder,
+  Gauge,
+  Home,
+  Inbox,
+  Library,
+  ListChecks,
+  MessageSquareText,
+  PanelRight,
+  Pin,
+  PinOff,
+  Plus,
+  RefreshCw,
+  Settings,
+  Trash2,
+  User,
+  Users,
+  Waypoints,
+  X,
+} from "lucide-react";
 import { t, type PageSummary } from "@nootion/shared";
 import {
   activate,
@@ -9,8 +34,10 @@ import {
   follow,
   getTabs,
   insertNear,
+  isTabPath,
   move,
   open,
+  openInTab,
   othersOf,
   rightOf,
   setTabsUser,
@@ -30,28 +57,20 @@ import { Popover } from "../database/Popover";
 import { toElement, type MenuAnchor } from "./PageMenu";
 import { DRAG_TYPE, FAVORITE_TYPE } from "./PageTree";
 import { takeOver } from "../lib/handoff";
+import { isAgentsRoute } from "../agents/pane";
+import { resolveAgentsTab, useAgentsTabMeta, type AgentsTabIcon, type AgentsTabMeta } from "../agents/tabMeta";
 import { closeTab, splitOff } from "./SplitView";
 
 const TAB_TYPE = "application/x-nootion-tab";
 /** A tab's place, for a tab dragged to the other half of the window. */
 const TAB_PLACE_TYPE = "application/x-nootion-tab-place";
 
-/** The places of the app a tab can show (not the setup assistant, public links or the API). */
-const TAB_PATH = /^\/(page\/[^/]+|workspace\/[^/]+|trash|pages|graph|reminders|tasks|agents|capture|account|sync|admin(\/(?!setup(\/|$))[^/]+)?)?\/?$/;
-export const isTabPath = (pathname: string) => TAB_PATH.test(pathname);
-
 const here = () => location.pathname + location.search;
 
 /** Far enough below the tab bar to mean "take it away" rather than a drop next to it. */
 const TEAR_DISTANCE = 48;
 
-/**
- * Opens a place of the app in a new tab, in the background as in browsers (Ctrl+click, middle click, "Open in a new
- * tab"): the page on screen stays, and the new tab is a click away.
- */
-export function openInTab(path: string) {
-  updateTabs((s) => open(s, path, { background: true, current: here() }));
-}
+export { isTabPath, openInTab };
 
 /**
  * Keeps the tabs in step with the app: the account whose tabs they are, the current tab following the links, and,
@@ -139,26 +158,58 @@ function usePageSummaries() {
   }, [shared, version]);
 }
 
-/** What a tab shows: its title and icon. */
-function usePlace(path: string, pages: Map<string, PageSummary>): { title: string; icon: ReactNode } {
-  const pathname = path.split("?")[0]!;
+function agentsIcon(kind: AgentsTabIcon, color?: string): ReactNode {
+  switch (kind) {
+    case "project":
+      return <Folder size={14} style={color ? { color } : undefined} />;
+    case "chat":
+      return <MessageSquareText size={14} />;
+    case "task":
+      return <ListChecks size={14} />;
+    case "quota":
+      return <Gauge size={14} />;
+    case "activity":
+      return <Activity size={14} />;
+    case "closed":
+      return <Archive size={14} />;
+    case "agent":
+    case "agents":
+    default:
+      return <Bot size={14} />;
+  }
+}
+
+/** What a tab shows: its title, hover tooltip, and icon. */
+function usePlace(path: string, pages: Map<string, PageSummary>, agentsMeta: AgentsTabMeta): { title: string; tooltip: string; icon: ReactNode } {
+  const pathname = (path.split("#")[0] ?? "").split("?")[0]!;
   const pageId = /^\/page\/([^/]+)/.exec(pathname)?.[1] ?? "";
   const known = pages.get(pageId);
   // Pages not in the sidebar (a database's rows): fetched on their own.
   const detail = usePage(pageId, !!pageId && !known).data;
   const workspaces = useWorkspaces().data;
-  const icon = (node: ReactNode) => <span className="flex w-4 shrink-0 justify-center text-neutral-500">{node}</span>;
+  const icon = (node: ReactNode) => <span className="flex w-4 shrink-0 justify-center text-dim">{node}</span>;
   if (pageId) {
     const page = known ?? detail;
+    const title = page ? pageTitle(page.title) : "…";
     return {
-      title: page ? pageTitle(page.title) : "…",
+      title,
+      tooltip: title,
       icon: <span className="w-4 shrink-0 text-center">{page ? <PageGlyph icon={page.icon} kind={page.kind} /> : null}</span>,
     };
   }
   const spaceId = /^\/workspace\/([^/]+)/.exec(pathname)?.[1];
   if (spaceId) {
     const ws = workspaces?.find((w) => w.id === spaceId);
-    return { title: ws ? workspaceName(ws) : t("workspace.settings"), icon: icon(<Users size={14} />) };
+    const title = ws ? workspaceName(ws) : t("workspace.settings");
+    return { title, tooltip: title, icon: icon(<Users size={14} />) };
+  }
+  if (isAgentsRoute(pathname)) {
+    const resolved = resolveAgentsTab(path, agentsMeta);
+    return {
+      title: resolved.title,
+      tooltip: resolved.tooltip,
+      icon: icon(agentsIcon(resolved.icon, resolved.projectColor)),
+    };
   }
   const places: Record<string, [string, ReactNode]> = {
     "/": [t("home.title"), <Home size={14} key="i" />],
@@ -176,7 +227,7 @@ function usePlace(path: string, pages: Map<string, PageSummary>): { title: strin
   // Each section of the administration has a page of its own (/admin/sso).
   const place = pathname.replace(/(.)\/$/, "$1").replace(/^\/admin\/.*/, "/admin");
   const [title, glyph] = places[place] ?? [pathname, null];
-  return { title, icon: icon(glyph) };
+  return { title, tooltip: title, icon: icon(glyph) };
 }
 
 /**
@@ -189,6 +240,8 @@ export function TabBar() {
   const split = useSplit().src !== null;
   const navigate = useNavigate();
   const pages = usePageSummaries();
+  const tabPaths = useMemo(() => (enabled ? tabs.map((tab) => tab.path) : []), [enabled, tabs]);
+  const agentsMeta = useAgentsTabMeta(tabPaths);
   const [drop, setDrop] = useState<{ id: string | null; after: boolean } | null>(null);
   // The drop line goes with the drag, wherever it ends (dropped elsewhere, cancelled, out of the window).
   useEffect(() => {
@@ -250,7 +303,7 @@ export function TabBar() {
       role="tablist"
       aria-label={t("tabs.label")}
       data-tab-bar
-      className={`print:hidden h-10 shrink-0 items-center gap-1 border-b border-neutral-200 bg-neutral-50 pr-2 pl-2 ${IN_SPLIT ? "flex" : "hidden md:flex"} dark:border-neutral-800 dark:bg-neutral-950`}
+      className={`print:hidden h-10 shrink-0 items-center gap-1 border-b border-line bg-canvas px-2 ${IN_SPLIT ? "flex" : "hidden md:flex"}`}
       onDragOver={(e) => {
         if (!accepts(e)) return;
         e.preventDefault();
@@ -260,12 +313,13 @@ export function TabBar() {
       onDrop={(e) => onDrop(e, null, true)}
       onDoubleClick={(e) => e.target === e.currentTarget && show((s) => open(s, "/", { current: here() }))}
     >
-      <div ref={strip} className="thin-scroll flex min-w-0 items-center gap-1 overflow-x-auto px-0.5 py-1">
+      <div ref={strip} className="thin-scroll flex min-w-0 items-center gap-1 overflow-x-auto px-1 py-1">
         {tabs.map((tab, i) => (
           <TabItem
             key={tab.id}
             tab={tab}
             pages={pages}
+            agentsMeta={agentsMeta}
             active={tab.id === active}
             // A thin line between two tabs, except next to the one shown, as in browsers.
             divider={i > 0 && tab.id !== active && tabs[i - 1]!.id !== active}
@@ -287,18 +341,20 @@ export function TabBar() {
             onDrop={(e) => onDrop(e, tab.id, dropSide(e))}
           />
         ))}
-        {drop?.id === null && <span className="h-5 w-0.5 shrink-0 rounded bg-blue-500" aria-hidden />}
+        {drop?.id === null && <span className="h-5 w-0.5 shrink-0 rounded bg-accent" aria-hidden />}
       </div>
       <button
+        type="button"
         onClick={() => show((s) => open(s, "/", { current: here() }))}
         title={t("tabs.new")}
         aria-label={t("tabs.new")}
         data-tab-new
-        className="shrink-0 rounded-md p-1 text-neutral-500 hover:bg-neutral-200/70 hover:text-neutral-800 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
+        className="flex size-7 shrink-0 items-center justify-center rounded-lg text-dim outline-none transition-colors hover:bg-fill-hover hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
       >
         <Plus size={16} />
       </button>
       <button
+        type="button"
         onClick={() => {
           if (IN_SPLIT || split) return closeSplit();
           const path = here();
@@ -309,7 +365,7 @@ export function TabBar() {
         aria-label={IN_SPLIT || split ? t("split.close") : t("split.open")}
         aria-pressed={IN_SPLIT ? undefined : split}
         data-split-toggle
-        className={`ml-auto shrink-0 rounded-md p-1 hover:bg-neutral-200/70 hover:text-neutral-800 dark:hover:bg-neutral-800 dark:hover:text-neutral-200 ${split ? "bg-neutral-200/70 text-neutral-800 dark:bg-neutral-800 dark:text-neutral-200" : "text-neutral-500"}`}
+        className={`ml-auto flex size-7 shrink-0 items-center justify-center rounded-lg outline-none transition-colors hover:bg-fill-hover hover:text-ink focus-visible:ring-2 focus-visible:ring-accent ${split ? "bg-fill-hover text-ink" : "text-dim"}`}
       >
         {IN_SPLIT ? <X size={16} /> : <Columns2 size={16} />}
       </button>
@@ -321,6 +377,7 @@ export function TabBar() {
 function TabItem({
   tab,
   pages,
+  agentsMeta,
   active,
   divider,
   dropLine,
@@ -334,6 +391,7 @@ function TabItem({
 }: {
   tab: Tab;
   pages: Map<string, PageSummary>;
+  agentsMeta: AgentsTabMeta;
   active: boolean;
   divider: boolean;
   dropLine: "before" | "after" | null;
@@ -346,14 +404,13 @@ function TabItem({
   onDragOver: (e: React.DragEvent) => void;
   onDrop: (e: React.DragEvent) => void;
 }) {
-  const { title, icon } = usePlace(tab.path, pages);
-  const line = dropLine === "before" ? "shadow-[inset_2px_0_0_0] shadow-blue-500" : dropLine === "after" ? "shadow-[inset_-2px_0_0_0] shadow-blue-500" : "";
+  const { title, tooltip, icon } = usePlace(tab.path, pages, agentsMeta);
   return (
     <div
       role="tab"
       aria-selected={active}
       tabIndex={active ? 0 : -1}
-      title={title}
+      title={tooltip}
       draggable
       data-tab={tab.id}
       data-tab-pinned={tab.pinned || undefined}
@@ -387,17 +444,23 @@ function TabItem({
       onDragEnd={(e) => dragEnded(e.nativeEvent)}
       onDragOver={onDragOver}
       onDrop={onDrop}
-      className={`group relative flex h-7 shrink-0 cursor-default select-none items-center gap-1.5 rounded-md text-[13px] outline-none transition-colors focus-visible:ring-2 focus-visible:ring-blue-500/60 duration-(--nt-dur-fast) ${
-        tab.pinned ? "w-9 justify-center" : `${even ? "w-40" : "w-[clamp(7rem,14vw,13rem)]"} pr-1 pl-2`
+      className={`group relative flex h-7 shrink-0 cursor-default select-none items-center gap-1.5 rounded-lg text-xs outline-none transition-colors focus-visible:ring-2 focus-visible:ring-accent duration-(--nt-dur-fast) ${
+        tab.pinned ? "w-9 justify-center" : `${even ? "w-40" : "w-44"} pr-1 pl-2`
       } ${
         active
-          ? "bg-white font-medium text-neutral-900 shadow-sm ring-1 ring-neutral-200 dark:bg-neutral-800 dark:text-neutral-100 dark:ring-neutral-700"
-          : "text-neutral-600 hover:bg-neutral-200/60 dark:text-neutral-400 dark:hover:bg-neutral-800/60"
-      } ${line}`}
+          ? "bg-card font-medium text-ink ring-1 ring-line"
+          : "text-dim hover:bg-fill hover:text-ink"
+      }`}
     >
       {divider && (
         <span
-          className="pointer-events-none absolute top-1.5 bottom-1.5 -left-[3px] w-px bg-neutral-200 group-hover:opacity-0 dark:bg-neutral-800"
+          className="pointer-events-none absolute top-1.5 bottom-1.5 -left-1 w-px bg-line group-hover:opacity-0"
+          aria-hidden
+        />
+      )}
+      {dropLine && (
+        <span
+          className={`pointer-events-none absolute inset-y-1 w-0.5 rounded bg-accent ${dropLine === "before" ? "left-0" : "right-0"}`}
           aria-hidden
         />
       )}
@@ -406,6 +469,7 @@ function TabItem({
         <>
           <span className="min-w-0 flex-1 truncate">{title}</span>
           <button
+            type="button"
             onClick={(e) => {
               e.stopPropagation();
               onClose();
@@ -414,7 +478,7 @@ function TabItem({
             aria-label={t("tabs.close")}
             data-tab-close
             tabIndex={-1}
-            className={`shrink-0 rounded p-0.5 text-neutral-400 hover:bg-neutral-200 hover:text-neutral-700 dark:hover:bg-neutral-700 dark:hover:text-neutral-200 ${active ? "visible" : "invisible group-hover:visible"}`}
+            className={`shrink-0 rounded p-0.5 text-dim hover:bg-fill-hover hover:text-ink ${active ? "visible" : "invisible group-hover:visible"}`}
           >
             <X size={13} />
           </button>
@@ -444,41 +508,41 @@ function TabMenu({
     action();
   };
   const item =
-    "flex w-full items-center gap-2 whitespace-nowrap rounded px-2 py-1.5 text-left hover:bg-neutral-100 disabled:opacity-40 disabled:hover:bg-transparent dark:hover:bg-neutral-800";
+    "flex h-8 w-full items-center gap-2 whitespace-nowrap rounded-lg px-2 text-left text-sm text-ink outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-40 disabled:hover:bg-transparent";
   return (
     <Popover anchor={element} onClose={onClose} width={240}>
       <div role="menu" aria-label={t("tabs.label")} data-tab-menu>
-        <button role="menuitem" className={item} onClick={run(() => updateTabs((st) => togglePin(st, tab.id)))}>
-          <span className="flex w-4 justify-center text-neutral-500">{tab.pinned ? <PinOff size={15} /> : <Pin size={15} />}</span>
+        <button type="button" role="menuitem" className={item} onClick={run(() => updateTabs((st) => togglePin(st, tab.id)))}>
+          <span className="flex w-4 shrink-0 justify-center text-dim">{tab.pinned ? <PinOff size={15} /> : <Pin size={15} />}</span>
           {tab.pinned ? t("tabs.unpin") : t("tabs.pin")}
         </button>
-        <button role="menuitem" className={item} onClick={run(() => show((st) => open(activate(st, tab.id), tab.path)))}>
-          <span className="flex w-4 justify-center text-neutral-500">
+        <button type="button" role="menuitem" className={item} onClick={run(() => show((st) => open(activate(st, tab.id), tab.path)))}>
+          <span className="flex w-4 shrink-0 justify-center text-dim">
             <Copy size={15} />
           </span>
           {t("tabs.duplicate")}
         </button>
         {canSplit() && (
-          <button role="menuitem" className={item} onClick={run(() => openOther(tab.path))} data-open-other-half>
-            <span className="flex w-4 justify-center text-neutral-500">
+          <button type="button" role="menuitem" className={item} onClick={run(() => openOther(tab.path))} data-open-other-half>
+            <span className="flex w-4 shrink-0 justify-center text-dim">
               <PanelRight size={15} />
             </span>
             {t("split.openOther")}
           </button>
         )}
-        <div className="my-1 h-px bg-neutral-200 dark:bg-neutral-800" />
-        <button role="menuitem" className={item} onClick={run(() => closeTab(tab.id) && show((st) => st))}>
-          <span className="flex w-4 justify-center text-neutral-500">
+        <div className="my-1 h-px bg-line" />
+        <button type="button" role="menuitem" className={item} onClick={run(() => closeTab(tab.id) && show((st) => st))}>
+          <span className="flex w-4 shrink-0 justify-center text-dim">
             <X size={15} />
           </span>
           {t("tabs.close")}
         </button>
-        <button role="menuitem" className={item} disabled={!others.length} onClick={run(() => show((st) => close(activate(st, tab.id), others)))}>
-          <span className="w-4" />
+        <button type="button" role="menuitem" className={item} disabled={!others.length} onClick={run(() => show((st) => close(activate(st, tab.id), others)))}>
+          <span className="w-4 shrink-0" />
           {t("tabs.closeOthers")}
         </button>
-        <button role="menuitem" className={item} disabled={!right.length} onClick={run(() => show((st) => close(st, right)))}>
-          <span className="w-4" />
+        <button type="button" role="menuitem" className={item} disabled={!right.length} onClick={run(() => show((st) => close(st, right)))}>
+          <span className="w-4 shrink-0" />
           {t("tabs.closeRight")}
         </button>
       </div>

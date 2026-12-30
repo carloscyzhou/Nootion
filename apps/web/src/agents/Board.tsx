@@ -2,10 +2,12 @@ import { useState, type ReactNode } from "react";
 import { GitPullRequest, MessageSquareText, Pause } from "lucide-react";
 import { t, type AgentChatInfo, type AgentInfo, type AgentTaskInfo } from "@nootion/shared";
 import { SkeletonBar } from "../components/Skeleton";
+import { getTabs, openInTab } from "../lib/tabs";
 import { Badge } from "../ui/badge";
 import { Progress as Bar } from "../ui/progress";
 import { blockedText, forPeople, groupTasks, holdersOf, isRounds, progressText, stageOf, STAGES, useAgentAction, type AgentSpace, type Stage } from "./data";
 import { LazyScroll } from "./LazyScroll";
+import { buildAgentsPath } from "./pane";
 import { AgentMark, agentState, Ago, clock, holdsBack, IconButton, isFull, LastSign, loadOf, PriorityMark, quotaText } from "./parts";
 import { fmtTokens } from "./Usage";
 
@@ -74,12 +76,14 @@ export function Board({
   activeChats = [],
   spaces,
   inProject,
+  projectId,
   onOpenChat,
 }: {
   tasks: AgentTaskInfo[];
   activeChats?: AgentChatInfo[];
   spaces: AgentSpace[];
   inProject: boolean;
+  projectId?: string | null;
   onOpenChat?: (chat: AgentChatInfo) => void;
 }) {
   const groups = groupTasks(tasks, spaces[0]?.userId);
@@ -94,7 +98,7 @@ export function Board({
     return (
       <Lane key={stage} stage={stage} count={<Badge variant={stage === "attention" && totalCount ? "bad" : "neutral"}>{totalCount}</Badge>}>
         {totalCount > 0 ? (
-          <LazyScroll name={`${place}:${stage}:${inProject ? tasks[0]?.project?.id : "all"}`} total={totalCount} className={LANE_ROWS}>
+          <LazyScroll name={`${place}:${stage}:${inProject ? (projectId ?? tasks[0]?.project?.id ?? "project") : "all"}`} total={totalCount} className={LANE_ROWS}>
             {(shown) => (
               <>
                 {chatsHere.slice(0, shown).map((chat) => {
@@ -218,7 +222,23 @@ export function TaskCard({ task, space, place }: { task: AgentTaskInfo; space: A
   return (
     <button
       type="button"
-      onClick={() => openTask(task.id)}
+      onClick={(e) => {
+        if (getTabs().enabled && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
+          e.preventDefault();
+          openInTab(buildAgentsPath({ project: task.project?.id ?? null, task: task.id }));
+          return;
+        }
+        openTask(task.id);
+      }}
+      onMouseDown={(e) => {
+        if (getTabs().enabled && e.button === 1) e.preventDefault();
+      }}
+      onAuxClick={(e) => {
+        if (getTabs().enabled && e.button === 1) {
+          e.preventDefault();
+          openInTab(buildAgentsPath({ project: task.project?.id ?? null, task: task.id }));
+        }
+      }}
       data-list-item={task.id}
       className={`${CARD} transition-colors outline-none ring-inset hover:ring-1 hover:ring-dim/40 focus-visible:ring-2 focus-visible:ring-accent`}
     >
@@ -336,7 +356,23 @@ export function ActiveChatCard({
       </div>
       <button
         type="button"
-        onClick={() => onOpen?.(chat)}
+        onClick={(e) => {
+          if (getTabs().enabled && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
+            e.preventDefault();
+            openInTab(buildAgentsPath({ project: chat.projectId, task: "chat", chat: chat.id }));
+            return;
+          }
+          onOpen?.(chat);
+        }}
+        onMouseDown={(e) => {
+          if (getTabs().enabled && e.button === 1) e.preventDefault();
+        }}
+        onAuxClick={(e) => {
+          if (getTabs().enabled && e.button === 1) {
+            e.preventDefault();
+            openInTab(buildAgentsPath({ project: chat.projectId, task: "chat", chat: chat.id }));
+          }
+        }}
         className="mt-2 flex min-w-0 flex-1 flex-col text-left outline-none focus-visible:ring-2 focus-visible:ring-accent"
       >
         <span className="line-clamp-2 h-10 shrink-0 text-sm font-semibold text-ink [overflow-wrap:anywhere]" title={chat.title || t("agents.chat.new")}>
