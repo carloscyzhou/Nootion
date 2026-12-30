@@ -167,7 +167,15 @@ export function QuotaView({
   const matched = new Set<string>();
   const rows: Row[] = team.map((entry) => {
     const shown = mostTelling(entry);
-    const account = accounts.find((a) => a.agentId && entry.members.some((m) => m.id === a.agentId)) ?? null;
+    const account =
+      accounts.find(
+        (a) =>
+          !matched.has(a.id) &&
+          ((a.identityId && a.identityId === entry.id) ||
+            a.id === `host-identity:${entry.id}` ||
+            (a.agentId && entry.members.some((m) => m.id === a.agentId)) ||
+            (a.kind === shown.kind && !!a.agentName && a.agentName === shown.name)),
+      ) ?? null;
     if (account) matched.add(account.id);
     return {
       key: entry.id,

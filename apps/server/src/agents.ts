@@ -6892,7 +6892,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
 
   function toRunnerAccountInfo(
     row: typeof runnerAccounts.$inferSelect,
-    extra?: { agentName?: string | null; conflictReason?: string | null },
+    extra?: { identityId?: string | null; agentName?: string | null; conflictReason?: string | null },
   ): RunnerAccountInfo {
     return {
       id: row.id,
@@ -6903,6 +6903,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       environment: row.environment ?? "isolated",
       machine: row.machine,
       agentId: row.agentId ?? null,
+      identityId: extra?.identityId ?? null,
       agentName: extra?.agentName ?? null,
       conflictReason: extra?.conflictReason ?? null,
       enabled: row.enabled,
@@ -7095,6 +7096,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       if (ident) coveredIdentityIds.add(ident.id);
       const conflict = linked?.paused && linked.pausedReason === "account_conflict" ? "account_conflict" : null;
       return toRunnerAccountInfo(row, {
+        identityId: linked?.identityId ?? null,
         agentName: linked?.name ?? null,
         conflictReason: conflict,
       });
@@ -7133,6 +7135,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         environment: "host",
         machine: (ident.computerId ? computerById.get(ident.computerId) : "") ?? "",
         agentId: rep.id,
+        identityId: ident.id,
         agentName: rep.name,
         conflictReason: rep.paused && rep.pausedReason === "account_conflict" ? "account_conflict" : null,
         enabled: !rep.paused,
