@@ -3925,6 +3925,8 @@ export const de: Catalogue = {
   "agents.files.open": "{name} vergrößern",
   "agents.chat": "Gespräch",
   "agents.chats": "Gespräche",
+  "agents.chat.fork": "Neuer Chat",
+  "agents.chat.sharedHistory": "Inhalte ohne sichere Freigabe sind ausgeblendet",
   "agents.chat.new": "Neues Gespräch",
   "agents.chat.none": "Noch keine Gespräche",
   "agents.chat.start": "Fragen, planen, Aufgaben verteilen",

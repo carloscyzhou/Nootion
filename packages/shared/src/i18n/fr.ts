@@ -3924,6 +3924,8 @@ export const fr: Messages = {
   "agents.files.open": "Agrandir {name}",
   "agents.chat": "Discussion",
   "agents.chats": "Discussions",
+  "agents.chat.fork": "Nouvelle discussion",
+  "agents.chat.sharedHistory": "Les contenus dont la confidentialité reste incertaine sont masqués",
   "agents.chat.new": "Nouvelle discussion",
   "agents.chat.none": "Aucune discussion",
   "agents.chat.start": "Demander, planifier, répartir",

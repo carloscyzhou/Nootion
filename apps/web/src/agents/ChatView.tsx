@@ -634,10 +634,10 @@ function Conversation({
 }) {
   const { spaceId, agents, allAgents, projects, tasks: liveTasks, canEdit: mayEdit } = useAgentSpace();
   // One put away is read only, until it is taken back.
-  const canEdit = mayEdit && !chat?.archived;
-  const workspacePages = useWorkspacePages(spaceId).data ?? [];
+  const canEdit = mayEdit && !chat?.archived && !chat?.readOnly;
+  const workspacePages = useWorkspacePages(spaceId).data;
   const project = projects.find((p) => p.id === projectId);
-  const linkedPages = useMemo(() => projectPages(workspacePages, project?.pageIds ?? []), [workspacePages, project?.pageIds]);
+  const linkedPages = useMemo(() => projectPages(workspacePages ?? [], project?.pageIds ?? []), [workspacePages, project?.pageIds]);
   const qc = useQueryClient();
   const draftName = `chat:${chat?.id ?? `${projectId ?? spaceId}:${agentIds?.join() ?? ""}`}`;
   const { body, setBody, files } = useDraft(spaceId, draftName);
@@ -1082,6 +1082,7 @@ function Conversation({
             (chat ? (
               <input
                 key={chat.title}
+                readOnly={!canEdit}
                 defaultValue={chat.title}
                 maxLength={120}
                 aria-label={t("agents.chat.name")}
@@ -1101,8 +1102,17 @@ function Conversation({
               <h2 className="min-w-0 flex-1 truncate px-2 text-sm font-semibold @max-3xl:hidden">{t("agents.chat.new")}</h2>
             ))}
           {place}
-          {chat && <UsagePill list={read.data && (read.data.usageBy ?? [])} />}
-          {(chat || tree.data?.available) && (
+          {chat?.readOnly && (
+            <Button small variant="plain" title={t("agents.chat.sharedHistory")} disabled={!read.data} onClick={() => {
+              const excerpt = read.data?.messages.map(m => m.body).filter(body => body !== "…").join("\n").slice(-4000);
+              if (excerpt) refillDraft(`chat:${projectId ?? spaceId}:${agentIds?.join() ?? ""}`, excerpt, []);
+              onOpen(NEW);
+            }}>
+              <SquarePen size={16} />{t("agents.chat.fork")}
+            </Button>
+          )}
+          {chat && !chat.readOnly && <UsagePill list={read.data && (read.data.usageBy ?? [])} />}
+          {!chat?.readOnly && (chat || tree.data?.available) && (
             <IconButton
               label={t("agents.files.workspace")}
               aria-pressed={filesOpen}
@@ -1113,7 +1123,7 @@ function Conversation({
               <FolderTree size={16} />
             </IconButton>
           )}
-          {chat && !chat.archived && (
+          {chat && canEdit && (
             <IconButton
               label={t("agents.chat.archive")}
               onClick={async () => {
@@ -1153,6 +1163,12 @@ function Conversation({
             <Brain size={16} />
           </IconButton>
         </div>
+        {chat?.readOnly && (
+          <div className="flex h-9 min-w-0 shrink-0 items-center gap-2 border-b border-line px-3 text-xs text-dim">
+            <span className="shrink-0">{t("tokens.readOnly")}</span>
+            <span className="truncate" title={t("agents.chat.sharedHistory")}>{t("agents.chat.sharedHistory")}</span>
+          </div>
+        )}
         {chat?.archived && (
           <div className="flex min-h-12 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-line bg-canvas px-3 py-1.5 text-sm text-dim @3xl:h-12 @3xl:flex-nowrap @3xl:px-5 @3xl:py-0" data-chat-archived="">
             <Archive size={16} className="shrink-0" aria-hidden />
@@ -1160,7 +1176,7 @@ function Conversation({
             <span className="min-w-0 flex-1 truncate text-bad" role="alert" title={act.error?.message}>
               {act.error?.message}
             </span>
-            {mayEdit && (
+            {mayEdit && !chat.readOnly && (
               <>
                 <Button
                   small
@@ -1258,7 +1274,7 @@ function Conversation({
                         onQuote={canEdit ? handleQuoteStable : undefined}
                         onRecallProcessing={canEdit && !opt && chat && humanState?.status === "processing" ? () => handleRecallStable(m) : undefined}
                         busy={say.isPending || queueAct.isPending}
-                        humanState={humanState}
+                        humanState={chat?.readOnly ? undefined : humanState}
                         quotaBlocked={m === answered && Boolean(answeringAgent && quotaOut(answeringAgent.quota))}
                         optimistic={opt}
                         onRetryOptimistic={opt ? () => handleRetryOptStable(opt) : undefined}

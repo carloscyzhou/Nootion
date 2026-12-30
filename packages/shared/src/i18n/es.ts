@@ -3921,6 +3921,8 @@ export const es: Catalogue = {
   "agents.files.open": "Ampliar {name}",
   "agents.chat": "Chat",
   "agents.chats": "Chats",
+  "agents.chat.fork": "Nuevo chat",
+  "agents.chat.sharedHistory": "Se oculta el contenido cuya privacidad no se pudo verificar",
   "agents.chat.new": "Nuevo chat",
   "agents.chat.none": "Aún no hay chats",
   "agents.chat.start": "Pregunta, planifica o reparte tareas",

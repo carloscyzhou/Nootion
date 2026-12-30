@@ -3833,6 +3833,8 @@ export const zh: Catalogue = {
   "agents.files.open": "放大 {name}",
   "agents.chat": "对话",
   "agents.chats": "对话",
+  "agents.chat.fork": "新建对话",
+  "agents.chat.sharedHistory": "已隐藏无法确认安全的内容",
   "agents.chat.new": "新对话",
   "agents.chat.none": "还没有对话",
   "agents.chat.start": "提问、规划或分派任务",
