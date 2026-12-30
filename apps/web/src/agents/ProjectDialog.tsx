@@ -27,7 +27,7 @@ export function ProjectDialog({
   const close = useRef<(() => void) | null>(null);
   if (!space) return null;
   return (
-    <Modal title={project ? project.name : t("agents.project.new")} onClose={onClose} flush="form" closeRef={close}>
+    <Modal title={project ? project.name : t("agents.project.new")} onClose={onClose} flush="wide" closeRef={close}>
       <AgentSpaceProvider value={space}>
         <ProjectForm
           key={space.spaceId}
@@ -131,7 +131,7 @@ function ProjectForm({
               data-project-name
             />
           </fieldset>
-          <fieldset disabled={!canEdit} className="grid min-w-0 grid-cols-1 gap-5 md:min-h-0 md:flex-1 md:grid-cols-2 md:grid-rows-[minmax(0,1fr)] md:gap-7">
+          <fieldset disabled={!canEdit} className="grid min-w-0 grid-cols-1 gap-5 md:min-h-0 md:flex-1 md:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)] md:grid-rows-[minmax(0,1fr)] md:gap-7">
             <PageTree className="max-md:h-64" value={draft.pageIds} onChange={(pageIds) => set({ pageIds })} />
             {/* Scrolls by itself: nothing in it gives way to what stands beside it. */}
             <div
@@ -168,7 +168,7 @@ function ProjectForm({
                   maxLength={AGENT_MAX_BODY_CHARS}
                   onChange={(e) => set({ rules: e.target.value })}
                   placeholder={t("agents.rules.placeholder")}
-                  className={`${areaClass} h-40 overflow-y-auto overscroll-contain`}
+                  className={`${areaClass} h-64 overflow-y-auto overscroll-contain`}
                   data-project-rules
                 />
               </label>
@@ -176,7 +176,26 @@ function ProjectForm({
                 <Switch checked={draft.skipReview} onChange={(skipReview) => set({ skipReview })} label={t("agents.task.noReview")} disabled={!canEdit} />
               </div>
               {liveProject && (
-                <Section title={t("agents.project.members")}>
+                <Section
+                  title={t("agents.project.members")}
+                  aside={
+                    canEdit && addable.length > 0 ? (
+                      <Picker
+                        pill
+                        label={t("agents.project.addMember")}
+                        placeholder={t("agents.project.addMember")}
+                        options={addable.map((a) => ({
+                          value: a.id,
+                          label: a.name,
+                          icon: <AgentMark kind={a.kind} size={16} agent={a} />,
+                          hint: agentState(a),
+                        }))}
+                        value=""
+                        onChange={([id]) => id && memberAct.mutate({ path: `/projects/${liveProject.id}/members/${id}`, method: "PUT" })}
+                      />
+                    ) : undefined
+                  }
+                >
                   <div className="space-y-2" data-project-members>
                     {activeMembers.length > 0 && (
                       <ul className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-canvas">
@@ -250,20 +269,6 @@ function ProjectForm({
                           ))}
                         </ul>
                       </div>
-                    )}
-                    {canEdit && addable.length > 0 && (
-                      <Picker
-                        label={t("agents.project.addMember")}
-                        placeholder={t("agents.project.addMember")}
-                        options={addable.map((a) => ({
-                          value: a.id,
-                          label: a.name,
-                          icon: <AgentMark kind={a.kind} size={16} agent={a} />,
-                          hint: agentState(a),
-                        }))}
-                        value=""
-                        onChange={([id]) => id && memberAct.mutate({ path: `/projects/${liveProject.id}/members/${id}`, method: "PUT" })}
-                      />
                     )}
                   </div>
                 </Section>

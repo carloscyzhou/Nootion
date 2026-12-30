@@ -1,4 +1,5 @@
 import { Fragment, memo, useEffect, useMemo, useState, type ReactNode } from "react";
+import { Link, useInRouterContext } from "react-router-dom";
 import { Braces, Database, FileCode2, FileImage, FileText, Hash, Lock, Settings2, SquareTerminal, Table2, type LucideIcon } from "lucide-react";
 import { t } from "@nootion/shared";
 import { highlightLines, isLoaded, loadLanguage, MERMAID, PLAIN_TEXT, resolveLanguage } from "../editor/codeLanguages";
@@ -77,6 +78,29 @@ const A = ({ href, children }: { href: string; children: string }) => (
 
 /** A picture or file sent to Nootion. */
 const UPLOADED = /^\/api\/attachments\/[\w-]+$/;
+/** An internal Nootion page link inserted via `@` mention. */
+const NOOTION_PAGE = /^\/page\/([\w-]+)$/;
+
+function PageLinkChip({ href, pageId, label }: { href: string; pageId: string; label: string }) {
+  const inRouter = useInRouterContext();
+  const cls =
+    "inline-flex items-baseline gap-1 rounded-md bg-fill px-1.5 py-0.5 text-xs font-medium text-link underline-offset-2 hover:underline focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none";
+  const content = (
+    <>
+      <FileText size={12} className="shrink-0 self-center text-dim" aria-hidden />
+      <span>{label}</span>
+    </>
+  );
+  return inRouter ? (
+    <Link to={href} className={cls} data-page-link={pageId}>
+      {content}
+    </Link>
+  ) : (
+    <a href={href} className={cls} data-page-link={pageId}>
+      {content}
+    </a>
+  );
+}
 
 /** Always as tall, whatever it shows: nothing moves when it arrives. */
 const Picture = ({ src, alt }: { src: string; alt: string }) => (
@@ -145,6 +169,10 @@ function inline(text: string, onOpenFile: ((target: FileLinkTarget) => void) | n
             {label}
           </A>
         );
+      }
+      const pageMatch = !link[1] ? NOOTION_PAGE.exec(href) : null;
+      if (pageMatch) {
+        return <PageLinkChip key={i} href={href} pageId={pageMatch[1]!} label={label} />;
       }
       if (/^https?:\/\//i.test(href)) {
         return (

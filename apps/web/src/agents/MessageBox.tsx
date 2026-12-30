@@ -76,10 +76,10 @@ export function MessageBox({
         className={`@container relative rounded-2xl border bg-card transition-colors ${files.over ? "border-accent ring-1 ring-accent" : "border-line focus-within:border-dim/50"}`}
       >
         {mentions.list}
+        <RemovedFileBar files={files} />
         <div>
           {head}
           <ChosenFiles files={files} className="ag-scroll max-h-36 overflow-y-auto overscroll-contain px-3 pt-3 pb-1" />
-          <RemovedFileBar files={files} />
           <textarea
             ref={box}
             {...(autoFocus ? { "data-focus-first": "" } : {})}
@@ -109,7 +109,7 @@ export function MessageBox({
             }}
             placeholder={placeholder}
             aria-label={placeholder}
-            className={`${TEXT} ${head || files.items.length || files.lastRemoved ? "pt-1.5" : "pt-3"}`}
+            className={`${TEXT} ${head || files.items.length ? "pt-1.5" : "pt-3"}`}
             data-message-text
           />
         </div>

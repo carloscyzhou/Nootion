@@ -1,9 +1,11 @@
 import { createElement, createRef } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import type { AgentFile } from "@nootion/shared";
+import type { AgentFile, PageSummary } from "@nootion/shared";
 import { ChosenFiles, FileList, refillDraft, removeChosen, undoRemoveChosen, type Files } from "../src/agents/Files";
+import { formatPageMention, projectPages } from "../src/agents/Mentions";
 import { MessageBox, SendButton } from "../src/agents/MessageBox";
+import { RichText } from "../src/agents/RichText";
 import { keep, takeKept } from "../src/lib/kept";
 
 const file = (name: string, mimeType: string): AgentFile => ({ id: name, name, mimeType, size: 2048, url: `/api/attachments/${name}` });
@@ -156,8 +158,29 @@ describe("the files of agents' messages and tasks", () => {
       }),
     );
     expect(html).toContain("data-files-undo-bar");
+    expect(html).toContain("bottom-full");
     expect(html).toContain("data-files-undo");
     expect(html).toContain("second.png");
+  });
+
+  it("collects project linked pages with descendants and renders page mention links", () => {
+    const mk = (id: string, title: string, parentId: string | null = null): PageSummary => ({
+      id,
+      kind: "page",
+      workspaceId: "ws-1",
+      parentId,
+      title,
+      icon: null,
+      position: 0,
+    });
+    const all = [mk("root", "Nootion"), mk("child", "Roadmap", "root"), mk("grand", "Q1 [Draft]", "child"), mk("other", "Unrelated")];
+    const linked = projectPages(all, ["root"]);
+    expect(linked.map((p) => p.id)).toEqual(["root", "child", "grand"]);
+    const ref = formatPageMention(linked[2]!);
+    expect(ref).toBe("[Q1  Draft](/page/grand)");
+    const html = renderToStaticMarkup(createElement(RichText, { text: `See ${ref}` }));
+    expect(html).toContain('data-page-link="grand"');
+    expect(html).toContain('href="/page/grand"');
   });
 
   it("come back with the words of a message that is taken back, after what is being written", () => {

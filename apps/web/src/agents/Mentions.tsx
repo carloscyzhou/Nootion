@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import type { LucideIcon } from "lucide-react";
-import type { AgentInfo } from "@nootion/shared";
+import type { AgentInfo, PageSummary } from "@nootion/shared";
+import { PageGlyph } from "../lib/icons";
+import { pageTitle } from "../lib/tree";
 import { matchFiles } from "./fileLinks";
 import { AgentMark, agentState } from "./parts";
 import { FileTypeIcon } from "./RichText";
@@ -27,15 +29,42 @@ export function mentionedAgents(body: string, agents: Pick<AgentInfo, "id" | "na
 }
 
 const NO_FILES: string[] = [];
+const NO_PAGES: PageSummary[] = [];
+
+/** Pages linked to a project, including all nested descendants. */
+export function projectPages(allPages: PageSummary[], rootPageIds: string[]): PageSummary[] {
+  if (!rootPageIds.length || !allPages.length) return NO_PAGES;
+  const roots = new Set(rootPageIds);
+  const byId = new Map(allPages.map((p) => [p.id, p]));
+  const inProject = (page: PageSummary): boolean => {
+    const seen = new Set<string>();
+    let cur: PageSummary | undefined = page;
+    while (cur && !seen.has(cur.id)) {
+      if (roots.has(cur.id)) return true;
+      seen.add(cur.id);
+      cur = cur.parentId ? byId.get(cur.parentId) : undefined;
+    }
+    return false;
+  };
+  return allPages.filter(inProject);
+}
+
+/** Structured markdown reference inserted when a Nootion page is picked from `@`. */
+export function formatPageMention(page: Pick<PageSummary, "id" | "title">): string {
+  const safe = pageTitle(page.title).replace(/[[\]\r\n]/g, " ").trim() || page.id;
+  return `[${safe}](/page/${page.id})`;
+}
 
 type Choice =
   | { kind: "agent"; key: string; agent: AgentInfo }
+  | { kind: "page"; key: string; page: PageSummary }
   | { kind: "file"; key: string; path: string }
   | { kind: "command"; key: string; command: SlashCommand };
 
-/** Names agents or files as one types "@", and runs slash commands as one types "/". */
+/** Names agents, project pages, or files as one types "@", and runs slash commands as one types "/". */
 export function useMentions({
   agents,
+  pages = NO_PAGES,
   files = NO_FILES,
   commands = [],
   body,
@@ -44,6 +73,7 @@ export function useMentions({
   above,
 }: {
   agents: AgentInfo[];
+  pages?: PageSummary[];
   files?: string[];
   commands?: SlashCommand[];
   body: string;
@@ -69,6 +99,10 @@ export function useMentions({
 
   const naming = !!atTyped;
   const found = useMemo(() => (naming ? matchFiles(files, q, 20) : NO_FILES), [files, q, naming]);
+  const foundPages = useMemo(
+    () => (naming ? pages.filter((p) => pageTitle(p.title).toLocaleLowerCase().includes(q)).slice(0, 20) : NO_PAGES),
+    [pages, q, naming],
+  );
 
   const choices: Choice[] = dismissed
     ? []
@@ -77,6 +111,7 @@ export function useMentions({
           ...agents
             .filter((a) => a.name.toLocaleLowerCase().includes(q))
             .map((agent): Choice => ({ kind: "agent", key: `a:${agent.id}`, agent })),
+          ...foundPages.map((page): Choice => ({ kind: "page", key: `p:${page.id}`, page })),
           ...found.map((p): Choice => ({ kind: "file", key: `f:${p}`, path: p })),
         ]
       : slashTyped
@@ -103,6 +138,12 @@ export function useMentions({
       setCaret(Math.min(start, next.length));
       setDismissed(true);
       choice.command.run();
+      return;
+    }
+    if (choice.kind === "page") {
+      const inserted = formatPageMention(choice.page);
+      const start = caret - (query?.length ?? 0) - 1;
+      put(`${body.slice(0, start)}${inserted} ${body.slice(caret)}`, start + inserted.length + 1);
       return;
     }
     const inserted = choice.kind === "agent" ? choice.agent.name : choice.path;
@@ -136,6 +177,15 @@ export function useMentions({
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-sm">{c.agent.name}</span>
                   <span className="block truncate text-xs text-dim">{agentState(c.agent)}</span>
+                </span>
+              </>
+            ) : c.kind === "page" ? (
+              <>
+                <span className="flex w-6 shrink-0 items-center justify-center text-dim">
+                  <PageGlyph icon={c.page.icon} kind={c.page.kind} size={15} />
+                </span>
+                <span className="min-w-0 flex-1 truncate text-sm" title={pageTitle(c.page.title)}>
+                  {pageTitle(c.page.title)}
                 </span>
               </>
             ) : c.kind === "file" ? (

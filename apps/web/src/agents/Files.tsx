@@ -273,11 +273,15 @@ export function AttachButton({ files, label, className = "" }: { files: Files; l
   );
 }
 
-/** Compact inline hint inside the composer after removing an attachment, with one-click undo. */
+/** Floating hint above the composer after removing an attachment, with one-click undo (zero layout shift). */
 export function RemovedFileBar({ files, className = "" }: { files: Pick<Files, "lastRemoved" | "undoRemove" | "dismissUndo">; className?: string }) {
   if (!files.lastRemoved) return null;
   return (
-    <div role="status" className={`flex h-7 items-center justify-between gap-2 px-3 pt-1 text-xs text-dim ${className}`} data-files-undo-bar="">
+    <div
+      role="status"
+      className={`absolute right-0 bottom-full left-0 z-10 mb-1.5 flex h-8 items-center justify-between gap-2 rounded-xl bg-card px-3 text-xs text-dim ring-1 ring-line ${className}`}
+      data-files-undo-bar=""
+    >
       <span className="min-w-0 truncate" title={files.lastRemoved.name}>
         {t("agents.files.removed", { name: files.lastRemoved.name })}
       </span>
