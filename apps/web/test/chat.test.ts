@@ -167,6 +167,13 @@ describe("a conversation", () => {
 
 describe("pictures in what agents write", () => {
   const html = (text: string) => renderToStaticMarkup(createElement(RichText, { text }));
+  it("renders ordinary links to attached images in place, leaving documents as links", () => {
+    const files = [{ url: "/api/attachments/a", mimeType: "image/png" }, { url: "/api/attachments/b", mimeType: "application/pdf" }];
+    const text = "[图 2](/api/attachments/a) [报告](/api/attachments/b)";
+    const result = renderToStaticMarkup(createElement(RichText, { text, files }));
+    expect(result).toContain('<img src="/api/attachments/a" alt="图 2"');
+    expect(result).toContain('href="/api/attachments/b"');
+  });
   it("are shown when Nootion has them; others are named, and never loaded from elsewhere", () => {
     expect(html("![Fig 1](/api/attachments/abc-1)")).toContain('<img src="/api/attachments/abc-1" alt="Fig 1"');
     const local = html("![图1](/Users/x/fig1.png)");

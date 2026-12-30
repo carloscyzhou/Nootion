@@ -3,6 +3,7 @@ import { Link, useInRouterContext } from "react-router-dom";
 import { Braces, Database, FileCode2, FileImage, FileText, Hash, Lock, Settings2, SquareTerminal, Table2, type LucideIcon } from "lucide-react";
 import { t } from "@nootion/shared";
 import { highlightLines, isLoaded, loadLanguage, MERMAID, PLAIN_TEXT, resolveLanguage } from "../editor/codeLanguages";
+import { api } from "../lib/api";
 import { openImageViewer } from "../editor/imageViewer";
 import { parseFileLink, type FileLinkTarget } from "./fileLinks";
 import { useFilePreview } from "./FileViewer";
@@ -136,7 +137,26 @@ function FileLinkButton({ target, label, code, onOpen }: { target: FileLinkTarge
   );
 }
 
-function inline(text: string, onOpenFile: ((target: FileLinkTarget) => void) | null): ReactNode {
+export const inlineImage = (mime: string) => /^image\/(png|jpeg|gif|webp|avif)$/.test(mime);
+
+// Older replies may link an existing upload without attaching it to the message.
+function AttachmentLink({ src, label }: { src: string; label: string }) {
+  const [picture, setPicture] = useState(false);
+  useEffect(() => {
+    let active = true;
+    void api<{ attachment: { mimeType: string } }>(src.slice(4) + "/info")
+      .then(({ attachment }) => {
+        if (active) setPicture(inlineImage(attachment.mimeType));
+      })
+      .catch(() => {}); // Keep the original link if metadata is unavailable.
+    return () => { active = false; };
+  }, [src]);
+  return picture ? <Picture src={src} alt={label} /> : <A href={src}>{label}</A>;
+}
+
+type LinkedFiles = readonly { url: string; mimeType: string }[];
+
+function inline(text: string, onOpenFile: ((target: FileLinkTarget) => void) | null, files: LinkedFiles): ReactNode {
   return text.split(INLINE).map((part, i) => {
     if (!(i % 2)) return <Fragment key={i}>{part}</Fragment>;
     if (part.startsWith("`")) {
@@ -151,8 +171,8 @@ function inline(text: string, onOpenFile: ((target: FileLinkTarget) => void) | n
         </code>
       );
     }
-    if (part.startsWith("**")) return <strong key={i}>{inline(part.slice(2, -2), onOpenFile)}</strong>;
-    if (part.startsWith("~~")) return <del key={i} className="text-dim">{inline(part.slice(2, -2), onOpenFile)}</del>;
+    if (part.startsWith("**")) return <strong key={i}>{inline(part.slice(2, -2), onOpenFile, files)}</strong>;
+    if (part.startsWith("~~")) return <del key={i} className="text-dim">{inline(part.slice(2, -2), onOpenFile, files)}</del>;
     const link = /^(!?)\[([^\]]*)\]\((.+)\)$/.exec(part);
     if (link) {
       const href = link[3]!
@@ -161,9 +181,15 @@ function inline(text: string, onOpenFile: ((target: FileLinkTarget) => void) | n
         .replace(/\s+"[^"]*"$/, "");
       const label = link[2] || href.split("/").pop() || href;
       // Only what Nootion holds itself is loaded: a picture elsewhere would tell its server who reads this.
-      if (UPLOADED.test(href)) {
-        return link[1] ? (
-          <Picture key={i} src={href} alt={label} />
+      const src = typeof window !== "undefined" && href.startsWith(window.location.origin + "/")
+        ? href.slice(window.location.origin.length)
+        : href;
+      if (UPLOADED.test(src)) {
+        const attachment = files.find((file) => file.url === src);
+        if (!attachment && !link[1]) return <AttachmentLink key={i + src} src={src} label={label} />;
+        const picture = !attachment || inlineImage(attachment.mimeType);
+        return picture ? (
+          <Picture key={i} src={src} alt={label} />
         ) : (
           <A key={i} href={href}>
             {label}
@@ -341,9 +367,11 @@ function HighlightedPre({ text, lang }: { text: string; lang?: string }) {
 export const RichText = memo(function RichText({
   text,
   className = "",
+  files = [],
   onOpenFile: propOpenFile,
 }: {
   text: string;
+  files?: LinkedFiles;
   className?: string;
   onOpenFile?: (target: FileLinkTarget) => void;
 }) {
@@ -358,31 +386,31 @@ export const RichText = memo(function RichText({
           if (block.level === 1)
             return (
               <h1 key={i} className="border-b border-line pb-2 pt-3 text-xl font-semibold tracking-tight text-ink first:pt-0">
-                {inline(block.text, onOpenFile)}
+                {inline(block.text, onOpenFile, files)}
               </h1>
             );
           if (block.level === 2)
             return (
               <h2 key={i} className="pt-3 text-base font-semibold tracking-tight text-ink first:pt-0">
-                {inline(block.text, onOpenFile)}
+                {inline(block.text, onOpenFile, files)}
               </h2>
             );
           if (block.level === 3)
             return (
               <h3 key={i} className="pt-2 text-sm font-semibold tracking-tight text-ink first:pt-0">
-                {inline(block.text, onOpenFile)}
+                {inline(block.text, onOpenFile, files)}
               </h3>
             );
           return (
             <h4 key={i} className="pt-2 text-base font-semibold tracking-tight first:pt-0">
-              {inline(block.text, onOpenFile)}
+              {inline(block.text, onOpenFile, files)}
             </h4>
           );
         }
         if (block.type === "quote")
           return (
             <blockquote key={i} className="border-l-2 border-line pl-3 whitespace-pre-wrap text-dim">
-              {inline(block.text, onOpenFile)}
+              {inline(block.text, onOpenFile, files)}
             </blockquote>
           );
         if (block.type === "list")
@@ -391,7 +419,7 @@ export const RichText = memo(function RichText({
               {block.items.map((item, j) => (
                 <li key={j} className="flex gap-1" style={{ paddingLeft: item.depth * 20 }}>
                   <span className="min-w-4 shrink-0 text-dim tabular-nums">{item.mark}</span>
-                  <span className="min-w-0 flex-1 whitespace-pre-wrap">{inline(item.text, onOpenFile)}</span>
+                  <span className="min-w-0 flex-1 whitespace-pre-wrap">{inline(item.text, onOpenFile, files)}</span>
                 </li>
               ))}
             </ul>
@@ -405,7 +433,7 @@ export const RichText = memo(function RichText({
                   <tr>
                     {head!.map((c, j) => (
                       <th key={j} className="border-b border-line py-2 pr-4 text-left font-medium text-dim">
-                        {inline(c, onOpenFile)}
+                        {inline(c, onOpenFile, files)}
                       </th>
                     ))}
                   </tr>
@@ -415,7 +443,7 @@ export const RichText = memo(function RichText({
                     <tr key={j}>
                       {head!.map((_, k) => (
                         <td key={k} className="border-b border-line py-2 pr-4 align-top">
-                          {inline(r[k] ?? "", onOpenFile)}
+                          {inline(r[k] ?? "", onOpenFile, files)}
                         </td>
                       ))}
                     </tr>
@@ -427,7 +455,7 @@ export const RichText = memo(function RichText({
         }
         return (
           <p key={i} className="whitespace-pre-wrap">
-            {inline(block.text, onOpenFile)}
+            {inline(block.text, onOpenFile, files)}
           </p>
         );
       })}

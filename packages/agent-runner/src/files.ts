@@ -216,7 +216,8 @@ export async function sendLinked(
     }
     const there = sent.get(file);
     if (!there) continue;
-    out += `${text.slice(at, m.index)}${m[1]}(${there.url})`;
+    const prefix = PICTURE_EXT.test(file) && !m[1]!.startsWith("!") ? "!" : "";
+    out += `${text.slice(at, m.index)}${prefix}${m[1]}(${there.url})`;
     at = m.index + m[0].length;
   }
   return { text: out + text.slice(at), fileIds: [...sent.values()].flatMap((f) => (f ? [f.id] : [])) };

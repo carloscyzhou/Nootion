@@ -71,7 +71,7 @@ import { MessageBox, SendButton } from "./MessageBox";
 import { canChooseEffort, canChooseModel, EffortPicker, ModelPicker } from "./ModelPicker";
 import { PaneResizeHandle, usePaneState } from "./pane";
 import { AgentMark, Ago, agentState, Button, cardClass, IconButton, Picker, StatusText } from "./parts";
-import { FileTypeIcon, RichText } from "./RichText";
+import { FileTypeIcon, inlineImage, RichText } from "./RichText";
 import { ChatProcessLog } from "./ToolLog";
 import { UsagePill } from "./Usage";
 
@@ -1502,8 +1502,8 @@ function ReceiptCard({ message: m, tasks }: { message: AgentMessageInfo; tasks: 
             data-sender={m.senderName}
             data-chat-receipt-detail=""
           >
-            <RichText text={m.body} className="text-sm" />
-            <FileList files={m.files.filter((f) => !m.body.includes(`](${f.url})`) || !f.mimeType.startsWith("image/"))} />
+            <RichText text={m.body} files={m.files} className="text-sm" />
+            <FileList files={m.files.filter((f) => !m.body.includes(`](${f.url})`) || !inlineImage(f.mimeType))} />
           </div>
         )}
       </div>
@@ -1609,10 +1609,10 @@ function Said({
         </div>
         {m.activity?.length ? <ChatProcessLog tools={m.activity} active={false} /> : null}
         <div ref={bodyRef} data-chat-message-body="" data-sender={m.senderName}>
-          <RichText text={m.body} className="text-sm" />
+          <RichText text={m.body} files={m.files} className="text-sm" />
         </div>
         {/* Pictures shown in the text aren't shown again under it. */}
-        <FileList files={m.files.filter((f) => !m.body.includes(`](${f.url})`) || !f.mimeType.startsWith("image/"))} />
+        <FileList files={m.files.filter((f) => !m.body.includes(`](${f.url})`) || !inlineImage(f.mimeType))} />
         <Made tasks={tasks} />
       </li>
     );

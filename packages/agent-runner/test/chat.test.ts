@@ -220,7 +220,7 @@ describe("files an answer links to", () => {
         sent.push(path.basename(file));
         return { id: path.basename(file), url: `/api/attachments/${sent.length}` } as never;
       };
-      const text = `![a](${dir}/a.png) ![again](a.png) [r](report.pdf) [c](app.ts:3) [e](.env) ![f](fake.png) ![w](https://x.y/a.png) ![none](gone.png)\n\`\`\`\n![a](a.png)\n\`\`\``;
+      const text = `![a](${dir}/a.png) [again](a.png) [r](report.pdf) [c](app.ts:3) [e](.env) ![f](fake.png) ![w](https://x.y/a.png) ![none](gone.png)\n\`\`\`\n![a](a.png)\n\`\`\``;
       const out = await sendLinked(text, dir, 5, send, () => {});
       expect(sent).toEqual(["a.png", "report.pdf"]);
       expect(out.fileIds).toEqual(["a.png", "report.pdf"]);
