@@ -1,5 +1,8 @@
+import { Fragment, useRef, useState } from "react";
+import { Check, ChevronDown, ChevronRight } from "lucide-react";
 import { AGENT_EFFORTS, chosenModel, effortsOf, modelName, runFor, t, type AgentInfo, type TaskTierInput } from "@nootion/shared";
-import { Picker, QuotaRing } from "./parts";
+import { Popover } from "../database/Popover";
+import { AgentMark, agentState, Picker, QuotaRing } from "./parts";
 
 /** How hard it thinks, by the names the command lines give it. */
 const effortName = (effort: string) => {
@@ -129,5 +132,312 @@ export function EffortPicker({ agent, task, usual: elsewhere, disabled, onChange
       value={effort || (always ? effortWith(agent, model, usual) : "")}
       onChange={([next = ""]) => onChange({ effort: next })}
     />
+  );
+}
+
+/** Short human-readable summary of model + effort without middot separators. */
+export function compactTuneSummary(agent: Tuned, usualModel?: string, usualEffort?: string): string {
+  const { model, effort } = chosenModel(agent);
+  const models = agent.tuning?.models ?? [];
+  const effectiveModel = model || usualModel || defaultOf({ ...agent, model: "" }).model;
+  const modelLabel = effectiveModel
+    ? (models.find((m) => m.id === effectiveModel || m.aliases?.includes(effectiveModel))?.name ?? modelName(effectiveModel))
+    : "";
+  const effectiveEffort = effort || usualEffort || defaultOf({ ...agent, model: effectiveModel, effort: "" }).effort;
+  const effortLabel = effectiveEffort && offered(agent, effectiveModel).length > 0 ? effortName(effectiveEffort) : "";
+  return [modelLabel, effortLabel].filter(Boolean).join(" ");
+}
+
+export interface AgentCascadeSelection {
+  agentId: string | null;
+  model: string;
+  effort: string;
+}
+
+/** Multi-level cascading menu: Agent -> Model -> Effort, with circular quota indicators. */
+export function AgentCascadeMenu({
+  agents,
+  selectedAgentId,
+  selectedModel,
+  selectedEffort,
+  allowNone,
+  noneLabel,
+  onSelect,
+  onClose,
+}: {
+  agents: AgentInfo[];
+  selectedAgentId: string | null;
+  selectedModel: string;
+  selectedEffort: string;
+  allowNone?: boolean;
+  noneLabel?: string;
+  onSelect: (next: AgentCascadeSelection) => void;
+  onClose: () => void;
+}) {
+  const [activeAgentId, setActiveAgentId] = useState<string | null>(() => selectedAgentId ?? agents[0]?.id ?? null);
+  const activeAgent = agents.find((a) => a.id === activeAgentId) ?? null;
+  const activeModels = activeAgent && canChooseModel(activeAgent) ? (activeAgent.tuning?.models ?? []) : [];
+  const isSelectedAgent = !!activeAgent && activeAgent.id === selectedAgentId;
+  const [activeModelId, setActiveModelId] = useState<string>(() => (isSelectedAgent ? selectedModel : ""));
+
+  const usualModel = activeAgent ? defaultOf({ ...activeAgent, model: "" }).model : "";
+  const effectiveModel = activeModelId || usualModel;
+  const activeEfforts = activeAgent ? offered(activeAgent, effectiveModel) : [];
+  const usualEffort = activeAgent ? defaultOf({ ...activeAgent, model: effectiveModel, effort: "" }).effort : "";
+  const alwaysEffort = !!activeAgent?.tuning?.models.some((m) => m.id === effectiveModel && m.effortInId);
+
+  const pickAgent = (a: AgentInfo) => {
+    if (a.id === selectedAgentId) {
+      onClose();
+      return;
+    }
+    onSelect({ agentId: a.id, model: "", effort: "" });
+    onClose();
+  };
+
+  const pickModel = (a: AgentInfo, modelId: string) => {
+    const nextEffort = effortWith(a, modelId, defaultOf({ ...a, model: modelId, effort: "" }).effort);
+    onSelect({ agentId: a.id, model: modelId, effort: nextEffort });
+    onClose();
+  };
+
+  const pickEffort = (a: AgentInfo, modelId: string, effort: string) => {
+    onSelect({ agentId: a.id, model: modelId, effort });
+    onClose();
+  };
+
+  const focusAgent = (id: string) => {
+    setActiveAgentId(id);
+    setActiveModelId(id === selectedAgentId ? selectedModel : "");
+  };
+
+  const showModels = activeModels.length > 0;
+  const showEfforts = showModels && activeEfforts.length > 0;
+
+  return (
+    <div
+      className="flex max-w-full overflow-x-auto divide-x divide-line"
+      data-agent-cascade-menu=""
+    >
+      {/* Level 1: Agents */}
+      <div className="max-h-80 w-52 shrink-0 overflow-y-auto p-1.5" role="listbox" aria-label={t("agents.activity.agent")}>
+        <div className="px-2.5 pt-1 pb-1.5 text-xs font-medium text-dim">{t("agents.activity.agent")}</div>
+        {allowNone && (
+          <button
+            type="button"
+            role="option"
+            aria-selected={!selectedAgentId}
+            onClick={() => {
+              onSelect({ agentId: null, model: "", effort: "" });
+              onClose();
+            }}
+            className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm transition-colors outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent ${
+              !selectedAgentId ? "bg-fill font-medium text-ink" : "text-ink"
+            }`}
+          >
+            <span className="min-w-0 flex-1 truncate">{noneLabel ?? t("agents.chat.noBackup")}</span>
+            {!selectedAgentId && <Check size={14} className="shrink-0 text-link" />}
+          </button>
+        )}
+        {agents.map((a) => {
+          const isCurrent = a.id === selectedAgentId;
+          const isFocused = a.id === activeAgentId;
+          const hasSub = canChooseModel(a) && (a.tuning?.models.length ?? 0) > 0;
+          return (
+            <button
+              key={a.id}
+              type="button"
+              role="option"
+              aria-selected={isCurrent}
+              data-cascade-agent={a.id}
+              onMouseEnter={() => focusAgent(a.id)}
+              onFocus={() => focusAgent(a.id)}
+              onClick={() => pickAgent(a)}
+              className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                isFocused ? "bg-fill" : "hover:bg-fill"
+              }`}
+            >
+              <AgentMark kind={a.kind} size={16} agent={a} />
+              <span className="min-w-0 flex-1">
+                <span className="block truncate font-medium text-ink">{a.name}</span>
+                <span className="block truncate text-xs text-dim">{agentState(a)}</span>
+              </span>
+              <QuotaRing plan={a.plan} quota={a.quota} kind={a.kind} />
+              {hasSub ? (
+                <ChevronRight size={13} className="shrink-0 text-dim" aria-hidden />
+              ) : (
+                isCurrent && <Check size={14} className="shrink-0 text-link" aria-hidden />
+              )}
+            </button>
+          );
+        })}
+        {!agents.length && <div className="px-2.5 py-2 text-xs text-dim">{t("agents.task.none")}</div>}
+      </div>
+
+      {/* Level 2: Models for focused agent */}
+      {showModels && activeAgent && (
+        <div className="max-h-80 w-56 shrink-0 overflow-y-auto p-1.5" role="listbox" aria-label={t("agents.model")}>
+          <div className="truncate px-2.5 pt-1 pb-1.5 text-xs font-medium text-dim">{t("agents.model")}</div>
+          <button
+            type="button"
+            role="option"
+            aria-selected={isSelectedAgent && !selectedModel}
+            data-cascade-model=""
+            onMouseEnter={() => setActiveModelId("")}
+            onFocus={() => setActiveModelId("")}
+            onClick={() => pickModel(activeAgent, "")}
+            className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+              activeModelId === "" ? "bg-fill" : "hover:bg-fill"
+            }`}
+          >
+            <span className="min-w-0 flex-1 truncate">
+              {defaultText(
+                usualModel &&
+                  (activeModels.find((m) => m.id === usualModel || m.aliases?.includes(usualModel))?.name ?? modelName(usualModel)),
+              )}
+            </span>
+            <QuotaRing plan={activeAgent.plan} quota={activeAgent.quota} kind={activeAgent.kind} model={usualModel || undefined} />
+            {offered(activeAgent, usualModel).length > 0 ? (
+              <ChevronRight size={13} className="shrink-0 text-dim" aria-hidden />
+            ) : (
+              isSelectedAgent && !selectedModel && <Check size={14} className="shrink-0 text-link" aria-hidden />
+            )}
+          </button>
+          {activeModels.map((m, idx) => {
+            const isCurrentModel = isSelectedAgent && selectedModel === m.id;
+            const isFocusedModel = activeModelId === m.id;
+            const hasEfforts = offered(activeAgent, m.id).length > 0;
+            return (
+              <Fragment key={m.id}>
+                {m.group && m.group !== activeModels[idx - 1]?.group && (
+                  <div role="presentation" className="px-2.5 pt-2 pb-1 text-xs text-dim">
+                    {m.group}
+                  </div>
+                )}
+                <button
+                  type="button"
+                  role="option"
+                  aria-selected={isCurrentModel}
+                  data-cascade-model={m.id}
+                  onMouseEnter={() => setActiveModelId(m.id)}
+                  onFocus={() => setActiveModelId(m.id)}
+                  onClick={() => pickModel(activeAgent, m.id)}
+                  className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                    isFocusedModel ? "bg-fill" : "hover:bg-fill"
+                  }`}
+                >
+                  <span className="min-w-0 flex-1 truncate">{m.name ?? m.id}</span>
+                  <QuotaRing plan={activeAgent.plan} quota={activeAgent.quota} kind={activeAgent.kind} model={m.id} />
+                  {hasEfforts ? (
+                    <ChevronRight size={13} className="shrink-0 text-dim" aria-hidden />
+                  ) : (
+                    isCurrentModel && <Check size={14} className="shrink-0 text-link" aria-hidden />
+                  )}
+                </button>
+              </Fragment>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Level 3: Effort for focused model */}
+      {showEfforts && activeAgent && (
+        <div className="max-h-80 w-36 shrink-0 overflow-y-auto p-1.5" role="listbox" aria-label={t("agents.effort")}>
+          <div className="truncate px-2.5 pt-1 pb-1.5 text-xs font-medium text-dim">{t("agents.effort")}</div>
+          {!alwaysEffort && (
+            <button
+              type="button"
+              role="option"
+              aria-selected={isSelectedAgent && selectedModel === activeModelId && !selectedEffort}
+              data-cascade-effort=""
+              onClick={() => pickEffort(activeAgent, activeModelId, "")}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm transition-colors outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              <span className="min-w-0 flex-1 truncate">{defaultText(usualEffort && effortName(usualEffort))}</span>
+              {isSelectedAgent && selectedModel === activeModelId && !selectedEffort && <Check size={14} className="shrink-0 text-link" aria-hidden />}
+            </button>
+          )}
+          {activeEfforts.map((e) => {
+            const currentEff = isSelectedAgent && selectedModel === activeModelId ? (selectedEffort || (alwaysEffort ? effortWith(activeAgent, effectiveModel, usualEffort) : "")) : "";
+            const selected = currentEff === e;
+            return (
+              <button
+                key={e}
+                type="button"
+                role="option"
+                aria-selected={selected}
+                data-cascade-effort={e}
+                onClick={() => pickEffort(activeAgent, activeModelId, e)}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm transition-colors outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent"
+              >
+                <span className="min-w-0 flex-1 truncate">{effortName(e)}</span>
+                {selected && <Check size={14} className="shrink-0 text-link" aria-hidden />}
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Single compact trigger chip for selecting Agent + Model + Effort via a cascading popover. */
+export function AgentCascadePicker({
+  agents,
+  selectedAgent,
+  model,
+  effort,
+  onSelect,
+}: {
+  agents: AgentInfo[];
+  selectedAgent: AgentInfo | undefined;
+  model: string;
+  effort: string;
+  onSelect: (next: AgentCascadeSelection) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const button = useRef<HTMLButtonElement>(null);
+  const list = selectedAgent && !agents.some((a) => a.id === selectedAgent.id) ? [selectedAgent, ...agents] : agents;
+  const chosen = selectedAgent ? chosenModel(selectedAgent) : undefined;
+  const summary = selectedAgent
+    ? compactTuneSummary({ tuning: selectedAgent.tuning, model, effort }, chosen?.model, chosen?.effort)
+    : "";
+  const fullLabel = selectedAgent ? [selectedAgent.name, summary].filter(Boolean).join(" ") : t("agents.task.none");
+  const close = () => {
+    setOpen(false);
+    button.current?.focus();
+  };
+
+  return (
+    <>
+      <button
+        ref={button}
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-label={`${t("agents.activity.agent")}: ${fullLabel}`}
+        title={fullLabel}
+        data-agent-cascade-trigger=""
+        className="flex h-7 max-w-64 shrink-0 items-center gap-1.5 rounded-full border border-line bg-card px-2.5 text-xs transition-colors outline-none hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent"
+      >
+        {selectedAgent && <AgentMark kind={selectedAgent.kind} size={15} agent={selectedAgent} />}
+        <span className="truncate font-medium text-ink">{selectedAgent?.name ?? t("agents.task.none")}</span>
+        {summary && <span className="hidden truncate text-dim @sm:inline">{summary}</span>}
+        <ChevronDown size={13} className="shrink-0 text-dim" aria-hidden />
+      </button>
+      {open && (
+        <Popover anchor={button.current} onClose={close} width={580}>
+          <AgentCascadeMenu
+            agents={list}
+            selectedAgentId={selectedAgent?.id ?? null}
+            selectedModel={model}
+            selectedEffort={effort}
+            onSelect={onSelect}
+            onClose={close}
+          />
+        </Popover>
+      )}
+    </>
   );
 }

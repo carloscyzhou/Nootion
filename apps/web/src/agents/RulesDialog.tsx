@@ -2,7 +2,7 @@ import { useState } from "react";
 import { AGENT_MAX_BODY_CHARS, t } from "@nootion/shared";
 import { ErrorText, Modal } from "../components/ui";
 import { common, useAgentBoard, useAgentChanges, type AgentChange } from "./data";
-import { areaClass, Button, Picker } from "./parts";
+import { areaClass, Button } from "./parts";
 import { Pane, PaneFoot } from "./Split";
 
 /** A text kept by hand: the button that saves it is there once it was changed. */
@@ -23,33 +23,21 @@ export function useDraft(value: string | undefined, changesOf: (text: string) =>
   };
 }
 
-/** The rules every agent follows, in one space or all of them. */
+/** Single global ruleset shared across all spaces (project-specific rules live in each project's settings). */
 export function RulesDialog({ onClose }: { onClose: () => void }) {
   const board = useAgentBoard();
-  const [spaceId, setSpaceId] = useState("");
-  const spaces = spaceId ? board.filter((s) => s.spaceId === spaceId) : board;
   return (
     <Modal title={t("agents.rules.title")} onClose={onClose} flush="form">
       <Pane onClose={onClose}>
-        <RulesForm key={spaceId} spaces={spaces}>
-          {board.length > 1 && (
-            <Picker
-              pill
-              label={t("agents.space")}
-              options={[{ value: "", label: t("tokens.allSpaces") }, ...board.map((s) => ({ value: s.spaceId, label: s.name }))]}
-              value={spaceId}
-              onChange={([id]) => setSpaceId(id!)}
-            />
-          )}
-        </RulesForm>
+        <RulesForm spaces={board} />
       </Pane>
     </Modal>
   );
 }
 
-function RulesForm({ spaces, children }: { spaces: ReturnType<typeof useAgentBoard>; children: React.ReactNode }) {
+function RulesForm({ spaces }: { spaces: ReturnType<typeof useAgentBoard> }) {
   const canEdit = spaces.some((s) => s.canEdit);
-  const rules = common(spaces.map((s) => s.settings.rules));
+  const rules = common(spaces.map((s) => s.settings.rules)) ?? spaces.find((s) => s.settings.rules.trim())?.settings.rules ?? "";
   const draft = useDraft(rules, (text) =>
     spaces.filter((s) => s.canEdit).map((s) => ({ spaceId: s.spaceId, path: "/settings", method: "PUT", body: { rules: text } })),
   );
@@ -73,7 +61,7 @@ function RulesForm({ spaces, children }: { spaces: ReturnType<typeof useAgentBoa
           maxLength={AGENT_MAX_BODY_CHARS}
           onChange={(e) => draft.set(e.target.value)}
           onKeyDown={(e) => e.key === "Enter" && (e.metaKey || e.ctrlKey) && draft.submit()}
-          placeholder={rules === undefined ? t("agents.rules.differs") : t("agents.rules.placeholder")}
+          placeholder={t("agents.rules.placeholder")}
           aria-label={t("agents.rules.label")}
           className={`${areaClass} min-h-72 flex-1 text-[15px] leading-relaxed`}
           data-rules-text
@@ -81,7 +69,6 @@ function RulesForm({ spaces, children }: { spaces: ReturnType<typeof useAgentBoa
         <ErrorText error={draft.error} />
       </div>
       <PaneFoot>
-        {children}
         <span className="text-[12px] text-dim tabular-nums">
           {draft.text.length.toLocaleString()} / {AGENT_MAX_BODY_CHARS.toLocaleString()}
         </span>
