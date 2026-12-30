@@ -140,6 +140,16 @@ describe("Token & speed runner optimizations", () => {
     });
     expect(recommendModelAndEffort(split, { model: "", effort: "" }, { title: "Add a page" })).toMatchObject({ model: "", effort: "" });
 
+    // Gemini CLI lists gemini-* models without effort suffixes: pro for complex/default, flash for simple.
+    const gemini: AgentTuning = {
+      model: true,
+      efforts: [],
+      models: [{ id: "gemini-3.5-flash" }, { id: "gemini-3.1-flash-lite" }, { id: "gemini-2.5-pro" }],
+    };
+    expect(recommendModelAndEffort(gemini, { model: "", effort: "" }, typo)).toMatchObject({ model: "gemini-3.5-flash", effort: "" });
+    expect(recommendModelAndEffort(gemini, { model: "", effort: "" }, { title: "architecture refactor" })).toMatchObject({ model: "gemini-2.5-pro", effort: "" });
+    expect(recommendModelAndEffort(gemini, { model: "", effort: "" }, { title: "Add a page" })).toMatchObject({ model: "gemini-2.5-pro", effort: "" });
+
     expect(classifyTaskComplexity({ title: "Review small PR", mode: "review", description: "Check 2 lines" }).effort).toBe("low");
   });
 

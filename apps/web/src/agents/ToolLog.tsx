@@ -431,17 +431,17 @@ export function ChatProcessLog({
   const totalMs = Number.isFinite(firstStart) && lastEnd >= firstStart ? lastEnd - firstStart : null;
   const totalDur = formatToolDuration(totalMs);
   const now = active ? ([...tools].reverse().find((u) => toolOutcome(u, active) === "running") ?? tools.at(-1)) : undefined;
-  const doing = now && [now.name === "Thinking" ? t("agents.chat.thinking") : now.name, now.what].filter(Boolean).join(" · ");
+  const doingLabel = now ? (now.name === "Thinking" ? t("agents.chat.thinking") : now.name) : "";
+  const doingDetail = now?.what ?? "";
+  const doingTitle = [doingLabel, doingDetail].filter(Boolean).join(" ");
   const thinkingCount = tools.filter((u) => u.name === "Thinking").length;
   const toolCount = tools.length - thinkingCount;
-  const doneSummary = !active
+  const doneCounts = !active
     ? [
         thinkingCount > 0 ? t("agents.chat.thinkingCount", { count: thinkingCount }) : "",
         toolCount > 0 ? t("agents.tools.count", { count: toolCount }) : "",
-      ]
-        .filter(Boolean)
-        .join(" · ")
-    : "";
+      ].filter(Boolean)
+    : [];
 
   const list = (
     <div
@@ -538,7 +538,7 @@ export function ChatProcessLog({
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
         disabled={!tools.length}
-        className="-mx-1.5 flex h-7 max-w-full items-center gap-1.5 rounded-lg px-1.5 text-xs text-dim transition-colors outline-none enabled:hover:bg-fill enabled:hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
+        className="-mx-1.5 flex h-7 max-w-full items-center gap-2 rounded-lg px-1.5 text-xs text-dim transition-colors outline-none enabled:hover:bg-fill enabled:hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
       >
         {active ? (
           <Loader2 size={14} className="shrink-0 animate-spin text-accent motion-reduce:animate-none" aria-hidden />
@@ -548,17 +548,22 @@ export function ChatProcessLog({
         <span className="shrink-0 whitespace-nowrap tabular-nums">{t(active ? "agents.chat.working" : "agents.chat.worked", { duration: totalDur })}</span>
         {steps.length > 0 && (
           <span className="shrink-0 whitespace-nowrap tabular-nums" data-chat-steps>
-            · {t("agents.steps", { done: steps.filter((s) => s.status === "done").length, total: steps.length })}
+            {t("agents.steps", { done: steps.filter((s) => s.status === "done").length, total: steps.length })}
           </span>
         )}
-        {doing && (
-          <span className="min-w-0 truncate" title={doing} data-chat-doing>
-            · {doing}
+        {doingLabel && (
+          <span className="flex min-w-0 items-center gap-1.5 truncate" title={doingTitle} data-chat-doing>
+            <span className="shrink-0 font-medium text-ink">{doingLabel}</span>
+            {doingDetail && <span className="min-w-0 truncate">{doingDetail}</span>}
           </span>
         )}
-        {!doing && doneSummary && (
-          <span className="min-w-0 truncate" title={doneSummary} data-chat-summary-counts>
-            · {doneSummary}
+        {!doingLabel && doneCounts.length > 0 && (
+          <span className="flex min-w-0 items-center gap-2 truncate" title={doneCounts.join(" ")} data-chat-summary-counts>
+            {doneCounts.map((part) => (
+              <span key={part} className="shrink-0 whitespace-nowrap tabular-nums">
+                {part}
+              </span>
+            ))}
           </span>
         )}
         {tools.length > 0 && <ChevronRight size={14} className={`shrink-0 transition-transform ${open ? "rotate-90" : ""}`} aria-hidden />}

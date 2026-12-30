@@ -3894,6 +3894,7 @@ export const en = {
   "agents.memory": "Memory",
   "agents.memory.none": "Nothing remembered yet",
   "agents.memory.add": "Add",
+  "agents.memory.collapse": "Collapse memory panel",
   "agents.memory.kind": "Kind",
   "agents.memory.kind.progress": "Progress",
   "agents.memory.kind.decision": "Decision",

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Brain, CircleAlert, Pencil, Plus, Trash2 } from "lucide-react";
+import { Brain, CircleAlert, PanelRightClose, Pencil, Plus, Trash2 } from "lucide-react";
 import { t, type MemoryEntry, type MemoryListResponse } from "@nootion/shared";
 import { SkeletonLines } from "../components/Skeleton";
 import { ErrorText } from "../components/ui";
@@ -17,7 +17,7 @@ const KINDS = ["progress", "decision", "habit"] as const;
 type Draft = Pick<MemoryEntry, "kind" | "title" | "body">;
 
 /** What all conversations and tasks of a project know, or of a space: to look at, to change and to add to. */
-export function MemoryPanel({ projectId }: { projectId: string | null }) {
+export function MemoryPanel({ projectId, onClose }: { projectId: string | null; onClose?: () => void }) {
   const { spaceId, canEdit } = useAgentSpace();
   const qc = useQueryClient();
   const place = projectId ? { scope: "project", projectId } : { scope: "space", spaceId };
@@ -39,11 +39,17 @@ export function MemoryPanel({ projectId }: { projectId: string | null }) {
   const entries = list.data?.entries ?? [];
   return (
     <div className="flex h-full min-h-0 flex-col" data-memory>
-      <div className="flex h-12 shrink-0 items-center gap-2 border-b border-line px-4">
+      <div className="flex h-12 shrink-0 items-center gap-1 border-b border-line px-3">
+        <Brain size={16} className="shrink-0 text-dim" aria-hidden />
         <h2 className="min-w-0 flex-1 truncate text-sm font-semibold">{t("agents.memory")}</h2>
         {canEdit && (
           <IconButton label={t("agents.memory.add")} onClick={() => setOpen(open === "" ? null : "")} className="size-8 rounded-lg" data-memory-add="">
             <Plus size={16} />
+          </IconButton>
+        )}
+        {onClose && (
+          <IconButton label={t("agents.memory.collapse")} onClick={onClose} className="size-8 rounded-lg" data-memory-close="">
+            <PanelRightClose size={16} />
           </IconButton>
         )}
       </div>
@@ -74,8 +80,9 @@ export function MemoryPanel({ projectId }: { projectId: string | null }) {
                 <li key={e.id} className="py-3" data-memory-entry={e.id}>
                   <div className="flex h-8 items-center gap-2">
                     <Badge>{t(`agents.memory.kind.${e.kind}`)}</Badge>
-                    <span className="min-w-0 flex-1 truncate text-xs text-dim">
-                      {e.sourceName} · <Ago at={e.updatedAt} />
+                    <span className="flex min-w-0 flex-1 items-center gap-2 text-xs text-dim">
+                      <span className="truncate">{e.sourceName}</span>
+                      <Ago at={e.updatedAt} className="shrink-0" />
                     </span>
                     {canEdit && (
                       <span className="-mr-2 flex shrink-0">

@@ -419,6 +419,15 @@ export function defaultsOf(kind: AgentKind, home = os.homedir()): NonNullable<Ag
     return told(value("model"), value("model_reasoning_effort"));
   }
   if (kind === "antigravity") return told(antigravityUsual && antigravityIds.get(antigravityUsual), undefined);
+  if (kind === "gemini-cli") {
+    try {
+      const set = JSON.parse(read(path.join(home, ".gemini", "settings.json"))) as { model?: unknown };
+      const model = typeof set.model === "string" ? set.model : (set.model as { name?: unknown } | undefined)?.name;
+      return told(model ?? process.env.GEMINI_MODEL, undefined);
+    } catch {
+      return told(process.env.GEMINI_MODEL, undefined);
+    }
+  }
   return {};
 }
 

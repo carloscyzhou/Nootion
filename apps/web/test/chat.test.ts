@@ -18,6 +18,7 @@ import { loadLanguage } from "../src/editor/codeLanguages";
 import { matchFiles } from "../src/agents/fileLinks";
 import { clampPaneWidth, isAgentsRoute, readPaneCollapsed, readPaneWidth, readSidebarCollapsed } from "../src/agents/pane";
 import { agentDoing, agentState } from "../src/agents/parts";
+import { defaultOf } from "../src/agents/ModelPicker";
 import { RichText } from "../src/agents/RichText";
 import { ChatProcessLog } from "../src/agents/ToolLog";
 
@@ -97,7 +98,9 @@ describe("a conversation", () => {
     expect(html([thought, tool], false)).toContain("data-chat-summary-counts");
     expect(html([tool, plan], true)).toContain("1/2");
     expect(html([tool, plan], true)).toContain('data-step-item="current"');
-    expect(html([tool, plan], true)).toContain("Bash · render");
+    expect(html([tool, plan], true)).toContain("Bash");
+    expect(html([tool, plan], true)).toContain("render");
+    expect(html([tool, plan], true)).not.toContain("·");
 
     // Expanded process log renders Thinking directly as prose interleaved chronologically with tool calls
     const thought2: AgentToolUse = { id: "th2", at: "2026-12-30T00:01:50.000Z", name: "Thinking", what: "Verify fix", status: "success", output: "Verify fix" };
@@ -144,6 +147,19 @@ describe("a conversation", () => {
     expect(agentState(agent)).toBe("In conversation");
     expect(agentDoing(agent)).toBe("In conversation");
     expect(agentDoing({ ...agent, runningTaskIds: ["t1"] })).toBe("A task");
+  });
+
+  it("resolves Gemini CLI default models for simple, complex, and chat defaults", () => {
+    const tuning = {
+      model: true,
+      efforts: [],
+      models: [{ id: "gemini-3.5-flash" }, { id: "gemini-3.1-flash-lite" }, { id: "gemini-2.5-pro" }],
+    };
+    const gemini = { model: "", effort: "", tuning };
+    expect(defaultOf(gemini, { title: "translation" }).model).toBe("gemini-3.5-flash");
+    expect(defaultOf(gemini, { title: "architecture refactor" }).model).toBe("gemini-2.5-pro");
+    expect(defaultOf(gemini).model).toBe("gemini-2.5-pro");
+    expect(defaultOf({ ...gemini, tuning: { ...tuning, defaults: { model: "gemini-3.5-flash" } } }).model).toBe("gemini-3.5-flash");
   });
 });
 

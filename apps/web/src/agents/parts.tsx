@@ -363,7 +363,7 @@ export function Picker({
         }}
         className={`group flex min-w-0 items-center text-left text-ink disabled:cursor-default ${chip ? "gap-1 text-xs" : "gap-2 text-sm"} ${RING} ${
           chip
-            ? "h-7 rounded-full bg-card px-2.5 ring-1 ring-line enabled:hover:bg-fill-hover"
+            ? "h-7 rounded-full border border-line bg-card px-2.5 enabled:hover:bg-fill-hover"
             : pill
               ? "h-9 rounded-full bg-fill px-4 enabled:hover:bg-ink/10"
               : bare

@@ -127,6 +127,11 @@ describe("command lines of several makers", () => {
     expect(await tuningOf("antigravity", home)).toMatchObject({ model: true, models: [] });
     install("gemini");
     expect((await tuningOf("gemini-cli", home))!.efforts).toEqual([]);
+    expect(defaultsOf("gemini-cli", home)).toEqual({});
+    put(".gemini/settings.json", { model: { name: "gemini-2.5-pro" } });
+    expect(defaultsOf("gemini-cli", home)).toEqual({ model: "gemini-2.5-pro" });
+    put(".gemini/settings.json", { model: "gemini-3.5-flash" });
+    expect(defaultsOf("gemini-cli", home)).toEqual({ model: "gemini-3.5-flash" });
   });
 
   it("print their answers each in their way", () => {

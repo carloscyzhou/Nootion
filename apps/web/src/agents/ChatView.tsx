@@ -469,8 +469,15 @@ export function ChatView({ spaces, project, agentIds }: { spaces: AgentSpace[]; 
                           <span className="block truncate text-sm font-medium" title={c.title}>
                             {c.title || t("agents.chat.new")}
                           </span>
-                          <span className="block truncate text-xs text-dim">
-                            {c.waiting ? t("agents.chat.waiting", { name: who?.name ?? "" }) : [who?.name, !project && projectOf(c)].filter(Boolean).join(" · ")}
+                          <span className="flex min-w-0 items-center gap-2 text-xs text-dim">
+                            {c.waiting ? (
+                              <span className="truncate">{t("agents.chat.waiting", { name: who?.name ?? "" })}</span>
+                            ) : (
+                              <>
+                                {who?.name && <span className="truncate">{who.name}</span>}
+                                {!project && projectOf(c) && <span className="min-w-0 truncate">{projectOf(c)}</span>}
+                              </>
+                            )}
                           </span>
                         </span>
                         <Ago at={c.updatedAt} className="shrink-0 text-xs text-dim" />
@@ -616,6 +623,7 @@ function Conversation({
   const serverQueued = turnOf(serverMessages, liveReplyToId).queued.filter((m) => m.fromType === "human");
   const states = messageStates(messages, liveReplyToId);
   const waiting = !!answered;
+  const hasActiveTurn = Boolean(answered && optimisticById.get(answered.id)?.status !== "failed");
   /** Remembered default send mode across sessions without interrupting with a modal. */
   const [mode, setMode] = useKept<"queue" | "interrupt">("nootion-chat-send-mode", "queue");
   const queueAct = useAgentAction<{ ok: true; message?: AgentMessageInfo }>(spaceId);
@@ -942,7 +950,7 @@ function Conversation({
         </div>
         {memory && (
           <div className="min-h-0 flex-1 @5xl:hidden">
-            <MemoryPanel projectId={projectId} />
+            <MemoryPanel projectId={projectId} onClose={() => setMemory(false)} />
           </div>
         )}
         {showTasksMobile && (
@@ -1024,12 +1032,12 @@ function Conversation({
                             )}
                             {(humanState?.mergedCount ?? 0) > 0 && (
                               <span className="truncate text-xs text-dim" data-chat-merging>
-                                · {t("agents.chat.merging", { count: humanState!.mergedCount! })}
+                                {t("agents.chat.merging", { count: humanState!.mergedCount! })}
                               </span>
                             )}
                             {queued.length > 0 && (
                               <span className="truncate text-xs text-dim tabular-nums" data-chat-queue-ahead>
-                                · {t("agents.chat.queueAhead", { count: queued.length })}
+                                {t("agents.chat.queueAhead", { count: queued.length })}
                               </span>
                             )}
                           </div>
@@ -1153,7 +1161,7 @@ function Conversation({
                           onChange={tune}
                         />
                       )}
-                      <SendMode mode={mode} onChange={(next) => setMode(() => next)} />
+                      {hasActiveTurn && <SendMode mode={mode} onChange={(next) => setMode(() => next)} />}
                     </>
                   }
                   actions={<SendButton label={t("agents.message.send")} disabled={!ready} onClick={send} data-chat-send="" />}
@@ -1166,7 +1174,7 @@ function Conversation({
       </section>
       {memory && (
         <aside className="w-80 shrink-0 border-l border-line bg-card @max-5xl:hidden">
-          <MemoryPanel projectId={projectId} />
+          <MemoryPanel projectId={projectId} onClose={() => setMemory(false)} />
         </aside>
       )}
       {showTasksDesktop && (
@@ -1283,7 +1291,7 @@ function SendMode({ mode, onChange }: { mode: "queue" | "interrupt"; onChange: (
     <div
       role="group"
       aria-label={t("agents.chat.mode")}
-      className="ml-auto flex h-7 shrink-0 items-center rounded-full bg-card p-0.5 ring-1 ring-line"
+      className="ml-auto flex h-7 shrink-0 items-center rounded-full border border-line bg-card p-0.5"
       data-chat-mode={mode}
     >
       {(
@@ -1299,7 +1307,7 @@ function SendMode({ mode, onChange }: { mode: "queue" | "interrupt"; onChange: (
           aria-label={t(`agents.chat.mode.${value}`)}
           title={t(`agents.chat.mode.${value}`)}
           onClick={() => onChange(value)}
-          className={`flex h-6 items-center gap-1 rounded-full px-2 text-xs whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent ${mode === value ? "bg-fill font-medium text-ink" : "text-dim hover:text-ink"}`}
+          className={`flex h-full items-center gap-1 rounded-full px-2 text-xs whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent ${mode === value ? "bg-fill font-medium text-ink" : "text-dim hover:text-ink"}`}
         >
           <Icon size={14} aria-hidden />
           <span className="@max-2xl:hidden">{t(`agents.chat.mode.${value}`)}</span>
@@ -1432,7 +1440,7 @@ function ReceiptCard({ message: m, tasks }: { message: AgentMessageInfo; tasks: 
           {parsed.status && <span className={`shrink-0 font-medium whitespace-nowrap ${toneColor}`}>{parsed.status}</span>}
           {!open && parsed.summary && (
             <span className="min-w-0 flex-1 truncate text-dim" title={parsed.summary}>
-              · {parsed.summary}
+              {parsed.summary}
             </span>
           )}
           <Ago at={m.createdAt} className="ml-auto shrink-0 text-dim" />
@@ -1736,7 +1744,6 @@ function ChatTasksPanel({ tasks, onClose }: { tasks: AgentTaskInfo[]; onClose: (
           <ul className="divide-y divide-line" data-chat-tasks-list="">
             {tasks.map((x) => {
               const who = allAgents.find((a) => a.id === (x.assigneeAgentId ?? x.assigneeAgentIds[0]));
-              const doneSteps = x.steps.filter((s) => s.done).length;
               return (
                 <li key={x.id} data-chat-task-row={x.id}>
                   <button
@@ -1752,16 +1759,17 @@ function ChatTasksPanel({ tasks, onClose }: { tasks: AgentTaskInfo[]; onClose: (
                       <StatusText status={x.status} className="shrink-0 text-xs" />
                     </div>
                     <div className="flex w-full min-w-0 items-center gap-2 text-xs text-dim">
-                      <span className="min-w-0 flex-1 truncate" title={x.progressNote || who?.name || undefined}>
-                        {[who?.name, x.progressNote].filter(Boolean).join(" · ")}
-                      </span>
-                      {x.steps.length > 0 ? (
-                        <span className="shrink-0 whitespace-nowrap tabular-nums">
-                          {t("agents.steps", { done: doneSteps, total: x.steps.length })}
+                      {who && (
+                        <span className="max-w-32 shrink-0 truncate font-medium" title={who.name}>
+                          {who.name}
                         </span>
-                      ) : (
-                        <Ago at={x.updatedAt} className="shrink-0" />
                       )}
+                      {x.progressNote && (
+                        <span className="min-w-0 flex-1 truncate" title={x.progressNote}>
+                          {x.progressNote}
+                        </span>
+                      )}
+                      <Ago at={x.updatedAt} className="ml-auto shrink-0" />
                     </div>
                     <TaskProgress task={x} />
                   </button>
@@ -1796,8 +1804,9 @@ function Made({ tasks }: { tasks: AgentTaskInfo[] }) {
                 <span className="block truncate text-sm font-medium" title={x.title}>
                   {x.title}
                 </span>
-                <span className="block truncate text-xs text-dim" title={x.dispatchNote ?? undefined}>
-                  {[who?.name, x.dispatchNote].filter(Boolean).join(" · ")}
+                <span className="flex min-w-0 items-center gap-2 text-xs text-dim" title={x.dispatchNote ?? undefined}>
+                  {who?.name && <span className="shrink-0 truncate">{who.name}</span>}
+                  {x.dispatchNote && <span className="min-w-0 flex-1 truncate">{x.dispatchNote}</span>}
                 </span>
               </span>
               <StatusText status={x.status} className="shrink-0 text-xs" />

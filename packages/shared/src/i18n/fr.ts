@@ -3922,6 +3922,7 @@ export const fr: Messages = {
   "agents.memory": "Mémoire",
   "agents.memory.none": "Rien de retenu",
   "agents.memory.add": "Ajouter",
+  "agents.memory.collapse": "Masquer le panneau de mémoire",
   "agents.memory.kind": "Type",
   "agents.memory.kind.progress": "Avancement",
   "agents.memory.kind.decision": "Décision",

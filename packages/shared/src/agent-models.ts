@@ -156,10 +156,17 @@ export const lightModel = (tuning: AgentTuning | null | undefined): AgentModel |
 /** The model for a task of this size where one maker's list tells them apart; else none: the command line's own. */
 function modelFor(tier: TaskComplexity, tuning: AgentTuning): string {
   if (tier === "simple") return lightModel(tuning)?.id ?? "";
-  if (!tuning.models.every((m) => m.id.startsWith("claude-") || !m.id.includes("-"))) return "";
-  const family = tier === "complex" ? /\bopus\b/ : /\bsonnet\b/;
-  // A full name before a short one, as the list shows it.
-  return (tuning.models.find((m) => family.test(m.id) && m.id.includes("-")) ?? tuning.models.find((m) => family.test(m.id)))?.id ?? "";
+  if (tuning.models.length > 0 && tuning.models.every((m) => m.id.startsWith("claude-") || !m.id.includes("-"))) {
+    const family = tier === "complex" ? /\bopus\b/ : /\bsonnet\b/;
+    // A full name before a short one, as the list shows it.
+    return (tuning.models.find((m) => family.test(m.id) && m.id.includes("-")) ?? tuning.models.find((m) => family.test(m.id)))?.id ?? "";
+  }
+  // Gemini CLI lists gemini-* models without effort suffixes: pro handles complex work, and standard when CLI sets no explicit default.
+  if (tuning.models.length > 0 && tuning.models.every((m) => m.id.startsWith("gemini-") && !m.effortInId)) {
+    if (tier === "standard" && tuning.defaults?.model) return "";
+    return (tuning.models.find((m) => /\bpro\b/i.test(m.id)) ?? tuning.models.find((m) => !/\blite\b/i.test(m.id)) ?? tuning.models[0])?.id ?? "";
+  }
+  return "";
 }
 
 /**

@@ -3831,6 +3831,7 @@ export const zh: Catalogue = {
   "agents.memory": "记忆",
   "agents.memory.none": "还没有记忆",
   "agents.memory.add": "添加",
+  "agents.memory.collapse": "收起记忆面板",
   "agents.memory.kind": "类型",
   "agents.memory.kind.progress": "进度",
   "agents.memory.kind.decision": "决策",

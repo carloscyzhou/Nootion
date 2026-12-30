@@ -3918,6 +3918,7 @@ export const it: Catalogue = {
   "agents.memory": "Memoria",
   "agents.memory.none": "Ancora nulla in memoria",
   "agents.memory.add": "Aggiungi",
+  "agents.memory.collapse": "Comprimi pannello memoria",
   "agents.memory.kind": "Tipo",
   "agents.memory.kind.progress": "Avanzamento",
   "agents.memory.kind.decision": "Decisione",

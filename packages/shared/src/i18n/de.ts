@@ -3923,6 +3923,7 @@ export const de: Catalogue = {
   "agents.memory": "Gedächtnis",
   "agents.memory.none": "Noch nichts gemerkt",
   "agents.memory.add": "Hinzufügen",
+  "agents.memory.collapse": "Gedächtnisbereich einklappen",
   "agents.memory.kind": "Art",
   "agents.memory.kind.progress": "Fortschritt",
   "agents.memory.kind.decision": "Entscheidung",
