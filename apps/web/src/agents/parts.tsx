@@ -575,7 +575,7 @@ export function Picker({
 }
 
 const SEARCH_FROM = 8;
-const MAX_SHOWN = 60;
+const MAX_SHOWN = 500;
 
 function PickerList({
   options,

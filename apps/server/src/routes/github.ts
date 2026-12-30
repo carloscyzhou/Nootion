@@ -30,7 +30,7 @@ const MAX_IMAGE = 10 * 1024 * 1024;
 const TTL = 10 * 60_000;
 const MAX_CACHED = 300;
 /** Repositories listed: 100 a page. */
-const MAX_REPO_PAGES = 5;
+const MAX_REPO_PAGES = 10;
 
 export { parseRepo };
 
