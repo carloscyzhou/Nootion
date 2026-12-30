@@ -1,9 +1,10 @@
 import { Fragment, memo, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, useInRouterContext } from "react-router-dom";
-import { Braces, Database, FileCode2, FileImage, FileText, Hash, Lock, Settings2, SquareTerminal, Table2, type LucideIcon } from "lucide-react";
+import { Braces, Check, Copy, Database, FileCode2, FileImage, FileText, Hash, Lock, Settings2, SquareTerminal, Table2, type LucideIcon } from "lucide-react";
 import { t } from "@nootion/shared";
 import { highlightLines, isLoaded, loadLanguage, MERMAID, PLAIN_TEXT, resolveLanguage } from "../editor/codeLanguages";
 import { api } from "../lib/api";
+import { copyText } from "../lib/browser";
 import { openImageViewer } from "../editor/imageViewer";
 import { parseFileLink, type FileLinkTarget } from "./fileLinks";
 import { useFilePreview } from "./FileViewer";
@@ -320,6 +321,13 @@ function HighlightedPre({ text, lang }: { text: string; lang?: string }) {
   const resolved = resolveLanguage(lang);
   const id = resolved && resolved !== PLAIN_TEXT && resolved !== MERMAID ? resolved : null;
   const [loaded, setLoaded] = useState<string | null>(() => (id && isLoaded(id) ? id : null));
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(false), 1500);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
 
   useEffect(() => {
     if (!id) {
@@ -342,24 +350,36 @@ function HighlightedPre({ text, lang }: { text: string; lang?: string }) {
   const lines = useMemo(() => (loaded === id ? highlightLines(text, id) : null), [text, id, loaded]);
 
   return (
-    <pre className="ag-code overflow-x-auto rounded-xl bg-fill px-4 py-3 font-mono text-xs leading-relaxed">
-      {lines
-        ? lines.map((tokens, i) => (
-            <Fragment key={i}>
-              {i > 0 && "\n"}
-              {tokens.map((tok, j) =>
-                tok.className ? (
-                  <span key={j} className={tok.className}>
-                    {tok.text}
-                  </span>
-                ) : (
-                  <Fragment key={j}>{tok.text}</Fragment>
-                ),
-              )}
-            </Fragment>
-          ))
-        : text}
-    </pre>
+    <div className="relative">
+      <button
+        type="button"
+        onClick={() => void copyText(text).then(setCopied)}
+        aria-label={copied ? t("common.copied") : t("common.copy")}
+        title={copied ? t("common.copied") : t("common.copy")}
+        data-code-copy=""
+        className="absolute top-2 right-2 z-10 flex size-7 items-center justify-center rounded-lg border border-line bg-card text-dim transition-colors outline-none hover:bg-fill-hover hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
+      >
+        {copied ? <Check size={14} className="text-good" aria-hidden /> : <Copy size={14} aria-hidden />}
+      </button>
+      <pre className="ag-code overflow-x-auto rounded-xl bg-fill py-3 pr-12 pl-4 font-mono text-xs leading-relaxed">
+        {lines
+          ? lines.map((tokens, i) => (
+              <Fragment key={i}>
+                {i > 0 && "\n"}
+                {tokens.map((tok, j) =>
+                  tok.className ? (
+                    <span key={j} className={tok.className}>
+                      {tok.text}
+                    </span>
+                  ) : (
+                    <Fragment key={j}>{tok.text}</Fragment>
+                  ),
+                )}
+              </Fragment>
+            ))
+          : text}
+      </pre>
+    </div>
   );
 }
 

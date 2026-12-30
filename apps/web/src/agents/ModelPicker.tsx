@@ -1,5 +1,5 @@
 import { AGENT_EFFORTS, chosenModel, effortsOf, modelName, runFor, t, type AgentInfo, type TaskTierInput } from "@nootion/shared";
-import { Picker } from "./parts";
+import { Picker, QuotaRing } from "./parts";
 
 /** How hard it thinks, by the names the command lines give it. */
 const effortName = (effort: string) => {
@@ -7,7 +7,7 @@ const effortName = (effort: string) => {
   return known ? t(`agents.effort.${known}`) : effort;
 };
 
-type Tuned = Pick<AgentInfo, "model" | "effort" | "tuning"> & Partial<Pick<AgentInfo, "presets" | "plan">>;
+type Tuned = Pick<AgentInfo, "model" | "effort" | "tuning"> & Partial<Pick<AgentInfo, "presets" | "plan" | "quota" | "kind">>;
 const offered = (agent: Tuned, model: string) => (agent.tuning ? effortsOf(agent.tuning, model) : []);
 
 /** "Claude Opus 5.6 · High": what an agent is started with; empty when that is left to its command line. */
@@ -78,9 +78,20 @@ export function ModelPicker({ agent, task, usual: elsewhere, disabled, onChange,
       className={className}
       label={t("agents.model")}
       options={[
-        { value: "", label: defaultText(usual && (models.find((m) => m.id === usual || m.aliases?.includes(usual))?.name ?? modelName(usual))), keywords: usual },
+        {
+          value: "",
+          label: defaultText(usual && (models.find((m) => m.id === usual || m.aliases?.includes(usual))?.name ?? modelName(usual))),
+          keywords: usual,
+          extra: <QuotaRing plan={agent.plan} quota={agent.quota} kind={agent.kind} model={usual || undefined} />,
+        },
         ...own,
-        ...models.map((m) => ({ value: m.id, label: m.name ?? m.id, group: m.group, keywords: [m.id, ...(m.aliases ?? [])].join(" ") })),
+        ...models.map((m) => ({
+          value: m.id,
+          label: m.name ?? m.id,
+          group: m.group,
+          keywords: [m.id, ...(m.aliases ?? [])].join(" "),
+          extra: <QuotaRing plan={agent.plan} quota={agent.quota} kind={agent.kind} model={m.id} />,
+        })),
       ]}
       value={model}
       onChange={([next = ""]) =>

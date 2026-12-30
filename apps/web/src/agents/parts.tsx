@@ -5,11 +5,15 @@ import {
   intlLocale,
   isChatWork,
   isKnownKind,
+  leftOf,
   quotaLow,
   quotaOut,
+  sortPlanWindows,
   t,
   type AgentInfo,
   type AgentKind,
+  type AgentPlan,
+  type AgentPlanWindow,
   type AgentQuota,
   type KnownAgentKind,
   type AgentTaskInfo,
@@ -288,11 +292,92 @@ export function LastSign({ task, className = "" }: { task: AgentTaskInfo; classN
   );
 }
 
+const RING_RADIUS = 7;
+const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
+
+function windowPeriod(minutes: number | null): string {
+  if (!minutes || minutes <= 0) return "";
+  if (minutes % 1440 === 0) return `${minutes / 1440}d`;
+  if (minutes % 60 === 0) return `${minutes / 60}h`;
+  return `${minutes}m`;
+}
+
+function matchingWindows(windows: readonly AgentPlanWindow[], model?: string): AgentPlanWindow[] {
+  if (!model) return [...windows];
+  const m = model.toLowerCase();
+  if (/gemini/.test(m)) {
+    const matched = windows.filter((w) => /gemini/i.test(w.name));
+    if (matched.length) return matched;
+  } else if (/claude|gpt|opus|sonnet|haiku|o[134]/.test(m)) {
+    const matched = windows.filter((w) => /claude|gpt/i.test(w.name));
+    if (matched.length) return matched;
+  }
+  return [...windows];
+}
+
+/** Compact circular remaining-quota indicator (lowest remaining window), color-coded by urgency with full details on hover. */
+export function QuotaRing({
+  plan,
+  quota,
+  kind,
+  model,
+}: {
+  plan?: AgentPlan | null;
+  quota?: AgentQuota | null;
+  kind?: AgentKind;
+  model?: string;
+}) {
+  const exhausted = quotaOut(quota ?? null);
+  const windows = plan?.windows?.length ? sortPlanWindows(matchingWindows(plan.windows, model), kind) : [];
+  const lefts = windows.map((w) => leftOf(w).percent).filter((v): v is number => v !== null);
+  const raw = exhausted ? 0 : lefts.length ? Math.min(...lefts) : null;
+  if (raw === null) return null;
+  const pct = Math.max(0, Math.min(100, Math.round(raw)));
+  const tone = pct <= 10 ? "text-bad" : pct <= 25 ? "text-warn" : "text-good";
+  const lines = windows
+    .map((w) => {
+      const left = leftOf(w).percent;
+      const label = [w.name.trim(), windowPeriod(w.minutes)].filter(Boolean).join(" ") || t("agents.quota.panel.title");
+      const val = left !== null ? `${Math.max(0, Math.min(100, Math.round(left)))}%` : "–";
+      const reset = w.resetsAt ? ` (${t("agents.quota.until", { time: clock(w.resetsAt) })})` : "";
+      return `${label}: ${val}${reset}`;
+    })
+    .filter(Boolean);
+  const details = lines.length ? lines.join("\n") : quotaText(quota ?? null, false) || `${pct}%`;
+
+  return (
+    <span
+      className={`inline-flex shrink-0 items-center gap-1.5 text-xs font-medium tabular-nums ${tone}`}
+      title={details}
+      aria-label={details}
+      data-quota-ring={String(pct)}
+    >
+      <svg className="size-4 -rotate-90" viewBox="0 0 18 18" aria-hidden>
+        <circle cx="9" cy="9" r={RING_RADIUS} fill="none" stroke="currentColor" strokeWidth="2.2" className="opacity-20" />
+        <circle
+          cx="9"
+          cy="9"
+          r={RING_RADIUS}
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.2"
+          strokeLinecap="round"
+          strokeDasharray={RING_CIRCUMFERENCE}
+          strokeDashoffset={RING_CIRCUMFERENCE * (1 - pct / 100)}
+        />
+      </svg>
+      <span>{pct}%</span>
+    </span>
+  );
+}
+
 export interface PickerOption {
   value: string;
   label: string;
   icon?: ReactNode;
   hint?: string;
+  /** Trailing content aligned on the right (e.g. circular quota indicator). */
+  extra?: ReactNode;
   /** Found by these words too. */
   keywords?: string;
   /** Under this heading; those of one stand together. */
@@ -533,6 +618,7 @@ function PickerList({
                   <span className="block truncate">{o.label}</span>
                   {o.hint && <span className="block text-xs text-dim">{o.hint}</span>}
                 </span>
+                {o.extra}
                 {selected && !multiple && <Check size={14} className="shrink-0 text-link" />}
               </div>
             </Fragment>

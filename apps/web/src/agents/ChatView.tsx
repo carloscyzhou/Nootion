@@ -75,7 +75,7 @@ import { projectPages, useMentions, type SlashCommand } from "./Mentions";
 import { ComposerErrorBar, MessageBox, SendButton } from "./MessageBox";
 import { canChooseEffort, canChooseModel, EffortPicker, ModelPicker, tuneText } from "./ModelPicker";
 import { PaneResizeHandle, usePaneState } from "./pane";
-import { AgentMark, Ago, agentState, Button, cardClass, clock, IconButton, Picker, StatusText } from "./parts";
+import { AgentMark, Ago, agentState, Button, cardClass, clock, IconButton, Picker, QuotaRing, StatusText } from "./parts";
 import { FileTypeIcon, inlineImage, RichText } from "./RichText";
 import { Talk } from "./Timeline";
 import { ChatProcessLog } from "./ToolLog";
@@ -1381,7 +1381,7 @@ function Conversation({
                         <ModelPicker
                           chip
                           className="w-28 shrink-0 @lg:w-44"
-                          agent={{ tuning: agent.tuning, model: set.model, effort: set.effort }}
+                          agent={{ tuning: agent.tuning, model: set.model, effort: set.effort, plan: agent.plan, quota: agent.quota, kind: agent.kind }}
                           usual={chosen?.model}
                           disabled={false}
                           onChange={tune}
@@ -1564,7 +1564,13 @@ function SendMode({ mode, onChange }: { mode: "queue" | "interrupt"; onChange: (
   );
 }
 
-const option = (a: AgentInfo) => ({ value: a.id, label: a.name, icon: <AgentMark kind={a.kind} size={16} agent={a} />, hint: agentState(a) });
+const option = (a: AgentInfo) => ({
+  value: a.id,
+  label: a.name,
+  icon: <AgentMark kind={a.kind} size={16} agent={a} />,
+  hint: agentState(a),
+  extra: <QuotaRing plan={a.plan} quota={a.quota} kind={a.kind} />,
+});
 
 const BACKUP_PICKER = "h-8 w-[calc(100%+1rem)]";
 

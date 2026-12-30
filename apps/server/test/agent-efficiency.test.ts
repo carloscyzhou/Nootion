@@ -365,19 +365,24 @@ describe("Token & speed optimizations (10-point audit)", () => {
       complex: { model: "claude-opus-5-6", effort: "high" },
     });
 
-    // Update space default taskTokenBudget and verify new task inherits it
-    const settingsRes = await admin.put(`/api/spaces/${spaceId}/agents/settings`, { taskTokenBudget: 50_000 });
-    expect(settingsRes.statusCode).toBe(200);
-    expect(settingsRes.json().settings.taskTokenBudget).toBe(50_000);
+    // New tasks do not inherit a default space token budget; the dispatcher decides and adjusts tokenBudget per task.
+    const unbounded = await admin.post(`/api/spaces/${spaceId}/agents/tasks`, {
+      title: "Unbounded task",
+      acceptanceCriteria: "- ok",
+      assigneeAgentIds: [agent.id],
+    });
+    expect([200, 201]).toContain(unbounded.statusCode);
+    expect(unbounded.json().task).toMatchObject({ tokenBudget: null, tokenBudgetBy: null, usageBy: [] });
 
     const created = await admin.post(`/api/spaces/${spaceId}/agents/tasks`, {
       title: "Budgeted task",
       acceptanceCriteria: "- ok",
       assigneeAgentIds: [agent.id],
+      tokenBudget: 50_000,
     });
     expect([200, 201]).toContain(created.statusCode);
     const taskId = created.json().task.id as string;
-    expect(created.json().task).toMatchObject({ tokenBudget: 50_000, tokenBudgetBy: { type: "space" }, usageBy: [] });
+    expect(created.json().task).toMatchObject({ tokenBudget: 50_000, tokenBudgetBy: { type: "human" }, usageBy: [] });
 
     // Agent claims and reports usage over budget -> task blocks with waitsFor=answer and posts a budget question
     const claimRes = await fetch(`${base}/api/spaces/${spaceId}/agents/tasks/${taskId}/claim`, {

@@ -3774,8 +3774,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
           priority: input.priority,
           deadline: input.deadline ? new Date(input.deadline) : null,
           maxAttempts: input.maxAttempts,
-          tokenBudget: input.tokenBudget === undefined ? getSettings(spaceId).taskTokenBudget : input.tokenBudget,
-          tokenBudgetBy: input.tokenBudget === undefined ? { type: "space", id: null, at: now.toISOString() } : setBy(caller, now),
+          tokenBudget: input.tokenBudget ?? null,
+          tokenBudgetBy: input.tokenBudget === undefined ? null : setBy(caller, now),
           // What an agent made for its person and does itself is accepted as if they had made it.
           skipReview: at && caller.type === "agent" && given.length === 1 && given[0] === caller.agentId ? !projectId || projectRow(spaceId, projectId).skipReview : skipsReview(caller, spaceId, input, projectId, reviewerAgentId),
           model: input.model ?? "",
@@ -3846,8 +3846,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
           priority: input.priority,
           deadline: input.deadline ? new Date(input.deadline) : null,
           maxAttempts: input.maxAttempts,
-          tokenBudget: input.tokenBudget === undefined ? getSettings(spaceId).taskTokenBudget : input.tokenBudget,
-          tokenBudgetBy: input.tokenBudget === undefined ? { type: "space", id: null, at: now.toISOString() } : setBy(caller, now),
+          tokenBudget: input.tokenBudget ?? null,
+          tokenBudgetBy: input.tokenBudget === undefined ? null : setBy(caller, now),
           createdAt: now,
           updatedAt: now,
         })

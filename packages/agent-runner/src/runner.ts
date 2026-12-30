@@ -1349,7 +1349,33 @@ export class AgentRunner {
         return this.sayLater(spaceId, message);
       }
       // They learn that it arrived, and why there is no answer; the detail stays in the log of this computer.
-      await this.notice(spaceId, message, say("收到了，但没能回答：本机的命令行没有正常运行，详情见 ~/.nootion/runner.log。", "Got it, but couldn't answer: the command line of this computer didn't run properly. See ~/.nootion/runner.log."), "unanswered");
+      const detail = sanitizeSensitiveText((err as Error)?.message ?? String(err))
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => line && !/^Warning:/i.test(line) && !/^Ripgrep is not available/i.test(line))
+        .slice(0, 2)
+        .join(" ")
+        .slice(0, 320);
+      const failureText = detail
+        ? say(
+            `执行失败：${detail}\n\n（完整日志见本机 ~/.nootion/runner.log）`,
+            `Execution failed: ${detail}\n\n(Full log in ~/.nootion/runner.log on this machine.)`,
+          )
+        : say(
+            "收到了，但没能回答：本机的命令行没有正常运行，详情见 ~/.nootion/runner.log。",
+            "Got it, but couldn't answer: the command line of this computer didn't run properly. See ~/.nootion/runner.log.",
+          );
+      if (message.threadId.startsWith("chat:")) {
+        // Settle the chat turn with a real reply so the conversation does not stay stuck on "awaiting confirmation".
+        await this.api("POST", `${url}/messages`, {
+          replyToId: message.id,
+          ...(message.fromAgentId ? { toAgentId: message.fromAgentId } : {}),
+          body: failureText,
+          idempotencyKey: `unanswered-${message.id}`,
+        }).catch(() => {});
+      } else {
+        await this.notice(spaceId, message, failureText, "unanswered").catch(() => {});
+      }
       throw err;
     } finally {
       if (folder) removeFolder(folder);

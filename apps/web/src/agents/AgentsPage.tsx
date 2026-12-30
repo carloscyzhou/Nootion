@@ -952,6 +952,15 @@ function ActivityView({ spaces, project, onProject }: { spaces: AgentSpace[]; pr
   const [kind, setKind] = useKept<ActivityKind | "">("agents:activity:kind", "");
   // Where agents work, rather than a space without any.
   const space = spaces.find((s) => s.spaceId === (project?.spaceId ?? chosen)) ?? spaces.find((s) => s.agents.length) ?? spaces[0]!;
+  const allProjects = useMemo(
+    () =>
+      spaces.flatMap((s) =>
+        s.projects
+          .filter((p) => !p.archivedAt || p.id === project?.id)
+          .map((p) => ({ ...p, spaceName: s.name })),
+      ),
+    [spaces, project?.id],
+  );
   const agents = space.showOthers ? [...space.agents, ...space.others] : space.agents;
   const agent = agents.find((a) => a.id === who);
   const agentIds = useMemo(() => (agent ? [agent.id] : undefined), [agent]);
@@ -966,7 +975,10 @@ function ActivityView({ spaces, project, onProject }: { spaces: AgentSpace[]; pr
               label={t("agents.space")}
               options={spaces.map((s) => ({ value: s.spaceId, label: s.name }))}
               value={space.spaceId}
-              onChange={([id]) => setChosen(id!)}
+              onChange={([id]) => {
+                setChosen(id!);
+                onProject(null);
+              }}
             />
           )}
           <Picker
@@ -975,11 +987,16 @@ function ActivityView({ spaces, project, onProject }: { spaces: AgentSpace[]; pr
             label={t("agents.project")}
             options={[
               { value: "", label: t("agents.activity.all") },
-              ...space.projects.filter((p) => !p.archivedAt || p.id === project?.id).map((p) => ({ value: p.id, label: p.name })),
+              ...allProjects.map((p) => ({
+                value: p.id,
+                label: p.name,
+                ...(spaces.length > 1 ? { hint: p.spaceName } : {}),
+              })),
             ]}
             value={project?.id ?? ""}
             onChange={([id]) => {
-              setChosen(space.spaceId);
+              const picked = id ? allProjects.find((p) => p.id === id) : null;
+              setChosen(picked?.spaceId ?? space.spaceId);
               onProject(id || null);
             }}
           />

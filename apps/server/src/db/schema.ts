@@ -1232,7 +1232,7 @@ export const spaceAgentSettings = sqliteTable("space_agent_settings", {
   // What every agent of the space must follow, in Markdown, written by its people.
   rules: text("rules").notNull().default(""),
   // The most a new task may use before it asks; null: as much as it takes.
-  taskTokenBudget: integer("task_token_budget").default(300_000),
+  taskTokenBudget: integer("task_token_budget"),
   updatedAt: integer("updated_at", { mode: "timestamp_ms" })
     .notNull()
     .default(sql`(unixepoch('subsec') * 1000)`),
