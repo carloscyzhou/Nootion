@@ -495,6 +495,19 @@ describe("chat taskUpdates, recentDoneTasks context, and multi-agent steering pe
     expect(Object.keys(now).sort()).toEqual([answer.id, chat.id].sort());
     expect(now[answer.id]).toMatchObject([{ threadId: asked.threadId, count: 2 }]);
     expect(now[chat.id]).toMatchObject([{ threadId: again.threadId, count: 1 }]);
+    const context = (await lead.api("GET", url(`/chats/${chat.id}/context`))).context as AgentChatContext;
+    expect(context.recentQuestions).toEqual([{ threadId: asked.id, to: "helper-turn", question: "Which figure?" }]);
+    const follow = await post(lead, { toAgentId: helper.id, kind: "question", replyToId: asked.id, body: "Why?" });
+    expect(follow.threadId).toBe(asked.id);
+    const reply = await post(helper, { toAgentId: lead.id, replyToId: follow.id, body: "Better labels" });
+    const continued = await talks(chat.id);
+    expect(continued[answer.id]).toMatchObject([{ count: 2 }]);
+    expect(continued[chat.id]?.at(-1)).toMatchObject({ threadId: asked.id, count: 2, messageIds: [follow.id, reply.id] });
+    const concurrent = await begin(paper);
+    await say(concurrent.id, "Another topic");
+    await post(lead, { toAgentId: helper.id, projectId: paper, kind: "question", body: "Ambiguous" });
+    const parallel = (await lead.api("GET", url(`/chats/${concurrent.id}/context`))).context as AgentChatContext;
+    expect(parallel.recentQuestions).toEqual([]);
   });
 
   it("tells turns apart when several messages wait, are answered as one, or a receipt comes between", () => {

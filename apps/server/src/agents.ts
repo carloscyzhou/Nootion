@@ -6387,8 +6387,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
           gt(agentMessages.seq, Math.min(...turns.map((turn) => turn.from))),
           inArray(agentMessages.fromAgentId, [...new Set(turns.map((turn) => turn.agentId))]),
           inArray(agentMessages.kind, ["message", "mention", "question"]),
-          // The first of a thread of its own: not of a task, a plan or a conversation.
-          eq(agentMessages.threadId, agentMessages.id),
+          // Standalone threads have UUID roots. Include follow-up questions too.
+          or(eq(agentMessages.threadId, agentMessages.id), and(eq(agentMessages.kind, "question"), sql`instr(${agentMessages.threadId}, ':') = 0`)),
         ),
       )
       .orderBy(asc(agentMessages.seq))
@@ -6400,14 +6400,31 @@ export function createAgentCollaboration(app: FastifyInstance) {
     if (!begun.length) return talks;
     const names = nameMaps(spaceId);
     const isConcerned = concernedIn(spaceId);
-    const counts = new Map<string, number>();
+    const starts = new Map(begun.map(({ m, key }) => [m.id, key]));
+    const current = new Map<string, { key: string; card: AgentChatTalkInfo }>();
+    const byMessage = new Map<string, AgentChatTalkInfo>();
     const said = db
       .select()
       .from(agentMessages)
-      .where(and(eq(agentMessages.spaceId, spaceId), inArray(agentMessages.threadId, begun.map(({ m }) => m.id)), ne(agentMessages.fromType, "system")))
+      .where(and(eq(agentMessages.spaceId, spaceId), inArray(agentMessages.threadId, [...new Set(begun.map(({ m }) => m.threadId))]), ne(agentMessages.fromType, "system")))
+      .orderBy(asc(agentMessages.seq))
       .all();
-    for (const m of said) if (messageFor(viewer, m, isConcerned)) counts.set(m.threadId, (counts.get(m.threadId) ?? 0) + 1);
-    for (const { m, key } of begun) (talks[key] ??= []).push({ threadId: m.threadId, count: counts.get(m.threadId) ?? 1, first: toMessageInfo(m, names) });
+    for (const m of said) {
+      if (!messageFor(viewer, m, isConcerned)) continue;
+      const key = starts.get(m.id);
+      let active = current.get(m.threadId);
+      if (key && key !== active?.key) {
+        const card = { threadId: m.threadId, count: 0, messageIds: [], first: toMessageInfo(m, names) };
+        (talks[key] ??= []).push(card);
+        active = { key, card };
+        current.set(m.threadId, active);
+      }
+      const card = (!key && m.replyToId ? byMessage.get(m.replyToId) : undefined) ?? active?.card;
+      if (!card) continue;
+      card.count++;
+      card.messageIds!.push(m.id);
+      byMessage.set(m.id, card);
+    }
     return talks;
   }
 

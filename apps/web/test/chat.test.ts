@@ -551,6 +551,13 @@ it("shows what agents discussed for an answer as a closed card: who asked whom, 
   expect(html).toContain("Which figure?");
   expect(html).toContain("(2)");
   expect(html).not.toContain("data-agent-talk");
+  const grouped = shown([
+    { threadId: "m", count: 2, first },
+    { threadId: "n", count: 2, first: { ...first, toAgentId: "y" } },
+    { threadId: "o", count: 1, first: { ...first, toAgentId: "z", mentions: [] } },
+  ]);
+  expect(grouped).toContain('data-chat-talks="2"');
+  expect(grouped).toContain("(4)");
   expect(shown([])).toBe("");
 });
 

@@ -140,6 +140,7 @@ describe("persistent conversation session reuse", () => {
       message: ctx.messages[0]!,
       before: [],
     });
+    expect(fullTurn1).toContain("reply_to_id");
     expect(fullTurn1).toContain("all the agent needs and nothing more");
     expect(fullTurn1).toContain("comes back to you to be accepted");
     expect(fullTurn1).not.toContain("change nothing yourself");
@@ -168,11 +169,12 @@ describe("persistent conversation session reuse", () => {
       message: ctx.messages[2]!,
       before: ctx.messages.slice(0, 2),
     });
-    const incrementalTurn2 = buildChatFollowUp(ctx, session, {
+    const incrementalTurn2 = buildChatFollowUp({ ...ctx, recentQuestions: [{ threadId: "previous-thread", to: "helper", question: "Why?" }] }, session, {
       message: ctx.messages[2]!,
       before: ctx.messages.slice(0, 2),
       keyOf,
     });
+    expect(incrementalTurn2).toContain("previous-thread");
 
     const batch = { message: asOne([ctx.messages[2]!, { ...ctx.messages[2]!, id: "m4", seq: 4, body: "再支持图片" }]), before: [] };
     for (const prompt of [

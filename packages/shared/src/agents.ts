@@ -1141,6 +1141,8 @@ export interface AgentTalkInfo {
 
 /** What an agent began to talk about with another one while it answered in a conversation. */
 export interface AgentChatTalkInfo {
+  /** Visible messages belonging to this turn, including late replies. */
+  messageIds?: string[];
   threadId: string;
   /** All that was said in it, by whomever. */
   count: number;

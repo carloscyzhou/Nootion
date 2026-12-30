@@ -744,14 +744,20 @@ function EventItem({ event, earlier, showTask, quiet }: { event: AgentEventInfo;
 }
 
 /** All that was said in a thread, oldest first, nothing cut. */
-export function Talk({ talk }: { talk: Pick<AgentTalkInfo, "threadId" | "count"> }) {
+export function Talk({ talk, parts = [talk] }: { talk: Pick<AgentTalkInfo, "threadId" | "count">; parts?: { threadId: string; messageIds?: string[] }[] }) {
   const { spaceId, showOthers, allAgents } = useAgentSpace();
   const users = useUserDirectory();
   const thread = useQuery({
     // Asked for anew with every word said in it.
-    queryKey: ["agents", spaceId, "talk", talk.threadId, showOthers, talk.count],
-    queryFn: () => api<{ messages: AgentMessageInfo[] }>(spacePath(spaceId, `/messages/thread?threadId=${encodeURIComponent(talk.threadId)}&limit=1000${showOthers ? "&others=1" : ""}`)),
-    placeholderData: (before) => before,
+    queryKey: ["agents", spaceId, "talk", talk.threadId, showOthers, talk.count, parts],
+    queryFn: async () => {
+      const threads = await Promise.all(parts.map(async ({ threadId, messageIds }) => {
+        const { messages } = await api<{ messages: AgentMessageInfo[] }>(spacePath(spaceId, `/messages/thread?threadId=${encodeURIComponent(threadId)}&limit=1000${showOthers ? "&others=1" : ""}`));
+        const visible = messageIds && new Set(messageIds);
+        return visible ? messages.filter((m) => visible.has(m.id)) : messages;
+      }));
+      return { messages: threads.flat().sort((a, b) => a.seq - b.seq) };
+    },
   });
   if (thread.error) {
     return (

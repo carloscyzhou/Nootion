@@ -234,10 +234,12 @@ type Row = typeof agentChats.$inferSelect;
  * When an agent worked on what: from the first message an answer settles, or the answer before it, to the answer, by
  * whose id it goes. What still waits for one goes by `openKey`.
  */
-export function chatTurns(messages: AgentMessageInfo[], openKey: string): { key: string; agentId: string; from: number; to: number }[] {
+type TurnMessage = Pick<AgentMessageInfo, "id" | "seq" | "fromType" | "fromAgentId" | "toAgentId" | "kind" | "replyToId">;
+
+export function chatTurns(messages: TurnMessage[], openKey: string): { key: string; agentId: string; from: number; to: number }[] {
   const turns: ReturnType<typeof chatTurns> = [];
   const seqOf = new Map(messages.map((m) => [m.id, m.seq]));
-  let pending: AgentMessageInfo[] = [];
+  let pending: TurnMessage[] = [];
   let before = 0;
   for (const m of messages) {
     if (m.fromType === "human" || m.id.startsWith(CHAT_WAKEUP_PREFIX)) pending.push(m);
@@ -790,6 +792,25 @@ export function createAgentChats(app: FastifyInstance) {
         .filter((m) => m.kind !== "status_update");
       const rules = collab.settingsForAgent(caller.type === "agent" ? caller.agentId : "")?.rules;
       const allTasks = collab.listTasks(spaceId, { projectId: chat.projectId ?? undefined, viewer: { userId: chat.ownerUserId, all: false }, limit: 200 });
+      const viewer = collab.viewerOf(caller, false);
+      const recent = said.slice(-40);
+      const turns = chatTurns(recent, id).filter((turn) => caller.type === "agent" && turn.agentId === caller.agentId);
+      // A project and a time window alone cannot identify the source of a concurrent question.
+      const overlaps = db.$client.prepare(`
+        SELECT 1 FROM agent_chats c JOIN agent_messages m ON m.thread_id = 'chat:' || c.id
+        WHERE c.space_id = ? AND c.project_id IS ? AND c.id <> ?
+          AND m.to_agent_id = ? AND m.from_type = 'human' AND m.seq < ?
+          AND NOT EXISTS (SELECT 1 FROM agent_messages a WHERE a.thread_id = m.thread_id
+            AND a.seq > m.seq AND a.seq < ? AND a.from_type = 'agent'
+            AND a.kind <> 'status_update' AND a.id NOT LIKE 'rcpt-%')
+        LIMIT 1`);
+      const recentQuestions = Object.values(collab.talksDuring(spaceId, chat.projectId, turns, viewer))
+        .flat()
+        .filter(({ first }) => first.kind === "question" && first.toAgentId)
+        .sort((a, b) => b.first.seq - a.first.seq)
+        .filter(({ first }) => !overlaps.get(spaceId, chat.projectId, id, first.fromAgentId, first.seq, first.seq))
+        .slice(0, 6)
+        .map(({ threadId, first }) => ({ to: first.recipientName ?? first.toAgentId!, threadId, question: first.body.slice(0, 100) }));
       const open = unanswered(said);
       const pending = open.slice(open.reduce((at, m, i) => m.interrupt ? i : at, 0));
       const live = liveActivity.get(id);
@@ -797,6 +818,7 @@ export function createAgentChats(app: FastifyInstance) {
         ? live.tools : pending.find((m) => m.activity?.length)?.activity;
       return {
         chat: toInfo(chat),
+        recentQuestions,
         pendingIds: pending.filter((m) => caller.type === "agent" && m.toAgentId === caller.agentId && !chat.archivedAt).map((m) => m.id),
         checkpoint: tools?.slice(-15).map((t) => [t.status, t.name, t.what, t.steps].map((v) => typeof v === "object" ? JSON.stringify(v) : v).join(" ")).join("\n").slice(-3000),
         projectName: project?.name ?? null,

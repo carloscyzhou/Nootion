@@ -1974,9 +1974,20 @@ export function AgentTalks({ talks }: { talks: AgentChatTalkInfo[] }) {
   const { allAgents } = useAgentSpace();
   const [open, setOpen] = useState<string | null>(null);
   if (!talks.length) return null;
+  const groups = new Map<string, AgentChatTalkInfo[]>();
+  for (const talk of talks) {
+    const { first } = talk;
+    const peers = [...new Set([first.toAgentId, ...first.mentions].filter((id) => id && id !== first.fromAgentId))];
+    const key = peers.length === 1 ? `${first.fromAgentId}:${peers[0]}` : talk.threadId;
+    const group = groups.get(key) ?? [];
+    group.push(talk);
+    groups.set(key, group);
+  }
   return (
-    <ul className="w-full divide-y divide-line overflow-hidden rounded-xl border border-line bg-card" data-chat-talks={talks.length}>
-      {talks.map(({ threadId, count, first }) => {
+    <ul className="w-full divide-y divide-line overflow-hidden rounded-xl border border-line bg-card" data-chat-talks={groups.size}>
+      {[...groups.values()].map((group) => {
+        const { threadId, first } = group[0]!;
+        const count = group.reduce((sum, item) => sum + item.count, 0);
         const from = allAgents.find((a) => a.id === first.fromAgentId);
         const toId = first.toAgentId ?? first.mentions.find((id) => id !== first.fromAgentId);
         const to = allAgents.find((a) => a.id === toId);
@@ -2014,7 +2025,7 @@ export function AgentTalks({ talks }: { talks: AgentChatTalkInfo[] }) {
             {/* As high while it loads as after. */}
             {isOpen && (
               <div className="ag-scroll h-80 overflow-y-auto overscroll-contain border-t border-line px-3.5 py-3">
-                <Talk talk={{ threadId, count }} />
+                <Talk talk={{ threadId, count }} parts={group} />
               </div>
             )}
           </li>

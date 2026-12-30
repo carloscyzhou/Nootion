@@ -186,6 +186,7 @@ export type AgentChatActions = z.infer<typeof agentChatActionsInput>;
 
 /** What a runner answers a message of a conversation with. */
 export interface AgentChatContext {
+  recentQuestions?: { to: string; threadId: string; question: string }[];
   chat: AgentChatInfo;
   pendingIds?: string[];
   checkpoint?: string;
