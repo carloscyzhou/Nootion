@@ -1,4 +1,4 @@
-import { Fragment, type ReactNode } from "react";
+import { Fragment, memo, type ReactNode } from "react";
 import { Braces, Database, FileCode2, FileImage, FileText, Hash, Lock, Settings2, SquareTerminal, Table2, type LucideIcon } from "lucide-react";
 import { t } from "@nootion/shared";
 import { openImageViewer } from "../editor/imageViewer";
@@ -247,8 +247,8 @@ export function blocksOf(text: string): Block[] {
   return blocks.filter((b) => b.type !== "text" || b.text);
 }
 
-/** What agents write, drawn: headings, lists, tables, code, links; anything else stays plain text. */
-export function RichText({
+/** What agents write, drawn: headings, lists, tables, code, links; anything else stays plain text. Not anew with each key typed below it. */
+export const RichText = memo(function RichText({
   text,
   className = "",
   onOpenFile: propOpenFile,
@@ -328,4 +328,4 @@ export function RichText({
       })}
     </div>
   );
-}
+});

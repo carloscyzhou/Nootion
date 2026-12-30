@@ -39,7 +39,7 @@ import {
 import type { PlanUsage } from "./account.js";
 import { toSanitizedSyncPayload, type LocalRunnerAccount } from "./accounts.js";
 import type { OnActivity, RunProgress } from "./activity.js";
-import { buildChatFollowUp, buildChatPrompt, buildSummaryPrompt, buildTitlePrompt, chatParts, lastThatFit, readChatAnswer, readTitle, toCompress, type ChatSession } from "./chat.js";
+import { asOne, buildChatFollowUp, buildChatPrompt, buildSummaryPrompt, buildTitlePrompt, chatParts, lastThatFit, readChatAnswer, readTitle, takenTogether, toCompress, type ChatSession } from "./chat.js";
 import { canAnswer } from "./clis.js";
 import type { FairCliQueue } from "./fair-queue.js";
 import { fetchFiles, filesFolder, filesOf, filesToSend, optimizeScreenshotsForSend, removeFolder, sendLinked, type LocalFile } from "./files.js";
@@ -1304,22 +1304,51 @@ export class AgentRunner {
     const chatUrl = `${url}/chats/${encodeURIComponent(message.threadId.slice("chat:".length))}`;
     const read = async () => (await this.api<{ context: AgentChatContext }>("GET", `${chatUrl}/context`)).context;
     let ctx = await read();
-    const now = ctx.messages.find((m) => m.id === message.id);
-    // Said over again or withdrawn meanwhile.
-    if (!now) return;
-    // If queued messages were reordered on the server while we were busy, respect the new order.
-    if (!message.interrupt) {
-      const earlierIdx = this.toAnswer.findIndex((item) => {
-        if (item.spaceId !== spaceId || item.message.threadId !== message.threadId) return false;
-        const found = ctx.messages.find((m) => m.id === item.message.id);
-        return !!found && found.seq < now.seq;
-      });
-      if (earlierIdx >= 0) {
-        const [earlier] = this.toAnswer.splice(earlierIdx, 1);
-        this.toAnswer.unshift(earlier!, { spaceId, message });
-        return;
-      }
+    // All that waits in this conversation, in the order it has there now; what was withdrawn or said over again is gone.
+    const mine = [message];
+    for (let i = this.toAnswer.length - 1; i >= 0; i--) {
+      const item = this.toAnswer[i]!;
+      if (item.spaceId === spaceId && item.message.threadId === message.threadId) mine.push(...this.toAnswer.splice(i, 1).map((x) => x.message));
     }
+    const still = () => {
+      const byId = new Map(mine.map((m) => [m.id, m]));
+      return ctx.messages.flatMap((said) => (byId.has(said.id) ? [{ ...said, message: byId.get(said.id)! }] : []));
+    };
+    let batch = takenTogether(still());
+    // Said first, so that none of them can be taken back or changed any more; then what was until then is left out.
+    while (batch.length > 1) {
+      const last = batch.at(-1)!.id;
+      await this.api("POST", `${chatUrl}/activity`, { at: new Date().toISOString(), tools: [], replyToId: last });
+      ctx = await read();
+      batch = takenTogether(still());
+      if (batch.at(-1)?.id === last) break;
+    }
+    // Stopped meanwhile: what waited goes with the message that did.
+    signal.throwIfAborted();
+    const later = still().filter((m) => !batch.some((x) => x.id === m.id));
+    this.toAnswer.unshift(...later.map((m) => ({ spaceId, message: m.message })));
+    if (!batch.length) return;
+    try {
+      await this.answerTogether(spaceId, batch.map((m) => m.message), ctx, read, me, signal);
+    } catch (err) {
+      // Nobody is at them any more: they can be taken back again.
+      if (!signal.aborted) await this.api("POST", `${chatUrl}/activity`, { at: new Date().toISOString(), tools: [], last: true }).catch(() => {});
+      // The first is put off by whoever called; the others would be forgotten.
+      if (err instanceof QuotaError) this.toAnswer.unshift(...batch.filter((m) => m.id !== message.id).map((m) => ({ spaceId, message: m.message })));
+      throw err;
+    }
+  }
+
+  /** One turn of a conversation, for one message or several that waited: the answer is to the last of them, and settles all. */
+  private async answerTogether(spaceId: string, batch: AgentMessageInfo[], ctx: AgentChatContext, read: () => Promise<AgentChatContext>, me: AgentInfo, signal: AbortSignal): Promise<void> {
+    const url = `/spaces/${encodeURIComponent(spaceId)}/agents`;
+    const message = batch.at(-1)!;
+    const chatUrl = `${url}/chats/${encodeURIComponent(message.threadId.slice("chat:".length))}`;
+    const ids = new Set(batch.map((m) => m.id));
+    const together = ctx.messages.filter((m) => ids.has(m.id));
+    const now = asOne(together);
+    const firstSeq = together[0]!.seq;
+    if (batch.length > 1) this.log("info", `Answering ${batch.length} messages of this conversation together`);
     // Left open: what a task of no special size gets, so that the default shown is the one that runs.
     const tune = runFor(me, { title: "", model: ctx.chat.model, effort: ctx.chat.effort });
     const projectRepo = ctx.projectRepository ? (this.config.findRepository?.(ctx.projectRepository) ?? null) : null;
@@ -1450,7 +1479,7 @@ export class AgentRunner {
     if (session && !ctx.messages.some((m) => m.seq === session!.seq)) session = null;
 
     // Those that wait behind it are answered later; an answer to one before it may have come after it.
-    let before = ctx.messages.filter((m) => m.id !== now.id && (m.seq < now.seq || (m.fromType !== "human" && !m.id.startsWith(CHAT_WAKEUP_PREFIX))));
+    let before = ctx.messages.filter((m) => !ids.has(m.id) && (m.seq < now.seq || (m.fromType !== "human" && !m.id.startsWith(CHAT_WAKEUP_PREFIX))));
     const compact = now.body.trim() === CHAT_COMPACT;
     const reply = (body: string, fileIds: string[] = []) =>
       this.api<{ message?: AgentMessageInfo }>("POST", `${url}/messages`, { replyToId: message.id, body: body.slice(0, 19_000) || say("收到。", "Got it."), fileIds, idempotencyKey: `answer-${message.id}` });
@@ -1463,7 +1492,7 @@ export class AgentRunner {
       try {
         const { text: summary } = await ask(buildSummaryPrompt(ctx.chat.summary, compress.older), light ? modelToRun(me.tuning, light.id, "low") : tune);
         if (!summary) throw new Error("the summary is empty");
-        await this.api("POST", `${chatUrl}/summary`, { summary: summary.slice(0, 12_000), seq: compress.older.filter((m) => m.seq < now.seq).at(-1)!.seq });
+        await this.api("POST", `${chatUrl}/summary`, { summary: summary.slice(0, 12_000), seq: compress.older.filter((m) => m.seq < firstSeq).at(-1)!.seq });
         if (compact) {
           this.setTaskSession(this.config.kind, sessionKey, "null");
           return void (await reply(say("已压缩较早的对话，之后从摘要继续。", "Summed up what was said before; the conversation goes on from there.")));
@@ -1477,10 +1506,11 @@ export class AgentRunner {
       }
     }
 
-    const folder = message.files?.length ? filesFolder(cwd, message.id) : null;
+    const sentFiles = batch.flatMap((m, i) => (m.files ?? []).map((file) => ({ file, from: batch.length > 1 ? `message ${i + 1}` : "the message" })));
+    const folder = sentFiles.length ? filesFolder(cwd, message.id) : null;
     let text: string;
     try {
-      const files = folder ? await this.fetchFiles(message.files.map((file) => ({ file, from: "the message" })), folder) : [];
+      const files = folder ? await this.fetchFiles(sentFiles, folder) : [];
       let said: Awaited<ReturnType<typeof ask>> | null = null;
       if (session) {
         try {
@@ -1556,7 +1586,7 @@ export class AgentRunner {
     if (ctx.chat.summary || before.some((m) => m.fromType === "agent") || now.id.startsWith(CHAT_WAKEUP_PREFIX)) return;
     // The first answer: what it is about is known now. Nobody waits for the name.
     const light = lightModel(me.tuning);
-    void ask(buildTitlePrompt(now.body, said), light ? modelToRun(me.tuning, light.id, "low") : tune)
+    void ask(buildTitlePrompt(together.map((m) => m.body).join("\n"), said), light ? modelToRun(me.tuning, light.id, "low") : tune)
       .then(async ({ text: named }) => {
         const title = readTitle(named);
         if (title) await this.api("PATCH", chatUrl, { title });

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent } from "react";
-import { File as FileIcon, FileArchive, FileText, FileVideo, Paperclip, RotateCcw, X } from "lucide-react";
+import { Check, CircleAlert, File as FileIcon, FileArchive, FileText, FileVideo, Loader2, Paperclip, RotateCcw, X } from "lucide-react";
 import { AGENT_MAX_FILES, t, type AgentFile } from "@nootion/shared";
 import { formatSize } from "../lib/size";
 import { openImageViewer } from "../editor/imageViewer";
@@ -11,13 +11,27 @@ const isPicture = (mimeType: string) => /^image\/(png|jpeg|gif|webp|avif)$/.test
 const iconOf = (mimeType: string) =>
   /zip|tar|compressed/.test(mimeType) ? FileArchive : mimeType.startsWith("video/") ? FileVideo : /^text\/|pdf|json|xml/.test(mimeType) ? FileText : FileIcon;
 
-async function upload(spaceId: string, file: File): Promise<AgentFile> {
-  const form = new FormData();
-  form.append("file", file, file.name);
-  const res = await fetch(`/api${spacePath(spaceId, "/files")}`, { method: "POST", body: form, credentials: "same-origin" });
-  const data = await res.json().catch(() => null);
-  if (!res.ok) throw new ApiError(res.status, data?.error ?? "error", data?.message ?? t("common.errorStatus", { status: res.status }));
-  return data.file;
+/** Not with fetch, which doesn't say how far it is. */
+function upload(spaceId: string, file: File, onPercent: (percent: number) => void): Promise<AgentFile> {
+  return new Promise((done, fail) => {
+    const form = new FormData();
+    form.append("file", file, file.name);
+    const req = new XMLHttpRequest();
+    req.open("POST", `/api${spacePath(spaceId, "/files")}`);
+    req.upload.onprogress = (e) => e.lengthComputable && onPercent(Math.floor((e.loaded / e.total) * 100));
+    req.onerror = () => fail(new ApiError(0, "offline", t("offline.unavailable")));
+    req.onload = () => {
+      let data: { file?: AgentFile; error?: string; message?: string } | null = null;
+      try {
+        data = JSON.parse(req.responseText);
+      } catch {
+        // A proxy answers with a page of its own.
+      }
+      if (req.status < 300 && data?.file) done(data.file);
+      else fail(new ApiError(req.status, data?.error ?? "error", data?.message ?? t("common.errorStatus", { status: req.status })));
+    };
+    req.send(form);
+  });
 }
 
 export interface Chosen {
@@ -29,6 +43,10 @@ export interface Chosen {
   url: string;
   file: AgentFile | null;
   error: string | null;
+  /** How much of it is there, while it is sent. */
+  percent?: number;
+  /** To send it again when that failed. */
+  source?: File;
 }
 
 export interface RemovedChosen {
@@ -39,11 +57,7 @@ export interface RemovedChosen {
 const MAX_UNDO_FILES = 20;
 
 /** Removes an attachment by key and records it on the undo stack with its original index. */
-export function removeChosen(
-  items: Chosen[],
-  removed: RemovedChosen[],
-  key: string,
-): { items: Chosen[]; removed: RemovedChosen[] } {
+export function removeChosen(items: Chosen[], removed: RemovedChosen[], key: string): { items: Chosen[]; removed: RemovedChosen[] } {
   const index = items.findIndex((x) => x.key === key);
   if (index < 0) return { items, removed };
   const nextItems = [...items.slice(0, index), ...items.slice(index + 1)];
@@ -88,26 +102,36 @@ export function useFiles(spaceId: string, initial: AgentFile[] = [], draft?: str
   const urls = useRef<string[]>([]);
   useEffect(() => () => void (draft || urls.current.forEach((u) => URL.revokeObjectURL(u))), [draft]);
 
+  /** Sent as soon as it is chosen: nobody waits for it once the message is written. */
+  const start = (file: File, item: Chosen) => {
+    const set = (part: Partial<Chosen>) => {
+      setItems((all) => all.map((x) => (x.key === item.key ? { ...x, ...part } : x)));
+      setRemoved((all) => all.map((r) => (r.item.key === item.key ? { ...r, item: { ...r.item, ...part } } : r)));
+    };
+    set({ error: null, percent: 0 });
+    upload(spaceId, file, (percent) => set({ percent })).then(
+      (sent) => {
+        set({ file: sent, url: sent.url, source: undefined });
+        URL.revokeObjectURL(item.url);
+      },
+      (err: unknown) => set({ error: err instanceof Error ? err.message : String(err) }),
+    );
+  };
+  const retry = (key: string) => {
+    const item = itemsRef.current.find((x) => x.key === key);
+    if (item?.source && item.error) start(item.source, item);
+  };
   const add = (files: File[]) => {
     const fresh = files.slice(0, AGENT_MAX_FILES - itemsRef.current.length).map((file) => {
       const url = URL.createObjectURL(file);
       urls.current.push(url);
-      return { file, item: { key: url, name: file.name, mimeType: file.type, size: file.size, url, file: null, error: null } as Chosen };
+      return {
+        file,
+        item: { key: url, name: file.name, mimeType: file.type, size: file.size, url, file: null, error: null, percent: 0, source: file } as Chosen,
+      };
     });
     setItems((all) => [...all, ...fresh.map((f) => f.item)]);
-    for (const { file, item } of fresh) {
-      const set = (part: Partial<Chosen>) => {
-        setItems((all) => all.map((x) => (x.key === item.key ? { ...x, ...part } : x)));
-        setRemoved((all) => all.map((r) => (r.item.key === item.key ? { ...r, item: { ...r.item, ...part } } : r)));
-      };
-      upload(spaceId, file).then(
-        (sent) => {
-          set({ file: sent, url: sent.url });
-          URL.revokeObjectURL(item.url);
-        },
-        (err: unknown) => set({ error: err instanceof Error ? err.message : String(err) }),
-      );
-    }
+    for (const { file, item } of fresh) start(file, item);
   };
   const taken = (list: FileList | null | undefined) => {
     const files = [...(list ?? [])];
@@ -138,6 +162,7 @@ export function useFiles(spaceId: string, initial: AgentFile[] = [], draft?: str
   return {
     items,
     add,
+    retry,
     remove,
     undoRemove,
     dismissUndo,
@@ -205,6 +230,12 @@ function addToDraft(draft: string, body: string, items: Chosen[]) {
   keep(filesOf(draft), NONE, (now) => [...items, ...now]);
 }
 
+/** A message taken back, to be changed and sent anew: after what is being written already. */
+export function refillDraft(draft: string, body: string, files: AgentFile[]) {
+  keep(textOf(draft), "", (now) => [now.trimEnd(), body].filter(Boolean).join("\n"));
+  keep(filesOf(draft), NONE, (now) => [...now, ...files.filter((f) => !now.some((x) => x.file?.id === f.id)).map(chosen)]);
+}
+
 /** What was written in one place goes on in another. */
 // shortcut: a file still being sent stays unsent there and has to be chosen again, follow it if that happens often.
 export function moveDraft(from: string, to: string) {
@@ -246,11 +277,7 @@ export function AttachButton({ files, label, className = "" }: { files: Files; l
 export function RemovedFileBar({ files, className = "" }: { files: Pick<Files, "lastRemoved" | "undoRemove" | "dismissUndo">; className?: string }) {
   if (!files.lastRemoved) return null;
   return (
-    <div
-      role="status"
-      className={`flex h-7 items-center justify-between gap-2 px-3 pt-1 text-xs text-dim ${className}`}
-      data-files-undo-bar=""
-    >
+    <div role="status" className={`flex h-7 items-center justify-between gap-2 px-3 pt-1 text-xs text-dim ${className}`} data-files-undo-bar="">
       <span className="min-w-0 truncate" title={files.lastRemoved.name}>
         {t("agents.files.removed", { name: files.lastRemoved.name })}
       </span>
@@ -277,6 +304,62 @@ export function RemovedFileBar({ files, className = "" }: { files: Pick<Files, "
   );
 }
 
+/** Whether all of them are there: nothing is sent before. Always one line, so that nothing moves when they are. */
+function UploadState({ files }: { files: Files }) {
+  const total = files.items.length;
+  const failed = files.items.filter((x) => x.error).length;
+  const done = files.items.filter((x) => x.file).length;
+  const [state, Icon, text] = failed
+    ? (["failed", CircleAlert, t("agents.files.uploadFailed", { count: failed })] as const)
+    : done < total
+      ? (["uploading", Loader2, t("agents.files.uploading", { done, total })] as const)
+      : (["done", Check, t("agents.files.uploaded", { count: total })] as const);
+  return (
+    <p role="status" className={`flex h-6 items-center gap-1.5 px-3 text-xs tabular-nums ${failed ? "text-bad" : "text-dim"}`} data-files-state={state}>
+      <Icon
+        size={12}
+        className={`shrink-0 ${state === "uploading" ? "animate-spin motion-reduce:animate-none" : state === "done" ? "text-good" : ""}`}
+        aria-hidden
+      />
+      <span className="min-w-0 truncate" title={text}>
+        {text}
+      </span>
+    </p>
+  );
+}
+
+/** Over a picture: how far it is, or a button to send it again. */
+function PictureState({ item: x, onRetry }: { item: Chosen; onRetry: () => void }) {
+  if (x.file)
+    return (
+      <span className="pointer-events-none absolute right-1 bottom-1 flex size-4 items-center justify-center rounded-full bg-card text-good">
+        <Check size={12} aria-hidden />
+      </span>
+    );
+  if (x.error)
+    return (
+      <span className="absolute inset-0 m-auto size-6">
+        <RetryButton name={x.name} onClick={onRetry} />
+      </span>
+    );
+  return <span className="pointer-events-none absolute inset-0 m-auto h-4 text-center text-xs font-medium text-ink tabular-nums">{x.percent ?? 0}%</span>;
+}
+
+function RetryButton({ name, onClick }: { name: string; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={`${t("connectors.retry")} ${name}`}
+      title={t("connectors.retry")}
+      className="flex size-6 shrink-0 items-center justify-center rounded-full bg-card text-bad outline-none hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent"
+      data-file-retry
+    >
+      <RotateCcw size={14} />
+    </button>
+  );
+}
+
 /**
  * What goes with it so far: inside a message box, fixed-size rounded thumbnails with a corner remove button and compact
  * file pills; with `preview`, larger cards inside a task description.
@@ -290,90 +373,99 @@ export function ChosenFiles({ files, preview, className = "" }: { files: Files; 
       pictures.indexOf(x),
     );
   return (
-    <ul className={`flex flex-wrap items-center gap-2 ${className}`} data-chosen-files>
-      {files.items.map((x) => {
-        const picture = isPicture(x.mimeType);
-        const Icon = iconOf(x.mimeType);
-        const says = x.error ? t("editor.uploadFailed", { name: x.name, error: x.error }) : x.name;
-        if (picture && !preview) {
-          return (
-            <li
-              key={x.key}
-              className={`relative size-14 shrink-0 overflow-hidden rounded-xl border bg-fill ${x.error ? "border-bad ring-1 ring-bad" : "border-line"}`}
-              title={says}
-              data-chosen-kind="picture"
-            >
-              <button
-                type="button"
-                onClick={() => open(x)}
-                aria-label={t("agents.files.open", { name: x.name })}
-                className={`block size-full outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset ${x.file ? "" : "opacity-50"}`}
+    <>
+      <ul className={`flex flex-wrap items-center gap-2 ${className}`} data-chosen-files>
+        {files.items.map((x) => {
+          const picture = isPicture(x.mimeType);
+          const Icon = iconOf(x.mimeType);
+          const says = x.error ? t("editor.uploadFailed", { name: x.name, error: x.error }) : x.name;
+          if (picture && !preview) {
+            return (
+              <li
+                key={x.key}
+                className={`relative size-14 shrink-0 overflow-hidden rounded-xl border bg-fill ${x.error ? "border-bad ring-1 ring-bad" : "border-line"}`}
+                title={says}
+                data-chosen-kind="picture"
               >
-                <img src={x.url} alt={x.name} className="block size-full object-cover" />
-              </button>
-              <button
-                type="button"
-                onClick={() => files.remove(x.key)}
-                aria-label={`${t("common.remove")} ${x.name}`}
-                className="absolute top-1 right-1 flex size-5 items-center justify-center rounded-full bg-card/90 text-ink ring-1 ring-line outline-none hover:bg-card focus-visible:ring-2 focus-visible:ring-accent"
-              >
-                <X size={12} />
-              </button>
-            </li>
-          );
-        }
-        if (picture && preview) {
-          return (
-            <li
-              key={x.key}
-              className={`flex w-44 max-w-full flex-col overflow-hidden rounded-lg bg-fill ${x.error ? "ring-2 ring-bad ring-inset" : ""}`}
-              title={says}
-              data-chosen-kind="preview"
-            >
-              <button
-                type="button"
-                onClick={() => open(x)}
-                aria-label={t("agents.files.open", { name: x.name })}
-                className={`h-28 w-full shrink-0 overflow-hidden outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset ${x.file ? "" : "opacity-50"}`}
-              >
-                <img src={x.url} alt={x.name} className="size-full object-cover" />
-              </button>
-              <span className="flex h-9 w-full min-w-0 items-center gap-1 pr-1 pl-2">
-                <span className="min-w-0 flex-1 truncate text-xs font-medium text-ink">{x.name}</span>
+                <button
+                  type="button"
+                  onClick={() => open(x)}
+                  aria-label={t("agents.files.open", { name: x.name })}
+                  className={`block size-full outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset ${x.file ? "" : "opacity-50"}`}
+                >
+                  <img src={x.url} alt={x.name} className="block size-full object-cover" />
+                </button>
+                <PictureState item={x} onRetry={() => files.retry(x.key)} />
                 <button
                   type="button"
                   onClick={() => files.remove(x.key)}
                   aria-label={`${t("common.remove")} ${x.name}`}
-                  className="flex size-8 shrink-0 items-center justify-center rounded-lg text-dim outline-none hover:bg-ink/10 hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
+                  className="absolute top-1 right-1 flex size-5 items-center justify-center rounded-full bg-card/90 text-ink ring-1 ring-line outline-none hover:bg-card focus-visible:ring-2 focus-visible:ring-accent"
                 >
-                  <X size={16} />
+                  <X size={12} />
                 </button>
+              </li>
+            );
+          }
+          if (picture && preview) {
+            return (
+              <li
+                key={x.key}
+                className={`relative flex w-44 max-w-full flex-col overflow-hidden rounded-lg bg-fill ${x.error ? "ring-2 ring-bad ring-inset" : ""}`}
+                title={says}
+                data-chosen-kind="preview"
+              >
+                <button
+                  type="button"
+                  onClick={() => open(x)}
+                  aria-label={t("agents.files.open", { name: x.name })}
+                  className={`h-28 w-full shrink-0 overflow-hidden outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset ${x.file ? "" : "opacity-50"}`}
+                >
+                  <img src={x.url} alt={x.name} className="size-full object-cover" />
+                </button>
+                {!x.file && <PictureState item={x} onRetry={() => files.retry(x.key)} />}
+                <span className="flex h-9 w-full min-w-0 items-center gap-1 pr-1 pl-2">
+                  <span className="min-w-0 flex-1 truncate text-xs font-medium text-ink">{x.name}</span>
+                  <button
+                    type="button"
+                    onClick={() => files.remove(x.key)}
+                    aria-label={`${t("common.remove")} ${x.name}`}
+                    className="flex size-8 shrink-0 items-center justify-center rounded-lg text-dim outline-none hover:bg-ink/10 hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
+                  >
+                    <X size={16} />
+                  </button>
+                </span>
+              </li>
+            );
+          }
+          return (
+            <li
+              key={x.key}
+              className={`flex h-10 max-w-60 min-w-0 items-center gap-2 rounded-xl border bg-fill pr-1.5 pl-3 ${x.error ? "border-bad ring-1 ring-bad" : "border-line"}`}
+              title={says}
+              data-chosen-kind="file"
+            >
+              <Icon size={16} className={`shrink-0 text-dim ${x.file ? "" : "opacity-50"}`} />
+              <span className={`min-w-0 truncate text-xs font-medium text-ink ${x.file ? "" : "opacity-50"}`}>{x.name}</span>
+              <span className={`shrink-0 text-xs tabular-nums ${x.error ? "max-w-20 truncate text-bad" : "text-dim"}`}>
+                {x.error ?? (x.file ? formatSize(x.size) : `${x.percent ?? 0}%`)}
               </span>
+              {x.file && <Check size={12} className="shrink-0 text-good" aria-hidden />}
+              {x.error && <RetryButton name={x.name} onClick={() => files.retry(x.key)} />}
+              <button
+                type="button"
+                onClick={() => files.remove(x.key)}
+                aria-label={`${t("common.remove")} ${x.name}`}
+                className="flex size-6 shrink-0 items-center justify-center rounded-full text-dim outline-none hover:bg-fill-hover hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
+              >
+                <X size={14} />
+              </button>
             </li>
           );
-        }
-        return (
-          <li
-            key={x.key}
-            className={`flex h-10 max-w-60 min-w-0 items-center gap-2 rounded-xl border bg-fill pr-1.5 pl-3 ${x.error ? "border-bad ring-1 ring-bad" : "border-line"}`}
-            title={says}
-            data-chosen-kind="file"
-          >
-            <Icon size={16} className={`shrink-0 text-dim ${x.file ? "" : "opacity-50"}`} />
-            <span className={`min-w-0 truncate text-xs font-medium text-ink ${x.file ? "" : "opacity-50"}`}>{x.name}</span>
-            <span className={`shrink-0 text-xs tabular-nums ${x.error ? "max-w-20 truncate text-bad" : "text-dim"}`}>{x.error ?? formatSize(x.size)}</span>
-            <button
-              type="button"
-              onClick={() => files.remove(x.key)}
-              aria-label={`${t("common.remove")} ${x.name}`}
-              className="flex size-6 shrink-0 items-center justify-center rounded-full text-dim outline-none hover:bg-fill-hover hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
-            >
-              <X size={14} />
-            </button>
-          </li>
-        );
-      })}
-    </ul>
+        })}
+      </ul>
+      <UploadState files={files} />
+    </>
   );
 }
 

@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { keepLive } from "./liveStream";
 import { keys } from "./queries";
 
@@ -8,6 +8,17 @@ type LiveEvent =
   | { type: "access" }
   | { type: "page"; pageId: string | null }
   | { type: "agents"; workspaceId: string };
+
+/** What the server reads out of a repository with git, slowly. */
+const FROM_GIT = ["chat-files", "workspace-tree", "workspace-files", "workspace-file"];
+const GIT_EVERY_MS = 15_000;
+
+/** Something changed among a space's agents, as it does every second while one works: files are looked at again only now and then. */
+export const refreshAgents = (qc: QueryClient, spaceId: string) =>
+  qc.invalidateQueries({
+    queryKey: ["agents", spaceId],
+    predicate: ({ queryKey, state }) => !queryKey.some((k) => FROM_GIT.includes(k as string)) || Date.now() - state.dataUpdatedAt > GIT_EVERY_MS,
+  });
 
 /**
  * Listens to the server for changes made elsewhere (a page added by someone or by an agent, a new title, a new
@@ -24,7 +35,7 @@ export function useLiveEvents(signedIn: boolean) {
       onEvent(data) {
         const event = JSON.parse(data) as LiveEvent;
         if (event.type === "pages") void refreshTree(event.workspaceId);
-        else if (event.type === "agents") void refresh(["agents", event.workspaceId]);
+        else if (event.type === "agents") void refreshAgents(qc, event.workspaceId);
         // Its title, icon, cover, cells or lock changed: seen at once where it is open. Null: many pages at a time.
         else if (event.type === "page")
           void (event.pageId

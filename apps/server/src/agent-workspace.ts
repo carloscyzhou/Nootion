@@ -1,7 +1,8 @@
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 import { and, desc, eq, isNotNull } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import {
@@ -23,38 +24,41 @@ const MAX_FILES = 300;
 const MAX_TREE_FILES = 20_000;
 const TREE_TTL_MS = 10_000;
 
-function runGit(cwd: string, args: string[], maxBuffer = 4 * 1024 * 1024): string {
-  return execFileSync("git", ["-c", `safe.directory=${cwd}`, "-c", "core.quotepath=off", ...args], {
+const run = promisify(execFile);
+
+/** Never the sync kind: the whole server would stand still while git looks through a repository. */
+async function runGit(cwd: string, args: string[], maxBuffer = 4 * 1024 * 1024): Promise<string> {
+  const { stdout } = await run("git", ["-c", `safe.directory=${cwd}`, "-c", "core.quotepath=off", ...args], {
     cwd,
     encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
     env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
     timeout: 10_000,
     maxBuffer,
   });
+  return stdout;
 }
 
-function tryGit(cwd: string, args: string[]): string | null {
+async function tryGit(cwd: string, args: string[]): Promise<string | null> {
   try {
-    return runGit(cwd, args);
+    return await runGit(cwd, args);
   } catch {
     return null;
   }
 }
 
-function isGitRepo(dir: string): boolean {
+async function isGitRepo(dir: string): Promise<boolean> {
   if (!dir || !fs.existsSync(dir)) return false;
-  return tryGit(dir, ["rev-parse", "--is-inside-work-tree"])?.trim() === "true";
+  return (await tryGit(dir, ["rev-parse", "--is-inside-work-tree"]))?.trim() === "true";
 }
 
-function gitTopLevel(dir: string): string | null {
+async function gitTopLevel(dir: string): Promise<string | null> {
   if (!dir || !fs.existsSync(dir)) return null;
-  const top = tryGit(dir, ["rev-parse", "--show-toplevel"])?.trim();
+  const top = (await tryGit(dir, ["rev-parse", "--show-toplevel"]))?.trim();
   return top ? path.resolve(top) : null;
 }
 
-function repoMatchesKey(dir: string, key: string): boolean {
-  const remotes = tryGit(dir, ["remote", "-v"]);
+async function repoMatchesKey(dir: string, key: string): Promise<boolean> {
+  const remotes = await tryGit(dir, ["remote", "-v"]);
   if (!remotes) return false;
   for (const line of remotes.split("\n")) {
     const remoteUrl = line.split(/\s+/)[1] ?? "";
@@ -156,10 +160,10 @@ function statusFromCode(code: string): WorkspaceFileStatus {
   return "modified";
 }
 
-function findBaseRef(rootDir: string, branch: string | null): string | null {
+async function findBaseRef(rootDir: string, branch: string | null): Promise<string | null> {
   if (!branch || ["develop", "main", "master", "HEAD"].includes(branch)) return null;
   for (const candidate of ["origin/develop", "origin/main", "origin/master", "develop", "main", "master"]) {
-    const base = tryGit(rootDir, ["merge-base", "HEAD", candidate])?.trim();
+    const base = (await tryGit(rootDir, ["merge-base", "HEAD", candidate]))?.trim();
     if (base) return base;
   }
   return null;
@@ -185,7 +189,7 @@ function syntheticAddedDiff(relPath: string, content: string): string {
   return header + lines.map((l) => `+${l}`).join("\n");
 }
 
-export function listWorkspaceChanges(
+export async function listWorkspaceChanges(
   rootDir: string | null,
   opts: {
     commit?: string;
@@ -193,7 +197,7 @@ export function listWorkspaceChanges(
     fallbackCommits?: TaskCommit[];
     fallbackBranch?: string | null;
   } = {},
-): WorkspaceChangesResponse {
+): Promise<WorkspaceChangesResponse> {
   const commit = validateCommit(opts.commit);
   if (!rootDir || !fs.existsSync(rootDir)) {
     return {
@@ -208,7 +212,7 @@ export function listWorkspaceChanges(
 
   const resolvedRoot = path.resolve(rootDir);
   const rootLabel = path.basename(resolvedRoot);
-  if (!isGitRepo(resolvedRoot)) {
+  if (!(await isGitRepo(resolvedRoot))) {
     return {
       available: true,
       rootLabel,
@@ -218,11 +222,11 @@ export function listWorkspaceChanges(
     };
   }
 
-  const branch = tryGit(resolvedRoot, ["rev-parse", "--abbrev-ref", "HEAD"])?.trim() || opts.fallbackBranch || null;
-  const base = findBaseRef(resolvedRoot, branch);
+  const branch = (await tryGit(resolvedRoot, ["rev-parse", "--abbrev-ref", "HEAD"]))?.trim() || opts.fallbackBranch || null;
+  const base = await findBaseRef(resolvedRoot, branch);
 
   const logRange = base ? [`${base}..HEAD`, "-20"] : ["-15"];
-  const logRaw = tryGit(resolvedRoot, ["log", "--no-merges", "--format=%h%x09%s", ...logRange]) ?? "";
+  const logRaw = (await tryGit(resolvedRoot, ["log", "--no-merges", "--format=%h%x09%s", ...logRange])) ?? "";
   const gitCommits: TaskCommit[] = logRaw
     .split("\n")
     .filter(Boolean)
@@ -269,14 +273,17 @@ export function listWorkspaceChanges(
   };
 
   if (commit) {
-    parseNameStatus(tryGit(resolvedRoot, ["show", "--format=", "--name-status", commit]) ?? "");
-    parseNumstat(tryGit(resolvedRoot, ["show", "--format=", "--numstat", commit]) ?? "");
+    parseNameStatus((await tryGit(resolvedRoot, ["show", "--format=", "--name-status", commit])) ?? "");
+    parseNumstat((await tryGit(resolvedRoot, ["show", "--format=", "--numstat", commit])) ?? "");
   } else {
     const diffTarget = base ?? "HEAD";
-    parseNameStatus(tryGit(resolvedRoot, ["diff", "--name-status", diffTarget]) ?? "");
-    parseNumstat(tryGit(resolvedRoot, ["diff", "--numstat", diffTarget]) ?? "");
-    const untracked = tryGit(resolvedRoot, ["ls-files", "--others", "--exclude-standard"]) ?? "";
-    for (const filePath of untracked.split("\n").map((s) => s.trim()).filter(Boolean)) {
+    parseNameStatus((await tryGit(resolvedRoot, ["diff", "--name-status", diffTarget])) ?? "");
+    parseNumstat((await tryGit(resolvedRoot, ["diff", "--numstat", diffTarget])) ?? "");
+    const untracked = (await tryGit(resolvedRoot, ["ls-files", "--others", "--exclude-standard"])) ?? "";
+    for (const filePath of untracked
+      .split("\n")
+      .map((s) => s.trim())
+      .filter(Boolean)) {
       if (!fileMap.has(filePath)) {
         fileMap.set(filePath, { path: filePath, status: "untracked", additions: null, deletions: null });
       }
@@ -295,8 +302,8 @@ export function listWorkspaceChanges(
 const trees = new Map<string, { at: number; tree: WorkspaceTreeResponse }>();
 
 /** All files of the repository, tracked or not, without those it ignores. Kept for a moment: it is asked for as one types. */
-export function listWorkspaceTree(rootDir: string | null, now = Date.now()): WorkspaceTreeResponse {
-  if (!rootDir || !isGitRepo(rootDir)) return { available: false, files: [], truncated: false };
+export async function listWorkspaceTree(rootDir: string | null, now = Date.now()): Promise<WorkspaceTreeResponse> {
+  if (!rootDir || !(await isGitRepo(rootDir))) return { available: false, files: [], truncated: false };
   const root = path.resolve(rootDir);
   const kept = trees.get(root);
   if (kept && now - kept.at < TREE_TTL_MS) return kept.tree;
@@ -304,7 +311,7 @@ export function listWorkspaceTree(rootDir: string | null, now = Date.now()): Wor
   for (const [dir, { at }] of trees) if (now - at >= TREE_TTL_MS) trees.delete(dir);
   let listed: string;
   try {
-    listed = runGit(root, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], 32 * 1024 * 1024);
+    listed = await runGit(root, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], 32 * 1024 * 1024);
   } catch {
     return { available: false, files: [], truncated: false };
   }
@@ -314,18 +321,14 @@ export function listWorkspaceTree(rootDir: string | null, now = Date.now()): Wor
   return tree;
 }
 
-export function readWorkspaceFile(
-  rootDir: string | null,
-  rawPath: string,
-  opts: { commit?: string } = {},
-): WorkspaceFileDetail {
+export async function readWorkspaceFile(rootDir: string | null, rawPath: string, opts: { commit?: string } = {}): Promise<WorkspaceFileDetail> {
   if (!rootDir || !fs.existsSync(rootDir)) {
     throw new HttpError(404, "workspace_unavailable", "Workspace directory is not available on this server.");
   }
   const commit = validateCommit(opts.commit);
   const resolvedRoot = path.resolve(rootDir);
   const { relPath, fullPath } = resolveWorkspaceFilePath(resolvedRoot, rawPath);
-  const gitRepo = isGitRepo(resolvedRoot);
+  const gitRepo = await isGitRepo(resolvedRoot);
 
   let exists = false;
   let binary = false;
@@ -336,9 +339,9 @@ export function readWorkspaceFile(
 
   if (commit && gitRepo) {
     try {
-      const buf = execFileSync("git", ["-c", `safe.directory=${resolvedRoot}`, "show", `${commit}:${relPath}`], {
+      const { stdout: buf } = await run("git", ["-c", `safe.directory=${resolvedRoot}`, "show", `${commit}:${relPath}`], {
         cwd: resolvedRoot,
-        stdio: ["ignore", "pipe", "pipe"],
+        encoding: "buffer",
         env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
         timeout: 10_000,
         maxBuffer: WORKSPACE_MAX_BYTES * 4,
@@ -383,18 +386,18 @@ export function readWorkspaceFile(
   if (gitRepo) {
     let rawDiff: string | null = null;
     if (commit) {
-      rawDiff = tryGit(resolvedRoot, ["show", "--no-color", "--format=", "-U3", commit, "--", relPath]);
-      const st = tryGit(resolvedRoot, ["show", "--format=", "--name-status", commit, "--", relPath])?.trim();
+      rawDiff = await tryGit(resolvedRoot, ["show", "--no-color", "--format=", "-U3", commit, "--", relPath]);
+      const st = (await tryGit(resolvedRoot, ["show", "--format=", "--name-status", commit, "--", relPath]))?.trim();
       if (st) status = statusFromCode(st.split("\t")[0] ?? "M");
     } else {
-      const branch = tryGit(resolvedRoot, ["rev-parse", "--abbrev-ref", "HEAD"])?.trim() || null;
-      const base = findBaseRef(resolvedRoot, branch);
+      const branch = (await tryGit(resolvedRoot, ["rev-parse", "--abbrev-ref", "HEAD"]))?.trim() || null;
+      const base = await findBaseRef(resolvedRoot, branch);
       const diffTarget = base ?? "HEAD";
-      rawDiff = tryGit(resolvedRoot, ["diff", "--no-color", "-U3", diffTarget, "--", relPath]);
-      const st = tryGit(resolvedRoot, ["diff", "--name-status", diffTarget, "--", relPath])?.trim();
+      rawDiff = await tryGit(resolvedRoot, ["diff", "--no-color", "-U3", diffTarget, "--", relPath]);
+      const st = (await tryGit(resolvedRoot, ["diff", "--name-status", diffTarget, "--", relPath]))?.trim();
       if (st) status = statusFromCode(st.split("\t")[0] ?? "M");
       if (!rawDiff?.trim() && exists) {
-        const untracked = tryGit(resolvedRoot, ["ls-files", "--others", "--exclude-standard", "--", relPath])?.trim();
+        const untracked = (await tryGit(resolvedRoot, ["ls-files", "--others", "--exclude-standard", "--", relPath]))?.trim();
         if (untracked) {
           status = "untracked";
           if (!binary && content !== null) rawDiff = syntheticAddedDiff(relPath, content);
@@ -423,7 +426,7 @@ export function readWorkspaceFile(
 }
 
 /** Resolves the best local workspace directory for a task or project chat, if present on this machine. */
-export function resolveLocalWorkspace(
+export async function resolveLocalWorkspace(
   app: FastifyInstance,
   opts: {
     spaceId: string;
@@ -432,7 +435,7 @@ export function resolveLocalWorkspace(
     handoffWorktree?: string | null;
     repository?: string | null;
   },
-): string | null {
+): Promise<string | null> {
   for (const direct of [opts.worktree, opts.handoffWorktree]) {
     if (direct && fs.existsSync(direct)) return path.resolve(direct);
   }
@@ -443,7 +446,7 @@ export function resolveLocalWorkspace(
     if (key) {
       const candidates = new Set<string>();
       for (const dir of savedRunnerProjectDirs()) candidates.add(dir);
-      const cwdTop = gitTopLevel(process.cwd());
+      const cwdTop = await gitTopLevel(process.cwd());
       if (cwdTop) candidates.add(cwdTop);
       if (opts.projectId) {
         const recent = app.db
@@ -458,7 +461,7 @@ export function resolveLocalWorkspace(
         }
       }
       for (const dir of candidates) {
-        if (repoMatchesKey(dir, key)) return path.resolve(dir);
+        if (await repoMatchesKey(dir, key)) return path.resolve(dir);
       }
     }
   }
@@ -477,7 +480,7 @@ export function resolveLocalWorkspace(
   }
 
   for (const dir of savedRunnerProjectDirs()) {
-    if (isGitRepo(dir)) return path.resolve(dir);
+    if (await isGitRepo(dir)) return path.resolve(dir);
   }
-  return gitTopLevel(process.cwd());
+  return await gitTopLevel(process.cwd());
 }

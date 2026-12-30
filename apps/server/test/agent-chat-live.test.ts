@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import type { FastifyInstance } from "fastify";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { AgentRunner, type AgentAnswerer } from "@nootion/agent-runner";
+import { AgentRunner, QuotaError, type AgentAnswerer } from "@nootion/agent-runner";
 import type { AgentChatInfo, AgentInfo, AgentMessageInfo } from "@nootion/shared";
 import { makeApp, setupAdmin, type Client } from "./helpers.js";
 
@@ -125,7 +125,7 @@ it("automatically wakes the live chat runner to summarize when a dispatched task
   await app.inject({ method: "POST", url: "/api/agents/heartbeat", headers: { authorization: `Bearer ${worker.token}` }, payload: { status: "idle" } });
 
   let replies = 0;
-  const { chat, say, read } = await begin(async ({ prompt }) => {
+  const { say, read } = await begin(async ({ prompt }) => {
     if (naming(prompt)) return result("自动总结");
     replies++;
     if (replies === 1) {
@@ -225,4 +225,71 @@ it("supports pausing an active chat turn and managing queued messages (reorder, 
   expect((await read()).chat.waiting).toBe(false);
   const tasks = (await admin.get(url("/tasks"))).json().tasks as unknown[];
   expect(tasks).toHaveLength(0);
+});
+
+it("answers all that waited in one turn, and neither what was taken back nor what is being answered can be taken back again", async () => {
+  const prompts: string[] = [];
+  const releases: (() => void)[] = [];
+  const { chat, say, read } = await begin(async ({ prompt }) => {
+    if (naming(prompt)) return result("名字");
+    prompts.push(prompt!);
+    await new Promise<void>((done) => releases.push(done));
+    return prompts.length === 2
+      ? result('did both\n```json\n{"tasks":[{"title":"Use the file","description":"Do it","acceptance":"- [ ] Done","agents":["claude"],"why":"x"}]}\n```')
+      : result(`answer ${prompts.length}`);
+  });
+  const form = new FormData();
+  form.append("file", new Blob(["spec"]), "spec.txt");
+  const uploaded = new Response(form);
+  const file = (
+    await admin.request("POST", url("/files"), Buffer.from(await uploaded.arrayBuffer()), { "content-type": uploaded.headers.get("content-type")! })
+  ).json().file as { id: string };
+
+  await say("slow one");
+  await soon(async () => expect(prompts).toHaveLength(1));
+  const a = await say("first waiting", { fileIds: [file.id] });
+  const b = await say("changed my mind");
+  const c = await say("last waiting");
+  const queue = (messageId: string, action = "remove") => admin.post(url(`/chats/${chat.id}/queue`), { action, messageId });
+  expect((await queue(b.id)).statusCode).toBe(200);
+  releases[0]!();
+
+  await soon(async () => expect(prompts).toHaveLength(2));
+  expect(prompts[1]).toContain("first waiting");
+  expect(prompts[1]).toContain("last waiting");
+  expect(prompts[1]).toContain("spec.txt");
+  expect(prompts[1]).not.toContain("changed my mind");
+  expect((await queue(a.id)).statusCode).toBe(404);
+  expect((await queue(c.id)).statusCode).toBe(404);
+  // Said while they are answered: a turn of its own, that can still be taken back.
+  const d = await say("one more");
+  releases[1]!();
+  await soon(async () => expect(prompts).toHaveLength(3));
+  releases[2]!();
+  await soon(async () => expect((await read()).chat.waiting).toBe(false));
+
+  const answers = (await read()).messages.filter((m) => m.fromType === "agent" && m.kind === "message");
+  expect(answers.map((m) => m.replyToId).slice(1)).toEqual([c.id, d.id]);
+  expect(prompts).toHaveLength(3);
+  const tasks = (await admin.get(url("/tasks"))).json().tasks as { title: string; files: { name: string }[] }[];
+  expect(tasks.find((x) => x.title === "Use the file")!.files.map((f) => f.name)).toEqual(["spec.txt"]);
+});
+
+it("lets go of messages it couldn't answer together, so that they can be taken back", async () => {
+  let release = () => {};
+  let turns = 0;
+  const { chat, say, read } = await begin(async ({ prompt }) => {
+    if (naming(prompt)) return result("名字");
+    if (++turns > 1) throw new QuotaError("used up", new Date(Date.now() + 3_600_000));
+    await new Promise<void>((done) => (release = done));
+    return result("first");
+  });
+  await say("slow one");
+  await soon(async () => expect(turns).toBe(1));
+  await say("a");
+  const b = await say("b");
+  release();
+  await soon(async () => expect((await read()).messages.filter((m) => m.kind === "status_update").length).toBeGreaterThan(0));
+  expect((await admin.post(url(`/chats/${chat.id}/queue`), { action: "remove", messageId: b.id })).statusCode).toBe(200);
+  expect(turns).toBe(2);
 });

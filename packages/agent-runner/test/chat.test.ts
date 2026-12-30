@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { dispatch, type AgentChatContext, type AgentInfo } from "@nootion/shared";
 import { watchRun, type RunProgress } from "../src/activity.js";
 import { buildAnswerInvocation, buildChatInvocation } from "../src/adapters.js";
-import { buildChatFollowUp, buildChatPrompt, CHAT_WHOLE_CHARS, chatParts, lastThatFit, readChatAnswer, readTitle, toCompress } from "../src/chat.js";
+import { asOne, buildChatFollowUp, buildChatPrompt, CHAT_WHOLE_CHARS, chatParts, lastThatFit, readChatAnswer, readTitle, takenTogether, toCompress } from "../src/chat.js";
 import { canResumeAnswer, defaultsOf } from "../src/clis.js";
 import { sendLinked } from "../src/files.js";
 
@@ -232,5 +232,23 @@ describe("files an answer links to", () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("messages that waited", () => {
+  const said = (id: string, body: string, fromType = "human") => ({ id, seq: Number(id.replace(/\D/g, "")), fromType: fromType as "human", senderName: "", body });
+  it("are one turn, but for commands and word of tasks", () => {
+    const [a, b] = [said("m1", "one"), said("m2", "two")];
+    const [compact, wake] = [said("m3", "/compact"), said("wake-4", "done", "system")];
+    const ids = (list: { id: string }[]) => takenTogether(list as never).map((m) => m.id);
+    expect(ids([a, b])).toEqual(["m1", "m2"]);
+    expect(ids([a, b, compact, wake])).toEqual(["m1", "m2"]);
+    expect(ids([compact, a])).toEqual(["m3"]);
+    expect(ids([wake, a])).toEqual(["wake-4"]);
+    expect(ids([])).toEqual([]);
+    expect(asOne([a])).toBe(a);
+    const both = asOne([a, b]);
+    expect(both).toMatchObject({ id: "m2", seq: 2 });
+    expect(both.body.indexOf("one")).toBeLessThan(both.body.lastIndexOf("two"));
   });
 });

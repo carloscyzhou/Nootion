@@ -2,8 +2,9 @@ import { createElement, createRef } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { AgentFile } from "@nootion/shared";
-import { ChosenFiles, FileList, removeChosen, undoRemoveChosen, type Files } from "../src/agents/Files";
+import { ChosenFiles, FileList, refillDraft, removeChosen, undoRemoveChosen, type Files } from "../src/agents/Files";
 import { MessageBox, SendButton } from "../src/agents/MessageBox";
+import { keep, takeKept } from "../src/lib/kept";
 
 const file = (name: string, mimeType: string): AgentFile => ({ id: name, name, mimeType, size: 2048, url: `/api/attachments/${name}` });
 const shown = (files: AgentFile[], align?: "start" | "end") => renderToStaticMarkup(createElement(FileList, { files, align }));
@@ -11,6 +12,7 @@ const shown = (files: AgentFile[], align?: "start" | "end") => renderToStaticMar
 const draftFiles = (items: Files["items"], lastRemoved: Files["lastRemoved"] = null): Files => ({
   items,
   add: () => {},
+  retry: () => {},
   remove: () => {},
   undoRemove: () => false,
   dismissUndo: () => {},
@@ -89,6 +91,20 @@ describe("the files of agents' messages and tasks", () => {
     expect(html).toContain("object-cover");
   });
 
+  it("say how far they are, what failed and can be sent again, and when all are there", () => {
+    const at = (part: object) => ({ key: "k", name: "shot.png", mimeType: "image/png", size: 100, url: "blob:shot", file: null, error: null, ...part });
+    const html = (...items: Files["items"]) => renderToStaticMarkup(createElement(ChosenFiles, { files: draftFiles(items) }));
+    const sending = html(at({ percent: 42 }), at({ key: "l", name: "a.pdf", mimeType: "application/pdf", percent: 7 }));
+    expect(sending).toContain('data-files-state="uploading"');
+    expect(sending).toContain("42%");
+    expect(sending).toContain("7%");
+    expect(sending).not.toContain("data-file-retry");
+    const failed = html(at({ error: "too large" }), at({ key: "l", file: file("ok.png", "image/png") }));
+    expect(failed).toContain('data-files-state="failed"');
+    expect(failed.match(/data-file-retry/g)).toHaveLength(1);
+    expect(html(at({ file: file("ok.png", "image/png") }))).toContain('data-files-state="done"');
+  });
+
   it("supports larger preview cards inside task descriptions", () => {
     const html = renderToStaticMarkup(
       createElement(ChosenFiles, {
@@ -142,5 +158,13 @@ describe("the files of agents' messages and tasks", () => {
     expect(html).toContain("data-files-undo-bar");
     expect(html).toContain("data-files-undo");
     expect(html).toContain("second.png");
+  });
+
+  it("come back with the words of a message that is taken back, after what is being written", () => {
+    keep("d:text", "", () => "half a line");
+    refillDraft("d", "queued words", [file("a.png", "image/png")]);
+    refillDraft("d", "", [file("a.png", "image/png")]);
+    expect(takeKept("d:text", "")).toBe("half a line\nqueued words");
+    expect(takeKept<Files["items"]>("d:files", []).map((x) => x.file?.id)).toEqual(["a.png"]);
   });
 });

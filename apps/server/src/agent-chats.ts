@@ -3,6 +3,7 @@ import { and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull } from "drizzle
 import type { FastifyInstance } from "fastify";
 import {
   AGENT_MAX_BODY_CHARS,
+  AGENT_MAX_FILES,
   CHAT_WAKEUP_PREFIX,
   CHAT_WORK,
   dispatch,
@@ -184,7 +185,8 @@ export function createAgentChats(app: FastifyInstance) {
   const waiting = (id: string) =>
     unanswered(
       db
-        .select()
+        // Not whole rows: what was done for an answer is long, and this is asked for every conversation of a list.
+        .select({ id: agentMessages.id, seq: agentMessages.seq, fromType: agentMessages.fromType, kind: agentMessages.kind, replyToId: agentMessages.replyToId })
         .from(agentMessages)
         .where(eq(agentMessages.threadId, threadOf(id)))
         .orderBy(desc(agentMessages.seq))
@@ -299,6 +301,8 @@ export function createAgentChats(app: FastifyInstance) {
       return { chat: info, usageBy: usageList(chat.usageBy, names), messages, tasks, liveActivity: info.waiting ? (liveActivity.get(id) ?? null) : null };
     },
 
+    projectOf: (caller: AgentCaller, spaceId: string, id: string) => own(caller, spaceId, id).projectId,
+
     /** Says something; with `replaceId`, instead of what was said from there on. */
     send(caller: AgentCaller, spaceId: string, id: string, { body, fileIds, replaceId, mode }: z.output<typeof agentChatMessageInput>, now = new Date()): AgentMessageInfo {
       const chat = own(caller, spaceId, id);
@@ -397,6 +401,10 @@ export function createAgentChats(app: FastifyInstance) {
       const asked = db.select().from(agentMessages).where(and(eq(agentMessages.id, input.messageId), eq(agentMessages.threadId, threadOf(id)))).get();
       if (!asked || (asked.fromType !== "human" && !asked.id.startsWith(CHAT_WAKEUP_PREFIX)) || asked.toAgentId !== caller.agentId)
         throw new HttpError(409, "message_replaced", "This message was not asked of you, or was said over again: nothing was made.");
+      // Several that waited are answered as one, by the last of them: what came with the others belongs to it too.
+      const open = unanswered(db.select().from(agentMessages).where(eq(agentMessages.threadId, threadOf(id))).orderBy(asc(agentMessages.seq)).all()).filter((m) => m.seq <= asked.seq);
+      const together = open.slice(open.reduce((at, m, i) => (m.interrupt ? i : at), 0));
+      const fileIds = [...new Set([...together, asked].flatMap((m) => m.fileIds))].slice(0, AGENT_MAX_FILES);
       const team = teamOf(caller.userId, spaceId).filter((a) => !a.paused);
       const owner = db.select({ name: users.name, locale: users.locale }).from(users).where(eq(users.id, chat.ownerUserId)).get()!;
       const locale = owner.locale as Locale;
@@ -428,7 +436,7 @@ export function createAgentChats(app: FastifyInstance) {
                 model: chosen.model,
                 effort: chosen.effort,
                 dependsOn: task.after.map((n) => tasks[n - 1]!.id),
-                fileIds: asked.fileIds,
+                fileIds,
                 relatedPageIds: [],
                 requiredCapabilities: [],
                 maxAttempts: 3,
@@ -484,7 +492,7 @@ export function createAgentChats(app: FastifyInstance) {
                 ...(latest.assigneeAgentId ? { toAgentId: latest.assigneeAgentId } : {}),
                 kind: "message",
                 body: upd.message.trim(),
-                fileIds: asked.fileIds,
+                fileIds,
                 mentions: [],
                 syncToPage: false,
                 idempotencyKey: `chat-steer-${asked.id}-${idx}`,

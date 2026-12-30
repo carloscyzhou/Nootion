@@ -48,22 +48,22 @@ describe("agent-workspace security and diff/file reading", () => {
     }
   });
 
-  it("lists all files but the ignored ones, and keeps the list for a moment", () => {
+  it("lists all files but the ignored ones, and keeps the list for a moment", async () => {
     fs.writeFileSync(path.join(repoDir, ".gitignore"), "secret.env\n");
     fs.writeFileSync(path.join(repoDir, "secret.env"), "x");
     fs.writeFileSync(path.join(repoDir, "src/名字.ts"), "x");
-    expect(listWorkspaceTree(repoDir, 1000)).toEqual({ available: true, files: [".gitignore", "src/app.ts", "src/名字.ts"], truncated: false });
+    expect((await listWorkspaceTree(repoDir, 1000))).toEqual({ available: true, files: [".gitignore", "src/app.ts", "src/名字.ts"], truncated: false });
     fs.writeFileSync(path.join(repoDir, "later.ts"), "x");
-    expect(listWorkspaceTree(repoDir, 2000).files).not.toContain("later.ts");
-    expect(listWorkspaceTree(repoDir, 60_000).files).toContain("later.ts");
-    expect(listWorkspaceTree(null)).toEqual({ available: false, files: [], truncated: false });
+    expect((await listWorkspaceTree(repoDir, 2000)).files).not.toContain("later.ts");
+    expect((await listWorkspaceTree(repoDir, 60_000)).files).toContain("later.ts");
+    expect((await listWorkspaceTree(null))).toEqual({ available: false, files: [], truncated: false });
   });
 
-  it("lists modified and untracked files and returns unified diff + file content", () => {
+  it("lists modified and untracked files and returns unified diff + file content", async () => {
     fs.writeFileSync(path.join(repoDir, "src/app.ts"), "export const a = 10;\nexport const b = 2;\nexport const c = 3;\n");
     fs.writeFileSync(path.join(repoDir, "src/new.ts"), "export const hello = 'world';\n");
 
-    const changes = listWorkspaceChanges(repoDir);
+    const changes = await listWorkspaceChanges(repoDir);
     expect(changes.available).toBe(true);
     expect(changes.files).toEqual(
       expect.arrayContaining([
@@ -72,27 +72,27 @@ describe("agent-workspace security and diff/file reading", () => {
       ]),
     );
 
-    const mod = readWorkspaceFile(repoDir, "src/app.ts");
+    const mod = await readWorkspaceFile(repoDir, "src/app.ts");
     expect(mod.exists).toBe(true);
     expect(mod.binary).toBe(false);
     expect(mod.content).toContain("export const a = 10;");
     expect(mod.diff).toContain("-export const a = 1;");
     expect(mod.diff).toContain("+export const a = 10;");
 
-    const untracked = readWorkspaceFile(repoDir, "src/new.ts");
+    const untracked = await readWorkspaceFile(repoDir, "src/new.ts");
     expect(untracked.status).toBe("untracked");
     expect(untracked.diff).toContain("+export const hello = 'world';");
   });
 
-  it("detects binary files and enforces 200 KB truncation cap", () => {
+  it("detects binary files and enforces 200 KB truncation cap", async () => {
     fs.writeFileSync(path.join(repoDir, "src/bin.dat"), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01]));
-    const bin = readWorkspaceFile(repoDir, "src/bin.dat");
+    const bin = await readWorkspaceFile(repoDir, "src/bin.dat");
     expect(bin.binary).toBe(true);
     expect(bin.content).toBeNull();
 
     const huge = "x".repeat(WORKSPACE_MAX_BYTES + 4096);
     fs.writeFileSync(path.join(repoDir, "src/huge.txt"), huge);
-    const readHuge = readWorkspaceFile(repoDir, "src/huge.txt");
+    const readHuge = await readWorkspaceFile(repoDir, "src/huge.txt");
     expect(readHuge.truncated).toBe(true);
     expect(Buffer.byteLength(readHuge.content ?? "", "utf8")).toBeLessThanOrEqual(WORKSPACE_MAX_BYTES);
   });

@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
 import {
@@ -34,6 +34,7 @@ import {
   Zap,
 } from "lucide-react";
 import {
+  AGENT_MAX_FILES,
   CHAT_COMPACT,
   CHAT_WAKEUP_PREFIX,
   chosenModel,
@@ -53,11 +54,11 @@ import { SkeletonBar, SkeletonLines } from "../components/Skeleton";
 import { ErrorText } from "../components/ui";
 import { api } from "../lib/api";
 import { ask } from "../lib/confirm";
-import { useKept } from "../lib/kept";
+import { keep, takeKept, useKept } from "../lib/kept";
 import { Crossfade } from "../ui/crossfade";
 import { Empty } from "../ui/empty";
 import { AgentSpaceProvider, presentFirst, agentsOf, spacePath, useAgentAction, useAgentSpace, type AgentSpace } from "./data";
-import { FileList, useDraft } from "./Files";
+import { FileList, refillDraft, useDraft } from "./Files";
 import type { FileLinkTarget } from "./fileLinks";
 import { FilePreviewProvider, useWorkspaceTree, WorkspaceFilesDrawer, type FileScope } from "./FileViewer";
 import { MemoryPanel } from "./Memory";
@@ -464,6 +465,9 @@ export function ChatView({ spaces, project, agentIds }: { spaces: AgentSpace[]; 
   );
 }
 
+/** Being sent, or not sent for some reason: still there when the conversation is left for a moment. */
+const sendingOf = (draft: string) => `${draft}:sending`;
+const NONE_SENT: OptimisticMessage[] = [];
 const NO_TUNE = { agentId: "", model: "", effort: "" };
 
 function Conversation({
@@ -495,14 +499,14 @@ function Conversation({
   const draftName = `chat:${chat?.id ?? `${projectId ?? spaceId}:${agentIds?.join() ?? ""}`}`;
   const { body, setBody, files } = useDraft(spaceId, draftName);
   const [begun, setBegun] = useKept(`${draftName}:tune`, NO_TUNE);
-  const [optimistic, setOptimistic] = useState<OptimisticMessage[]>([]);
+  const [optimistic, setOptimistic] = useKept(sendingOf(draftName), NONE_SENT);
   const [memory, setMemory] = useState(false);
   const [filesOpen, setFilesOpen] = useState(false);
   const [fileTarget, setFileTarget] = useState<FileLinkTarget | null>(null);
-  const openFilePreview = (target: FileLinkTarget) => {
+  const openFilePreview = useCallback((target: FileLinkTarget) => {
     setFileTarget(target);
     setFilesOpen(true);
-  };
+  }, []);
   const openFiles = () => {
     setFileTarget(null);
     setFilesOpen(true);
@@ -548,13 +552,20 @@ function Conversation({
   const [mode, setMode] = useKept<"queue" | "interrupt">("nootion-chat-send-mode", "queue");
   const queueAct = useAgentAction<{ ok: true; message?: AgentMessageInfo }>(spaceId);
   const scope: FileScope = { kind: "chat", id: chat?.id ?? NEW, projectId };
-  const ready = !!agent && (!!body.trim() || files.ids.length > 0) && !files.pending && !act.isPending;
+  const ready =
+    !!agent &&
+    (!!body.trim() || files.ids.length > 0) &&
+    !files.pending &&
+    !act.isPending &&
+    // The first message begins the conversation: the next one waits until there is one.
+    (!!chat || !optimistic.some((opt) => opt.status === "sending"));
 
   useEffect(() => {
-    if (!optimistic.length) return;
     const serverIds = new Set(serverMessages.map((m) => m.id));
+    // Only when there is one to drop: the list is a new one each time, and would have all of this drawn over and over.
+    if (!optimistic.some((opt) => opt.realId && serverIds.has(opt.realId))) return;
     setOptimistic((prev) => prev.filter((opt) => !(opt.realId && serverIds.has(opt.realId))));
-  }, [serverMessages]);
+  }, [serverMessages, optimistic, setOptimistic]);
   const chatFiles = useQuery({
     queryKey: ["agents", spaceId, "chat-files", chat?.id],
     queryFn: () => api<WorkspaceChangesResponse>(spacePath(spaceId, `/chats/${chat!.id}/files`)),
@@ -563,6 +574,15 @@ function Conversation({
     retry: false,
   });
   const tree = useWorkspaceTree(spaceId, scope, canEdit);
+  // What an answer changed in the files is there once it is.
+  const wasWaiting = useRef(false);
+  useEffect(() => {
+    if (wasWaiting.current && !waiting) {
+      void qc.invalidateQueries({ queryKey: ["agents", spaceId, "chat-files"] });
+      void qc.invalidateQueries({ queryKey: ["agents", spaceId, "workspace-tree"] });
+    }
+    wasWaiting.current = waiting;
+  }, [waiting, qc, spaceId]);
   const fill = (text: string) => setBody((now) => [now.trim(), text].filter(Boolean).join("\n"));
   const slashCommands: SlashCommand[] = [
     { name: "new", icon: SquarePen, label: t("agents.chat.new"), run: () => onOpen(NEW) },
@@ -597,22 +617,31 @@ function Conversation({
 
   const submitOptimistic = (opt: OptimisticMessage, sendInterrupt: boolean) => {
     void (async () => {
+      let id = chat?.id;
+      const settle = (part: Partial<OptimisticMessage>) =>
+        keep(sendingOf(id ? `chat:${id}` : draftName), NONE_SENT, (all) => all.map((x) => (x.tempId === opt.tempId ? { ...x, ...part } : x)));
       try {
-        let id = chat?.id;
         if (!id) {
-          id = (await act.mutateAsync({ path: "/chats", body: { projectId, agentId: agent!.id, model: begun.model, effort: begun.effort } })).chat.id;
+          const { chat: made } = await api<{ chat: AgentChatInfo }>(spacePath(spaceId, "/chats"), {
+            method: "POST",
+            body: { projectId, agentId: agent!.id, model: begun.model, effort: begun.effort },
+          });
+          id = made.id;
+          // Opened at once with what is being said in it, without asking for anything first.
+          keep(sendingOf(`chat:${id}`), NONE_SENT, () => takeKept(sendingOf(draftName), NONE_SENT));
+          qc.setQueryData<AgentChatInfo[]>(["agents", spaceId, "chats"], (all) => [made, ...(all ?? []).filter((c) => c.id !== made.id)]);
+          qc.setQueryData<Read>(["agents", spaceId, "chat", id], (now) => now ?? { chat: made, messages: [], tasks: {} });
+          onOpen(id);
         }
         const res = await api<{ message: AgentMessageInfo }>(spacePath(spaceId, `/chats/${id}/messages`), {
           method: "POST",
           body: { body: opt.body, fileIds: opt.files.map((f) => f.id), ...(sendInterrupt ? { mode: "interrupt" } : { mode: "queue" }) },
         });
-        setOptimistic((prev) => prev.map((x) => (x.tempId === opt.tempId ? { ...x, realId: res.message.id } : x)));
+        settle({ realId: res.message.id });
         void qc.invalidateQueries({ queryKey: ["agents", spaceId, "chat", id] });
         void qc.invalidateQueries({ queryKey: ["agents", spaceId, "chats"] });
-        if (!chat) onOpen(id);
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        setOptimistic((prev) => prev.map((x) => (x.tempId === opt.tempId ? { ...x, status: "failed", error: msg } : x)));
+        settle({ status: "failed", error: err instanceof Error ? err.message : String(err) });
       }
     })();
   };
@@ -644,7 +673,18 @@ function Conversation({
 
   const refillOptimistic = (opt: OptimisticMessage) => {
     setOptimistic((prev) => prev.filter((x) => x.tempId !== opt.tempId));
-    setBody((now) => (now.trim() ? `${now.trimEnd()}\n${opt.body}` : opt.body));
+    refillDraft(draftName, opt.body, opt.files);
+    requestAnimationFrame(() => box.current?.focus());
+  };
+  /** Out of the queue, and back to where it was written. */
+  const recall = async (m: AgentMessageInfo) => {
+    try {
+      await queueAct.mutateAsync({ path: `/chats/${chat!.id}/queue`, body: { action: "remove", messageId: m.id } });
+    } catch {
+      // Said above the box: it is being answered already, and stays where it is.
+      return;
+    }
+    refillDraft(draftName, m.body, m.files);
     requestAnimationFrame(() => box.current?.focus());
   };
   const again = async (m: AgentMessageInfo, text: string) => {
@@ -808,7 +848,7 @@ function Conversation({
           className={`ag-scroll min-h-0 flex-1 overflow-y-auto flex flex-col overscroll-contain px-6 pt-6 ${memory ? "@max-5xl:hidden" : ""}`}
         >
           <div className="shrink-0 grow pb-6">
-            {!chat ? (
+            {!chat && !messages.length ? (
               agent ? (
                 <Empty icon={MessageSquareText} title={t("agents.chat.new")} text={t("agents.chat.start")} />
               ) : (
@@ -821,7 +861,7 @@ function Conversation({
                 text={read.error.message}
                 action={<Button onClick={() => void read.refetch()}>{t("connectors.retry")}</Button>}
               />
-            ) : !read.data ? (
+            ) : chat && !read.data ? (
               <div className="nt-skeleton mx-auto max-w-3xl space-y-6" role="status" aria-label={t("common.loading")}>
                 <SkeletonBar className="ml-auto h-10 w-1/2" />
                 <SkeletonBar className="h-20 w-3/4" />
@@ -839,16 +879,16 @@ function Conversation({
                   const opt = optimisticById.get(m.id);
                   const replyInfo = m.fromType === "agent" ? states.reply.get(m.id) : undefined;
                   const showReplyContext = Boolean(replyInfo && (replyInfo.settledCount > 1 || (replyInfo.target && prevTalk?.id !== replyInfo.target.id)));
-                  const liveTools = !liveReplyToId || liveReplyToId === m.id ? (read.data.liveActivity?.tools ?? []) : [];
+                  const liveTools = !liveReplyToId || liveReplyToId === m.id ? (read.data?.liveActivity?.tools ?? []) : [];
                   return (
                     <Fragment key={m.id}>
-                      {read.data.chat.summary && i === messages.findIndex((x) => x.seq > read.data.chat.summarizedSeq) && (
+                      {read.data?.chat.summary && i === messages.findIndex((x) => x.seq > read.data.chat.summarizedSeq) && (
                         <Summary text={read.data.chat.summary} />
                       )}
                       <Said
                         message={m}
                         // Made for what was asked: shown under the answer, once there is one.
-                        tasks={read.data.tasks[forMessageId ?? ""] ?? []}
+                        tasks={read.data?.tasks[forMessageId ?? ""] ?? []}
                         editing={editing === m.id}
                         onEdit={(on) => setEditing(on ? m.id : null)}
                         onAgain={canEdit && !opt ? (text) => void again(m, text) : undefined}
@@ -919,6 +959,8 @@ function Conversation({
                   <PendingQueueBar
                     items={serverQueued}
                     busy={queueAct.isPending}
+                    room={AGENT_MAX_FILES - files.items.length}
+                    onRecall={(m) => void recall(m)}
                     onAction={(body) => queueAct.mutate({ path: `/chats/${chat.id}/queue`, method: "POST", body })}
                   />
                 )}
@@ -1118,14 +1160,19 @@ function Summary({ text }: { text: string }) {
   );
 }
 
-/** Visible pending message queue above the composer: reorder, withdraw, or promote to immediate send. */
+/** Visible pending message queue above the composer: take back to edit, reorder, withdraw, or promote to immediate send. */
 function PendingQueueBar({
   items,
   busy,
+  room,
+  onRecall,
   onAction,
 }: {
   items: AgentMessageInfo[];
   busy: boolean;
+  /** How many more files the box takes. */
+  room: number;
+  onRecall: (message: AgentMessageInfo) => void;
   onAction: (body: { action: "remove" | "reorder" | "promote"; messageId: string; direction?: "up" | "down" }) => void;
 }) {
   return (
@@ -1143,6 +1190,15 @@ function PendingQueueBar({
             </span>
             <span className="shrink-0 whitespace-nowrap text-warn">{t("agents.chat.queued")}</span>
             <div className="flex shrink-0 items-center gap-0.5">
+              <IconButton
+                label={t("agents.chat.queue.edit")}
+                disabled={busy || m.files.length > room}
+                onClick={() => onRecall(m)}
+                className="size-6 rounded-md disabled:opacity-40"
+                data-queue-edit={m.id}
+              >
+                <Pencil size={13} />
+              </IconButton>
               <IconButton
                 label={t("agents.chat.queue.up")}
                 disabled={busy || idx === 0}

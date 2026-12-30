@@ -1,4 +1,4 @@
-import { AGENT_SECURITY_BOUNDARY, DISPATCH_RULES, agentChatActionsInput, type AgentChatActions, type AgentChatContext } from "@nootion/shared";
+import { AGENT_SECURITY_BOUNDARY, CHAT_COMPACT, CHAT_WAKEUP_PREFIX, DISPATCH_RULES, agentChatActionsInput, type AgentChatActions, type AgentChatContext } from "@nootion/shared";
 import { listed, type LocalFile } from "./files.js";
 import { formatCachedSkillsLines, type CachedSkill } from "./skills.js";
 
@@ -13,6 +13,29 @@ const PLAN_RULE =
 type Said = AgentChatContext["messages"];
 const line = (m: Said[number]) => `${m.fromType === "human" ? "Person" : m.fromType === "system" ? "System" : m.senderName || "Agent"}: ${m.body}`;
 const lengthOf = (said: Said) => said.reduce((n, m) => n + m.body.length, 0);
+
+/**
+ * Of the messages that wait, oldest first, those answered in one go: all a person said in a row. A command, or word of a
+ * task that ended, is a turn of its own.
+ */
+export function takenTogether<T extends { id: string; fromType: string; body: string }>(waiting: T[]): T[] {
+  const alone = (m: T) => m.fromType !== "human" || m.id.startsWith(CHAT_WAKEUP_PREFIX) || m.body.trim() === CHAT_COMPACT;
+  const end = waiting.findIndex(alone);
+  return end < 0 ? waiting : waiting.slice(0, Math.max(end, 1));
+}
+
+/** Several messages as the one to answer: the last of them, with the words of all. */
+export function asOne(together: Said): Said[number] {
+  const last = together.at(-1)!;
+  if (together.length === 1) return last;
+  return {
+    ...last,
+    body: [
+      `${together.length} messages came in while you were busy, oldest first. Handle all of them in this one turn and give one answer that covers each; where they differ, the later one holds.`,
+      ...together.map((m, i) => `### Message ${i + 1}\n${m.body || "(No words, only files.)"}`),
+    ].join("\n\n"),
+  };
+}
 
 /** What to sum up before a message is answered, and what stays as it was said; null when all of it can stay. */
 export function toCompress(before: Said): { older: Said; recent: Said } | null {

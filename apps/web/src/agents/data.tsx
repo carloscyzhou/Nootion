@@ -11,6 +11,7 @@ import {
   type SpaceAgentSettings,
 } from "@nootion/shared";
 import { api } from "../lib/api";
+import { refreshAgents } from "../lib/live";
 
 /** What every part of the page needs about the space shown. */
 export interface AgentSpace {
@@ -87,7 +88,7 @@ export function useAgentAction<T = unknown>(spaceId: string) {
   return useMutation({
     mutationFn: ({ path, method = "POST", body }: { path: string; method?: string; body?: unknown }) =>
       api<T>(spacePath(spaceId, path), { method, body: body ?? {} }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["agents", spaceId] }),
+    onSuccess: () => refreshAgents(qc, spaceId),
   });
 }
 

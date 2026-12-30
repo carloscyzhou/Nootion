@@ -31,6 +31,7 @@ export function createLiveEvents(db: Db) {
   const changedUsers = new Set<string>();
   const renamedSpaces = new Set<string>();
   const changedPages = new Set<string>();
+  const changedAgents = new Set<string>();
   let timer: NodeJS.Timeout | null = null;
 
   const flush = () => {
@@ -38,15 +39,18 @@ export function createLiveEvents(db: Db) {
     const spaces = [...changedSpaces];
     const renamed = [...renamedSpaces];
     const pages = [...changedPages];
+    const agents = [...changedAgents];
     changedSpaces.clear();
     renamedSpaces.clear();
     changedPages.clear();
+    changedAgents.clear();
     if (!clients.size) return changedUsers.clear();
     const audience = sqlite.prepare(
       `SELECT user_id AS userId FROM effective_workspace_members WHERE workspace_id = ?
        UNION SELECT pp.user_id FROM effective_page_permissions pp JOIN pages p ON p.id = pp.page_id WHERE p.workspace_id = ?`,
     );
     const members = sqlite.prepare("SELECT DISTINCT user_id AS userId FROM effective_workspace_members WHERE workspace_id = ?");
+    for (const workspaceId of agents) for (const { userId } of members.all(workspaceId) as { userId: string }[]) send(userId, { type: "agents", workspaceId });
     for (const id of renamed) for (const { userId } of members.all(id) as { userId: string }[]) changedUsers.add(userId);
     const users = [...changedUsers];
     changedUsers.clear();
@@ -138,12 +142,11 @@ export function createLiveEvents(db: Db) {
     };
   }
 
+  /** One message or step says so several times over, and each has every tab ask for all of it again: told once. */
   function notifyAgentsChanged(workspaceId: string) {
     if (!clients.size) return;
-    const members = sqlite.prepare("SELECT DISTINCT user_id AS userId FROM effective_workspace_members WHERE workspace_id = ?");
-    for (const { userId } of members.all(workspaceId) as { userId: string }[]) {
-      send(userId, { type: "agents", workspaceId });
-    }
+    changedAgents.add(workspaceId);
+    timer ??= setTimeout(flush, 150);
   }
 
   function stop() {
