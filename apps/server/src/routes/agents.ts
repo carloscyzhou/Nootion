@@ -742,6 +742,9 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
   app.post<InChat>("/spaces/:spaceId/agents/chats/:chatId/actions", async (req) =>
     chats.act(resolveSpaceCaller(app, req, req.params.spaceId), req.params.spaceId, req.params.chatId, parseBody(agentChatActionsInput, req.body)),
   );
+  app.post<InChat>("/spaces/:spaceId/agents/chats/:chatId/quota-handoff", async (req) =>
+    chats.quotaHandoff(resolveSpaceCaller(app, req, req.params.spaceId), req.params.spaceId, req.params.chatId, parseBody(agentChatRecallInput, req.body).messageId),
+  );
   app.post<InChat>("/spaces/:spaceId/agents/chats/:chatId/activity", async (req) =>
     chats.reportActivity(resolveSpaceCaller(app, req, req.params.spaceId), req.params.spaceId, req.params.chatId, parseBody(agentChatActivityInput, req.body)),
   );
@@ -818,7 +821,7 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
     return { message: app.agentCollab.sendMessage(caller, req.params.spaceId, await withFiles(caller, req.params.spaceId, input)) };
   });
 
-  app.get<{ Params: { spaceId: string }; Querystring: { since?: string; limit?: string; markRead?: string; others?: string } }>(
+  app.get<{ Params: { spaceId: string }; Querystring: { since?: string; limit?: string; markRead?: string; recoverChats?: string; others?: string } }>(
     "/spaces/:spaceId/agents/messages/inbox",
     async (req) => {
       const caller = resolveSpaceCaller(app, req, req.params.spaceId);
@@ -828,6 +831,7 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
         since: req.query.since || undefined,
         limit: Number.isFinite(limit) ? limit : 50,
         markRead: req.query.markRead !== "0",
+        recoverChats: req.query.recoverChats === "1",
         all: others(req.query),
       });
     },

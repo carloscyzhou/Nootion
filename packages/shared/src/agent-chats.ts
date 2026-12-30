@@ -160,6 +160,8 @@ export type AgentChatActions = z.infer<typeof agentChatActionsInput>;
 /** What a runner answers a message of a conversation with. */
 export interface AgentChatContext {
   chat: AgentChatInfo;
+  pendingIds?: string[];
+  checkpoint?: string;
   projectName: string | null;
   projectRepository?: string | null;
   /** Of the space, then of the project. */

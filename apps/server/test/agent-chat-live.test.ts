@@ -41,7 +41,7 @@ async function begin(answerer: AgentAnswerer | null) {
   const say = async (body: string, more: object = {}) => (await admin.post(url(`/chats/${chat.id}/messages`), { body, ...more })).json().message as AgentMessageInfo;
   const read = async () => (await admin.get(url(`/chats/${chat.id}`))).json() as { chat: AgentChatInfo; messages: AgentMessageInfo[] };
   const me = async () => ((await admin.get(url(""))).json().agents as AgentInfo[]).find((a) => a.id === agent.id)!;
-  return { token, chat, say, read, me };
+  return { token, chat, say, read, me, baseUrl };
 }
 const soon = <T>(check: () => Promise<T>) => vi.waitFor(check, { timeout: 8000, interval: 50 });
 const result = (text: string) => ({ text, tokensUsed: 0, costCentsUsed: 0 });
@@ -334,4 +334,58 @@ it("force-recalls an actively processing chat message, aborts the turn, and clea
   // Agent runningTaskIds cleared immediately, so runner aborts on next sync
   expect((await me()).runningTaskIds).not.toContain(`chat:${chat.id}`);
   await soon(async () => expect(aborted).toBe(true));
+});
+
+it("resumes a read but unanswered turn after runner restart with prior activity exactly once", async () => {
+  const { token, chat, say, read, baseUrl } = await begin(null);
+  const headers = { authorization: `Bearer ${token}` };
+  const message = await say("finish remaining work");
+  const inbox = () => app.inject({ method: "GET", url: url("/messages/inbox"), headers });
+  expect((await inbox()).json().messages[0].id).toBe(message.id);
+  expect((await inbox()).json().messages).toHaveLength(0);
+  const at = new Date().toISOString();
+  expect((await app.inject({ method: "POST", url: url(`/chats/${chat.id}/activity`), headers,
+    payload: { at, replyToId: message.id, tools: [{ at, name: "git", what: "verified changes", status: "success" }] } })).statusCode).toBe(200);
+  const prompts: string[] = [];
+  const start = () => new AgentRunner({ baseUrl, agentToken: token,
+    kind: "claude-code", repoDir, dataDir: repoDir, disableQuotaProbe: true, fallbackPollIntervalMs: 200, log: () => {},
+    answerer: async ({ prompt }) => {
+      if (!naming(prompt)) prompts.push(prompt ?? "");
+      return result("finished");
+    } });
+  runner = start();
+  await runner.start();
+  await soon(async () => expect((await read()).chat.waiting).toBe(false));
+  expect(prompts).toHaveLength(1);
+  expect(prompts[0]).toContain("verified changes");
+  await runner.stop();
+  runner = start();
+  await runner.start();
+  expect(prompts).toHaveLength(1);
+});
+
+it("moves pending messages on quota exhaustion without replaying them on reset", async () => {
+  const { token, chat, say, read } = await begin(null);
+  const worker = (await admin.post(url("/tokens"), { name: "backup", kind: "gemini-cli" })).json();
+  const call = async (key: string, path: string, payload?: object) => {
+    const res = await app.inject({ method: payload ? "POST" : "GET", url: path,
+      headers: { authorization: `Bearer ${key}` }, ...(payload ? { payload } : {}) });
+    expect(res.statusCode, res.body).toBe(200);
+    return res.json();
+  };
+  const beat = "/api/agents/heartbeat";
+  await call(worker.token, beat, { status: "idle" });
+  const first = await say("part one");
+  const second = await say("part two");
+  const inbox = url("/messages/inbox?recoverChats=1");
+  await call(token, inbox);
+  const path = url(`/chats/${chat.id}/quota-handoff`);
+  expect((await call(token, path, { messageId: first.id })).moved).toBe(false);
+  await call(token, beat, { status: "idle", quota: { state: "exhausted" } });
+  expect((await call(token, path, { messageId: first.id })).moved).toBe(true);
+  expect((await read()).chat.agentId).toBe(worker.agent.id);
+  await call(token, beat, { status: "idle", quota: null });
+  expect((await call(token, inbox)).messages).toHaveLength(0);
+  expect((await call(worker.token, inbox)).messages.map((m: AgentMessageInfo) => m.id)).toEqual([first.id, second.id]);
+  expect((await call(worker.token, url(`/chats/${chat.id}/context`))).context.pendingIds).toEqual([first.id, second.id]);
 });

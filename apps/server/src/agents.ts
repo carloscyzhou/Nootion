@@ -5774,8 +5774,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
   function getInbox(
     caller: AgentCaller,
     spaceId: string,
-    opts: { since?: string; limit?: number; markRead?: boolean; all?: boolean } = {},
-  ): { messages: AgentMessageInfo[]; nextCursor: string | null } {
+    opts: { since?: string; limit?: number; markRead?: boolean; all?: boolean; recoverChats?: boolean } = {},
+  ): { messages: AgentMessageInfo[]; recoveredIds?: string[]; nextCursor: string | null } {
     const limit = Math.min(Math.max(opts.limit ?? 50, 1), 200);
     const readerKey = caller.type === "agent" ? caller.agentId : `human:${caller.userId}`;
     const cursorSeq = parseCursorSeq(opts.since);
@@ -5887,9 +5887,35 @@ export function createAgentCollaboration(app: FastifyInstance) {
 
     const names = nameMaps(spaceId);
     const messages = relevant.map((r) => toMessageInfo(r, names));
+    const recoveredIds: string[] = [];
+    // A runner can exit between marking inbox items read and replying. Replay only
+    // outstanding turns on its first poll, in order (including task wakeups).
+    if (opts.recoverChats && caller.type === "agent" && !opts.since) {
+      const threads = new Set(db.select({ id: agentChats.id }).from(agentChats)
+        .where(and(eq(agentChats.spaceId, spaceId), eq(agentChats.ownerUserId, caller.userId), isNull(agentChats.archivedAt)))
+        .all().map((c) => CHAT_WORK + c.id));
+      const grouped = new Map<string, typeof rows>();
+      for (const row of rows) {
+        if (!threads.has(row.threadId)) continue;
+        const group = grouped.get(row.threadId) ?? [];
+        group.push(row);
+        grouped.set(row.threadId, group);
+      }
+      const seen = new Set(messages.map((m) => m.id));
+      for (const group of grouped.values()) {
+        const open = unanswered(group);
+        for (const row of open.slice(open.reduce((at, m, i) => m.interrupt ? i : at, 0))) {
+          if (row.toAgentId !== caller.agentId || !row.readBy.includes(readerKey) || seen.has(row.id)) continue;
+          recoveredIds.push(row.id);
+          messages.push(toMessageInfo(row, names));
+        }
+      }
+      messages.sort((a, b) => a.seq - b.seq);
+    }
     const lastSeq = messages.length > 0 ? messages[messages.length - 1]!.seq : cursorSeq;
     return {
       messages,
+      ...(recoveredIds.length ? { recoveredIds } : {}),
       nextCursor: lastSeq !== null && lastSeq !== undefined ? `seq:${lastSeq}` : null,
     };
   }

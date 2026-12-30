@@ -7,6 +7,8 @@ import {
   CHAT_WAKEUP_PREFIX,
   CHAT_WORK,
   dispatch,
+  isBuiltInCli,
+  quotaOut,
   lastTools,
   leastLeft,
   t,
@@ -418,6 +420,32 @@ export function createAgentChats(app: FastifyInstance) {
       });
     },
 
+    // Called only after the CLI stopped. Move the outstanding messages and
+    // routing together. Do not return the turn to a previous reader on reset.
+    quotaHandoff(caller: AgentCaller, spaceId: string, id: string, messageId: string) {
+      const chat = answered(caller, spaceId, id);
+      if (caller.type !== "agent" || chat.archivedAt || chat.agentId !== caller.agentId) return { moved: false };
+      const team = teamOf(chat.ownerUserId, spaceId);
+      if (team.find((a) => a.id === caller.agentId)?.quota?.state !== "exhausted") return { moved: false };
+      const project = collab.listProjects(spaceId).find((p) => p.id === chat.projectId);
+      if (chat.projectId && (!project || project.archivedAt)) return { moved: false };
+      const open = unanswered(db.select().from(agentMessages).where(eq(agentMessages.threadId, threadOf(id))).all());
+      if (!open.some((m) => m.id === messageId) || open.some((m) => m.toAgentId !== caller.agentId)) return { moved: false };
+      const next = team.filter((a) => a.id !== caller.agentId && a.ownerUserId === chat.ownerUserId &&
+        a.scope === "global" && isBuiltInCli(a.kind) && a.listening && !a.paused && !a.archived &&
+        !quotaOut(a.quota) && (leastLeft(a) ?? 100) > 25 && !project?.removedAgentIds.includes(a.id) &&
+        !open.some((m) => m.readBy.includes(a.id)))
+        .sort((a, b) => (leastLeft(b) ?? 50) - (leastLeft(a) ?? 50))[0];
+      if (!next) return { moved: false };
+      db.transaction(() => {
+        db.update(agentMessages).set({ toAgentId: next.id }).where(inArray(agentMessages.id, open.map((m) => m.id))).run();
+        db.update(agentChats).set({ agentId: next.id, model: "", effort: "", updatedAt: new Date() }).where(eq(agentChats.id, id)).run();
+      });
+      liveActivity.delete(id);
+      app.liveEvents?.notifyAgentsChanged(spaceId);
+      return { moved: true, name: next.name };
+    },
+
     /** All that is needed to answer, whoever answered before: what was said since the summary, the memory, the rules and the team. */
     context(caller: AgentCaller, spaceId: string, id: string): AgentChatContext {
       const chat = answered(caller, spaceId, id);
@@ -432,8 +460,15 @@ export function createAgentChats(app: FastifyInstance) {
         .filter((m) => m.kind !== "status_update");
       const rules = collab.settingsForAgent(caller.type === "agent" ? caller.agentId : "")?.rules;
       const allTasks = collab.listTasks(spaceId, { projectId: chat.projectId ?? undefined, viewer: { userId: chat.ownerUserId, all: false }, limit: 200 });
+      const open = unanswered(said);
+      const pending = open.slice(open.reduce((at, m, i) => m.interrupt ? i : at, 0));
+      const live = liveActivity.get(id);
+      const tools = live?.tools.length && pending.some((m) => m.id === live.replyToId)
+        ? live.tools : pending.find((m) => m.activity?.length)?.activity;
       return {
         chat: toInfo(chat),
+        pendingIds: pending.filter((m) => caller.type === "agent" && m.toAgentId === caller.agentId && !chat.archivedAt).map((m) => m.id),
+        checkpoint: tools?.slice(-15).map((t) => [t.status, t.name, t.what, t.steps].map((v) => typeof v === "object" ? JSON.stringify(v) : v).join(" ")).join("\n").slice(-3000),
         projectName: project?.name ?? null,
         projectRepository: project?.repository ?? null,
         rules: [rules, project?.rules].filter(Boolean).join("\n\n"),
