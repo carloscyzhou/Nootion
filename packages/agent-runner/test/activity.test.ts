@@ -59,7 +59,7 @@ describe("what a command line does", () => {
   it("reads the events of Codex, also those that say it failed", () => {
     const begun = { type: "thread.started", thread_id: "t-12345678" };
     const done = asOneAnswer(
-      lines(begun, { type: "item.completed", item: { type: "agent_message", text: "Looking" } }, { type: "item.completed", item: { type: "agent_message", text: "ok" } }, { type: "turn.completed", usage: { input_tokens: 100, cached_input_tokens: 60, output_tokens: 7 } }),
+      lines(begun, { type: "item.completed", item: { type: "agent_message", text: "Looking" } }, { type: "item.completed", item: { type: "agent_message", text: "ok" } }, { type: "turn.completed", usage: { input_tokens: 100, cached_input_tokens: 60, output_tokens: 7, total_tokens: 107 } }),
     );
     expect(parseCliUsageAndOutput(done)).toMatchObject({ text: "ok", tokensUsed: 47, inputTokens: 40, outputTokens: 7 });
     expect(extractSessionId(done)).toBe("t-12345678");
@@ -226,6 +226,16 @@ describe("what a command line does", () => {
       status: "running",
       outputState: "captured",
     });
+  });
+
+  it("publishes explicit Codex commentary immediately and identifies wrapped commands", () => {
+    const out: ToolActivityUpdate[] = [];
+    const read = watchToolStream("/w", (u) => u && out.push(u));
+    read(Buffer.from(lines({ type: "item.completed", item: { type: "agent_message", phase: "commentary", id: "a", text: "Checking tests" } }) + "\n"));
+    expect(out[0]).toMatchObject({ id: "said-a", output: "Checking tests" });
+    read(Buffer.from(lines({ type: "item.started", item: { type: "command_execution", id: "b", command: "/bin/zsh -lc 'pnpm test'" } }) + "\n"));
+    read.flush();
+    expect(out.map((u) => u.what)).toEqual(["Checking tests", "pnpm"]);
   });
 
   it("keeps Codex progress before commands without repeating the answer", () => {

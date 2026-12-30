@@ -105,6 +105,8 @@ describe("a conversation", () => {
     expect(html([tool, plan], true)).not.toContain("·");
 
     // Expanded process log renders Thinking directly as prose interleaved chronologically with tool calls
+    const live = renderToStaticMarkup(createElement(ChatProcessLog, { tools: [{ ...thought, id: "said-a" }, tool], active: true, defaultOpen: true }));
+    expect(live.split("data-chat-process-list")[0]).toContain("Analyze bug");
     const thought2: AgentToolUse = { id: "th2", at: "2026-12-30T00:01:50.000Z", name: "Thinking", what: "Verify fix", status: "success", output: "Verify fix" };
     const expandedHtml = renderToStaticMarkup(createElement(ChatProcessLog, { tools: [thought, tool, thought2], active: false, defaultOpen: true }));
     expect(expandedHtml).toContain("data-chat-thinking-prose");

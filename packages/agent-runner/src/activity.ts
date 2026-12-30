@@ -110,7 +110,9 @@ function purpose(input: Event, cwd: string): string {
   }
   if (typeof input.description === "string") return sanitizeSensitiveText(input.description.replace(/\s+/g, " "), 120);
   const command = [input.command, input.CommandLine].find((v) => typeof v === "string") as string | undefined;
-  const program = command?.trim().split(/\s/)[0] ?? "";
+  // Codex wraps commands in a login shell. Show only the program, never its arguments.
+  const inner = command?.trim().replace(/^(?:[\w./-]+\/)?(?:zsh|bash|sh)\s+-l?c\s+['"]?/, "");
+  const program = inner?.split(/[\s;'"]/, 1)[0] ?? "";
   return /^[\w./-]{1,60}$/.test(program) ? path.basename(program) : "";
 }
 
@@ -791,6 +793,11 @@ export const watchToolStream = (
   opts?: { onEvent?: (event: Event) => void; onThinkingId?: (id: string) => void },
 ) => {
   let said = { id: "", text: "" };
+  function publishProgress(aside: string) {
+    const { text: clean } = sanitizeAgentText(aside, AGENT_TOOL_USE_LIMITS.maxOutputChars);
+    onActivity({ id: `said-${said.id}`.slice(0, 128), name: "Thinking", what: clean.split("\n").find((l) => l.trim())?.trim().slice(0, 120) ?? "", status: "success", outputState: "captured", output: clean });
+    said = { id: "", text: "" };
+  }
   const thoughts = new Map<string, string>();
   return lineReader((line) => {
     const event = parse(line);
@@ -824,17 +831,18 @@ export const watchToolStream = (
       said = text.id && text.id === said.id ? { id: said.id, text: said.text + text.text } : text;
       const plan = planFromText(said.text);
       if (plan) onActivity(plan);
+      // Explicit public commentary can be shown immediately, even without another tool.
+      if (event.type === "item.completed" && record(event.item).phase === "commentary") {
+        const prose = said.text.replace(/^\s*[-*] \[[ xX]\] .*$/gm, "").trim();
+        if (prose) publishProgress(prose);
+      }
     }
     for (const tool of toolEventsIn(event, cwd, logDir)) {
       if (tool.id === PLAN_TOOL_ID && !own) continue;
       if (tool.name === "Thinking" && tool.id && tool.id === emittedThoughtId) continue;
       if (tool.name === "Thinking" && tool.id) opts?.onThinkingId?.(tool.id);
       const aside = tool.status === "running" && tool.id !== PLAN_TOOL_ID && tool.name !== "Thinking" && own ? said.text.replace(/^\s*[-*] \[[ xX]\] .*$/gm, "").trim() : "";
-      if (aside) {
-        const { text: clean } = sanitizeAgentText(aside, AGENT_TOOL_USE_LIMITS.maxOutputChars);
-        onActivity({ id: `said-${said.id}`.slice(0, 128), name: "Thinking", what: clean.split("\n").find((l) => l.trim())?.trim().slice(0, 120) ?? "", status: "success", outputState: "captured", output: clean });
-        said = { id: "", text: "" };
-      }
+      if (aside) publishProgress(aside);
       onActivity(tool);
     }
     opts?.onEvent?.(event);
@@ -849,7 +857,7 @@ export function readUsage(raw: unknown): { tokens: number; inputTokens: number; 
   // Codex counts what came from its cache as input too.
   const inputTokens = Math.max(0, count(usage.input_tokens) - count(usage.cached_input_tokens));
   const said = count(usage.output_tokens);
-  const total = count(usage.total_tokens);
+  const total = Math.max(0, count(usage.total_tokens) - count(usage.cached_input_tokens));
   const outputTokens = inputTokens || said ? Math.max(said, total - inputTokens) : 0;
   return { tokens: Math.max(total, inputTokens + outputTokens), inputTokens, outputTokens };
 }

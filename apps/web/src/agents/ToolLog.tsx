@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { ArrowDown, Ban, CheckCircle2, ChevronRight, Circle, Clock, Loader2, Terminal, XCircle } from "lucide-react";
 import { PLAN_TOOL_ID, t, type AgentPlanStep, type AgentTaskInfo, type AgentToolUse } from "@nootion/shared";
@@ -412,10 +412,17 @@ export function ChatProcessLog({
   }, [active]);
 
   const follow = useRef(true);
-  useEffect(() => {
+  const reveal = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
     const el = scrollRef.current;
+    const row = reveal.current;
+    if (row) {
+      reveal.current = null;
+      row.scrollIntoView({ block: el && row.offsetHeight > el.clientHeight ? "start" : "end", behavior: "instant" });
+      return;
+    }
     if (active && open && el && follow.current) el.scrollTop = el.scrollHeight;
-  }, [active, open, tools.length]);
+  }, [active, open, tools.length, expanded]);
 
   if (!all.length && !active) return null;
 
@@ -432,7 +439,7 @@ export function ChatProcessLog({
   const totalMs = Number.isFinite(firstStart) && lastEnd >= firstStart ? lastEnd - firstStart : null;
   const totalDur = formatToolDuration(totalMs);
   const now = active ? ([...tools].reverse().find((u) => toolOutcome(u, active) === "running") ?? tools.at(-1)) : undefined;
-  const progress = active && !open ? [...tools].reverse().find((u) => u.id?.startsWith("said-"))?.output : undefined;
+  const progress = active ? [...tools].reverse().find((u) => u.id?.startsWith("said-"))?.output : undefined;
   const doingLabel = now ? (now.name === "Thinking" ? t("agents.chat.thinking") : now.name) : "";
   const doingDetail = now?.what ?? "";
   const doingTitle = [doingLabel, doingDetail].filter(Boolean).join(" ");
@@ -448,7 +455,7 @@ export function ChatProcessLog({
   const list = (
     <div
       ref={scrollRef}
-      className="ag-scroll max-h-96 space-y-2 overflow-y-auto overscroll-contain rounded-xl border border-line bg-canvas p-3"
+      className="ag-scroll max-h-[min(24rem,40dvh)] space-y-2 overflow-y-auto overscroll-contain rounded-xl border border-line bg-canvas p-3"
       onScroll={(event) => {
         const el = event.currentTarget;
         follow.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 24;
@@ -499,7 +506,7 @@ export function ChatProcessLog({
               onClick={(event) => {
                 const row = event.currentTarget.parentElement;
                 setExpanded((prev) => ({ ...prev, [key]: !prev[key] }));
-                if (!isOpen) requestAnimationFrame(() => row?.scrollIntoView({ block: "nearest" }));
+                if (!isOpen) reveal.current = row;
               }}
               aria-expanded={isOpen}
               className="flex h-9 w-full items-center gap-2 px-3 text-left text-xs transition-colors outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
@@ -548,7 +555,10 @@ export function ChatProcessLog({
         onClick={() => {
           follow.current = true;
           setOpen((v) => !v);
-          if (!open) requestAnimationFrame(() => scrollRef.current?.scrollIntoView({ block: "nearest" }));
+          if (!open) requestAnimationFrame(() => {
+            const list = scrollRef.current;
+            if (list) list.scrollIntoView({ block: "end", behavior: "instant" });
+          });
         }}
         aria-expanded={open}
         disabled={!tools.length}
