@@ -1831,12 +1831,14 @@ export class AgentRunner {
 
   private clonedRepos = new Map<string, string>();
   private cloneInFlight = new Map<string, Promise<string | null>>();
+  private cloneFailedAt = new Map<string, number>();
 
   /** Finds a project repository locally, or auto-clones it via Nootion's configured GitHub token. */
   private async ensureRepository(address: string): Promise<string | null> {
     const existing = this.clonedRepos.get(address) ?? this.config.findRepository?.(address) ?? null;
     if (existing && fs.statSync(existing, { throwIfNoEntry: false })?.isDirectory()) return existing;
-    if (this.missing.has(address)) return null;
+    const failedAt = this.cloneFailedAt.get(address);
+    if (failedAt && Date.now() - failedAt < 60_000) return null;
     const pending = this.cloneInFlight.get(address);
     if (pending) return pending;
     const task = (async () => {
@@ -1847,10 +1849,12 @@ export class AgentRunner {
         );
         const dir = cloneRepository(os.homedir(), cred);
         this.clonedRepos.set(address, dir);
+        this.cloneFailedAt.delete(address);
+        this.missing.delete(address);
         this.log("info", `Auto-cloned ${address} to ${dir}`);
         return dir;
       } catch (err) {
-        this.missing.add(address);
+        this.cloneFailedAt.set(address, Date.now());
         this.log("warn", `Failed to auto-clone ${address}: ${err instanceof Error ? err.message : String(err)}`);
         return null;
       } finally {

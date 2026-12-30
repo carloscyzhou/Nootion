@@ -7,6 +7,7 @@ import { ask } from "../lib/confirm";
 import { Button } from "./ui";
 import { githubError } from "../editor/githubErrors";
 import { GithubRepos, githubReposKey } from "./GithubRepos";
+import { GithubTokenGuide } from "./GithubTokenGuide";
 
 interface TokenCheck {
   repo: string | null;
@@ -27,14 +28,14 @@ function TokenChecks() {
     queryFn: async () => (await api<{ checks: TokenCheck[] }>("/github/tokens/check")).checks,
     retry: false,
   });
-  if (checks.error) return <p className="text-red-600">{githubError(checks.error)}</p>;
+  if (checks.error) return <p className="text-bad">{githubError(checks.error)}</p>;
   return (
     <ul className="space-y-1" data-github-checks>
       {checks.data?.map((c) => (
-        <li key={c.repo ?? "*"} className={c.problem ? "text-amber-700 dark:text-amber-400" : "text-green-700 dark:text-green-400"}>
+        <li key={c.repo ?? "*"} className={c.problem ? "text-warn" : "text-good"}>
           <span className="font-medium">{c.repo ?? t("githubTokens.all")}</span>
-          {c.login && ` · ${t("githubTokens.check.seen", { login: c.login, repos: c.repos, private: c.private })}`}
-          {c.problem && ` · ${t(`githubTokens.check.${c.problem}`)}`}
+          {c.login && ` — ${t("githubTokens.check.seen", { login: c.login, repos: c.repos, private: c.private })}`}
+          {c.problem && ` — ${t(`githubTokens.check.${c.problem}`)}`}
         </li>
       ))}
     </ul>
@@ -78,8 +79,9 @@ export function GithubTokens() {
     }
   };
   return (
-    <div className="space-y-4 text-sm">
-      <p className="text-neutral-500">{t("githubTokens.help")}</p>
+    <div id="github-tokens" className="space-y-4 text-sm">
+      <p className="text-dim">{t("githubTokens.help")}</p>
+      <GithubTokenGuide configured={Boolean(tokens?.all)} />
       <form
         className="flex flex-wrap items-center gap-2"
         onSubmit={(e) => {
@@ -87,7 +89,7 @@ export function GithubTokens() {
           if (value.trim()) void saveAll(value.trim());
         }}
       >
-        <KeyRound size={15} className="shrink-0 text-neutral-400" />
+        <KeyRound size={15} className="shrink-0 text-dim" />
         <input
           type="password"
           autoComplete="off"
@@ -95,7 +97,7 @@ export function GithubTokens() {
           onChange={(e) => setValue(e.target.value)}
           placeholder={tokens?.all ? t("githubTokens.replace") : t("githubTokens.placeholder")}
           aria-label={t("githubTokens.all")}
-          className="min-w-0 flex-1 rounded-md border border-neutral-300 bg-white px-2.5 py-1.5 outline-none focus:border-blue-500 dark:border-neutral-700 dark:bg-neutral-900"
+          className="h-9 min-w-0 flex-1 rounded-lg border border-line bg-card px-3 text-sm text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
         />
         <Button type="submit" disabled={busy || !value.trim()}>
           {t("common.save")}
@@ -106,19 +108,16 @@ export function GithubTokens() {
           </Button>
         )}
       </form>
-      <p className="text-xs text-neutral-500">
-        {tokens?.all ? t("githubTokens.allSet") : t("githubTokens.allNone")}{" "}
-        <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer" className="underline">
-          {t("github.tokenCreate")}
-        </a>
+      <p className="text-xs text-dim">
+        {tokens?.all ? t("githubTokens.allSet") : t("githubTokens.allNone")}
       </p>
       {!!tokens?.repos.length && (
         <div>
-          <h3 className="mb-1.5 font-medium">{t("githubTokens.repos")}</h3>
-          <ul className="divide-y divide-neutral-200 rounded-md border border-neutral-200 dark:divide-neutral-800 dark:border-neutral-800">
+          <h3 className="mb-1.5 font-medium text-ink">{t("githubTokens.repos")}</h3>
+          <ul className="divide-y divide-line rounded-lg border border-line">
             {tokens.repos.map((repo) => (
               <li key={repo} className="flex items-center gap-2 px-3 py-2">
-                <FolderGit2 size={14} className="shrink-0 text-neutral-400" />
+                <FolderGit2 size={14} className="shrink-0 text-dim" />
                 <span className="min-w-0 flex-1 truncate">{repo}</span>
                 <Button type="button" variant="danger" onClick={() => void removeRepo(repo)}>
                   {t("githubTokens.remove")}
@@ -130,7 +129,7 @@ export function GithubTokens() {
       )}
       <TokenChecks />
       <GithubRepos />
-      {error && <p className="text-red-600">{error}</p>}
+      {error && <p className="text-bad">{error}</p>}
     </div>
   );
 }

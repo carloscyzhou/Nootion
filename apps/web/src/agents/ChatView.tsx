@@ -89,6 +89,7 @@ const CHAT_LIST_BOUNDS = { defaultWidth: 256, min: 200, max: 360 } as const;
 /** Not yet begun: it is made with its first message. */
 const NEW = "new";
 const isReceipt = (m: AgentMessageInfo) => m.id.startsWith("rcpt-") || m.id.startsWith(CHAT_WAKEUP_PREFIX);
+const isSwitchNotice = (m: AgentMessageInfo) => m.kind === "status_update" && m.id.startsWith("sw-");
 const NO_FILES: string[] = [];
 const NO_QUOTES: ChatQuote[] = [];
 const NO_TASKS: AgentTaskInfo[] = [];
@@ -711,6 +712,7 @@ function Conversation({
       const listKey = ["agents", spaceId, "chats"] as const;
       qc.setQueryData<Read>(chatKey, (now) => (now ? { ...now, chat: { ...now.chat, ...updated } } : now));
       qc.setQueryData<AgentChatInfo[]>(listKey, (all) => all?.map((c) => (c.id === chatId ? { ...c, ...updated } : c)));
+      void qc.invalidateQueries({ queryKey: chatKey, exact: true });
     },
     onError: (_err, _vars, ctx) => {
       if (!ctx) return;
@@ -756,12 +758,13 @@ function Conversation({
   };
 
   const recallingIds = useRef(new Set<string>());
-  const serverMessages = inTurn((read.data?.messages ?? []).filter((m) => m.kind !== "status_update" && !recallingIds.current.has(m.id)));
+  const serverMessages = inTurn((read.data?.messages ?? []).filter((m) => (m.kind !== "status_update" || isSwitchNotice(m)) && !recallingIds.current.has(m.id)));
   const { messages, optimisticById } = mergeOptimisticMessages(serverMessages, optimistic, spaceId, `chat:${chat?.id ?? NEW}`);
   const last = messages.at(-1);
-  const lastTalk = [...messages].reverse().find((m) => !isReceipt(m));
+  const lastTalk = [...messages].reverse().find((m) => !isReceipt(m) && !isSwitchNotice(m));
   const liveReplyToId = read.data?.liveActivity?.replyToId;
   const { now: answered, queued } = turnOf(messages, liveReplyToId);
+  const answeringAgent = (answered?.toAgentId ? allAgents.find((a) => a.id === answered.toAgentId) : undefined) ?? agent;
   const serverQueued = turnOf(serverMessages, liveReplyToId).queued.filter((m) => m.fromType === "human");
   const states = messageStates(messages, liveReplyToId);
   const waiting = !!answered;
@@ -1256,20 +1259,20 @@ function Conversation({
                         onRecallProcessing={canEdit && !opt && chat && humanState?.status === "processing" ? () => handleRecallStable(m) : undefined}
                         busy={say.isPending || queueAct.isPending}
                         humanState={humanState}
-                        quotaBlocked={m === answered && Boolean(agent && quotaOut(agent.quota))}
+                        quotaBlocked={m === answered && Boolean(answeringAgent && quotaOut(answeringAgent.quota))}
                         optimistic={opt}
                         onRetryOptimistic={opt ? () => handleRetryOptStable(opt) : undefined}
                         onRefillOptimistic={opt ? () => handleRefillOptStable(opt) : undefined}
                         replyInfo={showReplyContext ? replyInfo : undefined}
                       />
-                      {m === answered && agent && (
+                      {m === answered && answeringAgent && (
                         <li className="space-y-1.5" role="status" data-chat-waiting={m.id}>
                           <div className="flex h-6 items-center gap-2 text-xs text-dim">
-                            <AgentMark kind={agent.kind} size={20} agent={agent} />
-                            {agent.status === "offline" ? (
-                              <span className="truncate">{t("agents.chat.away", { name: agent.name })}</span>
+                            <AgentMark kind={answeringAgent.kind} size={20} agent={answeringAgent} />
+                            {answeringAgent.status === "offline" ? (
+                              <span className="truncate">{t("agents.chat.away", { name: answeringAgent.name })}</span>
                             ) : (
-                              <span className="truncate font-medium text-ink">{agent.name}</span>
+                              <span className="truncate font-medium text-ink">{answeringAgent.name}</span>
                             )}
                             {(humanState?.mergedCount ?? 0) > 0 && (
                               <span className="truncate text-xs text-dim" data-chat-merging>
@@ -1282,18 +1285,18 @@ function Conversation({
                               </span>
                             )}
                           </div>
-                          {quotaOut(agent.quota) ? (
+                          {quotaOut(answeringAgent.quota) ? (
                             <>
-                              <ChatQuotaNotice agent={agent} />
+                              <ChatQuotaNotice agent={answeringAgent} />
                               {liveTools.length > 0 && <ChatProcessLog tools={liveTools} active={false} since={m.createdAt} />}
                             </>
                           ) : (
-                            agent.status !== "offline" && (
+                            answeringAgent.status !== "offline" && (
                               <ChatProcessLog
                                 tools={liveTools}
                                 active
                                 since={m.createdAt}
-                                claimed={agent.runningTaskIds.includes(m.threadId)}
+                                claimed={answeringAgent.runningTaskIds.includes(m.threadId)}
                                 updated={liveReplyToId === m.id ? read.data?.liveActivity?.at : undefined}
                               />
                             )
@@ -2082,6 +2085,18 @@ const Said = memo(function Said({
     onQuote(m.senderName, within || m.body);
   };
   if (m.fromType !== "human") {
+    if (isSwitchNotice(m)) {
+      return (
+        <li className="flex items-center gap-3 py-1 text-xs text-dim" data-chat-switch={m.id}>
+          <span className="h-px flex-1 bg-line" aria-hidden />
+          <span className="min-w-0 truncate" title={m.body}>
+            {m.body}
+          </span>
+          <Ago at={m.createdAt} className="shrink-0" />
+          <span className="h-px flex-1 bg-line" aria-hidden />
+        </li>
+      );
+    }
     const receipt = isReceipt(m);
     if (receipt) return <ReceiptCard message={m} tasks={tasks} />;
     return (

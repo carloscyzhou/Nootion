@@ -120,10 +120,12 @@ export function MessageBox({
               onKeyDown={(e) => {
                 // The Enter that accepts a word or commits raw Latin letters of an input method (Chinese, Japanese…) sends nothing.
                 const imeActive =
-                  e.nativeEvent.isComposing || e.keyCode === 229 || composingRef.current || performance.now() - compositionEndAtRef.current < 120;
+                  e.nativeEvent.isComposing || e.keyCode === 229 || composingRef.current || performance.now() - compositionEndAtRef.current < 200;
                 if (imeActive || mentions.onKeyDown(e)) return;
                 if (e.key === "Escape") onEscape?.();
-                if (e.key === "Enter" && !e.shiftKey) {
+                // On coarse-pointer (touch/mobile) devices, voice dictation and soft keyboards can fire Enter unexpectedly; send only via button.
+                const isTouchDevice = typeof window !== "undefined" && window.matchMedia?.("(pointer: coarse)").matches;
+                if (e.key === "Enter" && !e.shiftKey && !isTouchDevice) {
                   e.preventDefault();
                   onSend();
                 }

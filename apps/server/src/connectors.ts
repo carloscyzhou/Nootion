@@ -21,8 +21,10 @@ import {
 import { connectors } from "./db/schema.js";
 import { HttpError, notFound } from "./http.js";
 import { outboundRequest, PrivateAddressError } from "./net.js";
-import { savedProxyAgent } from "./routes/github.js";
+import { savedGithubTokens, savedProxyAgent } from "./routes/github.js";
 import { decryptSecret, encryptSecret, secretKey } from "./secrets.js";
+
+const isGithubMcpUrl = (url: string) => /^https:\/\/api\.githubcopilot\.com\/mcp\/?$/i.test(url.trim());
 import { getInstanceSettings } from "./settings.js";
 
 /**
@@ -362,13 +364,24 @@ export function createConnectors(app: FastifyInstance) {
         setState(id, "unreadable");
         return null;
       }
+      const withSharedGithub = (s: Secret): Secret => {
+        if (!isGithubMcpUrl(s.url) || s.token || s.tokens?.access_token) return s;
+        const owner = app.db.select({ ownerUserId: connectors.ownerUserId }).from(connectors).where(eq(connectors.id, id)).get()?.ownerUserId;
+        const shared = owner ? savedGithubTokens(app.config.dataDir, app.config.appSecret, owner, "*", "*")[0] : null;
+        return shared ? { ...s, token: shared, header: "Authorization" } : s;
+      };
+      const effectiveSecret = withSharedGithub(secret);
+      if (isGithubMcpUrl(secret.url) && !effectiveSecret.token && !effectiveSecret.tokens?.access_token) {
+        setState(id, "token_needed");
+        return null;
+      }
       try {
-        const old = !secret.token && !!secret.tokens?.expiresAt && secret.tokens.expiresAt < Date.now() + 60_000;
-        if (old && !round && !(await authorize(secret))) {
+        const old = !effectiveSecret.token && !!effectiveSecret.tokens?.expiresAt && effectiveSecret.tokens.expiresAt < Date.now() + 60_000;
+        if (old && !round && !(await authorize(effectiveSecret))) {
           setState(id, "signin");
           return null;
         }
-        const { client, sse } = await connect(secretOf(id) ?? secret, asked);
+        const { client, sse } = await connect(withSharedGithub(secretOf(id) ?? secret), asked);
         if (sse !== !!secret.sse) keep(id, { sse });
         await readTools(id, client);
         const timer = setTimeout(() => void forget(id), KEEP_MS);
@@ -384,7 +397,7 @@ export function createConnectors(app: FastifyInstance) {
           setState(id, ...known(err));
           return null;
         }
-        if (secret.token) {
+        if (effectiveSecret.token) {
           setState(id, "refused");
           return null;
         }
