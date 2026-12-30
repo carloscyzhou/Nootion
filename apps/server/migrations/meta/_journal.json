@@ -694,6 +694,13 @@
       "when": 1798601000000,
       "tag": "0100_chat_backup",
       "breakpoints": true
+    },
+    {
+      "idx": 99,
+      "version": "6",
+      "when": 1798602000000,
+      "tag": "0101_chat_backup_model",
+      "breakpoints": true
     }
   ]
 }

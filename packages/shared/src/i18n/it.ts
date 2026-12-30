@@ -3611,6 +3611,8 @@ export const it: Catalogue = {
   "agents.activity.filter": "Filtra",
   "agents.activity.all": "Tutti",
   "agents.chat.backup": "Riserva per quota",
+  "agents.chat.backupTitle": "Passaggio per quota",
+  "agents.chat.backupAgent": "Passa a",
   "agents.chat.noBackup": "Nessun passaggio",
   "agents.activity.agent": "Agente",
   "agents.activity.kind": "Tipo",

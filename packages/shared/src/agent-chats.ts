@@ -26,6 +26,8 @@ export interface AgentChatInfo {
   title: string;
   agentId: string | null;
   backupAgentId?: string | null;
+  backupModel?: string;
+  backupEffort?: string;
   /** Empty: as the agent is set. */
   model: string;
   effort: string;
@@ -76,6 +78,8 @@ export const agentChatInput = z.object({
   title: z.string().trim().max(120).default(""),
   agentId: id,
   backupAgentId: id.nullable().optional(),
+  backupModel: modelSchema.default(""),
+  backupEffort: effortSchema.default(""),
   model: modelSchema.default(""),
   effort: effortSchema.default(""),
 });
@@ -83,6 +87,8 @@ export const agentChatUpdateInput = z.object({
   title: z.string().trim().min(1).max(120).optional(),
   agentId: id.optional(),
   backupAgentId: id.nullable().optional(),
+  backupModel: modelSchema.optional(),
+  backupEffort: effortSchema.optional(),
   model: modelSchema.optional(),
   effort: effortSchema.optional(),
   archived: z.boolean().optional(),

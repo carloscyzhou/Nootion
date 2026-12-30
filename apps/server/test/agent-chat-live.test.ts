@@ -413,11 +413,27 @@ it("moves pending messages on quota exhaustion without replaying them on reset",
   expect((await call(token, path, { messageId: first.id })).moved).toBe(false);
   await call(token, beat, { status: "idle", quota: { state: "exhausted" } });
   expect((await call(token, path, { messageId: first.id })).moved).toBe(false);
-  await admin.patch(url(`/chats/${chat.id}`), { backupAgentId: worker.agent.id });
-  expect((await read()).chat.backupAgentId).toBe(worker.agent.id);
+  await admin.patch(url(`/chats/${chat.id}`), {
+    backupAgentId: worker.agent.id,
+    backupModel: "gemini-2.5-pro",
+    backupEffort: "high",
+  });
+  const staged = (await read()).chat;
+  expect(staged.backupAgentId).toBe(worker.agent.id);
+  expect(staged.backupModel).toBe("gemini-2.5-pro");
+  expect(staged.backupEffort).toBe("high");
   expect((await call(token, path, { messageId: first.id })).moved).toBe(true);
-  expect((await read()).chat.backupAgentId).toBeNull();
-  expect((await read()).chat.agentId).toBe(worker.agent.id);
+  const moved = (await read()).chat;
+  expect(moved.agentId).toBe(worker.agent.id);
+  expect(moved.model).toBe("gemini-2.5-pro");
+  expect(moved.effort).toBe("high");
+  expect(moved.backupAgentId).toBeNull();
+  expect(moved.backupModel).toBe("");
+  expect(moved.backupEffort).toBe("");
+  // Clearing backupAgentId also clears backupModel & backupEffort
+  await admin.patch(url(`/chats/${chat.id}`), { backupAgentId: worker.agent.id, backupModel: "gemini-2.5-pro", backupEffort: "medium" });
+  await admin.patch(url(`/chats/${chat.id}`), { backupAgentId: null });
+  expect((await read()).chat).toMatchObject({ backupAgentId: null, backupModel: "", backupEffort: "" });
   await call(token, beat, { status: "idle", quota: null });
   expect((await call(token, inbox)).messages).toHaveLength(0);
   expect((await call(worker.token, inbox)).messages.map((m: AgentMessageInfo) => m.id)).toEqual([first.id, second.id]);

@@ -3615,6 +3615,8 @@ export const fr: Messages = {
   "agents.activity.filter": "Filtrer",
   "agents.activity.all": "Tous",
   "agents.chat.backup": "Relais de quota",
+  "agents.chat.backupTitle": "Relais de quota",
+  "agents.chat.backupAgent": "Passer à",
   "agents.chat.noBackup": "Sans relais",
   "agents.activity.agent": "Agent",
   "agents.activity.kind": "Type",

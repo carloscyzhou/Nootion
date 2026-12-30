@@ -3524,6 +3524,8 @@ export const zh: Catalogue = {
   "agents.activity.filter": "筛选",
   "agents.activity.all": "全部",
   "agents.chat.backup": "额度耗尽时交接给",
+  "agents.chat.backupTitle": "额度耗尽交接",
+  "agents.chat.backupAgent": "交接给",
   "agents.chat.noBackup": "不自动交接",
   "agents.activity.agent": "Agent",
   "agents.activity.kind": "类型",
