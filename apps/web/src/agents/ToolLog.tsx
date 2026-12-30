@@ -609,7 +609,7 @@ export function ChatProcessLog({
         )}
         <span className={`min-w-0 truncate tabular-nums ${stale ? "text-warn" : ""}`} title={label} data-chat-stale={stale || undefined}>
           {label}
-          {active && Number.isFinite(idle) && (updated || stale) && "  " + t("agents.chat.silent", { duration: formatToolDuration(idle) })}
+          {active && Number.isFinite(idle) && stale && "  " + t("agents.chat.silent", { duration: formatToolDuration(idle) })}
         </span>
         {steps.length > 0 && (
           <span className="shrink-0 whitespace-nowrap tabular-nums" data-chat-steps>

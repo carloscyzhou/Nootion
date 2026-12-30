@@ -348,7 +348,10 @@ it("flags a silent chat after five minutes and clears the warning on fresh progr
   expect(render(false)).toContain("data-chat-stale");
   expect(render(false)).not.toContain("animate-spin");
   expect(render(true, since)).toContain("data-chat-stale");
-  expect(render(true, new Date().toISOString())).not.toContain("data-chat-stale");
+  expect(render(true, since)).toContain("No update for");
+  const fresh = render(true, new Date().toISOString());
+  expect(fresh).not.toContain("data-chat-stale");
+  expect(fresh).not.toContain("No update for");
 });
 
 it("renders an explicit blocked notice when a waiting chat's agent is out of quota or signed out", () => {
