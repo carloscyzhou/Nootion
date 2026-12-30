@@ -169,7 +169,7 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
       <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden" data-agent-task-view={task.id}>
       {/* Compact, refined fixed Task Header Bar */}
       <div className="shrink-0 border-b border-line bg-card px-3.5 py-3 @3xl:px-6">
-        <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-2.5">
+        <div className="flex flex-col gap-x-6 gap-y-2.5 @3xl:flex-row @3xl:items-start @3xl:justify-between">
           <div className="min-w-0 flex-1">
             <div className="mb-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
               <StatusBadge status={task.status} />
@@ -184,11 +184,11 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
               )}
             </div>
             {!editing && (
-              <h1 className="text-xl font-semibold tracking-tight text-ink [overflow-wrap:anywhere]">{task.title}</h1>
+              <h1 title={task.title} className="h-7 truncate text-xl font-semibold tracking-tight text-ink">{task.title}</h1>
             )}
           </div>
           {!editing && (
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex min-w-0 flex-wrap items-center gap-2 @3xl:max-w-2/3">
               <Button
                 small
                 variant="plain"

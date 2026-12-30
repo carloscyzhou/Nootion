@@ -1,4 +1,8 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { X } from "lucide-react";
+import { t } from "@nootion/shared";
+import { useShown } from "../lib/shown";
+import { IconButton } from "./parts";
 
 export interface PaneBounds {
   defaultWidth: number;
@@ -213,6 +217,86 @@ export function PaneResizeHandle({
       <div
         className={`mx-auto h-full w-0.5 transition-colors ${pane.resizing ? "bg-accent" : "bg-transparent group-hover/edge:bg-dim/40 group-focus-visible/edge:bg-accent"}`}
       />
+    </div>
+  );
+}
+
+/** What clicking an active project row in the navigation rail should do: expand/toggle, enter its board, and keep the mobile drawer open so its conversations stay reachable. */
+export function nextProjectRailClick(state: {
+  here: boolean;
+  inside: boolean;
+  onBoard: boolean;
+  open: boolean;
+}): { open: boolean; navigate: boolean; closeRail: boolean } {
+  const alreadyOnProjectBoard = state.here && !state.inside && state.onBoard;
+  return {
+    open: alreadyOnProjectBoard ? !state.open : true,
+    navigate: !alreadyOnProjectBoard,
+    closeRail: false,
+  };
+}
+
+/** Next open state of the mobile rail drawer after a navigation action. */
+export function nextRailOpen(current: boolean, closeRail = true): boolean {
+  return closeRail ? false : current;
+}
+
+/** The rail over the page, on a phone. */
+export function RailSheet({
+  onClose,
+  scrollTopRef,
+  children,
+}: {
+  onClose: () => void;
+  scrollTopRef?: { current: number };
+  children: ReactNode;
+}) {
+  const box = useRef<HTMLDivElement>(null);
+  const onCloseRef = useRef(onClose);
+  const shown = useShown();
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+  useLayoutEffect(() => {
+    if (!scrollTopRef) return;
+    const scroller = box.current?.querySelector<HTMLElement>("[data-rail-scroll]");
+    if (!scroller) return;
+    scroller.scrollTop = scrollTopRef.current;
+    const onScroll = () => {
+      scrollTopRef.current = scroller.scrollTop;
+    };
+    scroller.addEventListener("scroll", onScroll, { passive: true });
+    return () => scroller.removeEventListener("scroll", onScroll);
+  }, [scrollTopRef]);
+  useEffect(() => {
+    if (!shown) return;
+    box.current?.focus({ preventScroll: true });
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && !e.defaultPrevented && onCloseRef.current();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [shown]);
+  return (
+    <div
+      className="fixed inset-0 z-40 bg-black/40 md:hidden"
+      data-rail-backdrop=""
+      onClick={(e) => e.target === e.currentTarget && onClose()}
+    >
+      <div
+        ref={box}
+        tabIndex={-1}
+        role="dialog"
+        aria-label={t("agents.title")}
+        className="absolute inset-y-0 right-0 flex w-80 max-w-9/10 flex-col overflow-hidden rounded-l-2xl bg-card pb-[env(safe-area-inset-bottom)] outline-none"
+        data-rail-sheet
+      >
+        <div className="flex h-12 shrink-0 items-center justify-between border-b border-line px-4">
+          <span className="text-sm font-semibold">{t("agents.title")}</span>
+          <IconButton label={t("common.close")} onClick={onClose} className="size-8" data-rail-close="">
+            <X size={16} />
+          </IconButton>
+        </div>
+        {children}
+      </div>
     </div>
   );
 }

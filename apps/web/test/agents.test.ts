@@ -26,6 +26,7 @@ import {
   type AgentSpace,
 } from "../src/agents/data";
 import { standing } from "../src/agents/Board";
+import { nextProjectRailClick, nextRailOpen, RailSheet } from "../src/agents/pane";
 import { rollupProgress } from "../src/agents/CollaborationView";
 import { agentState, clock, kindName, loadOf, quotaText } from "../src/agents/parts";
 import { matching } from "../src/agents/PageTree";
@@ -574,4 +575,80 @@ it("offers to delete an agent joined through MCP, at the end of its row, to its 
     renderToStaticMarkup(createElement(AgentRow, { row, open: false, onToggle: none, onOpenAgent: none, busy: false, onStartStop: none, onDelete: none, onRemove }));
   expect(html(none)).toContain('aria-label="Delete agent"');
   expect(html(null)).not.toContain("Delete agent");
+});
+
+describe("mobile project navigation rail", () => {
+  it("expands the clicked project, enters its board, and keeps the mobile rail open", () => {
+    // From all tasks or another project
+    expect(nextProjectRailClick({ here: false, inside: false, onBoard: true, open: false })).toEqual({
+      open: true,
+      navigate: true,
+      closeRail: false,
+    });
+    // Already expanded another project
+    expect(nextProjectRailClick({ here: false, inside: false, onBoard: true, open: true })).toEqual({
+      open: true,
+      navigate: true,
+      closeRail: false,
+    });
+    // From a conversation / closed / activity view of the same project -> jump back to board, stay expanded & keep rail open
+    expect(nextProjectRailClick({ here: true, inside: false, onBoard: false, open: true })).toEqual({
+      open: true,
+      navigate: true,
+      closeRail: false,
+    });
+    // From a task or agent detail inside the same project -> jump back to board, stay expanded & keep rail open
+    expect(nextProjectRailClick({ here: true, inside: true, onBoard: true, open: true })).toEqual({
+      open: true,
+      navigate: true,
+      closeRail: false,
+    });
+    // Already on this project's board -> toggle expanded state without closing the rail
+    expect(nextProjectRailClick({ here: true, inside: false, onBoard: true, open: true })).toEqual({
+      open: false,
+      navigate: false,
+      closeRail: false,
+    });
+    expect(nextProjectRailClick({ here: true, inside: false, onBoard: true, open: false })).toEqual({
+      open: true,
+      navigate: false,
+      closeRail: false,
+    });
+  });
+
+  it("keeps the rail open only when closeRail is false, and closes it for other navigation actions", () => {
+    expect(nextRailOpen(true, false)).toBe(true);
+    expect(nextRailOpen(false, false)).toBe(false);
+    expect(nextRailOpen(true)).toBe(false);
+    expect(nextRailOpen(true, true)).toBe(false);
+    expect(nextRailOpen(false, true)).toBe(false);
+
+    // End-to-end state sequence: open rail -> click project (stays open & expands) -> click chat/task (closes rail, keeps expanded state)
+    let railOpen = true;
+    const opened: Record<string, boolean> = {};
+    const projectClick = nextProjectRailClick({ here: false, inside: false, onBoard: true, open: false });
+    opened["proj-a"] = projectClick.open;
+    railOpen = nextRailOpen(railOpen, projectClick.closeRail);
+    expect(opened["proj-a"]).toBe(true);
+    expect(railOpen).toBe(true);
+
+    // Selecting a concrete conversation or task collapses the sheet while keeping project expansion
+    railOpen = nextRailOpen(railOpen);
+    expect(railOpen).toBe(false);
+    expect(opened["proj-a"]).toBe(true);
+  });
+
+  it("renders the mobile rail sheet with backdrop, close button, and scrollable body", () => {
+    const html = renderToStaticMarkup(
+      createElement(RailSheet, {
+        onClose: () => {},
+        children: createElement("div", { "data-rail-scroll": "" }, "Project list"),
+      }),
+    );
+    expect(html).toContain("data-rail-backdrop");
+    expect(html).toContain("data-rail-sheet");
+    expect(html).toContain("data-rail-close");
+    expect(html).toContain("data-rail-scroll");
+    expect(html).toContain("Project list");
+  });
 });

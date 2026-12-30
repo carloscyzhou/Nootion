@@ -1,4 +1,4 @@
-import { Component, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Component, useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { keepPreviousData, useQueries, useQuery } from "@tanstack/react-query";
 import {
   Archive,
@@ -21,7 +21,6 @@ import {
   Trash2,
   TriangleAlert,
   Users,
-  X,
 } from "lucide-react";
 import {
   atLeast,
@@ -45,7 +44,7 @@ import { workspaceName } from "../lib/labels";
 import { useWorkspaces } from "../lib/queries";
 import { useKept } from "../lib/kept";
 import { useSession } from "../lib/session";
-import { usePaneSearchParams, useShown } from "../lib/shown";
+import { usePaneSearchParams } from "../lib/shown";
 import { IN_SPLIT } from "../lib/split";
 import { getTabs, openInTab } from "../lib/tabs";
 import { Badge } from "../ui/badge";
@@ -71,7 +70,7 @@ import {
   type AgentInSpaces,
   type AgentSpace,
 } from "./data";
-import { buildAgentsPath, PaneResizeHandle, splitPaneKey, usePaneState } from "./pane";
+import { buildAgentsPath, nextProjectRailClick, nextRailOpen, PaneResizeHandle, RailSheet, splitPaneKey, usePaneState } from "./pane";
 import { AgentMark, agentDoing, agentState, Button, IconButton, isChatting, StatusText, loadOf, Picker, Segments } from "./parts";
 import { LazyScroll } from "./LazyScroll";
 import { ProjectDialog } from "./ProjectDialog";
@@ -108,6 +107,8 @@ export function AgentsPage() {
   const [opened, setOpened] = useState<Record<string, boolean>>({});
   // On a phone the rail comes over the page.
   const [railOpen, setRailOpen] = useState(false);
+  const railScrollTop = useRef(0);
+  const closeRail = useCallback(() => setRailOpen(false), []);
   const rail = usePaneState(splitPaneKey("nootion-agents-rail", IN_SPLIT), { ...RAIL_BOUNDS, defaultCollapsed: IN_SPLIT });
   const [showOthers, setShowOthers] = useState(false);
   const userId = useSession().user?.id ?? "";
@@ -144,11 +145,11 @@ export function AgentsPage() {
   // Where one was before a task was opened: back leads there.
   const [lastView, setLastView] = useState(isView(selected) ? selected : params.get("chat") ? CHAT : null);
   const project = projects.flatMap((q) => q.data ?? []).find((p) => p.id === params.get("project")) ?? null;
-  const select = (task: string | null, to: { space?: string; project?: string | null } = {}) => {
+  const select = (task: string | null, to: { space?: string; project?: string | null; closeRail?: boolean } = {}) => {
     const space = list.length > 1 ? (to.space === undefined ? explicitSpace : to.space || undefined) : undefined;
     const inProject = to.project === undefined ? project?.id : to.project;
     const normalizedTask = task === BOARD ? null : task;
-    setRailOpen(false);
+    setRailOpen((was) => nextRailOpen(was, to.closeRail));
     if (!task || isView(task)) setLastView(task === QUOTA ? null : normalizedTask);
     const parentChat = task === CHAT && selected && !isView(selected) ? params.get("chat") : null;
     setParams({
@@ -375,7 +376,7 @@ export function AgentsPage() {
   );
 
   const railBody = (
-    <div className="ag-scroll min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain px-3 py-3">
+    <div className="ag-scroll min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain px-3 py-3" data-rail-scroll="">
       <RailSection
         title={t("agents.projects")}
         add={canEdit ? { label: t("agents.project.new"), onClick: () => openModal("project"), data: "new-project" } : null}
@@ -399,8 +400,14 @@ export function AgentsPage() {
                       expanded={open}
                       tabPath={buildAgentsPath({ space: explicitSpace, project: p.id })}
                       onClick={() => {
-                        setOpened((o) => ({ ...o, [p.id]: here && !agent && !task && view === BOARD ? !open : true }));
-                        if (!here || agent || task || view !== BOARD) select(null, { project: p.id });
+                        const next = nextProjectRailClick({
+                          here,
+                          inside: !!agent || !!task,
+                          onBoard: view === BOARD,
+                          open,
+                        });
+                        setOpened((o) => ({ ...o, [p.id]: next.open }));
+                        if (next.navigate) select(null, { project: p.id, closeRail: next.closeRail });
                       }}
                       data={{ "data-project": p.name }}
                     >
@@ -627,7 +634,7 @@ export function AgentsPage() {
             </nav>
           )}
           {railOpen && (
-            <RailSheet onClose={() => setRailOpen(false)}>
+            <RailSheet onClose={closeRail} scrollTopRef={railScrollTop}>
               {railTop}
               {railBody}
               {railFoot}
@@ -820,39 +827,6 @@ function PageSkeleton({
           </div>
         )}
         <div className="min-h-0 flex-1 overflow-hidden">{children}</div>
-      </div>
-    </div>
-  );
-}
-
-/** The rail over the page, on a phone. */
-function RailSheet({ onClose, children }: { onClose: () => void; children: ReactNode }) {
-  const box = useRef<HTMLDivElement>(null);
-  const shown = useShown();
-  useEffect(() => {
-    if (!shown) return;
-    box.current?.focus();
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && !e.defaultPrevented && onClose();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [shown, onClose]);
-  return (
-    <div className="fixed inset-0 z-40 bg-black/40 md:hidden" onClick={(e) => e.target === e.currentTarget && onClose()}>
-      <div
-        ref={box}
-        tabIndex={-1}
-        role="dialog"
-        aria-label={t("agents.title")}
-        className="absolute inset-y-0 right-0 flex w-80 max-w-9/10 flex-col overflow-hidden rounded-l-2xl bg-card pb-[env(safe-area-inset-bottom)] outline-none"
-        data-rail-sheet
-      >
-        <div className="flex h-12 shrink-0 items-center justify-between border-b border-line px-4">
-          <span className="text-sm font-semibold">{t("agents.title")}</span>
-          <IconButton label={t("common.close")} onClick={onClose} className="size-8">
-            <X size={16} />
-          </IconButton>
-        </div>
-        {children}
       </div>
     </div>
   );
