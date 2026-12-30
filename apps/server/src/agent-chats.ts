@@ -35,7 +35,7 @@ import type { z } from "zod";
 import type { agentChatInput, agentChatMessageInput, agentChatSummaryInput, agentChatUpdateInput } from "@nootion/shared";
 import type { AgentCaller } from "./agents.js";
 import { usageList } from "./agent-usage.js";
-import { agentTaskChats, agentChats, agentIdentities, agentMessages, agentProjects, agents, agentTasks, users } from "./db/schema.js";
+import { agentTaskChats, agentChats, agentIdentities, agentMessages, agentProjects, agents, agentTasks, pages, users } from "./db/schema.js";
 import { HttpError } from "./http.js";
 import { withLocale } from "./i18n.js";
 
@@ -821,6 +821,11 @@ export function createAgentChats(app: FastifyInstance) {
         recentQuestions,
         pendingIds: pending.filter((m) => caller.type === "agent" && m.toAgentId === caller.agentId && !chat.archivedAt).map((m) => m.id),
         checkpoint: tools?.slice(-15).map((t) => [t.status, t.name, t.what, t.steps].map((v) => typeof v === "object" ? JSON.stringify(v) : v).join(" ")).join("\n").slice(-3000),
+        projectPages: project?.pageIds.length
+          ? db.select({ id: pages.id, title: pages.title }).from(pages)
+              .where(and(eq(pages.workspaceId, spaceId), inArray(pages.id, project.pageIds), isNull(pages.deletedAt)))
+              .orderBy(asc(pages.id)).all()
+          : [],
         projectName: project?.name ?? null,
         projectRepository: project?.repository ?? null,
         rules: [rules, project?.rules].filter(Boolean).join("\n\n"),

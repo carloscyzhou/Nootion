@@ -119,6 +119,7 @@ describe("persistent conversation session reuse", () => {
     const ctx: AgentChatContext = {
       chat: { id: "chat-1", spaceId: "s1", projectId: "p1", title: "Project chat", summary: "", summarySeq: 0, model: "", effort: "" } as never,
       projectName: "Shop",
+      projectPages: [{ id: "doc1", title: "Roadmap" }],
       rules: "Rule 1: Always follow DESIGN.md.\n".repeat(40),
       team: [
         { id: "a1", name: "claude-macmini", duty: "Backend & runner", left: 65, model: "claude-sonnet-4-6", effort: "medium" },
@@ -140,6 +141,8 @@ describe("persistent conversation session reuse", () => {
       message: ctx.messages[0]!,
       before: [],
     });
+    expect(fullTurn1).toContain("Roadmap");
+    expect(fullTurn1).toContain("[title](/page/ID)");
     expect(fullTurn1).toContain("reply_to_id");
     expect(fullTurn1).toContain("all the agent needs and nothing more");
     expect(fullTurn1).toContain("comes back to you to be accepted");

@@ -3,6 +3,7 @@ import { Link, useInRouterContext } from "react-router-dom";
 import { Braces, Check, Copy, Database, FileCode2, FileImage, FileText, Hash, Lock, Settings2, SquareTerminal, Table2, type LucideIcon } from "lucide-react";
 import { t } from "@nootion/shared";
 import { highlightLines, isLoaded, loadLanguage, MERMAID, PLAIN_TEXT, resolveLanguage } from "../editor/codeLanguages";
+import { open, updateTabs } from "../lib/tabs";
 import { api } from "../lib/api";
 import { copyText } from "../lib/browser";
 import { openImageViewer } from "../editor/imageViewer";
@@ -81,7 +82,7 @@ const A = ({ href, children }: { href: string; children: string }) => (
 /** A picture or file sent to Nootion. */
 const UPLOADED = /^\/api\/attachments\/[\w-]+$/;
 /** An internal Nootion page link inserted via `@` mention. */
-const NOOTION_PAGE = /^\/page\/([\w-]+)$/;
+const NOOTION_PAGE = /^\/page\/([\w-]+)\/?(?:[?#].*)?$/;
 
 function PageLinkChip({ href, pageId, label }: { href: string; pageId: string; label: string }) {
   const inRouter = useInRouterContext();
@@ -94,7 +95,15 @@ function PageLinkChip({ href, pageId, label }: { href: string; pageId: string; l
     </>
   );
   return inRouter ? (
-    <Link to={href} className={cls} data-page-link={pageId}>
+    <Link
+      to={href}
+      className={cls}
+      data-page-link={pageId}
+      onClick={(event) => {
+        if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        updateTabs((state) => state.enabled ? open(state, href, { current: location.pathname + location.search }) : state);
+      }}
+    >
       {content}
     </Link>
   ) : (
@@ -197,9 +206,9 @@ function inline(text: string, onOpenFile: ((target: FileLinkTarget) => void) | n
           </A>
         );
       }
-      const pageMatch = !link[1] ? NOOTION_PAGE.exec(href) : null;
+      const pageMatch = !link[1] ? NOOTION_PAGE.exec(src) : null;
       if (pageMatch) {
-        return <PageLinkChip key={i} href={href} pageId={pageMatch[1]!} label={label} />;
+        return <PageLinkChip key={i} href={src} pageId={pageMatch[1]!} label={label} />;
       }
       if (/^https?:\/\//i.test(href)) {
         return (
@@ -220,6 +229,9 @@ function inline(text: string, onOpenFile: ((target: FileLinkTarget) => void) | n
       );
     }
     if (/^https?:\/\//i.test(part)) {
+      const src = typeof window !== "undefined" && part.startsWith(window.location.origin + "/") ? part.slice(window.location.origin.length) : part;
+      const page = NOOTION_PAGE.exec(src);
+      if (page) return <PageLinkChip key={i} href={src} pageId={page[1]!} label={part} />;
       return (
         <A key={i} href={part}>
           {part}

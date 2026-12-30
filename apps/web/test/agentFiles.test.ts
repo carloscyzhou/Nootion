@@ -182,6 +182,9 @@ describe("the files of agents' messages and tasks", () => {
     const html = renderToStaticMarkup(createElement(RichText, { text: `See ${ref}` }));
     expect(html).toContain('data-page-link="grand"');
     expect(html).toContain('href="/page/grand"');
+    const deep = renderToStaticMarkup(createElement(RichText, { text: "[Draft](/page/grand?view=1#block)" }));
+    expect(deep).toContain('data-page-link="grand"');
+    expect(deep).toContain('href="/page/grand?view=1#block"');
   });
 
   it("come back with the words of a message that is taken back, after what is being written", () => {

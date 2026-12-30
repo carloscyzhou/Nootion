@@ -190,6 +190,7 @@ export interface AgentChatContext {
   chat: AgentChatInfo;
   pendingIds?: string[];
   checkpoint?: string;
+  projectPages?: { id: string; title: string }[];
   projectName: string | null;
   projectRepository?: string | null;
   /** Of the space, then of the project. */
