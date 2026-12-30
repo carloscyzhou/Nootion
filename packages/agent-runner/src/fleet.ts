@@ -4,7 +4,7 @@ import { accountOf, accountSummary, planUsage } from "./account.js";
 import { cliEnvForAccount, reconcileServerAccountAction, syncLocalAccounts, type LocalRunnerAccount } from "./accounts.js";
 import { askPlan, planTold } from "./adapters.js";
 import { detectAvailableClis, findCli, defaultsOf, tuningOf } from "./clis.js";
-import { connectFound, savedComputers, savedConnections, type SavedConnection } from "./connect.js";
+import { connectFound, prepareMcp, savedComputers, savedConnections, type SavedConnection } from "./connect.js";
 import { FairCliQueue } from "./fair-queue.js";
 import { acquireInstanceLock, type AcquiredInstanceLock } from "./lock.js";
 import { defaultDataDir, writeUserMcpConfig } from "./profile.js";
@@ -228,6 +228,15 @@ export class Fleet {
     const { home, background } = this.opts;
     const dataDir = this.dataDir;
     const mcpConfigPath = writeUserMcpConfig(dataDir, c.kind, c.baseUrl, c.token) ?? undefined;
+    let mcpSaid: string | undefined;
+    /** Before each start of the command line: also for accounts connected before it was set up for them. */
+    const prepare = async () => {
+      const problem = await prepareMcp(c, home, this.opts.managedAccount?.cliConfigDir);
+      if (problem && problem !== mcpSaid) this.say(`${c.name}: Nootion MCP isn't available: ${problem}`);
+      mcpSaid = problem;
+      return problem;
+    };
+    void prepare();
     try {
       while (!this.stopped) {
         const runner = new AgentRunner({
@@ -255,6 +264,7 @@ export class Fleet {
                 }
               },
           mcpConfigPath,
+          prepareMcp: prepare,
           account: () => accountOf(c.kind, home, this.cliEnv),
           accountSummary: () => accountSummary(c.kind, home, this.cliEnv),
           usage: () => planUsage(c.kind, home, new Date(), this.cliEnv),

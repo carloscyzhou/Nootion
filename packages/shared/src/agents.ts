@@ -167,6 +167,7 @@ export const MCP_TOOL_GROUPS = {
     "task_list",
     "message_send",
     "message_thread",
+    "agent_list",
     "context_pack",
     "file_upload",
     "read_file",

@@ -85,44 +85,90 @@ export function withServer(text: string, server: Record<string, unknown>, among 
   return `${JSON.stringify(config, null, 2)}\n`;
 }
 
-const codexFolder = (home: string) => process.env.CODEX_HOME || path.join(home, ".codex");
+/** Where a command line keeps its MCP servers under `home`, and how ours is written there; null for Claude Code, told by its own command. */
+function mcpSettings(c: SavedConnection, home: string, codexHome = path.join(home, ".codex")): { file: string; change: (text: string) => string } | null {
+  const url = `${c.baseUrl.replace(/\/+$/, "")}/mcp`;
+  const headers = { Authorization: `Bearer ${c.token}` };
+  const json = (file: string, server: Record<string, unknown>, among?: string) => ({ file, change: (text: string) => withServer(text, server, among) });
+  // trust: with nobody there to say yes, Gemini CLI and Qwen Code refuse the tools of any other server.
+  if (c.kind === "codex") return { file: path.join(codexHome, "config.toml"), change: (text) => withCodexServer(text, url, c.token) };
+  if (c.kind === "antigravity") return json(path.join(home, ".gemini", "config", "mcp_config.json"), { serverUrl: url, headers });
+  if (c.kind === "gemini-cli") return json(path.join(home, ".gemini", "settings.json"), { type: "http", url, headers, trust: true });
+  if (c.kind === "qwen-code") return json(path.join(home, ".qwen", "settings.json"), { httpUrl: url, headers, trust: true });
+  if (c.kind === "copilot") return json(path.join(home, ".copilot", "mcp-config.json"), { type: "http", url, headers, tools: ["*"] });
+  if (c.kind === "grok-build") return { file: path.join(home, ".grok", "config.toml"), change: (text) => withCodexServer(text, url, c.token, "headers") };
+  if (c.kind === "opencode") {
+    const folder = path.join(home, ".config", "opencode");
+    const file = ["opencode.jsonc", "opencode.json"].map((name) => path.join(folder, name)).find((name) => fs.existsSync(name));
+    return json(file ?? path.join(folder, "opencode.json"), { type: "remote", url, headers }, "mcp");
+  }
+  return null;
+}
+
+const textOf = (file: string) => (fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "");
 
 /** Adds Nootion's MCP server to a command line, with its agent's identity. */
 function configureTool(c: SavedConnection, home: string, run: Run) {
-  const url = `${c.baseUrl}/mcp`;
-  const edit = (file: string, change: (text: string) => string) => writePrivate(file, change(fs.existsSync(file) ? fs.readFileSync(file, "utf8") : ""));
-  const headers = { Authorization: `Bearer ${c.token}` };
   if (c.kind === "claude-code") {
+    const url = `${c.baseUrl}/mcp`;
     const claude = findCli("claude-code", home) ?? "claude";
     try {
       run(claude, ["mcp", "remove", "--scope", "user", MCP_NAME]);
     } catch {
       // Not there yet.
     }
-    const server = JSON.stringify({ type: "http", url, headers });
+    const server = JSON.stringify({ type: "http", url, headers: { Authorization: `Bearer ${c.token}` } });
     try {
       run(claude, ["mcp", "add-json", "--scope", "user", MCP_NAME, process.platform === "win32" ? `"${server.replace(/"/g, '\\"')}"` : server]);
     } catch {
       // Never the command itself: it holds the token.
       throw new Error("`claude mcp add-json` failed");
     }
-  } else if (c.kind === "codex") {
-    edit(path.join(codexFolder(home), "config.toml"), (text) => withCodexServer(text, url, c.token));
-  } else if (c.kind === "antigravity") {
-    edit(path.join(home, ".gemini", "config", "mcp_config.json"), (text) => withServer(text, { serverUrl: url, headers }));
-  } else if (c.kind === "gemini-cli") {
-    edit(path.join(home, ".gemini", "settings.json"), (text) => withServer(text, { type: "http", url, headers }));
-  } else if (c.kind === "qwen-code") {
-    edit(path.join(home, ".qwen", "settings.json"), (text) => withServer(text, { httpUrl: url, headers }));
-  } else if (c.kind === "copilot") {
-    edit(path.join(home, ".copilot", "mcp-config.json"), (text) => withServer(text, { type: "http", url, headers, tools: ["*"] }));
-  } else if (c.kind === "grok-build") {
-    edit(path.join(home, ".grok", "config.toml"), (text) => withCodexServer(text, url, c.token, "headers"));
-  } else if (c.kind === "opencode") {
-    const folder = path.join(home, ".config", "opencode");
-    const file = ["opencode.jsonc", "opencode.json"].map((name) => path.join(folder, name)).find((name) => fs.existsSync(name));
-    edit(file ?? path.join(folder, "opencode.json"), (text) => withServer(text, { type: "remote", url, headers }, "mcp"));
+    return;
   }
+  const settings = mcpSettings(c, home, process.env.CODEX_HOME || undefined);
+  if (settings) writePrivate(settings.file, settings.change(textOf(settings.file)));
+}
+
+/**
+ * Before a command line starts: sees to it that it finds Nootion's tools with its own agent's token, and says why when it
+ * can't. The settings of an account kept apart are written, also for those connected before; the person's own never are.
+ */
+export async function prepareMcp(c: SavedConnection, home: string, cliConfigDir?: string): Promise<string | undefined> {
+  // Claude Code and Codex are told as they start (adapters.ts).
+  const settings = ["claude-code", "codex"].includes(c.kind) ? null : mcpSettings(c, cliConfigDir ?? home);
+  if (settings) {
+    try {
+      const text = textOf(settings.file);
+      if (cliConfigDir) {
+        const next = settings.change(text);
+        if (next !== text) writePrivate(settings.file, next);
+      } else if (!text.includes(c.token)) {
+        return say(
+          `${settings.file} 里没有这个 Agent 的 ${MCP_NAME}：请在 Nootion 里重新复制连接命令运行，或把它登录为独立账号`,
+          `${settings.file} has no ${MCP_NAME} of this agent: run the connect command of Nootion again, or sign it in as an account of its own`,
+        );
+      }
+    } catch (err) {
+      // Of a file that can't be parsed, never what is in it.
+      const why = err instanceof SyntaxError ? say("不是有效的 JSON", "it isn't valid JSON") : (err as NodeJS.ErrnoException).code;
+      return say(`没能写入 ${settings.file}（${why}）`, `couldn't set up ${settings.file} (${why})`);
+    }
+  }
+  try {
+    const res = await fetch(`${c.baseUrl.replace(/\/+$/, "")}/mcp`, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${c.token}` },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (res.status === 401) return say("Nootion 不认这个 Agent 的令牌（已断开或已轮换），请重新连接", "Nootion refuses this agent's token (disconnected or replaced): connect it again");
+    if (!res.ok) return say(`Nootion 的 MCP 接口返回 HTTP ${res.status}`, `Nootion's MCP endpoint answered HTTP ${res.status}`);
+    if (!(await res.text()).includes('"message_send"')) return say("Nootion 的 MCP 接口没有给出 message_send 等工具", "Nootion's MCP endpoint doesn't offer message_send");
+  } catch (err) {
+    return say(`连不上 Nootion 的 MCP 接口（${(err as Error).message}）`, `Nootion's MCP endpoint can't be reached (${(err as Error).message})`);
+  }
+  return undefined;
 }
 
 /**

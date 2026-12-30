@@ -83,6 +83,8 @@ export interface AgentRunnerConfig {
   onAccountAction?: (action: RunnerAccountDesiredAction, opts?: { clearLocalConfig?: boolean }) => Promise<void> | void;
   /** Optional isolated per-user MCP config file (e.g. for Claude Code `--mcp-config`). */
   mcpConfigPath?: string;
+  /** Before each start of the command line: sees to its access to Nootion's MCP tools, and says why when there is none. */
+  prepareMcp?: () => Promise<string | undefined>;
   /** Tells one account of its command line from another, by what it keeps on this computer; null when nobody is signed in. */
   account?: () => string | null;
   /** Non-secret CLI account fingerprint + masked label reported to Nootion for shared-quota display. */
@@ -332,8 +334,11 @@ export class AgentRunner {
 
   constructor(private readonly config: AgentRunnerConfig) {
     this.baseUrl = config.baseUrl.replace(/\/+$/, "");
-    this.executor = config.executor ?? defaultCliExecutor;
-    this.answerer = config.answerer ?? defaultCliAnswerer;
+    const [execute, answer] = [config.executor ?? defaultCliExecutor, config.answerer ?? defaultCliAnswerer];
+    // Whatever it is started for, it has Nootion's tools, or is told why not.
+    this.executor = async (input) => execute({ ...input, mcpProblem: await config.prepareMcp?.() });
+    this.answerer = async (input) =>
+      answer({ mcpConfigPath: config.mcpConfigPath, mcpUrl: `${this.baseUrl}/mcp`, agentToken: config.agentToken, ...input, mcpProblem: await config.prepareMcp?.() });
     this.probeDisabled = config.disableQuotaProbe ?? isQuotaProbeDisabled(os.homedir(), process.env, config.dataDir);
     this.maxCycles = Math.max(1, config.maxSameReasonCycles ?? MAX_SAME_REASON_BLOCK_CYCLES);
     this.log =
@@ -1561,9 +1566,6 @@ export class AgentRunner {
         ...(opts?.fullAccess ? { fullAccess: true } : {}),
         ...(opts?.trackActivity ? { onActivity: onChatActivity } : {}),
         signal,
-        mcpConfigPath: this.config.mcpConfigPath,
-        mcpUrl: `${this.baseUrl}/mcp`,
-        agentToken: this.config.agentToken,
         skillsDir: this.skillsDir(),
         cachedSkills: this.cachedSkills,
         ...(sessionId ? { sessionId } : {}),

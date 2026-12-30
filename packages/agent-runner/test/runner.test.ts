@@ -164,7 +164,15 @@ describe("@nootion/agent-runner security, CLI adapters, and git worktree isolati
       prompt,
     );
     expect(codexSpec.binary).toBe("codex");
-    expect(codexSpec.args.slice(0, 3)).toEqual(["exec", "--cd", "/tmp/wt"]);
+    // Nootion's MCP server with this agent's own token, whatever is in config.toml; the token itself isn't in the arguments.
+    expect(codexSpec.args.slice(0, 9)).toEqual([
+      ...["-c", 'mcp_servers.nootion-agent.url="http://localhost:3000/mcp"'],
+      ...["-c", 'mcp_servers.nootion-agent.bearer_token_env_var="NOOTION_AGENT_TOKEN"'],
+      ...["-c", "mcp_servers.nootion-agent.http_headers={}"],
+      ...["exec", "--cd", "/tmp/wt"],
+    ]);
+    expect(codexSpec.args.join(" ")).not.toContain("nta_secret");
+    expect(codexSpec.env).toMatchObject({ NOOTION_AGENT_TOKEN: "nta_secret" });
 
     const claudeSpec = buildCliInvocation(
       {
