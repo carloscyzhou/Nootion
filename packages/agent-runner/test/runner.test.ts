@@ -173,6 +173,8 @@ describe("@nootion/agent-runner security, CLI adapters, and git worktree isolati
     ]);
     expect(codexSpec.args.join(" ")).not.toContain("nta_secret");
     expect(codexSpec.env).toMatchObject({ NOOTION_AGENT_TOKEN: "nta_secret" });
+    const without = { kind: "codex", mode: "implement", worktreePath: "/tmp/wt", branch: "b", mcpUrl: "u", agentToken: "t", contextPack: sampleContextPack, mcpProblem: "HTTP 502" } as const;
+    for (const session of [undefined, "session-1"]) expect(buildCliInvocation(without, "Go on", session).args.at(-1)).toContain("Reason: HTTP 502");
 
     const claudeSpec = buildCliInvocation(
       {

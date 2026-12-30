@@ -303,7 +303,7 @@ const withMcpNote = (prompt: string, problem?: string) =>
 
 /** The command that does a task (§2, §7.7): with Nootion's address and this agent's token; the CLI's own sign-in stays its own (§1.1, §6). */
 export function buildCliInvocation(input: CliExecutionInput, prompt: string, sessionId?: string): CliInvocationSpec {
-  const spec = invocation(input.kind, "work", prompt, input.worktreePath, undefined, input.tune, sessionId);
+  const spec = invocation(input.kind, "work", withMcpNote(prompt, input.mcpProblem), input.worktreePath, undefined, input.tune, sessionId);
   const args = withMcp(input.kind, spec.args, input);
   return {
     ...spec,
@@ -574,7 +574,7 @@ export const defaultCliExecutor: AgentExecutor = async (input) => {
 
   if (tryResume) {
     const resumePrompt = input.followUpPrompt || buildResumePrompt(input);
-    const resumeSpec = buildCliInvocation(input, withMcpNote(resumePrompt, input.mcpProblem), input.sessionId);
+    const resumeSpec = buildCliInvocation(input, resumePrompt, input.sessionId);
     try {
       const out = await runCli(input.kind, resumeSpec, input.worktreePath, { signal: input.signal, onActivity: input.onActivity, onProgress: input.onProgress, logDir: input.logDir });
       stdout = out.stdout;
@@ -588,7 +588,7 @@ export const defaultCliExecutor: AgentExecutor = async (input) => {
 
   if (!resumed) {
     const freshPrompt = input.followUpPrompt ? `${buildAgentPrompt(input)}\n\n### New Instructions from User\n${input.followUpPrompt}` : buildAgentPrompt(input);
-    const spec = buildCliInvocation(input, withMcpNote(freshPrompt, input.mcpProblem));
+    const spec = buildCliInvocation(input, freshPrompt);
     const out = await runCli(input.kind, spec, input.worktreePath, { signal: input.signal, onActivity: input.onActivity, onProgress: input.onProgress, logDir: input.logDir });
     stdout = out.stdout;
     stderr = out.stderr;
