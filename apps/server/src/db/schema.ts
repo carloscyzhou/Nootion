@@ -1394,6 +1394,7 @@ export const agents = sqliteTable(
     // When it last waited for work; empty again once it does something else.
     waitedAt: integer("waited_at", { mode: "timestamp_ms" }),
     status: text("status").$type<AgentStatus>().notNull().default("offline"),
+    archived: integer("archived", { mode: "boolean" }).notNull().default(false),
     paused: integer("paused", { mode: "boolean" }).notNull().default(false),
     pausedReason: text("paused_reason").$type<AgentPauseReason>(),
     lastHeartbeatAt: integer("last_heartbeat_at", { mode: "timestamp_ms" }),
@@ -1421,6 +1422,7 @@ export const agents = sqliteTable(
 export const agentProjects = sqliteTable(
   "agent_projects",
   {
+    color: text("color"),
     id: text("id").primaryKey(),
     spaceId: text("space_id")
       .notNull()

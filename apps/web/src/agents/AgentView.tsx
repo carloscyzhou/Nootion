@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { useSearchParams } from "react-router-dom";
-import { Check, ChevronRight, Folder, Layers, Maximize2, Pause, Play, Unplug, UserMinus, UserPlus } from "lucide-react";
+import { Archive, ArchiveRestore, Check, ChevronRight, Folder, Layers, Maximize2, Pause, Play, Unplug, UserMinus, UserPlus } from "lucide-react";
 import { AGENT_MAX_BODY_CHARS, TASKS_AT_ONCE, t, type AgentAccepts, type AgentInfo, type AgentProject, type AgentTaskInfo, type WorkspaceSummary } from "@nootion/shared";
 import { ErrorText, Modal } from "../components/ui";
 import { Badge } from "../ui/badge";
@@ -97,13 +97,13 @@ export function AgentView({
           ] as const
         ).map(([key, n]) => (
           <div key={key} className="flex flex-col-reverse px-4">
-            <dt className="mt-1 truncate text-[12px] text-dim">{t(`agents.work.${key}`)}</dt>
-            <dd className="text-[28px] leading-none font-semibold tracking-tight tabular-nums">{n}</dd>
+            <dt className="mt-1 truncate text-xs text-dim">{t(`agents.work.${key}`)}</dt>
+            <dd className="text-3xl leading-none font-semibold tracking-tight tabular-nums">{n}</dd>
           </div>
         ))}
       </dl>
       {!hasAnyWork && (
-        <div className="flex flex-col items-center justify-center gap-3 rounded-2xl border border-dashed border-line bg-card/40 px-6 py-12 text-center text-[14px] text-dim">
+        <div className="flex flex-col items-center justify-center gap-3 rounded-2xl border border-dashed border-line bg-card/40 px-6 py-12 text-center text-sm text-dim">
           <span>{t("agents.work.empty")}</span>
           {primarySpace && (
             <Button
@@ -142,7 +142,7 @@ export function AgentView({
                   <AgentMark kind={a.kind} size={22} agent={a} />
                   <span className="min-w-0 flex-1">
                     <span className="block truncate font-medium">{a.name}</span>
-                    <span className="block truncate text-[13px] text-dim">{agentDoing(a)}</span>
+                    <span className="block truncate text-sm text-dim">{agentDoing(a)}</span>
                   </span>
                 </LinkRow>
               </li>
@@ -254,10 +254,20 @@ export function AgentView({
                   {t("agents.project.readdMember")}
                 </Button>
               )}
-              <Button small variant="plain" onClick={() => update({ paused: !shown.paused })} data-agent-pause>
+              {chats && canEdit && (
+                <Button small variant="plain" disabled={act.isPending || (!agent.archived && members.some((m) => m.status === "busy" || m.runningTaskIds.length > 0))}
+                  onClick={() => {
+                    const first = editable[0]!;
+                    act.mutate([{ spaceId: first.spaceId, path: `/${first.id}`, method: "PATCH", body: { archived: !agent.archived } }]);
+                  }} data-agent-archive>
+                  {agent.archived ? <ArchiveRestore size={14} /> : <Archive size={14} />}
+                  {t(agent.archived ? "agents.project.unarchive" : "agents.project.archive")}
+                </Button>
+              )}
+              {!agent.archived && <Button small variant="plain" onClick={() => update({ paused: !shown.paused })} data-agent-pause>
                 {shown.paused ? <Play size={14} /> : <Pause size={14} />}
                 {t(shown.paused ? "agents.team.resume" : "agents.team.pause")}
-              </Button>
+              </Button>}
               <Button
                 small
                 variant="danger"
@@ -353,16 +363,16 @@ function Running({ task }: { task: AgentTaskInfo }) {
     <button
       type="button"
       onClick={() => space.openTask(task.id)}
-      className={`${cardClass} block w-full p-4 text-left transition-all outline-none hover:-translate-y-px hover:shadow-[0_8px_20px_-6px_rgb(15_23_42/0.11),0_0_0_1px_rgb(15_23_42/0.12)] focus-visible:ring-2 focus-visible:ring-accent`}
+      className={`${cardClass} block w-full p-4 text-left transition-colors outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent`}
       data-work-task={task.id}
     >
-      <span className="block text-[12px] text-dim">{task.project?.name ?? space.name}</span>
-      <span className="mt-1 block text-[17px] leading-snug font-semibold tracking-tight [overflow-wrap:anywhere]">{task.title}</span>
-      {note && <span className="mt-1.5 line-clamp-3 text-[14px] text-dim [overflow-wrap:anywhere]">{note.replace(/`|\*\*/g, "")}</span>}
-      <span className="mt-3.5 flex items-center gap-3 text-[12px] text-dim">
+      <span className="block text-xs text-dim">{task.project?.name ?? space.name}</span>
+      <span className="mt-1 block text-base leading-snug font-semibold tracking-tight [overflow-wrap:anywhere]">{task.title}</span>
+      {note && <span className="mt-1.5 line-clamp-3 text-sm text-dim [overflow-wrap:anywhere]">{note.replace(/`|\*\*/g, "")}</span>}
+      <span className="mt-3.5 flex items-center gap-3 text-xs text-dim">
         <TaskProgress task={task} />
       </span>
-      <span className="mt-1.5 flex h-4 items-center text-[12px] text-dim">
+      <span className="mt-1.5 flex h-4 items-center text-xs text-dim">
         {isAtWork(task) && !waits ? <LastSign task={task} /> : <Ago at={task.updatedAt} />}
       </span>
     </button>
@@ -415,7 +425,7 @@ const Group = ({ title, aside, children }: { title?: string; aside?: ReactNode; 
   <section>
     {(title || aside) && (
       <div className="mb-1.5 flex items-center justify-between gap-2 px-1">
-        {title && <h2 className="text-[12px] font-semibold tracking-wide text-dim uppercase">{title}</h2>}
+        {title && <h2 className="text-xs font-semibold tracking-wide text-dim uppercase">{title}</h2>}
         {aside}
       </div>
     )}
@@ -424,7 +434,7 @@ const Group = ({ title, aside, children }: { title?: string; aside?: ReactNode; 
 );
 
 const Line = ({ label, children, ...data }: { label: string; children: ReactNode; [data: `data-${string}`]: string }) => (
-  <div className="flex min-h-11 items-center gap-4 px-3.5 py-1.5 text-[14px]" {...data}>
+  <div className="flex min-h-11 items-center gap-4 px-3.5 py-1.5 text-sm" {...data}>
     <span className="shrink-0">{label}</span>
     <span className="flex min-w-0 flex-1 justify-end">{children}</span>
   </div>
@@ -471,7 +481,7 @@ function Settings({
             </>
           ) : (
             <div className="px-4 py-3.5" data-agent-old-runner>
-              <p className="text-[14px]">{t("agents.model.reconnect")}</p>
+              <p className="text-sm">{t("agents.model.reconnect")}</p>
               <Button variant="ghost" small className="mt-1 -ml-3.5" onClick={onConnect}>
                 {t("agents.model.command")}
               </Button>
@@ -607,7 +617,7 @@ function KeptSection({
             <button
               type="button"
               onClick={() => setExpanded(true)}
-              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[12px] font-medium text-link hover:bg-link/10"
+              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs font-medium text-link hover:bg-link/10"
               title={t("agents.editor.expand")}
             >
               <Maximize2 size={12} />
@@ -632,12 +642,12 @@ function KeptSection({
             placeholder={value === undefined ? t("agents.rules.differs") : placeholder}
             onChange={(e) => draft.set(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && (e.metaKey || e.ctrlKey) && draft.submit()}
-            className={`${areaClass} ${minHeightClass} max-h-96 resize-y bg-transparent text-[14px]`}
+            className={`${areaClass} ${minHeightClass} max-h-96 resize-y bg-transparent text-sm`}
             {...data}
           />
           {(draft.dirty || draft.saved) && (
             <div className="mt-1.5 flex items-center justify-end gap-2 px-1">
-              {draft.saved && !draft.dirty && <span className="text-[12px] text-good">{t("agents.rules.saved")}</span>}
+              {draft.saved && !draft.dirty && <span className="text-xs text-good">{t("agents.rules.saved")}</span>}
               {draft.dirty && (
                 <Button type="submit" small disabled={draft.pending}>
                   {t("common.save")}
@@ -660,7 +670,7 @@ function KeptSection({
               }}
             >
               <div className="flex min-h-0 flex-1 flex-col gap-4 px-5 pt-7 pb-4 md:px-8 md:pt-8">
-                <h2 className="pr-10 text-[22px] leading-tight font-semibold tracking-tight">{title}</h2>
+                <h2 className="pr-10 text-xl leading-tight font-semibold tracking-tight">{title}</h2>
                 <textarea
                   autoFocus
                   value={draft.text}
@@ -670,16 +680,16 @@ function KeptSection({
                   placeholder={value === undefined ? t("agents.rules.differs") : placeholder}
                   onChange={(e) => draft.set(e.target.value)}
                   onKeyDown={(e) => e.key === "Enter" && (e.metaKey || e.ctrlKey) && draft.submit()}
-                  className={`${areaClass} min-h-72 flex-1 text-[15px] leading-relaxed`}
+                  className={`${areaClass} min-h-72 flex-1 text-sm leading-relaxed`}
                 />
                 <ErrorText error={draft.error} />
               </div>
               <PaneFoot>
-                <span className="text-[12px] text-dim tabular-nums">
+                <span className="text-xs text-dim tabular-nums">
                   {draft.text.length.toLocaleString()} / {maxLength.toLocaleString()}
                 </span>
                 <span className="flex-1" />
-                {draft.saved && !draft.dirty && <span className="mr-2 text-[14px] text-good">{t("agents.rules.saved")}</span>}
+                {draft.saved && !draft.dirty && <span className="mr-2 text-sm text-good">{t("agents.rules.saved")}</span>}
                 <Button type="button" variant="plain" onClick={() => setExpanded(false)}>
                   {t("agents.editor.done")}
                 </Button>
@@ -776,7 +786,7 @@ function AgentSpaces({ agent, members }: { agent: AgentInfo; members: AgentInfo[
   return (
     <Group
       title={t("agents.connect.spaces")}
-      aside={<span className="text-[12px] text-dim tabular-nums">{t("agents.spaces.selected", { count: chosenCount })}</span>}
+      aside={<span className="text-xs text-dim tabular-nums">{t("agents.spaces.selected", { count: chosenCount })}</span>}
     >
       <div className="p-2" {...(mine ? { "data-agent-spaces": "" } : {})}>
         {mine ? (
@@ -814,7 +824,7 @@ export function SpaceChoices({ spaces, value, onChange }: { spaces: WorkspaceSum
             aria-checked={on}
             disabled={!onChange}
             onClick={() => onChange?.(on ? value.filter((id) => id !== w.id) : [...value, w.id])}
-            className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-[14px] outline-none enabled:hover:bg-fill/80 focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset disabled:cursor-default"
+            className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-sm outline-none enabled:hover:bg-fill/80 focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset disabled:cursor-default"
           >
             <Layers size={15} className={`shrink-0 ${on ? "text-link" : "text-dim/60"}`} />
             <span className={`min-w-0 flex-1 truncate ${on ? "font-medium text-ink" : "text-dim"}`} title={workspaceName(w)}>
@@ -822,7 +832,7 @@ export function SpaceChoices({ spaces, value, onChange }: { spaces: WorkspaceSum
             </span>
             {onChange && (
               <span
-                className={`flex size-4.5 shrink-0 items-center justify-center rounded-[5px] border transition-colors ${
+                className={`flex size-4.5 shrink-0 items-center justify-center rounded-lg border transition-colors ${
                   on ? "border-accent bg-accent text-white" : "border-dim/40 bg-card"
                 }`}
               >
@@ -846,13 +856,13 @@ function ProjectChoices({ projects, value, onChange }: { projects: AgentProject[
         aria-checked={!value}
         disabled={!onChange}
         onClick={() => onChange?.(null)}
-        className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-[14px] outline-none enabled:hover:bg-fill/80 focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset disabled:cursor-default"
+        className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-sm outline-none enabled:hover:bg-fill/80 focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset disabled:cursor-default"
       >
         <Layers size={15} className={`shrink-0 ${!value ? "text-link" : "text-dim/60"}`} />
         <span className={`min-w-0 flex-1 truncate ${!value ? "font-medium text-ink" : "text-dim"}`}>{t("agents.project.any")}</span>
         {onChange && (
           <span
-            className={`flex size-4.5 shrink-0 items-center justify-center rounded-[5px] border transition-colors ${
+            className={`flex size-4.5 shrink-0 items-center justify-center rounded-lg border transition-colors ${
               !value ? "border-accent bg-accent text-white" : "border-dim/40 bg-card"
             }`}
           >
@@ -870,15 +880,15 @@ function ProjectChoices({ projects, value, onChange }: { projects: AgentProject[
             aria-checked={on}
             disabled={!onChange}
             onClick={() => onChange?.(on ? null : p.id)}
-            className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-[14px] outline-none enabled:hover:bg-fill/80 focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset disabled:cursor-default"
+            className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-sm outline-none enabled:hover:bg-fill/80 focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset disabled:cursor-default"
           >
-            <Folder size={15} className="shrink-0" style={{ color: on ? projectColor(p.id) : undefined }} fill="currentColor" fillOpacity={on ? 0.2 : 0.08} />
+            <Folder size={15} className="shrink-0" style={{ color: on ? projectColor(p.id, p.color) : undefined }} fill="currentColor" fillOpacity={on ? 0.2 : 0.08} />
             <span className={`min-w-0 flex-1 truncate ${on ? "font-medium text-ink" : "text-dim"}`} title={p.name}>
               {p.name}
             </span>
             {onChange && (
               <span
-                className={`flex size-4.5 shrink-0 items-center justify-center rounded-[5px] border transition-colors ${
+                className={`flex size-4.5 shrink-0 items-center justify-center rounded-lg border transition-colors ${
                   on ? "border-accent bg-accent text-white" : "border-dim/40 bg-card"
                 }`}
               >
@@ -900,7 +910,7 @@ function AgentName({ agent, onRename }: { agent: AgentInfo; onRename?: (name: st
         type="button"
         disabled={!onRename}
         onClick={() => setEditing(true)}
-        className="-mx-1.5 block max-w-full truncate rounded-lg px-1.5 text-left text-[20px] leading-tight font-semibold tracking-[-0.015em] outline-none enabled:hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent @3xl:text-[24px]"
+        className="-mx-1.5 block max-w-full truncate rounded-lg px-1.5 text-left text-xl leading-tight font-semibold tracking-[-0.015em] outline-none enabled:hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent @3xl:text-xl"
       >
         {agent.name}
       </button>
@@ -926,7 +936,7 @@ function AgentName({ agent, onRename }: { agent: AgentInfo; onRename?: (name: st
         if (name && name !== agent.name) onRename?.(name);
         setEditing(false);
       }}
-      className="-mx-1.5 w-full rounded-lg bg-fill px-1.5 text-[20px] leading-tight font-semibold tracking-[-0.015em] outline-none @3xl:text-[24px]"
+      className="-mx-1.5 w-full rounded-lg bg-fill px-1.5 text-xl leading-tight font-semibold tracking-[-0.015em] outline-none @3xl:text-xl"
     />
   );
 }

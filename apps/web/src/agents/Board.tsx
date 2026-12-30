@@ -11,7 +11,7 @@ import { fmtTokens } from "./Usage";
 
 const PROJECT_COLORS = ["#2563eb", "#0d9488", "#c2410c", "#7c3aed", "#be185d", "#4d7c0f", "#0369a1", "#a16207"];
 /** Always the same one for a project, so that it is told at a glance among others. */
-export const projectColor = (id: string) => PROJECT_COLORS[[...id].reduce((n, c) => (n * 31 + c.charCodeAt(0)) >>> 0, 7) % PROJECT_COLORS.length]!;
+export const projectColor = (id: string, color?: string | null) => color ?? PROJECT_COLORS[[...id].reduce((n, c) => (n * 31 + c.charCodeAt(0)) >>> 0, 7) % PROJECT_COLORS.length]!;
 
 const LANE: Record<Stage, string> = { todo: "text-dim", active: "text-link", attention: "text-bad", review: "text-warn", closed: "text-dim" };
 const LANE_DOT: Record<Stage, string> = { todo: "bg-dim/55", active: "bg-accent", attention: "bg-bad", review: "bg-warn", closed: "bg-dim/40" };
@@ -223,7 +223,7 @@ export function TaskCard({ task, space, place }: { task: AgentTaskInfo; space: A
       className={`${CARD} transition-colors outline-none ring-inset hover:ring-1 hover:ring-dim/40 focus-visible:ring-2 focus-visible:ring-accent`}
     >
       <span className="flex h-4 w-full shrink-0 items-center gap-2 text-xs text-dim">
-        {place && task.project && <span className="size-2 shrink-0 rounded-full" style={{ background: projectColor(task.project.id) }} />}
+        {place && task.project && <span className="size-2 shrink-0 rounded-full" style={{ background: projectColor(task.project.id, task.project.color) }} />}
         {place && <span className="truncate">{task.project?.name ?? space.name}</span>}
         {theirs && task.ownerName && <span className="truncate">{task.ownerName}</span>}
         <span className="ml-auto flex shrink-0">
@@ -315,7 +315,7 @@ export function ActiveChatCard({
         <span className="shrink-0 font-medium text-dim">{t("agents.chat.runningBadge")}</span>
         {place && proj && (
           <span className="flex min-w-0 items-center gap-1 truncate text-dim">
-            <span className="size-1.5 shrink-0 rounded-full" style={{ background: projectColor(proj.id) }} />
+            <span className="size-1.5 shrink-0 rounded-full" style={{ background: projectColor(proj.id, proj.color) }} />
             <span className="truncate">{proj.name}</span>
           </span>
         )}

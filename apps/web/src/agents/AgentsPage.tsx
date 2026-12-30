@@ -46,7 +46,7 @@ import { Badge } from "../ui/badge";
 import { Crossfade } from "../ui/crossfade";
 import { Empty } from "../ui/empty";
 import { AgentView, mostTelling } from "./AgentView";
-import { Board, BoardSkeleton, TaskCard } from "./Board";
+import { Board, BoardSkeleton, isAtWork, projectColor, TaskCard } from "./Board";
 import { ChatRunningIcon, ChatView, isChatActive } from "./ChatView";
 import { ConnectorsDialog } from "./ConnectorsDialog";
 import { ConnectAgentsDialog, type ConnectWay } from "./ConnectAgents";
@@ -257,7 +257,9 @@ export function AgentsPage() {
       </div>
     );
   };
-  const global = top.filter((a) => a.agent.scope !== "conversation").sort(presentFirst);
+  const cli = top.filter((a) => a.agent.scope !== "conversation");
+  const archivedCli = cli.filter((a) => a.agent.archived);
+  const global = cli.filter((a) => !a.agent.archived).sort(presentFirst);
   const loose = top.filter((a) => a.agent.scope === "conversation" && !a.agent.projectId).sort(presentFirst);
   const canEdit = spaces.some((s) => s.canEdit);
   const task = every.find((x) => x.id === selected);
@@ -376,11 +378,12 @@ export function AgentsPage() {
                       }}
                       data={{ "data-project": p.name }}
                     >
-                      <Folder size={16} className="shrink-0 text-dim" />
+                      <Folder size={16} className="shrink-0" style={{ color: projectColor(p.id, p.color) }} />
                       <span className="min-w-0 flex-1 truncate" title={p.name}>
                         {p.name}
                       </span>
                       <span className="flex shrink-0 items-center gap-1">
+                        <ChatRunningIcon active={threads.some(isChatActive) || its.some(isAtWork)} />
                         <HeldUp tasks={its} />
                         <Open tasks={its} userId={null} />
                         <ChevronRight size={16} className={`shrink-0 text-dim transition-transform ${open ? "rotate-90" : ""}`} />
@@ -460,7 +463,7 @@ export function AgentsPage() {
                       onClick={() => select(null, { project: p.id })}
                       data={{ "data-project": p.name }}
                     >
-                      <Folder size={15} className="shrink-0 text-dim/70" />
+                      <Folder size={15} className="shrink-0" style={{ color: projectColor(p.id, p.color) }} />
                       <span className="min-w-0 flex-1 truncate text-sm text-dim">{p.name}</span>
                       <Open tasks={its} userId={userId} />
                     </RailRow>
@@ -485,7 +488,18 @@ export function AgentsPage() {
         {global.map((a) =>
           row(a, team, mostTelling(a), a.members.find((m) => m.status === "busy" && m.currentTaskTitle && !quotaOut(m.quota))?.currentTaskTitle),
         )}
-        {!global.length && canEdit && (
+        {archivedCli.length > 0 && (
+          <>
+            <RailRow expanded={opened.__cli ?? !!agent?.agent.archived}
+              onClick={() => setOpened((o) => ({ ...o, __cli: !(o.__cli ?? !!agent?.agent.archived) }))} data={{ "data-archived-cli": "" }}>
+              <Archive size={16} className="shrink-0 text-dim" />
+              <span className="min-w-0 flex-1 truncate">{t("agents.project.archived")} ({archivedCli.length})</span>
+              <ChevronRight size={14} className={`shrink-0 text-dim ${(opened.__cli ?? !!agent?.agent.archived) ? "rotate-90" : ""}`} />
+            </RailRow>
+            {(opened.__cli ?? !!agent?.agent.archived) && archivedCli.map((a) => row(a, team))}
+          </>
+        )}
+        {!cli.length && canEdit && (
           <RailRow onClick={() => connect("terminal")} data={{ "data-first-agent": "" }}>
             <Plus size={16} className="shrink-0 text-link" />
             <span className="min-w-0 flex-1 truncate text-sm text-link">{t("agents.connect.title")}</span>

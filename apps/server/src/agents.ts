@@ -668,6 +668,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
           ? !row.paused && !quotaOut(identity?.quota) && !quotaLow(identity?.quota, now)
           : !!row.waitedAt && now.getTime() - row.waitedAt.getTime() < CONVERSATION_SEC.waiting * 1000),
       paused: row.paused,
+      archived: row.archived,
       pausedReason: row.pausedReason ?? null,
       lastHeartbeatAt: row.lastHeartbeatAt?.toISOString() ?? null,
       currentTaskId: row.currentTaskId,
@@ -860,7 +861,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
     );
     const projects = new Map(
       db
-        .select({ id: agentProjects.id, name: agentProjects.name, repository: agentProjects.repository })
+        .select({ id: agentProjects.id, name: agentProjects.name, repository: agentProjects.repository, color: agentProjects.color })
         .from(agentProjects)
         .where(eq(agentProjects.spaceId, spaceId))
         .all()
@@ -1511,10 +1512,11 @@ export function createAgentCollaboration(app: FastifyInstance) {
       .where(and(eq(agents.identityId, identity.id), eq(agents.spaceId, spaceId)))
       .get();
     if (before && !before.revokedAt) return before;
+    const archived = membershipsOf(identity.id)[0]?.archived ?? before?.archived ?? false;
     const row = before
       ? db
           .update(agents)
-          .set({ revokedAt: null, name: freeAgentName(spaceId, before.name), updatedAt: now })
+          .set({ archived, paused: archived || !!before.pausedReason, revokedAt: null, name: freeAgentName(spaceId, before.name), updatedAt: now })
           .where(eq(agents.id, before.id))
           .returning()
           .get()
@@ -1524,6 +1526,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
             id: randomUUID(),
             spaceId,
             identityId: identity.id,
+            archived,
+            paused: archived,
             ownerUserId: identity.ownerUserId,
             name: input.name ?? freeAgentName(spaceId, identity.name),
             kind: identity.kind,
@@ -1985,6 +1989,28 @@ export function createAgentCollaboration(app: FastifyInstance) {
     if (!own && Object.keys(input).some((k) => k !== "paused")) {
       throw refused(spaceId, { type: "human", userId: actorUserId }, "agent_update", notYours(`${row.name} is ${userNameOf(row.ownerUserId)}'s: you can stop it in this space, not change it.`), { agentId });
     }
+    if (input.archived !== undefined) {
+      if (row.revokedAt || toAgentInfo(row, undefined, now).parentAgentId || scopeOf(row.identityId) !== "global" || Object.keys(input).length !== 1)
+        throw new HttpError(400, "invalid_archive", "Only an active CLI can be archived separately.");
+      const archived = input.archived;
+      const members = membershipsOf(row.identityId);
+      if (archived && members.some((m) => m.status === "busy" || toAgentInfo(m, undefined, now).runningTaskIds.length))
+        throw new HttpError(409, "agent_busy", "Wait for running work to finish before archiving.");
+      db.transaction(() => {
+        for (const m of members) {
+          if (m.archived === archived) continue;
+          // Only release the pause introduced by archiving. Existing pause reasons survive.
+          const paused = archived || m.pausedReason !== null;
+          db.update(agents).set({ archived, paused, updatedAt: now }).where(eq(agents.id, m.id)).run();
+          if (paused !== m.paused) logEvent(m.spaceId, paused ? "agent_paused" : "agent_resumed", {
+            agentId: m.id, actorUserId, payload: { name: m.name, archived }, now,
+          });
+        }
+      });
+      for (const m of members) notifySpaceUi(m.spaceId);
+      return toAgentInfo(db.select().from(agents).where(eq(agents.id, row.id)).get()!, undefined, now);
+    }
+    if (row.archived && input.paused === false) throw new HttpError(409, "agent_archived", "Restore this CLI first.");
     if (own && input.paused === false && row.pausedReason === "admin" && getWorkspaceRole(db, actorUserId, spaceId) !== "owner") {
       throw refused(spaceId, { type: "human", userId: actorUserId }, "agent_resume", new HttpError(403, "stopped_by_admin", "An owner of the space stopped it: they let it go on."), { agentId });
     }
@@ -3384,10 +3410,10 @@ export function createAgentCollaboration(app: FastifyInstance) {
           } else if (mine.some((m) => m.paused && m.pausedReason === "account_conflict")) {
             db.update(agents)
               .set({ paused: false, pausedReason: null, updatedAt: now })
-              .where(and(eq(agents.identityId, id), eq(agents.pausedReason, "account_conflict"), isNull(agents.revokedAt)))
+              .where(and(eq(agents.identityId, id), eq(agents.pausedReason, "account_conflict"), eq(agents.archived, false), isNull(agents.revokedAt)))
               .run();
             for (const m of mine) {
-              if (m.pausedReason === "account_conflict") {
+              if (!m.archived && m.pausedReason === "account_conflict") {
                 m.paused = false;
                 m.pausedReason = null;
               }
@@ -7098,6 +7124,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
         now,
       });
     } else if (input.action === "start") {
+      if (linkedAgent && membershipsOf(linkedAgent.identityId).some((m) => m.archived))
+        throw new HttpError(409, "agent_archived", "Restore this CLI first.");
       db.update(runnerAccounts)
         .set({ enabled: true, state: "online", desiredAction: "resume", updatedAt: now })
         .where(eq(runnerAccounts.id, row.id))

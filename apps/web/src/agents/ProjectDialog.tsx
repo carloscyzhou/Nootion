@@ -4,6 +4,7 @@ import { AGENT_MAX_BODY_CHARS, repositoryKey, t, type AgentProject } from "@noot
 import { ErrorText, Modal } from "../components/ui";
 import { ask } from "../lib/confirm";
 import { AgentSpaceProvider, useAgentAction, useAgentBoard, useAgentSpace } from "./data";
+import { projectColor } from "./Board";
 import { PageTree } from "./PageTree";
 import { AgentMark, areaClass, Button, Picker, Switch } from "./parts";
 import { Pane, PaneFoot, Section } from "./Split";
@@ -83,6 +84,7 @@ function ProjectForm({
   const remove = useAgentAction(spaceId);
   const memberAct = useAgentAction<{ project: AgentProject }>(spaceId);
   const [draft, setDraft] = useState({
+    color: project?.color ?? null,
     pageIds: project?.pageIds ?? [],
     rules: project?.rules ?? "",
     repository: project?.repository ?? "",
@@ -113,7 +115,11 @@ function ProjectForm({
       <Pane onClose={onClose}>
         <div className="flex min-h-0 flex-1 flex-col gap-5 px-5 pt-7 pb-5 max-md:overflow-y-auto md:gap-7 md:px-9 md:pt-9">
           <fieldset disabled={!canEdit} className="flex min-w-0 shrink-0 items-center gap-3 pr-9">
-            <Folder size={28} className="shrink-0 text-link" fill="currentColor" fillOpacity={0.15} />
+            <label className="relative flex size-9 shrink-0 items-center justify-center rounded-lg hover:bg-fill focus-within:ring-2 focus-within:ring-accent" title={t("button.color")}>
+              <Folder size={28} style={{ color: projectColor(project?.id ?? "", draft.color) }} fill="currentColor" fillOpacity={0.15} />
+              <input type="color" aria-label={t("button.color")} className="absolute inset-0 size-full cursor-pointer opacity-0"
+                value={projectColor(project?.id ?? "", draft.color)} onChange={(e) => set({ color: e.target.value })} />
+            </label>
             <input
               data-focus-first
               value={name}
@@ -124,6 +130,7 @@ function ProjectForm({
               className="w-full min-w-0 flex-1 bg-transparent text-3xl font-semibold tracking-tight outline-none placeholder:text-dim/50"
               data-project-name
             />
+            {draft.color && <Button type="button" small variant="plain" onClick={() => set({ color: null })}>{t("button.color.default")}</Button>}
           </fieldset>
           <fieldset disabled={!canEdit} className="grid min-w-0 grid-cols-1 gap-5 md:min-h-0 md:flex-1 md:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)] md:grid-rows-[minmax(0,1fr)] md:gap-7">
             <PageTree className="max-md:h-64" value={draft.pageIds} onChange={(pageIds) => set({ pageIds })} />

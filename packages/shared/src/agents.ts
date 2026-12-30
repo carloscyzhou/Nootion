@@ -690,6 +690,7 @@ export interface AgentInfo {
   /** It gets what is given to it: a conversation waits in agent_wait now; a global agent is there and can work (busy, it does it next). */
   listening: boolean;
   paused: boolean;
+  archived?: boolean;
   pausedReason: AgentPauseReason | null;
   lastHeartbeatAt: string | null;
   /** The one it began last, of those it works on. */
@@ -711,6 +712,7 @@ export interface AgentInfo {
  * code is. A task put in a project follows it from then on; nothing of it is copied but its agents.
  */
 export interface AgentProject {
+  color?: string | null;
   id: string;
   spaceId: string;
   name: string;
@@ -984,7 +986,7 @@ export interface AgentTaskInfo {
   /** What a blocked task waits for, when it goes on by itself. */
   waitsFor: "quota" | "answer" | null;
   resumesAt: string | null;
-  project: Pick<AgentProject, "id" | "name" | "repository"> | null;
+  project: Pick<AgentProject, "id" | "name" | "repository" | "color"> | null;
   title: string;
   description: string;
   status: AgentTaskStatus;
@@ -1376,6 +1378,7 @@ export const updateAgentByHumanInput = z.object({
   presets: z.object({ simple: presetSchema, complex: presetSchema }).partial().optional(),
   /** Of a command line, in all its spaces; 0 and 1: one after the other. */
   tasksAtOnce: tasksAtOnceSchema.optional(),
+  archived: z.boolean().optional(),
   paused: z.boolean().optional(),
   /** What others may give it without asking; null: nothing. */
   accepts: z
@@ -1566,6 +1569,7 @@ export const agentHeartbeatInput = z.object({
 export type AgentHeartbeatInput = z.infer<typeof agentHeartbeatInput>;
 
 const projectFields = {
+  color: z.string().regex(/^#[0-9a-fA-F]{6}$/).nullable(),
   name: z.string().trim().min(1).max(120),
   pageIds: z.array(z.string().trim().min(1).max(64)).max(100),
   rules: z.string().max(AGENT_MAX_BODY_CHARS),

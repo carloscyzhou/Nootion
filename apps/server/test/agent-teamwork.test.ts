@@ -113,6 +113,25 @@ describe("agents of several people in one space", () => {
     expect((await events("access_refused", lea)).length).toBeGreaterThanOrEqual(6);
   });
 
+  it("archives a CLI without revoking it or clearing an administrator pause", async () => {
+    const cli = await globalAgent(lea, "archive-cli");
+    const path = url(`/${cli.id}`);
+    expect((await admin.patch(path, { archived: true })).statusCode).toBe(403);
+    expect((await lea.patch(path, { archived: true })).json().agent).toMatchObject({ archived: true, paused: true, revokedAt: null });
+    expect((await lea.patch(path, { archived: false })).json().agent).toMatchObject({ archived: false, paused: false });
+    await admin.patch(path, { paused: true });
+    await lea.patch(path, { archived: true });
+    expect((await lea.patch(path, { archived: false })).json().agent).toMatchObject({ paused: true, pausedReason: "admin" });
+  });
+
+  it("saves and resets project colors", async () => {
+    const project = (await admin.post(url("/projects"), { name: "Color", color: "#123456" })).json().project;
+    expect(project.color).toBe("#123456");
+    const path = url(`/projects/${project.id}`);
+    expect((await admin.patch(path, { color: "invalid" })).statusCode).toBe(400);
+    expect((await admin.patch(path, { color: null })).json().project.color).toBeNull();
+  });
+
   it("are changed and given work by their own person only", async () => {
     const [mine, hers] = [await globalAgent(admin, "codex-a"), await globalAgent(lea, "codex-l")];
     // Lea edits the space, and is no owner of it.
