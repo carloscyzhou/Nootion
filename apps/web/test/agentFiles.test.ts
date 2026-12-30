@@ -1,3 +1,4 @@
+import { mentionDraft } from "../src/agents/mentionDraft";
 import { createElement, createRef } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
@@ -72,7 +73,7 @@ describe("the files of agents' messages and tasks", () => {
       createElement(MessageBox, {
         box: createRef<HTMLTextAreaElement>(),
         body: "hello",
-        mentions: { list: null, field: { onChange: () => {}, onSelect: () => {} }, onKeyDown: () => false },
+        mentions: { draft: mentionDraft("hello"), list: null, field: { onChange: () => {}, onSelect: () => {} }, onKeyDown: () => false },
         files: pending,
         placeholder: "Message",
         onSend: () => {},
@@ -150,7 +151,7 @@ describe("the files of agents' messages and tasks", () => {
       createElement(MessageBox, {
         box: createRef<HTMLTextAreaElement>(),
         body: "",
-        mentions: { list: null, field: { onChange: () => {}, onSelect: () => {} }, onKeyDown: () => false },
+        mentions: { draft: mentionDraft(""), list: null, field: { onChange: () => {}, onSelect: () => {} }, onKeyDown: () => false },
         files: draftFiles([a], b),
         placeholder: "Message",
         onSend: () => {},

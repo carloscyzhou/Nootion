@@ -26,7 +26,7 @@ export function MessageBox({
 }: {
   box: RefObject<HTMLTextAreaElement | null>;
   body: string;
-  mentions: Pick<ReturnType<typeof useMentions>, "list" | "field" | "onKeyDown">;
+  mentions: Pick<ReturnType<typeof useMentions>, "draft" | "list" | "field" | "onKeyDown">;
   files: Files;
   placeholder: string;
   maxLength?: number;
@@ -40,6 +40,9 @@ export function MessageBox({
   autoFocus?: boolean;
   [data: `data-${string}`]: string;
 }) {
+  const { value, ranges } = mentions.draft;
+  const mirror = useRef<HTMLDivElement>(null);
+  const fieldStyle = `${TEXT} whitespace-pre-wrap [overflow-wrap:break-word] ${head || files.items.length ? "pt-1.5" : "pt-3"}`;
   const textEditedSinceRemove = useRef(false);
   const prevBody = useRef(body);
   const composingRef = useRef(false);
@@ -80,38 +83,54 @@ export function MessageBox({
         <div>
           {head}
           <ChosenFiles files={files} className="ag-scroll max-h-36 overflow-y-auto overscroll-contain px-3 pt-3 pb-1" />
-          <textarea
-            ref={box}
-            {...(autoFocus ? { "data-focus-first": "" } : {})}
-            value={body}
-            maxLength={maxLength}
-            {...mentions.field}
-            onCompositionStart={() => {
-              composingRef.current = true;
-            }}
-            onCompositionEnd={() => {
-              composingRef.current = false;
-              compositionEndAtRef.current = performance.now();
-            }}
-            onKeyDown={(e) => {
-              // The Enter that accepts a word or commits raw Latin letters of an input method (Chinese, Japanese…) sends nothing.
-              const imeActive =
-                e.nativeEvent.isComposing ||
-                e.keyCode === 229 ||
-                composingRef.current ||
-                performance.now() - compositionEndAtRef.current < 120;
-              if (imeActive || mentions.onKeyDown(e)) return;
-              if (e.key === "Escape") onEscape?.();
-              if (e.key === "Enter" && !e.shiftKey) {
-                e.preventDefault();
-                onSend();
-              }
-            }}
-            placeholder={placeholder}
-            aria-label={placeholder}
-            className={`${TEXT} ${head || files.items.length ? "pt-1.5" : "pt-3"}`}
-            data-message-text
-          />
+          <div className="relative">
+            <div
+              ref={mirror}
+              aria-hidden="true"
+              className={`${fieldStyle} pointer-events-none absolute inset-0 text-transparent [&::-webkit-scrollbar-thumb]:!bg-transparent [scrollbar-color:transparent_transparent]`}
+            >
+              {ranges.map(({ start, end }, i) => (
+                <span key={start}>
+                  {value.slice(ranges[i - 1]?.end ?? 0, start)}
+                  <span className="rounded-lg bg-accent/10">{value.slice(start, end)}</span>
+                </span>
+              ))}
+              {value.slice(ranges.at(-1)?.end ?? 0)}
+              {"\u200b"}
+            </div>
+            <textarea
+              ref={box}
+              {...(autoFocus ? { "data-focus-first": "" } : {})}
+              value={value}
+              onScroll={(e) => {
+                if (mirror.current) mirror.current.scrollTop = e.currentTarget.scrollTop;
+              }}
+              maxLength={maxLength == null ? undefined : Math.max(0, maxLength - body.length + value.length)}
+              {...mentions.field}
+              onCompositionStart={() => {
+                composingRef.current = true;
+              }}
+              onCompositionEnd={() => {
+                composingRef.current = false;
+                compositionEndAtRef.current = performance.now();
+              }}
+              onKeyDown={(e) => {
+                // The Enter that accepts a word or commits raw Latin letters of an input method (Chinese, Japanese…) sends nothing.
+                const imeActive =
+                  e.nativeEvent.isComposing || e.keyCode === 229 || composingRef.current || performance.now() - compositionEndAtRef.current < 120;
+                if (imeActive || mentions.onKeyDown(e)) return;
+                if (e.key === "Escape") onEscape?.();
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  onSend();
+                }
+              }}
+              placeholder={placeholder}
+              aria-label={placeholder}
+              className={`relative ${fieldStyle}`}
+              data-message-text
+            />
+          </div>
         </div>
         <div className="flex h-11 items-center gap-1.5 px-2.5 pb-1.5">
           <AttachButton files={files} />

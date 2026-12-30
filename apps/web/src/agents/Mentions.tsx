@@ -1,3 +1,4 @@
+import { mentionDraft } from "./mentionDraft";
 import { useEffect, useMemo, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import type { LucideIcon } from "lucide-react";
 import type { AgentInfo, PageSummary } from "@nootion/shared";
@@ -82,11 +83,13 @@ export function useMentions({
   /** The list opens over the box, not under it. */
   above?: boolean;
 }): {
+  draft: ReturnType<typeof mentionDraft>;
   list: ReactNode;
   field: { onChange: (e: { target: HTMLTextAreaElement }) => void; onSelect: (e: { currentTarget: HTMLTextAreaElement }) => void };
   onKeyDown: (e: KeyboardEvent) => boolean;
   open: () => void;
 } {
+  const draft = useMemo(() => mentionDraft(body, agents), [body, agents]);
   const [caret, setCaret] = useState(0);
   const [active, setActive] = useState(0);
   const [dismissed, setDismissed] = useState(false);
@@ -127,7 +130,8 @@ export function useMentions({
     setDismissed(false);
     requestAnimationFrame(() => {
       box.current?.focus();
-      box.current?.setSelectionRange(at, at);
+      const pos = mentionDraft(text.slice(0, at)).value.length;
+      box.current?.setSelectionRange(pos, pos);
     });
   };
   const choose = (choice: Choice) => {
@@ -152,6 +156,7 @@ export function useMentions({
   };
 
   return {
+    draft,
     list: choices.length > 0 && (
       <div
         role="listbox"
@@ -209,11 +214,12 @@ export function useMentions({
     ),
     field: {
       onChange: (e) => {
-        setBody(e.target.value);
-        setCaret(e.target.selectionStart);
+        const { text, at } = draft.edit(e.target.value, e.target.selectionStart);
+        setBody(text);
+        setCaret(at);
         setDismissed(false);
       },
-      onSelect: (e) => setCaret(e.currentTarget.selectionStart),
+      onSelect: (e) => setCaret(draft.offset(e.currentTarget.selectionStart)),
     },
     onKeyDown: (e) => {
       if (!choices.length) return false;
