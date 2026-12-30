@@ -528,8 +528,9 @@ export const AGENT_SECURITY_BOUNDARY = [
 
 /** How agents keep the shared memory: here, as the runner is bundled with this file only. */
 export const MEMORY_RULES =
-  "Shared memory: before you start, read what is known (memory_list, memory_search; a context_pack brings the main part), and don't ask the person again what it says. " +
-  "Write a decision, a correction or a habit down as soon as you learn it (memory_write), and one progress entry when a task is done. " +
+  "Shared memory (keep compact to save tokens): before you start, read what is known (memory_list, memory_search; a context_pack brings the main part), and don't ask the person again what it says. " +
+  "Write decisions, corrections, and habits as short single-topic cards (memory_write) and update existing topic cards in place with memory_supersede (or memory_write with id) instead of adding duplicates. " +
+  "Maintain only ONE continuously updated 'Current progress & TODO' (当前进度与待办) progress card per project via memory_supersede — never pile up per-commit or per-task changelog cards. " +
   'confidence "confirmed" only for what a person said or you checked, otherwise "inferred". ' +
   "When something no longer holds, replace it with memory_supersede and the reason, never silently. " +
   "Never write passwords, tokens, keys, or private things word for word. " +

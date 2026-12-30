@@ -3,6 +3,7 @@ import { and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull } from "drizzle
 import type { FastifyInstance } from "fastify";
 import {
   AGENT_MAX_BODY_CHARS,
+  CHAT_WAKEUP_PREFIX,
   dispatch,
   lastTools,
   leastLeft,
@@ -35,11 +36,32 @@ import { withLocale } from "./i18n.js";
  */
 export const CHAT_THREAD = "chat";
 export const CHAT_RECEIPT_PREFIX = "rcpt-";
+export const CHAT_WAKEUP_MAX_BLOCKED = 2;
+export const CHAT_WAKEUP_MAX_REVIEW = 2;
 const threadOf = (id: string) => `chat:${id}`;
 /** What was said over again is kept, and shown nowhere. */
 const oldThreadOf = (id: string) => `chat-old:${id}`;
 
 export type ChatReceiptStatus = "done" | "in_review" | "blocked";
+
+const wakeupTaskKey = (taskId: string) => createHash("sha256").update(taskId).digest("hex").slice(0, 12);
+const wakeupStatusTag = (status: ChatReceiptStatus) => (status === "blocked" ? "b" : status === "in_review" ? "r" : "d");
+
+/** Per-task, per-status prefix for automatic wakeup messages so prior wakeups can be counted without a schema migration. */
+export function chatWakeupTaskPrefix(taskId: string, status: ChatReceiptStatus): string {
+  return `${CHAT_WAKEUP_PREFIX}${wakeupStatusTag(status)}-${wakeupTaskKey(taskId)}-`;
+}
+
+/** Deterministic message id for an automatic chat wakeup so the same task state never wakes the chat agent twice. */
+export function chatWakeupId(taskId: string, status: ChatReceiptStatus, attemptCount: number, reasonKey = ""): string {
+  const key =
+    status === "done"
+      ? `${taskId}:done`
+      : status === "in_review"
+        ? `${taskId}:in_review:${attemptCount}`
+        : `${taskId}:blocked:${attemptCount}:${reasonKey}`;
+  return `${chatWakeupTaskPrefix(taskId, status)}${createHash("sha256").update(key).digest("hex").slice(0, 12)}`;
+}
 
 /** Deterministic message id for a task status receipt so the same state is never written twice. */
 export function chatReceiptId(taskId: string, status: ChatReceiptStatus, attemptCount: number, reasonKey = ""): string {
@@ -58,10 +80,11 @@ const trimReceiptText = (value: string | null | undefined, max: number) => {
   return text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text;
 };
 
-/** Concise status receipt written back to the originating conversation thread. */
+/** Concise status receipt (and optional auto-wakeup directive) written back to the originating conversation thread. */
 export function formatChatTaskReceipt(
   locale: Locale,
   input: {
+    taskId?: string | null;
     title: string;
     status: ChatReceiptStatus;
     resultSummary?: string | null;
@@ -71,10 +94,13 @@ export function formatChatTaskReceipt(
     prUrl?: string | null;
     testResult?: string | null;
     reviewerName?: string | null;
+    wakeup?: { attempt: number; max: number } | null;
+    wakeupLimitReached?: number | null;
   },
 ): string {
   const statusLabel = tIn(locale, `agents.status.${input.status}`);
   const meta: string[] = [];
+  if (input.taskId && input.wakeup) meta.push(`- Task ID: \`${input.taskId}\``);
   if (input.branch?.trim()) meta.push(`- ${tIn(locale, "agents.task.branch")}: \`${input.branch.trim()}\``);
   if (input.prUrl?.trim()) meta.push(`- ${tIn(locale, "agents.task.prUrl")}: ${input.prUrl.trim()}`);
   const tests = trimReceiptText(input.testResult, 300);
@@ -89,12 +115,32 @@ export function formatChatTaskReceipt(
   if (input.status === "blocked") {
     const reason = trimReceiptText(input.blockedReason, 1000);
     if (reason) parts.push(reason);
+    if (input.wakeupLimitReached) {
+      parts.push(
+        locale === "zh"
+          ? `⚠️ 该任务已自动唤醒排查 ${input.wakeupLimitReached} 次仍处于阻塞，已停止自动唤醒，请真人介入处理。`
+          : `⚠️ Auto-wakeup limit (${input.wakeupLimitReached}) reached for this blocked task. Automatic troubleshooting stopped — human intervention required.`,
+      );
+    } else if (input.wakeup) {
+      parts.push(
+        locale === "zh"
+          ? `自动唤醒排查（${input.wakeup.attempt}/${input.wakeup.max}）：请排查上述阻塞原因，优先直接修复或通过 taskUpdates 解除阻塞/调整方案；若无法自动解决，请向用户说明原因与建议。`
+          : `Auto-wakeup troubleshooting (${input.wakeup.attempt}/${input.wakeup.max}): investigate the blocker above and fix it directly or unblock/adjust via taskUpdates; if it cannot be resolved automatically, explain the cause and next steps to the user.`,
+      );
+    }
   } else {
     const summary = trimReceiptText(input.resultSummary, 1200);
     if (summary) parts.push(summary);
     if (input.status === "done") {
       const comment = trimReceiptText(input.reviewComment, 400);
       if (comment && comment !== summary) parts.push(comment);
+    }
+    if (input.wakeup) {
+      parts.push(
+        locale === "zh"
+          ? "自动唤醒总结：请向用户汇总该任务的最终结果、关键改动/验证情况与下一步建议（不要重复创建相同任务）。"
+          : "Auto-wakeup summary: summarize the final outcome, key changes/verification, and recommended next steps for the user (do not create duplicate tasks).",
+      );
     }
   }
   return parts.join("\n\n").slice(0, 4000);
@@ -338,7 +384,8 @@ export function createAgentChats(app: FastifyInstance) {
       const chat = answered(caller, spaceId, id);
       if (caller.type !== "agent") throw new HttpError(403, "forbidden", "Agents only.");
       const asked = db.select().from(agentMessages).where(and(eq(agentMessages.id, input.messageId), eq(agentMessages.threadId, threadOf(id)))).get();
-      if (!asked || asked.fromType !== "human" || asked.toAgentId !== caller.agentId) throw new HttpError(409, "message_replaced", "This message was not asked of you, or was said over again: nothing was made.");
+      if (!asked || (asked.fromType !== "human" && !asked.id.startsWith(CHAT_WAKEUP_PREFIX)) || asked.toAgentId !== caller.agentId)
+        throw new HttpError(409, "message_replaced", "This message was not asked of you, or was said over again: nothing was made.");
       const team = teamOf(caller.userId, spaceId).filter((a) => !a.paused);
       const owner = db.select({ name: users.name, locale: users.locale }).from(users).where(eq(users.id, chat.ownerUserId)).get()!;
       const locale = owner.locale as Locale;

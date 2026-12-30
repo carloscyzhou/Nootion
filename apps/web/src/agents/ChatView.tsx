@@ -25,6 +25,7 @@ import {
 } from "lucide-react";
 import {
   CHAT_COMPACT,
+  CHAT_WAKEUP_PREFIX,
   chosenModel,
   t,
   unanswered,
@@ -62,12 +63,12 @@ const ROW =
   "flex h-14 w-full items-center gap-3 rounded-lg px-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset";
 /** Not yet begun: it is made with its first message. */
 const NEW = "new";
-const isReceipt = (m: AgentMessageInfo) => m.id.startsWith("rcpt-");
+const isReceipt = (m: AgentMessageInfo) => m.id.startsWith("rcpt-") || m.id.startsWith(CHAT_WAKEUP_PREFIX);
 const NO_FILES: string[] = [];
 
 /** Each answer right after what it answers, also when more was asked before it came. */
 export function inTurn(messages: AgentMessageInfo[]): AgentMessageInfo[] {
-  const seqOf = new Map(messages.filter((m) => m.fromType === "human").map((m) => [m.id, m.seq]));
+  const seqOf = new Map(messages.filter((m) => m.fromType === "human" || m.id.startsWith(CHAT_WAKEUP_PREFIX)).map((m) => [m.id, m.seq]));
   const place = (m: AgentMessageInfo) => (m.fromType === "agent" && !isReceipt(m) && m.replyToId ? (seqOf.get(m.replyToId) ?? m.seq) : m.seq);
   return [...messages].sort((a, b) => place(a) - place(b) || a.seq - b.seq);
 }

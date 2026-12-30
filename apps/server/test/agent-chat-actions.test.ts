@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { AgentChatContext, AgentChatInfo, AgentInfo, AgentTaskInfo } from "@nootion/shared";
+import { CHAT_WAKEUP_PREFIX, MEMORY_RULES, type AgentChatContext, type AgentChatInfo, type AgentInfo, type AgentMessageInfo, type AgentTaskInfo } from "@nootion/shared";
 import { makeApp, setupAdmin, type Client } from "./helpers.js";
 
 let app: FastifyInstance;
@@ -232,5 +232,112 @@ describe("chat taskUpdates, recentDoneTasks context, and multi-agent steering pe
     expect(replyMsg?.activity).toHaveLength(2);
     expect(replyMsg?.activity?.[0]).toMatchObject({ id: "think-1", name: "Thinking" });
     expect(replyMsg?.activity?.[1]).toMatchObject({ id: "tool-1", name: "run_command", status: "success", output: "clean" });
+  });
+
+  it("auto-wakes the originating chat agent when a dispatched task blocks and escalates to human after the loop cap", async () => {
+    const lead = await makeAgent("lead-wake-block");
+    const worker = await makeAgent("worker-wake-block", "antigravity");
+
+    const chat = (await admin.post(url("/chats"), { agentId: lead.id, title: "Blocker chat" })).json().chat as AgentChatInfo;
+    const asked = (await admin.post(url(`/chats/${chat.id}/messages`), { body: "派个任务给 worker" })).json().message as { id: string };
+    const created = await lead.api("POST", url(`/chats/${chat.id}/actions`), {
+      messageId: asked.id,
+      tasks: [{ title: "Flaky migration", description: "Run migration", acceptance: "- [ ] Passes", agents: [worker.name] }],
+    });
+    expect(created.status).toBe(200);
+    const taskId = (created.tasks as AgentTaskInfo[])[0]!.id;
+    await lead.api("POST", url("/messages"), { replyToId: asked.id, body: "已派给 worker。" });
+
+    // 1st block -> auto-wakeup 1/2
+    expect((await worker.api("POST", url(`/tasks/${taskId}/claim`), {})).status).toBe(200);
+    expect((await worker.api("POST", url(`/tasks/${taskId}/block`), { reason: "Missing env var A" })).status).toBe(200);
+    const afterBlock1 = (await admin.get(url(`/chats/${chat.id}`))).json() as { chat: AgentChatInfo; messages: AgentMessageInfo[] };
+    expect(afterBlock1.chat.waiting).toBe(true);
+    const wake1 = afterBlock1.messages.find((m) => m.id.startsWith(CHAT_WAKEUP_PREFIX));
+    expect(wake1).toBeTruthy();
+    expect(wake1?.toAgentId).toBe(lead.id);
+    expect(wake1?.body).toContain("1/2");
+    expect(wake1?.body).toContain(taskId);
+
+    // Lead receives it in inbox, can act on the wakeup message to reopen, and settles waiting by replying.
+    const inbox1 = await lead.api("GET", url("/messages/inbox?limit=20"));
+    expect((inbox1.messages as AgentMessageInfo[]).some((m) => m.id === wake1!.id)).toBe(true);
+    expect(
+      (
+        await lead.api("POST", url(`/chats/${chat.id}/actions`), {
+          messageId: wake1!.id,
+          taskUpdates: [{ taskId, reopen: true, message: "补上 env var A 重试" }],
+        })
+      ).status,
+    ).toBe(200);
+    await lead.api("POST", url("/messages"), { replyToId: wake1!.id, body: "已重试 1 次。" });
+    expect(((await admin.get(url(`/chats/${chat.id}`))).json() as { chat: AgentChatInfo }).chat.waiting).toBe(false);
+
+    // 2nd block -> auto-wakeup 2/2
+    expect((await worker.api("POST", url(`/tasks/${taskId}/claim`), {})).status).toBe(200);
+    expect((await worker.api("POST", url(`/tasks/${taskId}/block`), { reason: "Missing env var B" })).status).toBe(200);
+    const afterBlock2 = (await admin.get(url(`/chats/${chat.id}`))).json() as { chat: AgentChatInfo; messages: AgentMessageInfo[] };
+    expect(afterBlock2.chat.waiting).toBe(true);
+    const wakes2 = afterBlock2.messages.filter((m) => m.id.startsWith(CHAT_WAKEUP_PREFIX));
+    expect(wakes2).toHaveLength(2);
+    expect(wakes2[1]?.body).toContain("2/2");
+
+    // Reopen again and settle.
+    expect(
+      (
+        await lead.api("POST", url(`/chats/${chat.id}/actions`), {
+          messageId: wakes2[1]!.id,
+          taskUpdates: [{ taskId, reopen: true, message: "再试一次" }],
+        })
+      ).status,
+    ).toBe(200);
+    await lead.api("POST", url("/messages"), { replyToId: wakes2[1]!.id, body: "已重试 2 次。" });
+
+    // 3rd block -> hits cap (2): static rcpt- receipt, no wakeup, explicit human intervention notice.
+    expect((await worker.api("POST", url(`/tasks/${taskId}/claim`), {})).status).toBe(200);
+    expect((await worker.api("POST", url(`/tasks/${taskId}/block`), { reason: "Missing env var C" })).status).toBe(200);
+    const afterBlock3 = (await admin.get(url(`/chats/${chat.id}`))).json() as { chat: AgentChatInfo; messages: AgentMessageInfo[] };
+    expect(afterBlock3.chat.waiting).toBe(false);
+    expect(afterBlock3.messages.filter((m) => m.id.startsWith(CHAT_WAKEUP_PREFIX))).toHaveLength(2);
+    const capReceipt = afterBlock3.messages.find((m) => m.id.startsWith("rcpt-"));
+    expect(capReceipt).toBeTruthy();
+    expect(capReceipt?.toAgentId).toBeNull();
+    expect(capReceipt?.body).toMatch(/human intervention|真人介入/);
+  });
+
+  it("auto-wakes the originating chat agent on in_review and done without duplicate wakeups", async () => {
+    const lead = await makeAgent("lead-wake-done");
+    const worker = await makeAgent("worker-wake-done", "antigravity");
+
+    const chat = (await admin.post(url("/chats"), { agentId: lead.id, title: "Summary chat" })).json().chat as AgentChatInfo;
+    const asked = (await admin.post(url(`/chats/${chat.id}/messages`), { body: "做完给我总结" })).json().message as { id: string };
+    const created = await lead.api("POST", url(`/chats/${chat.id}/actions`), {
+      messageId: asked.id,
+      tasks: [{ title: "Add summary", description: "Implement", acceptance: "- [ ] Works", agents: [worker.name] }],
+    });
+    expect(created.status).toBe(200);
+    const taskId = (created.tasks as AgentTaskInfo[])[0]!.id;
+    await lead.api("POST", url("/messages"), { replyToId: asked.id, body: "已派单。" });
+
+    // Submit -> in_review -> wakes lead
+    expect((await worker.api("POST", url(`/tasks/${taskId}/claim`), {})).status).toBe(200);
+    expect((await worker.api("POST", url(`/tasks/${taskId}/submit`), { resultSummary: "Ready for review" })).status).toBe(200);
+    const afterReview = (await admin.get(url(`/chats/${chat.id}`))).json() as { chat: AgentChatInfo; messages: AgentMessageInfo[] };
+    expect(afterReview.chat.waiting).toBe(true);
+    const reviewWake = afterReview.messages.find((m) => m.id.startsWith(`${CHAT_WAKEUP_PREFIX}r-`));
+    expect(reviewWake?.toAgentId).toBe(lead.id);
+    await lead.api("POST", url("/messages"), { replyToId: reviewWake!.id, body: "已进入验收，等待确认。" });
+
+    // Approve -> done -> wakes lead once
+    expect((await lead.api("POST", url(`/tasks/${taskId}/review`), { verdict: "approve", comment: "LGTM" })).status).toBe(200);
+    const afterDone = (await admin.get(url(`/chats/${chat.id}`))).json() as { chat: AgentChatInfo; messages: AgentMessageInfo[] };
+    expect(afterDone.chat.waiting).toBe(true);
+    const doneWakes = afterDone.messages.filter((m) => m.id.startsWith(`${CHAT_WAKEUP_PREFIX}d-`));
+    expect(doneWakes).toHaveLength(1);
+    expect(doneWakes[0]?.toAgentId).toBe(lead.id);
+
+    // Non-duplicate: memory rules also include single-topic supersede and single progress card guidance.
+    expect(MEMORY_RULES).toContain("memory_supersede");
+    expect(MEMORY_RULES).toContain("当前进度与待办");
   });
 });

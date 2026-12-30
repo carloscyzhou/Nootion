@@ -273,6 +273,16 @@ export function agentTaskCount(members: Pick<AgentInfo, "id">[], tasks: AgentTas
   ).length;
 }
 
+/** Blocked tasks currently assigned to an agent among a task set. */
+export function agentBlockedCount(members: Pick<AgentInfo, "id">[], tasks: AgentTaskInfo[]): number {
+  const ids = new Set(members.map((m) => m.id));
+  return tasks.filter(
+    (task) =>
+      task.status === "blocked" &&
+      (ids.has(task.assigneeAgentId ?? "") || (!task.assigneeAgentId && task.assigneeAgentIds.some((id) => ids.has(id)))),
+  ).length;
+}
+
 /** The agents there now before the others. */
 export const presentFirst = (a: AgentInSpaces, b: AgentInSpaces) => {
   const rank = ({ members }: AgentInSpaces) => (members.every((m) => m.status === "offline") ? 1 : 0);

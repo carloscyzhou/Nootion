@@ -119,3 +119,39 @@ it("lists the workspace for a person; an agent only names its own conversation",
   expect(tree.json()).toMatchObject({ files: expect.any(Array), truncated: false });
   expect((await app.inject({ method: "GET", url: url(`/chats/${chat.id}/tree`) })).statusCode).toBe(401);
 });
+
+it("automatically wakes the live chat runner to summarize when a dispatched task reaches done", async () => {
+  const worker = (await admin.post(url("/tokens"), { name: "worker", kind: "antigravity" })).json() as { token: string; agent: AgentInfo };
+  await app.inject({ method: "POST", url: "/api/agents/heartbeat", headers: { authorization: `Bearer ${worker.token}` }, payload: { status: "idle" } });
+
+  let replies = 0;
+  const { chat, say, read } = await begin(async ({ prompt }) => {
+    if (naming(prompt)) return result("自动总结");
+    replies++;
+    if (replies === 1) {
+      return result('已派给 worker。\n```json\n{"tasks":[{"title":"Build widget","description":"Do it","acceptance":"- [ ] Done","agents":["worker"],"why":"available"}]}\n```');
+    }
+    return result("最终总结：Build widget 已完成，下一步可以部署验证。");
+  });
+
+  await say("请帮我做 Build widget");
+  await soon(async () => expect((await read()).chat.waiting).toBe(false));
+  const tasks = (await admin.get(url("/tasks"))).json().tasks as { id: string; title: string }[];
+  const dispatched = tasks.find((t) => t.title === "Build widget")!;
+  expect(dispatched).toBeTruthy();
+
+  await app.inject({ method: "POST", url: url(`/tasks/${dispatched.id}/claim`), headers: { authorization: `Bearer ${worker.token}` }, payload: {} });
+  await app.inject({
+    method: "POST",
+    url: url(`/tasks/${dispatched.id}/submit`),
+    headers: { authorization: `Bearer ${worker.token}` },
+    payload: { resultSummary: "Widget implemented", skipReview: true },
+  });
+  await admin.patch(url(`/tasks/${dispatched.id}`), { status: "done" });
+
+  await soon(async () => {
+    const state = await read();
+    expect(state.chat.waiting).toBe(false);
+    expect(state.messages.some((m) => m.fromType === "agent" && m.body.includes("最终总结：Build widget 已完成"))).toBe(true);
+  });
+});

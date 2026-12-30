@@ -1735,7 +1735,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     {
       title: "Write to the shared memory",
       description:
-        "Writes down what other agents should know: a decision, correction or habit as soon as you learn it, one progress entry when a task is done. Without id: a new entry (scope, kind and title needed), refused with [memory_duplicate] when much the same is there: merge with that one. With id: changes an entry you wrote; someone else's, or one that no longer holds, is replaced with memory_supersede.",
+        "Writes concise, token-saving shared memory for other agents. Decisions, corrections, and habits: write one short single-topic card and update existing topic cards via memory_supersede (or id if yours) instead of duplicating. Progress: maintain only ONE continuously updated 'Current progress & TODO' (当前进度与待办) card per project via memory_supersede (or id) — never pile up per-commit or per-task changelog entries. Without id: creates a new entry (scope, kind, title needed; refused with [memory_duplicate] if similar exists). With id: updates your own entry; use memory_supersede for others' entries or when facts change.",
       inputSchema: {
         id: z.string().max(64).optional().describe("The entry to change."),
         scope: z.enum(MEMORY_SCOPES).optional().describe("user: about your person, for their agents only. project (with project_id) or space (with space_id): for everyone who works there; nothing personal."),
@@ -1760,7 +1760,8 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     "memory_supersede",
     {
       title: "Replace a memory entry",
-      description: "Puts a new entry in the place of one that no longer holds, whoever wrote it. The old one is kept as superseded, with its history (memory_list, history_of). Kind and tags stay as they were unless given.",
+      description:
+        "Replaces an existing memory entry in place (whoever wrote it) — use this to update a single-topic decision/habit card or a project's single 'Current progress & TODO' card rather than adding new entries. The old one is kept as superseded with history (memory_list, history_of). Kind and tags stay as they were unless given.",
       inputSchema: {
         id: z.string().min(1).max(64).describe("The entry that no longer holds."),
         reason: z.string().min(1).max(500).describe("Why it no longer holds."),

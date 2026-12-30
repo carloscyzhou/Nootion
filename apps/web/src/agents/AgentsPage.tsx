@@ -51,6 +51,7 @@ import { ConnectorsDialog } from "./ConnectorsDialog";
 import { ConnectAgentsDialog, type ConnectWay } from "./ConnectAgents";
 import {
   AgentBoardProvider,
+  agentBlockedCount,
   agentTaskCount,
   agentsOf,
   AgentSpaceProvider,
@@ -229,6 +230,7 @@ export function AgentsPage() {
         agent={shown}
         doing={its ? taskIn(a, its) : doing}
         queued={workloadOf(a.members, its ?? every).queued.length}
+        blocked={agentBlockedCount(a.members, its ?? every)}
         historyCount={its ? agentTaskCount(a.members, its) : undefined}
         node={!!its}
         active={a.id === agent?.id && (inProjectId === undefined ? !project : project?.id === inProjectId)}
@@ -240,6 +242,7 @@ export function AgentsPage() {
             agent={sub.agent}
             doing={its && taskIn(sub, its)}
             queued={workloadOf(sub.members, its ?? every).queued.length}
+            blocked={agentBlockedCount(sub.members, its ?? every)}
             historyCount={its ? agentTaskCount(sub.members, its) : undefined}
             node={!!its}
             active={sub.id === agent?.id && (inProjectId === undefined ? !project : project?.id === inProjectId)}
@@ -708,6 +711,7 @@ function AgentRow({
   agent,
   doing,
   queued,
+  blocked = 0,
   historyCount,
   node,
   active,
@@ -717,6 +721,8 @@ function AgentRow({
   doing?: string | null;
   /** How many tasks wait for it. */
   queued: number;
+  /** How many blocked tasks are assigned to it. */
+  blocked?: number;
   /** Total tasks in this project (including done & cancelled). */
   historyCount?: number;
   /** Under a project: also what it runs with, and what is left of its plan. */
@@ -729,6 +735,12 @@ function AgentRow({
   const says = isChatting(agent) ? [t("agents.chatting"), doing].filter(Boolean).join(" · ") : doing || (node ? agentState(agent) : agentDoing(agent));
   const load = (
     <span className="ml-auto flex shrink-0 items-center gap-1 text-xs font-normal text-dim tabular-nums">
+      {blocked > 0 && (
+        <Badge variant="bad" className="h-4 gap-0.5 px-1" title={t("agents.held.blocked", { count: blocked })} data-agent-blocked={blocked}>
+          <TriangleAlert size={11} aria-label={t("agents.held.blocked", { count: blocked })} />
+          {blocked}
+        </Badge>
+      )}
       {loadOf(agent) && (
         <span title={t("agents.atOnce.now")} data-load>
           {loadOf(agent)}

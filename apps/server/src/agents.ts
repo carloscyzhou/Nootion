@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { ServerResponse } from "node:http";
-import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, ne, notInArray, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, like, lt, ne, notInArray, or, sql } from "drizzle-orm";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import {
   ACTIVITY_THROTTLE,
@@ -90,7 +90,15 @@ import {
   isChatWork,
 } from "@nootion/shared";
 import { addUsage, usageList, usedIn } from "./agent-usage.js";
-import { CHAT_THREAD, chatReceiptId, formatChatTaskReceipt } from "./agent-chats.js";
+import {
+  CHAT_THREAD,
+  CHAT_WAKEUP_MAX_BLOCKED,
+  CHAT_WAKEUP_MAX_REVIEW,
+  chatReceiptId,
+  chatWakeupId,
+  chatWakeupTaskPrefix,
+  formatChatTaskReceipt,
+} from "./agent-chats.js";
 import { PLAN_THREAD } from "./agent-plans.js";
 import { agentFilesOf, toAgentFile } from "./agent-files.js";
 import { currentTokenScope, outsideTokenScope } from "./api-tokens.js";
@@ -1039,8 +1047,9 @@ export function createAgentCollaboration(app: FastifyInstance) {
   }
 
   /**
-   * When a task dispatched from a conversation reaches done, in_review, or blocked, posts a single
-   * deduplicated receipt back to the originating chat thread without waking up the chat agent.
+   * When a task dispatched from a conversation reaches done, in_review, or blocked, posts a deduplicated
+   * message back to the originating chat thread and automatically wakes up the chat agent (with per-task
+   * anti-loop limits: blocked max 2 auto-wakeups before escalating to human, in_review max 2, done once).
    */
   function writeChatTaskReceipt(
     task: TaskRow,
@@ -1065,8 +1074,23 @@ export function createAgentCollaboration(app: FastifyInstance) {
     if (!chat) return null;
 
     const reasonKey = task.status === "blocked" ? blockReasonKey(task.blockedReason ?? "") : "";
-    const id = chatReceiptId(task.id, task.status, task.attemptCount, reasonKey);
-    if (db.select({ id: agentMessages.id }).from(agentMessages).where(eq(agentMessages.id, id)).get()) return null;
+    const wakeId = chatWakeupId(task.id, task.status, task.attemptCount, reasonKey);
+    const rcptId = chatReceiptId(task.id, task.status, task.attemptCount, reasonKey);
+    if (db.select({ id: agentMessages.id }).from(agentMessages).where(inArray(agentMessages.id, [wakeId, rcptId])).get()) return null;
+
+    const targetAgent = chat.agentId ? agentRow(chat.agentId) : undefined;
+    const canWake = Boolean(targetAgent && !targetAgent.revokedAt && !targetAgent.paused && targetAgent.ownerUserId === chat.ownerUserId);
+    const maxWakeups = task.status === "blocked" ? CHAT_WAKEUP_MAX_BLOCKED : task.status === "in_review" ? CHAT_WAKEUP_MAX_REVIEW : 1;
+    const priorWakeups =
+      task.status === "done"
+        ? 0
+        : db
+            .select({ id: agentMessages.id })
+            .from(agentMessages)
+            .where(and(eq(agentMessages.threadId, origin.threadId), like(agentMessages.id, `${chatWakeupTaskPrefix(task.id, task.status)}%`)))
+            .all().length;
+    const limitReached = canWake && priorWakeups >= maxWakeups;
+    const shouldWake = canWake && !limitReached;
 
     const now = opts.now ?? new Date();
     const locale = (db.select({ locale: users.locale }).from(users).where(eq(users.id, chat.ownerUserId)).get()?.locale ?? "en") as Locale;
@@ -1075,6 +1099,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
     const reviewerName = task.reviewerAgentId ? agentRow(task.reviewerAgentId)?.name ?? null : null;
 
     const body = formatChatTaskReceipt(locale, {
+      taskId: task.id,
       title: task.title,
       status: task.status,
       resultSummary: task.resultSummary,
@@ -1084,8 +1109,11 @@ export function createAgentCollaboration(app: FastifyInstance) {
       prUrl: task.prUrl,
       testResult: task.testResult,
       reviewerName,
+      wakeup: shouldWake ? { attempt: priorWakeups + 1, max: maxWakeups } : null,
+      wakeupLimitReached: limitReached && task.status === "blocked" ? maxWakeups : null,
     });
 
+    const id = shouldWake ? wakeId : rcptId;
     const seq =
       ((db.$client.prepare("SELECT COALESCE(MAX(seq), 0) + 1 AS s FROM agent_messages").get() as { s: number } | undefined)?.s ?? 1);
     const inserted = db
@@ -1097,16 +1125,16 @@ export function createAgentCollaboration(app: FastifyInstance) {
         taskId: null,
         projectId: chat.projectId,
         threadId: origin.threadId,
-        fromType: senderAgent ? "agent" : "system",
-        fromAgentId: senderAgent ? senderAgent.id : null,
+        fromType: shouldWake ? "system" : senderAgent ? "agent" : "system",
+        fromAgentId: shouldWake ? null : senderAgent ? senderAgent.id : null,
         fromUserId: null,
-        toAgentId: null,
-        kind: senderAgent ? "message" : "system",
+        toAgentId: shouldWake ? targetAgent!.id : null,
+        kind: shouldWake ? "system" : senderAgent ? "message" : "system",
         body,
         fileIds: [],
         mentions: [],
         round: 1,
-        readBy: senderAgent ? [senderAgent.id] : [],
+        readBy: shouldWake ? [] : senderAgent ? [senderAgent.id] : [],
         createdAt: now,
       })
       .onConflictDoNothing()
@@ -1115,8 +1143,21 @@ export function createAgentCollaboration(app: FastifyInstance) {
     if (!inserted) return null;
 
     db.update(agentChats).set({ updatedAt: now }).where(eq(agentChats.id, chat.id)).run();
-    notifySpaceUi(task.spaceId);
-    return toMessageInfo(inserted);
+    const info = toMessageInfo(inserted);
+    if (shouldWake) {
+      emitPush({
+        seq: info.seq,
+        type: "message_received",
+        spaceId: task.spaceId,
+        taskId: null,
+        targetAgentId: targetAgent!.id,
+        summary: `${info.senderName}: ${info.body.slice(0, 120)}`,
+        message: info,
+      });
+    } else {
+      notifySpaceUi(task.spaceId);
+    }
+    return info;
   }
 
   function insertSystemMessage(

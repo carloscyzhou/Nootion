@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { chosenModel, leastLeft, leftOf, setLocaleResolver, sanitizeAgentText, sortPlanWindows, type AgentInfo, type AgentQuota, type AgentTaskInfo } from "@nootion/shared";
 import {
+  agentBlockedCount,
   agentsOf,
   blockedText,
   common,
@@ -113,6 +114,19 @@ describe("what agents do side by side", () => {
     const review = mine("a", "in_review", { assigneeAgentId: "ben", reviewerAgentId: "me" });
     expect(says(agent(["a"]), review)).toBe("Being reviewed");
     expect(says(agent([]), review)).toBe("In review");
+  });
+
+  it("counts blocked tasks assigned to an agent for the sidebar indicator", () => {
+    const tasks = [
+      mine("b1", "blocked"),
+      task("b2", "blocked", { assigneeAgentId: null, assigneeAgentIds: ["me"] }),
+      task("b3", "blocked", { assigneeAgentId: "other", assigneeAgentIds: ["me"] }),
+      mine("ok", "in_progress"),
+      mine("done", "done"),
+    ];
+    expect(agentBlockedCount([agent([])], tasks)).toBe(2);
+    expect(agentBlockedCount([agent([], { id: "other" })], tasks)).toBe(1);
+    expect(agentBlockedCount([agent([], { id: "none" })], tasks)).toBe(0);
   });
 });
 

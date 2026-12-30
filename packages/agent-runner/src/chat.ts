@@ -11,7 +11,7 @@ const PLAN_RULE =
   "When the work takes three steps or more, say your plan before you begin: with your plan or to-do tool if you have one, else as a checklist in your text, one `- [ ] step` a line. Steps are parts of the work, named by what they achieve in the person's language (2 to 8 of them), never single commands or tool calls. After each step, give the whole list again with those done as `- [x]`, along with your next tool call. Leave the list out of your final answer. No plan for a question or a small change.";
 
 type Said = AgentChatContext["messages"];
-const line = (m: Said[number]) => `${m.fromType === "human" ? "Person" : m.senderName || "Agent"}: ${m.body}`;
+const line = (m: Said[number]) => `${m.fromType === "human" ? "Person" : m.fromType === "system" ? "System" : m.senderName || "Agent"}: ${m.body}`;
 const lengthOf = (said: Said) => said.reduce((n, m) => n + m.body.length, 0);
 
 /** What to sum up before a message is answered, and what stays as it was said; null when all of it can stay. */
@@ -84,7 +84,7 @@ export function buildChatPrompt(
     "- agents: only names from the team, the one that fits best first. The rules and what the person says about who does what, or who may not be used, come first; then what is left of each plan (`left`, in percent; null: not known), then the duty. Prefer those with more left.",
     "- model and effort: one of that agent's own only.",
     "- why: in a few words, in the person's language, why this agent, and why this model or effort if you named one.",
-    "- memory kinds: progress, decision, habit. No secrets, nothing private word for word.",
+    "- memory kinds: progress, decision, habit. Keep each decision/habit card short and single-topic (prefer memory_supersede via MCP to update existing cards); per project keep only ONE continuously updated 'Current progress & TODO' (当前进度与待办) card — never pile up per-commit changelogs. No secrets, nothing private word for word.",
     ...(input.duty ? ["", `Your duty: ${input.duty}`] : []),
     ...(ctx.rules ? ["", "## Rules (set by the space's people)", ctx.rules] : []),
     ...(input.cachedSkills?.length ? ["", "## Local Skill Bundles", ...formatCachedSkillsLines(input.skillsDir, input.cachedSkills)] : []),

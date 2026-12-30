@@ -8,6 +8,7 @@ import {
   AGENT_TOOL_USE_LIMITS,
   MAX_SAME_REASON_BLOCK_CYCLES,
   CHAT_COMPACT,
+  CHAT_WAKEUP_PREFIX,
   lastTools,
   lightModel,
   PLAN_TOOL_ID,
@@ -1161,6 +1162,10 @@ export class AgentRunner {
     if (Date.now() - new Date(message.createdAt).getTime() > ANSWERED_WITHIN_MS) return false;
     // One added by hand may know no way to answer without changing anything.
     if (!this.config.answerer && !canAnswer(this.config.kind)) return false;
+    // Auto-wakeup for a task dispatched from this conversation (blocked troubleshooting or done/in_review summary).
+    if (message.threadId.startsWith("chat:") && message.id.startsWith(CHAT_WAKEUP_PREFIX)) {
+      return message.toAgentId === me.id;
+    }
     // Handed over or reviewed: the work itself is the answer.
     if (!["message", "mention", "question"].includes(message.kind) || message.body.startsWith("🤝")) return false;
     if (message.fromType === "human") return message.fromUserId === me.ownerUserId;
@@ -1431,7 +1436,7 @@ export class AgentRunner {
     if (session && !ctx.messages.some((m) => m.seq === session!.seq)) session = null;
 
     // Those that wait behind it are answered later; an answer to one before it may have come after it.
-    let before = ctx.messages.filter((m) => m.id !== now.id && (m.seq < now.seq || m.fromType !== "human"));
+    let before = ctx.messages.filter((m) => m.id !== now.id && (m.seq < now.seq || (m.fromType !== "human" && !m.id.startsWith(CHAT_WAKEUP_PREFIX))));
     const compact = now.body.trim() === CHAT_COMPACT;
     const reply = (body: string, fileIds: string[] = []) =>
       this.api<{ message?: AgentMessageInfo }>("POST", `${url}/messages`, { replyToId: message.id, body: body.slice(0, 19_000) || say("收到。", "Got it."), fileIds, idempotencyKey: `answer-${message.id}` });
@@ -1534,7 +1539,7 @@ export class AgentRunner {
     // Its own answer it knows.
     if (session && sent?.message) this.setTaskSession(this.config.kind, sessionKey, JSON.stringify({ ...session, seq: sent.message.seq }));
     this.log("info", `Answered ${message.senderName}: ${short(said)}`);
-    if (ctx.chat.summary || before.some((m) => m.fromType === "agent")) return;
+    if (ctx.chat.summary || before.some((m) => m.fromType === "agent") || now.id.startsWith(CHAT_WAKEUP_PREFIX)) return;
     // The first answer: what it is about is known now. Nobody waits for the name.
     const light = lightModel(me.tuning);
     void ask(buildTitlePrompt(now.body, said), light ? modelToRun(me.tuning, light.id, "low") : tune)
