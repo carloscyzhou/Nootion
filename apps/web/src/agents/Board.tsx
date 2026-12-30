@@ -303,19 +303,14 @@ export function ActiveChatCard({
   const act = useAgentAction(chat.spaceId);
   const who = space.allAgents.find((a) => a.id === chat.agentId);
   const proj = chat.projectId ? space.projects.find((p) => p.id === chat.projectId) : null;
-  const statusLine = chat.liveStatus
-    ? chat.liveToolCount
-      ? `${chat.liveStatus} · ${t("agents.activity.tools", { count: chat.liveToolCount })}`
-      : chat.liveStatus
-    : t("agents.chat.runningStatus");
   const tokens = chat.tokensUsed ?? 0;
 
   return (
     <div
-      className="flex h-32 w-full flex-col rounded-xl border border-line bg-card p-3.5 text-left transition-colors hover:border-dim/50"
+      className={`${CARD} border border-line transition-colors hover:border-dim/50`}
       data-active-chat-card={chat.id}
     >
-      <div className="flex h-5 items-center gap-1.5 text-xs">
+      <div className="flex h-4 shrink-0 items-center gap-1.5 text-xs">
         <MessageSquareText size={13} className="shrink-0 text-accent" aria-hidden />
         <span className="shrink-0 font-medium text-dim">{t("agents.chat.runningBadge")}</span>
         {place && proj && (
@@ -342,16 +337,21 @@ export function ActiveChatCard({
       <button
         type="button"
         onClick={() => onOpen?.(chat)}
-        className="mt-1.5 flex min-w-0 flex-1 flex-col text-left outline-none focus-visible:ring-2 focus-visible:ring-accent"
+        className="mt-2 flex min-w-0 flex-1 flex-col text-left outline-none focus-visible:ring-2 focus-visible:ring-accent"
       >
-        <span className="truncate text-sm font-semibold text-ink" title={chat.title || t("agents.chat.new")}>
+        <span className="line-clamp-2 h-10 shrink-0 text-sm font-semibold text-ink [overflow-wrap:anywhere]" title={chat.title || t("agents.chat.new")}>
           {chat.title || t("agents.chat.new")}
         </span>
-        <span className="mt-1 truncate text-xs text-dim" title={statusLine}>
-          {statusLine}
+        <span className="mt-1 flex h-8 shrink-0 items-start gap-2 text-xs text-dim">
+          <span className="min-w-0 truncate" title={chat.liveStatus || t("agents.chat.runningStatus")}>
+            {chat.liveStatus || t("agents.chat.runningStatus")}
+          </span>
+          {chat.liveStatus && chat.liveToolCount ? (
+            <span className="shrink-0 tabular-nums">{t("agents.activity.tools", { count: chat.liveToolCount })}</span>
+          ) : null}
         </span>
       </button>
-      <div className="mt-auto flex h-5 items-center gap-2 text-xs text-dim">
+      <div className="mt-auto flex h-5 shrink-0 items-center gap-2 text-xs text-dim">
         {who && (
           <span className="flex min-w-0 items-center gap-1.5" title={`${who.name} · ${agentState(who)}`}>
             <AgentMark kind={who.kind} size={16} agent={who} />
