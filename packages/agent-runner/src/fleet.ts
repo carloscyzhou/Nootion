@@ -1,7 +1,7 @@
 import path from "node:path";
 import type { AgentKind } from "@nootion/shared";
 import { accountOf, accountSummary, planUsage } from "./account.js";
-import { cliEnvForAccount, reconcileServerAccountAction, type LocalRunnerAccount } from "./accounts.js";
+import { cliEnvForAccount, reconcileServerAccountAction, syncLocalAccounts, type LocalRunnerAccount } from "./accounts.js";
 import { askPlan, planTold } from "./adapters.js";
 import { detectAvailableClis, findCli, defaultsOf, tuningOf } from "./clis.js";
 import { connectFound, savedComputers, savedConnections, type SavedConnection } from "./connect.js";
@@ -167,6 +167,13 @@ export class Fleet {
       await runner.stop();
     }
     for (const c of present) if (!this.refused.has(c.token)) void this.run(c);
+    if (!this.opts.managedAccount) {
+      const byBase = new Map<string, string>();
+      for (const c of savedConnections(home, dataDir)) if (!byBase.has(c.baseUrl)) byBase.set(c.baseUrl, c.token);
+      for (const [baseUrl, token] of byBase) {
+        await syncLocalAccounts(home, { baseUrl, token }).catch(() => {});
+      }
+    }
   }
 
   private async run(c: SavedConnection): Promise<void> {

@@ -16,6 +16,7 @@ import {
   serviceProfileForAccount,
   startAccount,
   stopAccount,
+  syncLocalAccounts,
   updateAccount,
   type LocalRunnerAccount,
 } from "./accounts.js";
@@ -132,7 +133,7 @@ async function main() {
         .map((c) => c.kind)
         .filter((k) => kinds.includes(k));
     let resolvedProfile: RunnerProfile | null = null;
-    await connectComputer({
+    const connected = await connectComputer({
       baseUrl: url,
       code,
       home,
@@ -141,6 +142,16 @@ async function main() {
       name: readArg(args, "--name"),
       onProfile: (p) => (resolvedProfile = p),
     });
+    if (connected[0]) {
+      const imported = await syncLocalAccounts(home, {
+        baseUrl: connected[0].baseUrl,
+        token: connected[0].token,
+        reconcile: false,
+      });
+      if (imported.synced > 0) {
+        console.log(say(`已自动同步 ${imported.synced} 个本地账号到 Nootion。`, `Synced ${imported.synced} local account(s) to Nootion.`));
+      }
+    }
     const prof = resolvedProfile as RunnerProfile | null;
     const serviceProfile: ServiceProfile | undefined = prof?.serviceId ? { dataDir: prof.dataDir, serviceId: prof.serviceId } : undefined;
     const logPath = path.join(prof?.dataDir ?? defaultDataDir(home), "runner.log");

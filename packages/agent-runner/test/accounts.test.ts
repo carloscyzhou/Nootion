@@ -19,6 +19,7 @@ import {
   serviceProfileForAccount,
   startAccount,
   stopAccount,
+  syncLocalAccounts,
   systemdUnit,
   toSanitizedSyncPayload,
 } from "../src/index.js";
@@ -271,5 +272,31 @@ describe("Runner account start/stop, delete safety, and restart recovery", () =>
     expect(res.kept).toBe("login");
     expect(res.account.enabled).toBe(true);
     expect(getAccount(home, acct.accountId)?.enabled).toBe(true);
+  });
+
+  it("syncLocalAccounts imports stopped local accounts with agentId=null", async () => {
+    const home = mkTmp();
+    createAccount(home, { kind: "antigravity", label: "work", enabled: true });
+    const sent: Record<string, unknown>[] = [];
+    const res = await syncLocalAccounts(home, {
+      baseUrl: "https://nootion.example.com",
+      token: "nta_test",
+      reconcile: false,
+      isRunning: () => false,
+      fetchFn: (async (_url: unknown, init?: RequestInit) => {
+        sent.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+        return { ok: true, json: async () => ({ desiredAction: null }) } as Response;
+      }) as typeof fetch,
+    });
+    expect(res).toEqual({ synced: 1, failed: 0 });
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({
+      accountId: "antigravity-work",
+      kind: "antigravity",
+      label: "work",
+      agentId: null,
+      state: "stopped",
+      enabled: true,
+    });
   });
 });

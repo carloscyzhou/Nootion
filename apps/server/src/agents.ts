@@ -6667,7 +6667,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         label: sanitizedLabel,
         kind: input.kind,
         machine,
-        agentId: input.agentId ?? (caller.type === "agent" ? caller.agentId : null),
+        agentId: input.agentId === undefined ? (caller.type === "agent" ? caller.agentId : null) : input.agentId,
         enabled: input.enabled,
         state: input.state,
         desiredAction: null,

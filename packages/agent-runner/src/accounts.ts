@@ -463,3 +463,78 @@ export function toSanitizedSyncPayload(
     lastHeartbeatAt: runtime.lastHeartbeatAt ?? new Date().toISOString(),
   };
 }
+
+/**
+ * Syncs all locally registered accounts in `~/.nootion/accounts.json` to Nootion using an existing runner token.
+ * Called during `connect` (`curl ... | sh`) and periodically by the default Fleet so even stopped local accounts
+ * appear in the Nootion Runner Accounts panel and receive web-side start/stop/delete actions.
+ */
+export async function syncLocalAccounts(
+  home: string,
+  opts: {
+    baseUrl: string;
+    token: string;
+    fetchFn?: typeof fetch;
+    reconcile?: boolean;
+    isRunning?: (home: string, profile: ServiceProfile, account: LocalRunnerAccount) => boolean;
+  },
+): Promise<{ synced: number; failed: number }> {
+  const accounts = listAccounts(home);
+  if (!accounts.length) return { synced: 0, failed: 0 };
+  const doFetch = opts.fetchFn ?? fetch;
+  const url = `${opts.baseUrl.replace(/\/$/, "")}/api/agents/runner-accounts/sync`;
+  const checkRunning =
+    opts.isRunning ??
+    ((h: string, profile: ServiceProfile, account: LocalRunnerAccount) => {
+      if (runningInBackground(h, profile)) return true;
+      const lock = readInstanceLock(account.dataDir);
+      if (!lock) return false;
+      try {
+        process.kill(lock.pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    });
+
+  let synced = 0;
+  let failed = 0;
+  for (const raw of accounts) {
+    let account = raw;
+    if (!account.maskedHandle) {
+      const summary = accountSummary(account.kind, home, cliEnvForAccount(account));
+      if (summary) {
+        account = updateAccount(home, account.accountId, { maskedHandle: summary.label, fingerprint: summary.fingerprint });
+      }
+    }
+    const running = checkRunning(home, serviceProfileForAccount(account), account);
+    const payload = toSanitizedSyncPayload(account, {
+      state: running ? "online" : "stopped",
+      agentId: account.agentId ?? null,
+    });
+    try {
+      const res = await doFetch(url, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${opts.token}`,
+        },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) {
+        failed += 1;
+        continue;
+      }
+      synced += 1;
+      if (opts.reconcile !== false) {
+        const body = (await res.json().catch(() => null)) as { desiredAction?: RunnerAccountDesiredAction | null } | null;
+        if (body?.desiredAction) {
+          reconcileServerAccountAction(home, account.accountId, body.desiredAction);
+        }
+      }
+    } catch {
+      failed += 1;
+    }
+  }
+  return { synced, failed };
+}

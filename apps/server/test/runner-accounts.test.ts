@@ -136,4 +136,37 @@ describe("Runner multi-account server sync, sanitization, consistency & audit", 
     expect(types).toContain("runner_account_resumed");
     expect(types).toContain("runner_account_deleted");
   });
+
+  it("keeps agentId null when a main runner syncs an unlinked local account so deleting it does not revoke the caller agent", async () => {
+    const main = await createAgent("claude-macmini", "claude-code");
+    const sync = await app.inject({
+      method: "POST",
+      url: "/api/agents/runner-accounts/sync",
+      headers: { authorization: `Bearer ${main.token}` },
+      payload: {
+        accountId: "antigravity-work",
+        label: "work",
+        kind: "antigravity",
+        machine: "mac-mini",
+        agentId: null,
+        enabled: true,
+        state: "stopped",
+      },
+    });
+    expect(sync.statusCode).toBe(200);
+    expect(sync.json().account.agentId).toBeNull();
+
+    const rowId = sync.json().account.id as string;
+    const del = await admin.post(`/api/spaces/${spaceId}/agents/runner-accounts/${rowId}/action`, { action: "delete" });
+    expect(del.statusCode).toBe(200);
+
+    // Caller agent must remain active and unrevoked.
+    const whoami = await app.inject({
+      method: "GET",
+      url: "/api/agents/whoami",
+      headers: { authorization: `Bearer ${main.token}` },
+    });
+    expect(whoami.statusCode).toBe(200);
+    expect(whoami.json().agent.paused).toBe(false);
+  });
 });
