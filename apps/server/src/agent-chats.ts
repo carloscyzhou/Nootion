@@ -266,6 +266,15 @@ export function createAgentChats(app: FastifyInstance) {
   }
 
   return {
+    archived(caller: AgentCaller, spaceId: string) {
+      return db
+        .select({ id: agentChats.id, title: agentChats.title, projectId: agentChats.projectId })
+        .from(agentChats)
+        .where(and(eq(agentChats.spaceId, spaceId), eq(agentChats.ownerUserId, caller.userId), isNotNull(agentChats.archivedAt)))
+        .orderBy(desc(agentChats.archivedAt))
+        .all();
+    },
+
     list(caller: AgentCaller, spaceId: string): AgentChatInfo[] {
       const rows = db
         .select()
@@ -293,7 +302,12 @@ export function createAgentChats(app: FastifyInstance) {
       return toInfo(
         db
           .update(agentChats)
-          .set({ ...input, ...(archived !== undefined ? { archivedAt: archived ? now : null } : {}) })
+          .set({
+            ...input,
+            ...(archived !== undefined ? { archivedAt: archived ? now : null } : {}),
+            // Bring a restored chat back into the 200 most recent conversations.
+            ...(archived === false && chat.archivedAt ? { updatedAt: now } : {}),
+          })
           .where(eq(agentChats.id, chat.id))
           .returning()
           .get(),

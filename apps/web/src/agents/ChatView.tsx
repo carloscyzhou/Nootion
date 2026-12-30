@@ -29,6 +29,7 @@ import {
   SquareKanban,
   SquarePen,
   TextQuote,
+  Archive,
   Trash2,
   Undo2,
   Wrench,
@@ -595,7 +596,7 @@ function Conversation({
   const [begun, setBegun] = useKept(`${draftName}:tune`, NO_TUNE);
   const [optimistic, setOptimistic] = useKept(sendingOf(draftName), NONE_SENT);
   const [memory, setMemory] = useState(false);
-  const [tasksPref, setTasksPref] = useKept<"auto" | "open" | "closed">("nootion-chat-tasks-panel", "auto");
+  const [tasksPref, setTasksPref] = useState<"open" | "closed">("closed");
   const [filesOpen, setFilesOpen] = useState(false);
   const [fileTarget, setFileTarget] = useState<FileLinkTarget | null>(null);
   const openFilePreview = useCallback((target: FileLinkTarget) => {
@@ -636,7 +637,7 @@ function Conversation({
     chat ? act.mutate({ path: `/chats/${chat.id}`, method: "PATCH", body: part }) : setBegun((now) => ({ ...now, agentId: agent?.id ?? "", ...part }));
 
   const convTasks = chatTaskList(read.data?.tasks, liveTasks);
-  const showTasksDesktop = Boolean(chat && !memory && (tasksPref === "open" || (tasksPref === "auto" && convTasks.length > 0)));
+  const showTasksDesktop = Boolean(chat && !memory && tasksPref === "open");
   const showTasksMobile = Boolean(chat && !memory && tasksPref === "open");
   const toggleTasksPanel = () => {
     const opening = !(showTasksDesktop || showTasksMobile);
@@ -896,7 +897,7 @@ function Conversation({
   const run = agent && { tuning: agent.tuning, model: set.model || chosen?.model || agent.model, effort: set.effort };
   return (
     <FilePreviewProvider onOpenFile={openFilePreview}>
-      <section className="flex min-w-0 flex-1 flex-col" data-conversation={chat?.id ?? NEW}>
+      <section className="flex min-w-0 flex-1 flex-col bg-card" data-conversation={chat?.id ?? NEW}>
         <div className={HEAD}>
           {listCollapsed && (
             <IconButton
@@ -971,7 +972,7 @@ function Conversation({
               className="size-8 rounded-lg"
               data-chat-archive=""
             >
-              <Trash2 size={16} />
+              <Archive size={16} />
             </IconButton>
           )}
           {chat && (
@@ -1646,7 +1647,7 @@ function Said({
             ref={bodyRef}
             data-chat-message-body=""
             data-sender={m.senderName}
-            className={`max-w-xl rounded-2xl px-4 py-3 ${optimistic?.status === "failed" ? "bg-fill ring-1 ring-bad" : "bg-fill"}`}
+            className={`max-w-xl rounded-2xl px-4 py-3 ${optimistic?.status === "failed" ? "bg-fill ring-1 ring-bad" : "bg-accent/5 ring-1 ring-line"}`}
           >
             <RichText text={m.body} className="text-sm" />
           </div>

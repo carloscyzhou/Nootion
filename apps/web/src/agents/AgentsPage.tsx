@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useSearchParams } from "react-router-dom";
-import { keepPreviousData, useQueries } from "@tanstack/react-query";
+import { keepPreviousData, useQueries, useQuery } from "@tanstack/react-query";
 import {
   Archive,
   ChevronDown,
@@ -46,7 +46,7 @@ import { Badge } from "../ui/badge";
 import { Crossfade } from "../ui/crossfade";
 import { Empty } from "../ui/empty";
 import { AgentView, mostTelling } from "./AgentView";
-import { Board, BoardSkeleton, projectColor, TaskCard } from "./Board";
+import { Board, BoardSkeleton, TaskCard } from "./Board";
 import { ChatRunningIcon, ChatView, isChatActive } from "./ChatView";
 import { ConnectorsDialog } from "./ConnectorsDialog";
 import { ConnectAgentsDialog, type ConnectWay } from "./ConnectAgents";
@@ -60,10 +60,10 @@ import {
   spacePath,
   stageOf,
   workloadOf,
+  useAgentAction,
   type AgentInSpaces,
   type AgentSpace,
 } from "./data";
-import { NewTaskDialog } from "./NewTask";
 import { PaneResizeHandle, usePaneState } from "./pane";
 import { AgentMark, agentDoing, agentState, Button, IconButton, isChatting, StatusText, loadOf, Picker, Segments } from "./parts";
 import { LazyScroll } from "./LazyScroll";
@@ -95,7 +95,7 @@ export function AgentsPage() {
   const workspaces = useWorkspaces();
   const [params, setParams] = useSearchParams();
   const [dialog, setDialog] = useState<
-    "task" | "rules" | "skills" | "connectors" | "project" | AgentProject | { connect: ConnectWay; to: string | null } | null
+    "rules" | "skills" | "connectors" | "project" | AgentProject | { connect: ConnectWay; to: string | null } | null
   >(null);
   // The projects opened or closed by hand; the one shown is open.
   const [opened, setOpened] = useState<Record<string, boolean>>({});
@@ -262,7 +262,7 @@ export function AgentsPage() {
   const canEdit = spaces.some((s) => s.canEdit);
   const task = every.find((x) => x.id === selected);
   const taskSpace = spaces.find((s) => s.spaceId === task?.spaceId);
-  const view = isView(selected) ? selected! : project ? CHAT : BOARD;
+  const view = isView(selected) ? selected! : BOARD;
   const closed = all.filter((x) => stageOf(x) === "closed").sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const conversations = chats.flatMap((q) => q.data ?? []).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const openConversation = (projectId: string, chat: string, child?: string) => {
@@ -368,15 +368,15 @@ export function AgentsPage() {
                 <div className="flex min-w-0 items-center">
                   <div className="min-w-0 flex-1">
                     <RailRow
-                      active={here && !agent && !task}
+                      active={here && !agent && !task && view !== CHAT}
                       expanded={open}
                       onClick={() => {
-                        setOpened((o) => ({ ...o, [p.id]: here && !agent && !task && view === CHAT ? !open : true }));
-                        if (!here || agent || task || view !== CHAT) select(null, { project: p.id });
+                        setOpened((o) => ({ ...o, [p.id]: here && !agent && !task && view === BOARD ? !open : true }));
+                        if (!here || agent || task || view !== BOARD) select(null, { project: p.id });
                       }}
                       data={{ "data-project": p.name }}
                     >
-                      <Folder size={17} className="shrink-0" style={{ color: projectColor(p.id) }} fill="currentColor" fillOpacity={0.2} />
+                      <Folder size={16} className="shrink-0 text-dim" />
                       <span className="min-w-0 flex-1 truncate" title={p.name}>
                         {p.name}
                       </span>
@@ -402,7 +402,7 @@ export function AgentsPage() {
                   )}
                 </div>
                 {open && (
-                  <div className="mb-1 ml-4 border-l border-line pl-1" data-project-chats={p.name}>
+                  <div className="my-1 ml-5 space-y-1 border-l border-line pl-2" data-project-chats={p.name}>
                     {query?.isLoading && <SkeletonLines count={2} className="p-2" />}
                     {query?.isError && !query.data && (
                       <RailRow onClick={() => void query.refetch()} data={{ "data-retry-chats": p.id }}>
@@ -469,6 +469,14 @@ export function AgentsPage() {
             )}
           </div>
         )}
+        <RailRow expanded={!!opened.__history} onClick={() => setOpened((o) => ({ ...o, __history: !o.__history }))} data={{ "data-archived-chats": "" }}>
+          <Archive size={16} className="shrink-0 text-dim" />
+          <span className="min-w-0 flex-1 truncate">{t("agents.chat.archived")}</span>
+          <ChevronRight size={16} className={opened.__history ? "rotate-90" : ""} />
+        </RailRow>
+        {opened.__history && spaces.filter((s) => s.canEdit).map((s) => (
+          <ArchivedChats key={s.spaceId} space={s} />
+        ))}
       </RailSection>
       <RailSection
         title={t("agents.team.global")}
@@ -526,7 +534,7 @@ export function AgentsPage() {
       className={className}
       label={place}
       options={[
-        { value: CHAT, label: t("agents.chat"), data: CHAT },
+        ...(!project || project.archivedAt ? [{ value: CHAT, label: t("agents.chat"), data: CHAT }] : []),
         { value: BOARD, label: t("agents.board"), data: BOARD },
         { value: CLOSED, label: closed.length ? `${t("agents.group.closed")} ${closed.length}` : t("agents.group.closed"), data: CLOSED },
         { value: ACTIVITY, label: t("agents.activity"), data: ACTIVITY },
@@ -603,12 +611,6 @@ export function AgentsPage() {
                 <Users size={16} />
                 <ChevronDown size={13} className="text-dim" />
               </button>
-              {canEdit && (
-                <Button small onClick={() => setDialog("task")} title={t("agents.newTask")} className="h-9 px-4" data-open-new-task>
-                  <Plus size={16} strokeWidth={2.25} />
-                  <span className="max-sm:hidden">{t("agents.newTask")}</span>
-                </Button>
-              )}
             </header>
 
             {/* Secondary bar on narrow viewports for Board / Closed / Activity tabs */}
@@ -669,13 +671,6 @@ export function AgentsPage() {
             </div>
           </section>
         </div>
-        {dialog === "task" && (
-          <NewTaskDialog
-            project={project ?? projectList.find(({ project: p }) => p.id === task?.project?.id)?.project ?? null}
-            onClose={closeDialog}
-            onCreated={(made) => select(BOARD, project ? { project: made.project?.id ?? null } : {})}
-          />
-        )}
         {typeof dialog === "object" && dialog && "connect" in dialog && (
           <ConnectAgentsDialog first={dialog.connect} projectId={dialog.to} onClose={closeDialog} />
         )}
@@ -992,6 +987,36 @@ function ActivityView({ spaces, project, onProject }: { spaces: AgentSpace[]; pr
       <AgentSpaceProvider value={space}>
         <Timeline key={project?.id ?? space.spaceId} taskId={null} projectId={project?.id} agentIds={agentIds} only={kind || undefined} />
       </AgentSpaceProvider>
+    </div>
+  );
+}
+
+function ArchivedChats({ space }: { space: AgentSpace }) {
+  const { spaceId, projects } = space;
+  const restore = useAgentAction(spaceId);
+  const history = useQuery({
+    queryKey: ["agents", spaceId, "archivedChats"],
+    queryFn: async () => (await api<{ chats: Pick<AgentChatInfo, "id" | "title" | "projectId">[] }>(spacePath(spaceId, "/chats/archived"))).chats,
+  });
+  if (history.isLoading) return <SkeletonLines count={2} className="p-2" />;
+  if (!history.data) return <Button small onClick={() => void history.refetch()}>{t("connectors.retry")}</Button>;
+  return (
+    <div className="ml-5 border-l border-line pl-2">
+      <div className="h-7 truncate text-xs leading-7 text-dim" title={space.name}>{space.name} ({history.data.length})</div>
+      {history.data.map((chat) => {
+        const name = projects.find((p) => p.id === chat.projectId)?.name;
+        const title = [name, chat.title || t("agents.chat.new")].filter(Boolean).join(" / ");
+        return (
+          <div key={chat.id} className="flex h-9 items-center gap-2">
+            <span className="min-w-0 flex-1 truncate" title={title}>{title}</span>
+            <Button small variant="plain" disabled={restore.isPending}
+              onClick={() => restore.mutate({ path: `/chats/${chat.id}`, method: "PATCH", body: { archived: false } })}>
+              {t("agents.project.unarchive")}
+            </Button>
+          </div>
+        );
+      })}
+      {restore.isError && <span role="alert" className="text-xs text-bad">{String(restore.error)}</span>}
     </div>
   );
 }

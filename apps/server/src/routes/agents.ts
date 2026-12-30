@@ -705,6 +705,9 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
     return resolveSpaceCaller(app, req, spaceId);
   };
   app.get<{ Params: { spaceId: string } }>("/spaces/:spaceId/agents/chats", async (req) => ({ chats: chats.list(inPerson(req, req.params.spaceId), req.params.spaceId) }));
+  app.get<{ Params: { spaceId: string } }>("/spaces/:spaceId/agents/chats/archived", async (req) => ({
+    chats: chats.archived(inPerson(req, req.params.spaceId), req.params.spaceId),
+  }));
   app.post<{ Params: { spaceId: string } }>("/spaces/:spaceId/agents/chats", async (req) => ({
     chat: chats.create(inPerson(req, req.params.spaceId), req.params.spaceId, parseBody(agentChatInput, req.body)),
   }));

@@ -47,6 +47,17 @@ const soon = <T>(check: () => Promise<T>) => vi.waitFor(check, { timeout: 8000, 
 const result = (text: string) => ({ text, tokensUsed: 0, costCentsUsed: 0 });
 const naming = (prompt = "") => prompt.includes("Name the conversation");
 
+it("lists archived chats separately and restores the same conversation", async () => {
+  const { chat } = await begin(null);
+  const list = async (suffix = "") => (await admin.get(url("/chats" + suffix))).json().chats.map((c: AgentChatInfo) => c.id);
+  await admin.patch(url("/chats/" + chat.id), { archived: true });
+  expect(await list()).not.toContain(chat.id);
+  expect(await list("/archived")).toContain(chat.id);
+  await admin.patch(url("/chats/" + chat.id), { archived: false });
+  expect(await list("/archived")).not.toContain(chat.id);
+  expect(await list()).toContain(chat.id);
+});
+
 it("shows a picture on the agent's computer in the answer, and names the conversation, unless a person did", async () => {
   fs.writeFileSync(path.join(repoDir, "fig 1.png"), PNG);
   const { chat, say, read } = await begin(async ({ prompt }) => result(naming(prompt) ? "「动机图与总览图」" : `图好了：\n![图1](${repoDir}/fig 1.png)\n\`![x](${repoDir}/fig 1.png)\``));
