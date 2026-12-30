@@ -706,6 +706,9 @@ async function runCli(
   const command = formatProbeCommand(binary, spawnArgs);
   const source = probe ? "probe" : "execution";
 
+  if (opts.signal?.aborted) {
+    throw new Error(typeof opts.signal.reason === "string" && opts.signal.reason ? opts.signal.reason : "aborted");
+  }
   let exitCode: number | null;
   try {
     exitCode = await new Promise<number | null>((resolve, reject) => {
@@ -723,10 +726,12 @@ async function runCli(
           : null;
       const pollTimer = transcriptWatcher ? setInterval(() => transcriptWatcher.poll(), 500) : null;
       pollTimer?.unref();
+      let forceKillTimer: ReturnType<typeof setTimeout> | null = null;
       let toolWatcher: ReturnType<typeof watchToolStream> | null = null;
       let runWatcher: ReturnType<typeof watchRun> | null = null;
       const finishWatchers = () => {
         if (pollTimer) clearInterval(pollTimer);
+        if (forceKillTimer) clearTimeout(forceKillTimer);
         toolWatcher?.flush();
         runWatcher?.flush();
         transcriptWatcher?.flush();
@@ -737,6 +742,18 @@ async function runCli(
         stdio: ["ignore", "pipe", "pipe"],
         ...opts,
       });
+      const onSignalAbort = () => {
+        if (forceKillTimer) return;
+        forceKillTimer = setTimeout(() => {
+          try {
+            child.kill("SIGKILL");
+          } catch {
+            // Already exited.
+          }
+        }, 1500);
+        forceKillTimer.unref?.();
+      };
+      opts.signal?.addEventListener("abort", onSignalAbort, { once: true });
       child.stdout.on("data", (chunk: Buffer) => stdoutChunks.push(chunk));
       child.stderr.on("data", (chunk: Buffer) => stderrChunks.push(chunk));
       if (onProgress && streams) {
@@ -766,10 +783,12 @@ async function runCli(
         for (const out of [child.stdout, child.stderr]) out.on("data", () => onActivity(null));
       }
       child.on("error", (err) => {
+        opts.signal?.removeEventListener("abort", onSignalAbort);
         finishWatchers();
         reject(err);
       });
       child.on("close", (code, sig) => {
+        opts.signal?.removeEventListener("abort", onSignalAbort);
         finishWatchers();
         resolve(sig ? null : (code ?? 1));
       });
@@ -787,6 +806,9 @@ async function runCli(
       });
     }
     throw err;
+  }
+  if (opts.signal?.aborted) {
+    throw new Error(typeof opts.signal.reason === "string" && opts.signal.reason ? opts.signal.reason : "aborted");
   }
 
   const printed = Buffer.concat(stdoutChunks).toString("utf8");

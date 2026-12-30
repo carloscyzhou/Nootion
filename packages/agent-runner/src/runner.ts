@@ -1029,8 +1029,14 @@ export class AgentRunner {
     const me = this.me.find((s) => s.spaceId === task.spaceId)?.agent.id;
     if (!slot || !me) return;
     slot.updateBudget?.(task.tokenBudget);
-    const gone = ["paused", "cancelled"].includes(task.status) || (slot.kind === "implement" && (task.status === "handoff_pending" || (task.assigneeAgentId !== me && ["todo", "claimed", "in_progress"].includes(task.status))));
-    if (gone) slot.abort.abort();
+    const gone =
+      ["paused", "cancelled", "done", "failed", "blocked"].includes(task.status) ||
+      (slot.kind === "review" && (task.status !== "in_review" || (task.reviewerAgentId !== null && task.reviewerAgentId !== me))) ||
+      (slot.kind === "implement" && (task.status === "handoff_pending" || (task.assigneeAgentId !== me && ["todo", "claimed", "in_progress"].includes(task.status))));
+    if (gone) {
+      const reason = task.status === "cancelled" ? "task_cancelled" : task.status === "paused" ? "task_paused" : "task_stopped";
+      if (!slot.abort.signal.aborted) slot.abort.abort(reason);
+    }
   }
 
   /**
@@ -1061,6 +1067,7 @@ export class AgentRunner {
         }
         backoffMs = 500;
         this.log("info", "Listening for messages and tasks");
+        if (this.slots.size > 0) void this.sendHeartbeat().catch(() => {});
         void this.readMessages();
         // Upon (re)connect, verify identity and tasks on server before acting (§7.2).
         void this.reconcileAndWork();
@@ -1422,7 +1429,7 @@ export class AgentRunner {
     // Said first, so that none of them can be taken back or changed any more; then what was until then is left out.
     while (batch.length > 1) {
       const last = batch.at(-1)!.id;
-      await this.api("POST", `${chatUrl}/activity`, { at: new Date().toISOString(), tools: [], replyToId: last });
+      await this.api("POST", `${chatUrl}/activity`, { at: new Date().toISOString(), substantive: false, tools: [], replyToId: last });
       ctx = await read();
       batch = takenTogether(still());
       if (batch.at(-1)?.id === last) break;
@@ -1469,6 +1476,7 @@ export class AgentRunner {
     let liveDirty = false;
     let liveFlushedOnce = false;
     let liveLastFlushAt = 0;
+    let liveProgressAt: string | null = null;
     let liveTimer: ReturnType<typeof setTimeout> | null = null;
     let liveFlushing: Promise<void> | null = null;
     let livePending = false;
@@ -1479,16 +1487,23 @@ export class AgentRunner {
       liveFlushedOnce = true;
       liveLastFlushAt = Date.now();
       if (!liveTools.length && !last) return;
+      const nowIso = new Date().toISOString();
       try {
         await this.api("POST", `${chatUrl}/activity`, {
-          at: new Date().toISOString(),
+          at: nowIso,
+          ...(liveProgressAt ? { progressAt: liveProgressAt } : {}),
+          substantive: Boolean(liveProgressAt && liveTools.length),
           tools: lastTools(liveTools, 60),
           last,
           replyToId: message.id,
           ...(messageId ? { messageId } : {}),
         });
-      } catch {
-        // Best-effort live telemetry; never fail the chat answer.
+      } catch (err) {
+        // Restore dirty flag on transient network/5xx errors so progress flushes after reconnect.
+        if (!last && !(err instanceof HttpStatusError && err.status < 500)) {
+          liveDirty = true;
+          scheduleChatFlush(CHAT_FLUSH_COOLDOWN_MS);
+        }
       }
     };
     const scheduleChatFlush = (delayMs = CHAT_FLUSH_COOLDOWN_MS) => {
@@ -1581,6 +1596,7 @@ export class AgentRunner {
         }
       }
       liveDirty = true;
+      liveProgressAt = nowIso;
       const isUrgent =
         !liveFlushedOnce ||
         update.name === "Plan" ||
@@ -1883,6 +1899,8 @@ export class AgentRunner {
       "GET",
       `/spaces/${encodeURIComponent(spaceId)}/agents/tasks`,
     );
+    // Reconcile running slots against authoritative server statuses (catches cancellations missed during SSE disconnect).
+    for (const t of all) this.stopIfGone(t);
     for (const t of all) if (t.status === "done" && t.lastSubmittedByAgentId === me.id) await this.mergeAccepted(t);
     const taskById = new Map(all.map((t) => [t.id, t]));
     for (const t of all) {
@@ -2076,6 +2094,7 @@ export class AgentRunner {
   ): { seen: OnActivity; stop: (opts?: boolean | { failed?: boolean; reason?: string; timedOut?: boolean }) => Promise<void> } {
     const look = () => (wt.baseCommit ? filesTouched(wt.worktreePath, wt.baseCommit) : null);
     let [toolCalls, at, telling]: [number, string | null, Promise<void> | null] = [0, new Date().toISOString(), null];
+    let progressAt: string | null = null;
     const records = new Map<string, AgentToolUse>();
     const startedMs = new Map<string, number>();
     const dirtyIds = new Set<string>();
@@ -2083,6 +2102,7 @@ export class AgentRunner {
     let before = look();
     let since = new Date().toISOString();
     let quickFlush: ReturnType<typeof setTimeout> | null = null;
+    let quickFlushUrgent = false;
     let lastFlushAt = 0;
     let flushPending = false;
     let stopped = false;
@@ -2093,17 +2113,32 @@ export class AgentRunner {
 
     const tell = async (last: boolean) => {
       const files = look();
-      if (files && files.state !== before?.state) at = new Date().toISOString();
+      if (files && files.state !== before?.state) {
+        const nowIso = new Date().toISOString();
+        at = nowIso;
+        progressAt = nowIso;
+      }
       before = files ?? before;
-      if (!at && !last && dirtyIds.size === 0) return;
+      if (!at && !progressAt && !last && dirtyIds.size === 0) return;
       const dirtyList = [...dirtyIds]
         .map((id) => records.get(id))
         .filter((r): r is AgentToolUse => Boolean(r))
         .slice(0, AGENT_TOOL_USE_LIMITS.maxToolsPerBatch);
-      const told = { at: at ?? since, last, toolCalls, filesChanged: before?.count ?? null, tools: dirtyList, ...(before ? { commits: before.commits, files: before.files } : {}) };
+      const substantive = Boolean(progressAt || toolCalls > 0 || dirtyList.length > 0);
+      const told = {
+        at: at ?? progressAt ?? since,
+        ...(progressAt ? { progressAt } : {}),
+        substantive,
+        last,
+        toolCalls,
+        filesChanged: before?.count ?? null,
+        tools: dirtyList,
+        ...(before ? { commits: before.commits, files: before.files } : {}),
+      };
       since = told.at;
       const sentIds = dirtyList.map((r) => r.id).filter((id): id is string => Boolean(id));
-      [toolCalls, at] = [0, null];
+      const sentProgressAt = progressAt;
+      [toolCalls, at, progressAt] = [0, null, null];
       for (const id of sentIds) dirtyIds.delete(id);
       lastFlushAt = Date.now();
       try {
@@ -2114,12 +2149,20 @@ export class AgentRunner {
         toolCalls += told.toolCalls;
         for (const id of sentIds) dirtyIds.add(id);
         at ??= told.at;
+        progressAt ??= sentProgressAt;
       }
     };
     const scheduleQuickFlush = (delayMs = quickFlushMs) => {
-      if (quickFlush || stopped) return;
+      if (stopped) return;
+      if (quickFlush) {
+        if (delayMs > 0 || quickFlushUrgent) return;
+        clearTimeout(quickFlush);
+        quickFlush = null;
+      }
+      quickFlushUrgent = delayMs === 0;
       quickFlush = setTimeout(() => {
         quickFlush = null;
+        quickFlushUrgent = false;
         void tellOnce();
       }, delayMs);
     };
@@ -2127,6 +2170,7 @@ export class AgentRunner {
       if (quickFlush) {
         clearTimeout(quickFlush);
         quickFlush = null;
+        quickFlushUrgent = false;
       }
       if (telling) {
         if (!last) flushPending = true;
@@ -2153,8 +2197,14 @@ export class AgentRunner {
         const nowMs = Date.now();
         const nowIso = new Date(nowMs).toISOString();
         at = nowIso;
-        // The steps of a task are those its agent tells of (task_update_progress).
-        if (!tool || tool.steps) return;
+        // Raw stdout/stderr bytes count as liveness only, never substantive progress.
+        if (!tool) return;
+        // Plan/step updates count as substantive progress even when task.steps is updated via task_update_progress.
+        if (tool.steps) {
+          progressAt = nowIso;
+          return;
+        }
+        progressAt = nowIso;
         const id = tool.id?.trim() || `tool-${++seq}`;
         const existing = records.get(id);
         const terminal = isTerminal(tool.status);
@@ -2240,10 +2290,10 @@ export class AgentRunner {
           records.set(id, updated);
         }
         dirtyIds.add(id);
-        // Immediate flush on error/timeout/interrupted, first event, or state transitions outside cooldown; coalesce bursts/thinking deltas within quickFlushMs.
+        // Immediate (next-tick) flush on error/timeout/interrupted, first event, or state transitions outside cooldown; coalesce same-tick events and bursts within quickFlushMs.
         const isErrorLike = nextStatus === "error" || nextStatus === "timeout" || nextStatus === "interrupted";
         if (isErrorLike || lastFlushAt === 0 || (statusChanged && nowMs - lastFlushAt >= quickFlushMs)) {
-          void tellOnce();
+          scheduleQuickFlush(0);
         } else {
           scheduleQuickFlush(Math.max(50, quickFlushMs - (nowMs - lastFlushAt)));
         }
@@ -2420,8 +2470,9 @@ export class AgentRunner {
         const stepAbort = new AbortController();
         activeStepAbort = stepAbort;
         steeredThisRound = false;
-        const onOuterAbort = () => stepAbort.abort("task_stopped");
-        if (signal.aborted) stepAbort.abort("task_stopped");
+        const outerReason = () => (typeof signal.reason === "string" && signal.reason ? signal.reason : "task_stopped");
+        const onOuterAbort = () => stepAbort.abort(outerReason());
+        if (signal.aborted) stepAbort.abort(outerReason());
         else signal.addEventListener("abort", onOuterAbort, { once: true });
 
         const activity = this.followActivity(taskUrl, wt, {
@@ -2484,16 +2535,19 @@ export class AgentRunner {
             else if (/timed?\s*out|ETIMEDOUT/i.test(msg)) {
               stopTimedOut = true;
               stopReason = "timeout";
-            } else if (signal.aborted && !stopReason) stopReason = "session_interrupted";
+            } else if (signal.aborted && !stopReason) stopReason = outerReason();
             throw err;
           }
         } finally {
           signal.removeEventListener("abort", onOuterAbort);
           if (activeStepAbort === stepAbort) activeStepAbort = null;
           releaseFairSlot?.();
-          if (!stopReason && signal.aborted) stopReason = "session_interrupted";
+          if (!stopReason && signal.aborted) stopReason = outerReason();
           await activity.stop({ failed: execFailed, reason: stopReason, timedOut: stopTimedOut });
         }
+
+        // Never report success or post follow-up actions if the task was cancelled/stopped while the step finished.
+        if (signal.aborted) throw new Error(outerReason());
 
         if (execRes) {
           runsWith(execRes.model);
@@ -2631,7 +2685,9 @@ export class AgentRunner {
         markSubmitted(wt.worktreePath, activeTask.id);
       }
 
+      if (signal.aborted) throw new Error(typeof signal.reason === "string" && signal.reason ? signal.reason : "task_stopped");
       const sent = await this.sendFiles(spaceId, sendDir);
+      if (signal.aborted) throw new Error(typeof signal.reason === "string" && signal.reason ? signal.reason : "task_stopped");
       const unsent = filesToSend(sendDir, 100).length;
       // What is left goes with the result: told beside it, it would count twice.
       clearInterval(telling);
@@ -2746,9 +2802,11 @@ export class AgentRunner {
     }
     this.planAfterRun(execRes.quotaLow);
 
+    if (signal.aborted) return;
     if (execRes.tokensUsed > 0 || execRes.costCentsUsed > 0) {
       await this.sendHeartbeat(this.usedIn(execRes, run.model));
     }
+    if (signal.aborted) return;
 
     // A review that doesn't conclude is never an approval: the task waits for someone's decision.
     const verdict = execRes.reviewVerdict;

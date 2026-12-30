@@ -4,6 +4,7 @@ import type { FastifyInstance } from "fastify";
 import {
   AGENT_MAX_BODY_CHARS,
   AGENT_MAX_FILES,
+  CHAT_STALLED_MS,
   CHAT_WAKEUP_PREFIX,
   CHAT_WORK,
   dispatch,
@@ -25,6 +26,7 @@ import {
   type AgentMessageInfo,
   type AgentTaskInfo,
   type AgentToolUse,
+  type AgentUnresponsiveInfo,
   type AgentUsage,
   type Dispatch,
   type Locale,
@@ -45,14 +47,26 @@ export const CHAT_THREAD = "chat";
 export const CHAT_RECEIPT_PREFIX = "rcpt-";
 export const CHAT_WAKEUP_MAX_BLOCKED = 2;
 export const CHAT_WAKEUP_MAX_REVIEW = 2;
+export const CHAT_WAKEUP_MAX_UNRESPONSIVE = 1;
 const threadOf = (id: string) => `chat:${id}`;
 /** What was said over again is kept, and shown nowhere. */
 const oldThreadOf = (id: string) => `chat-old:${id}`;
 
-export type ChatReceiptStatus = "done" | "in_review" | "blocked";
+export type ChatReceiptStatus = "done" | "in_review" | "blocked" | "cancelled" | "unresponsive" | "recovered";
 
 const wakeupTaskKey = (taskId: string) => createHash("sha256").update(taskId).digest("hex").slice(0, 12);
-const wakeupStatusTag = (status: ChatReceiptStatus) => (status === "blocked" ? "b" : status === "in_review" ? "r" : "d");
+const wakeupStatusTag = (status: ChatReceiptStatus) =>
+  status === "blocked"
+    ? "b"
+    : status === "in_review"
+      ? "r"
+      : status === "cancelled"
+        ? "c"
+        : status === "unresponsive"
+          ? "u"
+          : status === "recovered"
+            ? "v"
+            : "d";
 
 /** Per-task, per-status prefix for automatic wakeup messages so prior wakeups can be counted without a schema migration. */
 export function chatWakeupTaskPrefix(taskId: string, status: ChatReceiptStatus): string {
@@ -66,7 +80,13 @@ export function chatWakeupId(taskId: string, status: ChatReceiptStatus, attemptC
       ? `${taskId}:done`
       : status === "in_review"
         ? `${taskId}:in_review:${attemptCount}`
-        : `${taskId}:blocked:${attemptCount}:${reasonKey}`;
+        : status === "cancelled"
+          ? `${taskId}:cancelled:${attemptCount}`
+          : status === "unresponsive"
+            ? `${taskId}:unresponsive:${reasonKey}`
+            : status === "recovered"
+              ? `${taskId}:recovered:${reasonKey}`
+              : `${taskId}:blocked:${attemptCount}:${reasonKey}`;
   return `${chatWakeupTaskPrefix(taskId, status)}${createHash("sha256").update(key).digest("hex").slice(0, 12)}`;
 }
 
@@ -77,7 +97,13 @@ export function chatReceiptId(taskId: string, status: ChatReceiptStatus, attempt
       ? `${taskId}:done`
       : status === "in_review"
         ? `${taskId}:in_review:${attemptCount}`
-        : `${taskId}:blocked:${attemptCount}:${reasonKey}`;
+        : status === "cancelled"
+          ? `${taskId}:cancelled:${attemptCount}`
+          : status === "unresponsive"
+            ? `${taskId}:unresponsive:${reasonKey}`
+            : status === "recovered"
+              ? `${taskId}:recovered:${reasonKey}`
+              : `${taskId}:blocked:${attemptCount}:${reasonKey}`;
   return `${CHAT_RECEIPT_PREFIX}${createHash("sha256").update(key).digest("hex").slice(0, 32)}`;
 }
 
@@ -101,13 +127,26 @@ export function formatChatTaskReceipt(
     prUrl?: string | null;
     testResult?: string | null;
     reviewerName?: string | null;
+    cancelledByName?: string | null;
+    lastProgress?: string | null;
+    lastProgressAt?: string | null;
+    actionsText?: string | null;
     wakeup?: { attempt: number; max: number } | null;
     wakeupLimitReached?: number | null;
   },
 ): string {
-  const statusLabel = tIn(locale, `agents.status.${input.status}`);
+  const statusLabel =
+    input.status === "unresponsive"
+      ? locale === "zh"
+        ? "长时间无实质进展"
+        : "Unresponsive"
+      : input.status === "recovered"
+        ? locale === "zh"
+          ? "已恢复进展"
+          : "Progress resumed"
+        : tIn(locale, `agents.status.${input.status}`);
   const meta: string[] = [];
-  if (input.taskId && input.wakeup) meta.push(`- Task ID: \`${input.taskId}\``);
+  if (input.taskId && (input.wakeup || input.status === "cancelled" || input.status === "unresponsive")) meta.push(`- Task ID: \`${input.taskId}\``);
   if (input.branch?.trim()) meta.push(`- ${tIn(locale, "agents.task.branch")}: \`${input.branch.trim()}\``);
   if (input.prUrl?.trim()) meta.push(`- ${tIn(locale, "agents.task.prUrl")}: ${input.prUrl.trim()}`);
   const tests = trimReceiptText(input.testResult, 300);
@@ -119,7 +158,43 @@ export function formatChatTaskReceipt(
   const parts = [`**${input.title}** · ${statusLabel}`];
   if (meta.length) parts.push(meta.join("\n"));
 
-  if (input.status === "blocked") {
+  if (input.status === "cancelled") {
+    const by = input.cancelledByName?.trim();
+    parts.push(
+      locale === "zh"
+        ? `${by ? `已由 ${by} 取消` : "该任务已取消"}，执行已停止。`
+        : `${by ? `Cancelled by ${by}` : "This task was cancelled"}; execution has been stopped.`,
+    );
+    if (input.wakeup) {
+      parts.push(
+        locale === "zh"
+          ? "自动唤醒反馈：该任务已取消并停止执行，请简短向用户确认取消状态，切勿误报成功，也不要自动重开或重复创建相同任务。"
+          : "Auto-wakeup feedback: this task was cancelled and execution has stopped. Briefly confirm the cancellation to the user — do not report it as succeeded, and do not automatically reopen or recreate it.",
+      );
+    }
+  } else if (input.status === "unresponsive") {
+    const lastProg = trimReceiptText(input.lastProgress, 400);
+    const lines = [
+      lastProg ? (locale === "zh" ? `- 最后进展：${lastProg}` : `- Last progress: ${lastProg}`) : "",
+      input.lastProgressAt ? (locale === "zh" ? `- 最后进展时间：${input.lastProgressAt}` : `- Last progress at: ${input.lastProgressAt}`) : "",
+      input.actionsText ? (locale === "zh" ? `- 可选操作：${input.actionsText}` : `- Suggested actions: ${input.actionsText}`) : "",
+    ].filter(Boolean);
+    if (lines.length) parts.push(lines.join("\n"));
+    if (input.wakeup) {
+      parts.push(
+        locale === "zh"
+          ? "自动唤醒提醒：该任务长时间没有实质进展，请向用户说明当前停滞情况、最后进展与可选操作（发纠偏指令、暂停、重派或取消），不要重复创建相同任务。"
+          : "Auto-wakeup alert: this task has had no substantive progress for an extended period. Inform the user of the stall, last progress, and available options (steer, pause, reassign, or cancel) without creating duplicate tasks.",
+      );
+    }
+  } else if (input.status === "recovered") {
+    const lastProg = trimReceiptText(input.lastProgress, 400);
+    parts.push(
+      locale === "zh"
+        ? `任务已恢复实质进展${lastProg ? `：${lastProg}` : ""}，无响应提醒已解除。`
+        : `Task resumed substantive progress${lastProg ? `: ${lastProg}` : ""}; unresponsive alert cleared.`,
+    );
+  } else if (input.status === "blocked") {
     const reason = trimReceiptText(input.blockedReason, 1000);
     if (reason) parts.push(reason);
     if (input.wakeupLimitReached) {
@@ -203,13 +278,83 @@ export function whyDispatched(d: Dispatch, why: string): string {
     .join(" ");
 }
 
+export type AgentChats = ReturnType<typeof createAgentChats>;
+
+const describeToolsProgress = (tools: readonly AgentToolUse[], locale: Locale): string => {
+  const latest = [...tools].reverse().find((u) => u.status === "running") ?? tools.at(-1);
+  if (!latest) return locale === "zh" ? "尚未收到实质进展" : "no substantive progress reported yet";
+  const detail = latest.what?.trim() ? `${latest.name}: ${latest.what.trim()}` : latest.name;
+  return trimReceiptText(detail, 240);
+};
+
 export function createAgentChats(app: FastifyInstance) {
   const { db } = app;
   const collab = app.agentCollab;
   /** In-memory live thinking/tool activity per active chat turn, cleared once persisted onto the reply message. */
   const liveActivity = new Map<string, AgentChatActivity>();
+  /** In-memory unresponsive alert state per active waiting chat turn, cleared on recovery or turn settlement. */
+  const unresponsiveState = new Map<string, { info: AgentUnresponsiveInfo; replyToId: string }>();
   /** Short-lived client idempotency key -> messageId map to prevent duplicate messages on retry. */
   const sentByKey = new Map<string, { messageId: string; at: number }>();
+
+  const nextMsgSeq = () =>
+    (db.$client.prepare("SELECT COALESCE(MAX(seq), 0) + 1 AS s FROM agent_messages").get() as { s: number } | undefined)?.s ?? 1;
+
+  const insertChatStatusMessage = (
+    chat: Pick<Row, "id" | "spaceId" | "projectId">,
+    id: string,
+    body: string,
+    now: Date,
+  ): AgentMessageInfo | null => {
+    const seq = nextMsgSeq();
+    const inserted = db
+      .insert(agentMessages)
+      .values({
+        id,
+        seq,
+        spaceId: chat.spaceId,
+        projectId: chat.projectId,
+        threadId: threadOf(chat.id),
+        fromType: "system",
+        kind: "status_update",
+        body,
+        createdAt: now,
+      })
+      .onConflictDoNothing()
+      .returning()
+      .get();
+    if (!inserted) return null;
+    app.liveEvents?.notifyAgentsChanged(chat.spaceId);
+    return {
+      id: inserted.id,
+      seq: inserted.seq,
+      cursor: `seq:${inserted.seq}`,
+      spaceId: inserted.spaceId,
+      taskId: null,
+      projectId: inserted.projectId,
+      threadId: inserted.threadId,
+      fromType: "system",
+      fromAgentId: null,
+      fromUserId: null,
+      senderName: "System",
+      toAgentId: null,
+      recipientName: null,
+      kind: inserted.kind,
+      body: inserted.body,
+      files: [],
+      attachmentUrl: null,
+      replyToId: null,
+      mentions: [],
+      round: inserted.round,
+      pageId: null,
+      commentThreadId: null,
+      answeredAt: null,
+      question: null,
+      answerTo: null,
+      readBy: [],
+      createdAt: inserted.createdAt.toISOString(),
+    };
+  };
 
   /** An answer is awaited as long as a message of the person's has none. */
   const waiting = (id: string) =>
@@ -251,6 +396,7 @@ export function createAgentChats(app: FastifyInstance) {
   const toInfo = ({ ownerUserId: _, archivedAt, usageBy, createdAt, updatedAt, ...row }: Row, runningTasksCount = 0): AgentChatInfo => {
     const isWaiting = waiting(row.id);
     const live = isWaiting ? liveActivity.get(row.id) : undefined;
+    const stalled = isWaiting ? (unresponsiveState.get(row.id)?.info ?? live?.unresponsive ?? null) : null;
     const latestTool = live?.tools ? [...live.tools].reverse().find((u) => u.status === "running") ?? live.tools.at(-1) : undefined;
     const tokensUsed = Object.values(usageBy ?? {}).reduce((sum, u) => sum + (u?.tokens ?? 0), 0);
     return {
@@ -261,6 +407,8 @@ export function createAgentChats(app: FastifyInstance) {
       tokensUsed,
       liveStatus: latestTool ? (latestTool.what || latestTool.name) : null,
       liveToolCount: live?.tools.length ?? 0,
+      lastProgressAt: isWaiting ? (live?.progressAt ?? (live?.tools.length ? live.at : null)) : null,
+      unresponsive: stalled,
       createdAt: createdAt.toISOString(),
       updatedAt: updatedAt.toISOString(),
     };
@@ -314,6 +462,7 @@ export function createAgentChats(app: FastifyInstance) {
         tx.delete(agentChats).where(eq(agentChats.id, id)).run();
       });
       liveActivity.delete(id);
+      unresponsiveState.delete(id);
     },
 
     list(caller: AgentCaller, spaceId: string): AgentChatInfo[] {
@@ -528,7 +677,10 @@ export function createAgentChats(app: FastifyInstance) {
           }
         }
         // One that waits its turn leaves what is being done for the one before it.
-        if (!busy || mode === "interrupt" || replaceId) liveActivity.delete(id);
+        if (!busy || mode === "interrupt" || replaceId) {
+          liveActivity.delete(id);
+          unresponsiveState.delete(id);
+        }
         let replacedTitle: string | null = null;
         if (replaceId) {
           const from = db.select().from(agentMessages).where(and(eq(agentMessages.id, replaceId), eq(agentMessages.threadId, threadOf(id)))).get();
@@ -596,6 +748,7 @@ export function createAgentChats(app: FastifyInstance) {
           .run();
       });
       liveActivity.delete(id);
+      unresponsiveState.delete(id);
       app.liveEvents?.notifyAgentsChanged(spaceId);
       return { moved: true, name: next.name };
     },
@@ -644,12 +797,40 @@ export function createAgentChats(app: FastifyInstance) {
         tasks: allTasks
           .filter((x) => !["done", "cancelled"].includes(x.status))
           .slice(0, 25)
-          .map((x) => ({ id: x.id, title: x.title, status: x.status, agent: x.assigneeName, percent: x.progressPercent })),
+          .map((x) => {
+            const latestTool = x.activity?.tools ? [...x.activity.tools].reverse().find((u) => u.status === "running") ?? x.activity.tools.at(-1) : undefined;
+            const lastProgress =
+              x.activity?.unresponsive?.lastProgress ??
+              (latestTool ? (latestTool.what ? `${latestTool.name}: ${latestTool.what}` : latestTool.name) : null) ??
+              x.progressNote ??
+              null;
+            return {
+              id: x.id,
+              title: x.title,
+              status: x.status,
+              agent: x.assigneeName,
+              percent: x.progressPercent,
+              ...(x.activity?.progressAt ?? x.activity?.at ? { lastProgressAt: x.activity?.progressAt ?? x.activity?.at } : {}),
+              ...(lastProgress ? { lastProgress: trimReceiptText(lastProgress, 160) } : {}),
+              ...(x.activity?.unresponsive?.since ? { unresponsiveSince: x.activity.unresponsive.since } : {}),
+            };
+          }),
         recentDoneTasks: allTasks
           .filter((x) => x.status === "done")
           .sort((a, b) => (b.finishedAt ?? b.updatedAt).localeCompare(a.finishedAt ?? a.updatedAt))
           .slice(0, 10)
           .map((x) => ({ id: x.id, title: x.title, agent: x.assigneeName, finishedAt: x.finishedAt, summary: trimReceiptText(x.resultSummary, 160) })),
+        recentCancelledTasks: allTasks
+          .filter((x) => x.status === "cancelled")
+          .sort((a, b) => (b.finishedAt ?? b.updatedAt).localeCompare(a.finishedAt ?? a.updatedAt))
+          .slice(0, 10)
+          .map((x) => ({
+            id: x.id,
+            title: x.title,
+            agent: x.assigneeName,
+            cancelledAt: x.finishedAt ?? x.updatedAt,
+            ...(x.blockedReason ? { reason: trimReceiptText(x.blockedReason, 160) } : {}),
+          })),
       };
     },
 
@@ -807,17 +988,19 @@ export function createAgentChats(app: FastifyInstance) {
     },
 
     /** Records live thinking/tool activity for an in-flight chat turn, and persists it onto the final reply when `last` is true. */
-    reportActivity(caller: AgentCaller, spaceId: string, id: string, input: AgentChatActivityInput): { ok: true; count: number } {
-      answered(caller, spaceId, id);
+    reportActivity(caller: AgentCaller, spaceId: string, id: string, input: AgentChatActivityInput, now = new Date()): { ok: true; count: number } {
+      const chat = answered(caller, spaceId, id);
       // Late telemetry from a withdrawn turn must not overwrite its successor.
       if (input.replyToId && !db.select({ id: agentMessages.id }).from(agentMessages)
         .where(and(eq(agentMessages.id, input.replyToId), eq(agentMessages.threadId, threadOf(id)))).get()) return { ok: true, count: 0 };
-      const prev = liveActivity.get(id)?.tools ?? [];
+      const prevActivity = liveActivity.get(id);
+      const prev = prevActivity?.tools ?? [];
       const byId = new Map<string, number>();
       const merged: AgentToolUse[] = prev.map((t, idx) => {
         if (t.id) byId.set(t.id, idx);
         return { ...t };
       });
+      let toolsChanged = false;
       for (const item of input.tools) {
         const clean: AgentToolUse = {
           at: item.at,
@@ -839,14 +1022,25 @@ export function createAgentChats(app: FastifyInstance) {
         const existingIdx = clean.id ? byId.get(clean.id) : undefined;
         if (existingIdx !== undefined) {
           const cur = merged[existingIdx]!;
-          merged[existingIdx] = {
+          const next: AgentToolUse = {
             ...cur,
             ...clean,
             name: clean.name || cur.name,
             what: clean.what || cur.what,
             startedAt: cur.startedAt ?? clean.startedAt ?? cur.at,
           };
+          if (
+            next.status !== cur.status ||
+            next.what !== cur.what ||
+            next.output !== cur.output ||
+            next.exitCode !== cur.exitCode ||
+            JSON.stringify(next.steps ?? null) !== JSON.stringify(cur.steps ?? null)
+          ) {
+            toolsChanged = true;
+          }
+          merged[existingIdx] = next;
         } else {
+          toolsChanged = true;
           if (clean.id) byId.set(clean.id, merged.length);
           merged.push(clean);
         }
@@ -865,13 +1059,109 @@ export function createAgentChats(app: FastifyInstance) {
             .run();
         }
         liveActivity.delete(id);
+        unresponsiveState.delete(id);
         app.liveEvents?.notifyAgentsChanged(spaceId);
         return { ok: true, count: finalized.length };
       }
-      const replyToId = input.replyToId ?? liveActivity.get(id)?.replyToId;
-      liveActivity.set(id, { at: input.at, tools: trimmed, ...(replyToId ? { replyToId } : {}) });
+      const clampedAt = new Date(Math.min(Date.parse(input.at) || now.getTime(), now.getTime())).toISOString();
+      const prevProgressAt = prevActivity?.progressAt ?? (prevActivity?.tools.length ? prevActivity.at : undefined);
+      const isSubstantive =
+        input.substantive === false
+          ? false
+          : toolsChanged || Boolean(input.progressAt && input.progressAt !== prevProgressAt);
+      const rawProgressAt = input.progressAt ? new Date(Math.min(Date.parse(input.progressAt) || now.getTime(), now.getTime())).toISOString() : clampedAt;
+      const nextProgressAt = isSubstantive ? rawProgressAt : prevProgressAt;
+      if (isSubstantive && unresponsiveState.has(id)) {
+        const stalled = unresponsiveState.get(id)!;
+        unresponsiveState.delete(id);
+        const owner = db.select({ locale: users.locale }).from(users).where(eq(users.id, chat.ownerUserId)).get();
+        const locale = (owner?.locale ?? "zh") as Locale;
+        const progressText = describeToolsProgress(trimmed, locale);
+        const recId = `chat-rec-${createHash("sha256").update(`${id}:${stalled.replyToId}:${stalled.info.since}`).digest("hex").slice(0, 24)}`;
+        insertChatStatusMessage(chat, recId, tIn(locale, "agents.chat.recoveredNote", { progress: progressText }), now);
+      }
+      const replyToId = input.replyToId ?? prevActivity?.replyToId;
+      const currentStalled = unresponsiveState.get(id)?.info ?? null;
+      liveActivity.set(id, {
+        at: nextProgressAt ?? prevActivity?.at ?? clampedAt,
+        ...(nextProgressAt ? { progressAt: nextProgressAt } : {}),
+        heartbeatAt: clampedAt,
+        ...(currentStalled ? { unresponsive: currentStalled } : {}),
+        tools: trimmed,
+        ...(replyToId ? { replyToId } : {}),
+      });
       app.liveEvents?.notifyAgentsChanged(spaceId);
       return { ok: true, count: trimmed.length };
+    },
+
+    /** Clears unresponsive alert state when a chat turn receives an agent reply or finishes. */
+    clearUnresponsive(id: string): void {
+      unresponsiveState.delete(id);
+      const live = liveActivity.get(id);
+      if (live?.unresponsive) {
+        liveActivity.set(id, { ...live, unresponsive: null });
+      }
+    },
+
+    /** Detects active waiting chats that have gone >= CHAT_STALLED_MS without substantive progress and posts a deduplicated alert. */
+    sweepUnresponsive(now = new Date()): string[] {
+      const nowMs = now.getTime();
+      const alerted: string[] = [];
+      const activeChats = db.select().from(agentChats).where(isNull(agentChats.archivedAt)).all();
+      for (const chat of activeChats) {
+        const recent = db
+          .select({ id: agentMessages.id, seq: agentMessages.seq, fromType: agentMessages.fromType, kind: agentMessages.kind, replyToId: agentMessages.replyToId, interrupt: agentMessages.interrupt, createdAt: agentMessages.createdAt })
+          .from(agentMessages)
+          .where(eq(agentMessages.threadId, threadOf(chat.id)))
+          .orderBy(desc(agentMessages.seq))
+          .limit(50)
+          .all();
+        const open = unanswered(recent);
+        if (!open.length) {
+          unresponsiveState.delete(chat.id);
+          continue;
+        }
+        const agent = chat.agentId ? collab.listAgents(chat.spaceId, { viewer: { userId: chat.ownerUserId, all: false }, now }).find((a) => a.id === chat.agentId) : undefined;
+        if (agent && (agent.paused || quotaOut(agent.quota))) continue;
+        const from = open.reduce((at, m, i) => (m.interrupt ? i : at), 0);
+        const active = open[from]!;
+        const live = liveActivity.get(chat.id);
+        const liveMatches = Boolean(live && (!live.replyToId || open.some((m) => m.id === live.replyToId)));
+        const liveProgressMs = liveMatches && live?.progressAt ? Date.parse(live.progressAt) : 0;
+        const lastProgressMs = Math.max(active.createdAt.getTime(), Number.isFinite(liveProgressMs) ? liveProgressMs : 0);
+        if (nowMs - lastProgressMs < CHAT_STALLED_MS) {
+          const prev = unresponsiveState.get(chat.id);
+          if (prev && prev.replyToId === active.id && Date.parse(prev.info.lastProgressAt) < lastProgressMs) {
+            unresponsiveState.delete(chat.id);
+          }
+          continue;
+        }
+        const lastProgressIso = new Date(lastProgressMs).toISOString();
+        const existing = unresponsiveState.get(chat.id);
+        if (existing && existing.replyToId === active.id && existing.info.lastProgressAt === lastProgressIso) continue;
+        const owner = db.select({ locale: users.locale }).from(users).where(eq(users.id, chat.ownerUserId)).get();
+        const locale = (owner?.locale ?? "zh") as Locale;
+        const minutes = Math.max(1, Math.floor((nowMs - lastProgressMs) / 60_000));
+        const lastProgress = describeToolsProgress(liveMatches ? (live?.tools ?? []) : [], locale);
+        const actionsText = tIn(locale, "agents.chat.unresponsiveActions");
+        const info: AgentUnresponsiveInfo = {
+          since: now.toISOString(),
+          lastProgressAt: lastProgressIso,
+          lastProgress,
+          heartbeatAt: liveMatches ? (live?.heartbeatAt ?? null) : null,
+          actions: ["pause", "recall", "interrupt", "switch_agent"],
+        };
+        unresponsiveState.set(chat.id, { info, replyToId: active.id });
+        if (live && liveMatches) liveActivity.set(chat.id, { ...live, unresponsive: info });
+        const alertId = `chat-stall-${createHash("sha256").update(`${chat.id}:${active.id}:${lastProgressIso}`).digest("hex").slice(0, 24)}`;
+        const body = tIn(locale, "agents.chat.unresponsiveNote", { minutes, lastProgress, actions: actionsText });
+        const msg = insertChatStatusMessage(chat, alertId, body, now);
+        if (msg) {
+          collab.notifyChatAlert(chat.spaceId, chat.id, chat.agentId, msg);
+        }
+        alerted.push(chat.id);
+      }
+      return alerted;
     },
 
     /** Pauses an actively running conversation turn: preserves partial progress, clears waiting state, and drops chat from agent runningTaskIds. */
@@ -925,6 +1215,7 @@ export function createAgentChats(app: FastifyInstance) {
         }
       });
       liveActivity.delete(id);
+      unresponsiveState.delete(id);
       if (chat.agentId) collab.abortChat(spaceId, chat.agentId, id);
       app.liveEvents?.notifyAgentsChanged(spaceId);
       const updated = row(spaceId, id)!;
@@ -965,6 +1256,7 @@ export function createAgentChats(app: FastifyInstance) {
       // promote: withdraw old queued row and re-post as immediate interrupting message so runner preempts right away.
       if (!chat.agentId) throw new HttpError(409, "no_agent", "Choose who answers first.");
       liveActivity.delete(id);
+      unresponsiveState.delete(id);
       const promoted = db.transaction(() => {
         db.update(agentMessages).set({ threadId: oldThreadOf(id) }).where(eq(agentMessages.id, target.id)).run();
         const message = collab.sendMessage(
@@ -1006,6 +1298,7 @@ export function createAgentChats(app: FastifyInstance) {
         }
       });
       liveActivity.delete(id);
+      unresponsiveState.delete(id);
       if (chat.agentId) collab.abortChat(spaceId, chat.agentId, id, target.id);
       app.liveEvents?.notifyAgentsChanged(spaceId);
       return { ok: true, chat: toInfo(row(spaceId, id)!) };

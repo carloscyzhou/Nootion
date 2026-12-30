@@ -50,7 +50,6 @@ import {
   RUNNER_HEADER,
   type AgentTaskStatus,
 } from "@nootion/shared";
-import { createAgentChats } from "../agent-chats.js";
 import { createAgentPlans } from "../agent-plans.js";
 import { listWorkspaceChanges, listWorkspaceTree, readWorkspaceFile, resolveLocalWorkspace } from "../agent-workspace.js";
 import { agentCallerIn, conversationScope, kindOfClient, MCP_CLIENT_HEADER, resolveSpaceCaller, WAIT_HEADER, waits, type AgentCaller } from "../agents.js";
@@ -306,10 +305,13 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
       res,
     });
     const ping = setInterval(() => res.write(PING), 20_000);
-    req.raw.on("close", () => {
+    ping.unref?.();
+    const cleanup = () => {
       clearInterval(ping);
       disconnect();
-    });
+    };
+    req.raw.on("close", cleanup);
+    res.on("close", cleanup);
   });
 
   // WebSocket Push Stream with cursor catch-up (§7.1).
@@ -697,7 +699,7 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
 
   // --- Conversations of a person with their agents (agent-chats.ts) ---
 
-  const chats = createAgentChats(app);
+  const chats = app.agentChats;
   type InChat = { Params: { spaceId: string; chatId: string } };
   /** A person's conversations are theirs to open and to talk in: signed in, not through a token. */
   const inPerson = (req: FastifyRequest, spaceId: string) => {
