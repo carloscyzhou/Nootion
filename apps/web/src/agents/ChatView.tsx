@@ -778,26 +778,41 @@ function Conversation({
     refillDraft(draftName, opt.body, opt.files);
     requestAnimationFrame(() => box.current?.focus());
   };
-  /** Out of the queue, and back to where it was written. */
+  const recallingIds = useRef(new Set<string>());
+  /** Out of the queue, and back to where it was written (optimistic for instant response). */
   const recall = async (m: AgentMessageInfo) => {
-    try {
-      await queueAct.mutateAsync({ path: `/chats/${chat!.id}/queue`, body: { action: "remove", messageId: m.id } });
-    } catch {
-      // Said above the box: it is being answered already, and stays where it is.
-      return;
-    }
+    if (!chat || recallingIds.current.has(m.id)) return;
+    recallingIds.current.add(m.id);
+    const key = ["agents", spaceId, "chat", chat.id] as const;
+    const prev = qc.getQueryData<Read>(key);
+    qc.setQueryData<Read>(key, (now) => (now ? { ...now, messages: now.messages.filter((x) => x.id !== m.id) } : now));
     refillDraft(draftName, m.body, m.files);
     requestAnimationFrame(() => box.current?.focus());
+    try {
+      await queueAct.mutateAsync({ path: `/chats/${chat.id}/queue`, body: { action: "remove", messageId: m.id } });
+    } catch {
+      // Said above the box: it is being answered already, and stays where it is.
+      if (prev) qc.setQueryData<Read>(key, prev);
+    } finally {
+      recallingIds.current.delete(m.id);
+    }
   };
   /** Force-aborts an actively processing message and refills its text and attachments into the composer. */
   const recallActive = async (m: AgentMessageInfo) => {
-    try {
-      await queueAct.mutateAsync({ path: `/chats/${chat!.id}/recall`, body: { messageId: m.id } });
-    } catch {
-      return;
-    }
+    if (!chat || recallingIds.current.has(m.id)) return;
+    recallingIds.current.add(m.id);
+    const key = ["agents", spaceId, "chat", chat.id] as const;
+    const prev = qc.getQueryData<Read>(key);
+    qc.setQueryData<Read>(key, (now) => (now ? { ...now, messages: now.messages.filter((x) => x.id !== m.id), liveActivity: null } : now));
     refillDraft(draftName, m.body, m.files);
     requestAnimationFrame(() => box.current?.focus());
+    try {
+      await queueAct.mutateAsync({ path: `/chats/${chat.id}/recall`, body: { messageId: m.id } });
+    } catch {
+      if (prev) qc.setQueryData<Read>(key, prev);
+    } finally {
+      recallingIds.current.delete(m.id);
+    }
   };
   const again = async (m: AgentMessageInfo, text: string) => {
     // Its own answer goes without a word; more than that is asked about.

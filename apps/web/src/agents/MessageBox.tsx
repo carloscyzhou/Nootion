@@ -42,6 +42,8 @@ export function MessageBox({
 }) {
   const textEditedSinceRemove = useRef(false);
   const prevBody = useRef(body);
+  const composingRef = useRef(false);
+  const compositionEndAtRef = useRef(0);
   useEffect(() => {
     textEditedSinceRemove.current = false;
   }, [files.lastRemoved?.key]);
@@ -84,9 +86,21 @@ export function MessageBox({
             value={body}
             maxLength={maxLength}
             {...mentions.field}
+            onCompositionStart={() => {
+              composingRef.current = true;
+            }}
+            onCompositionEnd={() => {
+              composingRef.current = false;
+              compositionEndAtRef.current = performance.now();
+            }}
             onKeyDown={(e) => {
-              // The Enter that accepts a word of an input method (Chinese, Japanese…) sends nothing.
-              if (e.nativeEvent.isComposing || mentions.onKeyDown(e)) return;
+              // The Enter that accepts a word or commits raw Latin letters of an input method (Chinese, Japanese…) sends nothing.
+              const imeActive =
+                e.nativeEvent.isComposing ||
+                e.keyCode === 229 ||
+                composingRef.current ||
+                performance.now() - compositionEndAtRef.current < 120;
+              if (imeActive || mentions.onKeyDown(e)) return;
               if (e.key === "Escape") onEscape?.();
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
