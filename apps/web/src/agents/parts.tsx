@@ -575,7 +575,7 @@ export function Picker({
 }
 
 const SEARCH_FROM = 8;
-const MAX_SHOWN = 500;
+const LAZY_PAGE_SIZE = 40;
 
 function PickerList({
   options,
@@ -597,19 +597,28 @@ function PickerList({
   const id = useId();
   const [query, setQuery] = useState("");
   const needle = query.trim().toLocaleLowerCase();
-  const found = options.filter((o) => !needle || `${o.label} ${o.keywords ?? ""}`.toLocaleLowerCase().includes(needle)).slice(0, MAX_SHOWN);
+  const found = options.filter((o) => !needle || `${o.label} ${o.keywords ?? ""}`.toLocaleLowerCase().includes(needle));
   const custom =
     onCustom && needle && !options.some((o) => [o.value, ...(o.keywords?.split(" ") ?? [])].some((v) => v.toLocaleLowerCase() === needle)) ? query.trim() : "";
   const list = custom ? [...found, { value: custom, label: t("agents.pick.use", { text: custom }) }] : found;
-  const [active, setActive] = useState(() =>
-    Math.max(
-      0,
-      options.findIndex((o) => chosen.includes(o.value)),
-    ),
+  const initialActive = Math.max(
+    0,
+    options.findIndex((o) => chosen.includes(o.value)),
   );
+  const [active, setActive] = useState(initialActive);
+  const [visibleCount, setVisibleCount] = useState(() => Math.max(LAZY_PAGE_SIZE, initialActive + LAZY_PAGE_SIZE));
+  const visibleList = list.slice(0, visibleCount);
   const box = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
   const searchable = search || options.length >= SEARCH_FROM || !!onCustom;
   const pick = (value: string) => (custom && value === custom ? onCustom!(custom) : onPick(value));
+  const loadMoreIfNeeded = () => {
+    const el = listRef.current;
+    if (!el || visibleCount >= list.length) return;
+    if (el.scrollTop + el.clientHeight >= el.scrollHeight - 64) {
+      setVisibleCount((n) => Math.min(list.length, n + LAZY_PAGE_SIZE));
+    }
+  };
   useEffect(() => {
     // Once the popover is placed: focusing it off screen would scroll the page.
     const frame = requestAnimationFrame(() => box.current?.querySelector<HTMLElement>("[data-focus]")?.focus({ preventScroll: true }));
@@ -622,7 +631,13 @@ function PickerList({
     if (e.nativeEvent.isComposing) return;
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
-      if (list.length) setActive((i) => (i + (e.key === "ArrowDown" ? 1 : -1) + list.length) % list.length);
+      if (list.length) {
+        setActive((i) => {
+          const next = (i + (e.key === "ArrowDown" ? 1 : -1) + list.length) % list.length;
+          if (next >= visibleCount - 5) setVisibleCount((n) => Math.min(list.length, Math.max(n, next + LAZY_PAGE_SIZE)));
+          return next;
+        });
+      }
     } else if (e.key === "Enter" || (e.key === " " && !searchable)) {
       e.preventDefault();
       const option = list[active];
@@ -643,6 +658,8 @@ function PickerList({
           onChange={(e) => {
             setQuery(e.target.value);
             setActive(0);
+            setVisibleCount(LAZY_PAGE_SIZE);
+            if (listRef.current) listRef.current.scrollTop = 0;
           }}
           placeholder={t(onCustom ? "agents.pick.search" : "agents.task.search")}
           aria-label={t("agents.task.search")}
@@ -651,14 +668,16 @@ function PickerList({
         />
       )}
       <div
+        ref={listRef}
         id={id}
         role="listbox"
         aria-label={label}
         aria-multiselectable={multiple}
+        onScroll={loadMoreIfNeeded}
         {...(searchable ? {} : { ...focusable, tabIndex: 0 })}
         className="max-h-72 overflow-y-auto outline-none"
       >
-        {list.map((o, i) => {
+        {visibleList.map((o, i) => {
           const selected = chosen.includes(o.value);
           return (
             <Fragment key={o.value}>
