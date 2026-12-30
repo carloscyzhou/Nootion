@@ -1356,6 +1356,25 @@ export function createAgentCollaboration(app: FastifyInstance) {
     push(row.id, null);
   }
 
+  /** Fills in the known model when a CLI (such as Codex) reports tokens without naming its model. */
+  function withFallbackModel(
+    used: UsedInput,
+    agent: typeof agents.$inferSelect | undefined,
+    opts: { chat?: typeof agentChats.$inferSelect; task?: typeof agentTasks.$inferSelect } = {},
+  ): UsedInput {
+    if (used.model?.trim()) return used;
+    const identity = agent?.identityId
+      ? db.select({ model: agentIdentities.model, tuning: agentIdentities.tuning }).from(agentIdentities).where(eq(agentIdentities.id, agent.identityId)).get()
+      : undefined;
+    const fallback =
+      opts.chat?.model?.trim() ||
+      opts.task?.model?.trim() ||
+      identity?.model?.trim() ||
+      identity?.tuning?.defaults?.model?.trim() ||
+      "";
+    return fallback ? { ...used, model: fallback } : used;
+  }
+
   /** Records what was used, and stops a task that goes over the budget written on its card. */
   function recordUsage(
     agentId: string,
@@ -1363,12 +1382,18 @@ export function createAgentCollaboration(app: FastifyInstance) {
     used: UsedInput,
     now = new Date(),
   ): { budgetExceeded: boolean; reason?: string } {
-    const { input, output, tokens, costCents, model } = usedIn(used);
-    if (tokens <= 0 && costCents <= 0) return { budgetExceeded: false };
+    const initial = usedIn(used);
+    if (initial.tokens <= 0 && initial.costCents <= 0) return { budgetExceeded: false };
+    const agent = db.select().from(agents).where(eq(agents.id, agentId)).get();
+    let taskRow: typeof agentTasks.$inferSelect | undefined;
+    if (taskId && agent) {
+      taskRow = db.select().from(agentTasks).where(and(eq(agentTasks.id, taskId), eq(agentTasks.spaceId, agent.spaceId))).get();
+    }
+    const resolvedUsed = withFallbackModel(used, agent, { task: taskRow });
+    const { input, output, tokens, costCents, model } = usedIn(resolvedUsed);
     // What an agent made by another uses, that one uses too.
     const parent = parentOf(agentId);
-    if (parent) recordUsage(parent, null, used, now);
-    const agent = db.select().from(agents).where(eq(agents.id, agentId)).get();
+    if (parent) recordUsage(parent, null, resolvedUsed, now);
     if (!agent) return { budgetExceeded: false };
     const { budget } = normalizeBudget(agent.budget, now);
     const nextBudget: AgentBudget = {
@@ -1390,18 +1415,14 @@ export function createAgentCollaboration(app: FastifyInstance) {
     };
     db.update(agents).set({ budget: nextBudget, updatedAt: now }).where(eq(agents.id, agent.id)).run();
 
-    let taskRow: typeof agentTasks.$inferSelect | undefined;
-    if (taskId) {
-      taskRow = db.select().from(agentTasks).where(and(eq(agentTasks.id, taskId), eq(agentTasks.spaceId, agent.spaceId))).get();
-      if (taskRow) {
-        const nextTokens = taskRow.tokensUsed + tokens;
-        const nextCost = taskRow.costCentsUsed + costCents;
-        db.update(agentTasks)
-          .set({ tokensUsed: nextTokens, costCentsUsed: nextCost, usageBy: addUsage(taskRow.usageBy, agentId, used), updatedAt: now })
-          .where(eq(agentTasks.id, taskRow.id))
-          .run();
-        taskRow = { ...taskRow, tokensUsed: nextTokens, costCentsUsed: nextCost };
-      }
+    if (taskRow) {
+      const nextTokens = taskRow.tokensUsed + tokens;
+      const nextCost = taskRow.costCentsUsed + costCents;
+      db.update(agentTasks)
+        .set({ tokensUsed: nextTokens, costCentsUsed: nextCost, usageBy: addUsage(taskRow.usageBy, agentId, resolvedUsed), updatedAt: now })
+        .where(eq(agentTasks.id, taskRow.id))
+        .run();
+      taskRow = { ...taskRow, tokensUsed: nextTokens, costCentsUsed: nextCost };
     }
 
     if (taskRow?.tokenBudget && ["claimed", "in_progress"].includes(taskRow.status)) {
@@ -3518,10 +3539,12 @@ export function createAgentCollaboration(app: FastifyInstance) {
     }
     const usedFor = input.currentTaskId ? db.select().from(agentTasks).where(eq(agentTasks.id, input.currentTaskId)).get() : undefined;
     const chat = input.chatId ? db.select().from(agentChats).where(and(eq(agentChats.id, input.chatId), eq(agentChats.ownerUserId, me.ownerUserId))).get() : undefined;
-    const usedBy = (usedFor && memberOf(usedFor.spaceId)?.id) ?? (chat && memberOf(chat.spaceId)?.id) ?? me.id;
-    const usage = recordUsage(usedBy, usedFor?.id ?? null, input, now);
-    if (chat && memberOf(chat.spaceId) && usedIn(input).tokens > 0) {
-      db.update(agentChats).set({ usageBy: addUsage(chat.usageBy, usedBy, input) }).where(eq(agentChats.id, chat.id)).run();
+    const usedAgent = (usedFor && memberOf(usedFor.spaceId)) ?? (chat && memberOf(chat.spaceId)) ?? me;
+    const usedBy = usedAgent.id;
+    const usedInput = withFallbackModel(input, usedAgent, { chat, task: usedFor });
+    const usage = recordUsage(usedBy, usedFor?.id ?? null, usedInput, now);
+    if (chat && memberOf(chat.spaceId) && usedIn(usedInput).tokens > 0) {
+      db.update(agentChats).set({ usageBy: addUsage(chat.usageBy, usedBy, usedInput) }).where(eq(agentChats.id, chat.id)).run();
     }
     return {
       ok: true,

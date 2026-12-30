@@ -962,7 +962,8 @@ export class AgentRunner {
   }
 
   /** What runs when none is chosen, as far as it is known. */
-  private usualModelNow = (): string => this.config.defaults?.().model ?? this.tuningNow?.defaults?.model ?? this.usualModel ?? "";
+  private usualModelNow = (): string =>
+    this.config.defaults?.().model ?? this.tuningNow?.defaults?.model ?? this.agentInfo?.tuning?.defaults?.model ?? this.usualModel ?? "";
 
   /** What an answer took, and the model that ran, else the one asked for. */
   private usedIn(res: Pick<CliExecutionResult, "tokensUsed" | "inputTokens" | "outputTokens" | "model" | "costCentsUsed">, asked: string): Used {
@@ -1537,10 +1538,11 @@ export class AgentRunner {
       }).catch(async (err: unknown) => {
         // Stopped or failed: what it took until then was used all the same.
         const { tokens = 0, inputTokens, outputTokens, model: ran } = seen;
-        if (tokens > 0) await this.sendHeartbeat(this.usedIn({ tokensUsed: tokens, inputTokens, outputTokens, model: ran, costCentsUsed: 0 }, model), { chatId: ctx.chat.id }).catch(() => {});
+        const fallbackModel = model || me.tuning?.defaults?.model || "";
+        if (tokens > 0) await this.sendHeartbeat(this.usedIn({ tokensUsed: tokens, inputTokens, outputTokens, model: ran, costCentsUsed: 0 }, fallbackModel), { chatId: ctx.chat.id }).catch(() => {});
         throw err;
       });
-      if (said.tokensUsed > 0 || said.costCentsUsed > 0) await this.sendHeartbeat(this.usedIn(said, model), { chatId: ctx.chat.id });
+      if (said.tokensUsed > 0 || said.costCentsUsed > 0) await this.sendHeartbeat(this.usedIn(said, model || me.tuning?.defaults?.model || ""), { chatId: ctx.chat.id });
       return { text: said.text.trim(), sessionId: said.sessionId };
     };
     const keyOf = (part: string) => createHash("sha256").update(part).digest("hex").slice(0, 12);

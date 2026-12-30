@@ -5,7 +5,7 @@ import path from "node:path";
 import type { FastifyInstance } from "fastify";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AgentRunner, QuotaError, type AgentAnswerer } from "@nootion/agent-runner";
-import type { AgentChatInfo, AgentInfo, AgentMessageInfo } from "@nootion/shared";
+import type { AgentChatInfo, AgentInfo, AgentMessageInfo, AgentUsage } from "@nootion/shared";
 import { makeApp, setupAdmin, type Client } from "./helpers.js";
 
 vi.setConfig({ testTimeout: 20_000 });
@@ -39,7 +39,7 @@ async function begin(answerer: AgentAnswerer | null) {
   await runner?.start();
   const chat = (await admin.post(url("/chats"), { agentId: agent.id })).json().chat as AgentChatInfo;
   const say = async (body: string, more: object = {}) => (await admin.post(url(`/chats/${chat.id}/messages`), { body, ...more })).json().message as AgentMessageInfo;
-  const read = async () => (await admin.get(url(`/chats/${chat.id}`))).json() as { chat: AgentChatInfo; messages: AgentMessageInfo[] };
+  const read = async () => (await admin.get(url(`/chats/${chat.id}`))).json() as { chat: AgentChatInfo; messages: AgentMessageInfo[]; usageBy: AgentUsage[] };
   const me = async () => ((await admin.get(url(""))).json().agents as AgentInfo[]).find((a) => a.id === agent.id)!;
   return { token, chat, say, read, me, baseUrl };
 }
@@ -414,4 +414,26 @@ it("recalls the active message without dropping an already queued follow-up", as
     expect(state.messages.some((m) => m.replyToId === next.id && m.body === "next reply")).toBe(true);
     expect(state.chat.waiting).toBe(false);
   });
+});
+
+it("falls back to the agent's default tuning model when chat usage omits model", async () => {
+  const { chat, read, token } = await begin(null);
+  const post = async (payload: object) => {
+    const res = await app.inject({ method: "POST", url: "/api/agents/heartbeat", headers: { authorization: `Bearer ${token}` }, payload });
+    expect(res.statusCode, res.body).toBe(200);
+  };
+  await post({
+    tuning: { model: true, models: [{ id: "gpt-6.3-astra" }], efforts: ["medium"], defaults: { model: "gpt-6.3-astra" } },
+  });
+  await post({
+    runningTaskIds: [],
+    chatId: chat.id,
+    tokensDelta: 1200,
+    inputTokensDelta: 1000,
+    outputTokensDelta: 200,
+  });
+  const state = await read();
+  expect(state.usageBy).toEqual([
+    expect.objectContaining({ agentId: chat.agentId, model: "gpt-6.3-astra", inputTokens: 1000, outputTokens: 200, totalTokens: 1200 }),
+  ]);
 });

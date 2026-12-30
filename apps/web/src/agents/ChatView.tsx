@@ -42,6 +42,7 @@ import {
   CHAT_COMPACT,
   CHAT_WAKEUP_PREFIX,
   chosenModel,
+  quotaOut,
   t,
   unanswered,
   type AgentChatActivity,
@@ -71,7 +72,7 @@ import { projectPages, useMentions, type SlashCommand } from "./Mentions";
 import { ComposerErrorBar, MessageBox, SendButton } from "./MessageBox";
 import { canChooseEffort, canChooseModel, EffortPicker, ModelPicker } from "./ModelPicker";
 import { PaneResizeHandle, usePaneState } from "./pane";
-import { AgentMark, Ago, agentState, Button, cardClass, IconButton, Picker, StatusText } from "./parts";
+import { AgentMark, Ago, agentState, Button, cardClass, clock, IconButton, Picker, StatusText } from "./parts";
 import { FileTypeIcon, inlineImage, RichText } from "./RichText";
 import { ChatProcessLog } from "./ToolLog";
 import { UsagePill } from "./Usage";
@@ -1058,13 +1059,14 @@ function Conversation({
                         onRecallProcessing={canEdit && !opt && chat && humanState?.status === "processing" ? () => void recall(m, true) : undefined}
                         busy={say.isPending || queueAct.isPending}
                         humanState={humanState}
+                        quotaBlocked={m === answered && Boolean(agent && quotaOut(agent.quota))}
                         optimistic={opt}
                         onRetryOptimistic={opt ? () => retryOptimistic(opt) : undefined}
                         onRefillOptimistic={opt ? () => refillOptimistic(opt) : undefined}
                         replyInfo={showReplyContext ? replyInfo : undefined}
                       />
                       {m === answered && agent && (
-                        <li className="space-y-1" role="status" data-chat-waiting={m.id}>
+                        <li className="space-y-1.5" role="status" data-chat-waiting={m.id}>
                           <div className="flex h-6 items-center gap-2 text-xs text-dim">
                             <AgentMark kind={agent.kind} size={20} agent={agent} />
                             {agent.status === "offline" ? (
@@ -1083,9 +1085,22 @@ function Conversation({
                               </span>
                             )}
                           </div>
-                          {agent.status !== "offline" && <ChatProcessLog tools={liveTools} active since={m.createdAt}
-                            claimed={agent.runningTaskIds.includes(m.threadId)}
-                            updated={liveReplyToId === m.id ? read.data?.liveActivity?.at : undefined} />}
+                          {quotaOut(agent.quota) ? (
+                            <>
+                              <ChatQuotaNotice agent={agent} />
+                              {liveTools.length > 0 && <ChatProcessLog tools={liveTools} active={false} since={m.createdAt} />}
+                            </>
+                          ) : (
+                            agent.status !== "offline" && (
+                              <ChatProcessLog
+                                tools={liveTools}
+                                active
+                                since={m.createdAt}
+                                claimed={agent.runningTaskIds.includes(m.threadId)}
+                                updated={liveReplyToId === m.id ? read.data?.liveActivity?.at : undefined}
+                              />
+                            )
+                          )}
                         </li>
                       )}
                     </Fragment>
@@ -1525,6 +1540,38 @@ function ReceiptCard({ message: m, tasks }: { message: AgentMessageInfo; tasks: 
   );
 }
 
+/** Inline blocked notice shown inside a waiting chat turn when the assigned agent is out of quota or signed out. */
+export function ChatQuotaNotice({ agent }: { agent: Pick<AgentInfo, "name" | "quota"> }) {
+  const q = agent.quota;
+  if (!quotaOut(q) || !q) return null;
+  const signedOut = q.state === "signed_out";
+  const headline = t(signedOut ? "agents.quota.signedOut" : "agents.quota.exhausted");
+  const until = !signedOut && q.resetsAt ? t("agents.quota.until", { time: clock(q.resetsAt) }) : "";
+  const detail = q.probe?.loopStopped
+    ? t("agents.quota.probe.loopStopped", { count: q.probe.cycleCount ?? 3 })
+    : q.reason?.trim() || "";
+  return (
+    <div
+      role="alert"
+      className="flex items-start gap-2.5 rounded-xl border border-bad/25 bg-card px-3.5 py-2.5 text-xs"
+      data-chat-quota-blocked={q.state}
+    >
+      <CircleAlert size={15} className="mt-0.5 shrink-0 text-bad" aria-hidden />
+      <div className="min-w-0 flex-1 space-y-1">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+          <span className="font-medium text-bad">{headline}</span>
+          {until && <span className="text-dim tabular-nums">{until}</span>}
+        </div>
+        {detail && (
+          <p className="line-clamp-2 text-dim [overflow-wrap:anywhere]" title={detail}>
+            {detail}
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function Said({
   message: m,
   tasks,
@@ -1535,6 +1582,7 @@ function Said({
   onRecallProcessing,
   busy,
   humanState,
+  quotaBlocked,
   optimistic,
   onRetryOptimistic,
   onRefillOptimistic,
@@ -1553,6 +1601,8 @@ function Said({
   busy: boolean;
   /** Processing/queue/done/merged/interrupted status for a human message. */
   humanState?: HumanMessageState;
+  /** True when the active chat turn is blocked because the assigned agent ran out of quota or signed out. */
+  quotaBlocked?: boolean;
   /** Local optimistic state while sending or if submission failed. */
   optimistic?: OptimisticMessage;
   onRetryOptimistic?: () => void;
@@ -1713,10 +1763,17 @@ function Said({
             )}
             {humanState.status === "processing" && (
               <>
-                <span className="inline-flex items-center gap-1 whitespace-nowrap font-medium text-accent" data-chat-processing>
-                  <Loader2 size={12} className="shrink-0 animate-spin motion-reduce:animate-none" aria-hidden />
-                  {t("agents.chat.status.processing")}
-                </span>
+                {quotaBlocked ? (
+                  <span className="inline-flex items-center gap-1 whitespace-nowrap font-medium text-bad" data-chat-blocked>
+                    <CircleAlert size={12} className="shrink-0" aria-hidden />
+                    {t("agents.quota.exhausted")}
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 whitespace-nowrap font-medium text-accent" data-chat-processing>
+                    <Loader2 size={12} className="shrink-0 animate-spin motion-reduce:animate-none" aria-hidden />
+                    {t("agents.chat.status.processing")}
+                  </span>
+                )}
                 {onRecallProcessing && (
                   <button
                     type="button"

@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { AgentInfo, AgentMessageInfo, AgentTaskInfo, AgentToolUse } from "@nootion/shared";
 import {
+  ChatQuotaNotice,
   ChatRunningIcon,
   chatTaskList,
   composeMessageBody,
@@ -348,4 +349,34 @@ it("flags a silent chat after five minutes and clears the warning on fresh progr
   expect(render(false)).not.toContain("animate-spin");
   expect(render(true, since)).toContain("data-chat-stale");
   expect(render(true, new Date().toISOString())).not.toContain("data-chat-stale");
+});
+
+it("renders an explicit blocked notice when a waiting chat's agent is out of quota or signed out", () => {
+  const since = "2026-12-30T20:00:00.000Z";
+  expect(renderToStaticMarkup(createElement(ChatQuotaNotice, { agent: { name: "codex", quota: null } }))).toBe("");
+  expect(
+    renderToStaticMarkup(createElement(ChatQuotaNotice, { agent: { name: "codex", quota: { state: "low", reason: "low", resetsAt: null, since } } })),
+  ).toBe("");
+  const exhausted = renderToStaticMarkup(
+    createElement(ChatQuotaNotice, {
+      agent: {
+        name: "codex-macmini-zxt",
+        quota: { state: "exhausted", reason: "Usage limit reached", resetsAt: "2026-12-30T22:00:00.000Z", since },
+      },
+    }),
+  );
+  expect(exhausted).toContain('role="alert"');
+  expect(exhausted).toContain('data-chat-quota-blocked="exhausted"');
+  expect(exhausted).toContain("Usage limit reached");
+
+  const signedOut = renderToStaticMarkup(
+    createElement(ChatQuotaNotice, {
+      agent: {
+        name: "codex-macmini-zxt",
+        quota: { state: "signed_out", reason: "Please login again", resetsAt: null, since },
+      },
+    }),
+  );
+  expect(signedOut).toContain('data-chat-quota-blocked="signed_out"');
+  expect(signedOut).toContain("Please login again");
 });
