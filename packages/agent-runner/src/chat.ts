@@ -7,6 +7,7 @@ export const CHAT_WHOLE_CHARS = 24_000;
 const KEPT_WHOLE = 6;
 
 /** The person sees these steps, ticked off as the work goes on. */
+const PROGRESS_RULE = "For multi-step work, write one short public progress sentence in the person's language before each updated checklist or next group of tools. Say what you found or what comes next. Keep private reasoning out of it.";
 const PLAN_RULE =
   "When the work takes three steps or more, say your plan before you begin: with your plan or to-do tool if you have one, else as a checklist in your text, one `- [ ] step` a line. Steps are parts of the work, named by what they achieve in the person's language (2 to 8 of them), never single commands or tool calls. After each step, give the whole list again with those done as `- [x]`, along with your next tool call. Leave the list out of your final answer. No plan for a question or a small change.";
 
@@ -88,7 +89,7 @@ export function buildChatPrompt(
     fullCli
       ? "Address every request in the current turn clearly and concisely in the person’s language. You have full CLI capabilities in this workspace: read and edit files, run commands/tests/git directly, and report concrete changes (including file paths, line numbers, and command results) in your reply. Others may have answered before you: continue from what was said."
       : "Address every request in the current turn briefly in the person’s language. Read files here, or Nootion, when that takes it. Others may have answered before you: go on from what was said.",
-    ...(fullCli ? ["", PLAN_RULE] : []),
+    ...(fullCli ? ["", PLAN_RULE, PROGRESS_RULE] : []),
     "To show a picture or hand over a document you made, link to it by its absolute path: `![what it shows](/path/to/figure.png)`. The person sees it in the conversation.",
     "",
     fullCli
@@ -173,6 +174,7 @@ export function buildChatFollowUp(ctx: AgentChatContext, session: ChatSession, i
   const changed = Object.entries(chatParts(ctx)).filter(([name, part]) => session.told[name] !== input.keyOf(part));
   return [
     "The conversation goes on, with the same rules as before for what you may do and how you ask for tasks and memory.",
+    PROGRESS_RULE,
     ...changed.flatMap(([name, part]) => ["", `## ${name}, as it is now`, part || "(none)"]),
     ...(since.length ? ["", "## Said since", ...since.map(line)] : []),
     "",

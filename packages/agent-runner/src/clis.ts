@@ -186,7 +186,7 @@ const CLIS: Record<AgentCliKind, Cli> = {
         "-p",
         prompt,
         "--output-format",
-        "json",
+        "stream-json",
         "--skip-trust",
         "--approval-mode",
         "auto_edit",
@@ -194,7 +194,7 @@ const CLIS: Record<AgentCliKind, Cli> = {
         commands((c) => `run_shell_command(${c})`).join(","),
       ],
     }),
-    answer: (prompt) => ({ args: ["-p", prompt, "--output-format", "json", "--skip-trust", "--approval-mode", "plan"] }),
+    answer: (prompt) => ({ args: ["-p", prompt, "--output-format", "stream-json", "--skip-trust", "--approval-mode", "plan"] }),
   },
   "grok-build": {
     binary: "grok",

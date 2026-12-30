@@ -232,6 +232,15 @@ export function toolsIn(event: Event, cwd: string): Pick<AgentToolUse, "name" | 
  * Same `id` allows runner and server to update the record in-place without duplicate entries.
  */
 export function toolEventsIn(event: Event, cwd: string, logDir?: string): ToolActivityUpdate[] {
+  // Gemini streams standalone tool events. Reuse the same sanitization and lifecycle.
+  if (event.type === "tool_use" && event.tool_id && event.tool_name) {
+    const block = { type: "tool_use", id: event.tool_id, name: event.tool_name, input: event.parameters };
+    return toolEventsIn({ type: "assistant", message: { content: [block] } }, cwd, logDir);
+  }
+  if (event.type === "tool_result" && event.tool_id) {
+    const block = { type: "tool_result", tool_use_id: event.tool_id, is_error: event.status === "error", content: event.output ?? record(event.error).message };
+    return toolEventsIn({ type: "user", message: { content: [block] } }, cwd, logDir);
+  }
   // 1. Claude Code: assistant thinking + tool_use (start)
   if (event.type === "assistant") {
     const msg = record(event.message);
@@ -792,6 +801,7 @@ export const watchToolStream = (
   logDir?: string,
   opts?: { onEvent?: (event: Event) => void; onThinkingId?: (id: string) => void },
 ) => {
+  let geminiTurn = 0;
   let said = { id: "", text: "" };
   function publishProgress(aside: string) {
     const { text: clean } = sanitizeAgentText(aside, AGENT_TOOL_USE_LIMITS.maxOutputChars);
@@ -826,13 +836,26 @@ export const watchToolStream = (
       }
       if (thought.done) thoughts.delete(thought.id);
     }
-    const text = own ? textIn(event) : null;
+    if (event.type === "tool_use") geminiTurn++;
+    const text = !own ? null : event.type === "message" && event.role === "assistant" && typeof event.content === "string"
+      ? { id: `gemini-${geminiTurn}`, text: event.content }
+      : textIn(event);
     if (text) {
       said = text.id && text.id === said.id ? { id: said.id, text: said.text + text.text } : text;
       const plan = planFromText(said.text);
-      if (plan) onActivity(plan);
+      if (plan) {
+        onActivity(plan);
+        // The sentence before a checklist is complete even when the list is streaming.
+        const start = said.text.search(/^[-*] \[[ xX]\] /m);
+        if (start > 0 && said.text.slice(0, start).trim()) {
+          const remaining = { ...said, text: said.text.slice(start) };
+          publishProgress(said.text.slice(0, start).trim());
+          said = remaining;
+        }
+      }
       // Explicit public commentary can be shown immediately, even without another tool.
-      if (event.type === "item.completed" && record(event.item).phase === "commentary") {
+      if ((event.type === "item.completed" && record(event.item).phase === "commentary") ||
+          (event.type === "assistant" && record(event.message).stop_reason === "tool_use")) {
         const prose = said.text.replace(/^\s*[-*] \[[ xX]\] .*$/gm, "").trim();
         if (prose) publishProgress(prose);
       }
@@ -917,6 +940,16 @@ export function asOneAnswer(stdout: string): string {
     .map(parse)
     .filter((e) => e !== null);
   if (!events.length) return stdout;
+  const init = events.find((e) => e.type === "init" && e.session_id);
+  if (init) {
+    const end = events.filter((e) => e.type === "result").at(-1);
+    const stats = record(end?.stats);
+    const failed = end?.status !== "success";
+    const answer = events.slice(events.map((e) => e.type).lastIndexOf("tool_use") + 1)
+      .filter((e) => e.type === "message" && e.role === "assistant").map((e) => e.content).join("");
+    const result = failed ? String(record(end?.error).message ?? "Gemini stream ended without a successful result") : answer;
+    return JSON.stringify([{ type: "result", is_error: failed, result, session_id: init.session_id, usage: { ...stats, cached_input_tokens: stats.cached } }]);
+  }
   const thread = events.find((e) => e.type === "thread.started");
   if (thread) {
     const said = events.map((e) => record(e.type === "item.completed" ? e.item : null)).filter((i) => i.type === "agent_message");

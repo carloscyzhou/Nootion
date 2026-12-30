@@ -238,6 +238,41 @@ describe("what a command line does", () => {
     expect(out.map((u) => u.what)).toEqual(["Checking tests", "pnpm"]);
   });
 
+  it("shows a progress sentence with a live checklist before the next tool", () => {
+    const body = "Checking files\n- [x] Inspect\n- [ ] Verify";
+    for (const event of [
+      { type: "assistant", message: { content: [{ type: "text", text: body }] } },
+      { event: "step_update", step_update: { step_type: "agent_response", step_index: 2, text_delta: body } },
+      { type: "message", role: "assistant", content: body },
+      { type: "item.completed", item: { type: "agent_message", phase: "commentary", text: body } },
+    ]) {
+      const out: ToolActivityUpdate[] = [];
+      const read = watchToolStream("/w", (u) => u && out.push(u));
+      read(Buffer.from(JSON.stringify(event) + "\n"));
+      expect(out).toHaveLength(2);
+      expect(out[1]).toMatchObject({ name: "Thinking", output: "Checking files" });
+    }
+  });
+
+  it("keeps Gemini progress separate from the answer and usage", () => {
+    const stream = lines(
+      { type: "init", session_id: "session-12345678" },
+      { type: "message", role: "assistant", content: "Checking" },
+      { type: "message", role: "assistant", content: " files" },
+      { type: "tool_use", tool_name: "read_file", tool_id: "r1", parameters: { path: "a" } },
+      { type: "tool_result", tool_id: "r1", status: "success", output: "ok" },
+      { type: "message", role: "assistant", content: "Done" },
+      { type: "result", status: "success", stats: { input_tokens: 12, cached: 8, output_tokens: 2 } },
+    );
+    const out: ToolActivityUpdate[] = [];
+    const read = watchToolStream("/w", (u) => u && out.push(u));
+    read(Buffer.from(stream));
+    read.flush();
+    expect(out.map((u) => u.status)).toEqual(["success", "running", "success"]);
+    expect(out[0]?.output).toBe("Checking files");
+    expect(parseCliUsageAndOutput(asOneAnswer(stream))).toMatchObject({ text: "Done", inputTokens: 4, outputTokens: 2 });
+  });
+
   it("keeps Codex progress before commands without repeating the answer", () => {
     const out: ToolActivityUpdate[] = [];
     const read = watchToolStream("/w", (u) => u && out.push(u));
@@ -414,6 +449,6 @@ describe("the plan of a run", () => {
       { title: "改代码", status: "running" },
       { title: "测试", status: "pending" },
     ]);
-    expect(out.slice(-2)).toMatchObject([{ name: "Thinking", output: "先看代码" }, { name: "run_command", status: "running" }]);
+    expect(out.filter((u) => u.id !== "plan")).toMatchObject([{ name: "Thinking", output: "先看代码" }, { name: "run_command", status: "running" }]);
   });
 });
