@@ -149,6 +149,17 @@ export function savedProxyAgent(dataDir: string, appSecret: string): Agent | und
   return u.protocol.startsWith("socks") ? new SocksProxyAgent(u) : new HttpsProxyAgent(u);
 }
 
+/** Saved GitHub tokens usable by `userId` for `owner/repo` (repo-specific, owner-level, wildcard, then server GITHUB_TOKEN). */
+export function savedGithubTokens(dataDir: string, appSecret: string, userId: string, owner: string, repo: string): (string | null)[] {
+  const mine = readStore(storeOf(dataDir)).tokens?.[userId] ?? {};
+  const key = secretKey(appSecret, "nootion-github");
+  const rk = repoKey(owner, repo);
+  const keys = [rk, ...Object.keys(mine).filter((k) => k !== rk && k.startsWith(`${owner.toLowerCase()}/`)), ALL];
+  const own = keys.map((k) => (mine[k] ? decryptSecret(key, mine[k]) : null)).filter((t): t is string => !!t);
+  const serverTok = process.env.GITHUB_TOKEN?.trim() || null;
+  return [...new Set([...own, serverTok])];
+}
+
 export function createGithub(opts: {
   dataDir: string;
   appSecret: string;

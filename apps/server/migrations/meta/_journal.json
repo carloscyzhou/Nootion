@@ -645,6 +645,13 @@
       "when": 1798569600000,
       "tag": "0093_chat_message_activity",
       "breakpoints": true
+    },
+    {
+      "idx": 92,
+      "version": "6",
+      "when": 1798573200000,
+      "tag": "0094_skill_bundles",
+      "breakpoints": true
     }
   ]
 }

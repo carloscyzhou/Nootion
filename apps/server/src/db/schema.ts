@@ -1726,6 +1726,9 @@ export const agentSkills = sqliteTable(
     tags: text("tags", { mode: "json" }).$type<string[]>().notNull().default([]),
     enabled: integer("enabled", { mode: "boolean" }).notNull().default(true),
     version: integer("version").notNull().default(1),
+    bundleFiles: text("bundle_files", { mode: "json" }).$type<import("@nootion/shared").SkillBundleFile[]>().notNull().default([]),
+    bundleHash: text("bundle_hash"),
+    bundleSize: integer("bundle_size").notNull().default(0),
     createdAt: createdAt(),
     updatedAt: integer("updated_at", { mode: "timestamp_ms" })
       .notNull()

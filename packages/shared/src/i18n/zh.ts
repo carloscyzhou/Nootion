@@ -3665,6 +3665,7 @@ export const zh: Catalogue = {
   "skills.remove": "删除",
   "skills.confirmRemove": "删除技能“{name}”？你的 Agent 将无法再调用它。",
   "skills.saved": "已保存",
+  "skills.bundleMeta": "含 {count} 个配套文件 · {size}",
   "skills.error.many": "最多 {max} 个技能。",
   "skills.error.exists": "已有名为「{name}」的技能，请直接修改它。",
   "skills.error.long": "技能有 {length} 个字符，上限 {max}：没有保存。",

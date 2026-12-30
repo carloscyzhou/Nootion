@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { LoaderCircle, Plus, Sparkles, Trash2, Upload } from "lucide-react";
+import { LoaderCircle, Package, Plus, Sparkles, Trash2, Upload } from "lucide-react";
 import {
   MAX_SKILL_INSTRUCTIONS_CHARS,
   t,
@@ -79,6 +79,9 @@ const parseTags = (text: string) =>
         .filter(Boolean),
     ),
   ].slice(0, 12);
+
+const formatBytes = (bytes: number): string =>
+  bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 
 /** Parse optional YAML frontmatter (`name`, `description`) from an imported SKILL.md file. */
 function parseMarkdownSkill(filename: string, raw: string): { name: string; description: string; instructions: string } {
@@ -396,7 +399,21 @@ function SkillEditor({
             />
           </div>
         </div>
-        <Section title={t("skills.instructions")}>
+        <Section
+          title={t("skills.instructions")}
+          aside={
+            s.bundleFiles?.length ? (
+              <span
+                className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full border border-line bg-fill px-2.5 text-xs font-medium whitespace-nowrap text-dim tabular-nums"
+                title={s.bundleFiles.map((f) => f.path).join("\n")}
+                data-skill-bundle
+              >
+                <Package size={14} className="shrink-0 text-dim" />
+                {t("skills.bundleMeta", { count: s.bundleFiles.length, size: formatBytes(s.bundleSize) })}
+              </span>
+            ) : undefined
+          }
+        >
           <textarea
             rows={12}
             value={instructions}

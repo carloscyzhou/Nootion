@@ -3756,6 +3756,7 @@ export const fr: Messages = {
   "skills.remove": "Supprimer",
   "skills.confirmRemove": "Supprimer « {name} » ? Vos agents ne pourront plus l’utiliser.",
   "skills.saved": "Enregistré",
+  "skills.bundleMeta": "{count} fichiers inclus · {size}",
   "skills.error.many": "Au maximum {max} compétences.",
   "skills.error.exists": "Il existe déjà une compétence « {name} » : modifiez-la.",
   "skills.error.long": "Cette compétence a {length} caractères, {max} au maximum : rien n'a été enregistré.",

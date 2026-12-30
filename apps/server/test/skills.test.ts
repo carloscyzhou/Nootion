@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { Client as McpClient } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import type { SkillInfo, SkillResponse, SkillsResponse } from "@nootion/shared";
+import { skillCacheDirName, type SkillBundlePayload, type SkillInfo, type SkillResponse, type SkillsResponse } from "@nootion/shared";
 import { getInstanceSettings, saveInstanceSettings } from "../src/settings.js";
 import { Client, makeApp, setupAdmin } from "./helpers.js";
 
@@ -158,6 +158,141 @@ describe("platform reusable skills", () => {
       expect((await bring({ replace: true })).json().error).toBe("skill_too_long");
     } finally {
       site.close();
+    }
+  });
+
+  it("bundles GitHub directory companion files, serves /bundle to agent tokens, and returns cache hints in skill_get", async () => {
+    const skillMd = "---\nname: My Skill\ndescription: Runs helper scripts\ntags: [ops, bundle]\n---\nRun scripts/build.sh with templates/config.json.";
+    const buildSh = "#!/usr/bin/env bash\necho ok\n";
+    const configJson = '{"mode":"fast"}\n';
+
+    const ghApi = createServer((req, res) => {
+      const u = new URL(req.url!, "http://127.0.0.1");
+      res.setHeader("content-type", "application/json");
+      if (u.pathname === "/repos/acme/skills/contents/my-skill/SKILL.md") {
+        res.end(JSON.stringify({ type: "file", name: "SKILL.md", path: "my-skill/SKILL.md", encoding: "base64", content: Buffer.from(skillMd).toString("base64") }));
+        return;
+      }
+      if (u.pathname === "/repos/acme/skills/contents/my-skill") {
+        res.end(
+          JSON.stringify([
+            { type: "file", name: "SKILL.md", path: "my-skill/SKILL.md", size: skillMd.length },
+            { type: "dir", name: "scripts", path: "my-skill/scripts" },
+            { type: "dir", name: "templates", path: "my-skill/templates" },
+            { type: "dir", name: ".git", path: "my-skill/.git" },
+            { type: "dir", name: "node_modules", path: "my-skill/node_modules" },
+            { type: "file", name: "huge.bin", path: "my-skill/huge.bin", size: 5 * 1024 * 1024 },
+            { type: "file", name: "escape.txt", path: "my-skill/../escape.txt", size: 10 },
+          ]),
+        );
+        return;
+      }
+      if (u.pathname === "/repos/acme/skills/contents/my-skill/scripts") {
+        res.end(
+          JSON.stringify([
+            {
+              type: "file",
+              name: "build.sh",
+              path: "my-skill/scripts/build.sh",
+              size: Buffer.byteLength(buildSh),
+              download_url: `${apiBase}/raw/build.sh`,
+            },
+          ]),
+        );
+        return;
+      }
+      if (u.pathname === "/repos/acme/skills/contents/my-skill/templates") {
+        res.end(
+          JSON.stringify([
+            {
+              type: "file",
+              name: "config.json",
+              path: "my-skill/templates/config.json",
+              size: Buffer.byteLength(configJson),
+              encoding: "base64",
+              content: Buffer.from(configJson).toString("base64"),
+            },
+          ]),
+        );
+        return;
+      }
+      if (u.pathname === "/raw/build.sh") {
+        res.setHeader("content-type", "text/plain");
+        res.end(buildSh);
+        return;
+      }
+      res.statusCode = 404;
+      res.end(JSON.stringify({ message: "Not Found" }));
+    });
+    await new Promise<void>((r) => void ghApi.listen(0, "127.0.0.1", () => r()));
+    const apiBase = `http://127.0.0.1:${(ghApi.address() as AddressInfo).port}`;
+    const prevBase = process.env.NOOTION_GITHUB_API_BASE;
+    process.env.NOOTION_GITHUB_API_BASE = apiBase;
+    saveInstanceSettings(app.db, { ...getInstanceSettings(app.db), webhookPrivateNetworks: true });
+
+    try {
+      const imported = (
+        await admin.post("/api/skills/import", {
+          url: "https://github.com/acme/skills/blob/main/my-skill/SKILL.md",
+        })
+      ).json() as SkillResponse;
+
+      expect(imported.skill.name).toBe("My Skill");
+      expect(imported.skill.bundleFiles.map((f) => f.path)).toEqual(["scripts/build.sh", "templates/config.json"]);
+      expect(imported.skill.bundleFiles[0]!.executable).toBe(true);
+      expect(imported.skill.bundleHash).toBeTruthy();
+      expect(imported.skill.bundleSize).toBe(Buffer.byteLength(buildSh) + Buffer.byteLength(configJson));
+
+      // Agent token can fetch GET /api/skills/:id/bundle and read cache hints via MCP skill_get.
+      const { token } = (await admin.post(`/api/spaces/${personal}/agents/tokens`, { name: "codex", kind: "codex" })).json() as { token: string };
+      const bundleRes = await app.inject({
+        method: "GET",
+        url: `/api/skills/${imported.skill.id}/bundle`,
+        headers: { authorization: `Bearer ${token}` },
+      });
+      expect(bundleRes.statusCode).toBe(200);
+      const payload = bundleRes.json() as SkillBundlePayload;
+      expect(payload.version).toBe(1);
+      expect(payload.hash).toBe(imported.skill.bundleHash);
+      expect(payload.files).toHaveLength(2);
+      expect(Buffer.from(payload.files.find((f) => f.path === "scripts/build.sh")!.contentBase64, "base64").toString("utf8")).toBe(buildSh);
+
+      const mcp = new McpClient({ name: "bundle-agent", version: "1.0.0" });
+      await mcp.connect(
+        new StreamableHTTPClientTransport(new URL(`${baseUrl}/mcp`), {
+          requestInit: { headers: { authorization: `Bearer ${token}` } },
+        }),
+      );
+      try {
+        const getRes = await mcp.callTool({ name: "skill_get", arguments: { skill: "My Skill" } });
+        const data = JSON.parse((getRes.content as { text: string }[])[0]!.text) as {
+          bundleFiles: string[];
+          bundleSize: number;
+          localCachePath: string;
+          localCacheNote: string;
+        };
+        expect(data.bundleFiles).toEqual(["scripts/build.sh", "templates/config.json"]);
+        expect(data.bundleSize).toBe(imported.skill.bundleSize);
+        expect(data.localCachePath).toBe(`~/.nootion/skills/${skillCacheDirName(imported.skill)}/`);
+        expect(data.localCacheNote).toContain("$NOOTION_SKILLS_DIR");
+      } finally {
+        await mcp.close();
+      }
+
+      // Editing metadata bumps version and carries bundle files forward.
+      const edited = (await admin.patch(`/api/skills/${imported.skill.id}`, { description: "Updated desc" })).json() as SkillResponse;
+      expect(edited.skill.version).toBe(2);
+      const v2Bundle = await app.inject({
+        method: "GET",
+        url: `/api/skills/${imported.skill.id}/bundle`,
+        headers: { authorization: `Bearer ${token}` },
+      });
+      expect(v2Bundle.statusCode).toBe(200);
+      expect((v2Bundle.json() as SkillBundlePayload).version).toBe(2);
+    } finally {
+      if (prevBase === undefined) delete process.env.NOOTION_GITHUB_API_BASE;
+      else process.env.NOOTION_GITHUB_API_BASE = prevBase;
+      ghApi.close();
     }
   });
 });

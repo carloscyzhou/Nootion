@@ -1,5 +1,5 @@
 import type { FastifyPluginAsync, FastifyRequest } from "fastify";
-import { createSkillSchema, importSkillSchema, updateSkillSchema, type SkillResponse, type SkillsResponse } from "@nootion/shared";
+import { createSkillSchema, importSkillSchema, updateSkillSchema, type SkillBundlePayload, type SkillResponse, type SkillsResponse } from "@nootion/shared";
 import { onOthersTask } from "../agents.js";
 import { HttpError, parseBody, requireUser } from "../http.js";
 
@@ -14,6 +14,11 @@ export const skillRoutes: FastifyPluginAsync = async (app) => {
   app.get<{ Querystring: { all?: string } }>("/skills", async (req): Promise<SkillsResponse> => {
     const list = app.skills.list(requireUser(req).id);
     return { skills: req.tokenScope && !req.query.all ? list.filter((s) => s.enabled) : list };
+  });
+
+  app.get<Id>("/skills/:id/bundle", async (req): Promise<SkillBundlePayload> => {
+    const user = requireUser(req);
+    return app.skills.getBundle(user.id, req.params.id, Boolean(req.tokenScope));
   });
 
   app.post("/skills", async (req): Promise<SkillResponse> => {

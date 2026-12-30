@@ -202,6 +202,7 @@ const ALLOWED: [methods: string, path: RegExp][] = [
   ["POST", /^\/api\/connectors\/[^/]+\/(call|check)$/],
   ["PATCH DELETE", /^\/api\/connectors\/[^/]+$/],
   ["GET POST", /^\/api\/skills$/],
+  ["GET", /^\/api\/skills\/[^/]+\/bundle$/],
   ["POST", /^\/api\/skills\/import$/],
   ["PATCH DELETE", /^\/api\/skills\/[^/]+$/],
   // The memory agents share (routes/memory.ts checks whose it is, and who may remove what).

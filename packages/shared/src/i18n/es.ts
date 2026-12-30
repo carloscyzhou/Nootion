@@ -3753,6 +3753,7 @@ export const es: Catalogue = {
   "skills.remove": "Eliminar",
   "skills.confirmRemove": "¿Eliminar «{name}»? Tus agentes dejarán de poder usarla.",
   "skills.saved": "Guardado",
+  "skills.bundleMeta": "{count} archivos incluidos · {size}",
   "skills.error.many": "Como máximo {max} habilidades.",
   "skills.error.exists": "Ya existe una habilidad llamada «{name}»: modifica esa.",
   "skills.error.long": "Esta habilidad tiene {length} caracteres y caben {max} como máximo: no se guardó nada.",

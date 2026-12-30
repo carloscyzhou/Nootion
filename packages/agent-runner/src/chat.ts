@@ -1,5 +1,6 @@
 import { AGENT_SECURITY_BOUNDARY, DISPATCH_RULES, agentChatActionsInput, type AgentChatActions, type AgentChatContext } from "@nootion/shared";
 import { listed, type LocalFile } from "./files.js";
+import { formatCachedSkillsLines, type CachedSkill } from "./skills.js";
 
 /** Above this many characters, what was said is told in short from then on, but for the last messages. */
 export const CHAT_WHOLE_CHARS = 24_000;
@@ -37,7 +38,17 @@ export const buildSummaryPrompt = (summary: string, older: Said) =>
 
 export function buildChatPrompt(
   ctx: AgentChatContext,
-  input: { name: string; duty: string; message: Said[number]; before: Said; files?: LocalFile[]; cwd?: string; fullCli?: boolean },
+  input: {
+    name: string;
+    duty: string;
+    message: Said[number];
+    before: Said;
+    files?: LocalFile[];
+    cwd?: string;
+    fullCli?: boolean;
+    skillsDir?: string;
+    cachedSkills?: CachedSkill[];
+  },
 ): string {
   const fullCli = input.fullCli !== false;
   const where = input.cwd ? ` (working directory: "${input.cwd}")` : "";
@@ -70,6 +81,7 @@ export function buildChatPrompt(
     "- memory kinds: progress, decision, habit. No secrets, nothing private word for word.",
     ...(input.duty ? ["", `Your duty: ${input.duty}`] : []),
     ...(ctx.rules ? ["", "## Rules (set by the space's people)", ctx.rules] : []),
+    ...(input.cachedSkills?.length ? ["", "## Local Skill Bundles", ...formatCachedSkillsLines(input.skillsDir, input.cachedSkills)] : []),
     "",
     "## The team",
     JSON.stringify(ctx.team),

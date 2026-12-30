@@ -31,6 +31,7 @@ import {
   MCP_TOOL_GROUPS,
   MEMORY_RULES,
   SKILL_RULES,
+  skillCacheDirName,
   skillFilesIn,
   type SkillInfo,
   MEMORY_SCOPES,
@@ -429,7 +430,17 @@ const filterSchema = z.object({
 /** The version and cached schema stats of the tools a client gets, by access, token kind and tool groups. */
 type SkillBrief = Pick<SkillInfo, "name" | "description" | "tags">;
 /** A skill without its instructions, whose length is said. */
-const skillFacts = ({ id, name, description, tags, enabled, version, updatedAt, instructions }: SkillInfo) => ({ id, name, description, tags, enabled, version, updatedAt, chars: instructions.length });
+const skillFacts = ({ id, name, description, tags, enabled, version, updatedAt, instructions, bundleFiles, bundleSize }: SkillInfo) => ({
+  id,
+  name,
+  description,
+  tags,
+  enabled,
+  version,
+  updatedAt,
+  chars: instructions.length,
+  ...(bundleFiles?.length ? { bundleFiles: bundleFiles.map((f) => f.path), bundleSize } : {}),
+});
 
 const versions = new Map<string, { version: string; toolCount: number; schemaChars: number }>();
 
@@ -1172,11 +1183,22 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
         const found = enabled.find((s) => s.id === wanted) ?? enabled.find((s) => s.name.toLowerCase() === wanted.trim().toLowerCase());
         if (!found) throw new ApiError(`No skill "${wanted}". Available skills: ${enabled.map((s) => s.name).join(", ") || "none"}.`, "unknown_skill");
         const beside = skillFilesIn(found.instructions);
+        const hasBundle = (found.bundleFiles?.length ?? 0) > 0;
+        const cacheDir = hasBundle ? `~/.nootion/skills/${skillCacheDirName(found)}/` : undefined;
         return json({
           ...skillFacts(found),
-          ...(beside.length && !found.instructions.startsWith("Files named below")
-            ? { localFiles: beside, localFilesNote: "Nootion keeps none of these files. Look for them where skills are installed on this computer (such as ~/.claude/skills); where they aren't, go by the instructions alone and say so in your report." }
-            : {}),
+          ...(hasBundle
+            ? {
+                localCachePath: cacheDir,
+                localCacheNote: `Companion files for this skill are automatically cached by the Nootion runner at ${cacheDir} (or $NOOTION_SKILLS_DIR/${skillCacheDirName(found)}/). Run scripts and read templates directly from this local directory without re-downloading from GitHub.`,
+              }
+            : beside.length && !found.instructions.startsWith("Files named below")
+              ? {
+                  localFiles: beside,
+                  localFilesNote:
+                    "Nootion keeps none of these files. Look for them where skills are installed on this computer (such as ~/.claude/skills); where they aren't, go by the instructions alone and say so in your report.",
+                }
+              : {}),
           instructions: found.instructions,
         });
       },
@@ -1360,7 +1382,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
       {
         title: "Import a reusable skill from a URL",
         description:
-          "Fetches a Markdown/SKILL.md document from an http(s):// URL (GitHub blob/tree links are automatically converted to raw) and saves it as a reusable platform skill for all agents. Files next to it are not copied: its text says where to read them. Refused when it is too long, or when there is one of that name, unless replace is true.",
+          "Fetches a Markdown/SKILL.md document from an http(s):// URL (GitHub blob/tree links also bundle companion scripts/templates/configs in the same directory) and saves it as a reusable platform skill for all agents. Refused when it is too long, or when there is one of that name, unless replace is true.",
         inputSchema: {
           url: z.string().trim().min(1).max(2000).describe("URL of the Markdown / SKILL.md document."),
           name: z.string().trim().min(1).max(80).optional().describe("Optional override name (otherwise parsed from frontmatter/heading/filename)."),

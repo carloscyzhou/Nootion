@@ -19,6 +19,7 @@ import { planUsage } from "./account.js";
 import { asOneAnswer, watchRun, watchToolStream, type OnActivity, type RunProgress } from "./activity.js";
 import { cliEnv, findCli, invocation, canResume, canResumeAnswer, noteAntigravityUsual, type CliInvocationSpec, type CliTune } from "./clis.js";
 import { listed, type LocalFile } from "./files.js";
+import { formatCachedSkillsLines, type CachedSkill } from "./skills.js";
 import { antigravityPlan, classifyCliFailure, formatProbeCommand, nearlyUsedUp, planIn, ProbeUnknownError, QuotaError, sanitizeProbeOutput } from "./quota.js";
 import { detectGuiSession, guiSessionUnknownProbe, type GuiSessionCheck } from "./session.js";
 
@@ -40,6 +41,10 @@ export interface CliExecutionInput {
   mcpConfigPath?: string;
   /** Optional directory where truncated tool outputs save full sanitized logs. */
   logDir?: string;
+  /** Local root directory where skill bundles are cached (`NOOTION_SKILLS_DIR`). */
+  skillsDir?: string;
+  /** Locally cached skill bundles available on disk without re-downloading. */
+  cachedSkills?: CachedSkill[];
   tune?: CliTune;
   /** Existing CLI session ID for this task, to continue in-place instead of starting a new session. */
   sessionId?: string;
@@ -137,9 +142,15 @@ export function buildAgentPrompt(input: CliExecutionInput): string {
           "",
           "## Reusable Platform Skills",
           SKILL_RULES,
-          ...skills.map((s) => `- **${s.name}**${s.tags.length ? ` [${s.tags.join(", ")}]` : ""}${s.description ? `: ${s.description}` : ""}`),
+          ...skills.map((s) => {
+            const local = input.cachedSkills?.find((c) => c.name.toLowerCase() === s.name.toLowerCase());
+            return `- **${s.name}**${s.tags.length ? ` [${s.tags.join(", ")}]` : ""}${s.description ? `: ${s.description}` : ""}${local ? ` (cached: \`${local.dirPath}\`, ${local.files.length} files)` : ""}`;
+          }),
+          ...(input.skillsDir && input.cachedSkills?.length ? [`Local skill bundles root (\`NOOTION_SKILLS_DIR\`): \`${input.skillsDir}\``] : []),
         ]
-      : []),
+      : input.cachedSkills?.length
+        ? ["", "## Local Skill Bundles", ...formatCachedSkillsLines(input.skillsDir, input.cachedSkills)]
+        : []),
     ...(connectors?.length
       ? [
           "",
@@ -282,6 +293,7 @@ export function buildCliInvocation(input: CliExecutionInput, prompt: string, ses
       NOOTION_AGENT_TOKEN: input.agentToken,
       NOOTION_WORKTREE: input.worktreePath,
       NOOTION_BRANCH: input.branch,
+      ...(input.skillsDir ? { NOOTION_SKILLS_DIR: input.skillsDir } : {}),
       ...spec.env,
     },
   };
@@ -396,6 +408,10 @@ export interface CliAnswerInput {
   agentToken?: string;
   /** Optional live activity callback for streaming thinking & tool calls during chat answers. */
   onActivity?: OnActivity;
+  /** Local root directory where skill bundles are cached (`NOOTION_SKILLS_DIR`). */
+  skillsDir?: string;
+  /** Locally cached skill bundles available on disk without re-downloading. */
+  cachedSkills?: CachedSkill[];
   tune?: CliTune;
 }
 
@@ -426,7 +442,7 @@ export function buildAnswerInvocation(
   prompt: string,
   tune?: CliTune,
   sessionId?: string,
-  opts?: { mcpConfigPath?: string; mcpUrl?: string; agentToken?: string },
+  opts?: { mcpConfigPath?: string; mcpUrl?: string; agentToken?: string; skillsDir?: string },
 ): CliInvocationSpec {
   const spec = invocation(kind, "answer", prompt, cwd, undefined, tune, sessionId);
   const args = kind === "claude-code" && opts?.mcpConfigPath ? ["--mcp-config", opts.mcpConfigPath, ...spec.args] : spec.args;
@@ -436,6 +452,7 @@ export function buildAnswerInvocation(
     env: {
       ...(opts?.mcpUrl ? { NOOTION_MCP_URL: opts.mcpUrl } : {}),
       ...(opts?.agentToken ? { NOOTION_AGENT_TOKEN: opts.agentToken } : {}),
+      ...(opts?.skillsDir ? { NOOTION_SKILLS_DIR: opts.skillsDir } : {}),
       ...spec.env,
     },
   };
@@ -448,7 +465,7 @@ export function buildChatInvocation(
   prompt: string,
   tune?: CliTune,
   sessionId?: string,
-  opts?: { mcpConfigPath?: string; mcpUrl?: string; agentToken?: string },
+  opts?: { mcpConfigPath?: string; mcpUrl?: string; agentToken?: string; skillsDir?: string },
 ): CliInvocationSpec {
   const spec = invocation(kind, "work", prompt, cwd, undefined, tune, sessionId);
   const args = kind === "claude-code" && opts?.mcpConfigPath ? ["--mcp-config", opts.mcpConfigPath, ...spec.args] : spec.args;
@@ -458,6 +475,7 @@ export function buildChatInvocation(
     env: {
       ...(opts?.mcpUrl ? { NOOTION_MCP_URL: opts.mcpUrl } : {}),
       ...(opts?.agentToken ? { NOOTION_AGENT_TOKEN: opts.agentToken } : {}),
+      ...(opts?.skillsDir ? { NOOTION_SKILLS_DIR: opts.skillsDir } : {}),
       NOOTION_WORKTREE: cwd,
       ...spec.env,
     },
@@ -471,6 +489,7 @@ export const defaultCliAnswerer: AgentAnswerer = async (input) => {
     mcpConfigPath: input.mcpConfigPath,
     mcpUrl: input.mcpUrl,
     agentToken: input.agentToken,
+    skillsDir: input.skillsDir,
   };
   const spec = input.fullAccess
     ? buildChatInvocation(input.kind, input.cwd, prompt, input.tune, input.sessionId, mcpOpts)

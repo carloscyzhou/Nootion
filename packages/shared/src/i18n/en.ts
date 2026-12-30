@@ -3728,6 +3728,7 @@ export const en = {
   "skills.remove": "Delete",
   "skills.confirmRemove": "Delete skill “{name}”? Your agents will no longer be able to use it.",
   "skills.saved": "Saved",
+  "skills.bundleMeta": "{count} bundled files · {size}",
   "skills.error.many": "At most {max} skills.",
   "skills.error.exists": "There is a skill named “{name}” already: change that one.",
   "skills.error.long": "This skill has {length} characters, at most {max} fit: nothing was saved.",

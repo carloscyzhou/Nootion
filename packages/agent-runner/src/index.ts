@@ -17,3 +17,4 @@ export * from "./lock.js";
 export * from "./fair-queue.js";
 export * from "./activity.js";
 export * from "./files.js";
+export * from "./skills.js";

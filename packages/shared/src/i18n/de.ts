@@ -3757,6 +3757,7 @@ export const de: Catalogue = {
   "skills.remove": "Löschen",
   "skills.confirmRemove": "Skill „{name}“ löschen? Deine Agents können ihn nicht mehr verwenden.",
   "skills.saved": "Gespeichert",
+  "skills.bundleMeta": "{count} Begleitdateien · {size}",
   "skills.error.many": "Höchstens {max} Skills.",
   "skills.error.exists": "Es gibt schon einen Skill namens „{name}“: ändere diesen.",
   "skills.error.long": "Dieser Skill hat {length} Zeichen, höchstens {max} passen: nichts wurde gespeichert.",

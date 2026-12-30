@@ -4,8 +4,50 @@ import { z } from "zod";
 
 export const MAX_SKILLS = 50;
 export const MAX_SKILL_INSTRUCTIONS_CHARS = 64_000;
+export const SKILL_BUNDLE_MAX_FILES = 50;
+export const SKILL_BUNDLE_MAX_FILE_BYTES = 2 * 1024 * 1024;
+export const SKILL_BUNDLE_MAX_TOTAL_BYTES = 10 * 1024 * 1024;
 
-/** The files next to a SKILL.md that its instructions name: Nootion keeps the text only. */
+/** Validates a relative path inside a skill bundle (no traversal, absolute path, or ignored metadata dirs). */
+export function isSafeBundlePath(relPath: string): boolean {
+  if (!relPath || relPath.length > 300 || relPath.includes("\0") || relPath.includes("\\")) return false;
+  if (relPath.startsWith("/") || /^[a-zA-Z]:/.test(relPath)) return false;
+  const parts = relPath.split("/");
+  return parts.every((seg) => seg.length > 0 && seg !== "." && seg !== ".." && seg !== ".git" && seg !== "node_modules" && !/[\r\n]/.test(seg));
+}
+
+/** Deterministic versioned cache directory name (`<slug>-<idPrefix>@v<version>`) shared by server hints and runner cache. */
+export function skillCacheDirName(skill: Pick<SkillInfo, "id" | "name" | "version">): string {
+  const slug =
+    skill.name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 32) || "skill";
+  const idPrefix = skill.id.replace(/[^a-zA-Z0-9]/g, "").slice(0, 8) || "00000000";
+  return `${slug}-${idPrefix}@v${skill.version}`;
+}
+
+export interface SkillBundleFile {
+  path: string;
+  size: number;
+  sha256: string;
+  executable?: boolean;
+}
+
+export interface SkillBundleEntry extends SkillBundleFile {
+  contentBase64: string;
+}
+
+export interface SkillBundlePayload {
+  skillId: string;
+  version: number;
+  hash: string;
+  totalSize: number;
+  files: SkillBundleEntry[];
+}
+
+/** The files next to a SKILL.md that its instructions name: Nootion keeps the text only when no bundle is stored. */
 export const skillFilesIn = (instructions: string): string[] => [
   ...new Set([...instructions.matchAll(/(?<![\w/.-])(?:\.\/)?((?:references|reference|scripts|templates|assets|examples)\/[\w./-]*\w)/g)].map((m) => m[1]!)),
 ];
@@ -19,6 +61,9 @@ export interface SkillInfo {
   enabled: boolean;
   /** Goes up with each change. */
   version: number;
+  bundleFiles: SkillBundleFile[];
+  bundleHash: string | null;
+  bundleSize: number;
   createdAt: string;
   updatedAt: string;
 }

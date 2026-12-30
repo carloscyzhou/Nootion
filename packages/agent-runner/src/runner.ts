@@ -44,6 +44,7 @@ import { defaultCliAnswerer, defaultCliExecutor, defaultCliProbe, selectTaskTool
 import { say, speak } from "./say.js";
 import { formatResult } from "./security.js";
 import { detectGuiSession, guiSessionUnknownProbe, type GuiSessionCheck } from "./session.js";
+import { skillsRootDir, syncSkillBundles, type CachedSkill } from "./skills.js";
 import { filesTouched, inspectWorktreeChanges, markSubmitted, MergeConflictError, mergeSubmitted, mergeTarget, prepareDirectRepo, prepareTaskWorktree, PROTECTED_BRANCHES, syncWithTarget, type PreparedWorktree } from "./worktree.js";
 
 export interface AgentRunnerConfig {
@@ -165,6 +166,8 @@ const MERGE_AGAIN_MS = 10 * 60_000;
 
 /** How often the command line is asked which models it has. */
 const TUNING_EVERY_MS = 6 * 60 * 60_000;
+/** How often bundled skills are checked for updates in the background. */
+const SKILL_SYNC_EVERY_MS = 5 * 60_000;
 /** How often what a run has used is told while it goes on. */
 const USED_EVERY_MS = 30_000;
 const tuneOf = (agent: AgentInfo | null) => ({ model: agent?.model ?? "", effort: agent?.effort ?? "" });
@@ -298,6 +301,8 @@ export class AgentRunner {
   private tuningTimer: NodeJS.Timeout | null = null;
   private planTimer: NodeJS.Timeout | null = null;
   private streamAbort: AbortController | null = null;
+  private cachedSkills: CachedSkill[] = [];
+  private lastSkillSync = 0;
 
   constructor(private readonly config: AgentRunnerConfig) {
     this.baseUrl = config.baseUrl.replace(/\/+$/, "");
@@ -378,6 +383,28 @@ export class AgentRunner {
 
   private checkSession(): GuiSessionCheck {
     return this.config.detectSession ? this.config.detectSession() : detectGuiSession();
+  }
+
+  private skillsDir(): string {
+    return skillsRootDir(this.config.dataDir);
+  }
+
+  /** Downloads missing or updated skill bundles to `~/.nootion/skills/` and cleans up stale versions. */
+  async syncSkills(force = false): Promise<CachedSkill[]> {
+    if (!force && Date.now() - this.lastSkillSync < SKILL_SYNC_EVERY_MS) return this.cachedSkills;
+    try {
+      this.cachedSkills = await syncSkillBundles({
+        baseUrl: this.baseUrl,
+        agentToken: this.config.agentToken,
+        skillsDir: this.skillsDir(),
+        headers: { [RUNNER_HEADER]: this.instance },
+        log: this.log,
+      });
+      this.lastSkillSync = Date.now();
+    } catch (err) {
+      this.log("warn", `Skill bundle sync failed: ${(err as Error).message}`);
+    }
+    return this.cachedSkills;
   }
 
   private sessionStoreDir(): string {
@@ -575,6 +602,7 @@ export class AgentRunner {
       this.planTimer.unref?.();
     }
 
+    void this.syncSkills(true);
     void this.maintainSseStream();
     void this.readMessages();
     await this.reconcileAndWork();
@@ -1010,6 +1038,7 @@ export class AgentRunner {
   /** Polling fallback for missed messages and tasks (§7.1). */
   async pollFallback(): Promise<void> {
     if (!this.running) return;
+    await this.syncSkills();
     await this.readMessages();
     await this.reconcileAndWork();
   }
@@ -1176,6 +1205,8 @@ export class AgentRunner {
         ...(folder ? { files: await this.fetchFiles(files, folder) } : {}),
         before: before.map((m) => ({ from: m.senderName, body: m.body })),
         doing: this.doing,
+        skillsDir: this.skillsDir(),
+        cachedSkills: this.cachedSkills,
         tune: tuneOf(who.agent),
       });
     } catch (err) {
@@ -1314,6 +1345,8 @@ export class AgentRunner {
         mcpConfigPath: this.config.mcpConfigPath,
         mcpUrl: `${this.baseUrl}/mcp`,
         agentToken: this.config.agentToken,
+        skillsDir: this.skillsDir(),
+        cachedSkills: this.cachedSkills,
         ...(sessionId ? { sessionId } : {}),
       });
       if (said.tokensUsed > 0 || said.costCentsUsed > 0) await this.sendHeartbeat(said.tokensUsed, said.costCentsUsed);
@@ -1358,7 +1391,22 @@ export class AgentRunner {
           this.log("info", `The session of this conversation is gone: it begins anew (${short((err as Error).message)})`);
         }
       }
-      said ??= await ask(buildChatPrompt(ctx, { name: me.name, duty: me.duty, message: now, before, files, cwd, fullCli: fullAccess }), tune, undefined, { fullAccess, trackActivity: true });
+      said ??= await ask(
+        buildChatPrompt(ctx, {
+          name: me.name,
+          duty: me.duty,
+          message: now,
+          before,
+          files,
+          cwd,
+          fullCli: fullAccess,
+          skillsDir: this.skillsDir(),
+          cachedSkills: this.cachedSkills,
+        }),
+        tune,
+        undefined,
+        { fullAccess, trackActivity: true },
+      );
       text = said.text;
       if (said.sessionId) {
         session = { id: said.sessionId, seq: now.seq, told: Object.fromEntries(Object.entries(chatParts(ctx)).map(([name, part]) => [name, keyOf(part)])) };
@@ -1993,6 +2041,8 @@ export class AgentRunner {
             isolated,
             mcpUrl: scopedMcpUrl,
             agentToken: this.config.agentToken,
+            skillsDir: this.skillsDir(),
+            cachedSkills: this.cachedSkills,
             contextPack,
             tune,
             ...(currentSessionId ? { sessionId: currentSessionId } : {}),
@@ -2267,6 +2317,8 @@ export class AgentRunner {
         branch: task.branch ?? "HEAD",
         mcpUrl: scopedMcpUrl,
         agentToken: this.config.agentToken,
+        skillsDir: this.skillsDir(),
+        cachedSkills: this.cachedSkills,
         contextPack,
         tune: { model: run.model, effort: run.effort },
         signal,
