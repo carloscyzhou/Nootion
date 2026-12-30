@@ -20,7 +20,7 @@ const LANE_DOT: Record<Stage, string> = { todo: "bg-dim/55", active: "bg-accent"
 type OpenStage = Exclude<Stage, "closed">;
 const OPEN_STAGES = STAGES.filter((s): s is OpenStage => s !== "closed");
 
-const BOARD = "flex h-full min-h-0 flex-1 flex-col overflow-hidden p-4 @3xl:p-6";
+const BOARD = "flex h-full min-h-0 flex-1 flex-col overflow-hidden p-3 @3xl:p-6";
 /** Rows of the same height whatever is in them: all lanes end at the same line, empty ones too. */
 const LANES = "hidden min-h-0 flex-1 gap-4 @2xl:grid @2xl:grid-cols-2 @2xl:grid-rows-2 @4xl:grid-cols-4 @4xl:grid-rows-1";
 const LANE_ROWS = "min-h-0 flex-1 space-y-2 px-2 pb-2";
@@ -59,9 +59,9 @@ export function BoardSkeleton() {
   );
   return (
     <div className={BOARD}>
-      <div className="mb-4 flex h-8 shrink-0 gap-2 overflow-hidden @2xl:hidden">
+      <div className="mb-3 flex h-9 shrink-0 gap-2 overflow-hidden @2xl:hidden">
         {OPEN_STAGES.map((stage) => (
-          <SkeletonBar key={stage} className="h-8 w-24 shrink-0" />
+          <SkeletonBar key={stage} className="h-9 w-24 shrink-0" />
         ))}
       </div>
       <div className="min-h-0 flex-1 @2xl:hidden">{lane("todo")}</div>
@@ -121,7 +121,7 @@ export function Board({
   return (
     <div className={BOARD} data-board>
       {/* On a phone: one lane at a time */}
-      <div className="mb-4 flex h-8 shrink-0 items-center gap-2 overflow-x-auto [scrollbar-width:none] @2xl:hidden" role="tablist">
+      <div className="mb-3 flex h-9 shrink-0 items-center gap-2 overflow-x-auto [scrollbar-width:none] @2xl:hidden" role="tablist">
         {OPEN_STAGES.map((stage) => {
           const active = mobileStage === stage;
           const count = groups[stage].length + (stage === "active" ? activeChats.length : 0);
@@ -132,7 +132,7 @@ export function Board({
               role="tab"
               aria-selected={active}
               onClick={() => setMobileStage(stage)}
-              className={`inline-flex h-8 shrink-0 items-center gap-2 rounded-full px-3 text-sm font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset ${
+              className={`inline-flex h-9 shrink-0 items-center gap-2 rounded-full px-3 text-sm font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset ${
                 active ? "bg-ink text-card" : "bg-fill text-dim hover:text-ink"
               }`}
             >

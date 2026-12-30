@@ -406,7 +406,7 @@ export function MobileBar({ children }: { children?: ReactNode }) {
   const collapsed = useContext(SidebarContext)?.collapsed;
   return (
     <header
-      className={`sticky top-0 z-30 flex items-center gap-1 border-b border-neutral-200 bg-white px-3 py-1.5 dark:border-neutral-800 dark:bg-neutral-900 ${collapsed ? "md:border-b-0" : "md:hidden"}`}
+      className={`sticky top-0 z-30 flex h-12 min-w-0 shrink-0 items-center gap-1 border-b border-neutral-200 bg-white px-3 dark:border-neutral-800 dark:bg-neutral-900 ${collapsed ? "md:border-b-0" : "md:hidden"}`}
     >
       <MenuButton />
       <span className="flex-1" />

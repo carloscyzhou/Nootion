@@ -508,7 +508,7 @@ export function FileList({ files, align = "start", className = "" }: { files: Ag
           onClick={() => open(0)}
           className="block max-w-full overflow-hidden rounded-xl border border-line bg-fill outline-none hover:brightness-95 focus-visible:ring-2 focus-visible:ring-accent"
         >
-          <img src={pictures[0]!.url} alt={pictures[0]!.name} loading="lazy" className="block max-h-52 max-w-72 object-contain sm:max-w-80" />
+          <img src={pictures[0]!.url} alt={pictures[0]!.name} loading="lazy" className="block max-h-52 max-w-full object-contain sm:max-w-80" />
         </button>
       )}
       {pictures.length > 1 && (
@@ -520,7 +520,7 @@ export function FileList({ files, align = "start", className = "" }: { files: Ag
               title={f.name}
               aria-label={t("agents.files.open", { name: f.name })}
               onClick={() => open(i)}
-              className="size-24 overflow-hidden rounded-xl border border-line bg-fill outline-none hover:brightness-95 focus-visible:ring-2 focus-visible:ring-accent sm:size-28"
+              className="size-24 max-w-full overflow-hidden rounded-xl border border-line bg-fill outline-none hover:brightness-95 focus-visible:ring-2 focus-visible:ring-accent sm:size-28"
             >
               <img src={f.url} alt={f.name} loading="lazy" className="block size-full object-cover" />
             </button>

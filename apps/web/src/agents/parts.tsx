@@ -776,7 +776,7 @@ export function Segments<T extends string>({
   className?: string;
 }) {
   return (
-    <div className={`inline-flex rounded-xl bg-fill p-0.5 text-[13px] ${className}`} role="group" aria-label={label}>
+    <div className={`inline-flex max-w-full overflow-x-auto rounded-xl bg-fill p-0.5 text-[13px] [scrollbar-width:none] ${className}`} role="group" aria-label={label}>
       {options.map((o) => (
         <button
           key={o.value}

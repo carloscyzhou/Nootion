@@ -329,20 +329,22 @@ export function WorkspaceFilesDrawer({
             </Badge>
           )}
           {commits.length > 0 && (
-            <Picker
-              bare
-              arrow
-              className="mx-0 h-8 max-w-56 min-w-0"
-              label={defaultCommitLabel}
-              options={commitOptions}
-              value={commit}
-              onChange={([v = ""]) => {
-                setCommit(v);
-                setChosen(null);
-                setListed("changed");
-                onSelectTarget(null);
-              }}
-            />
+            <div className="hidden max-w-56 min-w-0 @xl:flex">
+              <Picker
+                bare
+                arrow
+                className="mx-0 h-8 max-w-full min-w-0"
+                label={defaultCommitLabel}
+                options={commitOptions}
+                value={commit}
+                onChange={([v = ""]) => {
+                  setCommit(v);
+                  setChosen(null);
+                  setListed("changed");
+                  onSelectTarget(null);
+                }}
+              />
+            </div>
           )}
           <div className="min-w-0 flex-1" />
           <Segments
@@ -358,6 +360,26 @@ export function WorkspaceFilesDrawer({
             <X size={16} />
           </IconButton>
         </div>
+
+        {/* Narrow: commit selector when commits exist */}
+        {commits.length > 0 && (
+          <div className="flex h-10 shrink-0 items-center border-b border-line bg-card px-3 @xl:hidden">
+            <Picker
+              bare
+              arrow
+              className="mx-0 h-8 w-full min-w-0"
+              label={defaultCommitLabel}
+              options={commitOptions}
+              value={commit}
+              onChange={([v = ""]) => {
+                setCommit(v);
+                setChosen(null);
+                setListed("changed");
+                onSelectTarget(null);
+              }}
+            />
+          </div>
+        )}
 
         {/* Narrow: the files in a list to search */}
         {(tree.length > 0 || files.length > 0) && (
@@ -477,7 +499,7 @@ export function WorkspaceFilesDrawer({
           {/* Code / Diff pane */}
           <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
             {activePath && (
-              <div className="flex h-10 shrink-0 items-center gap-2 border-b border-line bg-card px-4 text-xs">
+              <div className="flex min-h-10 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-line bg-card px-3 py-1.5 text-xs @xl:h-10 @xl:flex-nowrap @xl:px-4 @xl:py-0">
                 <FileTypeIcon path={activePath} />
                 <span className="min-w-0 flex-1 truncate font-mono text-ink" title={activePath}>
                   {activePath}
@@ -515,11 +537,13 @@ export function WorkspaceFilesDrawer({
                     // The selection stays while it is pressed.
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={() => onQuote(quoteOf(activePath, file?.content ?? null, lines))}
+                    aria-label={t("agents.files.quote")}
+                    title={t("agents.files.quote")}
                     className="flex h-7 shrink-0 items-center gap-1.5 rounded-lg px-2 text-xs font-medium whitespace-nowrap text-link outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent"
                     data-file-quote
                   >
                     <TextQuote size={14} aria-hidden />
-                    {t("agents.files.quote")}
+                    <span className="@max-sm:hidden">{t("agents.files.quote")}</span>
                     {lines && <span className="tabular-nums">{lines.endLine > lines.line ? `L${lines.line}–${lines.endLine}` : `L${lines.line}`}</span>}
                   </button>
                 )}
@@ -590,8 +614,8 @@ function UnifiedDiffView({ diff }: { diff: string }) {
                 ? "text-dim"
                 : "text-ink";
         return (
-          <div key={i} className={`flex px-4 whitespace-pre ${rowClass}`}>
-            <span className="w-10 shrink-0 pr-3 text-right text-dim/60 select-none tabular-nums">{i + 1}</span>
+          <div key={i} className={`flex px-2.5 whitespace-pre @xl:px-4 ${rowClass}`}>
+            <span className="w-8 shrink-0 pr-2 text-right text-dim/60 select-none tabular-nums @xl:w-10 @xl:pr-3">{i + 1}</span>
             <span className="flex-1">{line || " "}</span>
           </div>
         );
@@ -602,7 +626,7 @@ function UnifiedDiffView({ diff }: { diff: string }) {
 
 export function MarkdownPreviewView({ content, onOpenFile }: { content: string; onOpenFile?: (target: FileLinkTarget) => void }) {
   return (
-    <div className="mx-auto max-w-3xl px-6 py-6 text-ink" data-markdown-preview>
+    <div className="mx-auto max-w-3xl px-4 py-4 text-ink @xl:px-6 @xl:py-6" data-markdown-preview>
       <RichText text={content} onOpenFile={onOpenFile} />
     </div>
   );
@@ -662,9 +686,9 @@ export function CodeContentView({
             ref={num === highlightStart ? targetRef : undefined}
             data-line={num}
             data-line-active={active || undefined}
-            className={`flex px-4 whitespace-pre text-ink ${active ? "bg-accent/10" : ""}`}
+            className={`flex px-2.5 whitespace-pre text-ink @xl:px-4 ${active ? "bg-accent/10" : ""}`}
           >
-            <span className="w-12 shrink-0 pr-4 text-right text-dim/60 select-none tabular-nums">{num}</span>
+            <span className="w-9 shrink-0 pr-2.5 text-right text-dim/60 select-none tabular-nums @xl:w-12 @xl:pr-4">{num}</span>
             <span className="flex-1">
               {tokens && tokens.length > 0
                 ? tokens.map((tok, j) =>

@@ -82,7 +82,7 @@ import { Talk } from "./Timeline";
 import { ChatProcessLog } from "./ToolLog";
 import { UsagePill } from "./Usage";
 
-const HEAD = "flex h-12 shrink-0 items-center gap-1 border-b border-line px-3";
+const HEAD = "flex h-12 shrink-0 items-center gap-1 border-b border-line px-2 @3xl:px-3";
 const ROW =
   "flex h-14 w-full items-center gap-3 rounded-lg px-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset";
 const CHAT_LIST_BOUNDS = { defaultWidth: 256, min: 200, max: 360 } as const;
@@ -566,7 +566,7 @@ export function ChatView({ spaces, project, agentIds }: { spaces: AgentSpace[]; 
                   !chat && !project && writable.length > 1 ? (
                     <Picker
                       pill
-                      className="max-w-48"
+                      className="max-w-28 @xl:max-w-48"
                       label={t("agents.space")}
                       options={writable.map((s) => ({ value: s.spaceId, label: s.name }))}
                       value={space.spaceId}
@@ -1121,7 +1121,10 @@ function Conversation({
           <IconButton
             label={t("agents.memory")}
             aria-pressed={memory}
-            onClick={() => setMemory(!memory)}
+            onClick={() => {
+              if (!memory) setTasksPref(() => "closed");
+              setMemory(!memory);
+            }}
             className={`size-8 rounded-lg ${memory ? "bg-fill text-ink" : ""}`}
             data-open-memory=""
           >
@@ -1129,7 +1132,7 @@ function Conversation({
           </IconButton>
         </div>
         {chat?.archived && (
-          <div className="flex h-12 shrink-0 items-center gap-2 border-b border-line bg-canvas px-5 text-sm text-dim" data-chat-archived="">
+          <div className="flex min-h-12 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-line bg-canvas px-3 py-1.5 text-sm text-dim @3xl:h-12 @3xl:flex-nowrap @3xl:px-5 @3xl:py-0" data-chat-archived="">
             <Archive size={16} className="shrink-0" aria-hidden />
             <span className="shrink-0">{t("agents.project.archived")}</span>
             <span className="min-w-0 flex-1 truncate text-bad" role="alert" title={act.error?.message}>
@@ -1172,7 +1175,7 @@ function Conversation({
             <ChatTasksPanel tasks={convTasks} onClose={() => setTasksPref(() => "closed")} />
           </div>
         )}
-        <div className="relative flex min-h-0 flex-1 flex-col">
+        <div className={`relative flex min-h-0 flex-1 flex-col ${memory || showTasksMobile ? "@max-5xl:hidden" : ""}`}>
           {chat && !memory && !showTasksDesktop && <ChatTasksOverlay tasks={convTasks} />}
           <div
             ref={scroller}
@@ -1182,7 +1185,7 @@ function Conversation({
               setAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight <= 48);
               if (selection) setSelection(null);
             }}
-            className={`ag-scroll min-h-0 flex-1 overflow-y-auto flex flex-col overscroll-contain px-6 pt-6 ${memory || showTasksMobile ? "@max-5xl:hidden" : ""}`}
+            className="ag-scroll flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-3 pt-4 @3xl:px-6 @3xl:pt-6"
           >
           <div className="shrink-0 grow pb-6">
             {!chat && !messages.length ? (
@@ -1290,7 +1293,7 @@ function Conversation({
           </div>
           {canEdit && (
             // Inside what scrolls, so that it is exactly as wide as the messages, with or without a scrollbar.
-            <div className="sticky bottom-0 z-10 shrink-0 bg-card pt-1 pb-5" data-chat-composer-dock="">
+            <div className="sticky bottom-0 z-10 shrink-0 bg-card pt-1 pb-3 @3xl:pb-5" data-chat-composer-dock="">
               {/* A place of its own: over the text it would hide it. */}
               <div className="flex h-8 items-center justify-center">
                 {!atBottom && chat && (
@@ -1446,8 +1449,13 @@ function Conversation({
       )}
       {canEdit && (annotating || selection) && (
         <div
-          style={{ top: (annotating ?? selection)!.top, left: (annotating ?? selection)!.left }}
-          className="fixed z-30 flex -translate-x-1/2 -translate-y-full items-center gap-1 rounded-xl border border-line bg-card p-1 text-xs text-ink"
+          style={{
+            top: (annotating ?? selection)!.top,
+            left: annotating
+              ? Math.max(148, Math.min(window.innerWidth - 148, annotating.left))
+              : selection!.left,
+          }}
+          className="fixed z-30 flex max-w-[calc(100vw-1rem)] -translate-x-1/2 -translate-y-full items-center gap-1 rounded-xl border border-line bg-card p-1 text-xs text-ink"
           data-chat-selection-bar=""
         >
           {annotating ? (
@@ -1469,7 +1477,7 @@ function Conversation({
                 }}
                 placeholder={t("agents.chat.annotatePlaceholder")}
                 aria-label={t("agents.chat.annotatePlaceholder")}
-                className="h-7 w-52 rounded-lg bg-fill px-2.5 text-xs text-ink outline-none placeholder:text-dim focus:ring-2 focus:ring-accent"
+                className="h-7 w-44 min-w-0 flex-1 rounded-lg bg-fill px-2.5 text-xs text-ink outline-none placeholder:text-dim focus:ring-2 focus:ring-accent sm:w-52"
                 data-chat-annotate-input=""
               />
               <IconButton
@@ -1732,7 +1740,7 @@ export function ChatBackupPopover({
         data-chat-backup-trigger={chosenBackup ? "set" : "unset"}
         className={`flex h-7 shrink-0 items-center rounded-full border text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent ${
           chosenBackup
-            ? "max-w-48 gap-1.5 border-line bg-fill px-2.5 text-ink hover:bg-fill-hover"
+            ? "max-w-36 gap-1.5 border-line bg-fill px-2.5 text-ink hover:bg-fill-hover sm:max-w-48"
             : "w-7 justify-center border-line bg-card text-dim hover:bg-fill-hover hover:text-ink"
         }`}
       >
@@ -1807,7 +1815,7 @@ function PendingQueueBar({
             <span className="min-w-0 flex-1 truncate text-ink" title={m.body}>
               {briefText(m.body, 80) || m.files[0]?.name || t("agents.files.add")}
             </span>
-            <span className="shrink-0 whitespace-nowrap text-warn">{t("agents.chat.queued")}</span>
+            <span className="shrink-0 whitespace-nowrap text-warn @max-sm:hidden">{t("agents.chat.queued")}</span>
             <div className="flex shrink-0 items-center gap-0.5">
               <IconButton
                 label={t("agents.chat.queue.edit")}
@@ -1879,7 +1887,7 @@ function ReceiptCard({ message: m, tasks }: { message: AgentMessageInfo; tasks: 
           data-chat-receipt-toggle=""
         >
           <ChevronRight size={14} className={`shrink-0 text-dim transition-transform ${open ? "rotate-90" : ""}`} aria-hidden />
-          <span className="max-w-64 shrink-0 truncate font-medium text-ink" title={parsed.title}>
+          <span className="min-w-0 max-w-44 shrink truncate font-medium text-ink @sm:max-w-64" title={parsed.title}>
             {parsed.title}
           </span>
           {parsed.status && <span className={`shrink-0 font-medium whitespace-nowrap ${toneColor}`}>{parsed.status}</span>}
@@ -2107,7 +2115,7 @@ const Said = memo(function Said({
   }
   return (
     <li className="group flex flex-col items-end gap-1.5" data-chat-message="human" data-optimistic={optimistic?.status ?? undefined}>
-      <FileList files={m.files} align="end" className="max-w-xl" />
+      <FileList files={m.files} align="end" className="max-w-full sm:max-w-xl" />
       {editing ? (
         <div className="w-full max-w-xl space-y-2">
           <textarea
@@ -2134,7 +2142,7 @@ const Said = memo(function Said({
             ref={bodyRef}
             data-chat-message-body=""
             data-sender={m.senderName}
-            className={`max-w-xl rounded-2xl px-4 py-3 ${optimistic?.status === "failed" ? "bg-fill ring-1 ring-bad" : "bg-accent/5 ring-1 ring-line"}`}
+            className={`max-w-full min-w-0 rounded-2xl px-4 py-3 sm:max-w-xl ${optimistic?.status === "failed" ? "bg-fill ring-1 ring-bad" : "bg-accent/5 ring-1 ring-line"}`}
           >
             <RichText text={m.body} className="text-sm" />
           </div>
@@ -2462,9 +2470,9 @@ function ChangedFilesSummary({
           aria-expanded={open}
           className="flex min-w-0 flex-1 items-center gap-2 text-left text-xs text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
         >
-          <span className="font-medium">{t("agents.chat.changed", { count: files.length })}</span>
+          <span className="truncate font-medium">{t("agents.chat.changed", { count: files.length })}</span>
           {(added > 0 || deleted > 0) && (
-            <span className="font-mono tabular-nums">
+            <span className="shrink-0 font-mono tabular-nums">
               {added > 0 && <span className="text-good">+{added}</span>}
               {deleted > 0 && <span className="ml-1 text-bad">-{deleted}</span>}
             </span>

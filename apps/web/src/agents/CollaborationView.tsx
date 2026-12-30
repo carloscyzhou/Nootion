@@ -319,7 +319,7 @@ export function CollaborationView({ task }: { task: AgentTaskInfo }) {
                           </div>
                         </button>
                         {expanded && (
-                          <div className="space-y-2 border-t border-line/60 px-3 pt-2.5 pb-3 pl-10" data-collab-exchange-body={m.id}>
+                          <div className="space-y-2 border-t border-line/60 px-3 pt-2.5 pb-3 @sm:pl-10" data-collab-exchange-body={m.id}>
                             <RichText text={m.body} files={m.files} className="text-sm text-ink" />
                             {fromTask && (
                               <button
@@ -369,7 +369,7 @@ function TaskTreeNode({
         ? Math.round((stepsDone / task.steps.length) * 100)
         : task.progressPercent;
   const note = progressText(task.progressNote);
-  const indent = depth === 0 ? "" : depth === 1 ? "ml-4 border-l border-line pl-3" : "ml-8 border-l border-line pl-3";
+  const indent = depth === 0 ? "" : depth === 1 ? "ml-3 border-l border-line pl-2.5 @sm:ml-4 @sm:pl-3" : "ml-5 border-l border-line pl-2.5 @sm:ml-8 @sm:pl-3";
 
   return (
     <li className={indent} data-collab-node={task.id}>

@@ -28,7 +28,7 @@ import { PaneResizeHandle, buildAgentsPath, clampPaneWidth, isAgentsRoute, readP
 import { PaneLocationContext, ShownContext, usePaneSearchParams } from "../src/lib/shown";
 import { AgentSpaceProvider, type AgentSpace } from "../src/agents/data";
 import { agentDoing, agentState } from "../src/agents/parts";
-import { defaultOf } from "../src/agents/ModelPicker";
+import { AgentCascadeMenu, defaultOf } from "../src/agents/ModelPicker";
 import { RichText } from "../src/agents/RichText";
 import { ComposerErrorBar } from "../src/agents/MessageBox";
 import { ChatProcessLog, scrollDeltaToClearBottom } from "../src/agents/ToolLog";
@@ -552,4 +552,50 @@ it("shows what agents discussed for an answer as a closed card: who asked whom, 
   expect(html).toContain("(2)");
   expect(html).not.toContain("data-agent-talk");
   expect(shown([])).toBe("");
+});
+
+it("renders AgentCascadeMenu with mobile step navigation and drill-down controls alongside desktop columns", () => {
+  const agent = {
+    id: "a1",
+    name: "claude-macmini",
+    kind: "claude-code",
+    status: "online",
+    scope: "global",
+    paused: false,
+    pausedReason: null,
+    listening: true,
+    archived: false,
+    quota: null,
+    plan: null,
+    runningTaskIds: [],
+    tasksAtOnce: 3,
+    model: "",
+    effort: "",
+    revokedAt: null,
+    tuning: {
+      model: true,
+      efforts: ["low", "medium", "high"],
+      models: [{ id: "claude-opus-4-6", name: "Claude Opus 4.6" }],
+    },
+  } as unknown as AgentInfo;
+
+  const html = renderToStaticMarkup(
+    createElement(AgentCascadeMenu, {
+      agents: [agent],
+      selectedAgentId: "a1",
+      selectedModel: "",
+      selectedEffort: "",
+      onSelect: () => {},
+      onClose: () => {},
+    }),
+  );
+  expect(html).toContain("data-agent-cascade-menu");
+  expect(html).toContain("data-cascade-steps");
+  expect(html).toContain('data-cascade-step="agent"');
+  expect(html).toContain('data-cascade-step="model"');
+  expect(html).toContain('data-cascade-step="effort"');
+  expect(html).toContain('data-cascade-agent-next="a1"');
+  expect(html).toContain('data-cascade-model-next="claude-opus-4-6"');
+  expect(html).toContain("sm:w-80");
+  expect(html).toContain("sm:w-40");
 });

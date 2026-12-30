@@ -54,7 +54,7 @@ export function InviteAdmin() {
           createInvite.mutate();
         }}
       >
-        <div className="min-w-64 flex-1">
+        <div className="w-full min-w-0 flex-1 sm:w-auto sm:min-w-64">
           <Field
             label={t("admin.inviteEmail")}
             type="email"

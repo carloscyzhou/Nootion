@@ -172,7 +172,7 @@ function TabsArt() {
     ["🗾", t("tour.art.tabTrip"), false],
   ];
   return (
-    <div className="w-80 space-y-2">
+    <div className="w-full max-w-80 space-y-2">
       <div className={`${card} flex items-center gap-1 p-1 text-xs`}>
         {tabs.map(([icon, label, pinned], i) => (
           <span
@@ -220,7 +220,7 @@ function TasksArt() {
     [false, t("tour.art.task3"), t("tour.art.friday")],
   ];
   return (
-    <ul className={`${card} w-72 space-y-1.5 p-3 text-sm`}>
+    <ul className={`${card} w-full max-w-72 space-y-1.5 p-3 text-sm`}>
       {rows.map(([done, label, date]) => (
         <li key={label} className="flex items-center gap-2">
           <span className={`flex h-4 w-4 items-center justify-center rounded border text-[10px] ${done ? "border-blue-600 bg-blue-600 text-white" : "border-neutral-400"}`}>
@@ -241,7 +241,7 @@ function JournalArt() {
   const week = Array.from({ length: 7 }, (_, i) => day - 6 + i).filter((d) => d > 0);
   const written = new Set([day - 5, day - 3, day - 1, day]);
   return (
-    <div className="w-80 space-y-2">
+    <div className="w-full max-w-80 space-y-2">
       <div className={`${card} flex justify-between p-2 text-xs`}>
         {week.map((d) => (
           <span
@@ -305,7 +305,7 @@ function CollabArt() {
     ["L", "bg-emerald-500"],
   ];
   return (
-    <div className="w-72 space-y-2">
+    <div className="w-full max-w-72 space-y-2">
       <div className="flex items-center justify-between">
         <div className="flex -space-x-2">
           {people.map(([letter, color]) => (
@@ -330,7 +330,7 @@ function CollabArt() {
 
 function AssistantArt() {
   return (
-    <div className="relative w-72">
+    <div className="relative w-full max-w-72">
       <div className={`${card} p-3 text-sm leading-relaxed`}>
         {t("tour.art.before")} <span className="rounded bg-blue-200/70 px-0.5 dark:bg-blue-500/40">{t("tour.art.selected")}</span>
       </div>
@@ -358,7 +358,7 @@ function MoreArt() {
     ["🔌", t("tour.art.plugins")],
   ];
   return (
-    <div className="grid w-72 grid-cols-3 gap-2">
+    <div className="grid w-full max-w-72 grid-cols-3 gap-2">
       {items.map(([icon, label]) => (
         <div key={label} className={`${card} flex flex-col items-center gap-1 p-2 text-center text-[11px] leading-tight`}>
           <span className="text-lg">{icon}</span>

@@ -499,7 +499,7 @@ function Connector({
       <PaneFoot>
         <Button
           variant="danger"
-          className="-ml-5"
+          className="md:-ml-5"
           disabled={remove.isPending}
           onClick={async () => (await ask(t("connectors.confirmRemove", { name: c.name }))) && remove.mutate()}
         >

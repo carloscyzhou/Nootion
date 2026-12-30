@@ -92,10 +92,10 @@ const isView = (task: string | null) => task === ACTIVITY || task === CLOSED || 
 const RAIL = "relative flex h-full shrink-0 flex-col border-r border-line bg-card max-md:hidden";
 const RAIL_BOUNDS = { defaultWidth: 264, min: 200, max: 340 } as const;
 /** Always as tall, whatever is loaded. */
-const HEADER = "flex h-14 shrink-0 items-center gap-2 border-b border-line bg-card px-4 @3xl:px-6";
+const HEADER = "flex h-14 shrink-0 items-center gap-2 border-b border-line bg-card px-3 @3xl:px-6";
 
 /** The views, under the header where it has no room for them. */
-const TABS = "flex h-13 shrink-0 items-center border-b border-line bg-card px-4 @2xl:hidden";
+const TABS = "flex h-13 shrink-0 items-center border-b border-line bg-card px-3 @3xl:px-6 @2xl:hidden";
 
 /** The work of the agents, in all spaces or one: viewport-locked rail on the left, fixed header and contained scrollable views on the right. */
 export function AgentsPage() {
@@ -304,7 +304,7 @@ export function AgentsPage() {
 
   const railTop = (
     <div className="shrink-0 space-y-2 border-b border-line/70 px-3 py-3">
-      <div className="flex h-8 items-center gap-1">
+      <div className={list.length > 1 ? "flex h-8 items-center gap-1" : "hidden h-8 items-center gap-1 md:flex"}>
         <MenuButton className="max-md:hidden ml-0 flex size-8 shrink-0 items-center justify-center p-0" />
         {list.length > 1 ? (
           <Picker
@@ -675,7 +675,7 @@ export function AgentsPage() {
                 type="button"
                 onClick={() => setRailOpen(true)}
                 aria-label={t("agents.title")}
-                className="flex h-9 items-center gap-1 rounded-full bg-fill px-3 text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-accent md:hidden"
+                className="flex h-9 shrink-0 items-center gap-1 rounded-full bg-fill px-3 text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-accent md:hidden"
                 data-open-rail
               >
                 <Users size={16} />
@@ -843,7 +843,7 @@ function RailSheet({ onClose, children }: { onClose: () => void; children: React
         tabIndex={-1}
         role="dialog"
         aria-label={t("agents.title")}
-        className="absolute inset-y-0 right-0 flex w-80 max-w-9/10 flex-col overflow-hidden rounded-l-2xl bg-card outline-none"
+        className="absolute inset-y-0 right-0 flex w-80 max-w-9/10 flex-col overflow-hidden rounded-l-2xl bg-card pb-[env(safe-area-inset-bottom)] outline-none"
         data-rail-sheet
       >
         <div className="flex h-12 shrink-0 items-center justify-between border-b border-line px-4">
@@ -1060,7 +1060,7 @@ function ActivityView({ spaces, project, onProject }: { spaces: AgentSpace[]; pr
           )}
           <Picker
             pill
-            className="max-w-64 shrink-0"
+            className="max-w-52 shrink-0 @3xl:max-w-64"
             label={t("agents.project")}
             options={[
               { value: "", label: t("agents.activity.all") },
@@ -1079,7 +1079,7 @@ function ActivityView({ spaces, project, onProject }: { spaces: AgentSpace[]; pr
           />
           <Picker
             pill
-            className="max-w-64 shrink-0"
+            className="max-w-52 shrink-0 @3xl:max-w-64"
             label={t("agents.activity.agent")}
             options={[
               { value: "", label: t("agents.activity.all") },

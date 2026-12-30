@@ -303,7 +303,7 @@ export function TabBar() {
       role="tablist"
       aria-label={t("tabs.label")}
       data-tab-bar
-      className={`print:hidden h-10 shrink-0 items-center gap-1 border-b border-line bg-canvas px-2 ${IN_SPLIT ? "flex" : "hidden md:flex"}`}
+      className="print:hidden flex h-10 max-w-full min-w-0 shrink-0 items-center gap-1 overflow-hidden border-b border-line bg-canvas px-1.5 md:px-2"
       onDragOver={(e) => {
         if (!accepts(e)) return;
         e.preventDefault();
@@ -313,7 +313,7 @@ export function TabBar() {
       onDrop={(e) => onDrop(e, null, true)}
       onDoubleClick={(e) => e.target === e.currentTarget && show((s) => open(s, "/", { current: here() }))}
     >
-      <div ref={strip} className="thin-scroll flex min-w-0 items-center gap-1 overflow-x-auto px-1 py-1">
+      <div ref={strip} className="thin-scroll flex min-w-0 items-center gap-1 overflow-x-auto px-0.5 py-1 [scrollbar-width:none] md:px-1 md:[scrollbar-width:thin]">
         {tabs.map((tab, i) => (
           <TabItem
             key={tab.id}
@@ -349,7 +349,7 @@ export function TabBar() {
         title={t("tabs.new")}
         aria-label={t("tabs.new")}
         data-tab-new
-        className="flex size-7 shrink-0 items-center justify-center rounded-lg text-dim outline-none transition-colors hover:bg-fill-hover hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
+        className="flex size-8 shrink-0 items-center justify-center rounded-lg text-dim outline-none transition-colors hover:bg-fill-hover hover:text-ink focus-visible:ring-2 focus-visible:ring-accent md:size-7"
       >
         <Plus size={16} />
       </button>
@@ -365,7 +365,7 @@ export function TabBar() {
         aria-label={IN_SPLIT || split ? t("split.close") : t("split.open")}
         aria-pressed={IN_SPLIT ? undefined : split}
         data-split-toggle
-        className={`ml-auto flex size-7 shrink-0 items-center justify-center rounded-lg outline-none transition-colors hover:bg-fill-hover hover:text-ink focus-visible:ring-2 focus-visible:ring-accent ${split ? "bg-fill-hover text-ink" : "text-dim"}`}
+        className={`ml-auto size-7 shrink-0 items-center justify-center rounded-lg outline-none transition-colors hover:bg-fill-hover hover:text-ink focus-visible:ring-2 focus-visible:ring-accent ${IN_SPLIT ? "flex" : "hidden md:flex"} ${split ? "bg-fill-hover text-ink" : "text-dim"}`}
       >
         {IN_SPLIT ? <X size={16} /> : <Columns2 size={16} />}
       </button>
@@ -445,7 +445,7 @@ function TabItem({
       onDragOver={onDragOver}
       onDrop={onDrop}
       className={`group relative flex h-7 shrink-0 cursor-default select-none items-center gap-1.5 rounded-lg text-xs outline-none transition-colors focus-visible:ring-2 focus-visible:ring-accent duration-(--nt-dur-fast) ${
-        tab.pinned ? "w-9 justify-center" : `${even ? "w-40" : "w-44"} pr-1 pl-2`
+        tab.pinned ? "w-9 justify-center" : `${even ? "w-36 md:w-40" : "w-36 md:w-44"} pr-1 pl-2`
       } ${
         active
           ? "bg-card font-medium text-ink ring-1 ring-line"
@@ -478,7 +478,7 @@ function TabItem({
             aria-label={t("tabs.close")}
             data-tab-close
             tabIndex={-1}
-            className={`shrink-0 rounded p-0.5 text-dim hover:bg-fill-hover hover:text-ink ${active ? "visible" : "invisible group-hover:visible"}`}
+            className={`flex size-6 shrink-0 items-center justify-center rounded text-dim hover:bg-fill-hover hover:text-ink md:size-5 ${active ? "visible" : "invisible group-hover:visible touch:visible"}`}
           >
             <X size={13} />
           </button>
