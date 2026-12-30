@@ -10,7 +10,7 @@ import { useShown } from "../lib/shown";
 import { AgentSpaceProvider, useAgentAction, useAgentBoard, useAgentSpace } from "./data";
 import { projectColor } from "./Board";
 import { PageTree } from "./PageTree";
-import { AgentMark, areaClass, Button, Picker } from "./parts";
+import { AgentMark, areaClass, Button, Picker, PickerList } from "./parts";
 import { Pane, PaneFoot, Section } from "./Split";
 
 /** A project made, or changed: what all its tasks will have without being told again. */
@@ -98,9 +98,17 @@ function ProjectForm({
     | { ok: false; code: string; message: string }
     | null
   >(null);
+  const [showRepos, setShowRepos] = useState(false);
+  const checkId = useRef(0);
+  const invalidateCheck = () => {
+    checkId.current++;
+    setRepoCheck(null);
+    setCheckingRepo(false);
+  };
   const checkRepositoryAccess = async (raw: string) => {
     const trimmed = raw.trim();
     if (!trimmed) return;
+    const id = ++checkId.current;
     setCheckingRepo(true);
     setRepoCheck(null);
     try {
@@ -108,11 +116,11 @@ function ProjectForm({
         | { ok: true; name: string; private: boolean; canPush: boolean; url: string; branch: string }
         | { ok: false; code: string; message: string }
       >(`/github/repo-check?url=${encodeURIComponent(trimmed)}`);
-      setRepoCheck(res);
+      if (id === checkId.current) setRepoCheck(res);
     } catch (e) {
-      setRepoCheck({ ok: false, code: "github_unreachable", message: e instanceof Error ? e.message : String(e) });
+      if (id === checkId.current) setRepoCheck({ ok: false, code: "github_unreachable", message: e instanceof Error ? e.message : String(e) });
     } finally {
-      setCheckingRepo(false);
+      if (id === checkId.current) setCheckingRepo(false);
     }
   };
   const refreshGithubRepos = async () => {
@@ -230,32 +238,9 @@ function ProjectForm({
                 aside={
                   hasGithubRepos ? (
                     <div className="flex min-w-0 max-w-full items-center gap-1.5">
-                      <Picker
-                        pill
-                        search
-                        disabled={!canEdit}
-                        menuWidth={420}
-                        className="max-w-full min-w-0 sm:max-w-56"
-                        label={t("github.mine")}
-                        options={githubRepos.data!.repos.map((r) => ({
-                          value: r.name,
-                          label: r.name,
-                          icon: r.private ? (
-                            <Lock size={13} className="shrink-0 text-dim" aria-hidden />
-                          ) : (
-                            <FolderGit2 size={14} className="shrink-0 text-dim" aria-hidden />
-                          ),
-                          hint: r.description ?? undefined,
-                          keywords: `${r.name} ${r.url} ${r.description ?? ""}`,
-                        }))}
-                        value={draft.repository}
-                        onChange={([picked]) => {
-                          if (!picked) return;
-                          setBadRepository(false);
-                          setRepoCheck(null);
-                          set({ repository: picked });
-                        }}
-                      />
+                      <button type="button" disabled={!canEdit} aria-expanded={showRepos}
+                        className="h-9 truncate rounded-lg bg-fill px-3 text-sm text-ink hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent"
+                        onClick={() => setShowRepos(!showRepos)}>{t("github.mine")}</button>
                       <button
                         type="button"
                         disabled={!canEdit || refreshingRepos}
@@ -275,14 +260,39 @@ function ProjectForm({
                   ) : undefined
                 }
               >
-                <label className="flex min-w-0 items-center gap-2.5 rounded-xl bg-fill px-3.5 focus-within:ring-2 focus-within:ring-accent">
+                {showRepos && hasGithubRepos && (
+                  <div className="min-w-0 rounded-xl border border-line p-2" onKeyDown={(e) => {
+                    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setShowRepos(false); }
+                  }}>
+                    <PickerList search label={t("github.mine")} chosen={[draft.repository]}
+                        options={githubRepos.data!.repos.map((r) => ({
+                          value: r.name,
+                          label: r.name,
+                          icon: r.private ? (
+                            <Lock size={13} className="shrink-0 text-dim" aria-hidden />
+                          ) : (
+                            <FolderGit2 size={14} className="shrink-0 text-dim" aria-hidden />
+                          ),
+                          hint: r.description ?? undefined,
+                          keywords: `${r.name} ${r.url} ${r.description ?? ""}`,
+                        }))}
+                      onPick={(repository) => {
+                        invalidateCheck();
+                        setBadRepository(false);
+                        set({ repository });
+                        setShowRepos(false);
+                      }}
+                    />
+                  </div>
+                )}
+                <div className="flex min-w-0 items-center gap-2.5 rounded-xl bg-fill px-3.5 focus-within:ring-2 focus-within:ring-accent">
                   <GitBranch size={15} className="shrink-0 text-dim" />
                   <input
                     value={draft.repository}
                     maxLength={500}
                     onChange={(e) => {
                       setBadRepository(false);
-                      setRepoCheck(null);
+                      invalidateCheck();
                       set({ repository: e.target.value });
                     }}
                     placeholder="owner/name or https://github.com/owner/name"
@@ -299,43 +309,44 @@ function ProjectForm({
                         e.preventDefault();
                         void checkRepositoryAccess(draft.repository);
                       }}
-                      className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg bg-card px-2.5 text-xs font-medium text-ink ring-1 ring-line transition-colors outline-none hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
+                      className="inline-flex h-7 w-24 shrink-0 items-center justify-center gap-1 rounded-lg bg-card px-2.5 text-xs font-medium text-ink ring-1 ring-line transition-colors outline-none hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
                       data-repo-check
                     >
                       {checkingRepo && <Loader2 size={12} className="shrink-0 animate-spin motion-reduce:animate-none" aria-hidden />}
-                      {t(checkingRepo ? "github.checking" : "github.check")}
+                      <span className="truncate">{t(checkingRepo ? "github.checking" : "github.check")}</span>
                     </button>
                   )}
-                </label>
-                {repoCheck && (
-                  <p
-                    role="status"
-                    className={`mt-1.5 flex items-center gap-1.5 text-xs ${repoCheck.ok ? "text-good" : "text-bad"}`}
-                    data-repo-check-result={repoCheck.ok ? "ok" : "error"}
-                  >
-                    {repoCheck.ok ? (
-                      <>
-                        <CheckCircle2 size={13} className="shrink-0" aria-hidden />
-                        <span className="truncate">
-                          {t("github.reachable", {
-                            name: repoCheck.name,
-                            visibility: t(repoCheck.private ? "github.private" : "github.public"),
-                            access: t(repoCheck.canPush ? "github.canPush" : "github.readOnly"),
-                          })}
-                        </span>
-                      </>
-                    ) : (
-                      <>
-                        <AlertCircle size={13} className="shrink-0" aria-hidden />
-                        <span className="min-w-0 [overflow-wrap:anywhere]">
-                          {t(`github.error.${repoCheck.code}` as Parameters<typeof t>[0]) !== `github.error.${repoCheck.code}`
-                            ? t(`github.error.${repoCheck.code}` as Parameters<typeof t>[0])
-                            : repoCheck.message}
-                        </span>
-                      </>
-                    )}
-                  </p>
-                )}
+                </div>
+                <div className="h-9 min-w-0 overflow-y-auto" role="status">
+                  {repoCheck && (
+                    <p
+                      className={`mt-1.5 flex items-center gap-1.5 text-xs ${repoCheck.ok ? "text-good" : "text-bad"}`}
+                      data-repo-check-result={repoCheck.ok ? "ok" : "error"}
+                    >
+                      {repoCheck.ok ? (
+                        <>
+                          <CheckCircle2 size={13} className="shrink-0" aria-hidden />
+                          <span className="min-w-0 [overflow-wrap:anywhere]">
+                            {t("github.reachable", {
+                              name: repoCheck.name,
+                              visibility: t(repoCheck.private ? "github.private" : "github.public"),
+                              access: t(repoCheck.canPush ? "github.canPush" : "github.readOnly"),
+                            })}
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <AlertCircle size={13} className="shrink-0" aria-hidden />
+                          <span className="min-w-0 [overflow-wrap:anywhere]">
+                            {t(`github.error.${repoCheck.code}` as Parameters<typeof t>[0]) !== `github.error.${repoCheck.code}`
+                              ? t(`github.error.${repoCheck.code}` as Parameters<typeof t>[0])
+                              : repoCheck.message}
+                          </span>
+                        </>
+                      )}
+                    </p>
+                  )}
+                </div>
                 {badRepository && (
                   <p role="alert" className="mt-1.5 text-sm text-bad">
                     {t("agents.project.badRepository")}

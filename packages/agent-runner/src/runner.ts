@@ -587,7 +587,7 @@ export class AgentRunner {
           resetsAt: reg.agent.quota!.resetsAt,
           probe: reg.agent.quota!.probe ?? null,
         };
-        if (reg.agent.quota!.probe?.loopStopped) {
+        if (this.quota.state === "signed_out" && reg.agent.quota!.probe?.loopStopped) {
           this.loopStopped = true;
           this.sameReasonCycles = reg.agent.quota!.probe.cycleCount ?? this.maxCycles;
           this.log("warn", `Prior ${this.quota.state} halted auto-resume after ${this.sameReasonCycles} cycles; waiting for manual action or account switch`);
@@ -699,9 +699,11 @@ export class AgentRunner {
       this.sameReasonCycles = key === this.lastOutKey ? this.sameReasonCycles + 1 : 1;
       this.lastOutKey = key;
     }
-    const stopped = this.sameReasonCycles >= this.maxCycles;
+    const stopped = err.signedOut && this.sameReasonCycles >= this.maxCycles;
     this.loopStopped = stopped;
-    const wait = this.probeIn(err.resetsAt);
+    // Repeated false positives from the probe must not strand work at the next reset.
+    const slow = !err.signedOut && this.sameReasonCycles >= this.maxCycles;
+    const wait = Math.max(this.probeIn(err.resetsAt), slow ? 15 * 60_000 : 0);
     const probe: AgentQuotaProbe = err.probe
       ? {
           ...err.probe,
@@ -722,7 +724,7 @@ export class AgentRunner {
     // Signed out, it isn't a matter of time: nothing is said of when.
     this.quota = err.signedOut
       ? { state: "signed_out", reason: err.message, resetsAt: null, probe }
-      : { state: "exhausted", reason: err.message, resetsAt: stopped ? null : (err.resetsAt ?? new Date(Date.now() + wait)).toISOString(), probe };
+      : { state: "exhausted", reason: err.message, resetsAt: (err.resetsAt ?? new Date(Date.now() + wait)).toISOString(), probe };
     if (stopped) {
       if (this.probeTimer) {
         clearTimeout(this.probeTimer);
@@ -848,7 +850,7 @@ export class AgentRunner {
     if (this.probeDisabled || !this.checkSession().guiAvailable) return;
     const usage = this.config.usage?.();
     if (!usage) return;
-    if (this.quota?.state === "exhausted" && !this.loopStopped && usage.state === "ok") {
+    if (this.quota?.state === "exhausted" && !this.loopStopped && this.sameReasonCycles < this.maxCycles && usage.state === "ok") {
       const probeAt = this.quota.probe?.at ? Date.parse(this.quota.probe.at) : 0;
       if (!Number.isFinite(probeAt) || now - probeAt > 5 * 60_000) {
         this.log("info", "Local plan windows show available quota while marked exhausted; scheduling immediate probe");
@@ -2735,7 +2737,7 @@ export class AgentRunner {
         const what = err.signedOut ? "Signed out" : "Quota exhausted";
         const key = quotaReasonKey(err.signedOut, err.message);
         const nextCycles = key === this.lastOutKey ? this.sameReasonCycles + 1 : 1;
-        const willStopLoop = nextCycles >= this.maxCycles;
+        const willStopLoop = err.signedOut && nextCycles >= this.maxCycles;
         const safeErrMsg = sanitizeSensitiveText(err.message, 300);
         const note = [
           `Stopped where ${me.name} hit ${what.toLowerCase()} (${safeErrMsg}). Branch ${wt.branch}, worktree ${wt.worktreePath}.`,

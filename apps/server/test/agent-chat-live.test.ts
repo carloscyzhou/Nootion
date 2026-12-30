@@ -30,6 +30,7 @@ beforeEach(async () => {
 afterEach(async () => {
   await runner?.stop();
   runner = null;
+  app.server.closeAllConnections();
   await app.close();
   fs.rmSync(repoDir, { recursive: true, force: true });
 });
@@ -392,6 +393,24 @@ it("resumes a read but unanswered turn after runner restart with prior activity 
   runner = start();
   await runner.start();
   expect(prompts).toHaveLength(1);
+});
+
+it("retries an unanswered chat once after quota recovery without a backup", async () => {
+  const { token, baseUrl, say, read } = await begin(null);
+  let turns = 0;
+  runner = new AgentRunner({
+    baseUrl, agentToken: token, kind: "claude-code", repoDir, dataDir: repoDir, autoReview: false,
+    fallbackPollIntervalMs: 200, log: () => {}, probeDelay: () => 100, probe: async () => {},
+    answerer: async ({ prompt }) => {
+      if (naming(prompt)) return result("Resume");
+      if (++turns === 1) throw new QuotaError("used up", null);
+      return result("resumed reply");
+    },
+  });
+  await runner.start();
+  await say("continue please");
+  await soon(async () => expect((await read()).messages.filter((m) => m.body === "resumed reply")).toHaveLength(1));
+  expect(turns).toBe(2);
 });
 
 it("moves pending messages on quota exhaustion without replaying them on reset", async () => {

@@ -3248,7 +3248,11 @@ export function createAgentCollaboration(app: FastifyInstance) {
           continue;
         }
         tellTakenOver(m, before!.since, now);
-        for (const t of tasks) if (t.status === "blocked" && t.waitsFor === "quota") letGoOn(t, `The plan of ${m.name} is there again`, now);
+        for (const t of tasks) {
+          // Older runners cleared waitsFor after repeated exhaustion.
+          const legacyHold = !t.waitsFor && /^Quota exhausted:.*auto-resume paused\)$/i.test(t.blockedReason ?? "");
+          if (t.status === "blocked" && (t.waitsFor === "quota" || legacyHold)) letGoOn(t, `The plan of ${m.name} is there again`, now);
+        }
       } else if (next?.state === "low" && before?.state !== "low") {
         logEvent(m.spaceId, "quota_low", { agentId: m.id, payload: { reason: next.reason, resetsAt: next.resetsAt }, now });
       }
@@ -3292,7 +3296,10 @@ export function createAgentCollaboration(app: FastifyInstance) {
     let finalReason = cleanReason;
     if (isQuotaBlock) {
       cycleCount = Math.max(consecutiveSameReasonBlocks(task.id, reasonKey) + 1, cleanProbe?.cycleCount ?? 1);
-      if (cycleCount >= MAX_SAME_REASON_BLOCK_CYCLES) loopStopped = true;
+      if (!/^Signed out:/i.test(cleanReason) && cleanProbe?.outcome !== "signed_out") {
+        loopStopped = false;
+        finalWaitsFor = "quota";
+      } else if (cycleCount >= MAX_SAME_REASON_BLOCK_CYCLES) loopStopped = true;
       if (loopStopped) {
         finalWaitsFor = null;
         finalResumesAt = null;
@@ -3302,7 +3309,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       }
     }
     const probePayload = cleanProbe
-      ? { ...cleanProbe, ...(isQuotaBlock ? { cycleCount, ...(loopStopped ? { loopStopped: true } : {}) } : {}) }
+      ? { ...cleanProbe, ...(isQuotaBlock ? { cycleCount, loopStopped } : {}) }
       : null;
 
     const updated = db
