@@ -1,6 +1,6 @@
-import type { ReactNode, RefObject } from "react";
+import { useEffect, useRef, type ReactNode, type RefObject } from "react";
 import { ArrowUp } from "lucide-react";
-import { AttachButton, ChosenFiles, type Files } from "./Files";
+import { AttachButton, ChosenFiles, RemovedFileBar, type Files } from "./Files";
 import type { useMentions } from "./Mentions";
 
 /** Always this tall, however much is written: it scrolls inside. */
@@ -40,6 +40,33 @@ export function MessageBox({
   autoFocus?: boolean;
   [data: `data-${string}`]: string;
 }) {
+  const textEditedSinceRemove = useRef(false);
+  const prevBody = useRef(body);
+  useEffect(() => {
+    textEditedSinceRemove.current = false;
+  }, [files.lastRemoved?.key]);
+  useEffect(() => {
+    if (body !== prevBody.current) {
+      prevBody.current = body;
+      if (files.canUndo) textEditedSinceRemove.current = true;
+    }
+  }, [body, files.canUndo]);
+  useEffect(() => {
+    if (!files.canUndo) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== "z") return;
+      const active = document.activeElement;
+      if (active === box.current) {
+        if (textEditedSinceRemove.current && body.length > 0) return;
+      } else if (active instanceof HTMLElement && (active.isContentEditable || active.tagName === "INPUT" || active.tagName === "TEXTAREA")) {
+        return;
+      }
+      if (files.undoRemove()) e.preventDefault();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [files, box, body]);
+
   return (
     <div {...data}>
       <div
@@ -50,6 +77,7 @@ export function MessageBox({
         <div className="m-1 rounded-xl bg-card">
           {head}
           <ChosenFiles files={files} className="ag-scroll max-h-36 overflow-y-auto overscroll-contain px-3 pt-3 pb-1" />
+          <RemovedFileBar files={files} />
           <textarea
             ref={box}
             {...(autoFocus ? { "data-focus-first": "" } : {})}
@@ -67,7 +95,7 @@ export function MessageBox({
             }}
             placeholder={placeholder}
             aria-label={placeholder}
-            className={`${TEXT} ${files.items.length ? "pt-1" : "pt-2.5"}`}
+            className={`${TEXT} ${files.items.length || files.lastRemoved ? "pt-1" : "pt-2.5"}`}
             data-message-text
           />
         </div>

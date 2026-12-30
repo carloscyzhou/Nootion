@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { AgentInfo, AgentMessageInfo, AgentToolUse } from "@nootion/shared";
-import { formatMessageQuote, inTurn, turnOf } from "../src/agents/ChatView";
+import { formatMessageQuote, inTurn, messageStates, turnOf } from "../src/agents/ChatView";
 import { quoteOf } from "../src/agents/FileViewer";
 import { matchFiles } from "../src/agents/fileLinks";
 import { clampPaneWidth, isAgentsRoute, readPaneCollapsed, readPaneWidth, readSidebarCollapsed } from "../src/agents/pane";
@@ -20,16 +20,44 @@ describe("a conversation", () => {
     expect(turnOf([a, b, answer("ra", 3, "a"), c])).toEqual({ now: b, queued: [c] });
     expect(turnOf([a, b, message("d", 5, { interrupt: true })]).now?.id).toBe("d");
     expect(turnOf([a, answer("ra", 3, "a")])).toEqual({ now: undefined, queued: [] });
+
+    // Multi-message status badges & reply attribution
+    const queuedState = messageStates([a, b, c], "a");
+    expect(queuedState.human.get("a")).toMatchObject({ status: "processing", direct: false });
+    expect(queuedState.human.get("b")).toMatchObject({ status: "queued", queuePosition: 1 });
+    expect(queuedState.human.get("c")).toMatchObject({ status: "queued", queuePosition: 2 });
+
+    // After a is answered, b is processing and c is queued #1
+    const nextState = messageStates([a, b, answer("ra", 3, "a"), c]);
+    expect(nextState.human.get("a")).toMatchObject({ status: "done" });
+    expect(nextState.human.get("b")).toMatchObject({ status: "processing" });
+    expect(nextState.human.get("c")).toMatchObject({ status: "queued", queuePosition: 1 });
+
+    // Interrupt message merges earlier unanswered messages and marks itself direct
+    const d = message("d", 5, { interrupt: true });
+    const interruptState = messageStates([a, b, d]);
+    expect(interruptState.human.get("a")).toMatchObject({ status: "merged" });
+    expect(interruptState.human.get("b")).toMatchObject({ status: "merged" });
+    expect(interruptState.human.get("d")).toMatchObject({ status: "processing", direct: true, mergedCount: 2 });
+
+    // Completed interrupt reply attributes all settled messages
+    const doneInterrupt = messageStates([a, b, d, answer("rd", 6, "d")]);
+    expect(doneInterrupt.human.get("a")).toMatchObject({ status: "merged" });
+    expect(doneInterrupt.human.get("b")).toMatchObject({ status: "merged" });
+    expect(doneInterrupt.human.get("d")).toMatchObject({ status: "done", direct: true });
+    expect(doneInterrupt.reply.get("rd")).toMatchObject({ settledCount: 3 });
   });
 
   it("counts the steps of the plan, never the tools, and keeps those folded", () => {
     const at = "2026-12-30T00:00:00.000Z";
     const tool: AgentToolUse = { id: "t", at, name: "Bash", what: "render", status: "success", finishedAt: "2026-12-30T00:01:47.000Z" };
+    const thought: AgentToolUse = { id: "th", at, name: "Thinking", what: "Analyze bug", status: "success", output: "Analyze bug", finishedAt: "2026-12-30T00:00:05.000Z" };
     const plan: AgentToolUse = { id: "plan", at, name: "Plan", what: "", status: "running", steps: [{ title: "One", status: "done" }, { title: "Two", status: "running" }] };
     const html = (tools: AgentToolUse[], active: boolean) => renderToStaticMarkup(createElement(ChatProcessLog, { tools, active }));
     expect(html([tool], false)).toContain("1m 47s");
     expect(html([tool], false)).not.toContain("data-chat-steps");
     expect(html([tool], false)).not.toContain("data-chat-process-item");
+    expect(html([thought, tool], false)).toContain("data-chat-summary-counts");
     expect(html([tool, plan], true)).toContain("1/2");
     expect(html([tool, plan], true)).toContain('data-step-item="current"');
     expect(html([tool, plan], true)).toContain("Bash · render");

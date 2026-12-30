@@ -2,16 +2,20 @@ import { createElement, createRef } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { AgentFile } from "@nootion/shared";
-import { ChosenFiles, FileList, type Files } from "../src/agents/Files";
+import { ChosenFiles, FileList, removeChosen, undoRemoveChosen, type Files } from "../src/agents/Files";
 import { MessageBox, SendButton } from "../src/agents/MessageBox";
 
 const file = (name: string, mimeType: string): AgentFile => ({ id: name, name, mimeType, size: 2048, url: `/api/attachments/${name}` });
 const shown = (files: AgentFile[], align?: "start" | "end") => renderToStaticMarkup(createElement(FileList, { files, align }));
 
-const draftFiles = (items: Files["items"]): Files => ({
+const draftFiles = (items: Files["items"], lastRemoved: Files["lastRemoved"] = null): Files => ({
   items,
   add: () => {},
   remove: () => {},
+  undoRemove: () => false,
+  dismissUndo: () => {},
+  lastRemoved,
+  canUndo: !!lastRemoved,
   clear: () => {},
   ids: items.flatMap((x) => (x.file ? [x.file.id] : [])),
   pending: items.some((x) => !x.file),
@@ -101,5 +105,42 @@ describe("the files of agents' messages and tasks", () => {
 
   it("take no place when there are none", () => {
     expect(shown([])).toBe("");
+  });
+
+  it("supports an undo stack for accidentally removed attachments and renders the inline undo bar in MessageBox", () => {
+    const a = { key: "k1", name: "first.png", mimeType: "image/png", size: 100, url: "/api/attachments/1", file: file("1", "image/png"), error: null };
+    const b = { key: "k2", name: "second.png", mimeType: "image/png", size: 200, url: "/api/attachments/2", file: file("2", "image/png"), error: null };
+    const c = { key: "k3", name: "doc.pdf", mimeType: "application/pdf", size: 300, url: "/api/attachments/3", file: file("3", "application/pdf"), error: null };
+
+    const afterRemoveB = removeChosen([a, b, c], [], "k2");
+    expect(afterRemoveB.items.map((x) => x.key)).toEqual(["k1", "k3"]);
+    expect(afterRemoveB.removed).toHaveLength(1);
+
+    const afterRemoveA = removeChosen(afterRemoveB.items, afterRemoveB.removed, "k1");
+    expect(afterRemoveA.items.map((x) => x.key)).toEqual(["k3"]);
+
+    const undo1 = undoRemoveChosen(afterRemoveA.items, afterRemoveA.removed);
+    expect(undo1.restored?.key).toBe("k1");
+    expect(undo1.items.map((x) => x.key)).toEqual(["k1", "k3"]);
+
+    const undo2 = undoRemoveChosen(undo1.items, undo1.removed);
+    expect(undo2.restored?.key).toBe("k2");
+    expect(undo2.items.map((x) => x.key)).toEqual(["k1", "k2", "k3"]);
+    expect(undo2.removed).toHaveLength(0);
+
+    const html = renderToStaticMarkup(
+      createElement(MessageBox, {
+        box: createRef<HTMLTextAreaElement>(),
+        body: "",
+        mentions: { list: null, field: { onChange: () => {}, onSelect: () => {} }, onKeyDown: () => false },
+        files: draftFiles([a], b),
+        placeholder: "Message",
+        onSend: () => {},
+        actions: createElement(SendButton, { label: "Send", disabled: false, onClick: () => {} }),
+      }),
+    );
+    expect(html).toContain("data-files-undo-bar");
+    expect(html).toContain("data-files-undo");
+    expect(html).toContain("second.png");
   });
 });

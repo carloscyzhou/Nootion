@@ -420,6 +420,16 @@ export function ChatProcessLog({ tools: all, active, since }: { tools: AgentTool
   const totalDur = formatToolDuration(totalMs);
   const now = active ? ([...tools].reverse().find((u) => toolOutcome(u, active) === "running") ?? tools.at(-1)) : undefined;
   const doing = now && [now.name === "Thinking" ? t("agents.chat.thinking") : now.name, now.what].filter(Boolean).join(" · ");
+  const thinkingCount = tools.filter((u) => u.name === "Thinking").length;
+  const toolCount = tools.length - thinkingCount;
+  const doneSummary = !active
+    ? [
+        thinkingCount > 0 ? t("agents.chat.thinkingCount", { count: thinkingCount }) : "",
+        toolCount > 0 ? t("agents.tools.count", { count: toolCount }) : "",
+      ]
+        .filter(Boolean)
+        .join(" · ")
+    : "";
 
   const list = (
     <div
@@ -429,8 +439,8 @@ export function ChatProcessLog({ tools: all, active, since }: { tools: AgentTool
     >
       {tools.map((use, i) => {
         const key = use.id ? `${use.id}-${i}` : `${use.at}-${i}`;
-        const isOpen = !!expanded[key];
         const isThinking = use.name === "Thinking";
+        const isOpen = expanded[key] ?? isThinking;
         const outcome = toolOutcome(use, active);
         const startedNum = Date.parse(use.startedAt ?? use.at);
         const elapsedMs = outcome === "running" && Number.isFinite(startedNum) ? Math.max(0, nowMs - startedNum) : null;
@@ -529,6 +539,11 @@ export function ChatProcessLog({ tools: all, active, since }: { tools: AgentTool
         {doing && (
           <span className="min-w-0 truncate" title={doing} data-chat-doing>
             · {doing}
+          </span>
+        )}
+        {!doing && doneSummary && (
+          <span className="min-w-0 truncate" title={doneSummary} data-chat-summary-counts>
+            · {doneSummary}
           </span>
         )}
         {tools.length > 0 && <ChevronRight size={14} className={`shrink-0 transition-transform ${open ? "rotate-90" : ""}`} aria-hidden />}

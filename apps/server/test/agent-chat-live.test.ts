@@ -155,3 +155,38 @@ it("automatically wakes the live chat runner to summarize when a dispatched task
     expect(state.messages.some((m) => m.fromType === "agent" && m.body.includes("最终总结：Build widget 已完成"))).toBe(true);
   });
 });
+
+it("streams live thinking/tool activity with replyToId and persists it onto the final reply", async () => {
+  let release = () => {};
+  const { chat, say, read } = await begin(async ({ prompt, onActivity }) => {
+    if (naming(prompt)) return result("思考过程");
+    onActivity?.({ id: "think-1", name: "Thinking", what: "Inspecting chat pipeline", status: "running", output: "Inspecting chat pipeline\nStep 2" });
+    onActivity?.({ id: "tool-1", name: "Read", what: "ChatView.tsx", status: "running" });
+    await new Promise<void>((done) => {
+      release = done;
+    });
+    onActivity?.({ id: "tool-1", name: "Read", what: "ChatView.tsx", status: "success", output: "ok" });
+    return result("检查完毕");
+  });
+
+  const asked = await say("帮我看下对话链路");
+  await soon(async () => {
+    const state = (await admin.get(url(`/chats/${chat.id}`))).json() as {
+      chat: AgentChatInfo;
+      liveActivity: { replyToId?: string; tools: { name: string; what: string }[] } | null;
+    };
+    expect(state.chat.waiting).toBe(true);
+    expect(state.liveActivity?.replyToId).toBe(asked.id);
+    expect(state.liveActivity?.tools.some((t) => t.name === "Thinking" && t.what === "Inspecting chat pipeline")).toBe(true);
+  });
+
+  release();
+  await soon(async () => {
+    const state = await read();
+    expect(state.chat.waiting).toBe(false);
+    const reply = state.messages.find((m) => m.fromType === "agent" && m.replyToId === asked.id);
+    expect(reply?.body).toBe("检查完毕");
+    expect(reply?.activity?.some((t) => t.name === "Thinking" && t.status === "success")).toBe(true);
+    expect(reply?.activity?.some((t) => t.name === "Read" && t.status === "success")).toBe(true);
+  });
+});

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent } from "react";
-import { File as FileIcon, FileArchive, FileText, FileVideo, Paperclip, X } from "lucide-react";
+import { File as FileIcon, FileArchive, FileText, FileVideo, Paperclip, RotateCcw, X } from "lucide-react";
 import { AGENT_MAX_FILES, t, type AgentFile } from "@nootion/shared";
 import { formatSize } from "../lib/size";
 import { openImageViewer } from "../editor/imageViewer";
@@ -20,7 +20,7 @@ async function upload(spaceId: string, file: File): Promise<AgentFile> {
   return data.file;
 }
 
-interface Chosen {
+export interface Chosen {
   key: string;
   name: string;
   mimeType: string;
@@ -29,6 +29,41 @@ interface Chosen {
   url: string;
   file: AgentFile | null;
   error: string | null;
+}
+
+export interface RemovedChosen {
+  item: Chosen;
+  index: number;
+}
+
+const MAX_UNDO_FILES = 20;
+
+/** Removes an attachment by key and records it on the undo stack with its original index. */
+export function removeChosen(
+  items: Chosen[],
+  removed: RemovedChosen[],
+  key: string,
+): { items: Chosen[]; removed: RemovedChosen[] } {
+  const index = items.findIndex((x) => x.key === key);
+  if (index < 0) return { items, removed };
+  const nextItems = [...items.slice(0, index), ...items.slice(index + 1)];
+  const nextRemoved = [...removed, { item: items[index]!, index }].slice(-MAX_UNDO_FILES);
+  return { items: nextItems, removed: nextRemoved };
+}
+
+/** Restores the most recently removed attachment back to its original slot when capacity allows. */
+export function undoRemoveChosen(
+  items: Chosen[],
+  removed: RemovedChosen[],
+  maxFiles = AGENT_MAX_FILES,
+): { items: Chosen[]; removed: RemovedChosen[]; restored: Chosen | null } {
+  if (!removed.length || items.length >= maxFiles) return { items, removed, restored: null };
+  const last = removed[removed.length - 1]!;
+  const nextRemoved = removed.slice(0, -1);
+  if (items.some((x) => x.key === last.item.key)) return { items, removed: nextRemoved, restored: null };
+  const at = Math.max(0, Math.min(last.index, items.length));
+  const nextItems = [...items.slice(0, at), last.item, ...items.slice(at)];
+  return { items: nextItems, removed: nextRemoved, restored: last.item };
 }
 
 const chosen = (f: AgentFile): Chosen => ({ key: f.id, name: f.name, mimeType: f.mimeType, size: f.size, url: f.url, file: f, error: null });
@@ -44,19 +79,27 @@ export function useFiles(spaceId: string, initial: AgentFile[] = [], draft?: str
   const own = useState<Chosen[]>(() => initial.map(chosen));
   const lasting = useKept(filesOf(draft ?? ""), NONE);
   const [items, setItems] = draft ? lasting : own;
+  const [removed, setRemoved] = useState<RemovedChosen[]>([]);
   const [over, setOver] = useState(false);
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
+  const removedRef = useRef(removed);
+  removedRef.current = removed;
   const urls = useRef<string[]>([]);
   useEffect(() => () => void (draft || urls.current.forEach((u) => URL.revokeObjectURL(u))), [draft]);
 
   const add = (files: File[]) => {
-    const fresh = files.slice(0, AGENT_MAX_FILES - items.length).map((file) => {
+    const fresh = files.slice(0, AGENT_MAX_FILES - itemsRef.current.length).map((file) => {
       const url = URL.createObjectURL(file);
       urls.current.push(url);
       return { file, item: { key: url, name: file.name, mimeType: file.type, size: file.size, url, file: null, error: null } as Chosen };
     });
     setItems((all) => [...all, ...fresh.map((f) => f.item)]);
     for (const { file, item } of fresh) {
-      const set = (part: Partial<Chosen>) => setItems((all) => all.map((x) => (x.key === item.key ? { ...x, ...part } : x)));
+      const set = (part: Partial<Chosen>) => {
+        setItems((all) => all.map((x) => (x.key === item.key ? { ...x, ...part } : x)));
+        setRemoved((all) => all.map((r) => (r.item.key === item.key ? { ...r, item: { ...r.item, ...part } } : r)));
+      };
       upload(spaceId, file).then(
         (sent) => {
           set({ file: sent, url: sent.url });
@@ -71,11 +114,41 @@ export function useFiles(spaceId: string, initial: AgentFile[] = [], draft?: str
     if (files.length) add(files);
     return files.length > 0;
   };
+  const remove = (key: string) => {
+    const next = removeChosen(itemsRef.current, removedRef.current, key);
+    if (next.items === itemsRef.current) return;
+    itemsRef.current = next.items;
+    removedRef.current = next.removed;
+    setItems(() => next.items);
+    setRemoved(next.removed);
+  };
+  const undoRemove = () => {
+    const next = undoRemoveChosen(itemsRef.current, removedRef.current);
+    if (!next.restored) return false;
+    itemsRef.current = next.items;
+    removedRef.current = next.removed;
+    setItems(() => next.items);
+    setRemoved(next.removed);
+    return true;
+  };
+  const dismissUndo = () => {
+    removedRef.current = [];
+    setRemoved([]);
+  };
   return {
     items,
     add,
-    remove: (key: string) => setItems((all) => all.filter((x) => x.key !== key)),
-    clear: () => setItems(() => []),
+    remove,
+    undoRemove,
+    dismissUndo,
+    lastRemoved: removed.at(-1)?.item ?? null,
+    canUndo: removed.length > 0,
+    clear: () => {
+      itemsRef.current = [];
+      removedRef.current = [];
+      setItems(() => []);
+      setRemoved([]);
+    },
     ids: items.flatMap((x) => (x.file ? [x.file.id] : [])),
     /** Some are still on their way, or didn't get there: nothing is sent without them. */
     pending: items.some((x) => !x.file),
@@ -166,6 +239,41 @@ export function AttachButton({ files, label, className = "" }: { files: Files; l
         {label && t("agents.files.add")}
       </button>
     </>
+  );
+}
+
+/** Compact inline hint inside the composer after removing an attachment, with one-click undo. */
+export function RemovedFileBar({ files, className = "" }: { files: Pick<Files, "lastRemoved" | "undoRemove" | "dismissUndo">; className?: string }) {
+  if (!files.lastRemoved) return null;
+  return (
+    <div
+      role="status"
+      className={`flex h-7 items-center justify-between gap-2 px-3 pt-1 text-xs text-dim ${className}`}
+      data-files-undo-bar=""
+    >
+      <span className="min-w-0 truncate" title={files.lastRemoved.name}>
+        {t("agents.files.removed", { name: files.lastRemoved.name })}
+      </span>
+      <span className="flex shrink-0 items-center gap-1">
+        <button
+          type="button"
+          onClick={() => files.undoRemove()}
+          className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 font-medium whitespace-nowrap text-link transition-colors outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent"
+          data-files-undo=""
+        >
+          <RotateCcw size={12} aria-hidden />
+          {t("agents.files.undo")}
+        </button>
+        <button
+          type="button"
+          onClick={() => files.dismissUndo()}
+          aria-label={t("common.close")}
+          className="flex size-5 items-center justify-center rounded-md text-dim transition-colors outline-none hover:bg-fill hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
+        >
+          <X size={12} />
+        </button>
+      </span>
+    </div>
   );
 }
 

@@ -634,7 +634,7 @@ async function runCli(
   cwd: string,
   { onActivity, onProgress, probe, logDir, ...opts }: { timeout?: number; signal?: AbortSignal; onActivity?: OnActivity; onProgress?: (p: RunProgress) => void; probe?: boolean; logDir?: string } = {},
 ): Promise<{ stdout: string; stderr: string }> {
-  const streams = spec.args.includes("stream-json");
+  const streams = spec.args.includes("stream-json") || (kind === "codex" && spec.args.includes("--json"));
   const stdoutChunks: Buffer[] = [];
   const stderrChunks: Buffer[] = [];
   const binary = findCli(kind) ?? spec.binary;

@@ -239,8 +239,10 @@ export function toolEventsIn(event: Event, cwd: string, logDir?: string): ToolAc
     const out: ToolActivityUpdate[] = [];
     for (let i = 0; i < content.length; i++) {
       const c = record(content[i]);
-      if (c.type === "thinking" && typeof c.thinking === "string" && c.thinking.trim()) {
-        const clean = summarizeToolOutput(c.thinking, { logDir, callId: msgId ? `think-${msgId}-${i}` : undefined, cwd });
+      if (c.type === "thinking") {
+        const rawThinking = [c.thinking, c.text].find((v) => typeof v === "string" && v.trim()) as string | undefined;
+        if (!rawThinking) continue;
+        const clean = summarizeToolOutput(rawThinking, { logDir, callId: msgId ? `think-${msgId}-${i}` : undefined, cwd });
         const firstLine = clean.text.split("\n").map((l) => l.trim()).find(Boolean) ?? "";
         out.push({
           id: msgId ? `think-${msgId}-${i}` : `think-${i}-${firstLine.slice(0, 24)}`,
@@ -314,8 +316,14 @@ export function toolEventsIn(event: Event, cwd: string, logDir?: string): ToolAc
   if (event.event === "step_update") {
     const stepType = String(step.step_type ?? "").toLowerCase();
     const planner = record(step.planner_response);
-    const thoughtText = [step.thought, step.thinking, planner.thought, planner.thinking, ["thought", "thinking", "reasoning"].includes(stepType) ? (step.text ?? step.content) : undefined]
-      .find((v) => typeof v === "string" && v.trim()) as string | undefined;
+    const isThoughtType = ["thought", "thinking", "reasoning", "planner_thought"].includes(stepType);
+    const thoughtText = [
+      step.thought,
+      step.thinking,
+      planner.thought,
+      planner.thinking,
+      isThoughtType ? (step.text ?? step.content) : undefined,
+    ].find((v) => typeof v === "string" && v.trim()) as string | undefined;
     if (thoughtText && stepType !== "tool") {
       const rawId = step.step_id ?? step.id ?? (step.step_index !== undefined ? `think-step-${step.step_index}` : undefined);
       const id = rawId !== undefined ? String(rawId).slice(0, 128) : undefined;
@@ -397,6 +405,111 @@ export function toolEventsIn(event: Event, cwd: string, logDir?: string): ToolAc
     }
   }
 
+  // 4. Codex: --json JSONL item lifecycle events (reasoning, command_execution, mcp_tool_call, file_change, web_search, todo_list)
+  if (event.type === "item.started" || event.type === "item.updated" || event.type === "item.completed") {
+    const item = record(event.item);
+    const itemType = String(item.type ?? "");
+    const rawId = item.id;
+    const id = typeof rawId === "string" && rawId ? rawId.slice(0, 128) : undefined;
+    const done = event.type === "item.completed";
+
+    if (itemType === "reasoning") {
+      const text = [item.text, item.summary, item.content].find((v) => typeof v === "string" && v.trim()) as string | undefined;
+      if (!text) return [];
+      const clean = summarizeToolOutput(text, { logDir, callId: id, cwd });
+      const firstLine = clean.text.split("\n").map((l) => l.trim()).find(Boolean) ?? "";
+      return [
+        {
+          ...(id ? { id: id.startsWith("think-") ? id : `think-${id}`.slice(0, 128) } : {}),
+          name: "Thinking",
+          what: firstLine.slice(0, 120),
+          status: done ? "success" : "running",
+          outputState: "captured",
+          output: clean.text,
+          ...(clean.truncated ? { truncated: true } : {}),
+        },
+      ];
+    }
+
+    if (itemType === "todo_list" && Array.isArray(item.items)) {
+      const steps = item.items.map(record).flatMap((s): AgentPlanStep[] => {
+        const title = typeof s.text === "string" ? s.text.trim() : "";
+        return title ? [{ title: sanitizeSensitiveText(title, 200), status: s.completed === true ? "done" : "pending" }] : [];
+      });
+      if (!steps.length) return [];
+      const next = steps.find((s) => s.status === "pending");
+      if (next && !done) next.status = "running";
+      return [planUpdate(steps.slice(0, 30))];
+    }
+
+    if (itemType === "command_execution") {
+      const command = typeof item.command === "string" ? item.command : "";
+      const inp = summarizeToolInput({ command }, cwd);
+      const what = purpose({ command }, cwd);
+      if (!done) {
+        return [{ ...(id ? { id } : {}), name: "Bash", what, status: "running", ...(inp.text ? { input: inp.text } : {}) }];
+      }
+      const out = summarizeToolOutput(item.aggregated_output ?? item.output, { logDir, callId: id, cwd });
+      const exitCode = extractExitCode(item, out.text);
+      const failed = String(item.status ?? "") === "failed" || (exitCode !== null && exitCode !== 0);
+      const timedOut = failed && isTimeoutText(out.text);
+      const status: AgentToolUseStatus = timedOut ? "timeout" : failed ? "error" : "success";
+      return [
+        {
+          ...(id ? { id } : {}),
+          name: "Bash",
+          what,
+          status,
+          ...(timedOut ? { statusReason: "timeout" } : {}),
+          ...(exitCode !== null ? { exitCode } : {}),
+          outputState: out.text ? "captured" : "empty",
+          ...(inp.text ? { input: inp.text } : {}),
+          ...(out.text ? { output: out.text } : {}),
+          ...(out.truncated ? { truncated: true } : {}),
+          ...(out.logFile ? { logFile: out.logFile } : {}),
+        },
+      ];
+    }
+
+    if (itemType === "mcp_tool_call") {
+      const name = normalizeName([item.server, item.tool].filter((v) => typeof v === "string" && v).join(" ") || "mcp");
+      const inp = summarizeToolInput(item.arguments, cwd);
+      const what = purpose(record(item.arguments), cwd);
+      if (!done) {
+        return [{ ...(id ? { id } : {}), name, what, status: "running", ...(inp.text ? { input: inp.text } : {}) }];
+      }
+      const rawOut = item.error ?? item.result;
+      const out = summarizeToolOutput(rawOut, { logDir, callId: id, cwd });
+      const failed = String(item.status ?? "") === "failed" || Boolean(item.error);
+      return [
+        {
+          ...(id ? { id } : {}),
+          name,
+          what,
+          status: failed ? "error" : "success",
+          outputState: out.text ? "captured" : rawOut !== undefined ? "empty" : "uncollected",
+          ...(inp.text ? { input: inp.text } : {}),
+          ...(out.text ? { output: out.text } : {}),
+          ...(out.truncated ? { truncated: true } : {}),
+          ...(out.logFile ? { logFile: out.logFile } : {}),
+        },
+      ];
+    }
+
+    if (itemType === "file_change") {
+      const changes = Array.isArray(item.changes) ? item.changes.map(record) : [];
+      const paths = changes.map((c) => (typeof c.path === "string" ? purpose({ path: c.path }, cwd) : "")).filter(Boolean);
+      const what = paths.slice(0, 3).join(", ").slice(0, 120);
+      const status: AgentToolUseStatus = !done ? "running" : String(item.status ?? "") === "failed" ? "error" : "success";
+      return [{ ...(id ? { id } : {}), name: "Edit", what, status, ...(paths.length ? { input: paths.join("\n") } : {}) }];
+    }
+
+    if (itemType === "web_search") {
+      const query = typeof item.query === "string" ? sanitizeSensitiveText(item.query, 120) : "";
+      return [{ ...(id ? { id } : {}), name: "WebSearch", what: query, status: done ? "success" : "running", ...(query ? { input: `query: ${query}` } : {}) }];
+    }
+  }
+
   return [];
 }
 
@@ -443,6 +556,45 @@ function textIn(event: Event): { id: string; text: string } | null {
   return { id: `step-${step.step_index}`, text: step.text_delta };
 }
 
+/** Streaming thought delta from Antigravity `step_update` or Claude Code `stream_event` (`thinking_delta`). */
+function thinkingDeltaIn(event: Event): { id: string; delta: string; done?: boolean } | null {
+  if (event.type === "stream_event") {
+    const inner = record(event.event);
+    const index = typeof inner.index === "number" ? inner.index : 0;
+    if (inner.type === "content_block_delta") {
+      const delta = record(inner.delta);
+      if (delta.type === "thinking_delta") {
+        const text = [delta.thinking, delta.text].find((v) => typeof v === "string") as string | undefined;
+        if (text) return { id: `think-stream-${index}`, delta: text };
+      }
+    }
+    if (inner.type === "content_block_stop") {
+      return { id: `think-stream-${index}`, delta: "", done: true };
+    }
+    return null;
+  }
+  const step = record(event.step_update);
+  if (event.event !== "step_update") return null;
+  const stepType = String(step.step_type ?? "").toLowerCase();
+  if (stepType === "tool") return null;
+  const planner = record(step.planner_response);
+  const isThoughtType = ["thought", "thinking", "reasoning", "planner_thought"].includes(stepType);
+  const delta = [
+    step.thought_delta,
+    step.thinking_delta,
+    planner.thought_delta,
+    planner.thinking_delta,
+    isThoughtType ? step.text_delta : undefined,
+  ].find((v) => typeof v === "string") as string | undefined;
+  const rawId = step.step_id ?? step.id ?? (step.step_index !== undefined ? `think-step-${step.step_index}` : undefined);
+  const id = rawId !== undefined ? String(rawId).slice(0, 128) : "think-step";
+  const state = String(step.state ?? "").toUpperCase();
+  const done = ["DONE", "COMPLETED", "SUCCESS"].includes(state);
+  if (delta) return { id, delta, done };
+  if (isThoughtType && done) return { id, delta: "", done: true };
+  return null;
+}
+
 /**
  * Rich stream watcher emitting full tool lifecycle updates (running -> success/error, sanitized tail+summary output,
  * optional full log file). What the agent says between two tools is told as a thought, once the next tool begins: what it
@@ -450,11 +602,31 @@ function textIn(event: Event): { id: string; text: string } | null {
  */
 export const watchToolStream = (cwd: string, onActivity: OnActivity, logDir?: string) => {
   let said = { id: "", text: "" };
+  const thoughts = new Map<string, string>();
   return lineReader((line) => {
     const event = parse(line);
     if (!event) return;
     // What sub-agents say and plan is theirs.
     const own = !event.parent_tool_use_id;
+    const thought = own ? thinkingDeltaIn(event) : null;
+    if (thought) {
+      const next = (thoughts.get(thought.id) ?? "") + thought.delta;
+      if (next.trim()) {
+        thoughts.set(thought.id, next);
+        const clean = summarizeToolOutput(next, { logDir, callId: thought.id, cwd });
+        const firstLine = clean.text.split("\n").map((l) => l.trim()).find(Boolean) ?? "";
+        onActivity({
+          id: thought.id,
+          name: "Thinking",
+          what: firstLine.slice(0, 120),
+          status: thought.done ? "success" : "running",
+          outputState: "captured",
+          output: clean.text,
+          ...(clean.truncated ? { truncated: true } : {}),
+        });
+      }
+      if (thought.done) thoughts.delete(thought.id);
+    }
     const text = own ? textIn(event) : null;
     if (text) {
       said = text.id && text.id === said.id ? { id: said.id, text: said.text + text.text } : text;
@@ -463,7 +635,7 @@ export const watchToolStream = (cwd: string, onActivity: OnActivity, logDir?: st
     }
     for (const tool of toolEventsIn(event, cwd, logDir)) {
       if (tool.id === PLAN_TOOL_ID && !own) continue;
-      const aside = tool.status === "running" && tool.id !== PLAN_TOOL_ID && own ? said.text.replace(/^\s*[-*] \[[ xX]\] .*$/gm, "").trim() : "";
+      const aside = tool.status === "running" && tool.id !== PLAN_TOOL_ID && tool.name !== "Thinking" && own ? said.text.replace(/^\s*[-*] \[[ xX]\] .*$/gm, "").trim() : "";
       if (aside) {
         const { text: clean } = sanitizeAgentText(aside, AGENT_TOOL_USE_LIMITS.maxOutputChars);
         onActivity({ id: `said-${said.id}`.slice(0, 128), name: "Thinking", what: clean.split("\n").find((l) => l.trim())?.trim().slice(0, 120) ?? "", status: "success", outputState: "captured", output: clean });
@@ -509,6 +681,13 @@ export function watchRun(onProgress: (p: RunProgress) => void) {
         ...(typeof event.session_id === "string" ? { sessionId: event.session_id } : {}),
         ...(typeof event.model === "string" ? { model: event.model } : {}),
       });
+    }
+    if (event?.type === "thread.started" && typeof event.thread_id === "string") {
+      onProgress({ sessionId: event.thread_id });
+    }
+    if (event?.type === "turn.completed" && event.usage) {
+      const u = readUsage(event.usage);
+      onProgress({ tokens: u.tokens, inputTokens: u.inputTokens, outputTokens: u.outputTokens });
     }
     if (event?.event === "init") {
       const { model } = record(event.init);

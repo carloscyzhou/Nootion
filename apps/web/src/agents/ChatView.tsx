@@ -8,11 +8,13 @@ import {
   Check,
   ChevronRight,
   CircleAlert,
+  CornerDownRight,
   FileDiff,
   FlaskConical,
   FolderTree,
   ListChecks,
   ListEnd,
+  Loader2,
   MessageSquarePlus,
   MessageSquareText,
   Minimize2,
@@ -115,11 +117,89 @@ export function inTurn(messages: AgentMessageInfo[]): AgentMessageInfo[] {
 }
 
 /** Of what still gets an answer: the message being answered, and those that wait their turn. One that interrupted leaves none before it. */
-export function turnOf(messages: AgentMessageInfo[]): { now: AgentMessageInfo | undefined; queued: AgentMessageInfo[] } {
+export function turnOf(
+  messages: AgentMessageInfo[],
+  liveReplyToId?: string,
+): { now: AgentMessageInfo | undefined; queued: AgentMessageInfo[] } {
   const open = unanswered(messages);
   const from = open.reduce((at, m, i) => (m.interrupt ? i : at), 0);
-  return { now: open[from], queued: open.slice(from + 1) };
+  const liveAt = liveReplyToId ? open.findIndex((m) => m.id === liveReplyToId) : -1;
+  const active = liveAt >= from ? liveAt : from;
+  return { now: open[active], queued: open.slice(active + 1) };
 }
+
+export type HumanMessageStatus = "processing" | "queued" | "done" | "merged";
+
+export interface HumanMessageState {
+  status: HumanMessageStatus;
+  queuePosition?: number;
+  direct: boolean;
+  mergedCount?: number;
+}
+
+export interface ReplyAttribution {
+  target?: AgentMessageInfo;
+  settledCount: number;
+}
+
+/** Computes clear per-message processing/queue/done/merged states and agent reply attribution for multi-message turns. */
+export function messageStates(
+  messages: AgentMessageInfo[],
+  liveReplyToId?: string,
+): { human: Map<string, HumanMessageState>; reply: Map<string, ReplyAttribution> } {
+  const human = new Map<string, HumanMessageState>();
+  const reply = new Map<string, ReplyAttribution>();
+  const bySeq = [...messages].sort((a, b) => a.seq - b.seq);
+  const byId = new Map(bySeq.map((m) => [m.id, m]));
+  const open = unanswered(bySeq);
+  const { now, queued } = turnOf(bySeq, liveReplyToId);
+  const openIds = new Set(open.map((m) => m.id));
+  const nowIdx = now ? open.findIndex((m) => m.id === now.id) : -1;
+  const mergedOpenCount = nowIdx > 0 ? nowIdx : 0;
+
+  let pending: AgentMessageInfo[] = [];
+  for (const m of bySeq) {
+    if (m.fromType === "human" || m.id.startsWith(CHAT_WAKEUP_PREFIX)) {
+      if (!openIds.has(m.id)) pending.push(m);
+      continue;
+    }
+    if (m.fromType === "agent" && !isReceipt(m)) {
+      const target = m.replyToId ? byId.get(m.replyToId) : undefined;
+      const limit = target ? target.seq : m.seq;
+      const settled = pending.filter((p) => p.seq <= limit);
+      pending = pending.filter((p) => p.seq > limit);
+      for (const p of settled) {
+        if (p.fromType !== "human") continue;
+        const isMerged = Boolean(target && p.id !== target.id);
+        human.set(p.id, { status: isMerged ? "merged" : "done", direct: Boolean(p.interrupt) });
+      }
+      if (target || settled.length > 0) {
+        reply.set(m.id, { ...(target ? { target } : {}), settledCount: Math.max(settled.length, target ? 1 : 0) });
+      }
+    }
+  }
+  for (const p of pending) {
+    if (p.fromType === "human") human.set(p.id, { status: "done", direct: Boolean(p.interrupt) });
+  }
+  for (let i = 0; i < open.length; i++) {
+    const m = open[i]!;
+    if (m.fromType !== "human") continue;
+    if (now && m.id === now.id) {
+      human.set(m.id, { status: "processing", direct: Boolean(m.interrupt), ...(mergedOpenCount > 0 ? { mergedCount: mergedOpenCount } : {}) });
+    } else if (nowIdx >= 0 && i < nowIdx) {
+      human.set(m.id, { status: "merged", direct: Boolean(m.interrupt) });
+    } else {
+      const pos = queued.findIndex((q) => q.id === m.id);
+      human.set(m.id, { status: "queued", queuePosition: pos >= 0 ? pos + 1 : i + 1, direct: Boolean(m.interrupt) });
+    }
+  }
+  return { human, reply };
+}
+
+const briefText = (text: string, max = 36) => {
+  const one = text.replace(/\s+/g, " ").trim();
+  return one.length > max ? `${one.slice(0, max - 1).trimEnd()}…` : one;
+};
 
 type Read = { chat: AgentChatInfo; usageBy?: AgentUsage[]; messages: AgentMessageInfo[]; tasks: Record<string, AgentTaskInfo[]>; liveActivity?: AgentChatActivity | null };
 
@@ -335,7 +415,9 @@ function Conversation({
   const messages = inTurn((read.data?.messages ?? []).filter((m) => m.kind !== "status_update"));
   const last = messages.at(-1);
   const lastTalk = [...messages].reverse().find((m) => !isReceipt(m));
-  const { now: answered, queued } = turnOf(messages);
+  const liveReplyToId = read.data?.liveActivity?.replyToId;
+  const { now: answered, queued } = turnOf(messages, liveReplyToId);
+  const states = messageStates(messages, liveReplyToId);
   const waiting = !!answered;
   /** What becomes of a message sent while another one is being answered. */
   const [mode, setMode] = useState<"queue" | "interrupt">("queue");
@@ -573,7 +655,11 @@ function Conversation({
                     .reverse()
                     .find((x) => !isReceipt(x));
                   const nextTalk = messages.slice(i + 1).find((x) => !isReceipt(x));
-                  const forMessageId = isReceipt(m) ? "" : m.fromType === "agent" ? prevTalk?.id : nextTalk?.fromType === "agent" ? "" : m.id;
+                  const forMessageId = isReceipt(m) ? "" : m.fromType === "agent" ? (m.replyToId ?? prevTalk?.id) : nextTalk?.fromType === "agent" ? "" : m.id;
+                  const humanState = m.fromType === "human" ? states.human.get(m.id) : undefined;
+                  const replyInfo = m.fromType === "agent" ? states.reply.get(m.id) : undefined;
+                  const showReplyContext = Boolean(replyInfo && (replyInfo.settledCount > 1 || (replyInfo.target && prevTalk?.id !== replyInfo.target.id)));
+                  const liveTools = !liveReplyToId || liveReplyToId === m.id ? (read.data.liveActivity?.tools ?? []) : [];
                   return (
                     <Fragment key={m.id}>
                       {read.data.chat.summary && i === messages.findIndex((x) => x.seq > read.data.chat.summarizedSeq) && (
@@ -588,10 +674,11 @@ function Conversation({
                         onAgain={canEdit ? (text) => void again(m, text) : undefined}
                         onQuote={canEdit ? quoteMessage : undefined}
                         busy={say.isPending}
-                        queued={queued.includes(m)}
+                        humanState={humanState}
+                        replyInfo={showReplyContext ? replyInfo : undefined}
                       />
                       {m === answered && agent && (
-                        <li className="space-y-1" role="status" data-chat-waiting>
+                        <li className="space-y-1" role="status" data-chat-waiting={m.id}>
                           <div className="flex h-6 items-center gap-2 text-xs text-dim">
                             <AgentMark kind={agent.kind} size={20} agent={agent} />
                             {agent.status === "offline" ? (
@@ -599,8 +686,18 @@ function Conversation({
                             ) : (
                               <span className="truncate font-medium text-ink">{agent.name}</span>
                             )}
+                            {(humanState?.mergedCount ?? 0) > 0 && (
+                              <span className="truncate text-xs text-dim" data-chat-merging>
+                                · {t("agents.chat.merging", { count: humanState!.mergedCount! })}
+                              </span>
+                            )}
+                            {queued.length > 0 && (
+                              <span className="truncate text-xs text-dim tabular-nums" data-chat-queue-ahead>
+                                · {t("agents.chat.queueAhead", { count: queued.length })}
+                              </span>
+                            )}
                           </div>
-                          {agent.status !== "offline" && <ChatProcessLog tools={read.data.liveActivity?.tools ?? []} active since={m.createdAt} />}
+                          {agent.status !== "offline" && <ChatProcessLog tools={liveTools} active since={m.createdAt} />}
                         </li>
                       )}
                     </Fragment>
@@ -839,7 +936,8 @@ function Said({
   onAgain,
   onQuote,
   busy,
-  queued,
+  humanState,
+  replyInfo,
 }: {
   message: AgentMessageInfo;
   tasks: AgentTaskInfo[];
@@ -850,8 +948,10 @@ function Said({
   /** Quotes the selected text in this message, or the whole message, into the composer. */
   onQuote?: (sender: string, text: string) => void;
   busy: boolean;
-  /** It waits until those before it are answered. */
-  queued: boolean;
+  /** Processing/queue/done/merged status for a human message. */
+  humanState?: HumanMessageState;
+  /** Attribution when an agent reply settled multiple messages or answered a non-adjacent prompt. */
+  replyInfo?: ReplyAttribution;
 }) {
   const { allAgents } = useAgentSpace();
   const [text, setText] = useState(m.body);
@@ -881,6 +981,22 @@ function Said({
           <AgentMark kind={agent?.kind ?? "other"} size={20} agent={agent} />
           <span className="truncate font-medium text-ink">{m.senderName}</span>
           <Ago at={m.createdAt} className="shrink-0" />
+          {replyInfo && (
+            <span
+              className="inline-flex min-w-0 items-center gap-1 truncate text-xs text-dim"
+              title={replyInfo.target?.body || undefined}
+              data-chat-reply-to={replyInfo.target?.id ?? ""}
+            >
+              <CornerDownRight size={12} className="shrink-0" aria-hidden />
+              <span className="truncate">
+                {replyInfo.settledCount > 1
+                  ? t("agents.chat.repliedMerged", { count: replyInfo.settledCount })
+                  : replyInfo.target?.body
+                    ? t("agents.chat.replyTo", { text: briefText(replyInfo.target.body) })
+                    : ""}
+              </span>
+            </span>
+          )}
           {onQuote && m.body.trim() && (
             <button
               type="button"
@@ -942,11 +1058,41 @@ function Said({
           </div>
         )
       )}
-      {queued && (
-        <span className="flex h-5 items-center gap-1 text-xs text-dim" data-chat-queued>
-          <ListEnd size={14} aria-hidden />
-          {t("agents.chat.queued")}
-        </span>
+      {humanState && (
+        <div className="flex h-5 flex-wrap items-center justify-end gap-2 text-xs" data-chat-status={humanState.status}>
+          {humanState.direct && (
+            <span className="inline-flex items-center gap-1 whitespace-nowrap text-ink" data-chat-direct>
+              <Zap size={12} className="shrink-0 text-accent" aria-hidden />
+              {t("agents.chat.status.direct")}
+            </span>
+          )}
+          {humanState.status === "processing" && (
+            <span className="inline-flex items-center gap-1 whitespace-nowrap font-medium text-accent" data-chat-processing>
+              <Loader2 size={12} className="shrink-0 animate-spin motion-reduce:animate-none" aria-hidden />
+              {t("agents.chat.status.processing")}
+            </span>
+          )}
+          {humanState.status === "queued" && (
+            <span className="inline-flex items-center gap-1 whitespace-nowrap text-warn tabular-nums" data-chat-queued>
+              <ListEnd size={12} className="shrink-0" aria-hidden />
+              {humanState.queuePosition && humanState.queuePosition > 1
+                ? t("agents.chat.status.queuedAt", { position: humanState.queuePosition })
+                : t("agents.chat.queued")}
+            </span>
+          )}
+          {humanState.status === "merged" && (
+            <span className="inline-flex items-center gap-1 whitespace-nowrap text-dim" data-chat-merged>
+              <CornerDownRight size={12} className="shrink-0" aria-hidden />
+              {t("agents.chat.status.merged")}
+            </span>
+          )}
+          {humanState.status === "done" && (
+            <span className="inline-flex items-center gap-1 whitespace-nowrap text-dim" data-chat-done>
+              <Check size={12} className="shrink-0 text-good" aria-hidden />
+              {t("agents.chat.status.done")}
+            </span>
+          )}
+        </div>
       )}
       {/* What was done for it until another message took its place. */}
       {!!m.activity?.length && (

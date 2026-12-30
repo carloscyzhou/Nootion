@@ -1332,6 +1332,7 @@ export class AgentRunner {
           at: new Date().toISOString(),
           tools: lastTools(liveTools, 60),
           last,
+          replyToId: message.id,
           ...(messageId ? { messageId } : {}),
         });
       } catch {

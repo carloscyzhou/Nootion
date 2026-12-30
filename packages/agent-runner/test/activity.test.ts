@@ -224,6 +224,40 @@ describe("what a command line does", () => {
       outputState: "captured",
     });
   });
+
+  it("streams Antigravity and Claude Code thinking deltas and parses Codex --json reasoning and tool events", () => {
+    const out: ToolActivityUpdate[] = [];
+    const reader = watchToolStream("/w", (u) => u && out.push(u));
+    reader(
+      Buffer.from(
+        [
+          // Antigravity streaming thought_delta across chunks
+          JSON.stringify({ event: "step_update", step_update: { step_index: 5, step_type: "thinking", state: "ACTIVE", thought_delta: "Step 1: inspect " } }),
+          JSON.stringify({ event: "step_update", step_update: { step_index: 5, step_type: "thinking", state: "DONE", thought_delta: "adapters.ts" } }),
+          // Claude Code stream_event thinking_delta
+          JSON.stringify({ type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: "Checking SSE " } } }),
+          JSON.stringify({ type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: "broadcast." } } }),
+          JSON.stringify({ type: "stream_event", event: { type: "content_block_stop", index: 0 } }),
+          // Codex --json reasoning + command_execution + file_change
+          JSON.stringify({ type: "item.started", item: { id: "rs_1", type: "reasoning", text: "Check git diff first" } }),
+          JSON.stringify({ type: "item.completed", item: { id: "rs_1", type: "reasoning", text: "Check git diff first\nThen run tests" } }),
+          JSON.stringify({ type: "item.started", item: { id: "cmd_1", type: "command_execution", command: "pnpm test" } }),
+          JSON.stringify({ type: "item.completed", item: { id: "cmd_1", type: "command_execution", command: "pnpm test", aggregated_output: "All passed", exit_code: 0, status: "completed" } }),
+          JSON.stringify({ type: "item.completed", item: { id: "fc_1", type: "file_change", changes: [{ path: "/w/src/a.ts", kind: "update" }], status: "completed" } }),
+        ].join("\n") + "\n",
+      ),
+    );
+    const agyDone = out.filter((u) => u.id === "think-step-5").at(-1);
+    expect(agyDone).toMatchObject({ name: "Thinking", status: "success", output: "Step 1: inspect adapters.ts" });
+    const claudeDone = out.filter((u) => u.id === "think-stream-0").at(-1);
+    expect(claudeDone).toMatchObject({ name: "Thinking", status: "success", output: "Checking SSE broadcast." });
+    const codexReason = out.filter((u) => u.id === "think-rs_1").at(-1);
+    expect(codexReason).toMatchObject({ name: "Thinking", status: "success", what: "Check git diff first", output: "Check git diff first\nThen run tests" });
+    const codexCmd = out.filter((u) => u.id === "cmd_1").at(-1);
+    expect(codexCmd).toMatchObject({ name: "Bash", status: "success", exitCode: 0, output: "All passed" });
+    const codexEdit = out.find((u) => u.id === "fc_1");
+    expect(codexEdit).toMatchObject({ name: "Edit", what: "src/a.ts", status: "success" });
+  });
 });
 
 describe("the plan of a run", () => {

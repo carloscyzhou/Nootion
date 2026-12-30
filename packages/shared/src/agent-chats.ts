@@ -5,6 +5,8 @@ import { AGENT_TASK_PRIORITIES, effortSchema, modelSchema, toolUseInputSchema, t
 export interface AgentChatActivity {
   at: string;
   tools: AgentToolUse[];
+  /** The user/wakeup message currently being answered by this live trace. */
+  replyToId?: string;
 }
 
 export const agentChatActivityInput = z.object({
@@ -12,6 +14,7 @@ export const agentChatActivityInput = z.object({
   tools: z.array(toolUseInputSchema).max(60).default([]),
   last: z.boolean().default(false),
   messageId: z.string().trim().min(1).max(64).optional(),
+  replyToId: z.string().trim().min(1).max(64).optional(),
 });
 export type AgentChatActivityInput = z.infer<typeof agentChatActivityInput>;
 

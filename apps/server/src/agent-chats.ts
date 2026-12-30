@@ -555,9 +555,12 @@ export function createAgentChats(app: FastifyInstance) {
             .run();
         }
         liveActivity.delete(id);
+        app.liveEvents?.notifyAgentsChanged(spaceId);
         return { ok: true, count: finalized.length };
       }
-      liveActivity.set(id, { at: input.at, tools: trimmed });
+      const replyToId = input.replyToId ?? liveActivity.get(id)?.replyToId;
+      liveActivity.set(id, { at: input.at, tools: trimmed, ...(replyToId ? { replyToId } : {}) });
+      app.liveEvents?.notifyAgentsChanged(spaceId);
       return { ok: true, count: trimmed.length };
     },
   };
