@@ -379,31 +379,46 @@ function ToolRow({
   );
 }
 
-/** Compact live or collapsible thinking & tool call trace for conversation messages. */
+/** Compact collapsible thinking & tool call trace with total working duration for conversation messages. */
 export function ChatProcessLog({ tools, active }: { tools: AgentToolUse[]; active: boolean }) {
   const hasRunning = active && tools.some((u) => toolOutcome(u, active) === "running");
+  const [open, setOpen] = useState(active);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const scrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!hasRunning) return;
+    if (!active && !hasRunning) return;
     setNowMs(Date.now());
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(id);
-  }, [hasRunning]);
+  }, [active, hasRunning]);
 
   useEffect(() => {
     const el = scrollRef.current;
-    if (active && el) el.scrollTop = el.scrollHeight;
-  }, [active, tools.length]);
+    if (active && open && el) el.scrollTop = el.scrollHeight;
+  }, [active, open, tools.length]);
 
   if (!tools.length) return null;
+
+  const firstStart = Date.parse(tools[0]!.startedAt ?? tools[0]!.at);
+  const lastEnd = active
+    ? nowMs
+    : Math.max(
+        ...tools.map((u) => {
+          const end = Date.parse(u.finishedAt ?? u.at);
+          const start = Date.parse(u.startedAt ?? u.at);
+          return Number.isFinite(end) ? end : Number.isFinite(start) ? start + (u.durationMs ?? u.ms ?? 0) : 0;
+        }),
+      );
+  const totalMs = Number.isFinite(firstStart) && lastEnd >= firstStart ? lastEnd - firstStart : null;
+  const totalDur = formatToolDuration(totalMs);
+  const doneCount = tools.filter((u) => toolOutcome(u, active) !== "running").length;
 
   const list = (
     <div
       ref={scrollRef}
-      className="ag-scroll max-h-64 overflow-y-auto overscroll-contain divide-y divide-line rounded-xl border border-line bg-canvas"
+      className="ag-scroll mt-1.5 max-h-64 overflow-y-auto overscroll-contain divide-y divide-line rounded-xl border border-line bg-canvas"
       data-chat-process-list
     >
       {tools.map((use, i) => {
@@ -491,16 +506,29 @@ export function ChatProcessLog({ tools, active }: { tools: AgentToolUse[]; activ
     </div>
   );
 
-  if (active) return list;
-
   return (
-    <details className="group" data-chat-process>
-      <summary className="inline-flex h-7 cursor-pointer list-none items-center gap-1.5 rounded-lg px-2 text-xs text-dim transition-colors outline-none hover:bg-fill hover:text-ink focus-visible:ring-2 focus-visible:ring-accent [&::-webkit-details-marker]:hidden">
-        <ChevronRight size={14} className="shrink-0 transition-transform group-open:rotate-90" aria-hidden />
-        <Terminal size={13} className="shrink-0" aria-hidden />
-        <span>{t("agents.chat.process", { count: tools.length })}</span>
-      </summary>
-      <div className="mt-1.5">{list}</div>
-    </details>
+    <div data-chat-process>
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        className="inline-flex h-7 items-center gap-1.5 rounded-lg px-1.5 text-xs text-dim transition-colors outline-none hover:bg-fill hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
+      >
+        {active ? (
+          <Loader2 size={13} className="shrink-0 animate-spin text-accent motion-reduce:animate-none" aria-hidden />
+        ) : (
+          <Clock size={13} className="shrink-0" aria-hidden />
+        )}
+        <span className="tabular-nums">
+          {totalDur ? (active ? `正在工作 ${totalDur}` : `已工作 ${totalDur}`) : t("agents.chat.process", { count: tools.length })}
+        </span>
+        <ChevronRight size={13} className={`shrink-0 transition-transform ${open ? "rotate-90" : ""}`} aria-hidden />
+        <span className="inline-flex items-center gap-1 text-dim tabular-nums">
+          <CheckCircle2 size={12} className="shrink-0 text-dim/80" aria-hidden />
+          {doneCount}/{tools.length} steps
+        </span>
+      </button>
+      {open && list}
+    </div>
   );
 }

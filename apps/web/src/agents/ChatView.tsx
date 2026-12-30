@@ -19,7 +19,7 @@ import { useMentions } from "./Mentions";
 import { MessageBox, SendButton } from "./MessageBox";
 import { canChooseEffort, canChooseModel, EffortPicker, ModelPicker } from "./ModelPicker";
 import { AgentMark, Ago, agentState, Button, cardClass, IconButton, Picker, StatusText } from "./parts";
-import { RichText } from "./RichText";
+import { FileTypeIcon, RichText } from "./RichText";
 import { ChatProcessLog } from "./ToolLog";
 
 const HEAD = "flex h-12 shrink-0 items-center gap-1 border-b border-line px-3";
@@ -372,6 +372,16 @@ function Conversation({
                   </Fragment>
                 );
               })}
+              {!waiting && chat && (chatFiles.data?.files.length ?? 0) > 0 && lastTalk?.fromType === "agent" && (
+                <ChangedFilesSummary
+                  files={chatFiles.data!.files}
+                  onOpenFile={openFilePreview}
+                  onReview={() => {
+                    setFileTarget(null);
+                    setFilesOpen(true);
+                  }}
+                />
+              )}
               {waiting && agent && (
                 <li className="space-y-2" role="status" data-chat-waiting>
                   <div className="flex h-6 items-center gap-2 text-sm text-dim">
@@ -600,5 +610,71 @@ function Made({ tasks }: { tasks: AgentTaskInfo[] }) {
         );
       })}
     </ul>
+  );
+}
+
+/** Compact changed-files summary card with +/- line counts and quick Review button. */
+function ChangedFilesSummary({
+  files,
+  onOpenFile,
+  onReview,
+}: {
+  files: WorkspaceChangesResponse["files"];
+  onOpenFile: (target: FileLinkTarget) => void;
+  onReview: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const added = files.reduce((n, f) => n + (f.additions ?? 0), 0);
+  const deleted = files.reduce((n, f) => n + (f.deletions ?? 0), 0);
+  return (
+    <li className="overflow-hidden rounded-xl border border-line bg-card" data-chat-changed-files>
+      <div className="flex h-11 items-center gap-2 px-3.5">
+        <button
+          type="button"
+          onClick={() => setOpen((v) => !v)}
+          aria-expanded={open}
+          className="flex min-w-0 flex-1 items-center gap-2 text-left text-xs text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
+        >
+          <span className="font-medium">已更改 {files.length} 个文件</span>
+          {(added > 0 || deleted > 0) && (
+            <span className="font-mono tabular-nums">
+              {added > 0 && <span className="text-good">+{added}</span>}
+              {deleted > 0 && <span className="ml-1 text-bad">-{deleted}</span>}
+            </span>
+          )}
+          <ChevronRight size={14} className={`shrink-0 text-dim transition-transform ${open ? "rotate-90" : ""}`} aria-hidden />
+        </button>
+        <button
+          type="button"
+          onClick={onReview}
+          className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border border-line bg-canvas px-2.5 text-xs font-medium text-ink transition-colors outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent"
+        >
+          <FileDiff size={13} aria-hidden />
+          <span>审查</span>
+        </button>
+      </div>
+      {open && (
+        <ul className="divide-y divide-line border-t border-line bg-canvas">
+          {files.map((f) => (
+            <li key={f.path}>
+              <button
+                type="button"
+                onClick={() => onOpenFile({ path: f.path })}
+                className="flex h-9 w-full items-center gap-2 px-3.5 text-left text-xs transition-colors outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
+              >
+                <FileTypeIcon path={f.path} />
+                <span className="min-w-0 flex-1 truncate font-mono text-ink" title={f.path}>
+                  {f.path}
+                </span>
+                <span className="shrink-0 font-mono text-[11px] tabular-nums">
+                  {(f.additions ?? 0) > 0 && <span className="text-good">+{f.additions}</span>}
+                  {(f.deletions ?? 0) > 0 && <span className="ml-1 text-bad">-{f.deletions}</span>}
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </li>
   );
 }

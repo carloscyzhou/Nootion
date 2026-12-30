@@ -1,7 +1,63 @@
 import { Fragment, type ReactNode } from "react";
+import { FileCode2 } from "lucide-react";
 import { t } from "@nootion/shared";
 import { parseFileLink, type FileLinkTarget } from "./fileLinks";
 import { useFilePreview } from "./FileViewer";
+
+/** Compact language/type badge shown before file names (matches IDE-style inline file chips). */
+export function FileTypeIcon({ path }: { path: string }) {
+  const ext = path.split(".").pop()?.toLowerCase() ?? "";
+  if (ext === "tsx" || ext === "jsx") {
+    return (
+      <span className="inline-flex shrink-0 items-center text-[11px] leading-none font-semibold text-sky-500" aria-hidden>
+        ⚛
+      </span>
+    );
+  }
+  if (ext === "ts" || ext === "mts" || ext === "cts") {
+    return (
+      <span className="inline-flex shrink-0 items-center font-mono text-[10px] leading-none font-bold tracking-tight text-blue-500" aria-hidden>
+        TS
+      </span>
+    );
+  }
+  if (ext === "js" || ext === "mjs" || ext === "cjs") {
+    return (
+      <span className="inline-flex shrink-0 items-center font-mono text-[10px] leading-none font-bold tracking-tight text-amber-500" aria-hidden>
+        JS
+      </span>
+    );
+  }
+  if (ext === "json") {
+    return (
+      <span className="inline-flex shrink-0 items-center font-mono text-[10px] leading-none font-bold text-amber-600 dark:text-amber-400" aria-hidden>
+        {"{}"}
+      </span>
+    );
+  }
+  if (ext === "sql") {
+    return (
+      <span className="inline-flex shrink-0 items-center font-mono text-[9px] leading-none font-bold text-violet-500" aria-hidden>
+        SQL
+      </span>
+    );
+  }
+  if (ext === "md" || ext === "mdx") {
+    return (
+      <span className="inline-flex shrink-0 items-center font-mono text-[9px] leading-none font-bold text-slate-500" aria-hidden>
+        MD
+      </span>
+    );
+  }
+  if (ext === "css" || ext === "scss") {
+    return (
+      <span className="inline-flex shrink-0 items-center font-mono text-[10px] leading-none font-bold text-indigo-500" aria-hidden>
+        #
+      </span>
+    );
+  }
+  return <FileCode2 size={12} className="inline-block shrink-0 text-dim" aria-hidden />;
+}
 
 const INLINE =
   /(`[^`\n]+`|\*\*[^*\n]+\*\*|\[[^\]\n]+\]\((?:https?|file):\/\/[^\s)]+\)|(?:https?|file):\/\/[^\s<>()"'`，。；）]+|(?:[A-Za-z0-9._-]+\/)+[A-Za-z0-9._-]+\.[A-Za-z0-9]+(?::\d+(?:-\d+)?|#L\d+(?:-L?\d+)?)?)/g;
@@ -32,11 +88,12 @@ function FileLinkButton({
       data-file-link={full}
       className={
         code
-          ? "inline rounded-md bg-fill px-1.5 py-0.5 font-mono text-[0.87em] text-link underline-offset-2 hover:underline focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
-          : "inline text-link underline-offset-2 hover:underline focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+          ? "inline-flex items-baseline gap-1 rounded-md bg-fill px-1.5 py-0.5 font-mono text-[0.87em] text-link underline-offset-2 hover:underline focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+          : "inline-flex items-baseline gap-1 text-link underline-offset-2 hover:underline focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
       }
     >
-      {label}
+      <FileTypeIcon path={target.path} />
+      <span>{label}</span>
     </button>
   );
 }
