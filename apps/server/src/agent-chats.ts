@@ -221,13 +221,14 @@ export function createAgentChats(app: FastifyInstance) {
     }
     return counts;
   };
-  const toInfo = ({ ownerUserId: _, archivedAt: __, usageBy, createdAt, updatedAt, ...row }: Row, runningTasksCount = 0): AgentChatInfo => {
+  const toInfo = ({ ownerUserId: _, archivedAt, usageBy, createdAt, updatedAt, ...row }: Row, runningTasksCount = 0): AgentChatInfo => {
     const isWaiting = waiting(row.id);
     const live = isWaiting ? liveActivity.get(row.id) : undefined;
     const latestTool = live?.tools ? [...live.tools].reverse().find((u) => u.status === "running") ?? live.tools.at(-1) : undefined;
     const tokensUsed = Object.values(usageBy ?? {}).reduce((sum, u) => sum + (u?.tokens ?? 0), 0);
     return {
       ...row,
+      archived: !!archivedAt,
       waiting: isWaiting,
       runningTasksCount,
       tokensUsed,
@@ -268,13 +269,24 @@ export function createAgentChats(app: FastifyInstance) {
   }
 
   return {
-    archived(caller: AgentCaller, spaceId: string) {
+    archived(caller: AgentCaller, spaceId: string): AgentChatInfo[] {
       return db
-        .select({ id: agentChats.id, title: agentChats.title, projectId: agentChats.projectId })
+        .select()
         .from(agentChats)
         .where(and(eq(agentChats.spaceId, spaceId), eq(agentChats.ownerUserId, caller.userId), isNotNull(agentChats.archivedAt)))
         .orderBy(desc(agentChats.archivedAt))
-        .all();
+        .all()
+        .map((r) => toInfo(r));
+    },
+
+    /** For good, with all that was said in it. The tasks made in it stay. */
+    remove(caller: AgentCaller, spaceId: string, id: string): void {
+      own(caller, spaceId, id);
+      db.transaction((tx) => {
+        tx.delete(agentMessages).where(and(eq(agentMessages.spaceId, spaceId), inArray(agentMessages.threadId, [threadOf(id), oldThreadOf(id)]))).run();
+        tx.delete(agentChats).where(eq(agentChats.id, id)).run();
+      });
+      liveActivity.delete(id);
     },
 
     list(caller: AgentCaller, spaceId: string): AgentChatInfo[] {

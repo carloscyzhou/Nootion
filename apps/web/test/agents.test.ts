@@ -1,5 +1,8 @@
+import { createElement } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it } from "vitest";
-import { chosenModel, leastLeft, leftOf, setLocaleResolver, sanitizeAgentText, sortPlanWindows, type AgentInfo, type AgentMessageInfo, type AgentQuota, type AgentTaskInfo } from "@nootion/shared";
+import { AGENT_EVENT_TYPES, chosenModel, leastLeft, leftOf, setLocaleResolver, sanitizeAgentText, sortPlanWindows, type AgentInfo, type AgentMessageInfo, type AgentQuota, type AgentTaskInfo } from "@nootion/shared";
 import {
   agentBlockedCount,
   agentsOf,
@@ -19,6 +22,7 @@ import {
   stepStates,
   testText,
   workloadOf,
+  AgentSpaceProvider,
   type AgentSpace,
 } from "../src/agents/data";
 import { standing } from "../src/agents/Board";
@@ -31,7 +35,7 @@ import { blocksOf } from "../src/agents/RichText";
 import { mentionedAgents } from "../src/agents/Mentions";
 import { defaultOf, effortWith } from "../src/agents/ModelPicker";
 import { asOne, withoutItem } from "../src/agents/NewTask";
-import { foldTalks, groupFeedByTask, newestFirst } from "../src/agents/Timeline";
+import { foldTalks, groupFeedByTask, newestFirst, sentence, Timeline } from "../src/agents/Timeline";
 import { formatToolDuration } from "../src/agents/ToolLog";
 
 const task = (id: string, status: AgentTaskInfo["status"], extra: Partial<AgentTaskInfo> = {}) =>
@@ -538,4 +542,26 @@ it("keeps activity visible when a thread lacks its last message or an event lack
   expect(foldTalks([], [{ threadId: "old" } as never])).toEqual([]);
   const valid = { id: "ok", at: "2", event: { eventType: "task_created", payload: {} }, message: null };
   expect(newestFirst([valid, { ...valid, id: "old", event: { eventType: "task_blocked" } }] as never).items.map(x => x.id)).toEqual(["ok"]);
+});
+
+const eventOf = (eventType: string) =>
+  ({ id: eventType, spaceId: "s", agentId: null, agentName: null, actorUserId: "u", actorUserName: "carlos", taskId: null, taskTitle: null, eventType, payload: { label: "zxt" }, createdAt: "2026-12-30T08:05:29.055Z" }) as never;
+
+it("has words for every kind of event, and leaves out one it doesn't know", () => {
+  for (const type of AGENT_EVENT_TYPES) expect(() => sentence(eventOf(type)), type).not.toThrow();
+  expect(sentence(eventOf("of_a_newer_server"))).toBeNull();
+});
+
+it("shows the activity of all projects, with what belongs to none, over the full width", () => {
+  const qc = new QueryClient();
+  const key = (what: string) => ["agents", "s", what, ...(what === "talks" ? [] : [null]), null, false];
+  qc.setQueryData(key("thread"), { messages: [] });
+  qc.setQueryData(key("talks"), { threads: [] });
+  qc.setQueryData(key("events"), { events: [eventOf("runner_account_deleted")] });
+  const space = { spaceId: "s", agents: [], others: [], allAgents: [], tasks: [], projects: [], showOthers: false, canComment: false } as unknown as AgentSpace;
+  const html = renderToStaticMarkup(
+    createElement(QueryClientProvider, { client: qc }, createElement(AgentSpaceProvider, { value: space, children: createElement(Timeline, { taskId: null }) })),
+  );
+  expect(html).toContain("removed the CLI account zxt");
+  expect(html).not.toContain("max-w-3xl");
 });

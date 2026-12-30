@@ -718,6 +718,10 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
     if (req.tokenScope?.agentId) return { chat: chats.name(resolveSpaceCaller(app, req, spaceId), spaceId, chatId, parseBody(agentChatUpdateInput.pick({ title: true }).required(), req.body).title) };
     return { chat: chats.update(inPerson(req, spaceId), spaceId, chatId, parseBody(agentChatUpdateInput, req.body)) };
   });
+  app.delete<InChat>("/spaces/:spaceId/agents/chats/:chatId", async (req) => {
+    chats.remove(inPerson(req, req.params.spaceId), req.params.spaceId, req.params.chatId);
+    return { ok: true };
+  });
   app.post<InChat>("/spaces/:spaceId/agents/chats/:chatId/messages", async (req) => {
     const caller = inPerson(req, req.params.spaceId);
     const input = await withFiles(caller, req.params.spaceId, parseBody(agentChatMessageInput, req.body));

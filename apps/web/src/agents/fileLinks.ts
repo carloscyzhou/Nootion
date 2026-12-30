@@ -176,3 +176,10 @@ export function matchFiles(files: string[], typed: string, max: number): string[
     .slice(0, max)
     .map((f) => f.path);
 }
+
+/** A path said from inside a package ("test/a.test.ts"), as it is from the root: when only one file ends so. */
+export function wholePath(files: string[], path: string): string {
+  if (files.includes(path)) return path;
+  const ending = files.filter((f) => f.endsWith(`/${path}`));
+  return ending.length === 1 ? ending[0]! : path;
+}

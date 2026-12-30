@@ -8,7 +8,7 @@ import { api } from "../lib/api";
 import { Badge } from "../ui/badge";
 import { Empty } from "../ui/empty";
 import { spacePath } from "./data";
-import { matchFiles, type FileLinkTarget } from "./fileLinks";
+import { matchFiles, wholePath, type FileLinkTarget } from "./fileLinks";
 import { Button, IconButton, Picker, Segments } from "./parts";
 import { PaneResizeHandle, usePaneState } from "./pane";
 import { FileTypeIcon, RichText } from "./RichText";
@@ -250,7 +250,8 @@ export function WorkspaceFilesDrawer({
   const diffMode = changesQuery.data?.diffMode;
   const resolvedCommit = changesQuery.data?.resolvedCommit ?? null;
   const hasUncommitted = changesQuery.data?.hasUncommitted;
-  const activePath = target?.path ?? files[0]?.path ?? null;
+  const targetPath = useMemo(() => target && wholePath(tree, target.path), [tree, target]);
+  const activePath = targetPath ?? files[0]?.path ?? null;
   const effectiveCommit = commit || (diffMode === "commit" && activePath && changed.has(activePath) ? (resolvedCommit?.id ?? "") : "");
 
   // Close on Escape.

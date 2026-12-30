@@ -2,7 +2,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { eq } from "drizzle-orm";
+import { agentTasks } from "../src/db/schema.js";
+import { makeApp, setupAdmin } from "./helpers.js";
 import { resolveLocalWorkspace, listWorkspaceChanges, listWorkspaceTree, readWorkspaceFile, resolveWorkspaceFilePath, WORKSPACE_MAX_BYTES } from "../src/agent-workspace.js";
 
 let repoDir: string;
@@ -185,4 +188,50 @@ it("only attributes linked commits to a chat, even with unrelated local edits", 
   expect((await listWorkspaceChanges(repoDir, { linkedOnly: true })).files).toEqual([]);
   const linked = await listWorkspaceChanges(repoDir, { linkedOnly: true, fallbackCommits: [{ id, title: "init" }] });
   expect(linked.files.map((f) => f.path)).toEqual(["src/app.ts"]);
+});
+
+describe("the server's own checkout, for a chat of its project", () => {
+  const cwd = process.cwd();
+  afterEach(() => {
+    process.chdir(cwd);
+    vi.unstubAllEnvs();
+  });
+
+  it("is found from a folder inside it, though it belongs to another account", async () => {
+    git("remote", "add", "origin", "https://github.com/owner/app.git");
+    process.chdir(path.join(repoDir, "src"));
+    vi.stubEnv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1");
+    const opts = { chat: true, spaceId: "s", projectId: null, repository: "owner/app" };
+    const root = await resolveLocalWorkspace({} as never, opts);
+    expect(root).toBe(fs.realpathSync(repoDir));
+    expect((await listWorkspaceTree(root)).files).toEqual(["src/app.ts"]);
+    expect(await resolveLocalWorkspace({} as never, { ...opts, repository: "owner/paper" })).toBeNull();
+  });
+
+  it("is known behind a mirror by a commit of the project's tasks, and never given to another project", async () => {
+    git("remote", "add", "origin", "git@mirror:someone/app.git");
+    process.chdir(repoDir);
+    const app = await makeApp();
+    try {
+      const admin = await setupAdmin(app);
+      const spaceId = (await admin.post("/api/workspaces", { name: "Team" })).json().workspace.id as string;
+      const url = `/api/spaces/${spaceId}/agents`;
+      const project = async (name: string, repository: string) => (await admin.post(`${url}/projects`, { name, repository })).json().project.id as string;
+      const [ours, other] = [await project("App", "owner/app"), await project("Paper", "owner/paper")];
+      const find = (projectId: string, repository: string) => resolveLocalWorkspace(app, { chat: true, spaceId, projectId, repository });
+      expect(await find(ours, "owner/app")).toBeNull();
+      for (const projectId of [ours, other]) {
+        const { task } = (await admin.post(`${url}/tasks`, { title: "Work", acceptanceCriteria: "- ok", projectId })).json();
+        app.db
+          .update(agentTasks)
+          .set({ activity: { commits: [{ id: git("rev-parse", "--short", "HEAD").trim(), title: "init" }] } as never })
+          .where(eq(agentTasks.id, task.id))
+          .run();
+      }
+      expect(await find(ours, "owner/app")).toBe(fs.realpathSync(repoDir));
+      expect(await find(other, "owner/paper")).toBeNull();
+    } finally {
+      await app.close();
+    }
+  });
 });

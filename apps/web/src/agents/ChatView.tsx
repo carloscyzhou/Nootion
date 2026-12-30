@@ -427,12 +427,23 @@ export function ChatView({ spaces, project, agentIds }: { spaces: AgentSpace[]; 
   });
   const wanted = params.get("chat");
   const failed = lists.find((q) => q.error && !q.data);
-  const loading = !failed && lists.some((q) => !q.data);
+  const listed = !failed && lists.every((q) => q.data);
+  // Opened by its address: one that is no longer in the lists is looked for among those put away.
+  const away = listed && !!wanted && wanted !== NEW && !lists.some((q) => q.data!.some((c) => c.id === wanted));
+  const archives = useQueries({
+    queries: within.map((s) => ({
+      queryKey: ["agents", s.spaceId, "archivedChats"],
+      queryFn: async () => (await api<{ chats: AgentChatInfo[] }>(spacePath(s.spaceId, "/chats/archived"))).chats,
+      enabled: away,
+    })),
+  });
+  const archivedChat = away ? archives.flatMap((q) => q.data ?? []).find((c) => c.id === wanted && (!project || c.projectId === project.id)) : undefined;
+  const loading = !failed && (!listed || (away && !archivedChat && archives.some((q) => q.isFetching)));
   const chats = lists
     .flatMap((q) => q.data ?? [])
     .filter((c) => (!project || c.projectId === project.id) && (!agentIds || c.id === wanted || agentIds.includes(c.agentId ?? "")))
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  const chat = wanted === NEW ? undefined : (chats.find((c) => c.id === wanted) ?? chats[0]);
+  const chat = wanted === NEW ? undefined : (chats.find((c) => c.id === wanted) ?? archivedChat ?? chats[0]);
   const open = (id: string) => go("chat", id);
   const writable = within.filter((s) => s.canEdit);
   const [chosen, setChosen] = useState<string | null>(null);
@@ -587,7 +598,9 @@ function Conversation({
   onSkills: () => void;
   onTasks: () => void;
 }) {
-  const { spaceId, agents, allAgents, projects, tasks: liveTasks, canEdit } = useAgentSpace();
+  const { spaceId, agents, allAgents, projects, tasks: liveTasks, canEdit: mayEdit } = useAgentSpace();
+  // One put away is read only, until it is taken back.
+  const canEdit = mayEdit && !chat?.archived;
   const workspacePages = useWorkspacePages(spaceId).data ?? [];
   const project = projects.find((p) => p.id === projectId);
   const linkedPages = useMemo(() => projectPages(workspacePages, project?.pageIds ?? []), [workspacePages, project?.pageIds]);
@@ -970,7 +983,7 @@ function Conversation({
               <FolderTree size={16} />
             </IconButton>
           )}
-          {chat && (
+          {chat && !chat.archived && (
             <IconButton
               label={t("agents.chat.archive")}
               onClick={async () => {
@@ -1007,6 +1020,40 @@ function Conversation({
             <Brain size={16} />
           </IconButton>
         </div>
+        {chat?.archived && (
+          <div className="flex h-12 shrink-0 items-center gap-2 border-b border-line bg-canvas px-5 text-sm text-dim" data-chat-archived="">
+            <Archive size={16} className="shrink-0" aria-hidden />
+            <span className="shrink-0">{t("agents.project.archived")}</span>
+            <span className="min-w-0 flex-1 truncate text-bad" role="alert" title={act.error?.message}>
+              {act.error?.message}
+            </span>
+            {mayEdit && (
+              <>
+                <Button
+                  small
+                  variant="plain"
+                  disabled={act.isPending}
+                  onClick={() => act.mutate({ path: `/chats/${chat.id}`, method: "PATCH", body: { archived: false } })}
+                  data-chat-unarchive=""
+                >
+                  {t("agents.project.unarchive")}
+                </Button>
+                <Button
+                  small
+                  variant="plain"
+                  disabled={act.isPending}
+                  onClick={async () => {
+                    if (await ask(t("agents.chat.confirmDelete", { title: chat.title || t("agents.chat.new") })))
+                      act.mutate({ path: `/chats/${chat.id}`, method: "DELETE" });
+                  }}
+                  data-chat-delete=""
+                >
+                  {t("common.delete")}
+                </Button>
+              </>
+            )}
+          </div>
+        )}
         {memory && (
           <div className="min-h-0 flex-1 @5xl:hidden">
             <MemoryPanel projectId={projectId} onClose={() => setMemory(false)} />

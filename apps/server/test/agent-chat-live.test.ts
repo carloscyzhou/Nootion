@@ -6,6 +6,8 @@ import type { FastifyInstance } from "fastify";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AgentRunner, QuotaError, type AgentAnswerer } from "@nootion/agent-runner";
 import type { AgentChatInfo, AgentInfo, AgentMessageInfo, AgentUsage } from "@nootion/shared";
+import { eq } from "drizzle-orm";
+import { agentMessages } from "../src/db/schema.js";
 import { makeApp, setupAdmin, type Client } from "./helpers.js";
 
 vi.setConfig({ testTimeout: 20_000 });
@@ -56,6 +58,34 @@ it("lists archived chats separately and restores the same conversation", async (
   await admin.patch(url("/chats/" + chat.id), { archived: false });
   expect(await list("/archived")).not.toContain(chat.id);
   expect(await list()).toContain(chat.id);
+});
+
+it("opens an archived chat with all that was said, and deletes it for good, by its owner only", async () => {
+  const { chat, say, read, token } = await begin(null);
+  await say("Keep this");
+  await admin.patch(url("/chats/" + chat.id), { archived: true });
+  expect((await admin.get(url("/chats/archived"))).json().chats).toMatchObject([{ id: chat.id, spaceId: space, archived: true }]);
+  const shown = await read();
+  expect(shown.chat.archived).toBe(true);
+  expect(shown.messages.map((m) => m.body)).toEqual(["Keep this"]);
+  const byAgent = await app.inject({ method: "DELETE", url: url(`/chats/${chat.id}`), headers: { authorization: `Bearer ${token}` } });
+  expect(byAgent.statusCode).toBeGreaterThanOrEqual(400);
+  expect((await admin.delete(url(`/chats/${chat.id}`))).statusCode).toBe(200);
+  expect((await admin.get(url(`/chats/${chat.id}`))).statusCode).toBe(404);
+  expect((await admin.get(url("/chats/archived"))).json().chats).toEqual([]);
+  expect(app.db.select().from(agentMessages).where(eq(agentMessages.threadId, `chat:${chat.id}`)).all()).toEqual([]);
+  expect((await admin.delete(url(`/chats/${chat.id}`))).statusCode).toBe(404);
+});
+
+it("gives the activity of all projects, with what belongs to none", async () => {
+  const projectId = (await admin.post(url("/projects"), { name: "App" })).json().project.id as string;
+  await begin(null);
+  for (const path of ["/messages/talks?limit=50", "/messages/thread?limit=100&withTasks=1", "/events?limit=200"]) {
+    for (const project of ["", "&project="]) expect((await admin.get(url(path + project))).statusCode, path + project).toBe(200);
+  }
+  const types = async (more = "") => (await admin.get(url(`/events?limit=200${more}`))).json().events.map((e: { eventType: string }) => e.eventType);
+  expect(await types()).toContain("token_created");
+  expect(await types(`&project=${projectId}`)).not.toContain("token_created");
 });
 
 it("shows a picture on the agent's computer in the answer, and names the conversation, unless a person did", async () => {

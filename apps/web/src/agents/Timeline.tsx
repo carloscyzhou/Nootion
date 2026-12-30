@@ -4,6 +4,7 @@ import { CheckCheck, ChevronRight, Clock, CornerUpLeft, X } from "lucide-react";
 import {
   AGENT_TASK_STATUSES,
   intlLocale,
+  isMessageKey,
   t,
   type AgentEventInfo,
   type AgentFile,
@@ -65,6 +66,7 @@ const SYSTEM = new Set<AgentEventInfo["eventType"]>([
   "question_acked",
   "question_resumed",
   "question_reminded",
+  "runner_account_synced",
   "quota_low",
   "quota_exhausted",
   "quota_recovered",
@@ -98,7 +100,7 @@ function tuningChange(before: unknown, after: unknown): string {
 type Sentence = { who: string | null; what: string; more: string };
 
 /** An event as a sentence: who, what they did, and what they wrote with it. */
-function sentence(e: AgentEventInfo, nameOf: (agentId: string) => string = () => ""): Sentence | null {
+export function sentence(e: AgentEventInfo, nameOf: (agentId: string) => string = () => ""): Sentence | null {
   const p = e.payload;
   const agent = e.agentName ?? text(p.name);
   const who = e.actorUserName ?? (agent || t("agents.someone"));
@@ -132,12 +134,16 @@ function sentence(e: AgentEventInfo, nameOf: (agentId: string) => string = () =>
       | "task_invited"
       | "invitation_accepted"
       | "invitation_declined"
+      | "runner_account_synced"
+      | "runner_account_paused"
+      | "runner_account_resumed"
+      | "runner_account_deleted"
     >,
     more = "",
     subject = who,
   ) => ({
     who: subject,
-    what: t(`agents.event.${key}` as "agents.event.task_created"),
+    what: t(`agents.event.${key}`),
     more,
   });
   switch (e.eventType) {
@@ -240,8 +246,14 @@ function sentence(e: AgentEventInfo, nameOf: (agentId: string) => string = () =>
     case "invitation_accepted":
     case "invitation_declined":
       return { who, what: t(`agents.event.${e.eventType}`, { name: text(p.invited) }), more: "" };
+    case "runner_account_synced":
+    case "runner_account_paused":
+    case "runner_account_resumed":
+    case "runner_account_deleted":
+      return { who, what: t(`agents.event.${e.eventType}`, { name: text(p.label) }), more: "" };
     default:
-      return plain(e.eventType);
+      // A page left open meets events of a newer server.
+      return isMessageKey(`agents.event.${e.eventType}`) ? plain(e.eventType) : null;
   }
 }
 
@@ -278,8 +290,6 @@ const kindOf = ({ message, event }: Item): ActivityKind =>
         : ["task_blocked", "task_unblocked", "task_failed", "question_escalated", "question_defaulted"].includes(event!.eventType)
           ? "blocked"
           : "state";
-
-const LIST = "mx-auto w-full max-w-3xl";
 
 export interface FeedTaskGroup<T> {
   key: string;
@@ -395,14 +405,16 @@ export function Timeline({
     () => (taskId || groupMode !== "grouped" ? [] : groupFeedByTask(items, (id) => tasks.find((x) => x.id === id)?.title ?? null)),
     [taskId, groupMode, items, tasks],
   );
+  // Beside a task it has a narrow column.
+  const pad = taskId ? "px-4" : "px-4 @3xl:px-6";
   const error = thread.error ?? events.error ?? talks.error;
   const loading = !error && (!thread.data || !events.data || (!taskId && !talks.data));
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-agents-timeline>
       {canComment && (
-        <div className="shrink-0 px-4 pt-1 pb-3">
-          <div className={LIST}>
+        <div className={`shrink-0 pt-1 pb-3 ${pad}`}>
+          <div>
             <Composer
               key={taskId ?? projectId ?? ""}
               taskId={taskId}
@@ -416,8 +428,8 @@ export function Timeline({
         </div>
       )}
       {!taskId && (
-        <div className="shrink-0 px-4 pb-2">
-          <div className={`${LIST} flex items-center justify-end`}>
+        <div className={`shrink-0 pb-2 ${pad}`}>
+          <div className="flex items-center justify-end">
             <Segments
               label={t("agents.activity")}
               options={[
@@ -430,9 +442,9 @@ export function Timeline({
           </div>
         </div>
       )}
-      <div className="ag-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pt-1 pb-6">
+      <div className={`ag-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain pt-1 pb-6 ${pad}`}>
         {error && (
-          <div className={`${LIST} flex items-center gap-3`}>
+          <div className="flex items-center gap-3">
             <ErrorText error={error} />
             <Button small variant="plain" onClick={() => void Promise.all([thread.refetch(), events.refetch(), ...(taskId ? [] : [talks.refetch()])])}>
               {t("connectors.retry")}
@@ -440,7 +452,7 @@ export function Timeline({
           </div>
         )}
         {loading ? (
-          <ol className={`${LIST} nt-skeleton`} role="status" aria-label={t("common.loading")}>
+          <ol className="nt-skeleton" role="status" aria-label={t("common.loading")}>
             {["w-1/2", "w-2/3", "w-2/5", "w-3/5", "w-1/2"].map((width, i) => (
               <li key={i} className="flex h-12 items-center gap-3">
                 <SkeletonBar className="size-5" />
@@ -449,7 +461,7 @@ export function Timeline({
             ))}
           </ol>
         ) : !taskId && groupMode === "grouped" && taskGroups.length > 0 ? (
-          <div className={`${LIST} space-y-3`} data-activity-grouped>
+          <div className="space-y-3" data-activity-grouped>
             {taskGroups.map((group) => {
               const collapsed = !!collapsedGroups[group.key];
               const taskObj = group.taskId ? tasks.find((x) => x.id === group.taskId) : undefined;
@@ -500,7 +512,7 @@ export function Timeline({
             })}
           </div>
         ) : (
-          <ol className={LIST}>
+          <ol>
             {items.map(({ id, message, event, more, talk }) =>
               message ? (
                 <MessageItem key={id} message={message} talk={talk} showTask={!taskId} onReply={canComment ? () => reply(message) : undefined} />
@@ -512,7 +524,7 @@ export function Timeline({
           </ol>
         )}
         {!loading && system.length > 0 && (
-          <section className={`${LIST} mt-2 border-t border-line pt-2`} data-system-events={system.length}>
+          <section className="mt-2 border-t border-line pt-2" data-system-events={system.length}>
             <button
               type="button"
               onClick={() => setSystemOpen(!systemOpen)}

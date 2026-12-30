@@ -3,6 +3,7 @@ import { useSearchParams } from "react-router-dom";
 import { keepPreviousData, useQueries, useQuery } from "@tanstack/react-query";
 import {
   Archive,
+  ArchiveRestore,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -18,6 +19,7 @@ import {
   ScrollText,
   Settings2,
   Sparkles,
+  Trash2,
   TriangleAlert,
   Users,
   X,
@@ -37,7 +39,9 @@ import {
 import { MenuButton } from "../components/SidebarLayout";
 import { SyncStatus } from "../components/SyncStatus";
 import { SkeletonBar, SkeletonLines } from "../components/Skeleton";
+import { ErrorText } from "../components/ui";
 import { api } from "../lib/api";
+import { ask } from "../lib/confirm";
 import { workspaceName } from "../lib/labels";
 import { useWorkspaces } from "../lib/queries";
 import { useKept } from "../lib/kept";
@@ -267,10 +271,10 @@ export function AgentsPage() {
   const view = isView(selected) ? selected! : BOARD;
   const closed = all.filter((x) => stageOf(x) === "closed").sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const conversations = chats.flatMap((q) => q.data ?? []).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  const openConversation = (projectId: string, chat: string, child?: string) => {
+  const openConversation = (projectId: string | null, chat: string, child?: string) => {
     setRailOpen(false);
     setLastView(CHAT);
-    setParams({ ...(only ? { space: only.id } : {}), project: projectId, task: child ?? CHAT, chat });
+    setParams({ ...(only ? { space: only.id } : {}), ...(projectId ? { project: projectId } : {}), task: child ?? CHAT, chat });
   };
   const activeChats = conversations
     .filter((c) => c.waiting && (!project || c.projectId === project.id));
@@ -478,7 +482,7 @@ export function AgentsPage() {
           <ChevronRight size={16} className={opened.__history ? "rotate-90" : ""} />
         </RailRow>
         {opened.__history && spaces.filter((s) => s.canEdit).map((s) => (
-          <ArchivedChats key={s.spaceId} space={s} />
+          <ArchivedChats key={s.spaceId} space={s} shown={!agent && !task && view === CHAT ? params.get("chat") : null} onOpen={(c) => openConversation(c.projectId, c.id)} />
         ))}
       </RailSection>
       <RailSection
@@ -952,8 +956,8 @@ function ActivityView({ spaces, project, onProject }: { spaces: AgentSpace[]; pr
   const agent = agents.find((a) => a.id === who);
   const agentIds = useMemo(() => (agent ? [agent.id] : undefined), [agent]);
   return (
-    <div className="mx-auto flex h-full min-h-0 w-full max-w-4xl flex-1 flex-col overflow-hidden pt-4">
-      <div className="shrink-0 space-y-3 px-4 pb-3 *:mx-auto *:max-w-3xl">
+    <div className="flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden pt-4">
+      <div className="shrink-0 px-4 pb-3 @3xl:px-6">
         <div className="flex h-9 gap-2 overflow-x-auto [scrollbar-width:none]" role="group" aria-label={t("agents.activity.filter")}>
           {spaces.length > 1 && !project && (
             <Picker
@@ -1007,12 +1011,12 @@ function ActivityView({ spaces, project, onProject }: { spaces: AgentSpace[]; pr
   );
 }
 
-function ArchivedChats({ space }: { space: AgentSpace }) {
+function ArchivedChats({ space, shown, onOpen }: { space: AgentSpace; shown: string | null; onOpen: (chat: AgentChatInfo) => void }) {
   const { spaceId, projects } = space;
-  const restore = useAgentAction(spaceId);
+  const act = useAgentAction(spaceId);
   const history = useQuery({
     queryKey: ["agents", spaceId, "archivedChats"],
-    queryFn: async () => (await api<{ chats: Pick<AgentChatInfo, "id" | "title" | "projectId">[] }>(spacePath(spaceId, "/chats/archived"))).chats,
+    queryFn: async () => (await api<{ chats: AgentChatInfo[] }>(spacePath(spaceId, "/chats/archived"))).chats,
   });
   if (history.isLoading) return <SkeletonLines count={2} className="p-2" />;
   if (!history.data) return <Button small onClick={() => void history.refetch()}>{t("connectors.retry")}</Button>;
@@ -1023,16 +1027,26 @@ function ArchivedChats({ space }: { space: AgentSpace }) {
         const name = projects.find((p) => p.id === chat.projectId)?.name;
         const title = [name, chat.title || t("agents.chat.new")].filter(Boolean).join(" / ");
         return (
-          <div key={chat.id} className="flex h-9 items-center gap-2">
-            <span className="min-w-0 flex-1 truncate" title={title}>{title}</span>
-            <Button small variant="plain" disabled={restore.isPending}
-              onClick={() => restore.mutate({ path: `/chats/${chat.id}`, method: "PATCH", body: { archived: false } })}>
-              {t("agents.project.unarchive")}
-            </Button>
+          <div key={chat.id} className="flex h-9 items-center">
+            <div className="min-w-0 flex-1">
+              <RailRow active={shown === chat.id} onClick={() => onOpen(chat)} data={{ "data-archived-chat": chat.id }}>
+                <span className="min-w-0 flex-1 truncate" title={title}>{title}</span>
+              </RailRow>
+            </div>
+            <IconButton label={t("agents.project.unarchive")} disabled={act.isPending} className="size-8 shrink-0 rounded-lg" data-chat-unarchive=""
+              onClick={() => act.mutate({ path: `/chats/${chat.id}`, method: "PATCH", body: { archived: false } })}>
+              <ArchiveRestore size={16} />
+            </IconButton>
+            <IconButton label={t("common.delete")} disabled={act.isPending} className="size-8 shrink-0 rounded-lg" data-chat-delete=""
+              onClick={async () => {
+                if (await ask(t("agents.chat.confirmDelete", { title }))) act.mutate({ path: `/chats/${chat.id}`, method: "DELETE" });
+              }}>
+              <Trash2 size={16} />
+            </IconButton>
           </div>
         );
       })}
-      {restore.isError && <span role="alert" className="text-xs text-bad">{String(restore.error)}</span>}
+      <ErrorText error={act.error} />
     </div>
   );
 }

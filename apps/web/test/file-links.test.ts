@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseFileLink } from "../src/agents/fileLinks";
+import { parseFileLink, wholePath } from "../src/agents/fileLinks";
 
 describe("parseFileLink", () => {
   it("parses relative file paths with optional line and range suffixes", () => {
@@ -26,4 +26,11 @@ describe("parseFileLink", () => {
     expect(parseFileLink("../secret.ts")).toBeNull();
     expect(parseFileLink("3/5")).toBeNull();
   });
+});
+
+it("finds a file named from inside its package, unless several end so", () => {
+  const files = ["apps/web/test/design.test.ts", "apps/web/test/agents.test.ts", "apps/server/test/agents.test.ts", "README.md"];
+  expect(wholePath(files, "test/design.test.ts")).toBe("apps/web/test/design.test.ts");
+  expect(wholePath(files, "test/agents.test.ts")).toBe("test/agents.test.ts");
+  expect(wholePath(files, "README.md")).toBe("README.md");
 });

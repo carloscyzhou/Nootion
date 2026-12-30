@@ -27,9 +27,20 @@ const TREE_TTL_MS = 10_000;
 
 const run = promisify(execFile);
 
+/** The folder git asks about: the root of the checkout `dir` is in, which may belong to another account than the server's. */
+function checkoutRoot(dir: string): string {
+  const start = fs.realpathSync(dir);
+  for (let at = start; ; at = path.dirname(at)) {
+    if (fs.existsSync(path.join(at, ".git"))) return at;
+    if (at === path.dirname(at)) return start;
+  }
+}
+/** Git compares with forward slashes, on Windows too. */
+const safeDirectory = (dir: string) => `safe.directory=${checkoutRoot(dir).replaceAll(path.sep, "/")}`;
+
 /** Never the sync kind: the whole server would stand still while git looks through a repository. */
 async function runGit(cwd: string, args: string[], maxBuffer = 4 * 1024 * 1024): Promise<string> {
-  const { stdout } = await run("git", ["-c", `safe.directory=${cwd}`, "-c", "core.quotepath=off", ...args], {
+  const { stdout } = await run("git", ["-c", safeDirectory(cwd), "-c", "core.quotepath=off", ...args], {
     cwd,
     encoding: "utf8",
     env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
@@ -58,14 +69,45 @@ async function gitTopLevel(dir: string): Promise<string | null> {
   return top ? path.resolve(top) : null;
 }
 
+/** The addresses of its remotes, as they were written: `git remote -v` shows them with the mirrors of `insteadOf`. */
+async function remotesOf(dir: string): Promise<string[]> {
+  const listed = (await tryGit(dir, ["config", "--get-regexp", "^remote\\..*\\.url$"])) ?? "";
+  return listed.split("\n").flatMap((line) => line.trim().split(/\s+/).slice(1));
+}
+
 async function repoMatchesKey(dir: string, key: string): Promise<boolean> {
-  const remotes = await tryGit(dir, ["remote", "-v"]);
-  if (!remotes) return false;
-  for (const line of remotes.split("\n")) {
-    const remoteUrl = line.split(/\s+/)[1] ?? "";
-    if (repositoryKey(remoteUrl) === key) return true;
-  }
-  return false;
+  return (await remotesOf(dir)).some((url) => repositoryKey(url) === key);
+}
+
+const repoName = (address: string) =>
+  address
+    .replace(/[\\/]+$/, "")
+    .replace(/\.git$/i, "")
+    .split(/[\\/:]/)
+    .pop()!
+    .toLowerCase();
+
+/**
+ * Whether the server's own checkout is the project's repository though its remote has another address (a mirror, an SSH
+ * alias): one of the same name, that holds a commit the project's tasks made. Never by one of the two alone.
+ */
+async function isProjectCheckout(app: FastifyInstance, dir: string, key: string, spaceId: string, projectId: string): Promise<boolean> {
+  if (!(await remotesOf(dir)).some((url) => repoName(url) === repoName(key))) return false;
+  const made = app.db
+    .select({ activity: agentTasks.activity })
+    .from(agentTasks)
+    .where(and(eq(agentTasks.spaceId, spaceId), eq(agentTasks.projectId, projectId), isNotNull(agentTasks.activity)))
+    .orderBy(desc(agentTasks.updatedAt))
+    .limit(100)
+    .all()
+    .flatMap((r) => r.activity?.commits ?? [])
+    .filter((c) => COMMIT_RE.test(c.id) && c.title);
+  if (!made.length) return false;
+  const held = await tryGit(dir, ["log", "--no-walk", "--ignore-missing", "--format=%H%x09%s", ...made.map((c) => c.id), "--"]);
+  return (held ?? "").split("\n").some((line) => {
+    const [id = "", title = ""] = line.split("\t");
+    return made.some((c) => id.startsWith(c.id.toLowerCase()) && title.trim().slice(0, 200) === c.title.trim());
+  });
 }
 
 function savedRunnerProjectDirs(): string[] {
@@ -414,7 +456,7 @@ export async function readWorkspaceFile(rootDir: string | null, rawPath: string,
 
   if (commit && gitRepo) {
     try {
-      const { stdout: buf } = await run("git", ["-c", `safe.directory=${resolvedRoot}`, "show", `${commit}:${relPath}`], {
+      const { stdout: buf } = await run("git", ["-c", safeDirectory(resolvedRoot), "show", `${commit}:${relPath}`], {
         cwd: resolvedRoot,
         encoding: "buffer",
         env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
@@ -566,6 +608,7 @@ export async function resolveLocalWorkspace(
       for (const dir of candidates) {
         if (await repoMatchesKey(dir, key)) return path.resolve(dir);
       }
+      if (cwdTop && opts.projectId && (await isProjectCheckout(app, cwdTop, key, opts.spaceId, opts.projectId))) return cwdTop;
     }
   }
 
