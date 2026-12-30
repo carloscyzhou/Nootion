@@ -15,12 +15,14 @@ import {
   type AgentMessageInfo,
   type AgentTaskInfo,
   type AgentToolUse,
+  type AgentUsage,
   type Dispatch,
   type Locale,
 } from "@nootion/shared";
 import type { z } from "zod";
 import type { agentChatInput, agentChatMessageInput, agentChatSummaryInput, agentChatUpdateInput } from "@nootion/shared";
 import type { AgentCaller } from "./agents.js";
+import { usageList } from "./agent-usage.js";
 import { agentChats, agentMessages, agentProjects, agentTasks, users } from "./db/schema.js";
 import { HttpError } from "./http.js";
 import { withLocale } from "./i18n.js";
@@ -128,7 +130,7 @@ export function createAgentChats(app: FastifyInstance) {
       .find((m) => m.kind !== "status_update" && !m.id.startsWith(CHAT_RECEIPT_PREFIX));
     return last?.fromType === "human";
   };
-  const toInfo = ({ ownerUserId: _, archivedAt: __, createdAt, updatedAt, ...row }: Row): AgentChatInfo => ({
+  const toInfo = ({ ownerUserId: _, archivedAt: __, usageBy: ___, createdAt, updatedAt, ...row }: Row): AgentChatInfo => ({
     ...row,
     waiting: waiting(row.id),
     createdAt: createdAt.toISOString(),
@@ -195,7 +197,7 @@ export function createAgentChats(app: FastifyInstance) {
       );
     },
 
-    read(caller: AgentCaller, spaceId: string, id: string): { chat: AgentChatInfo; messages: AgentMessageInfo[]; tasks: Record<string, AgentTaskInfo[]>; liveActivity: AgentChatActivity | null } {
+    read(caller: AgentCaller, spaceId: string, id: string): { chat: AgentChatInfo; usageBy: AgentUsage[]; messages: AgentMessageInfo[]; tasks: Record<string, AgentTaskInfo[]>; liveActivity: AgentChatActivity | null } {
       const chat = own(caller, spaceId, id);
       const { messages } = collab.getThread(spaceId, { threadId: threadOf(id), recentLimit: 500, viewer: collab.viewerOf(caller, false) });
       const made = messages.length
@@ -209,7 +211,8 @@ export function createAgentChats(app: FastifyInstance) {
       const tasks: Record<string, AgentTaskInfo[]> = {};
       for (const m of made) (tasks[m.for!] ??= []).push(collab.getTask(spaceId, m.id, caller));
       const info = toInfo(chat);
-      return { chat: info, messages, tasks, liveActivity: info.waiting ? (liveActivity.get(id) ?? null) : null };
+      const names = new Map(collab.listAgents(spaceId, { includeRevoked: true }).map((a) => [a.id, a.name]));
+      return { chat: info, usageBy: usageList(chat.usageBy, names), messages, tasks, liveActivity: info.waiting ? (liveActivity.get(id) ?? null) : null };
     },
 
     /** Says something; with `replaceId`, instead of what was said from there on. */

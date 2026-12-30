@@ -40,7 +40,7 @@ import { canAnswer } from "./clis.js";
 import type { FairCliQueue } from "./fair-queue.js";
 import { fetchFiles, filesFolder, filesOf, filesToSend, optimizeScreenshotsForSend, removeFolder, type LocalFile } from "./files.js";
 import { nextTry, ProbeUnknownError, QuotaError, sanitizeProbeOutput } from "./quota.js";
-import { defaultCliAnswerer, defaultCliExecutor, defaultCliProbe, selectTaskToolGroups, type AgentAnswerer, type AgentExecutor } from "./adapters.js";
+import { defaultCliAnswerer, defaultCliExecutor, defaultCliProbe, selectTaskToolGroups, type AgentAnswerer, type AgentExecutor, type CliExecutionResult } from "./adapters.js";
 import { say, speak } from "./say.js";
 import { formatResult } from "./security.js";
 import { detectGuiSession, guiSessionUnknownProbe, type GuiSessionCheck } from "./session.js";
@@ -170,6 +170,25 @@ const TUNING_EVERY_MS = 6 * 60 * 60_000;
 const SKILL_SYNC_EVERY_MS = 5 * 60_000;
 /** How often what a run has used is told while it goes on. */
 const USED_EVERY_MS = 30_000;
+/** Input and output are 0 when only the sum is known. */
+interface Tokens {
+  tokens: number;
+  input: number;
+  output: number;
+}
+interface Used extends Tokens {
+  costCents: number;
+  model: string;
+}
+const NOTHING: Tokens = { tokens: 0, input: 0, output: 0 };
+const plus = (a: Tokens, b: Tokens, sign = 1): Tokens => ({ tokens: a.tokens + sign * b.tokens, input: a.input + sign * b.input, output: a.output + sign * b.output });
+const usedDelta = (u: Used) => ({
+  tokensDelta: u.tokens,
+  costCentsDelta: u.costCents,
+  ...(u.input || u.output ? { inputTokensDelta: u.input, outputTokensDelta: u.output } : {}),
+  ...(u.model ? { model: u.model.slice(0, 120) } : {}),
+});
+
 const tuneOf = (agent: AgentInfo | null) => ({ model: agent?.model ?? "", effort: agent?.effort ?? "" });
 
 const short = (text: string) => text.replace(/\s+/g, " ").slice(0, 120);
@@ -848,7 +867,7 @@ export class AgentRunner {
   }
 
   /** Says what it does now; what was used counts for `usedFor`, a task, if any. */
-  async sendHeartbeat(tokensDelta = 0, costCentsDelta = 0, usedFor: string | null = null): Promise<void> {
+  async sendHeartbeat(used?: Used, usedFor: { taskId?: string; chatId?: string } = {}): Promise<void> {
     if (!this.running) return;
     const told = this.config.plan?.() ?? null;
     // Told before the account was switched, it is the other one's.
@@ -862,14 +881,13 @@ export class AgentRunner {
     this.planLooked = false;
     const res = await this.api<{ agent: AgentInfo }>("POST", "/agents/heartbeat", {
       status: sent.length ? "busy" : "idle",
-      currentTaskId: usedFor,
+      currentTaskId: usedFor.taskId ?? null,
       runningTaskIds: sent.map((s) => s.taskId),
       quota: this.quota,
       ...(news ? { plan } : {}),
       ...(planChecked ? { planChecked } : {}),
       ...(accountChanged ? { account } : {}),
-      ...(tokensDelta > 0 ? { tokensDelta } : {}),
-      ...(costCentsDelta > 0 ? { costCentsDelta } : {}),
+      ...(used && (used.tokens > 0 || used.costCents > 0) ? { ...usedDelta(used), ...(usedFor.chatId ? { chatId: usedFor.chatId } : {}) } : {}),
     });
     if (news) this.planSentAt = plan?.at ?? "";
     if (accountChanged) this.accountSentKey = accountKey;
@@ -898,6 +916,14 @@ export class AgentRunner {
         // Best-effort sync; never disrupts task heartbeats.
       }
     }
+  }
+
+  /** What runs when none is chosen, as far as it is known. */
+  private usualModelNow = (): string => this.config.defaults?.().model ?? this.usualModel ?? "";
+
+  /** What an answer took, and the model that ran, else the one asked for. */
+  private usedIn(res: Pick<CliExecutionResult, "tokensUsed" | "inputTokens" | "outputTokens" | "model" | "costCentsUsed">, asked: string): Used {
+    return { tokens: res.tokensUsed, input: res.inputTokens ?? 0, output: res.outputTokens ?? 0, costCents: res.costCentsUsed, model: res.model || asked || this.usualModelNow() };
   }
 
   /** Tells Nootion which models there are to choose from: now and then, and with another account, they change. */
@@ -1228,7 +1254,7 @@ export class AgentRunner {
       idempotencyKey: `answer-${message.id}`,
     });
     this.log("info", `Answered ${message.senderName}: ${short(answer.text)}`);
-    if (answer.tokensUsed > 0 || answer.costCentsUsed > 0) await this.sendHeartbeat(answer.tokensUsed, answer.costCentsUsed);
+    if (answer.tokensUsed > 0 || answer.costCentsUsed > 0) await this.sendHeartbeat(this.usedIn(answer, tuneOf(who.agent).model));
   }
 
   /** In a conversation: with all that was said in it, whoever answered before, and with the tasks and notes the answer asks for. */
@@ -1349,7 +1375,7 @@ export class AgentRunner {
         cachedSkills: this.cachedSkills,
         ...(sessionId ? { sessionId } : {}),
       });
-      if (said.tokensUsed > 0 || said.costCentsUsed > 0) await this.sendHeartbeat(said.tokensUsed, said.costCentsUsed);
+      if (said.tokensUsed > 0 || said.costCentsUsed > 0) await this.sendHeartbeat(this.usedIn(said, model), { chatId: ctx.chat.id });
       return { text: said.text.trim(), sessionId: said.sessionId };
     };
     const keyOf = (part: string) => createHash("sha256").update(part).digest("hex").slice(0, 12);
@@ -1927,26 +1953,39 @@ export class AgentRunner {
       const { task: now } = await this.api<{ task: AgentTaskInfo }>("GET", taskUrl);
       return now.assigneeAgentId === me.id && (now.status === "claimed" || now.status === "in_progress") ? null : now;
     };
-    let totalTokens = 0;
+    let total = NOTHING;
     let totalCostCents = 0;
+    /** What was used so far is told before another model goes on. */
+    let model = "";
+    const runsWith = (next: string | undefined) => {
+      if (!next || next === model) return;
+      tellUsed();
+      model = next;
+    };
     /** What the run that goes on has used: it says so in its answer only, which it doesn't give when it is ended. */
-    let running = 0;
+    let running = NOTHING;
     /** Of both, what Nootion knows already. */
-    let told = 0;
+    let told = NOTHING;
+    const untold = (): Tokens => {
+      const left = (key: keyof Tokens) => Math.max(0, total[key] + running[key] - told[key]);
+      const [input, output] = [left("input"), left("output")];
+      return { tokens: Math.max(left("tokens"), input + output), input, output };
+    };
     const tellUsed = () => {
-      const more = totalTokens + running - told;
-      if (more <= 0) return;
-      told += more;
+      const more = untold();
+      if (!more.tokens) return;
+      told = plus(told, more);
       // Told with the next one.
-      void this.sendHeartbeat(more, 0, activeTask.id).catch(() => (told -= more));
+      void this.sendHeartbeat({ ...more, costCents: 0, model }, { taskId: activeTask.id }).catch(() => (told = plus(told, more, -1)));
     };
     const telling = setInterval(tellUsed, this.config.activityIntervalMs ?? USED_EVERY_MS);
     telling.unref?.();
     /** What was used counts for the task, also when it was stopped or goes on with another agent. */
     const count = async () => {
-      const [tokens, cost] = [totalTokens + running - told, totalCostCents];
-      totalTokens = running = totalCostCents = told = 0;
-      if (tokens > 0 || cost > 0) await this.sendHeartbeat(tokens, cost, activeTask.id).catch((e) => this.log("warn", `Couldn't tell what was used: ${(e as Error).message}`));
+      const used = { ...untold(), costCents: totalCostCents, model };
+      total = running = told = NOTHING;
+      totalCostCents = 0;
+      if (used.tokens > 0 || used.costCents > 0) await this.sendHeartbeat(used, { taskId: activeTask.id }).catch((e) => this.log("warn", `Couldn't tell what was used: ${(e as Error).message}`));
     };
     try {
       // Fetch the budget-bounded context_pack before starting execution (§4.4, §5).
@@ -1954,6 +1993,7 @@ export class AgentRunner {
 
       const run = runFor(me, { ...contextPack.task, dependsOnCount: contextPack.dependencies.length, mode: "implement" });
       const tune = { model: run.model, effort: run.effort };
+      model = tune.model || this.usualModelNow();
       const how = [tune.model, tune.effort, run.saves ? say("5 小时额度偏低，已降档", "little left of 5 hours: a lighter run") : ""].filter(Boolean).join(" · ");
       let tokenBudget = contextPack.task.tokenBudget;
       const { tokensUsed } = contextPack.task;
@@ -2048,9 +2088,10 @@ export class AgentRunner {
             ...(currentSessionId ? { sessionId: currentSessionId } : {}),
             ...(followUpPrompt ? { followUpPrompt } : {}),
             onProgress: (p) => {
-              if (p.tokens !== undefined) running = p.tokens;
+              runsWith(p.model);
+              if (p.tokens !== undefined) running = { tokens: p.tokens, input: p.inputTokens ?? 0, output: p.outputTokens ?? 0 };
               // Ended at once, not when it is done: what was used is told, and Nootion asks whether it goes on.
-              if (tokenBudget && tokensUsed + totalTokens + running > tokenBudget) {
+              if (tokenBudget && tokensUsed + total.tokens + running.tokens > tokenBudget) {
                 stopReason = "budget_exceeded";
                 this.slots.get(activeTask.id)?.abort.abort();
               }
@@ -2085,8 +2126,9 @@ export class AgentRunner {
         }
 
         if (execRes) {
-          totalTokens += execRes.tokensUsed || running;
-          running = 0;
+          runsWith(execRes.model);
+          total = plus(total, execRes.tokensUsed ? { tokens: execRes.tokensUsed, input: execRes.inputTokens ?? 0, output: execRes.outputTokens ?? 0 } : running);
+          running = NOTHING;
           totalCostCents += execRes.costCentsUsed;
           if (execRes.summary) lastSummary = execRes.summary;
           if (execRes.stderr) lastStderr = execRes.stderr;
@@ -2125,8 +2167,8 @@ export class AgentRunner {
           }
         } else {
           // Step was preempted mid-flight by a human steering message: keep running token count and proceed straight to steering.
-          totalTokens += running;
-          running = 0;
+          total = plus(total, running);
+          running = NOTHING;
         }
 
         // Its command line may have moved the task on by itself, with Nootion's tools: that stands.
@@ -2234,12 +2276,12 @@ export class AgentRunner {
           worktree: wt.worktreePath,
           prUrl: lastPrUrl,
           testResult: lastTestResult,
-          tokensDelta: Math.max(0, totalTokens - told),
-          costCentsDelta: totalCostCents,
+          ...usedDelta({ ...untold(), costCents: totalCostCents, model }),
           idempotencyKey: `submit-${me.id}-${activeTask.id}-v${activeTask.version}`,
         },
       );
-      totalTokens = totalCostCents = told = 0;
+      total = told = NOTHING;
+      totalCostCents = 0;
       this.log("info", `Submitted task "${activeTask.title}" on branch ${wt.branch}`);
     } catch (err) {
       await count();
@@ -2335,7 +2377,7 @@ export class AgentRunner {
     this.planAfterRun(execRes.quotaLow);
 
     if (execRes.tokensUsed > 0 || execRes.costCentsUsed > 0) {
-      await this.sendHeartbeat(execRes.tokensUsed, execRes.costCentsUsed);
+      await this.sendHeartbeat(this.usedIn(execRes, run.model));
     }
 
     // A review that doesn't conclude is never an approval: the task waits for someone's decision.

@@ -27,10 +27,8 @@ import { AgentMark, Ago, cardClass, clock, IconButton, kindName, quotaText, Stat
 import { hasPlan, leftText, PlanSkeleton, PlanUsage } from "./PlanUsage";
 import { ProbeDetails } from "./ProbeDetails";
 import { RunnerGuide } from "./RunnerGuide";
-import { usageText } from "./TaskView";
+import { fmtTokens, splitText, sumUsage, usageText, usageToday } from "./Usage";
 
-const fmtTokens = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(2)}M` : n >= 1_000 ? `${(n / 1_000).toFixed(1)}K` : String(n));
-const fmtCost = (cents: number) => `$${(cents / 100).toFixed(2)}`;
 
 type QuotaHealth = "ok" | "low" | "out" | "offline";
 
@@ -50,8 +48,8 @@ const HEALTH: Record<QuotaHealth, { variant: "neutral" | "good" | "warn" | "bad"
 
 const BODY = "ag-scroll h-full min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-6 @3xl:p-6";
 const COLUMN = "mx-auto max-w-5xl space-y-10";
-const METRICS = "grid grid-cols-2 gap-px overflow-hidden rounded-2xl bg-line ring-1 ring-line @3xl:grid-cols-4";
-const METRIC = "flex h-24 min-w-0 flex-col justify-center gap-1 bg-card px-4 @3xl:px-5";
+const METRICS = "grid grid-cols-2 gap-px overflow-hidden rounded-2xl bg-line ring-1 ring-line @3xl:grid-cols-3";
+const METRIC = "flex h-24 min-w-0 flex-col justify-center gap-1 bg-card px-4 @max-3xl:last:col-span-2 @3xl:px-5";
 const AGENT_ROW = "grid h-18 w-full grid-cols-[2rem_minmax(0,1fr)] items-center gap-x-4 px-4 @3xl:grid-cols-[2rem_minmax(0,1fr)_9rem_13rem_1rem] @3xl:px-5";
 const TASK_ROW = "flex h-12 w-full items-center gap-4 px-4 @3xl:px-5";
 const HOVER = "text-left transition-colors outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset";
@@ -71,7 +69,7 @@ export function lastRows(): Rows {
   return rows;
 }
 
-/** What is left of the plans first, then the agents' quota health, reset timers, today's token/cost spend, and top-spending tasks. */
+/** What is left of the plans first, then the agents' quota health, reset timers, today's tokens, and top-spending tasks. */
 export function QuotaView({
   team,
   tasks,
@@ -90,23 +88,21 @@ export function QuotaView({
     .map((entry) => {
       const shown = mostTelling(entry);
       const tokens = entry.members.reduce((sum, m) => sum + m.budget.tokensUsedToday, 0);
-      const cents = entry.members.reduce((sum, m) => sum + m.budget.costCentsUsedToday, 0);
       const health = healthOf(shown);
-      return { id: entry.id, shown, tokens, cents, health };
+      return { id: entry.id, shown, tokens, split: splitText(sumUsage(usageToday(entry))), health };
     })
     .sort((a, b) => {
       const rank: Record<QuotaHealth, number> = { out: 0, low: 1, ok: 2, offline: 3 };
-      return rank[a.health] - rank[b.health] || b.cents - a.cents || b.tokens - a.tokens || a.shown.name.localeCompare(b.shown.name);
+      return rank[a.health] - rank[b.health] || b.tokens - a.tokens || a.shown.name.localeCompare(b.shown.name);
     });
 
   const totalTokens = rows.reduce((s, r) => s + r.tokens, 0);
-  const totalCents = rows.reduce((s, r) => s + r.cents, 0);
   const healthyCount = rows.filter((r) => r.health === "ok").length;
   const limitedCount = rows.filter((r) => r.health === "low" || r.health === "out").length;
 
   const topTasks = [...tasks]
-    .filter((x) => x.tokensUsed > 0 || x.costCentsUsed > 0 || x.status === "in_progress" || x.status === "claimed")
-    .sort((a, b) => b.costCentsUsed - a.costCentsUsed || b.tokensUsed - a.tokensUsed || (a.status === "in_progress" ? -1 : 1))
+    .filter((x) => x.tokensUsed > 0 || x.status === "in_progress" || x.status === "claimed")
+    .sort((a, b) => b.tokensUsed - a.tokensUsed || (a.status === "in_progress" ? -1 : 1))
     .slice(0, 10);
 
   const probeRows = rows.flatMap((r) => (r.shown.quota?.probe ? [{ id: r.id, shown: r.shown, probe: r.shown.quota.probe }] : []));
@@ -142,18 +138,17 @@ export function QuotaView({
           <Metric label={t("agents.quota.panel.available")} value={`${healthyCount} / ${rows.length}`} />
           <Metric label={t("agents.quota.panel.limited")} value={String(limitedCount)} bad={limitedCount > 0} />
           <Metric label={t("agents.quota.panel.tokensToday")} value={fmtTokens(totalTokens)} />
-          <Metric label={t("agents.quota.panel.costToday")} value={fmtCost(totalCents)} />
         </dl>
 
         <Section title={t("agents.quota.panel.agents")}>
           <ul className={`${cardClass} divide-y divide-line overflow-hidden`}>
-            {rows.map(({ id, shown, tokens, cents, health }) => {
+            {rows.map(({ id, shown, tokens, split, health }) => {
               const { variant, label } = HEALTH[health];
               const qText = quotaText(shown.quota, shown.scope === "conversation");
               const reason = shown.quota?.reason?.trim();
               // Used up, what was told before that no longer holds.
               const left = health === "out" ? null : leastLeft(shown);
-              const spent = t("agents.quota.panel.spentToday", { tokens: fmtTokens(tokens), cost: fmtCost(cents) });
+              const spent = t("agents.quota.panel.spentToday", { tokens: fmtTokens(tokens) });
               const shared = shown.sharedAccount?.isShared ? shown.sharedAccount : null;
               const sharedDetail = shared
                 ? t("agents.quota.sharedAccount.detail", { label: shared.label, users: shared.sharedWith.map((u) => u.userName).join(", ") })
@@ -192,7 +187,7 @@ export function QuotaView({
                       <span className="mt-1 block truncate text-xs text-dim @max-3xl:hidden" title={about}>
                         {about}
                       </span>
-                      <span className="mt-1 block truncate text-xs text-dim tabular-nums @3xl:hidden">{spent}</span>
+                      <span className="mt-1 block truncate text-xs text-dim tabular-nums @3xl:hidden">{[spent, split].filter(Boolean).join(" · ")}</span>
                     </span>
                     <span className="@max-3xl:hidden">
                       {left !== null && (
@@ -204,7 +199,12 @@ export function QuotaView({
                         </>
                       )}
                     </span>
-                    <span className="truncate text-right text-xs text-dim tabular-nums @max-3xl:hidden">{spent}</span>
+                    <span className="min-w-0 text-right text-xs text-dim tabular-nums @max-3xl:hidden">
+                      <span className="block truncate">{spent}</span>
+                      <span className="mt-1 block h-4 truncate" title={split}>
+                        {split}
+                      </span>
+                    </span>
                     <ChevronRight size={16} className="text-dim @max-3xl:hidden" />
                   </button>
                 </li>
@@ -245,7 +245,8 @@ export function QuotaView({
                 const over = !!(task.tokenBudget && (est ?? task.tokensUsed) > task.tokenBudget);
                 const estText = est !== null ? t("agents.quota.panel.estimated", { tokens: fmtTokens(est) }) : "";
                 const limitTip = [
-                  usageText(task.tokensUsed, task.costCentsUsed),
+                  usageText(task.tokensUsed),
+                  splitText(sumUsage(task.usageBy)),
                   estText,
                   task.tokenBudget ? `${t("agents.task.budget")}: ${fmtTokens(task.tokenBudget)}` : "",
                 ]
@@ -267,7 +268,7 @@ export function QuotaView({
                         {estText}
                       </span>
                       <span className="shrink-0 text-right text-xs whitespace-nowrap text-dim tabular-nums @3xl:w-36" title={limitTip}>
-                        {usageText(task.tokensUsed, task.costCentsUsed)}
+                        {usageText(task.tokensUsed)}
                       </span>
                       <ChevronRight size={16} className="shrink-0 text-dim @max-3xl:hidden" />
                     </button>
@@ -519,7 +520,7 @@ export function QuotaSkeleton() {
           <PlanSkeleton rows={rows.plans} bare={rows.bare} />
         </Section>
         <dl className={METRICS}>
-          {(["available", "limited", "tokensToday", "costToday"] as const).map((key) => (
+          {(["available", "limited", "tokensToday"] as const).map((key) => (
             <div key={key} className={METRIC}>
               <dt className="truncate text-xs text-dim">{t(`agents.quota.panel.${key}`)}</dt>
               <dd className="flex h-9 items-center">

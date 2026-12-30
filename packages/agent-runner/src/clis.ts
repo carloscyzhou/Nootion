@@ -108,9 +108,9 @@ const CLIS: Record<AgentCliKind, Cli> = {
     tune: { model: flag("--model"), effort: (effort) => ["-c", `model_reasoning_effort="${effort}"`], after: 1 },
     efforts: LEVELS,
     models: { args: ["debug", "models"], read: codexModels },
-    work: (prompt, dir) => ({ args: ["exec", "--cd", dir, "--sandbox", "workspace-write", prompt] }),
-    resume: (prompt, dir, sessionId) => ({ args: ["exec", "resume", "--cd", dir, "--sandbox", "workspace-write", sessionId, prompt] }),
-    answer: (prompt, dir) => ({ args: ["exec", "--cd", dir, "--skip-git-repo-check", "--sandbox", "read-only", prompt] }),
+    work: (prompt, dir) => ({ args: ["exec", "--cd", dir, "--json", "--sandbox", "workspace-write", prompt] }),
+    resume: (prompt, dir, sessionId) => ({ args: ["exec", "resume", "--cd", dir, "--json", "--sandbox", "workspace-write", sessionId, prompt] }),
+    answer: (prompt, dir) => ({ args: ["exec", "--cd", dir, "--json", "--skip-git-repo-check", "--sandbox", "read-only", prompt] }),
   },
   "claude-code": {
     binary: "claude",

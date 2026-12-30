@@ -53,6 +53,7 @@ import { RichText } from "./RichText";
 import { Section } from "./Split";
 import { Timeline } from "./Timeline";
 import { ProgressSection } from "./ToolLog";
+import { UsageTable, usageText, withRest } from "./Usage";
 
 export function TaskView({ task }: { task: AgentTaskInfo }) {
   const space = useAgentSpace();
@@ -365,7 +366,7 @@ function Properties({ task, canEdit, update }: { task: AgentTaskInfo; canEdit: b
     .filter((a) => holderIds.includes(a.id) && !a.revokedAt)
     .map((a) => (holderIds.length > 1 ? `${a.name}: ${agentState(a)}` : agentState(a)))
     .join(" · ");
-  const used = usageText(task.tokensUsed, task.costCentsUsed);
+  const used = usageText(task.tokensUsed);
   const limitBy = !task.tokenBudgetBy
     ? task.tokenBudget
       ? t("agents.task.budget.unknown")
@@ -509,27 +510,14 @@ function Properties({ task, canEdit, update }: { task: AgentTaskInfo; canEdit: b
   );
 }
 
-/** Who used how much of the total, once that isn't one agent alone. */
+/** Who used how much of the total, with which model. */
 function UsageBy({ task }: { task: AgentTaskInfo }) {
-  const apart = (key: "tokens" | "costCents") => task.usageBy.reduce((sum, u) => sum + u[key], 0);
-  const [tokens, cents] = [Math.max(0, task.tokensUsed - apart("tokens")), Math.max(0, task.costCentsUsed - apart("costCents"))];
-  const rest = tokens > 0 || cents > 0;
-  if (task.usageBy.length + Number(rest) < 2) return null;
-  const rows = [
-    ...task.usageBy.map((u) => ({ key: u.agentId, name: u.name || t("agents.someone"), used: u.tokens || u.costCents ? usageText(u.tokens, u.costCents) : t("agents.task.usage.untold") })),
-    ...(rest ? [{ key: "", name: t("agents.task.usage.before"), used: usageText(tokens, cents) }] : []),
-  ];
+  const list = withRest(task.usageBy, task.tokensUsed);
+  if (!list.length) return null;
   return (
-    <dl className="mt-4 grid gap-x-6 gap-y-1 border-t border-line pt-4 text-sm @2xl:grid-cols-2" data-usage-by>
-      {rows.map(({ key, name, used }) => (
-        <div key={key} className="flex min-w-0 items-center justify-between gap-3">
-          <dt className="min-w-0 truncate text-dim" title={name}>
-            {name}
-          </dt>
-          <dd className="shrink-0 tabular-nums">{used}</dd>
-        </div>
-      ))}
-    </dl>
+    <div className="mt-4 border-t border-line pt-2">
+      <UsageTable list={list} />
+    </div>
   );
 }
 
@@ -830,9 +818,6 @@ function QuestionCard({ task, asked }: { task: AgentTaskInfo; asked: NonNullable
     </Notice>
   );
 }
-
-export const usageText = (tokens: number, cents: number) =>
-  [`${tokens.toLocaleString()} tokens`, cents > 0 ? `$${(cents / 100).toFixed(2)}` : ""].filter(Boolean).join(" · ");
 
 /** The tasks before and under this one, and the pages it is about. */
 function TaskLinks({ task }: { task: AgentTaskInfo }) {

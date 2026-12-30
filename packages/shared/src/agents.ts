@@ -599,9 +599,22 @@ export const AGENT_LIMITS = {
 /** How many tasks and reviews a command line does side by side, unless told otherwise, and at most. 0 and 1: one after the other. */
 export const TASKS_AT_ONCE = { usual: 3, max: 10 } as const;
 
+/** What an agent used with one model. Without a split into input and output, both are 0 while the total isn't. */
+export interface AgentUsage {
+  agentId: string;
+  name: string;
+  /** As its command line calls it; empty: it wasn't told. */
+  model: string;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+}
+
 /** What an agent used today. */
 export interface AgentBudget {
   tokensUsedToday: number;
+  /** The same by model; what is missing to the total came without one. */
+  byModel?: Record<string, Pick<AgentUsage, "inputTokens" | "outputTokens" | "totalTokens">>;
   costCentsUsedToday: number;
   usageResetDay: string;
 }
@@ -987,8 +1000,8 @@ export interface AgentTaskInfo {
   maxAttempts: number;
   tokensUsed: number;
   costCentsUsed: number;
-  /** The same by agent, over every handoff; 0 is one that took the task and told nothing. What is missing to the total was used before it was kept apart. */
-  usageBy: { agentId: string; name: string; tokens: number; costCents: number }[];
+  /** The same by agent and model, over every handoff; 0 is one that took the task and told nothing. What is missing to the total was used before it was kept apart. */
+  usageBy: AgentUsage[];
   tokenBudget: number | null;
   /** Who set the limit: the default of the space, an agent or a person. Null: from before that was written down. */
   tokenBudgetBy: { type: "space" | "agent" | "human"; name: string | null; at: string } | null;
@@ -1421,15 +1434,28 @@ const cliAccountSchema = z.object({
   label: z.string().trim().min(1).max(120),
 });
 
+/** What was used since it was last told. */
+const usedFields = {
+  tokensDelta: z.number().int().min(0).max(100_000_000).optional(),
+  /** Of these, when the command line tells them apart. */
+  inputTokensDelta: z.number().int().min(0).max(100_000_000).optional(),
+  outputTokensDelta: z.number().int().min(0).max(100_000_000).optional(),
+  costCentsDelta: z.number().int().min(0).max(1_000_000).optional(),
+  /** The model that used them, as the command line calls it. */
+  model: z.string().trim().max(120).optional(),
+};
+export type UsedInput = z.infer<z.ZodObject<typeof usedFields>>;
+
 export const agentHeartbeatInput = z.object({
   agentId: z.string().trim().min(1).max(64).optional(),
   status: z.enum(["idle", "online", "busy"]).optional(),
   /** Along with runningTaskIds: the task that what was used is for. */
   currentTaskId: z.string().trim().min(1).max(64).nullable().optional(),
+  /** Of a runner: the conversation that what was used is for. */
+  chatId: z.string().trim().min(1).max(64).optional(),
   /** Of a runner: all it does now, tasks and reviews. Those missing in the answer aren't its any more. */
   runningTaskIds: z.array(z.string().trim().min(1).max(64)).max(50).optional(),
-  tokensDelta: z.number().int().min(0).max(100_000_000).optional(),
-  costCentsDelta: z.number().int().min(0).max(1_000_000).optional(),
+  ...usedFields,
   /** Null: the app answers as usual again. Left out: as before. */
   quota: z
     .object({
@@ -1621,8 +1647,7 @@ export const taskUpdateProgressInput = z.object({
   steps: z.array(z.object({ title: z.string().trim().min(1).max(200), done: z.boolean().default(false) })).max(30).optional(),
   branch: z.string().trim().min(1).max(200).nullable().optional(),
   worktree: z.string().trim().min(1).max(500).nullable().optional(),
-  tokensDelta: z.number().int().min(0).max(100_000_000).optional(),
-  costCentsDelta: z.number().int().min(0).max(1_000_000).optional(),
+  ...usedFields,
   /** What its runner started the command line with. */
   ran: taskRunSchema.optional(),
   idempotencyKey: idempotencyKeySchema,
@@ -1676,8 +1701,7 @@ export const taskSubmitInput = z.object({
   worktree: z.string().trim().min(1).max(500).nullable().optional(),
   testResult: z.string().trim().max(5000).nullable().optional(),
   reviewerAgentId: z.string().trim().min(1).max(64).nullable().optional(),
-  tokensDelta: z.number().int().min(0).max(100_000_000).optional(),
-  costCentsDelta: z.number().int().min(0).max(1_000_000).optional(),
+  ...usedFields,
   syncToPage: z.boolean().default(true),
   idempotencyKey: idempotencyKeySchema,
 });

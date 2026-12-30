@@ -95,6 +95,31 @@ describe("what a run is and uses", () => {
     await expect.poll(async () => (await taskOf(task.id)).status, { timeout: 8000 }).toBe("in_review");
     expect((await taskOf(task.id)).tokensUsed).toBe(1000);
   });
+
+  it("is kept apart by model, with input and output, when another one goes on", async () => {
+    const worker = await globalAgent("worker");
+    const task = await newTask(worker.id, { model: "opus" });
+    await run(worker.token, async ({ onProgress }) => {
+      onProgress!({ model: "claude-opus-5-6" });
+      onProgress!({ tokens: 30, inputTokens: 20, outputTokens: 10 });
+      return { summary: "done", tokensUsed: 50, inputTokens: 35, outputTokens: 15, model: "claude-opus-5-6", costCentsUsed: 0 };
+    });
+    await expect.poll(async () => (await taskOf(task.id)).status, { timeout: 8000 }).toBe("in_review");
+    const opus = { agentId: worker.id, model: "claude-opus-5-6", inputTokens: 35, outputTokens: 15, totalTokens: 50 };
+    expect((await taskOf(task.id)).usageBy).toMatchObject([opus]);
+    const beat = (body: object) => worker.api("/api/agents/heartbeat", { runningTaskIds: [], currentTaskId: task.id, ...body });
+    // Its runner gone, another one tells.
+    await runners.pop()!.stop();
+    await beat({ model: "claude-haiku-5-5", inputTokensDelta: 4, outputTokensDelta: 1 });
+    // An older runner tells the sum only.
+    await beat({ tokensDelta: 6 });
+    const now = await taskOf(task.id);
+    expect(now.tokensUsed).toBe(61);
+    expect(now.usageBy).toHaveLength(3);
+    expect(now.usageBy).toEqual(
+      expect.arrayContaining([expect.objectContaining(opus), expect.objectContaining({ model: "claude-haiku-5-5", inputTokens: 4, outputTokens: 1, totalTokens: 5 }), expect.objectContaining({ model: "", inputTokens: 0, totalTokens: 6 })]),
+    );
+  });
 });
 
 describe("who reviews a task", () => {

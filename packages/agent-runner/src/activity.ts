@@ -396,10 +396,25 @@ export const watchToolStream = (cwd: string, onActivity: OnActivity, logDir?: st
     for (const tool of event ? toolEventsIn(event, cwd, logDir) : []) onActivity(tool);
   });
 
+const count = (v: unknown) => (typeof v === "number" && v > 0 ? Math.round(v) : 0);
+
+/** What a command line says it used, without what its cache spared it. What it thought counts as output; without a split, both sides are 0. */
+export function readUsage(raw: unknown): { tokens: number; inputTokens: number; outputTokens: number } {
+  const usage = record(raw);
+  // Codex counts what came from its cache as input too.
+  const inputTokens = Math.max(0, count(usage.input_tokens) - count(usage.cached_input_tokens));
+  const said = count(usage.output_tokens);
+  const total = count(usage.total_tokens);
+  const outputTokens = inputTokens || said ? Math.max(said, total - inputTokens) : 0;
+  return { tokens: Math.max(total, inputTokens + outputTokens), inputTokens, outputTokens };
+}
+
 /** What is known of a run while it goes on: kept when it is ended before it could answer. */
 export interface RunProgress {
   /** Used so far, as its answer would count it. */
   tokens?: number;
+  inputTokens?: number;
+  outputTokens?: number;
   sessionId?: string;
   /** The model it took. */
   model?: string;
@@ -408,7 +423,7 @@ export interface RunProgress {
 /** Reads from the events of Claude Code and Antigravity, as they come, what a run has used, its session and its model. */
 export function watchRun(onProgress: (p: RunProgress) => void) {
   // A message is told once for each of its parts, each time with what all of it used.
-  const used = new Map<string, number>();
+  const used = new Map<string, ReturnType<typeof readUsage>>();
   return lineReader((line) => {
     const event = parse(line);
     if (event?.type === "system" && event.subtype === "init") {
@@ -429,18 +444,27 @@ export function watchRun(onProgress: (p: RunProgress) => void) {
     const usage = record(message.usage ?? step.usage);
     const id = message.id ?? step.step_index;
     if (id === undefined || typeof usage.output_tokens !== "number") return;
-    used.set(String(id), Number(usage.total_tokens ?? Number(usage.input_tokens ?? 0) + usage.output_tokens));
-    onProgress({ tokens: [...used.values()].reduce((a, b) => a + b, 0) });
+    used.set(String(id), readUsage(usage));
+    const sum = (key: "tokens" | "inputTokens" | "outputTokens") => [...used.values()].reduce((n, u) => n + u[key], 0);
+    onProgress({ tokens: sum("tokens"), inputTokens: sum("inputTokens"), outputTokens: sum("outputTokens") });
   });
 }
 
-/** A stream of events as the one list the rest of the runner reads, Antigravity's answer told as Claude Code's is. */
+/** A stream of events as the one list the rest of the runner reads, the answers of Antigravity and Codex told as Claude Code's is. */
 export function asOneAnswer(stdout: string): string {
   const events = stdout
     .split("\n")
     .map(parse)
     .filter((e) => e !== null);
   if (!events.length) return stdout;
+  const thread = events.find((e) => e.type === "thread.started");
+  if (thread) {
+    const said = events.map((e) => record(e.type === "item.completed" ? e.item : null)).filter((i) => i.type === "agent_message");
+    const end = events.filter((e) => e.type === "turn.completed" || e.type === "turn.failed").at(-1);
+    const failed = end?.type === "turn.failed";
+    const result = failed ? String(record(end!.error).message ?? "turn failed") : String(said.at(-1)?.text ?? "");
+    return JSON.stringify([{ type: "result", is_error: failed, result, usage: end?.usage, session_id: thread.thread_id }]);
+  }
   return JSON.stringify(
     events.map((e) => {
       if (e.event !== "result") return e;

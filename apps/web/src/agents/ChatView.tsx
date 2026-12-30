@@ -2,7 +2,7 @@ import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
 import { ArrowDown, Brain, ChevronRight, CircleAlert, FileDiff, MessageSquareText, Pencil, Plus, RotateCcw, Trash2 } from "lucide-react";
-import { chosenModel, t, type AgentChatActivity, type AgentChatInfo, type AgentInfo, type AgentMessageInfo, type AgentProject, type AgentTaskInfo, type WorkspaceChangesResponse } from "@nootion/shared";
+import { chosenModel, t, type AgentChatActivity, type AgentChatInfo, type AgentInfo, type AgentMessageInfo, type AgentProject, type AgentTaskInfo, type AgentUsage, type WorkspaceChangesResponse } from "@nootion/shared";
 import { SkeletonBar, SkeletonLines } from "../components/Skeleton";
 import { ErrorText } from "../components/ui";
 import { api } from "../lib/api";
@@ -21,6 +21,7 @@ import { canChooseEffort, canChooseModel, EffortPicker, ModelPicker } from "./Mo
 import { AgentMark, Ago, agentState, Button, cardClass, IconButton, Picker, StatusText } from "./parts";
 import { FileTypeIcon, RichText } from "./RichText";
 import { ChatProcessLog } from "./ToolLog";
+import { UsagePill } from "./Usage";
 
 const HEAD = "flex h-12 shrink-0 items-center gap-1 border-b border-line px-3";
 const ROW = "flex h-14 w-full items-center gap-3 rounded-lg px-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset";
@@ -28,7 +29,7 @@ const ROW = "flex h-14 w-full items-center gap-3 rounded-lg px-3 text-left outli
 const NEW = "new";
 const isReceipt = (m: AgentMessageInfo) => m.id.startsWith("rcpt-");
 
-type Read = { chat: AgentChatInfo; messages: AgentMessageInfo[]; tasks: Record<string, AgentTaskInfo[]>; liveActivity?: AgentChatActivity | null };
+type Read = { chat: AgentChatInfo; usageBy?: AgentUsage[]; messages: AgentMessageInfo[]; tasks: Record<string, AgentTaskInfo[]>; liveActivity?: AgentChatActivity | null };
 
 /** The conversations about a project, or about all tasks, or those with one agent: which ones there are, and the one that is open. */
 export function ChatView({ spaces, project, agentIds }: { spaces: AgentSpace[]; project: AgentProject | null; agentIds?: string[] }) {
@@ -293,6 +294,7 @@ function Conversation({
             <h2 className="min-w-0 flex-1 truncate px-2 text-sm font-semibold @max-3xl:hidden">{t("agents.chat.new")}</h2>
           )}
           {place}
+          {chat && <UsagePill list={read.data && (read.data.usageBy ?? [])} />}
           {chat && (
             <IconButton
               label={t("agents.files.changes")}

@@ -17,7 +17,7 @@ import { AgentMark, agentDoing, agentState, Ago, areaClass, Button, cardClass, c
 import { ProbeDetails } from "./ProbeDetails";
 import { useDraft } from "./RulesDialog";
 import { Pane, PaneFoot } from "./Split";
-import { usageText } from "./TaskView";
+import { UsageTable, usageToday, withRest } from "./Usage";
 import { Timeline } from "./Timeline";
 
 /** Paused somewhere is worth telling before anything else, then working. */
@@ -49,8 +49,8 @@ export function AgentView({
   const chats = own && agent.scope !== "conversation" && !agent.parentAgentId;
   const canEdit = own && editable.length > 0;
   const update = (body: Record<string, unknown>) => act.mutate(editable.map((m) => ({ spaceId: m.spaceId, path: `/${m.id}`, method: "PATCH", body })));
-  const sum = (of: (m: AgentInfo) => number) => members.reduce((n, m) => n + of(m), 0);
-  const [tokens, cents] = [sum((m) => m.budget.tokensUsedToday), sum((m) => m.budget.costCentsUsedToday)];
+  const tokens = members.reduce((n, m) => n + m.budget.tokensUsedToday, 0);
+  const today = withRest(usageToday({ id, agent, members }), tokens);
   const shown = mostTelling({ id, agent, members });
   const everyone = board.flatMap((s) => s.allAgents);
   const parent = agent.parentAgentId ? everyone.find((a) => a.id === agent.parentAgentId) : undefined;
@@ -159,9 +159,11 @@ export function AgentView({
         </Group>
       )}
       <Settings {...{ agent, members, canEdit, update, onConnect, parent: !!parent }} />
-      {(tokens > 0 || cents > 0) && (
+      {tokens > 0 && (
         <Group title={t("agents.team.today")}>
-          <p className="px-4 py-3 text-[14px] tabular-nums">{usageText(tokens, cents)}</p>
+          <div className="px-4 py-1">
+            <UsageTable list={today} />
+          </div>
         </Group>
       )}
     </div>

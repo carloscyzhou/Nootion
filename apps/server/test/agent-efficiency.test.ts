@@ -418,7 +418,7 @@ describe("Token & speed optimizations (10-point audit)", () => {
     expect(taskResumed.tokenBudget).toBe(110_000);
     expect(taskResumed.status).toBe("in_progress");
     expect(taskResumed.tokenBudgetBy).toMatchObject({ type: "human" });
-    expect(taskResumed.usageBy).toMatchObject([{ agentId: agent.id, tokens: 60_000, costCents: 0 }]);
+    expect(taskResumed.usageBy).toMatchObject([{ agentId: agent.id, totalTokens: 60_000 }]);
 
     // Over it again, a higher limit on the card is an answer as well; every change is kept.
     await fetch(`${base}/api/spaces/${spaceId}/agents/tasks/${taskId}/progress`, {

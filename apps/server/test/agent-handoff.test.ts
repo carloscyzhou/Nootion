@@ -88,7 +88,7 @@ describe("a task that goes to another agent", () => {
     const back = (await a.on(task.id, "claim")).task;
     expect(back).toMatchObject({ status: "in_progress", assigneeAgentId: a.id, progressPercent: 75, tokensUsed: 5700 });
     // The total goes on, and stays apart by agent.
-    expect(back.usageBy.map((u) => [u.name, u.tokens]).sort()).toEqual([["A", 5000], ["B", 700]]);
+    expect(back.usageBy.map((u) => [u.name, u.totalTokens]).sort()).toEqual([["A", 5000], ["B", 700]]);
     expect(back.handoff).toMatchObject({ why: "asked", number: 2, fromName: "B", toName: "A", left: ["Say so"], note: "Only the report is left.", tokensUsed: 5700 });
     expect((await eventsOf(task.id)).filter((e) => e.eventType.startsWith("task_handoff")).map((e) => e.eventType).sort()).toEqual([
       "task_handoff_accepted", "task_handoff_accepted", "task_handoff_requested", "task_handoff_requested",
@@ -311,6 +311,28 @@ describe("conversations with agents", () => {
     // Beside the talk of the tasks, and only for whose it is.
     expect(((await admin.get(url("/messages/thread?projectId=" + project.id))).json().messages as unknown[]).length).toBe(0);
     expect(await a.api("GET", url(`/chats/${id}`))).toMatchObject({ status: 403 });
+  });
+
+  it("tell what was used by each agent with each model, never mixed", async () => {
+    const [a, b] = [await agent("A"), await agent("B")];
+    for (const x of [a, b]) await runner(x.token, { answerer: async () => ({ text: "Fine.", tokensUsed: 3, inputTokens: 2, outputTokens: 1, costCentsUsed: 0 }) });
+    const { id } = await chat({ agentId: a.id, model: "claude-opus-5-6" });
+    const usage = async () => (await admin.get(url(`/chats/${id}`))).json().usageBy;
+    expect(await usage()).toEqual([]);
+    const turns = [{}, { agentId: b.id, model: "claude-haiku-5-5" }, {}, { model: "claude-opus-5-6" }];
+    for (const [i, change] of turns.entries()) {
+      if (Object.keys(change).length) await admin.patch(url(`/chats/${id}`), change);
+      await say(id, `Part ${i}`);
+      await answers(id, i + 1);
+    }
+    expect(await usage()).toEqual([
+      { agentId: a.id, name: "A", model: "claude-opus-5-6", inputTokens: 2, outputTokens: 1, totalTokens: 3 },
+      { agentId: b.id, name: "B", model: "claude-haiku-5-5", inputTokens: 4, outputTokens: 2, totalTokens: 6 },
+      { agentId: b.id, name: "B", model: "claude-opus-5-6", inputTokens: 2, outputTokens: 1, totalTokens: 3 },
+    ]);
+    // The same for what the agent used today.
+    const today = (await admin.get(url(""))).json().agents.find((x: AgentInfo) => x.id === b.id).budget;
+    expect(today).toMatchObject({ tokensUsedToday: 9, byModel: { "claude-haiku-5-5": { inputTokens: 4, outputTokens: 2, totalTokens: 6 } } });
   });
 
   it("are summed up when they get long, with what was decided", async () => {

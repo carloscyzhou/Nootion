@@ -348,7 +348,7 @@ describe("the token limit of a task", () => {
     expect((await call("task_update", { as_agent: lead, task_id: id, token_budget: 9000 })).error).toBe(false);
     await call("task_claim", { as_agent: lead, task_id: id });
     expect((await call("task_update", { as_agent: lead, task_id: id, token_budget: 90_000 })).text).toContain("[not_yours]");
-    expect(await taskOf(id)).toMatchObject({ tokenBudget: 9000, usageBy: [{ name: "Giver", tokens: 0, costCents: 0 }] });
+    expect(await taskOf(id)).toMatchObject({ tokenBudget: 9000, usageBy: [{ name: "Giver", totalTokens: 0 }] });
   });
 });
 

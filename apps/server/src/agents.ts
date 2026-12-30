@@ -83,9 +83,11 @@ import {
   type TaskUpdateByHumanInput,
   type TaskActivityInput,
   type TaskUpdateProgressInput,
+  type UsedInput,
   type UpdateAgentByHumanInput,
   type WorkspaceRole,
 } from "@nootion/shared";
+import { addUsage, usageList, usedIn } from "./agent-usage.js";
 import { CHAT_THREAD, chatReceiptId, formatChatTaskReceipt } from "./agent-chats.js";
 import { PLAN_THREAD } from "./agent-plans.js";
 import { agentFilesOf, toAgentFile } from "./agent-files.js";
@@ -974,7 +976,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       maxAttempts: row.maxAttempts,
       tokensUsed: row.tokensUsed,
       costCentsUsed: row.costCentsUsed,
-      usageBy: Object.entries(row.usageBy).map(([agentId, used]) => ({ agentId, name: agentNames.get(agentId) ?? "", ...used })),
+      usageBy: usageList(row.usageBy, agentNames),
       tokenBudget: row.tokenBudget,
       tokenBudgetBy: row.tokenBudgetBy && {
         type: row.tokenBudgetBy.type,
@@ -1304,31 +1306,37 @@ export function createAgentCollaboration(app: FastifyInstance) {
     push(row.id, null);
   }
 
-  /** What each agent used for a task. One that took it and told nothing yet stays there with 0: that is unknown, not free. */
-  function usedBy(task: TaskRow, agentId: string, tokens = 0, costCents = 0): TaskRow["usageBy"] {
-    const before = task.usageBy[agentId] ?? { tokens: 0, costCents: 0 };
-    return { ...task.usageBy, [agentId]: { tokens: before.tokens + Math.max(0, tokens), costCents: before.costCents + Math.max(0, costCents) } };
-  }
-
   /** Records what was used, and stops a task that goes over the budget written on its card. */
   function recordUsage(
     agentId: string,
     taskId: string | null,
-    tokensDelta = 0,
-    costCentsDelta = 0,
+    used: UsedInput,
     now = new Date(),
   ): { budgetExceeded: boolean; reason?: string } {
-    if (tokensDelta <= 0 && costCentsDelta <= 0) return { budgetExceeded: false };
+    const { input, output, tokens, costCents, model } = usedIn(used);
+    if (tokens <= 0 && costCents <= 0) return { budgetExceeded: false };
     // What an agent made by another uses, that one uses too.
     const parent = parentOf(agentId);
-    if (parent) recordUsage(parent, null, tokensDelta, costCentsDelta, now);
+    if (parent) recordUsage(parent, null, used, now);
     const agent = db.select().from(agents).where(eq(agents.id, agentId)).get();
     if (!agent) return { budgetExceeded: false };
     const { budget } = normalizeBudget(agent.budget, now);
     const nextBudget: AgentBudget = {
       ...budget,
-      tokensUsedToday: budget.tokensUsedToday + Math.max(0, tokensDelta),
-      costCentsUsedToday: budget.costCentsUsedToday + Math.max(0, costCentsDelta),
+      tokensUsedToday: budget.tokensUsedToday + tokens,
+      costCentsUsedToday: budget.costCentsUsedToday + costCents,
+      ...(model
+        ? {
+            byModel: {
+              ...budget.byModel,
+              [model]: {
+                inputTokens: (budget.byModel?.[model]?.inputTokens ?? 0) + input,
+                outputTokens: (budget.byModel?.[model]?.outputTokens ?? 0) + output,
+                totalTokens: (budget.byModel?.[model]?.totalTokens ?? 0) + tokens,
+              },
+            },
+          }
+        : {}),
     };
     db.update(agents).set({ budget: nextBudget, updatedAt: now }).where(eq(agents.id, agent.id)).run();
 
@@ -1336,10 +1344,10 @@ export function createAgentCollaboration(app: FastifyInstance) {
     if (taskId) {
       taskRow = db.select().from(agentTasks).where(and(eq(agentTasks.id, taskId), eq(agentTasks.spaceId, agent.spaceId))).get();
       if (taskRow) {
-        const nextTokens = taskRow.tokensUsed + Math.max(0, tokensDelta);
-        const nextCost = taskRow.costCentsUsed + Math.max(0, costCentsDelta);
+        const nextTokens = taskRow.tokensUsed + tokens;
+        const nextCost = taskRow.costCentsUsed + costCents;
         db.update(agentTasks)
-          .set({ tokensUsed: nextTokens, costCentsUsed: nextCost, usageBy: usedBy(taskRow, agentId, tokensDelta, costCentsDelta), updatedAt: now })
+          .set({ tokensUsed: nextTokens, costCentsUsed: nextCost, usageBy: addUsage(taskRow.usageBy, agentId, used), updatedAt: now })
           .where(eq(agentTasks.id, taskRow.id))
           .run();
         taskRow = { ...taskRow, tokensUsed: nextTokens, costCentsUsed: nextCost };
@@ -3282,7 +3290,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       .returning()
       .get();
 
-    const usage = recordUsage(current.id, nextTaskId ?? (gone ? worksOn!.id : null), input.tokensDelta ?? 0, input.costCentsDelta ?? 0, now);
+    const usage = recordUsage(current.id, nextTaskId ?? (gone ? worksOn!.id : null), input, now);
     const finalRow = input.tokensDelta || input.costCentsDelta ? db.select().from(agents).where(eq(agents.id, current.id)).get()! : updated;
     notifySpaceUi(current.spaceId);
     return {
@@ -3317,7 +3325,12 @@ export function createAgentCollaboration(app: FastifyInstance) {
       notifySpaceUi(m.spaceId);
     }
     const usedFor = input.currentTaskId ? db.select().from(agentTasks).where(eq(agentTasks.id, input.currentTaskId)).get() : undefined;
-    const usage = recordUsage((usedFor && memberOf(usedFor.spaceId)?.id) ?? me.id, usedFor?.id ?? null, input.tokensDelta ?? 0, input.costCentsDelta ?? 0, now);
+    const chat = input.chatId ? db.select().from(agentChats).where(and(eq(agentChats.id, input.chatId), eq(agentChats.ownerUserId, me.ownerUserId))).get() : undefined;
+    const usedBy = (usedFor && memberOf(usedFor.spaceId)?.id) ?? (chat && memberOf(chat.spaceId)?.id) ?? me.id;
+    const usage = recordUsage(usedBy, usedFor?.id ?? null, input, now);
+    if (chat && memberOf(chat.spaceId) && usedIn(input).tokens > 0) {
+      db.update(agentChats).set({ usageBy: addUsage(chat.usageBy, usedBy, input) }).where(eq(agentChats.id, chat.id)).run();
+    }
     return {
       ok: true,
       serverTime: now.toISOString(),
@@ -3762,7 +3775,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
               assigneeAgentIds: [...new Set([...task.assigneeAgentIds.filter((id) => id !== prevAssignee), agent.id])],
               pendingHandoffToAgentId: null,
               handoff: task.handoff && { ...task.handoff, toAgentId: agent.id, toName: agent.name, acceptedAt: now.toISOString() },
-              usageBy: usedBy(task, agent.id),
+              usageBy: addUsage(task.usageBy, agent.id),
               finishedAt: null,
               status: nextStatus,
               branch: input.branch ?? task.branch,
@@ -3850,7 +3863,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
 
         // Left by someone who had begun: this one goes on from there.
         const handoff = task.handoff && !task.handoff.acceptedAt ? { ...task.handoff, toAgentId: agent.id, toName: agent.name, acceptedAt: now.toISOString() } : task.handoff;
-        tx.update(agentTasks).set({ handoff, usageBy: usedBy(task, agent.id) }).where(eq(agentTasks.id, task.id)).run();
+        tx.update(agentTasks).set({ handoff, usageBy: addUsage(task.usageBy, agent.id) }).where(eq(agentTasks.id, task.id)).run();
         const updated = tx.select().from(agentTasks).where(eq(agentTasks.id, task.id)).get()!;
         logEvent(spaceId, "task_claimed", {
           agentId: agent.id,
@@ -3954,7 +3967,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
           .set({ status: "busy", currentTaskId: task.id, lastHeartbeatAt: now, updatedAt: now })
           .where(eq(agents.id, caller.agentId))
           .run();
-        recordUsage(caller.agentId, task.id, input.tokensDelta ?? 0, input.costCentsDelta ?? 0, now);
+        recordUsage(caller.agentId, task.id, input, now);
       }
 
       if (meaningChanged || !withinDedupWindow) {
@@ -4377,7 +4390,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       if (caller.type === "agent") {
         db.update(agents).set({ lastHeartbeatAt: now, updatedAt: now }).where(eq(agents.id, caller.agentId)).run();
         release(caller.agentId, task.id, now);
-        recordUsage(caller.agentId, task.id, input.tokensDelta ?? 0, input.costCentsDelta ?? 0, now);
+        recordUsage(caller.agentId, task.id, input, now);
       }
       finalizeRunningTools(task.id, "process_ended", now);
 

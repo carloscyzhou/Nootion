@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { asOneAnswer, lineReader, toolEventsIn, toolsIn, watchStream, watchToolStream } from "../src/activity.js";
-import { invocation, parseCliUsageAndOutput } from "../src/index.js";
+import { invocation, extractSessionId, parseCliUsageAndOutput } from "../src/index.js";
 
+const lines = (...events: object[]) => events.map((e) => JSON.stringify(e)).join("\n");
 const claude = (name: string, input: object) => ({ type: "assistant", message: { content: [{ type: "text", text: "x" }, { type: "tool_use", name, input }] } });
 const agy = (state: string, tool_name: string, parameters: object) => ({ event: "step_update", step_update: { step_type: "tool", state, tool_name, tool_info: { name: tool_name, parameters } } });
 
@@ -29,7 +30,6 @@ describe("what a command line does", () => {
   });
 
   it("ends in the same answer as before", () => {
-    const lines = (...events: object[]) => events.map((e) => JSON.stringify(e)).join("\n");
     expect(parseCliUsageAndOutput(asOneAnswer(lines(claude("Read", {}), { type: "result", result: "ok", usage: { input_tokens: 1, output_tokens: 2 }, total_cost_usd: 0.05 })))).toMatchObject({
       text: "ok",
       tokensUsed: 3,
@@ -37,6 +37,30 @@ describe("what a command line does", () => {
     });
     const answered = asOneAnswer(lines(agy("ACTIVE", "x", {}), { event: "result", result: { status: "SUCCESS", response: "fertig", usage: { total_tokens: 7 }, conversation_id: "c-12345678" } }));
     expect(parseCliUsageAndOutput(answered)).toMatchObject({ text: "fertig", tokensUsed: 7 });
+  });
+
+  it("tells input, output and the model apart, whichever command line it is", () => {
+    const init = { type: "system", subtype: "init", session_id: "s-12345678", model: "claude-opus-5-6" };
+    const used = (stdout: string) => {
+      const { text, tokensUsed, inputTokens, outputTokens, model } = parseCliUsageAndOutput(stdout);
+      return [text, tokensUsed, inputTokens, outputTokens, model];
+    };
+    expect(used(asOneAnswer(lines(init, { type: "result", result: "ok", usage: { input_tokens: 10, cache_read_input_tokens: 900, output_tokens: 5 } })))).toEqual(["ok", 15, 10, 5, "claude-opus-5-6"]);
+    // What it thought is part of the total only.
+    const agyRun = [{ event: "init", init: { model: "gemini-4-neon-low" } }, { event: "result", result: { status: "SUCCESS", response: "ok", usage: { input_tokens: 10, output_tokens: 5, total_tokens: 18 } } }];
+    expect(used(asOneAnswer(lines(...agyRun)))).toEqual(["ok", 18, 10, 8, "gemini-4-neon-low"]);
+    const models = { small: { tokens: { prompt: 2, candidates: 1, total: 3 } }, big: { tokens: { prompt: 100, cached: 40, candidates: 7, thoughts: 3, total: 110 } } };
+    expect(used(JSON.stringify({ response: "ok", stats: { models } }))).toEqual(["ok", 73, 62, 11, "big"]);
+  });
+
+  it("reads the events of Codex, also those that say it failed", () => {
+    const begun = { type: "thread.started", thread_id: "t-12345678" };
+    const done = asOneAnswer(
+      lines(begun, { type: "item.completed", item: { type: "agent_message", text: "Looking" } }, { type: "item.completed", item: { type: "agent_message", text: "ok" } }, { type: "turn.completed", usage: { input_tokens: 100, cached_input_tokens: 60, output_tokens: 7 } }),
+    );
+    expect(parseCliUsageAndOutput(done)).toMatchObject({ text: "ok", tokensUsed: 47, inputTokens: 40, outputTokens: 7 });
+    expect(extractSessionId(done)).toBe("t-12345678");
+    expect(JSON.parse(asOneAnswer(lines(begun, { type: "turn.failed", error: { message: "You've hit your usage limit" } })))).toMatchObject([{ is_error: true, result: "You've hit your usage limit" }]);
     expect(JSON.parse(asOneAnswer(lines({ event: "result", result: { status: "ERROR", error: "Quota" } })))).toMatchObject([{ is_error: true, result: "Quota" }]);
     expect(asOneAnswer("plain words")).toBe("plain words");
   });

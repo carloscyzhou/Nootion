@@ -16,7 +16,7 @@ import {
   type TaskHandoff,
 } from "@nootion/shared";
 import { planUsage } from "./account.js";
-import { asOneAnswer, watchRun, watchToolStream, type OnActivity, type RunProgress } from "./activity.js";
+import { asOneAnswer, readUsage, watchRun, watchToolStream, type OnActivity, type RunProgress } from "./activity.js";
 import { cliEnv, findCli, invocation, canResume, canResumeAnswer, noteAntigravityUsual, type CliInvocationSpec, type CliTune } from "./clis.js";
 import { listed, type LocalFile } from "./files.js";
 import { formatCachedSkillsLines, type CachedSkill } from "./skills.js";
@@ -66,6 +66,11 @@ export interface CliExecutionResult {
   testResult?: string;
   prUrl?: string | null;
   tokensUsed: number;
+  /** Of these; 0 or left out: it told the sum only. */
+  inputTokens?: number;
+  outputTokens?: number;
+  /** The model that ran, when the command line said so. */
+  model?: string;
   costCentsUsed: number;
   reviewVerdict?: "approve" | "request_changes";
   reviewComment?: string;
@@ -329,12 +334,16 @@ export function parseQuestion(text: string): CliQuestion | undefined {
 export function parseCliUsageAndOutput(rawOutput: string): {
   text: string;
   tokensUsed: number;
+  inputTokens: number;
+  outputTokens: number;
+  model?: string;
   costCentsUsed: number;
   reviewVerdict?: "approve" | "request_changes";
   reviewComment?: string;
 } {
   let text = rawOutput.trim();
-  let tokensUsed = 0;
+  let used = readUsage(null);
+  let model: string | undefined;
   let costCentsUsed = 0;
 
   try {
@@ -345,15 +354,30 @@ export function parseCliUsageAndOutput(rawOutput: string): {
       output?: string;
       response?: string;
       text?: string;
-      stats?: { models?: Record<string, { tokens?: { total?: number } }> };
-      usage?: { input_tokens?: number; output_tokens?: number; total_tokens?: number };
+      stats?: { models?: Record<string, { tokens?: { total?: number; prompt?: number; cached?: number; candidates?: number; thoughts?: number } }> };
+      usage?: unknown;
+      model?: unknown;
       total_cost_usd?: number;
     };
     text = [parsed.result, parsed.output, parsed.response, parsed.text].find((v) => typeof v === "string") ?? text;
-    tokensUsed = Object.values(parsed.stats?.models ?? {}).reduce((sum, m) => sum + (m.tokens?.total ?? 0), 0);
-    if (parsed.usage) {
-      tokensUsed = parsed.usage.total_tokens ?? (parsed.usage.input_tokens ?? 0) + (parsed.usage.output_tokens ?? 0);
+    if (parsed.usage) used = readUsage(parsed.usage);
+    else {
+      // Gemini CLI: by model, the one that did most is the one that ran.
+      const models = Object.entries(parsed.stats?.models ?? {}).sort(([, a], [, b]) => (b.tokens?.total ?? 0) - (a.tokens?.total ?? 0));
+      for (const [, { tokens = {} }] of models) {
+        const inputTokens = Math.max(0, (tokens.prompt ?? 0) - (tokens.cached ?? 0));
+        const outputTokens = (tokens.candidates ?? 0) + (tokens.thoughts ?? 0);
+        used = {
+          tokens: used.tokens + (inputTokens + outputTokens || (tokens.total ?? 0)),
+          inputTokens: used.inputTokens + inputTokens,
+          outputTokens: used.outputTokens + outputTokens,
+        };
+      }
+      model = models[0]?.[0];
     }
+    const events = (Array.isArray(whole) ? whole : [whole]) as { type?: string; event?: string; model?: unknown; init?: { model?: unknown } }[];
+    const named = events.map((e) => (e?.type === "system" ? e.model : e?.event === "init" ? e.init?.model : undefined)).find((m) => typeof m === "string") ?? parsed.model;
+    if (typeof named === "string" && named) model = named;
     if (typeof parsed.total_cost_usd === "number") {
       costCentsUsed = Math.round(parsed.total_cost_usd * 100);
     }
@@ -374,7 +398,7 @@ export function parseCliUsageAndOutput(rawOutput: string): {
     }
   }
 
-  return { text, tokensUsed, costCentsUsed, reviewVerdict, reviewComment };
+  return { text, tokensUsed: used.tokens, inputTokens: used.inputTokens, outputTokens: used.outputTokens, ...(model ? { model } : {}), costCentsUsed, reviewVerdict, reviewComment };
 }
 
 /** A message to answer: who wrote it, and what was said before it. */
@@ -415,7 +439,7 @@ export interface CliAnswerInput {
   tune?: CliTune;
 }
 
-export type AgentAnswerer = (input: CliAnswerInput) => Promise<{ text: string; tokensUsed: number; costCentsUsed: number; sessionId?: string }>;
+export type AgentAnswerer = (input: CliAnswerInput) => Promise<Pick<CliExecutionResult, "tokensUsed" | "inputTokens" | "outputTokens" | "model" | "costCentsUsed" | "sessionId"> & { text: string }>;
 
 export function buildAnswerPrompt(input: CliAnswerInput): string {
   if (input.prompt) return input.prompt;
@@ -495,10 +519,10 @@ export const defaultCliAnswerer: AgentAnswerer = async (input) => {
     ? buildChatInvocation(input.kind, input.cwd, prompt, input.tune, input.sessionId, mcpOpts)
     : buildAnswerInvocation(input.kind, input.cwd, prompt, input.tune, input.sessionId, mcpOpts);
   const { stdout, stderr } = await runCli(input.kind, spec, input.cwd, { timeout: 10 * 60_000, onActivity: input.onActivity });
-  const { text, tokensUsed, costCentsUsed } = parseCliUsageAndOutput(stdout);
+  const { text, tokensUsed, inputTokens, outputTokens, model, costCentsUsed } = parseCliUsageAndOutput(stdout);
   const resumable = input.fullAccess ? canResume(input.kind) || canResumeAnswer(input.kind) : canResumeAnswer(input.kind);
   const sessionId = resumable ? extractSessionId(stdout, stderr) : undefined;
-  return { text, tokensUsed, costCentsUsed, ...(sessionId ? { sessionId } : {}) };
+  return { text, tokensUsed, inputTokens, outputTokens, model, costCentsUsed, ...(sessionId ? { sessionId } : {}) };
 };
 
 /** Asks a command line for a word, to see whether its plan is there again. Throws QuotaError only on explicit auth/quota errors; throws ProbeUnknownError otherwise (always unknown in SSH/non-GUI sessions). */
@@ -555,6 +579,9 @@ export const defaultCliExecutor: AgentExecutor = async (input) => {
     summary: parsed.text.slice(0, 8000),
     stderr: stderr.trim().slice(-800),
     tokensUsed: parsed.tokensUsed,
+    inputTokens: parsed.inputTokens,
+    outputTokens: parsed.outputTokens,
+    model: parsed.model,
     costCentsUsed: parsed.costCentsUsed,
     reviewVerdict: parsed.reviewVerdict,
     reviewComment: parsed.reviewComment,
@@ -648,7 +675,7 @@ async function runCli(
   }
 
   const printed = Buffer.concat(stdoutChunks).toString("utf8");
-  const stdout = streams ? asOneAnswer(printed) : printed;
+  const stdout = streams || (kind === "codex" && spec.args.includes("--json")) ? asOneAnswer(printed) : printed;
   const stderr = Buffer.concat(stderrChunks).toString("utf8");
   const plan = planIn(stdout);
   if (plan) plansSaid.set(kind, plan);
