@@ -4003,6 +4003,8 @@ export const fr: Messages = {
   "agents.files.pick": "Choisir un fichier",
   "agents.files.partial": "Seulement les {count} premiers fichiers",
   "agents.files.quote": "Citer",
+  "agents.files.preview": "Aperçu",
+  "agents.files.source": "Source",
   "agents.plan.empty": "Pas encore de données",
   "agents.plan.unavailable": "Indisponible",
   "agents.budget.ask": "Cette tâche a utilisé {used} tokens, plus que sa limite de {budget}, à {percent} % d’avancement. Continuer ?",

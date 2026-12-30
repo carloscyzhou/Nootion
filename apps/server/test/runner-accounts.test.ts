@@ -212,4 +212,50 @@ describe("Runner multi-account server sync, sanitization, consistency & audit", 
     const list = await admin.get(`/api/spaces/${spaceId}/agents/runner-accounts`);
     expect(list.json().accounts).toHaveLength(1);
   });
+
+  it("revives a previously soft-deleted runner account when a brand-new active agent reconnects with the same accountId", async () => {
+    const oldAgent = await createAgent("work-old", "antigravity");
+    const first = await app.inject({
+      method: "POST",
+      url: "/api/agents/runner-accounts/sync",
+      headers: { authorization: `Bearer ${oldAgent.token}` },
+      payload: {
+        accountId: "antigravity-work",
+        label: "work",
+        kind: "antigravity",
+        machine: "mac-mini",
+        agentId: oldAgent.agent.id,
+        enabled: true,
+        state: "online",
+      },
+    });
+    expect(first.statusCode).toBe(200);
+    const rowId = first.json().account.id as string;
+
+    // Delete old account -> soft-deleted, old agent gets desiredAction="delete".
+    const del = await admin.post(`/api/spaces/${spaceId}/agents/runner-accounts/${rowId}/action`, { action: "delete" });
+    expect(del.statusCode).toBe(200);
+
+    // User re-logs in and connects a brand-new agent with the same accountId.
+    const freshAgent = await createAgent("work", "antigravity");
+    const revived = await app.inject({
+      method: "POST",
+      url: "/api/agents/runner-accounts/sync",
+      headers: { authorization: `Bearer ${freshAgent.token}` },
+      payload: {
+        accountId: "antigravity-work",
+        label: "work",
+        kind: "antigravity",
+        machine: "mac-mini",
+        agentId: freshAgent.agent.id,
+        enabled: true,
+        state: "online",
+      },
+    });
+    expect(revived.statusCode).toBe(200);
+    expect(revived.json().desiredAction).toBeNull();
+    expect(revived.json().account.deletedAt).toBeNull();
+    expect(revived.json().account.agentId).toBe(freshAgent.agent.id);
+    expect(revived.json().account.state).toBe("online");
+  });
 });

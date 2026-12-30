@@ -3912,6 +3912,8 @@ export const zh: Catalogue = {
   "agents.files.pick": "选择一个文件",
   "agents.files.partial": "仅列出前 {count} 个文件",
   "agents.files.quote": "引用",
+  "agents.files.preview": "预览",
+  "agents.files.source": "源码",
   "agents.plan.empty": "暂无数据",
   "agents.plan.unavailable": "不可获取",
   "agents.budget.ask": "本任务已用 {used} tokens，超过上限 {budget}，进度 {percent}%。要继续吗？",

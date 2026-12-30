@@ -1,6 +1,7 @@
-import { Fragment, memo, type ReactNode } from "react";
+import { Fragment, memo, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Braces, Database, FileCode2, FileImage, FileText, Hash, Lock, Settings2, SquareTerminal, Table2, type LucideIcon } from "lucide-react";
 import { t } from "@nootion/shared";
+import { highlightLines, isLoaded, loadLanguage, MERMAID, PLAIN_TEXT, resolveLanguage } from "../editor/codeLanguages";
 import { openImageViewer } from "../editor/imageViewer";
 import { parseFileLink, type FileLinkTarget } from "./fileLinks";
 import { useFilePreview } from "./FileViewer";
@@ -66,7 +67,7 @@ export function FileTypeIcon({ path, className = "" }: { path: string; className
 }
 
 const INLINE =
-  /(`[^`\n]+`|\*\*[^*\n]+\*\*|!?\[[^\]\n]*\]\((?:<[^>\n]+>|(?:[^()\n]|\([^()\n]*\))+)\)|(?:https?|file):\/\/[^\s<>()"'`，。；）]+|(?:[A-Za-z0-9._-]+\/)+[A-Za-z0-9._-]+\.[A-Za-z0-9]+(?::\d+(?:-\d+)?|#L\d+(?:-L?\d+)?)?)/g;
+  /(`[^`\n]+`|\*\*[^*\n]+\*\*|~~[^~\n]+~~|!?\[[^\]\n]*\]\((?:<[^>\n]+>|(?:[^()\n]|\([^()\n]*\))+)\)|(?:https?|file):\/\/[^\s<>()"'`，。；）]+|(?:[A-Za-z0-9._-]+\/)+[A-Za-z0-9._-]+\.[A-Za-z0-9]+(?::\d+(?:-\d+)?|#L\d+(?:-L?\d+)?)?)/g;
 
 const A = ({ href, children }: { href: string; children: string }) => (
   <a href={href} target="_blank" rel="noopener noreferrer" className="text-link underline-offset-2 hover:underline">
@@ -127,6 +128,7 @@ function inline(text: string, onOpenFile: ((target: FileLinkTarget) => void) | n
       );
     }
     if (part.startsWith("**")) return <strong key={i}>{inline(part.slice(2, -2), onOpenFile)}</strong>;
+    if (part.startsWith("~~")) return <del key={i} className="text-dim">{inline(part.slice(2, -2), onOpenFile)}</del>;
     const link = /^(!?)\[([^\]]*)\]\((.+)\)$/.exec(part);
     if (link) {
       const href = link[3]!
@@ -178,7 +180,10 @@ function inline(text: string, onOpenFile: ((target: FileLinkTarget) => void) | n
 }
 
 export type Block =
-  | { type: "code" | "text" | "heading" | "quote"; text: string }
+  | { type: "code"; text: string; lang?: string }
+  | { type: "text" | "quote"; text: string }
+  | { type: "heading"; text: string; level?: number }
+  | { type: "hr" }
   | { type: "list"; items: { text: string; depth: number; mark: string }[] }
   | { type: "table"; rows: string[][] };
 
@@ -197,10 +202,11 @@ export function blocksOf(text: string): Block[] {
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
     const last = blocks[blocks.length - 1];
-    if (/^\s*```/.test(line)) {
+    const fence = /^\s*```(\S*)/.exec(line);
+    if (fence) {
       const from = ++i;
       while (i < lines.length && !/^\s*```/.test(lines[i]!)) i++;
-      blocks.push({ type: "code", text: lines.slice(from, i).join("\n") });
+      blocks.push({ type: "code", text: lines.slice(from, i).join("\n"), lang: fence[1] || undefined });
       continue;
     }
     if (!line.trim()) {
@@ -208,10 +214,19 @@ export function blocksOf(text: string): Block[] {
       if (last?.type === "text") blocks.push({ type: "text", text: "" });
       continue;
     }
+    if (/^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/.test(line)) {
+      blocks.push({ type: "hr" });
+      continue;
+    }
     // A line that is all bold heads what follows, as agents write it.
-    const heading = /^#{1,6}\s+(.*)$/.exec(line) ?? (last?.type === "text" && last.text ? null : /^(\*\*[^*]+\*\*)\s*$/.exec(line));
-    if (heading) {
-      blocks.push({ type: "heading", text: heading[1]!.replace(/^\*\*(.*)\*\*$/, "$1") });
+    const atx = /^(#{1,6})\s+(.*)$/.exec(line);
+    if (atx) {
+      blocks.push({ type: "heading", text: atx[2]!, level: atx[1]!.length });
+      continue;
+    }
+    const boldHeading = last?.type === "text" && last.text ? null : /^(\*\*[^*]+\*\*)\s*$/.exec(line);
+    if (boldHeading) {
+      blocks.push({ type: "heading", text: boldHeading[1]!.replace(/^\*\*(.*)\*\*$/, "$1"), level: 4 });
       continue;
     }
     if (line.includes("|") && /^[\s|:-]*-[\s|:-]*$/.test(lines[i + 1] ?? "") && lines[i + 1]!.includes("|")) {
@@ -247,6 +262,53 @@ export function blocksOf(text: string): Block[] {
   return blocks.filter((b) => b.type !== "text" || b.text);
 }
 
+function HighlightedPre({ text, lang }: { text: string; lang?: string }) {
+  const resolved = resolveLanguage(lang);
+  const id = resolved && resolved !== PLAIN_TEXT && resolved !== MERMAID ? resolved : null;
+  const [loaded, setLoaded] = useState<string | null>(() => (id && isLoaded(id) ? id : null));
+
+  useEffect(() => {
+    if (!id) {
+      setLoaded(null);
+      return;
+    }
+    if (isLoaded(id)) {
+      setLoaded(id);
+      return;
+    }
+    let cancelled = false;
+    void loadLanguage(id).then(() => {
+      if (!cancelled && isLoaded(id)) setLoaded(id);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [id]);
+
+  const lines = useMemo(() => (loaded === id ? highlightLines(text, id) : null), [text, id, loaded]);
+
+  return (
+    <pre className="ag-code overflow-x-auto rounded-xl bg-fill px-4 py-3 font-mono text-xs leading-relaxed">
+      {lines
+        ? lines.map((tokens, i) => (
+            <Fragment key={i}>
+              {i > 0 && "\n"}
+              {tokens.map((tok, j) =>
+                tok.className ? (
+                  <span key={j} className={tok.className}>
+                    {tok.text}
+                  </span>
+                ) : (
+                  <Fragment key={j}>{tok.text}</Fragment>
+                ),
+              )}
+            </Fragment>
+          ))
+        : text}
+    </pre>
+  );
+}
+
 /** What agents write, drawn: headings, lists, tables, code, links; anything else stays plain text. Not anew with each key typed below it. */
 export const RichText = memo(function RichText({
   text,
@@ -262,18 +324,33 @@ export const RichText = memo(function RichText({
   return (
     <div className={`space-y-3 text-sm leading-relaxed [overflow-wrap:anywhere] ${className}`}>
       {blocksOf(text).map((block, i) => {
-        if (block.type === "code")
-          return (
-            <pre key={i} className="overflow-x-auto rounded-xl bg-fill px-4 py-3 text-xs leading-relaxed">
-              {block.text}
-            </pre>
-          );
-        if (block.type === "heading")
+        if (block.type === "code") return <HighlightedPre key={i} text={block.text} lang={block.lang} />;
+        if (block.type === "hr") return <hr key={i} className="border-line" />;
+        if (block.type === "heading") {
+          if (block.level === 1)
+            return (
+              <h1 key={i} className="border-b border-line pb-2 pt-3 text-xl font-semibold tracking-tight text-ink first:pt-0">
+                {inline(block.text, onOpenFile)}
+              </h1>
+            );
+          if (block.level === 2)
+            return (
+              <h2 key={i} className="pt-3 text-base font-semibold tracking-tight text-ink first:pt-0">
+                {inline(block.text, onOpenFile)}
+              </h2>
+            );
+          if (block.level === 3)
+            return (
+              <h3 key={i} className="pt-2 text-sm font-semibold tracking-tight text-ink first:pt-0">
+                {inline(block.text, onOpenFile)}
+              </h3>
+            );
           return (
             <h4 key={i} className="pt-2 text-base font-semibold tracking-tight first:pt-0">
               {inline(block.text, onOpenFile)}
             </h4>
           );
+        }
         if (block.type === "quote")
           return (
             <blockquote key={i} className="border-l-2 border-line pl-3 whitespace-pre-wrap text-dim">

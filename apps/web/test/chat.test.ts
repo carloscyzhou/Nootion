@@ -3,7 +3,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { AgentInfo, AgentMessageInfo, AgentToolUse } from "@nootion/shared";
 import { formatMessageQuote, inTurn, mergeOptimisticMessages, messageStates, parseReceipt, turnOf } from "../src/agents/ChatView";
-import { quoteOf } from "../src/agents/FileViewer";
+import { CodeContentView, isMarkdownPath, MarkdownPreviewView, quoteOf } from "../src/agents/FileViewer";
+import { loadLanguage } from "../src/editor/codeLanguages";
 import { matchFiles } from "../src/agents/fileLinks";
 import { clampPaneWidth, isAgentsRoute, readPaneCollapsed, readPaneWidth, readSidebarCollapsed } from "../src/agents/pane";
 import { agentDoing, agentState } from "../src/agents/parts";
@@ -120,6 +121,42 @@ describe("files of the workspace", () => {
   it("are quoted with their place", () => {
     expect(quoteOf("a.ts", "1\n2\n3", { line: 2, endLine: 3 })).toBe("`a.ts:2-3`\n```\n2\n3\n```\n");
     expect(quoteOf("a.ts", "1", null)).toBe("`a.ts` ");
+  });
+  it("recognises Markdown files, renders preview with headings/tables/code, and syntax-highlights source with line numbers", async () => {
+    expect(isMarkdownPath("README.md")).toBe(true);
+    expect(isMarkdownPath("docs/guide.MDX")).toBe(true);
+    expect(isMarkdownPath("apps/web/src/index.ts")).toBe(false);
+    expect(isMarkdownPath(null)).toBe(false);
+
+    await loadLanguage("typescript");
+    const previewHtml = renderToStaticMarkup(
+      createElement(MarkdownPreviewView, {
+        content: "# Title\n\n## Section\n\n---\n\n- item ~~old~~\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n```ts\nconst x = 1;\n```",
+      }),
+    );
+    expect(previewHtml).toContain("data-markdown-preview");
+    expect(previewHtml).toContain("<h1");
+    expect(previewHtml).toContain("<h2");
+    expect(previewHtml).toContain("<hr");
+    expect(previewHtml).toContain("<del");
+    expect(previewHtml).toContain("<table");
+    expect(previewHtml).toContain("hljs-keyword");
+
+    const codeHtml = renderToStaticMarkup(
+      createElement(CodeContentView, {
+        path: "apps/web/src/demo.ts",
+        content: "const a = 1;\n// second line",
+        highlightStart: 2,
+        highlightEnd: 2,
+      }),
+    );
+    expect(codeHtml).toContain("ag-code");
+    expect(codeHtml).toContain("w-max min-w-full");
+    expect(codeHtml).toContain('data-language="typescript"');
+    expect(codeHtml).toContain('data-line="1"');
+    expect(codeHtml).toContain('data-line="2" data-line-active="true"');
+    expect(codeHtml).toContain("hljs-keyword");
+    expect(codeHtml).toContain("hljs-comment");
   });
 });
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { Schema } from "@tiptap/pm/model";
-import { isMermaid, languageLabel, loadLanguage, resolveLanguage, DETECTED } from "../src/editor/codeLanguages";
+import { highlightLines, isMermaid, languageForPath, languageLabel, loadLanguage, resolveLanguage, DETECTED } from "../src/editor/codeLanguages";
 import { highlightBlock } from "../src/editor/codeBlock";
 
 // Just enough of the editor's schema for a code block.
@@ -70,5 +70,21 @@ describe("code colouring", () => {
     await loadLanguage("css");
     const node = block("a { color: red; }", "css");
     expect(highlightBlock(node)).toBe(highlightBlock(node));
+  });
+
+  it("maps workspace file paths to highlight languages and splits multi-line tokens per line", async () => {
+    expect(languageForPath("apps/web/src/App.tsx")).toBe("typescript");
+    expect(languageForPath("scripts/run.sh")).toBe("bash");
+    expect(languageForPath("docs/README.mdx")).toBe("markdown");
+    expect(languageForPath("docker/Dockerfile")).toBe("dockerfile");
+    expect(languageForPath(".prettierrc")).toBe("json");
+    expect(languageForPath("notes.txt")).toBeNull();
+
+    await loadLanguage("typescript");
+    const lines = highlightLines("/* line 1\nline 2 */\nconst ok = true;", "typescript");
+    expect(lines).toHaveLength(3);
+    expect(lines![0]).toContainEqual({ text: "/* line 1", className: "hljs-comment" });
+    expect(lines![1]).toContainEqual({ text: "line 2 */", className: "hljs-comment" });
+    expect(lines![2]).toContainEqual({ text: "const", className: "hljs-keyword" });
   });
 });

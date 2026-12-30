@@ -262,7 +262,7 @@ describe("the agents' tasks", () => {
 
   it("are read in the Markdown agents write", () => {
     expect(blocksOf("## Why\ntext\nmore\n\n1. one\n   goes on\n2. two\n\n| a | b |\n|---|---|\n| 1 | 2 |\n```sh\n# not a heading\n```\n- [x] done")).toEqual([
-      { type: "heading", text: "Why" },
+      { type: "heading", text: "Why", level: 2 },
       { type: "text", text: "text\nmore" },
       {
         type: "list",
@@ -278,7 +278,7 @@ describe("the agents' tasks", () => {
           ["1", "2"],
         ],
       },
-      { type: "code", text: "# not a heading" },
+      { type: "code", text: "# not a heading", lang: "sh" },
       { type: "list", items: [{ text: "done", depth: 0, mark: "✓" }] },
     ]);
     expect(blocksOf("a < b | c")).toEqual([{ type: "text", text: "a < b | c" }]);

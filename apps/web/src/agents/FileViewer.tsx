@@ -1,15 +1,16 @@
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, Fragment, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { AlertCircle, ChevronRight, FileDiff, FileText, FolderTree, GitBranch, Search, TextQuote, X } from "lucide-react";
 import { t, type WorkspaceChangedFile, type WorkspaceChangesResponse, type WorkspaceFileDetail, type WorkspaceTreeResponse } from "@nootion/shared";
 import { SkeletonLines } from "../components/Skeleton";
+import { highlightLines, isLoaded, languageForPath, loadLanguage } from "../editor/codeLanguages";
 import { api } from "../lib/api";
 import { Badge } from "../ui/badge";
 import { Empty } from "../ui/empty";
 import { spacePath } from "./data";
 import { matchFiles, type FileLinkTarget } from "./fileLinks";
 import { Button, IconButton, Picker, Segments } from "./parts";
-import { FileTypeIcon } from "./RichText";
+import { FileTypeIcon, RichText } from "./RichText";
 
 const FilePreviewContext = createContext<((target: FileLinkTarget) => void) | null>(null);
 
@@ -108,11 +109,11 @@ function FileTree({
           onClick={() => onPick(path)}
           aria-current={path === active || undefined}
           title={path}
-          style={{ paddingLeft: 8 + depth * 12 }}
+          style={{ paddingLeft: 10 + depth * 12 }}
           className={`${ROW} ${path === active ? "bg-fill" : "hover:bg-fill"}`}
           data-tree-file={path}
         >
-          <FileTypeIcon path={path} className="w-6" />
+          <FileTypeIcon path={path} className="w-7" />
           <span className={`truncate ${whole ? "max-w-3/4 shrink-0" : "min-w-0 flex-1"}`}>{name}</span>
           {whole && <span className="min-w-0 flex-1 truncate text-xs text-dim">{path.split("/").slice(0, -1).join("/")}</span>}
           {status && <span className={`shrink-0 font-mono text-xs font-semibold ${STATUS_META[status].tone}`}>{STATUS_META[status].code}</span>}
@@ -137,11 +138,11 @@ function FileTree({
             }
             aria-expanded={shown}
             title={path}
-            style={{ paddingLeft: 8 + depth * 12 }}
+            style={{ paddingLeft: 10 + depth * 12 }}
             className={`${ROW} hover:bg-fill`}
             data-tree-folder={path}
           >
-            <span className="flex w-6 shrink-0 justify-center text-dim">
+            <span className="flex w-7 shrink-0 justify-center text-dim">
               <ChevronRight size={14} className={`transition-transform ${shown ? "rotate-90" : ""}`} aria-hidden />
             </span>
             <span className="min-w-0 flex-1 truncate">{name}</span>
@@ -171,6 +172,9 @@ function selectedLines(within: HTMLElement | null): { line: number; endLine: num
 
 /** Longer than this, a quote is only its place: the agent reads the lines itself. */
 const MAX_QUOTE = 4000;
+
+/** Whether a file path is a Markdown document that supports rendered preview. */
+export const isMarkdownPath = (path: string | null | undefined): boolean => /\.mdx?$/i.test(path ?? "");
 
 /** What goes into a message for some lines of a file, or for all of it. */
 export function quoteOf(path: string, content: string | null, lines: { line: number; endLine: number } | null): string {
@@ -208,6 +212,7 @@ export function WorkspaceFilesDrawer({
   const [commit, setCommit] = useState("");
   /** What was chosen by hand, for the file it was chosen for. */
   const [chosen, setChosen] = useState<{ of: string; mode: "diff" | "content" } | null>(null);
+  const [mdView, setMdView] = useState<{ of: string; view: "preview" | "source" } | null>(null);
   const [listed, setListed] = useState<"changed" | "all" | null>(null);
   const [typed, setTyped] = useState("");
   const [lines, setLines] = useState<{ line: number; endLine: number } | null>(null);
@@ -225,16 +230,6 @@ export function WorkspaceFilesDrawer({
   const changed = useMemo(() => new Map((changesQuery.data?.files ?? []).map((f) => [f.path, f])), [changesQuery.data]);
   const commits = changesQuery.data?.commits ?? [];
   const activePath = target?.path ?? files[0]?.path ?? null;
-
-  const quotes = !!onQuote;
-  // Lines selected in one file say nothing of the next.
-  useEffect(() => {
-    setLines(null);
-    if (!open || !quotes) return;
-    const look = () => setLines(selectedLines(code.current));
-    document.addEventListener("selectionchange", look);
-    return () => document.removeEventListener("selectionchange", look);
-  }, [open, activePath, quotes]);
 
   // Close on Escape.
   useEffect(() => {
@@ -256,8 +251,20 @@ export function WorkspaceFilesDrawer({
   // A line is found in the file; else what changed is shown, where something did. What one chooses then holds for this file.
   const shownFile = `${activePath}:${target?.line ?? ""}:${commit}`;
   const mode = chosen?.of === shownFile ? chosen.mode : target?.line || (activePath ? file && !file.diff : tree.length > 0) ? "content" : "diff";
+  const isMarkdown = mode === "content" && isMarkdownPath(activePath);
+  const markdownView = mdView?.of === shownFile ? mdView.view : target?.line ? "source" : "preview";
   const list = listed ?? (changesQuery.data && !files.length ? "all" : "changed");
   const noDiff = t(commit ? "agents.files.noDiff" : "agents.files.noUncommitted");
+
+  const quotes = !!onQuote;
+  // Lines selected in one file or view say nothing of the next.
+  useEffect(() => {
+    setLines(null);
+    if (!open || !quotes || (isMarkdown && markdownView === "preview")) return;
+    const look = () => setLines(selectedLines(code.current));
+    document.addEventListener("selectionchange", look);
+    return () => document.removeEventListener("selectionchange", look);
+  }, [open, activePath, quotes, isMarkdown, markdownView]);
 
   if (!open) return null;
 
@@ -332,7 +339,7 @@ export function WorkspaceFilesDrawer({
         <div className="flex min-h-0 flex-1 overflow-hidden">
           {/* What changed, or all files; what is typed narrows both down */}
           <aside className="hidden w-72 shrink-0 flex-col border-r border-line bg-card @3xl:flex" data-file-viewer-list={list}>
-            <div className="shrink-0 space-y-2 border-b border-line p-2">
+            <div className="shrink-0 space-y-2 border-b border-line px-3 py-2">
               <Segments
                 className="w-full"
                 label={t("agents.files.workspace")}
@@ -355,7 +362,7 @@ export function WorkspaceFilesDrawer({
                 />
               </label>
             </div>
-            <div className="ag-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain p-2">
+            <div className="ag-scroll min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-3 py-2">
               {(list === "all" ? treeQuery : changesQuery).isLoading ? (
                 <SkeletonLines count={5} className="p-2" />
               ) : list === "all" ? (
@@ -391,7 +398,7 @@ export function WorkspaceFilesDrawer({
                           }`}
                           data-file-item={path}
                         >
-                          <FileTypeIcon path={path} className="w-6" />
+                          <FileTypeIcon path={path} className="w-7" />
                           <span className="min-w-0 flex-1">
                             <span className="block truncate text-sm">{path.split("/").pop()}</span>
                             <span className="block h-4 truncate text-xs text-dim">{dirName}</span>
@@ -423,6 +430,17 @@ export function WorkspaceFilesDrawer({
                   <Badge variant="warn" className="shrink-0">
                     {t("agents.files.truncated")}
                   </Badge>
+                )}
+                {isMarkdown && file && file.exists && !file.binary && (
+                  <Segments
+                    label={t("agents.files.preview")}
+                    options={[
+                      { value: "preview", label: t("agents.files.preview"), data: "md-preview" },
+                      { value: "source", label: t("agents.files.source"), data: "md-source" },
+                    ]}
+                    value={markdownView}
+                    onChange={(next) => setMdView({ of: shownFile, view: next })}
+                  />
                 )}
                 {onQuote && (
                   <button
@@ -472,8 +490,10 @@ export function WorkspaceFilesDrawer({
                 ) : (
                   <Empty icon={FileDiff} title={noDiff} />
                 )
+              ) : isMarkdown && markdownView === "preview" ? (
+                <MarkdownPreviewView content={file.content ?? ""} onOpenFile={(next) => onSelectTarget(next)} />
               ) : (
-                <CodeContentView content={file.content ?? ""} highlightStart={target?.line} highlightEnd={target?.endLine ?? target?.line} />
+                <CodeContentView path={activePath} content={file.content ?? ""} highlightStart={target?.line} highlightEnd={target?.endLine ?? target?.line} />
               )}
             </div>
           </div>
@@ -486,7 +506,7 @@ export function WorkspaceFilesDrawer({
 function UnifiedDiffView({ diff }: { diff: string }) {
   const lines = diff.split("\n");
   return (
-    <div className="min-w-full py-2 font-mono text-xs leading-5" data-diff-content>
+    <div className="w-max min-w-full py-2 font-mono text-xs leading-5" data-diff-content>
       {lines.map((line, i) => {
         const isHunk = line.startsWith("@@");
         const isMeta =
@@ -505,7 +525,7 @@ function UnifiedDiffView({ diff }: { diff: string }) {
         return (
           <div key={i} className={`flex px-4 whitespace-pre ${rowClass}`}>
             <span className="w-10 shrink-0 pr-3 text-right text-dim/60 select-none tabular-nums">{i + 1}</span>
-            <span className="min-w-0 flex-1">{line || " "}</span>
+            <span className="flex-1">{line || " "}</span>
           </div>
         );
       })}
@@ -513,9 +533,49 @@ function UnifiedDiffView({ diff }: { diff: string }) {
   );
 }
 
-function CodeContentView({ content, highlightStart, highlightEnd }: { content: string; highlightStart?: number; highlightEnd?: number }) {
+export function MarkdownPreviewView({ content, onOpenFile }: { content: string; onOpenFile?: (target: FileLinkTarget) => void }) {
+  return (
+    <div className="mx-auto max-w-3xl px-6 py-6 text-ink" data-markdown-preview>
+      <RichText text={content} onOpenFile={onOpenFile} />
+    </div>
+  );
+}
+
+export function CodeContentView({
+  path,
+  content,
+  highlightStart,
+  highlightEnd,
+}: {
+  path?: string;
+  content: string;
+  highlightStart?: number;
+  highlightEnd?: number;
+}) {
   const targetRef = useRef<HTMLDivElement>(null);
-  const lines = content.split("\n");
+  const lang = useMemo(() => languageForPath(path), [path]);
+  const [loadedLang, setLoadedLang] = useState<string | null>(() => (lang && isLoaded(lang) ? lang : null));
+
+  useEffect(() => {
+    if (!lang) {
+      setLoadedLang(null);
+      return;
+    }
+    if (isLoaded(lang)) {
+      setLoadedLang(lang);
+      return;
+    }
+    let cancelled = false;
+    void loadLanguage(lang).then(() => {
+      if (!cancelled && isLoaded(lang)) setLoadedLang(lang);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [lang]);
+
+  const lines = useMemo(() => content.split("\n"), [content]);
+  const highlighted = useMemo(() => (loadedLang === lang ? highlightLines(content, lang) : null), [content, lang, loadedLang]);
 
   useEffect(() => {
     if (highlightStart && targetRef.current) {
@@ -524,10 +584,11 @@ function CodeContentView({ content, highlightStart, highlightEnd }: { content: s
   }, [highlightStart, content]);
 
   return (
-    <div className="min-w-full py-2 font-mono text-xs leading-5" data-file-content>
+    <div className="ag-code w-max min-w-full py-2 font-mono text-xs leading-5" data-file-content data-language={lang ?? undefined}>
       {lines.map((line, i) => {
         const num = i + 1;
         const active = Boolean(highlightStart && num >= highlightStart && num <= (highlightEnd ?? highlightStart));
+        const tokens = highlighted?.[i];
         return (
           <div
             key={num}
@@ -537,7 +598,19 @@ function CodeContentView({ content, highlightStart, highlightEnd }: { content: s
             className={`flex px-4 whitespace-pre text-ink ${active ? "bg-accent/10" : ""}`}
           >
             <span className="w-12 shrink-0 pr-4 text-right text-dim/60 select-none tabular-nums">{num}</span>
-            <span className="min-w-0 flex-1">{line || " "}</span>
+            <span className="flex-1">
+              {tokens && tokens.length > 0
+                ? tokens.map((tok, j) =>
+                    tok.className ? (
+                      <span key={j} className={tok.className}>
+                        {tok.text}
+                      </span>
+                    ) : (
+                      <Fragment key={j}>{tok.text}</Fragment>
+                    ),
+                  )
+                : line || " "}
+            </span>
           </div>
         );
       })}
