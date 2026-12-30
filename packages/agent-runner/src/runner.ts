@@ -1497,12 +1497,18 @@ export class AgentRunner {
         }
       }
       liveDirty = true;
-      if (!liveFlushedOnce) {
+      const urgent = update.name === "Plan" || Boolean(update.id?.startsWith("said-"));
+      if (!liveFlushedOnce || urgent) {
+        if (liveTimer) {
+          clearTimeout(liveTimer);
+          liveTimer = null;
+        }
         void flushChatActivity(false);
       } else if (!liveTimer) {
         liveTimer = setTimeout(() => {
+          liveTimer = null;
           void flushChatActivity(false);
-        }, 1000);
+        }, 400);
       }
     };
     const ask = async (

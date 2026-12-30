@@ -7,9 +7,9 @@ export const CHAT_WHOLE_CHARS = 24_000;
 const KEPT_WHOLE = 6;
 
 /** The person sees these steps, ticked off as the work goes on. */
-const PROGRESS_RULE = "For multi-step work, write one short public progress sentence in the person's language before each updated checklist or next group of tools. Say what you found or what comes next. Keep private reasoning out of it.";
+const PROGRESS_RULE = "For any work that uses tools (investigating, editing, running commands, or multi-step tasks), always write one short public progress sentence in the person's language before each updated checklist or next group of tools. Say what you found or what comes next. Keep private reasoning out of it.";
 const PLAN_RULE =
-  "When the work takes three steps or more, say your plan before you begin: with your plan or to-do tool if you have one, else as a checklist in your text, one `- [ ] step` a line. Steps are parts of the work, named by what they achieve in the person's language (2 to 8 of them), never single commands or tool calls. After each step, give the whole list again with those done as `- [x]`, along with your next tool call. Leave the list out of your final answer. No plan for a question or a small change.";
+  "For any task that involves code changes, debugging, investigation, or 2+ steps, ALWAYS publish your plan before you begin: call your plan/to-do tool (`update_steps` / `TodoWrite` / `update_plan`) if you have one, else write a checklist in your text, one `- [ ] step` a line. Steps are parts of the work, named by what they achieve in the person's language (2 to 8 of them), never single commands or tool calls. Update the checklist right away after finishing each step (`- [x]` or status `done`) along with your next tool call. Leave the list out of your final answer. Skip only for trivial one-line Q&A with no tool use.";
 
 type Said = AgentChatContext["messages"];
 const line = (m: Said[number]) => `${m.fromType === "human" ? "Person" : m.fromType === "system" ? "System" : m.senderName || "Agent"}: ${m.body}`;

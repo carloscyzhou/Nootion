@@ -237,6 +237,12 @@ export interface OptimisticMessage {
   realId?: string;
 }
 
+function matchesServerOptimistic(opt: OptimisticMessage, recentHuman: AgentMessageInfo[]): boolean {
+  const optMs = Date.parse(opt.createdAt);
+  const body = opt.body.trim();
+  return recentHuman.some((m) => m.body.trim() === body && Math.abs(Date.parse(m.createdAt) - optMs) <= 60_000);
+}
+
 /** Merges optimistic local messages onto server messages, deduplicating by realId or recent identical body+timestamp. */
 export function mergeOptimisticMessages(
   serverMessages: AgentMessageInfo[],
@@ -253,11 +259,7 @@ export function mergeOptimisticMessages(
   let offset = 1;
   for (const opt of optimistic) {
     if (opt.realId && serverIds.has(opt.realId)) continue;
-    if (opt.status === "sending" && !opt.realId) {
-      const optMs = Date.parse(opt.createdAt);
-      const sseDup = recentHuman.some((m) => m.body.trim() === opt.body.trim() && Math.abs(Date.parse(m.createdAt) - optMs) <= 10_000);
-      if (sseDup) continue;
-    }
+    if (!opt.realId && matchesServerOptimistic(opt, recentHuman)) continue;
     optimisticById.set(opt.tempId, opt);
     merged.push({
       id: opt.tempId,
@@ -655,7 +657,7 @@ function Conversation({
     refetchInterval: (q) => {
       const data = q.state.data;
       if (!data) return false;
-      if (data.chat.waiting) return 1500;
+      if (data.chat.waiting || optimistic.some((opt) => opt.status === "sending")) return 1000;
       return Object.values(data.tasks).some((list) => list.some((x) => !["done", "cancelled"].includes(x.status))) ? 10_000 : false;
     },
   });
@@ -762,9 +764,12 @@ function Conversation({
 
   useEffect(() => {
     const serverIds = new Set(serverMessages.map((m) => m.id));
+    const recentHuman = serverMessages.filter((m) => m.fromType === "human");
+    const isSettled = (opt: OptimisticMessage) =>
+      Boolean((opt.realId && serverIds.has(opt.realId)) || (!opt.realId && matchesServerOptimistic(opt, recentHuman)));
     // Only when there is one to drop: the list is a new one each time, and would have all of this drawn over and over.
-    if (!optimistic.some((opt) => opt.realId && serverIds.has(opt.realId))) return;
-    setOptimistic((prev) => prev.filter((opt) => !(opt.realId && serverIds.has(opt.realId))));
+    if (!optimistic.some(isSettled)) return;
+    setOptimistic((prev) => prev.filter((opt) => !isSettled(opt)));
   }, [serverMessages, optimistic, setOptimistic]);
   const chatFiles = useQuery({
     queryKey: ["agents", spaceId, "chat-files", chat?.id, "summary"],
