@@ -21,6 +21,7 @@ import {
   type AgentChatInfo,
   type AgentChatQueueInput,
   type AgentChatRecallInput,
+  type AgentChatTalkInfo,
   type AgentMessageInfo,
   type AgentTaskInfo,
   type AgentToolUse,
@@ -153,6 +154,30 @@ export function formatChatTaskReceipt(
 }
 
 type Row = typeof agentChats.$inferSelect;
+
+/**
+ * When an agent worked on what: from the first message an answer settles, or the answer before it, to the answer, by
+ * whose id it goes. What still waits for one goes by `openKey`.
+ */
+export function chatTurns(messages: AgentMessageInfo[], openKey: string): { key: string; agentId: string; from: number; to: number }[] {
+  const turns: ReturnType<typeof chatTurns> = [];
+  const seqOf = new Map(messages.map((m) => [m.id, m.seq]));
+  let pending: AgentMessageInfo[] = [];
+  let before = 0;
+  for (const m of messages) {
+    if (m.fromType === "human" || m.id.startsWith(CHAT_WAKEUP_PREFIX)) pending.push(m);
+    else if (m.fromType === "agent" && m.fromAgentId && m.kind !== "status_update" && !m.id.startsWith(CHAT_RECEIPT_PREFIX)) {
+      const from = Math.max(before, pending[0]?.seq ?? before);
+      if (from) turns.push({ key: m.id, agentId: m.fromAgentId, from, to: m.seq });
+      const upTo = (m.replyToId && seqOf.get(m.replyToId)) || m.seq;
+      pending = pending.filter((p) => p.seq > upTo);
+      before = m.seq;
+    }
+  }
+  const agentId = pending.at(-1)?.toAgentId;
+  if (agentId) turns.push({ key: openKey, agentId, from: Math.max(before, pending[0]!.seq), to: Infinity });
+  return turns;
+}
 
 /** What a conversation is called until its agent finds a better name: its first sentence. */
 export function firstTitle(body: string): string {
@@ -360,9 +385,10 @@ export function createAgentChats(app: FastifyInstance) {
       return toInfo(db.update(agentChats).set({ title }).where(eq(agentChats.id, id)).returning().get());
     },
 
-    read(caller: AgentCaller, spaceId: string, id: string): { chat: AgentChatInfo; usageBy: AgentUsage[]; messages: AgentMessageInfo[]; tasks: Record<string, AgentTaskInfo[]>; liveActivity: AgentChatActivity | null } {
+    read(caller: AgentCaller, spaceId: string, id: string): { chat: AgentChatInfo; usageBy: AgentUsage[]; messages: AgentMessageInfo[]; tasks: Record<string, AgentTaskInfo[]>; talks: Record<string, AgentChatTalkInfo[]>; liveActivity: AgentChatActivity | null } {
       const chat = own(caller, spaceId, id);
-      const { messages } = collab.getThread(spaceId, { threadId: threadOf(id), recentLimit: 500, viewer: collab.viewerOf(caller, false) });
+      const viewer = collab.viewerOf(caller, false);
+      const { messages } = collab.getThread(spaceId, { threadId: threadOf(id), recentLimit: 500, viewer });
       const made = messages.length
         ? db
             .select({ id: agentTasks.id, for: agentTasks.chatMessageId })
@@ -378,7 +404,7 @@ export function createAgentChats(app: FastifyInstance) {
         .filter((x) => x.status === "claimed" || x.status === "in_progress").length;
       const info = toInfo(chat, runningTasksCount);
       const names = new Map(db.select({ id: agents.id, name: agents.name }).from(agents).where(eq(agents.spaceId, spaceId)).all().map((a) => [a.id, a.name]));
-      return { chat: info, usageBy: usageList(chat.usageBy, names), messages, tasks, liveActivity: info.waiting ? (liveActivity.get(id) ?? null) : null };
+      return { chat: info, usageBy: usageList(chat.usageBy, names), messages, tasks, talks: collab.talksDuring(spaceId, chat.projectId, chatTurns(messages, id), viewer), liveActivity: info.waiting ? (liveActivity.get(id) ?? null) : null };
     },
 
     projectOf: (caller: AgentCaller, spaceId: string, id: string) => own(caller, spaceId, id).projectId,

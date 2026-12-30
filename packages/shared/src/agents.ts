@@ -1113,6 +1113,15 @@ export interface AgentTalkInfo {
   last: AgentMessageInfo;
 }
 
+/** What an agent began to talk about with another one while it answered in a conversation. */
+export interface AgentChatTalkInfo {
+  threadId: string;
+  /** All that was said in it, by whomever. */
+  count: number;
+  /** What it began with. */
+  first: AgentMessageInfo;
+}
+
 export interface AgentEventInfo {
   id: string;
   spaceId: string;

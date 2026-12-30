@@ -744,7 +744,7 @@ function EventItem({ event, earlier, showTask, quiet }: { event: AgentEventInfo;
 }
 
 /** All that was said in a thread, oldest first, nothing cut. */
-function Talk({ talk }: { talk: AgentTalkInfo }) {
+export function Talk({ talk }: { talk: Pick<AgentTalkInfo, "threadId" | "count"> }) {
   const { spaceId, showOthers, allAgents } = useAgentSpace();
   const users = useUserDirectory();
   const thread = useQuery({

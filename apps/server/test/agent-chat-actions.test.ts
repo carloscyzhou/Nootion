@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { CHAT_WAKEUP_PREFIX, MEMORY_RULES, type AgentChatContext, type AgentChatInfo, type AgentInfo, type AgentMessageInfo, type AgentTalkInfo, type AgentTaskInfo } from "@nootion/shared";
+import { CHAT_WAKEUP_PREFIX, MEMORY_RULES, type AgentChatContext, type AgentChatInfo, type AgentChatTalkInfo, type AgentInfo, type AgentMessageInfo, type AgentTalkInfo, type AgentTaskInfo } from "@nootion/shared";
+import { chatTurns } from "../src/agent-chats.js";
 import { inviteUser, makeApp, setupAdmin, type Client } from "./helpers.js";
 
 let app: FastifyInstance;
@@ -417,5 +418,53 @@ describe("chat taskUpdates, recentDoneTasks context, and multi-agent steering pe
     const leaId = (await lea.get("/api/auth/me")).json().user.id;
     await admin.put(`/api/workspaces/${space}/members`, { userId: leaId, role: "editor" });
     expect(await talks(paper, lea)).toEqual([]);
+  });
+
+  it("gives with a conversation what its agent discussed with others, at the turn it began in, and nothing of other projects", async () => {
+    const [lead, helper] = [await makeAgent("lead-turn"), await makeAgent("helper-turn", "antigravity")];
+    const project = async (name: string) => (await admin.post(url("/projects"), { name })).json().project.id as string;
+    const [paper, other] = [await project("Paper"), await project("Other")];
+    const begin = async (projectId: string | null) => (await admin.post(url("/chats"), { agentId: lead.id, projectId })).json().chat as AgentChatInfo;
+    const [chat, elsewhere, general] = [await begin(paper), await begin(other), await begin(null)];
+    const say = async (id: string, body: string) => (await admin.post(url(`/chats/${id}/messages`), { body })).json().message as AgentMessageInfo;
+    const post = async (who: typeof lead, body: object) => (await who.api("POST", url("/messages"), body)).message as AgentMessageInfo;
+    const talks = async (id: string) => (await admin.get(url(`/chats/${id}`))).json().talks as Record<string, AgentChatTalkInfo[]>;
+
+    // Before anything was asked.
+    await post(lead, { toAgentId: helper.id, projectId: paper, body: "Too early" });
+    const first = await say(chat.id, "Ask the helper");
+    await say(elsewhere.id, "Something else");
+    await say(general.id, "Of no project");
+    const asked = await post(lead, { toAgentId: helper.id, projectId: paper, kind: "question", body: "Which figure?" });
+    const foreign = await post(lead, { toAgentId: helper.id, projectId: other, body: "Secret of the other project" });
+    // Begun by the other one, or about a task: no part of the answer.
+    await post(helper, { toAgentId: lead.id, projectId: paper, body: "By the way" });
+    const task = (await admin.post(url("/tasks"), { title: "T", acceptanceCriteria: "- ok", projectId: paper, assigneeAgentIds: [helper.id] })).json().task as AgentTaskInfo;
+    await post(lead, { taskId: task.id, toAgentId: helper.id, body: "Mind the tests" });
+
+    expect(await talks(chat.id)).toMatchObject({ [chat.id]: [{ threadId: asked.threadId, count: 1, first: { body: "Which figure?", senderName: "lead-turn", recipientName: "helper-turn" } }] });
+    expect(await talks(elsewhere.id)).toMatchObject({ [elsewhere.id]: [{ threadId: foreign.threadId }] });
+    expect(await talks(general.id)).toEqual({});
+
+    // Once answered it belongs to the answer, with what was said later in it too; the next turn has its own.
+    const answer = await post(lead, { replyToId: first.id, body: "Figure 2" });
+    await post(helper, { replyToId: asked.id, toAgentId: lead.id, body: "The second" });
+    await say(chat.id, "And now?");
+    const again = await post(lead, { toAgentId: helper.id, projectId: paper, body: "One more" });
+    const now = await talks(chat.id);
+    expect(Object.keys(now).sort()).toEqual([answer.id, chat.id].sort());
+    expect(now[answer.id]).toMatchObject([{ threadId: asked.threadId, count: 2 }]);
+    expect(now[chat.id]).toMatchObject([{ threadId: again.threadId, count: 1 }]);
+  });
+
+  it("tells turns apart when several messages wait, are answered as one, or a receipt comes between", () => {
+    const m = (id: string, seq: number, fromType: "human" | "agent", replyToId: string | null = null) =>
+      ({ id, seq, fromType, kind: "message", replyToId, fromAgentId: fromType === "agent" ? "a" : null, toAgentId: fromType === "human" ? "a" : null }) as AgentMessageInfo;
+    const said = [m("h1", 1, "human"), m("h2", 2, "human"), m("rcpt-1", 3, "agent"), m("h3", 4, "human"), m("r1", 6, "agent", "h2"), m("r2", 8, "agent", "h3"), m("h4", 9, "human")];
+    expect(chatTurns(said, "open")).toEqual([
+      { key: "r1", agentId: "a", from: 1, to: 6 },
+      { key: "r2", agentId: "a", from: 6, to: 8 },
+      { key: "open", agentId: "a", from: 9, to: Infinity },
+    ]);
   });
 });

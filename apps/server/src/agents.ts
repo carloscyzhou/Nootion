@@ -60,6 +60,7 @@ import {
   type AgentSpawnInput,
   type AgentStatus,
   type AgentStreamPushEvent,
+  type AgentChatTalkInfo,
   type AgentTalkInfo,
   type AgentTaskInfo,
   type AgentTaskStatus,
@@ -6136,6 +6137,49 @@ export function createAgentCollaboration(app: FastifyInstance) {
     return { threads: threads.sort((a, b) => b.last.seq - a.last.seq).slice(0, limit) };
   }
 
+  /** What agents began to talk about with others while they answered, each between two places in the order of all messages; only about that very project. */
+  function talksDuring(
+    spaceId: string,
+    projectId: string | null,
+    turns: { key: string; agentId: string; from: number; to: number }[],
+    viewer: AgentViewer,
+  ): Record<string, AgentChatTalkInfo[]> {
+    const talks: Record<string, AgentChatTalkInfo[]> = {};
+    if (!turns.length) return talks;
+    const begun = db
+      .select()
+      .from(agentMessages)
+      .where(
+        and(
+          eq(agentMessages.spaceId, spaceId),
+          projectId ? eq(agentMessages.projectId, projectId) : isNull(agentMessages.projectId),
+          gt(agentMessages.seq, Math.min(...turns.map((turn) => turn.from))),
+          inArray(agentMessages.fromAgentId, [...new Set(turns.map((turn) => turn.agentId))]),
+          inArray(agentMessages.kind, ["message", "mention", "question"]),
+          // The first of a thread of its own: not of a task, a plan or a conversation.
+          eq(agentMessages.threadId, agentMessages.id),
+        ),
+      )
+      .orderBy(asc(agentMessages.seq))
+      .all()
+      .flatMap((m) => {
+        const turn = turns.find((x) => x.agentId === m.fromAgentId && m.seq > x.from && m.seq < x.to);
+        return turn && [m.toAgentId, ...m.mentions].some((id) => !!id && id !== m.fromAgentId) ? [{ m, key: turn.key }] : [];
+      });
+    if (!begun.length) return talks;
+    const names = nameMaps(spaceId);
+    const isConcerned = concernedIn(spaceId);
+    const counts = new Map<string, number>();
+    const said = db
+      .select()
+      .from(agentMessages)
+      .where(and(eq(agentMessages.spaceId, spaceId), inArray(agentMessages.threadId, begun.map(({ m }) => m.id)), ne(agentMessages.fromType, "system")))
+      .all();
+    for (const m of said) if (messageFor(viewer, m, isConcerned)) counts.set(m.threadId, (counts.get(m.threadId) ?? 0) + 1);
+    for (const { m, key } of begun) (talks[key] ??= []).push({ threadId: m.threadId, count: counts.get(m.threadId) ?? 1, first: toMessageInfo(m, names) });
+    return talks;
+  }
+
   function listEvents(
     spaceId: string,
     opts: { taskId?: string; agentId?: string; projectId?: string; types?: string[]; before?: string; limit?: number; viewer?: AgentViewer } = {},
@@ -7331,6 +7375,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
     getInbox,
     getThread,
     listTalks,
+    talksDuring,
     listEvents,
     buildContextPack,
     onPageCommentAdded,

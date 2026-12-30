@@ -48,6 +48,7 @@ import {
   unanswered,
   type AgentChatActivity,
   type AgentChatInfo,
+  type AgentChatTalkInfo,
   type AgentFile,
   type AgentInfo,
   type AgentMessageInfo,
@@ -76,6 +77,7 @@ import { canChooseEffort, canChooseModel, EffortPicker, ModelPicker, tuneText } 
 import { PaneResizeHandle, usePaneState } from "./pane";
 import { AgentMark, Ago, agentState, Button, cardClass, clock, IconButton, Picker, StatusText } from "./parts";
 import { FileTypeIcon, inlineImage, RichText } from "./RichText";
+import { Talk } from "./Timeline";
 import { ChatProcessLog } from "./ToolLog";
 import { UsagePill } from "./Usage";
 
@@ -89,6 +91,7 @@ const isReceipt = (m: AgentMessageInfo) => m.id.startsWith("rcpt-") || m.id.star
 const NO_FILES: string[] = [];
 const NO_QUOTES: ChatQuote[] = [];
 const NO_TASKS: AgentTaskInfo[] = [];
+const NO_TALKS: AgentChatTalkInfo[] = [];
 const MAX_MESSAGE_QUOTE = 1200;
 
 export interface ChatQuote {
@@ -409,7 +412,7 @@ const briefText = (text: string, max = 36) => {
   return one.length > max ? `${one.slice(0, max - 1).trimEnd()}…` : one;
 };
 
-type Read = { chat: AgentChatInfo; usageBy?: AgentUsage[]; messages: AgentMessageInfo[]; tasks: Record<string, AgentTaskInfo[]>; liveActivity?: AgentChatActivity | null };
+type Read = { chat: AgentChatInfo; usageBy?: AgentUsage[]; messages: AgentMessageInfo[]; tasks: Record<string, AgentTaskInfo[]>; talks?: Record<string, AgentChatTalkInfo[]>; liveActivity?: AgentChatActivity | null };
 
 /** The conversations about a project, or about all tasks, or those with one agent: which ones there are, and the one that is open. */
 export function ChatView({ spaces, project, agentIds }: { spaces: AgentSpace[]; project: AgentProject | null; agentIds?: string[] }) {
@@ -1207,6 +1210,7 @@ function Conversation({
                         message={m}
                         // Made for what was asked: shown under the answer, once there is one.
                         tasks={read.data?.tasks[forMessageId ?? ""] ?? NO_TASKS}
+                        talks={read.data?.talks?.[m.id] ?? NO_TALKS}
                         editing={editing === m.id}
                         onEdit={(on) => setEditing(on ? m.id : null)}
                         onAgain={canEdit && !opt ? (text) => handleAgainStable(m, text) : undefined}
@@ -1256,6 +1260,7 @@ function Conversation({
                               />
                             )
                           )}
+                          <AgentTalks talks={read.data?.talks?.[m.threadId.slice("chat:".length)] ?? NO_TALKS} />
                         </li>
                       )}
                     </Fragment>
@@ -1901,9 +1906,65 @@ export function ChatQuotaNotice({ agent }: { agent: Pick<AgentInfo, "name" | "qu
   );
 }
 
+/** What the agent discussed with others for an answer: a line or two each, all that was said once opened. */
+export function AgentTalks({ talks }: { talks: AgentChatTalkInfo[] }) {
+  const { allAgents } = useAgentSpace();
+  const [open, setOpen] = useState<string | null>(null);
+  if (!talks.length) return null;
+  return (
+    <ul className="w-full divide-y divide-line overflow-hidden rounded-xl border border-line bg-card" data-chat-talks={talks.length}>
+      {talks.map(({ threadId, count, first }) => {
+        const from = allAgents.find((a) => a.id === first.fromAgentId);
+        const toId = first.toAgentId ?? first.mentions.find((id) => id !== first.fromAgentId);
+        const to = allAgents.find((a) => a.id === toId);
+        const toName = first.recipientName ?? to?.name ?? "";
+        const isOpen = open === threadId;
+        return (
+          <li key={threadId}>
+            <button
+              type="button"
+              aria-expanded={isOpen}
+              onClick={() => setOpen(isOpen ? null : threadId)}
+              className="flex h-14 w-full items-center gap-2 px-3 text-left text-xs transition-colors outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
+              data-chat-talk={threadId}
+            >
+              <ChevronRight size={16} className={`shrink-0 text-dim transition-transform ${isOpen ? "rotate-90" : ""}`} aria-hidden />
+              <span className="min-w-0 flex-1 space-y-1">
+                <span className="flex h-5 items-center gap-1.5">
+                  <AgentMark kind={from?.kind ?? "other"} size={16} />
+                  <span className="min-w-0 truncate font-medium text-ink" title={first.senderName}>
+                    {first.senderName}
+                  </span>
+                  <span className="shrink-0 text-dim">→</span>
+                  <AgentMark kind={to?.kind ?? "other"} size={16} />
+                  <span className="min-w-0 truncate font-medium text-ink" title={toName}>
+                    {toName}
+                  </span>
+                  <Ago at={first.createdAt} className="ml-auto shrink-0 text-dim" />
+                </span>
+                <span className="flex h-4 items-center gap-2 text-dim">
+                  <span className="min-w-0 flex-1 truncate">{briefText(first.body, 160)}</span>
+                  <span className="shrink-0 whitespace-nowrap tabular-nums">{t("agents.activity.talk", { count })}</span>
+                </span>
+              </span>
+            </button>
+            {/* As high while it loads as after. */}
+            {isOpen && (
+              <div className="ag-scroll h-80 overflow-y-auto overscroll-contain border-t border-line px-3.5 py-3">
+                <Talk talk={{ threadId, count }} />
+              </div>
+            )}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
 const Said = memo(function Said({
   message: m,
   tasks,
+  talks,
   editing,
   onEdit,
   onAgain,
@@ -1919,6 +1980,7 @@ const Said = memo(function Said({
 }: {
   message: AgentMessageInfo;
   tasks: AgentTaskInfo[];
+  talks: AgentChatTalkInfo[];
   editing: boolean;
   onEdit: (on: boolean) => void;
   /** Says it over again, in these words. */
@@ -2000,6 +2062,7 @@ const Said = memo(function Said({
           )}
         </div>
         {m.activity?.length ? <ChatProcessLog tools={m.activity} active={false} /> : null}
+        <AgentTalks talks={talks} />
         <div ref={bodyRef} data-chat-message-body="" data-sender={m.senderName}>
           <RichText text={m.body} files={m.files} className="text-sm" />
         </div>
@@ -2174,6 +2237,7 @@ const Said = memo(function Said({
 }, (a, b) =>
   a.message === b.message &&
   a.tasks === b.tasks &&
+  a.talks === b.talks &&
   a.editing === b.editing &&
   a.busy === b.busy &&
   a.quotaBlocked === b.quotaBlocked &&

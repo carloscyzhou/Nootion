@@ -1,8 +1,9 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import type { AgentInfo, AgentMessageInfo, AgentTaskInfo, AgentToolUse } from "@nootion/shared";
+import type { AgentChatTalkInfo, AgentInfo, AgentMessageInfo, AgentTaskInfo, AgentToolUse } from "@nootion/shared";
 import {
+  AgentTalks,
   applyChatTune,
   ChatBackupPanel,
   ChatBackupPopover,
@@ -23,6 +24,7 @@ import { CodeContentView, isMarkdownPath, MarkdownPreviewView, quoteOf } from ".
 import { loadLanguage } from "../src/editor/codeLanguages";
 import { matchFiles } from "../src/agents/fileLinks";
 import { PaneResizeHandle, clampPaneWidth, isAgentsRoute, readPaneCollapsed, readPaneWidth, readSidebarCollapsed } from "../src/agents/pane";
+import { AgentSpaceProvider, type AgentSpace } from "../src/agents/data";
 import { agentDoing, agentState } from "../src/agents/parts";
 import { defaultOf } from "../src/agents/ModelPicker";
 import { RichText } from "../src/agents/RichText";
@@ -507,4 +509,18 @@ it("renders compact quota-handoff trigger, model/effort popover panel, and appli
   expect(switched).toMatchObject({ backupAgentId: "b2", backupModel: "", backupEffort: "" });
   const cleared = applyChatTune(staged, { backupAgentId: null });
   expect(cleared).toMatchObject({ backupAgentId: null, backupModel: "", backupEffort: "" });
+});
+
+it("shows what agents discussed for an answer as a closed card: who asked whom, and what", () => {
+  const space = { spaceId: "s", allAgents: [{ id: "x", name: "claude", kind: "claude-code" }, { id: "y", name: "agy", kind: "antigravity" }] } as unknown as AgentSpace;
+  const shown = (talks: AgentChatTalkInfo[]) => renderToStaticMarkup(createElement(AgentSpaceProvider, { value: space, children: createElement(AgentTalks, { talks }) }));
+  // Named in the text only: the other one is known by the mention.
+  const first = message("m", 1, { fromType: "agent", fromAgentId: "x", senderName: "claude", toAgentId: null, recipientName: null, mentions: ["x", "y"], body: "Which\nfigure?", createdAt: "2026-12-30T08:00:00Z" });
+  const html = shown([{ threadId: "m", count: 2, first }]);
+  expect(html).toContain('aria-expanded="false"');
+  expect(html).toMatch(/claude<.*→.*agy</);
+  expect(html).toContain("Which figure?");
+  expect(html).toContain("(2)");
+  expect(html).not.toContain("data-agent-talk");
+  expect(shown([])).toBe("");
 });
