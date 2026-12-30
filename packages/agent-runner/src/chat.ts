@@ -110,7 +110,7 @@ export function buildChatPrompt(
     "- agents: only names from the team, the one that fits best first. The rules and what the person says about who does what, or who may not be used, come first; then what is left of each plan (`left`, in percent; null: not known), then the duty. Prefer those with more left.",
     "- model and effort: one of that agent's own only.",
     "- why: in a few words, in the person's language, why this agent, and why this model or effort if you named one.",
-    "- memory kinds: progress, decision, habit. Keep each decision/habit card short and single-topic (prefer memory_supersede via MCP to update existing cards); per project keep only ONE continuously updated 'Current progress & TODO' (当前进度与待办) card — never pile up per-commit changelogs. No secrets, nothing private word for word.",
+    "- memory kinds: progress, decision, habit. Keep each decision/habit card short (3-8 lines) and single-topic, updating existing topic cards in place via MCP memory_supersede rather than duplicating. Per project keep ONLY ONE continuously updated 'Current progress & TODO' (当前进度与待办) progress card — always supersede it in place, NEVER pile up per-commit or per-task progress cards. Put long-form specs/docs in Nootion pages, not memory. No secrets, nothing private word for word.",
     ...(input.duty ? ["", `Your duty: ${input.duty}`] : []),
     ...(ctx.rules ? ["", "## Rules (set by the space's people)", ctx.rules] : []),
     ...(input.cachedSkills?.length ? ["", "## Local Skill Bundles", ...formatCachedSkillsLines(input.skillsDir, input.cachedSkills)] : []),

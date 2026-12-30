@@ -685,10 +685,25 @@ export function createAgentChats(app: FastifyInstance) {
         return { made: tasks, updatedTasks: updated };
       });
       let memory = 0;
+      const who = { userId: caller.userId, agentId: collab.identityIdOf(caller.agentId), onOthersTask: false };
       for (const note of input.memory) {
         try {
           const place = chat.projectId ? { scope: "project" as const, projectId: chat.projectId } : { scope: "space" as const, spaceId };
-          app.memory.create({ userId: caller.userId, agentId: collab.identityIdOf(caller.agentId), onOthersTask: false }, { ...note, ...place, tags: [], confidence: "inferred", force: false });
+          if (note.kind === "progress") {
+            const existing = app.memory.list(who, { ...place, kind: "progress", status: "active", limit: 1, offset: 0 }).entries[0];
+            if (existing) {
+              app.memory.supersede(who, existing.id, {
+                title: note.title,
+                body: note.body,
+                kind: "progress",
+                confidence: "inferred",
+                reason: "Updated project current progress",
+              });
+              memory++;
+              continue;
+            }
+          }
+          app.memory.create(who, { ...note, ...place, tags: [], confidence: "inferred", force: false });
           memory++;
         } catch (err) {
           // Known already.

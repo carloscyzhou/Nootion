@@ -1377,16 +1377,6 @@ function Conversation({
                           tune({ agentId: id, backupAgentId: null, backupModel: "", backupEffort: "", model: "", effort: "" })
                         }
                       />
-                      <ChatBackupPopover
-                        candidates={team.filter(
-                          (a) => a.id !== agent?.id && !a.archived && a.scope === "global" && isBuiltInCli(a.kind) && !project?.removedAgentIds.includes(a.id),
-                        )}
-                        allAgents={allAgents}
-                        backupAgentId={set.backupAgentId ?? null}
-                        backupModel={set.backupModel ?? ""}
-                        backupEffort={set.backupEffort ?? ""}
-                        onChange={tune}
-                      />
                       {agent && canChooseModel(agent) && (
                         <ModelPicker
                           chip
@@ -1407,6 +1397,16 @@ function Conversation({
                           onChange={tune}
                         />
                       )}
+                      <ChatBackupPopover
+                        candidates={team.filter(
+                          (a) => a.id !== agent?.id && !a.archived && a.scope === "global" && isBuiltInCli(a.kind) && !project?.removedAgentIds.includes(a.id),
+                        )}
+                        allAgents={allAgents}
+                        backupAgentId={set.backupAgentId ?? null}
+                        backupModel={set.backupModel ?? ""}
+                        backupEffort={set.backupEffort ?? ""}
+                        onChange={tune}
+                      />
                       {hasActiveTurn && <SendMode mode={mode} onChange={(next) => setMode(() => next)} />}
                     </>
                   }
