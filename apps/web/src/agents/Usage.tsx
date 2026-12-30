@@ -32,7 +32,7 @@ export function usageToday({ agent, members }: AgentInSpaces): AgentUsage[] {
   return [...models].map(([model, used]) => ({ agentId: agent.id, name: agent.name, model, ...used }));
 }
 
-const NUMBER = "w-16 text-right font-normal tabular-nums";
+const NUMBER = "w-14 text-right font-normal tabular-nums sm:w-16";
 
 /** Each agent with each model on a line of its own: input, output and both. */
 export function UsageTable({ list }: { list: AgentUsage[] }) {
@@ -103,7 +103,7 @@ export function UsagePill({ list }: { list: AgentUsage[] | undefined }) {
         aria-expanded={open}
         aria-label={`${t("agents.usage.title")}: ${usageText(sum.totalTokens)}`}
         title={[t("agents.usage.title"), usageText(sum.totalTokens), splitText(sum)].filter(Boolean).join(" · ")}
-        className="flex h-8 w-24 shrink-0 items-center justify-center gap-2 rounded-full bg-fill text-xs font-medium text-ink tabular-nums transition-colors outline-none hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent"
+        className="flex h-8 w-18 shrink-0 items-center justify-center gap-1.5 rounded-full bg-fill text-xs font-medium text-ink tabular-nums transition-colors outline-none hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent sm:w-24 sm:gap-2"
         data-chat-usage={list ? sum.totalTokens : ""}
       >
         <ChartNoAxesColumn size={16} className="shrink-0 text-dim" />

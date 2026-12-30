@@ -3,7 +3,6 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronRight, Gauge, Pause, Play, Plus, RefreshCw, Trash2 } from "lucide-react";
 import {
   estimateTaskTokens,
-  leastLeft,
   LOW,
   type MessageKey,
   quotaLow,
@@ -13,6 +12,7 @@ import {
   type AgentInfo,
   type AgentKind,
   type AgentPairing,
+  type AgentPlanWindow,
   type AgentTaskInfo,
   type NewAgentPairing,
   type RunnerAccountInfo,
@@ -26,7 +26,21 @@ import { Empty } from "../ui/empty";
 import { Progress } from "../ui/progress";
 import { mostTelling } from "./AgentView";
 import { spacePath, type AgentInSpaces, type AgentSpace } from "./data";
-import { AgentMark, Ago, cardClass, clock, IconButton, kindName, quotaText, StatusText } from "./parts";
+import {
+  AgentMark,
+  Ago,
+  cardClass,
+  clock,
+  IconButton,
+  kindName,
+  limitingWindow,
+  quotaText,
+  quotaWindowDetails,
+  quotaWindowKind,
+  quotaWindowPeriod,
+  quotaWindowScopeLabel,
+  StatusText,
+} from "./parts";
 import { hasPlan, leftText, Limit, PlanSkeleton, PlanUsage, whyNoPlan } from "./PlanUsage";
 import { ProbeDetails } from "./ProbeDetails";
 import { pairingCodeFromCommand, RunnerGuide } from "./RunnerGuide";
@@ -62,11 +76,11 @@ const BODY = "ag-scroll h-full min-h-0 flex-1 overflow-y-auto overscroll-contain
 const COLUMN = "mx-auto max-w-5xl space-y-10";
 const METRICS = "grid grid-cols-2 gap-px overflow-hidden rounded-2xl bg-line ring-1 ring-line @3xl:grid-cols-3";
 const METRIC = "flex h-24 min-w-0 flex-col justify-center gap-1 bg-card px-4 @max-3xl:last:col-span-2 @3xl:px-5";
-const AGENT_ROW = "flex h-16 w-full items-center gap-3 px-4 @3xl:gap-4 @3xl:px-5";
+const AGENT_ROW = "flex h-16 w-full items-center gap-2.5 px-3 @3xl:gap-4 @3xl:px-5";
 const TASK_ROW =
   "grid h-12 w-full grid-cols-[minmax(0,1fr)_7.5rem] items-center gap-x-3 px-4 @3xl:grid-cols-[minmax(0,1fr)_4.5rem_5.5rem_7.5rem_8.5rem_1rem] @3xl:px-5";
 const HOVER = "text-left transition-colors outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset";
-const LIMITS = "grid grid-cols-2 gap-x-6 gap-y-4 @3xl:grid-cols-4";
+const LIMITS = "grid grid-cols-2 gap-x-4 gap-y-4 @3xl:grid-cols-4 @3xl:gap-x-6";
 
 /** How many rows there were last time, so that what stands there while it loads is as tall as what comes. */
 const ROWS_KEY = "nootion-quota-rows";
@@ -153,7 +167,15 @@ export function QuotaView({
   const matched = new Set<string>();
   const rows: Row[] = team.map((entry) => {
     const shown = mostTelling(entry);
-    const account = accounts.find((a) => a.agentId && entry.members.some((m) => m.id === a.agentId)) ?? null;
+    const account =
+      accounts.find(
+        (a) =>
+          !matched.has(a.id) &&
+          ((a.identityId && a.identityId === entry.id) ||
+            a.id === `host-identity:${entry.id}` ||
+            (a.agentId && entry.members.some((m) => m.id === a.agentId)) ||
+            (a.kind === shown.kind && !!a.agentName && a.agentName === shown.name)),
+      ) ?? null;
     if (account) matched.add(account.id);
     return {
       key: entry.id,
@@ -418,7 +440,10 @@ export function AgentRow({
           : shown?.quota?.state === "unknown"
             ? { variant: "neutral" as const, label: "agents.quota.unknown" }
             : { variant: HEALTH[r.health].variant, label: HEALTH[r.health].label };
-  const left = shown && r.health !== "out" ? leastLeft(shown) : null;
+  const limiting = shown && r.health !== "out" ? limitingWindow(shown.plan, shown.kind) : null;
+  const left = limiting?.percent ?? null;
+  const leftWindow = limiting?.lowest ?? null;
+  const leftDetails = limiting ? quotaWindowDetails(limiting.windows, shown?.quota, left) : "";
   const qText = shown ? quotaText(shown.quota, shown.scope === "conversation") : "";
   const shared = shown?.sharedAccount?.isShared ? shown.sharedAccount : null;
   const env: MessageKey | null = r.account ? (r.account.environment === "host" ? "agents.accounts.env.host" : "agents.accounts.env.isolated") : null;
@@ -438,21 +463,21 @@ export function AgentRow({
         <div className="flex min-w-0 flex-1">
           {r.entry ? (
             <button type="button" aria-expanded={open} aria-controls={expandId} onClick={onToggle} className="flex min-w-0 flex-1 items-center gap-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset @3xl:gap-4">
-              <RowMain row={r} badge={badge} env={env} shared={shared} meta={meta} spent={spent} left={left} usage={usage} />
+              <RowMain row={r} badge={badge} env={env} shared={shared} meta={meta} spent={spent} left={left} leftWindow={leftWindow} leftDetails={leftDetails} usage={usage} />
               <ChevronRight size={16} className={`shrink-0 text-dim transition-transform motion-reduce:transition-none ${open ? "rotate-90" : ""}`} />
             </button>
           ) : (
             <div className="flex min-w-0 flex-1 items-center gap-3 @3xl:gap-4">
-              <RowMain row={r} badge={badge} env={env} shared={shared} meta={meta} spent={spent} left={left} usage={usage} />
+              <RowMain row={r} badge={badge} env={env} shared={shared} meta={meta} spent={spent} left={left} leftWindow={leftWindow} leftDetails={leftDetails} usage={usage} />
             </div>
           )}
         </div>
         {r.account && (
           <div className="flex shrink-0 items-center gap-1">
-            <IconButton label={r.account.enabled ? t("agents.accounts.stop") : t("agents.accounts.start")} disabled={busy} onClick={() => onStartStop(r.account!)}>
+            <IconButton label={r.account.enabled ? t("agents.accounts.stop") : t("agents.accounts.start")} disabled={busy} onClick={() => onStartStop(r.account!)} className="size-8 @3xl:size-9">
               {r.account.enabled ? <Pause size={16} /> : <Play size={16} />}
             </IconButton>
-            <IconButton label={t("agents.accounts.delete")} disabled={busy} onClick={() => onDelete(r.account!)}>
+            <IconButton label={t("agents.accounts.delete")} disabled={busy} onClick={() => onDelete(r.account!)} className="size-8 @3xl:size-9">
               <Trash2 size={16} />
             </IconButton>
           </div>
@@ -460,8 +485,8 @@ export function AgentRow({
         {onRemove && (
           <div className="flex shrink-0 items-center gap-1">
             {/* In the place of the pause button of a CLI: the columns stay aligned */}
-            <span className="size-9" aria-hidden />
-            <IconButton label={t("agents.accounts.removeAgent")} disabled={busy} onClick={onRemove} data-remove-agent>
+            <span className="size-8 @3xl:size-9" aria-hidden />
+            <IconButton label={t("agents.accounts.removeAgent")} disabled={busy} onClick={onRemove} className="size-8 @3xl:size-9" data-remove-agent>
               <Trash2 size={16} />
             </IconButton>
           </div>
@@ -509,6 +534,8 @@ function RowMain({
   meta,
   spent,
   left,
+  leftWindow,
+  leftDetails,
   usage,
 }: {
   row: Row;
@@ -518,23 +545,28 @@ function RowMain({
   meta: string[];
   spent: string;
   left: number | null;
+  leftWindow: AgentPlanWindow | null;
+  leftDetails: string;
   usage: { inputTokens: number; outputTokens: number }[];
 }) {
   const input = usage.reduce((s, u) => s + u.inputTokens, 0);
   const output = usage.reduce((s, u) => s + u.outputTokens, 0);
+  const leftKind = leftWindow ? quotaWindowKind(leftWindow.minutes) : null;
+  const leftBadge = leftWindow ? [quotaWindowScopeLabel(leftWindow.minutes), quotaWindowPeriod(leftWindow.minutes)].filter(Boolean).join(" ") : "";
   return (
     <>
       <AgentMark kind={r.kind} size={32} agent={r.shown ?? undefined} />
       <span className="min-w-0 flex-1">
-        <span className="flex min-w-0 items-center gap-2">
+        <span className="flex min-w-0 items-center gap-1.5 @3xl:gap-2">
           <span className="truncate text-sm font-semibold text-ink" title={r.name}>
             {r.name}
           </span>
-          {env && <Badge variant="neutral">{t(env)}</Badge>}
+          {env && <Badge variant="neutral" className="@max-xl:hidden">{t(env)}</Badge>}
           <Badge variant={badge.variant}>{t(badge.label)}</Badge>
-          {shared && <Badge variant="neutral">{t("agents.quota.sharedAccount.badge", { count: shared.sharedWith.length })}</Badge>}
+          {shared && <Badge variant="neutral" className="@max-xl:hidden">{t("agents.quota.sharedAccount.badge", { count: shared.sharedWith.length })}</Badge>}
         </span>
-        <span className="mt-1 flex min-w-0 gap-3 text-xs text-dim">
+        <span className="mt-1 flex min-w-0 gap-2 text-xs text-dim @3xl:gap-3">
+          {env && <span className="shrink-0 @xl:hidden">{t(env)}</span>}
           {meta.map((item) => (
             <span key={item} className="truncate">
               {item}
@@ -544,9 +576,21 @@ function RowMain({
         </span>
       </span>
       {left !== null && (
-        <span className="hidden w-32 shrink-0 @3xl:block" data-left-cell>
-          <span className="block text-xs font-medium text-ink tabular-nums" data-left>
-            {leftText(left)}
+        <span className="hidden w-40 shrink-0 @3xl:block" title={leftDetails || undefined} data-left-cell>
+          <span className="flex items-center justify-between gap-2 text-xs tabular-nums">
+            <span className="truncate font-medium text-ink" data-left>
+              {leftText(left)}
+            </span>
+            {leftBadge && (
+              <span
+                data-left-window={leftKind ?? undefined}
+                className={`shrink-0 rounded px-1.5 text-xs leading-4 ${
+                  leftKind === "weekly" ? "border border-line bg-card font-medium text-ink" : "bg-fill text-dim"
+                }`}
+              >
+                {leftBadge}
+              </span>
+            )}
           </span>
           <Progress value={left} low={left <= LOW} aria-hidden className="mt-2" />
         </span>
@@ -616,7 +660,7 @@ function AccountPairing({ spaceId, accounts }: { spaceId: string; accounts: Runn
 function Section({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
   return (
     <section>
-      <div className="flex h-9 items-center justify-between gap-4">
+      <div className="flex h-9 items-center justify-between gap-2 @3xl:gap-4">
         <h2 className="truncate text-xl font-semibold tracking-tight text-ink">{title}</h2>
         {action}
       </div>
@@ -676,7 +720,7 @@ function RefreshPlans({ agents }: { agents: AgentInSpaces[] }) {
   const text = before ? t("agents.plan.refreshing") : says;
   return (
     <div className="flex shrink-0 items-center gap-1" data-plan-refresh={before ? "refreshing" : "idle"}>
-      <p className="w-40 truncate text-right text-xs text-dim tabular-nums" role="status" title={text || undefined}>
+      <p className="w-28 truncate text-right text-xs text-dim tabular-nums @sm:w-40" role="status" title={text || undefined}>
         {text ||
           (latest && (
             <>
@@ -728,7 +772,7 @@ export function QuotaSkeleton() {
                   <SkeletonBar className="h-3 w-40" />
                   <SkeletonBar className="h-3 w-28" />
                 </div>
-                <SkeletonBar className="h-1 w-32 @max-3xl:hidden" />
+                <SkeletonBar className="h-1 w-40 @max-3xl:hidden" />
                 <SkeletonBar className="h-3 w-36 @max-3xl:hidden" />
               </div>
             ))}

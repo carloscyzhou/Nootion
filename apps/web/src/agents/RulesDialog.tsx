@@ -50,9 +50,9 @@ function RulesForm({ spaces }: { spaces: ReturnType<typeof useAgentBoard> }) {
       }}
       data-agent-rules
     >
-      <div className="flex min-h-0 flex-1 flex-col gap-5 px-5 pt-8 pb-5 md:px-9 md:pt-9">
+      <div className="flex min-h-0 flex-1 flex-col gap-4 px-4 pt-6 pb-4 md:gap-5 md:px-9 md:pt-9 md:pb-5">
         <div className="flex flex-wrap items-center justify-between gap-3 pr-10">
-          <h2 className="text-[28px] leading-tight font-semibold tracking-tight">{t("agents.rules.title")}</h2>
+          <h2 className="text-xl leading-tight font-semibold tracking-tight md:text-[28px]">{t("agents.rules.title")}</h2>
         </div>
         <textarea
           data-focus-first
@@ -63,7 +63,7 @@ function RulesForm({ spaces }: { spaces: ReturnType<typeof useAgentBoard> }) {
           onKeyDown={(e) => e.key === "Enter" && (e.metaKey || e.ctrlKey) && draft.submit()}
           placeholder={t("agents.rules.placeholder")}
           aria-label={t("agents.rules.label")}
-          className={`${areaClass} min-h-72 flex-1 text-[15px] leading-relaxed`}
+          className={`${areaClass} min-h-40 flex-1 text-[15px] leading-relaxed md:min-h-72`}
           data-rules-text
         />
         <ErrorText error={draft.error} />

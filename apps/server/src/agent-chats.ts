@@ -208,6 +208,8 @@ export function createAgentChats(app: FastifyInstance) {
   const collab = app.agentCollab;
   /** In-memory live thinking/tool activity per active chat turn, cleared once persisted onto the reply message. */
   const liveActivity = new Map<string, AgentChatActivity>();
+  /** Short-lived client idempotency key -> messageId map to prevent duplicate messages on retry. */
+  const sentByKey = new Map<string, { messageId: string; at: number }>();
 
   /** An answer is awaited as long as a message of the person's has none. */
   const waiting = (id: string) =>
@@ -356,19 +358,62 @@ export function createAgentChats(app: FastifyInstance) {
               }
             : {}),
       };
-      return toInfo(
-        db
-          .update(agentChats)
-          .set({
-            ...patch,
-            ...(archived !== undefined ? { archivedAt: archived ? now : null } : {}),
-            // Bring a restored chat back into the 200 most recent conversations.
-            ...(archived === false && chat.archivedAt ? { updatedAt: now } : {}),
-          })
-          .where(eq(agentChats.id, chat.id))
-          .returning()
-          .get(),
-      );
+      const updated = db
+        .update(agentChats)
+        .set({
+          ...patch,
+          ...(archived !== undefined ? { archivedAt: archived ? now : null } : {}),
+          // Bring a restored chat back into the 200 most recent conversations.
+          ...(archived === false && chat.archivedAt ? { updatedAt: now } : {}),
+        })
+        .where(eq(agentChats.id, chat.id))
+        .returning()
+        .get();
+
+      // Record Agent / model / effort switches in the conversation timeline without interrupting any active turn.
+      const agentChanged = input.agentId !== undefined && input.agentId !== chat.agentId;
+      const modelChanged = input.model !== undefined && input.model !== chat.model;
+      const effortChanged = input.effort !== undefined && input.effort !== chat.effort;
+      if (agentChanged || modelChanged || effortChanged) {
+        const lastRow = db
+          .select({ seq: agentMessages.seq })
+          .from(agentMessages)
+          .where(eq(agentMessages.threadId, threadOf(id)))
+          .orderBy(desc(agentMessages.seq))
+          .limit(1)
+          .get();
+        if (lastRow) {
+          const parts: string[] = [];
+          if (agentChanged) {
+            const nameOf = (aid: string | null) =>
+              aid ? (db.select({ name: agents.name }).from(agents).where(eq(agents.id, aid)).get()?.name ?? aid) : "默认";
+            parts.push(`Agent：${nameOf(chat.agentId)} → ${nameOf(updated.agentId)}`);
+          }
+          if (modelChanged) {
+            parts.push(`模型：${chat.model || "默认"} → ${updated.model || "默认"}`);
+          }
+          if (effortChanged) {
+            parts.push(`思考深度：${chat.effort || "默认"} → ${updated.effort || "默认"}`);
+          }
+          const suffix = waiting(chat.id) ? "（当前回复完成后下一轮生效）" : "（下一轮生效）";
+          db.insert(agentMessages)
+            .values({
+              id: `sw-${randomUUID()}`,
+              spaceId,
+              projectId: chat.projectId,
+              threadId: threadOf(id),
+              seq: lastRow.seq + 1,
+              fromType: "system",
+              fromUserId: caller.userId,
+              kind: "status_update",
+              body: `${parts.join("；")}${suffix}`,
+              createdAt: now,
+            })
+            .run();
+          app.liveEvents?.notifyAgentsChanged(spaceId);
+        }
+      }
+      return toInfo(updated);
     },
 
     /** A name found by its agent, instead of the first sentence: never of one a person named. */
@@ -441,13 +486,49 @@ export function createAgentChats(app: FastifyInstance) {
     },
 
     /** Says something; with `replaceId`, instead of what was said from there on. */
-    send(caller: AgentCaller, spaceId: string, id: string, { body, fileIds, replaceId, mode }: z.output<typeof agentChatMessageInput>, now = new Date()): AgentMessageInfo {
+    send(
+      caller: AgentCaller,
+      spaceId: string,
+      id: string,
+      { body, fileIds, replaceId, mode, idempotencyKey }: z.output<typeof agentChatMessageInput>,
+      now = new Date(),
+    ): AgentMessageInfo {
       const chat = own(caller, spaceId, id);
       if (!chat.agentId) throw new HttpError(409, "no_agent", "Choose who answers first.");
+      const dedupeKey = !replaceId && idempotencyKey ? `${spaceId}:${id}:${idempotencyKey}` : null;
+      const sameFiles = (a: string[], b: string[]) => a.length === b.length && a.every((x, i) => x === b[i]);
       const busy = waiting(id);
-      // One that waits its turn leaves what is being done for the one before it.
-      if (!busy || mode === "interrupt" || replaceId) liveActivity.delete(id);
       return db.transaction(() => {
+        if (!replaceId) {
+          const viewer = collab.viewerOf(caller, false);
+          const recentInfos = collab.getThread(spaceId, { threadId: threadOf(id), recentLimit: 50, viewer }).messages;
+          const existingId = dedupeKey ? sentByKey.get(dedupeKey)?.messageId : undefined;
+          if (existingId) {
+            const hit = recentInfos.find((m) => m.id === existingId);
+            if (hit) return hit;
+          }
+          // Short-window content dedupe: if the same human already sent an identical unanswered message within 60s, return it.
+          const openInfos = unanswered(recentInfos);
+          const dup = [...openInfos]
+            .reverse()
+            .find(
+              (m) =>
+                m.fromType === "human" &&
+                m.fromUserId === caller.userId &&
+                m.body === body &&
+                now.getTime() - new Date(m.createdAt).getTime() <= 60_000 &&
+                sameFiles(
+                  m.files.map((f) => f.id),
+                  fileIds,
+                ),
+            );
+          if (dup) {
+            if (dedupeKey) sentByKey.set(dedupeKey, { messageId: dup.id, at: now.getTime() });
+            return dup;
+          }
+        }
+        // One that waits its turn leaves what is being done for the one before it.
+        if (!busy || mode === "interrupt" || replaceId) liveActivity.delete(id);
         let replacedTitle: string | null = null;
         if (replaceId) {
           const from = db.select().from(agentMessages).where(and(eq(agentMessages.id, replaceId), eq(agentMessages.threadId, threadOf(id)))).get();
@@ -472,6 +553,13 @@ export function createAgentChats(app: FastifyInstance) {
           .set({ updatedAt: now, ...(!chat.title || chat.title === replacedTitle ? { title: firstTitle(body) } : {}) })
           .where(eq(agentChats.id, id))
           .run();
+        if (dedupeKey) {
+          sentByKey.set(dedupeKey, { messageId: message.id, at: now.getTime() });
+          if (sentByKey.size > 500) {
+            const cutoff = now.getTime() - 5 * 60_000;
+            for (const [k, v] of sentByKey) if (v.at < cutoff) sentByKey.delete(k);
+          }
+        }
         return message;
       });
     },

@@ -17,7 +17,7 @@ import { Avatar } from "../components/Avatar";
 import { ErrorText } from "../components/ui";
 import { api } from "../lib/api";
 import { useUserDirectory } from "../lib/queries";
-import { blockedText, holdersOf, isRounds, mayChange, progressText, spacePath, testText, useAgentAction, useAgentSpace } from "./data";
+import { blockedText, holdersOf, isReviewing, isRounds, mayChange, progressText, spacePath, testText, useAgentAction, useAgentSpace } from "./data";
 import { FileList, useDraft } from "./Files";
 import { AgentMark, Ago, Button, cardClass, Clamp, clock, IconButton, Segments, StatusText } from "./parts";
 import { mentionedAgents, useMentions } from "./Mentions";
@@ -492,7 +492,7 @@ export function Timeline({
                         {heading}
                       </span>
                     )}
-                    {taskObj && <StatusText status={taskObj.status} className="shrink-0 text-xs @max-3xl:hidden" />}
+                    {taskObj && <StatusText status={taskObj.status} reviewing={isReviewing(taskObj, allAgents)} className="shrink-0 text-xs @max-3xl:hidden" />}
                     <Badge className="shrink-0">{t("agents.activity.items", { count: group.items.length })}</Badge>
                     <Ago at={group.latestAt} className="shrink-0 text-xs text-dim tabular-nums" />
                   </div>
@@ -785,7 +785,7 @@ export function Talk({ talk }: { talk: Pick<AgentTalkInfo, "threadId" | "count">
                 ) : (
                   <Avatar name={m.senderName} url={users.data?.find((u) => u.id === m.fromUserId)?.avatarUrl} size={20} />
                 )}
-                <span className="max-w-1/2 shrink-0 truncate font-medium text-ink" title={m.senderName}>
+                <span className="max-w-36 min-w-0 truncate font-medium text-ink @sm:max-w-1/2" title={m.senderName}>
                   {m.senderName}
                 </span>
                 <span className="min-w-0 flex-1 truncate text-dim" title={to}>
@@ -836,7 +836,9 @@ function MessageItem({ message: m, talk, showTask, onReply }: { message: AgentMe
           ) : (
             <Avatar name={m.senderName} url={users.data?.find((u) => u.id === m.fromUserId)?.avatarUrl} size={20} />
           )}
-          <span className="max-w-1/2 shrink-0 truncate font-medium text-ink">{m.senderName}</span>
+          <span className="max-w-36 min-w-0 truncate font-medium text-ink @sm:max-w-1/2" title={m.senderName}>
+            {m.senderName}
+          </span>
           <span className="min-w-0 flex-1 truncate text-dim">{recipients && `→ ${recipients}`}</span>
           {m.kind === "question" && (
             <Badge variant={openQuestion ? "warn" : "neutral"}>{t(openQuestion ? "agents.message.question" : "agents.message.answered")}</Badge>

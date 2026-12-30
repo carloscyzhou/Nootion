@@ -584,11 +584,13 @@ export function isolatedCliSpawnEnv(
     // Best-effort setup; CLI can still run.
   }
   const gitConfig = path.join(realHome, ".gitconfig");
+  const ghConfig = path.join(realHome, ".config", "gh");
   const nextEnv: NodeJS.ProcessEnv = {
     ...env,
     HOME: cliDir,
     ...(process.platform === "win32" ? { USERPROFILE: cliDir } : {}),
     ...(!env.GIT_CONFIG_GLOBAL && fs.existsSync(gitConfig) ? { GIT_CONFIG_GLOBAL: gitConfig } : {}),
+    ...(!env.GH_CONFIG_DIR && fs.existsSync(ghConfig) ? { GH_CONFIG_DIR: ghConfig } : {}),
   };
   if (kind === "antigravity") ensureIsolatedMacKeychain(cliDir, nextEnv);
   return nextEnv;

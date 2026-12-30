@@ -386,14 +386,16 @@ export function toolEventsIn(event: Event, cwd: string, logDir?: string): ToolAc
       ];
     }
   }
-  if (event.event === "step_update" && step.step_type === "tool" && step.tool_name) {
+  const toolStepType = String(step.step_type ?? "").toLowerCase();
+  const rawToolName = step.tool_name ?? record(step.tool_info).name;
+  if (event.event === "step_update" && (toolStepType === "tool" || toolStepType === "tool_call") && rawToolName) {
     const info = record(step.tool_info);
-    const plan = planFromTool(step.tool_name, info.parameters);
+    const plan = planFromTool(rawToolName, info.parameters);
     if (plan) return [plan];
     const rawId = step.step_id ?? step.id ?? info.call_id ?? (step.step_index !== undefined ? `step-${step.step_index}` : undefined);
     const id = rawId !== undefined ? String(rawId).slice(0, 128) : undefined;
     const state = String(step.state ?? "").toUpperCase();
-    const name = normalizeName(step.tool_name);
+    const name = normalizeName(rawToolName);
     const what = purpose(record(info.parameters), cwd);
 
     if (state === "ACTIVE" || state === "RUNNING" || state === "PENDING") {
@@ -765,21 +767,24 @@ export function createAntigravityTranscriptWatcher(opts: {
 
   const observeEvent = (event: Event) => {
     const step = record(event.step_update);
+    const init = record(event.init);
     const res = record(event.result);
-    const foundId = [event.conversation_id, step.conversation_id, res.conversation_id].find(
+    const foundId = [event.conversation_id, init.conversation_id, step.conversation_id, res.conversation_id, event.session_id].find(
       (v): v is string => typeof v === "string" && SAFE_CONV_ID.test(v),
     );
     if (foundId && !conversationId) {
       conversationId = foundId;
       offset = 0;
     }
-    if (event.event === "step_update") {
+    if (event.event === "init") {
+      poll();
+    } else if (event.event === "step_update") {
       const stepType = String(step.step_type ?? "").toLowerCase();
       if (stepType === "user_input" && typeof step.step_index === "number") {
         minStepIndex = step.step_index;
       }
       const state = String(step.state ?? "").toUpperCase();
-      if (["DONE", "COMPLETED", "SUCCESS", "ERROR", "FAILED"].includes(state)) {
+      if (["ACTIVE", "RUNNING", "PENDING", "DONE", "COMPLETED", "SUCCESS", "ERROR", "FAILED", "CANCELLED", "ABORTED", "INTERRUPTED", "TIMEOUT", "TIMED_OUT"].includes(state)) {
         poll();
       }
     } else if (event.event === "result") {
@@ -835,6 +840,31 @@ export const watchToolStream = (
         });
       }
       if (thought.done) thoughts.delete(thought.id);
+    } else if (own && event.event === "step_update") {
+      // Finalize any previously streamed reasoning/thought delta on non-thought step_types (e.g. agent_response) when the step completes without a trailing delta.
+      const step = record(event.step_update);
+      const state = String(step.state ?? "").toUpperCase();
+      if (["DONE", "COMPLETED", "SUCCESS", "ERROR", "FAILED"].includes(state)) {
+        const rawId = step.step_id ?? step.id ?? (step.step_index !== undefined ? `think-step-${step.step_index}` : undefined);
+        const id = rawId !== undefined ? String(rawId).slice(0, 128) : "think-step";
+        const buffered = thoughts.get(id);
+        if (buffered?.trim()) {
+          thoughts.delete(id);
+          const clean = summarizeToolOutput(buffered, { logDir, callId: id, cwd });
+          const firstLine = clean.text.split("\n").map((l) => l.trim()).find(Boolean) ?? "";
+          emittedThoughtId = id;
+          opts?.onThinkingId?.(id);
+          onActivity({
+            id,
+            name: "Thinking",
+            what: firstLine.slice(0, 120),
+            status: "success",
+            outputState: "captured",
+            output: clean.text,
+            ...(clean.truncated ? { truncated: true } : {}),
+          });
+        }
+      }
     }
     if (event.type === "tool_use") geminiTurn++;
     const text = !own ? null : event.type === "message" && event.role === "assistant" && typeof event.content === "string"
@@ -860,15 +890,18 @@ export const watchToolStream = (
         if (prose) publishProgress(prose);
       }
     }
-    for (const tool of toolEventsIn(event, cwd, logDir)) {
+    const tools = toolEventsIn(event, cwd, logDir);
+    for (const tool of tools) {
+      if (tool.name === "Thinking" && tool.id) opts?.onThinkingId?.(tool.id);
+    }
+    opts?.onEvent?.(event);
+    for (const tool of tools) {
       if (tool.id === PLAN_TOOL_ID && !own) continue;
       if (tool.name === "Thinking" && tool.id && tool.id === emittedThoughtId) continue;
-      if (tool.name === "Thinking" && tool.id) opts?.onThinkingId?.(tool.id);
       const aside = tool.status === "running" && tool.id !== PLAN_TOOL_ID && tool.name !== "Thinking" && own ? said.text.replace(/^\s*[-*] \[[ xX]\] .*$/gm, "").trim() : "";
       if (aside) publishProgress(aside);
       onActivity(tool);
     }
-    opts?.onEvent?.(event);
   });
 };
 

@@ -278,7 +278,9 @@ export function RunnerGuide({
                       >
                         <AgentMark kind={a.kind} size={22} />
                         <span className="min-w-0 flex-1 truncate">{a.label}</span>
-                        <span className="shrink-0 font-mono text-xs text-dim">{a.accountId}</span>
+                        <span className="max-w-1/2 shrink-0 truncate font-mono text-xs text-dim" title={a.accountId}>
+                          {a.accountId}
+                        </span>
                       </button>
                     );
                   })}

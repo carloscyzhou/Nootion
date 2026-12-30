@@ -30,7 +30,7 @@ const MAX_IMAGE = 10 * 1024 * 1024;
 const TTL = 10 * 60_000;
 const MAX_CACHED = 300;
 /** Repositories listed: 100 a page. */
-const MAX_REPO_PAGES = 5;
+const MAX_REPO_PAGES = 10;
 
 export { parseRepo };
 
@@ -370,7 +370,10 @@ export function createGithub(opts: {
     };
     const found: ReachableRepo[] = [];
     for (let page = 1; page <= MAX_REPO_PAGES; page++) {
-      const items = await api<Item[]>(`/user/repos?per_page=100&sort=pushed&page=${page}`, token);
+      const items = await api<Item[]>(
+        `/user/repos?per_page=100&sort=pushed&affiliation=owner,collaborator,organization_member&visibility=all&page=${page}`,
+        token,
+      );
       for (const i of items)
         found.push({
           name: i.full_name,
@@ -677,6 +680,44 @@ export const githubRoutes: FastifyPluginAsync = async (app) => {
   // The repositories the person's own tokens reach, to choose one from.
   app.get<{ Querystring: { fresh?: string } }>("/repos", async (req) => gh.reposOf(requireUser(req).id, !!req.query.fresh));
 
+  // Lightweight accessibility check for a pasted repository address (owner/name, HTTPS, or SSH).
+  app.get<{ Querystring: { url?: string } }>("/repo-check", async (req) => {
+    const user = requireUser(req);
+    const raw = String(req.query.url ?? "").trim();
+    const sshMatch = /^git@github\.com:([^/\s]+)\/([^/\s]+?)(?:\.git)?$/i.exec(raw);
+    const shortMatch = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?$/.exec(raw);
+    const parsed =
+      parseRepo(raw) ??
+      (sshMatch ? { owner: sshMatch[1]!, repo: sshMatch[2]! } : shortMatch ? { owner: shortMatch[1]!, repo: shortMatch[2]! } : null);
+    if (!parsed || !OWNER.test(parsed.owner) || !NAME.test(parsed.repo)) {
+      return { ok: false as const, code: "github_bad_url", message: "Not a GitHub repository address." };
+    }
+    const { owner, repo } = parsed;
+    try {
+      const { value: info } = await gh.withTokens(gh.tokensFor(user.id, owner, repo), ({ token }) =>
+        gh.api<{
+          full_name: string;
+          private: boolean;
+          html_url: string;
+          default_branch: string;
+          permissions?: { push?: boolean };
+        }>(`/repos/${owner}/${repo}`, token),
+      );
+      return {
+        ok: true as const,
+        name: info.full_name,
+        private: info.private,
+        canPush: !!info.permissions?.push,
+        url: info.html_url,
+        branch: info.default_branch,
+      };
+    } catch (e) {
+      const code = e instanceof HttpError ? e.code : "github_unreachable";
+      const message = e instanceof Error ? e.message : "Unable to access repository.";
+      return { ok: false as const, code, message };
+    }
+  });
+
   // The repository: its description, the branch shown, and all its files and folders.
   app.get<{ Querystring: { url?: string; ref?: string; page?: string; fresh?: string } }>("/repo", async (req) => {
     const user = requireUser(req);
@@ -909,6 +950,15 @@ export const githubRoutes: FastifyPluginAsync = async (app) => {
   app.get("/tokens", async (req) => gh.tokensOf(requireUser(req).id));
   // What each of them opens, asked to GitHub now.
   app.get("/tokens/check", async (req) => ({ checks: await gh.checkTokens(requireUser(req).id) }));
+  // Clone URL and the calling user's GitHub token (if any) so a local runner can auto-clone a missing project repo.
+  app.get<{ Querystring: { url?: string } }>("/clone-credential", async (req) => {
+    const user = requireUser(req);
+    const parsed = parseRepo(String(req.query.url ?? ""));
+    if (!parsed) throw new HttpError(400, "github_bad_url", "Not a GitHub repository address.");
+    const { owner, repo } = parsed;
+    const token = gh.ownTokens(user.id, owner, repo)[0] ?? null;
+    return { owner, repo, cloneUrl: `https://github.com/${owner}/${repo}.git`, token };
+  });
   app.put<{ Body: { token?: string | null } }>("/tokens/all", async (req) => {
     const user = requireUser(req);
     const token = typeof req.body?.token === "string" ? req.body.token.trim() : null;

@@ -100,7 +100,7 @@ export function FontsAdmin() {
             <Button variant="ghost" onClick={upload} disabled={busy} className="border border-neutral-300 dark:border-neutral-700" data-font-upload>
               <FileUp size={16} /> {busy ? t("common.uploading") : t("fonts.upload")}
             </Button>
-            <form onSubmit={addLocal} className="flex min-w-64 flex-1 gap-2">
+            <form onSubmit={addLocal} className="flex w-full min-w-0 flex-1 gap-2 sm:w-auto sm:min-w-64">
               <input
                 className={input}
                 value={localName}

@@ -539,7 +539,13 @@ export const defaultCliAnswerer: AgentAnswerer = async (input) => {
   const spec = input.fullAccess
     ? buildChatInvocation(input.kind, input.cwd, prompt, input.tune, input.sessionId, mcpOpts)
     : buildAnswerInvocation(input.kind, input.cwd, prompt, input.tune, input.sessionId, mcpOpts);
-  const { stdout, stderr } = await runCli(input.kind, spec, input.cwd, { timeout: 10 * 60_000, onActivity: input.onActivity, onProgress: input.onProgress, signal: input.signal });
+  const { stdout, stderr } = await runCli(input.kind, spec, input.cwd, {
+    timeout: 10 * 60_000,
+    onActivity: input.onActivity,
+    onProgress: input.onProgress,
+    signal: input.signal,
+    gitCredential: { mcpUrl: input.mcpUrl, agentToken: input.agentToken },
+  });
   const { text, tokensUsed, inputTokens, outputTokens, model, costCentsUsed } = parseCliUsageAndOutput(stdout);
   const resumable = input.fullAccess ? canResume(input.kind) || canResumeAnswer(input.kind) : canResumeAnswer(input.kind);
   const sessionId = resumable ? extractSessionId(stdout, stderr) : undefined;
@@ -576,7 +582,13 @@ export const defaultCliExecutor: AgentExecutor = async (input) => {
     const resumePrompt = input.followUpPrompt || buildResumePrompt(input);
     const resumeSpec = buildCliInvocation(input, resumePrompt, input.sessionId);
     try {
-      const out = await runCli(input.kind, resumeSpec, input.worktreePath, { signal: input.signal, onActivity: input.onActivity, onProgress: input.onProgress, logDir: input.logDir });
+      const out = await runCli(input.kind, resumeSpec, input.worktreePath, {
+        signal: input.signal,
+        onActivity: input.onActivity,
+        onProgress: input.onProgress,
+        logDir: input.logDir,
+        gitCredential: { mcpUrl: input.mcpUrl, agentToken: input.agentToken },
+      });
       stdout = out.stdout;
       stderr = out.stderr;
       resumed = true;
@@ -589,7 +601,13 @@ export const defaultCliExecutor: AgentExecutor = async (input) => {
   if (!resumed) {
     const freshPrompt = input.followUpPrompt ? `${buildAgentPrompt(input)}\n\n### New Instructions from User\n${input.followUpPrompt}` : buildAgentPrompt(input);
     const spec = buildCliInvocation(input, freshPrompt);
-    const out = await runCli(input.kind, spec, input.worktreePath, { signal: input.signal, onActivity: input.onActivity, onProgress: input.onProgress, logDir: input.logDir });
+    const out = await runCli(input.kind, spec, input.worktreePath, {
+      signal: input.signal,
+      onActivity: input.onActivity,
+      onProgress: input.onProgress,
+      logDir: input.logDir,
+      gitCredential: { mcpUrl: input.mcpUrl, agentToken: input.agentToken },
+    });
     stdout = out.stdout;
     stderr = out.stderr;
   }
@@ -659,13 +677,48 @@ async function runCli(
   kind: AgentKind,
   spec: CliInvocationSpec,
   cwd: string,
-  { onActivity, onProgress, probe, logDir, ...opts }: { timeout?: number; signal?: AbortSignal; onActivity?: OnActivity; onProgress?: (p: RunProgress) => void; probe?: boolean; logDir?: string } = {},
+  {
+    onActivity,
+    onProgress,
+    probe,
+    logDir,
+    gitCredential,
+    ...opts
+  }: {
+    timeout?: number;
+    signal?: AbortSignal;
+    onActivity?: OnActivity;
+    onProgress?: (p: RunProgress) => void;
+    probe?: boolean;
+    logDir?: string;
+    gitCredential?: { mcpUrl?: string; agentToken?: string };
+  } = {},
 ): Promise<{ stdout: string; stderr: string }> {
   const streams = spec.args.includes("stream-json") || (kind === "codex" && spec.args.includes("--json"));
   const stdoutChunks: Buffer[] = [];
   const stderrChunks: Buffer[] = [];
   const binary = findCli(kind) ?? spec.binary;
-  const spawnEnv = isolatedCliSpawnEnv(kind, os.homedir(), cliEnv(os.homedir(), spec.env));
+  const spawnEnv: NodeJS.ProcessEnv = {
+    GIT_TERMINAL_PROMPT: "0",
+    GCM_INTERACTIVE: "never",
+    ...isolatedCliSpawnEnv(kind, os.homedir(), cliEnv(os.homedir(), spec.env)),
+  };
+  if (gitCredential?.mcpUrl && gitCredential?.agentToken && process.argv[1]) {
+    try {
+      const u = new URL(gitCredential.mcpUrl);
+      const basePath = u.pathname.replace(/\/mcp\/?$/, "");
+      spawnEnv.NOOTION_CREDENTIAL_URL = `${u.origin}${basePath}/api/github/clone-credential`;
+      spawnEnv.NOOTION_AGENT_TOKEN = gitCredential.agentToken;
+      const baseCount = Number.parseInt(spawnEnv.GIT_CONFIG_COUNT ?? "0", 10) || 0;
+      spawnEnv[`GIT_CONFIG_KEY_${baseCount}`] = "credential.https://github.com.useHttpPath";
+      spawnEnv[`GIT_CONFIG_VALUE_${baseCount}`] = "true";
+      spawnEnv[`GIT_CONFIG_KEY_${baseCount + 1}`] = "credential.https://github.com.helper";
+      spawnEnv[`GIT_CONFIG_VALUE_${baseCount + 1}`] = `!${JSON.stringify(process.execPath)} ${JSON.stringify(process.argv[1])} git-credential`;
+      spawnEnv.GIT_CONFIG_COUNT = String(baseCount + 2);
+    } catch {
+      // Ignore malformed mcpUrl.
+    }
+  }
   const spawnArgs = kind === "antigravity" ? antigravityIsolationArgs(spec.args, spawnEnv) : spec.args;
   const command = formatProbeCommand(binary, spawnArgs);
   const source = probe ? "probe" : "execution";
@@ -688,9 +741,11 @@ async function runCli(
       const pollTimer = transcriptWatcher ? setInterval(() => transcriptWatcher.poll(), 500) : null;
       pollTimer?.unref();
       let toolWatcher: ReturnType<typeof watchToolStream> | null = null;
+      let runWatcher: ReturnType<typeof watchRun> | null = null;
       const finishWatchers = () => {
         if (pollTimer) clearInterval(pollTimer);
         toolWatcher?.flush();
+        runWatcher?.flush();
         transcriptWatcher?.flush();
       };
       const child = spawn(binary, spawnArgs, {
@@ -701,7 +756,10 @@ async function runCli(
       });
       child.stdout.on("data", (chunk: Buffer) => stdoutChunks.push(chunk));
       child.stderr.on("data", (chunk: Buffer) => stderrChunks.push(chunk));
-      if (onProgress && streams) child.stdout.on("data", watchRun(onProgress));
+      if (onProgress && streams) {
+        runWatcher = watchRun(onProgress);
+        child.stdout.on("data", runWatcher);
+      }
       if (onActivity) {
         if (streams) {
           toolWatcher = watchToolStream(
@@ -718,6 +776,7 @@ async function runCli(
           child.stdout.on("data", toolWatcher);
           child.stdout.on("end", () => {
             toolWatcher?.flush();
+            runWatcher?.flush();
             transcriptWatcher?.poll();
           });
         }

@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useId, useRef, useState, type ComponentProps, type ReactNode } from "react";
-import { AlertTriangle, Bot, Check, ChevronDown, Copy } from "lucide-react";
+import { AlertTriangle, Bot, Check, ChevronDown, Copy, Loader2 } from "lucide-react";
 import {
   agentKindTitle,
   intlLocale,
@@ -203,7 +203,15 @@ const STATUS_COLOR: Record<AgentTaskStatus, string> = {
   handoff_pending: "text-link",
 };
 
-export function StatusText({ status, className = "" }: { status: AgentTaskStatus; className?: string }) {
+export function StatusText({ status, reviewing, className = "" }: { status: AgentTaskStatus; reviewing?: boolean; className?: string }) {
+  if (reviewing && status === "in_review") {
+    return (
+      <span className={`inline-flex items-center gap-1 font-medium whitespace-nowrap text-link ${className}`} data-status-reviewing="">
+        <Loader2 size={12} className="shrink-0 animate-spin motion-reduce:animate-none" aria-hidden />
+        {t("agents.status.reviewing")}
+      </span>
+    );
+  }
   return <span className={`font-medium whitespace-nowrap ${STATUS_COLOR[status]} ${className}`}>{t(`agents.status.${status}`)}</span>;
 }
 
@@ -295,11 +303,28 @@ export function LastSign({ task, className = "" }: { task: AgentTaskInfo; classN
 const RING_RADIUS = 7;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 
-function windowPeriod(minutes: number | null): string {
+export type QuotaWindowKind = "short" | "daily" | "weekly";
+
+export function quotaWindowKind(minutes: number | null): QuotaWindowKind | null {
+  if (!minutes || minutes <= 0) return null;
+  if (minutes < 1440) return "short";
+  if (minutes >= 7 * 1440) return "weekly";
+  return "daily";
+}
+
+export function quotaWindowPeriod(minutes: number | null): string {
   if (!minutes || minutes <= 0) return "";
   if (minutes % 1440 === 0) return `${minutes / 1440}d`;
   if (minutes % 60 === 0) return `${minutes / 60}h`;
   return `${minutes}m`;
+}
+
+export function quotaWindowScopeLabel(minutes: number | null): string {
+  const k = quotaWindowKind(minutes);
+  if (k === "short") return t("agents.quota.window.short");
+  if (k === "weekly") return t("agents.quota.window.weekly");
+  if (k === "daily") return t("agents.quota.window.daily");
+  return "";
 }
 
 function matchingWindows(windows: readonly AgentPlanWindow[], model?: string): AgentPlanWindow[] {
@@ -315,7 +340,44 @@ function matchingWindows(windows: readonly AgentPlanWindow[], model?: string): A
   return [...windows];
 }
 
-/** Compact circular remaining-quota indicator (lowest remaining window), color-coded by urgency with full details on hover. */
+/** Pick the limiting (lowest remaining) window from sorted windows, preferring shorter windows on ties. */
+export function limitingWindow(
+  plan?: AgentPlan | null,
+  kind?: AgentKind,
+  model?: string,
+): { windows: AgentPlanWindow[]; lowest: AgentPlanWindow | null; percent: number | null } {
+  const windows = plan?.windows?.length ? sortPlanWindows(matchingWindows(plan.windows, model), kind) : [];
+  let lowest: AgentPlanWindow | null = null;
+  let percent: number | null = null;
+  for (const w of windows) {
+    const p = leftOf(w).percent;
+    if (p === null) continue;
+    if (percent === null || p < percent) {
+      percent = p;
+      lowest = w;
+    }
+  }
+  return { windows, lowest, percent };
+}
+
+/** Multi-line localized breakdown of every plan window, clearly distinguishing short-term vs weekly quota. */
+export function quotaWindowDetails(windows: readonly AgentPlanWindow[], quota?: AgentQuota | null, fallbackPct?: number | null): string {
+  const lines = windows
+    .map((w) => {
+      const left = leftOf(w).percent;
+      const scope = quotaWindowScopeLabel(w.minutes);
+      const period = quotaWindowPeriod(w.minutes);
+      const scopeWithPeriod = scope && period ? `${scope} (${period})` : scope || period;
+      const label = [scopeWithPeriod, w.name.trim()].filter(Boolean).join(" ") || t("agents.quota.panel.title");
+      const val = left !== null ? `${Math.max(0, Math.min(100, Math.round(left)))}%` : "–";
+      const reset = w.resetsAt ? ` (${t("agents.quota.until", { time: clock(w.resetsAt) })})` : "";
+      return `${label}: ${val}${reset}`;
+    })
+    .filter(Boolean);
+  return lines.length ? lines.join("\n") : quotaText(quota ?? null, false) || (fallbackPct != null ? `${fallbackPct}%` : "");
+}
+
+/** Compact circular remaining-quota indicator (lowest remaining window), color-coded by urgency with window-type tag and full details on hover. */
 export function QuotaRing({
   plan,
   quota,
@@ -328,31 +390,24 @@ export function QuotaRing({
   model?: string;
 }) {
   const exhausted = quotaOut(quota ?? null);
-  const windows = plan?.windows?.length ? sortPlanWindows(matchingWindows(plan.windows, model), kind) : [];
-  const lefts = windows.map((w) => leftOf(w).percent).filter((v): v is number => v !== null);
-  const raw = exhausted ? 0 : lefts.length ? Math.min(...lefts) : null;
+  const { windows, lowest, percent } = limitingWindow(plan, kind, model);
+  const raw = exhausted ? 0 : percent;
   if (raw === null) return null;
   const pct = Math.max(0, Math.min(100, Math.round(raw)));
   const tone = pct <= 10 ? "text-bad" : pct <= 25 ? "text-warn" : "text-good";
-  const lines = windows
-    .map((w) => {
-      const left = leftOf(w).percent;
-      const label = [w.name.trim(), windowPeriod(w.minutes)].filter(Boolean).join(" ") || t("agents.quota.panel.title");
-      const val = left !== null ? `${Math.max(0, Math.min(100, Math.round(left)))}%` : "–";
-      const reset = w.resetsAt ? ` (${t("agents.quota.until", { time: clock(w.resetsAt) })})` : "";
-      return `${label}: ${val}${reset}`;
-    })
-    .filter(Boolean);
-  const details = lines.length ? lines.join("\n") : quotaText(quota ?? null, false) || `${pct}%`;
+  const details = quotaWindowDetails(windows, quota, pct);
+  const windowKind = lowest ? quotaWindowKind(lowest.minutes) : null;
+  const period = lowest ? quotaWindowPeriod(lowest.minutes) : "";
 
   return (
     <span
-      className={`inline-flex shrink-0 items-center gap-1.5 text-xs font-medium tabular-nums ${tone}`}
+      className={`inline-flex shrink-0 items-center gap-1 text-xs font-medium tabular-nums ${tone}`}
       title={details}
       aria-label={details}
       data-quota-ring={String(pct)}
+      data-quota-window={windowKind ?? undefined}
     >
-      <svg className="size-4 -rotate-90" viewBox="0 0 18 18" aria-hidden>
+      <svg className="size-4 shrink-0 -rotate-90" viewBox="0 0 18 18" aria-hidden>
         <circle cx="9" cy="9" r={RING_RADIUS} fill="none" stroke="currentColor" strokeWidth="2.2" className="opacity-20" />
         <circle
           cx="9"
@@ -367,6 +422,15 @@ export function QuotaRing({
         />
       </svg>
       <span>{pct}%</span>
+      {period && (
+        <span
+          className={`rounded px-1 text-xs leading-4 ${
+            windowKind === "weekly" ? "border border-line bg-card font-medium text-ink" : "bg-fill font-normal text-dim"
+          }`}
+        >
+          {period}
+        </span>
+      )}
     </span>
   );
 }
@@ -399,6 +463,7 @@ export function Picker({
   chip,
   arrow = !bare,
   onCustom,
+  menuWidth,
   className = "",
 }: {
   options: PickerOption[];
@@ -421,6 +486,8 @@ export function Picker({
   arrow?: boolean;
   /** What is typed may be taken too, when it isn't in the list. */
   onCustom?: (text: string) => void;
+  /** Custom popover width in pixels; defaults to clamping the trigger button width between 240 and 480. */
+  menuWidth?: number;
   className?: string;
 }) {
   const button = useRef<HTMLButtonElement>(null);
@@ -479,7 +546,7 @@ export function Picker({
         )}
       </button>
       {open && (
-        <Popover anchor={button.current} onClose={close} width={Math.max(240, Math.min(button.current?.offsetWidth ?? 0, 480))}>
+        <Popover anchor={button.current} onClose={close} width={menuWidth ?? Math.max(240, Math.min(button.current?.offsetWidth ?? 0, 480))}>
           <PickerList
             options={options}
             chosen={chosen}
@@ -508,7 +575,7 @@ export function Picker({
 }
 
 const SEARCH_FROM = 8;
-const MAX_SHOWN = 60;
+const LAZY_PAGE_SIZE = 40;
 
 function PickerList({
   options,
@@ -530,19 +597,28 @@ function PickerList({
   const id = useId();
   const [query, setQuery] = useState("");
   const needle = query.trim().toLocaleLowerCase();
-  const found = options.filter((o) => !needle || `${o.label} ${o.keywords ?? ""}`.toLocaleLowerCase().includes(needle)).slice(0, MAX_SHOWN);
+  const found = options.filter((o) => !needle || `${o.label} ${o.keywords ?? ""}`.toLocaleLowerCase().includes(needle));
   const custom =
     onCustom && needle && !options.some((o) => [o.value, ...(o.keywords?.split(" ") ?? [])].some((v) => v.toLocaleLowerCase() === needle)) ? query.trim() : "";
   const list = custom ? [...found, { value: custom, label: t("agents.pick.use", { text: custom }) }] : found;
-  const [active, setActive] = useState(() =>
-    Math.max(
-      0,
-      options.findIndex((o) => chosen.includes(o.value)),
-    ),
+  const initialActive = Math.max(
+    0,
+    options.findIndex((o) => chosen.includes(o.value)),
   );
+  const [active, setActive] = useState(initialActive);
+  const [visibleCount, setVisibleCount] = useState(() => Math.max(LAZY_PAGE_SIZE, initialActive + LAZY_PAGE_SIZE));
+  const visibleList = list.slice(0, visibleCount);
   const box = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
   const searchable = search || options.length >= SEARCH_FROM || !!onCustom;
   const pick = (value: string) => (custom && value === custom ? onCustom!(custom) : onPick(value));
+  const loadMoreIfNeeded = () => {
+    const el = listRef.current;
+    if (!el || visibleCount >= list.length) return;
+    if (el.scrollTop + el.clientHeight >= el.scrollHeight - 64) {
+      setVisibleCount((n) => Math.min(list.length, n + LAZY_PAGE_SIZE));
+    }
+  };
   useEffect(() => {
     // Once the popover is placed: focusing it off screen would scroll the page.
     const frame = requestAnimationFrame(() => box.current?.querySelector<HTMLElement>("[data-focus]")?.focus({ preventScroll: true }));
@@ -555,7 +631,13 @@ function PickerList({
     if (e.nativeEvent.isComposing) return;
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
-      if (list.length) setActive((i) => (i + (e.key === "ArrowDown" ? 1 : -1) + list.length) % list.length);
+      if (list.length) {
+        setActive((i) => {
+          const next = (i + (e.key === "ArrowDown" ? 1 : -1) + list.length) % list.length;
+          if (next >= visibleCount - 5) setVisibleCount((n) => Math.min(list.length, Math.max(n, next + LAZY_PAGE_SIZE)));
+          return next;
+        });
+      }
     } else if (e.key === "Enter" || (e.key === " " && !searchable)) {
       e.preventDefault();
       const option = list[active];
@@ -576,6 +658,8 @@ function PickerList({
           onChange={(e) => {
             setQuery(e.target.value);
             setActive(0);
+            setVisibleCount(LAZY_PAGE_SIZE);
+            if (listRef.current) listRef.current.scrollTop = 0;
           }}
           placeholder={t(onCustom ? "agents.pick.search" : "agents.task.search")}
           aria-label={t("agents.task.search")}
@@ -584,14 +668,16 @@ function PickerList({
         />
       )}
       <div
+        ref={listRef}
         id={id}
         role="listbox"
         aria-label={label}
         aria-multiselectable={multiple}
+        onScroll={loadMoreIfNeeded}
         {...(searchable ? {} : { ...focusable, tabIndex: 0 })}
         className="max-h-72 overflow-y-auto outline-none"
       >
-        {list.map((o, i) => {
+        {visibleList.map((o, i) => {
           const selected = chosen.includes(o.value);
           return (
             <Fragment key={o.value}>
@@ -616,7 +702,7 @@ function PickerList({
                 {o.icon}
                 <span className="min-w-0 flex-1">
                   <span className="block truncate">{o.label}</span>
-                  {o.hint && <span className="block text-xs text-dim">{o.hint}</span>}
+                  {o.hint && <span className="line-clamp-2 block text-xs text-dim">{o.hint}</span>}
                 </span>
                 {o.extra}
                 {selected && !multiple && <Check size={14} className="shrink-0 text-link" />}
@@ -709,7 +795,7 @@ export function Segments<T extends string>({
   className?: string;
 }) {
   return (
-    <div className={`inline-flex rounded-xl bg-fill p-0.5 text-[13px] ${className}`} role="group" aria-label={label}>
+    <div className={`inline-flex max-w-full overflow-x-auto rounded-xl bg-fill p-0.5 text-[13px] [scrollbar-width:none] ${className}`} role="group" aria-label={label}>
       {options.map((o) => (
         <button
           key={o.value}

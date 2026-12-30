@@ -262,12 +262,13 @@ function PageView({ page }: { page: PageDetail }) {
             <PageGlyph icon={page.icon} kind={page.kind} generic={false} /> {pageTitle(title)}
           </span>
         </nav>
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
           <SyncStatus />
           <EditedAt pageId={page.id} updatedAt={page.updatedAt} />
           {hasComments && (
             <Button
               variant="ghost"
+              className="max-sm:px-2"
               onClick={() => (commentsOpen ? (closeComments.current ?? (() => setCommentsOpen(false)))() : setCommentsOpen(true))}
               title={t("comments.title")}
               aria-label={t("comments.title")}
@@ -279,12 +280,12 @@ function PageView({ page }: { page: PageDetail }) {
             </Button>
           )}
           {page.kind !== "database" && (
-            <Button variant="ghost" onClick={() => setHistory(true)} title={t("history.title")} aria-label={t("history.title")}>
+            <Button variant="ghost" className="max-sm:px-2" onClick={() => setHistory(true)} title={t("history.title")} aria-label={t("history.title")}>
               <History size={16} />
             </Button>
           )}
           {!page.home && <FavoriteButton page={page} />}
-          <Button variant="ghost" onClick={(e) => setMenu(e.currentTarget)} title={t("page.options")} aria-label={t("page.options")}>
+          <Button variant="ghost" className="max-sm:px-2" onClick={(e) => setMenu(e.currentTarget)} title={t("page.options")} aria-label={t("page.options")}>
             <MoreHorizontal size={16} />
           </Button>
           {page.locked && (
@@ -310,10 +311,10 @@ function PageView({ page }: { page: PageDetail }) {
           )}
           {canManage && !page.home && (
             <>
-              <Button variant="ghost" onClick={() => setSharing(true)} aria-label={t("share.button")}>
+              <Button variant="ghost" className="max-sm:px-2" onClick={() => setSharing(true)} aria-label={t("share.button")}>
                 <Share2 size={16} /> <span className="hidden sm:inline">{t("share.button")}</span>
               </Button>
-              <Button variant="ghost" onClick={trash} title={t(page.kind === "row" ? "rowMenu.deleteRow" : "page.trash")}>
+              <Button variant="ghost" className="max-sm:px-2" onClick={trash} title={t(page.kind === "row" ? "rowMenu.deleteRow" : "page.trash")}>
                 <Trash2 size={16} />
               </Button>
             </>
@@ -689,7 +690,7 @@ function FavoriteButton({ page }: { page: PageDetail }) {
   const { starred, toggleFavorite } = usePageActions(page);
   const label = starred ? t("favorites.remove") : t("favorites.add");
   return (
-    <Button variant="ghost" onClick={toggleFavorite} title={label} aria-label={label} aria-pressed={starred}>
+    <Button variant="ghost" className="max-sm:px-2" onClick={toggleFavorite} title={label} aria-label={label} aria-pressed={starred}>
       <Star size={16} className={starred ? "fill-amber-400 text-amber-400" : ""} />
     </Button>
   );

@@ -315,7 +315,15 @@ export const inProject = (
 /** When a task last gave a sign of itself: a word of its agent, or what its command line did. */
 export const lastSign = ({ updatedAt, activity }: Pick<AgentTaskInfo, "updatedAt" | "activity">) =>
   activity && activity.at > updatedAt ? activity.at : updatedAt;
-export const isStalled = (task: Pick<AgentTaskInfo, "updatedAt" | "activity">, now = Date.now()) => now - new Date(lastSign(task)).getTime() > TASK_STALLED_MS;
+export const isStalled = (
+  task: Pick<AgentTaskInfo, "updatedAt" | "activity"> & Partial<Pick<AgentTaskInfo, "status">>,
+  now = Date.now(),
+) => (!task.status || task.status === "claimed" || task.status === "in_progress") && now - new Date(lastSign(task)).getTime() > TASK_STALLED_MS;
+
+/** Whether a reviewer agent is actively running automated review on this `in_review` task right now. */
+export const isReviewing = (task: Pick<AgentTaskInfo, "id" | "status" | "reviewerAgentId">, agents: readonly AgentInfo[]) =>
+  task.status === "in_review" &&
+  agents.some((a) => a.runningTaskIds.includes(task.id) && (!task.reviewerAgentId || a.id === task.reviewerAgentId));
 
 /** Whom a task is with: the one it goes on with, the one working on it, or while nobody is, those it was given to. */
 export const holdersOf = (task: Pick<AgentTaskInfo, "assigneeAgentId" | "assigneeAgentIds"> & Partial<Pick<AgentTaskInfo, "pendingHandoffToAgentId">>) =>

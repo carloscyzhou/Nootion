@@ -1,6 +1,5 @@
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useSearchParams } from "react-router-dom";
 import {
   Activity,
   ArrowDown,
@@ -62,11 +61,13 @@ import { Popover } from "../database/Popover";
 import { api } from "../lib/api";
 import { ask } from "../lib/confirm";
 import { keep, takeKept, useKept } from "../lib/kept";
+import { usePaneSearchParams, useShown } from "../lib/shown";
+import { IN_SPLIT } from "../lib/split";
 import { Crossfade } from "../ui/crossfade";
 import { Empty } from "../ui/empty";
 import { TaskProgress } from "./Board";
 import { useWorkspacePages } from "../lib/queries";
-import { AgentSpaceProvider, presentFirst, agentsOf, spacePath, useAgentAction, useAgentSpace, type AgentSpace } from "./data";
+import { AgentSpaceProvider, isReviewing, presentFirst, agentsOf, spacePath, useAgentAction, useAgentSpace, type AgentSpace } from "./data";
 import { FileList, refillDraft, useDraft } from "./Files";
 import type { FileLinkTarget } from "./fileLinks";
 import { FilePreviewProvider, useWorkspaceTree, WorkspaceFilesDrawer, type FileScope } from "./FileViewer";
@@ -74,20 +75,21 @@ import { MemoryPanel } from "./Memory";
 import { projectPages, useMentions, type SlashCommand } from "./Mentions";
 import { ComposerErrorBar, MessageBox, SendButton } from "./MessageBox";
 import { AgentCascadeMenu, AgentCascadePicker, canChooseEffort, canChooseModel, compactTuneSummary, EffortPicker, ModelPicker } from "./ModelPicker";
-import { PaneResizeHandle, usePaneState } from "./pane";
+import { PaneResizeHandle, splitPaneKey, usePaneState } from "./pane";
 import { AgentMark, Ago, agentState, Button, cardClass, clock, IconButton, Picker, QuotaRing, StatusText } from "./parts";
 import { FileTypeIcon, inlineImage, RichText } from "./RichText";
 import { Talk } from "./Timeline";
 import { ChatProcessLog } from "./ToolLog";
 import { UsagePill } from "./Usage";
 
-const HEAD = "flex h-12 shrink-0 items-center gap-1 border-b border-line px-3";
+const HEAD = "flex h-12 shrink-0 items-center gap-1 border-b border-line px-2 @3xl:px-3";
 const ROW =
   "flex h-14 w-full items-center gap-3 rounded-lg px-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset";
 const CHAT_LIST_BOUNDS = { defaultWidth: 256, min: 200, max: 360 } as const;
 /** Not yet begun: it is made with its first message. */
 const NEW = "new";
 const isReceipt = (m: AgentMessageInfo) => m.id.startsWith("rcpt-") || m.id.startsWith(CHAT_WAKEUP_PREFIX);
+const isSwitchNotice = (m: AgentMessageInfo) => m.kind === "status_update" && m.id.startsWith("sw-");
 const NO_FILES: string[] = [];
 const NO_QUOTES: ChatQuote[] = [];
 const NO_TASKS: AgentTaskInfo[] = [];
@@ -98,14 +100,20 @@ export interface ChatQuote {
   id: string;
   sender: string;
   text: string;
+  /** Optional annotation/comment edited inline on the quote card. */
+  note?: string;
   /** Pre-formatted markdown quote (e.g. file/code snippet from workspace viewer). */
   raw?: string;
 }
 
-/** Combines compact composer quotes with the user's message body when sending. */
+/** Combines compact composer quotes (with optional per-quote annotations) and the user's message body when sending. */
 export function composeMessageBody(quotes: ChatQuote[], body: string): string {
   const parts = quotes
-    .map((q) => (q.raw ? q.raw.trim() : formatMessageQuote(q.sender, q.text).trim()))
+    .map((q) => {
+      const quoted = q.raw ? q.raw.trim() : formatMessageQuote(q.sender, q.text).trim();
+      const note = q.note?.trim();
+      return note ? `${quoted}\n${note}` : quoted;
+    })
     .filter(Boolean);
   const text = body.trim();
   if (text) parts.push(text);
@@ -416,9 +424,9 @@ type Read = { chat: AgentChatInfo; usageBy?: AgentUsage[]; messages: AgentMessag
 
 /** The conversations about a project, or about all tasks, or those with one agent: which ones there are, and the one that is open. */
 export function ChatView({ spaces, project, agentIds }: { spaces: AgentSpace[]; project: AgentProject | null; agentIds?: string[] }) {
-  const [params, setParams] = useSearchParams();
+  const [params, setParams] = usePaneSearchParams();
   const separateList = !project || !!project.archivedAt;
-  const chatList = usePaneState("nootion-agents-chats", CHAT_LIST_BOUNDS);
+  const chatList = usePaneState(splitPaneKey("nootion-agents-chats", IN_SPLIT), { ...CHAT_LIST_BOUNDS, defaultCollapsed: IN_SPLIT });
   const go = (key: string, value: string) =>
     setParams((p) => {
       const next = new URLSearchParams(p);
@@ -552,14 +560,14 @@ export function ChatView({ spaces, project, agentIds }: { spaces: AgentSpace[]; 
                 onOpen={open}
                 onSkills={() => go("skills", "1")}
                 onTasks={() =>
-                  setParams({ ...(params.get("space") ? { space: params.get("space")! } : {}), ...(project ? { project: project.id } : {}), task: "board" })
+                  setParams({ ...(params.get("space") ? { space: params.get("space")! } : {}), ...(project ? { project: project.id } : {}) })
                 }
                 chats={chats}
                 place={
                   !chat && !project && writable.length > 1 ? (
                     <Picker
                       pill
-                      className="max-w-48"
+                      className="max-w-28 @xl:max-w-48"
                       label={t("agents.space")}
                       options={writable.map((s) => ({ value: s.spaceId, label: s.name }))}
                       value={space.spaceId}
@@ -704,6 +712,7 @@ function Conversation({
       const listKey = ["agents", spaceId, "chats"] as const;
       qc.setQueryData<Read>(chatKey, (now) => (now ? { ...now, chat: { ...now.chat, ...updated } } : now));
       qc.setQueryData<AgentChatInfo[]>(listKey, (all) => all?.map((c) => (c.id === chatId ? { ...c, ...updated } : c)));
+      void qc.invalidateQueries({ queryKey: chatKey, exact: true });
     },
     onError: (_err, _vars, ctx) => {
       if (!ctx) return;
@@ -749,12 +758,13 @@ function Conversation({
   };
 
   const recallingIds = useRef(new Set<string>());
-  const serverMessages = inTurn((read.data?.messages ?? []).filter((m) => m.kind !== "status_update" && !recallingIds.current.has(m.id)));
+  const serverMessages = inTurn((read.data?.messages ?? []).filter((m) => (m.kind !== "status_update" || isSwitchNotice(m)) && !recallingIds.current.has(m.id)));
   const { messages, optimisticById } = mergeOptimisticMessages(serverMessages, optimistic, spaceId, `chat:${chat?.id ?? NEW}`);
   const last = messages.at(-1);
-  const lastTalk = [...messages].reverse().find((m) => !isReceipt(m));
+  const lastTalk = [...messages].reverse().find((m) => !isReceipt(m) && !isSwitchNotice(m));
   const liveReplyToId = read.data?.liveActivity?.replyToId;
   const { now: answered, queued } = turnOf(messages, liveReplyToId);
+  const answeringAgent = (answered?.toAgentId ? allAgents.find((a) => a.id === answered.toAgentId) : undefined) ?? agent;
   const serverQueued = turnOf(serverMessages, liveReplyToId).queued.filter((m) => m.fromType === "human");
   const states = messageStates(messages, liveReplyToId);
   const waiting = !!answered;
@@ -864,7 +874,12 @@ function Conversation({
         }
         const res = await api<{ message: AgentMessageInfo }>(spacePath(spaceId, `/chats/${id}/messages`), {
           method: "POST",
-          body: { body: opt.body, fileIds: opt.files.map((f) => f.id), ...(sendInterrupt ? { mode: "interrupt" } : { mode: "queue" }) },
+          body: {
+            body: opt.body,
+            fileIds: opt.files.map((f) => f.id),
+            idempotencyKey: opt.tempId,
+            ...(sendInterrupt ? { mode: "interrupt" } : { mode: "queue" }),
+          },
         });
         qc.setQueryData<Read>(["agents", spaceId, "chat", id], (now) => {
           if (!now) return now;
@@ -874,6 +889,20 @@ function Conversation({
         });
         keep(sendingOf(`chat:${id}`), NONE_SENT, (all) => all.filter((x) => x.tempId !== opt.tempId));
       } catch (err) {
+        if (id) {
+          try {
+            // Reconcile before marking failed: a dropped/timed-out response may still have persisted on the server.
+            const latest = await api<Read>(spacePath(spaceId, `/chats/${id}`));
+            qc.setQueryData<Read>(["agents", spaceId, "chat", id], latest);
+            const recentHuman = latest.messages.filter((m) => m.fromType === "human");
+            if (matchesServerOptimistic(opt, recentHuman)) {
+              keep(sendingOf(`chat:${id}`), NONE_SENT, (all) => all.filter((x) => x.tempId !== opt.tempId));
+              return;
+            }
+          } catch {
+            // Still unreachable: fall through to mark failed.
+          }
+        }
         settle({ status: "failed", error: err instanceof Error ? err.message : String(err) });
       }
     })();
@@ -945,6 +974,7 @@ function Conversation({
   };
 
   const shown = !!read.data;
+  const paneShown = useShown();
   const scroller = useRef<HTMLDivElement>(null);
   const [atBottom, setAtBottom] = useState(true);
   const [selection, setSelection] = useState<{ text: string; sender: string; top: number; left: number } | null>(null);
@@ -952,11 +982,11 @@ function Conversation({
   const [note, setNote] = useState("");
   useLayoutEffect(() => {
     const el = scroller.current;
-    if (el && atBottom) el.scrollTop = el.scrollHeight;
-  }, [last?.id, waiting, shown, read.data?.liveActivity?.tools.length]);
+    if (el && paneShown && atBottom) el.scrollTop = el.scrollHeight;
+  }, [last?.id, waiting, shown, paneShown, atBottom, read.data?.liveActivity?.tools.length]);
 
   useEffect(() => {
-    if (!canEdit) return;
+    if (!canEdit || !paneShown) return;
     const syncSelection = () => {
       if (annotating) return;
       setSelection(selectedInMessage(scroller.current));
@@ -972,29 +1002,30 @@ function Conversation({
       document.removeEventListener("keyup", syncSoon);
       document.removeEventListener("touchend", syncSoon);
     };
-  }, [canEdit, annotating]);
+  }, [canEdit, paneShown, annotating]);
 
   const addQuote = (entry: Omit<ChatQuote, "id">) => {
     const clean = entry.text.trim();
     if (!clean && !entry.raw?.trim()) return;
     setQuotes((prev) => [
       ...prev,
-      { id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, sender: entry.sender, text: clean || entry.raw!.trim(), ...(entry.raw ? { raw: entry.raw } : {}) },
+      {
+        id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        sender: entry.sender,
+        text: clean || entry.raw!.trim(),
+        ...(entry.note?.trim() ? { note: entry.note.trim() } : {}),
+        ...(entry.raw ? { raw: entry.raw } : {}),
+      },
     ]);
   };
+  const updateQuoteNote = (id: string, nextNote: string) =>
+    setQuotes((prev) => prev.map((q) => (q.id === id ? { ...q, note: nextNote } : q)));
   const removeQuote = (id: string) => setQuotes((prev) => prev.filter((q) => q.id !== id));
 
   const quoteMessage = (sender: string, text: string, comment?: string) => {
     const clean = text.trim();
     if (!clean) return;
-    addQuote({ sender, text: clean });
-    const trimmedComment = comment?.trim();
-    if (trimmedComment) {
-      setBody((now) => {
-        const trimmed = now.trimEnd();
-        return trimmed ? `${trimmed}\n${trimmedComment}` : trimmedComment;
-      });
-    }
+    addQuote({ sender, text: clean, ...(comment?.trim() ? { note: comment.trim() } : {}) });
     window.getSelection()?.removeAllRanges();
     setSelection(null);
     setAnnotating(null);
@@ -1112,7 +1143,10 @@ function Conversation({
           <IconButton
             label={t("agents.memory")}
             aria-pressed={memory}
-            onClick={() => setMemory(!memory)}
+            onClick={() => {
+              if (!memory) setTasksPref(() => "closed");
+              setMemory(!memory);
+            }}
             className={`size-8 rounded-lg ${memory ? "bg-fill text-ink" : ""}`}
             data-open-memory=""
           >
@@ -1120,7 +1154,7 @@ function Conversation({
           </IconButton>
         </div>
         {chat?.archived && (
-          <div className="flex h-12 shrink-0 items-center gap-2 border-b border-line bg-canvas px-5 text-sm text-dim" data-chat-archived="">
+          <div className="flex min-h-12 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-line bg-canvas px-3 py-1.5 text-sm text-dim @3xl:h-12 @3xl:flex-nowrap @3xl:px-5 @3xl:py-0" data-chat-archived="">
             <Archive size={16} className="shrink-0" aria-hidden />
             <span className="shrink-0">{t("agents.project.archived")}</span>
             <span className="min-w-0 flex-1 truncate text-bad" role="alert" title={act.error?.message}>
@@ -1163,7 +1197,7 @@ function Conversation({
             <ChatTasksPanel tasks={convTasks} onClose={() => setTasksPref(() => "closed")} />
           </div>
         )}
-        <div className="relative flex min-h-0 flex-1 flex-col">
+        <div className={`relative flex min-h-0 flex-1 flex-col ${memory || showTasksMobile ? "@max-5xl:hidden" : ""}`}>
           {chat && !memory && !showTasksDesktop && <ChatTasksOverlay tasks={convTasks} />}
           <div
             ref={scroller}
@@ -1173,7 +1207,7 @@ function Conversation({
               setAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight <= 48);
               if (selection) setSelection(null);
             }}
-            className={`ag-scroll min-h-0 flex-1 overflow-y-auto flex flex-col overscroll-contain px-6 pt-6 ${memory || showTasksMobile ? "@max-5xl:hidden" : ""}`}
+            className="ag-scroll flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-3 pt-4 @3xl:px-6 @3xl:pt-6"
           >
           <div className="shrink-0 grow pb-6">
             {!chat && !messages.length ? (
@@ -1225,20 +1259,20 @@ function Conversation({
                         onRecallProcessing={canEdit && !opt && chat && humanState?.status === "processing" ? () => handleRecallStable(m) : undefined}
                         busy={say.isPending || queueAct.isPending}
                         humanState={humanState}
-                        quotaBlocked={m === answered && Boolean(agent && quotaOut(agent.quota))}
+                        quotaBlocked={m === answered && Boolean(answeringAgent && quotaOut(answeringAgent.quota))}
                         optimistic={opt}
                         onRetryOptimistic={opt ? () => handleRetryOptStable(opt) : undefined}
                         onRefillOptimistic={opt ? () => handleRefillOptStable(opt) : undefined}
                         replyInfo={showReplyContext ? replyInfo : undefined}
                       />
-                      {m === answered && agent && (
+                      {m === answered && answeringAgent && (
                         <li className="space-y-1.5" role="status" data-chat-waiting={m.id}>
                           <div className="flex h-6 items-center gap-2 text-xs text-dim">
-                            <AgentMark kind={agent.kind} size={20} agent={agent} />
-                            {agent.status === "offline" ? (
-                              <span className="truncate">{t("agents.chat.away", { name: agent.name })}</span>
+                            <AgentMark kind={answeringAgent.kind} size={20} agent={answeringAgent} />
+                            {answeringAgent.status === "offline" ? (
+                              <span className="truncate">{t("agents.chat.away", { name: answeringAgent.name })}</span>
                             ) : (
-                              <span className="truncate font-medium text-ink">{agent.name}</span>
+                              <span className="truncate font-medium text-ink">{answeringAgent.name}</span>
                             )}
                             {(humanState?.mergedCount ?? 0) > 0 && (
                               <span className="truncate text-xs text-dim" data-chat-merging>
@@ -1251,18 +1285,18 @@ function Conversation({
                               </span>
                             )}
                           </div>
-                          {quotaOut(agent.quota) ? (
+                          {quotaOut(answeringAgent.quota) ? (
                             <>
-                              <ChatQuotaNotice agent={agent} />
+                              <ChatQuotaNotice agent={answeringAgent} />
                               {liveTools.length > 0 && <ChatProcessLog tools={liveTools} active={false} since={m.createdAt} />}
                             </>
                           ) : (
-                            agent.status !== "offline" && (
+                            answeringAgent.status !== "offline" && (
                               <ChatProcessLog
                                 tools={liveTools}
                                 active
                                 since={m.createdAt}
-                                claimed={agent.runningTaskIds.includes(m.threadId)}
+                                claimed={answeringAgent.runningTaskIds.includes(m.threadId)}
                                 updated={liveReplyToId === m.id ? read.data?.liveActivity?.at : undefined}
                               />
                             )
@@ -1281,7 +1315,7 @@ function Conversation({
           </div>
           {canEdit && (
             // Inside what scrolls, so that it is exactly as wide as the messages, with or without a scrollbar.
-            <div className="sticky bottom-0 z-10 shrink-0 bg-card pt-1 pb-5" data-chat-composer-dock="">
+            <div className="sticky bottom-0 z-10 shrink-0 bg-card pt-1 pb-3 @3xl:pb-5" data-chat-composer-dock="">
               {/* A place of its own: over the text it would hide it. */}
               <div className="flex h-8 items-center justify-center">
                 {!atBottom && chat && (
@@ -1335,34 +1369,51 @@ function Conversation({
                   onSend={send}
                   head={
                     quotes.length > 0 ? (
-                      <div className="space-y-1 px-3 pt-2.5" data-chat-quotes="">
+                      <div className="max-h-40 space-y-1.5 overflow-y-auto px-3 pt-2.5" data-chat-quotes="">
                         {quotes.map((q) => (
                           <div
                             key={q.id}
-                            className="flex h-8 items-center gap-1.5 rounded-lg bg-fill px-2.5 text-xs"
+                            className="rounded-lg border border-line bg-fill px-2.5 py-1.5 text-xs"
                             data-chat-quote-item={q.id}
                           >
-                            <span className="shrink-0 font-serif text-base leading-none font-semibold text-accent select-none" aria-hidden>
-                              “
-                            </span>
-                            {q.sender && (
-                              <span className="max-w-28 shrink-0 truncate font-medium text-accent" title={q.sender}>
-                                {q.sender}:
+                            <div className="flex h-6 items-center gap-1.5">
+                              <span className="shrink-0 font-serif text-base leading-none font-semibold text-accent select-none" aria-hidden>
+                                “
                               </span>
-                            )}
-                            <span className="min-w-0 flex-1 truncate text-ink" title={q.text}>
-                              {briefText(q.text, 120)}
-                            </span>
-                            <button
-                              type="button"
-                              aria-label={t("agents.chat.quoteRemove")}
-                              title={t("agents.chat.quoteRemove")}
-                              onClick={() => removeQuote(q.id)}
-                              className="flex size-5 shrink-0 items-center justify-center rounded-md text-dim transition-colors outline-none hover:bg-fill-hover hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
-                              data-chat-quote-remove={q.id}
-                            >
-                              <X size={12} aria-hidden />
-                            </button>
+                              {q.sender && (
+                                <span className="max-w-28 shrink-0 truncate font-medium text-accent" title={q.sender}>
+                                  {q.sender}:
+                                </span>
+                              )}
+                              <span className="min-w-0 flex-1 truncate text-dim" title={q.text}>
+                                {briefText(q.text, 120)}
+                              </span>
+                              <button
+                                type="button"
+                                aria-label={t("agents.chat.quoteRemove")}
+                                title={t("agents.chat.quoteRemove")}
+                                onClick={() => removeQuote(q.id)}
+                                className="flex size-5 shrink-0 items-center justify-center rounded-md text-dim transition-colors outline-none hover:bg-fill-hover hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
+                                data-chat-quote-remove={q.id}
+                              >
+                                <X size={12} aria-hidden />
+                              </button>
+                            </div>
+                            <input
+                              type="text"
+                              value={q.note ?? ""}
+                              onChange={(e) => updateQuoteNote(q.id, e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                                  e.preventDefault();
+                                  box.current?.focus();
+                                }
+                              }}
+                              placeholder={t("agents.chat.annotatePlaceholder")}
+                              aria-label={t("agents.chat.annotate")}
+                              data-chat-quote-note={q.id}
+                              className="mt-1 h-7 w-full rounded-md bg-card px-2 text-xs text-ink outline-none placeholder:text-dim focus-visible:ring-2 focus-visible:ring-accent"
+                            />
                           </div>
                         ))}
                       </div>
@@ -1420,8 +1471,13 @@ function Conversation({
       )}
       {canEdit && (annotating || selection) && (
         <div
-          style={{ top: (annotating ?? selection)!.top, left: (annotating ?? selection)!.left }}
-          className="fixed z-30 flex -translate-x-1/2 -translate-y-full items-center gap-1 rounded-xl border border-line bg-card p-1 text-xs text-ink"
+          style={{
+            top: (annotating ?? selection)!.top,
+            left: annotating
+              ? Math.max(148, Math.min(window.innerWidth - 148, annotating.left))
+              : selection!.left,
+          }}
+          className="fixed z-30 flex max-w-[calc(100vw-1rem)] -translate-x-1/2 -translate-y-full items-center gap-1 rounded-xl border border-line bg-card p-1 text-xs text-ink"
           data-chat-selection-bar=""
         >
           {annotating ? (
@@ -1443,7 +1499,7 @@ function Conversation({
                 }}
                 placeholder={t("agents.chat.annotatePlaceholder")}
                 aria-label={t("agents.chat.annotatePlaceholder")}
-                className="h-7 w-52 rounded-lg bg-fill px-2.5 text-xs text-ink outline-none placeholder:text-dim focus:ring-2 focus:ring-accent"
+                className="h-7 w-44 min-w-0 flex-1 rounded-lg bg-fill px-2.5 text-xs text-ink outline-none placeholder:text-dim focus:ring-2 focus:ring-accent sm:w-52"
                 data-chat-annotate-input=""
               />
               <IconButton
@@ -1706,7 +1762,7 @@ export function ChatBackupPopover({
         data-chat-backup-trigger={chosenBackup ? "set" : "unset"}
         className={`flex h-7 shrink-0 items-center rounded-full border text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent ${
           chosenBackup
-            ? "max-w-48 gap-1.5 border-line bg-fill px-2.5 text-ink hover:bg-fill-hover"
+            ? "max-w-36 gap-1.5 border-line bg-fill px-2.5 text-ink hover:bg-fill-hover sm:max-w-48"
             : "w-7 justify-center border-line bg-card text-dim hover:bg-fill-hover hover:text-ink"
         }`}
       >
@@ -1715,7 +1771,7 @@ export function ChatBackupPopover({
         {chosenBackup && backupSummary && <span className="hidden truncate text-dim @md:inline">{backupSummary}</span>}
       </button>
       {open && (
-        <Popover anchor={button.current} onClose={close} width={580}>
+        <Popover anchor={button.current} onClose={close} width={816}>
           <AgentCascadeMenu
             agents={list}
             selectedAgentId={chosenBackup?.id ?? null}
@@ -1781,7 +1837,7 @@ function PendingQueueBar({
             <span className="min-w-0 flex-1 truncate text-ink" title={m.body}>
               {briefText(m.body, 80) || m.files[0]?.name || t("agents.files.add")}
             </span>
-            <span className="shrink-0 whitespace-nowrap text-warn">{t("agents.chat.queued")}</span>
+            <span className="shrink-0 whitespace-nowrap text-warn @max-sm:hidden">{t("agents.chat.queued")}</span>
             <div className="flex shrink-0 items-center gap-0.5">
               <IconButton
                 label={t("agents.chat.queue.edit")}
@@ -1853,7 +1909,7 @@ function ReceiptCard({ message: m, tasks }: { message: AgentMessageInfo; tasks: 
           data-chat-receipt-toggle=""
         >
           <ChevronRight size={14} className={`shrink-0 text-dim transition-transform ${open ? "rotate-90" : ""}`} aria-hidden />
-          <span className="max-w-64 shrink-0 truncate font-medium text-ink" title={parsed.title}>
+          <span className="min-w-0 max-w-44 shrink truncate font-medium text-ink @sm:max-w-64" title={parsed.title}>
             {parsed.title}
           </span>
           {parsed.status && <span className={`shrink-0 font-medium whitespace-nowrap ${toneColor}`}>{parsed.status}</span>}
@@ -2029,6 +2085,18 @@ const Said = memo(function Said({
     onQuote(m.senderName, within || m.body);
   };
   if (m.fromType !== "human") {
+    if (isSwitchNotice(m)) {
+      return (
+        <li className="flex items-center gap-3 py-1 text-xs text-dim" data-chat-switch={m.id}>
+          <span className="h-px flex-1 bg-line" aria-hidden />
+          <span className="min-w-0 truncate" title={m.body}>
+            {m.body}
+          </span>
+          <Ago at={m.createdAt} className="shrink-0" />
+          <span className="h-px flex-1 bg-line" aria-hidden />
+        </li>
+      );
+    }
     const receipt = isReceipt(m);
     if (receipt) return <ReceiptCard message={m} tasks={tasks} />;
     return (
@@ -2081,7 +2149,7 @@ const Said = memo(function Said({
   }
   return (
     <li className="group flex flex-col items-end gap-1.5" data-chat-message="human" data-optimistic={optimistic?.status ?? undefined}>
-      <FileList files={m.files} align="end" className="max-w-xl" />
+      <FileList files={m.files} align="end" className="max-w-full sm:max-w-xl" />
       {editing ? (
         <div className="w-full max-w-xl space-y-2">
           <textarea
@@ -2108,7 +2176,7 @@ const Said = memo(function Said({
             ref={bodyRef}
             data-chat-message-body=""
             data-sender={m.senderName}
-            className={`max-w-xl rounded-2xl px-4 py-3 ${optimistic?.status === "failed" ? "bg-fill ring-1 ring-bad" : "bg-accent/5 ring-1 ring-line"}`}
+            className={`max-w-full min-w-0 rounded-2xl px-4 py-3 sm:max-w-xl ${optimistic?.status === "failed" ? "bg-fill ring-1 ring-bad" : "bg-accent/5 ring-1 ring-line"}`}
           >
             <RichText text={m.body} className="text-sm" />
           </div>
@@ -2308,7 +2376,7 @@ export function ChatTasksOverlay({ tasks }: { tasks: AgentTaskInfo[] }) {
                   <span className="min-w-0 flex-1 truncate text-xs font-medium text-ink" title={x.title}>
                     {x.title}
                   </span>
-                  <StatusText status={x.status} className="shrink-0 text-xs" />
+                  <StatusText status={x.status} reviewing={isReviewing(x, allAgents)} className="shrink-0 text-xs" />
                 </div>
                 <TaskProgress task={x} />
               </button>
@@ -2352,7 +2420,7 @@ function ChatTasksPanel({ tasks, onClose }: { tasks: AgentTaskInfo[]; onClose: (
                       <span className="min-w-0 flex-1 truncate text-sm font-medium text-ink" title={x.title}>
                         {x.title}
                       </span>
-                      <StatusText status={x.status} className="shrink-0 text-xs" />
+                      <StatusText status={x.status} reviewing={isReviewing(x, allAgents)} className="shrink-0 text-xs" />
                     </div>
                     <div className="flex w-full min-w-0 items-center gap-2 text-xs text-dim">
                       {who && (
@@ -2405,7 +2473,7 @@ function Made({ tasks }: { tasks: AgentTaskInfo[] }) {
                   {x.dispatchNote && <span className="min-w-0 flex-1 truncate">{x.dispatchNote}</span>}
                 </span>
               </span>
-              <StatusText status={x.status} className="shrink-0 text-xs" />
+              <StatusText status={x.status} reviewing={isReviewing(x, allAgents)} className="shrink-0 text-xs" />
             </button>
           </li>
         );
@@ -2436,9 +2504,9 @@ function ChangedFilesSummary({
           aria-expanded={open}
           className="flex min-w-0 flex-1 items-center gap-2 text-left text-xs text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
         >
-          <span className="font-medium">{t("agents.chat.changed", { count: files.length })}</span>
+          <span className="truncate font-medium">{t("agents.chat.changed", { count: files.length })}</span>
           {(added > 0 || deleted > 0) && (
-            <span className="font-mono tabular-nums">
+            <span className="shrink-0 font-mono tabular-nums">
               {added > 0 && <span className="text-good">+{added}</span>}
               {deleted > 0 && <span className="ml-1 text-bad">-{deleted}</span>}
             </span>

@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { cloneRepository } from "./projects.js";
 import {
   ACTIVITY_THROTTLE,
   AGENT_MAX_FILES,
@@ -846,7 +847,16 @@ export class AgentRunner {
     }
     if (this.probeDisabled || !this.checkSession().guiAvailable) return;
     const usage = this.config.usage?.();
-    if (!usage || this.usedUp || usage.at.getTime() <= this.planKnownSince) return;
+    if (!usage) return;
+    if (this.quota?.state === "exhausted" && !this.loopStopped && usage.state === "ok") {
+      const probeAt = this.quota.probe?.at ? Date.parse(this.quota.probe.at) : 0;
+      if (!Number.isFinite(probeAt) || now - probeAt > 5 * 60_000) {
+        this.log("info", "Local plan windows show available quota while marked exhausted; scheduling immediate probe");
+        this.planProbe(1000);
+      }
+      return;
+    }
+    if (this.usedUp || usage.at.getTime() <= this.planKnownSince) return;
     if (usage.state === "exhausted") {
       const probe: AgentQuotaProbe = {
         outcome: "exhausted",
@@ -1453,24 +1463,26 @@ export class AgentRunner {
     if (batch.length > 1) this.log("info", `Answering ${batch.length} messages of this conversation together`);
     // Left open: what a task of no special size gets, so that the default shown is the one that runs.
     const tune = runFor(me, { title: "", model: ctx.chat.model, effort: ctx.chat.effort });
-    const cwd = chatDirectory(this.config, ctx.chat, ctx.projectRepository);
+    const resolvedRepo = ctx.projectRepository ? await this.ensureRepository(ctx.projectRepository) : null;
+    const cwd = resolvedRepo ?? chatDirectory(this.config, ctx.chat, ctx.projectRepository);
     const slot = this.slots.get(message.threadId);
     if (slot) slot.dir = cwd;
     const fullAccess = Boolean(cwd && fs.existsSync(cwd));
-    // Track live thinking & tool calls during this chat turn and flush every ~1.5s to Nootion.
+    // Track live thinking & tool calls during this chat turn with serialized leading+trailing flush (<=400ms cooldown).
     const liveTools: AgentToolUse[] = [];
     const liveById = new Map<string, number>();
     let liveDirty = false;
     let liveFlushedOnce = false;
+    let liveLastFlushAt = 0;
     let liveTimer: ReturnType<typeof setTimeout> | null = null;
-    const flushChatActivity = async (last = false, messageId?: string) => {
-      if (liveTimer) {
-        clearTimeout(liveTimer);
-        liveTimer = null;
-      }
+    let liveFlushing: Promise<void> | null = null;
+    let livePending = false;
+    const CHAT_FLUSH_COOLDOWN_MS = 400;
+    const postChatActivity = async (last: boolean, messageId?: string) => {
       if (!last && !liveDirty) return;
       liveDirty = false;
       liveFlushedOnce = true;
+      liveLastFlushAt = Date.now();
       if (!liveTools.length && !last) return;
       try {
         await this.api("POST", `${chatUrl}/activity`, {
@@ -1484,14 +1496,60 @@ export class AgentRunner {
         // Best-effort live telemetry; never fail the chat answer.
       }
     };
+    const scheduleChatFlush = (delayMs = CHAT_FLUSH_COOLDOWN_MS) => {
+      if (liveTimer) return;
+      liveTimer = setTimeout(() => {
+        liveTimer = null;
+        void flushChatActivity(false);
+      }, delayMs);
+    };
+    const flushChatActivity = async (last = false, messageId?: string): Promise<void> => {
+      if (liveTimer) {
+        clearTimeout(liveTimer);
+        liveTimer = null;
+      }
+      if (last) {
+        livePending = false;
+        if (liveFlushing) await liveFlushing;
+        const p = postChatActivity(true, messageId);
+        liveFlushing = p;
+        try {
+          await p;
+        } finally {
+          if (liveFlushing === p) liveFlushing = null;
+        }
+        return;
+      }
+      if (!liveDirty) return;
+      if (liveFlushing) {
+        livePending = true;
+        return liveFlushing;
+      }
+      const p = postChatActivity(false).finally(() => {
+        if (liveFlushing === p) liveFlushing = null;
+        if (livePending && liveDirty) {
+          livePending = false;
+          const wait = Math.max(0, CHAT_FLUSH_COOLDOWN_MS - (Date.now() - liveLastFlushAt));
+          if (wait === 0) void flushChatActivity(false);
+          else scheduleChatFlush(wait);
+        } else {
+          livePending = false;
+        }
+      });
+      liveFlushing = p;
+      return p;
+    };
     const onChatActivity: OnActivity = (update) => {
       if (!update) return;
-      const nowIso = new Date().toISOString();
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
       const idx = update.id ? liveById.get(update.id) : undefined;
+      let statusChanged = idx === undefined;
       if (idx !== undefined) {
         const cur = liveTools[idx]!;
         const startedMs = Date.parse(cur.startedAt ?? cur.at);
         const isDone = update.status && update.status !== "running";
+        statusChanged = Boolean(update.status && update.status !== cur.status);
         liveTools[idx] = {
           ...cur,
           ...update,
@@ -1499,7 +1557,7 @@ export class AgentRunner {
           what: update.what || cur.what,
           at: cur.at,
           startedAt: cur.startedAt ?? cur.at,
-          ...(isDone ? { finishedAt: nowIso, durationMs: Number.isFinite(startedMs) ? Math.max(0, Date.now() - startedMs) : cur.durationMs } : {}),
+          ...(isDone ? { finishedAt: nowIso, durationMs: Number.isFinite(startedMs) ? Math.max(0, nowMs - startedMs) : cur.durationMs } : {}),
         };
       } else {
         const entry: AgentToolUse = {
@@ -1528,18 +1586,22 @@ export class AgentRunner {
         }
       }
       liveDirty = true;
-      const urgent = update.name === "Plan" || Boolean(update.id?.startsWith("said-"));
-      if (!liveFlushedOnce || urgent) {
+      const isUrgent =
+        !liveFlushedOnce ||
+        update.name === "Plan" ||
+        Boolean(update.id?.startsWith("said-")) ||
+        update.status === "error" ||
+        update.status === "timeout" ||
+        update.status === "interrupted" ||
+        (statusChanged && nowMs - liveLastFlushAt >= CHAT_FLUSH_COOLDOWN_MS);
+      if (isUrgent) {
         if (liveTimer) {
           clearTimeout(liveTimer);
           liveTimer = null;
         }
         void flushChatActivity(false);
-      } else if (!liveTimer) {
-        liveTimer = setTimeout(() => {
-          liveTimer = null;
-          void flushChatActivity(false);
-        }, 400);
+      } else {
+        scheduleChatFlush(Math.max(50, CHAT_FLUSH_COOLDOWN_MS - (nowMs - liveLastFlushAt)));
       }
     };
     const ask = async (
@@ -1769,11 +1831,47 @@ export class AgentRunner {
     return this.tasksAtOnce > 1;
   }
 
+  private clonedRepos = new Map<string, string>();
+  private cloneInFlight = new Map<string, Promise<string | null>>();
+  private cloneFailedAt = new Map<string, number>();
+
+  /** Finds a project repository locally, or auto-clones it via Nootion's configured GitHub token. */
+  private async ensureRepository(address: string): Promise<string | null> {
+    const existing = this.clonedRepos.get(address) ?? this.config.findRepository?.(address) ?? null;
+    if (existing && fs.statSync(existing, { throwIfNoEntry: false })?.isDirectory()) return existing;
+    const failedAt = this.cloneFailedAt.get(address);
+    if (failedAt && Date.now() - failedAt < 60_000) return null;
+    const pending = this.cloneInFlight.get(address);
+    if (pending) return pending;
+    const task = (async () => {
+      try {
+        const cred = await this.api<{ owner: string; repo: string; cloneUrl: string; token: string | null }>(
+          "GET",
+          `/github/clone-credential?url=${encodeURIComponent(address)}`,
+        );
+        const dir = cloneRepository(os.homedir(), cred);
+        this.clonedRepos.set(address, dir);
+        this.cloneFailedAt.delete(address);
+        this.missing.delete(address);
+        this.log("info", `Auto-cloned ${address} to ${dir}`);
+        return dir;
+      } catch (err) {
+        this.cloneFailedAt.set(address, Date.now());
+        this.log("warn", `Failed to auto-clone ${address}: ${err instanceof Error ? err.message : String(err)}`);
+        return null;
+      } finally {
+        this.cloneInFlight.delete(address);
+      }
+    })();
+    this.cloneInFlight.set(address, task);
+    return task;
+  }
+
   /** Where the code of a task is on this computer: its project's repository, or the one of its space. */
   private repoFor(task: Pick<AgentTaskInfo, "spaceId" | "project">): string | null {
     const address = task.project?.repository;
     if (!address) return this.config.repoOf?.(task.spaceId) ?? this.config.repoDir;
-    const found = this.config.findRepository?.(address) ?? null;
+    const found = this.clonedRepos.get(address) ?? this.config.findRepository?.(address) ?? null;
     if (!found && !this.missing.has(address)) {
       this.missing.add(address);
       this.log("warn", `${address} isn't on this computer: the tasks of ${task.project!.name} are left to other computers.`);
@@ -1789,6 +1887,11 @@ export class AgentRunner {
     );
     for (const t of all) if (t.status === "done" && t.lastSubmittedByAgentId === me.id) await this.mergeAccepted(t);
     const taskById = new Map(all.map((t) => [t.id, t]));
+    for (const t of all) {
+      if (t.status !== "done" && t.status !== "cancelled" && t.project?.repository) {
+        await this.ensureRepository(t.project.repository);
+      }
+    }
     // Not in another project's code: a task whose repository isn't on this computer is for another one.
     const tasks = all.filter((t) => t.status !== "done" && t.status !== "cancelled" && !this.slots.has(t.id) && this.repoFor(t) !== null);
     /** One that can't be started, as its worktree can't be made, doesn't keep the others from it. */
@@ -1982,8 +2085,13 @@ export class AgentRunner {
     let before = look();
     let since = new Date().toISOString();
     let quickFlush: ReturnType<typeof setTimeout> | null = null;
+    let lastFlushAt = 0;
+    let flushPending = false;
+    let stopped = false;
     const isTerminal = (s?: string) => s === "success" || s === "error" || s === "timeout" || s === "interrupted";
     const isShell = (name: string) => /^(?:bash|run_command|shell|sh|zsh|terminal|exec)$/i.test(name.trim());
+    const intervalMs = this.config.activityIntervalMs ?? ACTIVITY_THROTTLE.defaultIntervalMs;
+    const quickFlushMs = Math.min(400, intervalMs);
 
     const tell = async (last: boolean) => {
       const files = look();
@@ -1999,6 +2107,7 @@ export class AgentRunner {
       const sentIds = dirtyList.map((r) => r.id).filter((id): id is string => Boolean(id));
       [toolCalls, at] = [0, null];
       for (const id of sentIds) dirtyIds.delete(id);
+      lastFlushAt = Date.now();
       try {
         await this.api("POST", `${taskUrl}/activity`, told);
       } catch (err) {
@@ -2009,19 +2118,38 @@ export class AgentRunner {
         at ??= told.at;
       }
     };
-    const tellOnce = (last = false) =>
-      (telling ??= tell(last)
-        .catch((e) => this.log("warn", `Couldn't tell what it does: ${(e as Error).message}`))
-        .finally(() => (telling = null)));
-    const intervalMs = this.config.activityIntervalMs ?? ACTIVITY_THROTTLE.defaultIntervalMs;
-    const timer = setInterval(() => void tellOnce(), intervalMs);
-    const scheduleQuickFlush = () => {
-      if (quickFlush) return;
+    const scheduleQuickFlush = (delayMs = quickFlushMs) => {
+      if (quickFlush || stopped) return;
       quickFlush = setTimeout(() => {
         quickFlush = null;
         void tellOnce();
-      }, Math.min(1500, intervalMs));
+      }, delayMs);
     };
+    const tellOnce = (last = false) => {
+      if (quickFlush) {
+        clearTimeout(quickFlush);
+        quickFlush = null;
+      }
+      if (telling) {
+        if (!last) flushPending = true;
+        return telling;
+      }
+      telling = tell(last)
+        .catch((e) => this.log("warn", `Couldn't tell what it does: ${(e as Error).message}`))
+        .finally(() => {
+          telling = null;
+          if (flushPending && !stopped && dirtyIds.size > 0) {
+            flushPending = false;
+            const wait = Math.max(0, quickFlushMs - (Date.now() - lastFlushAt));
+            if (wait === 0) void tellOnce();
+            else scheduleQuickFlush(wait);
+          } else {
+            flushPending = false;
+          }
+        });
+      return telling;
+    };
+    const timer = setInterval(() => void tellOnce(), intervalMs);
     return {
       seen: (tool) => {
         const nowMs = Date.now();
@@ -2032,6 +2160,8 @@ export class AgentRunner {
         const id = tool.id?.trim() || `tool-${++seq}`;
         const existing = records.get(id);
         const terminal = isTerminal(tool.status);
+        let statusChanged = !existing;
+        let nextStatus: AgentToolUse["status"] = tool.status ?? "running";
         if (!existing) {
           toolCalls++;
           const startIso = tool.startedAt ?? nowIso;
@@ -2047,7 +2177,7 @@ export class AgentRunner {
             at: startIso,
             name,
             what: sanitizeSensitiveText(tool.what || "", 200),
-            status: tool.status ?? "running",
+            status: nextStatus,
             ...(tool.statusReason ? { statusReason: tool.statusReason } : {}),
             ...(exitCode !== undefined ? { exitCode } : {}),
             ...(outputState ? { outputState } : {}),
@@ -2075,7 +2205,8 @@ export class AgentRunner {
         } else {
           const startNum = startedMs.get(id) ?? (Date.parse(existing.startedAt ?? existing.at) || nowMs);
           const nextName = tool.name ? tool.name.slice(0, 80) : existing.name;
-          const nextStatus = tool.status ?? existing.status ?? "running";
+          nextStatus = tool.status ?? existing.status ?? "running";
+          statusChanged = nextStatus !== existing.status;
           const nextTerminal = isTerminal(nextStatus);
           const nextOutput = tool.output ? sanitizeSensitiveText(tool.output, AGENT_TOOL_USE_LIMITS.maxOutputChars + 200) : existing.output;
           const nextExitCode =
@@ -2111,11 +2242,17 @@ export class AgentRunner {
           records.set(id, updated);
         }
         dirtyIds.add(id);
-        // Immediate flush on error/timeout/interrupted; quick debounced flush on success so UI never stays spinning.
-        if (tool.status === "error" || tool.status === "timeout" || tool.status === "interrupted") void tellOnce();
-        else if (tool.status === "success") scheduleQuickFlush();
+        // Immediate flush on error/timeout/interrupted, first event, or state transitions outside cooldown; coalesce bursts/thinking deltas within quickFlushMs.
+        const isErrorLike = nextStatus === "error" || nextStatus === "timeout" || nextStatus === "interrupted";
+        if (isErrorLike || lastFlushAt === 0 || (statusChanged && nowMs - lastFlushAt >= quickFlushMs)) {
+          void tellOnce();
+        } else {
+          scheduleQuickFlush(Math.max(50, quickFlushMs - (nowMs - lastFlushAt)));
+        }
       },
       stop: async (opts = false) => {
+        stopped = true;
+        flushPending = false;
         clearInterval(timer);
         if (quickFlush) {
           clearTimeout(quickFlush);

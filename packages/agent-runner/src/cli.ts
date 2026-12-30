@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { connectComputer, runnerCommand, savedConnections } from "./connect.js";
-import { chooseProject, repositoryFinder } from "./projects.js";
+import { chooseProject, repositoryFinder, savedReposDir, saveReposDir } from "./projects.js";
 import { say } from "./say.js";
 import { installService, runningInBackground, startProcess, stopService, trimLog, watch, type Kept, type ServiceProfile } from "./service.js";
 import { AGENT_CLI_KINDS, agentKindOf, isBuiltInCli, type AgentKind } from "@nootion/shared";
@@ -503,10 +503,70 @@ async function main() {
     return;
   }
 
+  if (args[0] === "git-credential") {
+    if (args[1] !== "get") return;
+    const credUrl = process.env.NOOTION_CREDENTIAL_URL?.trim();
+    const agentToken = process.env.NOOTION_AGENT_TOKEN?.trim();
+    if (!credUrl || !agentToken) return;
+    const chunks: Buffer[] = [];
+    for await (const chunk of process.stdin) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    const fields = new Map<string, string>();
+    for (const line of Buffer.concat(chunks).toString("utf8").split(/\r?\n/)) {
+      const idx = line.indexOf("=");
+      if (idx > 0) fields.set(line.slice(0, idx), line.slice(idx + 1));
+    }
+    if (fields.get("host") !== "github.com") return;
+    const repoPath = fields.get("path")?.replace(/^\/+/, "");
+    if (!repoPath) return;
+    try {
+      const res = await fetch(`${credUrl}?url=${encodeURIComponent(`https://github.com/${repoPath}`)}`, {
+        headers: { Authorization: `Bearer ${agentToken}` },
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as { token?: string | null };
+      if (data.token) {
+        process.stdout.write(`username=x-access-token\npassword=${data.token}\n`);
+      }
+    } catch {
+      // Fall back to other git credential helpers silently.
+    }
+    return;
+  }
+
+  if (args[0] === "repos-dir") {
+    if (args.includes("--clear")) {
+      saveReposDir(home, null);
+      console.log(say("已清除本机 GitHub 仓库根目录设置，恢复为默认扫描主目录。", "Cleared machine-wide GitHub repositories directory."));
+      return;
+    }
+    const dirArg = args[1] && !args[1].startsWith("-") ? args[1] : undefined;
+    if (!dirArg) {
+      const current = savedReposDir(home);
+      console.log(
+        current
+          ? say(`当前本机 GitHub 仓库根目录：${current}`, `Current GitHub repositories directory: ${current}`)
+          : say(
+              "尚未设置本机 GitHub 仓库根目录（默认扫描主目录）。设置方法：node ~/.nootion/runner.mjs repos-dir /你的/目录",
+              "No GitHub repositories directory set (defaults to scanning home). Set with: node ~/.nootion/runner.mjs repos-dir /path/to/dir",
+            ),
+      );
+      return;
+    }
+    const savedDir = saveReposDir(home, dirArg)!;
+    console.log(
+      say(
+        `已设置本机 GitHub 仓库根目录：${savedDir}（本机所有 Agent 立即生效）`,
+        `Saved machine-wide GitHub repositories directory: ${savedDir} (applies to all agents on this computer immediately)`,
+      ),
+    );
+    return;
+  }
+
   if (args.includes("--help") || args.includes("-h")) {
     console.log(`Usage:
   node ~/.nootion/runner.mjs start | stop | status [--profile <id> | --account <id>] [--all] [--all-accounts]
   node ~/.nootion/runner.mjs accounts list | login --kind <cli> [--id <id>] [--label <name>] [--start] | connect <id> --url <url> --code <code> | start <id> | stop <id> | delete <id> [--clear-config] | restore
+  node ~/.nootion/runner.mjs repos-dir [<path> | --clear]   (set the shared GitHub repositories folder for all agents on this computer)
   node ~/.nootion/runner.mjs profiles   (list isolated Nootion user profiles on this computer)
   node ~/.nootion/runner.mjs add <name> <command> <arguments with {prompt}>   (a command line not listed below)
   node ~/.nootion/runner.mjs [--profile <id> | --account <id>] [--takeover] [--repo </path/to/repo> [--space <name>]] [--kind <kind>]

@@ -146,7 +146,7 @@ export function Modal({
   return (
     <div
       // A dialog taller than the window scrolls with the backdrop (its menus are not cut as inside a scrolling box).
-      className={`nt-backdrop fixed inset-0 z-50 flex justify-center overflow-y-auto overscroll-contain bg-black/30 p-4 ${flush ? "items-center" : "items-start pt-[10vh]"}`}
+      className={`nt-backdrop fixed inset-0 z-50 flex justify-center overflow-y-auto overscroll-contain bg-black/30 p-2.5 sm:p-4 ${flush ? "items-center" : "items-start pt-[6vh] sm:pt-[10vh]"}`}
       data-closing={closing || undefined}
       onMouseDown={(e) => e.target === e.currentTarget && close()}
     >
@@ -156,13 +156,13 @@ export function Modal({
         aria-label={title}
         className={
           flush
-            ? `nt-dialog relative flex w-full ${flush === "form" ? "max-w-4xl" : flush === "low" ? "max-w-5xl" : "max-w-6xl"} flex-col overflow-hidden rounded-2xl border border-neutral-200 bg-white shadow-2xl max-md:max-h-[calc(100dvh-2rem)] dark:border-neutral-800 dark:bg-neutral-900 ${flush === "form" ? "md:h-[min(36rem,calc(100dvh-4rem))]" : flush === "low" ? "md:h-[min(42rem,calc(100dvh-4rem))]" : flush === "wide" ? "md:h-[min(52rem,calc(100dvh-3rem))]" : "md:h-[min(43rem,calc(100dvh-4rem))]"}`
-            : `nt-dialog w-full ${wide === "full" ? "max-w-5xl" : wide ? "max-w-xl" : "max-w-md"} rounded-xl border border-neutral-200 bg-white p-5 shadow-xl dark:border-neutral-800 dark:bg-neutral-900 ${contained ? "flex max-h-[calc(90vh-1rem)] flex-col" : ""}`
+            ? `nt-dialog relative flex w-full ${flush === "form" ? "max-w-4xl" : flush === "low" ? "max-w-5xl" : "max-w-6xl"} flex-col overflow-hidden rounded-2xl border border-neutral-200 bg-white shadow-2xl max-md:max-h-[calc(100dvh-1.25rem)] dark:border-neutral-800 dark:bg-neutral-900 ${flush === "form" ? "md:h-[min(36rem,calc(100dvh-4rem))]" : flush === "low" ? "md:h-[min(42rem,calc(100dvh-4rem))]" : flush === "wide" ? "md:h-[min(52rem,calc(100dvh-3rem))]" : "md:h-[min(43rem,calc(100dvh-4rem))]"}`
+            : `nt-dialog w-full ${wide === "full" ? "max-w-5xl" : wide ? "max-w-xl" : "max-w-md"} rounded-xl border border-neutral-200 bg-white p-4 shadow-xl sm:p-5 dark:border-neutral-800 dark:bg-neutral-900 ${contained ? "flex max-h-[calc(90vh-1rem)] flex-col" : ""}`
         }
       >
         {!flush && <h2 className="mb-4 shrink-0 text-lg font-semibold">{title}</h2>}
         <ModalCloseContext.Provider value={close}>
-          {contained && !flush ? <div className="-mx-5 min-h-0 flex-1 overflow-y-auto overscroll-contain px-5">{children}</div> : children}
+          {contained && !flush ? <div className="-mx-4 min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 sm:-mx-5 sm:px-5">{children}</div> : children}
         </ModalCloseContext.Provider>
       </div>
     </div>

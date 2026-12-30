@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronRight, GitBranch, MessageSquare } from "lucide-react";
 import { t, type AgentInfo, type AgentMessageInfo, type AgentTaskInfo } from "@nootion/shared";
@@ -10,6 +10,7 @@ import { Progress } from "../ui/progress";
 import { isAtWork } from "./Board";
 import { holdersOf, progressText, spacePath, useAgentSpace } from "./data";
 import { AgentMark, agentState, Ago, cardClass, headingClass, LastSign, StatusText } from "./parts";
+import { RichText } from "./RichText";
 
 export interface RollupResult {
   percent: number | null;
@@ -134,6 +135,14 @@ export function CollaborationView({ task }: { task: AgentTaskInfo }) {
 
   const rollup = useMemo(() => rollupProgress(task, subtasks), [task, subtasks]);
   const primaryAgent = assignees[0];
+  const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
+  const toggleExchange = (id: string) =>
+    setExpandedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
 
   return (
     <section data-part="collaboration" data-collab-view className={`${cardClass} divide-y divide-line overflow-hidden`}>
@@ -264,7 +273,7 @@ export function CollaborationView({ task }: { task: AgentTaskInfo }) {
               {exchanges.length === 0 ? (
                 <p className="text-xs text-dim">{t("agents.collab.exchangesEmpty")}</p>
               ) : (
-                <ul className="ag-scroll max-h-56 divide-y divide-line overflow-y-auto overscroll-contain rounded-xl border border-line bg-canvas">
+                <ul className="ag-scroll max-h-96 divide-y divide-line overflow-y-auto overscroll-contain rounded-xl border border-line bg-canvas">
                   {exchanges.map((m) => {
                     const fromAgent = m.fromAgentId ? allAgents.find((a) => a.id === m.fromAgentId) : undefined;
                     const fromTask = m.taskId && m.taskId !== task.id ? tasks.find((x) => x.id === m.taskId) : undefined;
@@ -274,38 +283,56 @@ export function CollaborationView({ task }: { task: AgentTaskInfo }) {
                         .map((id) => allAgents.find((a) => a.id === id)?.name)
                         .filter(Boolean)
                         .join(", ");
+                    const expanded = expandedIds.has(m.id);
                     return (
-                      <li key={m.id} className="flex items-start gap-2.5 px-3 py-2.5 text-xs">
-                        <span className="mt-0.5 shrink-0">
-                          {m.fromType === "agent" ? (
-                            <AgentMark kind={fromAgent?.kind ?? "other"} size={18} agent={fromAgent && !fromAgent.revokedAt ? fromAgent : undefined} />
-                          ) : (
-                            <Avatar name={m.senderName} url={users.data?.find((u) => u.id === m.fromUserId)?.avatarUrl} size={18} />
-                          )}
-                        </span>
-                        <div className="min-w-0 flex-1 space-y-1">
-                          <div className="flex items-center gap-1.5">
-                            <span className="truncate font-medium text-ink">{m.senderName}</span>
-                            {recipient && <span className="truncate text-dim">→ {recipient}</span>}
-                            {m.kind === "question" && (
-                              <Badge variant={m.answeredAt ? "neutral" : "warn"}>
-                                {t(m.answeredAt ? "agents.message.answered" : "agents.message.question")}
-                              </Badge>
+                      <li key={m.id} className="text-xs" data-collab-exchange={m.id} data-expanded={expanded ? "true" : "false"}>
+                        <button
+                          type="button"
+                          aria-expanded={expanded}
+                          onClick={() => toggleExchange(m.id)}
+                          className="flex w-full items-start gap-2.5 px-3 py-2.5 text-left transition-colors outline-none hover:bg-fill/60 focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
+                        >
+                          <span className="mt-0.5 shrink-0">
+                            {m.fromType === "agent" ? (
+                              <AgentMark kind={fromAgent?.kind ?? "other"} size={18} agent={fromAgent && !fromAgent.revokedAt ? fromAgent : undefined} />
+                            ) : (
+                              <Avatar name={m.senderName} url={users.data?.find((u) => u.id === m.fromUserId)?.avatarUrl} size={18} />
                             )}
-                            <Ago at={m.createdAt} className="ml-auto shrink-0 text-dim tabular-nums" />
+                          </span>
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <div className="flex items-center gap-1.5">
+                              <span className="truncate font-medium text-ink">{m.senderName}</span>
+                              {recipient && <span className="truncate text-dim">→ {recipient}</span>}
+                              {m.kind === "question" && (
+                                <Badge variant={m.answeredAt ? "neutral" : "warn"}>
+                                  {t(m.answeredAt ? "agents.message.answered" : "agents.message.question")}
+                                </Badge>
+                              )}
+                              <Ago at={m.createdAt} className="ml-auto shrink-0 text-dim tabular-nums" />
+                              <ChevronRight
+                                size={13}
+                                className={`shrink-0 text-dim transition-transform motion-reduce:transition-none ${expanded ? "rotate-90" : ""}`}
+                                aria-hidden
+                              />
+                            </div>
+                            {!expanded && <p className="line-clamp-2 text-dim [overflow-wrap:anywhere]">{m.body}</p>}
                           </div>
-                          <p className="line-clamp-2 text-dim [overflow-wrap:anywhere]">{m.body}</p>
-                          {fromTask && (
-                            <button
-                              type="button"
-                              onClick={() => openTask(fromTask.id)}
-                              className="inline-flex max-w-full items-center gap-1 rounded text-link outline-none hover:underline focus-visible:ring-2 focus-visible:ring-accent"
-                            >
-                              <span className="truncate">{fromTask.title}</span>
-                              <ChevronRight size={12} className="shrink-0" />
-                            </button>
-                          )}
-                        </div>
+                        </button>
+                        {expanded && (
+                          <div className="space-y-2 border-t border-line/60 px-3 pt-2.5 pb-3 @sm:pl-10" data-collab-exchange-body={m.id}>
+                            <RichText text={m.body} files={m.files} className="text-sm text-ink" />
+                            {fromTask && (
+                              <button
+                                type="button"
+                                onClick={() => openTask(fromTask.id)}
+                                className="inline-flex max-w-full items-center gap-1 rounded text-link outline-none hover:underline focus-visible:ring-2 focus-visible:ring-accent"
+                              >
+                                <span className="truncate">{fromTask.title}</span>
+                                <ChevronRight size={12} className="shrink-0" />
+                              </button>
+                            )}
+                          </div>
+                        )}
                       </li>
                     );
                   })}
@@ -342,7 +369,7 @@ function TaskTreeNode({
         ? Math.round((stepsDone / task.steps.length) * 100)
         : task.progressPercent;
   const note = progressText(task.progressNote);
-  const indent = depth === 0 ? "" : depth === 1 ? "ml-4 border-l border-line pl-3" : "ml-8 border-l border-line pl-3";
+  const indent = depth === 0 ? "" : depth === 1 ? "ml-3 border-l border-line pl-2.5 @sm:ml-4 @sm:pl-3" : "ml-5 border-l border-line pl-2.5 @sm:ml-8 @sm:pl-3";
 
   return (
     <li className={indent} data-collab-node={task.id}>

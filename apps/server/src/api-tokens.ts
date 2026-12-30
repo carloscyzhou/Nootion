@@ -196,7 +196,7 @@ const ALLOWED: [methods: string, path: RegExp][] = [
   ["POST", /^\/api\/tasks\/check$/],
   ["GET", /^\/api\/agenda$/],
   // GitHub repositories, read (and their files changed) with the person's own GitHub tokens; the tokens stay out of reach.
-  ["GET", /^\/api\/github\/(repos|repo|file|source|raw)$/],
+  ["GET", /^\/api\/github\/(repos|repo|file|source|raw|clone-credential)$/],
   ["PUT", /^\/api\/github\/(source|page)$/],
   ["GET POST PUT PATCH DELETE", /^\/api\/databases\/[^/]+(\/.*)?$/],
   // The MCP servers & reusable skills of the person: agents may read, use, update, refresh, and add/import them when asked (deleting: never with an agent's own token).

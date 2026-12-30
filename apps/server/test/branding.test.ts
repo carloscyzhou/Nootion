@@ -161,3 +161,14 @@ describe("branding", () => {
     expect(logoExtension(Buffer.from("<svgx>"))).toBeNull();
   });
 });
+
+it("does not serve the SPA for obsolete build assets", async () => {
+  for (const url of ["/assets/old.css", "/assets/old.js?v=1"]) {
+    const response = await app.inject({ url });
+    expect(response.statusCode).toBe(404);
+    expect(response.headers["content-type"]).not.toContain("text/html");
+  }
+  const page = await app.inject({ url: "/agents" });
+  expect(page.statusCode).toBe(200);
+  expect(page.headers["cache-control"]).toBe("no-store");
+});

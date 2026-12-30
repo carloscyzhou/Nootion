@@ -102,6 +102,8 @@ export const agentChatMessageInput = z
     replaceId: id.optional(),
     /** While another message is being answered: after it, or instead of it. */
     mode: z.enum(["queue", "interrupt"]).default("queue"),
+    /** Client-generated key so retries after a dropped response return the already-saved message. */
+    idempotencyKey: z.string().trim().min(1).max(128).optional(),
   })
   .refine((m) => m.body || m.fileIds.length, { message: "Empty message" });
 

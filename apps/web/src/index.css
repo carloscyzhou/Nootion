@@ -154,6 +154,7 @@ body {
 
 body {
   @apply bg-white text-neutral-900 antialiased dark:bg-neutral-900 dark:text-neutral-100;
+  overflow-x: clip;
 }
 
 /* ---------- Motion ----------
@@ -560,7 +561,7 @@ body {
   @apply mt-4 text-xl font-semibold;
 }
 .nootion-content a:not(.page-link):not(.file-attachment):not([data-pdf-block] a):not(.home-widget a):not(.metric-block a):not(.calendar-block a):not(.database-block a) {
-  @apply cursor-pointer text-blue-600 underline decoration-blue-300 underline-offset-2 dark:text-blue-400;
+  @apply cursor-pointer text-blue-600 underline decoration-blue-300 underline-offset-2 [overflow-wrap:anywhere] dark:text-blue-400;
 }
 .nootion-content ul {
   @apply list-disc pl-6;
@@ -658,7 +659,7 @@ body {
   @apply border-l-4 border-neutral-300 pl-4 text-neutral-600 dark:border-neutral-600 dark:text-neutral-300;
 }
 .nootion-content code {
-  @apply rounded bg-neutral-100 px-1 py-0.5 font-mono text-[0.9em] text-rose-600 dark:bg-neutral-800 dark:text-rose-400;
+  @apply rounded bg-neutral-100 px-1 py-0.5 font-mono text-[0.9em] text-rose-600 [overflow-wrap:anywhere] dark:bg-neutral-800 dark:text-rose-400;
 }
 .nootion-content pre {
   @apply overflow-x-auto rounded-lg bg-neutral-100 p-4 font-mono text-sm dark:bg-neutral-800;
@@ -1039,7 +1040,7 @@ body.nt-marquee-active .drag-handle {
   @apply rounded border border-neutral-200 bg-white px-2 py-0.5 text-xs text-neutral-600 hover:bg-neutral-100 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-300 dark:hover:bg-neutral-800;
 }
 .nootion-content .nt-change-summary {
-  @apply sticky top-2 z-20 mb-3 flex items-center gap-2 rounded-lg border border-neutral-200 bg-white/95 px-3 py-1.5 text-sm text-neutral-600 shadow-sm backdrop-blur select-none dark:border-neutral-700 dark:bg-neutral-900/95 dark:text-neutral-300;
+  @apply sticky top-2 z-20 mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-neutral-200 bg-white/95 px-3 py-1.5 text-sm text-neutral-600 shadow-sm backdrop-blur select-none dark:border-neutral-700 dark:bg-neutral-900/95 dark:text-neutral-300;
 }
 .nootion-content .nt-change-summary span {
   @apply mr-auto whitespace-nowrap;
@@ -1346,7 +1347,7 @@ body.nt-dragging-column * {
   @apply mt-2;
 }
 .nootion-content .file-attachment {
-  @apply flex w-fit items-center gap-2 rounded-md border border-neutral-200 px-3 py-2 text-sm no-underline hover:bg-neutral-50 dark:border-neutral-700 dark:hover:bg-neutral-800;
+  @apply flex w-fit max-w-full items-center gap-2 rounded-md border border-neutral-200 px-3 py-2 text-sm no-underline hover:bg-neutral-50 dark:border-neutral-700 dark:hover:bg-neutral-800;
 }
 .nootion-content .page-link {
   @apply rounded px-0.5 font-medium underline decoration-neutral-300 underline-offset-2 hover:bg-neutral-100 dark:decoration-neutral-600 dark:hover:bg-neutral-800;

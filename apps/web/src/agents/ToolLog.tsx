@@ -313,7 +313,9 @@ function ToolRow({
       >
         <ChevronRight size={13} className={`shrink-0 text-dim transition-transform ${open ? "rotate-90" : ""}`} aria-hidden />
         {statusIcon}
-        <span className="shrink-0 font-mono font-medium text-ink">{use.name}</span>
+        <span className="max-w-28 shrink-0 truncate font-mono font-medium text-ink @sm:max-w-48" title={use.name}>
+          {use.name}
+        </span>
         <span className="min-w-0 flex-1 truncate font-mono text-dim" title={use.what || use.input || use.name}>
           {use.what}
         </span>
@@ -554,7 +556,9 @@ export function ChatProcessLog({
             >
               <ChevronRight size={13} className={`shrink-0 text-dim transition-transform ${isOpen ? "rotate-90" : ""}`} aria-hidden />
               {icon}
-              <span className="shrink-0 font-mono font-medium text-ink">{use.name}</span>
+              <span className="max-w-28 shrink-0 truncate font-mono font-medium text-ink @sm:max-w-48" title={use.name}>
+          {use.name}
+        </span>
               <span className="min-w-0 flex-1 truncate font-mono text-dim" title={use.what || use.input || use.name}>
                 {use.what}
               </span>

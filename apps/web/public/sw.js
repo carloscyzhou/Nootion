@@ -58,7 +58,7 @@ self.addEventListener("fetch", (event) => {
   // Pages of the app: the latest version from the server, or the saved one without network.
   if (req.mode === "navigate") {
     event.respondWith(
-      fetch(req)
+      fetch(req, { cache: "no-store" })
         .then((res) => {
           if (res.ok) {
             const copy = res.clone();
@@ -73,12 +73,13 @@ self.addEventListener("fetch", (event) => {
 
   // Built files have a hash in their name and never change: the cached copy is enough.
   if (url.pathname.startsWith("/assets/")) {
+    const valid = (response) => response?.ok && !response.headers.get("content-type")?.includes("text/html");
     event.respondWith(
-      caches.match(req).then(
+      caches.match(req, { cacheName: CACHE }).then(
         (hit) =>
-          hit ||
+          (valid(hit) && hit) ||
           fetch(req).then((res) => {
-            if (res.ok) {
+            if (valid(res)) {
               const copy = res.clone();
               caches.open(CACHE).then((c) => c.put(req, copy));
             }

@@ -296,7 +296,7 @@ function CreateSkill({ onCreated }: { onCreated: (made: SkillResponse) => void }
             placeholder={t("skills.instructionsPlaceholder")}
             aria-label={t("skills.instructions")}
             maxLength={MAX_SKILL_INSTRUCTIONS_CHARS}
-            className={`${areaClass} min-h-60 font-mono text-[14px]`}
+            className={`${areaClass} min-h-40 font-mono text-[14px] md:min-h-60`}
             data-skill-instructions
           />
         </Section>
@@ -422,7 +422,7 @@ function SkillEditor({
             placeholder={t("skills.instructionsPlaceholder")}
             aria-label={t("skills.instructions")}
             maxLength={MAX_SKILL_INSTRUCTIONS_CHARS}
-            className={`${areaClass} min-h-72 font-mono text-[14px]`}
+            className={`${areaClass} min-h-48 font-mono text-[14px] md:min-h-72`}
             data-skill-instructions
           />
         </Section>
@@ -431,7 +431,7 @@ function SkillEditor({
       <PaneFoot>
         <Button
           variant="danger"
-          className="-ml-3"
+          className="md:-ml-3"
           disabled={remove.isPending}
           onClick={async () => (await ask(t("skills.confirmRemove", { name: s.name }))) && remove.mutate()}
         >

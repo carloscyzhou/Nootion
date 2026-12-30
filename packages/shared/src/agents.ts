@@ -1898,6 +1898,8 @@ export interface RunnerAccountInfo {
   environment: RunnerAccountEnvironment;
   machine: string;
   agentId: string | null;
+  /** Stable cross-space agent identity ID, so multi-space UIs can match accounts even when viewing a single space. */
+  identityId?: string | null;
   agentName?: string | null;
   conflictReason?: string | null;
   enabled: boolean;

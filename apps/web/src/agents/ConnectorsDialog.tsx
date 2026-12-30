@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, CheckCircle2, Copy, LoaderCircle, LogIn, Plug, Plus, RotateCw, Trash2 } from "lucide-react";
 import { t, type ConnectorInfo, type ConnectorResponse, type ConnectorsResponse, type ConnectorState, type CreateConnectorInput } from "@nootion/shared";
 import { AuthCard, ErrorText, Modal } from "../components/ui";
+import { GithubTokenGuide } from "../components/GithubTokenGuide";
 import { ApiError, api } from "../lib/api";
 import { copyText } from "../lib/browser";
 import { SwapLabel } from "../ui/swap";
@@ -16,13 +17,16 @@ import { Pane, PaneBody, PaneFoot, Section, Side } from "./Split";
 const KEY = ["connectors"];
 const ADD = "add";
 
+const GITHUB_MCP_URL = "https://api.githubcopilot.com/mcp/";
+const isGithubMcpUrl = (url: string | null | undefined) => !!url && /^https:\/\/api\.githubcopilot\.com\/mcp\/?$/i.test(url.trim());
+
 /** Services whose own server is known: one signs in there, or `key` is asked for. */
-const KNOWN: { name: string; url: string; key?: boolean }[] = [
+const KNOWN: { name: string; url: string; key?: boolean; githubShared?: boolean }[] = [
   { name: "Notion", url: "https://mcp.notion.com/mcp" },
   { name: "Linear", url: "https://mcp.linear.app/mcp" },
   { name: "Sentry", url: "https://mcp.sentry.dev/mcp" },
   { name: "Canva", url: "https://mcp.canva.com/mcp" },
-  { name: "GitHub", url: "https://api.githubcopilot.com/mcp/", key: true },
+  { name: "GitHub", url: GITHUB_MCP_URL, githubShared: true },
   { name: "Hugging Face", url: "https://huggingface.co/mcp" },
   { name: "Context7", url: "https://mcp.context7.com/mcp" },
   { name: "DeepWiki", url: "https://mcp.deepwiki.com/mcp" },
@@ -105,11 +109,13 @@ export function ConnectorsDialog({ onClose }: { onClose: () => void }) {
               onChange={put}
               onSignIn={() => setSigningIn(chosen.id)}
               onRemoved={() => setPicked(null)}
+              onCloseDialog={onClose}
             />
           ) : (
             list.data && (
               <Add
                 have={connectors.map((c) => c.url)}
+                onCloseDialog={onClose}
                 onAdded={(made) => {
                   put(made);
                   setAddedAuth(made.authorizeUrl ? { id: made.connector.id, url: made.authorizeUrl } : null);
@@ -138,22 +144,43 @@ const Item = ({ active, onClick, data, children }: { active: boolean; onClick: (
   </button>
 );
 
-function Add({ have, onAdded }: { have: (string | null)[]; onAdded: (made: ConnectorResponse) => void }) {
+function Add({
+  have,
+  onCloseDialog,
+  onAdded,
+}: {
+  have: (string | null)[];
+  onCloseDialog: () => void;
+  onAdded: (made: ConnectorResponse) => void;
+}) {
+  const navigate = useNavigate();
   const [url, setUrl] = useState("");
   const [name, setName] = useState("");
   const [key, setKey] = useState({ token: "", header: "" });
   const keyInput = useRef<HTMLInputElement>(null);
+  const isGithub = isGithubMcpUrl(url);
+  const githubTokens = useQuery({
+    queryKey: ["github", "tokens", "status"],
+    queryFn: () => api<{ all: boolean; repos: string[] }>("/github/tokens"),
+    enabled: isGithub,
+  });
+  const hasGithubToken = Boolean(githubTokens.data?.all);
   const add = useMutation({
     mutationFn: (body: CreateConnectorInput) => api<ConnectorResponse>("/connectors", { method: "POST", body }),
     onSuccess: onAdded,
   });
   const known = KNOWN.filter((k) => !have.includes(k.url));
+  const goGithubSettings = () => {
+    onCloseDialog();
+    navigate("/account#github-tokens");
+  };
   return (
     <form
       className="flex min-h-0 flex-1 flex-col"
       onSubmit={(e) => {
         e.preventDefault();
-        const token = key.token.trim();
+        if (isGithub && !hasGithubToken) return;
+        const token = isGithub ? "" : key.token.trim();
         add.mutate({
           name: name.trim() || hostOf(url).replace(/^(mcp|api|www)\./, "") || "MCP",
           url: url.trim(),
@@ -172,6 +199,12 @@ function Add({ have, onAdded }: { have: (string | null)[]; onAdded: (made: Conne
                   type="button"
                   disabled={add.isPending}
                   onClick={() => {
+                    if (k.githubShared) {
+                      setUrl(k.url);
+                      setName(k.name);
+                      setKey({ token: "", header: "" });
+                      return;
+                    }
                     if (!k.key) return add.mutate({ name: k.name, url: k.url });
                     setUrl(k.url);
                     setName(k.name);
@@ -211,14 +244,20 @@ function Add({ have, onAdded }: { have: (string | null)[]; onAdded: (made: Conne
             className={inputClass}
           />
         </Section>
-        <Section title={t("connectors.key")}>
-          <KeyFields value={key} onChange={setKey} placeholder={t("connectors.key.optional")} input={keyInput} />
-        </Section>
+        {isGithub ? (
+          <Section title={t("connectors.key")}>
+            <GithubTokenGuide configured={hasGithubToken} onGoSettings={goGithubSettings} />
+          </Section>
+        ) : (
+          <Section title={t("connectors.key")}>
+            <KeyFields value={key} onChange={setKey} placeholder={t("connectors.key.optional")} input={keyInput} />
+          </Section>
+        )}
         <ErrorText error={add.error} />
       </PaneBody>
       <PaneFoot>
         <span className="flex-1" />
-        <Button type="submit" disabled={!hostOf(url) || add.isPending} data-connector-save>
+        <Button type="submit" disabled={!hostOf(url) || add.isPending || (isGithub && !hasGithubToken)} data-connector-save>
           {add.isPending && <LoaderCircle size={16} className="animate-spin" />}
           {t("connectors.connect")}
         </Button>
@@ -276,14 +315,27 @@ function Connector({
   onChange,
   onSignIn,
   onRemoved,
+  onCloseDialog,
 }: {
   connector: ConnectorInfo;
   initialAuthorizeUrl?: string;
   onChange: (answer: ConnectorResponse) => void;
   onSignIn: () => void;
   onRemoved: () => void;
+  onCloseDialog: () => void;
 }) {
+  const navigate = useNavigate();
   const qc = useQueryClient();
+  const isGithub = isGithubMcpUrl(c.url);
+  const githubTokens = useQuery({
+    queryKey: ["github", "tokens", "status"],
+    queryFn: () => api<{ all: boolean; repos: string[] }>("/github/tokens"),
+    enabled: isGithub,
+  });
+  const goGithubSettings = () => {
+    onCloseDialog();
+    navigate("/account#github-tokens");
+  };
   const path = `/connectors/${c.id}`;
   const [authorizeUrl, setAuthorizeUrl] = useState<string | undefined>(initialAuthorizeUrl);
   const [copiedLink, setCopiedLink] = useState(false);
@@ -451,27 +503,33 @@ function Connector({
             )}
           </div>
         )}
-        {askKey && (
+        {isGithub ? (
           <Section title={t("connectors.key")}>
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (!key.token.trim()) return;
-                update.mutate({ token: key.token.trim(), header: key.header.trim() }, { onSuccess: () => setKey((k) => ({ ...k, token: "" })) });
-              }}
-            >
-              <KeyFields
-                value={key}
-                onChange={setKey}
-                placeholder={c.header ? "••••••••" : ""}
-                action={
-                  <Button type="submit" disabled={!key.token.trim() || busy} className="h-[42px] shrink-0 px-4">
-                    {t("common.save")}
-                  </Button>
-                }
-              />
-            </form>
+            <GithubTokenGuide configured={Boolean(githubTokens.data?.all)} onGoSettings={goGithubSettings} />
           </Section>
+        ) : (
+          askKey && (
+            <Section title={t("connectors.key")}>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!key.token.trim()) return;
+                  update.mutate({ token: key.token.trim(), header: key.header.trim() }, { onSuccess: () => setKey((k) => ({ ...k, token: "" })) });
+                }}
+              >
+                <KeyFields
+                  value={key}
+                  onChange={setKey}
+                  placeholder={c.header ? "••••••••" : ""}
+                  action={
+                    <Button type="submit" disabled={!key.token.trim() || busy} className="h-[42px] shrink-0 px-4">
+                      {t("common.save")}
+                    </Button>
+                  }
+                />
+              </form>
+            </Section>
+          )
         )}
         {c.tools.length > 0 && (
           <Section title={t("connectors.toolsTitle")}>
@@ -499,7 +557,7 @@ function Connector({
       <PaneFoot>
         <Button
           variant="danger"
-          className="-ml-5"
+          className="md:-ml-5"
           disabled={remove.isPending}
           onClick={async () => (await ask(t("connectors.confirmRemove", { name: c.name }))) && remove.mutate()}
         >

@@ -502,6 +502,10 @@ describe("@nootion/agent-runner security, CLI adapters, and git worktree isolati
     expect(at("You've hit your weekly limit · resets Jan 2, 4pm (Asia/Shanghai)")).toBe("2027-01-02T08:00:00.000Z");
     expect(at("You've hit your usage limit. Upgrade to Pro or try again in 2 days 3 hours 5 minutes.")).toBe("2026-12-29T13:35:00.000Z");
     expect(at("You've hit your usage limit. Try again at 2:15 PM (UTC).")).toBe("2026-12-27T14:15:00.000Z");
+    // Probing inside the same minute as a minute-rounded reset time (e.g. 10:30:29 vs "try again at 10:30 AM") must retry after the minute boundary, not +24h.
+    expect(quotaIn("You've hit your usage limit. Try again at 10:30 AM (UTC).", new Date("2026-12-27T10:30:29Z"))?.resetsAt?.toISOString()).toBe(
+      "2026-12-27T10:31:05.000Z",
+    );
     expect(at("RESOURCE_EXHAUSTED: You have exhausted your capacity on this model. Your quota will reset after 3h25m10s.")).toBe("2026-12-27T13:55:10.000Z");
     expect(at('{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","details":[{"retryDelay":"34s"}]}}')).toBe("2026-12-27T10:30:34.000Z");
     // Used up, without a word on when.
