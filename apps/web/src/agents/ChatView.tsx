@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
 import {
@@ -60,12 +60,13 @@ import { keep, takeKept, useKept } from "../lib/kept";
 import { Crossfade } from "../ui/crossfade";
 import { Empty } from "../ui/empty";
 import { TaskProgress } from "./Board";
+import { useWorkspacePages } from "../lib/queries";
 import { AgentSpaceProvider, presentFirst, agentsOf, spacePath, useAgentAction, useAgentSpace, type AgentSpace } from "./data";
 import { FileList, refillDraft, useDraft } from "./Files";
 import type { FileLinkTarget } from "./fileLinks";
 import { FilePreviewProvider, useWorkspaceTree, WorkspaceFilesDrawer, type FileScope } from "./FileViewer";
 import { MemoryPanel } from "./Memory";
-import { useMentions, type SlashCommand } from "./Mentions";
+import { projectPages, useMentions, type SlashCommand } from "./Mentions";
 import { MessageBox, SendButton } from "./MessageBox";
 import { canChooseEffort, canChooseModel, EffortPicker, ModelPicker } from "./ModelPicker";
 import { PaneResizeHandle, usePaneState } from "./pane";
@@ -582,7 +583,10 @@ function Conversation({
   onSkills: () => void;
   onTasks: () => void;
 }) {
-  const { spaceId, agents, allAgents, tasks: liveTasks, canEdit } = useAgentSpace();
+  const { spaceId, agents, allAgents, projects, tasks: liveTasks, canEdit } = useAgentSpace();
+  const workspacePages = useWorkspacePages(spaceId).data ?? [];
+  const project = projects.find((p) => p.id === projectId);
+  const linkedPages = useMemo(() => projectPages(workspacePages, project?.pageIds ?? []), [workspacePages, project?.pageIds]);
   const qc = useQueryClient();
   const draftName = `chat:${chat?.id ?? `${projectId ?? spaceId}:${agentIds?.join() ?? ""}`}`;
   const { body, setBody, files } = useDraft(spaceId, draftName);
@@ -708,6 +712,7 @@ function Conversation({
   ];
   const mentions = useMentions({
     agents: team,
+    pages: linkedPages,
     files: tree.data?.files ?? NO_FILES,
     commands: slashCommands,
     body,
