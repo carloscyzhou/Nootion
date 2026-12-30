@@ -60,6 +60,7 @@ import {
   agentsOf,
   AgentSpaceProvider,
   heldUp,
+  isReviewing,
   presentFirst,
   spacePath,
   stageOf,
@@ -429,7 +430,11 @@ export function AgentsPage() {
                             <div key={id} className="ml-4 border-l border-line pl-1">
                               <RailRow active={selected === id} onClick={() => openConversation(p.id, c.id, id)} data={{ "data-chat-task": id }}>
                                 <span className="min-w-0 flex-1 truncate text-xs" title={child.title}>{child.title}</span>
-                                <StatusText status={child.status} className="shrink-0 text-xs" />
+                                <StatusText
+                                  status={child.status}
+                                  reviewing={isReviewing(child, spaces.find((sp) => sp.spaceId === p.spaceId)?.allAgents ?? [])}
+                                  className="shrink-0 text-xs"
+                                />
                               </RailRow>
                             </div>
                           );

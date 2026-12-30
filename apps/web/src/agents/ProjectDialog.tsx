@@ -1,7 +1,10 @@
 import { useRef, useState } from "react";
-import { Folder, GitBranch, UserPlus } from "lucide-react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Folder, FolderGit2, GitBranch, Lock, RefreshCw, UserPlus } from "lucide-react";
 import { AGENT_MAX_BODY_CHARS, repositoryKey, t, type AgentProject } from "@nootion/shared";
+import { githubReposKey } from "../components/GithubRepos";
 import { ErrorText, Modal } from "../components/ui";
+import { api } from "../lib/api";
 import { ask } from "../lib/confirm";
 import { AgentSpaceProvider, useAgentAction, useAgentBoard, useAgentSpace } from "./data";
 import { projectColor } from "./Board";
@@ -79,6 +82,27 @@ function ProjectForm({
   children: React.ReactNode;
 }) {
   const { spaceId, canEdit, allAgents, projects, openAgent } = useAgentSpace();
+  const qc = useQueryClient();
+  const githubRepos = useQuery({
+    queryKey: githubReposKey,
+    queryFn: () =>
+      api<{ token: boolean; repos: { name: string; description: string | null; private: boolean; url: string }[] }>("/github/repos"),
+    retry: false,
+  });
+  const [refreshingRepos, setRefreshingRepos] = useState(false);
+  const refreshGithubRepos = async () => {
+    setRefreshingRepos(true);
+    try {
+      const data = await api<{ token: boolean; repos: { name: string; description: string | null; private: boolean; url: string }[] }>(
+        "/github/repos?fresh=1",
+      );
+      qc.setQueryData(githubReposKey, data);
+    } catch {
+      // Keep previous list on transient refresh failure.
+    } finally {
+      setRefreshingRepos(false);
+    }
+  };
   const liveProject = project ? (projects.find((p) => p.id === project.id) ?? project) : undefined;
   const save = useAgentAction<{ project: AgentProject }>(spaceId);
   const remove = useAgentAction(spaceId);
@@ -140,22 +164,63 @@ function ProjectForm({
               data-project-settings
             >
               <Section title={t("agents.project.repository")}>
-                <label className="flex min-w-0 items-center gap-2.5 rounded-xl bg-fill px-3.5 focus-within:ring-2 focus-within:ring-accent">
-                  <GitBranch size={15} className="shrink-0 text-dim" />
-                  <input
-                    value={draft.repository}
-                    maxLength={500}
-                    onChange={(e) => {
-                      setBadRepository(false);
-                      set({ repository: e.target.value });
-                    }}
-                    placeholder="owner/name"
-                    aria-label={t("agents.project.repository")}
-                    aria-invalid={badRepository || undefined}
-                    className="w-full min-w-0 bg-transparent py-2.5 text-sm outline-none placeholder:text-dim"
-                    data-project-repository
-                  />
-                </label>
+                <div className="flex min-w-0 items-center gap-2">
+                  <label className="flex min-w-0 flex-1 items-center gap-2.5 rounded-xl bg-fill px-3.5 focus-within:ring-2 focus-within:ring-accent">
+                    <GitBranch size={15} className="shrink-0 text-dim" />
+                    <input
+                      value={draft.repository}
+                      maxLength={500}
+                      onChange={(e) => {
+                        setBadRepository(false);
+                        set({ repository: e.target.value });
+                      }}
+                      placeholder="owner/name or https://github.com/owner/name"
+                      aria-label={t("agents.project.repository")}
+                      aria-invalid={badRepository || undefined}
+                      className="w-full min-w-0 bg-transparent py-2.5 text-sm outline-none placeholder:text-dim"
+                      data-project-repository
+                    />
+                  </label>
+                  {githubRepos.data?.token && githubRepos.data.repos.length > 0 && (
+                    <>
+                      <Picker
+                        pill
+                        search
+                        disabled={!canEdit}
+                        className="max-w-44 shrink-0"
+                        label={t("github.mine")}
+                        placeholder={t("github.mine")}
+                        options={githubRepos.data.repos.map((r) => ({
+                          value: r.name,
+                          label: r.name,
+                          icon: r.private ? (
+                            <Lock size={13} className="shrink-0 text-dim" aria-hidden />
+                          ) : (
+                            <FolderGit2 size={14} className="shrink-0 text-dim" aria-hidden />
+                          ),
+                          hint: r.description ?? undefined,
+                          keywords: `${r.name} ${r.url} ${r.description ?? ""}`,
+                        }))}
+                        value={draft.repository}
+                        onChange={([picked]) => {
+                          if (!picked) return;
+                          setBadRepository(false);
+                          set({ repository: picked });
+                        }}
+                      />
+                      <button
+                        type="button"
+                        disabled={!canEdit || refreshingRepos}
+                        onClick={() => void refreshGithubRepos()}
+                        aria-label={t("github.reload")}
+                        title={t("github.reload")}
+                        className="flex size-9 shrink-0 items-center justify-center rounded-full bg-fill text-dim transition-colors outline-none hover:bg-fill-hover hover:text-ink focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
+                      >
+                        <RefreshCw size={14} className={refreshingRepos ? "animate-spin motion-reduce:animate-none" : ""} aria-hidden />
+                      </button>
+                    </>
+                  )}
+                </div>
                 {badRepository && (
                   <p role="alert" className="mt-1.5 text-sm text-bad">
                     {t("agents.project.badRepository")}

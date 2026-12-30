@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useId, useRef, useState, type ComponentProps, type ReactNode } from "react";
-import { AlertTriangle, Bot, Check, ChevronDown, Copy } from "lucide-react";
+import { AlertTriangle, Bot, Check, ChevronDown, Copy, Loader2 } from "lucide-react";
 import {
   agentKindTitle,
   intlLocale,
@@ -203,7 +203,15 @@ const STATUS_COLOR: Record<AgentTaskStatus, string> = {
   handoff_pending: "text-link",
 };
 
-export function StatusText({ status, className = "" }: { status: AgentTaskStatus; className?: string }) {
+export function StatusText({ status, reviewing, className = "" }: { status: AgentTaskStatus; reviewing?: boolean; className?: string }) {
+  if (reviewing && status === "in_review") {
+    return (
+      <span className={`inline-flex items-center gap-1 font-medium whitespace-nowrap text-link ${className}`} data-status-reviewing="">
+        <Loader2 size={12} className="shrink-0 animate-spin motion-reduce:animate-none" aria-hidden />
+        {t("agents.status.reviewing")}
+      </span>
+    );
+  }
   return <span className={`font-medium whitespace-nowrap ${STATUS_COLOR[status]} ${className}`}>{t(`agents.status.${status}`)}</span>;
 }
 

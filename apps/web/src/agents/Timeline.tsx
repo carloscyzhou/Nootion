@@ -17,7 +17,7 @@ import { Avatar } from "../components/Avatar";
 import { ErrorText } from "../components/ui";
 import { api } from "../lib/api";
 import { useUserDirectory } from "../lib/queries";
-import { blockedText, holdersOf, isRounds, mayChange, progressText, spacePath, testText, useAgentAction, useAgentSpace } from "./data";
+import { blockedText, holdersOf, isReviewing, isRounds, mayChange, progressText, spacePath, testText, useAgentAction, useAgentSpace } from "./data";
 import { FileList, useDraft } from "./Files";
 import { AgentMark, Ago, Button, cardClass, Clamp, clock, IconButton, Segments, StatusText } from "./parts";
 import { mentionedAgents, useMentions } from "./Mentions";
@@ -492,7 +492,7 @@ export function Timeline({
                         {heading}
                       </span>
                     )}
-                    {taskObj && <StatusText status={taskObj.status} className="shrink-0 text-xs @max-3xl:hidden" />}
+                    {taskObj && <StatusText status={taskObj.status} reviewing={isReviewing(taskObj, allAgents)} className="shrink-0 text-xs @max-3xl:hidden" />}
                     <Badge className="shrink-0">{t("agents.activity.items", { count: group.items.length })}</Badge>
                     <Ago at={group.latestAt} className="shrink-0 text-xs text-dim tabular-nums" />
                   </div>

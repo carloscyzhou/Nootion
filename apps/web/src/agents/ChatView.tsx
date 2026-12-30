@@ -66,7 +66,7 @@ import { Crossfade } from "../ui/crossfade";
 import { Empty } from "../ui/empty";
 import { TaskProgress } from "./Board";
 import { useWorkspacePages } from "../lib/queries";
-import { AgentSpaceProvider, presentFirst, agentsOf, spacePath, useAgentAction, useAgentSpace, type AgentSpace } from "./data";
+import { AgentSpaceProvider, isReviewing, presentFirst, agentsOf, spacePath, useAgentAction, useAgentSpace, type AgentSpace } from "./data";
 import { FileList, refillDraft, useDraft } from "./Files";
 import type { FileLinkTarget } from "./fileLinks";
 import { FilePreviewProvider, useWorkspaceTree, WorkspaceFilesDrawer, type FileScope } from "./FileViewer";
@@ -98,14 +98,20 @@ export interface ChatQuote {
   id: string;
   sender: string;
   text: string;
+  /** Optional annotation/comment edited inline on the quote card. */
+  note?: string;
   /** Pre-formatted markdown quote (e.g. file/code snippet from workspace viewer). */
   raw?: string;
 }
 
-/** Combines compact composer quotes with the user's message body when sending. */
+/** Combines compact composer quotes (with optional per-quote annotations) and the user's message body when sending. */
 export function composeMessageBody(quotes: ChatQuote[], body: string): string {
   const parts = quotes
-    .map((q) => (q.raw ? q.raw.trim() : formatMessageQuote(q.sender, q.text).trim()))
+    .map((q) => {
+      const quoted = q.raw ? q.raw.trim() : formatMessageQuote(q.sender, q.text).trim();
+      const note = q.note?.trim();
+      return note ? `${quoted}\n${note}` : quoted;
+    })
     .filter(Boolean);
   const text = body.trim();
   if (text) parts.push(text);
@@ -979,22 +985,23 @@ function Conversation({
     if (!clean && !entry.raw?.trim()) return;
     setQuotes((prev) => [
       ...prev,
-      { id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, sender: entry.sender, text: clean || entry.raw!.trim(), ...(entry.raw ? { raw: entry.raw } : {}) },
+      {
+        id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        sender: entry.sender,
+        text: clean || entry.raw!.trim(),
+        ...(entry.note?.trim() ? { note: entry.note.trim() } : {}),
+        ...(entry.raw ? { raw: entry.raw } : {}),
+      },
     ]);
   };
+  const updateQuoteNote = (id: string, nextNote: string) =>
+    setQuotes((prev) => prev.map((q) => (q.id === id ? { ...q, note: nextNote } : q)));
   const removeQuote = (id: string) => setQuotes((prev) => prev.filter((q) => q.id !== id));
 
   const quoteMessage = (sender: string, text: string, comment?: string) => {
     const clean = text.trim();
     if (!clean) return;
-    addQuote({ sender, text: clean });
-    const trimmedComment = comment?.trim();
-    if (trimmedComment) {
-      setBody((now) => {
-        const trimmed = now.trimEnd();
-        return trimmed ? `${trimmed}\n${trimmedComment}` : trimmedComment;
-      });
-    }
+    addQuote({ sender, text: clean, ...(comment?.trim() ? { note: comment.trim() } : {}) });
     window.getSelection()?.removeAllRanges();
     setSelection(null);
     setAnnotating(null);
@@ -1335,34 +1342,51 @@ function Conversation({
                   onSend={send}
                   head={
                     quotes.length > 0 ? (
-                      <div className="space-y-1 px-3 pt-2.5" data-chat-quotes="">
+                      <div className="max-h-40 space-y-1.5 overflow-y-auto px-3 pt-2.5" data-chat-quotes="">
                         {quotes.map((q) => (
                           <div
                             key={q.id}
-                            className="flex h-8 items-center gap-1.5 rounded-lg bg-fill px-2.5 text-xs"
+                            className="rounded-lg border border-line bg-fill px-2.5 py-1.5 text-xs"
                             data-chat-quote-item={q.id}
                           >
-                            <span className="shrink-0 font-serif text-base leading-none font-semibold text-accent select-none" aria-hidden>
-                              “
-                            </span>
-                            {q.sender && (
-                              <span className="max-w-28 shrink-0 truncate font-medium text-accent" title={q.sender}>
-                                {q.sender}:
+                            <div className="flex h-6 items-center gap-1.5">
+                              <span className="shrink-0 font-serif text-base leading-none font-semibold text-accent select-none" aria-hidden>
+                                “
                               </span>
-                            )}
-                            <span className="min-w-0 flex-1 truncate text-ink" title={q.text}>
-                              {briefText(q.text, 120)}
-                            </span>
-                            <button
-                              type="button"
-                              aria-label={t("agents.chat.quoteRemove")}
-                              title={t("agents.chat.quoteRemove")}
-                              onClick={() => removeQuote(q.id)}
-                              className="flex size-5 shrink-0 items-center justify-center rounded-md text-dim transition-colors outline-none hover:bg-fill-hover hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
-                              data-chat-quote-remove={q.id}
-                            >
-                              <X size={12} aria-hidden />
-                            </button>
+                              {q.sender && (
+                                <span className="max-w-28 shrink-0 truncate font-medium text-accent" title={q.sender}>
+                                  {q.sender}:
+                                </span>
+                              )}
+                              <span className="min-w-0 flex-1 truncate text-dim" title={q.text}>
+                                {briefText(q.text, 120)}
+                              </span>
+                              <button
+                                type="button"
+                                aria-label={t("agents.chat.quoteRemove")}
+                                title={t("agents.chat.quoteRemove")}
+                                onClick={() => removeQuote(q.id)}
+                                className="flex size-5 shrink-0 items-center justify-center rounded-md text-dim transition-colors outline-none hover:bg-fill-hover hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
+                                data-chat-quote-remove={q.id}
+                              >
+                                <X size={12} aria-hidden />
+                              </button>
+                            </div>
+                            <input
+                              type="text"
+                              value={q.note ?? ""}
+                              onChange={(e) => updateQuoteNote(q.id, e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                                  e.preventDefault();
+                                  box.current?.focus();
+                                }
+                              }}
+                              placeholder={t("agents.chat.annotatePlaceholder")}
+                              aria-label={t("agents.chat.annotate")}
+                              data-chat-quote-note={q.id}
+                              className="mt-1 h-7 w-full rounded-md bg-card px-2 text-xs text-ink outline-none placeholder:text-dim focus-visible:ring-2 focus-visible:ring-accent"
+                            />
                           </div>
                         ))}
                       </div>
@@ -2308,7 +2332,7 @@ export function ChatTasksOverlay({ tasks }: { tasks: AgentTaskInfo[] }) {
                   <span className="min-w-0 flex-1 truncate text-xs font-medium text-ink" title={x.title}>
                     {x.title}
                   </span>
-                  <StatusText status={x.status} className="shrink-0 text-xs" />
+                  <StatusText status={x.status} reviewing={isReviewing(x, allAgents)} className="shrink-0 text-xs" />
                 </div>
                 <TaskProgress task={x} />
               </button>
@@ -2352,7 +2376,7 @@ function ChatTasksPanel({ tasks, onClose }: { tasks: AgentTaskInfo[]; onClose: (
                       <span className="min-w-0 flex-1 truncate text-sm font-medium text-ink" title={x.title}>
                         {x.title}
                       </span>
-                      <StatusText status={x.status} className="shrink-0 text-xs" />
+                      <StatusText status={x.status} reviewing={isReviewing(x, allAgents)} className="shrink-0 text-xs" />
                     </div>
                     <div className="flex w-full min-w-0 items-center gap-2 text-xs text-dim">
                       {who && (
@@ -2405,7 +2429,7 @@ function Made({ tasks }: { tasks: AgentTaskInfo[] }) {
                   {x.dispatchNote && <span className="min-w-0 flex-1 truncate">{x.dispatchNote}</span>}
                 </span>
               </span>
-              <StatusText status={x.status} className="shrink-0 text-xs" />
+              <StatusText status={x.status} reviewing={isReviewing(x, allAgents)} className="shrink-0 text-xs" />
             </button>
           </li>
         );
