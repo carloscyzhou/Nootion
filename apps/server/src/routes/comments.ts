@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { FastifyPluginAsync } from "fastify";
+import type { FastifyPluginAsync, FastifyRequest } from "fastify";
 import { and, asc, desc, eq, inArray, isNull } from "drizzle-orm";
 import { z } from "zod";
 import {
@@ -71,9 +71,9 @@ export const commentRoutes: FastifyPluginAsync = async (app) => {
       .values({ id, pageId: page.id, anchorStart: input.anchor?.start ?? null, anchorEnd: input.anchor?.end ?? null, quote })
       .run();
     if (highlight) db.update(pdfHighlights).set({ threadId: id }).where(eq(pdfHighlights.id, highlight.id)).run();
-    await addComment(id, user.id, input.body);
+    await addComment(id, user.id, input.body, signature(req));
     if (!req.tokenScope?.agentId) {
-      app.agentCollab.onPageCommentAdded({ pageId: page.id, threadId: id, authorId: user.id, body: input.body });
+      app.agentCollab.onPageCommentAdded({ pageId: page.id, threadId: id, authorId: user.id, byIdentityId: req.tokenScope?.actorId, body: input.body });
     }
     return { thread: listThreads(db, page.id, id)[0] };
   });
@@ -85,9 +85,9 @@ export const commentRoutes: FastifyPluginAsync = async (app) => {
     const { body } = parseBody(commentBodyInput, req.body);
     // Answering a resolved thread opens it again.
     if (thread.resolvedAt) db.update(commentThreads).set({ resolvedAt: null, resolvedBy: null }).where(eq(commentThreads.id, thread.id)).run();
-    await addComment(thread.id, user.id, body);
+    await addComment(thread.id, user.id, body, signature(req));
     if (!req.tokenScope?.agentId) {
-      app.agentCollab.onPageCommentAdded({ pageId: thread.pageId, threadId: thread.id, authorId: user.id, body });
+      app.agentCollab.onPageCommentAdded({ pageId: thread.pageId, threadId: thread.id, authorId: user.id, byIdentityId: req.tokenScope?.actorId, body });
     }
     return { thread: listThreads(db, thread.pageId, thread.id)[0] };
   });
@@ -122,7 +122,7 @@ export const commentRoutes: FastifyPluginAsync = async (app) => {
     // Only the people newly mentioned hear about it.
     await notify(comment.id, user.id, body, thread.id, { reply: false, skip: commentMentions(comment.body) });
     if (!req.tokenScope?.agentId) {
-      app.agentCollab.onPageCommentAdded({ pageId: thread.pageId, threadId: thread.id, authorId: user.id, body });
+      app.agentCollab.onPageCommentAdded({ pageId: thread.pageId, threadId: thread.id, authorId: user.id, byIdentityId: req.tokenScope?.actorId, body });
     }
     return { thread: listThreads(db, thread.pageId, thread.id)[0] };
   });
@@ -158,16 +158,19 @@ export const commentRoutes: FastifyPluginAsync = async (app) => {
     return { ok: true };
   });
 
-  async function addComment(threadId: string, authorId: string, body: string) {
+  /** Written for the person by an app or an agent: under its name. */
+  const signature = ({ tokenScope: by }: FastifyRequest) => (by ? { agentId: by.actorId ?? null, agentName: by.name } : {});
+
+  async function addComment(threadId: string, authorId: string, body: string, signed: { agentName?: string }) {
     const reply = !!db.select({ id: comments.id }).from(comments).where(eq(comments.threadId, threadId)).get();
     const id = randomUUID();
-    db.insert(comments).values({ id, threadId, authorId, body }).run();
+    db.insert(comments).values({ id, threadId, authorId, ...signed, body }).run();
     await notify(id, authorId, body, threadId, { reply, skip: [] });
-    if (!reply) emailPageCreator(authorId, body, threadId);
+    if (!reply) emailPageCreator(authorId, body, threadId, signed.agentName);
   }
 
   /** A new thread: its page's creator gets an e-mail (if they want it), unless they wrote it or are told already. */
-  function emailPageCreator(authorId: string, body: string, threadId: string) {
+  function emailPageCreator(authorId: string, body: string, threadId: string, agentName?: string) {
     const thread = threadOf(threadId);
     const page = db.select({ title: pages.title, createdBy: pages.createdBy }).from(pages).where(eq(pages.id, thread.pageId)).get();
     const creator = page?.createdBy;
@@ -176,7 +179,7 @@ export const commentRoutes: FastifyPluginAsync = async (app) => {
     const names = userNames(db);
     const locale = (names.get(creator)?.locale ?? "en") as Locale;
     app.mailer.notifyLater(creator, "comments", {
-      title: tIn(locale, "mail.commentSubject", { name: names.get(authorId)?.name ?? "?", title: page.title || tIn(locale, "common.untitled") }),
+      title: tIn(locale, "mail.commentSubject", { name: agentName ?? names.get(authorId)?.name ?? "?", title: page.title || tIn(locale, "common.untitled") }),
       body: commentPlainText(body, (uid) => names.get(uid)?.name).slice(0, EXCERPT),
       url: `/page/${thread.pageId}?comment=${threadId}`,
     });
@@ -199,7 +202,7 @@ export const commentRoutes: FastifyPluginAsync = async (app) => {
 
     const page = db.select({ title: pages.title, icon: pages.icon }).from(pages).where(eq(pages.id, thread.pageId)).get()!;
     const names = userNames(db);
-    const author = names.get(authorId)?.name ?? "?";
+    const author = db.select({ name: comments.agentName }).from(comments).where(eq(comments.id, commentId)).get()?.name ?? names.get(authorId)?.name ?? "?";
     const text = commentPlainText(body, (id) => names.get(id)?.name);
     for (const [userId, kind] of targets) {
       const target = names.get(userId);
@@ -282,6 +285,7 @@ export function listThreads(db: Db, pageId: string, onlyThread?: string): Commen
             authorId: c.authorId,
             authorName: author?.name ?? "?",
             authorAvatarUrl: author ? avatarUrl(author) : null,
+            agentName: c.agentName,
             body: c.body,
             createdAt: c.createdAt.toISOString(),
             editedAt: c.editedAt?.toISOString() ?? null,
@@ -298,6 +302,7 @@ export function listNotifications(db: Db, userId: string): CommentNotification[]
       n: commentNotifications,
       body: comments.body,
       actorId: comments.authorId,
+      agentName: comments.agentName,
       threadId: comments.threadId,
       pageId: commentThreads.pageId,
       title: pages.title,
@@ -321,7 +326,7 @@ export function listNotifications(db: Db, userId: string): CommentNotification[]
       pageTitle: r.title,
       pageIcon: r.icon,
       threadId: r.threadId,
-      actorName: names.get(r.actorId)?.name ?? "?",
+      actorName: r.agentName ?? names.get(r.actorId)?.name ?? "?",
       excerpt: commentPlainText(r.body, (id) => names.get(id)?.name).slice(0, EXCERPT),
       createdAt: r.n.createdAt.toISOString(),
       read: !!r.n.readAt,

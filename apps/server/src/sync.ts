@@ -125,6 +125,8 @@ export interface SyncComment {
   id: string;
   threadId: string;
   authorId: string;
+  /** Written by an agent or an app for its author. Left out by older versions. */
+  agentName?: string | null;
   body: string;
   editedAt: number | null;
   createdAt: number;
@@ -264,6 +266,7 @@ const toSyncComment = (r: typeof comments.$inferSelect): SyncComment => ({
   id: r.id,
   threadId: r.threadId,
   authorId: r.authorId,
+  agentName: r.agentName,
   body: r.body,
   editedAt: ms(r.editedAt),
   createdAt: r.createdAt.getTime(),
@@ -612,6 +615,7 @@ export async function applyChanges(
                   id: cm.id,
                   threadId: cm.threadId,
                   authorId: cm.authorId,
+                  agentName: cm.agentName ?? null,
                   body: cm.body,
                   editedAt: date(cm.editedAt),
                   createdAt: new Date(cm.createdAt),

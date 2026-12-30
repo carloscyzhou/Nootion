@@ -18,7 +18,7 @@ import {
   type RunnerAccountInfo,
 } from "@nootion/shared";
 import { SkeletonBar } from "../components/Skeleton";
-import { Modal } from "../components/ui";
+import { ErrorText, Modal } from "../components/ui";
 import { api } from "../lib/api";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -118,6 +118,7 @@ export function QuotaView({
   const [open, setOpen] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<RunnerAccountInfo | null>(null);
   const [clearConfig, setClearConfig] = useState(false);
+  const [removing, setRemoving] = useState<AgentInfo | null>(null);
 
   const accountsQuery = useQuery({
     queryKey: ["runner-accounts", spaceId],
@@ -136,6 +137,15 @@ export function QuotaView({
       setDeleting(null);
       setClearConfig(false);
       void qc.invalidateQueries({ queryKey: ["runner-accounts", spaceId] });
+      void qc.invalidateQueries({ predicate: ({ queryKey: k }) => k[0] === "agents" });
+    },
+  });
+
+  // Its owner's word ends it in all of its spaces; what it did stays under its name.
+  const remove = useMutation({
+    mutationFn: (a: AgentInfo) => api(spacePath(a.spaceId, `/${a.id}/token`), { method: "DELETE" }),
+    onSuccess: () => {
+      setRemoving(null);
       void qc.invalidateQueries({ predicate: ({ queryKey: k }) => k[0] === "agents" });
     },
   });
@@ -234,12 +244,21 @@ export function QuotaView({
                     open={open === r.key}
                     onToggle={() => setOpen(open === r.key ? null : r.key)}
                     onOpenAgent={onOpenAgent}
-                    busy={act.isPending}
+                    busy={act.isPending || remove.isPending}
                     onStartStop={(a) => act.mutate({ id: a.id, action: a.enabled ? "stop" : "start" })}
                     onDelete={(a) => {
                       setClearConfig(a.environment === "isolated");
                       setDeleting(a);
                     }}
+                    onRemove={
+                      // Not before the accounts are read: a CLI is deleted with its own.
+                      accountsQuery.isSuccess && !r.account && r.shown?.ownerUserId === spaces[0]?.userId
+                        ? () => {
+                            remove.reset();
+                            setRemoving(r.shown);
+                          }
+                        : null
+                    }
                   />
                 ))}
               </ul>
@@ -311,6 +330,23 @@ export function QuotaView({
         )}
       </div>
 
+      {removing && (
+        <Modal title={t("agents.accounts.removeAgent")} onClose={() => setRemoving(null)}>
+          <div className="space-y-4">
+            <p className="text-sm text-ink [overflow-wrap:anywhere]">{t("agents.accounts.removeAgentConfirm", { name: removing.name })}</p>
+            <ErrorText error={remove.error} />
+            <div className="flex justify-end gap-2">
+              <Button variant="plain" onClick={() => setRemoving(null)}>
+                {t("common.cancel")}
+              </Button>
+              <Button variant="danger" disabled={remove.isPending} onClick={() => remove.mutate(removing)} data-remove-agent-confirm>
+                {t("agents.accounts.removeAgent")}
+              </Button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
       {deleting && (
         <Modal title={t("agents.accounts.delete")} onClose={() => setDeleting(null)}>
           <div className="space-y-4">
@@ -349,7 +385,7 @@ export function QuotaView({
 }
 
 /** One agent with its CLI account, if it has one: the row shows the state, the left and today's tokens; a click shows each model. */
-function AgentRow({
+export function AgentRow({
   row: r,
   open,
   onToggle,
@@ -357,6 +393,7 @@ function AgentRow({
   busy,
   onStartStop,
   onDelete,
+  onRemove,
 }: {
   row: Row;
   open: boolean;
@@ -365,6 +402,8 @@ function AgentRow({
   busy: boolean;
   onStartStop: (a: RunnerAccountInfo) => void;
   onDelete: (a: RunnerAccountInfo) => void;
+  /** Of an agent without a CLI account (joined through MCP); null: not one's own. */
+  onRemove: (() => void) | null;
 }) {
   const shown = r.shown;
   const paused = pausedOf(r);
@@ -414,6 +453,15 @@ function AgentRow({
               {r.account.enabled ? <Pause size={16} /> : <Play size={16} />}
             </IconButton>
             <IconButton label={t("agents.accounts.delete")} disabled={busy} onClick={() => onDelete(r.account!)}>
+              <Trash2 size={16} />
+            </IconButton>
+          </div>
+        )}
+        {onRemove && (
+          <div className="flex shrink-0 items-center gap-1">
+            {/* In the place of the pause button of a CLI: the columns stay aligned */}
+            <span className="size-9" aria-hidden />
+            <IconButton label={t("agents.accounts.removeAgent")} disabled={busy} onClick={onRemove} data-remove-agent>
               <Trash2 size={16} />
             </IconButton>
           </div>

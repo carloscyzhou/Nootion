@@ -25,6 +25,8 @@ export interface TokenScope {
   readOnly: boolean;
   /** Set when authenticated with an agent's token (`nta_…`): its identity. Who it is in a space, `agentCallerIn` says. */
   agentId?: string;
+  /** The agent that changes something, its own token's or the one named by `as_agent` (its identity): `name` is then its name. */
+  actorId?: string;
 }
 
 // The scope of the token the current request was made with; nothing for the app's own requests.
@@ -138,7 +140,7 @@ export function findTokenUser(db: Db, token: string, now = new Date()) {
       .map((m) => m.spaceId)
       .filter((id) => canEditSpace(db, row.user.id, id));
     if (!workspaceIds.length) return null;
-    const scope: TokenScope = { tokenId: `agent:${row.a.id}`, name: row.a.name, workspaceIds, readOnly: false, agentId: row.a.id };
+    const scope: TokenScope = { tokenId: `agent:${row.a.id}`, name: row.a.name, workspaceIds, readOnly: false, agentId: row.a.id, actorId: row.a.id };
     return { user: row.user, scope };
   }
   if (!token.startsWith(API_TOKEN_PREFIX)) return null;
@@ -247,6 +249,8 @@ const ACTIONS: Record<string, AgentAction> = {
   "POST /api/pages": "page.create",
   "PATCH /api/pages/:id": "page.update",
   "DELETE /api/pages/:id": "page.trash",
+  "POST /api/pages/:id/duplicate": "page.create",
+  "POST /api/inbox": "page.create",
   "POST /api/pages/:id/move": "page.move",
   "POST /api/pages/:id/restore": "page.restore",
   "POST /api/pages/:id/apply-template": "page.template",
@@ -256,6 +260,8 @@ const ACTIONS: Record<string, AgentAction> = {
   "POST /api/pages/:id/attachments": "file.upload",
   "POST /api/pages/:pageId/comments": "comment.add",
   "POST /api/comments/threads/:threadId/replies": "comment.add",
+  "PATCH /api/comments/:id": "comment.edit",
+  "DELETE /api/comments/:id": "comment.delete",
   "POST /api/comments/threads/:threadId/resolve": "comment.resolve",
   "PUT /api/pages/:id/recurrence": "recurrence.set",
   "DELETE /api/pages/:id/recurrence": "recurrence.remove",
@@ -276,7 +282,7 @@ export function agentAction(method: string, route: string | undefined): AgentAct
 }
 
 /** Keeps the last 1000 changes made with a user's tokens. */
-export function recordActivity(db: Db, entry: { userId: string; agent: string; action: AgentAction; pageId: string | null }) {
+export function recordActivity(db: Db, entry: { userId: string; agent: string; agentId: string | null; action: AgentAction; pageId: string | null }) {
   db.insert(agentActivity).values({ id: randomUUID(), ...entry }).run();
   const old = db
     .select({ id: agentActivity.id })

@@ -94,7 +94,7 @@ import { getInstanceSettings, loadAppName } from "./settings.js";
 import { brandIndexHtml, brandManifest, getBranding, logoType } from "./branding.js";
 import { domainUrl, previewTags, siteForHost, sitePageHtml } from "./sites.js";
 import { agentAction, findTokenUser, recordActivity, tokenRefusal, withTokenScope, type TokenScope } from "./api-tokens.js";
-import { createAgentCollaboration, type AgentCollaboration } from "./agents.js";
+import { actingScope, createAgentCollaboration, type AgentCollaboration } from "./agents.js";
 import { createConnectors, type Connectors } from "./connectors.js";
 import { createMemory, type Memory } from "./memory.js";
 import { createSkills, type Skills } from "./skills.js";
@@ -325,6 +325,8 @@ export async function buildApp(opts: {
       if (refusal) throw new HttpError(403, `token_${refusal}`, say(refusal === "read_only" ? "error.tokenReadOnly" : "error.tokenNotAllowed"));
       if (!tokenLimiter(found.scope.tokenId)) throw new HttpError(429, "too_many_requests", say("error.tooManyRequests"));
       req.tokenScope = found.scope;
+      // What an agent changes bears its name, not only its person's.
+      req.tokenScope = actingScope(app, req);
       return;
     }
     // The server calling its own API as a user (see internal.ts); only from inside the process.
@@ -381,7 +383,7 @@ export async function buildApp(opts: {
         // Not JSON: no page named.
       }
     }
-    recordActivity(opts.db, { userId: req.user.id, agent: scope.name, action, pageId });
+    recordActivity(opts.db, { userId: req.user.id, agent: scope.name, agentId: scope.actorId ?? null, action, pageId });
     return payload;
   });
 

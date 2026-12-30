@@ -107,7 +107,9 @@ describe("the memory agents share", () => {
     const [mine, hers] = [await agent(admin, "claude"), await agent(lea, "lea-claude")];
     const own = await write(mine.call, { scope: "user", kind: "habit", title: "Works at night" });
     expect((await list(mine.call)).total).toBe(1);
-    const herApp = await appOf(lea);
+    const app = await appOf(lea);
+    const { agent_id } = (await app("agent_register", { name: "Hers", space_id: team })).json();
+    const herApp: typeof app = (tool, args = {}) => app(tool, { ...args, as_agent: agent_id });
     for (const call of [hers.call, herApp]) {
       expect((await list(call, { status: "all" })).entries).toEqual([]);
       expect((await call("memory_search", { query: "night" })).json().total).toBe(0);

@@ -4,8 +4,8 @@ import type { FastifyInstance } from "fastify";
 import { Client as McpClient } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { eq } from "drizzle-orm";
-import { apiTokens } from "../src/db/schema.js";
-import { Client, makeApp, setupAdmin } from "./helpers.js";
+import { agentActivity, agentEvents, agents, agentTasks, apiTokens } from "../src/db/schema.js";
+import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 
 let app: FastifyInstance;
 let boris: Client;
@@ -411,15 +411,18 @@ describe("OAuth", () => {
       expect(names).toContain(expected);
     }
 
+    const { agent_id: as_agent } = (await call(client, "agent_register", { name: "Sync", space_id: personal })).json();
+
     // Create & update a project including archived state
-    const createdProj = (await call(client, "project_create", { name: "MCP Sync Test", space_id: personal })).json().project;
+    const createdProj = (await call(client, "project_create", { as_agent, name: "MCP Sync Test", space_id: personal })).json().project;
     expect(createdProj.name).toBe("MCP Sync Test");
-    const archivedProj = (await call(client, "project_update", { project_id: createdProj.id, archived: true, space_id: personal })).json().project;
+    const archivedProj = (await call(client, "project_update", { as_agent, project_id: createdProj.id, archived: true, space_id: personal })).json().project;
     expect(archivedProj.archivedAt).toBeTruthy();
 
     // Create two tasks, update extended fields (depends_on, max_attempts), pause & resume, inspect tools
     const depTask = (
       await call(client, "task_create", {
+        as_agent,
         title: "Dep task",
         acceptance_criteria: "- [ ] Done",
         project_id: createdProj.id,
@@ -428,6 +431,7 @@ describe("OAuth", () => {
     ).json().task;
     const mainTask = (
       await call(client, "task_create", {
+        as_agent,
         title: "Main task",
         acceptance_criteria: "- [ ] Checked",
         project_id: createdProj.id,
@@ -436,6 +440,7 @@ describe("OAuth", () => {
     ).json().task;
     const updatedTask = (
       await call(client, "task_update", {
+        as_agent,
         task_id: mainTask.id,
         depends_on: [depTask.id],
         max_attempts: 5,
@@ -445,9 +450,9 @@ describe("OAuth", () => {
     expect(updatedTask.dependsOn).toEqual([depTask.id]);
     expect(updatedTask.maxAttempts).toBe(5);
 
-    const paused = (await call(client, "task_pause", { task_id: mainTask.id, space_id: personal })).json().task;
+    const paused = (await call(client, "task_pause", { as_agent, task_id: mainTask.id, space_id: personal })).json().task;
     expect(paused.status).toBe("paused");
-    const resumed = (await call(client, "task_resume", { task_id: mainTask.id, space_id: personal })).json().task;
+    const resumed = (await call(client, "task_resume", { as_agent, task_id: mainTask.id, space_id: personal })).json().task;
     expect(resumed.status).toBe("todo");
 
     const toolsRes = (await call(client, "task_tools", { task_id: mainTask.id, space_id: personal })).json();
@@ -455,5 +460,89 @@ describe("OAuth", () => {
 
     const accountsRes = (await call(client, "runner_account_list", { space_id: personal })).json();
     expect(Array.isArray(accountsRes.accounts)).toBe(true);
+
+    // One card whole, what a proposal may say, and usage told apart.
+    const proposed = (
+      await call(client, "task_propose", { as_agent, title: "Later", acceptance_criteria: "- ok", token_budget: 5000, model: "m-1", space_id: personal })
+    ).json().task;
+    expect((await call(client, "task_get", { task_id: proposed.id })).json().task).toMatchObject({ title: "Later", tokenBudget: 5000, model: "m-1", createdByName: "Sync" });
+    const mine = (await call(client, "task_create", { as_agent, title: "Mine", acceptance_criteria: "- ok", start_now: true })).json().task;
+    const used = { tokens_delta: 30, input_tokens_delta: 20, output_tokens_delta: 10, usage_model: "m-1" };
+    expect((await call(client, "task_update_progress", { as_agent, task_id: mine.id, progress_note: "Half", ...used })).error).toBe(false);
+    expect(JSON.stringify((await call(client, "task_get", { task_id: mine.id })).json().task)).toMatch(/"model":"m-1"/);
+  });
+});
+
+describe("an agent joined through MCP", () => {
+  const events = () => app.db.select().from(agentEvents).all();
+  const activity = () => app.db.select().from(agentActivity).all();
+
+  it("signs all that it changes, and nothing is the person's by default", async () => {
+    const client = await connect(await token([personal], false));
+    // Nobody yet: told to say who it is, and nothing is made.
+    for (const [tool, args] of [
+      ["task_create", { title: "T", acceptance_criteria: "- ok" }],
+      ["message_send", { body: "Hello" }],
+      ["memory_write", { scope: "user", kind: "fact", title: "x" }],
+      ["project_create", { name: "P" }],
+    ] as const)
+      expect((await call(client, tool, args)).text, tool).toMatch(/^\[register_first\].*agent_register/);
+    expect(app.db.select().from(agentTasks).all()).toEqual([]);
+    // A page is made all the same, under the app's name.
+    await call(client, "create_page", { spaceId: personal, title: "Before", markdown: "a" });
+    expect(activity().at(-1)).toMatchObject({ agent: "Claude", agentId: null });
+
+    const { agent_id: as_agent } = (await call(client, "agent_register", { name: "噜噜 | 统筹与验收", kind: "muse", space_id: personal })).json();
+    const row = app.db.select().from(agents).where(eq(agents.id, as_agent)).get()!;
+    const { task } = (await call(client, "task_create", { as_agent, title: "T", acceptance_criteria: "- ok" })).json();
+    expect(task).toMatchObject({ createdByType: "agent", createdById: as_agent, createdByName: row.name });
+    expect((await call(client, "message_send", { as_agent, task_id: task.id, body: "Hello" })).json().message).toMatchObject({ fromType: "agent", fromAgentId: as_agent });
+    expect((await call(client, "memory_write", { as_agent, scope: "user", kind: "fact", title: "x" })).json().entry.sourceName).toBe(row.name);
+    const { project } = (await call(client, "project_create", { as_agent, name: "P", space_id: personal })).json();
+    await call(client, "project_update", { as_agent, project_id: project.id, rules: "R", space_id: personal });
+    for (const type of ["task_created", "message_sent", "project_created", "project_updated"]) expect(events().find((e) => e.eventType === type)).toMatchObject({ agentId: as_agent, actorUserId: null });
+
+    // Pages, rows and comments: said, or as the only one there.
+    const page = (await call(client, "create_page", { as_agent, spaceId: personal, title: "Page", markdown: "a" })).json().id;
+    await call(client, "append_to_page", { pageId: page, markdown: "b" });
+    expect((await call(client, "list_page_versions", { pageId: page })).json()[0].agent).toBe(row.name);
+    const db = (await call(client, "create_database", { as_agent, spaceId: personal, title: "D" })).json().id;
+    const line = (await call(client, "add_database_row", { as_agent, databaseId: db, values: {} })).json().id;
+    expect((await call(client, "read_page", { pageId: line })).text).toContain(db);
+    const view = (await call(client, "get_database", { databaseId: db })).json().views[0].id;
+    expect((await call(client, "update_database_view", { as_agent, databaseId: db, viewId: view, name: "All" })).error).toBe(false);
+    expect((await call(client, "get_database", { databaseId: db })).json().views[0].name).toBe("All");
+    const signed = activity().filter((a) => a.agentId === row.identityId);
+    expect(signed.map((a) => a.action)).toEqual(expect.arrayContaining(["page.create", "content.append", "database.create", "row.create"]));
+    expect(signed.every((a) => a.agent === row.name)).toBe(true);
+    await call(client, "add_comment", { as_agent, pageId: page, text: "Seen" });
+    const [thread] = (await call(client, "list_comments", { pageId: page })).json();
+    expect(thread.comments[0]).toMatchObject({ agentName: row.name, authorName: expect.any(String) });
+    expect((await call(client, "update_comment", { as_agent, commentId: thread.comments[0].id, text: "Read" })).error).toBe(false);
+    expect((await call(client, "delete_comment", { as_agent, commentId: thread.comments[0].id })).error).toBe(false);
+    expect((await call(client, "list_comments", { pageId: page })).json()).toEqual([]);
+
+    // Silent for long, it still has to say so: not the person meanwhile.
+    app.db.update(agents).set({ status: "offline" }).where(eq(agents.id, as_agent)).run();
+    expect((await call(client, "task_create", { title: "T", acceptance_criteria: "- ok" })).text).toContain("[as_agent_required]");
+    expect((await call(client, "create_page", { as_agent: "nobody", spaceId: personal, title: "No" })).text).toContain("[unknown_agent]");
+  });
+
+  it("is deleted by its person, and what it did stays under its name", async () => {
+    const client = await connect(await token([personal, team], false));
+    const { agent_id: as_agent } = (await call(client, "agent_register", { name: "Lulu", space_id: team })).json();
+    const { task } = (await call(client, "task_create", { as_agent, title: "T", acceptance_criteria: "- ok", start_now: true })).json();
+    const at = `/api/spaces/${team}/agents`;
+    const lea = await inviteUser(app, boris, { name: "Lea", email: "lea@example.com", password: "a-long-password-1" });
+    await boris.put(`/api/workspaces/${team}/members`, { userId: (await lea.get("/api/auth/me")).json().user.id, role: "editor" });
+    expect((await lea.delete(`${at}/${as_agent}/token`)).statusCode).toBe(403);
+    app.db.update(agents).set({ status: "offline" }).where(eq(agents.id, as_agent)).run();
+    expect((await boris.delete(`${at}/${as_agent}/token`)).statusCode).toBe(200);
+
+    expect((await boris.get(at)).json().agents).toEqual([]);
+    expect((await boris.get(`${at}/tasks/${task.id}`)).json().task).toMatchObject({ createdByName: "Lulu", assigneeName: "Lulu", status: "blocked" });
+    expect((await boris.get(`${at}/events`)).json().events.find((e: any) => e.eventType === "task_created")).toMatchObject({ agentId: as_agent, agentName: "Lulu" });
+    expect((await call(client, "message_send", { as_agent, body: "Still here" })).text).toContain("[agent_disconnected]");
+    expect((await call(client, "message_send", { body: "Still here", space_id: team })).text).toContain("[register_first]");
   });
 });

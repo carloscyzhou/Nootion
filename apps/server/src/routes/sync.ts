@@ -72,6 +72,7 @@ const comment = z.object({
   id,
   threadId: id,
   authorId: id,
+  agentName: z.string().max(200).nullish(),
   body: z.string().min(1).max(10_000),
   editedAt: ms.nullable(),
   createdAt: ms,

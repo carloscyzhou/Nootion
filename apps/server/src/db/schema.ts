@@ -768,8 +768,10 @@ export const agentActivity = sqliteTable(
     userId: text("user_id")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
-    // The token's name when it was used: kept after the token is revoked.
+    // The agent's or the token's name when it was used: kept after either is gone.
     agent: text("agent").notNull(),
+    // The agent's identity (agent_identities), when it said who it is.
+    agentId: text("agent_id"),
     // What was done, e.g. "page.create", "content.replace", "row.update".
     action: text("action").notNull(),
     pageId: text("page_id"),
@@ -856,6 +858,9 @@ export const comments = sqliteTable(
     authorId: text("author_id")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
+    // The agent that wrote it for its person, if one did: its identity, and its name then.
+    agentId: text("agent_id"),
+    agentName: text("agent_name"),
     // Plain text; `<@userId>` mentions someone.
     body: text("body").notNull(),
     editedAt: integer("edited_at", { mode: "timestamp_ms" }),

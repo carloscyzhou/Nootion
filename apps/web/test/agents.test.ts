@@ -30,7 +30,7 @@ import { rollupProgress } from "../src/agents/CollaborationView";
 import { agentState, clock, kindName, loadOf, quotaText } from "../src/agents/parts";
 import { matching } from "../src/agents/PageTree";
 import { whyNoPlan, windowName } from "../src/agents/PlanUsage";
-import { healthOf } from "../src/agents/QuotaView";
+import { AgentRow, healthOf } from "../src/agents/QuotaView";
 import { blocksOf } from "../src/agents/RichText";
 import { mentionedAgents } from "../src/agents/Mentions";
 import { defaultOf, effortWith } from "../src/agents/ModelPicker";
@@ -564,4 +564,14 @@ it("shows the activity of all projects, with what belongs to none, over the full
   );
   expect(html).toContain("removed the CLI account zxt");
   expect(html).not.toContain("max-w-3xl");
+});
+
+it("offers to delete an agent joined through MCP, at the end of its row, to its owner only", () => {
+  const shown = { id: "a", identityId: "i", name: "Lulu", kind: "muse", scope: "conversation", status: "offline", quota: null, plan: null } as unknown as AgentInfo;
+  const row = { key: "i", name: "Lulu", kind: "muse", shown, entry: null, account: null, tokens: 0, health: "offline" as const };
+  const none = () => {};
+  const html = (onRemove: (() => void) | null) =>
+    renderToStaticMarkup(createElement(AgentRow, { row, open: false, onToggle: none, onOpenAgent: none, busy: false, onStartStop: none, onDelete: none, onRemove }));
+  expect(html(none)).toContain('aria-label="Delete agent"');
+  expect(html(null)).not.toContain("Delete agent");
 });
