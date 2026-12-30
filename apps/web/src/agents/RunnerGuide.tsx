@@ -51,8 +51,8 @@ export interface BuildRunnerCommandInput {
   windows: boolean;
   /** Login mode fields. */
   kind: AgentCliKind;
-  label: string;
-  customId: string;
+  label?: string;
+  customId?: string;
   connectNow: boolean;
   autoStart: boolean;
   origin: string;
@@ -71,17 +71,16 @@ export function buildRunnerCommand(input: BuildRunnerCommandInput): string {
   const q = (v: string) => quoteArg(v, input.windows);
 
   if (input.mode === "login") {
-    const label = input.label.trim() || "work";
-    const parts = [bin, "accounts", "login", "--kind", input.kind, "--label", q(label)];
-    if (input.customId.trim()) parts.push("--id", q(input.customId.trim()));
+    const label = input.label?.trim() ?? "";
+    const customId = input.customId?.trim() ?? "";
+    const parts = [bin, "accounts", "login", "--kind", input.kind];
+    if (label) parts.push("--label", q(label));
+    if (customId) parts.push("--id", q(customId));
     if (input.connectNow && input.pairingCode && input.origin) {
       parts.push("--url", q(input.origin), "--code", input.pairingCode);
     }
-    const loginCmd = parts.join(" ");
-    if (!input.autoStart) return loginCmd;
-    const id = predictedAccountId(input.kind, label, input.customId);
-    const startCmd = `${bin} accounts start ${q(id)}`;
-    return input.windows ? `${loginCmd}; if ($?) { ${startCmd} }` : `${loginCmd} && ${startCmd}`;
+    if (input.autoStart) parts.push("--start");
+    return parts.join(" ");
   }
 
   if (input.mode === "manage") {
@@ -147,8 +146,6 @@ export function RunnerGuide({
   const setWindows = onWindowsChange ?? setInternalWindows;
 
   const [kind, setKind] = useState<AgentCliKind>("claude-code");
-  const [label, setLabel] = useState("work");
-  const [customId, setCustomId] = useState("");
   const [connectNow, setConnectNow] = useState(true);
   const [autoStart, setAutoStart] = useState(true);
 
@@ -168,8 +165,6 @@ export function RunnerGuide({
         mode,
         windows,
         kind,
-        label,
-        customId,
         connectNow: connectNow && !!pairingCode,
         autoStart,
         origin,
@@ -180,7 +175,7 @@ export function RunnerGuide({
         runnerAction,
         repoPath,
       }),
-    [mode, windows, kind, label, customId, connectNow, autoStart, origin, pairingCode, manageAction, effectiveTarget, clearConfig, runnerAction, repoPath],
+    [mode, windows, kind, connectNow, autoStart, origin, pairingCode, manageAction, effectiveTarget, clearConfig, runnerAction, repoPath],
   );
 
   const needsAccount = mode === "manage" && (manageAction === "connect" || manageAction === "start" || manageAction === "stop" || manageAction === "delete");
@@ -240,31 +235,6 @@ export function RunnerGuide({
               })}
             </div>
           </Section>
-
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <label className="block space-y-1.5">
-              <span className="block text-xs font-medium text-dim">{t("agents.guide.label")}</span>
-              <input
-                value={label}
-                maxLength={32}
-                placeholder="work"
-                onChange={(e) => setLabel(e.target.value)}
-                className={inputClass}
-                data-guide-label
-              />
-            </label>
-            <label className="block space-y-1.5">
-              <span className="block text-xs font-medium text-dim">{t("agents.guide.accountId")}</span>
-              <input
-                value={customId}
-                maxLength={36}
-                placeholder={predictedAccountId(kind, label || "work", "")}
-                onChange={(e) => setCustomId(e.target.value)}
-                className={inputClass}
-                data-guide-account-id
-              />
-            </label>
-          </div>
 
           <div className="space-y-2">
             {hasPairing && <Switch label={t("agents.guide.connectNow")} checked={connectNow} onChange={setConnectNow} />}

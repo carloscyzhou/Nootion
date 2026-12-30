@@ -5,8 +5,6 @@ const base: BuildRunnerCommandInput = {
   mode: "login",
   windows: false,
   kind: "claude-code",
-  label: "work",
-  customId: "",
   connectNow: true,
   autoStart: true,
   origin: "https://nootion.example.com",
@@ -27,12 +25,12 @@ describe("RunnerGuide command builder", () => {
   it("builds guided login command with pairing + auto-start on Unix and Windows", () => {
     const unix = buildRunnerCommand(base);
     expect(unix).toBe(
-      "node ~/.nootion/runner.mjs accounts login --kind claude-code --label work --url https://nootion.example.com --code ABCDEFGHJKLMNPQRSTUV && node ~/.nootion/runner.mjs accounts start claude-code-work",
+      "node ~/.nootion/runner.mjs accounts login --kind claude-code --url https://nootion.example.com --code ABCDEFGHJKLMNPQRSTUV --start",
     );
 
     const win = buildRunnerCommand({ ...base, windows: true, label: "my team" });
     expect(win).toBe(
-      `node "$HOME\\.nootion\\runner.mjs" accounts login --kind claude-code --label 'my team' --url https://nootion.example.com --code ABCDEFGHJKLMNPQRSTUV; if ($?) { node "$HOME\\.nootion\\runner.mjs" accounts start claude-code-my-team }`,
+      `node "$HOME\\.nootion\\runner.mjs" accounts login --kind claude-code --label 'my team' --url https://nootion.example.com --code ABCDEFGHJKLMNPQRSTUV --start`,
     );
   });
 

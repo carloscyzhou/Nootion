@@ -141,6 +141,18 @@ export function serviceProfileForAccount(account: LocalRunnerAccount): ServicePr
   };
 }
 
+/** Ensures the isolated CLI config directory and all CLI-specific subdirectories (e.g. `.codex`, `.claude`) exist. */
+export function ensureAccountCliDirs(account: Pick<LocalRunnerAccount, "accountId" | "kind" | "dataDir" | "cliConfigDir">): Record<string, string> {
+  fs.mkdirSync(account.dataDir, { recursive: true, mode: 0o700 });
+  fs.mkdirSync(account.cliConfigDir, { recursive: true, mode: 0o700 });
+  const env = cliEnvForAccount(account);
+  for (const key of ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "GEMINI_CLI_HOME"] as const) {
+    const dir = env[key];
+    if (dir) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  }
+  return env;
+}
+
 /** Creates and persists a new isolated runner account in `~/.nootion/accounts.json`. */
 export function createAccount(
   home: string,
@@ -168,9 +180,7 @@ export function createAccount(
   const baseDir = path.join(defaultDataDir(home), "accounts", accountId);
   const cliConfigDir = path.join(baseDir, "cli-home");
   const defaultRepoDir = path.join(home, "Nootion", "accounts", accountId);
-  fs.mkdirSync(baseDir, { recursive: true, mode: 0o700 });
-  fs.mkdirSync(cliConfigDir, { recursive: true, mode: 0o700 });
-  const env = cliEnvForAccount({ accountId, kind: opts.kind, dataDir: baseDir, cliConfigDir });
+  const env = ensureAccountCliDirs({ accountId, kind: opts.kind, dataDir: baseDir, cliConfigDir });
   const summary = accountSummary(opts.kind, home, env);
 
   const account: LocalRunnerAccount = {
@@ -279,11 +289,13 @@ export function loginAccount(
     runLogin?: LoginRunner;
   },
 ): { account: LocalRunnerAccount; loginOk: boolean; status: number | null; error?: string; deduplicated?: boolean } {
+  const hasExplicitTarget = Boolean(opts.accountId?.trim() || opts.label?.trim());
   const derivedId = accountIdFor(opts.kind, opts.label);
-  const existing =
-    (opts.accountId ? getAccount(home, opts.accountId) : null) ??
-    listAccounts(home).find((a) => a.kind === opts.kind && a.accountId === derivedId) ??
-    null;
+  const existing = hasExplicitTarget
+    ? ((opts.accountId ? getAccount(home, opts.accountId) : null) ??
+        listAccounts(home).find((a) => a.kind === opts.kind && a.accountId === derivedId) ??
+        null)
+    : null;
   const wasCreated = !existing;
   const account =
     existing ??
@@ -294,7 +306,7 @@ export function loginAccount(
       enabled: true,
     });
   const cmd = officialLoginCommand(account.kind, home);
-  const isolatedEnv = cliEnvForAccount(account);
+  const isolatedEnv = ensureAccountCliDirs(account);
   const fullEnv = isolatedCliSpawnEnv(account.kind, home, cliEnv(home, isolatedEnv));
   const result = (opts.runLogin ?? defaultLoginRunner)(cmd.binary, cmd.args, fullEnv);
   let summary = accountSummary(account.kind, home, isolatedEnv);
@@ -340,7 +352,12 @@ export function loginAccount(
     }
   }
 
+  const autoLabel =
+    !opts.label?.trim() && wasCreated && summary?.label
+      ? summary.label.replace(/^[^·]+·\s*/, "").trim() || account.label
+      : undefined;
   const updated = updateAccount(home, account.accountId, {
+    ...(autoLabel ? { label: autoLabel } : {}),
     ...(summary ? { maskedHandle: summary.label, fingerprint: summary.fingerprint } : {}),
   });
   return { account: updated, loginOk: result.ok, status: result.status, error: result.error };

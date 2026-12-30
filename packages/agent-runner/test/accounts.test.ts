@@ -364,4 +364,30 @@ describe("Runner account start/stop, delete safety, and restart recovery", () =>
       label: "antigravity · al***t@gmail.com",
     });
   });
+
+  it("pre-creates CODEX_HOME before codex login and supports label-less login without clobbering existing accounts", () => {
+    const home = mkTmp();
+    let seenCodexHome = "";
+    const first = loginAccount(home, {
+      kind: "codex",
+      runLogin: (_bin, _args, env) => {
+        seenCodexHome = env.CODEX_HOME ?? "";
+        expect(fs.existsSync(seenCodexHome)).toBe(true);
+        return { ok: true, status: 0 };
+      },
+    });
+    expect(first.loginOk).toBe(true);
+    expect(first.account.accountId).toBe("codex");
+    expect(seenCodexHome).toBe(path.join(first.account.cliConfigDir, ".codex"));
+
+    const second = loginAccount(home, {
+      kind: "codex",
+      runLogin: (_bin, _args, env) => {
+        expect(fs.existsSync(env.CODEX_HOME ?? "")).toBe(true);
+        return { ok: true, status: 0 };
+      },
+    });
+    expect(second.account.accountId).toBe("codex-2");
+    expect(listAccounts(home)).toHaveLength(2);
+  });
 });

@@ -271,6 +271,7 @@ async function main() {
       }
       const url = readArg(args, "--url");
       const code = readArg(args, "--code");
+      const autoStart = args.includes("--start");
       if (url && code) {
         try {
           const connected = await connectComputer({
@@ -313,6 +314,11 @@ async function main() {
               `Logged in account "${res.account.accountId}" (${res.account.kind}, isolated dir ${res.account.dataDir}).`,
             ),
       );
+      if (autoStart) {
+        const { account, kept } = startAccount(home, res.account.accountId, { requireConnected: true });
+        console.log(say(`已启动账号「${account.accountId}」。`, `Started account "${account.accountId}".`));
+        console.log(keptText(kept, account.serviceId));
+      }
       return;
     }
     if (sub === "connect") {
@@ -472,7 +478,7 @@ async function main() {
   if (args.includes("--help") || args.includes("-h")) {
     console.log(`Usage:
   node ~/.nootion/runner.mjs start | stop | status [--profile <id> | --account <id>] [--all] [--all-accounts]
-  node ~/.nootion/runner.mjs accounts list | login --kind <cli> [--id <id>] [--label <name>] | connect <id> --url <url> --code <code> | start <id> | stop <id> | delete <id> [--clear-config] | restore
+  node ~/.nootion/runner.mjs accounts list | login --kind <cli> [--id <id>] [--label <name>] [--start] | connect <id> --url <url> --code <code> | start <id> | stop <id> | delete <id> [--clear-config] | restore
   node ~/.nootion/runner.mjs profiles   (list isolated Nootion user profiles on this computer)
   node ~/.nootion/runner.mjs add <name> <command> <arguments with {prompt}>   (a command line not listed below)
   node ~/.nootion/runner.mjs [--profile <id> | --account <id>] [--takeover] [--repo </path/to/repo> [--space <name>]] [--kind <kind>]
