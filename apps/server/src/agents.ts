@@ -1608,12 +1608,22 @@ export function createAgentCollaboration(app: FastifyInstance) {
     spaceIds: string[],
     ownerUserId: string,
     // `newSpaces`: also those they get later. `formerName`: what this computer's agent was called before names were shortened; not one somebody chose.
-    input: { kind: AgentKind; name: string; formerName?: string; chosenName?: boolean; previousTokens: string[]; newSpaces?: boolean; computerId?: string },
+    input: {
+      kind: AgentKind;
+      name: string;
+      formerName?: string;
+      chosenName?: boolean;
+      previousTokens: string[];
+      newSpaces?: boolean;
+      computerId?: string;
+      accountFingerprint?: string;
+    },
     now = new Date(),
   ): { token: string; memberships: AgentInfo[] } {
     const { token, ...hashed } = newAgentToken();
+    const fp = input.accountFingerprint?.trim() || undefined;
     const memberships = db.transaction(() => {
-      const [previous, ...others] = input.previousTokens.length
+      const byToken = input.previousTokens.length
         ? db
             .select()
             .from(agentIdentities)
@@ -1628,16 +1638,42 @@ export function createAgentCollaboration(app: FastifyInstance) {
             .orderBy(asc(agentIdentities.createdAt))
             .all()
         : [];
+      // Enforce 1 CLI account = 1 Agent identity per (ownerUserId, kind, accountFingerprint).
+      const byFingerprint = fp
+        ? db
+            .select()
+            .from(agentIdentities)
+            .where(and(eq(agentIdentities.ownerUserId, ownerUserId), eq(agentIdentities.kind, input.kind), isNull(agentIdentities.revokedAt)))
+            .orderBy(asc(agentIdentities.createdAt))
+            .all()
+            .filter((row) => row.accountFingerprint === fp || row.plan?.account?.fingerprint === fp)
+        : [];
+      const merged = new Map<string, typeof agentIdentities.$inferSelect>();
+      for (const row of [...byFingerprint, ...byToken]) merged.set(row.id, row);
+      const [previous, ...others] = [...merged.values()].sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
       const identity = previous
         ? db
             .update(agentIdentities)
-            .set({ ...hashed, ...(input.computerId ? { computerId: input.computerId } : {}) })
+            .set({
+              ...hashed,
+              ...(input.computerId ? { computerId: input.computerId } : {}),
+              ...(fp ? { accountFingerprint: fp } : {}),
+            })
             .where(eq(agentIdentities.id, previous.id))
             .returning()
             .get()
         : db
             .insert(agentIdentities)
-            .values({ id: randomUUID(), ownerUserId, kind: input.kind, name: input.name, computerId: input.computerId ?? null, ...hashed, createdAt: now })
+            .values({
+              id: randomUUID(),
+              ownerUserId,
+              kind: input.kind,
+              name: input.name,
+              computerId: input.computerId ?? null,
+              accountFingerprint: fp ?? null,
+              ...hashed,
+              createdAt: now,
+            })
             .returning()
             .get();
       for (const other of others) {
@@ -3295,7 +3331,10 @@ export function createAgentCollaboration(app: FastifyInstance) {
             ? { at: existingPlan.at, windows: existingPlan.windows }
             : null;
       }
-      db.update(agentIdentities).set({ plan: nextPlan }).where(eq(agentIdentities.id, id)).run();
+      db.update(agentIdentities)
+        .set({ plan: nextPlan, ...(nextAccount?.fingerprint ? { accountFingerprint: nextAccount.fingerprint } : {}) })
+        .where(eq(agentIdentities.id, id))
+        .run();
     }
     if (input.tuning && scopeOf(mine[0]!.identityId) === "global") {
       // An older runner doesn't say what its command line takes by itself.

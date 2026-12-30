@@ -8,11 +8,13 @@ import { say } from "./say.js";
 import { installService, runningInBackground, startProcess, stopService, trimLog, watch, type Kept, type ServiceProfile } from "./service.js";
 import { AGENT_CLI_KINDS, agentKindOf, isBuiltInCli, type AgentKind } from "@nootion/shared";
 import {
+  cliEnvForAccount,
   cleanupDuplicateLocalAccounts,
   deleteAccount,
   getAccount,
   listAccounts,
   loginAccount,
+  probeAntigravityAccount,
   restoreEnabledAccounts,
   serviceProfileForAccount,
   startAccount,
@@ -21,10 +23,11 @@ import {
   updateAccount,
   type LocalRunnerAccount,
 } from "./accounts.js";
-import { detectAvailableClis, findCli, ownClis, saveOwnCli } from "./clis.js";
+import { accountOf } from "./account.js";
+import { detectAvailableClis, findCli, isolatedCliSpawnEnv, ownClis, saveOwnCli } from "./clis.js";
 import { Fleet } from "./fleet.js";
 import { readInstanceLock } from "./lock.js";
-import { defaultDataDir, findProfile, listProfiles, type RunnerProfile } from "./profile.js";
+import { defaultDataDir, findProfile, listProfiles, pruneAccountProfiles, type RunnerProfile } from "./profile.js";
 import { AgentRunner, type AgentRunnerConfig } from "./runner.js";
 import { detectGuiSession } from "./session.js";
 
@@ -133,6 +136,26 @@ async function main() {
       detectAvailableClis(home)
         .map((c) => c.kind)
         .filter((k) => kinds.includes(k));
+    pruneAccountProfiles(home);
+    const localSubAccounts = listAccounts(home)
+      .filter((a) => a.enabled)
+      .map((a) => {
+        const env = cliEnvForAccount(a);
+        let fp = a.fingerprint || accountOf(a.kind, home, env) || undefined;
+        if (!fp && a.kind === "antigravity") {
+          const probed = probeAntigravityAccount(home, a.cliConfigDir, isolatedCliSpawnEnv("antigravity", home, { ...process.env, ...env }));
+          if (probed?.fingerprint) {
+            fp = probed.fingerprint;
+            updateAccount(home, a.accountId, { fingerprint: probed.fingerprint, maskedHandle: probed.label });
+          }
+        }
+        // Only include sub-accounts that have a real local login or an existing connection.
+        const hasLogin = Boolean(fp || savedConnections(home, a.dataDir).length > 0);
+        return hasLogin
+          ? { accountId: a.accountId, kind: a.kind, label: a.label, dataDir: a.dataDir, serviceId: a.serviceId, fingerprint: fp }
+          : null;
+      })
+      .filter((x): x is NonNullable<typeof x> => Boolean(x));
     let resolvedProfile: RunnerProfile | null = null;
     const connected = await connectComputer({
       baseUrl: url,
@@ -141,6 +164,16 @@ async function main() {
       profile: profileArg,
       clis,
       name: readArg(args, "--name"),
+      resolveFingerprint: (kind) =>
+        kind === "antigravity" ? probeAntigravityAccount(home, home, process.env)?.fingerprint ?? null : null,
+      subAccounts: localSubAccounts,
+      onSubAccountConnected: (accountId, info) => {
+        updateAccount(home, accountId, {
+          baseUrl: info.baseUrl,
+          ...(info.ownerUserId ? { ownerUserId: info.ownerUserId } : {}),
+          ...(info.ownerName ? { ownerName: info.ownerName } : {}),
+        });
+      },
       onProfile: (p) => (resolvedProfile = p),
     });
     if (connected[0]) {
@@ -246,6 +279,8 @@ async function main() {
             home,
             dataDir: res.account.dataDir,
             profile: res.account.serviceId,
+            env: cliEnvForAccount(res.account),
+            accountFingerprint: res.account.fingerprint,
             clis: [kind],
             name: readArg(args, "--name") ?? res.account.label,
           });
@@ -293,6 +328,8 @@ async function main() {
         home,
         dataDir: account.dataDir,
         profile: account.serviceId,
+        env: cliEnvForAccount(account),
+        accountFingerprint: account.fingerprint,
         clis: [account.kind],
         name: readArg(args, "--name") ?? account.label,
       });

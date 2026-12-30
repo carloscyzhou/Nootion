@@ -177,6 +177,54 @@ describe("connecting agents without a key", () => {
     expect(second.json().agents[0].agent.name).toBe("agy-work");
   });
 
+  it("enforces 1 CLI account = 1 agent by accountFingerprint and connects sub-accounts in one pass", async () => {
+    const p1 = await pairing();
+    const first = await app.inject({
+      method: "POST",
+      url: "/api/agents/pair",
+      payload: {
+        code: codeOf(p1),
+        machine: "mac-mini",
+        agents: [{ kind: "antigravity", accountFingerprint: "fp-main-agy" }],
+      },
+    });
+    expect(first.statusCode).toBe(200);
+    const mainAgentId = first.json().agents[0].agent.id as string;
+
+    // Reconnecting the exact same accountFingerprint WITHOUT previousTokens reuses the same agent instead of creating a duplicate.
+    const p2 = await pairing();
+    const subDir = path.join(home, ".nootion", "accounts", "antigravity-work");
+    const dupSubDir = path.join(home, ".nootion", "accounts", "antigravity-dup");
+    const connected = await connectComputer({
+      baseUrl: base,
+      code: codeOf(p2),
+      home,
+      machine: "mac-mini",
+      clis: ["antigravity"],
+      resolveFingerprint: () => "fp-main-agy",
+      subAccounts: [
+        { accountId: "antigravity-dup", kind: "antigravity", label: "dup", dataDir: dupSubDir, serviceId: "acct-antigravity-dup", fingerprint: "fp-main-agy" },
+        { accountId: "antigravity-work", kind: "antigravity", label: "work", dataDir: subDir, serviceId: "acct-antigravity-work", fingerprint: "fp-work-agy" },
+      ],
+      run: () => {},
+      log: () => {},
+    });
+    expect(connected).toHaveLength(1);
+    expect(connected[0]!.name).toBe("agy-mac-mini");
+    // The distinct sub-account was connected into its own dataDir/agents.json; the duplicate-fingerprint sub-account was skipped.
+    const subSaved = savedConnections(home, subDir);
+    expect(subSaved).toHaveLength(1);
+    expect(subSaved[0]!.name).toBe("work");
+    expect(savedConnections(home, dupSubDir)).toHaveLength(0);
+    // Total agents in the space: exactly 2 (main + distinct work sub-account), with main keeping its original ID.
+    const all = await roster();
+    expect(all).toHaveLength(2);
+    expect(all.some((a) => a.id === mainAgentId)).toBe(true);
+    // profiles.json must never contain acct-* sub-accounts.
+    const profilesRaw = fs.readFileSync(path.join(home, ".nootion", "profiles.json"), "utf8");
+    expect(profilesRaw).not.toContain("acct-antigravity-work");
+  });
+
   it("works from the command itself, with the runner the server gives", async () => {
     const bin = path.join(home, "bin");
     fs.mkdirSync(bin);

@@ -1258,9 +1258,20 @@ export const agentPairInput = z.object({
   /** What to call its agents, when the person said it in the command. */
   name: z.string().trim().min(1).max(40).optional(),
   agents: z
-    .array(z.object({ kind: kindSchema, previousTokens: z.array(z.string().max(200)).max(50).default([]) }))
+    .array(
+      z.object({
+        kind: kindSchema,
+        previousTokens: z.array(z.string().max(200)).max(50).default([]),
+        /** Non-secret hash of the signed-in CLI account; enforces 1 CLI account = 1 Agent identity. */
+        accountFingerprint: z.string().trim().min(1).max(64).optional(),
+        /** Optional local sub-account ID when connecting multiple accounts of the same CLI in one pass. */
+        accountId: z.string().trim().min(1).max(64).optional(),
+        /** Optional display name override for a specific entry (e.g. sub-account label). */
+        name: z.string().trim().min(1).max(40).optional(),
+      }),
+    )
     .min(1)
-    .max(30),
+    .max(50),
   /** Of the computer itself, from when it was connected before. */
   computerToken: z.string().max(200).optional(),
 });
@@ -1273,7 +1284,7 @@ export interface AgentPairResponse {
   baseUrl: string;
   /** Lets the computer, and nothing else, connect a command line installed later. */
   computerToken: string;
-  agents: { token: string; agent: AgentInfo; spaces: { id: string; name: string }[] }[];
+  agents: { token: string; agent: AgentInfo; spaces: { id: string; name: string }[]; accountId?: string }[];
 }
 
 /** A pairing as the page that asked for it sees it: never the agents' tokens. */

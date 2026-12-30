@@ -3,8 +3,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { AgentKind, AgentPairInput, AgentPairResponse } from "@nootion/shared";
+import { accountOf } from "./account.js";
 import { detectAvailableClis, findCli } from "./clis.js";
-import { defaultDataDir, registerProfile, resolveUserProfile, writeUserMcpConfig, type RunnerProfile } from "./profile.js";
+import { defaultDataDir, pruneAccountProfiles, registerProfile, resolveUserProfile, writeUserMcpConfig, type RunnerProfile } from "./profile.js";
 import { say } from "./say.js";
 
 /** The name of the MCP server added to each CLI. Not "nootion": that one may be the person's own access. */
@@ -147,6 +148,16 @@ export function forgetApps(home: string) {
   }
 }
 
+/** Sub-account descriptor passed to `connectComputer()` so `curl | sh` brings in local sub-accounts in the same pass. */
+export interface ConnectSubAccount {
+  accountId: string;
+  kind: AgentKind;
+  label: string;
+  dataDir: string;
+  serviceId: string;
+  fingerprint?: string;
+}
+
 /**
  * Exchanges the code of the command shown in Nootion for one identity per coding tool of this computer, and sets each
  * of them up with its own. Nobody sees or copies a key.
@@ -157,8 +168,18 @@ export async function connectComputer(opts: {
   home?: string;
   /** Optional explicit user profile slug (creates ~/.nootion/users/<profile>/). */
   profile?: string;
-  /** Optional explicit data directory override (for tests or isolated profiles). */
+  /** Optional explicit data directory override (for tests or isolated sub-accounts). */
   dataDir?: string;
+  /** Optional environment override for reading CLI account identity (e.g. isolated sub-account). */
+  env?: Record<string, string | undefined>;
+  /** Optional fallback fingerprint resolver when static file lookup returns null (e.g. Antigravity CLI probe). */
+  resolveFingerprint?: (kind: AgentKind) => string | null | undefined;
+  /** Optional explicit fingerprint override (for single sub-account connect). */
+  accountFingerprint?: string;
+  /** Optional enabled local sub-accounts to connect in the same pairing pass. */
+  subAccounts?: ConnectSubAccount[];
+  /** Callback invoked when a sub-account is connected during this pass. */
+  onSubAccountConnected?: (accountId: string, info: { baseUrl: string; ownerUserId?: string; ownerName?: string }) => void;
   machine?: string;
   clis?: AgentKind[];
   /** What to call its agents, in place of the name of the computer. */
@@ -170,6 +191,7 @@ export async function connectComputer(opts: {
 }): Promise<SavedConnection[]> {
   const home = opts.home ?? os.homedir();
   const log = opts.log ?? ((m) => console.log(m));
+  if (!opts.dataDir) pruneAccountProfiles(home);
   const clis = opts.clis ?? detectAvailableClis(home).map((c) => c.kind);
   if (!clis.length) {
     throw new Error(
@@ -182,15 +204,43 @@ export async function connectComputer(opts: {
 
   const initialDir = opts.dataDir ?? (opts.profile ? path.join(defaultDataDir(home), "users", opts.profile) : defaultDataDir(home));
   const saved = savedConnections(home, initialDir);
+  const mainFingerprints = new Map<AgentKind, string>();
+  const mainAgentInputs: AgentPairInput["agents"] = clis.map((kind) => {
+    const fp =
+      opts.accountFingerprint?.trim() ||
+      accountOf(kind, home, opts.env ?? process.env) ||
+      opts.resolveFingerprint?.(kind)?.trim() ||
+      undefined;
+    if (fp) mainFingerprints.set(kind, fp);
+    return {
+      kind,
+      previousTokens: saved.filter((c) => c.kind === kind && c.baseUrl === opts.baseUrl).map((c) => c.token),
+      ...(fp ? { accountFingerprint: fp } : {}),
+    };
+  });
+  const subAccountMap = new Map<string, ConnectSubAccount>();
+  const subAgentInputs: AgentPairInput["agents"] = [];
+  for (const sub of opts.subAccounts ?? []) {
+    if (!clis.includes(sub.kind)) continue;
+    const subFp = sub.fingerprint?.trim() || undefined;
+    // Skip sub-accounts signed into the exact same CLI account as the main CLI.
+    if (subFp && mainFingerprints.get(sub.kind) === subFp) continue;
+    subAccountMap.set(sub.accountId, sub);
+    const subSaved = savedConnections(home, sub.dataDir);
+    subAgentInputs.push({
+      kind: sub.kind,
+      accountId: sub.accountId,
+      name: sub.label,
+      previousTokens: subSaved.filter((c) => c.kind === sub.kind && c.baseUrl === opts.baseUrl).map((c) => c.token),
+      ...(subFp ? { accountFingerprint: subFp } : {}),
+    });
+  }
   const body: AgentPairInput = {
     code: opts.code,
     machine: opts.machine ?? os.hostname(),
     ...(opts.name ? { name: opts.name } : {}),
     ...(savedComputers(home, initialDir)[opts.baseUrl] ? { computerToken: savedComputers(home, initialDir)[opts.baseUrl] } : {}),
-    agents: clis.map((kind) => ({
-      kind,
-      previousTokens: saved.filter((c) => c.kind === kind && c.baseUrl === opts.baseUrl).map((c) => c.token),
-    })),
+    agents: [...mainAgentInputs, ...subAgentInputs],
   };
   const res = await fetch(`${opts.baseUrl}/api/agents/pair`, {
     method: "POST",
@@ -209,7 +259,9 @@ export async function connectComputer(opts: {
     throw new Error(res.status === 410 ? gone : (answer.message ?? `HTTP ${res.status}`));
   }
 
-  const firstAgent = answer.agents[0]?.agent;
+  const mainResponseAgents = answer.agents.filter((a) => !a.accountId);
+  const subResponseAgents = answer.agents.filter((a) => Boolean(a.accountId));
+  const firstAgent = (mainResponseAgents[0] ?? answer.agents[0])?.agent;
   const profile: RunnerProfile = opts.dataDir
     ? {
         profileId: opts.profile ?? firstAgent?.ownerUserId ?? "default",
@@ -228,10 +280,11 @@ export async function connectComputer(opts: {
         explicitProfile: opts.profile,
       });
 
-  if (firstAgent?.ownerUserId) registerProfile(home, profile);
+  // Never register isolated sub-accounts (explicit dataDir) into profiles.json; they live in accounts.json.
+  if (firstAgent?.ownerUserId && !opts.dataDir) registerProfile(home, profile);
   opts.onProfile?.(profile);
 
-  const connected = keep(answer, home, profile.dataDir, profile.profileId);
+  const connected = keep({ ...answer, agents: mainResponseAgents }, home, profile.dataDir, profile.profileId);
   forgetApps(home);
   // Write isolated per-user MCP configs (e.g. Claude `--mcp-config`) and only touch global CLI config for primary single-user profile.
   for (const c of connected) writeUserMcpConfig(profile.dataDir, c.kind, c.baseUrl, c.token);
@@ -240,8 +293,24 @@ export async function connectComputer(opts: {
   } else {
     for (const c of connected) log(`✓ ${c.name} (${profile.profileId})`);
   }
+
+  for (const subRes of subResponseAgents) {
+    const sub = subRes.accountId ? subAccountMap.get(subRes.accountId) : undefined;
+    if (!sub) continue;
+    const subConnected = keep({ baseUrl: answer.baseUrl, computerToken: "", agents: [subRes] }, home, sub.dataDir, sub.serviceId);
+    for (const c of subConnected) {
+      writeUserMcpConfig(sub.dataDir, c.kind, c.baseUrl, c.token);
+      log(`✓ ${c.name} (${sub.accountId})`);
+    }
+    opts.onSubAccountConnected?.(sub.accountId, {
+      baseUrl: answer.baseUrl,
+      ownerUserId: subRes.agent.ownerUserId,
+      ownerName: subRes.agent.ownerName,
+    });
+  }
+
   const spaces = connected[0]?.spaces.map((s) => s.name).join(say("、", ", "));
-  log(say(`可用空间：${spaces}`, `Spaces: ${spaces}`));
+  if (spaces) log(say(`可用空间：${spaces}`, `Spaces: ${spaces}`));
   return connected;
 }
 

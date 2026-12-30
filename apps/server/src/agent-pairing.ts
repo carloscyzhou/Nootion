@@ -153,7 +153,13 @@ export function createAgentPairing(app: FastifyInstance) {
   const newComputerToken = () => `ntc_${randomBytes(32).toString("base64url")}`;
 
   function redeem(
-    input: { code: string; machine: string; name?: string; agents: { kind: AgentKind; previousTokens: string[] }[]; computerToken?: string },
+    input: {
+      code: string;
+      machine: string;
+      name?: string;
+      agents: { kind: AgentKind; previousTokens: string[]; accountFingerprint?: string; accountId?: string; name?: string }[];
+      computerToken?: string;
+    },
     now = Date.now(),
   ): AgentPairResponse {
     const hash = hashToken(input.code);
@@ -172,9 +178,22 @@ export function createAgentPairing(app: FastifyInstance) {
     const spaceIds = p.spaceIds.filter((id) => canEditSpace(db, p.userId, id));
     if (!user || user.disabled || !spaceIds.length) throw connectError();
     // Those added by hand on the computer were chosen there.
-    const kinds = new Map(input.agents.filter((a) => !p.kinds.length || p.kinds.includes(a.kind) || !isBuiltInCli(a.kind)).map((a) => [a.kind, a]));
+    // Deduplicate by (kind, accountId) and also by (kind, accountFingerprint) so the same CLI account never creates two agents.
+    const entries = new Map<string, (typeof input.agents)[number]>();
+    const seenFingerprints = new Set<string>();
+    for (const a of input.agents) {
+      if (p.kinds.length && !p.kinds.includes(a.kind) && isBuiltInCli(a.kind)) continue;
+      const fp = a.accountFingerprint?.trim();
+      if (fp) {
+        const fpKey = `${a.kind}::${fp}`;
+        if (seenFingerprints.has(fpKey)) continue;
+        seenFingerprints.add(fpKey);
+      }
+      const key = `${a.kind}::${a.accountId ?? ""}`;
+      if (!entries.has(key)) entries.set(key, a);
+    }
     // Told in the terminal; the command still works once it is installed, or chosen otherwise.
-    if (!kinds.size)
+    if (!entries.size)
       throw new HttpError(
         400,
         "not_found_here",
@@ -206,21 +225,34 @@ export function createAgentPairing(app: FastifyInstance) {
             .values({ id: randomUUID(), ownerUserId: p.userId, ...about, createdAt: new Date(now) })
             .returning()
             .get();
-    const connected = [...kinds.values()].map((a) => {
+    const mainCount = [...entries.values()].filter((a) => !a.accountId).length;
+    const connected = [...entries.values()].map((a) => {
+      const entryName = a.name?.trim();
+      const resolvedName = entryName
+        ? entryName
+        : said
+          ? mainCount > 1
+            ? `${said}-${shortOf(a.kind)}`
+            : said
+          : machine
+            ? `${shortOf(a.kind)}-${machine}`
+            : shortOf(a.kind);
       const { token, memberships } = app.agentCollab.connectAgent(spaceIds, p.userId, {
         kind: a.kind,
         // A name somebody chose stays as they wrote it, and is given also to an agent that had another one.
-        name: said ? (kinds.size > 1 ? `${said}-${shortOf(a.kind)}` : said) : machine ? `${shortOf(a.kind)}-${machine}` : shortOf(a.kind),
-        chosenName: !!said,
-        formerName: former ? `${shortOf(a.kind)}-${former}` : undefined,
+        name: resolvedName,
+        chosenName: !!(entryName || said),
+        formerName: !entryName && former ? `${shortOf(a.kind)}-${former}` : undefined,
         previousTokens: a.previousTokens,
         newSpaces: p.newSpaces,
-        computerId: computer.id,
+        computerId: a.accountId ? undefined : computer.id,
+        accountFingerprint: a.accountFingerprint,
       });
       return {
         token,
         agent: memberships.find((m) => m.spaceId === p.spaceId) ?? memberships[0]!,
         spaces: memberships.map((m) => ({ id: m.spaceId, name: nameOf.get(m.spaceId) ?? "" })),
+        ...(a.accountId ? { accountId: a.accountId } : {}),
       };
     });
     p.uses += 1;

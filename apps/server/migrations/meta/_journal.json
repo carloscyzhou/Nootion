@@ -666,6 +666,13 @@
       "when": 1798580400000,
       "tag": "0096_chat_usage_by",
       "breakpoints": true
+    },
+    {
+      "idx": 95,
+      "version": "6",
+      "when": 1798584000000,
+      "tag": "0097_agent_identity_account_fingerprint",
+      "breakpoints": true
     }
   ]
 }

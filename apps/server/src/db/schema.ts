@@ -1276,6 +1276,8 @@ export const agentIdentities = sqliteTable(
     newSpaces: integer("new_spaces", { mode: "boolean" }).notNull().default(false),
     // The computer whose command line it is.
     computerId: text("computer_id"),
+    // Non-secret hash of the CLI account signed in (enforces 1 CLI account = 1 Agent per owner + kind).
+    accountFingerprint: text("account_fingerprint"),
     // The spaces it was kept or taken out of: never let in by itself.
     exceptSpaceIds: text("except_space_ids", { mode: "json" }).$type<string[]>().notNull().default([]),
     revokedAt: integer("revoked_at", { mode: "timestamp_ms" }),
@@ -1285,6 +1287,7 @@ export const agentIdentities = sqliteTable(
     uniqueIndex("agent_identities_token_hash_unique").on(t.tokenHash),
     index("agent_identities_owner_idx").on(t.ownerUserId),
     index("agent_identities_api_token_idx").on(t.apiTokenId),
+    index("agent_identities_account_fp_idx").on(t.ownerUserId, t.kind, t.accountFingerprint),
   ],
 );
 

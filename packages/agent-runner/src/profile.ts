@@ -58,12 +58,40 @@ function readIndex(home: string): ProfileIndex {
   }
 }
 
+/** True when a profile entry actually belongs to an isolated CLI sub-account (`~/.nootion/accounts/*`). */
+export function isManagedAccountProfile(profile: Pick<RunnerProfile, "profileId" | "serviceId" | "dataDir">, home = os.homedir()): boolean {
+  if (profile.profileId.startsWith("acct-") || profile.serviceId.startsWith("acct-")) return true;
+  const accountsRoot = path.resolve(defaultDataDir(home), "accounts");
+  const resolved = path.resolve(profile.dataDir);
+  return resolved === accountsRoot || resolved.startsWith(`${accountsRoot}${path.sep}`);
+}
+
+/** Removes any polluted sub-account entries (`acct-*`) from `profiles.json`. */
+export function pruneAccountProfiles(home = os.homedir()): string[] {
+  const index = readIndex(home);
+  const removed: string[] = [];
+  for (const [id, profile] of Object.entries(index.profiles)) {
+    if (isManagedAccountProfile(profile, home)) {
+      delete index.profiles[id];
+      removed.push(id);
+    }
+  }
+  if (removed.length > 0) writePrivateAtomic(indexPath(home), `${JSON.stringify(index, null, 2)}\n`);
+  return removed;
+}
+
 export function listProfiles(home = os.homedir()): RunnerProfile[] {
-  return Object.values(readIndex(home).profiles).sort((a, b) => a.profileId.localeCompare(b.profileId));
+  return Object.values(readIndex(home).profiles)
+    .filter((p) => !isManagedAccountProfile(p, home))
+    .sort((a, b) => a.profileId.localeCompare(b.profileId));
 }
 
 export function registerProfile(home: string, profile: RunnerProfile): void {
+  if (isManagedAccountProfile(profile, home)) return;
   const index = readIndex(home);
+  for (const [id, existing] of Object.entries(index.profiles)) {
+    if (isManagedAccountProfile(existing, home)) delete index.profiles[id];
+  }
   index.profiles[profile.profileId] = { ...profile, updatedAt: new Date().toISOString() };
   writePrivateAtomic(indexPath(home), `${JSON.stringify(index, null, 2)}\n`);
 }
@@ -120,11 +148,14 @@ export function resolveUserProfile(
     };
   }
 
-  const matched = existing.find((p) => p.ownerUserId === opts.ownerUserId && normalizeBaseUrl(p.baseUrl) === baseUrl);
+  const matchedList = existing.filter((p) => p.ownerUserId === opts.ownerUserId && normalizeBaseUrl(p.baseUrl) === baseUrl);
+  const legacyDir = defaultDataDir(home);
+  const matched =
+    matchedList.find((p) => !p.serviceId || path.resolve(p.dataDir) === path.resolve(legacyDir)) ??
+    matchedList[0];
   if (matched) return { ...matched, ownerName: opts.ownerName || matched.ownerName };
 
   const profileId = profileIdFor(baseUrl, opts.ownerUserId, opts.ownerName);
-  const legacyDir = defaultDataDir(home);
   const legacyFile = path.join(legacyDir, "agents.json");
   const legacyOwners = legacyOwnerIds(home);
   const legacyClaimedByOther =
