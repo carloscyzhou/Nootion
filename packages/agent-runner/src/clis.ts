@@ -504,9 +504,14 @@ function ensureIsolatedMacKeychain(cliDir: string, spawnEnv: NodeJS.ProcessEnv):
   }
 }
 
+const HOME_ISOLATED_KINDS = new Set<AgentKind>(["antigravity", "copilot", "grok-build", "qwen-code"]);
+
 /**
- * Returns child-process env with per-account HOME isolation for CLIs that store auth under `$HOME` (notably Antigravity `agy`).
- * Never alters the parent runner's own HOME; preserves git identity and SSH keys for workspace operations.
+ * Returns child-process env with per-account isolation for managed runner accounts:
+ * - Pre-creates all CLI-specific config directories (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `COPILOT_HOME`, `XDG_*`, `GEMINI_CLI_HOME/.gemini`, etc.)
+ *   so no CLI fails on startup with "path does not exist".
+ * - Isolates `HOME` (preserving `.ssh` and `GIT_CONFIG_GLOBAL`) for CLIs that store credentials directly under `$HOME`
+ *   (`antigravity`, `copilot`, `grok-build`, `qwen-code`), plus an isolated macOS keychain for `antigravity`.
  */
 export function isolatedCliSpawnEnv(
   kind: AgentKind,
@@ -514,9 +519,25 @@ export function isolatedCliSpawnEnv(
   env: NodeJS.ProcessEnv = process.env,
 ): NodeJS.ProcessEnv {
   const cliDir = env.NOOTION_CLI_CONFIG_DIR;
-  if (kind !== "antigravity" || !cliDir) return env;
+  if (!cliDir) return env;
   try {
     fs.mkdirSync(cliDir, { recursive: true, mode: 0o700 });
+    for (const key of ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "COPILOT_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "GEMINI_CLI_HOME"] as const) {
+      const dir = env[key];
+      if (dir) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    }
+    if (kind === "gemini-cli" || kind === "antigravity") {
+      fs.mkdirSync(path.join(cliDir, ".gemini"), { recursive: true, mode: 0o700 });
+    } else if (kind === "grok-build") {
+      fs.mkdirSync(path.join(cliDir, ".grok"), { recursive: true, mode: 0o700 });
+    } else if (kind === "qwen-code") {
+      fs.mkdirSync(path.join(cliDir, ".qwen"), { recursive: true, mode: 0o700 });
+    }
+  } catch {
+    // Best-effort setup; CLI can still run.
+  }
+  if (!HOME_ISOLATED_KINDS.has(kind)) return env;
+  try {
     const realSsh = path.join(realHome, ".ssh");
     const isoSsh = path.join(cliDir, ".ssh");
     if (fs.existsSync(realSsh) && !fs.existsSync(isoSsh)) {
@@ -532,7 +553,7 @@ export function isolatedCliSpawnEnv(
     ...(process.platform === "win32" ? { USERPROFILE: cliDir } : {}),
     ...(!env.GIT_CONFIG_GLOBAL && fs.existsSync(gitConfig) ? { GIT_CONFIG_GLOBAL: gitConfig } : {}),
   };
-  ensureIsolatedMacKeychain(cliDir, nextEnv);
+  if (kind === "antigravity") ensureIsolatedMacKeychain(cliDir, nextEnv);
   return nextEnv;
 }
 

@@ -122,10 +122,19 @@ export function cliEnvForAccount(account: Pick<LocalRunnerAccount, "accountId" |
     env.CODEX_HOME = path.join(account.cliConfigDir, ".codex");
   } else if (account.kind === "gemini-cli" || account.kind === "antigravity") {
     env.XDG_CONFIG_HOME = path.join(account.cliConfigDir, ".config");
-    env.GEMINI_CLI_HOME = path.join(account.cliConfigDir, ".gemini");
+    env.XDG_DATA_HOME = path.join(account.cliConfigDir, ".local", "share");
+    env.XDG_CACHE_HOME = path.join(account.cliConfigDir, ".cache");
+    // Gemini CLI resolves `$GEMINI_CLI_HOME/.gemini`, so GEMINI_CLI_HOME must be the simulated home dir, not `.gemini`.
+    env.GEMINI_CLI_HOME = account.cliConfigDir;
+  } else if (account.kind === "copilot") {
+    env.COPILOT_HOME = path.join(account.cliConfigDir, ".copilot");
+    env.XDG_CONFIG_HOME = path.join(account.cliConfigDir, ".config");
+    env.XDG_DATA_HOME = path.join(account.cliConfigDir, ".local", "share");
   } else {
     env.XDG_CONFIG_HOME = path.join(account.cliConfigDir, ".config");
     env.XDG_DATA_HOME = path.join(account.cliConfigDir, ".local", "share");
+    env.XDG_CACHE_HOME = path.join(account.cliConfigDir, ".cache");
+    env.XDG_STATE_HOME = path.join(account.cliConfigDir, ".local", "state");
   }
   return env;
 }
@@ -141,14 +150,24 @@ export function serviceProfileForAccount(account: LocalRunnerAccount): ServicePr
   };
 }
 
-/** Ensures the isolated CLI config directory and all CLI-specific subdirectories (e.g. `.codex`, `.claude`) exist. */
+/** Ensures the isolated CLI config directory and all CLI-specific subdirectories (e.g. `.codex`, `.claude`, `.gemini`, `.copilot`, `.grok`, `.qwen`, `opencode`) exist. */
 export function ensureAccountCliDirs(account: Pick<LocalRunnerAccount, "accountId" | "kind" | "dataDir" | "cliConfigDir">): Record<string, string> {
   fs.mkdirSync(account.dataDir, { recursive: true, mode: 0o700 });
   fs.mkdirSync(account.cliConfigDir, { recursive: true, mode: 0o700 });
   const env = cliEnvForAccount(account);
-  for (const key of ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "GEMINI_CLI_HOME"] as const) {
+  for (const key of ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "COPILOT_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "GEMINI_CLI_HOME"] as const) {
     const dir = env[key];
     if (dir) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  }
+  if (account.kind === "gemini-cli" || account.kind === "antigravity") {
+    fs.mkdirSync(path.join(account.cliConfigDir, ".gemini"), { recursive: true, mode: 0o700 });
+  } else if (account.kind === "grok-build") {
+    fs.mkdirSync(path.join(account.cliConfigDir, ".grok"), { recursive: true, mode: 0o700 });
+  } else if (account.kind === "qwen-code") {
+    fs.mkdirSync(path.join(account.cliConfigDir, ".qwen"), { recursive: true, mode: 0o700 });
+  } else if (account.kind === "opencode") {
+    fs.mkdirSync(path.join(account.cliConfigDir, ".config", "opencode"), { recursive: true, mode: 0o700 });
+    fs.mkdirSync(path.join(account.cliConfigDir, ".local", "share", "opencode"), { recursive: true, mode: 0o700 });
   }
   return env;
 }
@@ -235,9 +254,9 @@ export function officialLoginCommand(kind: AgentKind, home = os.homedir()): { bi
   if (kind === "claude-code") return { binary: bin, args: ["auth", "login"] };
   if (kind === "codex") return { binary: bin, args: ["login"] };
   if (kind === "antigravity") return { binary: bin, args: ["--no-server", "login"] };
-  if (kind === "gemini-cli") return { binary: bin, args: ["auth", "login"] };
-  if (kind === "copilot") return { binary: bin, args: ["auth", "login"] };
-  if (kind === "qwen-code") return { binary: bin, args: ["auth", "login"] };
+  if (kind === "gemini-cli") return { binary: bin, args: [] };
+  if (kind === "qwen-code") return { binary: bin, args: [] };
+  if (kind === "copilot") return { binary: bin, args: ["login"] };
   if (kind === "grok-build") return { binary: bin, args: ["login"] };
   if (kind === "opencode") return { binary: bin, args: ["auth", "login"] };
   return { binary: bin, args: ["login"] };

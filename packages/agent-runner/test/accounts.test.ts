@@ -313,7 +313,7 @@ describe("Runner account start/stop, delete safety, and restart recovery", () =>
       kind: "antigravity",
       label: "work",
       runLogin: (_bin, _args, env) => {
-        const gDir = env.GEMINI_CLI_HOME!;
+        const gDir = path.join(env.GEMINI_CLI_HOME!, ".gemini");
         fs.mkdirSync(gDir, { recursive: true });
         fs.writeFileSync(path.join(gDir, "google_accounts.json"), JSON.stringify({ active: "same@gmail.com" }));
         return { ok: true, status: 0 };
@@ -335,7 +335,7 @@ describe("Runner account start/stop, delete safety, and restart recovery", () =>
       kind: "antigravity",
       label: "another-label",
       runLogin: (_bin, _args, env) => {
-        const gDir = env.GEMINI_CLI_HOME!;
+        const gDir = path.join(env.GEMINI_CLI_HOME!, ".gemini");
         fs.mkdirSync(gDir, { recursive: true });
         fs.writeFileSync(path.join(gDir, "google_accounts.json"), JSON.stringify({ active: "same@gmail.com" }));
         return { ok: true, status: 0 };
@@ -389,5 +389,50 @@ describe("Runner account start/stop, delete safety, and restart recovery", () =>
     });
     expect(second.account.accountId).toBe("codex-2");
     expect(listAccounts(home)).toHaveLength(2);
+  });
+
+  it("pre-creates isolated config dirs and extracts account identity across all built-in CLIs", () => {
+    const home = mkTmp();
+    const kinds = ["claude-code", "codex", "antigravity", "gemini-cli", "copilot", "grok-build", "qwen-code", "opencode"] as const;
+    for (const kind of kinds) {
+      const acct = createAccount(home, { kind, label: "iso" });
+      const env = cliEnvForAccount(acct);
+      const spawnEnv = isolatedCliSpawnEnv(kind, home, { HOME: home, ...env });
+      expect(fs.existsSync(acct.cliConfigDir)).toBe(true);
+      if (kind === "claude-code") expect(fs.existsSync(env.CLAUDE_CONFIG_DIR!)).toBe(true);
+      if (kind === "codex") expect(fs.existsSync(env.CODEX_HOME!)).toBe(true);
+      if (kind === "gemini-cli") {
+        expect(env.GEMINI_CLI_HOME).toBe(acct.cliConfigDir);
+        expect(fs.existsSync(path.join(acct.cliConfigDir, ".gemini"))).toBe(true);
+        fs.writeFileSync(path.join(acct.cliConfigDir, ".gemini", "google_accounts.json"), JSON.stringify({ active: "alice@gmail.com" }));
+        expect(accountSummary("gemini-cli", home, env)?.label).toBe("gemini-cli · al***e@gmail.com");
+      }
+      if (kind === "copilot") {
+        expect(fs.existsSync(env.COPILOT_HOME!)).toBe(true);
+        expect(spawnEnv.HOME).toBe(acct.cliConfigDir);
+      }
+      if (kind === "grok-build") {
+        expect(fs.existsSync(path.join(acct.cliConfigDir, ".grok"))).toBe(true);
+        expect(spawnEnv.HOME).toBe(acct.cliConfigDir);
+      }
+      if (kind === "qwen-code") {
+        expect(fs.existsSync(path.join(acct.cliConfigDir, ".qwen"))).toBe(true);
+        expect(spawnEnv.HOME).toBe(acct.cliConfigDir);
+      }
+      if (kind === "opencode") {
+        expect(fs.existsSync(path.join(acct.cliConfigDir, ".config", "opencode"))).toBe(true);
+        expect(fs.existsSync(path.join(acct.cliConfigDir, ".local", "share", "opencode"))).toBe(true);
+      }
+    }
+
+    // Codex JWT email extraction in accountSummary
+    const codexAcct = createAccount(home, { kind: "codex", label: "jwt" });
+    const codexEnv = cliEnvForAccount(codexAcct);
+    const jwtPayload = Buffer.from(JSON.stringify({ sub: "user-123", email: "carlos@openai.com" })).toString("base64url");
+    fs.writeFileSync(
+      path.join(codexEnv.CODEX_HOME!, "auth.json"),
+      JSON.stringify({ tokens: { account_id: "acct-1", id_token: `eyJ.${jwtPayload}.sig` } }),
+    );
+    expect(accountSummary("codex", home, codexEnv)?.label).toBe("codex · ca***s@openai.com");
   });
 });

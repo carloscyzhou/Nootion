@@ -25,22 +25,34 @@ const readJson = (file: string): Record<string, unknown> | null => {
 const within = (value: unknown, ...keys: string[]): unknown =>
   keys.reduce<unknown>((v, k) => (v && typeof v === "object" ? (v as Record<string, unknown>)[k] : undefined), value);
 
+/** Decodes the payload of a JSON web token without verifying its signature (for non-secret sub/email display). */
+function jwtPayload(token: unknown): Record<string, unknown> | null {
+  if (typeof token !== "string") return null;
+  try {
+    return JSON.parse(Buffer.from(token.split(".")[1] ?? "", "base64url").toString("utf8")) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
 /** Whose a JSON web token is. */
 function subject(token: unknown): unknown {
-  if (typeof token !== "string") return undefined;
-  try {
-    return (JSON.parse(Buffer.from(token.split(".")[1] ?? "", "base64url").toString("utf8")) as { sub?: unknown }).sub;
-  } catch {
-    return undefined;
-  }
+  return jwtPayload(token)?.sub;
 }
 
 const claudeFolder = (home: string, env: Record<string, string | undefined> = process.env) =>
   env.CLAUDE_CONFIG_DIR || path.join(env.NOOTION_CLI_CONFIG_DIR || home, ".claude");
 const codexFolder = (home: string, env: Record<string, string | undefined> = process.env) =>
   env.CODEX_HOME || path.join(env.NOOTION_CLI_CONFIG_DIR || home, ".codex");
-const geminiFolder = (home: string, env: Record<string, string | undefined> = process.env) =>
-  env.GEMINI_CLI_HOME || path.join(env.NOOTION_CLI_CONFIG_DIR || home, ".gemini");
+const geminiFolder = (home: string, env: Record<string, string | undefined> = process.env) => {
+  if (env.GEMINI_CLI_HOME) {
+    // Gemini CLI uses `$GEMINI_CLI_HOME/.gemini`; also tolerate legacy values ending in `.gemini`.
+    return path.basename(env.GEMINI_CLI_HOME) === ".gemini" ? env.GEMINI_CLI_HOME : path.join(env.GEMINI_CLI_HOME, ".gemini");
+  }
+  return path.join(env.NOOTION_CLI_CONFIG_DIR || home, ".gemini");
+};
+const copilotFolder = (home: string, env: Record<string, string | undefined> = process.env) =>
+  env.COPILOT_HOME || path.join(env.NOOTION_CLI_CONFIG_DIR || home, ".copilot");
 const cliHomeOf = (home: string, env: Record<string, string | undefined> = process.env) =>
   env.NOOTION_CLI_CONFIG_DIR || home;
 
@@ -68,11 +80,10 @@ function signedIn(kind: AgentKind, home: string, env: Record<string, string | un
       within(readJson(path.join(gDir, "settings.json")), "security", "auth")
     );
   }
-  if (kind === "copilot")
-    return (
-      within(readJson(path.join(cliHome, ".copilot", "config.json")), "lastLoggedInUser") ??
-      within(readJson(path.join(cliHome, ".copilot", "config.json")), "last_logged_in_user")
-    );
+  if (kind === "copilot") {
+    const cfg = readJson(path.join(copilotFolder(home, env), "config.json"));
+    return within(cfg, "lastLoggedInUser") ?? within(cfg, "last_logged_in_user");
+  }
   if (kind === "grok-build") return readText(path.join(cliHome, ".grok", "auth.json"));
   if (kind === "qwen-code")
     return within(readJson(path.join(cliHome, ".qwen", "settings.json")), "security", "auth") ?? readText(path.join(cliHome, ".qwen", "oauth_creds.json"));
@@ -118,7 +129,12 @@ export function accountSummary(kind: AgentKind, home: string, env: Record<string
   const fingerprint = accountOf(kind, home, env);
   if (!fingerprint) return null;
   let handle = "";
-  if (kind === "claude-code") {
+  if (kind === "codex") {
+    const auth = readJson(path.join(codexFolder(home, env), "auth.json"));
+    const payload = jwtPayload(within(auth, "tokens", "id_token"));
+    const email = payload?.email;
+    if (typeof email === "string" && email.trim()) handle = maskAccountHandle(email);
+  } else if (kind === "claude-code") {
     const file = env.CLAUDE_CONFIG_DIR ? path.join(env.CLAUDE_CONFIG_DIR, ".claude.json") : path.join(cliHome, ".claude.json");
     const account = within(readJson(file), "oauthAccount");
     const email = within(account, "emailAddress");
@@ -129,7 +145,7 @@ export function accountSummary(kind: AgentKind, home: string, env: Record<string
     const active = within(readJson(path.join(geminiFolder(home, env), "google_accounts.json")), "active");
     if (typeof active === "string" && active.trim()) handle = maskAccountHandle(active);
   } else if (kind === "copilot") {
-    const cfg = readJson(path.join(cliHome, ".copilot", "config.json"));
+    const cfg = readJson(path.join(copilotFolder(home, env), "config.json"));
     const user = within(cfg, "lastLoggedInUser") ?? within(cfg, "last_logged_in_user");
     if (typeof user === "string" && user.trim()) handle = maskAccountHandle(user);
   }
