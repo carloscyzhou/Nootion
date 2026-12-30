@@ -261,10 +261,12 @@ export function WorkspaceFilesDrawer({
   const file = fileQuery.data;
   // A line is found in the file; else what changed is shown, where something did. What one chooses then holds for this file.
   const shownFile = `${activePath}:${target?.line ?? ""}:${effectiveCommit}`;
+  // A file that did not change here opens on its text: its diff is only of the last commit that touched it.
+  const unchanged = !!activePath && !!changesQuery.data && !changed.has(activePath);
   const mode =
     chosen?.of === shownFile
       ? chosen.mode
-      : target?.line || (activePath ? file && !file.diff : !changesQuery.isLoading && tree.length > 0)
+      : target?.line || (activePath ? file && (!file.diff || unchanged) : !changesQuery.isLoading && tree.length > 0)
         ? "content"
         : "diff";
   const isMarkdown = mode === "content" && isMarkdownPath(activePath);

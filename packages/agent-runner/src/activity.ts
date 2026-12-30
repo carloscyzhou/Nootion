@@ -646,7 +646,7 @@ function thinkingDeltaIn(event: Event): { id: string; delta: string; done?: bool
 const SAFE_CONV_ID = /^[A-Za-z0-9_-]{8,128}$/;
 
 /**
- * Watches Antigravity's per-conversation `transcript.jsonl` (`<home>/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript.jsonl`)
+ * Watches Antigravity's per-conversation transcript (`<home>/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript_full.jsonl`; the plain `transcript.jsonl` cuts long thoughts)
  * to capture model `thinking` / `thought` / `reasoning` entries that `agy --output-format stream-json` omits from stdout.
  * Only emits steps belonging to the current turn (never replays prior turns on resumed conversations) and deduplicates against stream-emitted IDs.
  */
@@ -665,9 +665,9 @@ export function createAntigravityTranscriptWatcher(opts: {
   const emitted = new Map<string, string>();
 
   const transcriptPath = (convId: string) =>
-    path.join(opts.home, ".gemini", "antigravity-cli", "brain", convId, ".system_generated", "logs", "transcript.jsonl");
+    path.join(opts.home, ".gemini", "antigravity-cli", "brain", convId, ".system_generated", "logs", "transcript_full.jsonl");
 
-  // When resuming an existing conversation, start from the current end of transcript.jsonl so prior turns are never replayed.
+  // When resuming an existing conversation, start from the current end of the transcript so prior turns are never replayed.
   let offset = 0;
   if (conversationId) {
     try {

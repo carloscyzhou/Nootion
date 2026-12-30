@@ -262,7 +262,7 @@ describe("what a command line does", () => {
     expect(codexEdit).toMatchObject({ name: "Edit", what: "src/a.ts", status: "success" });
   });
 
-  it("parses Antigravity reasoning/top-level thinking events and tails transcript.jsonl without replaying prior turns", () => {
+  it("parses Antigravity reasoning/top-level thinking events and tails transcript_full.jsonl without replaying prior turns", () => {
     // 1. Stream-json reasoning_delta & top-level thinking event
     const streamed: ToolActivityUpdate[] = [];
     const reader = watchToolStream("/w", (u) => u && streamed.push(u));
@@ -287,13 +287,13 @@ describe("what a command line does", () => {
       status: "success",
     });
 
-    // 2. Real agy transcript.jsonl tailing (fresh conversation + secret redaction + dedupe + resumed conversation)
+    // 2. Real agy transcript_full.jsonl tailing (fresh conversation + secret redaction + dedupe + resumed conversation)
     const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "nootion-agy-think-"));
     try {
       const convId = "c055e7c8-6bd7-48ba-bae1-9d0dd0c4d899";
       const logDir = path.join(fakeHome, ".gemini", "antigravity-cli", "brain", convId, ".system_generated", "logs");
       fs.mkdirSync(logDir, { recursive: true });
-      const transcriptFile = path.join(logDir, "transcript.jsonl");
+      const transcriptFile = path.join(logDir, "transcript_full.jsonl");
 
       const seenStreamIds = new Set<string>(["think-step-2"]);
       const freshOut: ToolActivityUpdate[] = [];
@@ -341,7 +341,7 @@ describe("what a command line does", () => {
       expect(freshOut.map((u) => u.id)).toEqual(["think-step-1", "think-step-3"]);
       expect(freshOut[1]).toMatchObject({ id: "think-step-3", name: "Thinking", what: "Final verification step", status: "success" });
 
-      // 3. Resumed conversation: prior turns in transcript.jsonl MUST NOT be replayed
+      // 3. Resumed conversation: prior turns in transcript_full.jsonl MUST NOT be replayed
       fs.appendFileSync(transcriptFile, "\n");
       const resumedOut: ToolActivityUpdate[] = [];
       const resumedWatcher = createAntigravityTranscriptWatcher({
