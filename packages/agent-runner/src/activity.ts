@@ -573,6 +573,12 @@ export const watchStream = (cwd: string, onActivity: OnActivity) =>
 
 /** What an agent writes in an event, by the message it is part of: Claude Code tells a text whole, Antigravity in pieces. */
 function textIn(event: Event): { id: string; text: string } | null {
+  if (event.type === "item.completed") {
+    const item = record(event.item);
+    if (item.type === "agent_message" && typeof item.text === "string" && item.phase !== "final_answer") {
+      return { id: String(item.id ?? ""), text: item.text };
+    }
+  }
   if (event.type === "assistant") {
     const message = record(event.message);
     const text = (Array.isArray(message.content) ? message.content : [])

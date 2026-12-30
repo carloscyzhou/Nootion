@@ -411,9 +411,10 @@ export function ChatProcessLog({
     return () => window.clearInterval(id);
   }, [active]);
 
+  const follow = useRef(true);
   useEffect(() => {
     const el = scrollRef.current;
-    if (active && open && el) el.scrollTop = el.scrollHeight;
+    if (active && open && el && follow.current) el.scrollTop = el.scrollHeight;
   }, [active, open, tools.length]);
 
   if (!all.length && !active) return null;
@@ -431,6 +432,7 @@ export function ChatProcessLog({
   const totalMs = Number.isFinite(firstStart) && lastEnd >= firstStart ? lastEnd - firstStart : null;
   const totalDur = formatToolDuration(totalMs);
   const now = active ? ([...tools].reverse().find((u) => toolOutcome(u, active) === "running") ?? tools.at(-1)) : undefined;
+  const progress = active && !open ? [...tools].reverse().find((u) => u.id?.startsWith("said-"))?.output : undefined;
   const doingLabel = now ? (now.name === "Thinking" ? t("agents.chat.thinking") : now.name) : "";
   const doingDetail = now?.what ?? "";
   const doingTitle = [doingLabel, doingDetail].filter(Boolean).join(" ");
@@ -447,6 +449,10 @@ export function ChatProcessLog({
     <div
       ref={scrollRef}
       className="ag-scroll max-h-96 space-y-2 overflow-y-auto overscroll-contain rounded-xl border border-line bg-canvas p-3"
+      onScroll={(event) => {
+        const el = event.currentTarget;
+        follow.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 24;
+      }}
       data-chat-process-list
     >
       {tools.map((use, i) => {
@@ -490,7 +496,11 @@ export function ChatProcessLog({
           <div key={key} className="overflow-hidden rounded-lg border border-line bg-card" data-chat-process-item={use.name}>
             <button
               type="button"
-              onClick={() => setExpanded((prev) => ({ ...prev, [key]: !prev[key] }))}
+              onClick={(event) => {
+                const row = event.currentTarget.parentElement;
+                setExpanded((prev) => ({ ...prev, [key]: !prev[key] }));
+                if (!isOpen) requestAnimationFrame(() => row?.scrollIntoView({ block: "nearest" }));
+              }}
               aria-expanded={isOpen}
               className="flex h-9 w-full items-center gap-2 px-3 text-left text-xs transition-colors outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
             >
@@ -535,7 +545,11 @@ export function ChatProcessLog({
     <div className="space-y-2" data-chat-process>
       <button
         type="button"
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => {
+          follow.current = true;
+          setOpen((v) => !v);
+          if (!open) requestAnimationFrame(() => scrollRef.current?.scrollIntoView({ block: "nearest" }));
+        }}
         aria-expanded={open}
         disabled={!tools.length}
         className="-mx-1.5 flex h-7 max-w-full items-center gap-2 rounded-lg px-1.5 text-xs text-dim transition-colors outline-none enabled:hover:bg-fill enabled:hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
@@ -569,6 +583,7 @@ export function ChatProcessLog({
         {tools.length > 0 && <ChevronRight size={14} className={`shrink-0 transition-transform ${open ? "rotate-90" : ""}`} aria-hidden />}
       </button>
       {steps.length > 0 && (active || open) && <StepList steps={steps} />}
+      {progress && <p className="line-clamp-2 text-xs text-pretty text-dim [overflow-wrap:anywhere]" title={progress}>{progress}</p>}
       {open && tools.length > 0 && list}
     </div>
   );

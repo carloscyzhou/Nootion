@@ -228,6 +228,19 @@ describe("what a command line does", () => {
     });
   });
 
+  it("keeps Codex progress before commands without repeating the answer", () => {
+    const out: ToolActivityUpdate[] = [];
+    const read = watchToolStream("/w", (u) => u && out.push(u));
+    for (const event of [
+      { type: "item.completed", item: { type: "agent_message", id: "a", text: "Checking tests" } },
+      { type: "item.started", item: { type: "command_execution", id: "b", command: "pnpm test" } },
+      { type: "item.completed", item: { type: "agent_message", id: "c", text: "All passed" } },
+    ]) read(Buffer.from(JSON.stringify(event) + "\n"));
+    read.flush();
+    expect(out.map((u) => u.name)).toEqual(["Thinking", "Bash"]);
+    expect(out[0]?.output).toBe("Checking tests");
+  });
+
   it("streams Antigravity and Claude Code thinking deltas and parses Codex --json reasoning and tool events", () => {
     const out: ToolActivityUpdate[] = [];
     const reader = watchToolStream("/w", (u) => u && out.push(u));
