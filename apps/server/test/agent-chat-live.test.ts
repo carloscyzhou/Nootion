@@ -30,6 +30,7 @@ beforeEach(async () => {
 afterEach(async () => {
   await runner?.stop();
   runner = null;
+  app.server.closeAllConnections();
   await app.close();
   fs.rmSync(repoDir, { recursive: true, force: true });
 });

@@ -652,6 +652,8 @@ export type AgentScope = (typeof AGENT_SCOPES)[number];
 
 /** An agent as a member of a space: what it is there for, and its state there. */
 export interface AgentInfo {
+  peer?: boolean;
+  ownerAvatar?: string | null;
   id: string;
   spaceId: string;
   /** The agent itself, the same in all its spaces: one identity, one token. */
@@ -1000,6 +1002,7 @@ export interface AgentToolUse {
 }
 
 export interface AgentTaskInfo {
+  assignedUserId?: string | null;
   id: string;
   spaceId: string;
   /** Whose task it is: the person who made it, or whose agent did. */
@@ -1723,6 +1726,7 @@ export const taskProposeInput = taskCreateInput.extend({
 export type TaskProposeInput = z.infer<typeof taskProposeInput>;
 
 export const taskUpdateByHumanInput = z.object({
+  assignedUserId: z.string().min(1).max(64).nullable().optional(),
   projectId: projectIdSchema,
   title: z.string().trim().min(1).max(300).optional(),
   description: boundedMarkdown.optional(),

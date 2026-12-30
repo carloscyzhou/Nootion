@@ -6,7 +6,7 @@ import { AGENT_CLI_KINDS, isBuiltInCli, type AgentKind, type AgentPairing, type 
 import { hashToken } from "./auth/tokens.js";
 import { agentComputers, agentIdentities, agents, users, workspaces } from "./db/schema.js";
 import { HttpError, notFound } from "./http.js";
-import { canEditSpace } from "./permissions.js";
+import { getWorkspaceRole } from "./permissions.js";
 
 /** How long the command shown by "Connect agents" works. */
 const PAIRING_MS = 15 * 60_000;
@@ -141,7 +141,7 @@ export function createAgentPairing(app: FastifyInstance) {
     return view(p, now);
   }
 
-  const connectError = () => new HttpError(403, "forbidden", "Editor or owner role in this space is required.");
+  const connectError = () => new HttpError(403, "forbidden", "Membership in this space is required.");
   const spaceNames = () =>
     new Map(
       db
@@ -175,7 +175,7 @@ export function createAgentPairing(app: FastifyInstance) {
     }
     // The person may have lost their access since they asked for the command.
     const user = db.select({ disabled: users.disabled }).from(users).where(eq(users.id, p.userId)).get();
-    const spaceIds = p.spaceIds.filter((id) => canEditSpace(db, p.userId, id));
+    const spaceIds = p.spaceIds.filter((id) => getWorkspaceRole(db, p.userId, id));
     if (!user || user.disabled || !spaceIds.length) throw connectError();
     // Those added by hand on the computer were chosen there.
     // Deduplicate by (kind, accountId) and also by (kind, accountFingerprint) so the same CLI account never creates two agents.
@@ -287,7 +287,7 @@ export function createAgentPairing(app: FastifyInstance) {
             .flatMap((m) => (m.revokedAt ? [] : [m.spaceId])),
         ),
       ),
-    ].filter((id) => canEditSpace(db, computer.ownerUserId, id));
+    ].filter((id) => getWorkspaceRole(db, computer.ownerUserId, id));
     if (!user || user.disabled || !spaceIds.length) throw connectError();
     const had = new Set(its.map((i) => i.kind));
     const kinds = [...new Set(input.kinds)].filter((k) => !had.has(k) && !computer.skippedKinds.includes(k)).slice(0, Math.max(0, PER_COMPUTER - there.length));

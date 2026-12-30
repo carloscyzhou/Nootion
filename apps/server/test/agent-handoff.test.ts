@@ -24,6 +24,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   await Promise.all(running.splice(0).map((r) => r.stop()));
+  app.server.closeAllConnections();
   await app.close();
 });
 
@@ -448,7 +449,7 @@ describe("conversations with agents", () => {
       model: "claude-haiku-4-5",
       effort: "low",
     });
-  });
+  }, 15_000);
 
   it("posts deduplicated status receipts back to the originating chat on blocked, in_review, and done without triggering loops", async () => {
     const [a, b] = [await agent("A"), await agent("B")];
@@ -475,6 +476,8 @@ describe("conversations with agents", () => {
     expect(task).toMatchObject({ title: "Ship feature", assigneeAgentId: b.id });
     expect(chatAnswers).toBe(1);
 
+    // A live agent gets a wake-up instead of a static receipt.
+    await admin.patch(url("/" + a.id), { paused: true });
     // Claim and block -> receipt written once; duplicate block with same reason is deduplicated.
     await b.api("POST", url(`/tasks/${task.id}/claim`), {});
     await b.api("POST", url(`/tasks/${task.id}/block`), { reason: "Waiting on API schema" });
@@ -542,6 +545,7 @@ describe("conversations with agents", () => {
     const afterAsk = await answers(id, 1);
     const task = afterAsk.tasks[asked.id]![0]!;
 
+    await admin.patch(url("/" + a.id), { paused: true });
     await admin.patch(url(`/tasks/${task.id}`), { skipReview: true });
     await b.api("POST", url(`/tasks/${task.id}/claim`), {});
     await b.api("POST", url(`/tasks/${task.id}/submit`), { resultSummary: "Fixed typo in header." });

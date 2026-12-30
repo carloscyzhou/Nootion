@@ -1865,15 +1865,15 @@ export class AgentRunner {
           "GET",
           `/github/clone-credential?url=${encodeURIComponent(address)}`,
         );
-        const dir = cloneRepository(os.homedir(), cred);
+        const dir = cloneRepository(this.config.dataDir ?? os.homedir(), cred);
         this.clonedRepos.set(address, dir);
         this.cloneFailedAt.delete(address);
         this.missing.delete(address);
         this.log("info", `Auto-cloned ${address} to ${dir}`);
         return dir;
-      } catch (err) {
+      } catch {
         this.cloneFailedAt.set(address, Date.now());
-        this.log("warn", `Failed to auto-clone ${address}: ${err instanceof Error ? err.message : String(err)}`);
+        this.log("warn", `Failed to auto-clone ${address}`);
         return null;
       } finally {
         this.cloneInFlight.delete(address);
@@ -1905,13 +1905,17 @@ export class AgentRunner {
     for (const t of all) this.stopIfGone(t);
     for (const t of all) if (t.status === "done" && t.lastSubmittedByAgentId === me.id) await this.mergeAccepted(t);
     const taskById = new Map(all.map((t) => [t.id, t]));
-    for (const t of all) {
+    // Shared project visibility is not permission to clone a repository or start work.
+    const eligible = all.filter(t => t.assigneeAgentId === me.id || t.assigneeAgentIds?.includes(me.id) ||
+      t.pendingHandoffToAgentId === me.id || t.reviewerAgentId === me.id ||
+      (!t.assignedUserId && !t.assigneeAgentId && !t.assigneeAgentIds?.length && !t.invited?.length && t.ownerUserId === me.ownerUserId));
+    for (const t of eligible) {
       if (t.status !== "done" && t.status !== "cancelled" && t.project?.repository) {
         await this.ensureRepository(t.project.repository);
       }
     }
     // Not in another project's code: a task whose repository isn't on this computer is for another one.
-    const tasks = all.filter((t) => t.status !== "done" && t.status !== "cancelled" && !this.slots.has(t.id) && this.repoFor(t) !== null);
+    const tasks = eligible.filter((t) => t.status !== "done" && t.status !== "cancelled" && !this.slots.has(t.id) && this.repoFor(t) !== null);
     /** One that can't be started, as its worktree can't be made, doesn't keep the others from it. */
     const start = async (t: AgentTaskInfo, needsClaim: boolean) => {
       try {
@@ -1979,7 +1983,7 @@ export class AgentRunner {
         t.status === "todo" &&
         depsDone(t) &&
         !waitsForPlan(me, t) &&
-        (given(t) || (t.assigneeAgentId === null && t.assigneeAgentIds.length === 0 && matchesCaps(t))),
+        (given(t) || (!t.assignedUserId && t.ownerUserId === me.ownerUserId && t.assigneeAgentId === null && t.assigneeAgentIds.length === 0 && matchesCaps(t))),
     );
 
     for (const t of claimable) if (!this.full) await start(t, true);

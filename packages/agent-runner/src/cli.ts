@@ -601,7 +601,7 @@ async function main() {
     const space = wanted ? saved.flatMap((c) => c.spaces).find((s) => s.id === wanted || s.name === wanted) : undefined;
     if (wanted && !space) throw new Error(say(`没有接入名为「${wanted}」的空间。`, `Not connected to a space named "${wanted}".`));
     const projectOf = chooseProject({ home, dataDir: target.dataDir, defaultRepoDir: target.defaultRepoDir, repo: readArg(args, "--repo"), space: space?.id });
-    const findRepository = repositoryFinder(home, [projectOf("")]);
+    const findRepository = repositoryFinder(target.profileId ? target.dataDir : home, [projectOf("")]);
     fleet = new Fleet({
       home,
       dataDir: target.dataDir,

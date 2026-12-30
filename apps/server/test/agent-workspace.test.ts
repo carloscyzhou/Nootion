@@ -37,6 +37,9 @@ describe("agent-workspace security and diff/file reading", () => {
     expect(() => resolveWorkspaceFilePath(repoDir, "../secret.txt")).toThrow();
     expect(() => resolveWorkspaceFilePath(repoDir, "src/../../etc/passwd")).toThrow();
     expect(() => resolveWorkspaceFilePath(repoDir, ".git/config")).toThrow();
+    for (const file of [".env", "src/.env.local", ".ssh/id_ed25519", "src/.git/config", "private.pem"]) {
+      expect(() => resolveWorkspaceFilePath(repoDir, file)).toThrow();
+    }
     expect(() => resolveWorkspaceFilePath(repoDir, "src/app.ts\0.txt")).toThrow();
     expect(() => resolveWorkspaceFilePath(repoDir, "/etc/passwd")).toThrow();
 

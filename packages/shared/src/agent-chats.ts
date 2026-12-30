@@ -31,6 +31,7 @@ export type AgentChatActivityInput = z.infer<typeof agentChatActivityInput>;
 
 /** A conversation of a person with one of their agents, about a project or, without one, about all tasks. */
 export interface AgentChatInfo {
+  readOnly?: boolean;
   id: string;
   spaceId: string;
   projectId: string | null;

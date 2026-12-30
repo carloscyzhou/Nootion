@@ -57,6 +57,19 @@ const newTask = async (who: Client, body: Record<string, unknown> = {}) =>
 const packOf = async (call: Call, task: AgentTaskInfo) => (await call("context_pack", { task_id: task.id })).json().contextPack as AgentContextPack;
 
 describe("the memory agents share", () => {
+  it("keeps project revisions and hides peer agent names in history and search", async () => {
+    const writer = await agent(admin, "private-machine");
+    const peer = await agent(lea, "peer");
+    const first = await write(writer.call, { scope: "project", project_id: project.id, kind: "decision", title: "Release window", body: "Monday" });
+    const next = await write(writer.call, { id: first.id, body: "Friday" });
+    expect(next).toMatchObject({ body: "Friday", supersedesId: first.id });
+    const history = await peer.call("memory_list", { history_of: first.id });
+    expect(history.text).toContain("Monday");
+    expect(history.text).toContain("Friday");
+    expect(history.text).not.toContain("private-machine");
+    expect((await peer.call("memory_search", { query: "Release" })).text).not.toContain("private-machine");
+  });
+
   it("lets one agent read, find and get with its task what another wrote", async () => {
     const [claude, agy] = [await agent(admin, "claude"), await agent(admin, "agy", "antigravity")];
     const entry = await write(claude.call, {
@@ -143,14 +156,14 @@ describe("the memory agents share", () => {
     await admin.put(`/api/workspaces/${team}/members`, { userId: leaId, role: "viewer" });
     expect((await list(herApp)).total).toBe(1);
     expect((await lea.post("/api/memory", { scope: "space", spaceId: team, kind: "fact", title: "x" })).statusCode).toBe(403);
-    expect((await lea.post("/api/memory", { scope: "project", projectId: project.id, kind: "fact", title: "x" })).statusCode).toBe(403);
+    expect((await lea.post("/api/memory", { scope: "project", projectId: project.id, kind: "fact", title: "x" })).statusCode).toBe(200);
     await admin.delete(`/api/workspaces/${team}/members/${leaId}`);
     expect((await lea.get("/api/memory")).json().entries).toEqual([]);
     expect((await lea.post("/api/memory", { scope: "project", projectId: project.id, kind: "fact", title: "x" })).statusCode).toBe(404);
     // A token of another space doesn't reach it, nor does a read-only one write.
     const other = (await admin.post("/api/workspaces", { name: "Other" })).json().workspace.id;
     expect((await list(await appOf(admin, { workspaceIds: [other] }))).total).toBe(0);
-    expect((await (await appOf(admin, { readOnly: true }))("memory_list")).json().total).toBe(1);
+    expect((await (await appOf(admin, { readOnly: true }))("memory_list")).json().total).toBe(2);
     await expect((await appOf(admin, { readOnly: true }))("memory_write", { scope: "user", kind: "fact", title: "x" })).resolves.toMatchObject({ error: true });
   });
 

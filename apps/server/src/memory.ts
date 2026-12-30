@@ -43,7 +43,7 @@ const NOTE_CHARS = 400;
 export function createMemory(app: FastifyInstance) {
   const { db } = app;
 
-  function toEntries(rows: Row[]): MemoryEntry[] {
+  function toEntries(rows: Row[], viewerId?: string | null): MemoryEntry[] {
     const ids = (pick: (r: Row) => string | null) => [...new Set(rows.flatMap((r) => pick(r) ?? []))];
     const names = new Map(
       [
@@ -71,7 +71,9 @@ export function createMemory(app: FastifyInstance) {
     );
     return rows.map(({ ownerUserId: _, writtenByUserId, createdAt, updatedAt, lastVerifiedAt, ...r }) => ({
       ...r,
-      sourceName: names.get(r.sourceAgentId ?? writtenByUserId ?? "") ?? "",
+      ...(viewerId !== undefined && viewerId !== writtenByUserId && r.sourceAgentId
+        ? { sourceAgentId: null, sourceName: names.get(writtenByUserId ?? "") ?? "" }
+        : { sourceName: names.get(r.sourceAgentId ?? writtenByUserId ?? "") ?? "" }),
       createdAt: createdAt.toISOString(),
       updatedAt: updatedAt.toISOString(),
       lastVerifiedAt: lastVerifiedAt?.toISOString() ?? null,
@@ -99,7 +101,7 @@ export function createMemory(app: FastifyInstance) {
   function requireWrite(who: MemoryReader, place: Pick<Place, "scope" | "spaceId">) {
     if (place.scope === "user") {
       if (who.onOthersTask) throw new HttpError(403, "others_task", "You are working on someone else's task: your person's own memory can't be written here.");
-    } else if (!canEditSpace(db, who.userId, place.spaceId!)) {
+    } else if (place.scope === "project" ? !getWorkspaceRole(db, who.userId, place.spaceId!) : !canEditSpace(db, who.userId, place.spaceId!)) {
       throw new HttpError(403, "forbidden", "Only those who can edit this space write in its memory.");
     }
   }
@@ -189,6 +191,14 @@ export function createMemory(app: FastifyInstance) {
 
   function update(who: MemoryReader, id: string, input: MemoryUpdateInput, now = new Date()): MemoryEntry {
     const row = find(who, id);
+    if (row.scope === "project") {
+      if (who.agentId) requireOwn(who, row);
+      return supersede(who, id, {
+        title: input.title ?? row.title, body: input.body ?? row.body, kind: input.kind ?? row.kind,
+        tags: input.tags ?? row.tags, confidence: input.confidence ?? row.confidence,
+        sourceTaskId: row.sourceTaskId ?? undefined, reason: "revision",
+      }, now, true);
+    }
     requireOwn(who, row);
     if (row.status !== "active") throw new HttpError(409, "memory_not_active", `This entry is ${row.status}: it is kept as it was. Write a new one.`);
     const set = {
@@ -200,7 +210,7 @@ export function createMemory(app: FastifyInstance) {
     return toEntry(db.update(memoryEntries).set(set).where(eq(memoryEntries.id, id)).returning().get());
   }
 
-  function supersede(who: MemoryReader, id: string, { reason, ...input }: MemorySupersedeInput, now = new Date()): MemoryEntry {
+  function supersede(who: MemoryReader, id: string, { reason, ...input }: MemorySupersedeInput, now = new Date(), revision = false): MemoryEntry {
     const old = find(who, id);
     requireWrite(who, old);
     requireTask(who, input.sourceTaskId);
@@ -218,7 +228,7 @@ export function createMemory(app: FastifyInstance) {
             ...input,
             kind: input.kind ?? old.kind,
             tags: input.tags ?? old.tags,
-            body: `${input.body}\n\n(Replaces “${old.title}”: ${reason})`.trim(),
+            body: revision ? input.body : `${input.body}\n\n(Replaces “${old.title}”: ${reason})`.trim(),
             scope,
             ownerUserId,
             spaceId,
@@ -269,7 +279,7 @@ export function createMemory(app: FastifyInstance) {
       .offset(query.offset)
       .all();
     const next = query.offset + rows.length;
-    return { entries: toEntries(rows), total, nextOffset: rows.length && next < total ? next : null };
+    return { entries: toEntries(rows, who.userId), total, nextOffset: rows.length && next < total ? next : null };
   }
 
   /** An entry, and what stood in its place before and since, the latest first. */
@@ -279,7 +289,7 @@ export function createMemory(app: FastifyInstance) {
     for (let r: Row | undefined = row; (r = db.select().from(memoryEntries).where(eq(memoryEntries.supersedesId, r.id)).get());) chain.unshift(r);
     for (let r: Row | undefined = row; r?.supersedesId && (r = db.select().from(memoryEntries).where(eq(memoryEntries.id, r.supersedesId)).get());)
       chain.push(r);
-    return { entry: toEntry(row), history: toEntries(chain) };
+    return { entry: toEntries([row], who.userId)[0]!, history: toEntries(chain, who.userId) };
   }
 
   /**
@@ -309,7 +319,7 @@ export function createMemory(app: FastifyInstance) {
         .slice(0, 10)
         .map(({ r }) => r),
     ];
-    return toEntries(rows).map(({ id, scope, kind, title, body, confidence, sourceName, updatedAt }) => ({
+    return toEntries(rows, place.userId ?? null).map(({ id, scope, kind, title, body, confidence, sourceName, updatedAt }) => ({
       id,
       scope,
       kind,

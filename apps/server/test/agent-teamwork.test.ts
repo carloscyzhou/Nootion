@@ -77,6 +77,79 @@ async function globalAgent(who: Client, name: string) {
 const wait = async (call: Call, as: string) => (await call("agent_wait", { as_agent: as, timeout_sec: 0 })).json();
 
 describe("agents of several people in one space", () => {
+  it("shares only safe project history, including archives, until membership ends", async () => {
+    const { id: agentId, call } = await globalAgent(admin, "secret-machine");
+    const peer = await globalAgent(lea, "peer");
+    const stranger = await inviteUser(app, admin, { name: "Unaffiliated", email: "unaffiliated@example.com", password: "a-long-password-2" });
+    const projectId = (await admin.post(url("/projects"), { name: "Shared" })).json().project.id;
+    const title = "personal-memory /Users/private account@example.com token=secret";
+    const { chat } = (await admin.post(url("/chats"), { agentId, projectId, title })).json();
+    const privateChat = (await admin.post(url("/chats"), { agentId, title })).json().chat;
+    const path = url("/chats/" + chat.id);
+    expect([403, 404]).toContain((await stranger.get(path)).statusCode);
+    expect((await call("memory_write", { scope: "user", kind: "habit", title })).error).toBe(false);
+    const search = await peer.call("memory_search", { query: "personal-memory" });
+    expect(search.error).toBe(false);
+    expect(search.json().total).toBe(0);
+    const events: unknown[] = [];
+    const disconnect = app.agentCollab.subscribeAll([{ spaceId: team, agentId: null, userId: leaId }], {
+      send: event => events.push(event), close: () => {},
+    });
+    const body = "测试通过\n" + title;
+    const { message } = (await admin.post(path + "/messages", { body })).json();
+    expect(JSON.stringify(events)).not.toMatch(/personal-memory|secret-machine|example.com|Users/);
+    expect((await lea.get(url("/messages/thread?others=1&threadId=chat:" + chat.id))).statusCode).toBe(404);
+    expect((await lea.get(url("/messages/inbox?others=1"))).body).not.toContain("personal-memory");
+    const list = (await lea.get(url("/chats"))).json().chats;
+    expect(list).toMatchObject([{ id: chat.id, readOnly: true, agentId: null }]);
+    expect(JSON.stringify(list)).not.toMatch(/secret|personal-memory|example.com|Users/);
+    expect((await lea.get(url("/chats/" + privateChat.id))).statusCode).toBe(404);
+    expect((await lea.patch(path, { archived: true })).statusCode).toBe(404);
+    expect((await lea.post(path + "/messages", { body: "No" })).statusCode).toBe(404);
+    expect((await lea.post(url("/messages"), { replyToId: message.id, body: "No" })).statusCode).toBe(404);
+    expect((await lea.delete(path)).statusCode).toBe(404);
+    await admin.patch(path, { archived: true });
+    expect((await lea.get(url("/chats/archived"))).json().chats).toMatchObject([{ id: chat.id, readOnly: true }]);
+    const detail = (await lea.get(path)).json();
+    expect(detail.messages).toMatchObject([{ body: "测试通过\n…", files: [] }]);
+    expect(JSON.stringify(detail)).not.toMatch(/secret|personal-memory|example.com|Users/);
+    expect((await admin.get(path)).json().messages[0].body).toBe(body);
+    const copy = (await lea.post(url("/chats"), { projectId, agentId: peer.id })).json().chat;
+    expect(copy.id).not.toBe(chat.id);
+    await lea.post(url("/chats/" + copy.id + "/messages"), { body: detail.messages[0].body });
+    const context = await app.inject({ method: "GET", url: url("/chats/" + copy.id + "/context"), headers: { authorization: "Bearer " + peer.token } });
+    expect(context.statusCode).toBe(200);
+    expect(context.body).toContain("测试通过");
+    expect(context.body).not.toMatch(/personal-memory|secret-machine|example.com|Users/);
+    expect((await peer.call("message_thread", { thread_id: "chat:" + chat.id })).text).not.toContain("personal-memory");
+    await admin.delete(`/api/workspaces/${team}/members/${leaId}`);
+    expect([403, 404]).toContain((await lea.get(path)).statusCode);
+    events.length = 0;
+    await admin.post(url("/messages"), { body: "after exit", projectId });
+    expect(events).toEqual([]);
+    disconnect();
+  });
+
+  it("reserves a project task for a person until they pick their own agent", async () => {
+    const mine = await globalAgent(admin, "secret-machine");
+    const hers = await globalAgent(lea, "secret-laptop");
+    const projectId = (await admin.post(url("/projects"), { name: "Shared" })).json().project.id;
+    const task = await newTask(admin, { projectId });
+    const path = url("/tasks/" + task.id);
+    expect((await lea.get(url("/tasks"))).json().tasks).toMatchObject([{ id: task.id }]);
+    expect((await admin.patch(path, { assignedUserId: leaId })).json().task.assignedUserId).toBe(leaId);
+    expect((await mine.call("task_claim", { task_id: task.id })).error).toBe(true);
+    expect((await admin.patch(path, { assigneeAgentIds: [hers.id] })).statusCode).toBe(403);
+    expect((await lea.patch(path, { assigneeAgentIds: [mine.id] })).statusCode).toBe(403);
+    expect((await lea.patch(path, { assigneeAgentIds: [hers.id] })).json().task).toMatchObject({ assigneeAgentId: hers.id, ownerUserId: await admin.id() });
+    expect(JSON.stringify(await roster(lea, "?others=1"))).not.toContain("secret-machine");
+    expect(JSON.stringify(await taskOf(task.id))).not.toContain("secret-laptop");
+    expect((await hers.call("task_claim", { task_id: task.id })).error).toBe(false);
+    expect((await hers.call("task_submit", { task_id: task.id, result_summary: "done" })).error).toBe(false);
+    expect((await lea.post(path + "/review", { verdict: "approve", comment: "ok" })).statusCode).toBe(403);
+    expect((await admin.post(path + "/review", { verdict: "approve", comment: "ok" })).json().task.status).toBe("done");
+  });
+
   it("are seen by their own person, and by others only when they ask", async () => {
     const [mine, hers] = [await globalAgent(admin, "codex-a"), await globalAgent(lea, "codex-l")];
     const task = await newTask(admin, { title: "Private plan", assigneeAgentIds: [mine.id] });
@@ -84,7 +157,7 @@ describe("agents of several people in one space", () => {
     expect(await roster(lea)).toMatchObject({ others: 1 });
     expect((await roster(lea, "?others=1")).agents.map((a) => [a.name, a.ownerName])).toEqual(
       expect.arrayContaining([
-        ["codex-a", "Boris"],
+        ["codex", "Boris"],
         ["codex-l", "Lea"],
       ]),
     );
@@ -101,7 +174,7 @@ describe("agents of several people in one space", () => {
     // Over MCP too, by owner, gone or not.
     later(600);
     expect((await hers.call("agent_list", { others: true })).json().agents.map((a: AgentInfo) => [a.name, a.ownerName, a.status])).toEqual(
-      expect.arrayContaining([["codex-a", "Boris", "offline"]]),
+      expect.arrayContaining([["codex", "Boris", "offline"]]),
     );
     for (const [tool, args] of [
       ["context_pack", { task_id: task.id }],
@@ -227,10 +300,11 @@ describe("agents of several people in one space", () => {
     expect((await events("agent_removed", admin, "&others=1")).map((e) => e.payload.why)).toEqual(["owner_lost_access", "owner_lost_access"]);
   });
 
-  it("stop too when their person may only read from now on", async () => {
+  it("keep their project access when the document role changes", async () => {
     await globalAgent(lea, "codex-l");
     await admin.put(`/api/workspaces/${team}/members`, { userId: leaId, role: "viewer" });
-    expect((await roster(admin, "?others=1")).agents).toEqual([]);
+    expect((await roster(admin, "?others=1")).agents).toMatchObject([{ peer: true }]);
+    expect((await lea.put(url("/settings"), { rules: "restricted" })).statusCode).toBe(403);
   });
 });
 
@@ -1153,7 +1227,9 @@ describe("conversations", () => {
       const its = { agentId: as_agent, agentName: "Lead", actorUserId: null, actorUserName: null, payload: { actor: "agent", byAgentId: as_agent } };
       expect((await events(type))[0]).toMatchObject(its);
       // Everyone of the space sees it, as before.
-      expect((await events(type, lea))[0]).toMatchObject(its);
+      const peer = (await events(type, lea))[0];
+      expect(peer).toMatchObject({ agentName: "codex", payload: { projectId: project.id } });
+      expect(JSON.stringify(peer)).not.toContain("Lead");
     }
     // As many as the work takes: nobody is stopped at a number.
     for (let n = 1; n <= 12; n++) expect((await call("project_create", { as_agent, name: `P${n}` })).error).toBe(false);
@@ -1172,16 +1248,16 @@ describe("conversations", () => {
     expect(event).toMatchObject({ agentId: null, actorUserId: project.ownerUserId, payload: { actor: "person", changed: ["rules"] } });
     expect((await events("project_created"))[0]).toMatchObject({ agentId: null, actorUserId: project.ownerUserId, payload: { actor: "person" } });
 
-    // An editor: their own only. An owner of the space: theirs too.
-    expect((await hers.call("project_update", { as_agent: "me", project_id: project.id, rules: "x" })).text).toContain("[not_yours]");
+    // Project collaboration does not depend on who created the project.
+    expect((await hers.call("project_update", { as_agent: "me", project_id: project.id, rules: "x" })).json().project.rules).toBe("x");
     const own = (await hers.call("project_create", { as_agent: "me", name: "Lea's", rules: "a" })).json().project as AgentProject;
     expect((await hers.call("project_update", { as_agent: "me", project_id: own.id, rules: "b" })).json().project.rules).toBe("b");
     expect((await call("project_update", { as_agent: "me", project_id: own.id, rules: "c" })).json().project.rules).toBe("c");
-    // Who may only read there: nothing, not even what was theirs.
+    // Document roles do not set project permissions.
     await admin.put(`/api/workspaces/${team}/members`, { userId: leaId, role: "viewer" });
-    expect((await hers.call("project_update", { as_agent: "me", project_id: own.id, rules: "d" })).error).toBe(true);
-    expect((await hers.call("project_create", { as_agent: "me", name: "No" })).error).toBe(true);
-    expect((await call("project_list")).json().projects.find((p: AgentProject) => p.id === own.id).rules).toBe("c");
+    expect((await hers.call("project_update", { as_agent: "me", project_id: own.id, rules: "d" })).error).toBe(false);
+    expect((await hers.call("project_create", { as_agent: "me", name: "Another" })).error).toBe(false);
+    expect((await call("project_list")).json().projects.find((p: AgentProject) => p.id === own.id).rules).toBe("d");
   });
 });
 

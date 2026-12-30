@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { MultipartFile } from "@fastify/multipart";
 import type { FastifyInstance } from "fastify";
 import { and, eq, inArray, isNull, lte } from "drizzle-orm";
-import { atLeast, t, WORKSPACE_ROLE_TO_PAGE_ROLE, type AgentFile } from "@nootion/shared";
+import { t, type AgentFile } from "@nootion/shared";
 import type { AgentCaller } from "./agents.js";
 import { usedAttachmentIds, UNUSED_GRACE } from "./attachment-uses.js";
 import { uploadedMimeType, type AttachmentRow } from "./attachments.js";
@@ -65,9 +65,8 @@ export function createAgentFiles(app: FastifyInstance) {
     return link as Extract<Link, { kind: K }>;
   }
 
-  function requireSender(caller: AgentCaller) {
-    if (caller.type === "human" && !atLeast(WORKSPACE_ROLE_TO_PAGE_ROLE[caller.spaceRole], "commenter"))
-      throw new HttpError(403, "forbidden", "Commenter access is required to send files.");
+  function requireSender(caller: AgentCaller, spaceId: string) {
+    if (!getWorkspaceRole(db, caller.userId, spaceId)) throw new HttpError(403, "forbidden", "Space membership required.");
   }
 
   async function receive(spaceId: string, ownerUserId: string, file: MultipartFile | undefined): Promise<AgentFile> {
@@ -93,7 +92,7 @@ export function createAgentFiles(app: FastifyInstance) {
   return {
     /** Keeps a file for messages and tasks of the space to come. */
     async add(caller: AgentCaller, spaceId: string, file: MultipartFile | undefined): Promise<AgentFile> {
-      requireSender(caller);
+      requireSender(caller, spaceId);
       if (caller.type === "agent") app.agentCollab.requireActive(caller.agentId);
       return receive(spaceId, caller.userId, file);
     },
@@ -133,7 +132,7 @@ export function createAgentFiles(app: FastifyInstance) {
     },
 
     uploadLink(caller: AgentCaller, spaceId: string) {
-      requireSender(caller);
+      requireSender(caller, spaceId);
       if (caller.type === "agent") app.agentCollab.requireActive(caller.agentId);
       const tokenId = caller.type === "human" ? (caller.tokenId ?? null) : null;
       return makeLink({
@@ -153,7 +152,6 @@ export function createAgentFiles(app: FastifyInstance) {
       const role = user && !user.disabled ? getWorkspaceRole(db, link.userId, link.spaceId) : null;
       const still =
         role &&
-        atLeast(WORKSPACE_ROLE_TO_PAGE_ROLE[role], "commenter") &&
         (!link.agentId ||
           db
             .select({ id: agents.id })

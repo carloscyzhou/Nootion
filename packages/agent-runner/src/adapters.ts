@@ -713,8 +713,11 @@ async function runCli(
       spawnEnv[`GIT_CONFIG_KEY_${baseCount}`] = "credential.https://github.com.useHttpPath";
       spawnEnv[`GIT_CONFIG_VALUE_${baseCount}`] = "true";
       spawnEnv[`GIT_CONFIG_KEY_${baseCount + 1}`] = "credential.https://github.com.helper";
-      spawnEnv[`GIT_CONFIG_VALUE_${baseCount + 1}`] = `!${JSON.stringify(process.execPath)} ${JSON.stringify(process.argv[1])} git-credential`;
-      spawnEnv.GIT_CONFIG_COUNT = String(baseCount + 2);
+      // Clear inherited GitHub helpers before installing this user's helper.
+      spawnEnv[`GIT_CONFIG_VALUE_${baseCount + 1}`] = "";
+      spawnEnv[`GIT_CONFIG_KEY_${baseCount + 2}`] = "credential.https://github.com.helper";
+      spawnEnv[`GIT_CONFIG_VALUE_${baseCount + 2}`] = `!${JSON.stringify(process.execPath)} ${JSON.stringify(process.argv[1])} git-credential`;
+      spawnEnv.GIT_CONFIG_COUNT = String(baseCount + 3);
     } catch {
       // Ignore malformed mcpUrl.
     }

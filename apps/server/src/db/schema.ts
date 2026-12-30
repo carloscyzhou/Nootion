@@ -1513,6 +1513,7 @@ export const agentTasks = sqliteTable(
     // Every agent the task was given to: any of them may claim it.
     assigneeAgentIds: text("assignee_agent_ids", { mode: "json" }).$type<string[]>().notNull().default([]),
     // Agents of other people it is offered to, until their owner says yes.
+    assignedUserId: text("assigned_user_id").references(() => users.id, { onDelete: "set null" }),
     invitedAgentIds: text("invited_agent_ids", { mode: "json" }).$type<string[]>().notNull().default([]),
     reviewerAgentId: text("reviewer_agent_id").references(() => agents.id, { onDelete: "set null" }),
     lastSubmittedByAgentId: text("last_submitted_by_agent_id").references(() => agents.id, { onDelete: "set null" }),

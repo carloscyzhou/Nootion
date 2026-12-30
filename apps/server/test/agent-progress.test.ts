@@ -24,6 +24,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   await Promise.all(runners.splice(0).map((r) => r.stop()));
+  app.server.closeAllConnections();
   await app.close();
   fs.rmSync(root, { recursive: true, force: true });
 });

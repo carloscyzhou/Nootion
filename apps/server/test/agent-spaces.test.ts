@@ -40,6 +40,7 @@ beforeEach(async () => {
   home = fs.mkdtempSync(path.join(os.tmpdir(), "nootion-home-"));
 });
 afterEach(async () => {
+  app.server.closeAllConnections();
   await app.close();
   fs.rmSync(home, { recursive: true, force: true });
 });

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, notInArray } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, notInArray, or } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import {
   AGENT_MAX_BODY_CHARS,
@@ -459,6 +459,34 @@ export function createAgentChats(app: FastifyInstance) {
     return chat;
   }
 
+  // Never spread a stored row into a peer response. Legacy text has no provenance.
+  const sharedInfo = (chat: Row): AgentChatInfo => ({
+    id: chat.id, spaceId: chat.spaceId, projectId: chat.projectId, readOnly: true,
+    title: chat.createdAt.toISOString().slice(0, 16).replace("T", " ") + " UTC",
+    agentId: null, model: "", effort: "", summary: "", summarizedSeq: 0,
+    archived: !!chat.archivedAt, waiting: false,
+    createdAt: chat.createdAt.toISOString(), updatedAt: chat.updatedAt.toISOString(),
+  });
+
+  function sharedMessages(chat: Row): AgentMessageInfo[] {
+    const rows = db.select({ fromType: agentMessages.fromType,
+      body: agentMessages.body, createdAt: agentMessages.createdAt })
+      .from(agentMessages).where(and(eq(agentMessages.spaceId, chat.spaceId),
+        eq(agentMessages.threadId, threadOf(chat.id)))).orderBy(asc(agentMessages.seq)).all();
+    return rows.map((m, index) => ({
+      id: chat.id + "-" + index, seq: index + 1, cursor: "", spaceId: chat.spaceId,
+      projectId: chat.projectId, threadId: threadOf(chat.id), taskId: null,
+      fromType: m.fromType, fromUserId: null, fromAgentId: null, toAgentId: null,
+      senderName: m.fromType, recipientName: null, kind: "message",
+      body: m.body.split(/\r?\n/).map(line =>
+        /^(?:OK|Done|Approved|Tests passed|收到|同意|已完成|测试通过|验收通过|继续|谢谢)[。.!！]?$/iu.test(line.trim())
+          ? line.trim() : "…").join("\n").replace(/…(?:\n…)+/g, "…"),
+      files: [], attachmentUrl: null, replyToId: null, mentions: [], round: 0,
+      pageId: null, commentThreadId: null, answeredAt: null, question: null,
+      answerTo: null, readBy: [], createdAt: m.createdAt.toISOString(),
+    }));
+  }
+
   const teamOf = (userId: string, spaceId: string) => collab.listAgents(spaceId, { viewer: { userId, all: false } }).filter((a) => !a.parentAgentId && !a.revokedAt);
   function requireAgent(userId: string, spaceId: string, agentId: string) {
     if (!teamOf(userId, spaceId).some((a) => a.id === agentId)) throw new HttpError(400, "unknown_agent", "Talk with one of your own agents in this space.");
@@ -474,10 +502,10 @@ export function createAgentChats(app: FastifyInstance) {
       return db
         .select()
         .from(agentChats)
-        .where(and(eq(agentChats.spaceId, spaceId), eq(agentChats.ownerUserId, caller.userId), isNotNull(agentChats.archivedAt)))
+        .where(and(eq(agentChats.spaceId, spaceId), or(eq(agentChats.ownerUserId, caller.userId), isNotNull(agentChats.projectId)), isNotNull(agentChats.archivedAt)))
         .orderBy(desc(agentChats.archivedAt))
         .all()
-        .map((r) => toInfo(r));
+        .map((r) => r.ownerUserId === caller.userId ? toInfo(r) : sharedInfo(r));
     },
 
     /** For good, with all that was said in it. The tasks made in it stay. */
@@ -495,12 +523,12 @@ export function createAgentChats(app: FastifyInstance) {
       const rows = db
         .select()
         .from(agentChats)
-        .where(and(eq(agentChats.spaceId, spaceId), eq(agentChats.ownerUserId, caller.userId), isNull(agentChats.archivedAt)))
+        .where(and(eq(agentChats.spaceId, spaceId), or(eq(agentChats.ownerUserId, caller.userId), isNotNull(agentChats.projectId)), isNull(agentChats.archivedAt)))
         .orderBy(desc(agentChats.updatedAt))
-        .limit(200)
         .all();
       const groups = tasksByChat(spaceId, rows.map((r) => r.id));
       return rows.map((r) => {
+        if (r.ownerUserId !== caller.userId) return sharedInfo(r);
         const group = groups.get(r.id);
         return { ...toInfo(r, group?.running), openTaskIds: group?.ids ?? [] };
       });
@@ -609,6 +637,11 @@ export function createAgentChats(app: FastifyInstance) {
     },
 
     read(caller: AgentCaller, spaceId: string, id: string): { chat: AgentChatInfo; usageBy: AgentUsage[]; messages: AgentMessageInfo[]; tasks: Record<string, AgentTaskInfo[]>; talks: Record<string, AgentChatTalkInfo[]>; liveActivity: AgentChatActivity | null } {
+      const peer = row(spaceId, id);
+      if (caller.type === "human" && peer?.projectId && peer.ownerUserId !== caller.userId) {
+        requireProject(spaceId, peer.projectId);
+        return { chat: sharedInfo(peer), messages: sharedMessages(peer), usageBy: [], tasks: {}, talks: {}, liveActivity: null };
+      }
       const chat = own(caller, spaceId, id);
       const viewer = collab.viewerOf(caller, false);
       const { messages } = collab.getThread(spaceId, { threadId: threadOf(id), recentLimit: 500, viewer });
@@ -747,7 +780,7 @@ export function createAgentChats(app: FastifyInstance) {
       if (!chat.backupAgentId || caller.type !== "agent" || chat.archivedAt || chat.agentId !== caller.agentId) return { moved: false };
       const team = teamOf(chat.ownerUserId, spaceId);
       if (team.find((a) => a.id === caller.agentId)?.quota?.state !== "exhausted") return { moved: false };
-      const project = collab.listProjects(spaceId).find((p) => p.id === chat.projectId);
+      const project = collab.listProjects(spaceId, chat.ownerUserId).find((p) => p.id === chat.projectId);
       if (chat.projectId && (!project || project.archivedAt)) return { moved: false };
       const open = unanswered(db.select().from(agentMessages).where(eq(agentMessages.threadId, threadOf(id))).all());
       if (!open.some((m) => m.id === messageId) || open.some((m) => m.toAgentId !== caller.agentId)) return { moved: false };
@@ -781,8 +814,8 @@ export function createAgentChats(app: FastifyInstance) {
     /** All that is needed to answer, whoever answered before: what was said since the summary, the memory, the rules and the team. */
     context(caller: AgentCaller, spaceId: string, id: string): AgentChatContext {
       const chat = answered(caller, spaceId, id);
-      const project = chat.projectId ? collab.listProjects(spaceId).find((p) => p.id === chat.projectId) : undefined;
-      const names = new Map(collab.listAgents(spaceId, { includeRevoked: true }).map((a) => [a.id, a.name]));
+      const project = chat.projectId ? collab.listProjects(spaceId, chat.ownerUserId).find((p) => p.id === chat.projectId) : undefined;
+      const names = new Map(collab.listAgents(spaceId, { includeRevoked: true, viewer: { userId: caller.userId } }).map((a) => [a.id, a.name]));
       const said = db
         .select()
         .from(agentMessages)

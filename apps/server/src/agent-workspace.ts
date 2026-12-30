@@ -15,10 +15,12 @@ import {
   type WorkspaceFileStatus,
   type WorkspaceTreeResponse,
 } from "@nootion/shared";
-import { agentTasks } from "./db/schema.js";
+import { agentTasks, agents, effectiveWorkspaceMembers } from "./db/schema.js";
 import { HttpError } from "./http.js";
 
 /** Maximum bytes returned for a single file body or unified diff (200 KB). */
+const privatePath = (name: string) => /(?:^|\/)(?:\.git|\.ssh|\.aws|\.nootion|\.nootion-worktrees|\.env(?:\..*)?|\.npmrc|\.netrc|\.git-credentials|id_rsa|id_ed25519|[^/]+\.(?:pem|p12|key))(?:\/|$)/i.test(name);
+
 export const WORKSPACE_MAX_BYTES = 200 * 1024;
 const COMMIT_RE = /^[0-9a-f]{6,40}$/i;
 const MAX_FILES = 300;
@@ -166,7 +168,7 @@ export function resolveWorkspaceFilePath(rootDir: string, rawPath: string): { re
 
   candidate = candidate.replace(/^\.\//, "").replace(/^\/+/, "");
   const segments = candidate.split("/").filter(Boolean);
-  if (!segments.length || segments.some((s) => s === ".." || s === ".") || segments[0] === ".git") {
+  if (!segments.length || segments.some((s) => s === ".." || s === ".") || privatePath(segments.join("/"))) {
     throw new HttpError(400, "invalid_path", "File path escapes or targets a restricted directory.");
   }
 
@@ -432,7 +434,7 @@ export async function listWorkspaceTree(rootDir: string | null, now = Date.now()
   } catch {
     return { available: false, files: [], truncated: false };
   }
-  const all = [...new Set(listed.split("\0").filter(Boolean))].sort();
+  const all = [...new Set(listed.split("\0").filter(file => file && !privatePath(file)))].sort();
   const tree = { available: true, files: all.slice(0, MAX_TREE_FILES), truncated: all.length > MAX_TREE_FILES };
   trees.set(root, { at: now, tree });
   return tree;
@@ -577,10 +579,30 @@ export async function resolveLocalWorkspace(
     projectId: string | null;
     worktree?: string | null;
     chat?: boolean;
+    viewerId?: string;
     handoffWorktree?: string | null;
     repository?: string | null;
   },
 ): Promise<string | null> {
+  // A repository match alone does not prove ownership of a local checkout.
+  if (opts.viewerId) {
+    const members = app.db.select({ id: effectiveWorkspaceMembers.userId }).from(effectiveWorkspaceMembers)
+      .where(eq(effectiveWorkspaceMembers.workspaceId, opts.spaceId)).all();
+    if (!members.some(m => m.id === opts.viewerId)) return null;
+    const foreign = app.db.select({ owner: agents.ownerUserId }).from(agents).where(eq(agents.spaceId, opts.spaceId)).all();
+    if (members.some(m => m.id !== opts.viewerId) || foreign.some(m => m.owner !== opts.viewerId)) {
+      if (!opts.projectId) return null;
+      const own = app.db.select({ dir: agentTasks.worktree }).from(agentTasks)
+        .innerJoin(agents, eq(agentTasks.assigneeAgentId, agents.id))
+        .where(and(eq(agentTasks.spaceId, opts.spaceId), eq(agentTasks.projectId, opts.projectId),
+          eq(agents.ownerUserId, opts.viewerId), eq(agentTasks.ownerUserId, opts.viewerId), isNotNull(agentTasks.worktree)))
+        .orderBy(desc(agentTasks.updatedAt)).all();
+      for (const { dir } of own) {
+        if (dir && (opts.chat || opts.worktree === dir) && await isGitRepo(dir)) return path.resolve(dir);
+      }
+      return null;
+    }
+  }
   for (const direct of [opts.worktree, opts.handoffWorktree]) {
     if (direct && fs.existsSync(direct)) return path.resolve(direct);
   }

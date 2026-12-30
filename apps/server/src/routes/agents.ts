@@ -57,19 +57,19 @@ import { connectScript, PAIRING_CODE, runnerSource } from "../agent-pairing.js";
 import { findTokenUser } from "../api-tokens.js";
 import { sendAttachment } from "../attachments.js";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
-import { canEditSpace, getWorkspaceRole, memberWorkspaceIds } from "../permissions.js";
+import { getWorkspaceRole, memberWorkspaceIds } from "../permissions.js";
 
 const PING = "event: ping\ndata: {}\n\n";
 
 /** Ensures the request is made directly by a signed-in human in the web UI (never via any API or agent token, §6). */
-function requireHumanSessionEditor(app: FastifyInstance, req: FastifyRequest, spaceId: string) {
+function requireAgentMember(app: FastifyInstance, req: FastifyRequest, spaceId: string, settings = false) {
   if (req.tokenScope) {
     throw new HttpError(403, "token_not_allowed", "Managing agent tokens, or the space's settings, is restricted to humans.");
   }
   const user = requireUser(req);
   const role = getWorkspaceRole(app.db, user.id, spaceId);
   if (!role) throw notFound();
-  if (!atLeast(WORKSPACE_ROLE_TO_PAGE_ROLE[role], "editor")) {
+  if (settings && !atLeast(WORKSPACE_ROLE_TO_PAGE_ROLE[role], "editor")) {
     throw new HttpError(403, "forbidden", "Editor or owner role in this space is required.");
   }
   return user;
@@ -87,9 +87,9 @@ function oneOf(known: readonly string[], what: string, list?: string): string[] 
 const others = (query: { others?: string }) => query.others === "1";
 
 /** Every space asked for is one the person can edit. */
-function requireEditableSpaces(app: FastifyInstance, userId: string, spaceIds: string[]) {
+function requireMemberSpaces(app: FastifyInstance, userId: string, spaceIds: string[]) {
   for (const id of spaceIds)
-    if (!canEditSpace(app.db, userId, id)) throw new HttpError(403, "forbidden", "Editor or owner role in each of these spaces is required.");
+    if (!getWorkspaceRole(app.db, userId, id)) throw new HttpError(403, "forbidden", "Membership in each space is required.");
   return [...new Set(spaceIds)];
 }
 
@@ -115,13 +115,13 @@ function resolveDirectAgentCaller(app: FastifyInstance, req: FastifyRequest, que
 }
 
 /** What a stream listens to: the space asked for, or all those of the agent. */
-function streamTargets(app: FastifyInstance, req: FastifyRequest, querySpaceId?: string): { spaceId: string; agentId: string | null }[] {
+function streamTargets(app: FastifyInstance, req: FastifyRequest, querySpaceId?: string): { spaceId: string; agentId: string | null; userId?: string }[] {
   if (req.tokenScope?.agentId && !querySpaceId) {
     const targets = app.agentCollab.spacesOf(req.tokenScope.agentId).map((s) => ({ spaceId: s.spaceId, agentId: s.agent.id }));
     if (targets.length) return targets;
   }
   const { caller, spaceId } = resolveDirectAgentCaller(app, req, querySpaceId);
-  return [{ spaceId, agentId: caller.type === "agent" ? caller.agentId : null }];
+  return [{ spaceId, userId: caller.userId, agentId: caller.type === "agent" ? caller.agentId : null }];
 }
 
 /** The runner that speaks for an agent, by its identity. Told anew with each of its calls, so kept nowhere. */
@@ -152,21 +152,21 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
   // --- Connecting the agents of a computer (agent-pairing.ts) ---
 
   app.post<{ Params: { spaceId: string } }>("/spaces/:spaceId/agents/pairings", async (req) => {
-    const user = requireHumanSessionEditor(app, req, req.params.spaceId);
+    const user = requireAgentMember(app, req, req.params.spaceId);
     const input = parseBody(agentPairingInput, req.body ?? {});
-    const spaceIds = requireEditableSpaces(app, user.id, input.spaceIds ?? [req.params.spaceId]);
+    const spaceIds = requireMemberSpaces(app, user.id, input.spaceIds ?? [req.params.spaceId]);
     return { pairing: app.agentPairing.create(req.params.spaceId, user.id, Date.now(), { ...input, spaceIds }) };
   });
 
   app.put<{ Params: { spaceId: string; pairingId: string } }>("/spaces/:spaceId/agents/pairings/:pairingId", async (req) => {
-    const user = requireHumanSessionEditor(app, req, req.params.spaceId);
+    const user = requireAgentMember(app, req, req.params.spaceId);
     const { spaceIds: wanted, ...input } = parseBody(agentPairingUpdate, req.body);
-    const spaceIds = requireEditableSpaces(app, user.id, wanted);
+    const spaceIds = requireMemberSpaces(app, user.id, wanted);
     return { pairing: app.agentPairing.choose(req.params.spaceId, user.id, req.params.pairingId, { spaceIds, ...input }) };
   });
 
   app.get<{ Params: { spaceId: string; pairingId: string } }>("/spaces/:spaceId/agents/pairings/:pairingId", async (req) => {
-    const user = requireHumanSessionEditor(app, req, req.params.spaceId);
+    const user = requireAgentMember(app, req, req.params.spaceId);
     return { pairing: app.agentPairing.get(req.params.spaceId, user.id, req.params.pairingId) };
   });
 
@@ -254,7 +254,7 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
     return {
       conversations: app.agentCollab.listConversations(
         user.id,
-        reached.filter((id) => canEditSpace(app.db, user.id, id)),
+        reached.filter((id) => getWorkspaceRole(app.db, user.id, id)),
       ),
     };
   });
@@ -363,7 +363,7 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
   });
 
   app.post<{ Params: { spaceId: string } }>("/spaces/:spaceId/agents/tokens", async (req) => {
-    const user = requireHumanSessionEditor(app, req, req.params.spaceId);
+    const user = requireAgentMember(app, req, req.params.spaceId);
     const input = parseBody(createAgentTokenInput, req.body);
     return app.agentCollab.createAgentToken(req.params.spaceId, user.id, input);
   });
@@ -375,21 +375,21 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
   });
 
   app.patch<{ Params: { spaceId: string; agentId: string } }>("/spaces/:spaceId/agents/:agentId", async (req) => {
-    const user = requireHumanSessionEditor(app, req, req.params.spaceId);
+    const user = requireAgentMember(app, req, req.params.spaceId);
     const input = parseBody(updateAgentByHumanInput, req.body);
     return { agent: app.agentCollab.updateAgentByHuman(req.params.spaceId, user.id, req.params.agentId, input) };
   });
 
   // The spaces an agent works in, by its owner.
   app.put<{ Params: { spaceId: string; agentId: string } }>("/spaces/:spaceId/agents/:agentId/spaces", async (req) => {
-    const user = requireHumanSessionEditor(app, req, req.params.spaceId);
+    const user = requireAgentMember(app, req, req.params.spaceId);
     const input = parseBody(agentSpacesInput, req.body);
-    const spaceIds = requireEditableSpaces(app, user.id, input.spaceIds);
+    const spaceIds = requireMemberSpaces(app, user.id, input.spaceIds);
     return { agents: app.agentCollab.setAgentSpaces(req.params.spaceId, user.id, req.params.agentId, spaceIds, input.newSpaces) };
   });
 
   app.delete<{ Params: { spaceId: string; agentId: string } }>("/spaces/:spaceId/agents/:agentId/token", async (req) => {
-    const user = requireHumanSessionEditor(app, req, req.params.spaceId);
+    const user = requireAgentMember(app, req, req.params.spaceId);
     return { agent: app.agentCollab.revokeAgentToken(req.params.spaceId, user.id, req.params.agentId) };
   });
 
@@ -411,23 +411,28 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
   });
 
   app.put<{ Params: { spaceId: string } }>("/spaces/:spaceId/agents/settings", async (req) => {
-    const user = requireHumanSessionEditor(app, req, req.params.spaceId);
+    const user = requireAgentMember(app, req, req.params.spaceId, true);
     const input = parseBody(spaceAgentSettingsInput, req.body);
     return { settings: app.agentCollab.updateSettings(req.params.spaceId, user.id, input) };
   });
 
   // --- Projects ---
 
-  app.get<{ Params: { spaceId: string } }>("/spaces/:spaceId/agents/projects", async (req) => {
+  app.get<{ Params: { spaceId: string } }>("/spaces/:spaceId/agents/people", async (req) => {
     resolveSpaceCaller(app, req, req.params.spaceId);
-    return { projects: app.agentCollab.listProjects(req.params.spaceId) };
+    return { people: app.agentCollab.projectPeople(req.params.spaceId) };
+  });
+
+  app.get<{ Params: { spaceId: string } }>("/spaces/:spaceId/agents/projects", async (req) => {
+    const caller = resolveSpaceCaller(app, req, req.params.spaceId);
+    return { projects: app.agentCollab.listProjects(req.params.spaceId, caller.userId) };
   });
 
   app.post<{ Params: { spaceId: string } }>("/spaces/:spaceId/agents/projects", async (req) => {
     if (req.tokenScope) {
       // Someone's app, or a conversation, may start one.
       const caller = resolveSpaceCaller(app, req, req.params.spaceId);
-      if (caller.type === "agent" ? !app.agentCollab.mayGiveWork(caller.agentId) : !atLeast(WORKSPACE_ROLE_TO_PAGE_ROLE[caller.spaceRole], "editor")) {
+      if (caller.type === "agent" ? !app.agentCollab.mayGiveWork(caller.agentId) : req.tokenScope.readOnly) {
         throw new HttpError(
           403,
           "busy_agent",
@@ -449,7 +454,7 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
         project: app.agentCollab.createProject(req.params.spaceId, caller.userId, { name, ...(pageIds ? { pageIds } : {}), ...told }, new Date(), caller.type === "agent" ? caller.agentId : undefined),
       };
     }
-    const user = requireHumanSessionEditor(app, req, req.params.spaceId);
+    const user = requireAgentMember(app, req, req.params.spaceId);
     return { project: app.agentCollab.createProject(req.params.spaceId, user.id, parseBody(agentProjectInput, req.body)) };
   });
 
@@ -462,12 +467,12 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
       );
       return { project: app.agentCollab.updateProjectAs(caller, req.params.spaceId, req.params.projectId, input) };
     }
-    const user = requireHumanSessionEditor(app, req, req.params.spaceId);
+    const user = requireAgentMember(app, req, req.params.spaceId);
     return { project: app.agentCollab.updateProject(req.params.spaceId, user.id, req.params.projectId, parseBody(agentProjectUpdate, req.body)) };
   });
 
   app.delete<{ Params: { spaceId: string; projectId: string } }>("/spaces/:spaceId/agents/projects/:projectId", async (req) => {
-    const user = requireHumanSessionEditor(app, req, req.params.spaceId);
+    const user = requireAgentMember(app, req, req.params.spaceId);
     app.agentCollab.deleteProject(req.params.spaceId, user.id, req.params.projectId);
     return { ok: true };
   });
@@ -479,7 +484,7 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
       url: "/spaces/:spaceId/agents/projects/:projectId/members/:agentId",
       handler: async (req) => {
         const { spaceId, projectId, agentId } = req.params;
-        const user = requireHumanSessionEditor(app, req, spaceId);
+        const user = requireAgentMember(app, req, spaceId);
         return { project: app.agentCollab.setProjectMember(spaceId, user.id, projectId, agentId, method === "PUT") };
       },
     });
@@ -539,19 +544,19 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
   // Work told in a few sentences: one of the person's agents proposes tasks, the person makes them.
   const plans = createAgentPlans(app);
   app.post<{ Params: { spaceId: string } }>("/spaces/:spaceId/agents/plans", async (req) => {
-    requireHumanSessionEditor(app, req, req.params.spaceId);
+    requireAgentMember(app, req, req.params.spaceId);
     const caller = resolveSpaceCaller(app, req, req.params.spaceId);
     const input = parseBody(taskPlanInput, req.body);
     return { plan: plans.start(caller, req.params.spaceId, await withFiles(caller, req.params.spaceId, input)) };
   });
 
   app.get<{ Params: { spaceId: string; planId: string } }>("/spaces/:spaceId/agents/plans/:planId", async (req) => {
-    requireHumanSessionEditor(app, req, req.params.spaceId);
+    requireAgentMember(app, req, req.params.spaceId);
     return { plan: plans.get(resolveSpaceCaller(app, req, req.params.spaceId), req.params.spaceId, req.params.planId) };
   });
 
   app.post<{ Params: { spaceId: string } }>("/spaces/:spaceId/agents/tasks/planned", async (req) => {
-    requireHumanSessionEditor(app, req, req.params.spaceId);
+    requireAgentMember(app, req, req.params.spaceId);
     const caller = resolveSpaceCaller(app, req, req.params.spaceId);
     const input = parseBody(plannedTasksInput, req.body);
     const tasks = await Promise.all(input.tasks.map((task) => withFiles(caller, req.params.spaceId, task)));
@@ -571,7 +576,7 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
 
   // The owner of an agent someone else's task is offered to: a person, never an agent for them, as it is their plan that is used.
   app.post<{ Params: { spaceId: string; taskId: string } }>("/spaces/:spaceId/agents/tasks/:taskId/invitation", async (req) => {
-    const user = requireHumanSessionEditor(app, req, req.params.spaceId);
+    const user = requireAgentMember(app, req, req.params.spaceId);
     const { agentId, accept } = parseBody(taskInvitationInput, req.body);
     return { task: app.agentCollab.answerInvitation(user.id, req.params.spaceId, req.params.taskId, agentId, accept) };
   });
@@ -603,6 +608,7 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
     const caller = resolveSpaceCaller(app, req, req.params.spaceId);
     const task = app.agentCollab.getTask(req.params.spaceId, req.params.taskId, caller);
     const rootDir = await resolveLocalWorkspace(app, {
+      viewerId: requireUser(req).id,
       spaceId: req.params.spaceId,
       projectId: task.project?.id ?? null,
       worktree: task.worktree,
@@ -622,6 +628,7 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
     const task = app.agentCollab.getTask(req.params.spaceId, req.params.taskId, resolveSpaceCaller(app, req, req.params.spaceId));
     return listWorkspaceTree(
       await resolveLocalWorkspace(app, {
+      viewerId: requireUser(req).id,
         spaceId: req.params.spaceId,
         projectId: task.project?.id ?? null,
         worktree: task.worktree,
@@ -639,6 +646,7 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
       const filePath = req.query.path?.trim();
       if (!filePath) throw new HttpError(400, "path_required", "Query parameter `path` is required.");
       const rootDir = await resolveLocalWorkspace(app, {
+      viewerId: requireUser(req).id,
         spaceId: req.params.spaceId,
         projectId: task.project?.id ?? null,
         worktree: task.worktree,
@@ -694,7 +702,7 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
   }
 
   app.post<{ Params: { spaceId: string } }>("/spaces/:spaceId/agents/refresh-plans", async (req) =>
-    app.agentCollab.refreshPlans(requireHumanSessionEditor(app, req, req.params.spaceId).id, req.params.spaceId),
+    app.agentCollab.refreshPlans(requireAgentMember(app, req, req.params.spaceId).id, req.params.spaceId),
   );
 
   // --- Conversations of a person with their agents (agent-chats.ts) ---
@@ -703,7 +711,7 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
   type InChat = { Params: { spaceId: string; chatId: string } };
   /** A person's conversations are theirs to open and to talk in: signed in, not through a token. */
   const inPerson = (req: FastifyRequest, spaceId: string) => {
-    requireHumanSessionEditor(app, req, spaceId);
+    requireAgentMember(app, req, spaceId);
     return resolveSpaceCaller(app, req, spaceId);
   };
   app.get<{ Params: { spaceId: string } }>("/spaces/:spaceId/agents/chats", async (req) => ({ chats: chats.list(inPerson(req, req.params.spaceId), req.params.spaceId) }));
@@ -760,7 +768,7 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
     const caller = inPerson(req, spaceId);
     const projectId = chatId === "new" ? (req.query.projectId ?? null) : chats.projectOf(caller, spaceId, chatId);
     const project = projectId ? app.agentCollab.listProjects(spaceId).find((p) => p.id === projectId) : undefined;
-    return resolveLocalWorkspace(app, { chat: true, spaceId, projectId, repository: project?.repository ?? null });
+    return resolveLocalWorkspace(app, { viewerId: caller.userId, chat: true, spaceId, projectId, repository: project?.repository ?? null });
   };
   app.get<InChat & { Querystring: { projectId?: string } }>("/spaces/:spaceId/agents/chats/:chatId/tree", async (req) => listWorkspaceTree(await chatRoot(req)));
   app.get<InChat & { Querystring: { projectId?: string; commit?: string; summary?: string } }>("/spaces/:spaceId/agents/chats/:chatId/files", async (req) => {
