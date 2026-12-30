@@ -393,3 +393,25 @@ it("moves pending messages on quota exhaustion without replaying them on reset",
   expect((await call(worker.token, inbox)).messages.map((m: AgentMessageInfo) => m.id)).toEqual([first.id, second.id]);
   expect((await call(worker.token, url(`/chats/${chat.id}/context`))).context.pendingIds).toEqual([first.id, second.id]);
 });
+
+it("recalls the active message without dropping an already queued follow-up", async () => {
+  let started = false;
+  const { chat, say, read } = await begin(async ({ prompt, signal }) => {
+    if (naming(prompt)) return result("Recall");
+    if (started) return result("next reply");
+    started = true;
+    await new Promise<void>((_, reject) => signal?.addEventListener("abort", () => reject(new Error("aborted"))));
+    return result("never");
+  });
+  const first = await say("withdraw this");
+  await soon(async () => expect(started).toBe(true));
+  const next = await say("keep this", { mode: "queue" });
+  await soon(async () => expect((await read()).messages.find((m) => m.id === next.id)?.readBy).toContain(chat.agentId));
+  expect((await admin.post(url(`/chats/${chat.id}/recall`), { messageId: first.id })).statusCode).toBe(200);
+  await soon(async () => {
+    const state = await read();
+    expect(state.messages.some((m) => m.id === first.id)).toBe(false);
+    expect(state.messages.some((m) => m.replyToId === next.id && m.body === "next reply")).toBe(true);
+    expect(state.chat.waiting).toBe(false);
+  });
+});

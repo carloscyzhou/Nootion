@@ -636,6 +636,9 @@ export function createAgentChats(app: FastifyInstance) {
     /** Records live thinking/tool activity for an in-flight chat turn, and persists it onto the final reply when `last` is true. */
     reportActivity(caller: AgentCaller, spaceId: string, id: string, input: AgentChatActivityInput): { ok: true; count: number } {
       answered(caller, spaceId, id);
+      // Late telemetry from a withdrawn turn must not overwrite its successor.
+      if (input.replyToId && !db.select({ id: agentMessages.id }).from(agentMessages)
+        .where(and(eq(agentMessages.id, input.replyToId), eq(agentMessages.threadId, threadOf(id)))).get()) return { ok: true, count: 0 };
       const prev = liveActivity.get(id)?.tools ?? [];
       const byId = new Map<string, number>();
       const merged: AgentToolUse[] = prev.map((t, idx) => {
@@ -830,7 +833,7 @@ export function createAgentChats(app: FastifyInstance) {
         }
       });
       liveActivity.delete(id);
-      if (chat.agentId) collab.abortChat(spaceId, chat.agentId, id);
+      if (chat.agentId) collab.abortChat(spaceId, chat.agentId, id, target.id);
       app.liveEvents?.notifyAgentsChanged(spaceId);
       return { ok: true, chat: toInfo(row(spaceId, id)!) };
     },

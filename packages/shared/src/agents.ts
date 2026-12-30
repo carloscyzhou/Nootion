@@ -1253,6 +1253,7 @@ export interface AgentStreamPushEvent {
   taskId: string | null;
   targetAgentId: string | null;
   summary: string;
+  recalledMessageId?: string;
   message?: AgentMessageInfo;
   task?: AgentTaskInfo;
   createdAt: string;

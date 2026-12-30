@@ -208,6 +208,7 @@ const isSteerMessage = (message: AgentMessageInfo, selfAgentId?: string | null):
 
 /** A task or a review under way. */
 interface Slot {
+  chatMessageIds?: string[];
   taskId: string;
   title: string;
   kind: "implement" | "review" | "chat";
@@ -1099,9 +1100,9 @@ export class AgentRunner {
       if (ev.type === "refresh_plan") return void this.refreshPlan();
       if (ev.type === "chat_abort" && ev.taskId) {
         const slot = this.slots.get(ev.taskId);
-        if (slot) slot.abort.abort();
+        if (slot && (!ev.recalledMessageId || slot.chatMessageIds?.includes(ev.recalledMessageId))) slot.abort.abort();
         for (let i = this.toAnswer.length - 1; i >= 0; i--) {
-          if (this.toAnswer[i]!.message.threadId === ev.taskId) this.toAnswer.splice(i, 1);
+          if (ev.recalledMessageId ? this.toAnswer[i]!.message.id === ev.recalledMessageId : this.toAnswer[i]!.message.threadId === ev.taskId) this.toAnswer.splice(i, 1);
         }
         return;
       }
@@ -1301,7 +1302,7 @@ export class AgentRunner {
       if (message.threadId.startsWith("chat:")) {
         // Someone waits for it: it takes a place, but never waits for one itself. No new task begins in that place meanwhile.
         const abort = new AbortController();
-        this.slots.set(message.threadId, { taskId: message.threadId, title: `${message.senderName}: ${short(message.body)}`, kind: "chat", dir: "", abort });
+        this.slots.set(message.threadId, { taskId: message.threadId, chatMessageIds: [message.id], title: `${message.senderName}: ${short(message.body)}`, kind: "chat", dir: "", abort });
         const tell = () => void this.sendHeartbeat().catch((e) => this.log("warn", `Heartbeat failed: ${(e as Error).message}`));
         tell();
         try {
@@ -1379,6 +1380,8 @@ export class AgentRunner {
       return ctx.messages.flatMap((said) => (byId.has(said.id) && (!ctx.pendingIds || ctx.pendingIds.includes(said.id)) ? [{ ...said, message: byId.get(said.id)! }] : []));
     };
     let batch = takenTogether(still());
+    const slot = this.slots.get(message.threadId);
+    if (slot) slot.chatMessageIds = batch.map((m) => m.id);
     // Said first, so that none of them can be taken back or changed any more; then what was until then is left out.
     while (batch.length > 1) {
       const last = batch.at(-1)!.id;

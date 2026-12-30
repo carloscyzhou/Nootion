@@ -645,7 +645,8 @@ function Conversation({
     setTasksPref(() => (opening ? "open" : "closed"));
   };
 
-  const serverMessages = inTurn((read.data?.messages ?? []).filter((m) => m.kind !== "status_update"));
+  const recallingIds = useRef(new Set<string>());
+  const serverMessages = inTurn((read.data?.messages ?? []).filter((m) => m.kind !== "status_update" && !recallingIds.current.has(m.id)));
   const { messages, optimisticById } = mergeOptimisticMessages(serverMessages, optimistic, spaceId, `chat:${chat?.id ?? NEW}`);
   const last = messages.at(-1);
   const lastTalk = [...messages].reverse().find((m) => !isReceipt(m));
@@ -786,40 +787,29 @@ function Conversation({
     refillDraft(draftName, opt.body, opt.files);
     requestAnimationFrame(() => box.current?.focus());
   };
-  const recallingIds = useRef(new Set<string>());
-  /** Out of the queue, and back to where it was written (optimistic for instant response). */
-  const recall = async (m: AgentMessageInfo) => {
+  const recall = async (m: AgentMessageInfo, active = false) => {
     if (!chat || recallingIds.current.has(m.id)) return;
     recallingIds.current.add(m.id);
     const key = ["agents", spaceId, "chat", chat.id] as const;
-    const prev = qc.getQueryData<Read>(key);
-    qc.setQueryData<Read>(key, (now) => (now ? { ...now, messages: now.messages.filter((x) => x.id !== m.id) } : now));
+    void qc.cancelQueries({ queryKey: key, exact: true });
+    const remove = (now?: Read) => {
+      if (!now) return now;
+      const messages = now.messages.filter((x) => x.id !== m.id);
+      const liveActivity = now.liveActivity?.replyToId === m.id || (active && !now.liveActivity?.replyToId) ? null : now.liveActivity;
+      return { ...now, messages, liveActivity, chat: { ...now.chat, waiting: unanswered(messages).length > 0 } };
+    };
+    qc.setQueryData<Read>(key, remove);
     refillDraft(draftName, m.body, m.files);
     requestAnimationFrame(() => box.current?.focus());
     try {
-      await queueAct.mutateAsync({ path: `/chats/${chat.id}/queue`, body: { action: "remove", messageId: m.id } });
+      await queueAct.mutateAsync({ path: `/chats/${chat.id}/${active ? "recall" : "queue"}`, body: active ? { messageId: m.id } : { action: "remove", messageId: m.id } });
+      await qc.cancelQueries({ queryKey: key, exact: true });
+      qc.setQueryData<Read>(key, remove);
     } catch {
-      // Said above the box: it is being answered already, and stays where it is.
-      if (prev) qc.setQueryData<Read>(key, prev);
+      // Reconcile from the server instead of overwriting newer replies with a stale snapshot.
     } finally {
       recallingIds.current.delete(m.id);
-    }
-  };
-  /** Force-aborts an actively processing message and refills its text and attachments into the composer. */
-  const recallActive = async (m: AgentMessageInfo) => {
-    if (!chat || recallingIds.current.has(m.id)) return;
-    recallingIds.current.add(m.id);
-    const key = ["agents", spaceId, "chat", chat.id] as const;
-    const prev = qc.getQueryData<Read>(key);
-    qc.setQueryData<Read>(key, (now) => (now ? { ...now, messages: now.messages.filter((x) => x.id !== m.id), liveActivity: null } : now));
-    refillDraft(draftName, m.body, m.files);
-    requestAnimationFrame(() => box.current?.focus());
-    try {
-      await queueAct.mutateAsync({ path: `/chats/${chat.id}/recall`, body: { messageId: m.id } });
-    } catch {
-      if (prev) qc.setQueryData<Read>(key, prev);
-    } finally {
-      recallingIds.current.delete(m.id);
+      void qc.invalidateQueries({ queryKey: key });
     }
   };
   const again = async (m: AgentMessageInfo, text: string) => {
@@ -1065,7 +1055,7 @@ function Conversation({
                         onEdit={(on) => setEditing(on ? m.id : null)}
                         onAgain={canEdit && !opt ? (text) => void again(m, text) : undefined}
                         onQuote={canEdit ? quoteMessage : undefined}
-                        onRecallProcessing={canEdit && !opt && chat && humanState?.status === "processing" ? () => void recallActive(m) : undefined}
+                        onRecallProcessing={canEdit && !opt && chat && humanState?.status === "processing" ? () => void recall(m, true) : undefined}
                         busy={say.isPending || queueAct.isPending}
                         humanState={humanState}
                         optimistic={opt}
@@ -1093,7 +1083,9 @@ function Conversation({
                               </span>
                             )}
                           </div>
-                          {agent.status !== "offline" && <ChatProcessLog tools={liveTools} active since={m.createdAt} />}
+                          {agent.status !== "offline" && <ChatProcessLog tools={liveTools} active since={m.createdAt}
+                            claimed={agent.runningTaskIds.includes(m.threadId)}
+                            updated={liveReplyToId === m.id ? read.data?.liveActivity?.at : undefined} />}
                         </li>
                       )}
                     </Fragment>

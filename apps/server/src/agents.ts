@@ -5234,8 +5234,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
   }
 
   /** Pushes an immediate abort signal to the runner currently answering a conversation. */
-  function abortChat(spaceId: string, agentId: string, chatId: string): void {
-    emitPush({ type: "chat_abort", spaceId, taskId: `${CHAT_WORK}${chatId}`, targetAgentId: agentId, summary: "Chat turn aborted" });
+  function abortChat(spaceId: string, agentId: string, chatId: string, recalledMessageId?: string): void {
+    emitPush({ type: "chat_abort", recalledMessageId, spaceId, taskId: `${CHAT_WORK}${chatId}`, targetAgentId: agentId, summary: "Chat turn aborted" });
   }
 
   /** Who set the token limit of a task, for its card. */

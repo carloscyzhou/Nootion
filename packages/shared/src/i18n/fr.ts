@@ -3942,6 +3942,8 @@ export const fr: Messages = {
   "agents.chat.name": "Nom de la discussion",
   "agents.chat.thinking": "Réflexion",
   "agents.chatting": "En conversation",
+  "agents.chat.unconfirmed": "Confirmation en attente {duration}",
+  "agents.chat.silent": "Sans nouvelles depuis {duration}",
   "agents.chat.working": "Travaille depuis {duration}",
   "agents.chat.worked": "A travaillé {duration}",
   "agents.chat.thinkingCount": "{count} réflexion(s)",

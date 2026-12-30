@@ -388,12 +388,16 @@ export function ChatProcessLog({
   tools: all,
   active,
   since,
+  claimed = true,
+  updated,
   defaultOpen = false,
 }: {
   tools: AgentToolUse[];
   active: boolean;
   /** When it was asked. */
   since?: string;
+  claimed?: boolean;
+  updated?: string;
   /** Starts expanded (useful in tests). */
   defaultOpen?: boolean;
 }) {
@@ -438,6 +442,10 @@ export function ChatProcessLog({
       );
   const totalMs = Number.isFinite(firstStart) && lastEnd >= firstStart ? lastEnd - firstStart : null;
   const totalDur = formatToolDuration(totalMs);
+  const idle = Math.max(0, nowMs - Date.parse(updated ?? since ?? ""));
+  const stale = active && idle >= 300_000;
+  const label = active && !claimed ? t("agents.chat.unconfirmed", { duration: totalDur })
+    : t(active ? "agents.chat.working" : "agents.chat.worked", { duration: totalDur });
   const now = active ? ([...tools].reverse().find((u) => toolOutcome(u, active) === "running") ?? tools.at(-1)) : undefined;
   const progress = active ? [...tools].reverse().find((u) => u.id?.startsWith("said-"))?.output : undefined;
   const doingLabel = now ? (now.name === "Thinking" ? t("agents.chat.thinking") : now.name) : "";
@@ -564,12 +572,15 @@ export function ChatProcessLog({
         disabled={!tools.length}
         className="-mx-1.5 flex h-7 max-w-full items-center gap-2 rounded-lg px-1.5 text-xs text-dim transition-colors outline-none enabled:hover:bg-fill enabled:hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
       >
-        {active ? (
+        {active && claimed && !stale ? (
           <Loader2 size={14} className="shrink-0 animate-spin text-accent motion-reduce:animate-none" aria-hidden />
         ) : (
           <Clock size={14} className="shrink-0" aria-hidden />
         )}
-        <span className="shrink-0 whitespace-nowrap tabular-nums">{t(active ? "agents.chat.working" : "agents.chat.worked", { duration: totalDur })}</span>
+        <span className={`min-w-0 truncate tabular-nums ${stale ? "text-warn" : ""}`} title={label} data-chat-stale={stale || undefined}>
+          {label}
+          {active && Number.isFinite(idle) && (updated || stale) && "  " + t("agents.chat.silent", { duration: formatToolDuration(idle) })}
+        </span>
         {steps.length > 0 && (
           <span className="shrink-0 whitespace-nowrap tabular-nums" data-chat-steps>
             {t("agents.steps", { done: steps.filter((s) => s.status === "done").length, total: steps.length })}

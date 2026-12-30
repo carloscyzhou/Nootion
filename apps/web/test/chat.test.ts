@@ -339,3 +339,13 @@ describe("three-tier sidebars & message quoting", () => {
     expect(html).toContain("This message is no longer waiting in the queue.");
   });
 });
+
+it("flags a silent chat after five minutes and clears the warning on fresh progress", () => {
+  const since = new Date(Date.now() - 420_000).toISOString();
+  const render = (claimed: boolean, updated?: string) =>
+    renderToStaticMarkup(createElement(ChatProcessLog, { tools: [], active: true, since, claimed, updated }));
+  expect(render(false)).toContain("data-chat-stale");
+  expect(render(false)).not.toContain("animate-spin");
+  expect(render(true, since)).toContain("data-chat-stale");
+  expect(render(true, new Date().toISOString())).not.toContain("data-chat-stale");
+});

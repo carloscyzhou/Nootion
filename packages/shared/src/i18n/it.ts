@@ -3938,6 +3938,8 @@ export const it: Catalogue = {
   "agents.chat.name": "Nome della chat",
   "agents.chat.thinking": "Ragionamento",
   "agents.chatting": "In conversazione",
+  "agents.chat.unconfirmed": "In attesa di conferma {duration}",
+  "agents.chat.silent": "Nessun aggiornamento da {duration}",
   "agents.chat.working": "Al lavoro da {duration}",
   "agents.chat.worked": "Ha lavorato {duration}",
   "agents.chat.thinkingCount": "{count} riflessione/i",
