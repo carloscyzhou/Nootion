@@ -10,6 +10,7 @@ import { Empty } from "../ui/empty";
 import { spacePath } from "./data";
 import { matchFiles, type FileLinkTarget } from "./fileLinks";
 import { Button, IconButton, Picker, Segments } from "./parts";
+import { PaneResizeHandle, usePaneState } from "./pane";
 import { FileTypeIcon, RichText } from "./RichText";
 
 const FilePreviewContext = createContext<((target: FileLinkTarget) => void) | null>(null);
@@ -209,6 +210,16 @@ export function WorkspaceFilesDrawer({
   /** Puts the file, or the lines selected in it, into the message being written. */
   onQuote?: (text: string) => void;
 }) {
+  const [viewport, setViewport] = useState(() => globalThis.innerWidth || 1024);
+  useEffect(() => {
+    if (!open) return;
+    const resize = () => setViewport(window.innerWidth);
+    resize();
+    window.addEventListener("resize", resize);
+    return () => window.removeEventListener("resize", resize);
+  }, [open]);
+  const pane = usePaneState("nootion-workspace-files", { min: 640, max: Number.MAX_SAFE_INTEGER, defaultWidth: 1024 });
+  const drawer = { ...pane, min: Math.min(640, viewport), max: viewport, width: Math.min(pane.width, viewport) };
   const [commit, setCommit] = useState("");
   /** What was chosen by hand, for the file it was chosen for. */
   const [chosen, setChosen] = useState<{ of: string; mode: "diff" | "content" } | null>(null);
@@ -300,8 +311,10 @@ export function WorkspaceFilesDrawer({
         aria-modal="true"
         aria-label={t("agents.files.workspace")}
         onClick={(e) => e.stopPropagation()}
-        className="@container flex h-full w-full max-w-5xl flex-col border-l border-line bg-canvas"
+        style={{ width: drawer.width }}
+        className={`@container relative flex h-full max-w-full flex-col border-l border-line bg-canvas ${drawer.resizing ? "select-none" : ""}`}
       >
+        <PaneResizeHandle edge="left" pane={drawer} label={t("panel.resize")} data-workspace-resize="" />
         {/* Fixed-height drawer header */}
         <div className="flex h-12 shrink-0 items-center gap-2 border-b border-line bg-card px-3">
           <FolderTree size={16} className="shrink-0 text-dim" aria-hidden />

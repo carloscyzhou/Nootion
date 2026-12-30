@@ -109,16 +109,19 @@ export function usePaneState(key: string, bounds: PaneBounds): PaneState {
   return { collapsed, width, resizing, min, max, defaultWidth, toggle, setCollapsed, setWidth, saveWidth, setResizing };
 }
 
-/** Right-edge vertical drag handle for a resizable sidebar pane (pointer + keyboard accessible). */
+/** Vertical drag handle for a resizable sidebar pane (pointer + keyboard accessible). */
 export function PaneResizeHandle({
   pane,
   label,
+  edge = "right",
   ...data
 }: {
   pane: PaneState;
   label: string;
+  edge?: "left" | "right";
   [data: `data-${string}`]: string;
 }) {
+  const direction = edge === "left" ? -1 : 1;
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
     e.preventDefault();
@@ -132,7 +135,7 @@ export function PaneResizeHandle({
       if (!moved && Math.abs(ev.clientX - startX) < 3) return;
       if (!moved) pane.setResizing(true);
       moved = true;
-      last = clampPaneWidth(startWidth + ev.clientX - startX, pane.min, pane.max);
+      last = clampPaneWidth(startWidth + direction * (ev.clientX - startX), pane.min, pane.max);
       pane.setWidth(last);
     };
     const up = () => {
@@ -148,7 +151,7 @@ export function PaneResizeHandle({
   };
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    const step = e.shiftKey ? 48 : 16;
+    const step = direction * (e.shiftKey ? 48 : 16);
     const next =
       e.key === "ArrowLeft"
         ? pane.width - step
@@ -160,14 +163,14 @@ export function PaneResizeHandle({
               ? pane.max
               : null;
     if (next === null) {
-      if (e.key === "Enter" || e.key === " ") {
+      if (edge === "right" && (e.key === "Enter" || e.key === " ")) {
         e.preventDefault();
         pane.toggle();
       }
       return;
     }
     e.preventDefault();
-    pane.saveWidth(next);
+    pane.saveWidth(clampPaneWidth(next, pane.min, pane.max));
   };
 
   return (
@@ -184,7 +187,7 @@ export function PaneResizeHandle({
       onDoubleClick={() => pane.saveWidth(pane.defaultWidth)}
       onKeyDown={onKeyDown}
       {...data}
-      className="group/edge absolute top-0 -right-1.5 bottom-0 z-20 w-3 cursor-col-resize outline-none"
+      className={`group/edge absolute top-0 bottom-0 z-20 w-3 touch-none cursor-col-resize outline-none ${edge === "left" ? "-left-1.5 max-sm:hidden" : "-right-1.5"}`}
     >
       <div
         className={`mx-auto h-full w-0.5 transition-colors ${pane.resizing ? "bg-accent" : "bg-transparent group-hover/edge:bg-dim/40 group-focus-visible/edge:bg-accent"}`}

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, notInArray } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import {
   AGENT_MAX_BODY_CHARS,
@@ -194,18 +194,17 @@ export function createAgentChats(app: FastifyInstance) {
         .limit(50)
         .all(),
     ).length > 0;
-  const RUNNING_TASK_STATUSES = ["claimed", "in_progress"] as const;
-  const runningTaskCounts = (spaceId: string, chatIds: string[]): Map<string, number> => {
-    const counts = new Map<string, number>();
+  const tasksByChat = (spaceId: string, chatIds: string[]) => {
+    const counts = new Map<string, { running: number; ids: string[] }>();
     if (!chatIds.length) return counts;
     const rows = db
-      .select({ threadId: agentMessages.threadId })
+      .select({ threadId: agentMessages.threadId, id: agentTasks.id, status: agentTasks.status })
       .from(agentTasks)
       .innerJoin(agentMessages, eq(agentTasks.chatMessageId, agentMessages.id))
       .where(
         and(
           eq(agentTasks.spaceId, spaceId),
-          inArray(agentTasks.status, [...RUNNING_TASK_STATUSES]),
+          notInArray(agentTasks.status, ["done", "cancelled"]),
           inArray(agentMessages.threadId, chatIds.map(threadOf)),
         ),
       )
@@ -213,7 +212,10 @@ export function createAgentChats(app: FastifyInstance) {
     for (const r of rows) {
       if (!r.threadId?.startsWith("chat:")) continue;
       const chatId = r.threadId.slice("chat:".length);
-      counts.set(chatId, (counts.get(chatId) ?? 0) + 1);
+      const group = counts.get(chatId) ?? { running: 0, ids: [] };
+      group.ids.push(r.id);
+      if (r.status === "claimed" || r.status === "in_progress") group.running++;
+      counts.set(chatId, group);
     }
     return counts;
   };
@@ -272,8 +274,11 @@ export function createAgentChats(app: FastifyInstance) {
         .orderBy(desc(agentChats.updatedAt))
         .limit(200)
         .all();
-      const running = runningTaskCounts(spaceId, rows.map((r) => r.id));
-      return rows.map((r) => toInfo(r, running.get(r.id) ?? 0));
+      const groups = tasksByChat(spaceId, rows.map((r) => r.id));
+      return rows.map((r) => {
+        const group = groups.get(r.id);
+        return { ...toInfo(r, group?.running), openTaskIds: group?.ids ?? [] };
+      });
     },
 
     create(caller: AgentCaller, spaceId: string, input: z.output<typeof agentChatInput>, now = new Date()): AgentChatInfo {

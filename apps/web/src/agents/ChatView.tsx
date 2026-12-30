@@ -407,6 +407,7 @@ type Read = { chat: AgentChatInfo; usageBy?: AgentUsage[]; messages: AgentMessag
 /** The conversations about a project, or about all tasks, or those with one agent: which ones there are, and the one that is open. */
 export function ChatView({ spaces, project, agentIds }: { spaces: AgentSpace[]; project: AgentProject | null; agentIds?: string[] }) {
   const [params, setParams] = useSearchParams();
+  const separateList = !project || !!project.archivedAt;
   const chatList = usePaneState("nootion-agents-chats", CHAT_LIST_BOUNDS);
   const go = (key: string, value: string) =>
     setParams((p) => {
@@ -452,7 +453,7 @@ export function ChatView({ spaces, project, agentIds }: { spaces: AgentSpace[]; 
     <div className="@container h-full min-h-0 flex-1" data-chat-view>
       <Crossfade state={loading ? "loading" : "ready"}>
         <div className={`flex h-full min-h-0 ${chatList.resizing ? "cursor-col-resize select-none" : ""}`}>
-          {!chatList.collapsed && (
+          {separateList && !chatList.collapsed && (
             <aside
               style={{ width: chatList.width }}
               className="relative flex shrink-0 flex-col border-r border-line bg-card @max-3xl:hidden"
@@ -521,11 +522,11 @@ export function ChatView({ spaces, project, agentIds }: { spaces: AgentSpace[]; 
               <SkeletonLines count={5} className="flex-1 p-6" />
             ) : (
               <Conversation
-                key={chat?.id ?? `${NEW}-${space.spaceId}`}
+                key={chat?.id ?? `${NEW}-${project?.id ?? space.spaceId}`}
                 chat={chat ?? null}
                 projectId={chat ? chat.projectId : (project?.id ?? null)}
                 agentIds={agentIds}
-                listCollapsed={chatList.collapsed}
+                listCollapsed={separateList && chatList.collapsed}
                 onToggleList={chatList.toggle}
                 onOpen={open}
                 onSkills={() => go("skills", "1")}

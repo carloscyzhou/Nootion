@@ -18,7 +18,7 @@ import {
 import { CodeContentView, isMarkdownPath, MarkdownPreviewView, quoteOf } from "../src/agents/FileViewer";
 import { loadLanguage } from "../src/editor/codeLanguages";
 import { matchFiles } from "../src/agents/fileLinks";
-import { clampPaneWidth, isAgentsRoute, readPaneCollapsed, readPaneWidth, readSidebarCollapsed } from "../src/agents/pane";
+import { PaneResizeHandle, clampPaneWidth, isAgentsRoute, readPaneCollapsed, readPaneWidth, readSidebarCollapsed } from "../src/agents/pane";
 import { agentDoing, agentState } from "../src/agents/parts";
 import { defaultOf } from "../src/agents/ModelPicker";
 import { RichText } from "../src/agents/RichText";
@@ -240,6 +240,35 @@ describe("three-tier sidebars & message quoting", () => {
     expect(readSidebarCollapsed(false, storeOf())).toBe(false);
     expect(readSidebarCollapsed(true, storeOf({ "nootion-agents-sidebar-collapsed": "0" }))).toBe(false);
     expect(readSidebarCollapsed(false, storeOf({ "nootion-sidebar-collapsed": "1" }))).toBe(true);
+  });
+
+  it("widens the file drawer when dragged left, caps at the viewport and restores the default on double click", () => {
+    let width = 1024;
+    let saved = 0;
+    const noop = () => {};
+    const handle = PaneResizeHandle({
+      edge: "left",
+      label: "Resize",
+      pane: {
+        width, min: 640, max: 1440, defaultWidth: 1024, collapsed: false, resizing: false,
+        toggle: noop, setCollapsed: noop, setResizing: noop,
+        setWidth: (w) => { width = w; },
+        saveWidth: (w) => { saved = w; },
+      },
+    });
+    const target = Object.assign(new EventTarget(), { setPointerCapture: noop });
+    handle.props.onPointerDown({ button: 0, clientX: 416, currentTarget: target, preventDefault: noop });
+    const drag = (clientX: number) => target.dispatchEvent(Object.assign(new Event("pointermove"), { clientX }));
+    drag(200);
+    expect(width).toBe(1240);
+    drag(-10);
+    expect(width).toBe(1440);
+    target.dispatchEvent(new Event("pointerup"));
+    expect(saved).toBe(1440);
+    handle.props.onDoubleClick();
+    expect(saved).toBe(1024);
+    handle.props.onKeyDown({ key: "ArrowLeft", preventDefault: noop });
+    expect(saved).toBe(1040);
   });
 
   it("clamps and reads persisted widths and collapsed states for Layer 2 & 3 panes", () => {

@@ -24,8 +24,6 @@ import {
 } from "lucide-react";
 import {
   atLeast,
-  leastLeft,
-  LOW,
   quotaLow,
   quotaOut,
   t,
@@ -49,17 +47,15 @@ import { Crossfade } from "../ui/crossfade";
 import { Empty } from "../ui/empty";
 import { AgentView, mostTelling } from "./AgentView";
 import { Board, BoardSkeleton, projectColor, TaskCard } from "./Board";
-import { ChatView } from "./ChatView";
+import { ChatRunningIcon, ChatView, isChatActive } from "./ChatView";
 import { ConnectorsDialog } from "./ConnectorsDialog";
 import { ConnectAgentsDialog, type ConnectWay } from "./ConnectAgents";
 import {
   AgentBoardProvider,
   agentBlockedCount,
-  agentTaskCount,
   agentsOf,
   AgentSpaceProvider,
   heldUp,
-  inProject,
   presentFirst,
   spacePath,
   stageOf,
@@ -67,12 +63,10 @@ import {
   type AgentInSpaces,
   type AgentSpace,
 } from "./data";
-import { canChooseModel, runsWith, tuneText } from "./ModelPicker";
 import { NewTaskDialog } from "./NewTask";
 import { PaneResizeHandle, usePaneState } from "./pane";
-import { AgentMark, agentDoing, agentState, Button, IconButton, isChatting, kindName, loadOf, Picker, Segments } from "./parts";
+import { AgentMark, agentDoing, agentState, Button, IconButton, isChatting, StatusText, loadOf, Picker, Segments } from "./parts";
 import { LazyScroll } from "./LazyScroll";
-import { leftText } from "./PlanUsage";
 import { ProjectDialog } from "./ProjectDialog";
 import { QuotaSkeleton, QuotaView } from "./QuotaView";
 import { RulesDialog } from "./RulesDialog";
@@ -147,7 +141,13 @@ export function AgentsPage() {
     const inProject = to.project === undefined ? project?.id : to.project;
     setRailOpen(false);
     if (!task || isView(task)) setLastView(task === QUOTA ? null : task);
-    setParams({ ...(space ? { space } : {}), ...(inProject ? { project: inProject } : {}), ...(task ? { task } : {}) });
+    const parentChat = task === CHAT && selected && !isView(selected) ? params.get("chat") : null;
+    setParams({
+      ...(space ? { space } : {}),
+      ...(inProject ? { project: inProject } : {}),
+      ...(task ? { task } : {}),
+      ...(parentChat ? { chat: parentChat } : {}),
+    });
   };
   const openAgent = (agent: string, inProject?: string | null) => {
     const targetProject = inProject === undefined ? project?.id : inProject;
@@ -235,35 +235,28 @@ export function AgentsPage() {
   const subsOf = (of: AgentInSpaces, among: AgentInSpaces[]) => among.filter((a) => of.members.some((m) => m.id === a.agent.parentAgentId)).sort(presentFirst);
   const wantedAgent = params.get("agent");
   const agent = [...team, ...theirs].find((a) => a.id === wantedAgent);
-  /** `its`: the tasks of the project it is shown under; `inProjectId`: project scope when clicked. */
-  const row = (a: AgentInSpaces, among: AgentInSpaces[], shown = a.agent, doing?: string | null, its?: AgentTaskInfo[], inProjectId?: string | null) => (
-    <div key={a.id}>
+  const row = (a: AgentInSpaces, among: AgentInSpaces[], shown = a.agent, doing?: string | null) => {
+    const item = (entry: AgentInSpaces, display = entry.agent, work?: string | null) => (
       <AgentRow
-        agent={shown}
-        doing={its ? taskIn(a, its) : doing}
-        queued={workloadOf(a.members, its ?? every).queued.length}
-        blocked={agentBlockedCount(a.members, its ?? every)}
-        historyCount={its ? agentTaskCount(a.members, its) : undefined}
-        node={!!its}
-        active={a.id === agent?.id && (inProjectId === undefined ? !project : project?.id === inProjectId)}
-        onClick={() => openAgent(a.id, inProjectId ?? null)}
+        agent={display}
+        doing={work}
+        queued={workloadOf(entry.members, every).queued.length}
+        blocked={agentBlockedCount(entry.members, every)}
+        active={entry.id === agent?.id && !project}
+        onClick={() => openAgent(entry.id, null)}
       />
-      {subsOf(a, among).map((sub) => (
-        <div key={sub.id} className="ml-5 border-l border-line pl-1" data-sub-agent>
-          <AgentRow
-            agent={sub.agent}
-            doing={its && taskIn(sub, its)}
-            queued={workloadOf(sub.members, its ?? every).queued.length}
-            blocked={agentBlockedCount(sub.members, its ?? every)}
-            historyCount={its ? agentTaskCount(sub.members, its) : undefined}
-            node={!!its}
-            active={sub.id === agent?.id && (inProjectId === undefined ? !project : project?.id === inProjectId)}
-            onClick={() => openAgent(sub.id, inProjectId ?? null)}
-          />
-        </div>
-      ))}
-    </div>
-  );
+    );
+    return (
+      <div key={a.id}>
+        {item(a, shown, doing)}
+        {subsOf(a, among).map((sub) => (
+          <div key={sub.id} className="ml-5 border-l border-line pl-1" data-sub-agent>
+            {item(sub)}
+          </div>
+        ))}
+      </div>
+    );
+  };
   const global = top.filter((a) => a.agent.scope !== "conversation").sort(presentFirst);
   const loose = top.filter((a) => a.agent.scope === "conversation" && !a.agent.projectId).sort(presentFirst);
   const canEdit = spaces.some((s) => s.canEdit);
@@ -271,10 +264,14 @@ export function AgentsPage() {
   const taskSpace = spaces.find((s) => s.spaceId === task?.spaceId);
   const view = isView(selected) ? selected! : project ? CHAT : BOARD;
   const closed = all.filter((x) => stageOf(x) === "closed").sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  const activeChats = chats
-    .flatMap((q) => q.data ?? [])
-    .filter((c) => c.waiting && (!project || c.projectId === project.id))
-    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  const conversations = chats.flatMap((q) => q.data ?? []).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  const openConversation = (projectId: string, chat: string, child?: string) => {
+    setRailOpen(false);
+    setLastView(CHAT);
+    setParams({ ...(only ? { space: only.id } : {}), project: projectId, task: child ?? CHAT, chat });
+  };
+  const activeChats = conversations
+    .filter((c) => c.waiting && (!project || c.projectId === project.id));
   const projectList = spaces.flatMap((s) => s.projects.map((p) => ({ project: p, tasks: s.tasks.filter((x) => x.project?.id === p.id) })));
   const place = view === QUOTA ? t("agents.quota.panel.title") : (project?.name ?? t("agents.back"));
   const limitedAgents = team.filter((a) => {
@@ -362,37 +359,76 @@ export function AgentsPage() {
           .map(({ project: p, tasks: its }) => {
             const here = p.id === project?.id;
             const open = opened[p.id] ?? (here || agent?.agent.projectId === p.id);
-            const members = inProject(p, top, its);
+            const threads = conversations.filter((c) => c.projectId === p.id);
+            const current = here && !agent && !task && view === CHAT ? params.get("chat") ?? threads[0]?.id : null;
+            const query = chats[wanted.findIndex((w) => w.id === p.spaceId)];
+            const children = new Map(its.filter((x) => stageOf(x) !== "closed").map((x) => [x.id, x]));
             return (
               <div key={p.id}>
-                <RailRow
-                  active={here && !agent && !task}
-                  expanded={open}
-                  onClick={() => {
-                    setOpened((o) => ({ ...o, [p.id]: here && !selected && !agent ? !open : true }));
-                    select(null, { project: p.id });
-                  }}
-                  data={{ "data-project": p.name }}
-                >
-                  <Folder size={17} className="shrink-0" style={{ color: projectColor(p.id) }} fill="currentColor" fillOpacity={0.2} />
-                  <span className="min-w-0 flex-1 truncate" title={p.name}>
-                    {p.name}
-                  </span>
-                  <span className="flex shrink-0 items-center gap-1">
-                    <HeldUp tasks={its} />
-                    <Open tasks={its} userId={null} />
-                    <ChevronRight size={16} className={`shrink-0 text-dim transition-transform ${open ? "rotate-90" : ""}`} />
-                  </span>
-                </RailRow>
+                <div className="flex min-w-0 items-center">
+                  <div className="min-w-0 flex-1">
+                    <RailRow
+                      active={here && !agent && !task}
+                      expanded={open}
+                      onClick={() => {
+                        setOpened((o) => ({ ...o, [p.id]: here && !agent && !task && view === CHAT ? !open : true }));
+                        if (!here || agent || task || view !== CHAT) select(null, { project: p.id });
+                      }}
+                      data={{ "data-project": p.name }}
+                    >
+                      <Folder size={17} className="shrink-0" style={{ color: projectColor(p.id) }} fill="currentColor" fillOpacity={0.2} />
+                      <span className="min-w-0 flex-1 truncate" title={p.name}>
+                        {p.name}
+                      </span>
+                      <span className="flex shrink-0 items-center gap-1">
+                        <HeldUp tasks={its} />
+                        <Open tasks={its} userId={null} />
+                        <ChevronRight size={16} className={`shrink-0 text-dim transition-transform ${open ? "rotate-90" : ""}`} />
+                      </span>
+                    </RailRow>
+                  </div>
+                  {spaces.some((s) => s.spaceId === p.spaceId && s.canEdit) && (
+                    <IconButton
+                      label={t("agents.chat.new")}
+                      className="size-8 shrink-0 rounded-lg"
+                      data-chat-new={p.id}
+                      onClick={() => {
+                        setOpened((o) => ({ ...o, [p.id]: true }));
+                        openConversation(p.id, "new");
+                      }}
+                    >
+                      <Plus size={16} />
+                    </IconButton>
+                  )}
+                </div>
                 {open && (
-                  <div className="mb-1 ml-4 border-l border-line pl-1" data-project-agents={p.name}>
-                    {members.map((a) => row(a, team, a.agent, null, its, p.id))}
-                    {canEdit && (
-                      <RailRow onClick={() => connect("chat", p.id)} data={{ "data-join": p.name }}>
-                        <Plus size={15} className="mx-0.5 shrink-0 text-link" />
-                        <span className="min-w-0 flex-1 truncate text-sm text-link">{t("agents.connect.title")}</span>
+                  <div className="mb-1 ml-4 border-l border-line pl-1" data-project-chats={p.name}>
+                    {query?.isLoading && <SkeletonLines count={2} className="p-2" />}
+                    {query?.isError && !query.data && (
+                      <RailRow onClick={() => void query.refetch()} data={{ "data-retry-chats": p.id }}>
+                        <CircleAlert size={16} className="shrink-0 text-bad" />
+                        <span className="truncate">{t("connectors.retry")}</span>
                       </RailRow>
                     )}
+                    {threads.map((c) => (
+                      <div key={c.id}>
+                        <RailRow active={current === c.id} onClick={() => openConversation(p.id, c.id)} data={{ "data-chat": c.id }}>
+                          <ChatRunningIcon active={isChatActive(c)} idleIcon />
+                          <span className="min-w-0 flex-1 truncate" title={c.title}>{c.title || t("agents.chat.new")}</span>
+                        </RailRow>
+                        {c.openTaskIds?.map((id) => {
+                          const child = children.get(id);
+                          return child && (
+                            <div key={id} className="ml-4 border-l border-line pl-1">
+                              <RailRow active={selected === id} onClick={() => openConversation(p.id, c.id, id)} data={{ "data-chat-task": id }}>
+                                <span className="min-w-0 flex-1 truncate text-xs" title={child.title}>{child.title}</span>
+                                <StatusText status={child.status} className="shrink-0 text-xs" />
+                              </RailRow>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ))}
                   </div>
                 )}
               </div>
@@ -770,19 +806,11 @@ function RailSection({ title, add, children }: { title: string; add: { label: st
 
 export { inProject } from "./data";
 
-/** What it works on among some tasks, with how many more; null when that is nothing. */
-const taskIn = ({ members }: AgentInSpaces, tasks: AgentTaskInfo[]): string | null => {
-  const { running } = workloadOf(members, tasks);
-  return running.length ? `${running[0]!.title}${running.length > 1 ? ` +${running.length - 1}` : ""}` : null;
-};
-
 function AgentRow({
   agent,
   doing,
   queued,
   blocked = 0,
-  historyCount,
-  node,
   active,
   onClick,
 }: {
@@ -792,16 +820,11 @@ function AgentRow({
   queued: number;
   /** How many blocked tasks are assigned to it. */
   blocked?: number;
-  /** Total tasks in this project (including done & cancelled). */
-  historyCount?: number;
-  /** Under a project: also what it runs with, and what is left of its plan. */
-  node?: boolean;
   active: boolean;
   onClick: () => void;
 }) {
   const away = agent.status === "offline";
-  const left = leastLeft(agent);
-  const says = isChatting(agent) ? [t("agents.chatting"), doing].filter(Boolean).join(" · ") : doing || (node ? agentState(agent) : agentDoing(agent));
+  const says = isChatting(agent) ? [t("agents.chatting"), doing].filter(Boolean).join(" ") : doing || agentDoing(agent);
   const load = (
     <span className="ml-auto flex shrink-0 items-center gap-1 text-xs font-normal text-dim tabular-nums">
       {blocked > 0 && (
@@ -820,16 +843,10 @@ function AgentRow({
           +{queued}
         </Badge>
       )}
-      {node && historyCount !== undefined && historyCount > 0 && (
-        <Badge className="h-4 px-1" title={t("agents.project.historyCount", { count: historyCount })} data-history-count={historyCount}>
-          {historyCount}
-        </Badge>
-      )}
     </span>
   );
-  const runs = agent.scope === "global" && canChooseModel(agent) ? runsWith(agent) : tuneText(agent) || kindName(agent.kind);
   return (
-    <RailRow tall={node ? "node" : "two"} active={active} onClick={onClick} data={{ "data-agent": agent.name }}>
+    <RailRow tall="two" active={active} onClick={onClick} data={{ "data-agent": agent.name }}>
       <AgentMark kind={agent.kind} size={20} agent={agent} />
       <span className={`min-w-0 flex-1 ${away ? "opacity-60" : ""}`}>
         <span className="flex h-5 items-center gap-2 text-sm">
@@ -841,20 +858,12 @@ function AgentRow({
         <span className="block truncate text-xs font-normal text-dim" title={says}>
           {says}
         </span>
-        {node && (
-          <span className="flex h-4 gap-2 text-xs font-normal text-dim" data-node-tune>
-            <span className="truncate" title={runs}>
-              {runs}
-            </span>
-            {left !== null && <span className={`ml-auto shrink-0 tabular-nums ${left <= LOW ? "text-warn" : ""}`}>{leftText(left)}</span>}
-          </span>
-        )}
       </span>
     </RailRow>
   );
 }
 
-const ROW_HEIGHT = { one: "h-9", two: "h-12", node: "h-16" };
+const ROW_HEIGHT = { one: "h-9", two: "h-12" };
 
 function RailRow({
   active,

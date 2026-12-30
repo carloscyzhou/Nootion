@@ -359,7 +359,7 @@ describe("chat taskUpdates, recentDoneTasks context, and multi-agent steering pe
     const readChat = async () => (await admin.get(url(`/chats/${chat.id}`))).json().chat as AgentChatInfo;
 
     // todo -> not running yet
-    expect(await listChat()).toMatchObject({ waiting: false, runningTasksCount: 0 });
+    expect(await listChat()).toMatchObject({ waiting: false, runningTasksCount: 0, openTaskIds: [taskId] });
     expect(await readChat()).toMatchObject({ waiting: false, runningTasksCount: 0 });
 
     // claimed -> runningTasksCount = 1
@@ -375,6 +375,9 @@ describe("chat taskUpdates, recentDoneTasks context, and multi-agent steering pe
     expect((await worker.api("POST", url(`/tasks/${taskId}/submit`), { resultSummary: "Done" })).status).toBe(200);
     expect((await listChat()).runningTasksCount).toBe(0);
     expect((await readChat()).runningTasksCount).toBe(0);
+    expect((await listChat()).openTaskIds).toEqual([taskId]);
+    expect((await lead.api("POST", url(`/tasks/${taskId}/review`), { verdict: "approve", comment: "LGTM" })).status).toBe(200);
+    expect((await listChat()).openTaskIds).toEqual([]);
   });
 
   it("shows in the activity of a project what agents say to each other, whole and by thread", async () => {

@@ -35,6 +35,8 @@ export interface AgentChatInfo {
   waiting: boolean;
   /** Number of dispatched tasks from this conversation currently running (claimed / in_progress). */
   runningTasksCount?: number;
+  /** Unfinished tasks dispatched from this conversation, supplied by the list endpoint. */
+  openTaskIds?: string[];
   /** Total tokens spent in this conversation so far. */
   tokensUsed?: number;
   /** Brief live progress/status text while the agent is actively answering. */
