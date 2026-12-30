@@ -111,6 +111,7 @@ import { hashToken, newToken } from "./auth/tokens.js";
 import type { ProseMirrorNode } from "./collab.js";
 import {
   agentChats,
+  agentTaskChats,
   agentComputers,
   agentEvents,
   agentIdempotencyKeys,
@@ -1062,16 +1063,13 @@ export function createAgentCollaboration(app: FastifyInstance) {
     task: TaskRow,
     opts: { now?: Date; reviewComment?: string | null } = {},
   ): AgentMessageInfo | null {
-    if (!task.chatMessageId) return null;
     if (task.status !== "done" && task.status !== "in_review" && task.status !== "blocked") return null;
-
-    const origin = db
-      .select({ threadId: agentMessages.threadId })
-      .from(agentMessages)
-      .where(and(eq(agentMessages.id, task.chatMessageId), eq(agentMessages.spaceId, task.spaceId)))
-      .get();
-    if (!origin || !origin.threadId.startsWith(`${CHAT_THREAD}:`)) return null;
-
+    const route = db.select().from(agentTaskChats).where(and(eq(agentTaskChats.taskId, task.id), eq(agentTaskChats.reviewing, true))).get();
+    const origin = route ? { threadId: `${CHAT_THREAD}:${route.chatId}` } : task.chatMessageId
+      ? db.select({ threadId: agentMessages.threadId }).from(agentMessages)
+          .where(and(eq(agentMessages.id, task.chatMessageId), eq(agentMessages.spaceId, task.spaceId))).get()
+      : null;
+    if (!origin?.threadId.startsWith(`${CHAT_THREAD}:`)) return null;
     const chatId = origin.threadId.slice(`${CHAT_THREAD}:`.length);
     const chat = db
       .select()

@@ -1790,3 +1790,14 @@ export const memoryEntries = sqliteTable(
     index("memory_entries_supersedes_idx").on(t.supersedesId),
   ],
 );
+
+export const agentTaskChats = sqliteTable(
+  "agent_task_chats",
+  {
+    taskId: text("task_id").notNull().references(() => agentTasks.id, { onDelete: "cascade" }),
+    chatId: text("chat_id").notNull().references(() => agentChats.id, { onDelete: "cascade" }),
+    messageId: text("message_id").notNull(),
+    reviewing: integer("reviewing", { mode: "boolean" }).notNull().default(false),
+  },
+  (t) => [primaryKey({ columns: [t.taskId, t.chatId] }), index("task_chats_chat_idx").on(t.chatId)],
+);

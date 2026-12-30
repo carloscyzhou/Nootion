@@ -708,6 +708,13 @@
       "when": 1798603000000,
       "tag": "0102_agent_authors",
       "breakpoints": true
+    },
+    {
+      "idx": 101,
+      "version": "6",
+      "when": 1798604000000,
+      "tag": "0103_task_chats",
+      "breakpoints": true
     }
   ]
 }

@@ -311,6 +311,41 @@ describe("chat taskUpdates, recentDoneTasks context, and multi-agent steering pe
     expect(capReceipt?.body).toMatch(/human intervention|真人介入/);
   });
 
+  it("keeps both chats linked and transfers review and the pending wakeup only with the latest steering chat", async () => {
+    const lead = await makeAgent("route-lead");
+    const next = await makeAgent("route-next");
+    const worker = await makeAgent("route-worker", "antigravity");
+    const start = async (title: string) => {
+      const chat = (await admin.post(url("/chats"), { agentId: lead.id, title })).json().chat as AgentChatInfo;
+      const message = (await admin.post(url(`/chats/${chat.id}/messages`), { body: title })).json().message as AgentMessageInfo;
+      return { path: `/chats/${chat.id}`, messageId: message.id };
+    };
+    const first = await start("Dispatch");
+    const made = await lead.api("POST", url(first.path + "/actions"), {
+      messageId: first.messageId, tasks: [{ title: "Route task", description: "Implement", acceptance: "Works", agents: [worker.name] }],
+    });
+    const taskId = (made.tasks as AgentTaskInfo[])[0]!.id;
+    const second = await start("Revise");
+    expect((await lead.api("POST", url(second.path + "/actions"), {
+      messageId: second.messageId, taskUpdates: [{ taskId, appendDescription: "More work" }],
+    })).status).toBe(200);
+    expect((await worker.api("POST", url(`/tasks/${taskId}/claim`), {})).status).toBe(200);
+    for (const { path } of [first, second]) expect((await admin.get(url(path))).json().chat.runningTasksCount).toBe(1);
+    await admin.patch(url(first.path), { agentId: next.id });
+    const reviewer = async () => (await admin.get(url(`/tasks/${taskId}`))).json().task.reviewerAgentId;
+    expect(await reviewer()).toBe(lead.id);
+    await admin.patch(url(second.path), { agentId: next.id });
+    expect(await reviewer()).toBe(next.id);
+    expect((await worker.api("POST", url(`/tasks/${taskId}/submit`), { resultSummary: "Ready" })).status).toBe(200);
+    const wakes = async (path: string) => ((await admin.get(url(path))).json().messages as AgentMessageInfo[]).filter((m) => m.id.startsWith(CHAT_WAKEUP_PREFIX));
+    expect(await wakes(first.path)).toHaveLength(0);
+    expect((await wakes(second.path))[0]?.toAgentId).toBe(next.id);
+    await admin.patch(url(second.path), { agentId: lead.id });
+    expect(await reviewer()).toBe(lead.id);
+    expect((await wakes(second.path))[0]?.toAgentId).toBe(lead.id);
+    expect((await lead.api("POST", url(`/tasks/${taskId}/review`), { verdict: "approve", comment: "OK" })).status).toBe(200);
+  });
+
   it("auto-wakes the originating chat agent on in_review and done without duplicate wakeups", async () => {
     const lead = await makeAgent("lead-wake-done");
     const worker = await makeAgent("worker-wake-done", "antigravity");

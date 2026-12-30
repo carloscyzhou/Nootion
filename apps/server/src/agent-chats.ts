@@ -33,7 +33,7 @@ import type { z } from "zod";
 import type { agentChatInput, agentChatMessageInput, agentChatSummaryInput, agentChatUpdateInput } from "@nootion/shared";
 import type { AgentCaller } from "./agents.js";
 import { usageList } from "./agent-usage.js";
-import { agentChats, agentIdentities, agentMessages, agentProjects, agents, agentTasks, users } from "./db/schema.js";
+import { agentTaskChats, agentChats, agentIdentities, agentMessages, agentProjects, agents, agentTasks, users } from "./db/schema.js";
 import { HttpError } from "./http.js";
 import { withLocale } from "./i18n.js";
 
@@ -223,24 +223,48 @@ export function createAgentChats(app: FastifyInstance) {
         .limit(50)
         .all(),
     ).length > 0;
+  function linkTask(taskId: string, chatId: string, messageId: string, reviewing: boolean) {
+    if (reviewing) db.update(agentTaskChats).set({ reviewing: false }).where(eq(agentTaskChats.taskId, taskId)).run();
+    db.insert(agentTaskChats).values({ taskId, chatId, messageId, reviewing }).onConflictDoNothing().run();
+    if (reviewing) db.update(agentTaskChats).set({ reviewing }).where(and(eq(agentTaskChats.taskId, taskId), eq(agentTaskChats.chatId, chatId))).run();
+  }
+
+  function transferReviews(chat: Row, next: string) {
+    const linked = db.select({ task: agentTasks }).from(agentTasks)
+      .innerJoin(agentTaskChats, eq(agentTaskChats.taskId, agentTasks.id))
+      .where(and(eq(agentTaskChats.chatId, chat.id), eq(agentTaskChats.reviewing, true),
+        eq(agentTasks.spaceId, chat.spaceId), eq(agentTasks.ownerUserId, chat.ownerUserId),
+        notInArray(agentTasks.status, ["done", "cancelled"]))).all();
+    for (const { task } of linked) {
+      if (task.reviewerAgentId && task.reviewerAgentId !== chat.agentId) continue;
+      if ([task.assigneeAgentId, task.lastSubmittedByAgentId].some((author) => collab.barredFromReview(next, author))) continue;
+      db.update(agentTasks).set({ reviewerAgentId: next, version: task.version + 1 }).where(eq(agentTasks.id, task.id)).run();
+      if (task.status === "in_review" && chat.agentId) {
+        const prefix = chatWakeupTaskPrefix(task.id, "in_review");
+        const pending = unanswered(db.select().from(agentMessages).where(eq(agentMessages.threadId, threadOf(chat.id))).all())
+          .filter((m) => m.id.startsWith(prefix) && m.toAgentId === chat.agentId);
+        for (const m of pending) db.update(agentMessages).set({ toAgentId: next }).where(eq(agentMessages.id, m.id)).run();
+      }
+    }
+  }
+
   const tasksByChat = (spaceId: string, chatIds: string[]) => {
     const counts = new Map<string, { running: number; ids: string[] }>();
     if (!chatIds.length) return counts;
     const rows = db
-      .select({ threadId: agentMessages.threadId, id: agentTasks.id, status: agentTasks.status })
+      .select({ chatId: agentTaskChats.chatId, id: agentTasks.id, status: agentTasks.status })
       .from(agentTasks)
-      .innerJoin(agentMessages, eq(agentTasks.chatMessageId, agentMessages.id))
+      .innerJoin(agentTaskChats, eq(agentTaskChats.taskId, agentTasks.id))
       .where(
         and(
           eq(agentTasks.spaceId, spaceId),
           notInArray(agentTasks.status, ["done", "cancelled"]),
-          inArray(agentMessages.threadId, chatIds.map(threadOf)),
+          inArray(agentTaskChats.chatId, chatIds),
         ),
       )
       .all();
     for (const r of rows) {
-      if (!r.threadId?.startsWith("chat:")) continue;
-      const chatId = r.threadId.slice("chat:".length);
+      const chatId = r.chatId;
       const group = counts.get(chatId) ?? { running: 0, ids: [] };
       group.ids.push(r.id);
       if (r.status === "claimed" || r.status === "in_progress") group.running++;
@@ -358,17 +382,20 @@ export function createAgentChats(app: FastifyInstance) {
               }
             : {}),
       };
-      const updated = db
-        .update(agentChats)
-        .set({
-          ...patch,
-          ...(archived !== undefined ? { archivedAt: archived ? now : null } : {}),
-          // Bring a restored chat back into the 200 most recent conversations.
-          ...(archived === false && chat.archivedAt ? { updatedAt: now } : {}),
-        })
-        .where(eq(agentChats.id, chat.id))
-        .returning()
-        .get();
+      const updated = db.transaction(() => {
+        const result = db
+          .update(agentChats)
+          .set({
+            ...patch,
+            ...(archived !== undefined ? { archivedAt: archived ? now : null } : {}),
+            ...(archived === false && chat.archivedAt ? { updatedAt: now } : {}),
+          })
+          .where(eq(agentChats.id, chat.id))
+          .returning()
+          .get();
+        if (result.agentId && result.agentId !== chat.agentId) transferReviews(chat, result.agentId);
+        return result;
+      });
 
       // Record Agent / model / effort switches in the conversation timeline without interrupting any active turn.
       const agentChanged = input.agentId !== undefined && input.agentId !== chat.agentId;
@@ -436,9 +463,10 @@ export function createAgentChats(app: FastifyInstance) {
       const { messages } = collab.getThread(spaceId, { threadId: threadOf(id), recentLimit: 500, viewer });
       const made = messages.length
         ? db
-            .select({ id: agentTasks.id, for: agentTasks.chatMessageId })
+            .select({ id: agentTasks.id, for: agentTaskChats.messageId })
             .from(agentTasks)
-            .where(and(eq(agentTasks.spaceId, spaceId), isNotNull(agentTasks.chatMessageId), inArray(agentTasks.chatMessageId, messages.map((m) => m.id))))
+            .innerJoin(agentTaskChats, eq(agentTaskChats.taskId, agentTasks.id))
+            .where(and(eq(agentTasks.spaceId, spaceId), eq(agentTaskChats.chatId, id), inArray(agentTaskChats.messageId, messages.map((m) => m.id))))
             .orderBy(asc(agentTasks.createdAt))
             .all()
         : [];
@@ -457,17 +485,11 @@ export function createAgentChats(app: FastifyInstance) {
     /** Commits produced by tasks linked to this conversation, newest first. */
     commitsOf(caller: AgentCaller, spaceId: string, id: string): { id: string; title: string }[] {
       own(caller, spaceId, id);
-      const msgIds = db
-        .select({ id: agentMessages.id })
-        .from(agentMessages)
-        .where(and(eq(agentMessages.spaceId, spaceId), eq(agentMessages.threadId, threadOf(id))))
-        .all()
-        .map((m) => m.id);
-      if (!msgIds.length) return [];
       const linked = db
         .select({ id: agentTasks.id })
         .from(agentTasks)
-        .where(and(eq(agentTasks.spaceId, spaceId), isNotNull(agentTasks.chatMessageId), inArray(agentTasks.chatMessageId, msgIds)))
+        .innerJoin(agentTaskChats, eq(agentTaskChats.taskId, agentTasks.id))
+        .where(and(eq(agentTasks.spaceId, spaceId), eq(agentTaskChats.chatId, id)))
         .orderBy(desc(agentTasks.updatedAt))
         .limit(10)
         .all();
@@ -581,6 +603,7 @@ export function createAgentChats(app: FastifyInstance) {
         !open.some((m) => m.readBy.includes(a.id)));
       if (!next) return { moved: false };
       db.transaction(() => {
+        transferReviews(chat, next.id);
         db.update(agentMessages).set({ toAgentId: next.id }).where(inArray(agentMessages.id, open.map((m) => m.id))).run();
         db.update(agentChats)
           .set({
@@ -700,6 +723,8 @@ export function createAgentChats(app: FastifyInstance) {
                 description: task.description,
                 acceptanceCriteria: task.acceptance,
                 assigneeAgentIds: [chosen.agent.id],
+                ...(!collab.barredFromReview(chat.agentId ?? caller.agentId, chosen.agent.id)
+                  ? { reviewerAgentId: chat.agentId ?? caller.agentId } : {}),
                 priority: task.priority,
                 model: chosen.model,
                 effort: chosen.effort,
@@ -714,6 +739,7 @@ export function createAgentChats(app: FastifyInstance) {
               { dispatchNote: withLocale(locale, () => whyDispatched(chosen, task.why)), messageId: asked.id },
             ),
           );
+          linkTask(tasks[i]!.id, id, asked.id, tasks[i]!.reviewerAgentId === (chat.agentId ?? caller.agentId));
         });
         const updated: AgentTaskInfo[] = [];
         for (const [idx, upd] of input.taskUpdates.entries()) {
@@ -736,10 +762,11 @@ export function createAgentChats(app: FastifyInstance) {
           const shouldReopen = Boolean(upd.reopen && ["done", "in_review", "blocked", "paused", "failed"].includes(existing.status));
           // A follow-up belongs to the agent handling this conversation, even across chats.
           const followUp = shouldReopen || nextDescription !== undefined || nextAcceptance !== undefined || upd.message?.trim();
+          const reviewer = chat.agentId ?? caller.agentId;
           const takeReview = followUp && (shouldReopen || !["done", "cancelled", "failed"].includes(existing.status))
-            && ![existing.assigneeAgentId, existing.lastSubmittedByAgentId].some((id) => collab.barredFromReview(caller.agentId, id));
+            && ![existing.assigneeAgentId, existing.lastSubmittedByAgentId].some((id) => collab.barredFromReview(reviewer, id));
           const patch: Parameters<typeof collab.updateTask>[3] = {
-            ...(takeReview ? { reviewerAgentId: caller.agentId, skipReview: false } : {}),
+            ...(takeReview ? { reviewerAgentId: reviewer, skipReview: false } : {}),
             ...(upd.title !== undefined ? { title: upd.title } : {}),
             ...(nextDescription !== undefined ? { description: nextDescription } : {}),
             ...(nextAcceptance !== undefined ? { acceptanceCriteria: nextAcceptance } : {}),
@@ -773,6 +800,7 @@ export function createAgentChats(app: FastifyInstance) {
               new Date(),
             );
           }
+          if (followUp) linkTask(existing.id, id, asked.id, Boolean(takeReview));
           updated.push(latest);
         }
         return { made: tasks, updatedTasks: updated };
