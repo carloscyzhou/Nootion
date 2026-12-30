@@ -89,14 +89,29 @@ export function resolveWorkspaceFilePath(rootDir: string, rawPath: string): { re
   }
 
   let candidate = trimmed.replaceAll("\\", "/");
-  // Allow an absolute path only if it lies strictly inside rootDir (e.g. from file:// links).
+  // Allow an absolute path inside rootDir, or re-anchor a cross-machine absolute path (e.g. from file:// links)
+  // that references the same repository into realRoot while strictly enforcing containment.
   if (path.isAbsolute(trimmed)) {
     const abs = path.resolve(trimmed);
     const prefix = resolvedRoot.endsWith(path.sep) ? resolvedRoot : `${resolvedRoot}${path.sep}`;
     const realPrefix = realRoot.endsWith(path.sep) ? realRoot : `${realRoot}${path.sep}`;
     if (abs.startsWith(prefix)) candidate = abs.slice(prefix.length).replaceAll("\\", "/");
     else if (abs.startsWith(realPrefix)) candidate = abs.slice(realPrefix.length).replaceAll("\\", "/");
-    else throw new HttpError(400, "path_outside_workspace", "File path is outside the workspace.");
+    else {
+      const normalized = candidate;
+      const base = path.basename(realRoot);
+      const baseIdx = base ? normalized.toLowerCase().lastIndexOf(`/${base.toLowerCase()}/`) : -1;
+      if (baseIdx >= 0) {
+        candidate = normalized.slice(baseIdx + base.length + 2);
+      } else {
+        const marker = normalized.match(/\/((?:apps|packages|src|docs|scripts|test|tests|lib)\/.+)$/);
+        if (marker?.[1] && fs.existsSync(path.resolve(realRoot, marker[1]))) {
+          candidate = marker[1];
+        } else {
+          throw new HttpError(400, "path_outside_workspace", "File path is outside the workspace.");
+        }
+      }
+    }
   }
 
   candidate = candidate.replace(/^\.\//, "").replace(/^\/+/, "");

@@ -1,6 +1,13 @@
 import { useEffect, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import { FileCode2, Slash } from "lucide-react";
 import type { AgentInfo } from "@nootion/shared";
 import { AgentMark, agentState } from "./parts";
+
+export interface SlashCommand {
+  name: string;
+  label: string;
+  run: () => void;
+}
 
 /** The agents named in a text by "@name", longest names first: "@codex-2" is not "@codex". */
 export function mentionedAgents(body: string, agents: Pick<AgentInfo, "id" | "name">[]): string[] {
@@ -16,15 +23,24 @@ export function mentionedAgents(body: string, agents: Pick<AgentInfo, "id" | "na
   return found.sort((x, y) => x.at - y.at).map((f) => f.id);
 }
 
-/** Names agents in a text box as one types "@": the list to choose from, with how each one is, and the keys that work it. */
+type Choice =
+  | { kind: "agent"; key: string; agent: AgentInfo }
+  | { kind: "file"; key: string; path: string }
+  | { kind: "command"; key: string; command: SlashCommand };
+
+/** Names agents or files as one types "@", and runs slash commands as one types "/". */
 export function useMentions({
   agents,
+  files = [],
+  commands = [],
   body,
   setBody,
   box,
   above,
 }: {
   agents: AgentInfo[];
+  files?: string[];
+  commands?: SlashCommand[];
   body: string;
   setBody: (body: string) => void;
   box: RefObject<HTMLTextAreaElement | null>;
@@ -39,11 +55,31 @@ export function useMentions({
   const [caret, setCaret] = useState(0);
   const [active, setActive] = useState(0);
   const [dismissed, setDismissed] = useState(false);
+  const beforeCaret = body.slice(0, caret);
   // After anything but a letter of an e-mail address: Chinese puts no space before the "@".
-  const typed = body.slice(0, caret).match(/(?:^|[^\w.-])@([^\s@]*)$/);
-  const query = typed?.[1];
-  const choices = typed && !dismissed ? agents.filter((a) => a.name.toLocaleLowerCase().includes(query!.toLocaleLowerCase())) : [];
-  useEffect(() => setActive(0), [query]);
+  const atTyped = beforeCaret.match(/(?:^|[^\w.-])@([^\s@]*)$/);
+  const slashTyped = !atTyped && commands.length ? beforeCaret.match(/(?:^|\s)\/([^\s/]*)$/) : null;
+  const query = atTyped?.[1] ?? slashTyped?.[1];
+  const q = (query ?? "").toLocaleLowerCase();
+
+  const choices: Choice[] = dismissed
+    ? []
+    : atTyped
+      ? [
+          ...agents
+            .filter((a) => a.name.toLocaleLowerCase().includes(q))
+            .map((agent): Choice => ({ kind: "agent", key: `a:${agent.id}`, agent })),
+          ...files
+            .filter((f) => f.toLocaleLowerCase().includes(q))
+            .slice(0, 12)
+            .map((p): Choice => ({ kind: "file", key: `f:${p}`, path: p })),
+        ]
+      : slashTyped
+        ? commands
+            .filter((c) => c.name.toLocaleLowerCase().includes(q) || c.label.toLocaleLowerCase().includes(q))
+            .map((command): Choice => ({ kind: "command", key: `c:${command.name}`, command }))
+        : [];
+  useEffect(() => setActive(0), [query, !!atTyped, !!slashTyped]);
 
   const put = (text: string, at: number) => {
     setBody(text);
@@ -54,35 +90,60 @@ export function useMentions({
       box.current?.setSelectionRange(at, at);
     });
   };
-  const choose = (agent: AgentInfo) => {
+  const choose = (choice: Choice) => {
+    if (choice.kind === "command") {
+      const start = caret - (query?.length ?? 0) - 1;
+      const next = `${body.slice(0, start)}${body.slice(caret)}`.trimStart();
+      setBody(next);
+      setCaret(Math.min(start, next.length));
+      setDismissed(true);
+      choice.command.run();
+      return;
+    }
+    const inserted = choice.kind === "agent" ? choice.agent.name : choice.path;
     const start = caret - (query?.length ?? 0);
-    put(`${body.slice(0, start)}${agent.name} ${body.slice(caret)}`, start + agent.name.length + 1);
+    put(`${body.slice(0, start)}${inserted} ${body.slice(caret)}`, start + inserted.length + 1);
   };
 
   return {
     list: choices.length > 0 && (
       <div
         role="listbox"
-        className={`absolute left-0 z-10 max-h-72 w-72 max-w-full overflow-y-auto rounded-xl bg-card p-2 ring-1 ring-line ${above ? "bottom-full mb-2" : "top-full mt-2"}`}
+        className={`absolute left-0 z-10 max-h-72 w-80 max-w-full overflow-y-auto rounded-xl bg-card p-1.5 shadow-sm ring-1 ring-line ${above ? "bottom-full mb-2" : "top-full mt-2"}`}
         data-mention-list
       >
-        {choices.map((a, i) => (
+        {choices.map((c, i) => (
           <div
-            key={a.id}
+            key={c.key}
             role="option"
             aria-selected={i === active}
             onMouseEnter={() => setActive(i)}
             onMouseDown={(e) => {
               e.preventDefault();
-              choose(a);
+              choose(c);
             }}
-            className={`flex h-12 cursor-pointer items-center gap-3 rounded-lg px-2 ${i === active ? "bg-fill" : ""}`}
+            className={`flex h-10 cursor-pointer items-center gap-2.5 rounded-lg px-2.5 ${i === active ? "bg-fill" : ""}`}
           >
-            <AgentMark kind={a.kind} size={20} agent={a} />
-            <span className="min-w-0 flex-1">
-              <span className="block truncate text-sm">{a.name}</span>
-              <span className="block truncate text-xs text-dim">{agentState(a)}</span>
-            </span>
+            {c.kind === "agent" ? (
+              <>
+                <AgentMark kind={c.agent.kind} size={18} agent={c.agent} />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-sm">{c.agent.name}</span>
+                  <span className="block truncate text-xs text-dim">{agentState(c.agent)}</span>
+                </span>
+              </>
+            ) : c.kind === "file" ? (
+              <>
+                <FileCode2 size={16} className="shrink-0 text-dim" aria-hidden />
+                <span className="min-w-0 flex-1 truncate font-mono text-xs text-ink">{c.path}</span>
+              </>
+            ) : (
+              <>
+                <Slash size={15} className="shrink-0 text-dim" aria-hidden />
+                <span className="shrink-0 font-mono text-xs font-medium text-ink">/{c.command.name}</span>
+                <span className="min-w-0 flex-1 truncate text-xs text-dim">{c.command.label}</span>
+              </>
+            )}
           </div>
         ))}
       </div>

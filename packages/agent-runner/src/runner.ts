@@ -1218,6 +1218,7 @@ export class AgentRunner {
     const liveTools: AgentToolUse[] = [];
     const liveById = new Map<string, number>();
     let liveDirty = false;
+    let liveFlushedOnce = false;
     let liveTimer: ReturnType<typeof setTimeout> | null = null;
     const flushChatActivity = async (last = false, messageId?: string) => {
       if (liveTimer) {
@@ -1226,6 +1227,7 @@ export class AgentRunner {
       }
       if (!last && !liveDirty) return;
       liveDirty = false;
+      liveFlushedOnce = true;
       if (!liveTools.length && !last) return;
       try {
         await this.api("POST", `${chatUrl}/activity`, {
@@ -1281,10 +1283,12 @@ export class AgentRunner {
         }
       }
       liveDirty = true;
-      if (!liveTimer) {
+      if (!liveFlushedOnce) {
+        void flushChatActivity(false);
+      } else if (!liveTimer) {
         liveTimer = setTimeout(() => {
           void flushChatActivity(false);
-        }, 1500);
+        }, 1000);
       }
     };
     const ask = async (

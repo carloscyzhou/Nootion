@@ -235,8 +235,18 @@ export function createAgentChats(app: FastifyInstance) {
           now,
           { threadId: threadOf(id) },
         );
+        const autoTitle = (() => {
+          const clean = body
+            .replace(/```[\s\S]*?```/g, " ")
+            .replace(/https?:\/\/\S+/g, " ")
+            .replace(/[#>*`[\]()]/g, " ")
+            .replace(/\s+/g, " ")
+            .trim();
+          const first = clean.split(/[。！？!?\n]/).find((s) => s.trim())?.trim() ?? clean;
+          return first.length > 36 ? `${first.slice(0, 35).trimEnd()}…` : first;
+        })();
         db.update(agentChats)
-          .set({ updatedAt: now, ...(chat.title ? {} : { title: body.split("\n")[0]!.slice(0, 60) }) })
+          .set({ updatedAt: now, ...(chat.title ? {} : { title: autoTitle }) })
           .where(eq(agentChats.id, id))
           .run();
         return message;

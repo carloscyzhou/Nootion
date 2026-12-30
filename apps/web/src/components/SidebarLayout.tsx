@@ -323,7 +323,7 @@ export function SidebarLayout({
             title={`${collapsed ? t("sidebar.dock") : t("sidebar.collapse")} (${isMac() ? "⌘" : "Ctrl+"}\\)`}
             aria-label={collapsed ? t("sidebar.dock") : t("sidebar.collapse")}
             data-sidebar-toggle
-            className="absolute top-3 right-2 z-10 hidden rounded-md bg-neutral-50 p-1 text-neutral-500 opacity-0 transition-opacity group-hover/sidebar:opacity-100 hover:bg-neutral-200 focus-visible:opacity-100 md:block dark:bg-neutral-950 dark:hover:bg-neutral-800"
+            className="absolute top-3 right-2 z-10 hidden rounded-md bg-neutral-50 p-1 text-neutral-500 opacity-75 transition-opacity hover:bg-neutral-200 hover:opacity-100 focus-visible:opacity-100 md:block dark:bg-neutral-950 dark:hover:bg-neutral-800"
           >
             {collapsed ? (
               <ChevronsRight size={18} />

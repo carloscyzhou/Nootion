@@ -1,8 +1,8 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
-import { Brain, ChevronRight, CircleAlert, FileDiff, MessageSquareText, Pencil, Plus, RotateCcw, Trash2 } from "lucide-react";
-import { chosenModel, t, type AgentChatActivity, type AgentChatInfo, type AgentInfo, type AgentMessageInfo, type AgentProject, type AgentTaskInfo } from "@nootion/shared";
+import { ArrowDown, Brain, ChevronRight, CircleAlert, FileDiff, MessageSquareText, Pencil, Plus, RotateCcw, Trash2 } from "lucide-react";
+import { chosenModel, t, type AgentChatActivity, type AgentChatInfo, type AgentInfo, type AgentMessageInfo, type AgentProject, type AgentTaskInfo, type WorkspaceChangesResponse } from "@nootion/shared";
 import { SkeletonBar, SkeletonLines } from "../components/Skeleton";
 import { ErrorText } from "../components/ui";
 import { api } from "../lib/api";
@@ -201,7 +201,30 @@ function Conversation({
   const lastTalk = [...messages].reverse().find((m) => !isReceipt(m));
   const waiting = lastTalk?.fromType === "human";
   const ready = !!agent && (!!body.trim() || files.ids.length > 0) && !files.pending && !say.isPending && !act.isPending;
-  const mentions = useMentions({ agents: team, body, setBody: (next) => setBody(() => next), box, above: true });
+  const chatFiles = useQuery({
+    queryKey: ["agents", spaceId, "chat-files", chat?.id],
+    queryFn: () => api<WorkspaceChangesResponse>(spacePath(spaceId, `/chats/${chat!.id}/files`)),
+    enabled: !!chat,
+    staleTime: 30_000,
+    retry: false,
+  });
+  const slashCommands = [
+    { name: "new", label: t("agents.chat.new"), run: () => onOpen(NEW) },
+    ...(chat ? [{ name: "files", label: t("agents.files.changes"), run: () => { setFileTarget(null); setFilesOpen(true); } }] : []),
+    { name: "memory", label: t("agents.memory"), run: () => setMemory((v) => !v) },
+    { name: "review", label: "Review current changes", run: () => setBody(() => "请审查当前仓库的改动，指出潜在问题并给出修改建议。") },
+    { name: "test", label: "Run tests & report", run: () => setBody(() => "请运行相关测试和类型检查，并汇报结果。") },
+    { name: "status", label: "Check tasks & status", run: () => setBody(() => "请汇报当前项目进行中任务和仓库的最新状态。") },
+  ];
+  const mentions = useMentions({
+    agents: team,
+    files: (chatFiles.data?.files ?? []).map((f) => f.path),
+    commands: slashCommands,
+    body,
+    setBody: (next) => setBody(() => next),
+    box,
+    above: true,
+  });
 
   const send = () => {
     if (!ready) return;
@@ -225,10 +248,11 @@ function Conversation({
 
   const shown = !!read.data;
   const scroller = useRef<HTMLDivElement>(null);
+  const [atBottom, setAtBottom] = useState(true);
   useLayoutEffect(() => {
     const el = scroller.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [last?.id, waiting, shown]);
+    if (el && atBottom) el.scrollTop = el.scrollHeight;
+  }, [last?.id, waiting, shown, read.data?.liveActivity?.tools.length]);
 
   const chosen = agent && chosenModel(agent);
   const run = agent && { tuning: agent.tuning, model: set.model || chosen?.model || agent.model, effort: set.effort };
@@ -304,7 +328,14 @@ function Conversation({
             <MemoryPanel projectId={projectId} />
           </div>
         )}
-        <div ref={scroller} className={`ag-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-5 ${memory ? "@max-5xl:hidden" : ""}`}>
+        <div
+          ref={scroller}
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            setAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight <= 48);
+          }}
+          className={`ag-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-5 ${memory ? "@max-5xl:hidden" : ""}`}
+        >
           {!chat ? (
             agent ? (
               <Empty icon={MessageSquareText} title={t("agents.chat.new")} text={t("agents.chat.start")} />
@@ -356,7 +387,21 @@ function Conversation({
           )}
         </div>
         {canEdit && (
-          <div className={`shrink-0 px-4 pb-4 ${memory ? "@max-5xl:hidden" : ""}`}>
+          <div className={`relative shrink-0 px-4 pb-4 ${memory ? "@max-5xl:hidden" : ""}`}>
+            {!atBottom && chat && (
+              <button
+                type="button"
+                aria-label="Scroll to bottom"
+                onClick={() => {
+                  const el = scroller.current;
+                  if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+                  setAtBottom(true);
+                }}
+                className="absolute -top-11 left-1/2 z-10 flex size-8 -translate-x-1/2 items-center justify-center rounded-full border border-line bg-card text-dim shadow-sm transition-colors outline-none hover:bg-fill hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
+              >
+                <ArrowDown size={15} />
+              </button>
+            )}
             <div className="mx-auto max-w-3xl">
               <ErrorText error={say.error ?? act.error} />
               <MessageBox
@@ -367,8 +412,8 @@ function Conversation({
                 placeholder={agent ? t("agents.chat.placeholder", { name: agent.name }) : t("agents.chat.gone")}
                 maxLength={20_000}
                 onSend={send}
-                head={
-                  <div className="flex h-11 items-center gap-1 border-b border-line px-2">
+                tools={
+                  <div className="flex min-w-0 items-center gap-0.5">
                     <Picker
                       bare
                       arrow
