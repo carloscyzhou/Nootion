@@ -55,7 +55,6 @@ import {
   type WorkspaceChangesResponse,
 } from "@nootion/shared";
 import { SkeletonBar, SkeletonLines } from "../components/Skeleton";
-import { ErrorText } from "../components/ui";
 import { api } from "../lib/api";
 import { ask } from "../lib/confirm";
 import { keep, takeKept, useKept } from "../lib/kept";
@@ -69,7 +68,7 @@ import type { FileLinkTarget } from "./fileLinks";
 import { FilePreviewProvider, useWorkspaceTree, WorkspaceFilesDrawer, type FileScope } from "./FileViewer";
 import { MemoryPanel } from "./Memory";
 import { projectPages, useMentions, type SlashCommand } from "./Mentions";
-import { MessageBox, SendButton } from "./MessageBox";
+import { ComposerErrorBar, MessageBox, SendButton } from "./MessageBox";
 import { canChooseEffort, canChooseModel, EffortPicker, ModelPicker } from "./ModelPicker";
 import { PaneResizeHandle, usePaneState } from "./pane";
 import { AgentMark, Ago, agentState, Button, cardClass, IconButton, Picker, StatusText } from "./parts";
@@ -1128,7 +1127,15 @@ function Conversation({
                   </button>
                 )}
               </div>
-              <div className="mx-auto max-w-3xl">
+              <div className="relative mx-auto max-w-3xl">
+                <ComposerErrorBar
+                  error={say.error ?? act.error ?? queueAct.error}
+                  onDismiss={() => {
+                    say.reset();
+                    act.reset();
+                    queueAct.reset();
+                  }}
+                />
                 {chat && serverQueued.length > 0 && (
                   <PendingQueueBar
                     items={serverQueued}
@@ -1138,7 +1145,6 @@ function Conversation({
                     onAction={(body) => queueAct.mutate({ path: `/chats/${chat.id}/queue`, method: "POST", body })}
                   />
                 )}
-                <ErrorText error={say.error ?? act.error ?? queueAct.error} />
                 <MessageBox
                   box={box}
                   body={body}

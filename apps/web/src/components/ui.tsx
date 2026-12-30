@@ -43,7 +43,11 @@ export function Field({ label, action, ...props }: InputHTMLAttributes<HTMLInput
 
 export function ErrorText({ error }: { error: unknown }) {
   if (!error) return null;
-  return <p className="text-sm text-red-600">{error instanceof Error ? error.message : String(error)}</p>;
+  return (
+    <p role="alert" className="text-xs leading-relaxed text-bad">
+      {error instanceof Error ? error.message : String(error)}
+    </p>
+  );
 }
 
 export function AuthCard({ title, subtitle, children }: { title: string; subtitle?: string; children: ReactNode }) {

@@ -22,6 +22,7 @@ import { PaneResizeHandle, clampPaneWidth, isAgentsRoute, readPaneCollapsed, rea
 import { agentDoing, agentState } from "../src/agents/parts";
 import { defaultOf } from "../src/agents/ModelPicker";
 import { RichText } from "../src/agents/RichText";
+import { ComposerErrorBar } from "../src/agents/MessageBox";
 import { ChatProcessLog } from "../src/agents/ToolLog";
 
 const message = (id: string, seq: number, more: Partial<AgentMessageInfo> = {}) => ({ id, seq, fromType: "human", kind: "message", replyToId: null, ...more }) as AgentMessageInfo;
@@ -323,5 +324,18 @@ describe("three-tier sidebars & message quoting", () => {
     expect(idleDropdownHtml).toContain("size-4 shrink-0");
     expect(idleDropdownHtml).toContain("<svg");
     expect(idleDropdownHtml).not.toContain("animate-spin");
+  });
+
+  it("renders composer errors as a fixed-height floating alert bar without shifting layout", () => {
+    expect(renderToStaticMarkup(createElement(ComposerErrorBar, { error: null }))).toBe("");
+    const html = renderToStaticMarkup(createElement(ComposerErrorBar, { error: new Error("This message is no longer waiting in the queue.") }));
+    expect(html).toContain('role="alert"');
+    expect(html).toContain("data-composer-error");
+    expect(html).toContain("data-composer-error-dismiss");
+    expect(html).toContain("absolute");
+    expect(html).toContain("bottom-full");
+    expect(html).toContain("h-9");
+    expect(html).toContain("text-bad");
+    expect(html).toContain("This message is no longer waiting in the queue.");
   });
 });

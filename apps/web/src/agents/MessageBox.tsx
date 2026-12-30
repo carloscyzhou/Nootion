@@ -1,5 +1,6 @@
-import { useEffect, useRef, type ReactNode, type RefObject } from "react";
-import { ArrowUp } from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { ArrowUp, CircleAlert, X } from "lucide-react";
+import { t } from "@nootion/shared";
 import { AttachButton, ChosenFiles, RemovedFileBar, type Files } from "./Files";
 import type { useMentions } from "./Mentions";
 
@@ -165,5 +166,57 @@ export function SendButton({
     >
       {text ? <span className="truncate">{label}</span> : <ArrowUp size={16} strokeWidth={2.25} />}
     </button>
+  );
+}
+
+/** Floating error notice anchored above a composer (or queue bar) so errors never shift the layout. */
+export function ComposerErrorBar({
+  error,
+  onDismiss,
+  className = "",
+}: {
+  error: unknown;
+  onDismiss?: () => void;
+  className?: string;
+}) {
+  const message = error ? (error instanceof Error ? error.message : String(error)) : "";
+  const [hidden, setHidden] = useState(false);
+  const dismissRef = useRef(onDismiss);
+  dismissRef.current = onDismiss;
+
+  useEffect(() => {
+    setHidden(false);
+    if (!error) return;
+    const timer = window.setTimeout(() => {
+      setHidden(true);
+      dismissRef.current?.();
+    }, 6000);
+    return () => window.clearTimeout(timer);
+  }, [error]);
+
+  if (!error || hidden) return null;
+  return (
+    <div
+      role="alert"
+      className={`absolute right-0 bottom-full left-0 z-20 mb-2 flex h-9 items-center gap-2 rounded-xl border border-bad/25 bg-card px-3 text-xs text-bad ${className}`}
+      data-composer-error=""
+    >
+      <CircleAlert size={14} className="shrink-0" aria-hidden />
+      <span className="min-w-0 flex-1 truncate" title={message}>
+        {message}
+      </span>
+      <button
+        type="button"
+        onClick={() => {
+          setHidden(true);
+          dismissRef.current?.();
+        }}
+        aria-label={t("common.close")}
+        className="flex size-6 shrink-0 items-center justify-center rounded-md text-dim transition-colors outline-none hover:bg-fill hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
+        data-composer-error-dismiss=""
+      >
+        <X size={13} aria-hidden />
+      </button>
+    </div>
   );
 }

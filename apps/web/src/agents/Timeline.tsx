@@ -20,7 +20,7 @@ import { blockedText, holdersOf, isRounds, mayChange, progressText, spacePath, t
 import { FileList, useDraft } from "./Files";
 import { AgentMark, Ago, Button, cardClass, Clamp, clock, IconButton, Segments, StatusText } from "./parts";
 import { mentionedAgents, useMentions } from "./Mentions";
-import { MessageBox, SendButton } from "./MessageBox";
+import { ComposerErrorBar, MessageBox, SendButton } from "./MessageBox";
 import { RichText } from "./RichText";
 import { SkeletonBar } from "../components/Skeleton";
 import { Badge } from "../ui/badge";
@@ -967,7 +967,8 @@ function Composer({
 
   const placeholder = t(sendBack ? "agents.task.changesNeeded" : "agents.message.placeholder");
   return (
-    <div>
+    <div className="relative">
+      <ComposerErrorBar error={send.error} onDismiss={() => send.reset()} />
       <MessageBox
         box={box}
         body={body}
@@ -1015,7 +1016,6 @@ function Composer({
         }
         data-agents-composer=""
       />
-      <ErrorText error={send.error} />
     </div>
   );
 }
