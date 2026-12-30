@@ -49,6 +49,10 @@ export function AgentView({
   const chats = own && agent.scope !== "conversation" && !agent.parentAgentId;
   const canEdit = own && editable.length > 0;
   const update = (body: Record<string, unknown>) => act.mutate(editable.map((m) => ({ spaceId: m.spaceId, path: `/${m.id}`, method: "PATCH", body })));
+  const rename = (name: string) => {
+    const first = editable[0];
+    if (first) act.mutate([{ spaceId: first.spaceId, path: `/${first.id}`, method: "PATCH", body: { name } }]);
+  };
   const tokens = members.reduce((n, m) => n + m.budget.tokensUsedToday, 0);
   const today = withRest(usageToday({ id, agent, members }), tokens);
   const shown = mostTelling({ id, agent, members });
@@ -177,7 +181,7 @@ export function AgentView({
           <AgentMark kind={agent.kind} size={52} agent={shown} />
           <div className="min-w-44 flex-1">
             <div className="flex flex-wrap items-center gap-2">
-              <AgentName key={agent.name} agent={agent} onRename={canEdit ? (name) => update({ name }) : undefined} />
+              <AgentName key={agent.id} agent={agent} onRename={canEdit ? rename : undefined} />
               {project && (
                 <Badge variant={isRemovedFromProject ? "warn" : "neutral"} data-project-membership>
                   {project.name}

@@ -372,4 +372,30 @@ describe("rules, review and audit", () => {
     const thread = (await admin.get(`/api/spaces/${space}/agents/messages/thread?limit=50`)).json().messages;
     expect(thread.find((m: { body: string }) => m.body === "hello").readBy).toHaveLength(2);
   });
+
+  it("renames a multi-space agent cleanly without self-colliding into -2", async () => {
+    const space2 = (await admin.post("/api/workspaces", { name: "Second Space" })).json().workspace.id as string;
+    const p = await pairing();
+    await admin.put(`/api/spaces/${space}/agents/pairings/${p.id}`, { spaceIds: [space, space2], kinds: ["claude-code"] });
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "nootion-rename-"));
+    try {
+      await connectComputer({ baseUrl: base, code: codeOf(p), home, machine: "macmini", clis: ["claude-code"], log: () => {} });
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+
+    const list1 = (await admin.get(`/api/spaces/${space}/agents`)).json().agents as AgentInfo[];
+    const list2 = (await admin.get(`/api/spaces/${space2}/agents`)).json().agents as AgentInfo[];
+    expect(list1[0]!.name).toBe("claude-macmini");
+    expect(list2[0]!.name).toBe("claude-macmini");
+
+    // Rename from space 1, then repeat from space 2 (simulating multi-space PATCH): neither space may get a -2 suffix.
+    expect((await admin.patch(`/api/spaces/${space}/agents/${list1[0]!.id}`, { name: "claude-macmini-carlos" })).statusCode).toBe(200);
+    expect((await admin.patch(`/api/spaces/${space2}/agents/${list2[0]!.id}`, { name: "claude-macmini-carlos" })).statusCode).toBe(200);
+
+    const after1 = (await admin.get(`/api/spaces/${space}/agents`)).json().agents as AgentInfo[];
+    const after2 = (await admin.get(`/api/spaces/${space2}/agents`)).json().agents as AgentInfo[];
+    expect(after1[0]!.name).toBe("claude-macmini-carlos");
+    expect(after2[0]!.name).toBe("claude-macmini-carlos");
+  });
 });

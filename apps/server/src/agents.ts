@@ -1565,13 +1565,14 @@ export function createAgentCollaboration(app: FastifyInstance) {
   }
 
   /** A name no other active agent of the space has: "codex-laptop", then "codex-laptop-2"… */
-  function freeAgentName(spaceId: string, wanted: string): string {
+  function freeAgentName(spaceId: string, wanted: string, excludeAgentId?: string): string {
     const taken = new Set(
       db
-        .select({ name: agents.name })
+        .select({ id: agents.id, name: agents.name })
         .from(agents)
         .where(and(eq(agents.spaceId, spaceId), isNull(agents.revokedAt)))
         .all()
+        .filter((a) => a.id !== excludeAgentId)
         .map((a) => a.name.toLowerCase()),
     );
     let name = wanted;
@@ -1991,12 +1992,14 @@ export function createAgentCollaboration(app: FastifyInstance) {
     const ownRules = input.overrides?.rules === undefined ? row.overrides.rules : input.overrides.rules;
     const overrides: AgentOverrides = ownRules ? { rules: ownRules } : {};
 
-    if (input.name !== undefined && input.name !== row.name) {
-      // The same name in all its spaces, when its owner gives it.
+    if (input.name !== undefined) {
+      // The same name in all its spaces, when its owner gives it (excluding each membership's own row from collision checks).
       const everywhere = row.ownerUserId === actorUserId ? membershipsOf(row.identityId) : [row];
       for (const m of everywhere) {
+        const nextName = freeAgentName(m.spaceId, input.name, m.id);
+        if (nextName === m.name) continue;
         db.update(agents)
-          .set({ name: m.id === row.id ? input.name : freeAgentName(m.spaceId, input.name) })
+          .set({ name: nextName })
           .where(eq(agents.id, m.id))
           .run();
         if (m.id !== row.id) notifySpaceUi(m.spaceId);
