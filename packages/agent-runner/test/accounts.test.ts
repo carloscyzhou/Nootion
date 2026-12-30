@@ -16,7 +16,9 @@ import {
   launchAgent,
   listAccounts,
   loginAccount,
+  parseLoopbackCallbackUrl,
   reconcileServerAccountAction,
+  replayLoopbackCallback,
   restoreEnabledAccounts,
   serviceProfileForAccount,
   startAccount,
@@ -116,10 +118,10 @@ describe("Runner multi-account isolation & parallel execution", () => {
     expect(unitWork).toContain(`CLAUDE_CONFIG_DIR=${envWork.CLAUDE_CONFIG_DIR}`);
   });
 
-  it("uses official CLI login flow without storing or echoing plaintext passwords", () => {
+  it("uses official CLI login flow without storing or echoing plaintext passwords", async () => {
     const home = mkTmp();
     const invoked: { binary: string; args: string[]; claudeDir?: string }[] = [];
-    const res = loginAccount(home, {
+    const res = await loginAccount(home, {
       kind: "claude-code",
       label: "Team",
       runLogin: (binary, args, env) => {
@@ -307,9 +309,9 @@ describe("Runner account start/stop, delete safety, and restart recovery", () =>
     });
   });
 
-  it("loginAccount reuses existing kind+label and deduplicates when a different label signs into the same CLI fingerprint", () => {
+  it("loginAccount reuses existing kind+label and deduplicates when a different label signs into the same CLI fingerprint", async () => {
     const home = mkTmp();
-    const first = loginAccount(home, {
+    const first = await loginAccount(home, {
       kind: "antigravity",
       label: "work",
       runLogin: (_bin, _args, env) => {
@@ -322,7 +324,7 @@ describe("Runner account start/stop, delete safety, and restart recovery", () =>
     expect(first.account.accountId).toBe("antigravity-work");
 
     // Re-running with same label reuses antigravity-work instead of creating antigravity-work-2.
-    const repeat = loginAccount(home, {
+    const repeat = await loginAccount(home, {
       kind: "antigravity",
       label: "work",
       runLogin: () => ({ ok: true, status: 0 }),
@@ -331,7 +333,7 @@ describe("Runner account start/stop, delete safety, and restart recovery", () =>
     expect(listAccounts(home)).toHaveLength(1);
 
     // Running with a different label but signing into the same Google account merges into antigravity-work.
-    const dupLabel = loginAccount(home, {
+    const dupLabel = await loginAccount(home, {
       kind: "antigravity",
       label: "another-label",
       runLogin: (_bin, _args, env) => {
@@ -365,10 +367,10 @@ describe("Runner account start/stop, delete safety, and restart recovery", () =>
     });
   });
 
-  it("pre-creates CODEX_HOME before codex login and supports label-less login without clobbering existing accounts", () => {
+  it("pre-creates CODEX_HOME before codex login and supports label-less login without clobbering existing accounts", async () => {
     const home = mkTmp();
     let seenCodexHome = "";
-    const first = loginAccount(home, {
+    const first = await loginAccount(home, {
       kind: "codex",
       runLogin: (_bin, _args, env) => {
         seenCodexHome = env.CODEX_HOME ?? "";
@@ -380,7 +382,7 @@ describe("Runner account start/stop, delete safety, and restart recovery", () =>
     expect(first.account.accountId).toBe("codex");
     expect(seenCodexHome).toBe(path.join(first.account.cliConfigDir, ".codex"));
 
-    const second = loginAccount(home, {
+    const second = await loginAccount(home, {
       kind: "codex",
       runLogin: (_bin, _args, env) => {
         expect(fs.existsSync(env.CODEX_HOME ?? "")).toBe(true);
@@ -434,5 +436,35 @@ describe("Runner account start/stop, delete safety, and restart recovery", () =>
       JSON.stringify({ tokens: { account_id: "acct-1", id_token: `eyJ.${jwtPayload}.sig` } }),
     );
     expect(accountSummary("codex", home, codexEnv)?.label).toBe("codex · ca***s@openai.com");
+  });
+
+  it("validates and replays cross-machine localhost OAuth callbacks while rejecting non-loopback URLs", async () => {
+    expect(parseLoopbackCallbackUrl("http://localhost:1455/auth/callback?code=abc&state=xyz")?.port).toBe("1455");
+    expect(parseLoopbackCallbackUrl("'http://127.0.0.1:8085/callback?code=123'")?.hostname).toBe("127.0.0.1");
+    expect(parseLoopbackCallbackUrl("http://[::1]:9000/cb")?.port).toBe("9000");
+    // Reject non-loopback hosts, missing ports, and non-http schemes (SSRF guard)
+    expect(parseLoopbackCallbackUrl("https://evil.example.com/callback?code=123")).toBeNull();
+    expect(parseLoopbackCallbackUrl("http://192.168.1.10:1455/callback")).toBeNull();
+    expect(parseLoopbackCallbackUrl("http://localhost/no-port")).toBeNull();
+    expect(parseLoopbackCallbackUrl("not-a-url")).toBeNull();
+
+    const tried: string[] = [];
+    const res = await replayLoopbackCallback("http://localhost:1455/auth/callback?code=abc", (async (url: unknown) => {
+      tried.push(String(url));
+      if (tried.length === 1) throw new Error("ECONNREFUSED");
+      return { status: 302 } as Response;
+    }) as typeof fetch);
+    expect(res).toEqual({
+      ok: true,
+      status: 302,
+      url: "http://127.0.0.1:1455/auth/callback?code=abc",
+    });
+    expect(tried).toEqual([
+      "http://localhost:1455/auth/callback?code=abc",
+      "http://127.0.0.1:1455/auth/callback?code=abc",
+    ]);
+
+    const rejected = await replayLoopbackCallback("https://example.com:1455/cb");
+    expect(rejected.ok).toBe(false);
   });
 });

@@ -1,8 +1,9 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import readline from "node:readline";
 import type {
   AgentCliAccount,
   AgentKind,
@@ -262,12 +263,135 @@ export function officialLoginCommand(kind: AgentKind, home = os.homedir()): { bi
   return { binary: bin, args: ["login"] };
 }
 
-export type LoginRunner = (binary: string, args: string[], env: NodeJS.ProcessEnv) => { ok: boolean; status: number | null; error?: string };
+export type LoginRunnerResult = { ok: boolean; status: number | null; error?: string };
+export type LoginRunner = (
+  binary: string,
+  args: string[],
+  env: NodeJS.ProcessEnv,
+) => LoginRunnerResult | Promise<LoginRunnerResult>;
 
-const defaultLoginRunner: LoginRunner = (binary, args, env) => {
-  const res = spawnSync(binary, args, { stdio: "inherit", env, shell: process.platform === "win32" });
-  return { ok: res.status === 0, status: res.status, error: res.error?.message };
-};
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
+const TUI_LOGIN_KINDS = new Set<AgentKind>(["gemini-cli", "qwen-code"]);
+
+/**
+ * Parses a pasted OAuth callback URL and strictly validates that it targets an HTTP loopback port
+ * (`localhost` / `127.0.0.1` / `[::1]`) so cross-machine login callbacks can be safely replayed locally without SSRF.
+ */
+export function parseLoopbackCallbackUrl(raw: string): URL | null {
+  const cleaned = raw.trim().replace(/^['"`<\s]+|['"`>\s]+$/g, "");
+  if (!cleaned || !/^https?:\/\//i.test(cleaned)) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(cleaned);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "http:") return null;
+  if (!LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())) return null;
+  const port = Number(parsed.port);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+  return parsed;
+}
+
+/**
+ * Replays an OAuth loopback callback URL (copied from another machine's browser) to the local CLI callback server.
+ * Automatically retries IPv4 (`127.0.0.1`) and IPv6 (`[::1]`) when the pasted host is `localhost`.
+ */
+export async function replayLoopbackCallback(
+  raw: string,
+  fetchFn: typeof fetch = fetch,
+): Promise<{ ok: boolean; status?: number; url?: string; error?: string }> {
+  const parsed = parseLoopbackCallbackUrl(raw);
+  if (!parsed) {
+    return { ok: false, error: "Invalid callback URL: must be http://localhost:<port>/... or http://127.0.0.1:<port>/..." };
+  }
+  const candidates: string[] = [parsed.toString()];
+  if (parsed.hostname.toLowerCase() === "localhost") {
+    const v4 = new URL(parsed.toString());
+    v4.hostname = "127.0.0.1";
+    const v6 = new URL(parsed.toString());
+    v6.hostname = "[::1]";
+    candidates.push(v4.toString(), v6.toString());
+  }
+  let lastError = "Connection failed";
+  for (const target of candidates) {
+    try {
+      const res = await fetchFn(target, {
+        method: "GET",
+        redirect: "manual",
+        signal: AbortSignal.timeout(10_000),
+      });
+      return { ok: true, status: res.status, url: target };
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
+    }
+  }
+  return { ok: false, error: lastError };
+}
+
+function createInteractiveLoginRunner(kind: AgentKind): LoginRunner {
+  return (binary, args, env) => {
+    if (TUI_LOGIN_KINDS.has(kind)) {
+      const res = spawnSync(binary, args, { stdio: "inherit", env, shell: process.platform === "win32" });
+      return { ok: res.status === 0, status: res.status, error: res.error?.message };
+    }
+    return new Promise<LoginRunnerResult>((resolve) => {
+      console.error(
+        "提示：如需在别的电脑/浏览器完成登录，请复制上方登录链接打开；完成后把浏览器地址栏的 http://localhost:... 回调链接粘贴回此处并按回车即可。",
+      );
+      const child = spawn(binary, args, {
+        stdio: ["pipe", "inherit", "inherit"],
+        env,
+        shell: process.platform === "win32",
+      });
+      let rl: readline.Interface | null = null;
+      const onSigInt = () => child.kill("SIGINT");
+      const onSigTerm = () => child.kill("SIGTERM");
+      process.on("SIGINT", onSigInt);
+      process.on("SIGTERM", onSigTerm);
+
+      const cleanup = () => {
+        process.off("SIGINT", onSigInt);
+        process.off("SIGTERM", onSigTerm);
+        if (rl) {
+          rl.close();
+          rl = null;
+        }
+        try {
+          child.stdin?.end();
+        } catch {}
+      };
+
+      if (process.stdin && !process.stdin.destroyed) {
+        rl = readline.createInterface({ input: process.stdin, terminal: false });
+        rl.on("line", (line) => {
+          if (parseLoopbackCallbackUrl(line)) {
+            void replayLoopbackCallback(line).then((r) => {
+              if (r.ok) {
+                console.error(`✓ 已将回调转发到本机登录服务（HTTP ${r.status}），等待 CLI 完成登录...`);
+              } else {
+                console.error(`✗ 本机回调转发失败：${r.error}（请确认登录窗口尚未关闭或链接未过期）`);
+              }
+            });
+            return;
+          }
+          try {
+            if (child.stdin?.writable) child.stdin.write(`${line}\n`);
+          } catch {}
+        });
+      }
+
+      child.on("error", (err) => {
+        cleanup();
+        resolve({ ok: false, status: null, error: err.message });
+      });
+      child.on("close", (code) => {
+        cleanup();
+        resolve({ ok: code === 0, status: code });
+      });
+    });
+  };
+}
 
 /** Parses `Signed in as <email> (...)` from `agy --no-server login --status` and caches non-secret fingerprint/maskedHandle. */
 export function probeAntigravityAccount(home: string, cliConfigDir: string, spawnEnv: NodeJS.ProcessEnv): AgentCliAccount | null {
@@ -299,7 +423,7 @@ export function probeAntigravityAccount(home: string, cliConfigDir: string, spaw
  * Reuses an existing account with the same accountId / derived kind+label, and deduplicates if the signed-in
  * fingerprint or masked handle matches another existing account of the same CLI.
  */
-export function loginAccount(
+export async function loginAccount(
   home: string,
   opts: {
     kind: AgentKind;
@@ -307,7 +431,7 @@ export function loginAccount(
     label?: string;
     runLogin?: LoginRunner;
   },
-): { account: LocalRunnerAccount; loginOk: boolean; status: number | null; error?: string; deduplicated?: boolean } {
+): Promise<{ account: LocalRunnerAccount; loginOk: boolean; status: number | null; error?: string; deduplicated?: boolean }> {
   const hasExplicitTarget = Boolean(opts.accountId?.trim() || opts.label?.trim());
   const derivedId = accountIdFor(opts.kind, opts.label);
   const existing = hasExplicitTarget
@@ -327,7 +451,7 @@ export function loginAccount(
   const cmd = officialLoginCommand(account.kind, home);
   const isolatedEnv = ensureAccountCliDirs(account);
   const fullEnv = isolatedCliSpawnEnv(account.kind, home, cliEnv(home, isolatedEnv));
-  const result = (opts.runLogin ?? defaultLoginRunner)(cmd.binary, cmd.args, fullEnv);
+  const result = await (opts.runLogin ?? createInteractiveLoginRunner(account.kind))(cmd.binary, cmd.args, fullEnv);
   let summary = accountSummary(account.kind, home, isolatedEnv);
   if (!summary && result.ok && account.kind === "antigravity" && !opts.runLogin) {
     summary = probeAntigravityAccount(home, account.cliConfigDir, fullEnv);

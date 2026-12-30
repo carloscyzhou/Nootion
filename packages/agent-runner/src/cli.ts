@@ -15,6 +15,7 @@ import {
   listAccounts,
   loginAccount,
   probeAntigravityAccount,
+  replayLoopbackCallback,
   restoreEnabledAccounts,
   serviceProfileForAccount,
   startAccount,
@@ -265,7 +266,7 @@ async function main() {
       warnIfNotGuiSession(home);
       const id = readArg(args, "--id");
       const label = readArg(args, "--label");
-      const res = loginAccount(home, { kind, accountId: id, label });
+      const res = await loginAccount(home, { kind, accountId: id, label });
       if (!res.loginOk) {
         throw new Error(say(`CLI 官方登录未完成（退出码 ${res.status ?? "unknown"}）${res.error ? `：${res.error}` : ""}`, `Official CLI login did not succeed (exit ${res.status ?? "unknown"})${res.error ? `: ${res.error}` : ""}`));
       }
@@ -402,7 +403,17 @@ async function main() {
       }
       return;
     }
-    throw new Error(`Unknown accounts subcommand "${sub}". Expected: list | login | connect | start | stop | delete | restore`);
+    if (sub === "callback") {
+      const rawUrl = args.slice(2).join(" ").trim();
+      if (!rawUrl) throw new Error("Usage: accounts callback '<http://localhost:<port>/...>'");
+      const r = await replayLoopbackCallback(rawUrl);
+      if (!r.ok) {
+        throw new Error(say(`本机回调转发失败：${r.error}`, `Failed to replay local callback: ${r.error}`));
+      }
+      console.log(say(`已将回调转发到本机登录服务（HTTP ${r.status}）。`, `Replayed OAuth callback to local listener (HTTP ${r.status}).`));
+      return;
+    }
+    throw new Error(`Unknown accounts subcommand "${sub}". Expected: list | login | connect | start | stop | delete | restore | callback`);
   }
 
   if (args[0] === "profiles") {
