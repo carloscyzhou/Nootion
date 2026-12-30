@@ -1,11 +1,11 @@
 import { useState, type ReactNode } from "react";
-import { useSearchParams } from "react-router-dom";
 import { Archive, ArchiveRestore, Check, ChevronRight, Folder, Layers, Maximize2, Pause, Play, Unplug, UserMinus, UserPlus } from "lucide-react";
 import { AGENT_MAX_BODY_CHARS, TASKS_AT_ONCE, t, type AgentAccepts, type AgentInfo, type AgentProject, type AgentTaskInfo, type WorkspaceSummary } from "@nootion/shared";
 import { ErrorText, Modal } from "../components/ui";
 import { Badge } from "../ui/badge";
 import { ask } from "../lib/confirm";
 import { useKept } from "../lib/kept";
+import { usePaneSearchParams } from "../lib/shown";
 import { workspaceName } from "../lib/labels";
 import { useWorkspaces } from "../lib/queries";
 import { isAtWork, projectColor, standing, TaskProgress } from "./Board";
@@ -36,7 +36,7 @@ export function AgentView({
   const act = useAgentChanges();
   const [scope, setScope] = useKept<"project" | "all">(`agent:${id}:${project?.id ?? ""}:scope`, project ? "project" : "all");
   // An address with a conversation in it leads there.
-  const first = useSearchParams()[0].has("chat") ? "chats" : "tasks";
+  const first = usePaneSearchParams()[0].has("chat") ? "chats" : "tasks";
   const [leftTab, setLeftTab] = useState<"tasks" | "chats" | "activity">(first);
   const [mobileTab, setMobileTab] = useState<"tasks" | "chats" | "activity" | "settings">(first);
   const spaceOf = (m: AgentInfo) => board.find((s) => s.spaceId === m.spaceId);
@@ -96,9 +96,9 @@ export function AgentView({
             ["finished", work.finished.length],
           ] as const
         ).map(([key, n]) => (
-          <div key={key} className="flex flex-col-reverse px-4">
+          <div key={key} className="flex min-w-0 flex-col-reverse px-3 @sm:px-4">
             <dt className="mt-1 truncate text-xs text-dim">{t(`agents.work.${key}`)}</dt>
-            <dd className="text-3xl leading-none font-semibold tracking-tight tabular-nums">{n}</dd>
+            <dd className="truncate text-2xl leading-none font-semibold tracking-tight tabular-nums @sm:text-3xl">{n}</dd>
           </div>
         ))}
       </dl>
@@ -176,7 +176,7 @@ export function AgentView({
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden" data-agent-view={agent.name}>
       {/* Fixed top agent header */}
-      <div className="shrink-0 border-b border-line bg-card/65 px-4 py-3.5 @3xl:px-6" data-agent-row={agent.name}>
+      <div className="shrink-0 border-b border-line bg-card/65 px-3.5 py-3.5 @3xl:px-6" data-agent-row={agent.name}>
         <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
           <AgentMark kind={agent.kind} size={52} agent={shown} />
           <div className="min-w-44 flex-1">
@@ -504,7 +504,7 @@ function Settings({
             return (
               <div key={tier} className="flex min-h-11 flex-wrap items-center gap-x-4 gap-y-1 px-3.5 py-1.5 text-sm" title={t(hintKey)} data-agent-preset={tier}>
                 <span className="shrink-0 font-medium text-ink">{t(labelKey)}</span>
-                <span className="flex min-w-0 flex-1 items-center justify-end gap-3">
+                <span className="flex min-w-0 max-w-full flex-1 flex-wrap items-center justify-end gap-x-3 gap-y-1">
                   {canChooseModel(presetAgent) && (
                     <ModelPicker agent={presetAgent} task={sample} disabled={!canEdit} onChange={setPreset} className="mx-0" />
                   )}
@@ -680,7 +680,7 @@ function KeptSection({
                   placeholder={value === undefined ? t("agents.rules.differs") : placeholder}
                   onChange={(e) => draft.set(e.target.value)}
                   onKeyDown={(e) => e.key === "Enter" && (e.metaKey || e.ctrlKey) && draft.submit()}
-                  className={`${areaClass} min-h-72 flex-1 text-sm leading-relaxed`}
+                  className={`${areaClass} min-h-40 flex-1 text-sm leading-relaxed md:min-h-72`}
                 />
                 <ErrorText error={draft.error} />
               </div>

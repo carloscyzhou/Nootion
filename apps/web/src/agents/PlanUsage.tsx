@@ -43,7 +43,7 @@ const ROW = "flex flex-col gap-3 p-4 @3xl:p-5";
 const BARE = "flex h-20 items-center gap-3 px-4 @3xl:px-5";
 const CELL = "h-20 min-w-0";
 /** Side by side; on a phone two by two, or one under the other when there are only two: two rows either way. */
-const cells = (count: number) => `grid gap-x-6 gap-y-4 @3xl:grid-cols-4 ${count > 2 ? "grid-cols-2" : "grid-cols-1"}`;
+const cells = (count: number) => `grid gap-x-4 gap-y-4 @3xl:grid-cols-4 @3xl:gap-x-6 ${count > 2 ? "grid-cols-2" : "grid-cols-1"}`;
 
 export const hasPlan = ({ agent }: Pick<AgentInSpaces, "agent">) => !whyNoPlan(agent);
 
@@ -141,10 +141,10 @@ export function PlanSkeleton({ rows, bare }: { rows: number; bare: number }) {
       ))}
       {Array.from({ length: bare }, (_, i) => (
         <div key={`bare${i}`} className={BARE}>
-          <SkeletonBar className="size-8" />
-          <div className="space-y-2">
-            <SkeletonBar className="h-3 w-32" />
-            <SkeletonBar className="h-3 w-48" />
+          <SkeletonBar className="size-8 shrink-0" />
+          <div className="min-w-0 flex-1 space-y-2">
+            <SkeletonBar className="h-3 w-32 max-w-full" />
+            <SkeletonBar className="h-3 w-48 max-w-full" />
           </div>
         </div>
       ))}

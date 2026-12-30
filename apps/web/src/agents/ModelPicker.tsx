@@ -175,6 +175,7 @@ export function AgentCascadeMenu({
   onClose: () => void;
 }) {
   const [activeAgentId, setActiveAgentId] = useState<string | null>(() => selectedAgentId ?? agents[0]?.id ?? null);
+  const [mobileStep, setMobileStep] = useState<"agent" | "model" | "effort">("agent");
   const activeAgent = agents.find((a) => a.id === activeAgentId) ?? null;
   const activeModels = activeAgent && canChooseModel(activeAgent) ? (activeAgent.tuning?.models ?? []) : [];
   const isSelectedAgent = !!activeAgent && activeAgent.id === selectedAgentId;
@@ -213,15 +214,44 @@ export function AgentCascadeMenu({
 
   const showModels = activeModels.length > 0;
   const showEfforts = showModels && activeEfforts.length > 0;
+  const currentStep = mobileStep === "effort" && !showEfforts ? (showModels ? "model" : "agent") : mobileStep === "model" && !showModels ? "agent" : mobileStep;
 
   return (
-    <div
-      className="flex h-80 max-w-full overflow-x-auto divide-x divide-line"
-      data-agent-cascade-menu=""
-    >
+    <div className="flex h-80 max-w-full flex-col sm:flex-row sm:overflow-x-auto sm:divide-x sm:divide-line" data-agent-cascade-menu="">
+      {/* Mobile step switcher so 390px screens drill cleanly through Agent -> Model -> Effort without horizontal scroll */}
+      <div className="flex h-9 shrink-0 items-center gap-1 border-b border-line px-1.5 sm:hidden" role="tablist" aria-label={t("agents.activity.agent")} data-cascade-steps="">
+        {(
+          [
+            ["agent", t("agents.activity.agent"), true],
+            ["model", t("agents.model"), showModels],
+            ["effort", t("agents.effort"), showEfforts],
+          ] as const
+        )
+          .filter(([, , visible]) => visible)
+          .map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              role="tab"
+              aria-selected={currentStep === key}
+              onClick={() => setMobileStep(key)}
+              data-cascade-step={key}
+              className={`flex h-7 min-w-0 flex-1 items-center justify-center rounded-lg px-2 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                currentStep === key ? "bg-fill text-ink" : "text-dim hover:text-ink"
+              }`}
+            >
+              <span className="truncate">{label}</span>
+            </button>
+          ))}
+      </div>
+
       {/* Level 1: Agents */}
-      <div className="h-full w-80 shrink-0 space-y-0.5 overflow-y-auto p-2" role="listbox" aria-label={t("agents.activity.agent")}>
-        <div className="px-2.5 pt-1 pb-1.5 text-xs font-medium text-dim">{t("agents.activity.agent")}</div>
+      <div
+        className={`min-h-0 w-full flex-1 space-y-0.5 overflow-y-auto p-2 sm:h-full sm:w-80 sm:flex-none sm:shrink-0 ${currentStep === "agent" ? "" : "max-sm:hidden"}`}
+        role="listbox"
+        aria-label={t("agents.activity.agent")}
+      >
+        <div className="hidden px-2.5 pt-1 pb-1.5 text-xs font-medium text-dim sm:block">{t("agents.activity.agent")}</div>
         {allowNone && (
           <button
             type="button"
@@ -244,35 +274,50 @@ export function AgentCascadeMenu({
           const isFocused = a.id === activeAgentId;
           const hasSub = canChooseModel(a) && (a.tuning?.models.length ?? 0) > 0;
           return (
-            <button
-              key={a.id}
-              type="button"
-              role="option"
-              aria-selected={isCurrent}
-              data-cascade-agent={a.id}
-              onMouseEnter={() => focusAgent(a.id)}
-              onFocus={() => focusAgent(a.id)}
-              onClick={() => pickAgent(a)}
-              className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent ${
-                isFocused ? "bg-fill" : "hover:bg-fill"
-              }`}
-            >
-              <AgentMark kind={a.kind} size={16} agent={a} />
-              <span className="min-w-0 flex-1">
-                <span className="block truncate font-medium text-ink" title={a.name}>
-                  {a.name}
+            <div key={a.id} className="flex items-center gap-0.5">
+              <button
+                type="button"
+                role="option"
+                aria-selected={isCurrent}
+                data-cascade-agent={a.id}
+                onMouseEnter={() => focusAgent(a.id)}
+                onFocus={() => focusAgent(a.id)}
+                onClick={() => pickAgent(a)}
+                className={`flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                  isFocused ? "bg-fill" : "hover:bg-fill"
+                }`}
+              >
+                <AgentMark kind={a.kind} size={16} agent={a} />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate font-medium text-ink" title={a.name}>
+                    {a.name}
+                  </span>
+                  <span className="mt-0.5 flex min-w-0 items-center justify-between gap-2">
+                    <span className="min-w-0 truncate text-xs text-dim">{agentState(a)}</span>
+                    <QuotaRing plan={a.plan} quota={a.quota} kind={a.kind} />
+                  </span>
                 </span>
-                <span className="mt-0.5 flex min-w-0 items-center justify-between gap-2">
-                  <span className="min-w-0 truncate text-xs text-dim">{agentState(a)}</span>
-                  <QuotaRing plan={a.plan} quota={a.quota} kind={a.kind} />
-                </span>
-              </span>
-              {hasSub ? (
-                <ChevronRight size={13} className="shrink-0 text-dim" aria-hidden />
-              ) : (
-                isCurrent && <Check size={14} className="shrink-0 text-link" aria-hidden />
+                {hasSub ? (
+                  <ChevronRight size={13} className="hidden shrink-0 text-dim sm:block" aria-hidden />
+                ) : (
+                  isCurrent && <Check size={14} className="shrink-0 text-link" aria-hidden />
+                )}
+              </button>
+              {hasSub && (
+                <button
+                  type="button"
+                  aria-label={`${a.name} ${t("agents.model")}`}
+                  onClick={() => {
+                    focusAgent(a.id);
+                    setMobileStep("model");
+                  }}
+                  data-cascade-agent-next={a.id}
+                  className="flex size-8 shrink-0 items-center justify-center rounded-lg text-dim transition-colors outline-none hover:bg-fill hover:text-ink focus-visible:ring-2 focus-visible:ring-accent sm:hidden"
+                >
+                  <ChevronRight size={15} aria-hidden />
+                </button>
               )}
-            </button>
+            </div>
           );
         })}
         {!agents.length && <div className="px-2.5 py-2 text-xs text-dim">{t("agents.task.none")}</div>}
@@ -280,33 +325,53 @@ export function AgentCascadeMenu({
 
       {/* Level 2: Models for focused agent */}
       {showModels && activeAgent && (
-        <div className="h-full w-80 shrink-0 space-y-0.5 overflow-y-auto p-2" role="listbox" aria-label={t("agents.model")}>
-          <div className="truncate px-2.5 pt-1 pb-1.5 text-xs font-medium text-dim">{t("agents.model")}</div>
-          <button
-            type="button"
-            role="option"
-            aria-selected={isSelectedAgent && !selectedModel}
-            data-cascade-model=""
-            onMouseEnter={() => setActiveModelId("")}
-            onFocus={() => setActiveModelId("")}
-            onClick={() => pickModel(activeAgent, "")}
-            className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent ${
-              activeModelId === "" ? "bg-fill" : "hover:bg-fill"
-            }`}
-          >
-            <span className="min-w-0 flex-1 truncate">
-              {defaultText(
-                usualModel &&
-                  (activeModels.find((m) => m.id === usualModel || m.aliases?.includes(usualModel))?.name ?? modelName(usualModel)),
+        <div
+          className={`min-h-0 w-full flex-1 space-y-0.5 overflow-y-auto p-2 sm:h-full sm:w-80 sm:flex-none sm:shrink-0 ${currentStep === "model" ? "" : "max-sm:hidden"}`}
+          role="listbox"
+          aria-label={t("agents.model")}
+        >
+          <div className="hidden truncate px-2.5 pt-1 pb-1.5 text-xs font-medium text-dim sm:block">{t("agents.model")}</div>
+          <div className="flex items-center gap-0.5">
+            <button
+              type="button"
+              role="option"
+              aria-selected={isSelectedAgent && !selectedModel}
+              data-cascade-model=""
+              onMouseEnter={() => setActiveModelId("")}
+              onFocus={() => setActiveModelId("")}
+              onClick={() => pickModel(activeAgent, "")}
+              className={`flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                activeModelId === "" ? "bg-fill" : "hover:bg-fill"
+              }`}
+            >
+              <span className="min-w-0 flex-1 truncate">
+                {defaultText(
+                  usualModel &&
+                    (activeModels.find((m) => m.id === usualModel || m.aliases?.includes(usualModel))?.name ?? modelName(usualModel)),
+                )}
+              </span>
+              <QuotaRing plan={activeAgent.plan} quota={activeAgent.quota} kind={activeAgent.kind} model={usualModel || undefined} />
+              {offered(activeAgent, usualModel).length > 0 ? (
+                <ChevronRight size={13} className="hidden shrink-0 text-dim sm:block" aria-hidden />
+              ) : (
+                isSelectedAgent && !selectedModel && <Check size={14} className="shrink-0 text-link" aria-hidden />
               )}
-            </span>
-            <QuotaRing plan={activeAgent.plan} quota={activeAgent.quota} kind={activeAgent.kind} model={usualModel || undefined} />
-            {offered(activeAgent, usualModel).length > 0 ? (
-              <ChevronRight size={13} className="shrink-0 text-dim" aria-hidden />
-            ) : (
-              isSelectedAgent && !selectedModel && <Check size={14} className="shrink-0 text-link" aria-hidden />
+            </button>
+            {offered(activeAgent, usualModel).length > 0 && (
+              <button
+                type="button"
+                aria-label={t("agents.effort")}
+                onClick={() => {
+                  setActiveModelId("");
+                  setMobileStep("effort");
+                }}
+                data-cascade-model-next=""
+                className="flex size-8 shrink-0 items-center justify-center rounded-lg text-dim transition-colors outline-none hover:bg-fill hover:text-ink focus-visible:ring-2 focus-visible:ring-accent sm:hidden"
+              >
+                <ChevronRight size={15} aria-hidden />
+              </button>
             )}
-          </button>
+          </div>
           {activeModels.map((m, idx) => {
             const isCurrentModel = isSelectedAgent && selectedModel === m.id;
             const isFocusedModel = activeModelId === m.id;
@@ -318,26 +383,42 @@ export function AgentCascadeMenu({
                     {m.group}
                   </div>
                 )}
-                <button
-                  type="button"
-                  role="option"
-                  aria-selected={isCurrentModel}
-                  data-cascade-model={m.id}
-                  onMouseEnter={() => setActiveModelId(m.id)}
-                  onFocus={() => setActiveModelId(m.id)}
-                  onClick={() => pickModel(activeAgent, m.id)}
-                  className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent ${
-                    isFocusedModel ? "bg-fill" : "hover:bg-fill"
-                  }`}
-                >
-                  <span className="min-w-0 flex-1 truncate">{m.name ?? m.id}</span>
-                  <QuotaRing plan={activeAgent.plan} quota={activeAgent.quota} kind={activeAgent.kind} model={m.id} />
-                  {hasEfforts ? (
-                    <ChevronRight size={13} className="shrink-0 text-dim" aria-hidden />
-                  ) : (
-                    isCurrentModel && <Check size={14} className="shrink-0 text-link" aria-hidden />
+                <div className="flex items-center gap-0.5">
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={isCurrentModel}
+                    data-cascade-model={m.id}
+                    onMouseEnter={() => setActiveModelId(m.id)}
+                    onFocus={() => setActiveModelId(m.id)}
+                    onClick={() => pickModel(activeAgent, m.id)}
+                    className={`flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                      isFocusedModel ? "bg-fill" : "hover:bg-fill"
+                    }`}
+                  >
+                    <span className="min-w-0 flex-1 truncate">{m.name ?? m.id}</span>
+                    <QuotaRing plan={activeAgent.plan} quota={activeAgent.quota} kind={activeAgent.kind} model={m.id} />
+                    {hasEfforts ? (
+                      <ChevronRight size={13} className="hidden shrink-0 text-dim sm:block" aria-hidden />
+                    ) : (
+                      isCurrentModel && <Check size={14} className="shrink-0 text-link" aria-hidden />
+                    )}
+                  </button>
+                  {hasEfforts && (
+                    <button
+                      type="button"
+                      aria-label={`${m.name ?? m.id} ${t("agents.effort")}`}
+                      onClick={() => {
+                        setActiveModelId(m.id);
+                        setMobileStep("effort");
+                      }}
+                      data-cascade-model-next={m.id}
+                      className="flex size-8 shrink-0 items-center justify-center rounded-lg text-dim transition-colors outline-none hover:bg-fill hover:text-ink focus-visible:ring-2 focus-visible:ring-accent sm:hidden"
+                    >
+                      <ChevronRight size={15} aria-hidden />
+                    </button>
                   )}
-                </button>
+                </div>
               </Fragment>
             );
           })}
@@ -346,8 +427,12 @@ export function AgentCascadeMenu({
 
       {/* Level 3: Effort for focused model */}
       {showEfforts && activeAgent && (
-        <div className="h-full w-40 shrink-0 space-y-0.5 overflow-y-auto p-2" role="listbox" aria-label={t("agents.effort")}>
-          <div className="truncate px-2.5 pt-1 pb-1.5 text-xs font-medium text-dim">{t("agents.effort")}</div>
+        <div
+          className={`min-h-0 w-full flex-1 space-y-0.5 overflow-y-auto p-2 sm:h-full sm:w-40 sm:flex-none sm:shrink-0 ${currentStep === "effort" ? "" : "max-sm:hidden"}`}
+          role="listbox"
+          aria-label={t("agents.effort")}
+        >
+          <div className="hidden truncate px-2.5 pt-1 pb-1.5 text-xs font-medium text-dim sm:block">{t("agents.effort")}</div>
           {!alwaysEffort && (
             <button
               type="button"
@@ -423,7 +508,7 @@ export function AgentCascadePicker({
         aria-label={`${t("agents.activity.agent")}: ${fullLabel}`}
         title={fullLabel}
         data-agent-cascade-trigger=""
-        className="flex h-7 max-w-64 shrink-0 items-center gap-1.5 rounded-full border border-line bg-card px-2.5 text-xs transition-colors outline-none hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent"
+        className="flex h-7 max-w-44 shrink-0 items-center gap-1.5 rounded-full border border-line bg-card px-2.5 text-xs transition-colors outline-none hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent sm:max-w-64"
       >
         {selectedAgent && <AgentMark kind={selectedAgent.kind} size={15} agent={selectedAgent} />}
         <span className="truncate font-medium text-ink">{selectedAgent?.name ?? t("agents.task.none")}</span>

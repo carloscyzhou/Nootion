@@ -140,7 +140,7 @@ function ShellRoutes({ location }: { location: Location }) {
       />
       <Route path="/reminders" element={<RemindersPage />} />
       <Route path="/tasks" element={<TasksPage />} />
-      <Route path="/agents" element={<AgentsPage />} />
+      <Route path="/agents/*" element={<AgentsPage />} />
       <Route path="/capture" element={<CapturePage />} />
       <Route path="/account" element={<AccountPage />} />
       <Route path="/sync" element={<SyncPage />} />

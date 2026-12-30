@@ -168,7 +168,7 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
     <FilePreviewProvider onOpenFile={openFilePreview}>
       <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden" data-agent-task-view={task.id}>
       {/* Compact, refined fixed Task Header Bar */}
-      <div className="shrink-0 border-b border-line bg-card px-4 py-3 @3xl:px-6">
+      <div className="shrink-0 border-b border-line bg-card px-3.5 py-3 @3xl:px-6">
         <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-2.5">
           <div className="min-w-0 flex-1">
             <div className="mb-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
@@ -379,7 +379,7 @@ function Properties({ task, canEdit, update }: { task: AgentTaskInfo; canEdit: b
 
   return (
     <div className={`${cardClass} p-4 @3xl:p-5`} data-properties>
-      <dl className="grid grid-cols-2 gap-x-6 gap-y-4 @2xl:grid-cols-4">
+      <dl className="grid grid-cols-2 gap-x-4 gap-y-4 @2xl:grid-cols-4 @3xl:gap-x-6">
         <Property label={t("agents.task.assignees")} aside={states}>
           <AgentsPicker
             bare
@@ -883,7 +883,7 @@ function TaskActions({
   const closed = task.status === "done" || task.status === "cancelled";
 
   return (
-    <div className="flex flex-col gap-2 max-sm:w-full" data-task-actions>
+    <div className="flex min-w-0 flex-col gap-2" data-task-actions>
       <div className="flex flex-wrap items-center gap-2 sm:justify-end">
         {!closed && (
           <Button
@@ -982,7 +982,7 @@ function EditTask({ task, onClose }: { task: AgentTaskInfo; onClose: () => void 
             <TasksPicker
               label={t("agents.task.dependsOn")}
               except={task.id}
-              className="max-w-[calc(100%+1rem)]"
+              className="max-w-full"
               value={draft.dependsOn}
               onChange={(dependsOn) => set({ dependsOn })}
             />

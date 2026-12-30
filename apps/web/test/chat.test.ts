@@ -1,4 +1,5 @@
 import { createElement } from "react";
+import { MemoryRouter, type Location } from "react-router-dom";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { AgentChatTalkInfo, AgentInfo, AgentMessageInfo, AgentTaskInfo, AgentToolUse } from "@nootion/shared";
@@ -23,10 +24,11 @@ import {
 import { CodeContentView, isMarkdownPath, MarkdownPreviewView, quoteOf } from "../src/agents/FileViewer";
 import { loadLanguage } from "../src/editor/codeLanguages";
 import { matchFiles } from "../src/agents/fileLinks";
-import { PaneResizeHandle, clampPaneWidth, isAgentsRoute, readPaneCollapsed, readPaneWidth, readSidebarCollapsed } from "../src/agents/pane";
+import { PaneResizeHandle, buildAgentsPath, clampPaneWidth, isAgentsRoute, readPaneCollapsed, readPaneWidth, readSidebarCollapsed, splitPaneKey } from "../src/agents/pane";
+import { PaneLocationContext, ShownContext, usePaneSearchParams } from "../src/lib/shown";
 import { AgentSpaceProvider, type AgentSpace } from "../src/agents/data";
 import { agentDoing, agentState } from "../src/agents/parts";
-import { defaultOf } from "../src/agents/ModelPicker";
+import { AgentCascadeMenu, defaultOf } from "../src/agents/ModelPicker";
 import { RichText } from "../src/agents/RichText";
 import { ComposerErrorBar } from "../src/agents/MessageBox";
 import { ChatProcessLog, scrollDeltaToClearBottom } from "../src/agents/ToolLog";
@@ -296,6 +298,33 @@ describe("three-tier sidebars & message quoting", () => {
     expect(readPaneWidth("nootion-agents-rail", bounds, storeOf({ "nootion-agents-rail-width": "999" }))).toBe(340);
     expect(readPaneCollapsed("nootion-agents-chats", false, storeOf())).toBe(false);
     expect(readPaneCollapsed("nootion-agents-chats", false, storeOf({ "nootion-agents-chats-collapsed": "1" }))).toBe(true);
+    expect(splitPaneKey("nootion-agents-rail", false)).toBe("nootion-agents-rail");
+    expect(splitPaneKey("nootion-agents-rail", true)).toBe("nootion-agents-rail-split");
+    expect(buildAgentsPath({ project: "p1", task: "board" })).toBe("/agents?project=p1");
+    expect(buildAgentsPath({ space: "s1", project: "p1", task: "chat", chat: "c1" })).toBe("/agents?space=s1&project=p1&task=chat&chat=c1");
+    expect(buildAgentsPath({})).toBe("/agents");
+  });
+
+  it("isolates pane search params so hidden /agents tabs keep their own view when another tab is active", () => {
+    function Probe({ label }: { label: string }) {
+      const [params] = usePaneSearchParams();
+      return createElement("span", { "data-probe": label }, `${label}:${params.get("project") ?? ""}:${params.get("chat") ?? ""}`);
+    }
+    const hiddenLoc: Location = { pathname: "/agents", search: "?project=p1&task=chat&chat=c1", hash: "", state: null, key: "t1" };
+    const html = renderToStaticMarkup(
+      createElement(
+        MemoryRouter,
+        { initialEntries: ["/agents?project=p2&task=board"] },
+        createElement(
+          ShownContext.Provider,
+          { value: false },
+          createElement(PaneLocationContext.Provider, { value: hiddenLoc }, createElement(Probe, { label: "hidden" })),
+        ),
+        createElement(Probe, { label: "active" }),
+      ),
+    );
+    expect(html).toContain("hidden:p1:c1");
+    expect(html).toContain("active:p2:");
   });
 
   it("formats message quotes with optional annotations and renders blockquotes in RichText", () => {
@@ -523,4 +552,50 @@ it("shows what agents discussed for an answer as a closed card: who asked whom, 
   expect(html).toContain("(2)");
   expect(html).not.toContain("data-agent-talk");
   expect(shown([])).toBe("");
+});
+
+it("renders AgentCascadeMenu with mobile step navigation and drill-down controls alongside desktop columns", () => {
+  const agent = {
+    id: "a1",
+    name: "claude-macmini",
+    kind: "claude-code",
+    status: "online",
+    scope: "global",
+    paused: false,
+    pausedReason: null,
+    listening: true,
+    archived: false,
+    quota: null,
+    plan: null,
+    runningTaskIds: [],
+    tasksAtOnce: 3,
+    model: "",
+    effort: "",
+    revokedAt: null,
+    tuning: {
+      model: true,
+      efforts: ["low", "medium", "high"],
+      models: [{ id: "claude-opus-4-6", name: "Claude Opus 4.6" }],
+    },
+  } as unknown as AgentInfo;
+
+  const html = renderToStaticMarkup(
+    createElement(AgentCascadeMenu, {
+      agents: [agent],
+      selectedAgentId: "a1",
+      selectedModel: "",
+      selectedEffort: "",
+      onSelect: () => {},
+      onClose: () => {},
+    }),
+  );
+  expect(html).toContain("data-agent-cascade-menu");
+  expect(html).toContain("data-cascade-steps");
+  expect(html).toContain('data-cascade-step="agent"');
+  expect(html).toContain('data-cascade-step="model"');
+  expect(html).toContain('data-cascade-step="effort"');
+  expect(html).toContain('data-cascade-agent-next="a1"');
+  expect(html).toContain('data-cascade-model-next="claude-opus-4-6"');
+  expect(html).toContain("sm:w-80");
+  expect(html).toContain("sm:w-40");
 });

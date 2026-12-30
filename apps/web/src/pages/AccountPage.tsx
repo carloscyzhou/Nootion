@@ -728,8 +728,7 @@ function ThemeSection() {
         ))}
       </div>
       <p className="mt-2 text-xs text-neutral-500">{colorTheme ? <Rich text={t("themes.inUse", { name: colorTheme.name })} /> : t("account.themeHelp")}</p>
-      {/* The tab bar is only on wide screens. */}
-      <label className="mt-5 hidden items-start gap-2 text-sm md:flex">
+      <label className="mt-5 flex items-start gap-2 text-sm">
         <input
           type="checkbox"
           role="switch"

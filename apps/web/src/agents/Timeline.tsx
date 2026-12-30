@@ -785,7 +785,7 @@ export function Talk({ talk }: { talk: Pick<AgentTalkInfo, "threadId" | "count">
                 ) : (
                   <Avatar name={m.senderName} url={users.data?.find((u) => u.id === m.fromUserId)?.avatarUrl} size={20} />
                 )}
-                <span className="max-w-1/2 shrink-0 truncate font-medium text-ink" title={m.senderName}>
+                <span className="max-w-36 min-w-0 truncate font-medium text-ink @sm:max-w-1/2" title={m.senderName}>
                   {m.senderName}
                 </span>
                 <span className="min-w-0 flex-1 truncate text-dim" title={to}>
@@ -836,7 +836,9 @@ function MessageItem({ message: m, talk, showTask, onReply }: { message: AgentMe
           ) : (
             <Avatar name={m.senderName} url={users.data?.find((u) => u.id === m.fromUserId)?.avatarUrl} size={20} />
           )}
-          <span className="max-w-1/2 shrink-0 truncate font-medium text-ink">{m.senderName}</span>
+          <span className="max-w-36 min-w-0 truncate font-medium text-ink @sm:max-w-1/2" title={m.senderName}>
+            {m.senderName}
+          </span>
           <span className="min-w-0 flex-1 truncate text-dim">{recipients && `→ ${recipients}`}</span>
           {m.kind === "question" && (
             <Badge variant={openQuestion ? "warn" : "neutral"}>{t(openQuestion ? "agents.message.question" : "agents.message.answered")}</Badge>

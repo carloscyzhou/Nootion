@@ -1,5 +1,4 @@
 import { Component, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { useSearchParams } from "react-router-dom";
 import { keepPreviousData, useQueries, useQuery } from "@tanstack/react-query";
 import {
   Archive,
@@ -46,6 +45,9 @@ import { workspaceName } from "../lib/labels";
 import { useWorkspaces } from "../lib/queries";
 import { useKept } from "../lib/kept";
 import { useSession } from "../lib/session";
+import { usePaneSearchParams, useShown } from "../lib/shown";
+import { IN_SPLIT } from "../lib/split";
+import { getTabs, openInTab } from "../lib/tabs";
 import { Badge } from "../ui/badge";
 import { Crossfade } from "../ui/crossfade";
 import { Empty } from "../ui/empty";
@@ -69,7 +71,7 @@ import {
   type AgentInSpaces,
   type AgentSpace,
 } from "./data";
-import { PaneResizeHandle, usePaneState } from "./pane";
+import { buildAgentsPath, PaneResizeHandle, splitPaneKey, usePaneState } from "./pane";
 import { AgentMark, agentDoing, agentState, Button, IconButton, isChatting, StatusText, loadOf, Picker, Segments } from "./parts";
 import { LazyScroll } from "./LazyScroll";
 import { ProjectDialog } from "./ProjectDialog";
@@ -90,15 +92,15 @@ const isView = (task: string | null) => task === ACTIVITY || task === CLOSED || 
 const RAIL = "relative flex h-full shrink-0 flex-col border-r border-line bg-card max-md:hidden";
 const RAIL_BOUNDS = { defaultWidth: 264, min: 200, max: 340 } as const;
 /** Always as tall, whatever is loaded. */
-const HEADER = "flex h-14 shrink-0 items-center gap-2 border-b border-line bg-card px-4 @3xl:px-6";
+const HEADER = "flex h-14 shrink-0 items-center gap-2 border-b border-line bg-card px-3 @3xl:px-6";
 
 /** The views, under the header where it has no room for them. */
-const TABS = "flex h-13 shrink-0 items-center border-b border-line bg-card px-4 @2xl:hidden";
+const TABS = "flex h-13 shrink-0 items-center border-b border-line bg-card px-3 @3xl:px-6 @2xl:hidden";
 
 /** The work of the agents, in all spaces or one: viewport-locked rail on the left, fixed header and contained scrollable views on the right. */
 export function AgentsPage() {
   const workspaces = useWorkspaces();
-  const [params, setParams] = useSearchParams();
+  const [params, setParams] = usePaneSearchParams();
   const [dialog, setDialog] = useState<
     "rules" | "skills" | "connectors" | "project" | AgentProject | { connect: ConnectWay; to: string | null } | null
   >(null);
@@ -106,11 +108,12 @@ export function AgentsPage() {
   const [opened, setOpened] = useState<Record<string, boolean>>({});
   // On a phone the rail comes over the page.
   const [railOpen, setRailOpen] = useState(false);
-  const rail = usePaneState("nootion-agents-rail", RAIL_BOUNDS);
+  const rail = usePaneState(splitPaneKey("nootion-agents-rail", IN_SPLIT), { ...RAIL_BOUNDS, defaultCollapsed: IN_SPLIT });
   const [showOthers, setShowOthers] = useState(false);
   const userId = useSession().user?.id ?? "";
   const list = workspaces.data ?? [];
   const only = list.find((w) => w.id === params.get("space")) ?? (list.length === 1 ? list[0] : undefined);
+  const explicitSpace = list.length > 1 ? only?.id : undefined;
   const wanted = only ? [only] : list;
   const agents = useQueries({
     queries: wanted.map((w) => ({
@@ -139,25 +142,26 @@ export function AgentsPage() {
   });
   const selected = params.get("task");
   // Where one was before a task was opened: back leads there.
-  const [lastView, setLastView] = useState(isView(selected) ? selected : null);
+  const [lastView, setLastView] = useState(isView(selected) ? selected : params.get("chat") ? CHAT : null);
   const project = projects.flatMap((q) => q.data ?? []).find((p) => p.id === params.get("project")) ?? null;
   const select = (task: string | null, to: { space?: string; project?: string | null } = {}) => {
-    const space = to.space ?? only?.id;
+    const space = list.length > 1 ? (to.space === undefined ? explicitSpace : to.space || undefined) : undefined;
     const inProject = to.project === undefined ? project?.id : to.project;
+    const normalizedTask = task === BOARD ? null : task;
     setRailOpen(false);
-    if (!task || isView(task)) setLastView(task === QUOTA ? null : task);
+    if (!task || isView(task)) setLastView(task === QUOTA ? null : normalizedTask);
     const parentChat = task === CHAT && selected && !isView(selected) ? params.get("chat") : null;
     setParams({
       ...(space ? { space } : {}),
       ...(inProject ? { project: inProject } : {}),
-      ...(task ? { task } : {}),
+      ...(normalizedTask ? { task: normalizedTask } : {}),
       ...(parentChat ? { chat: parentChat } : {}),
     });
   };
   const openAgent = (agent: string, inProject?: string | null) => {
     const targetProject = inProject === undefined ? project?.id : inProject;
     setRailOpen(false);
-    setParams({ ...(only ? { space: only.id } : {}), ...(targetProject ? { project: targetProject } : {}), agent });
+    setParams({ ...(explicitSpace ? { space: explicitSpace } : {}), ...(targetProject ? { project: targetProject } : {}), agent });
   };
   const closeDialog = () => setDialog(null);
 
@@ -248,6 +252,7 @@ export function AgentsPage() {
         queued={workloadOf(entry.members, every).queued.length}
         blocked={agentBlockedCount(entry.members, every)}
         active={entry.id === agent?.id && (inProject ? project?.id === inProject : !project)}
+        tabPath={buildAgentsPath({ space: explicitSpace, project: inProject, agent: entry.id })}
         onClick={() => openAgent(entry.id, inProject)}
       />
     );
@@ -278,7 +283,7 @@ export function AgentsPage() {
   const openConversation = (projectId: string | null, chat: string, child?: string) => {
     setRailOpen(false);
     setLastView(CHAT);
-    setParams({ ...(only ? { space: only.id } : {}), ...(projectId ? { project: projectId } : {}), task: child ?? CHAT, chat });
+    setParams({ ...(explicitSpace ? { space: explicitSpace } : {}), ...(projectId ? { project: projectId } : {}), task: child ?? CHAT, chat });
   };
   const activeChats = conversations
     .filter((c) => c.waiting && (!project || c.projectId === project.id));
@@ -299,7 +304,8 @@ export function AgentsPage() {
 
   const railTop = (
     <div className="shrink-0 space-y-2 border-b border-line/70 px-3 py-3">
-      <div className="flex h-8 items-center gap-1">
+      <div className={list.length > 1 ? "flex h-8 items-center gap-1" : "hidden h-8 items-center gap-1 md:flex"}>
+        <MenuButton className="max-md:hidden ml-0 flex size-8 shrink-0 items-center justify-center p-0" />
         {list.length > 1 ? (
           <Picker
             label={t("agents.space")}
@@ -321,12 +327,22 @@ export function AgentsPage() {
         </IconButton>
       </div>
       <div className="space-y-0.5">
-        <RailRow active={!project && !agent && !task && view !== QUOTA} onClick={() => select(null, { project: null })} data={{ "data-project": "all" }}>
+        <RailRow
+          active={!project && !agent && !task && view !== QUOTA}
+          tabPath={buildAgentsPath({ space: explicitSpace })}
+          onClick={() => select(null, { project: null })}
+          data={{ "data-project": "all" }}
+        >
           <Layers size={16} className="shrink-0 text-dim" />
           <span className="min-w-0 flex-1 truncate">{t("agents.back")}</span>
           <Open tasks={every} userId={userId} />
         </RailRow>
-        <RailRow active={view === QUOTA && !agent && !task} onClick={() => select(QUOTA, { project: null })} data={{ "data-open-quota": "" }}>
+        <RailRow
+          active={view === QUOTA && !agent && !task}
+          tabPath={buildAgentsPath({ space: explicitSpace, task: QUOTA })}
+          onClick={() => select(QUOTA, { project: null })}
+          data={{ "data-open-quota": "" }}
+        >
           <Gauge size={16} className="shrink-0 text-dim" />
           <span className="min-w-0 flex-1 truncate">{t("agents.quota.panel.title")}</span>
           {limitedAgents > 0 && (
@@ -381,6 +397,7 @@ export function AgentsPage() {
                     <RailRow
                       active={here && !agent && !task && view !== CHAT}
                       expanded={open}
+                      tabPath={buildAgentsPath({ space: explicitSpace, project: p.id })}
                       onClick={() => {
                         setOpened((o) => ({ ...o, [p.id]: here && !agent && !task && view === BOARD ? !open : true }));
                         if (!here || agent || task || view !== BOARD) select(null, { project: p.id });
@@ -430,7 +447,12 @@ export function AgentsPage() {
                     )}
                     {threads.map((c) => (
                       <div key={c.id}>
-                        <RailRow active={current === c.id} onClick={() => openConversation(p.id, c.id)} data={{ "data-chat": c.id }}>
+                        <RailRow
+                          active={current === c.id}
+                          tabPath={buildAgentsPath({ space: explicitSpace, project: p.id, task: CHAT, chat: c.id })}
+                          onClick={() => openConversation(p.id, c.id)}
+                          data={{ "data-chat": c.id }}
+                        >
                           <ChatRunningIcon active={isChatActive(c)} idleIcon />
                           <span className="min-w-0 flex-1 truncate" title={c.title}>{c.title || t("agents.chat.new")}</span>
                         </RailRow>
@@ -438,7 +460,12 @@ export function AgentsPage() {
                           const child = children.get(id);
                           return child && (
                             <div key={id} className="ml-4 border-l border-line pl-1">
-                              <RailRow active={selected === id} onClick={() => openConversation(p.id, c.id, id)} data={{ "data-chat-task": id }}>
+                              <RailRow
+                                active={selected === id}
+                                tabPath={buildAgentsPath({ space: explicitSpace, project: p.id, task: id, chat: c.id })}
+                                onClick={() => openConversation(p.id, c.id, id)}
+                                data={{ "data-chat-task": id }}
+                              >
                                 <span className="min-w-0 flex-1 truncate text-xs" title={child.title}>{child.title}</span>
                                 <StatusText
                                   status={child.status}
@@ -488,6 +515,7 @@ export function AgentsPage() {
                     <RailRow
                       key={p.id}
                       active={p.id === project?.id && !agent && !task}
+                      tabPath={buildAgentsPath({ space: explicitSpace, project: p.id })}
                       onClick={() => select(null, { project: p.id })}
                       data={{ "data-project": p.name }}
                     >
@@ -609,7 +637,7 @@ export function AgentsPage() {
           <section className="@container flex h-full min-w-0 flex-1 flex-col overflow-hidden" data-agents-detail>
             {/* Fixed top bar — never shifts when list data updates */}
             <header className={HEADER}>
-              <MenuButton />
+              <MenuButton className={rail.collapsed ? "" : "md:hidden"} />
               {rail.collapsed && (
                 <IconButton
                   label={t("agents.sidebar.expand")}
@@ -647,7 +675,7 @@ export function AgentsPage() {
                 type="button"
                 onClick={() => setRailOpen(true)}
                 aria-label={t("agents.title")}
-                className="flex h-9 items-center gap-1 rounded-full bg-fill px-3 text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-accent md:hidden"
+                className="flex h-9 shrink-0 items-center gap-1 rounded-full bg-fill px-3 text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-accent md:hidden"
                 data-open-rail
               >
                 <Users size={16} />
@@ -701,9 +729,10 @@ export function AgentsPage() {
                   activeChats={activeChats}
                   spaces={spaces}
                   inProject={!!project}
+                  projectId={project?.id ?? null}
                   onOpenChat={(chat) =>
                     setParams({
-                      ...(only ? { space: only.id } : {}),
+                      ...(explicitSpace ? { space: explicitSpace } : {}),
                       ...(chat.projectId ? { project: chat.projectId } : {}),
                       task: CHAT,
                       chat: chat.id,
@@ -782,7 +811,7 @@ function PageSkeleton({
       )}
       <div className="@container flex h-full min-w-0 flex-1 flex-col overflow-hidden">
         <header className={HEADER}>
-          <MenuButton />
+          <MenuButton className={railCollapsed ? "" : "md:hidden"} />
           <h1 className="min-w-0 truncate text-xl font-semibold tracking-tight">{title}</h1>
         </header>
         {tabs && (
@@ -799,12 +828,14 @@ function PageSkeleton({
 /** The rail over the page, on a phone. */
 function RailSheet({ onClose, children }: { onClose: () => void; children: ReactNode }) {
   const box = useRef<HTMLDivElement>(null);
+  const shown = useShown();
   useEffect(() => {
+    if (!shown) return;
     box.current?.focus();
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && !e.defaultPrevented && onClose();
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [shown, onClose]);
   return (
     <div className="fixed inset-0 z-40 bg-black/40 md:hidden" onClick={(e) => e.target === e.currentTarget && onClose()}>
       <div
@@ -812,7 +843,7 @@ function RailSheet({ onClose, children }: { onClose: () => void; children: React
         tabIndex={-1}
         role="dialog"
         aria-label={t("agents.title")}
-        className="absolute inset-y-0 right-0 flex w-80 max-w-9/10 flex-col overflow-hidden rounded-l-2xl bg-card outline-none"
+        className="absolute inset-y-0 right-0 flex w-80 max-w-9/10 flex-col overflow-hidden rounded-l-2xl bg-card pb-[env(safe-area-inset-bottom)] outline-none"
         data-rail-sheet
       >
         <div className="flex h-12 shrink-0 items-center justify-between border-b border-line px-4">
@@ -851,6 +882,7 @@ function AgentRow({
   queued,
   blocked = 0,
   active,
+  tabPath,
   onClick,
 }: {
   agent: AgentInfo;
@@ -860,6 +892,7 @@ function AgentRow({
   /** How many blocked tasks are assigned to it. */
   blocked?: number;
   active: boolean;
+  tabPath?: string;
   onClick: () => void;
 }) {
   const away = agent.status === "offline";
@@ -885,7 +918,7 @@ function AgentRow({
     </span>
   );
   return (
-    <RailRow tall="two" active={active} onClick={onClick} data={{ "data-agent": agent.name }}>
+    <RailRow tall="two" active={active} tabPath={tabPath} onClick={onClick} data={{ "data-agent": agent.name }}>
       <AgentMark kind={agent.kind} size={20} agent={agent} />
       <span className={`min-w-0 flex-1 ${away ? "opacity-60" : ""}`}>
         <span className="flex h-5 items-center gap-2 text-sm">
@@ -908,6 +941,7 @@ function RailRow({
   active,
   expanded,
   tall = "one",
+  tabPath,
   onClick,
   data,
   children,
@@ -916,6 +950,8 @@ function RailRow({
   /** How many lines it has. */
   tall?: keyof typeof ROW_HEIGHT;
   expanded?: boolean;
+  /** When set, Ctrl/Cmd+click or middle-click opens this address in a background tab. */
+  tabPath?: string;
   onClick: () => void;
   data: Record<string, string>;
   children: ReactNode;
@@ -923,7 +959,23 @@ function RailRow({
   return (
     <button
       type="button"
-      onClick={onClick}
+      onClick={(e) => {
+        if (tabPath && getTabs().enabled && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
+          e.preventDefault();
+          openInTab(tabPath);
+          return;
+        }
+        onClick();
+      }}
+      onMouseDown={(e) => {
+        if (tabPath && getTabs().enabled && e.button === 1) e.preventDefault();
+      }}
+      onAuxClick={(e) => {
+        if (tabPath && getTabs().enabled && e.button === 1) {
+          e.preventDefault();
+          openInTab(tabPath);
+        }
+      }}
       aria-current={active || undefined}
       aria-expanded={expanded}
       {...data}
@@ -972,8 +1024,9 @@ function Open({ tasks, userId }: { tasks: AgentTaskInfo[]; /** Null: what waits 
 /** All that happens, in the words of the tasks' own feeds; narrowed down by project, agent and kind. */
 function ActivityView({ spaces, project, onProject }: { spaces: AgentSpace[]; project: AgentProject | null; onProject: (id: string | null) => void }) {
   const [chosen, setChosen] = useState<string | null>(null);
-  const [who, setWho] = useKept("agents:activity:who", "");
-  const [kind, setKind] = useKept<ActivityKind | "">("agents:activity:kind", "");
+  const scopeKey = project?.id ?? "all";
+  const [who, setWho] = useKept(`agents:activity:${scopeKey}:who`, "");
+  const [kind, setKind] = useKept<ActivityKind | "">(`agents:activity:${scopeKey}:kind`, "");
   // Where agents work, rather than a space without any.
   const space = spaces.find((s) => s.spaceId === (project?.spaceId ?? chosen)) ?? spaces.find((s) => s.agents.length) ?? spaces[0]!;
   const allProjects = useMemo(
@@ -1007,7 +1060,7 @@ function ActivityView({ spaces, project, onProject }: { spaces: AgentSpace[]; pr
           )}
           <Picker
             pill
-            className="max-w-64 shrink-0"
+            className="max-w-52 shrink-0 @3xl:max-w-64"
             label={t("agents.project")}
             options={[
               { value: "", label: t("agents.activity.all") },
@@ -1026,7 +1079,7 @@ function ActivityView({ spaces, project, onProject }: { spaces: AgentSpace[]; pr
           />
           <Picker
             pill
-            className="max-w-64 shrink-0"
+            className="max-w-52 shrink-0 @3xl:max-w-64"
             label={t("agents.activity.agent")}
             options={[
               { value: "", label: t("agents.activity.all") },
@@ -1070,7 +1123,12 @@ function ArchivedChats({ space, shown, onOpen }: { space: AgentSpace; shown: str
         return (
           <div key={chat.id} className="flex h-9 items-center">
             <div className="min-w-0 flex-1">
-              <RailRow active={shown === chat.id} onClick={() => onOpen(chat)} data={{ "data-archived-chat": chat.id }}>
+              <RailRow
+                active={shown === chat.id}
+                tabPath={buildAgentsPath({ project: chat.projectId, task: CHAT, chat: chat.id })}
+                onClick={() => onOpen(chat)}
+                data={{ "data-archived-chat": chat.id }}
+              >
                 <span className="min-w-0 flex-1 truncate" title={title}>{title}</span>
               </RailRow>
             </div>

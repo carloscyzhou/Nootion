@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { ArrowUp, CircleAlert, X } from "lucide-react";
 import { t } from "@nootion/shared";
+import { useShown } from "../lib/shown";
 import { AttachButton, ChosenFiles, RemovedFileBar, type Files } from "./Files";
 import type { useMentions } from "./Mentions";
 
@@ -47,6 +48,7 @@ export function MessageBox({
   const textEditedSinceRemove = useRef(false);
   const prevBody = useRef(body);
   const composingRef = useRef(false);
+  const shown = useShown();
   const compositionEndAtRef = useRef(0);
   useEffect(() => {
     textEditedSinceRemove.current = false;
@@ -58,7 +60,7 @@ export function MessageBox({
     }
   }, [body, files.canUndo]);
   useEffect(() => {
-    if (!files.canUndo) return;
+    if (!shown || !files.canUndo) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== "z") return;
       const active = document.activeElement;
@@ -71,7 +73,7 @@ export function MessageBox({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [files, box, body]);
+  }, [shown, files, box, body]);
 
   return (
     <div {...data}>

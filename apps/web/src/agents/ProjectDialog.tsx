@@ -6,6 +6,7 @@ import { githubReposKey } from "../components/GithubRepos";
 import { ErrorText, Modal } from "../components/ui";
 import { api } from "../lib/api";
 import { ask } from "../lib/confirm";
+import { useShown } from "../lib/shown";
 import { AgentSpaceProvider, useAgentAction, useAgentBoard, useAgentSpace } from "./data";
 import { projectColor } from "./Board";
 import { PageTree } from "./PageTree";
@@ -142,8 +143,9 @@ function ProjectForm({
   const set = (part: Partial<typeof draft>) => setDraft((d) => ({ ...d, ...part }));
   const removedMembers = liveProject ? allAgents.filter((a) => !a.revokedAt && liveProject.removedAgentIds?.includes(a.id)) : [];
 
+  const shown = useShown();
   useEffect(() => {
-    if (!rulesFullscreen) return;
+    if (!rulesFullscreen || !shown) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       e.preventDefault();
@@ -152,7 +154,7 @@ function ProjectForm({
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [rulesFullscreen]);
+  }, [rulesFullscreen, shown]);
 
   const hasGithubRepos = !!(githubRepos.data?.token && githubRepos.data.repos.length > 0);
 
@@ -176,31 +178,33 @@ function ProjectForm({
       data-project-form
     >
       <Pane onClose={onClose}>
-        <div className="shrink-0 border-b border-line py-4 pl-6 pr-16 md:pl-8 md:pr-16">
-          <fieldset disabled={!canEdit} className="flex min-w-0 items-center gap-3">
-            <label
-              className="relative flex size-9 shrink-0 items-center justify-center rounded-lg hover:bg-fill focus-within:ring-2 focus-within:ring-accent"
-              title={t("button.color")}
-            >
-              <Folder size={24} style={{ color: projectColor(project?.id ?? "", draft.color) }} fill="currentColor" fillOpacity={0.15} />
+        <div className="shrink-0 border-b border-line py-4 pr-14 pl-4 md:pr-16 md:pl-8">
+          <fieldset disabled={!canEdit} className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
+            <div className="flex min-w-44 flex-1 items-center gap-3">
+              <label
+                className="relative flex size-9 shrink-0 items-center justify-center rounded-lg hover:bg-fill focus-within:ring-2 focus-within:ring-accent"
+                title={t("button.color")}
+              >
+                <Folder size={24} style={{ color: projectColor(project?.id ?? "", draft.color) }} fill="currentColor" fillOpacity={0.15} />
+                <input
+                  type="color"
+                  aria-label={t("button.color")}
+                  className="absolute inset-0 size-full cursor-pointer opacity-0"
+                  value={projectColor(project?.id ?? "", draft.color)}
+                  onChange={(e) => set({ color: e.target.value })}
+                />
+              </label>
               <input
-                type="color"
-                aria-label={t("button.color")}
-                className="absolute inset-0 size-full cursor-pointer opacity-0"
-                value={projectColor(project?.id ?? "", draft.color)}
-                onChange={(e) => set({ color: e.target.value })}
+                data-focus-first
+                value={name}
+                maxLength={120}
+                onChange={(e) => setName(e.target.value)}
+                placeholder={t("agents.connect.name")}
+                aria-label={t("agents.connect.name")}
+                className="w-full min-w-0 flex-1 bg-transparent text-xl font-semibold tracking-tight outline-none placeholder:text-dim/50"
+                data-project-name
               />
-            </label>
-            <input
-              data-focus-first
-              value={name}
-              maxLength={120}
-              onChange={(e) => setName(e.target.value)}
-              placeholder={t("agents.connect.name")}
-              aria-label={t("agents.connect.name")}
-              className="w-full min-w-0 flex-1 bg-transparent text-xl font-semibold tracking-tight outline-none placeholder:text-dim/50"
-              data-project-name
-            />
+            </div>
             {draft.color && (
               <Button type="button" small variant="plain" onClick={() => set({ color: null })}>
                 {t("button.color.default")}
@@ -210,7 +214,7 @@ function ProjectForm({
           </fieldset>
         </div>
 
-        <div className="flex min-h-0 flex-1 flex-col gap-4 px-6 py-5 max-md:overflow-y-auto md:px-8 md:py-6">
+        <div className="flex min-h-0 flex-1 flex-col gap-4 px-4 py-4 max-md:overflow-y-auto md:px-8 md:py-6">
           <fieldset
             disabled={!canEdit}
             className="grid min-h-0 min-w-0 flex-1 grid-cols-1 gap-6 md:grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)] md:grid-rows-[minmax(0,1fr)]"
@@ -225,13 +229,13 @@ function ProjectForm({
                 title={t("agents.project.repository")}
                 aside={
                   hasGithubRepos ? (
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex min-w-0 max-w-full items-center gap-1.5">
                       <Picker
                         pill
                         search
                         disabled={!canEdit}
                         menuWidth={420}
-                        className="max-w-56 shrink-0"
+                        className="max-w-full min-w-0 sm:max-w-56"
                         label={t("github.mine")}
                         options={githubRepos.data!.repos.map((r) => ({
                           value: r.name,
@@ -458,7 +462,7 @@ function ProjectForm({
             aria-label={t("agents.project.rules")}
             data-project-rules-fullscreen
           >
-            <div className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-line px-6">
+            <div className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-line px-4 md:px-6">
               <div className="flex min-w-0 items-center gap-2">
                 <span className="truncate text-base font-semibold text-ink">{t("agents.project.rules")}</span>
                 {name.trim() && <span className="truncate text-xs text-dim">{name}</span>}
@@ -468,7 +472,7 @@ function ProjectForm({
                 <span>{t("agents.less")}</span>
               </Button>
             </div>
-            <div className="flex min-h-0 flex-1 flex-col p-6">
+            <div className="flex min-h-0 flex-1 flex-col p-4 md:p-6">
               <textarea
                 autoFocus
                 disabled={!canEdit}
