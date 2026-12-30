@@ -3561,6 +3561,7 @@ export const fr: Messages = {
   "agents.guide.autoStart": "Démarrer en arrière-plan juste après la connexion",
   "agents.guide.action": "Action",
   "agents.guide.action.list": "Lister",
+  "agents.guide.action.connect": "Connecter",
   "agents.guide.action.start": "Démarrer",
   "agents.guide.action.stop": "Arrêter",
   "agents.guide.action.delete": "Supprimer",

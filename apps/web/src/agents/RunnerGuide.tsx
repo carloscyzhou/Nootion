@@ -5,7 +5,7 @@ import { AgentMark, CopyLine, inputClass, kindName, Segments, Switch } from "./p
 import { Section } from "./Split";
 
 export type RunnerGuideMode = "login" | "manage" | "runner";
-export type AccountManageAction = "list" | "start" | "stop" | "delete" | "restore";
+export type AccountManageAction = "list" | "connect" | "start" | "stop" | "delete" | "restore";
 export type RunnerControlAction = "status" | "start" | "stop" | "stopAll" | "repo";
 
 export const detectWindows = () => typeof navigator !== "undefined" && /win/i.test(navigator.platform) && !/darwin/i.test(navigator.platform);
@@ -89,6 +89,13 @@ export function buildRunnerCommand(input: BuildRunnerCommandInput): string {
     switch (input.manageAction) {
       case "list":
         return `${bin} accounts list`;
+      case "connect": {
+        const code = input.pairingCode || "<CODE>";
+        const url = input.origin || "https://your-nootion.example.com";
+        const connectCmd = `${bin} accounts connect ${q(target)} --url ${q(url)} --code ${code}`;
+        const startCmd = `${bin} accounts start ${q(target)}`;
+        return input.windows ? `${connectCmd}; if ($?) { ${startCmd} }` : `${connectCmd} && ${startCmd}`;
+      }
       case "start":
         return `${bin} accounts start ${q(target)}`;
       case "stop":
@@ -138,7 +145,7 @@ export function RunnerGuide({
   const [kind, setKind] = useState<AgentCliKind>("claude-code");
   const [label, setLabel] = useState("work");
   const [customId, setCustomId] = useState("");
-  const [connectNow, setConnectNow] = useState(!!pairingCode);
+  const [connectNow, setConnectNow] = useState(true);
   const [autoStart, setAutoStart] = useState(true);
 
   const [manageAction, setManageAction] = useState<AccountManageAction>("list");
@@ -172,7 +179,7 @@ export function RunnerGuide({
     [mode, windows, kind, label, customId, connectNow, autoStart, origin, pairingCode, manageAction, effectiveTarget, clearConfig, runnerAction, repoPath],
   );
 
-  const needsAccount = mode === "manage" && (manageAction === "start" || manageAction === "stop" || manageAction === "delete");
+  const needsAccount = mode === "manage" && (manageAction === "connect" || manageAction === "start" || manageAction === "stop" || manageAction === "delete");
 
   return (
     <div className={compact ? "space-y-4" : "space-y-6"} data-runner-guide={mode}>
@@ -266,6 +273,7 @@ export function RunnerGuide({
               label={t("agents.guide.action")}
               options={[
                 { value: "list" as const, label: t("agents.guide.action.list") },
+                ...(pairingCode ? [{ value: "connect" as const, label: t("agents.guide.action.connect") }] : []),
                 { value: "start" as const, label: t("agents.guide.action.start") },
                 { value: "stop" as const, label: t("agents.guide.action.stop") },
                 { value: "delete" as const, label: t("agents.guide.action.delete") },

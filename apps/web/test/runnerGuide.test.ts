@@ -51,6 +51,9 @@ describe("RunnerGuide command builder", () => {
 
   it("builds account management and runner control commands", () => {
     expect(buildRunnerCommand({ ...base, mode: "manage", manageAction: "list" })).toBe("node ~/.nootion/runner.mjs accounts list");
+    expect(buildRunnerCommand({ ...base, mode: "manage", manageAction: "connect" })).toBe(
+      "node ~/.nootion/runner.mjs accounts connect claude-code-work --url https://nootion.example.com --code ABCDEFGHJKLMNPQRSTUV && node ~/.nootion/runner.mjs accounts start claude-code-work",
+    );
     expect(buildRunnerCommand({ ...base, mode: "manage", manageAction: "start" })).toBe("node ~/.nootion/runner.mjs accounts start claude-code-work");
     expect(buildRunnerCommand({ ...base, mode: "manage", manageAction: "stop" })).toBe("node ~/.nootion/runner.mjs accounts stop claude-code-work");
     expect(buildRunnerCommand({ ...base, mode: "manage", manageAction: "delete", clearConfig: true })).toBe(

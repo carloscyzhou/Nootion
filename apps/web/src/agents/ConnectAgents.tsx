@@ -73,8 +73,10 @@ export function ConnectAgentsDialog({ first, projectId, onClose }: { first: Conn
     if (id) choose.mutate([{ spaceId, path: `/pairings/${id}`, method: "PUT", body: next }]);
   };
   useEffect(() => {
-    if (status === "expired") void qc.invalidateQueries({ queryKey: ["agent-pairing", spaceId] });
-  }, [status, qc, spaceId]);
+    if (status === "expired" || live.isError || (way === "accounts" && status === "connected")) {
+      void qc.invalidateQueries({ queryKey: ["agent-pairing", spaceId] });
+    }
+  }, [status, live.isError, way, qc, spaceId]);
 
   const agents = agentsOf(board);
   // Those that came while the dialog was open.

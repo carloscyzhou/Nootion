@@ -3470,6 +3470,7 @@ export const zh: Catalogue = {
   "agents.guide.autoStart": "登录后立即启动后台运行",
   "agents.guide.action": "选择操作",
   "agents.guide.action.list": "列表",
+  "agents.guide.action.connect": "接入",
   "agents.guide.action.start": "启动",
   "agents.guide.action.stop": "停止",
   "agents.guide.action.delete": "删除",

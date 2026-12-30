@@ -3562,6 +3562,7 @@ export const de: Catalogue = {
   "agents.guide.autoStart": "Nach der Anmeldung sofort im Hintergrund starten",
   "agents.guide.action": "Aktion",
   "agents.guide.action.list": "Liste",
+  "agents.guide.action.connect": "Verbinden",
   "agents.guide.action.start": "Starten",
   "agents.guide.action.stop": "Stoppen",
   "agents.guide.action.delete": "Löschen",

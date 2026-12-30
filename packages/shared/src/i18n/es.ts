@@ -3558,6 +3558,7 @@ export const es: Catalogue = {
   "agents.guide.autoStart": "Iniciar en segundo plano tras iniciar sesión",
   "agents.guide.action": "Acción",
   "agents.guide.action.list": "Listar",
+  "agents.guide.action.connect": "Conectar",
   "agents.guide.action.start": "Iniciar",
   "agents.guide.action.stop": "Detener",
   "agents.guide.action.delete": "Eliminar",

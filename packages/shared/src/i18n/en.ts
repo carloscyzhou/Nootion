@@ -3533,6 +3533,7 @@ export const en = {
   "agents.guide.autoStart": "Start background runner right after login",
   "agents.guide.action": "Action",
   "agents.guide.action.list": "List",
+  "agents.guide.action.connect": "Connect",
   "agents.guide.action.start": "Start",
   "agents.guide.action.stop": "Stop",
   "agents.guide.action.delete": "Delete",

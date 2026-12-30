@@ -216,25 +216,62 @@ async function main() {
       const url = readArg(args, "--url");
       const code = readArg(args, "--code");
       if (url && code) {
-        const connected = await connectComputer({
-          baseUrl: url,
-          code,
-          home,
-          dataDir: res.account.dataDir,
-          profile: res.account.serviceId,
-          clis: [kind],
-          name: readArg(args, "--name") ?? res.account.label,
-        });
-        const first = connected[0];
-        if (first) {
-          updateAccount(home, res.account.accountId, {
-            baseUrl: first.baseUrl,
-            ownerUserId: first.ownerUserId,
-            ownerName: first.ownerName,
+        try {
+          const connected = await connectComputer({
+            baseUrl: url,
+            code,
+            home,
+            dataDir: res.account.dataDir,
+            profile: res.account.serviceId,
+            clis: [kind],
+            name: readArg(args, "--name") ?? res.account.label,
           });
+          const first = connected[0];
+          if (first) {
+            updateAccount(home, res.account.accountId, {
+              baseUrl: first.baseUrl,
+              ownerUserId: first.ownerUserId,
+              ownerName: first.ownerName,
+            });
+          }
+        } catch (err) {
+          console.error(
+            say(
+              `本地账号「${res.account.accountId}」已登录成功，但接入 Nootion 失败：${(err as Error).message}\n无需重新登录，在 Nootion 获取新连接码后运行：\n  ${runnerCommand()} accounts connect ${res.account.accountId} --url ${url} --code <新连接码> && ${runnerCommand()} accounts start ${res.account.accountId}`,
+              `Local account "${res.account.accountId}" signed in, but connecting to Nootion failed: ${(err as Error).message}\nNo need to sign in again — get a fresh code in Nootion and run:\n  ${runnerCommand()} accounts connect ${res.account.accountId} --url ${url} --code <NEW_CODE> && ${runnerCommand()} accounts start ${res.account.accountId}`,
+            ),
+          );
+          process.exit(1);
         }
       }
       console.log(say(`已登录账号「${res.account.accountId}」（${res.account.kind}，隔离目录 ${res.account.dataDir}）。`, `Logged in account "${res.account.accountId}" (${res.account.kind}, isolated dir ${res.account.dataDir}).`));
+      return;
+    }
+    if (sub === "connect") {
+      const id = args[2];
+      const url = readArg(args, "--url");
+      const code = readArg(args, "--code");
+      if (!id || !url || !code) throw new Error("Usage: accounts connect <accountId> --url <url> --code <code> [--name <name>]");
+      const account = getAccount(home, id);
+      if (!account) throw new Error(say(`未找到本地账号「${id}」。`, `Local runner account "${id}" not found.`));
+      const connected = await connectComputer({
+        baseUrl: url,
+        code,
+        home,
+        dataDir: account.dataDir,
+        profile: account.serviceId,
+        clis: [account.kind],
+        name: readArg(args, "--name") ?? account.label,
+      });
+      const first = connected[0];
+      if (first) {
+        updateAccount(home, account.accountId, {
+          baseUrl: first.baseUrl,
+          ownerUserId: first.ownerUserId,
+          ownerName: first.ownerName,
+        });
+      }
+      console.log(say(`已将账号「${account.accountId}」接入 Nootion。`, `Connected account "${account.accountId}" to Nootion.`));
       return;
     }
     if (sub === "start") {
@@ -277,7 +314,7 @@ async function main() {
       );
       return;
     }
-    throw new Error(`Unknown accounts subcommand "${sub}". Expected: list | login | start | stop | delete | restore`);
+    throw new Error(`Unknown accounts subcommand "${sub}". Expected: list | login | connect | start | stop | delete | restore`);
   }
 
   if (args[0] === "profiles") {
@@ -353,7 +390,7 @@ async function main() {
   if (args.includes("--help") || args.includes("-h")) {
     console.log(`Usage:
   node ~/.nootion/runner.mjs start | stop | status [--profile <id> | --account <id>] [--all] [--all-accounts]
-  node ~/.nootion/runner.mjs accounts list | login --kind <cli> [--id <id>] [--label <name>] | start <id> | stop <id> | delete <id> [--clear-config] | restore
+  node ~/.nootion/runner.mjs accounts list | login --kind <cli> [--id <id>] [--label <name>] | connect <id> --url <url> --code <code> | start <id> | stop <id> | delete <id> [--clear-config] | restore
   node ~/.nootion/runner.mjs profiles   (list isolated Nootion user profiles on this computer)
   node ~/.nootion/runner.mjs add <name> <command> <arguments with {prompt}>   (a command line not listed below)
   node ~/.nootion/runner.mjs [--profile <id> | --account <id>] [--takeover] [--repo </path/to/repo> [--space <name>]] [--kind <kind>]

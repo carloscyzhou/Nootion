@@ -3557,6 +3557,7 @@ export const it: Catalogue = {
   "agents.guide.autoStart": "Avvia in background subito dopo l'accesso",
   "agents.guide.action": "Azione",
   "agents.guide.action.list": "Elenca",
+  "agents.guide.action.connect": "Connetti",
   "agents.guide.action.start": "Avvia",
   "agents.guide.action.stop": "Ferma",
   "agents.guide.action.delete": "Elimina",
