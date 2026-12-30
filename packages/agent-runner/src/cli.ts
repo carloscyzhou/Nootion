@@ -255,7 +255,17 @@ async function main() {
           process.exit(1);
         }
       }
-      console.log(say(`已登录账号「${res.account.accountId}」（${res.account.kind}，隔离目录 ${res.account.dataDir}）。`, `Logged in account "${res.account.accountId}" (${res.account.kind}, isolated dir ${res.account.dataDir}).`));
+      console.log(
+        res.deduplicated
+          ? say(
+              `检测到同一账号已存在，已复用并更新账号「${res.account.accountId}」（${res.account.kind}，隔离目录 ${res.account.dataDir}）。`,
+              `Same account already exists; reused and updated "${res.account.accountId}" (${res.account.kind}, isolated dir ${res.account.dataDir}).`,
+            )
+          : say(
+              `已登录账号「${res.account.accountId}」（${res.account.kind}，隔离目录 ${res.account.dataDir}）。`,
+              `Logged in account "${res.account.accountId}" (${res.account.kind}, isolated dir ${res.account.dataDir}).`,
+            ),
+      );
       return;
     }
     if (sub === "connect") {

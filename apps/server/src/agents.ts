@@ -6618,11 +6618,35 @@ export function createAgentCollaboration(app: FastifyInstance) {
       : null;
     const lastHeartbeatAt = input.lastHeartbeatAt ? new Date(input.lastHeartbeatAt) : now;
 
-    const existing = db
+    const byAccountId = db
       .select()
       .from(runnerAccounts)
       .where(and(eq(runnerAccounts.ownerUserId, ownerUserId), eq(runnerAccounts.machine, machine), eq(runnerAccounts.accountId, input.accountId)))
       .get();
+
+    const fingerprint = input.fingerprint?.trim() || null;
+    const byIdentity =
+      !byAccountId && (fingerprint || sanitizedHandle)
+        ? db
+            .select()
+            .from(runnerAccounts)
+            .where(
+              and(
+                eq(runnerAccounts.ownerUserId, ownerUserId),
+                eq(runnerAccounts.machine, machine),
+                eq(runnerAccounts.kind, input.kind),
+                isNull(runnerAccounts.deletedAt),
+              ),
+            )
+            .all()
+            .find(
+              (row) =>
+                (fingerprint && row.fingerprint === fingerprint) ||
+                (!fingerprint && sanitizedHandle && row.maskedHandle?.toLowerCase() === sanitizedHandle.toLowerCase()),
+            )
+        : undefined;
+
+    const existing = byAccountId ?? byIdentity;
 
     if (existing) {
       let nextDesired = existing.desiredAction ?? null;

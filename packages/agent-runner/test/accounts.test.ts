@@ -274,9 +274,13 @@ describe("Runner account start/stop, delete safety, and restart recovery", () =>
     expect(getAccount(home, acct.accountId)?.enabled).toBe(true);
   });
 
-  it("syncLocalAccounts imports stopped local accounts with agentId=null", async () => {
+  it("syncLocalAccounts imports stopped local accounts with agentId=null and deduplicates same-identity/uninitialized duplicates", async () => {
     const home = mkTmp();
     createAccount(home, { kind: "antigravity", label: "work", enabled: true });
+    createAccount(home, { kind: "antigravity", label: "work", enabled: true }); // creates antigravity-work-2
+    createAccount(home, { kind: "antigravity", label: "work", enabled: true }); // creates antigravity-work-3
+    expect(listAccounts(home)).toHaveLength(3);
+
     const sent: Record<string, unknown>[] = [];
     const res = await syncLocalAccounts(home, {
       baseUrl: "https://nootion.example.com",
@@ -298,5 +302,44 @@ describe("Runner account start/stop, delete safety, and restart recovery", () =>
       state: "stopped",
       enabled: true,
     });
+  });
+
+  it("loginAccount reuses existing kind+label and deduplicates when a different label signs into the same CLI fingerprint", () => {
+    const home = mkTmp();
+    const first = loginAccount(home, {
+      kind: "antigravity",
+      label: "work",
+      runLogin: (_bin, _args, env) => {
+        const gDir = env.GEMINI_CLI_HOME!;
+        fs.mkdirSync(gDir, { recursive: true });
+        fs.writeFileSync(path.join(gDir, "google_accounts.json"), JSON.stringify({ active: "same@gmail.com" }));
+        return { ok: true, status: 0 };
+      },
+    });
+    expect(first.account.accountId).toBe("antigravity-work");
+
+    // Re-running with same label reuses antigravity-work instead of creating antigravity-work-2.
+    const repeat = loginAccount(home, {
+      kind: "antigravity",
+      label: "work",
+      runLogin: () => ({ ok: true, status: 0 }),
+    });
+    expect(repeat.account.accountId).toBe("antigravity-work");
+    expect(listAccounts(home)).toHaveLength(1);
+
+    // Running with a different label but signing into the same Google account merges into antigravity-work.
+    const dupLabel = loginAccount(home, {
+      kind: "antigravity",
+      label: "another-label",
+      runLogin: (_bin, _args, env) => {
+        const gDir = env.GEMINI_CLI_HOME!;
+        fs.mkdirSync(gDir, { recursive: true });
+        fs.writeFileSync(path.join(gDir, "google_accounts.json"), JSON.stringify({ active: "same@gmail.com" }));
+        return { ok: true, status: 0 };
+      },
+    });
+    expect(dupLabel.deduplicated).toBe(true);
+    expect(dupLabel.account.accountId).toBe("antigravity-work");
+    expect(listAccounts(home)).toHaveLength(1);
   });
 });

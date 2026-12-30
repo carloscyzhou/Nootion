@@ -169,4 +169,47 @@ describe("Runner multi-account server sync, sanitization, consistency & audit", 
     expect(whoami.statusCode).toBe(200);
     expect(whoami.json().agent.paused).toBe(false);
   });
+
+  it("deduplicates synced accounts on the same machine sharing the same kind and fingerprint", async () => {
+    const main = await createAgent("agy-macmini", "antigravity");
+    const first = await app.inject({
+      method: "POST",
+      url: "/api/agents/runner-accounts/sync",
+      headers: { authorization: `Bearer ${main.token}` },
+      payload: {
+        accountId: "antigravity-work",
+        label: "work",
+        kind: "antigravity",
+        machine: "mac-mini",
+        agentId: null,
+        enabled: true,
+        state: "stopped",
+        maskedHandle: "antigravity · zh***6@gmail.com",
+        fingerprint: "abcdef0123456789",
+      },
+    });
+    expect(first.statusCode).toBe(200);
+
+    const dup = await app.inject({
+      method: "POST",
+      url: "/api/agents/runner-accounts/sync",
+      headers: { authorization: `Bearer ${main.token}` },
+      payload: {
+        accountId: "antigravity-work-2",
+        label: "work-dup",
+        kind: "antigravity",
+        machine: "mac-mini",
+        agentId: null,
+        enabled: true,
+        state: "online",
+        maskedHandle: "antigravity · zh***6@gmail.com",
+        fingerprint: "abcdef0123456789",
+      },
+    });
+    expect(dup.statusCode).toBe(200);
+    expect(dup.json().account.id).toBe(first.json().account.id);
+
+    const list = await admin.get(`/api/spaces/${spaceId}/agents/runner-accounts`);
+    expect(list.json().accounts).toHaveLength(1);
+  });
 });

@@ -240,6 +240,8 @@ const defaultLoginRunner: LoginRunner = (binary, args, env) => {
 /**
  * Runs the CLI's official interactive login flow inside the account's isolated `cliConfigDir`.
  * Plaintext passwords are never requested, echoed, or persisted by Nootion; credentials stay in the CLI's own secure store/session.
+ * Reuses an existing account with the same accountId / derived kind+label, and deduplicates if the signed-in
+ * fingerprint or masked handle matches another existing account of the same CLI.
  */
 export function loginAccount(
   home: string,
@@ -249,8 +251,13 @@ export function loginAccount(
     label?: string;
     runLogin?: LoginRunner;
   },
-): { account: LocalRunnerAccount; loginOk: boolean; status: number | null; error?: string } {
-  const existing = opts.accountId ? getAccount(home, opts.accountId) : null;
+): { account: LocalRunnerAccount; loginOk: boolean; status: number | null; error?: string; deduplicated?: boolean } {
+  const derivedId = accountIdFor(opts.kind, opts.label);
+  const existing =
+    (opts.accountId ? getAccount(home, opts.accountId) : null) ??
+    listAccounts(home).find((a) => a.kind === opts.kind && a.accountId === derivedId) ??
+    null;
+  const wasCreated = !existing;
   const account =
     existing ??
     createAccount(home, {
@@ -264,6 +271,34 @@ export function loginAccount(
   const fullEnv = cliEnv(home, isolatedEnv);
   const result = (opts.runLogin ?? defaultLoginRunner)(cmd.binary, cmd.args, fullEnv);
   const summary = accountSummary(account.kind, home, isolatedEnv);
+
+  // If the signed-in identity matches another existing account of the same CLI, merge into it instead of keeping duplicates.
+  if (summary && wasCreated) {
+    const duplicate = listAccounts(home).find(
+      (a) =>
+        a.accountId !== account.accountId &&
+        a.kind === account.kind &&
+        ((summary.fingerprint && a.fingerprint === summary.fingerprint) ||
+          (summary.label && a.maskedHandle && a.maskedHandle.toLowerCase() === summary.label.toLowerCase())),
+    );
+    if (duplicate) {
+      if (fs.existsSync(account.cliConfigDir)) {
+        fs.mkdirSync(duplicate.cliConfigDir, { recursive: true, mode: 0o700 });
+        fs.cpSync(account.cliConfigDir, duplicate.cliConfigDir, { recursive: true, force: true });
+      }
+      const merged = updateAccount(home, duplicate.accountId, {
+        enabled: true,
+        maskedHandle: summary.label,
+        fingerprint: summary.fingerprint,
+      });
+      const registry = readRegistry(home);
+      delete registry.accounts[account.accountId];
+      writeRegistry(home, registry);
+      fs.rmSync(account.dataDir, { recursive: true, force: true });
+      return { account: merged, loginOk: result.ok, status: result.status, error: result.error, deduplicated: true };
+    }
+  }
+
   const updated = updateAccount(home, account.accountId, {
     ...(summary ? { maskedHandle: summary.label, fingerprint: summary.fingerprint } : {}),
   });
@@ -464,10 +499,40 @@ export function toSanitizedSyncPayload(
   };
 }
 
+/** Deduplicates local accounts that represent the same CLI identity (same fingerprint/handle, or identical uninitialized kind+label). */
+export function dedupeAccountsForSync(
+  accounts: { account: LocalRunnerAccount; running: boolean }[],
+): { account: LocalRunnerAccount; running: boolean }[] {
+  const rank = (x: { account: LocalRunnerAccount; running: boolean }) =>
+    (x.running ? 8 : 0) + (x.account.agentId ? 4 : 0) + (x.account.fingerprint ? 2 : 0) + (x.account.maskedHandle ? 1 : 0);
+
+  const byKey = new Map<string, { account: LocalRunnerAccount; running: boolean }>();
+  for (const item of accounts) {
+    const a = item.account;
+    const key = a.fingerprint
+      ? `${a.kind}:fp:${a.fingerprint}`
+      : a.maskedHandle
+        ? `${a.kind}:h:${a.maskedHandle.toLowerCase()}`
+        : !a.agentId && !item.running
+          ? `${a.kind}:anon:${a.label.trim().toLowerCase()}`
+          : `${a.kind}:id:${a.accountId}`;
+    const prev = byKey.get(key);
+    if (!prev) {
+      byKey.set(key, item);
+      continue;
+    }
+    const rNew = rank(item);
+    const rPrev = rank(prev);
+    if (rNew > rPrev || (rNew === rPrev && a.createdAt < prev.account.createdAt)) {
+      byKey.set(key, item);
+    }
+  }
+  return [...byKey.values()];
+}
+
 /**
  * Syncs all locally registered accounts in `~/.nootion/accounts.json` to Nootion using an existing runner token.
- * Called during `connect` (`curl ... | sh`) and periodically by the default Fleet so even stopped local accounts
- * appear in the Nootion Runner Accounts panel and receive web-side start/stop/delete actions.
+ * Deduplicates accounts sharing the same CLI identity so duplicates are never imported.
  */
 export async function syncLocalAccounts(
   home: string,
@@ -497,17 +562,22 @@ export async function syncLocalAccounts(
       }
     });
 
-  let synced = 0;
-  let failed = 0;
-  for (const raw of accounts) {
+  const enriched = accounts.map((raw) => {
     let account = raw;
-    if (!account.maskedHandle) {
+    if (!account.maskedHandle || !account.fingerprint) {
       const summary = accountSummary(account.kind, home, cliEnvForAccount(account));
       if (summary) {
         account = updateAccount(home, account.accountId, { maskedHandle: summary.label, fingerprint: summary.fingerprint });
       }
     }
-    const running = checkRunning(home, serviceProfileForAccount(account), account);
+    return { account, running: checkRunning(home, serviceProfileForAccount(account), account) };
+  });
+
+  const unique = dedupeAccountsForSync(enriched);
+
+  let synced = 0;
+  let failed = 0;
+  for (const { account, running } of unique) {
     const payload = toSanitizedSyncPayload(account, {
       state: running ? "online" : "stopped",
       agentId: account.agentId ?? null,
