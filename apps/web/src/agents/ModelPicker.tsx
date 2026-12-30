@@ -220,7 +220,7 @@ export function AgentCascadeMenu({
       data-agent-cascade-menu=""
     >
       {/* Level 1: Agents */}
-      <div className="h-full w-72 shrink-0 space-y-0.5 overflow-y-auto p-2" role="listbox" aria-label={t("agents.activity.agent")}>
+      <div className="h-full w-80 shrink-0 space-y-0.5 overflow-y-auto p-2" role="listbox" aria-label={t("agents.activity.agent")}>
         <div className="px-2.5 pt-1 pb-1.5 text-xs font-medium text-dim">{t("agents.activity.agent")}</div>
         {allowNone && (
           <button
@@ -259,10 +259,14 @@ export function AgentCascadeMenu({
             >
               <AgentMark kind={a.kind} size={16} agent={a} />
               <span className="min-w-0 flex-1">
-                <span className="block truncate font-medium text-ink">{a.name}</span>
-                <span className="block truncate text-xs text-dim">{agentState(a)}</span>
+                <span className="block truncate font-medium text-ink" title={a.name}>
+                  {a.name}
+                </span>
+                <span className="mt-0.5 flex min-w-0 items-center justify-between gap-2">
+                  <span className="min-w-0 truncate text-xs text-dim">{agentState(a)}</span>
+                  <QuotaRing plan={a.plan} quota={a.quota} kind={a.kind} />
+                </span>
               </span>
-              <QuotaRing plan={a.plan} quota={a.quota} kind={a.kind} />
               {hasSub ? (
                 <ChevronRight size={13} className="shrink-0 text-dim" aria-hidden />
               ) : (
@@ -276,7 +280,7 @@ export function AgentCascadeMenu({
 
       {/* Level 2: Models for focused agent */}
       {showModels && activeAgent && (
-        <div className="h-full w-64 shrink-0 space-y-0.5 overflow-y-auto p-2" role="listbox" aria-label={t("agents.model")}>
+        <div className="h-full w-80 shrink-0 space-y-0.5 overflow-y-auto p-2" role="listbox" aria-label={t("agents.model")}>
           <div className="truncate px-2.5 pt-1 pb-1.5 text-xs font-medium text-dim">{t("agents.model")}</div>
           <button
             type="button"
@@ -342,7 +346,7 @@ export function AgentCascadeMenu({
 
       {/* Level 3: Effort for focused model */}
       {showEfforts && activeAgent && (
-        <div className="h-full w-36 shrink-0 space-y-0.5 overflow-y-auto p-2" role="listbox" aria-label={t("agents.effort")}>
+        <div className="h-full w-40 shrink-0 space-y-0.5 overflow-y-auto p-2" role="listbox" aria-label={t("agents.effort")}>
           <div className="truncate px-2.5 pt-1 pb-1.5 text-xs font-medium text-dim">{t("agents.effort")}</div>
           {!alwaysEffort && (
             <button
@@ -427,7 +431,7 @@ export function AgentCascadePicker({
         <ChevronDown size={13} className="shrink-0 text-dim" aria-hidden />
       </button>
       {open && (
-        <Popover anchor={button.current} onClose={close} width={704}>
+        <Popover anchor={button.current} onClose={close} width={816}>
           <AgentCascadeMenu
             agents={list}
             selectedAgentId={selectedAgent?.id ?? null}

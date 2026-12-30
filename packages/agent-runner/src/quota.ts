@@ -108,13 +108,21 @@ function resetTime(text: string, now: Date): Date | null {
   const here = wall(now, zone);
   const today = new Date(here);
   let there = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate(), h, Number(minute));
+  const sameMinuteRetry = () => new Date(now.getTime() + Math.max(15 * SEC, MIN - (here - there) + 5 * SEC));
   if (month) {
     there = Date.UTC(today.getUTCFullYear(), MONTHS.indexOf(month.toLowerCase()), Number(day), h, Number(minute));
+    if (there <= here && here - there < 2 * MIN) return sameMinuteRetry();
     if (there < here - DAY) there = Date.UTC(today.getUTCFullYear() + 1, MONTHS.indexOf(month.toLowerCase()), Number(day), h, Number(minute));
   } else if (weekday) {
     there += ((DAYS.indexOf(weekday.toLowerCase()) - today.getUTCDay() + 7) % 7) * DAY;
+    if (there <= here && here - there < 2 * MIN) return sameMinuteRetry();
     if (there <= here) there += 7 * DAY;
-  } else if (there <= here) there += DAY;
+  } else if (there <= here) {
+    // CLI messages like "try again at 12:02 AM" drop seconds (:38 -> :00); probing inside that same minute must retry
+    // after the minute boundary rather than wrapping forward by 24 hours.
+    if (here - there < 2 * MIN) return sameMinuteRetry();
+    there += DAY;
+  }
   return later(now.getTime() + there - here);
 }
 
