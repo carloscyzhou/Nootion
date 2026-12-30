@@ -380,6 +380,30 @@ function ToolRow({
   );
 }
 
+/** Computes how far a chat scroller must scroll down so `targetBottom` clears a sticky bottom composer dock. */
+export function scrollDeltaToClearBottom(
+  targetBottom: number,
+  scrollerBottom: number,
+  stickyHeight: number,
+  margin = 16,
+): number {
+  const visibleBottom = scrollerBottom - stickyHeight - margin;
+  return targetBottom > visibleBottom ? Math.ceil(targetBottom - visibleBottom) : 0;
+}
+
+function revealAboveStickyDock(target: HTMLElement | null) {
+  if (!target) return;
+  const scroller = target.closest<HTMLElement>("[data-chat-scroller]");
+  if (!scroller) {
+    target.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    return;
+  }
+  const dock = scroller.querySelector<HTMLElement>("[data-chat-composer-dock]");
+  const stickyHeight = dock ? dock.getBoundingClientRect().height : 0;
+  const delta = scrollDeltaToClearBottom(target.getBoundingClientRect().bottom, scroller.getBoundingClientRect().bottom, stickyHeight);
+  if (delta > 0) scroller.scrollBy({ top: delta, behavior: "smooth" });
+}
+
 /**
  * How an answer comes, or came, about, in a line: for how long, and what it does now. Its plan, where the agent made one,
  * is under it while it works; its thoughts and tools are for who opens it.
@@ -406,6 +430,7 @@ export function ChatProcessLog({
   const [open, setOpen] = useState(defaultOpen);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const rootRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -416,13 +441,21 @@ export function ChatProcessLog({
   }, [active]);
 
   const follow = useRef(true);
+  const justOpened = useRef(false);
   const reveal = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
     const el = scrollRef.current;
     const row = reveal.current;
+    if (justOpened.current && open) {
+      justOpened.current = false;
+      if (el) el.scrollTop = el.scrollHeight;
+      revealAboveStickyDock(rootRef.current);
+      return;
+    }
     if (row) {
       reveal.current = null;
       row.scrollIntoView({ block: el && row.offsetHeight > el.clientHeight ? "start" : "end", behavior: "instant" });
+      revealAboveStickyDock(rootRef.current);
       return;
     }
     if (active && open && el && follow.current) el.scrollTop = el.scrollHeight;
@@ -557,16 +590,13 @@ export function ChatProcessLog({
   );
 
   return (
-    <div className="space-y-2" data-chat-process>
+    <div ref={rootRef} className="space-y-2" data-chat-process>
       <button
         type="button"
         onClick={() => {
           follow.current = true;
+          if (!open) justOpened.current = true;
           setOpen((v) => !v);
-          if (!open) requestAnimationFrame(() => {
-            const list = scrollRef.current;
-            if (list) list.scrollIntoView({ block: "end", behavior: "instant" });
-          });
         }}
         aria-expanded={open}
         disabled={!tools.length}
@@ -603,9 +633,13 @@ export function ChatProcessLog({
         )}
         {tools.length > 0 && <ChevronRight size={14} className={`shrink-0 transition-transform ${open ? "rotate-90" : ""}`} aria-hidden />}
       </button>
-      {steps.length > 0 && (active || open) && <StepList steps={steps} />}
-      {progress && <p className="line-clamp-2 text-xs text-pretty text-dim [overflow-wrap:anywhere]" title={progress}>{progress}</p>}
+      {progress && (
+        <p className="line-clamp-2 text-xs text-pretty text-dim [overflow-wrap:anywhere]" title={progress} data-chat-progress>
+          {progress}
+        </p>
+      )}
       {open && tools.length > 0 && list}
+      {steps.length > 0 && (active || open) && <StepList steps={steps} />}
     </div>
   );
 }

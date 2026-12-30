@@ -349,7 +349,7 @@ export function createAgentChats(app: FastifyInstance) {
         .flat()
         .filter((x) => x.status === "claimed" || x.status === "in_progress").length;
       const info = toInfo(chat, runningTasksCount);
-      const names = new Map(collab.listAgents(spaceId, { includeRevoked: true }).map((a) => [a.id, a.name]));
+      const names = new Map(db.select({ id: agents.id, name: agents.name }).from(agents).where(eq(agents.spaceId, spaceId)).all().map((a) => [a.id, a.name]));
       return { chat: info, usageBy: usageList(chat.usageBy, names), messages, tasks, liveActivity: info.waiting ? (liveActivity.get(id) ?? null) : null };
     },
 

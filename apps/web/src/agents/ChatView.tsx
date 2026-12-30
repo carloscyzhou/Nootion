@@ -1,5 +1,5 @@
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
 import {
   Activity,
@@ -86,6 +86,7 @@ const NEW = "new";
 const isReceipt = (m: AgentMessageInfo) => m.id.startsWith("rcpt-") || m.id.startsWith(CHAT_WAKEUP_PREFIX);
 const NO_FILES: string[] = [];
 const NO_QUOTES: ChatQuote[] = [];
+const NO_TASKS: AgentTaskInfo[] = [];
 const MAX_MESSAGE_QUOTE = 1200;
 
 export interface ChatQuote {
@@ -659,7 +660,10 @@ function Conversation({
   const hasActiveTurn = Boolean(answered && optimisticById.get(answered.id)?.status !== "failed");
   /** Remembered default send mode across sessions without interrupting with a modal. */
   const [mode, setMode] = useKept<"queue" | "interrupt">("nootion-chat-send-mode", "queue");
-  const queueAct = useAgentAction<{ ok: true; message?: AgentMessageInfo }>(spaceId);
+  const queueAct = useMutation({
+    mutationFn: ({ path, method = "POST", body }: { path: string; method?: string; body?: unknown }) =>
+      api<{ ok: true; message?: AgentMessageInfo }>(spacePath(spaceId, path), { method, body: body ?? {} }),
+  });
   const scope: FileScope = { kind: "chat", id: chat?.id ?? NEW, projectId };
   const ready =
     !!agent &&
@@ -748,9 +752,13 @@ function Conversation({
           method: "POST",
           body: { body: opt.body, fileIds: opt.files.map((f) => f.id), ...(sendInterrupt ? { mode: "interrupt" } : { mode: "queue" }) },
         });
-        settle({ realId: res.message.id });
-        void qc.invalidateQueries({ queryKey: ["agents", spaceId, "chat", id] });
-        void qc.invalidateQueries({ queryKey: ["agents", spaceId, "chats"] });
+        qc.setQueryData<Read>(["agents", spaceId, "chat", id], (now) => {
+          if (!now) return now;
+          const exists = now.messages.some((m) => m.id === res.message.id);
+          const nextMessages = exists ? now.messages : [...now.messages, res.message];
+          return { ...now, messages: nextMessages, chat: { ...now.chat, waiting: true, updatedAt: res.message.createdAt } };
+        });
+        keep(sendingOf(`chat:${id}`), NONE_SENT, (all) => all.filter((x) => x.tempId !== opt.tempId));
       } catch (err) {
         settle({ status: "failed", error: err instanceof Error ? err.message : String(err) });
       }
@@ -808,9 +816,9 @@ function Conversation({
       qc.setQueryData<Read>(key, remove);
     } catch {
       // Reconcile from the server instead of overwriting newer replies with a stale snapshot.
+      void qc.invalidateQueries({ queryKey: key, exact: true });
     } finally {
       recallingIds.current.delete(m.id);
-      void qc.invalidateQueries({ queryKey: key });
     }
   };
   const again = async (m: AgentMessageInfo, text: string) => {
@@ -884,6 +892,14 @@ function Conversation({
       el.setSelectionRange(el.value.length, el.value.length);
     });
   };
+
+  const handlersRef = useRef({ again, quoteMessage, recall, retryOptimistic, refillOptimistic });
+  handlersRef.current = { again, quoteMessage, recall, retryOptimistic, refillOptimistic };
+  const handleQuoteStable = useCallback((sender: string, text: string) => handlersRef.current.quoteMessage(sender, text), []);
+  const handleAgainStable = useCallback((m: AgentMessageInfo, text: string) => void handlersRef.current.again(m, text), []);
+  const handleRecallStable = useCallback((m: AgentMessageInfo) => void handlersRef.current.recall(m, true), []);
+  const handleRetryOptStable = useCallback((opt: OptimisticMessage) => handlersRef.current.retryOptimistic(opt), []);
+  const handleRefillOptStable = useCallback((opt: OptimisticMessage) => handlersRef.current.refillOptimistic(opt), []);
 
   const chosen = agent && chosenModel(agent);
   const run = agent && { tuning: agent.tuning, model: set.model || chosen?.model || agent.model, effort: set.effort };
@@ -1003,6 +1019,7 @@ function Conversation({
         )}
         <div
           ref={scroller}
+          data-chat-scroller=""
           onScroll={(e) => {
             const el = e.currentTarget;
             setAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight <= 48);
@@ -1051,18 +1068,18 @@ function Conversation({
                       <Said
                         message={m}
                         // Made for what was asked: shown under the answer, once there is one.
-                        tasks={read.data?.tasks[forMessageId ?? ""] ?? []}
+                        tasks={read.data?.tasks[forMessageId ?? ""] ?? NO_TASKS}
                         editing={editing === m.id}
                         onEdit={(on) => setEditing(on ? m.id : null)}
-                        onAgain={canEdit && !opt ? (text) => void again(m, text) : undefined}
-                        onQuote={canEdit ? quoteMessage : undefined}
-                        onRecallProcessing={canEdit && !opt && chat && humanState?.status === "processing" ? () => void recall(m, true) : undefined}
+                        onAgain={canEdit && !opt ? (text) => handleAgainStable(m, text) : undefined}
+                        onQuote={canEdit ? handleQuoteStable : undefined}
+                        onRecallProcessing={canEdit && !opt && chat && humanState?.status === "processing" ? () => handleRecallStable(m) : undefined}
                         busy={say.isPending || queueAct.isPending}
                         humanState={humanState}
                         quotaBlocked={m === answered && Boolean(agent && quotaOut(agent.quota))}
                         optimistic={opt}
-                        onRetryOptimistic={opt ? () => retryOptimistic(opt) : undefined}
-                        onRefillOptimistic={opt ? () => refillOptimistic(opt) : undefined}
+                        onRetryOptimistic={opt ? () => handleRetryOptStable(opt) : undefined}
+                        onRefillOptimistic={opt ? () => handleRefillOptStable(opt) : undefined}
                         replyInfo={showReplyContext ? replyInfo : undefined}
                       />
                       {m === answered && agent && (
@@ -1114,7 +1131,7 @@ function Conversation({
           </div>
           {canEdit && (
             // Inside what scrolls, so that it is exactly as wide as the messages, with or without a scrollbar.
-            <div className="sticky bottom-0 z-10 shrink-0 bg-canvas pt-1 pb-5">
+            <div className="sticky bottom-0 z-10 shrink-0 bg-canvas pt-1 pb-5" data-chat-composer-dock="">
               {/* A place of its own: over the text it would hide it. */}
               <div className="flex h-8 items-center justify-center">
                 {!atBottom && chat && (
@@ -1149,7 +1166,12 @@ function Conversation({
                     busy={queueAct.isPending}
                     room={AGENT_MAX_FILES - files.items.length}
                     onRecall={(m) => void recall(m)}
-                    onAction={(body) => queueAct.mutate({ path: `/chats/${chat.id}/queue`, method: "POST", body })}
+                    onAction={(body) =>
+                      queueAct.mutate(
+                        { path: `/chats/${chat.id}/queue`, method: "POST", body },
+                        { onSuccess: () => void qc.invalidateQueries({ queryKey: ["agents", spaceId, "chat", chat.id], exact: true }) },
+                      )
+                    }
                   />
                 )}
                 <MessageBox
@@ -1572,7 +1594,7 @@ export function ChatQuotaNotice({ agent }: { agent: Pick<AgentInfo, "name" | "qu
   );
 }
 
-function Said({
+const Said = memo(function Said({
   message: m,
   tasks,
   editing,
@@ -1842,7 +1864,24 @@ function Said({
       <Made tasks={tasks} />
     </li>
   );
-}
+}, (a, b) =>
+  a.message === b.message &&
+  a.tasks === b.tasks &&
+  a.editing === b.editing &&
+  a.busy === b.busy &&
+  a.quotaBlocked === b.quotaBlocked &&
+  a.optimistic === b.optimistic &&
+  a.humanState?.status === b.humanState?.status &&
+  a.humanState?.queuePosition === b.humanState?.queuePosition &&
+  a.humanState?.direct === b.humanState?.direct &&
+  a.humanState?.mergedCount === b.humanState?.mergedCount &&
+  a.replyInfo?.settledCount === b.replyInfo?.settledCount &&
+  a.replyInfo?.target === b.replyInfo?.target &&
+  Boolean(a.onAgain) === Boolean(b.onAgain) &&
+  Boolean(a.onQuote) === Boolean(b.onQuote) &&
+  Boolean(a.onRecallProcessing) === Boolean(b.onRecallProcessing) &&
+  Boolean(a.onRetryOptimistic) === Boolean(b.onRetryOptimistic) &&
+  Boolean(a.onRefillOptimistic) === Boolean(b.onRefillOptimistic));
 
 /** Collapsible right-side panel showing live status & progress of all tasks dispatched from this conversation. */
 function ChatTasksPanel({ tasks, onClose }: { tasks: AgentTaskInfo[]; onClose: () => void }) {

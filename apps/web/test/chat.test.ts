@@ -24,7 +24,7 @@ import { agentDoing, agentState } from "../src/agents/parts";
 import { defaultOf } from "../src/agents/ModelPicker";
 import { RichText } from "../src/agents/RichText";
 import { ComposerErrorBar } from "../src/agents/MessageBox";
-import { ChatProcessLog } from "../src/agents/ToolLog";
+import { ChatProcessLog, scrollDeltaToClearBottom } from "../src/agents/ToolLog";
 
 const message = (id: string, seq: number, more: Partial<AgentMessageInfo> = {}) => ({ id, seq, fromType: "human", kind: "message", replyToId: null, ...more }) as AgentMessageInfo;
 const answer = (id: string, seq: number, replyToId: string) => message(id, seq, { fromType: "agent", replyToId });
@@ -379,4 +379,22 @@ it("renders an explicit blocked notice when a waiting chat's agent is out of quo
   );
   expect(signedOut).toContain('data-chat-quota-blocked="signed_out"');
   expect(signedOut).toContain("Please login again");
+});
+
+it("renders thinking/progress and process list above the step checklist and computes scroll delta past sticky dock", () => {
+  const at = "2026-12-30T00:00:00.000Z";
+  const tools: AgentToolUse[] = [
+    { id: "plan", at, name: "Plan", what: "", status: "running", steps: [{ title: "Step 1", status: "running" }] },
+    { id: "said-1", at, name: "Thinking", what: "Check layout", output: "Checking layout details", status: "success" },
+  ];
+  const html = renderToStaticMarkup(createElement(ChatProcessLog, { tools, active: true, defaultOpen: true }));
+  const progressIdx = html.indexOf("data-chat-progress");
+  const listIdx = html.indexOf("data-chat-process-list");
+  const stepsIdx = html.indexOf("Step 1");
+  expect(progressIdx).toBeGreaterThan(-1);
+  expect(listIdx).toBeGreaterThan(progressIdx);
+  expect(stepsIdx).toBeGreaterThan(listIdx);
+
+  expect(scrollDeltaToClearBottom(820, 900, 180)).toBe(116);
+  expect(scrollDeltaToClearBottom(600, 900, 180)).toBe(0);
 });
