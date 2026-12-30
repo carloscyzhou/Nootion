@@ -503,6 +503,36 @@ async function main() {
     return;
   }
 
+  if (args[0] === "git-credential") {
+    if (args[1] !== "get") return;
+    const credUrl = process.env.NOOTION_CREDENTIAL_URL?.trim();
+    const agentToken = process.env.NOOTION_AGENT_TOKEN?.trim();
+    if (!credUrl || !agentToken) return;
+    const chunks: Buffer[] = [];
+    for await (const chunk of process.stdin) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    const fields = new Map<string, string>();
+    for (const line of Buffer.concat(chunks).toString("utf8").split(/\r?\n/)) {
+      const idx = line.indexOf("=");
+      if (idx > 0) fields.set(line.slice(0, idx), line.slice(idx + 1));
+    }
+    if (fields.get("host") !== "github.com") return;
+    const repoPath = fields.get("path")?.replace(/^\/+/, "");
+    if (!repoPath) return;
+    try {
+      const res = await fetch(`${credUrl}?url=${encodeURIComponent(`https://github.com/${repoPath}`)}`, {
+        headers: { Authorization: `Bearer ${agentToken}` },
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as { token?: string | null };
+      if (data.token) {
+        process.stdout.write(`username=x-access-token\npassword=${data.token}\n`);
+      }
+    } catch {
+      // Fall back to other git credential helpers silently.
+    }
+    return;
+  }
+
   if (args[0] === "repos-dir") {
     if (args.includes("--clear")) {
       saveReposDir(home, null);
