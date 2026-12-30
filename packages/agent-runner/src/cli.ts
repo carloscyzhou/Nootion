@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { connectComputer, runnerCommand, savedConnections } from "./connect.js";
-import { chooseProject, repositoryFinder } from "./projects.js";
+import { chooseProject, repositoryFinder, savedReposDir, saveReposDir } from "./projects.js";
 import { say } from "./say.js";
 import { installService, runningInBackground, startProcess, stopService, trimLog, watch, type Kept, type ServiceProfile } from "./service.js";
 import { AGENT_CLI_KINDS, agentKindOf, isBuiltInCli, type AgentKind } from "@nootion/shared";
@@ -503,10 +503,40 @@ async function main() {
     return;
   }
 
+  if (args[0] === "repos-dir") {
+    if (args.includes("--clear")) {
+      saveReposDir(home, null);
+      console.log(say("已清除本机 GitHub 仓库根目录设置，恢复为默认扫描主目录。", "Cleared machine-wide GitHub repositories directory."));
+      return;
+    }
+    const dirArg = args[1] && !args[1].startsWith("-") ? args[1] : undefined;
+    if (!dirArg) {
+      const current = savedReposDir(home);
+      console.log(
+        current
+          ? say(`当前本机 GitHub 仓库根目录：${current}`, `Current GitHub repositories directory: ${current}`)
+          : say(
+              "尚未设置本机 GitHub 仓库根目录（默认扫描主目录）。设置方法：node ~/.nootion/runner.mjs repos-dir /你的/目录",
+              "No GitHub repositories directory set (defaults to scanning home). Set with: node ~/.nootion/runner.mjs repos-dir /path/to/dir",
+            ),
+      );
+      return;
+    }
+    const savedDir = saveReposDir(home, dirArg)!;
+    console.log(
+      say(
+        `已设置本机 GitHub 仓库根目录：${savedDir}（本机所有 Agent 立即生效）`,
+        `Saved machine-wide GitHub repositories directory: ${savedDir} (applies to all agents on this computer immediately)`,
+      ),
+    );
+    return;
+  }
+
   if (args.includes("--help") || args.includes("-h")) {
     console.log(`Usage:
   node ~/.nootion/runner.mjs start | stop | status [--profile <id> | --account <id>] [--all] [--all-accounts]
   node ~/.nootion/runner.mjs accounts list | login --kind <cli> [--id <id>] [--label <name>] [--start] | connect <id> --url <url> --code <code> | start <id> | stop <id> | delete <id> [--clear-config] | restore
+  node ~/.nootion/runner.mjs repos-dir [<path> | --clear]   (set the shared GitHub repositories folder for all agents on this computer)
   node ~/.nootion/runner.mjs profiles   (list isolated Nootion user profiles on this computer)
   node ~/.nootion/runner.mjs add <name> <command> <arguments with {prompt}>   (a command line not listed below)
   node ~/.nootion/runner.mjs [--profile <id> | --account <id>] [--takeover] [--repo </path/to/repo> [--space <name>]] [--kind <kind>]

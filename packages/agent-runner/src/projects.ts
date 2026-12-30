@@ -8,6 +8,33 @@ import { say } from "./say.js";
 type Projects = Record<string, string>;
 
 const storePath = (home: string, dataDir?: string) => path.join(dataDir ?? path.join(home, ".nootion"), "projects.json");
+const reposDirStorePath = (home: string) => path.join(home, ".nootion", "repos-dir.json");
+
+/** Machine-wide root directory where GitHub repositories live for all agents on this computer. */
+export function savedReposDir(home: string): string | null {
+  const fromEnv = process.env.NOOTION_REPOS_DIR?.trim();
+  if (fromEnv) return path.resolve(fromEnv);
+  try {
+    const parsed = JSON.parse(fs.readFileSync(reposDirStorePath(home), "utf8")) as { dir?: unknown };
+    return typeof parsed.dir === "string" && parsed.dir.trim() ? path.resolve(parsed.dir.trim()) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Saves (or clears when null) the machine-wide GitHub repositories root directory. */
+export function saveReposDir(home: string, dir: string | null): string | null {
+  const file = reposDirStorePath(home);
+  if (!dir || !dir.trim()) {
+    fs.rmSync(file, { force: true });
+    return null;
+  }
+  const resolved = path.resolve(dir.trim());
+  fs.mkdirSync(resolved, { recursive: true });
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `${JSON.stringify({ dir: resolved }, null, 2)}\n`);
+  return resolved;
+}
 
 export function savedProjects(home: string, dataDir?: string): Projects {
   try {
@@ -32,10 +59,11 @@ export function repositoryOf(dir: string): string | null {
   }
 }
 
-/** Finds the repository with an address among those of this computer, looking again only for the ones not found yet. */
+/** Finds the repository with an address among those of this computer, prioritizing the configured reposDir. */
 export function repositoryFinder(home: string, also: string[] = []): (address: string) => string | null {
   const known = new Map<string, string>();
   let lookedAt = 0;
+  let lastReposDir: string | null | undefined;
   const add = (dir: string) => {
     try {
       const remotes = execFileSync("git", ["remote", "-v"], { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
@@ -51,7 +79,17 @@ export function repositoryFinder(home: string, also: string[] = []): (address: s
   return (address) => {
     const key = repositoryKey(address);
     if (!key) return null;
+    const reposDir = savedReposDir(home);
+    if (reposDir !== lastReposDir) {
+      known.clear();
+      for (const dir of also) add(dir);
+      lookedAt = 0;
+      lastReposDir = reposDir;
+    }
     if (!known.has(key) && Date.now() - lookedAt > 10 * 60_000) {
+      if (reposDir && fs.existsSync(reposDir)) {
+        for (const dir of findRepositories(reposDir, 200)) add(dir);
+      }
       for (const dir of findRepositories(home, 200)) add(dir);
       lookedAt = Date.now();
     }
