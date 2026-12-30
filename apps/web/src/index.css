@@ -134,6 +134,10 @@ html :is(input, button, textarea, select) {
   font: revert-layer;
   color: revert-layer;
 }
+html :is(ol, ul, li, p) {
+  margin: revert-layer;
+  padding: revert-layer;
+}
 
 html,
 body,

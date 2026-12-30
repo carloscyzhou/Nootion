@@ -58,10 +58,12 @@ interface Props {
   disabled: boolean;
   onChange: (change: { model?: string; effort?: string }) => void;
   className?: string;
+  /** As a capsule under a message box. */
+  chip?: boolean;
 }
 
 /** Its model: each once, the usual one first, then by series; found by its other names too. */
-export function ModelPicker({ agent, task, usual: elsewhere, disabled, onChange, className }: Props) {
+export function ModelPicker({ agent, task, usual: elsewhere, disabled, onChange, className, chip }: Props) {
   const { model, effort } = chosenModel(agent);
   const models = agent.tuning?.models ?? [];
   // Shown is what would run if this one were not chosen.
@@ -69,7 +71,8 @@ export function ModelPicker({ agent, task, usual: elsewhere, disabled, onChange,
   const own = model && !models.some((m) => m.id === model) ? [{ value: model, label: modelName(model), keywords: model }] : [];
   return (
     <Picker
-      bare
+      bare={!chip}
+      chip={chip}
       arrow
       disabled={disabled}
       className={className}
@@ -94,7 +97,7 @@ export function ModelPicker({ agent, task, usual: elsewhere, disabled, onChange,
 }
 
 /** How hard it thinks, apart from its model, also where the command line takes both as one name. */
-export function EffortPicker({ agent, task, usual: elsewhere, disabled, onChange, className }: Props) {
+export function EffortPicker({ agent, task, usual: elsewhere, disabled, onChange, className, chip }: Props) {
   const { model, effort } = chosenModel(agent);
   const efforts = offered(agent, model);
   const usual = elsewhere || defaultOf({ ...agent, effort: "" }, task).effort;
@@ -102,7 +105,8 @@ export function EffortPicker({ agent, task, usual: elsewhere, disabled, onChange
   const always = agent.tuning?.models.some((m) => m.id === model && m.effortInId);
   return (
     <Picker
-      bare
+      bare={!chip}
+      chip={chip}
       arrow
       disabled={disabled}
       className={className}

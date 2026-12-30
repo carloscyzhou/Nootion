@@ -683,7 +683,7 @@ export interface AgentInfo {
   currentTaskTitle: string | null;
   /** How many tasks and reviews it does at once, in all its spaces together (1: one after the other). */
   tasksAtOnce: number;
-  /** Those it does now, in all its spaces. */
+  /** Those it does now, in all its spaces; a conversation it answers as "chat:<id>". */
   runningTaskIds: string[];
   revokedAt: string | null;
   budget: AgentBudget;
@@ -802,6 +802,14 @@ export interface WorkspaceChangesResponse {
   reason?: string;
 }
 
+/** All files of a repository, by path. */
+export interface WorkspaceTreeResponse {
+  available: boolean;
+  files: string[];
+  /** There are more than are listed. */
+  truncated: boolean;
+}
+
 export interface WorkspaceFileDetail {
   path: string;
   exists: boolean;
@@ -866,6 +874,26 @@ export type AgentToolUseStatus = (typeof AGENT_TOOL_USE_STATUSES)[number];
 export const AGENT_TOOL_OUTPUT_STATES = ["captured", "empty", "uncollected"] as const;
 export type AgentToolOutputState = (typeof AGENT_TOOL_OUTPUT_STATES)[number];
 
+/** Before the id of a conversation, where the work of an agent is listed (runningTaskIds): answering takes a place too. */
+export const CHAT_WORK = "chat:";
+export const isChatWork = (id: string) => id.startsWith(CHAT_WORK);
+
+/** A part of the work as the agent planned it. */
+export interface AgentPlanStep {
+  title: string;
+  status: "pending" | "running" | "done";
+}
+/** The one entry of a trace that holds the plan: updated in place, and never pushed out by the tools used since. */
+export const PLAN_TOOL_ID = "plan";
+
+/** The newest of a trace, with its plan. */
+export function lastTools<T extends { id?: string }>(tools: T[], max: number): T[] {
+  if (tools.length <= max) return tools;
+  const plan = tools.find((u) => u.id === PLAN_TOOL_ID);
+  const newest = tools.slice(-max);
+  return !plan || newest.includes(plan) ? newest : [plan, ...newest.slice(1)];
+}
+
 /**
  * A tool a command line used, updated in-place by `id` from "running" -> "success" | "error" | "timeout" | "interrupted".
  * Sensitive values in `input`, `output`, and `what` are sanitized before reporting.
@@ -901,6 +929,8 @@ export interface AgentToolUse {
   truncated?: boolean;
   /** Optional relative/local file path where the sanitized full output log was saved when truncated. */
   logFile?: string;
+  /** Of the plan (PLAN_TOOL_ID): all its steps, as they stand now. */
+  steps?: AgentPlanStep[];
   /** Backwards-compatible boolean outcome (mirrors status === "success" vs terminal failure). */
   ok?: boolean;
   /** Backwards-compatible duration in milliseconds (mirrors durationMs). */
@@ -1041,6 +1071,8 @@ export interface AgentMessageInfo {
   readBy: string[];
   /** Sanitized thinking & tool call trace recorded while generating this message (e.g. in chat). */
   activity?: AgentToolUse[] | null;
+  /** In a conversation: what is being answered there is stopped for it. */
+  interrupt?: boolean;
   createdAt: string;
 }
 
@@ -1426,7 +1458,7 @@ export const agentHeartbeatInput = z.object({
   status: z.enum(["idle", "online", "busy"]).optional(),
   /** Along with runningTaskIds: the task that what was used is for. */
   currentTaskId: z.string().trim().min(1).max(64).nullable().optional(),
-  /** Of a runner: all it does now, tasks and reviews. Those missing in the answer aren't its any more. */
+  /** Of a runner: all it does now, tasks, reviews and, as "chat:<id>", conversations. Those missing in the answer aren't its any more. */
   runningTaskIds: z.array(z.string().trim().min(1).max(64)).max(50).optional(),
   tokensDelta: z.number().int().min(0).max(100_000_000).optional(),
   costCentsDelta: z.number().int().min(0).max(1_000_000).optional(),
@@ -1645,6 +1677,7 @@ export const toolUseInputSchema = z.object({
   output: z.string().max(AGENT_TOOL_USE_LIMITS.maxOutputChars + 600).optional(),
   truncated: z.boolean().optional(),
   logFile: z.string().trim().max(300).optional(),
+  steps: z.array(z.object({ title: z.string().trim().min(1).max(200), status: z.enum(["pending", "running", "done"]) })).max(30).optional(),
   ok: z.boolean().optional(),
   ms: z.number().int().min(0).max(86_400_000).optional(),
   taskId: z.string().trim().min(1).max(64).optional(),

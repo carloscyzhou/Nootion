@@ -1,8 +1,41 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
-import { ArrowDown, Brain, ChevronRight, CircleAlert, FileDiff, MessageSquareText, Pencil, Plus, RotateCcw, Trash2 } from "lucide-react";
-import { chosenModel, t, type AgentChatActivity, type AgentChatInfo, type AgentInfo, type AgentMessageInfo, type AgentProject, type AgentTaskInfo, type WorkspaceChangesResponse } from "@nootion/shared";
+import {
+  Activity,
+  ArrowDown,
+  Brain,
+  ChevronRight,
+  CircleAlert,
+  FileDiff,
+  FlaskConical,
+  FolderTree,
+  ListChecks,
+  ListEnd,
+  MessageSquareText,
+  Minimize2,
+  Pencil,
+  Plus,
+  RotateCcw,
+  SquareKanban,
+  SquarePen,
+  Trash2,
+  Wrench,
+  Zap,
+} from "lucide-react";
+import {
+  CHAT_COMPACT,
+  chosenModel,
+  t,
+  unanswered,
+  type AgentChatActivity,
+  type AgentChatInfo,
+  type AgentInfo,
+  type AgentMessageInfo,
+  type AgentProject,
+  type AgentTaskInfo,
+  type WorkspaceChangesResponse,
+} from "@nootion/shared";
 import { SkeletonBar, SkeletonLines } from "../components/Skeleton";
 import { ErrorText } from "../components/ui";
 import { api } from "../lib/api";
@@ -13,9 +46,9 @@ import { Empty } from "../ui/empty";
 import { AgentSpaceProvider, presentFirst, agentsOf, spacePath, useAgentAction, useAgentSpace, type AgentSpace } from "./data";
 import { FileList, useDraft } from "./Files";
 import type { FileLinkTarget } from "./fileLinks";
-import { FilePreviewProvider, WorkspaceFilesDrawer } from "./FileViewer";
+import { FilePreviewProvider, useWorkspaceTree, WorkspaceFilesDrawer, type FileScope } from "./FileViewer";
 import { MemoryPanel } from "./Memory";
-import { useMentions } from "./Mentions";
+import { useMentions, type SlashCommand } from "./Mentions";
 import { MessageBox, SendButton } from "./MessageBox";
 import { canChooseEffort, canChooseModel, EffortPicker, ModelPicker } from "./ModelPicker";
 import { AgentMark, Ago, agentState, Button, cardClass, IconButton, Picker, StatusText } from "./parts";
@@ -23,16 +56,38 @@ import { FileTypeIcon, RichText } from "./RichText";
 import { ChatProcessLog } from "./ToolLog";
 
 const HEAD = "flex h-12 shrink-0 items-center gap-1 border-b border-line px-3";
-const ROW = "flex h-14 w-full items-center gap-3 rounded-lg px-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset";
+const ROW =
+  "flex h-14 w-full items-center gap-3 rounded-lg px-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset";
 /** Not yet begun: it is made with its first message. */
 const NEW = "new";
 const isReceipt = (m: AgentMessageInfo) => m.id.startsWith("rcpt-");
+const NO_FILES: string[] = [];
+
+/** Each answer right after what it answers, also when more was asked before it came. */
+export function inTurn(messages: AgentMessageInfo[]): AgentMessageInfo[] {
+  const seqOf = new Map(messages.filter((m) => m.fromType === "human").map((m) => [m.id, m.seq]));
+  const place = (m: AgentMessageInfo) => (m.fromType === "agent" && !isReceipt(m) && m.replyToId ? (seqOf.get(m.replyToId) ?? m.seq) : m.seq);
+  return [...messages].sort((a, b) => place(a) - place(b) || a.seq - b.seq);
+}
+
+/** Of what still gets an answer: the message being answered, and those that wait their turn. One that interrupted leaves none before it. */
+export function turnOf(messages: AgentMessageInfo[]): { now: AgentMessageInfo | undefined; queued: AgentMessageInfo[] } {
+  const open = unanswered(messages);
+  const from = open.reduce((at, m, i) => (m.interrupt ? i : at), 0);
+  return { now: open[from], queued: open.slice(from + 1) };
+}
 
 type Read = { chat: AgentChatInfo; messages: AgentMessageInfo[]; tasks: Record<string, AgentTaskInfo[]>; liveActivity?: AgentChatActivity | null };
 
 /** The conversations about a project, or about all tasks, or those with one agent: which ones there are, and the one that is open. */
 export function ChatView({ spaces, project, agentIds }: { spaces: AgentSpace[]; project: AgentProject | null; agentIds?: string[] }) {
   const [params, setParams] = useSearchParams();
+  const go = (key: string, value: string) =>
+    setParams((p) => {
+      const next = new URLSearchParams(p);
+      next.set(key, value);
+      return next;
+    });
   const within = project ? spaces.filter((s) => s.spaceId === project.spaceId) : spaces;
   const lists = useQueries({
     queries: within.map((s) => ({
@@ -48,21 +103,24 @@ export function ChatView({ spaces, project, agentIds }: { spaces: AgentSpace[]; 
     .filter((c) => (!project || c.projectId === project.id) && (!agentIds || c.id === wanted || agentIds.includes(c.agentId ?? "")))
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const chat = wanted === NEW ? undefined : (chats.find((c) => c.id === wanted) ?? chats[0]);
-  const open = (id: string) =>
-    setParams((p) => {
-      const next = new URLSearchParams(p);
-      next.set("chat", id);
-      return next;
-    });
+  const open = (id: string) => go("chat", id);
   const writable = within.filter((s) => s.canEdit);
   const [chosen, setChosen] = useState<string | null>(null);
-  const place = writable.find((s) => s.spaceId === chosen) ?? writable.find((s) => s.agents.some((a) => !agentIds || agentIds.includes(a.id))) ?? writable[0] ?? within[0]!;
+  const place =
+    writable.find((s) => s.spaceId === chosen) ?? writable.find((s) => s.agents.some((a) => !agentIds || agentIds.includes(a.id))) ?? writable[0] ?? within[0]!;
   const space = within.find((s) => s.spaceId === chat?.spaceId) ?? place;
   const projectOf = (c: AgentChatInfo) => within.flatMap((s) => s.projects).find((p) => p.id === c.projectId)?.name;
   const agentOf = (c: AgentChatInfo) => within.flatMap((s) => s.allAgents).find((a) => a.id === c.agentId);
 
   if (failed) {
-    return <Empty icon={CircleAlert} title={t("agents.loadFailed")} text={failed.error?.message} action={<Button onClick={() => void failed.refetch()}>{t("connectors.retry")}</Button>} />;
+    return (
+      <Empty
+        icon={CircleAlert}
+        title={t("agents.loadFailed")}
+        text={failed.error?.message}
+        action={<Button onClick={() => void failed.refetch()}>{t("connectors.retry")}</Button>}
+      />
+    );
   }
   return (
     <div className="@container h-full min-h-0 flex-1" data-chat-view>
@@ -117,6 +175,10 @@ export function ChatView({ spaces, project, agentIds }: { spaces: AgentSpace[]; 
                 projectId={chat ? chat.projectId : (project?.id ?? null)}
                 agentIds={agentIds}
                 onOpen={open}
+                onSkills={() => go("skills", "1")}
+                onTasks={() =>
+                  setParams({ ...(params.get("space") ? { space: params.get("space")! } : {}), ...(project ? { project: project.id } : {}), task: "board" })
+                }
                 chats={chats}
                 place={
                   !chat && !project && writable.length > 1 ? (
@@ -148,6 +210,8 @@ function Conversation({
   chats,
   place,
   onOpen,
+  onSkills,
+  onTasks,
 }: {
   chat: AgentChatInfo | null;
   projectId: string | null;
@@ -156,6 +220,8 @@ function Conversation({
   /** Where a new one is held. */
   place: React.ReactNode;
   onOpen: (id: string) => void;
+  onSkills: () => void;
+  onTasks: () => void;
 }) {
   const { spaceId, agents, allAgents, canEdit } = useAgentSpace();
   const draftName = `chat:${chat?.id ?? `${projectId ?? spaceId}:${agentIds?.join() ?? ""}`}`;
@@ -166,6 +232,10 @@ function Conversation({
   const [fileTarget, setFileTarget] = useState<FileLinkTarget | null>(null);
   const openFilePreview = (target: FileLinkTarget) => {
     setFileTarget(target);
+    setFilesOpen(true);
+  };
+  const openFiles = () => {
+    setFileTarget(null);
     setFilesOpen(true);
   };
   /** The message said over again, with its words while they are changed. */
@@ -196,10 +266,14 @@ function Conversation({
   const tune = (part: Partial<typeof NO_TUNE>) =>
     chat ? act.mutate({ path: `/chats/${chat.id}`, method: "PATCH", body: part }) : setBegun((now) => ({ ...now, agentId: agent?.id ?? "", ...part }));
 
-  const messages = (read.data?.messages ?? []).filter((m) => m.kind !== "status_update");
+  const messages = inTurn((read.data?.messages ?? []).filter((m) => m.kind !== "status_update"));
   const last = messages.at(-1);
   const lastTalk = [...messages].reverse().find((m) => !isReceipt(m));
-  const waiting = lastTalk?.fromType === "human";
+  const { now: answered, queued } = turnOf(messages);
+  const waiting = !!answered;
+  /** What becomes of a message sent while another one is being answered. */
+  const [mode, setMode] = useState<"queue" | "interrupt">("queue");
+  const scope: FileScope = { kind: "chat", id: chat?.id ?? NEW, projectId };
   const ready = !!agent && (!!body.trim() || files.ids.length > 0) && !files.pending && !say.isPending && !act.isPending;
   const chatFiles = useQuery({
     queryKey: ["agents", spaceId, "chat-files", chat?.id],
@@ -208,17 +282,32 @@ function Conversation({
     staleTime: 30_000,
     retry: false,
   });
-  const slashCommands = [
-    { name: "new", label: t("agents.chat.new"), run: () => onOpen(NEW) },
-    ...(chat ? [{ name: "files", label: t("agents.files.changes"), run: () => { setFileTarget(null); setFilesOpen(true); } }] : []),
-    { name: "memory", label: t("agents.memory"), run: () => setMemory((v) => !v) },
-    { name: "review", label: "Review current changes", run: () => setBody(() => "请审查当前仓库的改动，指出潜在问题并给出修改建议。") },
-    { name: "test", label: "Run tests & report", run: () => setBody(() => "请运行相关测试和类型检查，并汇报结果。") },
-    { name: "status", label: "Check tasks & status", run: () => setBody(() => "请汇报当前项目进行中任务和仓库的最新状态。") },
+  const tree = useWorkspaceTree(spaceId, scope, canEdit);
+  const fill = (text: string) => setBody((now) => [now.trim(), text].filter(Boolean).join("\n"));
+  const slashCommands: SlashCommand[] = [
+    { name: "new", icon: SquarePen, label: t("agents.chat.new"), run: () => onOpen(NEW) },
+    { name: "files", icon: FolderTree, label: t("agents.command.files"), run: () => openFiles() },
+    { name: "memory", icon: Brain, label: t("agents.command.memory"), run: () => setMemory((v) => !v) },
+    { name: "skills", icon: Wrench, label: t("agents.command.skills"), run: onSkills },
+    { name: "tasks", icon: SquareKanban, label: t("agents.command.tasks"), run: onTasks },
+    { name: "plan", icon: ListChecks, label: t("agents.command.plan"), run: () => fill(t("agents.prompt.plan")) },
+    { name: "review", icon: FileDiff, label: t("agents.command.review"), run: () => fill(t("agents.prompt.review")) },
+    { name: "test", icon: FlaskConical, label: t("agents.command.test"), run: () => fill(t("agents.prompt.test")) },
+    { name: "status", icon: Activity, label: t("agents.command.status"), run: () => fill(t("agents.prompt.status")) },
+    ...(chat
+      ? [
+          {
+            name: "compact",
+            icon: Minimize2,
+            label: t("agents.command.compact"),
+            run: () => say.mutate({ path: `/chats/${chat.id}/messages`, body: { body: CHAT_COMPACT } }),
+          },
+        ]
+      : []),
   ];
   const mentions = useMentions({
     agents: team,
-    files: (chatFiles.data?.files ?? []).map((f) => f.path),
+    files: tree.data?.files ?? NO_FILES,
     commands: slashCommands,
     body,
     setBody: (next) => setBody(() => next),
@@ -228,11 +317,14 @@ function Conversation({
 
   const send = () => {
     if (!ready) return;
+    setAtBottom(true);
+    // Chosen for this one: the next stops nothing by accident.
+    setMode("queue");
     void deliver(
       (async () => {
         let id = chat?.id;
         if (!id) id = (await act.mutateAsync({ path: "/chats", body: { projectId, agentId: agent!.id, model: begun.model, effort: begun.effort } })).chat.id;
-        await say.mutateAsync({ path: `/chats/${id}/messages`, body: { body: body.trim(), fileIds: files.ids } });
+        await say.mutateAsync({ path: `/chats/${id}/messages`, body: { body: body.trim(), fileIds: files.ids, ...(waiting ? { mode } : {}) } });
         if (!chat) onOpen(id);
       })(),
     );
@@ -266,7 +358,10 @@ function Conversation({
               arrow
               className="mx-0 max-w-full"
               label={t("agents.chat.list")}
-              options={[{ value: NEW, label: t("agents.chat.new"), icon: <Plus size={16} /> }, ...chats.map((c) => ({ value: c.id, label: c.title || t("agents.chat.new") }))]}
+              options={[
+                { value: NEW, label: t("agents.chat.new"), icon: <Plus size={16} /> },
+                ...chats.map((c) => ({ value: c.id, label: c.title || t("agents.chat.new") })),
+              ]}
               value={chat?.id ?? NEW}
               onChange={([id]) => onOpen(id!)}
             />
@@ -293,25 +388,23 @@ function Conversation({
             <h2 className="min-w-0 flex-1 truncate px-2 text-sm font-semibold @max-3xl:hidden">{t("agents.chat.new")}</h2>
           )}
           {place}
-          {chat && (
+          {(chat || tree.data?.available) && (
             <IconButton
-              label={t("agents.files.changes")}
+              label={t("agents.files.workspace")}
               aria-pressed={filesOpen}
-              onClick={() => {
-                setFileTarget(null);
-                setFilesOpen(true);
-              }}
+              onClick={openFiles}
               className={`size-8 rounded-lg ${filesOpen ? "bg-fill text-ink" : ""}`}
               data-open-files=""
             >
-              <FileDiff size={16} />
+              <FolderTree size={16} />
             </IconButton>
           )}
           {chat && (
             <IconButton
               label={t("agents.chat.archive")}
               onClick={async () => {
-                if (await ask(t("agents.chat.confirmArchive", { title: chat.title }))) act.mutate({ path: `/chats/${chat.id}`, method: "PATCH", body: { archived: true } });
+                if (await ask(t("agents.chat.confirmArchive", { title: chat.title })))
+                  act.mutate({ path: `/chats/${chat.id}`, method: "PATCH", body: { archived: true } });
               }}
               className="size-8 rounded-lg"
               data-chat-archive=""
@@ -319,7 +412,13 @@ function Conversation({
               <Trash2 size={16} />
             </IconButton>
           )}
-          <IconButton label={t("agents.memory")} aria-pressed={memory} onClick={() => setMemory(!memory)} className={`size-8 rounded-lg ${memory ? "bg-fill text-ink" : ""}`} data-open-memory="">
+          <IconButton
+            label={t("agents.memory")}
+            aria-pressed={memory}
+            onClick={() => setMemory(!memory)}
+            className={`size-8 rounded-lg ${memory ? "bg-fill text-ink" : ""}`}
+            data-open-memory=""
+          >
             <Brain size={16} />
           </IconButton>
         </div>
@@ -334,144 +433,194 @@ function Conversation({
             const el = e.currentTarget;
             setAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight <= 48);
           }}
-          className={`ag-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-5 ${memory ? "@max-5xl:hidden" : ""}`}
+          className={`ag-scroll min-h-0 flex-1 overflow-y-auto flex flex-col overscroll-contain px-4 pt-5 ${memory ? "@max-5xl:hidden" : ""}`}
         >
-          {!chat ? (
-            agent ? (
-              <Empty icon={MessageSquareText} title={t("agents.chat.new")} text={t("agents.chat.start")} />
+          <div className="shrink-0 grow">
+            {!chat ? (
+              agent ? (
+                <Empty icon={MessageSquareText} title={t("agents.chat.new")} text={t("agents.chat.start")} />
+              ) : (
+                <Empty icon={MessageSquareText} title={t("agents.chat.noAgents")} />
+              )
+            ) : read.error && !read.data ? (
+              <Empty
+                icon={CircleAlert}
+                title={t("agents.loadFailed")}
+                text={read.error.message}
+                action={<Button onClick={() => void read.refetch()}>{t("connectors.retry")}</Button>}
+              />
+            ) : !read.data ? (
+              <div className="nt-skeleton mx-auto max-w-3xl space-y-6" role="status" aria-label={t("common.loading")}>
+                <SkeletonBar className="ml-auto h-10 w-1/2" />
+                <SkeletonBar className="h-20 w-3/4" />
+              </div>
             ) : (
-              <Empty icon={MessageSquareText} title={t("agents.chat.noAgents")} />
-            )
-          ) : read.error && !read.data ? (
-            <Empty icon={CircleAlert} title={t("agents.loadFailed")} text={read.error.message} action={<Button onClick={() => void read.refetch()}>{t("connectors.retry")}</Button>} />
-          ) : !read.data ? (
-            <div className="nt-skeleton mx-auto max-w-3xl space-y-6" role="status" aria-label={t("common.loading")}>
-              <SkeletonBar className="ml-auto h-10 w-1/2" />
-              <SkeletonBar className="h-20 w-3/4" />
-            </div>
-          ) : (
-            <ol className="mx-auto max-w-3xl space-y-4">
-              {messages.map((m, i) => {
-                const prevTalk = messages.slice(0, i).reverse().find((x) => !isReceipt(x));
-                const nextTalk = messages.slice(i + 1).find((x) => !isReceipt(x));
-                const forMessageId = isReceipt(m) ? "" : m.fromType === "agent" ? prevTalk?.id : nextTalk?.fromType === "agent" ? "" : m.id;
-                return (
-                  <Fragment key={m.id}>
-                    {read.data.chat.summary && m.seq > read.data.chat.summarizedSeq && (messages[i - 1]?.seq ?? 0) <= read.data.chat.summarizedSeq && (
-                      <Summary text={read.data.chat.summary} />
-                    )}
-                    <Said
-                      message={m}
-                      // Made for what was asked: shown under the answer, once there is one.
-                      tasks={read.data.tasks[forMessageId ?? ""] ?? []}
-                      editing={editing === m.id}
-                      onEdit={(on) => setEditing(on ? m.id : null)}
-                      onAgain={canEdit ? (text) => void again(m, text) : undefined}
-                      busy={say.isPending}
-                    />
-                  </Fragment>
-                );
-              })}
-              {!waiting && chat && (chatFiles.data?.files.length ?? 0) > 0 && lastTalk?.fromType === "agent" && (
-                <ChangedFilesSummary
-                  files={chatFiles.data!.files}
-                  onOpenFile={openFilePreview}
-                  onReview={() => {
-                    setFileTarget(null);
-                    setFilesOpen(true);
-                  }}
+              <ol className="mx-auto max-w-3xl space-y-4">
+                {messages.map((m, i) => {
+                  const prevTalk = messages
+                    .slice(0, i)
+                    .reverse()
+                    .find((x) => !isReceipt(x));
+                  const nextTalk = messages.slice(i + 1).find((x) => !isReceipt(x));
+                  const forMessageId = isReceipt(m) ? "" : m.fromType === "agent" ? prevTalk?.id : nextTalk?.fromType === "agent" ? "" : m.id;
+                  return (
+                    <Fragment key={m.id}>
+                      {read.data.chat.summary && i === messages.findIndex((x) => x.seq > read.data.chat.summarizedSeq) && (
+                        <Summary text={read.data.chat.summary} />
+                      )}
+                      <Said
+                        message={m}
+                        // Made for what was asked: shown under the answer, once there is one.
+                        tasks={read.data.tasks[forMessageId ?? ""] ?? []}
+                        editing={editing === m.id}
+                        onEdit={(on) => setEditing(on ? m.id : null)}
+                        onAgain={canEdit ? (text) => void again(m, text) : undefined}
+                        busy={say.isPending}
+                        queued={queued.includes(m)}
+                      />
+                      {m === answered && agent && (
+                        <li className="space-y-1" role="status" data-chat-waiting>
+                          <div className="flex h-6 items-center gap-2 text-xs text-dim">
+                            <AgentMark kind={agent.kind} size={20} agent={agent} />
+                            {agent.status === "offline" ? (
+                              <span className="truncate">{t("agents.chat.away", { name: agent.name })}</span>
+                            ) : (
+                              <span className="truncate font-medium text-ink">{agent.name}</span>
+                            )}
+                          </div>
+                          {agent.status !== "offline" && <ChatProcessLog tools={read.data.liveActivity?.tools ?? []} active since={m.createdAt} />}
+                        </li>
+                      )}
+                    </Fragment>
+                  );
+                })}
+                {!waiting && chat && (chatFiles.data?.files.length ?? 0) > 0 && lastTalk?.fromType === "agent" && (
+                  <ChangedFilesSummary files={chatFiles.data!.files} onOpenFile={openFilePreview} onReview={openFiles} />
+                )}
+              </ol>
+            )}
+          </div>
+          {canEdit && (
+            // Inside what scrolls, so that it is exactly as wide as the messages, with or without a scrollbar.
+            <div className="sticky bottom-0 z-10 shrink-0 bg-canvas pb-4">
+              {/* A place of its own: over the text it would hide it. */}
+              <div className="flex h-9 items-center justify-center">
+                {!atBottom && chat && (
+                  <button
+                    type="button"
+                    aria-label={t("agents.tools.scrollBottom")}
+                    title={t("agents.tools.scrollBottom")}
+                    onClick={() => {
+                      const el = scroller.current;
+                      if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+                      setAtBottom(true);
+                    }}
+                    className="flex size-7 items-center justify-center rounded-full border border-line bg-card text-dim transition-colors outline-none hover:bg-fill hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
+                    data-chat-bottom
+                  >
+                    <ArrowDown size={16} />
+                  </button>
+                )}
+              </div>
+              <div className="mx-auto max-w-3xl">
+                <ErrorText error={say.error ?? act.error} />
+                <MessageBox
+                  box={box}
+                  body={body}
+                  mentions={mentions}
+                  files={files}
+                  placeholder={agent ? t("agents.chat.placeholder", { name: agent.name }) : t("agents.chat.gone")}
+                  maxLength={20_000}
+                  onSend={send}
+                  tools={
+                    <>
+                      <Picker
+                        chip
+                        label={t("agents.activity.agent")}
+                        placeholder={t("agents.task.none")}
+                        options={(agent && !team.includes(agent) ? [agent, ...team] : team).map(option)}
+                        value={agent?.id ?? ""}
+                        // Another one knows other models.
+                        onChange={([id]) => id && id !== agent?.id && tune({ agentId: id, model: "", effort: "" })}
+                      />
+                      {agent && canChooseModel(agent) && (
+                        <ModelPicker
+                          chip
+                          agent={{ tuning: agent.tuning, model: set.model, effort: set.effort }}
+                          usual={chosen?.model}
+                          disabled={false}
+                          onChange={tune}
+                        />
+                      )}
+                      {run && canChooseEffort({ ...run, effort: set.effort || agent.effort }) && (
+                        <EffortPicker chip agent={run} usual={chosen?.effort} disabled={false} onChange={tune} />
+                      )}
+                      {waiting && <SendMode mode={mode} onChange={setMode} />}
+                    </>
+                  }
+                  actions={<SendButton label={t("agents.message.send")} disabled={!ready} onClick={send} data-chat-send="" />}
+                  data-chat-composer=""
                 />
-              )}
-              {waiting && agent && (
-                <li className="space-y-2" role="status" data-chat-waiting>
-                  <div className="flex h-6 items-center gap-2 text-sm text-dim">
-                    <AgentMark kind={agent.kind} size={20} agent={agent} />
-                    <span className={`truncate ${agent.status === "offline" ? "" : "animate-pulse motion-reduce:animate-none"}`}>
-                      {t(agent.status === "offline" ? "agents.chat.away" : "agents.chat.waiting", { name: agent.name })}
-                    </span>
-                  </div>
-                  {read.data?.liveActivity?.tools?.length ? <ChatProcessLog tools={read.data.liveActivity.tools} active /> : null}
-                </li>
-              )}
-            </ol>
+              </div>
+            </div>
           )}
         </div>
-        {canEdit && (
-          <div className={`relative shrink-0 px-4 pb-4 ${memory ? "@max-5xl:hidden" : ""}`}>
-            {!atBottom && chat && (
-              <button
-                type="button"
-                aria-label="Scroll to bottom"
-                onClick={() => {
-                  const el = scroller.current;
-                  if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
-                  setAtBottom(true);
-                }}
-                className="absolute -top-11 left-1/2 z-10 flex size-8 -translate-x-1/2 items-center justify-center rounded-full border border-line bg-card text-dim shadow-sm transition-colors outline-none hover:bg-fill hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
-              >
-                <ArrowDown size={15} />
-              </button>
-            )}
-            <div className="mx-auto max-w-3xl">
-              <ErrorText error={say.error ?? act.error} />
-              <MessageBox
-                box={box}
-                body={body}
-                mentions={mentions}
-                files={files}
-                placeholder={agent ? t("agents.chat.placeholder", { name: agent.name }) : t("agents.chat.gone")}
-                maxLength={20_000}
-                onSend={send}
-                tools={
-                  <div className="flex min-w-0 items-center gap-0.5">
-                    <Picker
-                      bare
-                      arrow
-                      className="mx-0 h-8 min-w-0"
-                      label={t("agents.activity.agent")}
-                      placeholder={t("agents.task.none")}
-                      options={(agent && !team.includes(agent) ? [agent, ...team] : team).map(option)}
-                      value={agent?.id ?? ""}
-                      // Another one knows other models.
-                      onChange={([id]) => id && id !== agent?.id && tune({ agentId: id, model: "", effort: "" })}
-                    />
-                    {agent && canChooseModel(agent) && (
-                      <ModelPicker
-                        agent={{ tuning: agent.tuning, model: set.model, effort: set.effort }}
-                        usual={chosen?.model}
-                        disabled={false}
-                        onChange={tune}
-                        className="mx-0 h-8 min-w-0"
-                      />
-                    )}
-                    {run && canChooseEffort({ ...run, effort: set.effort || agent.effort }) && (
-                      <EffortPicker agent={run} usual={chosen?.effort} disabled={false} onChange={tune} className="mx-0 h-8 shrink-0" />
-                    )}
-                  </div>
-                }
-                actions={<SendButton label={t("agents.message.send")} disabled={!ready} onClick={send} data-chat-send="" />}
-                data-chat-composer=""
-              />
-            </div>
-          </div>
-        )}
       </section>
       {memory && (
         <aside className="w-80 shrink-0 border-l border-line bg-card @max-5xl:hidden">
           <MemoryPanel projectId={projectId} />
         </aside>
       )}
-      {chat && (
-        <WorkspaceFilesDrawer
-          spaceId={spaceId}
-          scope={{ kind: "chat", id: chat.id }}
-          open={filesOpen}
-          target={fileTarget}
-          onSelectTarget={setFileTarget}
-          onClose={() => setFilesOpen(false)}
-        />
-      )}
+      <WorkspaceFilesDrawer
+        spaceId={spaceId}
+        scope={scope}
+        open={filesOpen}
+        target={fileTarget}
+        onSelectTarget={setFileTarget}
+        onClose={() => setFilesOpen(false)}
+        onQuote={
+          canEdit
+            ? (text) => {
+                fill(text);
+                setFilesOpen(false);
+                requestAnimationFrame(() => box.current?.focus());
+              }
+            : undefined
+        }
+      />
     </FilePreviewProvider>
+  );
+}
+
+/** While an answer is on its way: whether the next message waits for it, or takes its place. */
+function SendMode({ mode, onChange }: { mode: "queue" | "interrupt"; onChange: (mode: "queue" | "interrupt") => void }) {
+  return (
+    <div
+      role="group"
+      aria-label={t("agents.chat.mode")}
+      className="ml-auto flex h-7 shrink-0 items-center rounded-full bg-card p-0.5 ring-1 ring-line"
+      data-chat-mode={mode}
+    >
+      {(
+        [
+          ["queue", ListEnd],
+          ["interrupt", Zap],
+        ] as const
+      ).map(([value, Icon]) => (
+        <button
+          key={value}
+          type="button"
+          aria-pressed={mode === value}
+          aria-label={t(`agents.chat.mode.${value}`)}
+          title={t(`agents.chat.mode.${value}`)}
+          onClick={() => onChange(value)}
+          className={`flex h-6 items-center gap-1 rounded-full px-2 text-xs whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent ${mode === value ? "bg-fill font-medium text-ink" : "text-dim hover:text-ink"}`}
+        >
+          <Icon size={14} aria-hidden />
+          <span className="@max-2xl:hidden">{t(`agents.chat.mode.${value}`)}</span>
+        </button>
+      ))}
+    </div>
   );
 }
 
@@ -499,6 +648,7 @@ function Said({
   onEdit,
   onAgain,
   busy,
+  queued,
 }: {
   message: AgentMessageInfo;
   tasks: AgentTaskInfo[];
@@ -507,6 +657,8 @@ function Said({
   /** Says it over again, in these words. */
   onAgain?: (text: string) => void;
   busy: boolean;
+  /** It waits until those before it are answered. */
+  queued: boolean;
 }) {
   const { allAgents } = useAgentSpace();
   const [text, setText] = useState(m.body);
@@ -529,7 +681,8 @@ function Said({
         ) : (
           <RichText text={m.body} className="text-sm" />
         )}
-        <FileList files={m.files} />
+        {/* Pictures shown in the text aren't shown again under it. */}
+        <FileList files={m.files.filter((f) => !m.body.includes(`](${f.url})`) || !f.mimeType.startsWith("image/"))} />
         <Made tasks={tasks} />
       </li>
     );
@@ -563,6 +716,19 @@ function Said({
             <RichText text={m.body} className="text-sm" />
           </div>
         )
+      )}
+      {queued && (
+        <span className="flex h-5 items-center gap-1 text-xs text-dim" data-chat-queued>
+          <ListEnd size={14} aria-hidden />
+          {t("agents.chat.queued")}
+        </span>
+      )}
+      {/* What was done for it until another message took its place. */}
+      {!!m.activity?.length && (
+        <div className="w-full space-y-1" data-chat-stopped>
+          <span className="block h-5 text-xs text-dim">{t("agents.chat.stopped")}</span>
+          <ChatProcessLog tools={m.activity} active={false} />
+        </div>
       )}
       {onAgain && !editing && (
         <div className="flex h-8 items-center opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 touch:opacity-100">
@@ -635,7 +801,7 @@ function ChangedFilesSummary({
           aria-expanded={open}
           className="flex min-w-0 flex-1 items-center gap-2 text-left text-xs text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
         >
-          <span className="font-medium">已更改 {files.length} 个文件</span>
+          <span className="font-medium">{t("agents.chat.changed", { count: files.length })}</span>
           {(added > 0 || deleted > 0) && (
             <span className="font-mono tabular-nums">
               {added > 0 && <span className="text-good">+{added}</span>}
@@ -650,7 +816,7 @@ function ChangedFilesSummary({
           className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border border-line bg-canvas px-2.5 text-xs font-medium text-ink transition-colors outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent"
         >
           <FileDiff size={13} aria-hidden />
-          <span>审查</span>
+          <span>{t("agents.chat.reviewChanges")}</span>
         </button>
       </div>
       {open && (
@@ -662,11 +828,11 @@ function ChangedFilesSummary({
                 onClick={() => onOpenFile({ path: f.path })}
                 className="flex h-9 w-full items-center gap-2 px-3.5 text-left text-xs transition-colors outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
               >
-                <FileTypeIcon path={f.path} />
+                <FileTypeIcon path={f.path} className="w-6" />
                 <span className="min-w-0 flex-1 truncate font-mono text-ink" title={f.path}>
                   {f.path}
                 </span>
-                <span className="shrink-0 font-mono text-[11px] tabular-nums">
+                <span className="shrink-0 font-mono text-xs tabular-nums">
                   {(f.additions ?? 0) > 0 && <span className="text-good">+{f.additions}</span>}
                   {(f.deletions ?? 0) > 0 && <span className="ml-1 text-bad">-{f.deletions}</span>}
                 </span>

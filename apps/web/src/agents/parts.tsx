@@ -3,6 +3,7 @@ import { AlertTriangle, Bot, Check, ChevronDown, Copy } from "lucide-react";
 import {
   agentKindTitle,
   intlLocale,
+  isChatWork,
   isKnownKind,
   quotaLow,
   quotaOut,
@@ -119,20 +120,25 @@ export const loadOf = (agent: AgentInfo): string =>
 /** It does as many as it may: more wait until one is over. */
 export const isFull = (agent: AgentInfo) => agent.status !== "offline" && agent.runningTaskIds.length >= agent.tasksAtOnce;
 
+/** It answers in a conversation now. */
+export const isChatting = (agent: AgentInfo) => !agent.paused && agent.status !== "offline" && agent.runningTaskIds.some(isChatWork);
+
 export const agentState = (agent: AgentInfo): string =>
   agent.paused
     ? t(`agents.pausedWhy.${agent.pausedReason ?? "manual"}`)
     : outOf(agent) || (lowOf(agent) && agent.status === "online")
       ? quotaText(agent.quota, agent.scope === "conversation")
-      : agent.listening && agent.status === "online"
-        ? t("agents.listening")
-        : agent.scope === "conversation" && agent.status === "online"
-          ? t("agents.onDemand")
-          : t(`agents.${agent.status}`);
+      : isChatting(agent)
+        ? t("agents.chatting")
+        : agent.listening && agent.status === "online"
+          ? t("agents.listening")
+          : agent.scope === "conversation" && agent.status === "online"
+            ? t("agents.onDemand")
+            : t(`agents.${agent.status}`);
 
-/** What an agent does now: in its own words, else the task it works on, else whether it is there. */
+/** What an agent does now: that it answers someone, else in its own words, else the task it works on, else whether it is there. */
 export const agentDoing = (agent: AgentInfo): string =>
-  (!agent.paused && !outOf(agent) && agent.status !== "offline" && (agent.activity || agent.currentTaskTitle)) || agentState(agent);
+  (!isChatting(agent) && !agent.paused && !outOf(agent) && agent.status !== "offline" && (agent.activity || agent.currentTaskTitle)) || agentState(agent);
 
 /** An agent by the logo of its tool, with how it is; the larger ones stand on a tile. */
 export function AgentMark({ kind, size = 22, agent }: { kind: AgentKind; size?: number; agent?: AgentInfo }) {
@@ -269,7 +275,11 @@ export function LastSign({ task, className = "" }: { task: AgentTaskInfo; classN
     .filter(Boolean)
     .join(" · ");
   return (
-    <span className={`flex min-w-0 items-center gap-1 text-xs ${stalled ? "font-medium text-warn" : "text-dim"} ${className}`} title={[stalled && t("agents.stalled"), said].filter(Boolean).join("\n")} data-last-sign={stalled ? "stalled" : "fresh"}>
+    <span
+      className={`flex min-w-0 items-center gap-1 text-xs ${stalled ? "font-medium text-warn" : "text-dim"} ${className}`}
+      title={[stalled && t("agents.stalled"), said].filter(Boolean).join("\n")}
+      data-last-sign={stalled ? "stalled" : "fresh"}
+    >
       {stalled && <AlertTriangle size={12} className="shrink-0" aria-label={t("agents.stalled")} />}
       <span className="truncate">{said}</span>
     </span>
@@ -299,6 +309,7 @@ export function Picker({
   disabled,
   bare,
   pill,
+  chip,
   arrow = !bare,
   onCustom,
   className = "",
@@ -317,6 +328,8 @@ export function Picker({
   bare?: boolean;
   /** A small rounded button that names what it sets, for a row of them. */
   pill?: boolean;
+  /** A small light capsule, for the row under a message box. */
+  chip?: boolean;
   /** Its arrow stays shown, not only under the pointer. */
   arrow?: boolean;
   /** What is typed may be taken too, when it isn't in the list. */
@@ -348,16 +361,18 @@ export function Picker({
           e.preventDefault();
           setOpen(true);
         }}
-        className={`group flex min-w-0 items-center gap-2 text-left text-sm text-ink disabled:cursor-default ${RING} ${
-          pill
-            ? "h-9 rounded-full bg-fill px-4 enabled:hover:bg-ink/10"
-            : bare
-              ? "-mx-2 rounded-lg px-2 py-1 enabled:hover:bg-fill"
-              : "min-h-11 rounded-xl bg-fill px-3.5 py-2 enabled:hover:bg-ink/10"
+        className={`group flex min-w-0 items-center text-left text-ink disabled:cursor-default ${chip ? "gap-1 text-xs" : "gap-2 text-sm"} ${RING} ${
+          chip
+            ? "h-7 rounded-full bg-card px-2.5 ring-1 ring-line enabled:hover:bg-fill-hover"
+            : pill
+              ? "h-9 rounded-full bg-fill px-4 enabled:hover:bg-ink/10"
+              : bare
+                ? "-mx-2 rounded-lg px-2 py-1 enabled:hover:bg-fill"
+                : "min-h-11 rounded-xl bg-fill px-3.5 py-2 enabled:hover:bg-ink/10"
         } ${className}`}
       >
         {pill && <span className="shrink-0 text-dim">{label}</span>}
-        <span className={`flex min-w-0 flex-1 items-center gap-x-3 gap-y-1 ${pill ? "" : "flex-wrap"}`}>
+        <span className={`flex min-w-0 flex-1 items-center gap-x-3 gap-y-1 ${pill || chip ? "" : "flex-wrap"}`}>
           {shown.length ? (
             shown.map((o) => (
               <span key={o.value} className="flex max-w-full min-w-0 items-center gap-2">
@@ -429,7 +444,8 @@ function PickerList({
   const [query, setQuery] = useState("");
   const needle = query.trim().toLocaleLowerCase();
   const found = options.filter((o) => !needle || `${o.label} ${o.keywords ?? ""}`.toLocaleLowerCase().includes(needle)).slice(0, MAX_SHOWN);
-  const custom = onCustom && needle && !options.some((o) => [o.value, ...(o.keywords?.split(" ") ?? [])].some((v) => v.toLocaleLowerCase() === needle)) ? query.trim() : "";
+  const custom =
+    onCustom && needle && !options.some((o) => [o.value, ...(o.keywords?.split(" ") ?? [])].some((v) => v.toLocaleLowerCase() === needle)) ? query.trim() : "";
   const list = custom ? [...found, { value: custom, label: t("agents.pick.use", { text: custom }) }] : found;
   const [active, setActive] = useState(() =>
     Math.max(

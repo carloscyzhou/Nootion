@@ -160,7 +160,7 @@ export function AttachButton({ files, label, className = "" }: { files: Files; l
         disabled={files.items.length >= AGENT_MAX_FILES}
         aria-label={t("agents.files.add")}
         title={label ? undefined : t("agents.files.add")}
-        className={`flex h-9 shrink-0 items-center justify-center gap-2 rounded-lg text-sm text-dim outline-none enabled:hover:bg-fill enabled:hover:text-ink focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50 ${label ? "px-3" : "w-9"} ${className}`}
+        className={`flex shrink-0 items-center justify-center gap-2 rounded-lg text-sm text-dim outline-none enabled:hover:bg-fill-hover enabled:hover:text-ink focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50 ${label ? "h-9 px-3" : "size-8"} ${className}`}
       >
         <Paperclip size={16} />
         {label && t("agents.files.add")}

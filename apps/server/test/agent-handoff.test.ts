@@ -276,6 +276,9 @@ describe("the plans of agents", () => {
 });
 
 describe("conversations with agents", () => {
+  /** After its first answer, an agent is asked for a name for the conversation as well. */
+  const naming = (prompt?: string) => !!prompt?.startsWith("Name the conversation");
+  const unnamed = { text: "", tokensUsed: 0, costCentsUsed: 0 };
   const chat = async (body: object) => (await admin.post(url("/chats"), body)).json().chat as AgentChatInfo;
   const say = async (id: string, body: string, more = {}) => (await admin.post(url(`/chats/${id}/messages`), { body, ...more })).json().message as AgentMessageInfo;
   const read = async (id: string) => (await admin.get(url(`/chats/${id}`))).json() as { chat: AgentChatInfo; messages: AgentMessageInfo[]; tasks: Record<string, AgentTaskInfo[]> };
@@ -290,11 +293,11 @@ describe("conversations with agents", () => {
     await admin.post("/api/memory", { scope: "project", projectId: project.id, kind: "decision", title: "Prices in euro", body: "Always." });
     const prompts: { by: string; prompt: string; model?: string }[] = [];
     for (const [by, x] of [["A", a], ["B", b]] as const) {
-      await runner(x.token, { answerer: async ({ prompt, tune }) => (prompts.push({ by, prompt: prompt!, model: tune?.model }), { text: `Answer ${prompts.length} by ${by}`, tokensUsed: 3, costCentsUsed: 0 }) });
+      await runner(x.token, { answerer: async ({ prompt, tune }) => naming(prompt) ? unnamed : (prompts.push({ by, prompt: prompt!, model: tune?.model }), { text: `Answer ${prompts.length} by ${by}`, tokensUsed: 3, costCentsUsed: 0 }) });
     }
     const { id } = await chat({ projectId: project.id, agentId: a.id });
     const first = await say(id, "Which currency?");
-    expect((await answers(id, 1)).chat).toMatchObject({ title: "Which currency?", waiting: false });
+    expect((await answers(id, 1)).chat).toMatchObject({ title: "Which currency", waiting: false });
     expect(prompts[0]!.prompt).toMatch(/project "Shop"[\s\S]*Codex stays out[\s\S]*Prices in euro[\s\S]*Which currency\?/);
 
     await admin.patch(url(`/chats/${id}`), { agentId: b.id, model: "claude-haiku-5-5" });
@@ -387,6 +390,7 @@ describe("conversations with agents", () => {
     await runner(a.token, {
       tuning: async () => tuning,
       answerer: async ({ prompt, sessionId }) => {
+        if (naming(prompt)) return unnamed;
         chatCalls.push({ prompt: prompt!, sessionId });
         return { text: `Reply ${chatCalls.length}`, tokensUsed: 10, costCentsUsed: 0, sessionId: "sess-chat-12345678" };
       },
@@ -428,7 +432,8 @@ describe("conversations with agents", () => {
     const [a, b] = [await agent("A"), await agent("B")];
     let chatAnswers = 0;
     await runner(a.token, {
-      answerer: async () => {
+      answerer: async ({ prompt }) => {
+        if (naming(prompt)) return unnamed;
         chatAnswers++;
         return {
           text: `Dispatched to B.\n\`\`\`json\n${JSON.stringify({

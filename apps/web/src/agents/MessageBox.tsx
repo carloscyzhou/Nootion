@@ -4,9 +4,10 @@ import { AttachButton, ChosenFiles, type Files } from "./Files";
 import type { useMentions } from "./Mentions";
 
 /** Always this tall, however much is written: it scrolls inside. */
-const TEXT = "block min-h-14 max-h-36 w-full resize-none overflow-y-auto overscroll-contain bg-transparent px-4 text-sm leading-relaxed outline-none placeholder:text-dim";
+const TEXT =
+  "ag-scroll block h-20 w-full resize-none overflow-y-auto overscroll-contain bg-transparent px-3 pb-2 text-sm leading-relaxed outline-none placeholder:text-dim";
 
-/** Where one writes to agents: attached thumbnails and file pills above the text, and what can be done with it in a row under it. */
+/** Where one writes to agents: a card with attached thumbnails, file pills and the text, on a tray with what can be done with it in one row. */
 export function MessageBox({
   box,
   body,
@@ -43,35 +44,36 @@ export function MessageBox({
     <div {...data}>
       <div
         {...files.target}
-        className={`relative rounded-2xl border bg-card transition-colors ${files.over ? "border-accent ring-2 ring-accent/20" : "border-line focus-within:border-dim/50"}`}
+        className={`@container relative rounded-2xl bg-fill transition-shadow ${files.over ? "ring-2 ring-accent" : "ring-1 ring-line focus-within:ring-dim/50"}`}
       >
         {mentions.list}
-        {head}
-        <ChosenFiles files={files} className="ag-scroll max-h-36 overflow-y-auto overscroll-contain px-4 pt-3 pb-1" />
-        <textarea
-          ref={box}
-          {...(autoFocus ? { "data-focus-first": "" } : {})}
-          value={body}
-          maxLength={maxLength}
-          {...mentions.field}
-          onKeyDown={(e) => {
-            // The Enter that accepts a word of an input method (Chinese, Japanese…) sends nothing.
-            if (e.nativeEvent.isComposing || mentions.onKeyDown(e)) return;
-            if (e.key === "Escape") onEscape?.();
-            if (e.key === "Enter" && !e.shiftKey) {
-              e.preventDefault();
-              onSend();
-            }
-          }}
-          placeholder={placeholder}
-          aria-label={placeholder}
-          className={`${TEXT} ${files.items.length ? "pt-2" : "pt-3"}`}
-          data-message-text
-        />
-        <div className="flex h-11 items-center gap-1 px-2.5 pb-1">
+        <div className="m-1 rounded-xl bg-card">
+          {head}
+          <ChosenFiles files={files} className="ag-scroll max-h-36 overflow-y-auto overscroll-contain px-3 pt-3 pb-1" />
+          <textarea
+            ref={box}
+            {...(autoFocus ? { "data-focus-first": "" } : {})}
+            value={body}
+            maxLength={maxLength}
+            {...mentions.field}
+            onKeyDown={(e) => {
+              // The Enter that accepts a word of an input method (Chinese, Japanese…) sends nothing.
+              if (e.nativeEvent.isComposing || mentions.onKeyDown(e)) return;
+              if (e.key === "Escape") onEscape?.();
+              if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault();
+                onSend();
+              }
+            }}
+            placeholder={placeholder}
+            aria-label={placeholder}
+            className={`${TEXT} ${files.items.length ? "pt-1" : "pt-2.5"}`}
+            data-message-text
+          />
+        </div>
+        <div className="flex h-10 items-center gap-1.5 px-2 pb-1">
           <AttachButton files={files} />
-          {tools}
-          <span className="flex-1" />
+          <div className="flex min-w-0 flex-1 items-center gap-1.5">{tools}</div>
           {actions}
         </div>
         {foot}
@@ -81,7 +83,17 @@ export function MessageBox({
 }
 
 /** Sends what is written; with `text`, says what that does. */
-export function SendButton({ label, text, ...props }: { label: string; text?: boolean; disabled: boolean; onClick: () => void; [data: `data-${string}`]: string }) {
+export function SendButton({
+  label,
+  text,
+  ...props
+}: {
+  label: string;
+  text?: boolean;
+  disabled: boolean;
+  onClick: () => void;
+  [data: `data-${string}`]: string;
+}) {
   return (
     <button
       type="button"

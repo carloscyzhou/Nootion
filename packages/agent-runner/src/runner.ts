@@ -7,7 +7,10 @@ import {
   AGENT_MAX_FILES,
   AGENT_TOOL_USE_LIMITS,
   MAX_SAME_REASON_BLOCK_CYCLES,
+  CHAT_COMPACT,
+  lastTools,
   lightModel,
+  PLAN_TOOL_ID,
   modelToRun,
   runFor,
   RUNNER_HEADER,
@@ -35,10 +38,10 @@ import {
 import type { PlanUsage } from "./account.js";
 import { toSanitizedSyncPayload, type LocalRunnerAccount } from "./accounts.js";
 import type { OnActivity } from "./activity.js";
-import { buildChatFollowUp, buildChatPrompt, buildSummaryPrompt, chatParts, lastThatFit, readChatAnswer, toCompress, type ChatSession } from "./chat.js";
+import { buildChatFollowUp, buildChatPrompt, buildSummaryPrompt, buildTitlePrompt, chatParts, lastThatFit, readChatAnswer, readTitle, toCompress, type ChatSession } from "./chat.js";
 import { canAnswer } from "./clis.js";
 import type { FairCliQueue } from "./fair-queue.js";
-import { fetchFiles, filesFolder, filesOf, filesToSend, optimizeScreenshotsForSend, removeFolder, type LocalFile } from "./files.js";
+import { fetchFiles, filesFolder, filesOf, filesToSend, optimizeScreenshotsForSend, removeFolder, sendLinked, type LocalFile } from "./files.js";
 import { nextTry, ProbeUnknownError, QuotaError, sanitizeProbeOutput } from "./quota.js";
 import { defaultCliAnswerer, defaultCliExecutor, defaultCliProbe, selectTaskToolGroups, type AgentAnswerer, type AgentExecutor } from "./adapters.js";
 import { say, speak } from "./say.js";
@@ -184,7 +187,7 @@ const isSteerMessage = (message: AgentMessageInfo, selfAgentId?: string | null):
 interface Slot {
   taskId: string;
   title: string;
-  kind: "implement" | "review";
+  kind: "implement" | "review" | "chat";
   /** The folder it works in. */
   dir: string;
   /** Ends what runs for it. */
@@ -445,6 +448,19 @@ export class AgentRunner {
     );
   }
 
+  private async upload(spaceId: string, file: string): Promise<AgentFile> {
+    const form = new FormData();
+    form.append("file", await fs.openAsBlob(file, { type: MIME_TYPES[path.extname(file).toLowerCase()] ?? "application/octet-stream" }), path.basename(file));
+    const res = await fetch(`${this.baseUrl}/api/spaces/${encodeURIComponent(spaceId)}/agents/files`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${this.config.agentToken}`, [RUNNER_HEADER]: this.instance },
+      body: form,
+    });
+    const said = (await res.json().catch(() => ({}))) as { file?: AgentFile; message?: string };
+    if (!res.ok || !said.file) throw new Error(said.message ?? `HTTP ${res.status}`);
+    return said.file;
+  }
+
   /** Sends what a command line left in a folder for others, and empties it: one that can't be sent holds nothing up. */
   private async sendFiles(spaceId: string, dir: string): Promise<{ fileIds?: string[] }> {
     const fileIds: string[] = [];
@@ -458,16 +474,7 @@ export class AgentRunner {
     }
     for (const file of paths) {
       try {
-        const form = new FormData();
-        form.append("file", await fs.openAsBlob(file, { type: MIME_TYPES[path.extname(file).toLowerCase()] ?? "application/octet-stream" }), path.basename(file));
-        const res = await fetch(`${this.baseUrl}/api/spaces/${encodeURIComponent(spaceId)}/agents/files`, {
-          method: "POST",
-          headers: { authorization: `Bearer ${this.config.agentToken}`, [RUNNER_HEADER]: this.instance },
-          body: form,
-        });
-        const said = (await res.json().catch(() => ({}))) as { file?: AgentFile; message?: string };
-        if (!res.ok || !said.file) throw new Error(said.message ?? `HTTP ${res.status}`);
-        fileIds.push(said.file.id);
+        fileIds.push((await this.upload(spaceId, file)).id);
         fs.rmSync(file, { force: true });
         // A picture sent smaller: the one it was made from is done with too.
         if (file.endsWith(".jpg")) for (const raw of rawFiles) if (raw.replace(/\.png$/i, ".jpg") === file) fs.rmSync(raw, { force: true });
@@ -847,7 +854,7 @@ export class AgentRunner {
     if (accountChanged) this.accountSentKey = accountKey;
     // Before anything else of it is used: a task that isn't named any more isn't this agent's.
     const still = res.agent.runningTaskIds;
-    if (still && !this.usedUp) for (const slot of sent) if (!still.includes(slot.taskId)) slot.abort.abort();
+    if (still && !this.usedUp) for (const slot of sent) if (slot.kind !== "chat" && !still.includes(slot.taskId)) slot.abort.abort();
     this.agentInfo = res.agent;
     if (this.config.managedAccount) {
       const state = res.agent.paused ? "paused" : sent.length ? "busy" : "online";
@@ -1062,11 +1069,23 @@ export class AgentRunner {
           ).catch((e) => this.log("warn", `Couldn't acknowledge mid-task message: ${(e as Error).message}`));
           continue;
         }
-        if (named && (await this.expectsAnswer(message, me))) this.toAnswer.push({ spaceId, message });
+        if (!named || !(await this.expectsAnswer(message, me))) continue;
+        if (message.interrupt && message.threadId.startsWith("chat:")) this.interruptChat(spaceId, message);
+        else this.toAnswer.push({ spaceId, message });
       }
       void this.answerNext();
       if (messages.length < 50) return;
     }
+  }
+
+  /** Answers it at once: what is being answered in its conversation is stopped, and what waited there is part of what was said before it. */
+  private interruptChat(spaceId: string, message: AgentMessageInfo): void {
+    for (let i = this.toAnswer.length - 1; i >= 0; i--) if (this.toAnswer[i]!.message.threadId === message.threadId) this.toAnswer.splice(i, 1);
+    this.toAnswer.unshift({ spaceId, message });
+    const slot = this.slots.get(message.threadId);
+    if (!slot) return;
+    this.log("info", `Stopped answering in this conversation: ${message.senderName} said something new`);
+    slot.abort.abort();
   }
 
   /** If a human or another agent (especially the task creator/coordinator) speaks in a task we are actively implementing, immediately preempt the running step to steer. */
@@ -1156,7 +1175,24 @@ export class AgentRunner {
     let answer;
     let folder: string | null = null;
     try {
-      if (message.threadId.startsWith("chat:")) return await this.answerInChat(spaceId, message, who.agent);
+      if (message.threadId.startsWith("chat:")) {
+        // Someone waits for it: it takes a place, but never waits for one itself. No new task begins in that place meanwhile.
+        const abort = new AbortController();
+        this.slots.set(message.threadId, { taskId: message.threadId, title: `${message.senderName}: ${short(message.body)}`, kind: "chat", dir: this.config.repoOf?.(spaceId) ?? this.config.repoDir, abort });
+        const tell = () => void this.sendHeartbeat().catch((e) => this.log("warn", `Heartbeat failed: ${(e as Error).message}`));
+        tell();
+        try {
+          return await this.answerInChat(spaceId, message, who.agent, abort.signal);
+        } catch (err) {
+          // Stopped for the next message, which is answered instead.
+          if (abort.signal.aborted) return;
+          throw err;
+        } finally {
+          this.slots.delete(message.threadId);
+          tell();
+          void this.reconcileAndWork();
+        }
+      }
       const { messages } = await this.api<{ messages: AgentMessageInfo[] }>("GET", `${url}/messages/thread?threadId=${encodeURIComponent(message.threadId)}&limit=20`);
       if (message.kind === "question" && messages.find((m) => m.id === message.id)?.answeredAt) return this.log("info", `${message.senderName} was answered meanwhile`);
       const task = message.taskId ? (await this.api<{ task: AgentTaskInfo }>("GET", `${url}/tasks/${encodeURIComponent(message.taskId)}`)).task : null;
@@ -1201,7 +1237,7 @@ export class AgentRunner {
   }
 
   /** In a conversation: with all that was said in it, whoever answered before, and with the tasks and notes the answer asks for. */
-  private async answerInChat(spaceId: string, message: AgentMessageInfo, me: AgentInfo): Promise<void> {
+  private async answerInChat(spaceId: string, message: AgentMessageInfo, me: AgentInfo, signal: AbortSignal): Promise<void> {
     const url = `/spaces/${encodeURIComponent(spaceId)}/agents`;
     const chatUrl = `${url}/chats/${encodeURIComponent(message.threadId.slice("chat:".length))}`;
     const read = async () => (await this.api<{ context: AgentChatContext }>("GET", `${chatUrl}/context`)).context;
@@ -1232,7 +1268,7 @@ export class AgentRunner {
       try {
         await this.api("POST", `${chatUrl}/activity`, {
           at: new Date().toISOString(),
-          tools: liveTools.slice(-60),
+          tools: lastTools(liveTools, 60),
           last,
           ...(messageId ? { messageId } : {}),
         });
@@ -1271,11 +1307,12 @@ export class AgentRunner {
           ...(update.input !== undefined ? { input: update.input } : {}),
           ...(update.output !== undefined ? { output: update.output } : {}),
           ...(update.truncated !== undefined ? { truncated: update.truncated } : {}),
+          ...(update.steps ? { steps: update.steps } : {}),
         };
         if (entry.id) liveById.set(entry.id, liveTools.length);
         liveTools.push(entry);
         if (liveTools.length > 60) {
-          liveTools.splice(0, liveTools.length - 60);
+          liveTools.splice(0, liveTools.length, ...lastTools(liveTools, 60));
           liveById.clear();
           liveTools.forEach((item, i) => {
             if (item.id) liveById.set(item.id, i);
@@ -1297,6 +1334,7 @@ export class AgentRunner {
       sessionId?: string,
       opts?: { fullAccess?: boolean; trackActivity?: boolean },
     ) => {
+      signal.throwIfAborted();
       const said = await this.answerer({
         kind: this.config.kind,
         cwd,
@@ -1311,6 +1349,7 @@ export class AgentRunner {
         tune: { model, effort },
         ...(opts?.fullAccess ? { fullAccess: true } : {}),
         ...(opts?.trackActivity ? { onActivity: onChatActivity } : {}),
+        signal,
         mcpConfigPath: this.config.mcpConfigPath,
         mcpUrl: `${this.baseUrl}/mcp`,
         agentToken: this.config.agentToken,
@@ -1325,8 +1364,13 @@ export class AgentRunner {
     // What it last read was said over again: it would still go by what no longer stands.
     if (session && !ctx.messages.some((m) => m.seq === session!.seq)) session = null;
 
-    let before = ctx.messages.filter((m) => m.seq < now.seq);
-    const compress = toCompress(before);
+    // Those that wait behind it are answered later; an answer to one before it may have come after it.
+    let before = ctx.messages.filter((m) => m.id !== now.id && (m.seq < now.seq || m.fromType !== "human"));
+    const compact = now.body.trim() === CHAT_COMPACT;
+    const reply = (body: string, fileIds: string[] = []) =>
+      this.api<{ message?: AgentMessageInfo }>("POST", `${url}/messages`, { replyToId: message.id, body: body.slice(0, 19_000) || say("收到。", "Got it."), fileIds, idempotencyKey: `answer-${message.id}` });
+    const compress = compact ? (before.length ? { older: before, recent: [] } : null) : toCompress(before);
+    if (compact && !compress) return void (await reply(say("还没有可压缩的内容。", "There is nothing to sum up yet.")));
     if (compress) {
       // As long as this, a session costs more each time than one begun anew from what is told in short.
       session = null;
@@ -1334,11 +1378,15 @@ export class AgentRunner {
       try {
         const { text: summary } = await ask(buildSummaryPrompt(ctx.chat.summary, compress.older), light ? modelToRun(me.tuning, light.id, "low") : tune);
         if (!summary) throw new Error("the summary is empty");
-        await this.api("POST", `${chatUrl}/summary`, { summary: summary.slice(0, 12_000), seq: compress.older.at(-1)!.seq });
+        await this.api("POST", `${chatUrl}/summary`, { summary: summary.slice(0, 12_000), seq: compress.older.filter((m) => m.seq < now.seq).at(-1)!.seq });
+        if (compact) {
+          this.setTaskSession(this.config.kind, sessionKey, "null");
+          return void (await reply(say("已压缩较早的对话，之后从摘要继续。", "Summed up what was said before; the conversation goes on from there.")));
+        }
         ctx = await read();
         before = compress.recent;
       } catch (err) {
-        if (err instanceof QuotaError) throw err;
+        if (err instanceof QuotaError || signal.aborted || compact) throw err;
         this.log("warn", `Couldn't sum up the conversation: ${(err as Error).message}`);
         before = lastThatFit(before);
       }
@@ -1354,7 +1402,7 @@ export class AgentRunner {
           said = await ask(buildChatFollowUp(ctx, session, { message: now, before, files, keyOf }), tune, session.id, { fullAccess, trackActivity: true });
           this.log("info", `Went on in session ${session.id.slice(0, 8)} of this conversation`);
         } catch (err) {
-          if (err instanceof QuotaError) throw err;
+          if (err instanceof QuotaError || signal.aborted) throw err;
           this.log("info", `The session of this conversation is gone: it begins anew (${short((err as Error).message)})`);
         }
       }
@@ -1364,6 +1412,14 @@ export class AgentRunner {
         session = { id: said.sessionId, seq: now.seq, told: Object.fromEntries(Object.entries(chatParts(ctx)).map(([name, part]) => [name, keyOf(part)])) };
         this.setTaskSession(this.config.kind, sessionKey, JSON.stringify(session));
       } else session = null;
+    } catch (err) {
+      if (signal.aborted) {
+        const at = new Date().toISOString();
+        for (const [i, u] of liveTools.entries()) if (u.status === "running") liveTools[i] = { ...u, status: "interrupted", statusReason: "human_steer", finishedAt: at };
+        // What it had done stays with the question it was for.
+        await flushChatActivity(true, message.id);
+      }
+      throw err;
     } finally {
       if (folder) removeFolder(folder);
     }
@@ -1386,11 +1442,26 @@ export class AgentRunner {
         said = [said, say(`任务操作未完成：${err.message}`, `The task actions weren't applied: ${err.message}`)].filter(Boolean).join("\n\n");
       }
     }
-    const sent = await this.api<{ message?: AgentMessageInfo }>("POST", `${url}/messages`, { replyToId: message.id, body: said.slice(0, 19_000) || say("收到。", "Got it."), idempotencyKey: `answer-${message.id}` });
+    // Pictures and files it names by their place on this computer are shown in Nootion too.
+    const shown = await sendLinked(said, cwd, AGENT_MAX_FILES, (file) => this.upload(spaceId, file), (file, err) => this.log("warn", `Couldn't send "${path.basename(file)}": ${err.message}`));
+    signal.throwIfAborted();
+    const sent = await reply(shown.text, shown.fileIds);
+    // It ended by itself: the step it was at is done, those it never came to stay open.
+    const plan = liveTools.findIndex((u) => u.id === PLAN_TOOL_ID);
+    if (plan >= 0) liveTools[plan] = { ...liveTools[plan]!, steps: liveTools[plan]!.steps?.map((s) => (s.status === "running" ? { ...s, status: "done" } : s)) };
     await flushChatActivity(true, sent?.message?.id);
     // Its own answer it knows.
     if (session && sent?.message) this.setTaskSession(this.config.kind, sessionKey, JSON.stringify({ ...session, seq: sent.message.seq }));
     this.log("info", `Answered ${message.senderName}: ${short(said)}`);
+    if (ctx.chat.summary || before.some((m) => m.fromType === "agent")) return;
+    // The first answer: what it is about is known now. Nobody waits for the name.
+    const light = lightModel(me.tuning);
+    void ask(buildTitlePrompt(now.body, said), light ? modelToRun(me.tuning, light.id, "low") : tune)
+      .then(async ({ text: named }) => {
+        const title = readTitle(named);
+        if (title) await this.api("PATCH", chatUrl, { title });
+      })
+      .catch((err) => this.log("info", `The conversation keeps its first name: ${short((err as Error).message)}`));
   }
 
   /**
@@ -1719,7 +1790,8 @@ export class AgentRunner {
         const nowMs = Date.now();
         const nowIso = new Date(nowMs).toISOString();
         at = nowIso;
-        if (!tool) return;
+        // The steps of a task are those its agent tells of (task_update_progress).
+        if (!tool || tool.steps) return;
         const id = tool.id?.trim() || `tool-${++seq}`;
         const existing = records.get(id);
         const terminal = isTerminal(tool.status);

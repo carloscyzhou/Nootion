@@ -1,66 +1,72 @@
 import { Fragment, type ReactNode } from "react";
-import { FileCode2 } from "lucide-react";
+import { Braces, Database, FileCode2, FileImage, FileText, Hash, Lock, Settings2, SquareTerminal, Table2, type LucideIcon } from "lucide-react";
 import { t } from "@nootion/shared";
+import { openImageViewer } from "../editor/imageViewer";
 import { parseFileLink, type FileLinkTarget } from "./fileLinks";
 import { useFilePreview } from "./FileViewer";
 
-/** Compact language/type badge shown before file names (matches IDE-style inline file chips). */
-export function FileTypeIcon({ path }: { path: string }) {
+const LETTERS: Record<string, string> = {
+  ...{
+    ts: "TS",
+    mts: "TS",
+    cts: "TS",
+    tsx: "TSX",
+    js: "JS",
+    mjs: "JS",
+    cjs: "JS",
+    jsx: "JSX",
+    py: "PY",
+    go: "GO",
+    rs: "RS",
+    rb: "RB",
+    java: "JV",
+    kt: "KT",
+    swift: "SW",
+  },
+  ...{ c: "C", h: "H", cc: "C+", cpp: "C+", hpp: "H+", cs: "C#", php: "PHP", vue: "VUE", md: "MD", mdx: "MD", html: "<>", xml: "<>", tex: "TEX" },
+};
+const ICONS: Record<string, LucideIcon> = {
+  ...{ json: Braces, jsonc: Braces, css: Hash, scss: Hash, less: Hash, sql: Database, prisma: Database, csv: Table2, xlsx: Table2 },
+  ...{
+    sh: SquareTerminal,
+    bash: SquareTerminal,
+    zsh: SquareTerminal,
+    ps1: SquareTerminal,
+    yml: Settings2,
+    yaml: Settings2,
+    toml: Settings2,
+    ini: Settings2,
+    env: Settings2,
+    lock: Lock,
+  },
+  ...{
+    png: FileImage,
+    jpg: FileImage,
+    jpeg: FileImage,
+    gif: FileImage,
+    webp: FileImage,
+    avif: FileImage,
+    svg: FileImage,
+    ico: FileImage,
+    txt: FileText,
+    log: FileText,
+    pdf: FileText,
+  },
+};
+
+/** What a file is, by its name: the letters of its language, or a picture. */
+export function FileTypeIcon({ path, className = "" }: { path: string; className?: string }) {
   const ext = path.split(".").pop()?.toLowerCase() ?? "";
-  if (ext === "tsx" || ext === "jsx") {
-    return (
-      <span className="inline-flex shrink-0 items-center text-[11px] leading-none font-semibold text-sky-500" aria-hidden>
-        ⚛
-      </span>
-    );
-  }
-  if (ext === "ts" || ext === "mts" || ext === "cts") {
-    return (
-      <span className="inline-flex shrink-0 items-center font-mono text-[10px] leading-none font-bold tracking-tight text-blue-500" aria-hidden>
-        TS
-      </span>
-    );
-  }
-  if (ext === "js" || ext === "mjs" || ext === "cjs") {
-    return (
-      <span className="inline-flex shrink-0 items-center font-mono text-[10px] leading-none font-bold tracking-tight text-amber-500" aria-hidden>
-        JS
-      </span>
-    );
-  }
-  if (ext === "json") {
-    return (
-      <span className="inline-flex shrink-0 items-center font-mono text-[10px] leading-none font-bold text-amber-600 dark:text-amber-400" aria-hidden>
-        {"{}"}
-      </span>
-    );
-  }
-  if (ext === "sql") {
-    return (
-      <span className="inline-flex shrink-0 items-center font-mono text-[9px] leading-none font-bold text-violet-500" aria-hidden>
-        SQL
-      </span>
-    );
-  }
-  if (ext === "md" || ext === "mdx") {
-    return (
-      <span className="inline-flex shrink-0 items-center font-mono text-[9px] leading-none font-bold text-slate-500" aria-hidden>
-        MD
-      </span>
-    );
-  }
-  if (ext === "css" || ext === "scss") {
-    return (
-      <span className="inline-flex shrink-0 items-center font-mono text-[10px] leading-none font-bold text-indigo-500" aria-hidden>
-        #
-      </span>
-    );
-  }
-  return <FileCode2 size={12} className="inline-block shrink-0 text-dim" aria-hidden />;
+  const Icon = ICONS[ext] ?? FileCode2;
+  return (
+    <span className={`inline-flex shrink-0 items-center justify-center font-mono text-xs leading-none font-semibold text-dim ${className}`} aria-hidden>
+      {LETTERS[ext] ?? <Icon size={14} />}
+    </span>
+  );
 }
 
 const INLINE =
-  /(`[^`\n]+`|\*\*[^*\n]+\*\*|\[[^\]\n]+\]\((?:https?|file):\/\/[^\s)]+\)|(?:https?|file):\/\/[^\s<>()"'`，。；）]+|(?:[A-Za-z0-9._-]+\/)+[A-Za-z0-9._-]+\.[A-Za-z0-9]+(?::\d+(?:-\d+)?|#L\d+(?:-L?\d+)?)?)/g;
+  /(`[^`\n]+`|\*\*[^*\n]+\*\*|!?\[[^\]\n]*\]\((?:<[^>\n]+>|(?:[^()\n]|\([^()\n]*\))+)\)|(?:https?|file):\/\/[^\s<>()"'`，。；）]+|(?:[A-Za-z0-9._-]+\/)+[A-Za-z0-9._-]+\.[A-Za-z0-9]+(?::\d+(?:-\d+)?|#L\d+(?:-L?\d+)?)?)/g;
 
 const A = ({ href, children }: { href: string; children: string }) => (
   <a href={href} target="_blank" rel="noopener noreferrer" className="text-link underline-offset-2 hover:underline">
@@ -68,17 +74,24 @@ const A = ({ href, children }: { href: string; children: string }) => (
   </a>
 );
 
-function FileLinkButton({
-  target,
-  label,
-  code,
-  onOpen,
-}: {
-  target: FileLinkTarget;
-  label: string;
-  code?: boolean;
-  onOpen: (target: FileLinkTarget) => void;
-}) {
+/** A picture or file sent to Nootion. */
+const UPLOADED = /^\/api\/attachments\/[\w-]+$/;
+
+/** Always as tall, whatever it shows: nothing moves when it arrives. */
+const Picture = ({ src, alt }: { src: string; alt: string }) => (
+  <button
+    type="button"
+    title={alt}
+    aria-label={t("agents.files.open", { name: alt })}
+    onClick={() => openImageViewer([{ src, alt }])}
+    className="my-1 block h-72 max-w-full overflow-hidden rounded-xl border border-line bg-card outline-none hover:brightness-95 focus-visible:ring-2 focus-visible:ring-accent"
+    data-inline-picture
+  >
+    <img src={src} alt={alt} loading="lazy" className="block h-full max-w-full object-contain" />
+  </button>
+);
+
+function FileLinkButton({ target, label, code, onOpen }: { target: FileLinkTarget; label: string; code?: boolean; onOpen: (target: FileLinkTarget) => void }) {
   const full = `${target.path}${target.line ? `:${target.line}${target.endLine && target.endLine > target.line ? `-${target.endLine}` : ""}` : ""}`;
   return (
     <button
@@ -88,7 +101,7 @@ function FileLinkButton({
       data-file-link={full}
       className={
         code
-          ? "inline-flex items-baseline gap-1 rounded-md bg-fill px-1.5 py-0.5 font-mono text-[0.87em] text-link underline-offset-2 hover:underline focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+          ? "inline-flex items-baseline gap-1 rounded-md bg-fill px-1.5 py-0.5 font-mono text-xs text-link underline-offset-2 hover:underline focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
           : "inline-flex items-baseline gap-1 text-link underline-offset-2 hover:underline focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
       }
     >
@@ -108,19 +121,28 @@ function inline(text: string, onOpenFile: ((target: FileLinkTarget) => void) | n
         return <FileLinkButton key={i} target={fileTarget} label={inner} code onOpen={onOpenFile} />;
       }
       return (
-        <code key={i} className="rounded-md bg-fill px-1.5 py-0.5 text-[0.87em]">
+        <code key={i} className="rounded-md bg-fill px-1.5 py-0.5 text-xs">
           {inner}
         </code>
       );
     }
     if (part.startsWith("**")) return <strong key={i}>{inline(part.slice(2, -2), onOpenFile)}</strong>;
-    const link = /^\[([^\]]+)\]\((.+)\)$/.exec(part);
+    const link = /^(!?)\[([^\]]*)\]\((.+)\)$/.exec(part);
     if (link) {
-      const href = link[2]!;
-      const label = link[1]!;
-      if (/^file:\/\//i.test(href) && onOpenFile) {
-        const parsed = parseFileLink(href);
-        if (parsed) return <FileLinkButton key={i} target={parsed} label={label} onOpen={onOpenFile} />;
+      const href = link[3]!
+        .trim()
+        .replace(/^<(.*)>$/, "$1")
+        .replace(/\s+"[^"]*"$/, "");
+      const label = link[2] || href.split("/").pop() || href;
+      // Only what Nootion holds itself is loaded: a picture elsewhere would tell its server who reads this.
+      if (UPLOADED.test(href)) {
+        return link[1] ? (
+          <Picture key={i} src={href} alt={label} />
+        ) : (
+          <A key={i} href={href}>
+            {label}
+          </A>
+        );
       }
       if (/^https?:\/\//i.test(href)) {
         return (
@@ -129,7 +151,16 @@ function inline(text: string, onOpenFile: ((target: FileLinkTarget) => void) | n
           </A>
         );
       }
-      return <Fragment key={i}>{label}</Fragment>;
+      const parsed = parseFileLink(href) ?? (/^(?:\/|[A-Za-z]:\\)/.test(href) && !/\s/.test(href) ? parseFileLink(`file://${href}`) : null);
+      if (parsed && onOpenFile) return <FileLinkButton key={i} target={parsed} label={label} onOpen={onOpenFile} />;
+      // Brackets that are no link of ours stay as written.
+      return link[1] || parsed ? (
+        <span key={i} title={href}>
+          {label}
+        </span>
+      ) : (
+        <Fragment key={i}>{part}</Fragment>
+      );
     }
     if (/^https?:\/\//i.test(part)) {
       return (
@@ -177,7 +208,8 @@ export function blocksOf(text: string): Block[] {
       if (last?.type === "text") blocks.push({ type: "text", text: "" });
       continue;
     }
-    const heading = /^#{1,6}\s+(.*)$/.exec(line);
+    // A line that is all bold heads what follows, as agents write it.
+    const heading = /^#{1,6}\s+(.*)$/.exec(line) ?? (last?.type === "text" && last.text ? null : /^(\*\*[^*]+\*\*)\s*$/.exec(line));
     if (heading) {
       blocks.push({ type: "heading", text: heading[1]!.replace(/^\*\*(.*)\*\*$/, "$1") });
       continue;
@@ -222,27 +254,27 @@ export function RichText({
   const ctxOpenFile = useFilePreview();
   const onOpenFile = propOpenFile ?? ctxOpenFile;
   return (
-    <div className={`space-y-2.5 text-[15px] leading-[1.6] [overflow-wrap:anywhere] ${className}`}>
+    <div className={`space-y-3 text-sm leading-relaxed [overflow-wrap:anywhere] ${className}`}>
       {blocksOf(text).map((block, i) => {
         if (block.type === "code")
           return (
-            <pre key={i} className="overflow-x-auto rounded-xl bg-fill px-4 py-3 text-[13px] leading-relaxed">
+            <pre key={i} className="overflow-x-auto rounded-xl bg-fill px-4 py-3 text-xs leading-relaxed">
               {block.text}
             </pre>
           );
         if (block.type === "heading")
           return (
-            <h4 key={i} className="pt-2 text-[17px] font-semibold tracking-tight first:pt-0">
+            <h4 key={i} className="pt-2 text-base font-semibold tracking-tight first:pt-0">
               {inline(block.text, onOpenFile)}
             </h4>
           );
         if (block.type === "list")
           return (
-            <ul key={i} className="space-y-1.5">
+            <ul key={i} className="space-y-1">
               {block.items.map((item, j) => (
-                <li key={j} className="flex gap-2.5" style={{ paddingLeft: item.depth * 20 }}>
-                  <span className="min-w-3 shrink-0 text-dim tabular-nums">{item.mark}</span>
-                  <span className="min-w-0 whitespace-pre-wrap">{inline(item.text, onOpenFile)}</span>
+                <li key={j} className="flex gap-1" style={{ paddingLeft: item.depth * 20 }}>
+                  <span className="min-w-4 shrink-0 text-dim tabular-nums">{item.mark}</span>
+                  <span className="min-w-0 flex-1 whitespace-pre-wrap">{inline(item.text, onOpenFile)}</span>
                 </li>
               ))}
             </ul>
@@ -251,7 +283,7 @@ export function RichText({
           const [head, ...rows] = block.rows;
           return (
             <div key={i} className="overflow-x-auto">
-              <table className="w-full min-w-md border-collapse text-[14px]">
+              <table className="w-full min-w-md border-collapse text-sm">
                 <thead>
                   <tr>
                     {head!.map((c, j) => (
