@@ -3611,6 +3611,8 @@ export const es: Catalogue = {
   "agents.activity.system": "Eventos del sistema",
   "agents.activity.filter": "Filtrar",
   "agents.activity.all": "Todos",
+  "agents.chat.backup": "Relevo por cuota",
+  "agents.chat.noBackup": "Sin relevo",
   "agents.activity.agent": "Agente",
   "agents.activity.kind": "Tipo",
   "agents.activity.kind.progress": "Progreso",

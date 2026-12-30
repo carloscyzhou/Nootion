@@ -85,6 +85,7 @@ export const kindName = (kind: AgentKind) => (isKnownKind(kind) ? t(`agents.kind
 /** A time as people say it: only the hour when it is today. */
 export function clock(at: string): string {
   const date = new Date(at);
+  if (!Number.isFinite(date.getTime())) return "–";
   const today = date.toDateString() === new Date().toDateString();
   return new Intl.DateTimeFormat(intlLocale(), { ...(today ? {} : { month: "short", day: "numeric" }), hour: "2-digit", minute: "2-digit" }).format(date);
 }
@@ -251,6 +252,7 @@ function agoText(at: string): string {
 export function Ago({ at, className = "" }: { at: string; className?: string }) {
   useClock();
   const date = new Date(at);
+  if (!Number.isFinite(date.getTime())) return <span className={className}>–</span>;
   return (
     <time
       dateTime={at}

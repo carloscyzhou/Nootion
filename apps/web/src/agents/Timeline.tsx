@@ -31,7 +31,7 @@ const text = (value: unknown): string => (typeof value === "string" ? value : ""
 const isEcho = (m: AgentMessageInfo) =>
   (m.fromType === "system" && m.kind !== "question") ||
   ["system", "review_request", "review_result"].includes(m.kind) ||
-  m.body.startsWith("🤝 **Handoff requested**");
+  m.body?.startsWith("🤝 **Handoff requested**");
 
 /** Stopped by the plan, or going on because it is there again: near its end that may go back and forth. */
 const isQuotaStep = ({ eventType, payload: p }: AgentEventInfo) =>
@@ -79,7 +79,7 @@ const isSystem = (e: AgentEventInfo) =>
 
 /** What the tools were that a command line used, the last ones. */
 const toolsOf = ({ payload }: AgentEventInfo): string[] =>
-  Array.isArray(payload.tools) ? (payload.tools as Partial<AgentToolUse>[]).map((u) => [u.name, u.what].filter(Boolean).join(": ")) : [];
+  Array.isArray(payload.tools) ? (payload.tools as Partial<AgentToolUse>[]).map((u) => [u?.name, u?.what].filter(Boolean).join(": ")) : [];
 
 type Tuning = Partial<Record<"model" | "effort" | "tasksAtOnce", unknown>> & { presets?: Partial<Record<string, { model: string; effort: string }>> };
 /** What was set before and since: "claude-opus-5-6 high → claude-sonnet-5-6 medium". */
@@ -380,9 +380,9 @@ export function Timeline({
       : null;
     const isAbout = ({ message: m, event: e, talk }: Item) =>
       !ids ||
-      talk?.agentIds.some((id) => ids.has(id)) ||
+      talk?.agentIds?.some((id) => ids.has(id)) ||
       (m
-        ? [m.fromAgentId, m.toAgentId, ...m.mentions].some((id) => !!id && ids.has(id))
+        ? [m.fromAgentId, m.toAgentId, ...(m.mentions ?? [])].some((id) => !!id && ids.has(id))
         : (!!e?.agentId && ids.has(e.agentId)) || (e?.eventType === "task_reviewed" && !!e.taskId && !!ownTaskIds?.has(e.taskId)));
     const all = newestFirst([
       ...foldTalks((thread.data?.messages ?? []).filter((m) => !isEcho(m)), talks.data?.threads ?? []),
@@ -548,6 +548,7 @@ interface Item {
 
 /** What agents say to each other, one item a thread; what still waits for an answer, and what people say, stay by themselves. */
 export function foldTalks(messages: AgentMessageInfo[], talks: AgentTalkInfo[]): Item[] {
+  talks = talks.filter((x) => x?.last?.id && x.last.createdAt);
   const threads = new Set(talks.map((x) => x.threadId));
   const shown = new Set(talks.map((x) => x.last.id));
   const waits = (m: AgentMessageInfo) => m.kind === "question" && !m.answeredAt;
@@ -567,6 +568,7 @@ export function newestFirst<T extends Item>(items: T[]): { items: (T & { more: A
   const [shown, system]: [Shown[], T[]] = [[], []];
   // Those of one moment keep their order, turned round like the rest.
   const ordered = items
+    .filter((item) => typeof item.at === "string" && (item.message || item.event?.payload))
     .map((item, i) => ({ item, i }))
     .sort((a, b) => b.item.at.localeCompare(a.item.at) || b.i - a.i)
     .map(({ item }) => item);
@@ -797,7 +799,7 @@ function MessageItem({ message: m, talk, showTask, onReply }: { message: AgentMe
   const task = m.taskId ? tasks.find((x) => x.id === m.taskId) : undefined;
 
   // Whom it is for: those named, or inside a task the ones who have it.
-  const named = [...new Set([...(m.toAgentId ? [m.toAgentId] : []), ...m.mentions])].filter((id) => id !== m.fromAgentId);
+  const named = [...new Set([...(m.toAgentId ? [m.toAgentId] : []), ...(m.mentions ?? [])])].filter((id) => id !== m.fromAgentId);
   const targets = named.length
     ? named
     : task
@@ -805,8 +807,8 @@ function MessageItem({ message: m, talk, showTask, onReply }: { message: AgentMe
       : [];
   const names = (ids: string[]) => ids.map(nameOf).filter(Boolean).join(", ");
   const recipients = m.recipientName ?? names(targets);
-  const received = targets.filter((id) => m.readBy.includes(id));
-  const pending = targets.filter((id) => !m.readBy.includes(id));
+  const received = targets.filter((id) => m.readBy?.includes(id));
+  const pending = targets.filter((id) => !m.readBy?.includes(id));
   const toNobody = m.fromType === "human" && !targets.length;
   const openQuestion = m.kind === "question" && !m.answeredAt;
   const link = m.attachmentUrl && /^https?:/.test(m.attachmentUrl) ? m.attachmentUrl : null;

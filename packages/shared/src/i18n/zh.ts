@@ -3523,6 +3523,8 @@ export const zh: Catalogue = {
   "agents.activity.system": "系统事件",
   "agents.activity.filter": "筛选",
   "agents.activity.all": "全部",
+  "agents.chat.backup": "额度耗尽时交接给",
+  "agents.chat.noBackup": "不自动交接",
   "agents.activity.agent": "Agent",
   "agents.activity.kind": "类型",
   "agents.activity.kind.progress": "进度",

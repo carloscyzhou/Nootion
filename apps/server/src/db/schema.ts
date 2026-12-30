@@ -1651,6 +1651,7 @@ export const agentChats = sqliteTable(
     agentId: text("agent_id").references(() => agents.id, { onDelete: "set null" }),
     model: text("model").notNull().default(""),
     effort: text("effort").notNull().default(""),
+    backupAgentId: text("backup_agent_id").references(() => agents.id, { onDelete: "set null" }),
     // What was said up to a message, in short, once it was too long to be read again every time.
     summary: text("summary").notNull().default(""),
     summarizedSeq: integer("summarized_seq").notNull().default(0),

@@ -37,6 +37,7 @@ import {
   Zap,
 } from "lucide-react";
 import {
+  isBuiltInCli,
   AGENT_MAX_FILES,
   CHAT_COMPACT,
   CHAT_WAKEUP_PREFIX,
@@ -559,7 +560,7 @@ export function ChatView({ spaces, project, agentIds }: { spaces: AgentSpace[]; 
 /** Being sent, or not sent for some reason: still there when the conversation is left for a moment. */
 const sendingOf = (draft: string) => `${draft}:sending`;
 const NONE_SENT: OptimisticMessage[] = [];
-const NO_TUNE = { agentId: "", model: "", effort: "" };
+const NO_TUNE = { backupAgentId: null as string | null, agentId: "", model: "", effort: "" };
 
 function Conversation({
   chat,
@@ -732,9 +733,10 @@ function Conversation({
         if (!id) {
           const { chat: made } = await api<{ chat: AgentChatInfo }>(spacePath(spaceId, "/chats"), {
             method: "POST",
-            body: { projectId, agentId: agent!.id, model: begun.model, effort: begun.effort },
+            body: { projectId, agentId: agent!.id, backupAgentId: begun.backupAgentId, model: begun.model, effort: begun.effort },
           });
           id = made.id;
+          if (begun.backupAgentId) setBegun((now) => ({ ...now, backupAgentId: null }));
           // Opened at once with what is being said in it, without asking for anything first.
           keep(sendingOf(`chat:${id}`), NONE_SENT, () => takeKept(sendingOf(draftName), NONE_SENT));
           qc.setQueryData<AgentChatInfo[]>(["agents", spaceId, "chats"], (all) => [made, ...(all ?? []).filter((c) => c.id !== made.id)]);
@@ -1190,7 +1192,19 @@ function Conversation({
                         options={(agent && !team.some((a) => a.id === agent.id) ? [agent, ...team] : team).map(option)}
                         value={agent?.id ?? ""}
                         // Another one knows other models.
-                        onChange={([id]) => id && id !== agent?.id && tune({ agentId: id, model: "", effort: "" })}
+                        onChange={([id]) => id && id !== agent?.id && tune({ agentId: id, backupAgentId: null, model: "", effort: "" })}
+                      />
+                      <Picker
+                        chip
+                        className="w-32 shrink-0 @lg:w-44"
+                        label={t("agents.chat.backup")}
+                        value={set.backupAgentId ?? ""}
+                        options={[
+                          { value: "", label: t("agents.chat.noBackup") },
+                          ...team.filter((a) => a.id !== agent?.id && !a.archived && a.scope === "global" && isBuiltInCli(a.kind) && !project?.removedAgentIds.includes(a.id))
+                            .map((a) => ({ ...option(a), label: t("agents.chat.backup") + " " + a.name })),
+                        ]}
+                        onChange={([id]) => tune({ backupAgentId: id || null })}
                       />
                       {agent && canChooseModel(agent) && (
                         <ModelPicker

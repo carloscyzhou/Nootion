@@ -295,11 +295,13 @@ export function createAgentChats(app: FastifyInstance) {
     create(caller: AgentCaller, spaceId: string, input: z.output<typeof agentChatInput>, now = new Date()): AgentChatInfo {
       requireProject(spaceId, input.projectId);
       requireAgent(caller.userId, spaceId, input.agentId);
+      if (input.backupAgentId) requireAgent(caller.userId, spaceId, input.backupAgentId);
       return toInfo(db.insert(agentChats).values({ ...input, id: randomUUID(), spaceId, ownerUserId: caller.userId, createdAt: now, updatedAt: now }).returning().get());
     },
 
     update(caller: AgentCaller, spaceId: string, id: string, { archived, ...input }: z.output<typeof agentChatUpdateInput>, now = new Date()): AgentChatInfo {
       const chat = own(caller, spaceId, id);
+      if (input.backupAgentId) requireAgent(caller.userId, spaceId, input.backupAgentId);
       if (input.agentId && input.agentId !== chat.agentId) requireAgent(caller.userId, spaceId, input.agentId);
       return toInfo(
         db
@@ -424,22 +426,21 @@ export function createAgentChats(app: FastifyInstance) {
     // routing together. Do not return the turn to a previous reader on reset.
     quotaHandoff(caller: AgentCaller, spaceId: string, id: string, messageId: string) {
       const chat = answered(caller, spaceId, id);
-      if (caller.type !== "agent" || chat.archivedAt || chat.agentId !== caller.agentId) return { moved: false };
+      if (!chat.backupAgentId || caller.type !== "agent" || chat.archivedAt || chat.agentId !== caller.agentId) return { moved: false };
       const team = teamOf(chat.ownerUserId, spaceId);
       if (team.find((a) => a.id === caller.agentId)?.quota?.state !== "exhausted") return { moved: false };
       const project = collab.listProjects(spaceId).find((p) => p.id === chat.projectId);
       if (chat.projectId && (!project || project.archivedAt)) return { moved: false };
       const open = unanswered(db.select().from(agentMessages).where(eq(agentMessages.threadId, threadOf(id))).all());
       if (!open.some((m) => m.id === messageId) || open.some((m) => m.toAgentId !== caller.agentId)) return { moved: false };
-      const next = team.filter((a) => a.id !== caller.agentId && a.ownerUserId === chat.ownerUserId &&
+      const next = team.find((a) => a.id === chat.backupAgentId && a.id !== caller.agentId && a.ownerUserId === chat.ownerUserId &&
         a.scope === "global" && isBuiltInCli(a.kind) && a.listening && !a.paused && !a.archived &&
         !quotaOut(a.quota) && (leastLeft(a) ?? 100) > 25 && !project?.removedAgentIds.includes(a.id) &&
-        !open.some((m) => m.readBy.includes(a.id)))
-        .sort((a, b) => (leastLeft(b) ?? 50) - (leastLeft(a) ?? 50))[0];
+        !open.some((m) => m.readBy.includes(a.id)));
       if (!next) return { moved: false };
       db.transaction(() => {
         db.update(agentMessages).set({ toAgentId: next.id }).where(inArray(agentMessages.id, open.map((m) => m.id))).run();
-        db.update(agentChats).set({ agentId: next.id, model: "", effort: "", updatedAt: new Date() }).where(eq(agentChats.id, id)).run();
+        db.update(agentChats).set({ agentId: next.id, backupAgentId: null, model: "", effort: "", updatedAt: new Date() }).where(eq(agentChats.id, id)).run();
       });
       liveActivity.delete(id);
       app.liveEvents?.notifyAgentsChanged(spaceId);

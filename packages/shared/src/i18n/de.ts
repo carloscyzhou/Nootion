@@ -3615,6 +3615,8 @@ export const de: Catalogue = {
   "agents.activity.system": "Systemereignisse",
   "agents.activity.filter": "Filtern",
   "agents.activity.all": "Alle",
+  "agents.chat.backup": "Ersatz bei Limit",
+  "agents.chat.noBackup": "Keine Übergabe",
   "agents.activity.agent": "Agent",
   "agents.activity.kind": "Art",
   "agents.activity.kind.progress": "Fortschritt",

@@ -382,7 +382,11 @@ it("moves pending messages on quota exhaustion without replaying them on reset",
   const path = url(`/chats/${chat.id}/quota-handoff`);
   expect((await call(token, path, { messageId: first.id })).moved).toBe(false);
   await call(token, beat, { status: "idle", quota: { state: "exhausted" } });
+  expect((await call(token, path, { messageId: first.id })).moved).toBe(false);
+  await admin.patch(url(`/chats/${chat.id}`), { backupAgentId: worker.agent.id });
+  expect((await read()).chat.backupAgentId).toBe(worker.agent.id);
   expect((await call(token, path, { messageId: first.id })).moved).toBe(true);
+  expect((await read()).chat.backupAgentId).toBeNull();
   expect((await read()).chat.agentId).toBe(worker.agent.id);
   await call(token, beat, { status: "idle", quota: null });
   expect((await call(token, inbox)).messages).toHaveLength(0);

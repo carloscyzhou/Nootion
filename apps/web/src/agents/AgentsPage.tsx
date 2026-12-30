@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Component, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useSearchParams } from "react-router-dom";
 import { keepPreviousData, useQueries, useQuery } from "@tanstack/react-query";
 import {
@@ -634,6 +634,7 @@ export function AgentsPage() {
 
             {/* Bounded main viewport area */}
             <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+              <AgentViewBoundary key={view}>
               {task && taskSpace ? (
                 <AgentSpaceProvider value={taskSpace}>
                   <TaskView key={task.id} task={task} />
@@ -682,6 +683,7 @@ export function AgentsPage() {
                   }
                 />
               )}
+              </AgentViewBoundary>
             </div>
           </section>
         </div>
@@ -1033,4 +1035,21 @@ function ArchivedChats({ space }: { space: AgentSpace }) {
       {restore.isError && <span role="alert" className="text-xs text-bad">{String(restore.error)}</span>}
     </div>
   );
+}
+
+class AgentViewBoundary extends Component<{ children: ReactNode }> {
+  state = { failed: false };
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return (
+      <Empty
+        icon={CircleAlert}
+        title={t("agents.loadFailed")}
+        action={<Button onClick={() => window.location.reload()}>{t("connectors.retry")}</Button>}
+      />
+    );
+  }
 }

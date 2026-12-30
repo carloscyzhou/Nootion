@@ -533,3 +533,9 @@ it("folds what agents say to each other into one item a thread", () => {
   // An open question can still be answered, and people's words stay.
   expect(items.map((x) => [x.id, x.talk?.count])).toEqual([["2", undefined], ["3", undefined], ["4", 4], ["5", undefined]]);
 });
+
+it("keeps activity visible when a thread lacks its last message or an event lacks its payload", () => {
+  expect(foldTalks([], [{ threadId: "old" } as never])).toEqual([]);
+  const valid = { id: "ok", at: "2", event: { eventType: "task_created", payload: {} }, message: null };
+  expect(newestFirst([valid, { ...valid, id: "old", event: { eventType: "task_blocked" } }] as never).items.map(x => x.id)).toEqual(["ok"]);
+});

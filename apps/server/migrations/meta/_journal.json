@@ -687,6 +687,13 @@
       "when": 1798600000000,
       "tag": "0099_cli_archive_project_color",
       "breakpoints": true
+    },
+    {
+      "idx": 98,
+      "version": "6",
+      "when": 1798601000000,
+      "tag": "0100_chat_backup",
+      "breakpoints": true
     }
   ]
 }

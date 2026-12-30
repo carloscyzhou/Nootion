@@ -3586,6 +3586,8 @@ export const en = {
   "agents.activity.system": "System events",
   "agents.activity.filter": "Filter",
   "agents.activity.all": "All",
+  "agents.chat.backup": "Quota backup",
+  "agents.chat.noBackup": "No handoff",
   "agents.activity.agent": "Agent",
   "agents.activity.kind": "Type",
   "agents.activity.kind.progress": "Progress",

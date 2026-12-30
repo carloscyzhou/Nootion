@@ -3610,6 +3610,8 @@ export const it: Catalogue = {
   "agents.activity.system": "Eventi di sistema",
   "agents.activity.filter": "Filtra",
   "agents.activity.all": "Tutti",
+  "agents.chat.backup": "Riserva per quota",
+  "agents.chat.noBackup": "Nessun passaggio",
   "agents.activity.agent": "Agente",
   "agents.activity.kind": "Tipo",
   "agents.activity.kind.progress": "Avanzamento",
