@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Folder, FolderGit2, GitBranch, Lock, Maximize2, Minimize2, RefreshCw, UserPlus } from "lucide-react";
+import { AlertCircle, CheckCircle2, Folder, FolderGit2, GitBranch, Loader2, Lock, Maximize2, Minimize2, RefreshCw, UserPlus } from "lucide-react";
 import { AGENT_MAX_BODY_CHARS, repositoryKey, t, type AgentProject } from "@nootion/shared";
 import { githubReposKey } from "../components/GithubRepos";
 import { ErrorText, Modal } from "../components/ui";
@@ -87,9 +87,33 @@ function ProjectForm({
     queryKey: githubReposKey,
     queryFn: () =>
       api<{ token: boolean; repos: { name: string; description: string | null; private: boolean; url: string }[] }>("/github/repos"),
+    staleTime: 5 * 60_000,
     retry: false,
   });
   const [refreshingRepos, setRefreshingRepos] = useState(false);
+  const [checkingRepo, setCheckingRepo] = useState(false);
+  const [repoCheck, setRepoCheck] = useState<
+    | { ok: true; name: string; private: boolean; canPush: boolean }
+    | { ok: false; code: string; message: string }
+    | null
+  >(null);
+  const checkRepositoryAccess = async (raw: string) => {
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    setCheckingRepo(true);
+    setRepoCheck(null);
+    try {
+      const res = await api<
+        | { ok: true; name: string; private: boolean; canPush: boolean; url: string; branch: string }
+        | { ok: false; code: string; message: string }
+      >(`/github/repo-check?url=${encodeURIComponent(trimmed)}`);
+      setRepoCheck(res);
+    } catch (e) {
+      setRepoCheck({ ok: false, code: "github_unreachable", message: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setCheckingRepo(false);
+    }
+  };
   const refreshGithubRepos = async () => {
     setRefreshingRepos(true);
     try {
@@ -206,7 +230,8 @@ function ProjectForm({
                         pill
                         search
                         disabled={!canEdit}
-                        className="max-w-48 shrink-0"
+                        menuWidth={420}
+                        className="max-w-56 shrink-0"
                         label={t("github.mine")}
                         options={githubRepos.data!.repos.map((r) => ({
                           value: r.name,
@@ -223,6 +248,7 @@ function ProjectForm({
                         onChange={([picked]) => {
                           if (!picked) return;
                           setBadRepository(false);
+                          setRepoCheck(null);
                           set({ repository: picked });
                         }}
                       />
@@ -237,6 +263,11 @@ function ProjectForm({
                         <RefreshCw size={14} className={refreshingRepos ? "animate-spin motion-reduce:animate-none" : ""} aria-hidden />
                       </button>
                     </div>
+                  ) : githubRepos.isLoading ? (
+                    <span className="inline-flex h-8 items-center gap-1.5 rounded-full bg-fill px-3 text-xs text-dim">
+                      <Loader2 size={12} className="shrink-0 animate-spin motion-reduce:animate-none" aria-hidden />
+                      {t("github.mine")}
+                    </span>
                   ) : undefined
                 }
               >
@@ -247,6 +278,7 @@ function ProjectForm({
                     maxLength={500}
                     onChange={(e) => {
                       setBadRepository(false);
+                      setRepoCheck(null);
                       set({ repository: e.target.value });
                     }}
                     placeholder="owner/name or https://github.com/owner/name"
@@ -255,7 +287,51 @@ function ProjectForm({
                     className="w-full min-w-0 bg-transparent py-2.5 text-sm outline-none placeholder:text-dim"
                     data-project-repository
                   />
+                  {draft.repository.trim() && (
+                    <button
+                      type="button"
+                      disabled={checkingRepo}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        void checkRepositoryAccess(draft.repository);
+                      }}
+                      className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg bg-card px-2.5 text-xs font-medium text-ink ring-1 ring-line transition-colors outline-none hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
+                      data-repo-check
+                    >
+                      {checkingRepo && <Loader2 size={12} className="shrink-0 animate-spin motion-reduce:animate-none" aria-hidden />}
+                      {t(checkingRepo ? "github.checking" : "github.check")}
+                    </button>
+                  )}
                 </label>
+                {repoCheck && (
+                  <p
+                    role="status"
+                    className={`mt-1.5 flex items-center gap-1.5 text-xs ${repoCheck.ok ? "text-good" : "text-bad"}`}
+                    data-repo-check-result={repoCheck.ok ? "ok" : "error"}
+                  >
+                    {repoCheck.ok ? (
+                      <>
+                        <CheckCircle2 size={13} className="shrink-0" aria-hidden />
+                        <span className="truncate">
+                          {t("github.reachable", {
+                            name: repoCheck.name,
+                            visibility: t(repoCheck.private ? "github.private" : "github.public"),
+                            access: t(repoCheck.canPush ? "github.canPush" : "github.readOnly"),
+                          })}
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <AlertCircle size={13} className="shrink-0" aria-hidden />
+                        <span className="min-w-0 [overflow-wrap:anywhere]">
+                          {t(`github.error.${repoCheck.code}` as Parameters<typeof t>[0]) !== `github.error.${repoCheck.code}`
+                            ? t(`github.error.${repoCheck.code}` as Parameters<typeof t>[0])
+                            : repoCheck.message}
+                        </span>
+                      </>
+                    )}
+                  </p>
+                )}
                 {badRepository && (
                   <p role="alert" className="mt-1.5 text-sm text-bad">
                     {t("agents.project.badRepository")}

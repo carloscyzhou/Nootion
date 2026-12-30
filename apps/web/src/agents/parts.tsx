@@ -463,6 +463,7 @@ export function Picker({
   chip,
   arrow = !bare,
   onCustom,
+  menuWidth,
   className = "",
 }: {
   options: PickerOption[];
@@ -485,6 +486,8 @@ export function Picker({
   arrow?: boolean;
   /** What is typed may be taken too, when it isn't in the list. */
   onCustom?: (text: string) => void;
+  /** Custom popover width in pixels; defaults to clamping the trigger button width between 240 and 480. */
+  menuWidth?: number;
   className?: string;
 }) {
   const button = useRef<HTMLButtonElement>(null);
@@ -543,7 +546,7 @@ export function Picker({
         )}
       </button>
       {open && (
-        <Popover anchor={button.current} onClose={close} width={Math.max(240, Math.min(button.current?.offsetWidth ?? 0, 480))}>
+        <Popover anchor={button.current} onClose={close} width={menuWidth ?? Math.max(240, Math.min(button.current?.offsetWidth ?? 0, 480))}>
           <PickerList
             options={options}
             chosen={chosen}
@@ -680,7 +683,7 @@ function PickerList({
                 {o.icon}
                 <span className="min-w-0 flex-1">
                   <span className="block truncate">{o.label}</span>
-                  {o.hint && <span className="block text-xs text-dim">{o.hint}</span>}
+                  {o.hint && <span className="line-clamp-2 block text-xs text-dim">{o.hint}</span>}
                 </span>
                 {o.extra}
                 {selected && !multiple && <Check size={14} className="shrink-0 text-link" />}
