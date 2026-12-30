@@ -648,7 +648,11 @@ async function runCli(
   const stdoutChunks: Buffer[] = [];
   const stderrChunks: Buffer[] = [];
   const binary = findCli(kind) ?? spec.binary;
-  const spawnEnv = isolatedCliSpawnEnv(kind, os.homedir(), cliEnv(os.homedir(), spec.env));
+  const spawnEnv: NodeJS.ProcessEnv = {
+    GIT_TERMINAL_PROMPT: "0",
+    GCM_INTERACTIVE: "never",
+    ...isolatedCliSpawnEnv(kind, os.homedir(), cliEnv(os.homedir(), spec.env)),
+  };
   const spawnArgs = kind === "antigravity" ? antigravityIsolationArgs(spec.args, spawnEnv) : spec.args;
   const command = formatProbeCommand(binary, spawnArgs);
   const source = probe ? "probe" : "execution";
