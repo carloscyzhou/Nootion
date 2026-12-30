@@ -1,6 +1,6 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Folder, FolderGit2, GitBranch, Lock, RefreshCw, UserPlus } from "lucide-react";
+import { Folder, FolderGit2, GitBranch, Lock, Maximize2, Minimize2, RefreshCw, UserPlus } from "lucide-react";
 import { AGENT_MAX_BODY_CHARS, repositoryKey, t, type AgentProject } from "@nootion/shared";
 import { githubReposKey } from "../components/GithubRepos";
 import { ErrorText, Modal } from "../components/ui";
@@ -9,7 +9,7 @@ import { ask } from "../lib/confirm";
 import { AgentSpaceProvider, useAgentAction, useAgentBoard, useAgentSpace } from "./data";
 import { projectColor } from "./Board";
 import { PageTree } from "./PageTree";
-import { AgentMark, areaClass, Button, Picker, Switch } from "./parts";
+import { AgentMark, areaClass, Button, Picker } from "./parts";
 import { Pane, PaneFoot, Section } from "./Split";
 
 /** A project made, or changed: what all its tasks will have without being told again. */
@@ -112,11 +112,26 @@ function ProjectForm({
     pageIds: project?.pageIds ?? [],
     rules: project?.rules ?? "",
     repository: project?.repository ?? "",
-    skipReview: project?.skipReview ?? true,
   });
   const [badRepository, setBadRepository] = useState(false);
+  const [rulesFullscreen, setRulesFullscreen] = useState(false);
   const set = (part: Partial<typeof draft>) => setDraft((d) => ({ ...d, ...part }));
   const removedMembers = liveProject ? allAgents.filter((a) => !a.revokedAt && liveProject.removedAgentIds?.includes(a.id)) : [];
+
+  useEffect(() => {
+    if (!rulesFullscreen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      setRulesFullscreen(false);
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [rulesFullscreen]);
+
+  const hasGithubRepos = !!(githubRepos.data?.token && githubRepos.data.repos.length > 0);
+
   return (
     <form
       onSubmit={(e) => {
@@ -137,12 +152,20 @@ function ProjectForm({
       data-project-form
     >
       <Pane onClose={onClose}>
-        <div className="flex min-h-0 flex-1 flex-col gap-5 px-5 pt-7 pb-5 max-md:overflow-y-auto md:gap-7 md:px-9 md:pt-9">
-          <fieldset disabled={!canEdit} className="flex min-w-0 shrink-0 items-center gap-3 pr-9">
-            <label className="relative flex size-9 shrink-0 items-center justify-center rounded-lg hover:bg-fill focus-within:ring-2 focus-within:ring-accent" title={t("button.color")}>
-              <Folder size={28} style={{ color: projectColor(project?.id ?? "", draft.color) }} fill="currentColor" fillOpacity={0.15} />
-              <input type="color" aria-label={t("button.color")} className="absolute inset-0 size-full cursor-pointer opacity-0"
-                value={projectColor(project?.id ?? "", draft.color)} onChange={(e) => set({ color: e.target.value })} />
+        <div className="shrink-0 border-b border-line px-6 py-4 pr-14 md:px-8">
+          <fieldset disabled={!canEdit} className="flex min-w-0 items-center gap-3">
+            <label
+              className="relative flex size-9 shrink-0 items-center justify-center rounded-lg hover:bg-fill focus-within:ring-2 focus-within:ring-accent"
+              title={t("button.color")}
+            >
+              <Folder size={24} style={{ color: projectColor(project?.id ?? "", draft.color) }} fill="currentColor" fillOpacity={0.15} />
+              <input
+                type="color"
+                aria-label={t("button.color")}
+                className="absolute inset-0 size-full cursor-pointer opacity-0"
+                value={projectColor(project?.id ?? "", draft.color)}
+                onChange={(e) => set({ color: e.target.value })}
+              />
             </label>
             <input
               data-focus-first
@@ -151,46 +174,42 @@ function ProjectForm({
               onChange={(e) => setName(e.target.value)}
               placeholder={t("agents.connect.name")}
               aria-label={t("agents.connect.name")}
-              className="w-full min-w-0 flex-1 bg-transparent text-3xl font-semibold tracking-tight outline-none placeholder:text-dim/50"
+              className="w-full min-w-0 flex-1 bg-transparent text-xl font-semibold tracking-tight outline-none placeholder:text-dim/50"
               data-project-name
             />
-            {draft.color && <Button type="button" small variant="plain" onClick={() => set({ color: null })}>{t("button.color.default")}</Button>}
+            {draft.color && (
+              <Button type="button" small variant="plain" onClick={() => set({ color: null })}>
+                {t("button.color.default")}
+              </Button>
+            )}
+            {children}
           </fieldset>
-          <fieldset disabled={!canEdit} className="grid min-w-0 grid-cols-1 gap-5 md:min-h-0 md:flex-1 md:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)] md:grid-rows-[minmax(0,1fr)] md:gap-7">
+        </div>
+
+        <div className="flex min-h-0 flex-1 flex-col gap-4 px-6 py-5 max-md:overflow-y-auto md:px-8 md:py-6">
+          <fieldset
+            disabled={!canEdit}
+            className="grid min-w-0 grid-cols-1 gap-6 md:min-h-0 md:flex-1 md:grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)] md:grid-rows-[minmax(0,1fr)]"
+          >
             <PageTree className="max-md:h-64" value={draft.pageIds} onChange={(pageIds) => set({ pageIds })} />
-            {/* Scrolls by itself: nothing in it gives way to what stands beside it. */}
+            {/* Right column: repository + full-height rules editor (+ removed members if any). */}
             <div
-              className="ag-scroll -m-1 flex min-w-0 flex-col gap-5 p-1 *:shrink-0 md:min-h-0 md:overflow-y-auto md:overscroll-contain"
+              className="ag-scroll flex min-w-0 flex-col gap-5 md:min-h-0 md:overflow-y-auto md:overscroll-contain"
               data-project-settings
             >
-              <Section title={t("agents.project.repository")}>
-                <div className="flex min-w-0 items-center gap-2">
-                  <label className="flex min-w-0 flex-1 items-center gap-2.5 rounded-xl bg-fill px-3.5 focus-within:ring-2 focus-within:ring-accent">
-                    <GitBranch size={15} className="shrink-0 text-dim" />
-                    <input
-                      value={draft.repository}
-                      maxLength={500}
-                      onChange={(e) => {
-                        setBadRepository(false);
-                        set({ repository: e.target.value });
-                      }}
-                      placeholder="owner/name or https://github.com/owner/name"
-                      aria-label={t("agents.project.repository")}
-                      aria-invalid={badRepository || undefined}
-                      className="w-full min-w-0 bg-transparent py-2.5 text-sm outline-none placeholder:text-dim"
-                      data-project-repository
-                    />
-                  </label>
-                  {githubRepos.data?.token && githubRepos.data.repos.length > 0 && (
-                    <>
+              <Section
+                title={t("agents.project.repository")}
+                aside={
+                  hasGithubRepos ? (
+                    <div className="flex items-center gap-1.5">
                       <Picker
                         pill
                         search
                         disabled={!canEdit}
-                        className="max-w-44 shrink-0"
+                        className="max-w-48 shrink-0"
                         label={t("github.mine")}
                         placeholder={t("github.mine")}
-                        options={githubRepos.data.repos.map((r) => ({
+                        options={githubRepos.data!.repos.map((r) => ({
                           value: r.name,
                           label: r.name,
                           icon: r.private ? (
@@ -214,35 +233,66 @@ function ProjectForm({
                         onClick={() => void refreshGithubRepos()}
                         aria-label={t("github.reload")}
                         title={t("github.reload")}
-                        className="flex size-9 shrink-0 items-center justify-center rounded-full bg-fill text-dim transition-colors outline-none hover:bg-fill-hover hover:text-ink focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
+                        className="flex size-8 shrink-0 items-center justify-center rounded-lg text-dim transition-colors outline-none hover:bg-fill hover:text-ink focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
                       >
                         <RefreshCw size={14} className={refreshingRepos ? "animate-spin motion-reduce:animate-none" : ""} aria-hidden />
                       </button>
-                    </>
-                  )}
-                </div>
+                    </div>
+                  ) : undefined
+                }
+              >
+                <label className="flex min-w-0 items-center gap-2.5 rounded-xl bg-fill px-3.5 focus-within:ring-2 focus-within:ring-accent">
+                  <GitBranch size={15} className="shrink-0 text-dim" />
+                  <input
+                    value={draft.repository}
+                    maxLength={500}
+                    onChange={(e) => {
+                      setBadRepository(false);
+                      set({ repository: e.target.value });
+                    }}
+                    placeholder="owner/name or https://github.com/owner/name"
+                    aria-label={t("agents.project.repository")}
+                    aria-invalid={badRepository || undefined}
+                    className="w-full min-w-0 bg-transparent py-2.5 text-sm outline-none placeholder:text-dim"
+                    data-project-repository
+                  />
+                </label>
                 {badRepository && (
                   <p role="alert" className="mt-1.5 text-sm text-bad">
                     {t("agents.project.badRepository")}
                   </p>
                 )}
               </Section>
-              <label className="flex flex-col">
-                <span className="mb-2.5 text-sm font-semibold">{t("agents.project.rules")}</span>
+
+              <div className="flex min-h-0 flex-1 flex-col">
+                <div className="mb-2 flex h-7 items-center justify-between gap-2">
+                  <label htmlFor="project-rules-input" className="text-sm font-semibold text-ink">
+                    {t("agents.project.rules")}
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setRulesFullscreen(true)}
+                    className="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-xs font-medium text-dim transition-colors outline-none hover:bg-fill hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
+                    title={t("agents.editor.expand")}
+                    data-project-rules-expand
+                  >
+                    <Maximize2 size={13} aria-hidden />
+                    <span>{t("agents.editor.expand")}</span>
+                  </button>
+                </div>
                 <textarea
+                  id="project-rules-input"
                   value={draft.rules}
                   maxLength={AGENT_MAX_BODY_CHARS}
                   onChange={(e) => set({ rules: e.target.value })}
                   placeholder={t("agents.rules.placeholder")}
-                  className={`${areaClass} h-64 overflow-y-auto overscroll-contain`}
+                  className={`${areaClass} min-h-64 flex-1 overflow-y-auto overscroll-contain`}
                   data-project-rules
                 />
-              </label>
-              <div className="flex h-11 items-center" title={t("agents.task.noReviewOn")} data-project-skip-review>
-                <Switch checked={draft.skipReview} onChange={(skipReview) => set({ skipReview })} label={t("agents.task.noReview")} disabled={!canEdit} />
               </div>
+
               {liveProject && removedMembers.length > 0 && (
-                <div className="space-y-1">
+                <div className="shrink-0 space-y-1">
                   <p className="text-xs text-dim">{t("agents.project.removedMembers")}</p>
                   <ul className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-canvas">
                     {removedMembers.map((a) => (
@@ -281,11 +331,10 @@ function ProjectForm({
           </fieldset>
           <ErrorText error={save.error ?? remove.error ?? memberAct.error} />
         </div>
+
         <PaneFoot>
-          {children}
-          <span className="flex-1" />
           {project && canEdit && (
-            <>
+            <div className="flex items-center gap-2">
               <Button
                 type="button"
                 variant="plain"
@@ -311,14 +360,54 @@ function ProjectForm({
               >
                 {t("common.delete")}
               </Button>
-            </>
+            </div>
           )}
-          {canEdit && (
-            <Button type="submit" disabled={!name.trim() || save.isPending}>
-              {project ? t("common.save") : t("common.create")}
+          <span className="flex-1" />
+          <div className="flex items-center gap-2">
+            <Button type="button" variant="plain" onClick={onClose}>
+              {t("common.cancel")}
             </Button>
-          )}
+            {canEdit && (
+              <Button type="submit" disabled={!name.trim() || save.isPending}>
+                {project ? t("common.save") : t("common.create")}
+              </Button>
+            )}
+          </div>
         </PaneFoot>
+
+        {rulesFullscreen && (
+          <div
+            className="fixed inset-0 z-50 flex flex-col bg-card"
+            role="dialog"
+            aria-modal="true"
+            aria-label={t("agents.project.rules")}
+            data-project-rules-fullscreen
+          >
+            <div className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-line px-6">
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="truncate text-base font-semibold text-ink">{t("agents.project.rules")}</span>
+                {name.trim() && <span className="truncate text-xs text-dim">{name}</span>}
+              </div>
+              <Button type="button" small variant="plain" onClick={() => setRulesFullscreen(false)} data-project-rules-collapse>
+                <Minimize2 size={14} aria-hidden />
+                <span>{t("agents.less")}</span>
+              </Button>
+            </div>
+            <div className="flex min-h-0 flex-1 flex-col p-6">
+              <textarea
+                autoFocus
+                disabled={!canEdit}
+                value={draft.rules}
+                maxLength={AGENT_MAX_BODY_CHARS}
+                onChange={(e) => set({ rules: e.target.value })}
+                placeholder={t("agents.rules.placeholder")}
+                aria-label={t("agents.project.rules")}
+                className={`${areaClass} min-h-0 flex-1 resize-none overflow-y-auto overscroll-contain leading-relaxed`}
+                data-project-rules-fullscreen-input
+              />
+            </div>
+          </div>
+        )}
       </Pane>
     </form>
   );
