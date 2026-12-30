@@ -221,7 +221,7 @@ export function officialLoginCommand(kind: AgentKind, home = os.homedir()): { bi
   const bin = findCli(kind, home) ?? kind;
   if (kind === "claude-code") return { binary: bin, args: ["auth", "login"] };
   if (kind === "codex") return { binary: bin, args: ["login"] };
-  if (kind === "antigravity") return { binary: bin, args: ["auth", "login"] };
+  if (kind === "antigravity") return { binary: bin, args: ["login"] };
   if (kind === "gemini-cli") return { binary: bin, args: ["auth", "login"] };
   if (kind === "copilot") return { binary: bin, args: ["auth", "login"] };
   if (kind === "qwen-code") return { binary: bin, args: ["auth", "login"] };
