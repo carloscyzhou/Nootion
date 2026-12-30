@@ -34,6 +34,22 @@ export interface AgentChatInfo {
   updatedAt: string;
 }
 
+/** Sums up all that was said before: a command of a conversation, carried out by whoever runs the agent. */
+export const CHAT_COMPACT = "/compact";
+
+/**
+ * The messages of a person that still get an answer, oldest first: an answer settles its question and all before it. That
+ * a message was received, or how a task it made went, is no answer.
+ */
+export function unanswered<T extends Pick<AgentMessageInfo, "id" | "seq" | "fromType" | "kind" | "replyToId">>(messages: T[]): T[] {
+  const seqOf = new Map(messages.map((m) => [m.id, m.seq]));
+  const settled = Math.max(
+    0,
+    ...messages.filter((m) => m.fromType === "agent" && m.kind !== "status_update" && !m.id.startsWith("rcpt-")).map((m) => (m.replyToId ? (seqOf.get(m.replyToId) ?? 0) : m.seq)),
+  );
+  return messages.filter((m) => m.fromType === "human" && m.seq > settled).sort((a, b) => a.seq - b.seq);
+}
+
 const id = z.string().trim().min(1).max(64);
 
 export const agentChatInput = z.object({
@@ -57,6 +73,8 @@ export const agentChatMessageInput = z
     fileIds: z.array(id).max(20).default([]),
     /** Said over again from this message of one's own on: it and what came after it go. */
     replaceId: id.optional(),
+    /** While another message is being answered: after it, or instead of it. */
+    mode: z.enum(["queue", "interrupt"]).default("queue"),
   })
   .refine((m) => m.body || m.fileIds.length, { message: "Empty message" });
 

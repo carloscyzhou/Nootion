@@ -49,7 +49,7 @@ import {
 } from "@nootion/shared";
 import { createAgentChats } from "../agent-chats.js";
 import { createAgentPlans } from "../agent-plans.js";
-import { listWorkspaceChanges, readWorkspaceFile, resolveLocalWorkspace } from "../agent-workspace.js";
+import { listWorkspaceChanges, listWorkspaceTree, readWorkspaceFile, resolveLocalWorkspace } from "../agent-workspace.js";
 import { agentCallerIn, conversationScope, kindOfClient, MCP_CLIENT_HEADER, resolveSpaceCaller, WAIT_HEADER, waits, type AgentCaller } from "../agents.js";
 import { connectScript, PAIRING_CODE, runnerSource } from "../agent-pairing.js";
 import { findTokenUser } from "../api-tokens.js";
@@ -604,6 +604,19 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
     });
   });
 
+  app.get<{ Params: { spaceId: string; taskId: string } }>("/spaces/:spaceId/agents/tasks/:taskId/tree", async (req) => {
+    const task = app.agentCollab.getTask(req.params.spaceId, req.params.taskId, resolveSpaceCaller(app, req, req.params.spaceId));
+    return listWorkspaceTree(
+      resolveLocalWorkspace(app, {
+        spaceId: req.params.spaceId,
+        projectId: task.project?.id ?? null,
+        worktree: task.worktree,
+        handoffWorktree: task.handoff?.worktree ?? null,
+        repository: task.project?.repository ?? null,
+      }),
+    );
+  });
+
   app.get<{ Params: { spaceId: string; taskId: string }; Querystring: { path?: string; commit?: string } }>(
     "/spaces/:spaceId/agents/tasks/:taskId/file",
     async (req) => {
@@ -684,9 +697,12 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
     chat: chats.create(inPerson(req, req.params.spaceId), req.params.spaceId, parseBody(agentChatInput, req.body)),
   }));
   app.get<InChat>("/spaces/:spaceId/agents/chats/:chatId", async (req) => chats.read(inPerson(req, req.params.spaceId), req.params.spaceId, req.params.chatId));
-  app.patch<InChat>("/spaces/:spaceId/agents/chats/:chatId", async (req) => ({
-    chat: chats.update(inPerson(req, req.params.spaceId), req.params.spaceId, req.params.chatId, parseBody(agentChatUpdateInput, req.body)),
-  }));
+  app.patch<InChat>("/spaces/:spaceId/agents/chats/:chatId", async (req) => {
+    const { spaceId, chatId } = req.params;
+    // The agent that answers in it finds a name for it, and changes nothing else.
+    if (req.tokenScope?.agentId) return { chat: chats.name(resolveSpaceCaller(app, req, spaceId), spaceId, chatId, parseBody(agentChatUpdateInput.pick({ title: true }).required(), req.body).title) };
+    return { chat: chats.update(inPerson(req, spaceId), spaceId, chatId, parseBody(agentChatUpdateInput, req.body)) };
+  });
   app.post<InChat>("/spaces/:spaceId/agents/chats/:chatId/messages", async (req) => {
     const caller = inPerson(req, req.params.spaceId);
     const input = await withFiles(caller, req.params.spaceId, parseBody(agentChatMessageInput, req.body));
@@ -705,33 +721,22 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
   app.post<InChat>("/spaces/:spaceId/agents/chats/:chatId/activity", async (req) =>
     chats.reportActivity(resolveSpaceCaller(app, req, req.params.spaceId), req.params.spaceId, req.params.chatId, parseBody(agentChatActivityInput, req.body)),
   );
-  app.get<{ Params: { spaceId: string; chatId: string }; Querystring: { commit?: string } }>("/spaces/:spaceId/agents/chats/:chatId/files", async (req) => {
-    const caller = inPerson(req, req.params.spaceId);
-    const { chat } = chats.read(caller, req.params.spaceId, req.params.chatId);
-    const project = chat.projectId ? app.agentCollab.listProjects(req.params.spaceId).find((p) => p.id === chat.projectId) : undefined;
-    const rootDir = resolveLocalWorkspace(app, {
-      spaceId: req.params.spaceId,
-      projectId: chat.projectId,
-      repository: project?.repository ?? null,
-    });
-    return listWorkspaceChanges(rootDir, { commit: req.query.commit });
+  /** Where the code a conversation is about is on this computer; "new" is one that isn't begun yet. */
+  const chatRoot = (req: FastifyRequest<InChat & { Querystring: { projectId?: string; path?: string; commit?: string } }>) => {
+    const { spaceId, chatId } = req.params;
+    const caller = inPerson(req, spaceId);
+    const projectId = chatId === "new" ? (req.query.projectId ?? null) : chats.read(caller, spaceId, chatId).chat.projectId;
+    const project = projectId ? app.agentCollab.listProjects(spaceId).find((p) => p.id === projectId) : undefined;
+    return resolveLocalWorkspace(app, { spaceId, projectId: project?.id ?? null, repository: project?.repository ?? null });
+  };
+  app.get<InChat & { Querystring: { projectId?: string } }>("/spaces/:spaceId/agents/chats/:chatId/tree", async (req) => listWorkspaceTree(chatRoot(req)));
+  app.get<InChat & { Querystring: { projectId?: string; commit?: string } }>("/spaces/:spaceId/agents/chats/:chatId/files", async (req) => listWorkspaceChanges(chatRoot(req), { commit: req.query.commit }));
+  app.get<InChat & { Querystring: { projectId?: string; path?: string; commit?: string } }>("/spaces/:spaceId/agents/chats/:chatId/file", async (req) => {
+    const root = chatRoot(req);
+    const filePath = req.query.path?.trim();
+    if (!filePath) throw new HttpError(400, "path_required", "Query parameter `path` is required.");
+    return { file: readWorkspaceFile(root, filePath, { commit: req.query.commit }) };
   });
-  app.get<{ Params: { spaceId: string; chatId: string }; Querystring: { path?: string; commit?: string } }>(
-    "/spaces/:spaceId/agents/chats/:chatId/file",
-    async (req) => {
-      const caller = inPerson(req, req.params.spaceId);
-      const { chat } = chats.read(caller, req.params.spaceId, req.params.chatId);
-      const filePath = req.query.path?.trim();
-      if (!filePath) throw new HttpError(400, "path_required", "Query parameter `path` is required.");
-      const project = chat.projectId ? app.agentCollab.listProjects(req.params.spaceId).find((p) => p.id === chat.projectId) : undefined;
-      const rootDir = resolveLocalWorkspace(app, {
-        spaceId: req.params.spaceId,
-        projectId: chat.projectId,
-        repository: project?.repository ?? null,
-      });
-      return { file: readWorkspaceFile(rootDir, filePath, { commit: req.query.commit }) };
-    },
-  );
 
   app.post<{ Params: { spaceId: string; taskId: string } }>("/spaces/:spaceId/agents/tasks/:taskId/accept-handoff", async (req) => {
     const caller = resolveSpaceCaller(app, req, req.params.spaceId);
