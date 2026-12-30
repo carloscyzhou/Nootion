@@ -3761,7 +3761,7 @@ export const es: Catalogue = {
   "skills.error.many": "Como máximo {max} habilidades.",
   "skills.error.exists": "Ya existe una habilidad llamada «{name}»: modifica esa.",
   "skills.error.long": "Esta habilidad tiene {length} caracteres y caben {max} como máximo: no se guardó nada.",
-  "agents.quota.panel.title": "Cuota y consumo",
+  "agents.quota.panel.title": "Cuentas y uso",
   "agents.quota.panel.available": "Agentes disponibles",
   "agents.quota.panel.limited": "Cuota limitada",
   "agents.quota.panel.tokensToday": "Tokens hoy",

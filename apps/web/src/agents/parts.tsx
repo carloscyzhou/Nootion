@@ -94,14 +94,14 @@ export function quotaText(quota: AgentQuota | null, conversation = false): strin
   if (!quota) return "";
   if (quota.state === "unknown") return t("agents.quota.unknown");
   if (quota.state === "low") {
-    return [t("agents.quota.low"), quota.resetsAt && t("agents.quota.until", { time: clock(quota.resetsAt) })].filter(Boolean).join(" · ");
+    return [t("agents.quota.low"), quota.resetsAt && t("agents.quota.until", { time: clock(quota.resetsAt) })].filter(Boolean).join(" ");
   }
   if (quota.state === "signed_out") return t("agents.quota.signedOut");
   // Nothing tries for a conversation: a person writes in it.
   const past = quota.resetsAt && new Date(quota.resetsAt) <= new Date();
   if (conversation && past) return t("agents.quota.back");
   const when = quota.resetsAt && !past ? t(quota.state === "probing" ? "agents.quota.retry" : "agents.quota.until", { time: clock(quota.resetsAt) }) : "";
-  return [t(quota.inferred ? "agents.quota.maybe" : "agents.quota.exhausted"), when].filter(Boolean).join(" · ");
+  return [t(quota.inferred ? "agents.quota.maybe" : "agents.quota.exhausted"), when].filter(Boolean).join(" ");
 }
 
 /** Nearly used up: it finishes what it has, and takes nothing new on. */

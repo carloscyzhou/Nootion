@@ -8,8 +8,8 @@ import { AgentMark, Ago, cardClass, clock, kindName, quotaText } from "./parts";
 const unit = (value: number, of: "minute" | "hour" | "day") =>
   new Intl.NumberFormat(intlLocale(), { style: "unit", unit: of, unitDisplay: "long" }).format(value);
 
-/** What a limit is called: how long it lasts, and what it is of when that is not all. */
-export function windowName({ name, minutes }: Pick<AgentPlanWindow, "name" | "minutes">): string {
+/** How long a limit lasts, and what it is of when that is not all, apart so that each can stand on its own. */
+export function windowParts({ name, minutes }: Pick<AgentPlanWindow, "name" | "minutes">) {
   const length = !minutes
     ? t("agents.plan.limit")
     : minutes % 1440 === 0
@@ -17,7 +17,13 @@ export function windowName({ name, minutes }: Pick<AgentPlanWindow, "name" | "mi
       : minutes % 60 === 0
         ? unit(minutes / 60, "hour")
         : unit(minutes, "minute");
-  return name ? `${length} · ${name.replaceAll("_", " ")}` : length;
+  return { length, name: name ? name.replaceAll("_", " ") : "" };
+}
+
+/** What a limit is called, in one line. */
+export function windowName(w: Pick<AgentPlanWindow, "name" | "minutes">): string {
+  const { length, name } = windowParts(w);
+  return name ? `${length} · ${name}` : length;
 }
 
 /** "60% left". */
@@ -32,10 +38,10 @@ export function whyNoPlan({ kind, plan }: Pick<AgentInfo, "kind" | "plan">): str
 }
 
 /** An agent's plan: the same height for all of them, and for what stands there while it loads. */
-const ROW = "flex min-h-74 flex-col gap-4 p-4 @3xl:min-h-48 @3xl:p-5";
+const ROW = "flex flex-col gap-3 p-4 @3xl:p-5";
 /** One of which nothing is known: why, in place of its limits. They stand last. */
 const BARE = "flex h-20 items-center gap-3 px-4 @3xl:px-5";
-const CELL = "h-24 min-w-0";
+const CELL = "h-20 min-w-0";
 /** Side by side; on a phone two by two, or one under the other when there are only two: two rows either way. */
 const cells = (count: number) => `grid gap-x-6 gap-y-4 @3xl:grid-cols-4 ${count > 2 ? "grid-cols-2" : "grid-cols-1"}`;
 
@@ -55,7 +61,7 @@ export function PlanUsage({ agents }: { agents: AgentInSpaces[] }) {
             ? t("agents.quota.sharedAccount.detail", { label: shared.label, users: shared.sharedWith.map((u) => u.userName).join(", ") })
             : "";
           const none = t(agent.kind === "antigravity" || PLAN_TOLD_BY.includes(agent.kind) ? "agents.plan.empty" : "agents.plan.unavailable");
-          const about = [kindName(agent.kind), why ? none : quotaText(agent.quota), !why && sharedDetail].filter(Boolean).join(" · ");
+          const about = [kindName(agent.kind), why ? none : quotaText(agent.quota)].filter(Boolean);
           const who = (
             <>
               <AgentMark kind={agent.kind} size={32} />
@@ -70,8 +76,12 @@ export function PlanUsage({ agents }: { agents: AgentInSpaces[] }) {
                     </Badge>
                   )}
                 </div>
-                <p className="truncate text-xs text-dim" title={why || about} data-no-plan={why ? "" : undefined}>
-                  {about}
+                <p className="flex min-w-0 gap-3 text-xs text-dim" title={why || about.join("\n")} data-no-plan={why ? "" : undefined}>
+                  {about.map((item) => (
+                    <span key={item} className="truncate">
+                      {item}
+                    </span>
+                  ))}
                 </p>
               </div>
             </>
@@ -156,34 +166,36 @@ export function resetSpan(at: string, now = new Date()): string | null {
   return parts.join(" ") || unit(1, "minute");
 }
 
-function Limit({ window: w }: { window: AgentPlanWindow }) {
+export function Limit({ window: w }: { window: AgentPlanWindow }) {
   const { percent, begun } = leftOf(w);
   const name = windowName(w);
+  const { length, name: of } = windowParts(w);
   const left = percent !== null ? leftText(percent) : t(begun ? "agents.plan.begun" : "agents.plan.unsaid");
   const time = w.resetsAt && !begun ? clock(w.resetsAt) : "";
   const span = time && resetSpan(w.resetsAt!);
   const resets = span ? t("agents.plan.resetsIn", { span }) : time && t("agents.plan.resets", { time });
   return (
     <li className={CELL}>
-      <p className="truncate text-xs text-dim" title={name}>
-        {name}
+      <p className="flex min-w-0 items-center gap-2 text-xs text-dim" title={name}>
+        <span className="truncate">{length}</span>
+        {of && <span className="truncate rounded-md bg-fill px-1.5 py-0.5 text-ink">{of}</span>}
       </p>
       {percent === null ? (
         <p className="truncate text-sm leading-7 text-dim" title={left}>
           {left}
         </p>
       ) : (
-        <p className={`truncate text-xl font-semibold tabular-nums ${percent > LOW ? "text-ink" : "text-bad"}`}>{left}</p>
+        <p className={`truncate text-lg font-semibold tabular-nums ${percent > LOW ? "text-ink" : "text-bad"}`}>{left}</p>
       )}
       {percent === null ? (
         <div className="mt-2 h-1" />
       ) : (
-        <Progress value={percent} low={percent <= LOW} role="meter" aria-label={name} aria-valuetext={left} className="mt-2" />
+        <Progress value={percent} low={percent <= LOW} role="meter" aria-label={name} aria-valuetext={left} className="mt-1.5" />
       )}
-      <p className="mt-2 truncate text-xs text-dim tabular-nums" title={resets || undefined}>
-        {resets}
+      <p className="mt-1.5 flex min-w-0 gap-2 text-xs text-dim tabular-nums" title={resets || undefined}>
+        <span className="truncate">{resets}</span>
+        {span && <span className="shrink-0">{time}</span>}
       </p>
-      {span && <p className="truncate text-xs text-dim tabular-nums">{time}</p>}
     </li>
   );
 }
