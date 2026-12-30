@@ -77,7 +77,7 @@ export function chosenModel({ model, effort, tuning }: Pick<AgentInfo, "model" |
   const found = tuning?.models.find((m) => m.id === model || m.aliases?.includes(model));
   if (found) return { model: found.id, effort };
   const end = EFFORT_END.exec(model);
-  return end && tuning?.models.some((m) => m.effortInId && m.id === end[1]) ? { model: end[1]!, effort: end[2]! } : { model, effort };
+  return end && tuning?.models.some((m) => m.effortInId && m.id === end[1]) ? { model: end[1]!, effort: effort || end[2]! } : { model, effort };
 }
 
 /** What a command line is started with for a model and an effort of the list: the two in one name where it wants that. */

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { leastLeft, leftOf, setLocaleResolver, sanitizeAgentText, sortPlanWindows, type AgentInfo, type AgentQuota, type AgentTaskInfo } from "@nootion/shared";
+import { chosenModel, leastLeft, leftOf, setLocaleResolver, sanitizeAgentText, sortPlanWindows, type AgentInfo, type AgentQuota, type AgentTaskInfo } from "@nootion/shared";
 import {
   agentsOf,
   blockedText,
@@ -486,6 +486,9 @@ describe("the thinking effort of a model just chosen", () => {
     expect([effortWith(agent, "gemini-4-neon"), effortWith(agent, "gemini-4-neon", "high"), effortWith(agent, "gemini-4-neon", "max")]).toEqual(["medium", "high", "medium"]);
     // Left to its command line: the picker says so.
     expect(effortWith(agent, "claude-opus-5-6")).toBe("");
+    // Switching effort on a model whose default id embeds an effort (e.g. gemini-4-neon-medium) must preserve the explicit effort.
+    expect(chosenModel({ model: "gemini-4-neon-medium", effort: "high", tuning })).toEqual({ model: "gemini-4-neon", effort: "high" });
+    expect(chosenModel({ model: "gemini-4-neon-medium", effort: "", tuning })).toEqual({ model: "gemini-4-neon", effort: "medium" });
   });
 });
 

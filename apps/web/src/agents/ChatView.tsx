@@ -231,7 +231,7 @@ function Conversation({
   }, [last?.id, waiting, shown]);
 
   const chosen = agent && chosenModel(agent);
-  const run = agent && { tuning: agent.tuning, model: set.model || agent.model, effort: set.effort };
+  const run = agent && { tuning: agent.tuning, model: set.model || chosen?.model || agent.model, effort: set.effort };
   return (
     <FilePreviewProvider onOpenFile={openFilePreview}>
       <section className="flex min-w-0 flex-1 flex-col" data-conversation={chat?.id ?? NEW}>
