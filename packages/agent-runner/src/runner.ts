@@ -842,7 +842,16 @@ export class AgentRunner {
     }
     if (this.probeDisabled || !this.checkSession().guiAvailable) return;
     const usage = this.config.usage?.();
-    if (!usage || this.usedUp || usage.at.getTime() <= this.planKnownSince) return;
+    if (!usage) return;
+    if (this.quota?.state === "exhausted" && !this.loopStopped && usage.state === "ok") {
+      const probeAt = this.quota.probe?.at ? Date.parse(this.quota.probe.at) : 0;
+      if (!Number.isFinite(probeAt) || now - probeAt > 5 * 60_000) {
+        this.log("info", "Local plan windows show available quota while marked exhausted; scheduling immediate probe");
+        this.planProbe(1000);
+      }
+      return;
+    }
+    if (this.usedUp || usage.at.getTime() <= this.planKnownSince) return;
     if (usage.state === "exhausted") {
       const probe: AgentQuotaProbe = {
         outcome: "exhausted",
