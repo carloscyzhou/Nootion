@@ -555,7 +555,7 @@ export async function buildApp(opts: {
     });
     // Single-page app: unknown non-API GET routes serve index.html, with the instance's name and logo in it.
     app.setNotFoundHandler((req, reply) => {
-      if (req.method === "GET" && !req.url.startsWith("/api/")) {
+      if (req.method === "GET" && !req.url.startsWith("/api/") && !req.url.startsWith("/assets/")) {
         let html = brandIndexHtml(fs.readFileSync(indexFile, "utf8"), getBranding(app.db), logoType(getInstanceSettings(app.db).logo));
         // A mini-site on its own domain, or a public link: its title and the tags of shared-link previews.
         const path = req.url.split("?")[0]!;
@@ -567,7 +567,7 @@ export async function buildApp(opts: {
           const origin = domainSite ? domainUrl(opts.config.appUrl, domainSite.siteDomain!) : opts.config.appUrl;
           html = sitePageHtml(html, previewTags(app.db, link, origin, pageId), domainSite ? { token: domainSite.token } : null);
         }
-        return reply.header("content-type", "text/html; charset=utf-8").header("cache-control", "no-cache").send(html);
+        return reply.header("content-type", "text/html; charset=utf-8").header("cache-control", "no-store").send(html);
       }
       return reply.status(404).send({ error: "not_found", message: withLocale(requestLocale(req), () => t("error.notFound")) });
     });
