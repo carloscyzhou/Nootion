@@ -328,9 +328,9 @@ function InlineTrack({ task }: { task: AgentTaskInfo }) {
 }
 
 const Part = ({ title, data, children }: { title: string; data: string; children: ReactNode }) => (
-  <section data-part={data}>
-    <h2 className={`mb-2 px-0.5 ${headingClass}`}>{title}</h2>
-    <div className={`${cardClass} p-4 @3xl:p-5`}>{children}</div>
+  <section data-part={data} className={`${cardClass} p-4 @3xl:p-5`}>
+    <h2 className={`mb-3 ${headingClass}`}>{title}</h2>
+    {children}
   </section>
 );
 

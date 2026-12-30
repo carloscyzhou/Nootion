@@ -136,10 +136,11 @@ export function CollaborationView({ task }: { task: AgentTaskInfo }) {
   const primaryAgent = assignees[0];
 
   return (
-    <section data-part="collaboration" data-collab-view>
-      <h2 className={`mb-2 px-0.5 ${headingClass}`}>{t("agents.collab.title")}</h2>
-      <div className={`${cardClass} divide-y divide-line overflow-hidden`}>
-        {!hasMultiAgent ? (
+    <section data-part="collaboration" data-collab-view className={`${cardClass} divide-y divide-line overflow-hidden`}>
+      <div className="px-4 py-2.5 @3xl:px-5">
+        <h2 className={headingClass}>{t("agents.collab.title")}</h2>
+      </div>
+      {!hasMultiAgent ? (
           <div className="flex items-center gap-3 p-4 text-sm text-dim @3xl:p-5" data-collab-single>
             {primaryAgent ? <AgentMark kind={primaryAgent.kind} size={24} agent={primaryAgent.revokedAt ? undefined : primaryAgent} /> : <GitBranch size={18} className="shrink-0 text-dim" />}
             <div className="min-w-0 flex-1">
@@ -312,8 +313,7 @@ export function CollaborationView({ task }: { task: AgentTaskInfo }) {
               )}
             </div>
           </>
-        )}
-      </div>
+      )}
     </section>
   );
 }
