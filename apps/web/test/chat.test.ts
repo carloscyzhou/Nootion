@@ -3,10 +3,12 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { AgentInfo, AgentMessageInfo, AgentTaskInfo, AgentToolUse } from "@nootion/shared";
 import {
+  ChatRunningIcon,
   chatTaskList,
   composeMessageBody,
   formatMessageQuote,
   inTurn,
+  isChatActive,
   mergeOptimisticMessages,
   messageStates,
   parseReceipt,
@@ -261,5 +263,27 @@ describe("three-tier sidebars & message quoting", () => {
     expect(html).toContain("<blockquote");
     expect(html).toContain("claude: quoted text");
     expect(html).toContain("follow up");
+  });
+
+  it("shows fixed-size loading indicator for active chats (waiting or running tasks) and clears when idle", () => {
+    expect(isChatActive({ waiting: true, runningTasksCount: 0 })).toBe(true);
+    expect(isChatActive({ waiting: false, runningTasksCount: 2 })).toBe(true);
+    expect(isChatActive({ waiting: false, runningTasksCount: 0 })).toBe(false);
+    expect(isChatActive({ waiting: false })).toBe(false);
+
+    const activeHtml = renderToStaticMarkup(createElement(ChatRunningIcon, { active: true }));
+    expect(activeHtml).toContain('data-chat-loading="true"');
+    expect(activeHtml).toContain("size-4 shrink-0");
+    expect(activeHtml).toContain("animate-spin");
+
+    const idleListHtml = renderToStaticMarkup(createElement(ChatRunningIcon, { active: false }));
+    expect(idleListHtml).toContain("size-4 shrink-0");
+    expect(idleListHtml).not.toContain("data-chat-loading");
+    expect(idleListHtml).not.toContain("animate-spin");
+
+    const idleDropdownHtml = renderToStaticMarkup(createElement(ChatRunningIcon, { active: false, idleIcon: true }));
+    expect(idleDropdownHtml).toContain("size-4 shrink-0");
+    expect(idleDropdownHtml).toContain("<svg");
+    expect(idleDropdownHtml).not.toContain("animate-spin");
   });
 });

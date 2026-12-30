@@ -374,6 +374,28 @@ export function messageStates(
   return { human, reply };
 }
 
+/** Whether a conversation currently has a message being processed or dispatched tasks still running. */
+export function isChatActive(chat: Pick<AgentChatInfo, "waiting" | "runningTasksCount">): boolean {
+  return Boolean(chat.waiting || (chat.runningTasksCount ?? 0) > 0);
+}
+
+/** Fixed-size loading indicator slot for conversation list rows and dropdown items (zero layout shift). */
+export function ChatRunningIcon({ active, idleIcon }: { active: boolean; idleIcon?: boolean }) {
+  return (
+    <span
+      className="inline-flex size-4 shrink-0 items-center justify-center"
+      title={active ? t("agents.chat.status.processing") : undefined}
+      data-chat-loading={active ? "true" : undefined}
+    >
+      {active ? (
+        <Loader2 size={14} className="animate-spin text-accent motion-reduce:animate-none" aria-label={t("agents.chat.status.processing")} />
+      ) : idleIcon ? (
+        <MessageSquareText size={14} className="text-dim" aria-hidden />
+      ) : null}
+    </span>
+  );
+}
+
 const briefText = (text: string, max = 36) => {
   const one = text.replace(/\s+/g, " ").trim();
   return one.length > max ? `${one.slice(0, max - 1).trimEnd()}…` : one;
@@ -455,6 +477,7 @@ export function ChatView({ spaces, project, agentIds }: { spaces: AgentSpace[]; 
                 ) : (
                   chats.map((c) => {
                     const who = agentOf(c);
+                    const active = isChatActive(c);
                     return (
                       <button
                         key={c.id}
@@ -463,6 +486,7 @@ export function ChatView({ spaces, project, agentIds }: { spaces: AgentSpace[]; 
                         aria-current={c.id === chat?.id || undefined}
                         className={`${ROW} ${c.id === chat?.id ? "bg-fill" : "hover:bg-fill"}`}
                         data-chat={c.id}
+                        data-chat-running={active ? "true" : undefined}
                       >
                         {who ? <AgentMark kind={who.kind} size={20} agent={who} /> : <MessageSquareText size={16} className="shrink-0 text-dim" />}
                         <span className="min-w-0 flex-1">
@@ -480,6 +504,7 @@ export function ChatView({ spaces, project, agentIds }: { spaces: AgentSpace[]; 
                             )}
                           </span>
                         </span>
+                        <ChatRunningIcon active={active} />
                         <Ago at={c.updatedAt} className="shrink-0 text-xs text-dim" />
                       </button>
                     );
@@ -869,8 +894,12 @@ function Conversation({
               className="mx-0 max-w-full"
               label={t("agents.chat.list")}
               options={[
-                { value: NEW, label: t("agents.chat.new"), icon: <Plus size={16} /> },
-                ...chats.map((c) => ({ value: c.id, label: c.title || t("agents.chat.new") })),
+                { value: NEW, label: t("agents.chat.new"), icon: <Plus size={16} className="shrink-0" /> },
+                ...chats.map((c) => ({
+                  value: c.id,
+                  label: c.title || t("agents.chat.new"),
+                  icon: <ChatRunningIcon active={isChatActive(c)} idleIcon />,
+                })),
               ]}
               value={chat?.id ?? NEW}
               onChange={([id]) => onOpen(id!)}

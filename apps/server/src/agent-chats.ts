@@ -194,7 +194,30 @@ export function createAgentChats(app: FastifyInstance) {
         .limit(50)
         .all(),
     ).length > 0;
-  const toInfo = ({ ownerUserId: _, archivedAt: __, usageBy, createdAt, updatedAt, ...row }: Row): AgentChatInfo => {
+  const RUNNING_TASK_STATUSES = ["claimed", "in_progress"] as const;
+  const runningTaskCounts = (spaceId: string, chatIds: string[]): Map<string, number> => {
+    const counts = new Map<string, number>();
+    if (!chatIds.length) return counts;
+    const rows = db
+      .select({ threadId: agentMessages.threadId })
+      .from(agentTasks)
+      .innerJoin(agentMessages, eq(agentTasks.chatMessageId, agentMessages.id))
+      .where(
+        and(
+          eq(agentTasks.spaceId, spaceId),
+          inArray(agentTasks.status, [...RUNNING_TASK_STATUSES]),
+          inArray(agentMessages.threadId, chatIds.map(threadOf)),
+        ),
+      )
+      .all();
+    for (const r of rows) {
+      if (!r.threadId?.startsWith("chat:")) continue;
+      const chatId = r.threadId.slice("chat:".length);
+      counts.set(chatId, (counts.get(chatId) ?? 0) + 1);
+    }
+    return counts;
+  };
+  const toInfo = ({ ownerUserId: _, archivedAt: __, usageBy, createdAt, updatedAt, ...row }: Row, runningTasksCount = 0): AgentChatInfo => {
     const isWaiting = waiting(row.id);
     const live = isWaiting ? liveActivity.get(row.id) : undefined;
     const latestTool = live?.tools ? [...live.tools].reverse().find((u) => u.status === "running") ?? live.tools.at(-1) : undefined;
@@ -202,6 +225,7 @@ export function createAgentChats(app: FastifyInstance) {
     return {
       ...row,
       waiting: isWaiting,
+      runningTasksCount,
       tokensUsed,
       liveStatus: latestTool ? (latestTool.what || latestTool.name) : null,
       liveToolCount: live?.tools.length ?? 0,
@@ -241,14 +265,15 @@ export function createAgentChats(app: FastifyInstance) {
 
   return {
     list(caller: AgentCaller, spaceId: string): AgentChatInfo[] {
-      return db
+      const rows = db
         .select()
         .from(agentChats)
         .where(and(eq(agentChats.spaceId, spaceId), eq(agentChats.ownerUserId, caller.userId), isNull(agentChats.archivedAt)))
         .orderBy(desc(agentChats.updatedAt))
         .limit(200)
-        .all()
-        .map(toInfo);
+        .all();
+      const running = runningTaskCounts(spaceId, rows.map((r) => r.id));
+      return rows.map((r) => toInfo(r, running.get(r.id) ?? 0));
     },
 
     create(caller: AgentCaller, spaceId: string, input: z.output<typeof agentChatInput>, now = new Date()): AgentChatInfo {
@@ -297,7 +322,10 @@ export function createAgentChats(app: FastifyInstance) {
         : [];
       const tasks: Record<string, AgentTaskInfo[]> = {};
       for (const m of made) (tasks[m.for!] ??= []).push(collab.getTask(spaceId, m.id, caller));
-      const info = toInfo(chat);
+      const runningTasksCount = Object.values(tasks)
+        .flat()
+        .filter((x) => x.status === "claimed" || x.status === "in_progress").length;
+      const info = toInfo(chat, runningTasksCount);
       const names = new Map(collab.listAgents(spaceId, { includeRevoked: true }).map((a) => [a.id, a.name]));
       return { chat: info, usageBy: usageList(chat.usageBy, names), messages, tasks, liveActivity: info.waiting ? (liveActivity.get(id) ?? null) : null };
     },

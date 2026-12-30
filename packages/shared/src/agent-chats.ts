@@ -33,6 +33,8 @@ export interface AgentChatInfo {
   summarizedSeq: number;
   /** An answer is on its way. */
   waiting: boolean;
+  /** Number of dispatched tasks from this conversation currently running (claimed / in_progress). */
+  runningTasksCount?: number;
   /** Total tokens spent in this conversation so far. */
   tokensUsed?: number;
   /** Brief live progress/status text while the agent is actively answering. */

@@ -340,4 +340,40 @@ describe("chat taskUpdates, recentDoneTasks context, and multi-agent steering pe
     expect(MEMORY_RULES).toContain("memory_supersede");
     expect(MEMORY_RULES).toContain("当前进度与待办");
   });
+
+  it("reports runningTasksCount on chat list and detail while dispatched tasks are claimed or in_progress, then clears when finished", async () => {
+    const lead = await makeAgent("lead-running-count");
+    const worker = await makeAgent("worker-running-count", "antigravity");
+
+    const chat = (await admin.post(url("/chats"), { agentId: lead.id, title: "Running check" })).json().chat as AgentChatInfo;
+    const asked = (await admin.post(url(`/chats/${chat.id}/messages`), { body: "派个任务跑一下" })).json().message as { id: string };
+    const created = await lead.api("POST", url(`/chats/${chat.id}/actions`), {
+      messageId: asked.id,
+      tasks: [{ title: "Bg job", description: "Run it", acceptance: "- [ ] Done", agents: [worker.name] }],
+    });
+    expect(created.status).toBe(200);
+    const taskId = (created.tasks as AgentTaskInfo[])[0]!.id;
+    await lead.api("POST", url("/messages"), { replyToId: asked.id, body: "已派单。" });
+
+    const listChat = async () => ((await admin.get(url("/chats"))).json().chats as AgentChatInfo[]).find((c) => c.id === chat.id)!;
+    const readChat = async () => (await admin.get(url(`/chats/${chat.id}`))).json().chat as AgentChatInfo;
+
+    // todo -> not running yet
+    expect(await listChat()).toMatchObject({ waiting: false, runningTasksCount: 0 });
+    expect(await readChat()).toMatchObject({ waiting: false, runningTasksCount: 0 });
+
+    // claimed -> runningTasksCount = 1
+    expect((await worker.api("POST", url(`/tasks/${taskId}/claim`), {})).status).toBe(200);
+    expect(await listChat()).toMatchObject({ waiting: false, runningTasksCount: 1 });
+    expect(await readChat()).toMatchObject({ waiting: false, runningTasksCount: 1 });
+
+    // in_progress -> runningTasksCount = 1
+    expect((await worker.api("POST", url(`/tasks/${taskId}/progress`), { progressNote: "working" })).status).toBe(200);
+    expect(await listChat()).toMatchObject({ waiting: false, runningTasksCount: 1 });
+
+    // submit (in_review) -> runningTasksCount = 0
+    expect((await worker.api("POST", url(`/tasks/${taskId}/submit`), { resultSummary: "Done" })).status).toBe(200);
+    expect((await listChat()).runningTasksCount).toBe(0);
+    expect((await readChat()).runningTasksCount).toBe(0);
+  });
 });
