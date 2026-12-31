@@ -30,6 +30,7 @@ import {
   Archive,
   Trash2,
   Undo2,
+  Upload,
   X,
   Zap,
 } from "lucide-react";
@@ -83,6 +84,7 @@ import { FileTypeIcon, inlineImage, RichText } from "./RichText";
 import { Talk } from "./Timeline";
 import { ChatProcessLog, withoutAsides } from "./ToolLog";
 import { UsagePill, fmtTokens } from "./Usage";
+import { ChatExportNotice, ChatImportDialog, ChatMoreMenu, CopyExternalChatButton, type ChatExportFeedback } from "./ChatTransfer";
 
 const HEAD = "flex h-12 shrink-0 items-center gap-1 border-b border-line px-2 @3xl:px-3";
 const ROW =
@@ -752,9 +754,14 @@ export function ChatView({ spaces, project, agentIds }: { spaces: AgentSpace[]; 
   const open = (id: string) => go("chat", id);
   const writable = within.filter((s) => s.canEdit);
   const [chosen, setChosen] = useState<string | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
   const place =
     writable.find((s) => s.spaceId === chosen) ?? writable.find((s) => s.agents.some((a) => !agentIds || agentIds.includes(a.id))) ?? writable[0] ?? within[0]!;
   const space = within.find((s) => s.spaceId === chat?.spaceId) ?? place;
+  const sidebarTeam = agentsOf([{ agents: space.agents }])
+    .filter((a) => !a.agent.parentAgentId && !a.agent.paused && a.agent.scope !== "conversation")
+    .sort(presentFirst)
+    .map((a) => a.agent);
   const projectOf = (c: AgentChatInfo) => within.flatMap((s) => s.projects).find((p) => p.id === c.projectId)?.name;
   const agentOf = (c: AgentChatInfo) => spaces.flatMap((s) => s.allAgents).find((a) => a.id === c.agentId);
 
@@ -780,6 +787,11 @@ export function ChatView({ spaces, project, agentIds }: { spaces: AgentSpace[]; 
             >
               <div className={HEAD}>
                 <h2 className="min-w-0 flex-1 truncate px-1 text-sm font-semibold">{t("agents.chats")}</h2>
+                {space.canEdit && (
+                  <IconButton label={t("agents.chat.import")} onClick={() => setImportOpen(true)} className="size-8 rounded-lg" data-chat-list-import="">
+                    <Upload size={16} />
+                  </IconButton>
+                )}
                 <IconButton label={t("agents.chat.new")} onClick={() => open(NEW)} className="size-8 rounded-lg" data-chat-new="">
                   <Plus size={16} />
                 </IconButton>
@@ -867,6 +879,25 @@ export function ChatView({ spaces, project, agentIds }: { spaces: AgentSpace[]; 
           </AgentSpaceProvider>
         </div>
       </Crossfade>
+      {importOpen && (
+        <ChatImportDialog
+          spaceId={space.spaceId}
+          defaultProjectId={project?.id ?? null}
+          projects={space.projects}
+          agents={sidebarTeam}
+          onClose={() => setImportOpen(false)}
+          onImported={(imported) => {
+            setParams((p) => {
+              const next = new URLSearchParams(p);
+              if (imported.projectId) next.set("project", imported.projectId);
+              else next.delete("project");
+              next.set("task", "chat");
+              next.set("chat", imported.id);
+              return next;
+            });
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -932,7 +963,15 @@ function Conversation({
   onToggleList: () => void;
   onOpen: (id: string) => void;
 }) {
-  const { spaceId, agents, allAgents, projects, tasks: liveTasks, openTask, canEdit: mayEdit } = useAgentSpace();
+  const { spaceId, name: spaceName, agents, allAgents, projects, tasks: liveTasks, openTask, canEdit: mayEdit } = useAgentSpace();
+  const [, setParams] = usePaneSearchParams();
+  const [importOpen, setImportOpen] = useState(false);
+  const [exportFeedback, setExportFeedback] = useState<ChatExportFeedback | null>(null);
+  useEffect(() => {
+    if (!exportFeedback || exportFeedback.kind === "error") return;
+    const timer = window.setTimeout(() => setExportFeedback(null), 5000);
+    return () => window.clearTimeout(timer);
+  }, [exportFeedback]);
   // One put away is read only, until it is taken back.
   const canEdit = mayEdit && !chat?.archived && !chat?.readOnly;
   const workspacePages = useWorkspacePages(spaceId).data;
@@ -1466,6 +1505,7 @@ function Conversation({
             </Button>
           )}
           {chat && !chat.readOnly && <UsagePill list={read.data && (read.data.usageBy ?? [])} />}
+          {chat && <CopyExternalChatButton chat={chat} spaceName={spaceName} projectName={project?.name} />}
           {!chat?.readOnly && (chat || tree.data?.available) && (
             <IconButton
               label={t("agents.files.workspace")}
@@ -1484,7 +1524,7 @@ function Conversation({
                 if (await ask(t("agents.chat.confirmArchive", { title: chat.title || t("agents.chat.new") })))
                   act.mutate({ path: `/chats/${chat.id}`, method: "PATCH", body: { archived: true } });
               }}
-              className="size-8 rounded-lg"
+              className="hidden size-8 rounded-lg @xl:flex"
               data-chat-archive=""
             >
               <Archive size={16} />
@@ -1516,6 +1556,21 @@ function Conversation({
           >
             <Brain size={16} />
           </IconButton>
+          <ChatMoreMenu
+            spaceId={spaceId}
+            chat={chat}
+            mayEdit={mayEdit}
+            onArchive={
+              chat && mayEdit && !chat.archived
+                ? async () => {
+                    if (await ask(t("agents.chat.confirmArchive", { title: chat.title || t("agents.chat.new") })))
+                      act.mutate({ path: `/chats/${chat.id}`, method: "PATCH", body: { archived: true } });
+                  }
+                : undefined
+            }
+            onOpenImport={() => setImportOpen(true)}
+            onExportFeedback={setExportFeedback}
+          />
         </div>
         {chat?.readOnly && (
           <div className="flex h-9 min-w-0 shrink-0 items-center gap-2 border-b border-line px-3 text-xs text-dim">
@@ -1570,6 +1625,7 @@ function Conversation({
           </div>
         )}
         <div className={`relative flex min-h-0 flex-1 flex-col ${memory || showTasksMobile ? "@max-5xl:hidden" : ""}`}>
+          <ChatExportNotice feedback={exportFeedback} onDismiss={() => setExportFeedback(null)} />
           {chat && !memory && !showTasksDesktop && <ChatTasksOverlay tasks={convTasks} />}
           <div
             ref={scroller}
@@ -1975,6 +2031,25 @@ function Conversation({
             : undefined
         }
       />
+      {importOpen && (
+        <ChatImportDialog
+          spaceId={spaceId}
+          defaultProjectId={projectId}
+          projects={projects}
+          agents={team}
+          onClose={() => setImportOpen(false)}
+          onImported={(imported) => {
+            setParams((p) => {
+              const next = new URLSearchParams(p);
+              if (imported.projectId) next.set("project", imported.projectId);
+              else next.delete("project");
+              next.set("task", "chat");
+              next.set("chat", imported.id);
+              return next;
+            });
+          }}
+        />
+      )}
     </FilePreviewProvider>
   );
 }

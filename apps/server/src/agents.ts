@@ -6412,10 +6412,12 @@ export function createAgentCollaboration(app: FastifyInstance) {
           );
 
     const { viewer } = opts;
+    let ownChat = false;
     if (viewer && opts.threadId && /^chat(?:-old)?:/.test(opts.threadId)) {
       const chat = db.select().from(agentChats).where(and(eq(agentChats.spaceId, spaceId),
         eq(agentChats.id, opts.threadId.split(":")[1]!), eq(agentChats.ownerUserId, viewer.userId))).get();
       if (!chat) throw new HttpError(404, "not_found", "There is no such conversation.");
+      ownChat = true;
     }
     // A task one may see is seen whole; of the talk beside the tasks, what is one's own.
     const isConcerned = concernedIn(spaceId);
@@ -6425,7 +6427,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       .where(condition)
       .orderBy(asc(agentMessages.seq))
       .all()
-      .filter((m) => !viewer || viewer.all || opts.taskId || !!m.projectId || messageFor(viewer, m, isConcerned));
+      .filter((m) => !viewer || viewer.all || ownChat || opts.taskId || !!m.projectId || messageFor(viewer, m, isConcerned));
     const names = nameMaps(spaceId, viewer?.userId);
     const maxRound = all.reduce((m, r) => Math.max(m, r.round), 0);
     const maxSeq = all.length ? all[all.length - 1]!.seq : null;

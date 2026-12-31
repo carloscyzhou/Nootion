@@ -1,4 +1,7 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { pipeline } from "node:stream/promises";
 import type { FastifyInstance, FastifyPluginAsync, FastifyRequest } from "fastify";
 import {
   AGENT_EVENT_TYPES,
@@ -59,6 +62,8 @@ import { agentCallerIn, conversationScope, kindOfClient, MCP_CLIENT_HEADER, onOt
 import { connectScript, PAIRING_CODE, runnerSource } from "../agent-pairing.js";
 import { findTokenUser } from "../api-tokens.js";
 import { sendAttachment } from "../attachments.js";
+import { CHAT_EXPORT_MAX_ZIP_BYTES, exportChatArchive, importChatArchive } from "../chat-backup.js";
+import { attachmentHeader } from "./databases.js";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
 import { getWorkspaceRole, memberWorkspaceIds } from "../permissions.js";
 
@@ -758,6 +763,50 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
   app.post<{ Params: { spaceId: string } }>("/spaces/:spaceId/agents/chats", async (req) => ({
     chat: chats.create(inPerson(req, req.params.spaceId), req.params.spaceId, parseBody(agentChatInput, req.body)),
   }));
+  app.post<{ Params: { spaceId: string } }>("/spaces/:spaceId/agents/chats/import", async (req) => {
+    const caller = inPerson(req, req.params.spaceId);
+    if (!req.isMultipart()) throw new HttpError(400, "no_file", "Upload a chat backup .zip file.");
+    const maxZipBytes = Math.min(app.config.importMaxMb * 1024 * 1024, CHAT_EXPORT_MAX_ZIP_BYTES);
+    const workDir = path.join(app.config.dataDir, "tmp", `chat-upload-${randomUUID()}`);
+    fs.mkdirSync(workDir, { recursive: true });
+    let zipPath: string | null = null;
+    let projectId: string | null = null;
+    let agentId: string | null = null;
+    let title: string | null = null;
+    try {
+      for await (const part of req.parts({ limits: { fileSize: maxZipBytes, files: 1, parts: 10 } })) {
+        if (part.type === "field") {
+          const val = String(part.value ?? "").trim();
+          if (part.fieldname === "projectId" && val) projectId = val;
+          else if (part.fieldname === "agentId" && val) agentId = val;
+          else if (part.fieldname === "title" && val) title = val;
+          continue;
+        }
+        const disk = path.join(workDir, "upload.zip");
+        await pipeline(part.file, fs.createWriteStream(disk));
+        const size = fs.statSync(disk).size;
+        if (part.file.truncated || size > maxZipBytes) {
+          throw new HttpError(413, "too_large", `Archive exceeds the maximum upload size (${Math.round(maxZipBytes / 1024 / 1024)} MB).`);
+        }
+        zipPath = disk;
+      }
+      if (!zipPath) throw new HttpError(400, "no_file", "Upload a chat backup .zip file.");
+      return await importChatArchive(app, caller, req.params.spaceId, zipPath, { projectId, agentId, title });
+    } finally {
+      await fs.promises.rm(workDir, { recursive: true, force: true }).catch(() => {});
+    }
+  });
+  app.get<InChat>("/spaces/:spaceId/agents/chats/:chatId/export", async (req, reply) => {
+    const caller = inPerson(req, req.params.spaceId);
+    const bundle = await exportChatArchive(app, caller, req.params.spaceId, req.params.chatId);
+    return reply
+      .header("content-type", "application/zip")
+      .header("content-disposition", attachmentHeader(bundle.filename))
+      .header("cache-control", "no-store")
+      .header("x-chat-export-files", String(bundle.manifest.files.length))
+      .header("x-chat-export-missing", String(bundle.manifest.missingFiles.length))
+      .send(bundle.zip.outputStream);
+  });
   app.get<InChat>("/spaces/:spaceId/agents/chats/:chatId", async (req) => chats.read(inPerson(req, req.params.spaceId), req.params.spaceId, req.params.chatId));
   app.patch<InChat>("/spaces/:spaceId/agents/chats/:chatId", async (req) => {
     const { spaceId, chatId } = req.params;

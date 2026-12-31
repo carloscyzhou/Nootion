@@ -1,5 +1,7 @@
 import { z } from "zod";
-import { AGENT_TASK_PRIORITIES, TASK_STALLED_MS, effortSchema, modelSchema, toolUseInputSchema, type AgentMessageInfo, type AgentToolUse, type AgentUnresponsiveInfo } from "./agents.js";
+import { AGENT_MESSAGE_KINDS, AGENT_TASK_PRIORITIES, TASK_STALLED_MS, effortSchema, modelSchema, toolUseInputSchema, type AgentMessageInfo, type AgentToolUse, type AgentUnresponsiveInfo } from "./agents.js";
+import { redactSecrets } from "./agent-redact.js";
+import { t } from "./i18n/index.js";
 
 /** Without substantive progress on an active chat turn for this long, proactively alert the user. */
 export const CHAT_STALLED_MS = TASK_STALLED_MS;
@@ -402,4 +404,276 @@ export interface AgentChatContext {
   recentDoneTasks?: { id: string; title: string; agent: string | null; finishedAt: string | null; summary: string }[];
   /** Recently cancelled tasks so chat knows they were stopped and never misreports them as succeeded. */
   recentCancelledTasks?: { id: string; title: string; agent: string | null; cancelledAt: string | null; reason?: string | null }[];
+}
+
+// --- External environment continuation prompt -------------------------------------------------
+
+export interface ExternalChatPromptInput {
+  chatId: string;
+  spaceId: string;
+  spaceName?: string | null;
+  projectId?: string | null;
+  projectName?: string | null;
+  title?: string | null;
+  /** Accessible Nootion web URL for this conversation (must never include credentials). */
+  chatUrl: string;
+  /** Optional MCP server endpoint URL (e.g. `${origin}/mcp`, no credentials). */
+  mcpUrl?: string | null;
+  /** True when viewing another user's shared project conversation. */
+  readOnly?: boolean;
+}
+
+const SECRET_QUERY_KEYS = /^(?:token|access_token|refresh_token|api_key|apikey|key|auth|secret|password|passwd|code|session|sig|signature)$/i;
+
+/** Strips userinfo and credential-like query parameters from URLs before embedding them in a shareable prompt. */
+export function sanitizePublicUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  try {
+    const parsed = new URL(trimmed);
+    parsed.username = "";
+    parsed.password = "";
+    for (const key of [...parsed.searchParams.keys()]) {
+      if (SECRET_QUERY_KEYS.test(key)) parsed.searchParams.delete(key);
+    }
+    return parsed.toString();
+  } catch {
+    return redactSecrets(trimmed);
+  }
+}
+
+/**
+ * Builds a credential-free continuation prompt for an external MCP environment (Claude Desktop, Codex, Cursor, etc.),
+ * following the style of `agents.connect.send.text` and guiding the external agent to read history via `chat_read`.
+ */
+export function buildExternalChatPrompt(input: ExternalChatPromptInput): string {
+  const cleanTitle = redactSecrets((input.title ?? "").trim()) || t("agents.chat.new");
+  const cleanSpaceName = redactSecrets((input.spaceName ?? "").trim());
+  const cleanProjectName = redactSecrets((input.projectName ?? "").trim());
+  const chatUrl = sanitizePublicUrl(input.chatUrl);
+  const mcpUrl = input.mcpUrl ? sanitizePublicUrl(input.mcpUrl) : "";
+  const spaceDisplay = cleanSpaceName ? `${cleanSpaceName} (\`${input.spaceId}\`)` : `\`${input.spaceId}\``;
+  const projectDisplay = input.projectId
+    ? cleanProjectName
+      ? `${cleanProjectName} (\`${input.projectId}\`)`
+      : `\`${input.projectId}\``
+    : null;
+  const place = input.projectId
+    ? t("agents.connect.inProject", { name: cleanProjectName || input.projectId })
+    : t("agents.connect.inSpace", { name: cleanSpaceName || input.spaceId });
+
+  const lines: string[] = [
+    t("agents.chat.externalPrompt.lead", { place }),
+    "",
+    `- ${t("agents.chat.externalPrompt.title")}: ${cleanTitle}`,
+    `- ${t("agents.chat.externalPrompt.chatId")}: \`${input.chatId}\``,
+    `- ${t("agents.chat.externalPrompt.space")}: ${spaceDisplay}`,
+  ];
+  if (projectDisplay) {
+    lines.push(`- ${t("agents.chat.externalPrompt.project")}: ${projectDisplay}`);
+  }
+  if (chatUrl) {
+    lines.push(`- ${t("agents.chat.externalPrompt.link")}: ${chatUrl}`);
+  }
+  if (mcpUrl) {
+    lines.push(`- ${t("agents.chat.externalPrompt.mcp")}: ${mcpUrl}`);
+  }
+  lines.push("");
+  lines.push(
+    t("agents.chat.externalPrompt.readGuide", {
+      chatId: input.chatId,
+      spaceId: input.spaceId,
+    }),
+  );
+  if (input.projectId) {
+    lines.push(
+      t("agents.chat.externalPrompt.projectGuide", {
+        projectId: input.projectId,
+        spaceId: input.spaceId,
+      }),
+    );
+  }
+  if (input.readOnly) {
+    lines.push(t("agents.chat.externalPrompt.readOnlyNote"));
+  }
+  lines.push(t("agents.chat.externalPrompt.continueGuide"));
+  return lines.join("\n");
+}
+
+// --- Versioned verifiable conversation & backup export/import ---------------------------------
+
+export const CHAT_EXPORT_FORMAT = "nootion.chat.export" as const;
+export const CHAT_EXPORT_VERSION = 1 as const;
+
+export const CHAT_BACKUP_FILE_KINDS = ["attachment", "task_file", "workspace"] as const;
+export type ChatBackupFileKind = (typeof CHAT_BACKUP_FILE_KINDS)[number];
+
+export const CHAT_BACKUP_MISSING_REASONS = [
+  "not_found",
+  "blob_missing",
+  "forbidden",
+  "workspace_unavailable",
+  "restricted_path",
+  "too_large",
+  "unreadable",
+  "checksum_mismatch",
+  "invalid_path",
+] as const;
+export type ChatBackupMissingReason = (typeof CHAT_BACKUP_MISSING_REASONS)[number];
+
+const sha256Schema = z.string().regex(/^[0-9a-f]{64}$/);
+
+export const chatExportFileEntrySchema = z.object({
+  id: z.string().trim().min(1).max(128),
+  kind: z.enum(CHAT_BACKUP_FILE_KINDS),
+  filename: z.string().trim().min(1).max(255),
+  mimeType: z.string().trim().min(1).max(200),
+  size: z.number().int().min(0),
+  sha256: sha256Schema,
+  archivePath: z.string().trim().min(1).max(500),
+  sourcePath: z.string().trim().max(500).optional(),
+  taskId: z.string().trim().max(64).optional(),
+  messageIds: z.array(z.string().trim().min(1).max(64)).max(500).optional(),
+});
+export type ChatExportFileEntry = z.infer<typeof chatExportFileEntrySchema>;
+
+export const chatExportMissingFileSchema = z.object({
+  id: z.string().trim().max(128).optional(),
+  path: z.string().trim().max(500).optional(),
+  filename: z.string().trim().max(255).optional(),
+  kind: z.enum(CHAT_BACKUP_FILE_KINDS),
+  reason: z.enum(CHAT_BACKUP_MISSING_REASONS),
+  detail: z.string().trim().max(300).optional(),
+});
+export type ChatBackupMissingFile = z.infer<typeof chatExportMissingFileSchema>;
+
+export const chatExportMessageSchema = z.object({
+  id: z.string().trim().min(1).max(64),
+  seq: z.number().int().min(0),
+  fromType: z.enum(["human", "agent", "system"]),
+  senderName: z.string().max(120).default(""),
+  recipientName: z.string().max(120).nullable().optional(),
+  kind: z.enum(AGENT_MESSAGE_KINDS).default("message"),
+  body: z.string().max(200_000).default(""),
+  fileIds: z.array(z.string().trim().min(1).max(64)).max(100).default([]),
+  attachmentUrl: z.string().max(1000).nullable().optional(),
+  replyToId: z.string().trim().max(64).nullable().optional(),
+  mentions: z.array(z.string().trim().max(64)).max(50).default([]),
+  round: z.number().int().min(0).max(10_000).default(1),
+  pageId: z.string().trim().max(64).nullable().optional(),
+  createdAt: z.string().datetime({ offset: true }),
+  interrupt: z.boolean().optional(),
+  activity: z.array(toolUseInputSchema).max(60).nullable().optional(),
+});
+export type ChatExportMessage = z.infer<typeof chatExportMessageSchema>;
+
+export const chatExportManifestSchema = z.object({
+  format: z.literal(CHAT_EXPORT_FORMAT),
+  version: z.literal(CHAT_EXPORT_VERSION),
+  exportedAt: z.string().datetime({ offset: true }),
+  source: z.object({
+    spaceId: z.string().trim().min(1).max(64),
+    spaceName: z.string().max(120).optional(),
+    projectId: z.string().trim().max(64).nullable(),
+    projectName: z.string().max(120).nullable().optional(),
+    chatId: z.string().trim().min(1).max(64),
+    readOnly: z.boolean().default(false),
+    sanitized: z.boolean().default(true),
+  }),
+  chat: z.object({
+    title: z.string().max(200).default(""),
+    model: z.string().max(120).default(""),
+    effort: z.string().max(40).default(""),
+    summary: z.string().max(20_000).default(""),
+    summarizedMessageId: z.string().trim().max(64).nullable().optional(),
+    summarizedSeq: z.number().int().min(0).default(0),
+    createdAt: z.string().datetime({ offset: true }),
+    updatedAt: z.string().datetime({ offset: true }),
+  }),
+  messages: z.array(chatExportMessageSchema).max(5000),
+  references: z
+    .object({
+      referencedChats: z
+        .array(
+          z.object({
+            chatId: z.string().trim().min(1).max(64),
+            title: z.string().max(200).optional(),
+            mode: z.enum(CHAT_MENTION_MODES).default("recent"),
+            turns: z.number().int().min(1).max(CHAT_MENTION_MAX_TURNS).optional(),
+            messageIds: z.array(z.string().trim().min(1).max(64)).max(CHAT_MENTION_MAX_MESSAGES).optional(),
+          }),
+        )
+        .max(200)
+        .default([]),
+      referencedPages: z
+        .array(
+          z.object({
+            pageId: z.string().trim().min(1).max(64),
+            title: z.string().max(300).optional(),
+          }),
+        )
+        .max(200)
+        .default([]),
+      linkedTasks: z
+        .array(
+          z.object({
+            taskId: z.string().trim().min(1).max(64),
+            messageId: z.string().trim().max(64),
+            title: z.string().max(300),
+            status: z.string().max(40),
+            branch: z.string().max(200).nullable().optional(),
+            commits: z
+              .array(z.object({ id: z.string().max(64), title: z.string().max(200) }))
+              .max(30)
+              .optional(),
+            fileIds: z.array(z.string().trim().min(1).max(64)).max(50).default([]),
+            resultFileIds: z.array(z.string().trim().min(1).max(64)).max(50).default([]),
+          }),
+        )
+        .max(200)
+        .default([]),
+    })
+    .default({ referencedChats: [], referencedPages: [], linkedTasks: [] }),
+  files: z.array(chatExportFileEntrySchema).max(500).default([]),
+  missingFiles: z.array(chatExportMissingFileSchema).max(500).default([]),
+  stats: z
+    .object({
+      messages: z.number().int().min(0),
+      attachments: z.number().int().min(0),
+      taskFiles: z.number().int().min(0),
+      workspaceFiles: z.number().int().min(0),
+      missingFiles: z.number().int().min(0),
+    })
+    .optional(),
+});
+export type ChatExportManifest = z.infer<typeof chatExportManifestSchema>;
+
+export const chatExportIntegritySchema = z.object({
+  format: z.literal(CHAT_EXPORT_FORMAT),
+  version: z.literal(CHAT_EXPORT_VERSION),
+  manifestSha256: sha256Schema,
+});
+export type ChatExportIntegrity = z.infer<typeof chatExportIntegritySchema>;
+
+export interface ChatImportRestoredFile {
+  oldId: string;
+  newId: string;
+  kind: ChatBackupFileKind;
+  filename: string;
+  url: string;
+  sourcePath?: string;
+}
+
+export interface ChatImportResult {
+  chat: AgentChatInfo;
+  imported: {
+    messages: number;
+    attachments: number;
+    taskFiles: number;
+    workspaceFiles: number;
+    remappedReferences: number;
+  };
+  restoredFiles: ChatImportRestoredFile[];
+  missingFiles: ChatBackupMissingFile[];
+  warnings: string[];
 }
