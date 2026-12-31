@@ -7468,7 +7468,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         nextDesired = null;
       }
       if (nextDesired === "pause" && !input.enabled) nextDesired = null;
-      if (nextDesired === "resume" && input.enabled) nextDesired = null;
+      if ((nextDesired === "resume" || nextDesired === "restart") && input.enabled) nextDesired = null;
 
       db.update(runnerAccounts)
         .set({
@@ -7729,6 +7729,25 @@ export function createAgentCollaboration(app: FastifyInstance) {
         payload: { id: row.id, accountId: row.accountId, label: row.label, kind: row.kind, machine: row.machine },
         now,
       });
+    } else if (input.action === "restart") {
+      if (linkedAgent && membershipsOf(linkedAgent.identityId).some((m) => m.archived))
+        throw new HttpError(409, "agent_archived", "Restore this CLI first.");
+      db.update(runnerAccounts)
+        .set({ enabled: true, state: "online", desiredAction: "restart", updatedAt: now })
+        .where(eq(runnerAccounts.id, row.id))
+        .run();
+      if (linkedAgent) {
+        db.update(agents)
+          .set({ paused: false, pausedReason: null, updatedAt: now })
+          .where(eq(agents.identityId, linkedAgent.identityId))
+          .run();
+      }
+      logEvent(spaceId, "runner_account_resumed", {
+        actorUserId,
+        agentId: linkedAgent?.id,
+        payload: { id: row.id, accountId: row.accountId, label: row.label, kind: row.kind, machine: row.machine, restart: true },
+        now,
+      });
     } else {
       const clearOnDelete = row.environment === "isolated" ? input.clearLocalConfig !== false : false;
       db.update(runnerAccounts)
@@ -7763,6 +7782,17 @@ export function createAgentCollaboration(app: FastifyInstance) {
     }
 
     const updated = db.select().from(runnerAccounts).where(eq(runnerAccounts.id, row.id)).get()!;
+    // Accelerate local execution immediately if the owner has a bound personal runner online on this machine.
+    if (updated.environment === "isolated") {
+      app.runnerControl.dispatchAccountLifecycleIfOnline(
+        actorUserId,
+        updated.machine,
+        updated.accountId,
+        input.action,
+        { clearLocalConfig: updated.clearOnDelete },
+        now.getTime(),
+      );
+    }
     return { account: toRunnerAccountInfo(updated) };
   }
 

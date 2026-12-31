@@ -1,0 +1,250 @@
+import { z } from "zod";
+import { AGENT_CLI_KINDS, type AgentCliKind } from "./agents.js";
+
+/** Dedicated token prefix for a user's personal local runner daemon (never accepted by user/agent APIs). */
+export const RUNNER_CONTROL_TOKEN_PREFIX = "ntr_";
+
+/** Strict whitelist of remote control commands a personal runner daemon will execute. */
+export const RUNNER_COMMAND_TYPES = [
+  "cli_check",
+  "cli_install",
+  "cli_upgrade",
+  "account_login_start",
+  "account_login_callback",
+  "account_login_cancel",
+  "account_start",
+  "account_stop",
+  "account_restart",
+  "account_delete",
+  "runner_restart",
+  "runner_unbind",
+] as const;
+export type RunnerCommandType = (typeof RUNNER_COMMAND_TYPES)[number];
+
+export const RUNNER_COMMAND_STATUSES = [
+  "pending",
+  "running",
+  "waiting_callback",
+  "succeeded",
+  "failed",
+  "canceled",
+] as const;
+export type RunnerCommandStatus = (typeof RUNNER_COMMAND_STATUSES)[number];
+
+export const RUNNER_ONLINE_STATES = ["online", "offline"] as const;
+export type RunnerOnlineState = (typeof RUNNER_ONLINE_STATES)[number];
+
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
+
+/**
+ * Strictly validates an OAuth loopback callback URL (`http://localhost:<port>/...`,
+ * `http://127.0.0.1:<port>/...`, or `http://[::1]:<port>/...`) to prevent SSRF.
+ */
+export function parseLoopbackCallbackUrl(raw: string): URL | null {
+  const cleaned = raw.trim().replace(/^['"`<\s]+|['"`>\s]+$/g, "");
+  if (!cleaned || !/^http:\/\//i.test(cleaned)) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(cleaned);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "http:") return null;
+  if (parsed.username || parsed.password) return null;
+  if (!LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())) return null;
+  const port = Number(parsed.port);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+  return parsed;
+}
+
+const cliKindSchema = z.enum(AGENT_CLI_KINDS);
+const isoDateOpt = z.string().datetime({ offset: true }).nullable().optional();
+
+/** Sanitized status of one whitelisted CLI tool on a user's machine (never exposes local filesystem paths). */
+export const runnerCliToolSchema = z.object({
+  kind: cliKindSchema,
+  installed: z.boolean(),
+  currentVersion: z.string().trim().max(80).nullable().default(null),
+  latestVersion: z.string().trim().max(80).nullable().default(null),
+  updateAvailable: z.boolean().default(false),
+  installSupported: z.boolean().default(false),
+  upgradeSupported: z.boolean().default(false),
+  checkedAt: isoDateOpt.transform((v) => v ?? null),
+  error: z.string().trim().max(300).nullable().optional(),
+});
+export type RunnerCliToolInfo = z.infer<typeof runnerCliToolSchema>;
+
+export interface PersonalRunnerInfo {
+  id: string;
+  ownerUserId: string;
+  machine: string;
+  name: string;
+  platform: string;
+  arch: string;
+  runnerVersion: string;
+  status: RunnerOnlineState;
+  cliTools: RunnerCliToolInfo[];
+  lastSeenAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RunnerCommandInfo {
+  id: string;
+  runnerId: string;
+  type: RunnerCommandType;
+  status: RunnerCommandStatus;
+  payload: Record<string, unknown>;
+  progress: string;
+  logs: string;
+  authUrl: string | null;
+  result: Record<string, unknown> | null;
+  error: string | null;
+  createdAt: string;
+  updatedAt: string;
+  finishedAt: string | null;
+}
+
+export interface RunnerBindCodeInfo {
+  id: string;
+  status: "waiting" | "bound" | "expired";
+  expiresAt: string;
+  command: string;
+  windowsCommand: string;
+  runner: PersonalRunnerInfo | null;
+}
+
+export const runnerBindCreateInput = z.object({
+  name: z.string().trim().max(60).optional(),
+  spaceIds: z.array(z.string().trim().min(1).max(64)).max(50).optional(),
+  newSpaces: z.boolean().optional(),
+});
+export type RunnerBindCreateInput = z.infer<typeof runnerBindCreateInput>;
+
+export const runnerBindRedeemInput = z.object({
+  code: z.string().trim().min(16).max(32),
+  machine: z.string().trim().min(1).max(120),
+  name: z.string().trim().max(60).optional(),
+  platform: z.string().trim().max(32).default(""),
+  arch: z.string().trim().max(32).default(""),
+  runnerVersion: z.string().trim().max(64).default(""),
+  cliTools: z.array(runnerCliToolSchema).max(20).optional(),
+});
+export type RunnerBindRedeemInput = z.infer<typeof runnerBindRedeemInput>;
+
+export interface RunnerBindRedeemResponse {
+  baseUrl: string;
+  runnerId: string;
+  runnerToken: string;
+  ownerUserId: string;
+  ownerName: string;
+  machine: string;
+  name: string;
+}
+
+export const runnerHeartbeatInput = z.object({
+  machine: z.string().trim().max(120).optional(),
+  platform: z.string().trim().max(32).optional(),
+  arch: z.string().trim().max(32).optional(),
+  runnerVersion: z.string().trim().max(64).optional(),
+  cliTools: z.array(runnerCliToolSchema).max(20).optional(),
+});
+export type RunnerHeartbeatInput = z.infer<typeof runnerHeartbeatInput>;
+
+const safeAccountId = z.string().trim().min(1).max(80).regex(/^[a-zA-Z0-9._-]+$/);
+
+/** Strictly validated whitelisted command payloads dispatched from web UI to a personal runner. */
+export const runnerCommandCreateInput = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("cli_check"),
+    kind: cliKindSchema.optional(),
+  }),
+  z.object({
+    type: z.literal("cli_install"),
+    kind: cliKindSchema,
+  }),
+  z.object({
+    type: z.literal("cli_upgrade"),
+    kind: cliKindSchema,
+    /** Upgrades must never run silently: the owner must explicitly confirm in the UI. */
+    confirmed: z.literal(true),
+  }),
+  z.object({
+    type: z.literal("account_login_start"),
+    kind: cliKindSchema,
+    label: z.string().trim().max(60).optional(),
+    spaceIds: z.array(z.string().trim().min(1).max(64)).max(50).optional(),
+    newSpaces: z.boolean().optional(),
+  }),
+  z.object({
+    type: z.literal("account_login_callback"),
+    loginCommandId: z.string().trim().min(1).max(64),
+    callbackUrl: z
+      .string()
+      .trim()
+      .min(1)
+      .max(4000)
+      .refine((v) => parseLoopbackCallbackUrl(v) !== null, {
+        message: "Callback URL must be an HTTP loopback address (http://localhost:<port>/... or http://127.0.0.1:<port>/...).",
+      }),
+  }),
+  z.object({
+    type: z.literal("account_login_cancel"),
+    loginCommandId: z.string().trim().min(1).max(64),
+  }),
+  z.object({
+    type: z.literal("account_start"),
+    accountId: safeAccountId,
+  }),
+  z.object({
+    type: z.literal("account_stop"),
+    accountId: safeAccountId,
+  }),
+  z.object({
+    type: z.literal("account_restart"),
+    accountId: safeAccountId,
+  }),
+  z.object({
+    type: z.literal("account_delete"),
+    accountId: safeAccountId,
+    clearLocalConfig: z.boolean().optional(),
+  }),
+  z.object({
+    type: z.literal("runner_restart"),
+  }),
+  z.object({
+    type: z.literal("runner_unbind"),
+  }),
+]);
+export type RunnerCommandCreateInput = z.infer<typeof runnerCommandCreateInput>;
+
+export const runnerCommandUpdateInput = z.object({
+  status: z.enum(RUNNER_COMMAND_STATUSES),
+  progress: z.string().max(400).optional(),
+  appendLogs: z.string().max(8000).optional(),
+  authUrl: z
+    .string()
+    .trim()
+    .max(2000)
+    .refine((v) => /^https:\/\//i.test(v), { message: "Auth URL must use HTTPS." })
+    .nullable()
+    .optional(),
+  result: z.record(z.string(), z.unknown()).nullable().optional(),
+  error: z.string().max(1000).nullable().optional(),
+  cliTools: z.array(runnerCliToolSchema).max(20).optional(),
+});
+export type RunnerCommandUpdateInput = z.infer<typeof runnerCommandUpdateInput>;
+
+export const runnerAccountConnectInput = z.object({
+  kind: cliKindSchema,
+  accountId: safeAccountId,
+  label: z.string().trim().min(1).max(80),
+  fingerprint: z.string().trim().max(64).optional(),
+  maskedHandle: z.string().trim().max(120).optional(),
+  previousTokens: z.array(z.string().max(200)).max(10).default([]),
+  spaceIds: z.array(z.string().trim().min(1).max(64)).max(50).optional(),
+  newSpaces: z.boolean().optional(),
+});
+export type RunnerAccountConnectInput = z.infer<typeof runnerAccountConnectInput>;
+
+export type WhitelistedCliKind = AgentCliKind;

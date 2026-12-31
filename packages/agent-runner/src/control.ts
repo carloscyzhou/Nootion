@@ -1,0 +1,780 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import {
+  isBuiltInCli,
+  parseLoopbackCallbackUrl,
+  redactSecrets,
+  type AgentCliKind,
+  type AgentPairResponse,
+  type RunnerBindRedeemResponse,
+  type RunnerCliToolInfo,
+  type RunnerCommandInfo,
+  type RunnerCommandUpdateInput,
+} from "@nootion/shared";
+import { accountSummary } from "./account.js";
+import {
+  cliEnvForAccount,
+  createAccount,
+  deleteAccount,
+  ensureAccountCliDirs,
+  getAccount,
+  listAccounts,
+  officialLoginCommand,
+  probeAntigravityAccount,
+  replayLoopbackCallback,
+  startAccount,
+  stopAccount,
+  syncLocalAccounts,
+  updateAccount,
+  type LocalRunnerAccount,
+} from "./accounts.js";
+import { detectCliTools, runWhitelistedCliAction, type CliActionSpawn, type VersionRunner } from "./cli-tools.js";
+import { cliEnv, findCli, isolatedCliSpawnEnv } from "./clis.js";
+import { savedConnections } from "./connect.js";
+import { defaultDataDir, ensureProfileDirs, registerProfile, resolveUserProfile, writeUserMcpConfig, type RunnerProfile } from "./profile.js";
+import { installedRunnerPath, restartRunnerProcess, sha256File } from "./self-update.js";
+import { stopService } from "./service.js";
+
+/** Persisted per-user personal runner control credentials stored at `<dataDir>/control.json` (mode 0o600). */
+export interface PersonalRunnerControlConfig {
+  baseUrl: string;
+  runnerId: string;
+  runnerToken: string;
+  ownerUserId: string;
+  ownerName: string;
+  machine: string;
+  name: string;
+  boundAt: string;
+}
+
+export const controlConfigPath = (home = os.homedir(), dataDir?: string) => path.join(dataDir ?? defaultDataDir(home), "control.json");
+
+function writePrivateAtomic(file: string, content: string) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  fs.writeFileSync(tmp, content, { mode: 0o600 });
+  fs.renameSync(tmp, file);
+}
+
+export function readControlConfig(home = os.homedir(), dataDir?: string): PersonalRunnerControlConfig | null {
+  const file = controlConfigPath(home, dataDir);
+  try {
+    const raw = JSON.parse(fs.readFileSync(file, "utf8")) as Partial<PersonalRunnerControlConfig>;
+    if (!raw.baseUrl || !raw.runnerId || !raw.runnerToken) return null;
+    return raw as PersonalRunnerControlConfig;
+  } catch {
+    return null;
+  }
+}
+
+export function saveControlConfig(home: string, config: PersonalRunnerControlConfig, dataDir?: string): void {
+  writePrivateAtomic(controlConfigPath(home, dataDir), `${JSON.stringify(config, null, 2)}\n`);
+}
+
+export function clearControlConfig(home: string, dataDir?: string): void {
+  try {
+    fs.rmSync(controlConfigPath(home, dataDir), { force: true });
+  } catch {
+    // Already removed.
+  }
+}
+
+const ANSI_RE = /\u001b\[[0-9;?]*[ -/]*[@-~]/g;
+const HTTPS_URL_RE = /https:\/\/[^\s<>"'`)\]]+/gi;
+
+/** Extracts the first official HTTPS OAuth/login URL from CLI stdout/stderr output. */
+export function extractAuthUrl(raw: string): string | null {
+  const clean = raw.replace(ANSI_RE, "");
+  for (const match of clean.matchAll(HTTPS_URL_RE)) {
+    const candidate = match[0]!.replace(/[.,;:!?]+$/, "");
+    try {
+      const parsed = new URL(candidate);
+      if (parsed.protocol !== "https:") continue;
+      const host = parsed.hostname.toLowerCase();
+      if (host === "localhost" || host === "127.0.0.1" || host === "::1") continue;
+      return parsed.toString();
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}
+
+/** One-time terminal bind: exchanges a bind code for a personal runner control token (`ntr_...`) and resolves an isolated per-user profile. */
+export async function bindPersonalRunner(opts: {
+  baseUrl: string;
+  code: string;
+  home?: string;
+  profile?: string;
+  dataDir?: string;
+  machine?: string;
+  name?: string;
+  fetchFn?: typeof fetch;
+}): Promise<{ config: PersonalRunnerControlConfig; profile: RunnerProfile }> {
+  const home = opts.home ?? os.homedir();
+  const baseUrl = opts.baseUrl.replace(/\/+$/, "");
+  const doFetch = opts.fetchFn ?? fetch;
+  const cliTools = await detectCliTools({ home, checkLatest: false }).catch(() => [] as RunnerCliToolInfo[]);
+  const runnerVersion = sha256File(installedRunnerPath(home))?.slice(0, 12) ?? "dev";
+
+  const res = await doFetch(`${baseUrl}/api/runner/bind`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      code: opts.code,
+      machine: opts.machine ?? os.hostname(),
+      ...(opts.name ? { name: opts.name } : {}),
+      platform: process.platform,
+      arch: process.arch,
+      runnerVersion,
+      cliTools,
+    }),
+  });
+  const body = (await res.json().catch(() => ({}))) as RunnerBindRedeemResponse & { message?: string };
+  if (!res.ok) {
+    throw new Error(body.message ?? `Bind failed (HTTP ${res.status})`);
+  }
+
+  const profile: RunnerProfile = opts.dataDir
+    ? {
+        profileId: opts.profile ?? body.ownerUserId,
+        ownerUserId: body.ownerUserId,
+        ownerName: body.ownerName,
+        baseUrl: body.baseUrl,
+        dataDir: opts.dataDir,
+        defaultRepoDir: path.join(home, "Nootion"),
+        serviceId: opts.profile ?? "",
+        updatedAt: new Date().toISOString(),
+      }
+    : resolveUserProfile(home, {
+        baseUrl: body.baseUrl,
+        ownerUserId: body.ownerUserId,
+        ownerName: body.ownerName,
+        explicitProfile: opts.profile,
+      });
+
+  if (!opts.dataDir && body.ownerUserId) {
+    registerProfile(home, profile);
+    if (profile.serviceId) ensureProfileDirs(profile);
+  }
+
+  const config: PersonalRunnerControlConfig = {
+    baseUrl: body.baseUrl,
+    runnerId: body.runnerId,
+    runnerToken: body.runnerToken,
+    ownerUserId: body.ownerUserId,
+    ownerName: body.ownerName,
+    machine: body.machine,
+    name: body.name,
+    boundAt: new Date().toISOString(),
+  };
+  saveControlConfig(home, config, profile.dataDir);
+  return { config, profile };
+}
+
+interface ActiveLoginSession {
+  commandId: string;
+  kind: AgentCliKind;
+  account: LocalRunnerAccount;
+  child: ChildProcess;
+  timer: NodeJS.Timeout;
+  canceled: boolean;
+}
+
+export interface PersonalRunnerControlOptions {
+  home: string;
+  dataDir: string;
+  config: PersonalRunnerControlConfig;
+  fetchFn?: typeof fetch;
+  log?: (msg: string) => void;
+  heartbeatIntervalMs?: number;
+  pollTimeoutMs?: number;
+  cliCheckIntervalMs?: number;
+  onRestart?: () => Promise<void> | void;
+  onUnbind?: () => Promise<void> | void;
+  /** Test hooks for mocking CLI detection, installation/upgrade, login spawn, and callback replay. */
+  runVersion?: VersionRunner;
+  findBinary?: (kind: AgentCliKind, home: string) => string | null;
+  npmBinary?: string | null;
+  runCliAction?: CliActionSpawn;
+  spawnLogin?: (binary: string, args: string[], env: NodeJS.ProcessEnv) => ChildProcess;
+  replayCallback?: typeof replayLoopbackCallback;
+  startAccountFn?: typeof startAccount;
+  stopAccountFn?: typeof stopAccount;
+  deleteAccountFn?: typeof deleteAccount;
+}
+
+/**
+ * Maintains the personal runner's authenticated control channel with Nootion:
+ * - Periodic heartbeats & CLI tool version/update reporting
+ * - Instant long-poll command dispatch (CLI check/install/upgrade, remote OAuth login & loopback callback replay, account lifecycle)
+ */
+export class PersonalRunnerControl {
+  private readonly handled = new Set<string>();
+  private readonly activeLogins = new Map<string, ActiveLoginSession>();
+  private stopped = false;
+  private heartbeatTimer: NodeJS.Timeout | null = null;
+  private cliCheckTimer: NodeJS.Timeout | null = null;
+  private pollAbort: AbortController | null = null;
+  private lastCliTools: RunnerCliToolInfo[] = [];
+
+  constructor(private readonly opts: PersonalRunnerControlOptions) {}
+
+  private get fetchFn(): typeof fetch {
+    return this.opts.fetchFn ?? fetch;
+  }
+
+  private get baseUrl(): string {
+    return this.opts.config.baseUrl.replace(/\/+$/, "");
+  }
+
+  private log(msg: string) {
+    (this.opts.log ?? ((m) => console.error(m)))(`${new Date().toISOString()} CTRL  ${msg}`);
+  }
+
+  private async request<T>(apiPath: string, body: unknown, signal?: AbortSignal): Promise<{ ok: boolean; status: number; data: T | null }> {
+    const res = await this.fetchFn(`${this.baseUrl}${apiPath}`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${this.opts.config.runnerToken}`,
+      },
+      body: JSON.stringify(body),
+      signal,
+    });
+    const data = (await res.json().catch(() => null)) as T | null;
+    return { ok: res.ok, status: res.status, data };
+  }
+
+  private async updateCommand(commandId: string, update: RunnerCommandUpdateInput): Promise<void> {
+    await this.request(`/api/runner/commands/${commandId}/update`, update).catch(() => {});
+  }
+
+  async refreshCliTools(checkLatest: boolean): Promise<RunnerCliToolInfo[]> {
+    const tools = await detectCliTools({
+      home: this.opts.home,
+      checkLatest,
+      fetchFn: this.fetchFn,
+      findBinary: this.opts.findBinary,
+      runVersion: this.opts.runVersion,
+      npmBinary: this.opts.npmBinary,
+    });
+    this.lastCliTools = tools;
+    return tools;
+  }
+
+  async sendHeartbeat(cliTools?: RunnerCliToolInfo[]): Promise<RunnerCommandInfo[]> {
+    const runnerVersion = sha256File(installedRunnerPath(this.opts.home))?.slice(0, 12) ?? "dev";
+    const res = await this.request<{ commands?: RunnerCommandInfo[] }>("/api/runner/heartbeat", {
+      machine: this.opts.config.machine || os.hostname(),
+      platform: process.platform,
+      arch: process.arch,
+      runnerVersion,
+      ...(cliTools ? { cliTools } : {}),
+    });
+    if (res.status === 401) {
+      this.log("Personal runner token revoked on server; stopping control loop.");
+      await this.stop();
+      return [];
+    }
+    return res.data?.commands ?? [];
+  }
+
+  async start(): Promise<void> {
+    this.stopped = false;
+    const tools = await this.refreshCliTools(true).catch(() => [] as RunnerCliToolInfo[]);
+    const initial = await this.sendHeartbeat(tools).catch(() => [] as RunnerCommandInfo[]);
+    for (const cmd of initial) void this.dispatchCommand(cmd);
+
+    const hbMs = this.opts.heartbeatIntervalMs ?? 30_000;
+    this.heartbeatTimer = setInterval(() => {
+      if (this.stopped) return;
+      void this.sendHeartbeat()
+        .then((cmds) => {
+          for (const cmd of cmds) void this.dispatchCommand(cmd);
+        })
+        .catch(() => {});
+    }, hbMs);
+    this.heartbeatTimer.unref?.();
+
+    const checkMs = this.opts.cliCheckIntervalMs ?? 30 * 60_000;
+    this.cliCheckTimer = setInterval(() => {
+      if (this.stopped) return;
+      void this.refreshCliTools(true)
+        .then((t) => this.sendHeartbeat(t))
+        .catch(() => {});
+    }, checkMs);
+    this.cliCheckTimer.unref?.();
+
+    void this.pollLoop();
+  }
+
+  private async pollLoop(): Promise<void> {
+    let backoffMs = 1_000;
+    while (!this.stopped) {
+      this.pollAbort = new AbortController();
+      try {
+        const res = await this.request<{ commands?: RunnerCommandInfo[] }>(
+          "/api/runner/poll",
+          { timeoutMs: this.opts.pollTimeoutMs ?? 20_000 },
+          this.pollAbort.signal,
+        );
+        if (res.status === 401) {
+          this.log("Personal runner unbound/revoked; stopping control loop.");
+          await this.stop();
+          return;
+        }
+        if (res.ok) {
+          backoffMs = 1_000;
+          for (const cmd of res.data?.commands ?? []) void this.dispatchCommand(cmd);
+          continue;
+        }
+      } catch {
+        if (this.stopped) return;
+      }
+      await new Promise((r) => setTimeout(r, backoffMs));
+      backoffMs = Math.min(backoffMs * 2, 15_000);
+    }
+  }
+
+  async stop(): Promise<void> {
+    this.stopped = true;
+    if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
+    if (this.cliCheckTimer) clearInterval(this.cliCheckTimer);
+    this.heartbeatTimer = null;
+    this.cliCheckTimer = null;
+    this.pollAbort?.abort();
+    this.pollAbort = null;
+    for (const session of this.activeLogins.values()) {
+      clearTimeout(session.timer);
+      try {
+        session.child.kill("SIGTERM");
+      } catch {}
+    }
+    this.activeLogins.clear();
+  }
+
+  async dispatchCommand(cmd: RunnerCommandInfo): Promise<void> {
+    if (this.handled.has(cmd.id)) return;
+    this.handled.add(cmd.id);
+    try {
+      await this.executeCommand(cmd);
+    } catch (err) {
+      await this.updateCommand(cmd.id, {
+        status: "failed",
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  async executeCommand(cmd: RunnerCommandInfo): Promise<void> {
+    const payload = cmd.payload ?? {};
+
+    if (cmd.type === "cli_check") {
+      await this.updateCommand(cmd.id, { status: "running", progress: "Checking installed CLI versions..." });
+      const tools = await this.refreshCliTools(true);
+      await this.updateCommand(cmd.id, {
+        status: "succeeded",
+        progress: "CLI versions updated",
+        cliTools: tools,
+        result: { count: tools.length },
+      });
+      return;
+    }
+
+    if (cmd.type === "cli_install" || cmd.type === "cli_upgrade") {
+      const kind = String(payload.kind ?? "");
+      if (!isBuiltInCli(kind)) {
+        await this.updateCommand(cmd.id, { status: "failed", error: `Unsupported CLI "${kind}".` });
+        return;
+      }
+      if (cmd.type === "cli_upgrade" && payload.confirmed !== true) {
+        await this.updateCommand(cmd.id, { status: "failed", error: "Upgrade requires explicit user confirmation." });
+        return;
+      }
+      const action = cmd.type === "cli_install" ? "install" : "upgrade";
+      await this.updateCommand(cmd.id, { status: "running", progress: `Running official ${action} for ${kind}...` });
+
+      let logBuf = "";
+      let flushTimer: NodeJS.Timeout | null = null;
+      const flushLogs = async () => {
+        if (!logBuf) return;
+        const chunk = logBuf;
+        logBuf = "";
+        await this.updateCommand(cmd.id, { status: "running", appendLogs: chunk });
+      };
+
+      const res = await runWhitelistedCliAction(action, kind, {
+        home: this.opts.home,
+        findBinary: this.opts.findBinary,
+        npmBinary: this.opts.npmBinary,
+        runSpawn: this.opts.runCliAction,
+        onOutput: (chunk) => {
+          logBuf += chunk;
+          if (!flushTimer) {
+            flushTimer = setTimeout(() => {
+              flushTimer = null;
+              void flushLogs();
+            }, 800);
+          }
+        },
+      });
+      if (flushTimer) clearTimeout(flushTimer);
+      await flushLogs();
+
+      const tools = await this.refreshCliTools(true).catch(() => this.lastCliTools);
+      const updatedTool = tools.find((t) => t.kind === kind);
+      if (res.ok) {
+        await this.updateCommand(cmd.id, {
+          status: "succeeded",
+          progress: updatedTool?.currentVersion ? `${kind} ${updatedTool.currentVersion}` : `${kind} ${action} complete`,
+          cliTools: tools,
+          result: { kind, version: updatedTool?.currentVersion ?? null },
+        });
+      } else {
+        await this.updateCommand(cmd.id, {
+          status: "failed",
+          cliTools: tools,
+          error: res.error ?? `${kind} ${action} failed (exit ${res.code ?? "unknown"}).`,
+        });
+      }
+      return;
+    }
+
+    if (cmd.type === "account_login_start") {
+      await this.handleLoginStart(cmd);
+      return;
+    }
+
+    if (cmd.type === "account_login_callback") {
+      const loginCommandId = String(payload.loginCommandId ?? "");
+      const callbackUrl = String(payload.callbackUrl ?? "");
+      if (!parseLoopbackCallbackUrl(callbackUrl)) {
+        await this.updateCommand(cmd.id, {
+          status: "failed",
+          error: "Rejected non-loopback callback URL (must be http://localhost:<port>/...).",
+        });
+        return;
+      }
+      await this.updateCommand(cmd.id, { status: "running", progress: "Replaying loopback OAuth callback..." });
+      const replayed = await (this.opts.replayCallback ?? replayLoopbackCallback)(callbackUrl);
+      if (!replayed.ok) {
+        await this.updateCommand(cmd.id, { status: "failed", error: replayed.error ?? "Callback replay failed." });
+        return;
+      }
+      await this.updateCommand(cmd.id, {
+        status: "succeeded",
+        progress: `Callback replayed (HTTP ${replayed.status ?? 200})`,
+        result: { loginCommandId, status: replayed.status ?? 200 },
+      });
+      if (loginCommandId) {
+        await this.updateCommand(loginCommandId, {
+          status: "running",
+          progress: "Callback received; finalizing CLI login...",
+          appendLogs: `\n[Nootion] Loopback callback replayed (HTTP ${replayed.status ?? 200}). Waiting for CLI...\n`,
+        });
+      }
+      return;
+    }
+
+    if (cmd.type === "account_login_cancel") {
+      const loginCommandId = String(payload.loginCommandId ?? "");
+      const active = this.activeLogins.get(loginCommandId);
+      if (active) {
+        active.canceled = true;
+        clearTimeout(active.timer);
+        try {
+          active.child.kill("SIGTERM");
+        } catch {}
+        this.activeLogins.delete(loginCommandId);
+      }
+      await this.updateCommand(loginCommandId, { status: "canceled", progress: "Login canceled" });
+      await this.updateCommand(cmd.id, { status: "succeeded", progress: "Canceled" });
+      return;
+    }
+
+    if (cmd.type === "account_start" || cmd.type === "account_stop" || cmd.type === "account_restart" || cmd.type === "account_delete") {
+      const accountId = String(payload.accountId ?? "");
+      if (!accountId) {
+        await this.updateCommand(cmd.id, { status: "failed", error: "Missing accountId." });
+        return;
+      }
+      await this.updateCommand(cmd.id, { status: "running", progress: `Executing ${cmd.type} for ${accountId}...` });
+      if (cmd.type === "account_start") {
+        (this.opts.startAccountFn ?? startAccount)(this.opts.home, accountId);
+      } else if (cmd.type === "account_stop") {
+        (this.opts.stopAccountFn ?? stopAccount)(this.opts.home, accountId);
+      } else if (cmd.type === "account_restart") {
+        (this.opts.stopAccountFn ?? stopAccount)(this.opts.home, accountId);
+        (this.opts.startAccountFn ?? startAccount)(this.opts.home, accountId);
+      } else {
+        (this.opts.deleteAccountFn ?? deleteAccount)(this.opts.home, accountId, {
+          clearLocalConfig: Boolean(payload.clearLocalConfig),
+        });
+      }
+      await this.updateCommand(cmd.id, { status: "succeeded", progress: `${cmd.type} completed`, result: { accountId } });
+      return;
+    }
+
+    if (cmd.type === "runner_restart") {
+      await this.updateCommand(cmd.id, { status: "succeeded", progress: "Restarting personal runner..." });
+      if (this.opts.onRestart) await this.opts.onRestart();
+      else restartRunnerProcess();
+      return;
+    }
+
+    if (cmd.type === "runner_unbind") {
+      await this.updateCommand(cmd.id, { status: "succeeded", progress: "Unbinding personal runner..." });
+      clearControlConfig(this.opts.home, this.opts.dataDir);
+      await this.stop();
+      if (this.opts.onUnbind) await this.opts.onUnbind();
+      else stopService(this.opts.home);
+      return;
+    }
+  }
+
+  private async handleLoginStart(cmd: RunnerCommandInfo): Promise<void> {
+    const payload = cmd.payload ?? {};
+    const kind = String(payload.kind ?? "");
+    if (!isBuiltInCli(kind)) {
+      await this.updateCommand(cmd.id, { status: "failed", error: `Unsupported CLI "${kind}".` });
+      return;
+    }
+    const binary = this.opts.findBinary ? this.opts.findBinary(kind, this.opts.home) : findCli(kind, this.opts.home);
+    if (!binary) {
+      await this.updateCommand(cmd.id, { status: "failed", error: `CLI "${kind}" is not installed on this machine.` });
+      return;
+    }
+
+    const label = typeof payload.label === "string" && payload.label.trim() ? payload.label.trim() : undefined;
+    const account = createAccount(this.opts.home, {
+      kind,
+      label,
+      enabled: true,
+      loginPending: true,
+    });
+
+    const isolatedEnv = cliEnvForAccount(account);
+    ensureAccountCliDirs(account);
+    const fullEnv: NodeJS.ProcessEnv = {
+      ...isolatedCliSpawnEnv(kind, this.opts.home, cliEnv(this.opts.home, isolatedEnv)),
+      // Prevent headless/remote login from opening a local desktop browser automatically while still printing the OAuth URL.
+      ...(process.platform !== "win32" ? { BROWSER: "/usr/bin/true" } : {}),
+      NO_BROWSER: "1",
+    };
+    const loginCmd = officialLoginCommand(kind, this.opts.home);
+    const spawnBinary = binary || loginCmd.binary;
+
+    await this.updateCommand(cmd.id, {
+      status: "running",
+      progress: `Starting official ${kind} login...`,
+    });
+
+    const child = this.opts.spawnLogin
+      ? this.opts.spawnLogin(spawnBinary, loginCmd.args, fullEnv)
+      : spawn(spawnBinary, loginCmd.args, {
+          stdio: ["pipe", "pipe", "pipe"],
+          env: fullEnv,
+          shell: process.platform === "win32",
+        });
+
+    let detectedUrl: string | null = null;
+    let combinedOut = "";
+
+    const timer = setTimeout(() => {
+      try {
+        child.kill("SIGTERM");
+      } catch {}
+    }, 10 * 60_000);
+    timer.unref?.();
+
+    const session: ActiveLoginSession = { commandId: cmd.id, kind, account, child, timer, canceled: false };
+    this.activeLogins.set(cmd.id, session);
+
+    const handleChunk = (buf: Buffer | string) => {
+      const text = String(buf);
+      combinedOut += text;
+      const safe = redactSecrets(text);
+      const url = !detectedUrl ? extractAuthUrl(combinedOut) : null;
+      if (url) {
+        detectedUrl = url;
+        void this.updateCommand(cmd.id, {
+          status: "waiting_callback",
+          authUrl: url,
+          progress: "Open the sign-in link in your browser, then paste the http://localhost callback URL.",
+          appendLogs: safe,
+        });
+      } else if (safe) {
+        void this.updateCommand(cmd.id, {
+          status: detectedUrl ? "waiting_callback" : "running",
+          appendLogs: safe,
+        });
+      }
+    };
+
+    child.stdout?.on("data", handleChunk);
+    child.stderr?.on("data", handleChunk);
+
+    const exitResult = await new Promise<{ ok: boolean; code: number | null; error?: string }>((resolve) => {
+      child.on("error", (err) => resolve({ ok: false, code: null, error: err.message }));
+      child.on("close", (code) => resolve({ ok: code === 0, code }));
+    });
+
+    clearTimeout(timer);
+    this.activeLogins.delete(cmd.id);
+
+    if (session.canceled) {
+      this.cleanupPendingAccount(account);
+      return;
+    }
+
+    if (!exitResult.ok) {
+      this.cleanupPendingAccount(account);
+      await this.updateCommand(cmd.id, {
+        status: "failed",
+        error: exitResult.error ?? `Official ${kind} login exited with code ${exitResult.code ?? "unknown"}.`,
+      });
+      return;
+    }
+
+    // Finalize account identity, deduplicate if same CLI identity already exists, then auto-connect & start online.
+    let summary = accountSummary(kind, this.opts.home, isolatedEnv);
+    if (!summary && kind === "antigravity" && !this.opts.spawnLogin) {
+      summary = probeAntigravityAccount(this.opts.home, account.cliConfigDir, fullEnv);
+    }
+
+    const existingDup = summary
+      ? listAccounts(this.opts.home).find(
+          (a) =>
+            a.accountId !== account.accountId &&
+            a.kind === kind &&
+            ((summary.fingerprint && a.fingerprint === summary.fingerprint) ||
+              (summary.label && a.maskedHandle && a.maskedHandle.toLowerCase() === summary.label.toLowerCase())),
+        )
+      : undefined;
+
+    let finalAccount = account;
+    if (existingDup) {
+      try {
+        fs.mkdirSync(existingDup.cliConfigDir, { recursive: true, mode: 0o700 });
+        fs.cpSync(account.cliConfigDir, existingDup.cliConfigDir, {
+          recursive: true,
+          force: true,
+          filter: (src) => {
+            const rel = path.relative(account.cliConfigDir, src);
+            return rel !== ".ssh" && !rel.startsWith(`.ssh${path.sep}`) && rel !== "Library" && !rel.startsWith(`Library${path.sep}`);
+          },
+        });
+      } catch {}
+      finalAccount = updateAccount(this.opts.home, existingDup.accountId, {
+        enabled: true,
+        ...(summary ? { maskedHandle: summary.label, fingerprint: summary.fingerprint } : {}),
+      });
+      this.cleanupPendingAccount(account);
+    } else {
+      const autoLabel =
+        !label && summary?.label ? summary.label.replace(/^[^·]+·\s*/, "").trim() || account.label : undefined;
+      finalAccount = updateAccount(this.opts.home, account.accountId, {
+        loginPending: false,
+        ...(autoLabel ? { label: autoLabel } : {}),
+        ...(summary ? { maskedHandle: summary.label, fingerprint: summary.fingerprint } : {}),
+      });
+    }
+
+    // Auto-connect account to Nootion using the personal runner control channel (no extra pairing code required).
+    const previousTokens = savedConnections(this.opts.home, finalAccount.dataDir)
+      .filter((c) => c.kind === kind && c.baseUrl === this.baseUrl)
+      .map((c) => c.token);
+    const connectRes = await this.request<{
+      baseUrl: string;
+      token: string;
+      agent: AgentPairResponse["agents"][number]["agent"];
+      spaces: { id: string; name: string }[];
+    }>("/api/runner/accounts/connect", {
+      kind,
+      accountId: finalAccount.accountId,
+      label: finalAccount.label,
+      ...(finalAccount.fingerprint ? { fingerprint: finalAccount.fingerprint } : {}),
+      ...(finalAccount.maskedHandle ? { maskedHandle: finalAccount.maskedHandle } : {}),
+      previousTokens,
+      ...(Array.isArray(payload.spaceIds) ? { spaceIds: payload.spaceIds } : {}),
+      ...(typeof payload.newSpaces === "boolean" ? { newSpaces: payload.newSpaces } : {}),
+    });
+
+    if (!connectRes.ok || !connectRes.data?.token) {
+      await this.updateCommand(cmd.id, {
+        status: "failed",
+        error: `CLI signed in locally, but connecting to Nootion failed (HTTP ${connectRes.status}).`,
+      });
+      return;
+    }
+
+    const { token, agent, spaces, baseUrl } = connectRes.data;
+    writePrivateAtomic(
+      path.join(finalAccount.dataDir, "agents.json"),
+      `${JSON.stringify(
+        {
+          connections: [
+            {
+              baseUrl,
+              spaces,
+              kind: agent.kind,
+              name: agent.name,
+              token,
+              ownerUserId: agent.ownerUserId,
+              ownerName: agent.ownerName,
+              profileId: finalAccount.serviceId,
+            },
+          ],
+        },
+        null,
+        2,
+      )}\n`,
+    );
+    writeUserMcpConfig(finalAccount.dataDir, kind, baseUrl, token);
+    finalAccount = updateAccount(this.opts.home, finalAccount.accountId, {
+      baseUrl,
+      agentId: agent.id,
+      ownerUserId: agent.ownerUserId,
+      ownerName: agent.ownerName,
+    });
+
+    try {
+      (this.opts.startAccountFn ?? startAccount)(this.opts.home, finalAccount.accountId, { requireConnected: true });
+    } catch {
+      // Service startup can fail in test/headless sandboxes without launchd/systemd; account is still synced.
+    }
+    await syncLocalAccounts(this.opts.home, { baseUrl, token, fetchFn: this.fetchFn, reconcile: false }).catch(() => {});
+
+    await this.updateCommand(cmd.id, {
+      status: "succeeded",
+      progress: `Connected ${finalAccount.label}`,
+      result: {
+        accountId: finalAccount.accountId,
+        label: finalAccount.label,
+        maskedHandle: finalAccount.maskedHandle ?? null,
+        agentId: agent.id,
+      },
+    });
+  }
+
+  private cleanupPendingAccount(account: LocalRunnerAccount): void {
+    const existing = getAccount(this.opts.home, account.accountId);
+    if (existing) return;
+    // Remove only unconfirmed pending reservation directly from accounts.json.
+    const file = path.join(defaultDataDir(this.opts.home), "accounts.json");
+    try {
+      const reg = JSON.parse(fs.readFileSync(file, "utf8")) as { version?: number; accounts?: Record<string, LocalRunnerAccount> };
+      const pending = reg.accounts?.[account.accountId];
+      if (pending?.loginPending && pending.createdAt === account.createdAt) {
+        delete reg.accounts![account.accountId];
+        writePrivateAtomic(file, `${JSON.stringify({ version: 1, accounts: reg.accounts }, null, 2)}\n`);
+        fs.rmSync(account.dataDir, { recursive: true, force: true });
+      }
+    } catch {
+      // Best-effort cleanup.
+    }
+  }
+}

@@ -112,7 +112,7 @@ export function ConnectAgentsDialog({ first, projectId, onClose }: { first: Conn
             ) : way === "accounts" ? null : (
               <div className="grid grid-cols-[repeat(auto-fill,minmax(5.5rem,1fr))] gap-x-2 gap-y-4 pr-8">
                 {AGENT_KINDS.map((kind) => (
-                  <span key={kind} className="flex flex-col items-center gap-2 text-center text-[13px] text-dim">
+                  <span key={kind} className="flex flex-col items-center gap-2 text-center text-xs text-dim">
                     <AgentMark kind={kind} size={48} />
                     {kind === "other" ? t("agents.connect.any") : kindName(kind)}
                   </span>
@@ -198,7 +198,7 @@ export function ConnectAgentsDialog({ first, projectId, onClose }: { first: Conn
                               : made.data.command.replace(/\|\s*sh$/, "| sh -s -- --no-service")
                         }
                       />
-                      <p className="mt-3 flex items-center gap-2 text-[15px] text-dim">
+                      <p className="mt-3 flex items-center gap-2 text-sm text-dim">
                         <LoaderCircle size={15} className="animate-spin" /> {t("agents.connect.waiting")}
                       </p>
                     </Section>
@@ -228,8 +228,8 @@ function Way({ icon: Icon, way, chosen, onChoose }: { icon: LucideIcon; way: Con
     >
       <Icon size={20} className={`mt-0.5 shrink-0 ${chosen ? "text-link" : "text-dim"}`} />
       <span className="min-w-0">
-        <span className="block text-[16px] font-semibold">{t(`agents.connect.${way}`)}</span>
-        <span className="mt-0.5 block text-[14px] leading-snug text-dim">{t(`agents.connect.${way}.hint`)}</span>
+        <span className="block text-sm font-semibold">{t(`agents.connect.${way}`)}</span>
+        <span className="mt-0.5 block text-xs leading-snug text-dim">{t(`agents.connect.${way}.hint`)}</span>
       </span>
     </button>
   );
@@ -250,7 +250,7 @@ function Clis({ value, onChange }: { value: AgentCliKind[]; onChange?: (kinds: A
             disabled={!onChange}
             onClick={() => onChange?.(on ? value.filter((k) => k !== kind) : [...value, kind])}
             data-connect-cli={kind}
-            className={`flex items-center gap-2.5 rounded-2xl py-2 pr-3 pl-3 text-[15px] outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+            className={`flex items-center gap-2.5 rounded-2xl py-2 pr-3 pl-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-accent ${
               on ? "bg-accent/10 font-medium ring-2 ring-accent" : "bg-fill text-dim enabled:hover:bg-ink/10"
             }`}
           >
@@ -317,7 +317,7 @@ const Joined = ({ agents }: { agents: Pick<AgentInfo, "id" | "kind" | "name">[] 
   agents.length > 0 && (
     <ul className="grid gap-3 sm:grid-cols-2">
       {agents.map((a) => (
-        <li key={a.id} className="flex min-w-0 items-center gap-3 rounded-2xl bg-fill p-3.5 text-[15px]">
+        <li key={a.id} className="flex min-w-0 items-center gap-3 rounded-2xl bg-fill p-3.5 text-sm">
           <AgentMark kind={a.kind} size={40} />
           <span className="min-w-0 flex-1">
             <span className="block truncate font-medium">{a.name}</span>

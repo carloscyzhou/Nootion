@@ -4,14 +4,16 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
-import type {
-  AgentCliAccount,
-  AgentKind,
-  AgentPlan,
-  RunnerAccountDesiredAction,
-  RunnerAccountState,
-  RunnerAccountSyncInput,
+import {
+  parseLoopbackCallbackUrl,
+  type AgentCliAccount,
+  type AgentKind,
+  type AgentPlan,
+  type RunnerAccountDesiredAction,
+  type RunnerAccountState,
+  type RunnerAccountSyncInput,
 } from "@nootion/shared";
+export { parseLoopbackCallbackUrl };
 import { accountSummary, maskAccountHandle } from "./account.js";
 import { cliEnv, findCli, isolatedCliSpawnEnv } from "./clis.js";
 import { savedConnections } from "./connect.js";
@@ -274,28 +276,7 @@ export type LoginRunner = (
   env: NodeJS.ProcessEnv,
 ) => LoginRunnerResult | Promise<LoginRunnerResult>;
 
-const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
 const TUI_LOGIN_KINDS = new Set<AgentKind>(["gemini-cli", "qwen-code"]);
-
-/**
- * Parses a pasted OAuth callback URL and strictly validates that it targets an HTTP loopback port
- * (`localhost` / `127.0.0.1` / `[::1]`) so cross-machine login callbacks can be safely replayed locally without SSRF.
- */
-export function parseLoopbackCallbackUrl(raw: string): URL | null {
-  const cleaned = raw.trim().replace(/^['"`<\s]+|['"`>\s]+$/g, "");
-  if (!cleaned || !/^https?:\/\//i.test(cleaned)) return null;
-  let parsed: URL;
-  try {
-    parsed = new URL(cleaned);
-  } catch {
-    return null;
-  }
-  if (parsed.protocol !== "http:") return null;
-  if (!LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())) return null;
-  const port = Number(parsed.port);
-  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
-  return parsed;
-}
 
 /**
  * Replays an OAuth loopback callback URL (copied from another machine's browser) to the local CLI callback server.
@@ -728,6 +709,11 @@ export function reconcileServerAccountAction(
     return { applied: true, action };
   }
   if (action === "resume") {
+    startAccount(home, existing.accountId, { install: opts?.install });
+    return { applied: true, action };
+  }
+  if (action === "restart") {
+    stopAccount(home, existing.accountId, { stop: opts?.stop });
     startAccount(home, existing.accountId, { install: opts?.install });
     return { applied: true, action };
   }

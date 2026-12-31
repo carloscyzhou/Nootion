@@ -2,4 +2,5 @@
 export * from "./agents.js";
 export * from "./agent-chats.js";
 export * from "./agent-dispatch.js";
+export * from "./runner-control.js";
 export * from "./skills.js";

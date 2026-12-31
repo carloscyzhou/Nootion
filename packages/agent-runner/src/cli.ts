@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { connectComputer, runnerCommand, savedConnections } from "./connect.js";
+import { bindPersonalRunner, readControlConfig } from "./control.js";
 import { chooseProject, repositoryFinder, savedReposDir, saveReposDir } from "./projects.js";
 import { say } from "./say.js";
 import { installService, runningInBackground, startProcess, stopService, trimLog, watch, type Kept, type ServiceProfile } from "./service.js";
@@ -140,6 +141,39 @@ async function main() {
     const clis = detectAvailableClis(home);
     const session = detectGuiSession({ home });
     console.log(JSON.stringify({ availableClis: clis, session }, null, 2));
+    return;
+  }
+
+  if (args[0] === "bind") {
+    const url = readArg(args, "--url");
+    const code = readArg(args, "--code");
+    if (!url || !code) throw new Error("Missing --url or --code: copy the bind command shown in Nootion.");
+    warnIfNotGuiSession(home);
+    const { config, profile } = await bindPersonalRunner({
+      baseUrl: url,
+      code,
+      home,
+      profile: profileArg,
+      name: readArg(args, "--name"),
+    });
+    const serviceProfile = serviceProfileForUser(profile);
+    const logPath = path.join(profile.dataDir, "runner.log");
+    const suffix = profile.serviceId ? ` --profile ${profile.serviceId}` : "";
+    const how = args.includes("--no-service") ? null : installService(home, serviceProfile);
+    console.log(
+      say(
+        `✓ 已将个人 Runner「${config.name}」绑定到账号 ${config.ownerName || config.ownerUserId}（严格个人私有，绝不共享）。`,
+        `✓ Bound personal runner "${config.name}" to ${config.ownerName || config.ownerUserId} (strictly private).`,
+      ),
+    );
+    if (how) {
+      console.log(keptText(how, profile.serviceId));
+      console.log(say(`运行记录：${logPath}`, `Log: ${logPath}`));
+      console.log(say(`停止并取消自启：${runnerCommand()} stop${suffix}`, `To stop it for good: ${runnerCommand()} stop${suffix}`));
+    } else {
+      console.log(say("在前台运行守护进程：", "To run in the foreground:"));
+      console.log(`  ${runnerCommand()}${suffix}`);
+    }
     return;
   }
 
@@ -632,8 +666,12 @@ async function main() {
   const target = resolveTargetProfile(home, profileArg, accountArg);
 
   const saved = configPath || readArg(args, "--token") || process.env.NOOTION_AGENT_TOKEN ? [] : savedConnections(home, target.dataDir);
+  const controlConfig =
+    configPath || readArg(args, "--token") || process.env.NOOTION_AGENT_TOKEN || target.managedAccount
+      ? null
+      : readControlConfig(home, target.dataDir);
 
-  if (saved.length) {
+  if (saved.length || controlConfig) {
     const background = args.includes("--background");
     if (!background) warnIfNotGuiSession(home);
     // One runner per Nootion user profile on this computer: two would do the same work.
@@ -671,8 +709,8 @@ async function main() {
       ...(kind ? { only: (c) => c.kind === kind } : target.managedAccount ? { only: (c) => c.kind === target.managedAccount!.kind } : {}),
       configOf: () => ({ repoDir: projectOf(""), repoOf: projectOf, findRepository, ...(worktreesRoot ? { worktreesRoot } : {}) }),
     });
-    // In the background, one may still be installed.
-    if (!background && !fleet.present().length) {
+    // In the background, or when bound to personal runner control, CLIs may be installed remotely later.
+    if (!background && !controlConfig && !fleet.present().length) {
       throw new Error(
         say(
           "没有找到已接入的命令行，请安装后在 Nootion 里重新接入。",

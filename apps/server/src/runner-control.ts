@@ -1,0 +1,634 @@
+import { randomBytes, randomUUID } from "node:crypto";
+import type { FastifyInstance } from "fastify";
+import { and, desc, eq, inArray, isNull } from "drizzle-orm";
+import {
+  parseLoopbackCallbackUrl,
+  redactSecrets,
+  RUNNER_CONTROL_TOKEN_PREFIX,
+  type PersonalRunnerInfo,
+  type RunnerAccountConnectInput,
+  type RunnerBindCodeInfo,
+  type RunnerBindCreateInput,
+  type RunnerBindRedeemInput,
+  type RunnerBindRedeemResponse,
+  type RunnerCliToolInfo,
+  type RunnerCommandCreateInput,
+  type RunnerCommandInfo,
+  type RunnerCommandUpdateInput,
+  type RunnerHeartbeatInput,
+} from "@nootion/shared";
+import { hashToken } from "./auth/tokens.js";
+import { personalRunners, runnerCommands, users, workspaces } from "./db/schema.js";
+import { HttpError, notFound } from "./http.js";
+import { getWorkspaceRole, memberWorkspaceIds } from "./permissions.js";
+
+const BIND_TTL_MS = 15 * 60_000;
+const RUNNER_ONLINE_WINDOW_MS = 90_000;
+const MAX_LOGS_CHARS = 16_000;
+const MAX_RECENT_COMMANDS = 40;
+const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+export const RUNNER_BIND_CODE = /^[A-Z2-9]{20}$/;
+
+interface PendingBind {
+  id: string;
+  codeHash: string;
+  userId: string;
+  name: string;
+  expiresAt: number;
+  runnerId: string | null;
+}
+
+const TERMINAL_STATUSES = new Set(["succeeded", "failed", "canceled"]);
+
+function sanitizeCliTools(tools: RunnerCliToolInfo[] | undefined): RunnerCliToolInfo[] {
+  if (!tools) return [];
+  return tools.map((t) => ({
+    kind: t.kind,
+    installed: Boolean(t.installed),
+    currentVersion: t.currentVersion ? redactSecrets(t.currentVersion).slice(0, 80) : null,
+    latestVersion: t.latestVersion ? redactSecrets(t.latestVersion).slice(0, 80) : null,
+    updateAvailable: Boolean(t.updateAvailable),
+    installSupported: Boolean(t.installSupported),
+    upgradeSupported: Boolean(t.upgradeSupported),
+    checkedAt: t.checkedAt ?? null,
+    ...(t.error ? { error: redactSecrets(t.error).slice(0, 300) } : {}),
+  }));
+}
+
+/** Strips sensitive loopback callback query strings when showing command history to the web UI. */
+function publicCommandPayload(type: string, payload: Record<string, unknown>): Record<string, unknown> {
+  if (type === "account_login_callback" && typeof payload.callbackUrl === "string") {
+    const parsed = parseLoopbackCallbackUrl(payload.callbackUrl);
+    return {
+      loginCommandId: payload.loginCommandId,
+      target: parsed ? `${parsed.hostname}:${parsed.port}` : "localhost",
+    };
+  }
+  return payload;
+}
+
+export function createRunnerControl(app: FastifyInstance) {
+  const { db } = app;
+  const binds = new Map<string, PendingBind>();
+  const waiters = new Map<string, Set<() => void>>();
+  let stopped = false;
+
+  const forgetOldBinds = (now: number) => {
+    for (const [id, b] of binds) if (now - b.expiresAt > BIND_TTL_MS) binds.delete(id);
+  };
+
+  const wake = (runnerId: string) => {
+    const set = waiters.get(runnerId);
+    if (!set) return;
+    for (const fn of [...set]) fn();
+  };
+
+  const toRunnerInfo = (row: typeof personalRunners.$inferSelect, now = Date.now()): PersonalRunnerInfo => {
+    const seenMs = row.lastSeenAt ? row.lastSeenAt.getTime() : 0;
+    const online = !row.revokedAt && seenMs > 0 && now - seenMs < RUNNER_ONLINE_WINDOW_MS;
+    return {
+      id: row.id,
+      ownerUserId: row.ownerUserId,
+      machine: row.machine,
+      name: row.name || row.machine,
+      platform: row.platform,
+      arch: row.arch,
+      runnerVersion: row.runnerVersion,
+      status: online ? "online" : "offline",
+      cliTools: sanitizeCliTools(row.cliTools),
+      lastSeenAt: row.lastSeenAt ? row.lastSeenAt.toISOString() : null,
+      createdAt: row.createdAt.toISOString(),
+      updatedAt: row.updatedAt.toISOString(),
+    };
+  };
+
+  const toCommandInfo = (
+    row: typeof runnerCommands.$inferSelect,
+    opts?: { includeSensitivePayload?: boolean },
+  ): RunnerCommandInfo => ({
+    id: row.id,
+    runnerId: row.runnerId,
+    type: row.type,
+    status: row.status,
+    payload: opts?.includeSensitivePayload ? row.payload : publicCommandPayload(row.type, row.payload),
+    progress: row.progress,
+    logs: row.logs,
+    authUrl: row.authUrl ?? null,
+    result: row.result ?? null,
+    error: row.error ?? null,
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+    finishedAt: row.finishedAt ? row.finishedAt.toISOString() : null,
+  });
+
+  const bindView = (b: PendingBind, now: number): RunnerBindCodeInfo => {
+    const runner = b.runnerId
+      ? db
+          .select()
+          .from(personalRunners)
+          .where(and(eq(personalRunners.id, b.runnerId), eq(personalRunners.ownerUserId, b.userId), isNull(personalRunners.revokedAt)))
+          .get()
+      : null;
+    return {
+      id: b.id,
+      status: runner ? "bound" : now >= b.expiresAt ? "expired" : "waiting",
+      expiresAt: new Date(b.expiresAt).toISOString(),
+      command: "",
+      windowsCommand: "",
+      runner: runner ? toRunnerInfo(runner, now) : null,
+    };
+  };
+
+  /** Creates a one-time bind code strictly for the signed-in user. */
+  function createBindCode(userId: string, input: RunnerBindCreateInput = {}, now = Date.now()): RunnerBindCodeInfo {
+    forgetOldBinds(now);
+    const code = [...randomBytes(20)].map((b) => ALPHABET[b % 32]).join("");
+    const bind: PendingBind = {
+      id: randomUUID(),
+      codeHash: hashToken(code),
+      userId,
+      name: input.name?.trim() ?? "",
+      expiresAt: now + BIND_TTL_MS,
+      runnerId: null,
+    };
+    binds.set(bind.id, bind);
+    const url = `${app.config.appUrl}/api/runner/bind/${code}`;
+    return {
+      ...bindView(bind, now),
+      command: `curl -fsSL ${url} | sh`,
+      windowsCommand: `irm ${url}.ps1 | iex`,
+    };
+  }
+
+  function getBindCode(userId: string, bindId: string, now = Date.now()): RunnerBindCodeInfo {
+    const bind = binds.get(bindId);
+    if (!bind || bind.userId !== userId) throw notFound();
+    return bindView(bind, now);
+  }
+
+  /** Exchanges a one-time bind code from the user's terminal for a personal runner control token (`ntr_...`). */
+  function redeemBindCode(input: RunnerBindRedeemInput, now = Date.now()): RunnerBindRedeemResponse {
+    const hash = hashToken(input.code);
+    const bind = [...binds.values()].find((x) => x.codeHash === hash);
+    if (!bind) {
+      throw new HttpError(410, "bind_not_found", "This bind code is no longer valid: generate a new one in Nootion.");
+    }
+    if (now >= bind.expiresAt) {
+      throw new HttpError(410, "bind_expired", "This bind code has expired: generate a new one in Nootion.");
+    }
+    if (bind.runnerId) {
+      throw new HttpError(410, "bind_used", "This bind code was already used: generate a new one in Nootion.");
+    }
+    const user = db.select({ id: users.id, name: users.name, disabled: users.disabled }).from(users).where(eq(users.id, bind.userId)).get();
+    if (!user || user.disabled) throw new HttpError(403, "forbidden", "User account is unavailable.");
+
+    const token = `${RUNNER_CONTROL_TOKEN_PREFIX}${randomBytes(32).toString("base64url")}`;
+    const tokenHash = hashToken(token);
+    const machine = input.machine.trim();
+    const displayName = bind.name || input.name?.trim() || machine;
+    const cliTools = sanitizeCliTools(input.cliTools);
+    const nowDate = new Date(now);
+
+    // Reuse an existing non-revoked personal runner on the same (ownerUserId, machine) so re-binding doesn't create duplicates.
+    const existing = db
+      .select()
+      .from(personalRunners)
+      .where(and(eq(personalRunners.ownerUserId, user.id), eq(personalRunners.machine, machine), isNull(personalRunners.revokedAt)))
+      .get();
+
+    let runnerId: string;
+    if (existing) {
+      runnerId = existing.id;
+      db.update(personalRunners)
+        .set({
+          tokenHash,
+          name: displayName,
+          platform: input.platform,
+          arch: input.arch,
+          runnerVersion: input.runnerVersion,
+          status: "online",
+          cliTools: cliTools.length ? cliTools : existing.cliTools,
+          lastSeenAt: nowDate,
+          updatedAt: nowDate,
+        })
+        .where(eq(personalRunners.id, existing.id))
+        .run();
+    } else {
+      runnerId = randomUUID();
+      db.insert(personalRunners)
+        .values({
+          id: runnerId,
+          ownerUserId: user.id,
+          tokenHash,
+          machine,
+          name: displayName,
+          platform: input.platform,
+          arch: input.arch,
+          runnerVersion: input.runnerVersion,
+          status: "online",
+          cliTools,
+          lastSeenAt: nowDate,
+          revokedAt: null,
+          createdAt: nowDate,
+          updatedAt: nowDate,
+        })
+        .run();
+    }
+
+    bind.runnerId = runnerId;
+    return {
+      baseUrl: app.config.appUrl,
+      runnerId,
+      runnerToken: token,
+      ownerUserId: user.id,
+      ownerName: user.name,
+      machine,
+      name: displayName,
+    };
+  }
+
+  /** Authenticates a personal runner daemon strictly by its `ntr_...` token. */
+  function authenticateRunner(bearerToken: string | undefined): typeof personalRunners.$inferSelect {
+    if (!bearerToken || !bearerToken.startsWith(RUNNER_CONTROL_TOKEN_PREFIX)) {
+      throw new HttpError(401, "bad_runner_token", "Valid personal runner token required.");
+    }
+    const row = db
+      .select()
+      .from(personalRunners)
+      .where(and(eq(personalRunners.tokenHash, hashToken(bearerToken)), isNull(personalRunners.revokedAt)))
+      .get();
+    if (!row) throw new HttpError(401, "bad_runner_token", "Personal runner token is invalid or unbound.");
+    const owner = db.select({ disabled: users.disabled }).from(users).where(eq(users.id, row.ownerUserId)).get();
+    if (!owner || owner.disabled) throw new HttpError(401, "bad_runner_token", "Owner account is disabled.");
+    return row;
+  }
+
+  function pendingForRunner(runnerId: string): RunnerCommandInfo[] {
+    const rows = db
+      .select()
+      .from(runnerCommands)
+      .where(and(eq(runnerCommands.runnerId, runnerId), eq(runnerCommands.status, "pending")))
+      .orderBy(runnerCommands.createdAt)
+      .limit(20)
+      .all();
+    return rows.map((r) => toCommandInfo(r, { includeSensitivePayload: true }));
+  }
+
+  function heartbeat(
+    runner: typeof personalRunners.$inferSelect,
+    input: RunnerHeartbeatInput,
+    now = Date.now(),
+  ): { runner: PersonalRunnerInfo; commands: RunnerCommandInfo[] } {
+    const nowDate = new Date(now);
+    const patch: Partial<typeof personalRunners.$inferInsert> = {
+      status: "online",
+      lastSeenAt: nowDate,
+      updatedAt: nowDate,
+    };
+    if (input.machine?.trim()) patch.machine = input.machine.trim();
+    if (input.platform !== undefined) patch.platform = input.platform;
+    if (input.arch !== undefined) patch.arch = input.arch;
+    if (input.runnerVersion !== undefined) patch.runnerVersion = input.runnerVersion;
+    if (input.cliTools) patch.cliTools = sanitizeCliTools(input.cliTools);
+    db.update(personalRunners).set(patch).where(eq(personalRunners.id, runner.id)).run();
+    const fresh = db.select().from(personalRunners).where(eq(personalRunners.id, runner.id)).get()!;
+    return { runner: toRunnerInfo(fresh, now), commands: pendingForRunner(runner.id) };
+  }
+
+  async function pollCommands(
+    runner: typeof personalRunners.$inferSelect,
+    timeoutMs = 20_000,
+    signal?: AbortSignal,
+  ): Promise<{ commands: RunnerCommandInfo[] }> {
+    const nowDate = new Date();
+    db.update(personalRunners)
+      .set({ status: "online", lastSeenAt: nowDate, updatedAt: nowDate })
+      .where(eq(personalRunners.id, runner.id))
+      .run();
+    const immediate = pendingForRunner(runner.id);
+    if (immediate.length > 0 || stopped || timeoutMs <= 0) return { commands: immediate };
+
+    await new Promise<void>((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", finish);
+        const set = waiters.get(runner.id);
+        set?.delete(finish);
+        if (set && set.size === 0) waiters.delete(runner.id);
+        resolve();
+      };
+      const timer = setTimeout(finish, Math.min(timeoutMs, 25_000));
+      timer.unref?.();
+      signal?.addEventListener("abort", finish, { once: true });
+      let set = waiters.get(runner.id);
+      if (!set) {
+        set = new Set();
+        waiters.set(runner.id, set);
+      }
+      set.add(finish);
+    });
+
+    // Re-check runner wasn't revoked while waiting.
+    const stillActive = db
+      .select({ id: personalRunners.id })
+      .from(personalRunners)
+      .where(and(eq(personalRunners.id, runner.id), isNull(personalRunners.revokedAt)))
+      .get();
+    return { commands: stillActive ? pendingForRunner(runner.id) : [] };
+  }
+
+  function updateCommandFromRunner(
+    runner: typeof personalRunners.$inferSelect,
+    commandId: string,
+    input: RunnerCommandUpdateInput,
+    now = Date.now(),
+  ): { command: RunnerCommandInfo } {
+    const row = db
+      .select()
+      .from(runnerCommands)
+      .where(and(eq(runnerCommands.id, commandId), eq(runnerCommands.runnerId, runner.id)))
+      .get();
+    if (!row) throw notFound();
+
+    const nowDate = new Date(now);
+    const nextLogs = input.appendLogs
+      ? `${row.logs}${redactSecrets(input.appendLogs)}`.slice(-MAX_LOGS_CHARS)
+      : row.logs;
+    const isTerminal = TERMINAL_STATUSES.has(input.status);
+    // Once a callback replay finishes, clear the raw callbackUrl from DB payload so OAuth codes are not retained at rest.
+    const nextPayload =
+      isTerminal && row.type === "account_login_callback"
+        ? publicCommandPayload(row.type, row.payload)
+        : row.payload;
+
+    db.update(runnerCommands)
+      .set({
+        status: input.status,
+        payload: nextPayload,
+        ...(input.progress !== undefined ? { progress: redactSecrets(input.progress).slice(0, 400) } : {}),
+        logs: nextLogs,
+        ...(input.authUrl !== undefined ? { authUrl: input.authUrl } : {}),
+        ...(input.result !== undefined ? { result: input.result } : {}),
+        ...(input.error !== undefined ? { error: input.error ? redactSecrets(input.error).slice(0, 1000) : null } : {}),
+        updatedAt: nowDate,
+        ...(isTerminal ? { finishedAt: nowDate } : {}),
+      })
+      .where(eq(runnerCommands.id, row.id))
+      .run();
+
+    const runnerPatch: Partial<typeof personalRunners.$inferInsert> = {
+      status: "online",
+      lastSeenAt: nowDate,
+      updatedAt: nowDate,
+    };
+    if (input.cliTools) runnerPatch.cliTools = sanitizeCliTools(input.cliTools);
+    db.update(personalRunners).set(runnerPatch).where(eq(personalRunners.id, runner.id)).run();
+
+    const updated = db.select().from(runnerCommands).where(eq(runnerCommands.id, row.id)).get()!;
+    return { command: toCommandInfo(updated) };
+  }
+
+  /** Connects a newly logged-in isolated CLI account on behalf of the runner's owner without requiring another pairing code. */
+  function connectRunnerAccount(runner: typeof personalRunners.$inferSelect, input: RunnerAccountConnectInput) {
+    const ownerSpaces = memberWorkspaceIds(db, runner.ownerUserId);
+    const chosenSpaces = input.spaceIds?.length
+      ? [...new Set(input.spaceIds)].filter((id) => Boolean(getWorkspaceRole(db, runner.ownerUserId, id)))
+      : ownerSpaces;
+    if (!chosenSpaces.length) throw new HttpError(403, "forbidden", "Owner has no accessible spaces.");
+
+    const nameOf = new Map(
+      db
+        .select({ id: workspaces.id, name: workspaces.name })
+        .from(workspaces)
+        .all()
+        .map((w) => [w.id, w.name]),
+    );
+
+    const { token, memberships } = app.agentCollab.connectAgent(chosenSpaces, runner.ownerUserId, {
+      kind: input.kind,
+      name: input.label,
+      chosenName: true,
+      previousTokens: input.previousTokens,
+      newSpaces: input.newSpaces ?? true,
+      accountFingerprint: input.fingerprint?.trim() || undefined,
+    });
+    for (const id of chosenSpaces) app.liveEvents.notifyAgentsChanged(id);
+    return {
+      baseUrl: app.config.appUrl,
+      token,
+      agent: memberships[0]!,
+      spaces: memberships.map((m) => ({ id: m.spaceId, name: nameOf.get(m.spaceId) ?? "" })),
+    };
+  }
+
+  /** Lists ONLY the signed-in owner's personal runners and recent commands (strictly private, never shared). */
+  function listForOwner(userId: string, now = Date.now()): { runners: PersonalRunnerInfo[]; commands: RunnerCommandInfo[] } {
+    const rows = db
+      .select()
+      .from(personalRunners)
+      .where(and(eq(personalRunners.ownerUserId, userId), isNull(personalRunners.revokedAt)))
+      .orderBy(desc(personalRunners.lastSeenAt), desc(personalRunners.createdAt))
+      .all();
+    const runnerIds = rows.map((r) => r.id);
+    const cmds = runnerIds.length
+      ? db
+          .select()
+          .from(runnerCommands)
+          .where(and(eq(runnerCommands.ownerUserId, userId), inArray(runnerCommands.runnerId, runnerIds)))
+          .orderBy(desc(runnerCommands.createdAt))
+          .limit(MAX_RECENT_COMMANDS)
+          .all()
+      : [];
+    return {
+      runners: rows.map((r) => toRunnerInfo(r, now)),
+      commands: cmds.map((c) => toCommandInfo(c)),
+    };
+  }
+
+  function getCommandForOwner(userId: string, commandId: string): RunnerCommandInfo {
+    const row = db
+      .select()
+      .from(runnerCommands)
+      .where(and(eq(runnerCommands.id, commandId), eq(runnerCommands.ownerUserId, userId)))
+      .get();
+    if (!row) throw notFound();
+    return toCommandInfo(row);
+  }
+
+  /** Enqueues a whitelisted control command for one of the owner's personal runners. */
+  function enqueueCommand(userId: string, runnerId: string, input: RunnerCommandCreateInput, now = Date.now()): RunnerCommandInfo {
+    const runner = db
+      .select()
+      .from(personalRunners)
+      .where(and(eq(personalRunners.id, runnerId), eq(personalRunners.ownerUserId, userId), isNull(personalRunners.revokedAt)))
+      .get();
+    if (!runner) throw notFound();
+
+    // Extra validation for callback/cancel: target loginCommandId must belong to the same owner & runner.
+    if (input.type === "account_login_callback" || input.type === "account_login_cancel") {
+      const loginCmd = db
+        .select()
+        .from(runnerCommands)
+        .where(
+          and(
+            eq(runnerCommands.id, input.loginCommandId),
+            eq(runnerCommands.ownerUserId, userId),
+            eq(runnerCommands.runnerId, runner.id),
+            eq(runnerCommands.type, "account_login_start"),
+          ),
+        )
+        .get();
+      if (!loginCmd) throw new HttpError(404, "login_session_not_found", "Active remote login session not found.");
+      if (input.type === "account_login_callback") {
+        // Double-check strict loopback validation against SSRF.
+        if (!parseLoopbackCallbackUrl(input.callbackUrl)) {
+          throw new HttpError(400, "invalid_callback_url", "Callback URL must be an HTTP loopback address.");
+        }
+      }
+    }
+
+    const { type, ...rest } = input;
+    const nowDate = new Date(now);
+    const id = randomUUID();
+    db.insert(runnerCommands)
+      .values({
+        id,
+        runnerId: runner.id,
+        ownerUserId: userId,
+        type,
+        payload: rest as Record<string, unknown>,
+        status: "pending",
+        progress: "",
+        logs: "",
+        authUrl: null,
+        result: null,
+        error: null,
+        createdAt: nowDate,
+        updatedAt: nowDate,
+        finishedAt: null,
+      })
+      .run();
+
+    wake(runner.id);
+    const created = db.select().from(runnerCommands).where(eq(runnerCommands.id, id)).get()!;
+    return toCommandInfo(created);
+  }
+
+  /** Unbinds a personal runner (only by its owner) and wakes it so it stops cleanly. */
+  function unbindRunner(userId: string, runnerId: string, now = Date.now()): { ok: true } {
+    const runner = db
+      .select()
+      .from(personalRunners)
+      .where(and(eq(personalRunners.id, runnerId), eq(personalRunners.ownerUserId, userId), isNull(personalRunners.revokedAt)))
+      .get();
+    if (!runner) throw notFound();
+    const nowDate = new Date(now);
+    db.insert(runnerCommands)
+      .values({
+        id: randomUUID(),
+        runnerId: runner.id,
+        ownerUserId: userId,
+        type: "runner_unbind",
+        payload: {},
+        status: "pending",
+        progress: "",
+        logs: "",
+        authUrl: null,
+        result: null,
+        error: null,
+        createdAt: nowDate,
+        updatedAt: nowDate,
+        finishedAt: null,
+      })
+      .run();
+    db.update(personalRunners)
+      .set({ status: "offline", revokedAt: nowDate, updatedAt: nowDate })
+      .where(eq(personalRunners.id, runner.id))
+      .run();
+    wake(runner.id);
+    return { ok: true };
+  }
+
+  /** Dispatches an account lifecycle command to the owner's online personal runner on that machine (best-effort acceleration). */
+  function dispatchAccountLifecycleIfOnline(
+    userId: string,
+    machine: string,
+    accountId: string,
+    action: "start" | "stop" | "restart" | "delete",
+    opts?: { clearLocalConfig?: boolean },
+    now = Date.now(),
+  ): RunnerCommandInfo | null {
+    const candidates = db
+      .select()
+      .from(personalRunners)
+      .where(and(eq(personalRunners.ownerUserId, userId), isNull(personalRunners.revokedAt)))
+      .all();
+    const target =
+      candidates.find((r) => machine && r.machine === machine && toRunnerInfo(r, now).status === "online") ??
+      (candidates.length === 1 && toRunnerInfo(candidates[0]!, now).status === "online" ? candidates[0]! : null);
+    if (!target) return null;
+    const cmdInput: RunnerCommandCreateInput =
+      action === "start"
+        ? { type: "account_start", accountId }
+        : action === "stop"
+          ? { type: "account_stop", accountId }
+          : action === "restart"
+            ? { type: "account_restart", accountId }
+            : { type: "account_delete", accountId, ...(opts?.clearLocalConfig !== undefined ? { clearLocalConfig: opts.clearLocalConfig } : {}) };
+    return enqueueCommand(userId, target.id, cmdInput, now);
+  }
+
+  function stop() {
+    stopped = true;
+    for (const set of waiters.values()) {
+      for (const fn of [...set]) fn();
+    }
+    waiters.clear();
+  }
+
+  return {
+    createBindCode,
+    getBindCode,
+    redeemBindCode,
+    authenticateRunner,
+    heartbeat,
+    pollCommands,
+    updateCommandFromRunner,
+    connectRunnerAccount,
+    listForOwner,
+    getCommandForOwner,
+    enqueueCommand,
+    unbindRunner,
+    dispatchAccountLifecycleIfOnline,
+    stop,
+  };
+}
+
+export type RunnerControlService = ReturnType<typeof createRunnerControl>;
+
+/** Bootstrap shell script for one-time personal runner binding (works even when 0 CLIs are installed yet). */
+export function runnerBindScript(appUrl: string, code: string, shell: "sh" | "ps1"): string {
+  if (shell === "ps1") {
+    return `$ErrorActionPreference = "Stop"
+if (-not (Get-Command node -ErrorAction SilentlyContinue)) { Write-Host "Node.js 20+ is required: https://nodejs.org"; return }
+$dir = Join-Path $HOME ".nootion"
+New-Item -ItemType Directory -Force -Path $dir | Out-Null
+$runner = Join-Path $dir "runner.mjs"
+Invoke-WebRequest -UseBasicParsing -Uri "${appUrl}/api/agents/runner.mjs" -OutFile $runner
+node $runner bind --url "${appUrl}" --code "${code}"
+`;
+  }
+  return `#!/bin/sh
+set -eu
+command -v node >/dev/null 2>&1 || { echo "Node.js 20+ is required: https://nodejs.org" >&2; exit 1; }
+umask 077
+dir="$HOME/.nootion"
+mkdir -p "$dir"
+curl -fsSL "${appUrl}/api/agents/runner.mjs" -o "$dir/runner.mjs.new"
+mv "$dir/runner.mjs.new" "$dir/runner.mjs"
+node "$dir/runner.mjs" bind --url "${appUrl}" --code "${code}" "$@"
+`;
+}

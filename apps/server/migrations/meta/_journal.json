@@ -729,6 +729,13 @@
       "when": 1798606000000,
       "tag": "0105_chat_backup_mode",
       "breakpoints": true
+    },
+    {
+      "idx": 104,
+      "version": "6",
+      "when": 1798607000000,
+      "tag": "0106_runner_control",
+      "breakpoints": true
     }
   ]
 }

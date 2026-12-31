@@ -21,6 +21,10 @@ import type {
   RunnerAccountDesiredAction,
   RunnerAccountEnvironment,
   RunnerAccountState,
+  RunnerCliToolInfo,
+  RunnerCommandStatus,
+  RunnerCommandType,
+  RunnerOnlineState,
   ConnectorState,
   ConnectorTool,
   AgentScope,
@@ -1352,6 +1356,66 @@ export const runnerAccounts = sqliteTable(
   (t) => [
     uniqueIndex("runner_accounts_owner_machine_acct_unique").on(t.ownerUserId, t.machine, t.accountId),
     index("runner_accounts_owner_idx").on(t.ownerUserId, t.deletedAt),
+  ],
+);
+
+/** Personal local runner daemon bound strictly to one Nootion user (never shared with space/project members). */
+export const personalRunners = sqliteTable(
+  "personal_runners",
+  {
+    id: text("id").primaryKey(),
+    ownerUserId: text("owner_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    tokenHash: text("token_hash").notNull(),
+    machine: text("machine").notNull().default(""),
+    name: text("name").notNull().default(""),
+    platform: text("platform").notNull().default(""),
+    arch: text("arch").notNull().default(""),
+    runnerVersion: text("runner_version").notNull().default(""),
+    status: text("status").$type<RunnerOnlineState>().notNull().default("offline"),
+    cliTools: text("cli_tools", { mode: "json" }).$type<RunnerCliToolInfo[]>().notNull().default([]),
+    lastSeenAt: integer("last_seen_at", { mode: "timestamp_ms" }),
+    revokedAt: integer("revoked_at", { mode: "timestamp_ms" }),
+    createdAt: createdAt(),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(unixepoch('subsec') * 1000)`),
+  },
+  (t) => [
+    uniqueIndex("personal_runners_token_hash_unique").on(t.tokenHash),
+    index("personal_runners_owner_idx").on(t.ownerUserId, t.revokedAt),
+  ],
+);
+
+/** Server-dispatched whitelisted control commands for a user's personal runner (strictly isolated by ownerUserId). */
+export const runnerCommands = sqliteTable(
+  "runner_commands",
+  {
+    id: text("id").primaryKey(),
+    runnerId: text("runner_id")
+      .notNull()
+      .references(() => personalRunners.id, { onDelete: "cascade" }),
+    ownerUserId: text("owner_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    type: text("type").$type<RunnerCommandType>().notNull(),
+    payload: text("payload", { mode: "json" }).$type<Record<string, unknown>>().notNull().default({}),
+    status: text("status").$type<RunnerCommandStatus>().notNull().default("pending"),
+    progress: text("progress").notNull().default(""),
+    logs: text("logs").notNull().default(""),
+    authUrl: text("auth_url"),
+    result: text("result", { mode: "json" }).$type<Record<string, unknown> | null>(),
+    error: text("error"),
+    createdAt: createdAt(),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(unixepoch('subsec') * 1000)`),
+    finishedAt: integer("finished_at", { mode: "timestamp_ms" }),
+  },
+  (t) => [
+    index("runner_commands_runner_status_idx").on(t.runnerId, t.status, t.createdAt),
+    index("runner_commands_owner_idx").on(t.ownerUserId, t.createdAt),
   ],
 );
 

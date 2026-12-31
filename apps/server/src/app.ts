@@ -102,10 +102,12 @@ import { createMemory, type Memory } from "./memory.js";
 import { createSkills, type Skills } from "./skills.js";
 import { createAgentFiles, type AgentFiles } from "./agent-files.js";
 import { createAgentPairing, type AgentPairingService } from "./agent-pairing.js";
+import { createRunnerControl, type RunnerControlService } from "./runner-control.js";
 import { connectorRoutes } from "./routes/connectors.js";
 import { memoryRoutes } from "./routes/memory.js";
 import { skillRoutes } from "./routes/skills.js";
 import { agentRoutes } from "./routes/agents.js";
+import { runnerControlRoutes } from "./routes/runner-control.js";
 
 declare module "fastify" {
   interface FastifyInstance {
@@ -131,6 +133,7 @@ declare module "fastify" {
     memory: Memory;
     agentFiles: AgentFiles;
     agentPairing: AgentPairingService;
+    runnerControl: RunnerControlService;
   }
   interface FastifyRequest {
     user: UserRow | null;
@@ -278,8 +281,11 @@ export async function buildApp(opts: {
   app.decorate("memory", createMemory(app));
   app.decorate("agentFiles", createAgentFiles(app));
   app.decorate("agentPairing", createAgentPairing(app));
+  const runnerControl = createRunnerControl(app);
+  app.decorate("runnerControl", runnerControl);
   app.addHook("onReady", async () => agentCollab.start());
   app.addHook("preClose", async () => agentCollab.stop());
+  app.addHook("preClose", async () => runnerControl.stop());
   app.addHook("preClose", async () => app.connectors.stop());
 
   await app.register(cookie, { secret: opts.config.appSecret });
@@ -316,9 +322,11 @@ export async function buildApp(opts: {
       }
     }
     // Personal API tokens ("Authorization: Bearer nt_…"), for scripts and other apps.
-    // (SCIM has its own token, checked by its routes.)
+    // (SCIM and personal runner daemon endpoints have their own token checks.)
     const bearer =
-      routePath.startsWith("/api/") && !routePath.startsWith(SCIM_PATH) ? /^Bearer\s+(\S+)$/i.exec(req.headers.authorization ?? "")?.[1] : undefined;
+      routePath.startsWith("/api/") && !routePath.startsWith(SCIM_PATH) && !routePath.startsWith("/api/runner/")
+        ? /^Bearer\s+(\S+)$/i.exec(req.headers.authorization ?? "")?.[1]
+        : undefined;
     if (bearer) {
       const say = (key: "error.badToken" | "error.tokenNotAllowed" | "error.tokenReadOnly" | "error.tooManyRequests") =>
         withLocale(requestLocale(req), () => t(key));
@@ -475,6 +483,7 @@ export async function buildApp(opts: {
   await app.register(pushRoutes, { prefix: "/api/push" });
   await app.register(apiTokenRoutes, { prefix: "/api/tokens" });
   await app.register(agentRoutes, { prefix: "/api" });
+  await app.register(runnerControlRoutes, { prefix: "/api" });
   await app.register(connectorRoutes, { prefix: "/api" });
   await app.register(skillRoutes, { prefix: "/api" });
   await app.register(memoryRoutes, { prefix: "/api" });

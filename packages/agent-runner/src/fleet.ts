@@ -5,6 +5,7 @@ import { cliEnvForAccount, reconcileServerAccountAction, syncLocalAccounts, type
 import { askPlan, planTold } from "./adapters.js";
 import { detectAvailableClis, findCli, defaultsOf, tuningOf } from "./clis.js";
 import { connectFound, prepareMcp, savedComputers, savedConnections, type SavedConnection } from "./connect.js";
+import { PersonalRunnerControl, readControlConfig } from "./control.js";
 import { FairCliQueue } from "./fair-queue.js";
 import { acquireInstanceLock, type AcquiredInstanceLock } from "./lock.js";
 import { cliEnvForProfile, defaultDataDir, writeUserMcpConfig, type RunnerProfile } from "./profile.js";
@@ -26,6 +27,7 @@ export class Fleet {
   /** Asked for already, by the kind and the Nootion: it said no, or yes. */
   private readonly asked = new Set<string>();
   private readonly fairQueues = new Map<string, FairCliQueue>();
+  private control: PersonalRunnerControl | null = null;
   private lock: AcquiredInstanceLock | null = null;
   private timer: NodeJS.Timeout | null = null;
   private stopped = false;
@@ -116,13 +118,14 @@ export class Fleet {
     const conns = this.mine();
     if (this.opts.useLock !== false) {
       const first = conns[0];
-      const userId = first?.ownerUserId || this.opts.profileId || "default";
+      const controlCfg = !this.opts.managedAccount ? readControlConfig(this.opts.home, this.dataDir) : null;
+      const userId = first?.ownerUserId || controlCfg?.ownerUserId || this.opts.profileId || "default";
       const result = await acquireInstanceLock({
         dataDir: this.dataDir,
         userId,
-        userName: first?.ownerName ?? "",
+        userName: first?.ownerName ?? controlCfg?.ownerName ?? "",
         profileId: this.opts.profileId ?? first?.profileId ?? userId,
-        baseUrl: first?.baseUrl ?? "",
+        baseUrl: first?.baseUrl ?? controlCfg?.baseUrl ?? "",
         takeover: this.opts.takeover,
       });
       if (!result.acquired) {
@@ -141,6 +144,25 @@ export class Fleet {
       }
       this.timer = setInterval(() => void this.look().catch((err) => this.say((err as Error).message)), lookEveryMs);
       void this.look().catch((err) => this.say((err as Error).message));
+    }
+    if (!this.opts.managedAccount) {
+      const controlCfg = readControlConfig(this.opts.home, this.dataDir);
+      if (controlCfg) {
+        this.control = new PersonalRunnerControl({
+          home: this.opts.home,
+          dataDir: this.dataDir,
+          config: controlCfg,
+          log: (m) => this.say(m),
+          onRestart: async () => {
+            await this.stop();
+            restartRunnerProcess();
+          },
+          onUnbind: async () => {
+            await this.stop();
+          },
+        });
+        await this.control.start();
+      }
     }
     await Promise.all(this.present().map((c) => this.run(c)));
     return { started: true };
@@ -309,6 +331,10 @@ export class Fleet {
     this.stopped = true;
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
+    if (this.control) {
+      await this.control.stop();
+      this.control = null;
+    }
     await Promise.all([...this.runners.values()].map((r) => r.stop()));
     this.runners.clear();
     if (this.lock) {
