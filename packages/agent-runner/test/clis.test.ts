@@ -66,8 +66,9 @@ describe("command lines of several makers", () => {
     for (const kind of AGENT_CLI_KINDS) {
       const work = JSON.stringify(invocation(kind, "work", "Do it", "/wt", home));
       expect(work).toContain("Do it");
-      // Never "approve everything", but for Antigravity: it can't allow only some tools, and refuses Nootion's without it.
+      // Never "approve everything", except CLIs that refuse every tool in a headless session without it.
       if (kind === "antigravity") expect(work).toContain("--dangerously-skip-permissions");
+      else if (kind === "grok-build") expect(work).toContain("--always-approve");
       else expect(work).not.toMatch(/yolo|always-approve|allow-all|bypass|"--auto"|dangerously/);
       const answer = buildAnswerInvocation(kind, "/wt", "Say");
       expect(answer.args.join(" ")).not.toMatch(/auto.edit|acceptEdits|workspace-write|allow-tool=write|allow-tool=shell/);
@@ -192,7 +193,7 @@ echo '{"type":"result","is_error":true,"error":"No one can approve this action i
     [{ is_error: true, error: { message: "Tool approval rejected" }, result: "I will check" }, "Tool approval rejected"],
     [{ is_error: true, errors: ["Tool approval rejected"], result: "I will check" }, "Tool approval rejected"],
     [{ type: "error", message: "Transport failed" }, "Transport failed"],
-    [{ is_error: true, subtype: "error", stopReason: "cancelled", result: "I will check" }, "CLI reported failure (cancelled). Partial output: I will check"],
+    [{ is_error: true, subtype: "error", stopReason: "cancelled", result: "I will check" }, "CLI reported failure (cancelled). Partial output: I will check. The headless command line cancelled the turn."],
   ])("reports structured CLI failures instead of unfinished commentary: %j", async (output, message) => {
     fs.writeFileSync(install("grok"), `#!/bin/sh\necho '${JSON.stringify(output)}'\n`, { mode: 0o755 });
     await expect(defaultCliAnswerer({ kind: "grok-build", cwd: home, prompt: "Hi" } as Parameters<typeof defaultCliAnswerer>[0])).rejects.toThrow(message);

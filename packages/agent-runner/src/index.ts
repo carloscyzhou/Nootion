@@ -22,3 +22,4 @@ export * from "./self-update.js";
 export * from "./cli-tools.js";
 export * from "./control.js";
 export * from "./session-continuation.js";
+export * from "./log.js";

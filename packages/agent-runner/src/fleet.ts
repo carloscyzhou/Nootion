@@ -1,13 +1,14 @@
 import path from "node:path";
 import type { AgentKind } from "@nootion/shared";
 import { accountOf, accountSummary, planUsage } from "./account.js";
-import { cliEnvForAccount, reconcileServerAccountAction, syncLocalAccounts, type LocalRunnerAccount } from "./accounts.js";
+import { cliEnvForAccount, listAccounts, reconcileServerAccountAction, syncLocalAccounts, type LocalRunnerAccount } from "./accounts.js";
 import { askPlan, planTold } from "./adapters.js";
 import { detectAvailableClis, findCli, defaultsOf, tuningOf } from "./clis.js";
 import { connectFound, prepareMcp, savedComputers, savedConnections, type SavedConnection } from "./connect.js";
 import { claimPersonalRunner, PersonalRunnerControl, readControlConfig } from "./control.js";
 import { FairCliQueue } from "./fair-queue.js";
-import { acquireInstanceLock, type AcquiredInstanceLock } from "./lock.js";
+import { acquireInstanceLock, readInstanceLock, type AcquiredInstanceLock } from "./lock.js";
+import { runnerLogPath } from "./log.js";
 import { cliEnvForProfile, defaultDataDir, writeUserMcpConfig, type RunnerProfile } from "./profile.js";
 import { AgentRunner, isQuotaProbeDisabled, type AgentRunnerConfig } from "./runner.js";
 import {
@@ -140,6 +141,24 @@ export class Fleet {
         this.say(`Reclaimed stale runner lock from dead PID ${result.reclaimedFrom.pid} (user ${result.reclaimedFrom.userName || result.reclaimedFrom.userId})`);
       }
       this.lock = result;
+    }
+
+    this.say(`Runner log: ${runnerLogPath(this.dataDir, this.opts.home)}`);
+    if (this.opts.managedAccount) {
+      this.say(
+        `Account ${this.opts.managedAccount.accountId} (${this.opts.managedAccount.kind}); this process does not write to ${runnerLogPath(undefined, this.opts.home)}`,
+      );
+    } else {
+      const accounts = listAccounts(this.opts.home);
+      if (accounts.length) {
+        this.say("Isolated accounts write their own logs; they do not appear in this host runner.log:");
+        for (const account of accounts) {
+          const lock = readInstanceLock(account.dataDir);
+          this.say(
+            `  ${account.accountId} (${account.kind}) ${account.enabled ? (lock ? `running pid ${lock.pid}` : "not running") : "disabled"} → ${runnerLogPath(account.dataDir, this.opts.home)}`,
+          );
+        }
+      }
     }
 
     if (this.opts.background) {

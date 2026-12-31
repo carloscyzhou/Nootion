@@ -22,6 +22,7 @@ import { asOneAnswer, createAntigravityTranscriptWatcher, lineReader, readContex
 import { antigravityIsolationArgs, cliEnv, findCli, invocation, isolatedCliSpawnEnv, canResume, canResumeAnswer, noteAntigravityUsual, readLocalCodexModelContextLimit, type CliInvocationSpec, type CliTune } from "./clis.js";
 import { listed, type LocalFile } from "./files.js";
 import { formatCachedSkillsLines, type CachedSkill } from "./skills.js";
+import { cliExitHint } from "./log.js";
 import { antigravityPlan, classifyCliFailure, formatProbeCommand, nearlyUsedUp, planIn, ProbeUnknownError, QuotaError, sanitizeProbeOutput } from "./quota.js";
 import { detectGuiSession, guiSessionUnknownProbe, type GuiSessionCheck } from "./session.js";
 import { buildTaskRequirementsHeader } from "./session-continuation.js";
@@ -1109,7 +1110,11 @@ async function runCli(
   }
   if (failed) throw new Error(`${spec.binary}: ${sanitizeProbeOutput(failed, 800)}`);
   if (exitCode !== 0) {
-    throw new Error(`${spec.binary} exited with code ${exitCode ?? "signal"}: ${sanitizeProbeOutput(stderr || stdout, 800)}`);
+    const detail = sanitizeProbeOutput(stderr || stdout, 800);
+    const permission = spawnArgs.filter((a) => /always-approve|permission-mode|acceptEdits|dangerously-skip-permissions|no-ask-user|sandbox/.test(a)).join(" ");
+    throw new Error(
+      `${cliExitHint(spec.binary, exitCode, detail || `${spec.binary} exited with code ${exitCode ?? "signal"}`)}${permission ? ` [${permission}]` : ""}`,
+    );
   }
   return { stdout, stderr };
 }
@@ -1142,7 +1147,10 @@ function errorIn(stdout: string): string | null {
     if (errors?.length) return errors.join("\n");
     if (typeof parsed.message === "string" && parsed.message) return parsed.message;
     const reason = parsed.stopReason ?? parsed.stop_reason ?? parsed.subtype;
-    if (reason) return `CLI reported failure (${reason}).${typeof parsed.result === "string" && parsed.result ? ` Partial output: ${parsed.result}` : ""}`;
+    if (reason) {
+      const partial = typeof parsed.result === "string" && parsed.result ? ` Partial output: ${parsed.result}` : "";
+      return cliExitHint("CLI", null, `CLI reported failure (${reason}).${partial}`);
+    }
     return typeof parsed.result === "string" ? parsed.result : "CLI reported an error without a message";
   } catch {
     return null;

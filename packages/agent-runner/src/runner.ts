@@ -50,6 +50,7 @@ import type { FairCliQueue } from "./fair-queue.js";
 import { fetchFiles, filesFolder, filesOf, filesToSend, optimizeScreenshotsForSend, removeFolder, sendLinked, type LocalFile } from "./files.js";
 import { nextTry, ProbeUnknownError, QuotaError, sanitizeProbeOutput } from "./quota.js";
 import { defaultCliAnswerer, defaultCliExecutor, defaultCliProbe, selectTaskToolGroups, type AgentAnswerer, type AgentExecutor, type CliExecutionResult } from "./adapters.js";
+import { cliExitHint, runnerLogPath } from "./log.js";
 import { say, speak } from "./say.js";
 import { formatResult } from "./security.js";
 import { detectGuiSession, guiSessionUnknownProbe, type GuiSessionCheck } from "./session.js";
@@ -381,6 +382,11 @@ export class AgentRunner {
     return this.cursor;
   }
 
+  /** This process's log file: isolated accounts do not write to `~/.nootion/runner.log`. */
+  private logFile(): string {
+    return runnerLogPath(this.config.dataDir);
+  }
+
   /** True when executing any task, chat turn, or queued message so auto-update never interrupts live work. */
   get isBusy(): boolean {
     return this.slots.size > 0 || this.answering || this.toAnswer.length > 0 || this.postponed.length > 0 || this.working;
@@ -588,6 +594,7 @@ export class AgentRunner {
     this.agentInfo = reg.agent;
     this.lastAlive = Date.now();
     this.log("info", `Registered online as ${reg.agent.name} (${reg.agent.kind}) in ${reg.spaces.map((s) => s.name || s.spaceId).join(", ")}`);
+    this.log("info", `Log file: ${this.logFile()}`);
 
     const initialSession = this.checkSession();
     if (!initialSession.guiAvailable) {
@@ -1431,21 +1438,22 @@ export class AgentRunner {
         return this.sayLater(spaceId, message);
       }
       // They learn that it arrived, and why there is no answer; the detail stays in the log of this computer.
-      const detail = sanitizeSensitiveText((err as Error)?.message ?? String(err))
+      const detail = sanitizeSensitiveText(cliExitHint(this.config.kind, null, (err as Error)?.message ?? String(err)))
         .split(/\r?\n/)
         .map((line) => line.trim())
         .filter((line) => line && !/^Warning:/i.test(line) && !/^Ripgrep is not available/i.test(line))
-        .slice(0, 2)
+        .slice(0, 3)
         .join(" ")
-        .slice(0, 320);
+        .slice(0, 480);
+      const logFile = this.logFile();
       const failureText = detail
         ? say(
-            `执行失败：${detail}\n\n（完整日志见本机 ~/.nootion/runner.log）`,
-            `Execution failed: ${detail}\n\n(Full log in ~/.nootion/runner.log on this machine.)`,
+            `执行失败：${detail}\n\n（完整日志见本机 ${logFile}）`,
+            `Execution failed: ${detail}\n\n(Full log in ${logFile} on this machine.)`,
           )
         : say(
-            "收到了，但没能回答：本机的命令行没有正常运行，详情见 ~/.nootion/runner.log。",
-            "Got it, but couldn't answer: the command line of this computer didn't run properly. See ~/.nootion/runner.log.",
+            `收到了，但没能回答：本机的命令行没有正常运行，详情见 ${logFile}。`,
+            `Got it, but couldn't answer: the command line of this computer didn't run properly. See ${logFile}.`,
           );
       if (message.threadId.startsWith("chat:")) {
         // Settle the chat turn with a real reply so the conversation does not stay stuck on "awaiting confirmation".
@@ -2123,8 +2131,8 @@ export class AgentRunner {
       // What git printed may name addresses with a password: it stays in the log of this computer.
       this.log("warn", `Couldn't merge "${task.title}" into ${target}: ${(err as Error).message}`);
       body = say(
-        `没能合入 ${target}（可能没有推送权限，或连不上仓库），每 10 分钟重试；详情见 ~/.nootion/runner.log。`,
-        `Couldn't merge into ${target} (no right to push, or the repository can't be reached?). Trying again every 10 minutes; see ~/.nootion/runner.log.`,
+        `没能合入 ${target}（可能没有推送权限，或连不上仓库），每 10 分钟重试；详情见 ${this.logFile()}。`,
+        `Couldn't merge into ${target} (no right to push, or the repository can't be reached?). Trying again every 10 minutes; see ${this.logFile()}.`,
       );
       key = "unmerged";
     }
