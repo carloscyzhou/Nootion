@@ -347,6 +347,8 @@ export function readCodexSessionContext(
           const lim = readContextLimit(entry);
           if (lim) contextLimit = lim;
         }
+        // `turn_context` / `session_meta` marks the start of the latest turn: never stitch usage or limits from earlier turns.
+        break;
       }
       if (contextTokens !== undefined && contextLimit !== undefined && model !== undefined) break;
     }

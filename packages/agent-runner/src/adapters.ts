@@ -365,7 +365,11 @@ export function parseQuestion(text: string): CliQuestion | undefined {
 }
 
 /** Parses token, context window, and cost usage from CLI JSON/text output when available (§7.9). */
-export function parseCliUsageAndOutput(rawOutput: string): {
+export function parseCliUsageAndOutput(
+  rawOutput: string,
+  /** The window of a model when the command line doesn't say it. */
+  limitOf: (model?: string) => number | null = knownModelContextLimit,
+): {
   text: string;
   tokensUsed: number;
   inputTokens: number;
@@ -520,7 +524,8 @@ export function parseCliUsageAndOutput(rawOutput: string): {
         .reverse()
         .map((e) => readContextLimit(e) ?? readContextLimit(e?.init) ?? readContextLimit(e?.step_update) ?? readContextLimit(e?.step_update?.usage))
         .find((n) => !!n) ??
-      (model ? (knownModelContextLimit(model) ?? undefined) : undefined);
+      limitOf(model) ??
+      undefined;
 
     // Never pass off an unverified cumulative fallback usage as single-turn context occupancy when it exceeds the model window.
     if (!contextFromExplicitPerTurn && contextTokens !== undefined && contextLimit !== undefined && contextTokens > contextLimit) {
@@ -672,6 +677,39 @@ export function buildChatInvocation(
   };
 }
 
+/**
+ * Resolves single-turn context occupancy, effective context window, and active model from CLI output,
+ * enforcing strict priority: CLI explicit window > trusted local metadata > static table.
+ */
+export function resolveCliContext(
+  kind: AgentKind,
+  stdout: string,
+  opts?: {
+    sessionId?: string;
+    fallbackModel?: string;
+    home?: string;
+    env?: Record<string, string | undefined>;
+  },
+): ReturnType<typeof parseCliUsageAndOutput> {
+  const home = opts?.home ?? os.homedir();
+  const env = opts?.env ?? process.env;
+  const rollout = kind === "codex" && opts?.sessionId ? readCodexSessionContext(opts.sessionId, home, env) : null;
+  const limitOf = (said?: string) => {
+    const model = said ?? rollout?.model ?? opts?.fallbackModel;
+    return rollout?.contextLimit ?? (kind === "codex" ? readLocalCodexModelContextLimit(model, home, env) : null) ?? knownModelContextLimit(model);
+  };
+  const parsed = parseCliUsageAndOutput(stdout, limitOf);
+  const contextTokens = rollout?.contextTokens ?? parsed.contextTokens;
+  const contextLimit = parsed.contextLimit ?? limitOf(parsed.model);
+  const model = parsed.model ?? rollout?.model;
+  return {
+    ...parsed,
+    ...(contextTokens ? { contextTokens } : {}),
+    ...(contextLimit ? { contextLimit } : {}),
+    ...(model ? { model } : {}),
+  };
+}
+
 /** Answers with the agent's own command line, for ten minutes at most. */
 export const defaultCliAnswerer: AgentAnswerer = async (input) => {
   const prompt = withMcpNote(buildAnswerPrompt(input), input.mcpProblem);
@@ -691,31 +729,23 @@ export const defaultCliAnswerer: AgentAnswerer = async (input) => {
     signal: input.signal,
     gitCredential: { mcpUrl: input.mcpUrl, agentToken: input.agentToken },
   });
-  const parsed = parseCliUsageAndOutput(stdout);
   const resumable = input.fullAccess ? canResume(input.kind) || canResumeAnswer(input.kind) : canResumeAnswer(input.kind);
   const rawSessionId = extractSessionId(stdout, stderr);
   const sessionId = resumable ? rawSessionId : undefined;
-  let { contextTokens, contextLimit, model } = parsed;
-  if (input.kind === "codex") {
-    const codexThreadId = rawSessionId ?? input.sessionId;
-    const rollout = codexThreadId ? readCodexSessionContext(codexThreadId, os.homedir(), { ...process.env, ...spec.env }) : null;
-    if (rollout?.contextTokens) contextTokens = rollout.contextTokens;
-    if (rollout?.contextLimit) contextLimit = rollout.contextLimit;
-    if (!model && rollout?.model) model = rollout.model;
-    if (!contextLimit) {
-      const localLimit = readLocalCodexModelContextLimit(model ?? input.tune?.model, os.homedir(), { ...process.env, ...spec.env });
-      if (localLimit) contextLimit = localLimit;
-    }
-  }
+  const resolved = resolveCliContext(input.kind, stdout, {
+    sessionId: rawSessionId ?? input.sessionId,
+    fallbackModel: input.tune?.model,
+    env: { ...process.env, ...spec.env },
+  });
   return {
-    text: parsed.text,
-    tokensUsed: parsed.tokensUsed,
-    inputTokens: parsed.inputTokens,
-    outputTokens: parsed.outputTokens,
-    ...(contextTokens ? { contextTokens } : {}),
-    ...(contextLimit ? { contextLimit } : {}),
-    model,
-    costCentsUsed: parsed.costCentsUsed,
+    text: resolved.text,
+    tokensUsed: resolved.tokensUsed,
+    inputTokens: resolved.inputTokens,
+    outputTokens: resolved.outputTokens,
+    ...(resolved.contextTokens ? { contextTokens: resolved.contextTokens } : {}),
+    ...(resolved.contextLimit ? { contextLimit: resolved.contextLimit } : {}),
+    model: resolved.model,
+    costCentsUsed: resolved.costCentsUsed,
     ...(sessionId ? { sessionId } : {}),
   };
 };
@@ -745,6 +775,7 @@ export const defaultCliExecutor: AgentExecutor = async (input) => {
   let stdout = "";
   let stderr = "";
   let resumed = false;
+  let specEnv: Record<string, string> = {};
 
   if (tryResume) {
     const resumePrompt = input.followUpPrompt || buildResumePrompt(input);
@@ -759,6 +790,7 @@ export const defaultCliExecutor: AgentExecutor = async (input) => {
       });
       stdout = out.stdout;
       stderr = out.stderr;
+      specEnv = resumeSpec.env;
       resumed = true;
     } catch (err) {
       if (input.signal?.aborted || err instanceof QuotaError) throw err;
@@ -778,35 +810,29 @@ export const defaultCliExecutor: AgentExecutor = async (input) => {
     });
     stdout = out.stdout;
     stderr = out.stderr;
+    specEnv = spec.env;
   }
 
-  const parsed = parseCliUsageAndOutput(stdout);
   const sessionId = extractSessionId(stdout, stderr) ?? (resumed ? input.sessionId : undefined);
-  let { contextTokens, contextLimit, model } = parsed;
-  if (input.kind === "codex") {
-    const rollout = sessionId ? readCodexSessionContext(sessionId, os.homedir(), process.env) : null;
-    if (rollout?.contextTokens) contextTokens = rollout.contextTokens;
-    if (rollout?.contextLimit) contextLimit = rollout.contextLimit;
-    if (!model && rollout?.model) model = rollout.model;
-    if (!contextLimit) {
-      const localLimit = readLocalCodexModelContextLimit(model ?? input.tune?.model, os.homedir(), process.env);
-      if (localLimit) contextLimit = localLimit;
-    }
-  }
+  const resolved = resolveCliContext(input.kind, stdout, {
+    sessionId,
+    fallbackModel: input.tune?.model,
+    env: { ...process.env, ...specEnv },
+  });
   return {
-    summary: parsed.text.slice(0, 8000),
+    summary: resolved.text.slice(0, 8000),
     stderr: stderr.trim().slice(-800),
-    tokensUsed: parsed.tokensUsed,
-    inputTokens: parsed.inputTokens,
-    outputTokens: parsed.outputTokens,
-    ...(contextTokens ? { contextTokens } : {}),
-    ...(contextLimit ? { contextLimit } : {}),
-    model,
-    costCentsUsed: parsed.costCentsUsed,
-    reviewVerdict: parsed.reviewVerdict,
-    reviewComment: parsed.reviewComment,
-    question: input.mode === "implement" ? parseQuestion(parsed.text) : undefined,
-    testResult: testsIn(parsed.text),
+    tokensUsed: resolved.tokensUsed,
+    inputTokens: resolved.inputTokens,
+    outputTokens: resolved.outputTokens,
+    ...(resolved.contextTokens ? { contextTokens: resolved.contextTokens } : {}),
+    ...(resolved.contextLimit ? { contextLimit: resolved.contextLimit } : {}),
+    model: resolved.model,
+    costCentsUsed: resolved.costCentsUsed,
+    reviewVerdict: resolved.reviewVerdict,
+    reviewComment: resolved.reviewComment,
+    question: input.mode === "implement" ? parseQuestion(resolved.text) : undefined,
+    testResult: testsIn(resolved.text),
     quotaLow: nearlyUsedUp(stderr),
     ...(sessionId ? { sessionId } : {}),
   };
