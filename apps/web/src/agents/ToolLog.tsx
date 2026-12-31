@@ -674,14 +674,30 @@ export function ChatProcessLog({
   );
 }
 
-/** The answer without what was already said along the way: some CLIs (Antigravity) send every aside again in the answer. */
+/** The answer without what was already said along the way: some CLIs send every aside again in the answer. */
 export function withoutAsides(body: string, activity: AgentToolUse[] | null | undefined): string {
   const asides = (activity ?? []).filter((u) => u.id?.startsWith("said-")).map((u) => (u.output ?? "").trim()).filter(Boolean);
+  if (!asides.length) return body;
+  const checklist = /^(?:[ \t]*[-*] \[[ xX]\] [^\n]*(?:\n|$))+/;
   let rest = body;
-  for (const aside of asides) {
-    const at = rest.indexOf(aside);
-    if (at < 0 || rest.slice(0, at).trim()) continue;
-    rest = rest.slice(at + aside.length);
+  let stripped = false;
+  for (;;) {
+    rest = rest.trimStart();
+    const aside = asides.find((text) => rest.startsWith(text));
+    if (aside) {
+      rest = rest.slice(aside.length);
+      stripped = true;
+      continue;
+    }
+    // Checklists sit between progress sentences. They belong to the process, not the conclusion.
+    const block = checklist.exec(rest)?.[0];
+    const after = block ? rest.slice(block.length).trimStart() : "";
+    if (block && (stripped || asides.some((text) => after.startsWith(text)))) {
+      rest = rest.slice(block.length);
+      stripped = true;
+      continue;
+    }
+    break;
   }
-  return rest.trim() ? rest.trimStart() : body;
+  return stripped && rest.trim() ? rest.trimStart() : body;
 }

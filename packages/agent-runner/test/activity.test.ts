@@ -53,6 +53,20 @@ describe("what a command line does", () => {
     expect(parseCliUsageAndOutput(asOneAnswer(grok))).toMatchObject({ text: "Done", tokensUsed: 47, inputTokens: 40, outputTokens: 7 });
   });
 
+  it("keeps only Grok's last assistant message, not every sentence joined into result", () => {
+    const grok = lines(
+      { type: "system", subtype: "init", session_id: "s1", model: "grok-4.7" },
+      { type: "thinking", subtype: "delta", text: "plan", session_id: "s1" },
+      { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "开始" }] }, timestamp_ms: 1 },
+      { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "开始检查。" }] }, timestamp_ms: 2 },
+      { type: "tool_call", subtype: "started", call_id: "call-1", tool_call: { shellToolCall: { args: { command: "echo ok" } } } },
+      { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "检查" }] }, timestamp_ms: 3 },
+      { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "检查完成。" }] } },
+      { type: "result", subtype: "success", result: "开始检查。检查完成。", usage: { inputTokens: 10, outputTokens: 4 } },
+    );
+    expect(parseCliUsageAndOutput(asOneAnswer(grok))).toMatchObject({ text: "检查完成。", inputTokens: 10, outputTokens: 4 });
+  });
+
   it("ends in the same answer as before", () => {
     expect(parseCliUsageAndOutput(asOneAnswer(lines(claude("Read", {}), { type: "result", result: "ok", usage: { input_tokens: 1, output_tokens: 2 }, total_cost_usd: 0.05 })))).toMatchObject({
       text: "ok",

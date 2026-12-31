@@ -710,6 +710,7 @@ it("drops asides already shown in the process from the answer", () => {
   const said = (id: string, output: string): AgentToolUse => ({ id: `said-${id}`, at, name: "Thinking", what: output, output, status: "success" });
   const activity = [said("1", "先看任务。"), said("2", "正在读取。")];
   expect(withoutAsides("先看任务。\n正在读取。\n结论：已修好。", activity)).toBe("结论：已修好。");
+  expect(withoutAsides("先看任务。\n\n- [ ] 核对仓库\n- [x] 核对仓库\n正在读取。\n结论：已修好。", activity)).toBe("结论：已修好。");
   expect(withoutAsides("结论在这。先看任务。", activity)).toBe("结论在这。先看任务。");
   expect(withoutAsides("先看任务。", activity)).toBe("先看任务。");
   expect(withoutAsides("答案", null)).toBe("答案");

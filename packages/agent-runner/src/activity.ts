@@ -1360,6 +1360,28 @@ export function asOneAnswer(stdout: string): string {
       },
     ]);
   }
+  // Grok `stream-json` puts every assistant message into `result`, joined with nothing.
+  // Claude, Codex, Gemini and Antigravity keep only the last answer. Do the same here:
+  // the last whole assistant message is the reply; earlier sentences already went to the process log.
+  if (events.some((e) => e.type === "thinking" || (e.type === "tool_call" && typeof e.call_id === "string"))) {
+    const end = [...events].reverse().find((e) => e.type === "result");
+    const assistants = events.filter((e) => e.type === "assistant" && !e.parent_tool_use_id);
+    const textOf = (event: Event) => {
+      const content = record(event.message).content;
+      if (!Array.isArray(content)) return "";
+      return content
+        .map(record)
+        .filter((part) => part.type === "text" && typeof part.text === "string")
+        .map((part) => part.text)
+        .join("");
+    };
+    // Partial chunks and messages written before a tool carry `timestamp_ms`. The run's last message has none.
+    const last = [...assistants].reverse().find((e) => e.timestamp_ms == null) ?? assistants.at(-1);
+    const answer = last ? textOf(last).trim() : "";
+    if (end && answer) {
+      return JSON.stringify(events.map((e) => (e === end ? { ...e, result: answer } : e)));
+    }
+  }
   return JSON.stringify(
     events.map((e) => {
       if (e.event !== "result") return e;
