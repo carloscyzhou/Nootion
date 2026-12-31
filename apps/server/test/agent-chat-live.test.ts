@@ -16,7 +16,7 @@ import {
   type AutoHandoffAgent,
 } from "@nootion/shared";
 import { eq } from "drizzle-orm";
-import { agentMessages } from "../src/db/schema.js";
+import { agentMessages, users } from "../src/db/schema.js";
 import { makeApp, setupAdmin, type Client } from "./helpers.js";
 
 vi.setConfig({ testTimeout: 20_000 });
@@ -169,6 +169,41 @@ it("lists the workspace for a person; an agent only names its own conversation",
   expect(tree.statusCode).toBe(200);
   expect(tree.json()).toMatchObject({ files: expect.any(Array), truncated: false });
   expect((await app.inject({ method: "GET", url: url(`/chats/${chat.id}/tree`) })).statusCode).toBe(401);
+});
+
+it("lets the agent its person talks with steer and hand on any task of theirs, only during that chat, and not review it", async () => {
+  const make = async (name: string) => (await admin.post(url("/tokens"), { name, kind: "antigravity" })).json() as { token: string; agent: AgentInfo };
+  const [giver, wzx, zxt] = [await make("giver"), await make("wzx"), await make("zxt")];
+  const { token, chat, say } = await begin(null);
+  const as = (bearer: string, method: "POST" | "PATCH", path: string, payload: object = {}) =>
+    app.inject({ method, url: path.startsWith("/api") ? path : url(path), headers: { authorization: `Bearer ${bearer}` }, payload });
+  const beat = (running: string[]) => as(token, "POST", "/api/agents/heartbeat", { status: "busy", runningTaskIds: running });
+  for (const a of [giver, wzx, zxt]) await as(a.token, "POST", "/api/agents/heartbeat", { status: "idle" });
+
+  const given = async () => (await as(giver.token, "POST", "/tasks", { title: "T", acceptanceCriteria: "- ok", assigneeAgentIds: [wzx.agent.id] })).json().task as { id: string };
+  const task = await given();
+  await as(wzx.token, "POST", `/tasks/${task.id}/claim`);
+  await as(wzx.token, "POST", `/tasks/${task.id}/block`, { reason: "Quota exhausted", waitsFor: "quota" });
+  const reassign = () => as(token, "PATCH", `/tasks/${task.id}`, { assigneeAgentIds: [zxt.agent.id] });
+
+  // Not in a chat, nor by only saying so.
+  expect((await reassign()).statusCode).toBe(403);
+  await beat([`chat:${chat.id}`]);
+  expect((await reassign()).statusCode).toBe(403);
+
+  await say("Give it to zxt");
+  await beat([`chat:${chat.id}`]);
+  const moved = await reassign();
+  expect(moved.statusCode, moved.body).toBe(200);
+  expect(moved.json().task).toMatchObject({ status: "handoff_pending", pendingHandoffToAgentId: zxt.agent.id });
+  for (const step of ["pause", "resume"]) expect((await as(token, "POST", `/tasks/${task.id}/${step}`)).statusCode, step).toBe(200);
+  expect((await as(token, "PATCH", `/tasks/${task.id}`, { status: "done" })).statusCode).toBe(403);
+  expect((await as(token, "PATCH", `/tasks/${task.id}`, { status: "cancelled" })).statusCode).toBe(200);
+
+  const other = await given();
+  await as(wzx.token, "POST", `/tasks/${other.id}/claim`);
+  await as(wzx.token, "POST", `/tasks/${other.id}/submit`, { resultSummary: "done" });
+  expect((await as(token, "POST", `/tasks/${other.id}/review`, { verdict: "approve", comment: "ok" })).json()).toMatchObject({ error: "reviewer_required" });
 });
 
 it("automatically wakes the live chat runner to summarize when a dispatched task reaches done", async () => {
@@ -713,5 +748,216 @@ it("auto quota handoff selects the best online agent by 5h/7d quota & complexity
     tier: "complex",
     shortLeft: 85,
     longLeft: 80,
+  });
+});
+
+it("includes ownerName and ownerAvatar on conversation list, read, and archived responses", async () => {
+  const { chat, read } = await begin(null);
+  const me = (await admin.get("/api/auth/me")).json().user as { id: string; name: string };
+  expect(chat.ownerName).toBe(me.name);
+  expect(chat.ownerAvatar).toBeNull();
+  app.db.update(users).set({ avatar: "abc.png" }).where(eq(users.id, me.id)).run();
+  const expectedAvatar = `/api/users/${me.id}/avatar?v=abc.png`;
+
+  const listed = (await admin.get(url("/chats"))).json().chats as AgentChatInfo[];
+  expect(listed.find((c) => c.id === chat.id)).toMatchObject({ ownerName: me.name, ownerAvatar: expectedAvatar });
+  expect((await read()).chat).toMatchObject({ ownerName: me.name, ownerAvatar: expectedAvatar });
+
+  await admin.patch(url(`/chats/${chat.id}`), { archived: true });
+  const archived = (await admin.get(url("/chats/archived"))).json().chats as AgentChatInfo[];
+  expect(archived.find((c) => c.id === chat.id)).toMatchObject({ ownerName: me.name, ownerAvatar: expectedAvatar });
+});
+
+it("persists chat context window, model-switch refresh, configurable auto-compact (auto/custom/off), and unified web/MCP evaluation", async () => {
+  const { chat, token, say, read } = await begin(null);
+  const call = async (key: string, p: string, payload?: object) => {
+    const res = await app.inject({
+      method: payload ? "POST" : "GET",
+      url: p,
+      headers: { authorization: `Bearer ${key}` },
+      ...(payload ? { payload } : {}),
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    return res.json();
+  };
+
+  // Initial state (backward-compatible default): mode="auto", no reported context yet, autoCompact at 0
+  expect((await read()).chat).toMatchObject({
+    contextTokens: null,
+    contextLimit: null,
+    autoCompactMode: "auto",
+    autoCompactThreshold: null,
+    autoCompactUnit: "chars",
+    autoCompact: {
+      mode: "auto",
+      enabled: true,
+      unit: "chars",
+      basis: "fallback_chars",
+      current: 0,
+      threshold: 24_000,
+      thresholdChars: 24_000,
+      chars: 0,
+      messageCount: 0,
+      eligible: false,
+      ratio: 0,
+      nearThreshold: false,
+      shouldCompact: false,
+    },
+  });
+
+  // Runner syncs local Codex model metadata (with real effective context windows) and reports GPT-6.3-Astra turn occupancy
+  await call(token, "/api/agents/heartbeat", {
+    status: "idle",
+    chatId: chat.id,
+    tokensDelta: 1200,
+    inputTokensDelta: 900,
+    outputTokensDelta: 300,
+    model: "gpt-6.3-astra",
+    contextTokens: 48_000,
+    contextLimit: 258_400,
+    tuning: {
+      model: true,
+      efforts: ["low", "medium", "high"],
+      models: [
+        { id: "gpt-6.3-astra", efforts: ["low", "high"], contextWindow: 258_400 },
+        { id: "gpt-6.2-sol", efforts: ["medium"], contextWindow: 475_000 },
+      ],
+    },
+  });
+
+  // Send 7 messages totaling >24K chars (25.4K chars): on GPT-6.3-Astra (258.4K window, 48K tokens), auto mode uses tokens (193.8K threshold) -> NO false alert!
+  for (let i = 0; i < 6; i++) await say(`msg${i}-` + "a".repeat(3000));
+  const m7 = await say("msg6-" + "b".repeat(7400));
+
+  const gpt6Read = (await read()).chat;
+  expect(gpt6Read).toMatchObject({
+    contextTokens: 48_000,
+    contextLimit: 258_400,
+    autoCompact: {
+      mode: "auto",
+      enabled: true,
+      unit: "tokens",
+      basis: "tokens",
+      current: 48_000,
+      threshold: 193_800,
+      messageCount: 7,
+      eligible: true,
+      nearThreshold: false,
+      shouldCompact: false,
+    },
+  });
+
+  // Approaching 80% of 193.8K tokens (160K) with >6 messages triggers unified nearThreshold across web and MCP
+  await call(token, "/api/agents/heartbeat", {
+    status: "idle",
+    chatId: chat.id,
+    contextTokens: 160_000,
+    contextLimit: 258_400,
+  });
+  const webNear = (await read()).chat;
+  expect(webNear.autoCompact).toMatchObject({
+    unit: "tokens",
+    current: 160_000,
+    threshold: 193_800,
+    nearThreshold: true,
+    shouldCompact: false,
+  });
+  const mcpQuery = (await admin.get(url("/chats/query"))).json() as { chats: AgentChatInfo[] };
+  expect(mcpQuery.chats.find((c) => c.id === chat.id)?.autoCompact).toEqual(webNear.autoCompact);
+  const mcpRead = (await admin.get(url(`/chats/${chat.id}/messages`))).json() as { chat: AgentChatInfo };
+  expect(mcpRead.chat.autoCompact).toEqual(webNear.autoCompact);
+
+  // Switching model clears stale contextTokens and refreshes contextLimit from trusted CLI metadata (258.4K -> 128K / 475K), never triggering false compaction from old 160K occupancy
+  const switchedSmall = await admin.patch(url(`/chats/${chat.id}`), { model: "gpt-4o" });
+  expect(switchedSmall.statusCode).toBe(200);
+  expect(switchedSmall.json().chat).toMatchObject({
+    contextTokens: null,
+    contextLimit: 128_000,
+    autoCompact: { unit: "chars", basis: "model_chars", threshold: 96_000, nearThreshold: false, shouldCompact: false },
+  });
+
+  const switchedSol = await admin.patch(url(`/chats/${chat.id}`), { model: "gpt-6.2-sol" });
+  expect(switchedSol.statusCode).toBe(200);
+  expect(switchedSol.json().chat).toMatchObject({
+    contextTokens: null,
+    contextLimit: 475_000,
+    autoCompact: { unit: "chars", basis: "model_chars", threshold: 356_250, nearThreshold: false, shouldCompact: false },
+  });
+
+  // Switching to an unknown model sets contextLimit: null (never guesses) and falls back to 24K chars cleanly
+  const switchedUnknown = await admin.patch(url(`/chats/${chat.id}`), { model: "custom-local-llm-v9" });
+  expect(switchedUnknown.statusCode).toBe(200);
+  expect(switchedUnknown.json().chat).toMatchObject({
+    contextLimit: null,
+    autoCompact: { unit: "chars", basis: "fallback_chars", threshold: 24_000, nearThreshold: true, shouldCompact: true },
+  });
+
+  // Custom mode persists per conversation (chars and tokens)
+  const customChars = await admin.patch(url(`/chats/${chat.id}`), {
+    autoCompactMode: "custom",
+    autoCompactThreshold: 80_000,
+    autoCompactUnit: "chars",
+  });
+  expect(customChars.statusCode).toBe(200);
+  expect(customChars.json().chat).toMatchObject({
+    autoCompactMode: "custom",
+    autoCompactThreshold: 80_000,
+    autoCompactUnit: "chars",
+    autoCompact: { mode: "custom", unit: "chars", basis: "custom_chars", threshold: 80_000, nearThreshold: false, shouldCompact: false },
+  });
+
+  // Off mode disables Nootion auto-compact alert while preserving manual compaction (/summary)
+  const turnedOff = await admin.patch(url(`/chats/${chat.id}`), { autoCompactMode: "off" });
+  expect(turnedOff.statusCode).toBe(200);
+  expect(turnedOff.json().chat).toMatchObject({
+    autoCompactMode: "off",
+    autoCompactThreshold: null,
+    autoCompact: { mode: "off", enabled: false, nearThreshold: false, shouldCompact: false },
+  });
+
+  // Manual compact (/summary) STILL works when auto-compact is off, resets contextTokens to 0 & unsummarized count to 0
+  const summaryRes = await call(token, url(`/chats/${chat.id}/summary`), { summary: "Compact summary", seq: m7.seq });
+  expect(summaryRes.chat).toMatchObject({
+    contextTokens: 0,
+    contextLimit: null,
+    autoCompactMode: "off",
+    autoCompact: { mode: "off", enabled: false, chars: 0, messageCount: 0, nearThreshold: false },
+  });
+
+  // Message-count boundary (<= 6): switch back to auto mode, send 2 huge messages (20K chars) -> NO false alert!
+  await admin.patch(url(`/chats/${chat.id}`), { autoCompactMode: "auto" });
+  await say("x".repeat(10_000));
+  const mSmall = await say("y".repeat(10_000));
+  expect((await read()).chat.autoCompact).toMatchObject({
+    mode: "auto",
+    unit: "chars",
+    chars: 20_000,
+    messageCount: 2,
+    eligible: false,
+    nearThreshold: false,
+    shouldCompact: false,
+  });
+
+  // Replacing a message (rewind) resets contextTokens to 0
+  await call(token, "/api/agents/heartbeat", { status: "idle", chatId: chat.id, contextTokens: 12_000, contextLimit: 200_000 });
+  expect((await read()).chat.contextTokens).toBe(12_000);
+  const replaced = await admin.post(url(`/chats/${chat.id}/messages`), { body: "rewound turn", replaceId: mSmall.id });
+  expect(replaced.statusCode).toBe(200);
+  expect((await read()).chat.contextTokens).toBe(0);
+
+  // Unicode code-point parity with Runner: 7 messages x 300 code points (299 emojis + 1 digit) = 2100 chars (not 4193 UTF-16 code units)
+  await call(token, url(`/chats/${chat.id}/summary`), { summary: "Reset before emoji test", seq: replaced.json().message.seq });
+  await admin.patch(url(`/chats/${chat.id}`), { autoCompactMode: "custom", autoCompactThreshold: 4_000, autoCompactUnit: "chars" });
+  for (let i = 0; i < 7; i++) await say(`${i}${"😀".repeat(299)}`);
+  expect((await read()).chat.autoCompact).toMatchObject({
+    mode: "custom",
+    unit: "chars",
+    chars: 2100,
+    current: 2100,
+    threshold: 4_000,
+    messageCount: 7,
+    eligible: true,
+    nearThreshold: false,
+    shouldCompact: false,
   });
 });

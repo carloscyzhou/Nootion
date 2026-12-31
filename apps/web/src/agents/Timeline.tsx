@@ -21,7 +21,7 @@ import { api } from "../lib/api";
 import { useUserDirectory } from "../lib/queries";
 import { blockedText, holdersOf, isReviewing, isRounds, mayChange, progressText, spacePath, testText, useAgentAction, useAgentSpace } from "./data";
 import { FileList, useDraft } from "./Files";
-import { AgentMark, Ago, Button, cardClass, Clamp, clock, IconButton, Segments, StatusText } from "./parts";
+import { AgentMark, Ago, Button, cardClass, Clamp, clock, CopyMarkdownButton, IconButton, Segments, StatusText } from "./parts";
 import { mentionedAgents, useMentions } from "./Mentions";
 import { ComposerErrorBar, MessageBox, SendButton } from "./MessageBox";
 import { RichText } from "./RichText";
@@ -76,6 +76,7 @@ const SYSTEM = new Set<AgentEventInfo["eventType"]>([
   "tuning_changed",
   "settings_updated",
   "project_updated",
+  "schedule_deferred",
 ]);
 /** What only keeps things running, or changes nothing one waits for: folded away under one line. */
 const isSystem = (e: AgentEventInfo) =>
@@ -260,6 +261,18 @@ export function sentence(e: AgentEventInfo, nameOf: (agentId: string) => string 
     case "runner_account_resumed":
     case "runner_account_deleted":
       return { who, what: t(`agents.event.${e.eventType}`, { name: text(p.label) }), more: "" };
+    case "schedule_created":
+    case "schedule_updated":
+    case "schedule_paused":
+    case "schedule_resumed":
+    case "schedule_cancelled":
+    case "schedule_triggered":
+    case "schedule_deferred":
+    case "schedule_failed":
+      return plain(e.eventType, [text(p.title), text(p.error || p.reason)].filter(Boolean).join(" · "));
+    case "rules_updated":
+    case "rules_restored":
+      return plain(e.eventType, [text(p.project), p.version ? `v${p.version}` : "", text(p.reason)].filter(Boolean).join(" · "));
     default:
       // A page left open meets events of a newer server.
       return isMessageKey(`agents.event.${e.eventType}`) ? plain(e.eventType) : null;
@@ -690,11 +703,11 @@ function EventItem({ event, earlier, showTask, quiet }: { event: AgentEventInfo;
     <li className="flex gap-3 py-2.5 text-sm" data-agent-event={event.eventType}>
       <span className="relative mt-0.5 flex size-6 shrink-0 items-center justify-center" data-event-avatar>
         {agent ? (
-          <AgentMark kind={agent.kind} size={22} />
+          <AgentMark kind={agent.kind} size={22} title={agent.name} />
         ) : event.actorUserId ? (
-          <Avatar name={event.actorUserName ?? ""} url={users.data?.find((u) => u.id === event.actorUserId)?.avatarUrl} size={22} />
+          <Avatar name={event.actorUserName || s.who || ""} url={users.data?.find((u) => u.id === event.actorUserId)?.avatarUrl} size={22} />
         ) : event.agentId ? (
-          <AgentMark kind="other" size={22} />
+          <AgentMark kind="other" size={22} title={s.who || undefined} />
         ) : (
           <Avatar name={s.who ?? ""} url={null} size={22} />
         )}
@@ -802,7 +815,7 @@ export function Talk({ talk, parts = [talk] }: { talk: Pick<AgentTalkInfo, "thre
             <li key={m.id} className="py-3 first:pt-0 last:pb-0">
               <div className="flex h-5 items-center gap-2 text-sm">
                 {m.fromType === "agent" ? (
-                  <AgentMark kind={allAgents.find((a) => a.id === m.fromAgentId)?.kind ?? "other"} size={20} />
+                  <AgentMark kind={allAgents.find((a) => a.id === m.fromAgentId)?.kind ?? "other"} size={20} title={m.senderName} />
                 ) : (
                   <Avatar name={m.senderName} url={users.data?.find((u) => u.id === m.fromUserId)?.avatarUrl} size={20} />
                 )}
@@ -816,6 +829,11 @@ export function Talk({ talk, parts = [talk] }: { talk: Pick<AgentTalkInfo, "thre
               </div>
               <RichText text={isRounds(m.body) ? t("agents.question.rounds") : m.body} className="mt-2 text-sm" />
               <FileList files={m.files} className="mt-2" />
+              {m.fromType === "agent" && !isRounds(m.body) && m.body.trim() && (
+                <div className="mt-1.5 flex h-8 items-center gap-1" data-chat-reply-actions="">
+                  <CopyMarkdownButton text={m.body} />
+                </div>
+              )}
             </li>
           );
         })}
@@ -853,7 +871,7 @@ function MessageItem({ message: m, talk, showTask, onReply }: { message: AgentMe
       <div className={`${cardClass} p-4 ${openQuestion ? "ring-warn/40" : ""}`}>
         <div className="flex h-5 items-center gap-2 text-sm">
           {m.fromType === "agent" ? (
-            <AgentMark kind={agent?.kind ?? "other"} size={20} />
+            <AgentMark kind={agent?.kind ?? "other"} size={20} title={m.senderName} />
           ) : (
             <Avatar name={m.senderName} url={users.data?.find((u) => u.id === m.fromUserId)?.avatarUrl} size={20} />
           )}
@@ -879,6 +897,11 @@ function MessageItem({ message: m, talk, showTask, onReply }: { message: AgentMe
               </Clamp>
             </div>
             <FileList files={m.files} className="mt-2" />
+            {m.fromType === "agent" && !isRounds(m.body) && m.body.trim() && (
+              <div className="mt-1.5 flex h-8 items-center gap-1" data-chat-reply-actions="">
+                <CopyMarkdownButton text={m.body} />
+              </div>
+            )}
           </>
         )}
         {talk && talk.count > 1 && (

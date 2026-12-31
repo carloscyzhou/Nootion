@@ -6,6 +6,7 @@ import {
   EFFICIENCY_RULES,
   expandMcpToolGroups,
   extractReferencedChatIds,
+  knownModelContextLimit,
   MCP_TOOL_GROUPS,
   MEMORY_RULES,
   SKILL_RULES,
@@ -16,9 +17,9 @@ import {
   type AgentQuotaProbe,
   type TaskHandoff,
 } from "@nootion/shared";
-import { planUsage } from "./account.js";
-import { asOneAnswer, createAntigravityTranscriptWatcher, readUsage, watchRun, watchToolStream, type OnActivity, type RunProgress } from "./activity.js";
-import { antigravityIsolationArgs, cliEnv, findCli, invocation, isolatedCliSpawnEnv, canResume, canResumeAnswer, noteAntigravityUsual, type CliInvocationSpec, type CliTune } from "./clis.js";
+import { planUsage, readCodexSessionContext } from "./account.js";
+import { asOneAnswer, createAntigravityTranscriptWatcher, readContextLimit, readContextTokens, readUsage, watchRun, watchToolStream, type OnActivity, type RunProgress } from "./activity.js";
+import { antigravityIsolationArgs, cliEnv, findCli, invocation, isolatedCliSpawnEnv, canResume, canResumeAnswer, noteAntigravityUsual, readLocalCodexModelContextLimit, type CliInvocationSpec, type CliTune } from "./clis.js";
 import { listed, type LocalFile } from "./files.js";
 import { formatCachedSkillsLines, type CachedSkill } from "./skills.js";
 import { antigravityPlan, classifyCliFailure, formatProbeCommand, nearlyUsedUp, planIn, ProbeUnknownError, QuotaError, sanitizeProbeOutput } from "./quota.js";
@@ -72,6 +73,10 @@ export interface CliExecutionResult {
   /** Of these; 0 or left out: it told the sum only. */
   inputTokens?: number;
   outputTokens?: number;
+  /** Latest turn's real context window occupancy in tokens (input + cache). */
+  contextTokens?: number;
+  /** Model context window limit in tokens (CLI contextWindow or known model table; omitted when unknown). */
+  contextLimit?: number;
   /** The model that ran, when the command line said so. */
   model?: string;
   costCentsUsed: number;
@@ -104,7 +109,13 @@ export function selectTaskToolGroups(contextPack: AgentContextPack, mode: "imple
   const text = [task.title, task.description, task.acceptanceCriteria, effectiveSpec].join("\n");
   const words = new Set(text.match(/[a-z]+(?:_[a-z]+)+/g));
   const hasChatRef = extractReferencedChatIds(text).length > 0;
-  const always = [mode === "review" ? "review" : "task", "memory", ...(skills?.length ? ["skills"] : []), ...(connectors?.length ? ["connectors"] : [])];
+  const always = [
+    mode === "review" ? "review" : "task",
+    "memory",
+    ...(mode === "review" ? ["rules_read", "rules_history", "schedule_list", "schedule_get", "schedule_runs"] : ["rules", "schedules"]),
+    ...(skills?.length ? ["skills"] : []),
+    ...(connectors?.length ? ["connectors"] : []),
+  ];
   const listed = expandMcpToolGroups(always)!;
   const named = Object.values(MCP_TOOL_GROUPS)
     .flat()
@@ -353,12 +364,14 @@ export function parseQuestion(text: string): CliQuestion | undefined {
   return undefined;
 }
 
-/** Parses token and cost usage from CLI JSON/text output when available (§7.9). */
+/** Parses token, context window, and cost usage from CLI JSON/text output when available (§7.9). */
 export function parseCliUsageAndOutput(rawOutput: string): {
   text: string;
   tokensUsed: number;
   inputTokens: number;
   outputTokens: number;
+  contextTokens?: number;
+  contextLimit?: number;
   model?: string;
   costCentsUsed: number;
   reviewVerdict?: "approve" | "request_changes";
@@ -366,23 +379,45 @@ export function parseCliUsageAndOutput(rawOutput: string): {
 } {
   let text = rawOutput.trim();
   let used = readUsage(null);
+  let contextTokens: number | undefined;
+  let contextLimit: number | undefined;
   let model: string | undefined;
   let costCentsUsed = 0;
 
   try {
     const whole = JSON.parse(text) as unknown;
+    const events = (Array.isArray(whole) ? whole : [whole]) as {
+      type?: string;
+      event?: string;
+      model?: unknown;
+      parent_tool_use_id?: unknown;
+      init?: { model?: unknown; contextWindow?: unknown; context_window?: unknown; model_context_window?: unknown };
+      message?: { model?: unknown; usage?: unknown };
+      step_update?: { usage?: unknown; contextWindow?: unknown; context_window?: unknown; model_context_window?: unknown };
+      payload?: { type?: unknown; model?: unknown; info?: unknown; model_context_window?: unknown; collaboration_mode?: { settings?: { model?: unknown } } };
+      info?: unknown;
+      usage?: unknown;
+      last_token_usage?: unknown;
+      modelUsage?: Record<string, { contextWindow?: unknown; context_window?: unknown; model_context_window?: unknown; inputTokens?: number; cacheReadInputTokens?: number; outputTokens?: number }>;
+    }[];
     // Some print everything that happened, with what they found last.
-    const parsed = (Array.isArray(whole) ? ((whole as { type?: string }[]).filter((e) => e?.type === "result").at(-1) ?? {}) : whole) as {
+    const parsed = (Array.isArray(whole) ? (events.filter((e) => e?.type === "result").at(-1) ?? {}) : whole) as {
       result?: string;
       output?: string;
       response?: string;
       text?: string;
-      stats?: { models?: Record<string, { tokens?: { total?: number; prompt?: number; cached?: number; candidates?: number; thoughts?: number } }> };
+      num_turns?: number;
+      contextTokens?: number;
+      cumulativeUsageOnly?: boolean;
+      last_token_usage?: unknown;
+      stats?: { models?: Record<string, { api?: { totalRequests?: number }; tokens?: { total?: number; prompt?: number; cached?: number; candidates?: number; thoughts?: number } }> };
       usage?: unknown;
+      modelUsage?: Record<string, { contextWindow?: unknown; context_window?: unknown; model_context_window?: unknown; inputTokens?: number; cacheReadInputTokens?: number; outputTokens?: number }>;
       model?: unknown;
       total_cost_usd?: number;
     };
     text = [parsed.result, parsed.output, parsed.response, parsed.text].find((v) => typeof v === "string") ?? text;
+    let contextFromExplicitPerTurn = false;
     if (parsed.usage) used = readUsage(parsed.usage);
     else {
       // Gemini CLI: by model, the one that did most is the one that ran.
@@ -397,10 +432,101 @@ export function parseCliUsageAndOutput(rawOutput: string): {
         };
       }
       model = models[0]?.[0];
+      const primary = models[0]?.[1];
+      const multiRequest = (primary?.api?.totalRequests ?? 1) > 1;
+      if (primary?.tokens && !multiRequest) {
+        const ctx = readContextTokens(primary.tokens);
+        if (ctx > 0) contextTokens = ctx;
+      }
     }
-    const events = (Array.isArray(whole) ? whole : [whole]) as { type?: string; event?: string; model?: unknown; init?: { model?: unknown } }[];
-    const named = events.map((e) => (e?.type === "system" ? e.model : e?.event === "init" ? e.init?.model : undefined)).find((m) => typeof m === "string") ?? parsed.model;
+    const named =
+      events
+        .map((e) =>
+          e?.type === "system"
+            ? e.model
+            : e?.event === "init"
+              ? e.init?.model
+              : e?.type === "assistant" && !e.parent_tool_use_id
+                ? e.message?.model
+                : e?.type === "turn_context" || e?.type === "session_meta"
+                  ? (e.payload?.model ?? e.payload?.collaboration_mode?.settings?.model)
+                  : undefined,
+        )
+        .find((m) => typeof m === "string" && m) ?? parsed.model;
     if (typeof named === "string" && named) model = named;
+
+    // Latest turn's real context window occupancy: prefer explicit per-turn telemetry (Codex token_count/last_token_usage,
+    // Claude last top-level assistant, Antigravity last step_update) over cumulative result.usage.
+    const explicitLastTokenEvent = [...events]
+      .reverse()
+      .find(
+        (e) =>
+          (e?.type === "token_count" ||
+            e?.type === "thread.token_usage.updated" ||
+            (e?.type === "event_msg" && e?.payload?.type === "token_count")) &&
+          readContextTokens(e) > 0,
+      );
+    const lastAssistantUsage = [...events].reverse().find((e) => e?.type === "assistant" && !e.parent_tool_use_id && e.message?.usage)?.message?.usage;
+    const lastStepUsage = [...events].reverse().find((e) => e?.event === "step_update" && e.step_update?.usage)?.step_update?.usage;
+
+    if (typeof parsed.contextTokens === "number" && parsed.contextTokens > 0) {
+      contextTokens = Math.round(parsed.contextTokens);
+      contextFromExplicitPerTurn = true;
+    } else if (explicitLastTokenEvent) {
+      contextTokens = readContextTokens(explicitLastTokenEvent);
+      contextFromExplicitPerTurn = true;
+    } else if (parsed.last_token_usage) {
+      const ctx = readContextTokens(parsed.last_token_usage);
+      if (ctx > 0) {
+        contextTokens = ctx;
+        contextFromExplicitPerTurn = true;
+      }
+    } else if (lastAssistantUsage) {
+      const ctx = readContextTokens(lastAssistantUsage);
+      if (ctx > 0) {
+        contextTokens = ctx;
+        contextFromExplicitPerTurn = true;
+      }
+    } else if (lastStepUsage) {
+      const ctx = readContextTokens(lastStepUsage);
+      if (ctx > 0) {
+        contextTokens = ctx;
+        contextFromExplicitPerTurn = true;
+      }
+    } else if (parsed.usage && !parsed.cumulativeUsageOnly && !(typeof parsed.num_turns === "number" && parsed.num_turns > 1)) {
+      const ctx = readContextTokens(parsed.usage);
+      if (ctx > 0) contextTokens = ctx;
+    }
+
+    // Model context limit: prioritize CLI-reported effective window (Claude result.modelUsage[model].contextWindow,
+    // Codex model_context_window, etc.), falling back to shared known model table (null for unknown models — never guess).
+    const modelUsage = parsed.modelUsage;
+    if (modelUsage && typeof modelUsage === "object") {
+      const entries = Object.entries(modelUsage);
+      const matched = model ? modelUsage[model] : undefined;
+      const top =
+        matched ??
+        entries.sort(
+          ([, a], [, b]) =>
+            ((b?.inputTokens ?? 0) + (b?.cacheReadInputTokens ?? 0) + (b?.outputTokens ?? 0)) -
+            ((a?.inputTokens ?? 0) + (a?.cacheReadInputTokens ?? 0) + (a?.outputTokens ?? 0)),
+        )[0]?.[1];
+      contextLimit = readContextLimit(top);
+    }
+    contextLimit ??=
+      readContextLimit(parsed) ??
+      readContextLimit(parsed.usage) ??
+      [...events]
+        .reverse()
+        .map((e) => readContextLimit(e) ?? readContextLimit(e?.init) ?? readContextLimit(e?.step_update) ?? readContextLimit(e?.step_update?.usage))
+        .find((n) => !!n) ??
+      (model ? (knownModelContextLimit(model) ?? undefined) : undefined);
+
+    // Never pass off an unverified cumulative fallback usage as single-turn context occupancy when it exceeds the model window.
+    if (!contextFromExplicitPerTurn && contextTokens !== undefined && contextLimit !== undefined && contextTokens > contextLimit) {
+      contextTokens = undefined;
+    }
+
     if (typeof parsed.total_cost_usd === "number") {
       costCentsUsed = Math.round(parsed.total_cost_usd * 100);
     }
@@ -421,7 +547,18 @@ export function parseCliUsageAndOutput(rawOutput: string): {
     }
   }
 
-  return { text, tokensUsed: used.tokens, inputTokens: used.inputTokens, outputTokens: used.outputTokens, ...(model ? { model } : {}), costCentsUsed, reviewVerdict, reviewComment };
+  return {
+    text,
+    tokensUsed: used.tokens,
+    inputTokens: used.inputTokens,
+    outputTokens: used.outputTokens,
+    ...(contextTokens ? { contextTokens } : {}),
+    ...(contextLimit ? { contextLimit } : {}),
+    ...(model ? { model } : {}),
+    costCentsUsed,
+    reviewVerdict,
+    reviewComment,
+  };
 }
 
 /** A message to answer: who wrote it, and what was said before it. */
@@ -468,7 +605,7 @@ export interface CliAnswerInput {
   tune?: CliTune;
 }
 
-export type AgentAnswerer = (input: CliAnswerInput) => Promise<Pick<CliExecutionResult, "tokensUsed" | "inputTokens" | "outputTokens" | "model" | "costCentsUsed" | "sessionId"> & { text: string }>;
+export type AgentAnswerer = (input: CliAnswerInput) => Promise<Pick<CliExecutionResult, "tokensUsed" | "inputTokens" | "outputTokens" | "contextTokens" | "contextLimit" | "model" | "costCentsUsed" | "sessionId"> & { text: string }>;
 
 export function buildAnswerPrompt(input: CliAnswerInput): string {
   if (input.prompt) return input.prompt;
@@ -554,10 +691,33 @@ export const defaultCliAnswerer: AgentAnswerer = async (input) => {
     signal: input.signal,
     gitCredential: { mcpUrl: input.mcpUrl, agentToken: input.agentToken },
   });
-  const { text, tokensUsed, inputTokens, outputTokens, model, costCentsUsed } = parseCliUsageAndOutput(stdout);
+  const parsed = parseCliUsageAndOutput(stdout);
   const resumable = input.fullAccess ? canResume(input.kind) || canResumeAnswer(input.kind) : canResumeAnswer(input.kind);
-  const sessionId = resumable ? extractSessionId(stdout, stderr) : undefined;
-  return { text, tokensUsed, inputTokens, outputTokens, model, costCentsUsed, ...(sessionId ? { sessionId } : {}) };
+  const rawSessionId = extractSessionId(stdout, stderr);
+  const sessionId = resumable ? rawSessionId : undefined;
+  let { contextTokens, contextLimit, model } = parsed;
+  if (input.kind === "codex") {
+    const codexThreadId = rawSessionId ?? input.sessionId;
+    const rollout = codexThreadId ? readCodexSessionContext(codexThreadId, os.homedir(), { ...process.env, ...spec.env }) : null;
+    if (rollout?.contextTokens) contextTokens = rollout.contextTokens;
+    if (rollout?.contextLimit) contextLimit = rollout.contextLimit;
+    if (!model && rollout?.model) model = rollout.model;
+    if (!contextLimit) {
+      const localLimit = readLocalCodexModelContextLimit(model ?? input.tune?.model, os.homedir(), { ...process.env, ...spec.env });
+      if (localLimit) contextLimit = localLimit;
+    }
+  }
+  return {
+    text: parsed.text,
+    tokensUsed: parsed.tokensUsed,
+    inputTokens: parsed.inputTokens,
+    outputTokens: parsed.outputTokens,
+    ...(contextTokens ? { contextTokens } : {}),
+    ...(contextLimit ? { contextLimit } : {}),
+    model,
+    costCentsUsed: parsed.costCentsUsed,
+    ...(sessionId ? { sessionId } : {}),
+  };
 };
 
 /** Asks a command line for a word, to see whether its plan is there again. Throws QuotaError only on explicit auth/quota errors; throws ProbeUnknownError otherwise (always unknown in SSH/non-GUI sessions). */
@@ -622,13 +782,26 @@ export const defaultCliExecutor: AgentExecutor = async (input) => {
 
   const parsed = parseCliUsageAndOutput(stdout);
   const sessionId = extractSessionId(stdout, stderr) ?? (resumed ? input.sessionId : undefined);
+  let { contextTokens, contextLimit, model } = parsed;
+  if (input.kind === "codex") {
+    const rollout = sessionId ? readCodexSessionContext(sessionId, os.homedir(), process.env) : null;
+    if (rollout?.contextTokens) contextTokens = rollout.contextTokens;
+    if (rollout?.contextLimit) contextLimit = rollout.contextLimit;
+    if (!model && rollout?.model) model = rollout.model;
+    if (!contextLimit) {
+      const localLimit = readLocalCodexModelContextLimit(model ?? input.tune?.model, os.homedir(), process.env);
+      if (localLimit) contextLimit = localLimit;
+    }
+  }
   return {
     summary: parsed.text.slice(0, 8000),
     stderr: stderr.trim().slice(-800),
     tokensUsed: parsed.tokensUsed,
     inputTokens: parsed.inputTokens,
     outputTokens: parsed.outputTokens,
-    model: parsed.model,
+    ...(contextTokens ? { contextTokens } : {}),
+    ...(contextLimit ? { contextLimit } : {}),
+    model,
     costCentsUsed: parsed.costCentsUsed,
     reviewVerdict: parsed.reviewVerdict,
     reviewComment: parsed.reviewComment,

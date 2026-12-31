@@ -236,6 +236,11 @@ export function refillDraft(draft: string, body: string, files: AgentFile[]) {
   keep(filesOf(draft), NONE, (now) => [...now, ...files.filter((f) => !now.some((x) => x.file?.id === f.id)).map(chosen)]);
 }
 
+/** Updates only the text portion of a saved draft (e.g. merging a referenced historical message link). */
+export function updateDraftText(draft: string, fn: (now: string) => string) {
+  keep(textOf(draft), "", fn);
+}
+
 /** What was written in one place goes on in another. */
 // shortcut: a file still being sent stays unsent there and has to be chosen again, follow it if that happens often.
 export function moveDraft(from: string, to: string) {

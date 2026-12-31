@@ -1,7 +1,7 @@
 import { ProjectPeople } from "./ProjectPeople";
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertCircle, CheckCircle2, Folder, FolderGit2, GitBranch, Loader2, Lock, Maximize2, Minimize2, RefreshCw, UserPlus } from "lucide-react";
+import { AlertCircle, CheckCircle2, Folder, FolderGit2, GitBranch, History, Loader2, Lock, Maximize2, Minimize2, RefreshCw, UserPlus } from "lucide-react";
 import { AGENT_MAX_BODY_CHARS, repositoryKey, t, type AgentProject } from "@nootion/shared";
 import { githubReposKey } from "../components/GithubRepos";
 import { ErrorText, Modal } from "../components/ui";
@@ -12,6 +12,7 @@ import { AgentSpaceProvider, useAgentAction, useAgentBoard, useAgentSpace } from
 import { projectColor } from "./Board";
 import { PageTree } from "./PageTree";
 import { AgentMark, areaClass, Button, Picker, PickerList } from "./parts";
+import { RulesHistoryView } from "./RulesDialog";
 import { Pane, PaneFoot, Section } from "./Split";
 
 /** A project made, or changed: what all its tasks will have without being told again. */
@@ -150,6 +151,7 @@ function ProjectForm({
   });
   const [badRepository, setBadRepository] = useState(false);
   const [rulesFullscreen, setRulesFullscreen] = useState(false);
+  const [rulesHistoryOpen, setRulesHistoryOpen] = useState(false);
   const set = (part: Partial<typeof draft>) => setDraft((d) => ({ ...d, ...part }));
   const removedMembers = liveProject ? allAgents.filter((a) => !a.peer && !a.revokedAt && liveProject.removedAgentIds?.includes(a.id)) : [];
 
@@ -362,16 +364,30 @@ function ProjectForm({
                   <label htmlFor="project-rules-input" className="text-sm font-semibold text-ink">
                     {t("agents.project.rules")}
                   </label>
-                  <button
-                    type="button"
-                    onClick={() => setRulesFullscreen(true)}
-                    className="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-xs font-medium text-dim transition-colors outline-none hover:bg-fill hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
-                    title={t("agents.editor.expand")}
-                    data-project-rules-expand
-                  >
-                    <Maximize2 size={13} aria-hidden />
-                    <span>{t("agents.editor.expand")}</span>
-                  </button>
+                  <div className="flex items-center gap-1">
+                    {liveProject && (
+                      <button
+                        type="button"
+                        onClick={() => setRulesHistoryOpen(true)}
+                        className="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-xs font-medium text-dim transition-colors outline-none hover:bg-fill hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
+                        title={t("agents.rules.history")}
+                        data-project-rules-history
+                      >
+                        <History size={13} aria-hidden />
+                        <span>{t("agents.rules.history")}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setRulesFullscreen(true)}
+                      className="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-xs font-medium text-dim transition-colors outline-none hover:bg-fill hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
+                      title={t("agents.editor.expand")}
+                      data-project-rules-expand
+                    >
+                      <Maximize2 size={13} aria-hidden />
+                      <span>{t("agents.editor.expand")}</span>
+                    </button>
+                  </div>
                 </div>
                 <textarea
                   id="project-rules-input"
@@ -467,6 +483,40 @@ function ProjectForm({
             )}
           </div>
         </PaneFoot>
+
+        {rulesHistoryOpen && liveProject && (
+          <div
+            className="fixed inset-0 z-50 flex flex-col bg-card"
+            role="dialog"
+            aria-modal="true"
+            aria-label={t("agents.rules.history")}
+            data-project-rules-history-panel
+          >
+            <div className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-line px-4 md:px-6">
+              <div className="flex min-w-0 items-center gap-2">
+                <History size={16} className="shrink-0 text-dim" aria-hidden />
+                <span className="truncate text-base font-semibold text-ink">{t("agents.rules.history")}</span>
+                {name.trim() && <span className="truncate text-xs text-dim">{name}</span>}
+              </div>
+              <Button type="button" small variant="plain" onClick={() => setRulesHistoryOpen(false)}>
+                <Minimize2 size={14} aria-hidden />
+                <span>{t("agents.less")}</span>
+              </Button>
+            </div>
+            <div className="flex min-h-0 flex-1 flex-col p-4 md:p-6">
+              <RulesHistoryView
+                spaceId={spaceId}
+                scope="project"
+                projectId={liveProject.id}
+                canEdit={canEdit}
+                onRestored={(snap) => {
+                  set({ rules: snap.rules });
+                  setRulesHistoryOpen(false);
+                }}
+              />
+            </div>
+          </div>
+        )}
 
         {rulesFullscreen && (
           <div

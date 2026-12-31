@@ -46,6 +46,7 @@ export * from "./pdf.js";
 export * from "./agents.js";
 export * from "./agent-chats.js";
 export * from "./agent-dispatch.js";
+export * from "./agent-schedules.js";
 export * from "./runner-control.js";
 export * from "./connectors.js";
 export * from "./memory.js";

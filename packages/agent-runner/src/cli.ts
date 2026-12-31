@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { connectComputer, runnerCommand, savedConnections } from "./connect.js";
-import { bindPersonalRunner, readControlConfig } from "./control.js";
+import { bindPersonalRunner, claimPersonalRunner, readControlConfig } from "./control.js";
 import { chooseProject, repositoryFinder, savedReposDir, saveReposDir } from "./projects.js";
 import { say } from "./say.js";
 import { installService, runningInBackground, startProcess, stopService, trimLog, watch, type Kept, type ServiceProfile } from "./service.js";
@@ -236,6 +236,18 @@ async function main() {
       onProfile: (p) => (resolvedProfile = p),
     });
     const prof = resolvedProfile as RunnerProfile | null;
+    if (connected.length > 0) {
+      const claimDir = prof?.dataDir ?? defaultDataDir(home);
+      if (!readControlConfig(home, claimDir)) {
+        await claimPersonalRunner({
+          home,
+          dataDir: claimDir,
+          connections: connected,
+          ownerUserId: prof?.ownerUserId || undefined,
+          name: readArg(args, "--name"),
+        }).catch(() => {});
+      }
+    }
     if (connected[0] && !prof?.serviceId) {
       const imported = await syncLocalAccounts(home, {
         baseUrl: connected[0].baseUrl,

@@ -17,7 +17,35 @@ const listenKey = (key: string, l: () => void) => {
   };
 };
 
-const read = <T>(key: string, initial: T) => (kept.has(key) ? (kept.get(key) as T) : initial);
+// Only message text survives a reload. Files, requests and UI state stay in memory.
+let draftPrefix = "";
+export function claimDrafts(userId: string) {
+  const prefix = `nootion:draft:${userId}:`;
+  if (draftPrefix && draftPrefix !== prefix) forgetKept();
+  draftPrefix = prefix;
+}
+
+function saveText(key: string, value: unknown) {
+  if (!draftPrefix || !key.endsWith(":text")) return;
+  try {
+    if (typeof value === "string" && value) sessionStorage.setItem(draftPrefix + key, value);
+    else sessionStorage.removeItem(draftPrefix + key);
+  } catch {
+    // Storage may be disabled or full. Keep the in-memory editor working.
+  }
+}
+
+function read<T>(key: string, initial: T): T {
+  if (kept.has(key)) return kept.get(key) as T;
+  if (draftPrefix && key.endsWith(":text") && typeof initial === "string") {
+    try {
+      return (sessionStorage.getItem(draftPrefix + key) ?? initial) as T;
+    } catch {
+      return initial;
+    }
+  }
+  return initial;
+}
 
 /** Sets what is kept under a key, also once nothing on the page shows it any more. */
 export function keep<T>(key: string, initial: T, change: (now: T) => T) {
@@ -25,13 +53,14 @@ export function keep<T>(key: string, initial: T, change: (now: T) => T) {
   const next = change(prev);
   if (Object.is(prev, next) && kept.has(key)) return;
   kept.set(key, next);
+  saveText(key, next);
   tellKey(key);
 }
 
 /** Takes away what is kept under a key. */
 export function takeKept<T>(key: string, initial: T): T {
   const value = read(key, initial);
-  if (!kept.has(key)) return value;
+  saveText(key, null);
   kept.delete(key);
   tellKey(key);
   return value;
@@ -39,6 +68,17 @@ export function takeKept<T>(key: string, initial: T): T {
 
 /** At sign-out: nothing one wrote is there for the next person. */
 export function forgetKept() {
+  if (draftPrefix) {
+    try {
+      for (let i = sessionStorage.length - 1; i >= 0; i--) {
+        const key = sessionStorage.key(i);
+        if (key?.startsWith(draftPrefix)) sessionStorage.removeItem(key);
+      }
+    } catch {
+      // Storage unavailable.
+    }
+    draftPrefix = "";
+  }
   kept.clear();
   tellAll();
 }

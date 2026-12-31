@@ -132,6 +132,17 @@ export const runnerBindRedeemInput = z.object({
 });
 export type RunnerBindRedeemInput = z.infer<typeof runnerBindRedeemInput>;
 
+export const runnerClaimInput = z.object({
+  machine: z.string().trim().min(1).max(120),
+  name: z.string().trim().max(60).optional(),
+  platform: z.string().trim().max(32).default(""),
+  arch: z.string().trim().max(32).default(""),
+  runnerVersion: z.string().trim().max(64).default(""),
+  cliTools: z.array(runnerCliToolSchema).max(20).optional(),
+  ownerUserId: z.string().trim().min(1).max(64).optional(),
+});
+export type RunnerClaimInput = z.infer<typeof runnerClaimInput>;
+
 export interface RunnerBindRedeemResponse {
   baseUrl: string;
   runnerId: string;

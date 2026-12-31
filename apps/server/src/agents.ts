@@ -125,6 +125,7 @@ import { currentTokenScope, outsideTokenScope, type TokenScope } from "./api-tok
 import { hashToken, newToken } from "./auth/tokens.js";
 import type { ProseMirrorNode } from "./collab.js";
 import {
+  agentChatArchives,
   agentChats,
   agentTaskChats,
   agentTaskRelations,
@@ -555,7 +556,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       db.insert(spaceAgentSettings).values({ spaceId, updatedAt: new Date() }).onConflictDoNothing().run();
       row = read()!;
     }
-    return { spaceId: row.spaceId, rules: row.rules, taskTokenBudget: row.taskTokenBudget, updatedAt: row.updatedAt.toISOString() };
+    return { spaceId: row.spaceId, rules: row.rules, rulesVersion: row.rulesVersion, taskTokenBudget: row.taskTokenBudget, updatedAt: row.updatedAt.toISOString() };
   }
 
   /** What applies to an agent: the space's rules, then its own. */
@@ -833,6 +834,25 @@ export function createAgentCollaboration(app: FastifyInstance) {
     const made = (t: TaskRow | undefined) => t?.createdByType === "agent" && t.createdById === agent.id && t.status !== "proposed";
     if (made(task)) return true;
     return task.status === "proposed" && !!task.parentTaskId && made(db.select().from(agentTasks).where(eq(agentTasks.id, task.parentTaskId)).get());
+  }
+
+  /**
+   * Whether an agent may steer, stop or hand on a task: whoever decides on it, or the agent its person talks with now in
+   * a chat of the space, whoever gave the task. Reviewing isn't among it (decidesOn).
+   * shortcut: a token doesn't say which of its runs calls, so a task it does beside the chat may too; tell them apart once runs have tokens.
+   */
+  function directs(agent: AgentRow, task: TaskRow): boolean {
+    if (decidesOn(agent, task)) return true;
+    if (agent.ownerUserId !== task.ownerUserId || parentOf(agent.id)) return false;
+    const chatIds = runningOf(identityOf(agent.identityId)!).filter(isChatWork).map((id) => id.slice(CHAT_WORK.length));
+    return (
+      chatIds.length > 0 &&
+      !!db
+        .select({ id: agentChats.id })
+        .from(agentChats)
+        .where(and(inArray(agentChats.id, chatIds), eq(agentChats.spaceId, task.spaceId), eq(agentChats.ownerUserId, task.ownerUserId)))
+        .get()
+    );
   }
 
   /** Whether an agent is there and can think now. */
@@ -1146,10 +1166,11 @@ export function createAgentCollaboration(app: FastifyInstance) {
     if (!origin?.threadId.startsWith(`${CHAT_THREAD}:`)) return null;
     const chatId = origin.threadId.slice(`${CHAT_THREAD}:`.length);
     const chat = db
-      .select()
+      .select({ chat: agentChats })
       .from(agentChats)
-      .where(and(eq(agentChats.id, chatId), eq(agentChats.spaceId, task.spaceId), isNull(agentChats.archivedAt)))
-      .get();
+      .leftJoin(agentChatArchives, and(eq(agentChatArchives.chatId, agentChats.id), eq(agentChatArchives.userId, agentChats.ownerUserId)))
+      .where(and(eq(agentChats.id, chatId), eq(agentChats.spaceId, task.spaceId), isNull(agentChatArchives.chatId)))
+      .get()?.chat;
     if (!chat) return null;
 
     const reasonKey = opts.reasonKey ?? (status === "blocked" ? blockReasonKey(task.blockedReason ?? "") : "");
@@ -2246,10 +2267,34 @@ export function createAgentCollaboration(app: FastifyInstance) {
     now = new Date(),
   ): SpaceAgentSettings {
     const current = getSettings(spaceId);
-    const next = { spaceId, rules: input.rules ?? current.rules, taskTokenBudget: input.taskTokenBudget === undefined ? current.taskTokenBudget : input.taskTokenBudget, updatedAt: now };
+    const rulesChanged = input.rules !== undefined && input.rules !== current.rules;
+    const prevVersion = current.rulesVersion ?? 1;
+    const nextVersion = rulesChanged ? prevVersion + 1 : prevVersion;
+    const next = {
+      spaceId,
+      rules: input.rules ?? current.rules,
+      rulesVersion: nextVersion,
+      taskTokenBudget: input.taskTokenBudget === undefined ? current.taskTokenBudget : input.taskTokenBudget,
+      updatedAt: now,
+    };
     db.insert(spaceAgentSettings).values(next).onConflictDoUpdate({ target: spaceAgentSettings.spaceId, set: next }).run();
     // That they changed, not the text, which may be long.
-    if (next.rules !== current.rules) logEvent(spaceId, "settings_updated", { actorUserId, payload: { rules: "updated" }, now });
+    if (rulesChanged) {
+      logEvent(spaceId, "settings_updated", { actorUserId, payload: { rules: "updated", version: nextVersion }, now });
+      app.agentRules?.recordDirectChange({
+        spaceId,
+        scope: "global",
+        projectId: null,
+        previousVersion: prevVersion,
+        version: nextVersion,
+        previousContent: current.rules,
+        content: next.rules,
+        actorUserId,
+        actorName: userNameOf(actorUserId),
+        sourceKind: "web",
+        now,
+      });
+    }
     return getSettings(spaceId);
   }
 
@@ -2411,14 +2456,39 @@ export function createAgentCollaboration(app: FastifyInstance) {
     if (before.ownerUserId !== actorUserId && rest.repository !== undefined && publicRepository(rest.repository) !== rest.repository) {
       throw notYours("Choose a shared repository without local paths or credentials.");
     }
+    const rulesChanged = rest.rules !== undefined && rest.rules !== before.rules;
+    const prevRulesVersion = before.rulesVersion;
+    const nextRulesVersion = rulesChanged ? prevRulesVersion + 1 : prevRulesVersion;
     const row = db
       .update(agentProjects)
-      .set({ ...rest, ...(archived !== undefined ? { archivedAt: archived ? now : null } : {}), updatedAt: now })
+      .set({
+        ...rest,
+        ...(rulesChanged ? { rulesVersion: nextRulesVersion } : {}),
+        ...(archived !== undefined ? { archivedAt: archived ? now : null } : {}),
+        updatedAt: now,
+      })
       .where(eq(agentProjects.id, before.id))
       .returning()
       .get();
     joinProject(row.id, row.assigneeAgentIds, now);
+    if (rulesChanged) {
+      app.agentRules?.recordDirectChange({
+        spaceId,
+        scope: "project",
+        projectId: row.id,
+        previousVersion: prevRulesVersion,
+        version: nextRulesVersion,
+        previousContent: before.rules,
+        content: row.rules,
+        actorUserId,
+        actorAgentId: byAgentId ?? null,
+        actorName: byAgentId ? (agentRow(byAgentId)?.name ?? "Agent") : userNameOf(actorUserId),
+        sourceKind: byAgentId ? "mcp" : "web",
+        now,
+      });
+    }
     logEvent(spaceId, "project_updated", { ...projectActor(actorUserId, byAgentId), payload: { projectId, project: row.name, changed: Object.keys(input), actor: byAgentId ? "agent" : "person", ...(byAgentId ? { byAgentId } : {}) }, now });
+    notifySpaceUi(spaceId);
     return projectView(row, actorUserId);
   }
 
@@ -3299,6 +3369,9 @@ export function createAgentCollaboration(app: FastifyInstance) {
       }
       if (out || quotaOut(before)) for (const child of childrenOf(m.id)) setQuota(child.identityId, out ? input : null, now, inferred, true);
       notifySpaceUi(m.spaceId);
+      if (!out && (quotaOut(before) || quotaLow(before, now)) && !quotaLow(next, now)) {
+        app.agentSchedules?.onAgentAvailable(m.id, now);
+      }
     }
   }
 
@@ -3467,6 +3540,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         targetAgentId: null,
         summary: `Agent ${updated.name} (${updated.kind}) is online`,
       });
+      app.agentSchedules?.onAgentAvailable(updated.id, now);
       return {
         agentId: updated.id,
         spaceId: updated.spaceId,
@@ -3639,8 +3713,24 @@ export function createAgentCollaboration(app: FastifyInstance) {
       .get();
 
     const usage = recordUsage(current.id, nextTaskId ?? (gone ? worksOn!.id : null), input, now);
+    const chat = input.chatId ? db.select().from(agentChats).where(and(eq(agentChats.id, input.chatId), eq(agentChats.ownerUserId, current.ownerUserId))).get() : undefined;
+    if (chat && mine.some((m) => m.spaceId === chat.spaceId)) {
+      const chatAgent = mine.find((m) => m.spaceId === chat.spaceId) ?? current;
+      const usedInput = withFallbackModel(input, chatAgent, { chat });
+      const chatPatch: Partial<typeof agentChats.$inferInsert> = {};
+      if (usedIn(usedInput).tokens > 0) chatPatch.usageBy = addUsage(chat.usageBy, chatAgent.id, usedInput);
+      if (input.contextTokens !== undefined) chatPatch.contextTokens = input.contextTokens;
+      if (input.contextLimit !== undefined) chatPatch.contextLimit = input.contextLimit;
+      if (Object.keys(chatPatch).length > 0) {
+        db.update(agentChats).set(chatPatch).where(eq(agentChats.id, chat.id)).run();
+        notifySpaceUi(chat.spaceId);
+      }
+    }
     const finalRow = input.tokensDelta || input.costCentsDelta ? db.select().from(agents).where(eq(agents.id, current.id)).get()! : updated;
     notifySpaceUi(current.spaceId);
+    if (!finalRow.paused && finalRow.status !== "offline") {
+      app.agentSchedules?.onAgentAvailable(finalRow.id, now);
+    }
     return {
       ok: true,
       serverTime: now.toISOString(),
@@ -3700,8 +3790,15 @@ export function createAgentCollaboration(app: FastifyInstance) {
     const usedBy = usedAgent.id;
     const usedInput = withFallbackModel(input, usedAgent, { chat, task: usedFor });
     const usage = recordUsage(usedBy, usedFor?.id ?? null, usedInput, now);
-    if (chat && memberOf(chat.spaceId) && usedIn(usedInput).tokens > 0) {
-      db.update(agentChats).set({ usageBy: addUsage(chat.usageBy, usedBy, usedInput) }).where(eq(agentChats.id, chat.id)).run();
+    if (chat && memberOf(chat.spaceId)) {
+      const chatPatch: Partial<typeof agentChats.$inferInsert> = {};
+      if (usedIn(usedInput).tokens > 0) chatPatch.usageBy = addUsage(chat.usageBy, usedBy, usedInput);
+      if (input.contextTokens !== undefined) chatPatch.contextTokens = input.contextTokens;
+      if (input.contextLimit !== undefined) chatPatch.contextLimit = input.contextLimit;
+      if (Object.keys(chatPatch).length > 0) {
+        db.update(agentChats).set(chatPatch).where(eq(agentChats.id, chat.id)).run();
+        notifySpaceUi(chat.spaceId);
+      }
     }
     return {
       ok: true,
@@ -4029,6 +4126,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
           priority: row.priority,
           assigneeAgentIds: row.assigneeAgentIds,
           dependsOn: row.dependsOn,
+          ...(caller.type === "human" && caller.tokenId ? { viaToken: true } : {}),
         },
         now,
       });
@@ -5580,7 +5678,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       const task = taskFor(caller, spaceId, taskId, "task_block");
       if (caller.type === "agent") {
         const agent = guardAgentAction(caller.agentId, { now });
-        if (task.assigneeAgentId !== agent.id && !decidesOn(agent, task)) {
+        if (task.assigneeAgentId !== agent.id && !directs(agent, task)) {
           throw new HttpError(403, "not_task_assignee", "Only the agent on this task, the one that gave it, a conversation or a person can block it.");
         }
       } else if (!task.projectId && !atLeast(WORKSPACE_ROLE_TO_PAGE_ROLE[caller.spaceRole], "editor")) {
@@ -5621,7 +5719,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       const task = taskFor(caller, spaceId, taskId, "task_unblock");
       if (caller.type === "agent") {
         const agent = guardAgentAction(caller.agentId, { now });
-        if (task.assigneeAgentId !== agent.id && !decidesOn(agent, task)) {
+        if (task.assigneeAgentId !== agent.id && !directs(agent, task)) {
           throw new HttpError(403, "not_task_assignee", "Only the agent on this task, the one that gave it, a conversation or a person can unblock it.");
         }
         if (task.status !== "blocked") {
@@ -5684,7 +5782,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       const task = taskFor(caller, spaceId, taskId, "task_handoff");
       if (caller.type === "agent") {
         const agent = guardAgentAction(caller.agentId, { now });
-        if (task.assigneeAgentId !== agent.id && !decidesOn(agent, task)) {
+        if (task.assigneeAgentId !== agent.id && !directs(agent, task)) {
           throw new HttpError(403, "not_task_assignee", "Only the agent on this task, the one that gave it, a conversation or a person can hand off it.");
         }
         if (input.toAgentId === agent.id) {
@@ -5827,7 +5925,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
 
   function requireDecides(caller: AgentCaller, task: TaskRow, now: Date) {
     if (caller.type === "agent") {
-      if (!decidesOn(guardAgentAction(caller.agentId, { now }), task)) throw new HttpError(403, "not_yours", "Only a person, the agent that gave this task, or a conversation can do that.");
+      if (!directs(guardAgentAction(caller.agentId, { now }), task)) throw new HttpError(403, "not_yours", "Only a person, the agent that gave this task, or a conversation can do that.");
     } else if ((!task.projectId && !atLeast(WORKSPACE_ROLE_TO_PAGE_ROLE[caller.spaceRole], "editor")) || !ownsTask(caller, task)) {
       throw refused(task.spaceId, caller, "task_pause", notYours(`This is ${userNameOf(task.ownerUserId)}'s task: they stop it.`), { taskId: task.id });
     }
@@ -5981,7 +6079,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
 
     if (caller.type === "agent") {
       const agent = guardAgentAction(caller.agentId, { now });
-      if (!decidesOn(agent, task)) {
+      if (!directs(agent, task)) {
         const steeringKeys = new Set(["title", "description", "acceptanceCriteria"]);
         const providedKeys = Object.entries(input)
           .filter(([, v]) => v !== undefined)
@@ -6160,6 +6258,10 @@ export function createAgentCollaboration(app: FastifyInstance) {
 
     const eventType: AgentEventType =
       prevStatus === "proposed" && updated.status === "todo" ? "task_approved" : "task_status_changed";
+    const textChanged =
+      (input.title !== undefined && input.title !== task.title) ||
+      (input.description !== undefined && input.description !== task.description) ||
+      (input.acceptanceCriteria !== undefined && input.acceptanceCriteria !== task.acceptanceCriteria);
     logEvent(spaceId, eventType, {
       agentId: caller.type === "agent" ? caller.agentId : null,
       actorUserId: caller.type === "human" ? caller.userId : null,
@@ -6175,6 +6277,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         ...(updated.model !== task.model || updated.effort !== task.effort
           ? { before: { model: task.model, effort: task.effort }, after: { model: updated.model, effort: updated.effort } }
           : {}),
+        ...(textChanged ? (caller.type === "human" && !caller.tokenId ? { textEditedBySession: true } : { textEditedByNonSession: true }) : {}),
       },
       now,
     });
@@ -6307,7 +6410,14 @@ export function createAgentCollaboration(app: FastifyInstance) {
         const thread = parentMsg?.threadId ?? inThread!;
         const chat = db.select().from(agentChats).where(and(eq(agentChats.spaceId, spaceId),
           eq(agentChats.id, thread.slice("chat:".length)), eq(agentChats.ownerUserId, caller.userId))).get();
-        if (!thread.startsWith("chat:") || !chat || chat.archivedAt || (caller.type === "agent" && caller.agentId !== chat.agentId)) {
+        const ownerArchived = chat
+          ? !!db
+              .select({ chatId: agentChatArchives.chatId })
+              .from(agentChatArchives)
+              .where(and(eq(agentChatArchives.userId, chat.ownerUserId), eq(agentChatArchives.chatId, chat.id)))
+              .get()
+          : false;
+        if (!thread.startsWith("chat:") || !chat || ownerArchived || (caller.type === "agent" && caller.agentId !== chat.agentId)) {
           throw new HttpError(404, "not_found", "There is no such conversation.");
         }
       }
@@ -6463,7 +6573,16 @@ export function createAgentCollaboration(app: FastifyInstance) {
         agentId: caller.type === "agent" ? caller.agentId : null,
         actorUserId: caller.type === "human" ? caller.userId : null,
         taskId: effectiveTaskId,
-        payload: { messageId: row.id, threadId, kind: row.kind, toAgentId: row.toAgentId, mentions, round: row.round, ...(projectId && !talk ? { projectId } : {}) },
+        payload: {
+          messageId: row.id,
+          threadId,
+          kind: row.kind,
+          toAgentId: row.toAgentId,
+          mentions,
+          round: row.round,
+          ...(projectId && !talk ? { projectId } : {}),
+          ...(caller.type === "human" && caller.tokenId ? { viaToken: true } : {}),
+        },
         now,
       });
       if (asks) {
@@ -6680,9 +6799,15 @@ export function createAgentCollaboration(app: FastifyInstance) {
     // A runner can exit between marking inbox items read and replying. Replay only
     // outstanding turns on its first poll, in order (including task wakeups).
     if (opts.recoverChats && caller.type === "agent" && !opts.since) {
-      const threads = new Set(db.select({ id: agentChats.id }).from(agentChats)
-        .where(and(eq(agentChats.spaceId, spaceId), eq(agentChats.ownerUserId, caller.userId), isNull(agentChats.archivedAt)))
-        .all().map((c) => CHAT_WORK + c.id));
+      const threads = new Set(
+        db
+          .select({ id: agentChats.id })
+          .from(agentChats)
+          .leftJoin(agentChatArchives, and(eq(agentChatArchives.chatId, agentChats.id), eq(agentChatArchives.userId, caller.userId)))
+          .where(and(eq(agentChats.spaceId, spaceId), eq(agentChats.ownerUserId, caller.userId), isNull(agentChatArchives.chatId)))
+          .all()
+          .map((c) => CHAT_WORK + c.id),
+      );
       const grouped = new Map<string, typeof rows>();
       for (const row of rows) {
         if (!threads.has(row.threadId)) continue;
@@ -6802,10 +6927,12 @@ export function createAgentCollaboration(app: FastifyInstance) {
           );
 
     const { viewer } = opts;
+    let ownChat = false;
     if (viewer && opts.threadId && /^chat(?:-old)?:/.test(opts.threadId)) {
       const chat = db.select().from(agentChats).where(and(eq(agentChats.spaceId, spaceId),
         eq(agentChats.id, opts.threadId.split(":")[1]!), eq(agentChats.ownerUserId, viewer.userId))).get();
       if (!chat) throw new HttpError(404, "not_found", "There is no such conversation.");
+      ownChat = true;
     }
     // A task one may see is seen whole; of the talk beside the tasks, what is one's own.
     const isConcerned = concernedIn(spaceId);
@@ -6815,7 +6942,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       .where(condition)
       .orderBy(asc(agentMessages.seq))
       .all()
-      .filter((m) => !viewer || viewer.all || opts.taskId || !!m.projectId || messageFor(viewer, m, isConcerned));
+      .filter((m) => !viewer || viewer.all || ownChat || opts.taskId || !!m.projectId || messageFor(viewer, m, isConcerned));
     const names = nameMaps(spaceId, viewer?.userId);
     const maxRound = all.reduce((m, r) => Math.max(m, r.round), 0);
     const maxSeq = all.length ? all[all.length - 1]!.seq : null;
@@ -8251,6 +8378,65 @@ export function createAgentCollaboration(app: FastifyInstance) {
     answerInvitation,
     listConversations,
     isConversation: (agentId: string) => scopeOf(agentRow(agentId)?.identityId ?? "") === "conversation" && !parentOf(agentId),
+    isSubAgent: (agentId: string) => Boolean(parentOf(agentId)),
+    pushWakeupMessage(
+      spaceId: string,
+      opts: {
+        id: string;
+        threadId: string;
+        taskId?: string | null;
+        projectId?: string | null;
+        toAgentId: string | null;
+        body: string;
+        pushType: "message_received" | "task_updated" | "task_assigned";
+        now?: Date;
+      },
+    ): AgentMessageInfo | null {
+      const now = opts.now ?? new Date();
+      const seq = ((db.$client.prepare("SELECT COALESCE(MAX(seq), 0) + 1 AS s FROM agent_messages").get() as { s: number } | undefined)?.s ?? 1);
+      const inserted = db
+        .insert(agentMessages)
+        .values({
+          id: opts.id,
+          seq,
+          spaceId,
+          taskId: opts.taskId ?? null,
+          projectId: opts.projectId ?? null,
+          threadId: opts.threadId,
+          fromType: "system",
+          fromAgentId: null,
+          fromUserId: null,
+          toAgentId: opts.toAgentId,
+          kind: "system",
+          body: opts.body,
+          fileIds: [],
+          mentions: opts.toAgentId ? [opts.toAgentId] : [],
+          round: 1,
+          readBy: [],
+          createdAt: now,
+        })
+        .onConflictDoNothing()
+        .returning()
+        .get();
+      if (!inserted) return null;
+      if (opts.threadId.startsWith(`${CHAT_THREAD}:`)) {
+        const chatId = opts.threadId.slice(`${CHAT_THREAD}:`.length);
+        db.update(agentChats).set({ updatedAt: now }).where(eq(agentChats.id, chatId)).run();
+      }
+      const info = toMessageInfo(inserted);
+      const taskRow = opts.taskId ? db.select().from(agentTasks).where(eq(agentTasks.id, opts.taskId)).get() : undefined;
+      emitPush({
+        seq: info.seq,
+        type: opts.pushType,
+        spaceId,
+        taskId: opts.taskId ?? null,
+        targetAgentId: opts.toAgentId,
+        summary: info.body.slice(0, 140),
+        ...(taskRow ? { task: toTaskInfo(taskRow) } : {}),
+        message: info,
+      });
+      return info;
+    },
     spawnAgent,
     endSubAgent,
     stopOrphans,

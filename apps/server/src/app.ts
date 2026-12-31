@@ -97,6 +97,8 @@ import { domainUrl, previewTags, siteForHost, sitePageHtml } from "./sites.js";
 import { agentAction, findTokenUser, recordActivity, tokenRefusal, withTokenScope, type TokenScope } from "./api-tokens.js";
 import { actingScope, createAgentCollaboration, type AgentCollaboration } from "./agents.js";
 import { createAgentChats, type AgentChats } from "./agent-chats.js";
+import { createAgentRules, type AgentRules } from "./agent-rules.js";
+import { createAgentSchedules, type AgentSchedules } from "./agent-schedules.js";
 import { createConnectors, type Connectors } from "./connectors.js";
 import { createMemory, type Memory } from "./memory.js";
 import { createSkills, type Skills } from "./skills.js";
@@ -128,6 +130,8 @@ declare module "fastify" {
     coverSearch: CoverSearch;
     agentCollab: AgentCollaboration;
     agentChats: AgentChats;
+    agentRules: AgentRules;
+    agentSchedules: AgentSchedules;
     connectors: Connectors;
     skills: Skills;
     memory: Memory;
@@ -276,6 +280,9 @@ export async function buildApp(opts: {
   const agentCollab = createAgentCollaboration(app);
   app.decorate("agentCollab", agentCollab);
   app.decorate("agentChats", createAgentChats(app));
+  app.decorate("agentRules", createAgentRules(app));
+  const agentSchedules = createAgentSchedules(app);
+  app.decorate("agentSchedules", agentSchedules);
   app.decorate("connectors", createConnectors(app));
   app.decorate("skills", createSkills(app));
   app.decorate("memory", createMemory(app));
@@ -283,7 +290,11 @@ export async function buildApp(opts: {
   app.decorate("agentPairing", createAgentPairing(app));
   const runnerControl = createRunnerControl(app);
   app.decorate("runnerControl", runnerControl);
-  app.addHook("onReady", async () => agentCollab.start());
+  app.addHook("onReady", async () => {
+    agentCollab.start();
+    agentSchedules.start();
+  });
+  app.addHook("preClose", async () => agentSchedules.stop());
   app.addHook("preClose", async () => agentCollab.stop());
   app.addHook("preClose", async () => runnerControl.stop());
   app.addHook("preClose", async () => app.connectors.stop());

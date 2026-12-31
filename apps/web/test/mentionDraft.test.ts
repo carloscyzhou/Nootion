@@ -32,4 +32,11 @@ it("handles project conversation mentions alongside pages, keeps duplicate title
   // chat=new is not a historical conversation reference
   const newLink = "[New](/agents?project=p1&task=chat&chat=new)";
   expect(mentionDraft(newLink).value).toBe(newLink);
+
+  // Partial chat reference query params (summary / recent turns / selected messages) stay hidden and intact
+  const summaryRef = "[Auth Review · 仅摘要](/agents?space=s1&project=p1&task=chat&chat=chat-a&ref=summary)";
+  const msgsRef = "[Auth Review · 2 条消息](/agents?space=s1&project=p1&task=chat&chat=chat-b&ref=messages&msgs=m1%2Cm2)";
+  const partialDraft = mentionDraft(`看 ${summaryRef} 和 ${msgsRef}`);
+  expect(partialDraft.value).toBe("看 @Auth Review · 仅摘要 和 @Auth Review · 2 条消息");
+  expect(partialDraft.edit("请" + partialDraft.value, 1).text).toBe(`请看 ${summaryRef} 和 ${msgsRef}`);
 });

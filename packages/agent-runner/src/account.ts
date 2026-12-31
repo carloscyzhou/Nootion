@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { AgentCliAccount, AgentKind, AgentPlanWindow } from "@nootion/shared";
+import { readContextLimit, readContextTokens } from "./activity.js";
 import { claudeRateLimitWindows, nearlyUsedUp, quotaIn } from "./quota.js";
 
 // What the command lines keep on this computer about their account and its plan. It is read here and stays here: only
@@ -299,6 +300,63 @@ function claudeUsage(home: string, now: Date, env: Record<string, string | undef
 export function planUsage(kind: AgentKind, home: string, now = new Date(), env: Record<string, string | undefined> = process.env): PlanUsage | null {
   try {
     return kind === "codex" ? codexUsage(home, now, env) : kind === "claude-code" ? claudeUsage(home, now, env) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Reads the latest single-turn context occupancy (`last_token_usage`), effective window (`model_context_window`),
+ * and active model from a specific Codex session rollout `.jsonl` matching `threadId`.
+ * Returns `null` if no matching rollout or token_count event is found — never fabricates values.
+ */
+export function readCodexSessionContext(
+  threadId: string | null | undefined,
+  home: string,
+  env: Record<string, string | undefined> = process.env,
+): { contextTokens?: number; contextLimit?: number; model?: string } | null {
+  const safeId = threadId?.trim();
+  if (!safeId || safeId.length < 6 || /[/\\]/.test(safeId)) return null;
+  try {
+    const sessionsDir = path.join(codexFolder(home, env), "sessions");
+    const files = recentFiles(sessionsDir, 3, Date.now() - 24 * HOUR);
+    const target = files.find((f) => path.basename(f).includes(safeId));
+    if (!target) return null;
+    let contextTokens: number | undefined;
+    let contextLimit: number | undefined;
+    let model: string | undefined;
+    for (const line of lastLines(target)) {
+      if (!line.includes('"token_count"') && !line.includes('"turn_context"') && !line.includes('"session_meta"')) continue;
+      const entry = parsed(line);
+      if (!entry) continue;
+      if (entry.type === "event_msg" && within(entry, "payload", "type") === "token_count") {
+        if (contextTokens === undefined) {
+          const ctx = readContextTokens(entry);
+          if (ctx > 0) contextTokens = ctx;
+        }
+        if (contextLimit === undefined) {
+          const lim = readContextLimit(entry);
+          if (lim) contextLimit = lim;
+        }
+      } else if (entry.type === "turn_context" || entry.type === "session_meta") {
+        if (model === undefined) {
+          const m = within(entry, "payload", "model") ?? within(entry, "payload", "collaboration_mode", "settings", "model");
+          if (typeof m === "string" && m.trim()) model = m.trim();
+        }
+        if (contextLimit === undefined) {
+          const lim = readContextLimit(entry);
+          if (lim) contextLimit = lim;
+        }
+      }
+      if (contextTokens !== undefined && contextLimit !== undefined && model !== undefined) break;
+    }
+    return contextTokens !== undefined || contextLimit !== undefined || model !== undefined
+      ? {
+          ...(contextTokens !== undefined ? { contextTokens } : {}),
+          ...(contextLimit !== undefined ? { contextLimit } : {}),
+          ...(model !== undefined ? { model } : {}),
+        }
+      : null;
   } catch {
     return null;
   }

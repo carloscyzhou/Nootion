@@ -1,14 +1,20 @@
 import { createElement } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, type Location } from "react-router-dom";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import type { AgentChatTalkInfo, AgentInfo, AgentMessageInfo, AgentTaskInfo, AgentToolUse } from "@nootion/shared";
+import { computeChatAutoCompact, evaluateChatAutoCompact, type AgentChatInfo, type AgentChatTalkInfo, type AgentInfo, type AgentMessageInfo, type AgentProject, type AgentTaskInfo, type AgentToolUse } from "@nootion/shared";
 import {
   AgentTalks,
   applyChatTune,
+  buildChatSlashCommands,
   ChatApprovals,
+  ChatAutoCompactBanner,
   ChatBackupPanel,
   ChatBackupPopover,
+  ChatContextPopoverBody,
+  ChatContextRing,
+  ChatOwnerAvatar,
   ChatQuotaNotice,
   ChatRunningIcon,
   chatTaskList,
@@ -20,15 +26,18 @@ import {
   messageStates,
   parseReceipt,
   resolveChatAgent,
+  Said,
   turnOf,
 } from "../src/agents/ChatView";
+import { Avatar } from "../src/components/Avatar";
+import { copyText } from "../src/lib/browser";
 import { CodeContentView, isMarkdownPath, MarkdownPreviewView, quoteOf } from "../src/agents/FileViewer";
 import { loadLanguage } from "../src/editor/codeLanguages";
 import { matchFiles } from "../src/agents/fileLinks";
 import { PaneResizeHandle, buildAgentsPath, clampPaneWidth, isAgentsRoute, readPaneCollapsed, readPaneWidth, readSidebarCollapsed, splitPaneKey } from "../src/agents/pane";
 import { PaneLocationContext, ShownContext, usePaneSearchParams } from "../src/lib/shown";
 import { AgentSpaceProvider, type AgentSpace } from "../src/agents/data";
-import { agentDoing, agentState } from "../src/agents/parts";
+import { AgentMark, agentDoing, agentState, ArchivedProjectBanner, CopyMarkdownButton, ProjectUnarchiveIconButton } from "../src/agents/parts";
 import { AgentCascadeMenu, defaultOf } from "../src/agents/ModelPicker";
 import { RichText } from "../src/agents/RichText";
 import { ComposerErrorBar } from "../src/agents/MessageBox";
@@ -708,4 +717,449 @@ it("folds tools called one after another into one row and keeps thoughts outside
   expect(html.split("data-chat-tool-group").length - 1).toBe(1);
   expect(html.indexOf("data-chat-tool-group")).toBeLessThan(html.indexOf("Next step"));
   expect(html.indexOf("Next step")).toBeLessThan(html.lastIndexOf("run_command"));
+});
+
+describe("reply markdown copy, sidebar owner avatar, and global avatar hover titles", () => {
+  it("renders a fixed-height Copy Markdown button on agent replies and falls back when clipboard API is absent", async () => {
+    expect(renderToStaticMarkup(createElement(CopyMarkdownButton, { text: "   " }))).toBe("");
+    const btnHtml = renderToStaticMarkup(createElement(CopyMarkdownButton, { text: "## Heading\n\n- item" }));
+    expect(btnHtml).toContain("data-copy-markdown");
+    expect(btnHtml).toContain('aria-label="Copy Markdown"');
+    expect(btnHtml).toContain('title="Copy Markdown"');
+    expect(btnHtml).toContain("h-7");
+    expect(btnHtml).toContain('width="16" height="16"');
+    expect(btnHtml).toContain("inline-grid");
+
+    const space = {
+      spaceId: "s1",
+      allAgents: [{ id: "a1", name: "claude-macmini", kind: "claude-code", status: "online", scope: "global", paused: false, quota: null, runningTaskIds: [], tasksAtOnce: 2 }],
+      tasks: [],
+      openTask: () => {},
+    } as unknown as AgentSpace;
+    const reply = message("r1", 2, {
+      fromType: "agent",
+      fromAgentId: "a1",
+      senderName: "claude-macmini",
+      body: "**Done**\n\n- item",
+      files: [],
+      createdAt: "2026-12-31T08:00:00Z",
+    });
+    const replyHtml = renderToStaticMarkup(
+      createElement(AgentSpaceProvider, {
+        value: space,
+        children: createElement(Said, {
+          message: reply,
+          tasks: [],
+          talks: [],
+          editing: false,
+          onEdit: () => {},
+          busy: false,
+        }),
+      }),
+    );
+    expect(replyHtml).toContain("data-chat-reply-actions");
+    expect(replyHtml).toContain("h-8");
+    expect(replyHtml).toContain("data-copy-markdown");
+    expect(replyHtml).toContain('title="claude-macmini"');
+
+    // Clipboard fallback via execCommand when navigator.clipboard is unavailable
+    const origNav = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    const origDoc = Object.getOwnPropertyDescriptor(globalThis, "document");
+    let copied = "";
+    let removed = false;
+    Object.defineProperty(globalThis, "navigator", { value: {}, configurable: true });
+    Object.defineProperty(globalThis, "document", {
+      value: {
+        createElement: () => ({
+          value: "",
+          style: {},
+          setAttribute: () => {},
+          select: function (this: { value: string }) {
+            copied = this.value;
+          },
+          remove: () => {
+            removed = true;
+          },
+        }),
+        body: { appendChild: () => {} },
+        execCommand: (cmd: string) => cmd === "copy",
+      },
+      configurable: true,
+    });
+    try {
+      expect(await copyText("```ts\nconst x = 1;\n```")).toBe(true);
+      expect(copied).toBe("```ts\nconst x = 1;\n```");
+      expect(removed).toBe(true);
+    } finally {
+      if (origNav) Object.defineProperty(globalThis, "navigator", origNav);
+      else delete (globalThis as { navigator?: unknown }).navigator;
+      if (origDoc) Object.defineProperty(globalThis, "document", origDoc);
+      else delete (globalThis as { document?: unknown }).document;
+    }
+  });
+
+  it("renders owner avatar for conversation list items and native hover titles on Avatar and AgentMark", () => {
+    const initialsHtml = renderToStaticMarkup(createElement(Avatar, { name: "Carlos Zhou", url: null, size: 18 }));
+    expect(initialsHtml).toContain('title="Carlos Zhou"');
+    expect(initialsHtml).toContain("CZ");
+
+    const imageHtml = renderToStaticMarkup(createElement(Avatar, { name: "Carlos Zhou", url: "/api/users/u1/avatar?v=1", size: 18 }));
+    expect(imageHtml).toContain('<img src="/api/users/u1/avatar?v=1"');
+    expect(imageHtml).toContain('title="Carlos Zhou"');
+
+    const ownerHtml = renderToStaticMarkup(createElement(ChatOwnerAvatar, { chat: { ownerName: "Alice Wang", ownerAvatar: "/api/users/u2/avatar?v=2" }, size: 18 }));
+    expect(ownerHtml).toContain('title="Alice Wang"');
+    expect(ownerHtml).toContain("shrink-0");
+
+    const fallbackHtml = renderToStaticMarkup(createElement(ChatOwnerAvatar, { chat: {}, size: 18 }));
+    expect(fallbackHtml).toContain("<svg");
+    expect(fallbackHtml).toContain("shrink-0");
+
+    const markHtml = renderToStaticMarkup(createElement(AgentMark, { kind: "claude-code", size: 20, title: "claude-macmini" }));
+    expect(markHtml).toContain('title="claude-macmini"');
+  });
+
+  it("renders fixed-height context window ring with warn/bad tones, unknown-limit display, popover details, and floating auto-compact banner", () => {
+    const noop = () => {};
+    // Normal state (25%)
+    const normalHtml = renderToStaticMarkup(
+      createElement(ChatContextRing, {
+        contextTokens: 50_000,
+        contextLimit: 200_000,
+        autoCompact: computeChatAutoCompact(4_800),
+        canCompact: true,
+        onCompact: noop,
+      }),
+    );
+    expect(normalHtml).toContain('data-chat-context-ring="normal"');
+    expect(normalHtml).toContain("h-7");
+    expect(normalHtml).toContain("tabular-nums");
+    expect(normalHtml).toContain("25%");
+    expect(normalHtml).toContain("50K / 200K (25%)");
+
+    // Warn state (>= 80%)
+    const warnHtml = renderToStaticMarkup(
+      createElement(ChatContextRing, {
+        contextTokens: 165_000,
+        contextLimit: 200_000,
+        autoCompact: computeChatAutoCompact(10_000),
+        canCompact: true,
+        onCompact: noop,
+      }),
+    );
+    expect(warnHtml).toContain('data-chat-context-ring="warn"');
+    expect(warnHtml).toContain("text-warn");
+    expect(warnHtml).toContain("83%");
+
+    // Bad state (>= 95%)
+    const badHtml = renderToStaticMarkup(
+      createElement(ChatContextRing, {
+        contextTokens: 192_000,
+        contextLimit: 200_000,
+        autoCompact: computeChatAutoCompact(10_000),
+        canCompact: true,
+        onCompact: noop,
+      }),
+    );
+    expect(badHtml).toContain('data-chat-context-ring="bad"');
+    expect(badHtml).toContain("text-bad");
+    expect(badHtml).toContain("96%");
+
+    // Unknown model limit: shows used token count without fake percent
+    const unknownHtml = renderToStaticMarkup(
+      createElement(ChatContextRing, {
+        contextTokens: 18_500,
+        contextLimit: null,
+        autoCompact: computeChatAutoCompact(2_000),
+        canCompact: true,
+        onCompact: noop,
+      }),
+    );
+    expect(unknownHtml).toContain("18.5K");
+    expect(unknownHtml).toContain('data-context-percent=""');
+
+    // Popover body displays model context, Nootion auto-compact settings (auto/custom/off), CLI native distinction, and one-click compact
+    const autoTokenCompact = evaluateChatAutoCompact({
+      mode: "auto",
+      chars: 25_400,
+      messageCount: 10,
+      contextTokens: 48_000,
+      contextLimit: 258_400,
+    });
+    const popHtml = renderToStaticMarkup(
+      createElement(ChatContextPopoverBody, {
+        modelValue: "48K / 258.4K (19%)",
+        compactValue: "48K / 193.8K tokens (25%)",
+        compactHint: "Auto 75% of window · alerts at ≥80%",
+        contextPct: 19,
+        compactPct: 25,
+        contextBarTone: "bg-accent",
+        compactBarTone: "bg-accent",
+        autoCompact: autoTokenCompact,
+        config: { autoCompactMode: "auto", autoCompactThreshold: null, autoCompactUnit: "chars" },
+        contextLimit: 258_400,
+        canEditConfig: true,
+        onChangeConfig: noop,
+        canCompact: true,
+        onCompact: noop,
+      }),
+    );
+    expect(popHtml).toContain("data-chat-context-popover");
+    expect(popHtml).toContain("48K / 258.4K (19%)");
+    expect(popHtml).toContain("48K / 193.8K tokens (25%)");
+    expect(popHtml).toContain("data-context-autocompact-settings");
+    expect(popHtml).toContain('data-autocompact-mode="auto"');
+    expect(popHtml).toContain('data-autocompact-mode="custom"');
+    expect(popHtml).toContain('data-autocompact-mode="off"');
+    expect(popHtml).toContain("data-context-cli-note");
+    expect(popHtml).toContain("CLI native");
+    expect(popHtml).toContain("data-context-compact-button");
+
+    // Custom mode reveals threshold input, unit toggle (tokens/chars), and apply button
+    const customPopHtml = renderToStaticMarkup(
+      createElement(ChatContextPopoverBody, {
+        modelValue: "48K / 258.4K (19%)",
+        compactValue: "48K / 120K tokens (40%)",
+        contextPct: 19,
+        compactPct: 40,
+        contextBarTone: "bg-accent",
+        compactBarTone: "bg-accent",
+        config: { autoCompactMode: "custom", autoCompactThreshold: 120_000, autoCompactUnit: "tokens" },
+        contextLimit: 258_400,
+        canEditConfig: true,
+        onChangeConfig: noop,
+        canCompact: true,
+        onCompact: noop,
+      }),
+    );
+    expect(customPopHtml).toContain("data-context-custom-row");
+    expect(customPopHtml).toContain("data-autocompact-threshold-input");
+    expect(customPopHtml).toContain('data-autocompact-unit="tokens"');
+    expect(customPopHtml).toContain('data-autocompact-unit="chars"');
+    expect(customPopHtml).toContain("data-autocompact-apply");
+
+    // Off mode keeps manual compact button enabled and clearly notes CLI native compaction is unaffected
+    const offCompact = evaluateChatAutoCompact({
+      mode: "off",
+      chars: 60_000,
+      messageCount: 20,
+      contextTokens: 200_000,
+      contextLimit: 258_400,
+    });
+    const offPopHtml = renderToStaticMarkup(
+      createElement(ChatContextPopoverBody, {
+        modelValue: "200K / 258.4K (77%)",
+        compactValue: "Off",
+        contextPct: 77,
+        compactPct: 0,
+        contextBarTone: "bg-accent",
+        compactBarTone: "bg-dim",
+        autoCompact: offCompact,
+        config: { autoCompactMode: "off", autoCompactThreshold: null, autoCompactUnit: "chars" },
+        canEditConfig: true,
+        onChangeConfig: noop,
+        canCompact: true,
+        onCompact: noop,
+      }),
+    );
+    expect(offPopHtml).toContain("Off");
+    expect(offPopHtml).toContain("data-context-cli-note");
+    expect(offPopHtml).toContain("data-context-compact-button");
+    expect(offPopHtml).not.toContain('disabled="" data-context-compact-button');
+
+    // Floating auto-compact banner hidden when off, when <=6 messages, or below 80%; visible at >= 80% with absolute positioning (zero CLS)
+    expect(
+      renderToStaticMarkup(
+        createElement(ChatAutoCompactBanner, {
+          autoCompact: offCompact,
+          canCompact: true,
+          onCompact: noop,
+          onDismiss: noop,
+        }),
+      ),
+    ).toBe("");
+    expect(
+      renderToStaticMarkup(
+        createElement(ChatAutoCompactBanner, {
+          autoCompact: evaluateChatAutoCompact({ mode: "auto", chars: 25_400, messageCount: 4, contextTokens: 200_000, contextLimit: 258_400 }),
+          canCompact: true,
+          onCompact: noop,
+          onDismiss: noop,
+        }),
+      ),
+    ).toBe("");
+    expect(
+      renderToStaticMarkup(
+        createElement(ChatAutoCompactBanner, {
+          autoCompact: computeChatAutoCompact(18_000),
+          canCompact: true,
+          onCompact: noop,
+          onDismiss: noop,
+        }),
+      ),
+    ).toBe("");
+    const bannerHtml = renderToStaticMarkup(
+      createElement(ChatAutoCompactBanner, {
+        autoCompact: computeChatAutoCompact(20_400),
+        canCompact: true,
+        onCompact: noop,
+        onDismiss: noop,
+      }),
+    );
+    expect(bannerHtml).toContain("data-chat-autocompact-banner");
+    expect(bannerHtml).toContain("absolute right-0 bottom-full left-0");
+    expect(bannerHtml).toContain("85%");
+    expect(bannerHtml).toContain("data-chat-autocompact-action");
+
+    // Optimistic applyChatTune recalculates autoCompact immediately when switching modes
+    const tunedChat: AgentChatInfo = {
+      id: "c-ac",
+      spaceId: "s1",
+      projectId: null,
+      title: "GPT-6",
+      agentId: "a1",
+      model: "gpt-6.3-astra",
+      effort: "",
+      summary: "",
+      summarizedSeq: 0,
+      waiting: false,
+      contextTokens: 160_000,
+      contextLimit: 258_400,
+      autoCompactMode: "auto",
+      autoCompactThreshold: null,
+      autoCompactUnit: "chars",
+      autoCompact: evaluateChatAutoCompact({ mode: "auto", chars: 25_400, messageCount: 10, contextTokens: 160_000, contextLimit: 258_400 }),
+      createdAt: "2026-12-31T00:00:00.000Z",
+      updatedAt: "2026-12-31T00:00:00.000Z",
+    };
+    expect(tunedChat.autoCompact?.nearThreshold).toBe(true);
+    const turnedOffChat = applyChatTune(tunedChat, { autoCompactMode: "off" });
+    expect(turnedOffChat.autoCompact).toMatchObject({ mode: "off", enabled: false, nearThreshold: false });
+    const customChat = applyChatTune(tunedChat, { autoCompactMode: "custom", autoCompactThreshold: 250_000, autoCompactUnit: "tokens" });
+    expect(customChat.autoCompact).toMatchObject({ mode: "custom", unit: "tokens", threshold: 250_000, nearThreshold: false });
+  });
+
+  it("trims chat slash commands to /compact, /plan, /new by default and adds /review, /test only for repo-bound projects", () => {
+    const noop = () => {};
+    const names = (hasChat: boolean, hasRepoWorkspace: boolean) =>
+      buildChatSlashCommands({
+        hasChat,
+        hasRepoWorkspace,
+        onNew: noop,
+        onPlan: noop,
+        onReview: noop,
+        onTest: noop,
+        onCompact: noop,
+      }).map((c) => c.name);
+
+    expect(names(true, false)).toEqual(["compact", "plan", "new"]);
+    expect(names(false, false)).toEqual(["plan", "new"]);
+    expect(names(true, true)).toEqual(["compact", "plan", "new", "review", "test"]);
+    for (const removed of ["files", "memory", "skills", "tasks", "status"]) {
+      expect(names(true, true)).not.toContain(removed);
+    }
+  });
+});
+
+describe("archived project one-click restore UI", () => {
+  it("renders one-click restore controls in both archived project sidebar row and banner for all members", () => {
+    const qc = new QueryClient();
+    const project: AgentProject = {
+      id: "proj-1",
+      spaceId: "space-1",
+      ownerUserId: "other-owner",
+      name: "Shared Archived",
+      color: null,
+      pageIds: [],
+      rules: "",
+      repository: "",
+      assigneeAgentIds: [],
+      reviewerAgentId: null,
+      skipReview: true,
+      memberAgentIds: [],
+      removedAgentIds: [],
+      archivedAt: "2026-12-31T00:00:00.000Z",
+      createdAt: "2026-12-30T00:00:00.000Z",
+      updatedAt: "2026-12-31T00:00:00.000Z",
+    };
+
+    const rowBtnHtml = renderToStaticMarkup(
+      createElement(QueryClientProvider, {
+        client: qc,
+        children: createElement(ProjectUnarchiveIconButton, { spaceId: "space-1", projectId: "proj-1" }),
+      }),
+    );
+    expect(rowBtnHtml).toContain('data-project-unarchive="proj-1"');
+    expect(rowBtnHtml).toContain('aria-label="Unarchive"');
+
+    const bannerHtml = renderToStaticMarkup(
+      createElement(QueryClientProvider, {
+        client: qc,
+        children: createElement(ArchivedProjectBanner, { project }),
+      }),
+    );
+    expect(bannerHtml).toContain("data-project-archived");
+    expect(bannerHtml).toContain("data-project-unarchive");
+    expect(bannerHtml).toContain("Archived");
+    expect(bannerHtml).toContain("Unarchive");
+  });
+});
+
+describe("historical conversation per-message reference action", () => {
+  it("renders 'Reference in chat' action on both agent and human messages even in read-only/archived chats", () => {
+    const space = {
+      spaceId: "space-1",
+      allAgents: [],
+      tasks: [],
+      openTask: () => {},
+    } as unknown as AgentSpace;
+    const agentMsg = message("m-agent-1", 2, {
+      fromType: "agent",
+      senderName: "claude-code",
+      body: "Use WAL mode for SQLite.",
+      files: [],
+      createdAt: "2026-12-31T08:00:00Z",
+    });
+    const humanMsg = message("m-human-1", 1, {
+      fromType: "human",
+      senderName: "Alice",
+      body: "Which journal mode should we use?",
+      files: [],
+      createdAt: "2026-12-31T07:59:00Z",
+    });
+
+    const agentHtml = renderToStaticMarkup(
+      createElement(AgentSpaceProvider, {
+        value: space,
+        children: createElement(Said, {
+          message: agentMsg,
+          tasks: [],
+          talks: [],
+          editing: false,
+          onEdit: () => {},
+          onReferenceToChat: () => {},
+          referenceTargets: [],
+          busy: false,
+        }),
+      }),
+    );
+    expect(agentHtml).toContain('data-chat-ref-message="m-agent-1"');
+
+    const humanHtml = renderToStaticMarkup(
+      createElement(AgentSpaceProvider, {
+        value: space,
+        children: createElement(Said, {
+          message: humanMsg,
+          tasks: [],
+          talks: [],
+          editing: false,
+          onEdit: () => {},
+          onReferenceToChat: () => {},
+          referenceTargets: [],
+          busy: false,
+        }),
+      }),
+    );
+    expect(humanHtml).toContain('data-chat-ref-message="m-human-1"');
+  });
 });

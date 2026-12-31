@@ -105,12 +105,25 @@ describe("agents of several people in one space", () => {
     expect(list[0].title).toContain("Shared design");
     expect(JSON.stringify(list)).not.toMatch(/secret-machine|nta_1234567890abcdef/);
     expect((await lea.get(url("/chats/" + privateChat.id))).statusCode).toBe(404);
-    expect((await lea.patch(path, { archived: true })).statusCode).toBe(404);
+    expect((await lea.patch(path, { title: "Hijack" })).statusCode).toBe(404);
     expect((await lea.post(path + "/messages", { body: "No" })).statusCode).toBe(404);
     expect((await lea.post(url("/messages"), { replyToId: message.id, body: "No" })).statusCode).toBe(404);
     expect((await lea.delete(path)).statusCode).toBe(404);
+    // Archiving a conversation is strictly per-user: admin archiving does not archive it for lea.
     await admin.patch(path, { archived: true });
-    expect((await lea.get(url("/chats/archived"))).json().chats).toMatchObject([{ id: chat.id, readOnly: true }]);
+    expect((await admin.get(url("/chats/archived"))).json().chats).toMatchObject([{ id: chat.id, archived: true }]);
+    expect((await admin.get(url("/chats"))).json().chats.map((c: { id: string }) => c.id)).toEqual([privateChat.id]);
+    expect((await lea.get(url("/chats"))).json().chats).toMatchObject([{ id: chat.id, readOnly: true, archived: false }]);
+    expect((await lea.get(url("/chats/archived"))).json().chats).toEqual([]);
+    // Lea can archive and restore the shared project conversation in her own view without affecting admin.
+    expect((await lea.patch(path, { archived: true })).statusCode).toBe(200);
+    expect((await lea.get(url("/chats/archived"))).json().chats).toMatchObject([{ id: chat.id, readOnly: true, archived: true }]);
+    expect((await lea.get(url("/chats"))).json().chats).toEqual([]);
+    await admin.patch(path, { archived: false });
+    expect((await admin.get(url("/chats"))).json().chats.map((c: { id: string }) => c.id).sort()).toEqual([chat.id, privateChat.id].sort());
+    expect((await lea.get(url("/chats/archived"))).json().chats).toMatchObject([{ id: chat.id, readOnly: true, archived: true }]);
+    expect((await lea.patch(path, { archived: false })).statusCode).toBe(200);
+    expect((await lea.get(url("/chats"))).json().chats).toMatchObject([{ id: chat.id, readOnly: true, archived: false }]);
     const detail = (await lea.get(path)).json();
     expect(detail.messages[0].body).toContain("测试通过");
     expect(detail.messages[0].body).toContain("Review plan with codex");
@@ -156,6 +169,56 @@ describe("agents of several people in one space", () => {
     const approved = (await admin.post(path + "/review", { verdict: "approve", comment: "ok" })).json().task;
     expect(approved.status).toBe("done");
     expect(JSON.stringify(approved)).not.toContain("secret-laptop");
+  });
+
+  it("exposes archived projects to all shared-space members and lets any member restore them", async () => {
+    const viewer = await inviteUser(app, admin, { name: "Viewer", email: "viewer-arch@example.com", password: "a-long-password-3" });
+    const viewerId = await viewer.id();
+    expect((await admin.put(`/api/workspaces/${team}/members`, { userId: viewerId, role: "viewer" })).statusCode).toBe(200);
+
+    const project = (await admin.post(url("/projects"), { name: "Shared Archived Project" })).json().project as { id: string };
+    const archivedRes = await admin.patch(url(`/projects/${project.id}`), { archived: true });
+    expect(archivedRes.statusCode).toBe(200);
+    expect(archivedRes.json().project.archivedAt).toBeTruthy();
+
+    // Both editor (lea) and viewer see the archived project in the shared space.
+    for (const member of [lea, viewer]) {
+      const list = (await member.get(url("/projects"))).json().projects as { id: string; archivedAt: string | null }[];
+      const found = list.find((p) => p.id === project.id);
+      expect(found?.archivedAt).toBeTruthy();
+    }
+
+    // Non-creator editor can restore it directly.
+    const leaRestore = await lea.patch(url(`/projects/${project.id}`), { archived: false });
+    expect(leaRestore.statusCode).toBe(200);
+    expect(leaRestore.json().project.archivedAt).toBeNull();
+
+    // Re-archive and verify a non-admin viewer member can also restore it.
+    expect((await admin.patch(url(`/projects/${project.id}`), { archived: true })).statusCode).toBe(200);
+    const viewerRestore = await viewer.patch(url(`/projects/${project.id}`), { archived: false });
+    expect(viewerRestore.statusCode).toBe(200);
+    expect(viewerRestore.json().project.archivedAt).toBeNull();
+  });
+
+  it("backfills legacy agent_chats.archived_at rows into per-user agent_chat_archives cleanly", async () => {
+    const { id: agentId } = await globalAgent(admin, "legacy-archiver");
+    const projectId = (await admin.post(url("/projects"), { name: "Legacy Migration" })).json().project.id as string;
+    const chat = (await admin.post(url("/chats"), { agentId, projectId, title: "Legacy Archived Chat" })).json().chat as { id: string };
+    const ts = Date.now() - 10_000;
+    // Simulate pre-0108 state where only agent_chats.archived_at was populated and run the backfill SQL.
+    app.db.$client.prepare("UPDATE agent_chats SET archived_at = ? WHERE id = ?").run(ts, chat.id);
+    app.db.$client.prepare("DELETE FROM agent_chat_archives WHERE chat_id = ?").run(chat.id);
+    app.db.$client
+      .prepare(
+        "INSERT OR IGNORE INTO agent_chat_archives (user_id, chat_id, archived_at) SELECT owner_user_id, id, archived_at FROM agent_chats WHERE archived_at IS NOT NULL",
+      )
+      .run();
+
+    // Owner sees the migrated chat as archived; teammate in shared project still sees it active.
+    expect((await admin.get(url("/chats/archived"))).json().chats).toMatchObject([{ id: chat.id, archived: true }]);
+    expect((await admin.get(url("/chats"))).json().chats).toEqual([]);
+    expect((await lea.get(url("/chats"))).json().chats).toMatchObject([{ id: chat.id, readOnly: true, archived: false }]);
+    expect((await lea.get(url("/chats/archived"))).json().chats).toEqual([]);
   });
 
   it("are seen by their own person, and by others only when they ask", async () => {

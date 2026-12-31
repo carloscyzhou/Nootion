@@ -169,20 +169,38 @@ describe("Token & speed runner optimizations", () => {
     } satisfies AgentContextPack;
     const groups = selectTaskToolGroups(pack, "implement");
     // One it names comes alone, not with its whole group.
-    expect(selectTaskToolGroups({ ...pack, effectiveSpec: "Fix query_database for 数据库, not agent_wait" }, "review")).toEqual(["review", "memory", "query_database"]);
+    expect(selectTaskToolGroups({ ...pack, effectiveSpec: "Fix query_database for 数据库, not agent_wait" }, "review")).toEqual([
+      "review",
+      "memory",
+      "rules_read",
+      "rules_history",
+      "schedule_list",
+      "schedule_get",
+      "schedule_runs",
+      "query_database",
+    ]);
     expect(selectTaskToolGroups({ ...pack, effectiveSpec: "Follow up on [Old Chat](/agents?project=p1&task=chat&chat=c-9)" }, "implement")).toEqual([
       "task",
       "memory",
+      "rules",
+      "schedules",
       "chat_list",
       "chat_read",
     ]);
-    expect(groups).toEqual(["task", "memory"]);
+    expect(groups).toEqual(["task", "memory", "rules", "schedules"]);
     const allowed = expandMcpToolGroups(groups)!;
-    expect(allowed.size).toBe(19);
+    expect(allowed.size).toBe(31);
     expect(allowed.has("context_pack")).toBe(true);
     expect(allowed.has("project_memory")).toBe(true);
+    expect(allowed.has("rules_read")).toBe(true);
+    expect(allowed.has("rules_update")).toBe(true);
+    expect(allowed.has("schedule_create")).toBe(true);
     expect(allowed.has("create_database")).toBe(false);
     expect(expandMcpToolGroups(["chats"])).toEqual(new Set(["chat_list", "chat_read"]));
+    expect(expandMcpToolGroups(["rules"])).toEqual(new Set(["rules_read", "rules_update", "rules_history", "rules_restore"]));
+    expect(expandMcpToolGroups(["schedules"])).toEqual(
+      new Set(["schedule_list", "schedule_get", "schedule_create", "schedule_update", "schedule_pause", "schedule_resume", "schedule_cancel", "schedule_runs"]),
+    );
   });
 
   it("10) enforces tiered testing in EFFICIENCY_RULES and extracts Tests:/测试： summary lines", () => {

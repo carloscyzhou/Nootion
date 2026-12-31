@@ -1,7 +1,6 @@
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  Activity,
   ArrowDown,
   ArrowRightLeft,
   ArrowUp,
@@ -26,27 +25,34 @@ import {
   Pencil,
   Plus,
   RotateCcw,
-  SquareKanban,
   SquarePen,
   TextQuote,
   Archive,
   Trash2,
   Undo2,
-  Wrench,
+  Upload,
   X,
   Zap,
 } from "lucide-react";
 import {
   isBuiltInCli,
   AGENT_MAX_FILES,
+  CHAT_AUTO_COMPACT_DEFAULT_CUSTOM_TOKENS,
+  CHAT_AUTO_COMPACT_MAX_THRESHOLD,
+  CHAT_AUTO_COMPACT_MIN_THRESHOLD,
   CHAT_COMPACT,
   CHAT_WAKEUP_PREFIX,
+  CHAT_WHOLE_CHARS,
   chosenModel,
+  evaluateChatAutoCompact,
+  modelContextLimit,
+  normalizeChatAutoCompactConfig,
   normalizeChatBackupMode,
   quotaOut,
   t,
   unanswered,
   type AgentChatActivity,
+  type AgentChatAutoCompactInfo,
   type AgentChatInfo,
   type AgentChatTalkInfo,
   type AgentFile,
@@ -55,9 +61,12 @@ import {
   type AgentProject,
   type AgentTaskInfo,
   type AgentUsage,
+  type ChatAutoCompactMode,
+  type ChatAutoCompactUnit,
   type ChatBackupMode,
   type WorkspaceChangesResponse,
 } from "@nootion/shared";
+import { Avatar } from "../components/Avatar";
 import { SkeletonBar, SkeletonLines } from "../components/Skeleton";
 import { Popover } from "../database/Popover";
 import { api } from "../lib/api";
@@ -70,23 +79,24 @@ import { Empty } from "../ui/empty";
 import { TaskProgress } from "./Board";
 import { useWorkspacePages } from "../lib/queries";
 import { AgentSpaceProvider, isReviewing, presentFirst, agentsOf, spacePath, useAgentAction, useAgentSpace, type AgentSpace } from "./data";
-import { FileList, refillDraft, useDraft } from "./Files";
+import { FileList, refillDraft, updateDraftText, useDraft } from "./Files";
 import type { FileLinkTarget } from "./fileLinks";
 import { FilePreviewProvider, useWorkspaceTree, WorkspaceFilesDrawer, type FileScope } from "./FileViewer";
 import { MemoryPanel } from "./Memory";
-import { projectChats, projectPages, useMentions, type SlashCommand } from "./Mentions";
+import { mergeChatMessageMentionIntoDraft, projectChats, projectPages, useMentions, type SlashCommand } from "./Mentions";
 import { ComposerErrorBar, MessageBox, SendButton } from "./MessageBox";
 import { AgentCascadeMenu, AgentCascadePicker, CASCADE_POPOVER_WIDTH, canChooseEffort, canChooseModel, compactTuneSummary, EffortPicker, ModelPicker } from "./ModelPicker";
 import { PaneResizeHandle, splitPaneKey, usePaneState } from "./pane";
-import { AgentMark, Ago, agentState, Button, cardClass, clock, IconButton, Picker, QuotaRing, StatusText } from "./parts";
+import { AgentMark, Ago, agentState, Button, cardClass, clock, CopyMarkdownButton, IconButton, Picker, QuotaRing, StatusText } from "./parts";
 import { FileTypeIcon, inlineImage, RichText } from "./RichText";
 import { Talk } from "./Timeline";
 import { ChatProcessLog, withoutAsides } from "./ToolLog";
-import { UsagePill } from "./Usage";
+import { UsagePill, fmtTokens } from "./Usage";
+import { ChatExportNotice, ChatImportDialog, ChatMoreMenu, CopyExternalChatButton, type ChatExportFeedback } from "./ChatTransfer";
 
 const HEAD = "flex h-12 shrink-0 items-center gap-1 border-b border-line px-2 @3xl:px-3";
 const ROW =
-  "flex h-14 w-full items-center gap-3 rounded-lg px-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset";
+  "flex h-14 w-full items-center gap-2.5 rounded-lg px-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset";
 const CHAT_LIST_BOUNDS = { defaultWidth: 256, min: 200, max: 360 } as const;
 /** Not yet begun: it is made with its first message. */
 const NEW = "new";
@@ -400,6 +410,549 @@ export function isChatActive(chat: Pick<AgentChatInfo, "waiting" | "runningTasks
   return Boolean(chat.waiting || (chat.runningTasksCount ?? 0) > 0);
 }
 
+/** Builds the trimmed composer slash commands: always `/compact` (existing chat), `/plan`, `/new`; `/review` and `/test` only for repo/workspace projects. */
+export function buildChatSlashCommands(opts: {
+  hasChat: boolean;
+  hasRepoWorkspace: boolean;
+  onNew: () => void;
+  onPlan: () => void;
+  onReview: () => void;
+  onTest: () => void;
+  onCompact: () => void;
+}): SlashCommand[] {
+  return [
+    ...(opts.hasChat
+      ? [{ name: "compact", icon: Minimize2, label: t("agents.command.compact"), run: opts.onCompact }]
+      : []),
+    { name: "plan", icon: ListChecks, label: t("agents.command.plan"), run: opts.onPlan },
+    { name: "new", icon: SquarePen, label: t("agents.chat.new"), run: opts.onNew },
+    ...(opts.hasRepoWorkspace
+      ? [
+          { name: "review", icon: FileDiff, label: t("agents.command.review"), run: opts.onReview },
+          { name: "test", icon: FlaskConical, label: t("agents.command.test"), run: opts.onTest },
+        ]
+      : []),
+  ];
+}
+
+export interface ChatAutoCompactConfigPatch {
+  autoCompactMode: ChatAutoCompactMode;
+  autoCompactThreshold: number | null;
+  autoCompactUnit: ChatAutoCompactUnit;
+}
+
+/** Formats the Nootion auto-compact watermark string with explicit threshold, unit, and percentage. */
+export function formatAutoCompactValue(compact: AgentChatAutoCompactInfo): string {
+  if (!compact.enabled || compact.threshold == null) return t("agents.chat.context.off");
+  const maxStr = fmtTokens(compact.threshold);
+  if (compact.unit === "tokens") {
+    if (compact.current == null) return t("agents.chat.context.tokens", { current: "–", max: maxStr });
+    const pct = Math.min(100, Math.round(compact.ratio * 100));
+    return `${t("agents.chat.context.tokens", { current: fmtTokens(compact.current), max: maxStr })} (${pct}%)`;
+  }
+  const pct = Math.min(100, Math.round(compact.ratio * 100));
+  return `${t("agents.chat.context.chars", { current: fmtTokens(compact.current ?? compact.chars), max: maxStr })} (${pct}%)`;
+}
+
+/** Concise factual condition line explaining when Nootion auto-compact triggers (no filler prose). */
+export function formatAutoCompactHint(compact: AgentChatAutoCompactInfo): string | null {
+  if (!compact.enabled) return null;
+  if (compact.unit === "tokens" && compact.current == null) return t("agents.chat.context.tokensPending");
+  if (!compact.eligible) return t("agents.chat.context.minMessagesHint", { min: compact.minMessages, count: compact.messageCount });
+  if (compact.basis === "tokens") return t("agents.chat.context.autoHintTokens");
+  if (compact.basis === "model_chars") return t("agents.chat.context.autoHintModelChars");
+  if (compact.basis === "fallback_chars") return t("agents.chat.context.autoHintFallback");
+  return null;
+}
+
+/** Fixed-height circular context window indicator for the composer toolbar with hover/click popover, auto-compact settings, and one-click compact. */
+export function ChatContextRing({
+  contextTokens,
+  contextLimit,
+  autoCompact,
+  autoCompactMode,
+  autoCompactThreshold,
+  autoCompactUnit,
+  canEditConfig,
+  onChangeConfig,
+  canCompact,
+  compacting,
+  onCompact,
+}: {
+  contextTokens?: number | null;
+  contextLimit?: number | null;
+  autoCompact?: AgentChatAutoCompactInfo;
+  autoCompactMode?: ChatAutoCompactMode;
+  autoCompactThreshold?: number | null;
+  autoCompactUnit?: ChatAutoCompactUnit;
+  canEditConfig?: boolean;
+  onChangeConfig?: (patch: ChatAutoCompactConfigPatch) => void;
+  canCompact: boolean;
+  compacting?: boolean;
+  onCompact: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const pinned = useRef(false);
+  const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const button = useRef<HTMLButtonElement>(null);
+
+  const clearTimer = () => {
+    if (closeTimer.current) {
+      clearTimeout(closeTimer.current);
+      closeTimer.current = null;
+    }
+  };
+  useEffect(() => clearTimer, []);
+
+  const hasLimit = contextLimit != null && contextLimit > 0;
+  const hasUsed = contextTokens != null && contextTokens >= 0;
+  const contextRatio = hasLimit && hasUsed ? Math.max(0, contextTokens / contextLimit) : null;
+  const contextPct = contextRatio != null ? Math.min(100, Math.round(contextRatio * 100)) : null;
+  const cfg = normalizeChatAutoCompactConfig({
+    autoCompactMode: autoCompactMode ?? autoCompact?.mode,
+    autoCompactThreshold: autoCompactThreshold ?? (autoCompact?.mode === "custom" ? autoCompact.threshold : null),
+    autoCompactUnit: autoCompactUnit ?? autoCompact?.unit,
+  });
+  const compact =
+    autoCompact ??
+    evaluateChatAutoCompact({
+      mode: cfg.autoCompactMode,
+      customThreshold: cfg.autoCompactThreshold,
+      customUnit: cfg.autoCompactUnit,
+      chars: 0,
+      messageCount: 0,
+      contextTokens: contextTokens ?? null,
+      contextLimit: contextLimit ?? null,
+    });
+  const compactPct = compact.enabled && compact.current != null ? Math.min(100, Math.round(compact.ratio * 100)) : 0;
+
+  const urgency = Math.max(contextRatio ?? 0, compact.enabled && compact.nearThreshold ? compact.ratio : 0);
+  const state: "normal" | "warn" | "bad" = urgency >= 0.95 ? "bad" : urgency >= 0.8 ? "warn" : "normal";
+  const ringTone = state === "bad" ? "text-bad" : state === "warn" ? "text-warn" : contextPct ? "text-accent" : "text-dim";
+  const textTone = state === "bad" ? "text-bad" : state === "warn" ? "text-warn" : contextPct != null || (hasUsed && contextTokens > 0) ? "text-ink" : "text-dim";
+
+  const radius = 7;
+  const circumference = 2 * Math.PI * radius;
+  const strokePct = contextPct ?? 0;
+  const labelText = contextPct != null ? `${contextPct}%` : hasUsed && contextTokens > 0 ? fmtTokens(contextTokens) : hasUsed ? "0%" : "–";
+
+  const modelValue =
+    hasUsed && hasLimit
+      ? `${fmtTokens(contextTokens)} / ${fmtTokens(contextLimit)} (${contextPct}%)`
+      : hasUsed && contextTokens > 0
+        ? `${fmtTokens(contextTokens)} / ${t("agents.chat.context.unknownLimit")}`
+        : hasUsed
+          ? `0 / ${hasLimit ? fmtTokens(contextLimit) : t("agents.chat.context.unknownLimit")}`
+          : hasLimit
+            ? `– / ${fmtTokens(contextLimit)}`
+            : "–";
+  const compactValue = formatAutoCompactValue(compact);
+  const compactHint = formatAutoCompactHint(compact);
+  const tooltip = `${t("agents.chat.context.model")}: ${modelValue}\n${t("agents.chat.context.nootionAutoCompact")}: ${compactValue}`;
+
+  const close = () => {
+    clearTimer();
+    pinned.current = false;
+    setOpen(false);
+  };
+  const onEnter = () => {
+    clearTimer();
+    setOpen(true);
+  };
+  const onLeave = () => {
+    if (pinned.current) return;
+    clearTimer();
+    closeTimer.current = setTimeout(() => setOpen(false), 180);
+  };
+
+  const contextBarTone = (contextRatio ?? 0) >= 0.95 ? "bg-bad" : (contextRatio ?? 0) >= 0.8 ? "bg-warn" : "bg-accent";
+  const compactBarTone =
+    !compact.enabled || compact.current == null
+      ? "bg-dim"
+      : compact.nearThreshold && compact.ratio >= 0.95
+        ? "bg-bad"
+        : compact.nearThreshold
+          ? "bg-warn"
+          : "bg-accent";
+
+  return (
+    <>
+      <button
+        ref={button}
+        type="button"
+        onMouseEnter={onEnter}
+        onMouseLeave={onLeave}
+        onClick={() => {
+          clearTimer();
+          setOpen((v) => {
+            const next = !v;
+            pinned.current = next;
+            return next;
+          });
+        }}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-label={`${t("agents.chat.context.title")}: ${labelText}`}
+        title={tooltip}
+        data-chat-context-ring={state}
+        data-context-percent={contextPct ?? ""}
+        data-compact-percent={compactPct}
+        data-compact-mode={compact.mode}
+        className={`flex h-7 shrink-0 items-center gap-1.5 rounded-full border border-line bg-card px-2 text-xs font-medium whitespace-nowrap tabular-nums transition-colors outline-none hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent ${textTone}`}
+      >
+        <svg className={`size-3.5 shrink-0 -rotate-90 ${ringTone}`} viewBox="0 0 18 18" aria-hidden>
+          <circle cx="9" cy="9" r={radius} fill="none" stroke="currentColor" strokeWidth="2.4" className="opacity-20" />
+          <circle
+            cx="9"
+            cy="9"
+            r={radius}
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.4"
+            strokeLinecap="round"
+            strokeDasharray={circumference}
+            strokeDashoffset={circumference * (1 - strokePct / 100)}
+          />
+        </svg>
+        <span>{labelText}</span>
+      </button>
+      {open && (
+        <Popover anchor={button.current} onClose={close} width={304}>
+          <ChatContextPopoverBody
+            modelValue={modelValue}
+            compactValue={compactValue}
+            compactHint={compactHint}
+            contextPct={contextPct}
+            compactPct={compactPct}
+            contextBarTone={contextBarTone}
+            compactBarTone={compactBarTone}
+            autoCompact={compact}
+            config={cfg}
+            contextLimit={contextLimit ?? null}
+            canEditConfig={Boolean(canEditConfig && onChangeConfig)}
+            onChangeConfig={
+              onChangeConfig
+                ? (patch) => {
+                    pinned.current = true;
+                    onChangeConfig(patch);
+                  }
+                : undefined
+            }
+            canCompact={canCompact}
+            compacting={compacting}
+            onCompact={() => {
+              onCompact();
+              close();
+            }}
+            onPin={() => {
+              pinned.current = true;
+            }}
+            onMouseEnter={onEnter}
+            onMouseLeave={onLeave}
+          />
+        </Popover>
+      )}
+    </>
+  );
+}
+
+/** Popover content for ChatContextRing: model context occupancy, Nootion auto-compact settings, CLI native distinction, and one-click compact. */
+export function ChatContextPopoverBody({
+  modelValue,
+  compactValue,
+  compactHint,
+  contextPct,
+  compactPct,
+  contextBarTone,
+  compactBarTone,
+  autoCompact,
+  config,
+  contextLimit,
+  canEditConfig,
+  onChangeConfig,
+  canCompact,
+  compacting,
+  onCompact,
+  onPin,
+  onMouseEnter,
+  onMouseLeave,
+}: {
+  modelValue: string;
+  compactValue: string;
+  compactHint?: string | null;
+  contextPct: number | null;
+  compactPct: number;
+  contextBarTone: string;
+  compactBarTone: string;
+  autoCompact?: AgentChatAutoCompactInfo;
+  config?: { autoCompactMode: ChatAutoCompactMode; autoCompactThreshold: number | null; autoCompactUnit: ChatAutoCompactUnit };
+  contextLimit?: number | null;
+  canEditConfig?: boolean;
+  onChangeConfig?: (patch: ChatAutoCompactConfigPatch) => void;
+  canCompact: boolean;
+  compacting?: boolean;
+  onCompact: () => void;
+  onPin?: () => void;
+  onMouseEnter?: () => void;
+  onMouseLeave?: () => void;
+}) {
+  const cfg = normalizeChatAutoCompactConfig(
+    config ?? {
+      autoCompactMode: autoCompact?.mode ?? "auto",
+      autoCompactThreshold: autoCompact?.mode === "custom" ? autoCompact.threshold : null,
+      autoCompactUnit: autoCompact?.unit ?? "chars",
+    },
+  );
+  const defaultCustomUnit: ChatAutoCompactUnit =
+    cfg.autoCompactMode === "custom" ? cfg.autoCompactUnit : autoCompact?.unit ?? (contextLimit ? "tokens" : "chars");
+  const defaultCustomK = Math.max(
+    CHAT_AUTO_COMPACT_MIN_THRESHOLD / 1000,
+    Math.min(
+      CHAT_AUTO_COMPACT_MAX_THRESHOLD / 1000,
+      Math.round(
+        (cfg.autoCompactThreshold ??
+          autoCompact?.threshold ??
+          (defaultCustomUnit === "tokens" ? CHAT_AUTO_COMPACT_DEFAULT_CUSTOM_TOKENS : CHAT_WHOLE_CHARS)) / 1000,
+      ),
+    ),
+  );
+  const [draftUnit, setDraftUnit] = useState<ChatAutoCompactUnit>(defaultCustomUnit);
+  const [draftK, setDraftK] = useState<string>(String(defaultCustomK));
+
+  useEffect(() => {
+    setDraftUnit(defaultCustomUnit);
+    setDraftK(String(defaultCustomK));
+  }, [cfg.autoCompactMode, cfg.autoCompactThreshold, cfg.autoCompactUnit, defaultCustomUnit, defaultCustomK]);
+
+  const parsedK = Number(draftK);
+  const validK = Number.isFinite(parsedK) && parsedK >= CHAT_AUTO_COMPACT_MIN_THRESHOLD / 1000 && parsedK <= CHAT_AUTO_COMPACT_MAX_THRESHOLD / 1000;
+  const applyCustom = (nextUnit = draftUnit, nextKStr = draftK) => {
+    if (!onChangeConfig) return;
+    const num = Number(nextKStr);
+    const clamped = Math.min(
+      CHAT_AUTO_COMPACT_MAX_THRESHOLD,
+      Math.max(
+        CHAT_AUTO_COMPACT_MIN_THRESHOLD,
+        Math.round((Number.isFinite(num) && num > 0 ? num : defaultCustomK) * 1000),
+      ),
+    );
+    setDraftK(String(Math.round(clamped / 1000)));
+    onChangeConfig({ autoCompactMode: "custom", autoCompactThreshold: clamped, autoCompactUnit: nextUnit });
+  };
+
+  const selectMode = (nextMode: ChatAutoCompactMode) => {
+    if (!onChangeConfig) return;
+    onPin?.();
+    if (nextMode === "custom") {
+      applyCustom(draftUnit, draftK);
+      return;
+    }
+    onChangeConfig({ autoCompactMode: nextMode, autoCompactThreshold: null, autoCompactUnit: cfg.autoCompactUnit });
+  };
+
+  return (
+    <div
+      onMouseEnter={onMouseEnter}
+      onMouseLeave={onMouseLeave}
+      className="space-y-3 px-3 py-2.5 text-xs"
+      data-chat-context-popover=""
+    >
+      <div className="space-y-1.5">
+        <div className="flex h-4 items-center justify-between gap-2">
+          <span className="min-w-0 truncate text-dim">{t("agents.chat.context.model")}</span>
+          <span className="shrink-0 font-medium whitespace-nowrap text-ink tabular-nums" data-context-model-value="">
+            {modelValue}
+          </span>
+        </div>
+        <div className="h-1.5 w-full overflow-hidden rounded-full bg-fill">
+          <div className={`h-full rounded-full transition-[width] duration-200 ${contextBarTone}`} style={{ width: `${contextPct ?? 0}%` }} />
+        </div>
+      </div>
+
+      <div className="space-y-1.5">
+        <div className="flex h-4 items-center justify-between gap-2">
+          <span className="min-w-0 truncate text-dim">{t("agents.chat.context.nootionAutoCompact")}</span>
+          <span
+            className={`shrink-0 font-medium whitespace-nowrap tabular-nums ${cfg.autoCompactMode === "off" ? "text-dim" : "text-ink"}`}
+            data-context-compact-value=""
+          >
+            {compactValue}
+          </span>
+        </div>
+        <div className="h-1.5 w-full overflow-hidden rounded-full bg-fill">
+          <div className={`h-full rounded-full transition-[width] duration-200 ${compactBarTone}`} style={{ width: `${compactPct}%` }} />
+        </div>
+        {compactHint && (
+          <p className="text-xs leading-snug text-pretty text-dim tabular-nums" data-context-compact-hint="">
+            {compactHint}
+          </p>
+        )}
+      </div>
+
+      {canEditConfig && onChangeConfig && (
+        <div className="space-y-2 border-t border-line pt-2" data-context-autocompact-settings="">
+          <div
+            role="group"
+            aria-label={t("agents.chat.context.nootionAutoCompact")}
+            className="grid h-7 grid-cols-3 gap-0.5 rounded-lg bg-fill p-0.5"
+          >
+            {(
+              [
+                ["auto", t("agents.chat.context.modeAuto")],
+                ["custom", t("agents.chat.context.modeCustom")],
+                ["off", t("agents.chat.context.modeOff")],
+              ] as const
+            ).map(([mode, label]) => (
+              <button
+                key={mode}
+                type="button"
+                aria-pressed={cfg.autoCompactMode === mode}
+                onClick={() => selectMode(mode)}
+                data-autocompact-mode={mode}
+                className={`flex h-full min-w-0 items-center justify-center rounded-md px-1.5 text-xs whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                  cfg.autoCompactMode === mode ? "bg-card font-medium text-ink" : "text-dim hover:text-ink"
+                }`}
+              >
+                <span className="truncate">{label}</span>
+              </button>
+            ))}
+          </div>
+
+          {cfg.autoCompactMode === "custom" && (
+            <div className="flex h-8 items-center gap-1.5" data-context-custom-row="">
+              <input
+                type="number"
+                min={CHAT_AUTO_COMPACT_MIN_THRESHOLD / 1000}
+                max={CHAT_AUTO_COMPACT_MAX_THRESHOLD / 1000}
+                step={1}
+                value={draftK}
+                onFocus={() => onPin?.()}
+                onChange={(e) => setDraftK(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    applyCustom();
+                  }
+                }}
+                aria-label={t("agents.chat.context.thresholdLabel")}
+                data-autocompact-threshold-input=""
+                className="h-7 min-w-0 flex-1 rounded-lg border border-line bg-canvas px-2 text-xs text-ink tabular-nums outline-none focus:ring-2 focus:ring-accent"
+              />
+              <span className="shrink-0 text-xs font-medium text-dim select-none">K</span>
+              <div role="group" className="flex h-7 shrink-0 items-center rounded-lg bg-fill p-0.5">
+                {(
+                  [
+                    ["tokens", t("agents.chat.context.unitTokens")],
+                    ["chars", t("agents.chat.context.unitChars")],
+                  ] as const
+                ).map(([unit, label]) => (
+                  <button
+                    key={unit}
+                    type="button"
+                    aria-pressed={draftUnit === unit}
+                    onClick={() => {
+                      onPin?.();
+                      setDraftUnit(unit);
+                      applyCustom(unit, draftK);
+                    }}
+                    data-autocompact-unit={unit}
+                    className={`flex h-full items-center rounded-md px-1.5 text-xs whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                      draftUnit === unit ? "bg-card font-medium text-ink" : "text-dim hover:text-ink"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                disabled={!validK}
+                onClick={() => applyCustom()}
+                data-autocompact-apply=""
+                className="flex h-7 shrink-0 items-center rounded-lg bg-fill px-2 text-xs font-medium whitespace-nowrap text-ink transition-colors outline-none hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
+              >
+                {t("agents.chat.context.apply")}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      <div className="space-y-2 border-t border-line pt-2">
+        <p className="text-xs leading-snug text-pretty text-dim" data-context-cli-note="">
+          {t("agents.chat.context.cliNativeNote")}
+        </p>
+        <div className="flex items-center justify-end">
+          <Button small variant="plain" disabled={!canCompact || compacting} onClick={onCompact} data-context-compact-button="">
+            <Minimize2 size={14} aria-hidden />
+            {t("agents.chat.context.compactNow")}
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Floating approaching-auto-compact banner positioned above the composer so it never shifts the conversation layout. */
+export function ChatAutoCompactBanner({
+  autoCompact,
+  canCompact,
+  compacting,
+  onCompact,
+  onDismiss,
+}: {
+  autoCompact?: AgentChatAutoCompactInfo;
+  canCompact: boolean;
+  compacting?: boolean;
+  onCompact: () => void;
+  onDismiss: () => void;
+}) {
+  if (!autoCompact?.enabled || !autoCompact.nearThreshold) return null;
+  const percent = Math.min(100, Math.round(autoCompact.ratio * 100));
+  const label = t("agents.chat.context.approachingAutoCompact", { percent });
+  const detail = `${label} · ${formatAutoCompactValue(autoCompact)}`;
+  return (
+    <div
+      role="status"
+      className="absolute right-0 bottom-full left-0 z-10 mb-2 flex h-9 items-center gap-2 rounded-xl border border-warn/30 bg-card px-3 text-xs"
+      data-chat-autocompact-banner=""
+    >
+      <Minimize2 size={14} className="shrink-0 text-warn" aria-hidden />
+      <span className="min-w-0 flex-1 truncate font-medium text-ink tabular-nums" title={detail}>
+        {label}
+      </span>
+      <button
+        type="button"
+        disabled={!canCompact || compacting}
+        onClick={onCompact}
+        className="flex h-6 shrink-0 items-center rounded-md bg-fill px-2 font-medium whitespace-nowrap text-ink transition-colors outline-none hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
+        data-chat-autocompact-action=""
+      >
+        {t("agents.chat.context.compactNow")}
+      </button>
+      <button
+        type="button"
+        onClick={onDismiss}
+        aria-label={t("common.close")}
+        className="flex size-6 shrink-0 items-center justify-center rounded-md text-dim transition-colors outline-none hover:bg-fill hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
+        data-chat-autocompact-dismiss=""
+      >
+        <X size={13} aria-hidden />
+      </button>
+    </div>
+  );
+}
+
+/** Compact owner avatar for conversation list items; falls back to chat icon when owner metadata is absent. */
+export function ChatOwnerAvatar({ chat, size = 18 }: { chat: Pick<AgentChatInfo, "ownerName" | "ownerAvatar">; size?: number }) {
+  if (chat.ownerName) return <Avatar name={chat.ownerName} url={chat.ownerAvatar} size={size} />;
+  return (
+    <span className="inline-flex shrink-0 items-center justify-center text-dim" style={{ width: size, height: size }}>
+      <MessageSquareText size={Math.max(12, size - 2)} aria-hidden />
+    </span>
+  );
+}
+
 /** Fixed-size loading indicator slot for conversation list rows and dropdown items (zero layout shift). */
 export function ChatRunningIcon({ active, idleIcon }: { active: boolean; idleIcon?: boolean }) {
   return (
@@ -464,9 +1017,14 @@ export function ChatView({ spaces, project, agentIds }: { spaces: AgentSpace[]; 
   const open = (id: string) => go("chat", id);
   const writable = within.filter((s) => s.canEdit);
   const [chosen, setChosen] = useState<string | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
   const place =
     writable.find((s) => s.spaceId === chosen) ?? writable.find((s) => s.agents.some((a) => !agentIds || agentIds.includes(a.id))) ?? writable[0] ?? within[0]!;
   const space = within.find((s) => s.spaceId === chat?.spaceId) ?? place;
+  const sidebarTeam = agentsOf([{ agents: space.agents }])
+    .filter((a) => !a.agent.parentAgentId && !a.agent.paused && a.agent.scope !== "conversation")
+    .sort(presentFirst)
+    .map((a) => a.agent);
   const projectOf = (c: AgentChatInfo) => within.flatMap((s) => s.projects).find((p) => p.id === c.projectId)?.name;
   const agentOf = (c: AgentChatInfo) => spaces.flatMap((s) => s.allAgents).find((a) => a.id === c.agentId);
 
@@ -492,6 +1050,11 @@ export function ChatView({ spaces, project, agentIds }: { spaces: AgentSpace[]; 
             >
               <div className={HEAD}>
                 <h2 className="min-w-0 flex-1 truncate px-1 text-sm font-semibold">{t("agents.chats")}</h2>
+                {space.canEdit && (
+                  <IconButton label={t("agents.chat.import")} onClick={() => setImportOpen(true)} className="size-8 rounded-lg" data-chat-list-import="">
+                    <Upload size={16} />
+                  </IconButton>
+                )}
                 <IconButton label={t("agents.chat.new")} onClick={() => open(NEW)} className="size-8 rounded-lg" data-chat-new="">
                   <Plus size={16} />
                 </IconButton>
@@ -521,12 +1084,13 @@ export function ChatView({ spaces, project, agentIds }: { spaces: AgentSpace[]; 
                         data-chat={c.id}
                         data-chat-running={active ? "true" : undefined}
                       >
-                        {who ? <AgentMark kind={who.kind} size={20} agent={who} /> : <MessageSquareText size={16} className="shrink-0 text-dim" />}
+                        <ChatOwnerAvatar chat={c} size={20} />
                         <span className="min-w-0 flex-1">
                           <span className="block truncate text-sm font-medium" title={c.title}>
                             {c.title || t("agents.chat.new")}
                           </span>
-                          <span className="flex min-w-0 items-center gap-2 text-xs text-dim">
+                          <span className="flex min-w-0 items-center gap-1.5 text-xs text-dim">
+                            {who && <AgentMark kind={who.kind} size={14} agent={who} />}
                             {c.waiting ? (
                               <span className="truncate">{t("agents.chat.waiting", { name: who?.name ?? "" })}</span>
                             ) : (
@@ -560,10 +1124,6 @@ export function ChatView({ spaces, project, agentIds }: { spaces: AgentSpace[]; 
                 listCollapsed={separateList && chatList.collapsed}
                 onToggleList={chatList.toggle}
                 onOpen={open}
-                onSkills={() => go("skills", "1")}
-                onTasks={() =>
-                  setParams({ ...(params.get("space") ? { space: params.get("space")! } : {}), ...(project ? { project: project.id } : {}) })
-                }
                 chats={chats}
                 place={
                   !chat && !project && writable.length > 1 ? (
@@ -582,6 +1142,25 @@ export function ChatView({ spaces, project, agentIds }: { spaces: AgentSpace[]; 
           </AgentSpaceProvider>
         </div>
       </Crossfade>
+      {importOpen && (
+        <ChatImportDialog
+          spaceId={space.spaceId}
+          defaultProjectId={project?.id ?? null}
+          projects={space.projects}
+          agents={sidebarTeam}
+          onClose={() => setImportOpen(false)}
+          onImported={(imported) => {
+            setParams((p) => {
+              const next = new URLSearchParams(p);
+              if (imported.projectId) next.set("project", imported.projectId);
+              else next.delete("project");
+              next.set("task", "chat");
+              next.set("chat", imported.id);
+              return next;
+            });
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -589,10 +1168,21 @@ export function ChatView({ spaces, project, agentIds }: { spaces: AgentSpace[]; 
 /** Being sent, or not sent for some reason: still there when the conversation is left for a moment. */
 const sendingOf = (draft: string) => `${draft}:sending`;
 const NONE_SENT: OptimisticMessage[] = [];
-const NO_TUNE = { backupMode: "off" as ChatBackupMode, backupAgentId: null as string | null, backupModel: "", backupEffort: "", agentId: "", model: "", effort: "" };
+const NO_TUNE = {
+  backupMode: "off" as ChatBackupMode,
+  backupAgentId: null as string | null,
+  backupModel: "",
+  backupEffort: "",
+  agentId: "",
+  model: "",
+  effort: "",
+  autoCompactMode: "auto" as ChatAutoCompactMode,
+  autoCompactThreshold: null as number | null,
+  autoCompactUnit: "chars" as ChatAutoCompactUnit,
+};
 export type ChatTune = typeof NO_TUNE;
 
-/** Applies a composer tuning patch (agent/backup/model/effort) to a cached chat object without leaving stale backup tuning behind. */
+/** Applies a composer tuning patch (agent/backup/model/effort/auto-compact) to a cached chat object without leaving stale backup or watermark state behind. */
 export function applyChatTune(chat: AgentChatInfo, part: Partial<ChatTune>): AgentChatInfo {
   const currentMode = normalizeChatBackupMode(chat);
   const nextMode: ChatBackupMode =
@@ -611,9 +1201,30 @@ export function applyChatTune(chat: AgentChatInfo, part: Partial<ChatTune>): Age
               : currentMode;
   const nextBackupAgentId = nextMode === "manual" ? (part.backupAgentId ?? chat.backupAgentId ?? null) : null;
   const switched = nextMode === "manual" && nextBackupAgentId !== (chat.backupAgentId ?? null);
+  const compactCfg = normalizeChatAutoCompactConfig({
+    autoCompactMode: part.autoCompactMode ?? chat.autoCompactMode,
+    autoCompactThreshold: part.autoCompactThreshold !== undefined ? part.autoCompactThreshold : chat.autoCompactThreshold,
+    autoCompactUnit: part.autoCompactUnit ?? chat.autoCompactUnit,
+  });
+  const compactChanged =
+    part.autoCompactMode !== undefined || part.autoCompactThreshold !== undefined || part.autoCompactUnit !== undefined;
+  const nextAutoCompact =
+    compactChanged && chat.autoCompact
+      ? evaluateChatAutoCompact({
+          mode: compactCfg.autoCompactMode,
+          customThreshold: compactCfg.autoCompactThreshold,
+          customUnit: compactCfg.autoCompactUnit,
+          chars: chat.autoCompact.chars,
+          messageCount: chat.autoCompact.messageCount,
+          contextTokens: chat.contextTokens ?? null,
+          contextLimit: chat.contextLimit ?? null,
+        })
+      : chat.autoCompact;
   return {
     ...chat,
     ...part,
+    ...compactCfg,
+    ...(nextAutoCompact ? { autoCompact: nextAutoCompact } : {}),
     backupMode: nextMode,
     backupAgentId: nextBackupAgentId,
     ...(nextMode !== "manual"
@@ -636,8 +1247,6 @@ function Conversation({
   listCollapsed,
   onToggleList,
   onOpen,
-  onSkills,
-  onTasks,
 }: {
   chat: AgentChatInfo | null;
   projectId: string | null;
@@ -648,10 +1257,16 @@ function Conversation({
   listCollapsed: boolean;
   onToggleList: () => void;
   onOpen: (id: string) => void;
-  onSkills: () => void;
-  onTasks: () => void;
 }) {
-  const { spaceId, agents, allAgents, projects, tasks: liveTasks, openTask, canEdit: mayEdit } = useAgentSpace();
+  const { spaceId, name: spaceName, agents, allAgents, projects, tasks: liveTasks, openTask, canEdit: mayEdit } = useAgentSpace();
+  const [, setParams] = usePaneSearchParams();
+  const [importOpen, setImportOpen] = useState(false);
+  const [exportFeedback, setExportFeedback] = useState<ChatExportFeedback | null>(null);
+  useEffect(() => {
+    if (!exportFeedback || exportFeedback.kind === "error") return;
+    const timer = window.setTimeout(() => setExportFeedback(null), 5000);
+    return () => window.clearTimeout(timer);
+  }, [exportFeedback]);
   // One put away is read only, until it is taken back.
   const canEdit = mayEdit && !chat?.archived && !chat?.readOnly;
   const workspacePages = useWorkspacePages(spaceId).data;
@@ -660,7 +1275,7 @@ function Conversation({
   const spaceChats = useQuery({
     queryKey: ["agents", spaceId, "chats"],
     queryFn: async () => (await api<{ chats: AgentChatInfo[] }>(spacePath(spaceId, "/chats"))).chats,
-    enabled: !!projectId && canEdit,
+    enabled: !!projectId && mayEdit,
   });
   const spaceArchivedChats = useQuery({
     queryKey: ["agents", spaceId, "archivedChats"],
@@ -670,6 +1285,15 @@ function Conversation({
   const mentionableChats = useMemo(
     () => projectChats(spaceChats.data ?? [], spaceArchivedChats.data ?? [], projectId, chat?.id),
     [spaceChats.data, spaceArchivedChats.data, projectId, chat?.id],
+  );
+  const referenceTargetChats = useMemo(
+    () =>
+      projectId && chat
+        ? (spaceChats.data ?? [])
+            .filter((c) => c.projectId === projectId && c.id !== chat.id && !c.archived && !c.readOnly)
+            .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+        : [],
+    [spaceChats.data, projectId, chat],
   );
   const qc = useQueryClient();
   const draftName = `chat:${chat?.id ?? `${projectId ?? spaceId}:${agentIds?.join() ?? ""}`}`;
@@ -705,8 +1329,12 @@ function Conversation({
       return Object.values(data.tasks).some((list) => list.some((x) => !["done", "cancelled"].includes(x.status))) ? 10_000 : false;
     },
   });
-  const chatStamp = chat ? `${chat.waiting ? "1" : "0"}:${chat.updatedAt}:${chat.title}:${chat.agentId ?? ""}` : "";
-  const readStamp = read.data ? `${read.data.chat.waiting ? "1" : "0"}:${read.data.chat.updatedAt}:${read.data.chat.title}:${read.data.chat.agentId ?? ""}` : "";
+  const chatStamp = chat
+    ? `${chat.waiting ? "1" : "0"}:${chat.updatedAt}:${chat.title}:${chat.agentId ?? ""}:${chat.model}:${chat.contextTokens ?? ""}:${chat.contextLimit ?? ""}:${chat.autoCompactMode ?? ""}:${chat.autoCompactThreshold ?? ""}:${chat.autoCompactUnit ?? ""}:${chat.autoCompact?.chars ?? ""}:${chat.autoCompact?.messageCount ?? ""}`
+    : "";
+  const readStamp = read.data
+    ? `${read.data.chat.waiting ? "1" : "0"}:${read.data.chat.updatedAt}:${read.data.chat.title}:${read.data.chat.agentId ?? ""}:${read.data.chat.model}:${read.data.chat.contextTokens ?? ""}:${read.data.chat.contextLimit ?? ""}:${read.data.chat.autoCompactMode ?? ""}:${read.data.chat.autoCompactThreshold ?? ""}:${read.data.chat.autoCompactUnit ?? ""}:${read.data.chat.autoCompact?.chars ?? ""}:${read.data.chat.autoCompact?.messageCount ?? ""}`
+    : "";
   useEffect(() => {
     if (!chat?.id || !read.data || read.isFetching) return;
     if (chatStamp !== readStamp) {
@@ -781,10 +1409,16 @@ function Conversation({
                       : currentMode;
           const nextBackupAgentId = nextMode === "manual" ? (part.backupAgentId ?? now.backupAgentId ?? null) : null;
           const switched = nextMode === "manual" && nextBackupAgentId !== now.backupAgentId;
+          const compactCfg = normalizeChatAutoCompactConfig({
+            autoCompactMode: part.autoCompactMode ?? now.autoCompactMode,
+            autoCompactThreshold: part.autoCompactThreshold !== undefined ? part.autoCompactThreshold : now.autoCompactThreshold,
+            autoCompactUnit: part.autoCompactUnit ?? now.autoCompactUnit,
+          });
           return {
             ...now,
             agentId: agent?.id ?? "",
             ...part,
+            ...compactCfg,
             backupMode: nextMode,
             backupAgentId: nextBackupAgentId,
             ...(nextMode !== "manual"
@@ -862,28 +1496,40 @@ function Conversation({
     wasWaiting.current = waiting;
   }, [waiting, qc, spaceId]);
   const fill = (text: string) => setBody((now) => [now.trim(), text].filter(Boolean).join("\n"));
-  const slashCommands: SlashCommand[] = [
-    { name: "new", icon: SquarePen, label: t("agents.chat.new"), run: () => onOpen(NEW) },
-    { name: "files", icon: FolderTree, label: t("agents.command.files"), run: () => openFiles() },
-    { name: "memory", icon: Brain, label: t("agents.command.memory"), run: () => setMemory((v) => !v) },
-    { name: "skills", icon: Wrench, label: t("agents.command.skills"), run: onSkills },
-    { name: "tasks", icon: SquareKanban, label: t("agents.command.tasks"), run: onTasks },
-    { name: "plan", icon: ListChecks, label: t("agents.command.plan"), run: () => fill(t("agents.prompt.plan")) },
-    { name: "review", icon: FileDiff, label: t("agents.command.review"), run: () => fill(t("agents.prompt.review")) },
-    { name: "test", icon: FlaskConical, label: t("agents.command.test"), run: () => fill(t("agents.prompt.test")) },
-    { name: "status", icon: Activity, label: t("agents.command.status"), run: () => fill(t("agents.prompt.status")) },
-    ...(chat
-      ? [
-          {
-            name: "compact",
-            icon: Minimize2,
-            label: t("agents.command.compact"),
-            run: () => say.mutate({ path: `/chats/${chat.id}/messages`, body: { body: CHAT_COMPACT } }),
-          },
-        ]
-      : []),
-  ];
+  const [compactDismissedKey, setCompactDismissedKey] = useState<string | null>(null);
+  const compactBannerKey = activeChat
+    ? `${activeChat.summarizedSeq}:${activeChat.autoCompactMode ?? "auto"}:${activeChat.autoCompactThreshold ?? ""}:${activeChat.autoCompactUnit ?? "chars"}`
+    : null;
+  const previewContextLimit =
+    activeChat?.contextLimit ??
+    (agent ? modelContextLimit(set.model || agent.model || agent.tuning?.defaults?.model, agent.tuning) : null);
+  const previewAutoCompact =
+    activeChat?.autoCompact ??
+    evaluateChatAutoCompact({
+      mode: set.autoCompactMode,
+      customThreshold: set.autoCompactThreshold,
+      customUnit: set.autoCompactUnit,
+      chars: 0,
+      messageCount: 0,
+      contextTokens: activeChat?.contextTokens ?? null,
+      contextLimit: previewContextLimit,
+    });
+  const triggerCompact = () => {
+    if (!chat || say.isPending) return;
+    say.mutate({ path: `/chats/${chat.id}/messages`, body: { body: CHAT_COMPACT } });
+  };
+  const hasRepoWorkspace = Boolean(project && (project.repository?.trim() || tree.data?.available));
+  const slashCommands = buildChatSlashCommands({
+    hasChat: Boolean(chat),
+    hasRepoWorkspace,
+    onNew: () => onOpen(NEW),
+    onPlan: () => fill(t("agents.prompt.plan")),
+    onReview: () => fill(t("agents.prompt.review")),
+    onTest: () => fill(t("agents.prompt.test")),
+    onCompact: triggerCompact,
+  });
   const mentions = useMentions({
+    spaceId,
     agents: team,
     tasks: liveTasks,
     pages: linkedPages,
@@ -914,6 +1560,7 @@ function Conversation({
               backupEffort: begun.backupEffort,
               model: begun.model,
               effort: begun.effort,
+              ...normalizeChatAutoCompactConfig(begun),
             },
           });
           id = made.id;
@@ -1092,13 +1739,24 @@ function Conversation({
     });
   };
 
-  const handlersRef = useRef({ again, quoteMessage, recall, retryOptimistic, refillOptimistic });
-  handlersRef.current = { again, quoteMessage, recall, retryOptimistic, refillOptimistic };
+  const referenceMessageToChat = (messageId: string, targetChatId: string) => {
+    if (!activeChat || !projectId) return;
+    const targetDraft = targetChatId === NEW ? `chat:${projectId}:${agentIds?.join() ?? ""}` : `chat:${targetChatId}`;
+    updateDraftText(targetDraft, (now) => mergeChatMessageMentionIntoDraft(now, activeChat, messageId));
+    onOpen(targetChatId);
+  };
+
+  const handlersRef = useRef({ again, quoteMessage, recall, retryOptimistic, refillOptimistic, referenceMessageToChat });
+  handlersRef.current = { again, quoteMessage, recall, retryOptimistic, refillOptimistic, referenceMessageToChat };
   const handleQuoteStable = useCallback((sender: string, text: string) => handlersRef.current.quoteMessage(sender, text), []);
   const handleAgainStable = useCallback((m: AgentMessageInfo, text: string) => void handlersRef.current.again(m, text), []);
   const handleRecallStable = useCallback((m: AgentMessageInfo) => void handlersRef.current.recall(m, true), []);
   const handleRetryOptStable = useCallback((opt: OptimisticMessage) => handlersRef.current.retryOptimistic(opt), []);
   const handleRefillOptStable = useCallback((opt: OptimisticMessage) => handlersRef.current.refillOptimistic(opt), []);
+  const handleReferenceStable = useCallback(
+    (messageId: string, targetChatId: string) => handlersRef.current.referenceMessageToChat(messageId, targetChatId),
+    [],
+  );
 
   return (
     <FilePreviewProvider onOpenFile={openFilePreview}>
@@ -1125,7 +1783,8 @@ function Conversation({
                 ...chats.map((c) => ({
                   value: c.id,
                   label: c.title || t("agents.chat.new"),
-                  icon: <ChatRunningIcon active={isChatActive(c)} idleIcon />,
+                  icon: <ChatOwnerAvatar chat={c} size={18} />,
+                  extra: isChatActive(c) ? <ChatRunningIcon active /> : undefined,
                 })),
               ]}
               value={chat?.id ?? NEW}
@@ -1166,6 +1825,7 @@ function Conversation({
             </Button>
           )}
           {chat && !chat.readOnly && <UsagePill list={read.data && (read.data.usageBy ?? [])} />}
+          {chat && <CopyExternalChatButton chat={chat} spaceName={spaceName} projectName={project?.name} />}
           {!chat?.readOnly && (chat || tree.data?.available) && (
             <IconButton
               label={t("agents.files.workspace")}
@@ -1177,14 +1837,14 @@ function Conversation({
               <FolderTree size={16} />
             </IconButton>
           )}
-          {chat && canEdit && (
+          {chat && mayEdit && !chat.archived && (
             <IconButton
               label={t("agents.chat.archive")}
               onClick={async () => {
-                if (await ask(t("agents.chat.confirmArchive", { title: chat.title })))
+                if (await ask(t("agents.chat.confirmArchive", { title: chat.title || t("agents.chat.new") })))
                   act.mutate({ path: `/chats/${chat.id}`, method: "PATCH", body: { archived: true } });
               }}
-              className="size-8 rounded-lg"
+              className="hidden size-8 rounded-lg @xl:flex"
               data-chat-archive=""
             >
               <Archive size={16} />
@@ -1216,6 +1876,21 @@ function Conversation({
           >
             <Brain size={16} />
           </IconButton>
+          <ChatMoreMenu
+            spaceId={spaceId}
+            chat={chat}
+            mayEdit={mayEdit}
+            onArchive={
+              chat && mayEdit && !chat.archived
+                ? async () => {
+                    if (await ask(t("agents.chat.confirmArchive", { title: chat.title || t("agents.chat.new") })))
+                      act.mutate({ path: `/chats/${chat.id}`, method: "PATCH", body: { archived: true } });
+                  }
+                : undefined
+            }
+            onOpenImport={() => setImportOpen(true)}
+            onExportFeedback={setExportFeedback}
+          />
         </div>
         {chat?.readOnly && (
           <div className="flex h-9 min-w-0 shrink-0 items-center gap-2 border-b border-line px-3 text-xs text-dim">
@@ -1230,7 +1905,7 @@ function Conversation({
             <span className="min-w-0 flex-1 truncate text-bad" role="alert" title={act.error?.message}>
               {act.error?.message}
             </span>
-            {mayEdit && !chat.readOnly && (
+            {mayEdit && (
               <>
                 <Button
                   small
@@ -1241,18 +1916,20 @@ function Conversation({
                 >
                   {t("agents.project.unarchive")}
                 </Button>
-                <Button
-                  small
-                  variant="plain"
-                  disabled={act.isPending}
-                  onClick={async () => {
-                    if (await ask(t("agents.chat.confirmDelete", { title: chat.title || t("agents.chat.new") })))
-                      act.mutate({ path: `/chats/${chat.id}`, method: "DELETE" });
-                  }}
-                  data-chat-delete=""
-                >
-                  {t("common.delete")}
-                </Button>
+                {!chat.readOnly && (
+                  <Button
+                    small
+                    variant="plain"
+                    disabled={act.isPending}
+                    onClick={async () => {
+                      if (await ask(t("agents.chat.confirmDelete", { title: chat.title || t("agents.chat.new") })))
+                        act.mutate({ path: `/chats/${chat.id}`, method: "DELETE" });
+                    }}
+                    data-chat-delete=""
+                  >
+                    {t("common.delete")}
+                  </Button>
+                )}
               </>
             )}
           </div>
@@ -1268,6 +1945,7 @@ function Conversation({
           </div>
         )}
         <div className={`relative flex min-h-0 flex-1 flex-col ${memory || showTasksMobile ? "@max-5xl:hidden" : ""}`}>
+          <ChatExportNotice feedback={exportFeedback} onDismiss={() => setExportFeedback(null)} />
           {chat && !memory && !showTasksDesktop && <ChatTasksOverlay tasks={convTasks} />}
           <div
             ref={scroller}
@@ -1326,6 +2004,8 @@ function Conversation({
                         onEdit={(on) => setEditing(on ? m.id : null)}
                         onAgain={canEdit && !opt ? (text) => handleAgainStable(m, text) : undefined}
                         onQuote={canEdit ? handleQuoteStable : undefined}
+                        onReferenceToChat={chat && projectId && mayEdit && !opt ? handleReferenceStable : undefined}
+                        referenceTargets={referenceTargetChats}
                         onRecallProcessing={canEdit && !opt && chat && humanState?.status === "processing" ? () => handleRecallStable(m) : undefined}
                         busy={say.isPending || queueAct.isPending}
                         humanState={chat?.readOnly ? undefined : humanState}
@@ -1335,6 +2015,9 @@ function Conversation({
                         onRefillOptimistic={opt ? () => handleRefillOptStable(opt) : undefined}
                         replyInfo={showReplyContext ? replyInfo : undefined}
                       />
+                      {m === lastTalk && !waiting && chat && (chatFiles.data?.files.length ?? 0) > 0 && m.fromType === "agent" && (
+                        <ChangedFilesSummary files={chatFiles.data!.files} onOpenFile={openFilePreview} onReview={openFiles} />
+                      )}
                       {m === answered && answeringAgent && (
                         <li className="space-y-1.5" role="status" data-chat-waiting={m.id}>
                           <div className="flex h-6 items-center gap-2 text-xs text-dim">
@@ -1382,9 +2065,6 @@ function Conversation({
                     onApprove={(id) => approval.mutate({ path: `/tasks/${id}`, method: "PATCH", body: { status: "todo" } })}
                   />
                 )}
-                {!waiting && chat && (chatFiles.data?.files.length ?? 0) > 0 && lastTalk?.fromType === "agent" && (
-                  <ChangedFilesSummary files={chatFiles.data!.files} onOpenFile={openFilePreview} onReview={openFiles} />
-                )}
               </ol>
             )}
           </div>
@@ -1421,6 +2101,17 @@ function Conversation({
                     queueAct.reset();
                   }}
                 />
+                {chat &&
+                  !(approval.error ?? say.error ?? act.error ?? tuneAct.error ?? queueAct.error) &&
+                  compactDismissedKey !== compactBannerKey && (
+                    <ChatAutoCompactBanner
+                      autoCompact={activeChat?.autoCompact}
+                      canCompact={Boolean(chat && !waiting && !say.isPending)}
+                      compacting={say.isPending}
+                      onCompact={triggerCompact}
+                      onDismiss={() => setCompactDismissedKey(compactBannerKey)}
+                    />
+                  )}
                 {chat && serverQueued.length > 0 && (
                   <PendingQueueBar
                     items={serverQueued}
@@ -1525,6 +2216,19 @@ function Conversation({
                         backupModel={set.backupModel ?? ""}
                         backupEffort={set.backupEffort ?? ""}
                         onChange={tune}
+                      />
+                      <ChatContextRing
+                        contextTokens={activeChat?.contextTokens}
+                        contextLimit={previewContextLimit}
+                        autoCompact={previewAutoCompact}
+                        autoCompactMode={set.autoCompactMode}
+                        autoCompactThreshold={set.autoCompactThreshold}
+                        autoCompactUnit={set.autoCompactUnit}
+                        canEditConfig={canEdit}
+                        onChangeConfig={tune}
+                        canCompact={Boolean(chat && !waiting && !say.isPending)}
+                        compacting={say.isPending}
+                        onCompact={triggerCompact}
                       />
                       {hasActiveTurn && <SendMode mode={mode} onChange={(next) => setMode(() => next)} />}
                     </>
@@ -1652,6 +2356,25 @@ function Conversation({
             : undefined
         }
       />
+      {importOpen && (
+        <ChatImportDialog
+          spaceId={spaceId}
+          defaultProjectId={projectId}
+          projects={projects}
+          agents={team}
+          onClose={() => setImportOpen(false)}
+          onImported={(imported) => {
+            setParams((p) => {
+              const next = new URLSearchParams(p);
+              if (imported.projectId) next.set("project", imported.projectId);
+              else next.delete("project");
+              next.set("task", "chat");
+              next.set("chat", imported.id);
+              return next;
+            });
+          }}
+        />
+      )}
     </FilePreviewProvider>
   );
 }
@@ -2044,6 +2767,11 @@ function ReceiptCard({ message: m, tasks }: { message: AgentMessageInfo; tasks: 
           >
             <RichText text={m.body} files={m.files} className="text-sm" />
             <FileList files={m.files.filter((f) => !m.body.includes(`](${f.url})`) || !inlineImage(f.mimeType))} />
+            {m.body.trim() && (
+              <div className="mt-2 flex h-8 items-center gap-1" data-chat-reply-actions="">
+                <CopyMarkdownButton text={m.body} />
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -2120,12 +2848,12 @@ export function AgentTalks({ talks }: { talks: AgentChatTalkInfo[] }) {
               <ChevronRight size={16} className={`shrink-0 text-dim transition-transform ${isOpen ? "rotate-90" : ""}`} aria-hidden />
               <span className="min-w-0 flex-1 space-y-1">
                 <span className="flex h-5 items-center gap-1.5">
-                  <AgentMark kind={from?.kind ?? "other"} size={16} />
+                  <AgentMark kind={from?.kind ?? "other"} size={16} title={first.senderName} />
                   <span className="min-w-0 truncate font-medium text-ink" title={first.senderName}>
                     {first.senderName}
                   </span>
                   <span className="shrink-0 text-dim">→</span>
-                  <AgentMark kind={to?.kind ?? "other"} size={16} />
+                  <AgentMark kind={to?.kind ?? "other"} size={16} title={toName || undefined} />
                   <span className="min-w-0 truncate font-medium text-ink" title={toName}>
                     {toName}
                   </span>
@@ -2150,7 +2878,104 @@ export function AgentTalks({ talks }: { talks: AgentChatTalkInfo[] }) {
   );
 }
 
-const Said = memo(function Said({
+export /** Compact per-message action that inserts a single-message reference link into another project conversation draft. */
+function ReferenceToChatButton({
+  messageId,
+  targets,
+  onPick,
+  compact = false,
+}: {
+  messageId: string;
+  targets: AgentChatInfo[];
+  onPick: (messageId: string, targetChatId: string) => void;
+  compact?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const btn = useRef<HTMLButtonElement>(null);
+  const label = t("agents.chat.ref.quoteToChat");
+  const trigger = () => {
+    if (!targets.length) {
+      onPick(messageId, NEW);
+      return;
+    }
+    setOpen((v) => !v);
+  };
+  return (
+    <>
+      {compact ? (
+        <IconButton
+          ref={btn}
+          label={label}
+          aria-expanded={targets.length ? open : undefined}
+          onClick={trigger}
+          className="size-8 rounded-lg"
+          data-chat-ref-message={messageId}
+        >
+          <MessageSquarePlus size={16} />
+        </IconButton>
+      ) : (
+        <button
+          ref={btn}
+          type="button"
+          aria-label={label}
+          aria-expanded={targets.length ? open : undefined}
+          title={label}
+          onClick={trigger}
+          className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg px-2 text-xs text-dim transition-colors outline-none hover:bg-fill hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
+          data-chat-ref-message={messageId}
+        >
+          <MessageSquarePlus size={14} aria-hidden />
+          <span className="max-sm:hidden whitespace-nowrap">{label}</span>
+        </button>
+      )}
+      {open && (
+        <Popover anchor={btn.current} onClose={() => setOpen(false)} width={264}>
+          <div className="flex flex-col" data-chat-ref-targets="">
+            <div className="flex h-8 shrink-0 items-center border-b border-line px-2.5 text-xs font-medium text-dim">
+              {t("agents.chat.ref.pickTargetChat")}
+            </div>
+            <div className="ag-scroll max-h-56 space-y-0.5 overflow-y-auto overscroll-contain p-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setOpen(false);
+                  onPick(messageId, NEW);
+                }}
+                className="flex h-8 w-full items-center gap-2 rounded-lg px-2 text-left text-xs text-ink transition-colors outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent"
+                data-chat-ref-target={NEW}
+              >
+                <Plus size={14} className="shrink-0 text-dim" aria-hidden />
+                <span className="min-w-0 flex-1 truncate font-medium">{t("agents.chat.new")}</span>
+              </button>
+              {targets.map((target) => {
+                const title = target.title || t("agents.chat.new");
+                return (
+                  <button
+                    key={target.id}
+                    type="button"
+                    onClick={() => {
+                      setOpen(false);
+                      onPick(messageId, target.id);
+                    }}
+                    className="flex h-8 w-full items-center gap-2 rounded-lg px-2 text-left text-xs text-ink transition-colors outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent"
+                    data-chat-ref-target={target.id}
+                  >
+                    <MessageSquareText size={14} className="shrink-0 text-dim" aria-hidden />
+                    <span className="min-w-0 flex-1 truncate" title={title}>
+                      {title}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </Popover>
+      )}
+    </>
+  );
+}
+
+export const Said = memo(function Said({
   message: m,
   tasks,
   talks,
@@ -2158,6 +2983,8 @@ const Said = memo(function Said({
   onEdit,
   onAgain,
   onQuote,
+  onReferenceToChat,
+  referenceTargets,
   onRecallProcessing,
   busy,
   humanState,
@@ -2176,6 +3003,9 @@ const Said = memo(function Said({
   onAgain?: (text: string) => void;
   /** Quotes the selected text in this message, or the whole message, into the composer. */
   onQuote?: (sender: string, text: string) => void;
+  /** Inserts a structured single-message reference into another project conversation draft. */
+  onReferenceToChat?: (messageId: string, targetChatId: string) => void;
+  referenceTargets?: AgentChatInfo[];
   /** Aborts the currently processing turn and refills this message back into the composer. */
   onRecallProcessing?: () => void;
   busy: boolean;
@@ -2225,10 +3055,11 @@ const Said = memo(function Said({
     }
     const receipt = isReceipt(m);
     if (receipt) return <ReceiptCard message={m} tasks={tasks} />;
+    const markdown = withoutAsides(m.body, m.activity);
     return (
       <li className="group space-y-2" data-chat-message="agent">
         <div className="flex h-6 items-center gap-2 text-xs text-dim">
-          <AgentMark kind={agent?.kind ?? "other"} size={20} agent={agent} />
+          <AgentMark kind={agent?.kind ?? "other"} size={20} agent={agent} title={m.senderName} />
           <span className="truncate font-medium text-ink">{m.senderName}</span>
           <Ago at={m.createdAt} className="shrink-0" />
           {replyInfo && (
@@ -2265,10 +3096,18 @@ const Said = memo(function Said({
         {m.activity?.length ? <ChatProcessLog tools={m.activity} active={false} /> : null}
         <AgentTalks talks={talks} />
         <div ref={bodyRef} data-chat-message-body="" data-sender={m.senderName}>
-          <RichText text={withoutAsides(m.body, m.activity)} files={m.files} className="text-sm" />
+          <RichText text={markdown} files={m.files} className="text-sm" />
         </div>
         {/* Pictures shown in the text aren't shown again under it. */}
         <FileList files={m.files.filter((f) => !m.body.includes(`](${f.url})`) || !inlineImage(f.mimeType))} />
+        {(markdown.trim() || onReferenceToChat) && (
+          <div className="flex h-8 items-center gap-1" data-chat-reply-actions="">
+            {markdown.trim() && <CopyMarkdownButton text={markdown} />}
+            {onReferenceToChat && m.body.trim() && (
+              <ReferenceToChatButton messageId={m.id} targets={referenceTargets ?? []} onPick={onReferenceToChat} />
+            )}
+          </div>
+        )}
         <Made tasks={tasks} />
       </li>
     );
@@ -2411,7 +3250,7 @@ const Said = memo(function Said({
           <ChatProcessLog tools={m.activity} active={false} />
         </div>
       )}
-      {onAgain && !editing && (
+      {(onAgain || (onReferenceToChat && m.body.trim())) && !editing && (
         <div className="flex h-8 items-center opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 touch:opacity-100">
           {onQuote && m.body.trim() && (
             <IconButton
@@ -2424,12 +3263,19 @@ const Said = memo(function Said({
               <TextQuote size={16} />
             </IconButton>
           )}
-          <IconButton label={t("agents.chat.edit")} onClick={() => onEdit(true)} className="size-8 rounded-lg" data-chat-edit-open="">
-            <Pencil size={16} />
-          </IconButton>
-          <IconButton label={t("agents.chat.retry")} disabled={busy} onClick={() => onAgain(m.body)} className="size-8 rounded-lg" data-chat-retry="">
-            <RotateCcw size={16} />
-          </IconButton>
+          {onReferenceToChat && m.body.trim() && (
+            <ReferenceToChatButton messageId={m.id} targets={referenceTargets ?? []} onPick={onReferenceToChat} compact />
+          )}
+          {onAgain && (
+            <>
+              <IconButton label={t("agents.chat.edit")} onClick={() => onEdit(true)} className="size-8 rounded-lg" data-chat-edit-open="">
+                <Pencil size={16} />
+              </IconButton>
+              <IconButton label={t("agents.chat.retry")} disabled={busy} onClick={() => onAgain(m.body)} className="size-8 rounded-lg" data-chat-retry="">
+                <RotateCcw size={16} />
+              </IconButton>
+            </>
+          )}
         </div>
       )}
       <Made tasks={tasks} />
@@ -2451,6 +3297,8 @@ const Said = memo(function Said({
   a.replyInfo?.target === b.replyInfo?.target &&
   Boolean(a.onAgain) === Boolean(b.onAgain) &&
   Boolean(a.onQuote) === Boolean(b.onQuote) &&
+  Boolean(a.onReferenceToChat) === Boolean(b.onReferenceToChat) &&
+  a.referenceTargets === b.referenceTargets &&
   Boolean(a.onRecallProcessing) === Boolean(b.onRecallProcessing) &&
   Boolean(a.onRetryOptimistic) === Boolean(b.onRetryOptimistic) &&
   Boolean(a.onRefillOptimistic) === Boolean(b.onRefillOptimistic));

@@ -37,11 +37,17 @@ export function modelCatalog(kind: AgentKind, tuning: AgentTuning, known: readon
   const ids = [...told.keys()];
   const models = new Map<string, AgentModel>();
   const efforts = (base: string) => AGENT_EFFORTS.filter((e) => told.has(`${base}-${e}`));
+  const contextWindowOf = (base: string) =>
+    efforts(base)
+      .map((e) => told.get(`${base}-${e}`)?.contextWindow)
+      .find((v): v is number => typeof v === "number" && v > 0);
   for (const m of told.values()) {
     // One name alone that ends so ("codex-max") is a model of its own.
     const base = m.efforts ? undefined : EFFORT_END.exec(m.id)?.[1];
-    if (base && !told.has(base) && efforts(base).length > 1) models.set(base, { id: base, efforts: efforts(base), effortInId: true });
-    else models.set(m.id, { ...m });
+    if (base && !told.has(base) && efforts(base).length > 1) {
+      const cw = contextWindowOf(base);
+      models.set(base, { id: base, efforts: efforts(base), effortInId: true, ...(cw ? { contextWindow: cw } : {}) });
+    } else models.set(m.id, { ...m });
   }
   for (const id of ids) {
     // Claude Code's short names stand for the latest of their family; a dated one for the same without its date.
@@ -51,7 +57,9 @@ export function modelCatalog(kind: AgentKind, tuning: AgentTuning, known: readon
         : /^(.+)-20\d{6}$/.exec(id)?.[1];
     const model = target ? models.get(target) : undefined;
     if (!model) continue;
+    const removed = models.get(id);
     models.delete(id);
+    if (!model.contextWindow && removed?.contextWindow) model.contextWindow = removed.contextWindow;
     model.aliases = [...(model.aliases ?? []), id];
   }
   const list = [...models.values()].map((m) => ({ m, ...partsOf(m.id), vendor: m.id.includes("/") ? m.id.split("/")[0]! : (partsOf(m.id).family[0] ?? "") }));
@@ -86,6 +94,69 @@ export function modelToRun(tuning: AgentTuning | null, model: string, effort: st
   if (!found?.effortInId) return { model, effort };
   const [can, wanted] = [found.efforts ?? [], effort || "medium"];
   return { model: `${model}-${can.includes(wanted) ? wanted : can.includes("medium") ? "medium" : can[0]}`, effort: "" };
+}
+
+/**
+ * Resolves a model's trusted context window size (tokens), prioritizing local CLI model metadata
+ * (`tuning.models[].contextWindow`, e.g. from `codex debug models`) before falling back to the
+ * conservative static table `knownModelContextLimit`. Returns `null` when unknown — never guesses.
+ */
+export function modelContextLimit(model: string | null | undefined, tuning?: Pick<AgentTuning, "models"> | null): number | null {
+  const raw = model?.trim();
+  if (!raw) return null;
+  const lower = raw.toLowerCase();
+  const short = lower.includes("/") ? lower.slice(lower.lastIndexOf("/") + 1) : lower;
+  const baseOf = EFFORT_END.exec(short)?.[1];
+  const models = tuning?.models ?? [];
+  for (const m of models) {
+    if (typeof m.contextWindow !== "number" || m.contextWindow <= 0) continue;
+    const mid = m.id.toLowerCase();
+    if (
+      mid === lower ||
+      mid === short ||
+      (baseOf && mid === baseOf) ||
+      m.aliases?.some((a) => a.toLowerCase() === lower || a.toLowerCase() === short)
+    ) {
+      return Math.round(m.contextWindow);
+    }
+  }
+  return knownModelContextLimit(raw);
+}
+
+/**
+ * Known context window size (tokens) for strictly recognized official models when a CLI does not report `contextWindow`
+ * or local model metadata. Returns `null` for unrecognized, custom, or variant-dependent models — never guesses a fake limit.
+ */
+export function knownModelContextLimit(model: string | null | undefined): number | null {
+  const raw = model?.trim().toLowerCase();
+  if (!raw) return null;
+  const id = raw.includes("/") ? raw.slice(raw.lastIndexOf("/") + 1) : raw;
+  // Claude official models (1M variants when explicitly suffixed, otherwise 200k).
+  if (
+    /^(?:opus|sonnet|haiku)(?:\[1m\]|-1m)?$/.test(id) ||
+    /^claude-(?:opus|sonnet|haiku|fable)-[345](?:[.-]\d+)?(?:-20\d{6})?(?:\[1m\]|-1m)?$/.test(id) ||
+    /^claude-3(?:[.-][57])?-(?:opus|sonnet|haiku)(?:-20\d{6}|-latest)?$/.test(id)
+  ) {
+    return /\[1m\]|-1m$/.test(id) ? 1_000_000 : 200_000;
+  }
+  // Gemini / Antigravity official Gemini models.
+  if (/^gemini-1\.5-pro(?:-\d{3}|-latest|-exp-\d{4})?$/.test(id)) return 2_000_000;
+  if (
+    /^gemini-1\.5-flash(?:-8b)?(?:-\d{3}|-latest)?$/.test(id) ||
+    /^gemini-(?:2\.[05]|3(?:\.\d)?)-(?:pro|flash|flash-lite)(?:-preview|-exp|-latest|-\d{2}-\d{2}|-\d{3})*$/.test(id) ||
+    /^gemini-4-(?:neon|helium|carbon|hydrogen|argon)(?:-(?:none|minimal|low|medium|high|xhigh|max|ultra))?$/.test(id) ||
+    /^gemini-(?:pro|flash)$/.test(id)
+  ) {
+    return 1_000_000;
+  }
+  // OpenAI / Codex official models (GPT-6 variants differ per model and rely on CLI metadata).
+  if (/^gpt-5(?:\.\d)?(?:-(?:codex|codex-mini|codex-max|mini|nano|pro|chat-latest))?(?:-20\d{2}-\d{2}-\d{2})?$/.test(id)) return 400_000;
+  if (/^gpt-4\.1(?:-(?:mini|nano))?(?:-20\d{2}-\d{2}-\d{2})?$/.test(id)) return 1_000_000;
+  if (/^gpt-4o(?:-mini)?(?:-20\d{2}-\d{2}-\d{2}|-latest)?$/.test(id)) return 128_000;
+  if (/^(?:o1(?:-pro)?|o3(?:-mini|-pro)?|o4-mini|codex-mini(?:-latest)?)(?:-20\d{2}-\d{2}-\d{2})?$/.test(id)) return 200_000;
+  // DeepSeek official models.
+  if (/^deepseek-(?:chat|reasoner|coder|v3(?:\.\d)?|r1)(?:-\d{4})?$/.test(id)) return 128_000;
+  return null;
 }
 
 export type TaskComplexity = "simple" | "standard" | "complex";

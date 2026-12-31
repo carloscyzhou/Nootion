@@ -11,8 +11,10 @@ import {
   MAX_SAME_REASON_BLOCK_CYCLES,
   CHAT_COMPACT,
   CHAT_WAKEUP_PREFIX,
+  evaluateChatAutoCompact,
   lastTools,
   lightModel,
+  modelContextLimit,
   PLAN_TOOL_ID,
   modelToRun,
   runFor,
@@ -42,7 +44,7 @@ import type { PlanUsage } from "./account.js";
 import { toSanitizedSyncPayload, type LocalRunnerAccount } from "./accounts.js";
 import type { OnActivity, RunProgress } from "./activity.js";
 import { asOne, buildChatFollowUp, buildChatPrompt, buildSummaryPrompt, buildTitlePrompt, chatParts, lastThatFit, readChatAnswer, readTitle, takenTogether, toCompress, type ChatSession } from "./chat.js";
-import { canAnswer } from "./clis.js";
+import { canAnswer, readLocalCodexModelContextLimit } from "./clis.js";
 import type { FairCliQueue } from "./fair-queue.js";
 import { fetchFiles, filesFolder, filesOf, filesToSend, optimizeScreenshotsForSend, removeFolder, sendLinked, type LocalFile } from "./files.js";
 import { nextTry, ProbeUnknownError, QuotaError, sanitizeProbeOutput } from "./quota.js";
@@ -51,7 +53,7 @@ import { say, speak } from "./say.js";
 import { formatResult } from "./security.js";
 import { detectGuiSession, guiSessionUnknownProbe, type GuiSessionCheck } from "./session.js";
 import { skillsRootDir, syncSkillBundles, type CachedSkill } from "./skills.js";
-import { filesTouched, inspectWorktreeChanges, markSubmitted, MergeConflictError, mergeSubmitted, mergeTarget, prepareDirectRepo, prepareTaskWorktree, PROTECTED_BRANCHES, syncWithTarget, type PreparedWorktree } from "./worktree.js";
+import { WorkMissingError, filesTouched, inspectWorktreeChanges, markSubmitted, MergeConflictError, mergeSubmitted, mergeTarget, prepareDirectRepo, prepareTaskWorktree, PROTECTED_BRANCHES, syncWithTarget, type PreparedWorktree } from "./worktree.js";
 
 export interface AgentRunnerConfig {
   /** Base URL of Nootion (e.g. "https://nootion.wulianxx.com" or "http://127.0.0.1:3000"). */
@@ -901,8 +903,11 @@ export class AgentRunner {
     void this.sendHeartbeat().catch(() => {});
   }
 
-  /** Says what it does now; what was used counts for `usedFor`, a task, if any. */
-  async sendHeartbeat(used?: Used, usedFor: { taskId?: string; chatId?: string } = {}): Promise<void> {
+  /** Says what it does now; what was used counts for `usedFor`, a task or chat, if any. */
+  async sendHeartbeat(
+    used?: Used,
+    usedFor: { taskId?: string; chatId?: string; contextTokens?: number | null; contextLimit?: number | null } = {},
+  ): Promise<void> {
     if (!this.running) return;
     const told = this.config.plan?.() ?? null;
     // Told before the account was switched, it is the other one's.
@@ -914,6 +919,8 @@ export class AgentRunner {
     const sent = [...this.slots.values()];
     const planChecked = this.planLooked;
     this.planLooked = false;
+    const hasUsed = Boolean(used && (used.tokens > 0 || used.costCents > 0));
+    const hasContext = Boolean(usedFor.chatId && (usedFor.contextTokens !== undefined || usedFor.contextLimit !== undefined));
     const res = await this.api<{ agent: AgentInfo }>("POST", "/agents/heartbeat", {
       status: sent.length ? "busy" : "idle",
       currentTaskId: usedFor.taskId ?? null,
@@ -922,7 +929,10 @@ export class AgentRunner {
       ...(news ? { plan } : {}),
       ...(planChecked ? { planChecked } : {}),
       ...(accountChanged ? { account } : {}),
-      ...(used && (used.tokens > 0 || used.costCents > 0) ? { ...usedDelta(used), ...(usedFor.chatId ? { chatId: usedFor.chatId } : {}) } : {}),
+      ...(hasUsed ? usedDelta(used!) : {}),
+      ...(usedFor.chatId && (hasUsed || hasContext) ? { chatId: usedFor.chatId } : {}),
+      ...(hasContext && usedFor.contextTokens !== undefined ? { contextTokens: usedFor.contextTokens } : {}),
+      ...(hasContext && usedFor.contextLimit !== undefined ? { contextLimit: usedFor.contextLimit } : {}),
     });
     if (news) this.planSentAt = plan?.at ?? "";
     if (accountChanged) this.accountSentKey = accountKey;
@@ -1240,8 +1250,8 @@ export class AgentRunner {
     if (Date.now() - new Date(message.createdAt).getTime() > ANSWERED_WITHIN_MS) return false;
     // One added by hand may know no way to answer without changing anything.
     if (!this.config.answerer && !canAnswer(this.config.kind)) return false;
-    // Auto-wakeup for a task dispatched from this conversation (blocked troubleshooting or done/in_review summary).
-    if (message.threadId.startsWith("chat:") && message.id.startsWith(CHAT_WAKEUP_PREFIX)) {
+    // Auto-wakeup for a task dispatched from this conversation, or a server-persisted scheduled wakeup targeting this chat/agent.
+    if ((message.threadId.startsWith("chat:") || message.threadId.startsWith("schedule:")) && message.id.startsWith(CHAT_WAKEUP_PREFIX)) {
       return message.toAgentId === me.id;
     }
     // Handed over or reviewed: the work itself is the answer.
@@ -1625,14 +1635,33 @@ export class AgentRunner {
         scheduleChatFlush(Math.max(50, CHAT_FLUSH_COOLDOWN_MS - (nowMs - liveLastFlushAt)));
       }
     };
+    const resolveTrustedLimit = (ctxLimit?: number | null, modelName?: string): number | null => {
+      if (typeof ctxLimit === "number" && ctxLimit > 0) return Math.round(ctxLimit);
+      const effectiveModel = modelName || tune.model || me.tuning?.defaults?.model || this.usualModelNow();
+      const fromTuning = modelContextLimit(effectiveModel, me.tuning ?? this.tuningNow);
+      if (fromTuning) return fromTuning;
+      if (this.config.kind === "codex") {
+        const localLimit = readLocalCodexModelContextLimit(effectiveModel);
+        if (localLimit) return localLimit;
+      }
+      return null;
+    };
     const ask = async (
       prompt: string,
       { model, effort }: { model: string; effort: string },
       sessionId?: string,
-      opts?: { fullAccess?: boolean; trackActivity?: boolean },
+      opts?: { fullAccess?: boolean; trackActivity?: boolean; updateContext?: boolean },
     ) => {
       signal.throwIfAborted();
       const seen: RunProgress = {};
+      const fallbackModel = model || me.tuning?.defaults?.model || this.usualModelNow();
+      const resolveContext = (ctxTokens?: number, ctxLimit?: number, ranModel?: string) => {
+        if (!opts?.updateContext) return {};
+        const limit = resolveTrustedLimit(ctxLimit, ranModel || fallbackModel);
+        if (ctxTokens !== undefined) return { contextTokens: ctxTokens, contextLimit: limit };
+        if (limit !== null && limit !== (ctx.chat.contextLimit ?? null)) return { contextLimit: limit };
+        return {};
+      };
       const said = await this.answerer({
         onProgress: (p) => void Object.assign(seen, p),
         kind: this.config.kind,
@@ -1654,12 +1683,20 @@ export class AgentRunner {
         ...(sessionId ? { sessionId } : {}),
       }).catch(async (err: unknown) => {
         // Stopped or failed: what it took until then was used all the same.
-        const { tokens = 0, inputTokens, outputTokens, model: ran } = seen;
-        const fallbackModel = model || me.tuning?.defaults?.model || "";
-        if (tokens > 0) await this.sendHeartbeat(this.usedIn({ tokensUsed: tokens, inputTokens, outputTokens, model: ran, costCentsUsed: 0 }, fallbackModel), { chatId: ctx.chat.id }).catch(() => {});
+        const { tokens = 0, inputTokens, outputTokens, model: ran, contextTokens, contextLimit } = seen;
+        const ctxPatch = resolveContext(contextTokens, contextLimit, ran);
+        if (tokens > 0 || "contextTokens" in ctxPatch || "contextLimit" in ctxPatch) {
+          await this.sendHeartbeat(this.usedIn({ tokensUsed: tokens, inputTokens, outputTokens, model: ran, costCentsUsed: 0 }, fallbackModel), {
+            chatId: ctx.chat.id,
+            ...ctxPatch,
+          }).catch(() => {});
+        }
         throw err;
       });
-      if (said.tokensUsed > 0 || said.costCentsUsed > 0) await this.sendHeartbeat(this.usedIn(said, model || me.tuning?.defaults?.model || ""), { chatId: ctx.chat.id });
+      const ctxPatch = resolveContext(said.contextTokens ?? seen.contextTokens, said.contextLimit ?? seen.contextLimit, said.model ?? seen.model);
+      if (said.tokensUsed > 0 || said.costCentsUsed > 0 || "contextTokens" in ctxPatch || "contextLimit" in ctxPatch) {
+        await this.sendHeartbeat(this.usedIn(said, fallbackModel), { chatId: ctx.chat.id, ...ctxPatch });
+      }
       return { text: said.text.trim(), sessionId: said.sessionId };
     };
     const keyOf = (part: string) => createHash("sha256").update(part).digest("hex").slice(0, 12);
@@ -1673,7 +1710,21 @@ export class AgentRunner {
     const compact = now.body.trim() === CHAT_COMPACT;
     const reply = (body: string, fileIds: string[] = []) =>
       this.api<{ message?: AgentMessageInfo }>("POST", `${url}/messages`, { replyToId: message.id, body: body.slice(0, 19_000) || say("收到。", "Got it."), fileIds, idempotencyKey: `answer-${message.id}` });
-    const compress = compact ? (before.length ? { older: before, recent: [] } : null) : toCompress(before);
+    const effectiveChatLimit = resolveTrustedLimit(ctx.chat.contextLimit, tune.model);
+    const autoCompactEval = evaluateChatAutoCompact({
+      mode: ctx.chat.autoCompactMode,
+      customThreshold: ctx.chat.autoCompactThreshold,
+      customUnit: ctx.chat.autoCompactUnit,
+      chars: before.reduce((n, m) => n + m.body.length, 0),
+      messageCount: before.length,
+      contextTokens: ctx.chat.contextTokens ?? null,
+      contextLimit: effectiveChatLimit,
+    });
+    const compress = compact
+      ? before.length
+        ? { older: before, recent: [] }
+        : null
+      : toCompress(before, { ...ctx.chat, contextLimit: effectiveChatLimit });
     if (compact && !compress) return void (await reply(say("还没有可压缩的内容。", "There is nothing to sum up yet.")));
     if (compress) {
       // As long as this, a session costs more each time than one begun anew from what is told in short.
@@ -1683,8 +1734,9 @@ export class AgentRunner {
         const { text: summary } = await ask(buildSummaryPrompt(ctx.chat.summary, compress.older), light ? modelToRun(me.tuning, light.id, "low") : tune);
         if (!summary) throw new Error("the summary is empty");
         await this.api("POST", `${chatUrl}/summary`, { summary: summary.slice(0, 12_000), seq: compress.older.filter((m) => m.seq < firstSeq).at(-1)!.seq });
+        this.setTaskSession(this.config.kind, sessionKey, "null");
         if (compact) {
-          this.setTaskSession(this.config.kind, sessionKey, "null");
+          await this.sendHeartbeat(undefined, { chatId: ctx.chat.id, contextTokens: 0, contextLimit: effectiveChatLimit }).catch(() => {});
           return void (await reply(say("已压缩较早的对话，之后从摘要继续。", "Summed up what was said before; the conversation goes on from there.")));
         }
         ctx = await read();
@@ -1692,7 +1744,7 @@ export class AgentRunner {
       } catch (err) {
         if (err instanceof QuotaError || signal.aborted || compact) throw err;
         this.log("warn", `Couldn't sum up the conversation: ${(err as Error).message}`);
-        before = lastThatFit(before);
+        before = lastThatFit(before, autoCompactEval.thresholdChars);
       }
     }
 
@@ -1704,7 +1756,7 @@ export class AgentRunner {
       let said: Awaited<ReturnType<typeof ask>> | null = null;
       if (session) {
         try {
-          said = await ask(buildChatFollowUp(ctx, session, { message: now, before, files, keyOf }), tune, session.id, { fullAccess, trackActivity: true });
+          said = await ask(buildChatFollowUp(ctx, session, { message: now, before, files, keyOf }), tune, session.id, { fullAccess, trackActivity: true, updateContext: true });
           this.log("info", `Went on in session ${session.id.slice(0, 8)} of this conversation`);
         } catch (err) {
           if (err instanceof QuotaError || signal.aborted) throw err;
@@ -1725,7 +1777,7 @@ export class AgentRunner {
         }),
         tune,
         undefined,
-        { fullAccess, trackActivity: true },
+        { fullAccess, trackActivity: true, updateContext: true },
       );
       text = said.text;
       if (said.sessionId) {
@@ -2064,9 +2116,10 @@ export class AgentRunner {
     const isolated = this.isolates(task, repoDir);
     // In the same folder they would write over each other: it waits.
     if (!isolated && [...this.slots.values()].some((s) => s.kind === "implement" && path.resolve(s.dir) === path.resolve(repoDir))) return;
-    const wt = fs.existsSync(path.join(repoDir, ".git"))
-      ? isolated
-        ? prepareTaskWorktree({
+    const taskUrl = `/spaces/${encodeURIComponent(spaceId)}/agents/tasks/${encodeURIComponent(task.id)}`;
+    const isolate = () => {
+      try {
+        return prepareTaskWorktree({
             repoDir,
             worktreesRoot: this.config.worktreesRoot,
             agentName: me.name,
@@ -2074,13 +2127,32 @@ export class AgentRunner {
             // Begun in the repository itself, on a computer or before a setting that isn't this one: a branch of its own from here on.
             existingBranch: PROTECTED_BRANCHES.includes(task.branch ?? "") ? null : task.branch,
             existingWorktree: task.worktree,
-          })
+            hasWork: [task.handoff, task.activity].some((a) => a?.commits?.length || a?.files?.length),
+          });
+      } catch (err) {
+        if (err instanceof WorkMissingError) return err;
+        throw err;
+      }
+    };
+    const wt = fs.existsSync(path.join(repoDir, ".git"))
+      ? isolated
+        ? isolate()
         : prepareDirectRepo(repoDir)
       : {
           branch: task.branch ?? "",
           worktreePath: repoDir,
           baseCommit: "",
         };
+
+    if (wt instanceof WorkMissingError) {
+      // Said on the task, rather than only in the log here. Its branch and worktree stay as they are, to go on from once unblocked.
+      this.log("warn", `Can't go on with "${task.title}": ${wt.message}`);
+      if (needsClaim) await this.api("POST", `${taskUrl}/claim`, { idempotencyKey: `claim-${me.id}-${task.id}-v${task.version}` });
+      await this.api("POST", `${taskUrl}/block`, {
+        reason: say(`接手失败，没有从头重做，之前的工作仍在原处：${wt.message}`, `Couldn't take over; nothing was started over and the earlier work is where it was: ${wt.message}`).slice(0, 2000),
+      });
+      return;
+    }
 
     let activeTask = task;
     if (needsClaim) {

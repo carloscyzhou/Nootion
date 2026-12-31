@@ -1,6 +1,6 @@
 import { Avatar } from "../components/Avatar";
 import { Fragment, useEffect, useId, useRef, useState, type ComponentProps, type ReactNode } from "react";
-import { AlertTriangle, Bot, Check, ChevronDown, Copy, Loader2 } from "lucide-react";
+import { AlertTriangle, Archive, ArchiveRestore, Bot, Check, ChevronDown, Copy, Loader2 } from "lucide-react";
 import {
   agentKindTitle,
   intlLocale,
@@ -15,6 +15,7 @@ import {
   type AgentKind,
   type AgentPlan,
   type AgentPlanWindow,
+  type AgentProject,
   type AgentQuota,
   type KnownAgentKind,
   type AgentTaskInfo,
@@ -23,7 +24,7 @@ import {
 } from "@nootion/shared";
 import { Popover } from "../database/Popover";
 import { copyText } from "../lib/browser";
-import { isStalled, lastSign } from "./data";
+import { isStalled, lastSign, useAgentAction } from "./data";
 import { Button as UiButton } from "../ui/button";
 import { SwapLabel } from "../ui/swap";
 import antigravityLogo from "./logos/antigravity.svg";
@@ -147,7 +148,7 @@ export const agentDoing = (agent: AgentInfo): string =>
   (!isChatting(agent) && !agent.paused && !outOf(agent) && agent.status !== "offline" && (agent.activity || agent.currentTaskTitle)) || agentState(agent);
 
 /** An agent by the logo of its tool, with how it is; the larger ones stand on a tile. */
-export function AgentMark({ kind, size = 22, agent }: { kind: AgentKind; size?: number; agent?: AgentInfo }) {
+export function AgentMark({ kind, size = 22, agent, title }: { kind: AgentKind; size?: number; agent?: AgentInfo; title?: string }) {
   const dot =
     agent &&
     (agent.paused
@@ -157,8 +158,9 @@ export function AgentMark({ kind, size = 22, agent }: { kind: AgentKind; size?: 
         : { online: "bg-good", busy: "bg-accent", offline: "bg-dim/60" }[agent.status]);
   const tile = size >= 32;
   const logo = isKnownKind(kind) ? LOGOS[kind] : undefined;
+  const tooltip = (title ?? agent?.name ?? "").trim() || undefined;
   return (
-    <span className="relative inline-flex shrink-0" style={{ width: size, height: size }}>
+    <span className="relative inline-flex shrink-0" style={{ width: size, height: size }} title={tooltip}>
       <span
         aria-hidden
         className={`flex h-full w-full items-center justify-center ${tile ? "rounded-[24%] border border-line bg-white p-[18%] dark:bg-[#2c2c2e]" : ""}`}
@@ -812,6 +814,45 @@ export function Switch({
   );
 }
 
+/** One-click button to copy raw Markdown text with fixed-height transient feedback and clipboard fallback. */
+export function CopyMarkdownButton({ text, className = "" }: { text: string; className?: string }) {
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(false), 1500);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
+  if (!text.trim()) return null;
+  const label = copied ? t("common.copied") : t("agents.chat.copyMarkdown");
+  return (
+    <button
+      type="button"
+      onClick={() => void copyText(text).then((ok) => { if (ok) setCopied(true); })}
+      aria-label={label}
+      title={label}
+      data-copy-markdown=""
+      data-copied={copied ? "true" : undefined}
+      className={`inline-flex h-7 shrink-0 items-center rounded-lg px-2 text-xs text-dim transition-colors hover:bg-fill hover:text-ink ${RING} ${className}`}
+    >
+      <SwapLabel
+        swapped={copied}
+        idle={
+          <>
+            <Copy size={16} className="shrink-0" aria-hidden />
+            <span>{t("common.copy")}</span>
+          </>
+        }
+        done={
+          <>
+            <Check size={16} className="shrink-0 text-good" aria-hidden />
+            <span className="text-good">{t("common.copied")}</span>
+          </>
+        }
+      />
+    </button>
+  );
+}
+
 /** A command or a value to paste elsewhere, with its copy button. */
 export function CopyLine({ text, label, prose }: { text: string; label: string; /** Words rather than a command. */ prose?: boolean }) {
   const [copied, setCopied] = useState(false);
@@ -916,6 +957,49 @@ export function Clamp({ max = 320, fade = "from-card", children }: { max?: numbe
           {t(open ? "agents.less" : "agents.more")}
         </button>
       )}
+    </div>
+  );
+}
+
+/** One-click restore button for an archived shared project in the sidebar (available to every space member). */
+export function ProjectUnarchiveIconButton({ spaceId, projectId }: { spaceId: string; projectId: string }) {
+  const act = useAgentAction(spaceId);
+  return (
+    <IconButton
+      label={t("agents.project.unarchive")}
+      disabled={act.isPending}
+      className="size-8 shrink-0 rounded-lg"
+      data-project-unarchive={projectId}
+      onClick={() => act.mutate({ path: `/projects/${projectId}`, method: "PATCH", body: { archived: false } })}
+    >
+      <ArchiveRestore size={16} />
+    </IconButton>
+  );
+}
+
+/** Fixed-height archived status bar for shared projects with one-click restore for all space members. */
+export function ArchivedProjectBanner({ project }: { project: AgentProject }) {
+  const act = useAgentAction(project.spaceId);
+  return (
+    <div
+      className="flex min-h-12 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-line bg-canvas px-4 py-1.5 text-sm text-dim @3xl:h-12 @3xl:flex-nowrap @3xl:px-6 @3xl:py-0"
+      data-project-archived=""
+    >
+      <Archive size={16} className="shrink-0" aria-hidden />
+      <span className="shrink-0">{t("agents.project.archived")}</span>
+      <span className="min-w-0 flex-1 truncate text-bad" role="alert" title={act.error?.message}>
+        {act.error?.message}
+      </span>
+      <Button
+        small
+        variant="plain"
+        disabled={act.isPending}
+        onClick={() => act.mutate({ path: `/projects/${project.id}`, method: "PATCH", body: { archived: false } })}
+        data-project-unarchive=""
+      >
+        <ArchiveRestore size={14} aria-hidden />
+        {t("agents.project.unarchive")}
+      </Button>
     </div>
   );
 }

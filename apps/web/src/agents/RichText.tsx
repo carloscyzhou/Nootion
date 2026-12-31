@@ -1,7 +1,7 @@
 import { Fragment, memo, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, useInRouterContext } from "react-router-dom";
 import { Braces, Check, Copy, Database, FileCode2, FileImage, FileText, Hash, Lock, MessageSquareText, Settings2, SquareTerminal, Table2, type LucideIcon } from "lucide-react";
-import { parseChatMentionHref, t } from "@nootion/shared";
+import { parseChatMentionRef, t, type ChatMentionRef } from "@nootion/shared";
 import { highlightLines, isLoaded, loadLanguage, MERMAID, PLAIN_TEXT, resolveLanguage } from "../editor/codeLanguages";
 import { open, updateTabs } from "../lib/tabs";
 import { api } from "../lib/api";
@@ -113,7 +113,7 @@ function PageLinkChip({ href, pageId, label }: { href: string; pageId: string; l
   );
 }
 
-function ChatLinkChip({ href, chatId, label }: { href: string; chatId: string; label: string }) {
+function ChatLinkChip({ href, chatRef, label }: { href: string; chatRef: ChatMentionRef; label: string }) {
   const inRouter = useInRouterContext();
   const cls =
     "inline-flex items-baseline gap-1 rounded-md bg-fill px-1.5 py-0.5 text-xs font-medium text-link underline-offset-2 hover:underline focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none";
@@ -127,7 +127,8 @@ function ChatLinkChip({ href, chatId, label }: { href: string; chatId: string; l
     <Link
       to={href}
       className={cls}
-      data-chat-link={chatId}
+      data-chat-link={chatRef.chatId}
+      data-chat-ref-mode={chatRef.mode}
       onClick={(event) => {
         if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
         updateTabs((state) => (state.enabled ? open(state, href, { current: location.pathname + location.search }) : state));
@@ -136,7 +137,7 @@ function ChatLinkChip({ href, chatId, label }: { href: string; chatId: string; l
       {content}
     </Link>
   ) : (
-    <a href={href} className={cls} data-chat-link={chatId}>
+    <a href={href} className={cls} data-chat-link={chatRef.chatId} data-chat-ref-mode={chatRef.mode}>
       {content}
     </a>
   );
@@ -239,9 +240,9 @@ function inline(text: string, onOpenFile: ((target: FileLinkTarget) => void) | n
       if (pageMatch) {
         return <PageLinkChip key={i} href={src} pageId={pageMatch[1]!} label={label} />;
       }
-      const chatId = !link[1] ? parseChatMentionHref(src) : null;
-      if (chatId) {
-        return <ChatLinkChip key={i} href={src} chatId={chatId} label={label} />;
+      const chatRef = !link[1] ? parseChatMentionRef(src) : null;
+      if (chatRef) {
+        return <ChatLinkChip key={i} href={src} chatRef={chatRef} label={label} />;
       }
       if (/^https?:\/\//i.test(href)) {
         return (
@@ -265,8 +266,8 @@ function inline(text: string, onOpenFile: ((target: FileLinkTarget) => void) | n
       const src = typeof window !== "undefined" && part.startsWith(window.location.origin + "/") ? part.slice(window.location.origin.length) : part;
       const page = NOOTION_PAGE.exec(src);
       if (page) return <PageLinkChip key={i} href={src} pageId={page[1]!} label={part} />;
-      const chatId = parseChatMentionHref(src);
-      if (chatId) return <ChatLinkChip key={i} href={src} chatId={chatId} label={part} />;
+      const chatRef = parseChatMentionRef(src);
+      if (chatRef) return <ChatLinkChip key={i} href={src} chatRef={chatRef} label={part} />;
       return (
         <A key={i} href={part}>
           {part}
