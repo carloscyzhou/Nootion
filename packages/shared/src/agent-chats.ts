@@ -430,6 +430,8 @@ export const agentChatActionsInput = z.object({
         message: z.string().trim().max(10_000).optional(),
         /** Reopen a completed, in-review, blocked, paused, or failed task to continue in its existing agenda/branch/session. */
         reopen: z.boolean().optional(),
+        /** Hands the task on to this agent, by name, with all that was done. */
+        agent: z.string().trim().min(1).max(120).optional(),
       }),
     )
     .max(12)
