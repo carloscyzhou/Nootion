@@ -2535,11 +2535,14 @@ export class AgentRunner {
       ]);
 
       const previousSessionId = activeTask.cliSessionId ?? this.getTaskSession(me.kind, activeTask.id);
+      const currentAccountFingerprint = this.config.accountSummary?.()?.fingerprint ?? null;
       const sessionDecision = resolveSessionContinuation(
         {
           taskId: activeTask.id,
           mode: activeTask.continuationMode ?? "auto",
           previousSessionId,
+          previousAccountFingerprint: activeTask.cliSessionAccount ?? null,
+          currentAccountFingerprint,
           completionSummary: activeTask.completionSummary ?? null,
           handoffNote: activeTask.handoffNote ?? null,
         },
@@ -2634,7 +2637,19 @@ export class AgentRunner {
                 this.slots.get(activeTask.id)?.abort.abort();
               }
               // Kept at once: stopped halfway, it goes on in the same session.
-              if (p.sessionId) this.setTaskSession(me.kind, activeTask.id, p.sessionId);
+              if (p.sessionId && p.sessionId !== currentSessionId) {
+                currentSessionId = p.sessionId;
+                this.setTaskSession(me.kind, activeTask.id, p.sessionId);
+                void this.api(
+                  "POST",
+                  `/spaces/${encodeURIComponent(spaceId)}/agents/tasks/${encodeURIComponent(activeTask.id)}/progress`,
+                  {
+                    progressNote: activeTask.progressNote || "Running",
+                    cliSessionId: p.sessionId,
+                    ...(currentAccountFingerprint ? { cliSessionAccount: currentAccountFingerprint } : {}),
+                  },
+                ).catch(() => {});
+              }
               if (p.model && !tune.model && p.model !== this.usualModel) {
                 this.usualModel = p.model;
                 void this.tellTuning().catch(() => {});
@@ -2818,6 +2833,8 @@ export class AgentRunner {
           ...sent,
           ...(wt.branch ? { branch: wt.branch } : {}),
           worktree: wt.worktreePath,
+          ...(currentSessionId ? { cliSessionId: currentSessionId } : {}),
+          ...(currentAccountFingerprint ? { cliSessionAccount: currentAccountFingerprint } : {}),
           prUrl: lastPrUrl,
           testResult: lastTestResult,
           ...usedDelta({ ...untold(), costCents: totalCostCents, model }),

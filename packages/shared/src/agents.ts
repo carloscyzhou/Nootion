@@ -1180,6 +1180,8 @@ export interface AgentTaskInfo {
   continuationMode?: TaskContinuationMode;
   /** Decoupled CLI session binding (only visible to owner / authorized runner, never exposed to other members). */
   cliSessionId?: string | null;
+  /** Account fingerprint bound to cliSessionId for safe cross-task session reuse. */
+  cliSessionAccount?: string | null;
   /** True initiator user ID (null for legacy tasks where unknown). */
   initiatorUserId?: string | null;
   initiatorName?: string | null;
@@ -1798,6 +1800,7 @@ export const taskCreateInput = z.object({
   continuationMode: z.enum(TASK_CONTINUATION_MODES).optional(),
   sourceChatId: z.string().trim().min(1).max(64).nullable().optional(),
   inheritSessionId: z.string().trim().min(1).max(200).nullable().optional(),
+  inheritSessionAccount: z.string().trim().min(1).max(200).nullable().optional(),
   referenceTaskIds: z.array(z.string().trim().min(1).max(64)).max(20).optional(),
   continuationFromTaskId: z.string().trim().min(1).max(64).nullable().optional(),
   shareResults: z.boolean().optional(),
@@ -1948,6 +1951,8 @@ export const taskUpdateProgressInput = z.object({
   steps: z.array(z.object({ title: z.string().trim().min(1).max(200), done: z.boolean().default(false) })).max(30).optional(),
   branch: z.string().trim().min(1).max(200).nullable().optional(),
   worktree: z.string().trim().min(1).max(500).nullable().optional(),
+  cliSessionId: z.string().trim().min(1).max(200).nullable().optional(),
+  cliSessionAccount: z.string().trim().min(1).max(200).nullable().optional(),
   ...usedFields,
   /** What its runner started the command line with. */
   ran: taskRunSchema.optional(),
@@ -2005,6 +2010,8 @@ export const taskSubmitInput = z.object({
   prUrl: z.string().trim().url().max(1000).nullable().optional(),
   branch: z.string().trim().min(1).max(200).nullable().optional(),
   worktree: z.string().trim().min(1).max(500).nullable().optional(),
+  cliSessionId: z.string().trim().min(1).max(200).nullable().optional(),
+  cliSessionAccount: z.string().trim().min(1).max(200).nullable().optional(),
   testResult: z.string().trim().max(5000).nullable().optional(),
   reviewerAgentId: z.string().trim().min(1).max(64).nullable().optional(),
   ...usedFields,

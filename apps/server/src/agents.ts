@@ -1065,6 +1065,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       finishedAt: row.finishedAt?.toISOString() ?? null,
       continuationMode: row.continuationMode ?? "auto",
       cliSessionId: row.cliSessionId ?? null,
+      cliSessionAccount: row.cliSessionAccount ?? null,
       initiatorUserId: row.initiatorUserId ?? null,
       initiatorName: row.initiatorUserId ? (userNames.get(row.initiatorUserId) ?? null) : null,
       dispatcherAgentId: row.dispatcherAgentId ?? null,
@@ -4060,6 +4061,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
           chatMessageId: at?.messageId ?? null,
           continuationMode: input.continuationMode ?? "auto",
           cliSessionId: input.inheritSessionId ?? null,
+          cliSessionAccount: input.inheritSessionAccount ?? null,
           initiatorUserId: caller.type === "human" ? caller.userId : null,
           dispatcherAgentId: caller.type === "agent" ? caller.agentId : null,
           sourceChatId: input.sourceChatId ?? null,
@@ -4084,6 +4086,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
               reviewComment: null,
               tokensUsed: 0,
               cliSessionId: input.inheritSessionId ?? null,
+          cliSessionAccount: input.inheritSessionAccount ?? null,
               fallbackReason: null,
             },
           ],
@@ -4279,6 +4282,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       ...task,
       readOnly: true,
       cliSessionId: null,
+      cliSessionAccount: null,
       sourceChatId: null,
       worktree: null,
       branch: null,
@@ -4293,6 +4297,14 @@ export function createAgentCollaboration(app: FastifyInstance) {
       costCentsUsed: 0,
       blockedProbe: null,
       ran: null,
+      rounds: (task.rounds ?? []).map((r) => ({
+        ...r,
+        agentName: null,
+        branch: null,
+        cliSessionId: null,
+        tokensUsed: 0,
+        ...(hideResults ? { resultSummary: null, testResult: null, commits: [], filesChanged: [] } : {}),
+      })),
       ...(hideResults ? { resultSummary: null, completionSummary: null, resultFiles: [], testResult: null } : {}),
       project: task.project && { ...task.project, repository: publicRepository(task.project.repository) },
     };
@@ -4540,10 +4552,11 @@ export function createAgentCollaboration(app: FastifyInstance) {
   function continueTask(caller: AgentCaller, spaceId: string, sourceTaskId: string, input: TaskContinueInput, now = new Date()): AgentTaskInfo {
     const source = db.select().from(agentTasks).where(and(eq(agentTasks.id, sourceTaskId), eq(agentTasks.spaceId, spaceId))).get();
     if (!source) throw noTask(sourceTaskId);
-    const isOwn = !source.ownerUserId || source.ownerUserId === caller.userId;
+    const isOwn = Boolean(source.ownerUserId) && source.ownerUserId === caller.userId;
     const effectiveMode: TaskContinuationMode = isOwn ? input.continuationMode : "new_session_summary";
     const effectiveRelation: "continuation" | "reference" = isOwn && source.status !== "cancelled" ? input.relationType : "reference";
     const inheritSessionId = isOwn && effectiveMode !== "new_session_summary" ? source.cliSessionId : null;
+    const inheritSessionAccount = isOwn && effectiveMode !== "new_session_summary" ? source.cliSessionAccount : null;
 
     const sharedSummary =
       source.shareResults !== false
@@ -4575,6 +4588,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         effort: input.effort,
         continuationMode: effectiveMode,
         inheritSessionId,
+        inheritSessionAccount,
         ...(effectiveRelation === "continuation" ? { continuationFromTaskId: source.id } : { referenceTaskIds: [source.id] }),
         idempotencyKey: input.idempotencyKey,
       },
@@ -4846,6 +4860,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
               : {}),
           ...(input.branch !== undefined ? { branch: input.branch } : {}),
           ...(input.worktree !== undefined ? { worktree: input.worktree } : {}),
+          ...(input.cliSessionId !== undefined ? { cliSessionId: input.cliSessionId } : {}),
+          ...(input.cliSessionAccount !== undefined ? { cliSessionAccount: input.cliSessionAccount } : {}),
           ...(input.ran ? { ran: input.ran } : {}),
           ...(nextActivity !== undefined ? { activity: nextActivity } : {}),
           ...(meaningChanged ? { updatedAt: now } : {}),
@@ -5335,7 +5351,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         testResult: input.testResult !== undefined ? input.testResult : task.testResult,
         resultSummary: input.resultSummary,
         tokensUsed: task.tokensUsed,
-        cliSessionId: task.cliSessionId ?? null,
+        cliSessionId: input.cliSessionId !== undefined ? input.cliSessionId : (task.cliSessionId ?? null),
       };
       if (roundIdx >= 0) existingRounds[roundIdx] = roundEntry;
       else existingRounds.push(roundEntry);
@@ -5351,6 +5367,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
           prUrl: input.prUrl !== undefined ? input.prUrl : task.prUrl,
           branch: input.branch !== undefined ? input.branch : task.branch,
           worktree: input.worktree !== undefined ? input.worktree : task.worktree,
+          ...(input.cliSessionId !== undefined ? { cliSessionId: input.cliSessionId } : {}),
+          ...(input.cliSessionAccount !== undefined ? { cliSessionAccount: input.cliSessionAccount } : {}),
           testResult: input.testResult !== undefined ? input.testResult : task.testResult,
           lastSubmittedByAgentId: submitterAgentId,
           reviewerAgentId: designatedReviewer,

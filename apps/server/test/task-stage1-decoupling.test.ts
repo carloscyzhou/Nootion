@@ -1,6 +1,8 @@
 import type { FastifyInstance } from "fastify";
+import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { AgentInfo, AgentTaskInfo, TaskRelationInfo } from "@nootion/shared";
+import { agentTasks } from "../src/db/schema.js";
 import { inviteUser, makeApp, setupAdmin, type Client } from "./helpers.js";
 
 let app: FastifyInstance;
@@ -201,5 +203,89 @@ describe("Stage 1: task decoupling, steering, rework/continue, relations & share
     expect(delRes.statusCode).toBeLessThan(300);
     const afterRevoke = await bob.get(url(`/tasks/${task.id}`));
     expect([403, 404]).toContain(afterRevoke.statusCode);
+  });
+
+  it("persists CLI session and account binding on progress/submit and inherits across continued tasks", async () => {
+    const worker = await makeAgent(alice, "alice-session-worker");
+    const taskA = (
+      await alice.post(url("/tasks"), {
+        projectId,
+        title: "Task A",
+        acceptanceCriteria: "- Done",
+        assigneeAgentId: worker.id,
+        skipReview: true,
+      })
+    ).json().task as AgentTaskInfo;
+    expect(taskA.cliSessionId).toBeNull();
+    expect(taskA.cliSessionAccount).toBeNull();
+
+    await worker.api("POST", url(`/tasks/${taskA.id}/claim`), {});
+    const prog = await worker.api("POST", url(`/tasks/${taskA.id}/progress`), {
+      progressNote: "Started CLI session",
+      cliSessionId: "sess-real-1",
+      cliSessionAccount: "acct-fp-alice-1",
+    });
+    expect(prog.status).toBe(200);
+    expect(prog.task?.cliSessionId).toBe("sess-real-1");
+    expect(prog.task?.cliSessionAccount).toBe("acct-fp-alice-1");
+
+    const sub = await worker.api("POST", url(`/tasks/${taskA.id}/submit`), {
+      resultSummary: "Completed A",
+      cliSessionId: "sess-real-1",
+      cliSessionAccount: "acct-fp-alice-1",
+    });
+    expect(sub.status).toBe(200);
+    expect(sub.task?.cliSessionId).toBe("sess-real-1");
+    expect(sub.task?.cliSessionAccount).toBe("acct-fp-alice-1");
+    expect(sub.task?.rounds?.[0]?.cliSessionId).toBe("sess-real-1");
+
+    // Same user continuing Task A inherits both cliSessionId and cliSessionAccount.
+    const taskB = (
+      await alice.post(url(`/tasks/${taskA.id}/continue`), {
+        title: "Task B",
+        description: "Follow up on A",
+        acceptanceCriteria: "- B done",
+        continuationMode: "auto",
+        relationType: "continuation",
+      })
+    ).json().task as AgentTaskInfo;
+    expect(taskB.cliSessionId).toBe("sess-real-1");
+    expect(taskB.cliSessionAccount).toBe("acct-fp-alice-1");
+
+    // Other member (Bob) sees neither cliSessionId nor cliSessionAccount.
+    const bobView = (await bob.get(url(`/tasks/${taskA.id}`))).json().task as AgentTaskInfo;
+    expect(bobView.cliSessionId).toBeNull();
+    expect(bobView.cliSessionAccount).toBeNull();
+  });
+
+  it("never inherits private CLI session from legacy tasks with unknown ownership", async () => {
+    const legacy = (
+      await alice.post(url("/tasks"), {
+        projectId,
+        title: "Legacy Unknown Owner Task",
+        acceptanceCriteria: "- Legacy",
+        inheritSessionId: "legacy-private-sess",
+        inheritSessionAccount: "legacy-acct-fp",
+      })
+    ).json().task as AgentTaskInfo;
+
+    // Simulate historical row with empty/unknown ownerUserId.
+    app.db.update(agentTasks).set({ ownerUserId: "" }).where(eq(agentTasks.id, legacy.id)).run();
+
+    const cont = (
+      await alice.post(url(`/tasks/${legacy.id}/continue`), {
+        title: "Follow-up on Legacy",
+        description: "Build on legacy task",
+        acceptanceCriteria: "- Works",
+        continuationMode: "reuse_session",
+        relationType: "continuation",
+      })
+    ).json().task as AgentTaskInfo;
+
+    expect(cont.cliSessionId).toBeNull();
+    expect(cont.cliSessionAccount).toBeNull();
+    expect(cont.continuationMode).toBe("new_session_summary");
+    const rels = (await alice.get(url(`/tasks/${cont.id}/relations`))).json().relations as TaskRelationInfo[];
+    expect(rels.some((r) => r.fromTaskId === cont.id && r.toTaskId === legacy.id && r.relationType === "reference")).toBe(true);
   });
 });
