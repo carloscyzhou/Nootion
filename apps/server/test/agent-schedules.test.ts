@@ -353,6 +353,42 @@ describe("Server-persisted scheduled wakeups (Web API + MCP + scheduler edge cas
     expect(resumed.status).toBe("active");
     expect(Date.parse(resumed.nextRunAt!)).toBeGreaterThan(Date.now());
 
+    // Target task with no assigned agent -> skipped cleanly with reason instead of false succeeded
+    const unassignedTask = (
+      await alice.post(url(spaceS, "/tasks"), {
+        title: "Unassigned task",
+        assigneeAgentIds: [],
+        acceptanceCriteria: "- [ ] Assign later",
+      })
+    ).json().task as { id: string };
+    const unassignedRunAt = new Date(Date.now() + 60_000);
+    const unassignedSched = (
+      await alice.post(url(spaceS, "/schedules"), {
+        title: "Wake unassigned task",
+        prompt: "Ping assignee",
+        kind: "once",
+        runAt: unassignedRunAt.toISOString(),
+        timeZone: "UTC",
+        targetType: "task",
+        targetTaskId: unassignedTask.id,
+      })
+    ).json().schedule as AgentScheduleInfo;
+
+    const unassignedTick = app.agentSchedules.tick(new Date(unassignedRunAt.getTime() + 5_000));
+    expect(unassignedTick.skipped).toBe(1);
+    expect(unassignedTick.succeeded).toBe(0);
+    const unassignedDetail = (await alice.get(url(spaceS, `/schedules/${unassignedSched.id}`))).json() as {
+      schedule: AgentScheduleInfo;
+      runs: AgentScheduleRunInfo[];
+    };
+    expect(unassignedDetail.schedule.lastRunStatus).toBe("skipped");
+    expect(unassignedDetail.schedule.lastError).toMatch(/no assigned agent/i);
+    expect(unassignedDetail.runs).toHaveLength(1);
+    expect(unassignedDetail.runs[0]!.status).toBe("skipped");
+    expect(unassignedDetail.runs[0]!.summary).toMatch(/no assigned agent/i);
+    const unassignedThread = (await alice.get(url(spaceS, `/messages/thread?taskId=${unassignedTask.id}`))).json().messages as { body: string }[];
+    expect(unassignedThread.some((m) => m.body.includes("Wake unassigned task"))).toBe(false);
+
     // Read-only personal token can list/get schedules but cannot create or cancel
     const roToken = (await alice.post("/api/tokens", { name: "ReadOnly", workspaceIds: [spaceS], readOnly: true, expiresInDays: null })).json().token as string;
     const roList = await app.inject({ method: "GET", url: url(spaceS, "/schedules"), headers: { authorization: `Bearer ${roToken}` } });
