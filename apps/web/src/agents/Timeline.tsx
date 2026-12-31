@@ -1,3 +1,4 @@
+import { usageText } from "./Usage";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { CheckCheck, ChevronRight, Clock, CornerUpLeft, X } from "lucide-react";
@@ -217,7 +218,7 @@ export function sentence(e: AgentEventInfo, nameOf: (agentId: string) => string 
     // What went with it: nothing begins anew.
     case "task_handoff_requested": {
       const [from, to] = [nameOf(text(p.fromAgentId)), nameOf(text(p.toAgentId))];
-      const kept = typeof p.number === "number" && t("agents.handoff.kept", { percent: `${Number(p.percent) || 0}%`, tokens: `${(Number(p.tokensUsed) || 0).toLocaleString()} tokens` });
+      const kept = typeof p.number === "number" && t("agents.handoff.kept", { percent: `${Number(p.percent) || 0}%`, tokens: usageText(Number(p.tokensUsed) || 0) });
       const more = [p.why === "quota" && t("agents.handoff.why.quota"), kept, text(p.handoffNote)].filter(Boolean).join(" · ");
       return from && to ? { who, what: t("agents.event.task_handed_on", { from, to }), more } : plain(e.eventType, more);
     }

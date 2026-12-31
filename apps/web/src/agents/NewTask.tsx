@@ -15,7 +15,7 @@ import { FileList, useDraft } from "./Files";
 import { mentionedAgents, useMentions } from "./Mentions";
 import { MessageBox, SendButton } from "./MessageBox";
 import { AgentMark, Button, IconButton, Picker } from "./parts";
-import { AgentsPicker, PriorityPicker, ProjectPicker, ReviewerPicker, TasksPicker } from "./pickers";
+import { AgentsPicker, PriorityPicker, ProjectPicker, ReviewMode, TasksPicker } from "./pickers";
 
 /** Work told in one's own words: an agent cuts it into tasks, which are made once one agrees. */
 export function NewTaskDialog({
@@ -77,8 +77,6 @@ interface Choices {
   /** Undefined: that of the page one is on. */
   projectId?: string | null;
   priority: AgentTaskPriority;
-  /** Undefined: that of the project. */
-  reviewerAgentId?: string | null;
   /** Undefined: as in the project, which is without a review unless it was set otherwise. */
   skipReview?: boolean;
   waitsFor: string[];
@@ -127,9 +125,9 @@ function NewTask({
   const start = useAgentAction<{ plan: TaskPlan }>(spaceId);
   const create = useAgentAction<{ tasks: AgentTaskInfo[] }>(spaceId);
   const projectId = choices.projectId === undefined ? (project?.id ?? null) : choices.projectId;
-  const reviewerAgentId = choices.reviewerAgentId === undefined ? (projects.find((p) => p.id === projectId)?.reviewerAgentId ?? null) : choices.reviewerAgentId;
 
-  const skipReview = choices.skipReview ?? (!reviewerAgentId && (projects.find((p) => p.id === projectId)?.skipReview ?? true));
+  const selectedProject = projects.find((p) => p.id === projectId);
+  const skipReview = choices.skipReview ?? (!selectedProject?.reviewerAgentId && (selectedProject?.skipReview ?? true));
 
   const plan = useQuery({
     queryKey: ["agents", spaceId, "plan", talk?.planId],
@@ -152,7 +150,7 @@ function NewTask({
             fileIds: of.files.map((f) => f.id),
             projectId,
             priority: choices.priority,
-            reviewerAgentId,
+            reviewerAgentId: null,
             skipReview,
             waitsFor: choices.waitsFor,
           })),
@@ -217,7 +215,7 @@ function NewTask({
         <div className="flex min-w-0 gap-2 max-md:order-last max-md:w-full">
           {children}
           {projects.length > 0 && (
-            <ProjectPicker pill className="max-w-56" value={projectId} onChange={(id) => set({ projectId: id, reviewerAgentId: undefined, skipReview: undefined })} />
+            <ProjectPicker pill className="max-w-56" value={projectId} onChange={(id) => set({ projectId: id, skipReview: undefined })} />
           )}
         </div>
         <IconButton onClick={onClose} label={t("common.close")}>
@@ -291,14 +289,7 @@ function NewTask({
               }
             >
               <PriorityPicker pill value={choices.priority} onChange={(priority) => set({ priority })} />
-              <ReviewerPicker
-                pill
-                none={t("agents.task.youReview")}
-                projectId={projectId}
-                skip={skipReview}
-                value={reviewerAgentId}
-                onChange={set}
-              />
+              <ReviewMode pill skip={skipReview} onChange={set} />
               <TasksPicker pill className="max-w-64" label={t("agents.task.dependsOn")} value={choices.waitsFor} onChange={(waitsFor) => set({ waitsFor })} />
             </Advanced>
           </>

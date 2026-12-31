@@ -1,3 +1,4 @@
+import { usageText } from "../src/agents/Usage";
 import { createElement } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -651,4 +652,10 @@ describe("mobile project navigation rail", () => {
     expect(html).toContain("data-rail-scroll");
     expect(html).toContain("Project list");
   });
+});
+
+it("compacts token totals without rounding thousands into 1000K", () => {
+  expect([0, 999, 1000, 12500, 999999, 1200000, 10000000].map(usageText)).toEqual([
+    "0 tokens", "999 tokens", "1K tokens", "12.5K tokens", "1M tokens", "1.2M tokens", "10M tokens",
+  ]);
 });

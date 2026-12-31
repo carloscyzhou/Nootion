@@ -4,8 +4,8 @@ import { modelName, t, type AgentUsage } from "@nootion/shared";
 import { Popover } from "../database/Popover";
 import type { AgentInSpaces } from "./data";
 
-export const fmtTokens = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(2)}M` : n >= 1_000 ? `${(n / 1_000).toFixed(1)}K` : String(n));
-export const usageText = (tokens: number) => `${tokens.toLocaleString()} tokens`;
+export const fmtTokens = (n: number) => (n >= 999_950 ? `${(n / 1_000_000).toFixed(2).replace(/\.?0+$/, "")}M` : n >= 1_000 ? `${(n / 1_000).toFixed(1).replace(/\.0$/, "")}K` : String(n));
+export const usageText = (tokens: number) => `${fmtTokens(tokens)} tokens`;
 
 type Split = Pick<AgentUsage, "inputTokens" | "outputTokens" | "totalTokens">;
 export const sumUsage = (list: Split[]): Split =>

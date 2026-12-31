@@ -183,7 +183,7 @@ export function standing(task: AgentTaskInfo, space: Pick<AgentSpace, "allAgents
   const on = space.allAgents.filter((a) => holdersOf(task).includes(a.id));
   const reason = whyWaiting(task, space.userId, on, space.tasks);
   const reviewing = task.status === "in_review" && space.allAgents.some((a) => a.id === task.reviewerAgentId && a.runningTaskIds.includes(task.id));
-  const says = reason || (reviewing && t("agents.status.reviewing")) || (stage === "active" && progressText(task.progressNote)) || t(`agents.status.${task.status}`);
+  const says = (task.status === "proposed" && t("agents.task.proposalReason", { name: task.createdByName || t("agents.someone") })) || reason || (reviewing && t("agents.status.reviewing")) || (stage === "active" && progressText(task.progressNote)) || t(`agents.status.${task.status}`);
   const color =
     task.status === "done" ? "text-good" : task.status === "paused" || (task.status === "blocked" && stage !== "attention") ? "text-warn" : stage === "active" ? "text-dim" : LANE[stage];
   return { says: says.replace(/`|\*\*/g, ""), color, waits: !!reason };

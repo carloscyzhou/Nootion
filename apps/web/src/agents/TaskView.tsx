@@ -46,7 +46,7 @@ import { FilePreviewProvider, WorkspaceFilesDrawer } from "./FileViewer";
 import { AgentCascadeMenu, canChooseEffort, canChooseModel, EffortPicker, ModelPicker, runsWith } from "./ModelPicker";
 import { PageTree } from "./PageTree";
 import { agentState, Ago, areaClass, Button, cardClass, Clamp, clock, headingClass, Picker, Segments, StatusText, titleClass } from "./parts";
-import { AgentsPicker, PriorityPicker, ProjectPicker, ReviewerPicker, TasksPicker } from "./pickers";
+import { AgentsPicker, PriorityPicker, ProjectPicker, ReviewMode, TasksPicker } from "./pickers";
 import { Popover } from "../database/Popover";
 import { ProbeDetails } from "./ProbeDetails";
 import { RichText } from "./RichText";
@@ -185,6 +185,14 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
             </div>
             {!editing && (
               <h1 title={task.title} className="h-7 truncate text-xl font-semibold tracking-tight text-ink">{task.title}</h1>
+            )}
+            {!editing && task.status === "proposed" && (
+              <p className="mt-1 text-sm text-dim [overflow-wrap:anywhere]">
+                {t("agents.task.proposalReason", { name: task.createdByName || t("agents.someone") })}
+              </p>
+            )}
+            {!editing && task.status === "in_review" && !task.reviewerAgentId && (
+              <p className="mt-1 text-sm text-dim">{t("agents.task.manualReason")}</p>
             )}
           </div>
           {!editing && (
@@ -414,23 +422,8 @@ function Properties({ task, canEdit, update }: { task: AgentTaskInfo; canEdit: b
             <Ran task={task} ran={task.ran} agent={ranBy} />
           </Property>
         )}
-        <Property label={t("agents.task.reviewer")}>
-          <ReviewerPicker
-            bare
-            arrow
-            className={CELL_PICKER}
-            disabled={fixed}
-            none={
-              // Named by hand, the way back is to the one that gave it; else whoever it is for now.
-              ((name) => (name === task.createdByName ? t("agents.task.giverReviews", { name: name ?? "" }) : (name ?? "")))(
-                task.reviewerAgentId || task.skipReview ? task.createdByName : task.reviewerName,
-              )
-            }
-            projectId={projectId}
-            skip={task.skipReview}
-            value={task.reviewerAgentId}
-            onChange={update}
-          />
+        <Property label={t("agents.task.reviewMode")}>
+          <ReviewMode bare arrow className={CELL_PICKER} disabled={fixed} skip={task.skipReview} onChange={update} />
         </Property>
         <Property label={t("agents.task.priority")}>
           <PriorityPicker bare arrow className={CELL_PICKER} disabled={fixed} value={task.priority} onChange={(priority) => update({ priority })} />
@@ -441,7 +434,7 @@ function Properties({ task, canEdit, update }: { task: AgentTaskInfo; canEdit: b
           </Property>
         )}
         <Property label={t("agents.task.usage")}>
-          <span className="truncate tabular-nums" title={used}>
+          <span className="truncate tabular-nums" title={task.tokensUsed.toLocaleString()}>
             {used}
           </span>
         </Property>
@@ -539,7 +532,7 @@ const Property = ({ label, aside, children }: { label: string; aside?: string; c
 function Handoff({ task }: { task: AgentTaskInfo }) {
   const h = task.handoff!;
   const moved = h.toName && h.toName !== h.fromName;
-  const kept = t("agents.handoff.kept", { percent: `${h.percent ?? 0}%`, tokens: `${h.tokensUsed.toLocaleString()} tokens` });
+  const kept = t("agents.handoff.kept", { percent: `${h.percent ?? 0}%`, tokens: usageText(h.tokensUsed) });
   const list = (items: string[]) => (items.length ? items.map((x) => `- ${x}`).join("\n") : "");
   const rows: [string, string][] = [
     [t("agents.handoff.next"), h.next ?? ""],
@@ -916,7 +909,7 @@ function TaskActions({
             {t("agents.task.approve")}
           </Button>
         )}
-        {task.status === "in_review" && (
+        {task.status === "in_review" && !task.reviewerAgentId && (
           <>
             <Button small variant="plain" onClick={onSendBack} data-task-send-back>
               {t("agents.task.requestChanges")}
