@@ -905,36 +905,44 @@ export const watchToolStream = (
   });
 };
 
-const count = (v: unknown) => (typeof v === "number" && v > 0 ? Math.round(v) : 0);
+const count = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.round(v) : 0);
+
+/** Computes effective context window size (tokens), applying `effective_context_window_percent` when present. */
+export function effectiveContextWindow(windowTokens: unknown, effectivePercent?: unknown): number | undefined {
+  const base = count(windowTokens);
+  if (base < 1000) return undefined;
+  const pct = typeof effectivePercent === "number" && Number.isFinite(effectivePercent) ? effectivePercent : 100;
+  if (pct > 0 && pct < 100) return Math.floor((base * pct) / 100);
+  return base;
+}
 
 /** What a command line says it used, without what its cache spared it. What it thought counts as output; without a split, both sides are 0. */
 export function readUsage(raw: unknown): { tokens: number; inputTokens: number; outputTokens: number } {
   const usage = record(raw);
   // Codex counts what came from its cache as input too.
-  const inputTokens = Math.max(0, count(usage.input_tokens) - count(usage.cached_input_tokens));
+  const cached = count(usage.cached_input_tokens) || count(record(usage.input_tokens_details).cached_tokens);
+  const inputTokens = Math.max(0, count(usage.input_tokens) - cached);
   const said = count(usage.output_tokens);
-  const total = Math.max(0, count(usage.total_tokens) - count(usage.cached_input_tokens));
+  const total = Math.max(0, count(usage.total_tokens) - cached);
   const outputTokens = inputTokens || said ? Math.max(said, total - inputTokens) : 0;
   return { tokens: Math.max(total, inputTokens + outputTokens), inputTokens, outputTokens };
 }
 
-/**
- * Real single-turn context window occupancy (tokens) from a CLI usage object:
- * - Claude / Anthropic-style: `input_tokens + cache_read_input_tokens + cache_creation_input_tokens`
- * - Codex / Gemini-style: `input_tokens` / `prompt_tokens` / `prompt` (already includes cached tokens unless `total_tokens` proves otherwise)
- */
-export function readContextTokens(raw: unknown): number {
-  const usage = record(raw);
+function readSingleTurnContextTokens(usage: Event): number {
   const explicit = count(usage.context_tokens) || count(usage.contextTokens);
   if (explicit > 0) return explicit;
-  const input = count(usage.input_tokens) || count(usage.prompt_tokens) || count(usage.prompt);
+  const input = count(usage.input_tokens) || count(usage.prompt_tokens) || count(usage.prompt) || count(usage.promptTokenCount);
   const cacheRead = count(usage.cache_read_input_tokens) || count(usage.cacheReadInputTokens);
   const cacheCreate = count(usage.cache_creation_input_tokens) || count(usage.cacheCreationInputTokens);
   if (cacheRead > 0 || cacheCreate > 0) return input + cacheRead + cacheCreate;
-  const cached = count(usage.cached_input_tokens) || count(usage.cached);
+  const cached =
+    count(usage.cached_input_tokens) ||
+    count(usage.cached) ||
+    count(usage.cachedContentTokenCount) ||
+    count(record(usage.input_tokens_details).cached_tokens);
   if (cached > 0) {
-    const output = count(usage.output_tokens) || count(usage.candidates) + count(usage.thoughts);
-    const total = count(usage.total_tokens) || count(usage.total);
+    const output = count(usage.output_tokens) || count(usage.candidates) + count(usage.thoughts) || count(usage.candidatesTokenCount);
+    const total = count(usage.total_tokens) || count(usage.total) || count(usage.totalTokenCount);
     // If total equals input + cached + output while input excludes cached, sum both; otherwise input already includes cached.
     if (total > 0 && input > 0 && input + cached + output === total) return input + cached;
     return Math.max(input, cached);
@@ -942,18 +950,121 @@ export function readContextTokens(raw: unknown): number {
   return input;
 }
 
-/** Extracts an explicit positive context window limit (tokens) reported by a CLI event or usage block. */
-export function readContextLimit(raw: unknown): number | undefined {
+/**
+ * Real single-turn context window occupancy (tokens) from a CLI usage object or nested token_count event:
+ * - Codex `token_count` / `event_msg`: prioritizes `last_token_usage` and NEVER treats `total_token_usage` as context occupancy.
+ * - Claude / Anthropic-style: `input_tokens + cache_read_input_tokens + cache_creation_input_tokens`
+ * - Codex / Gemini-style: `input_tokens` / `prompt_tokens` / `prompt` (already includes cached tokens unless `total_tokens` proves otherwise)
+ */
+export function readContextTokens(raw: unknown): number {
   const obj = record(raw);
-  const limit =
-    count(obj.contextWindow) ||
-    count(obj.context_window) ||
+  // Check nested Codex token_count / event_msg containers first so last_token_usage always wins over total_token_usage.
+  const nestedLast =
+    obj.last_token_usage ??
+    obj.lastTokenUsage ??
+    record(obj.info).last_token_usage ??
+    record(obj.info).lastTokenUsage ??
+    record(obj.token_usage).last_token_usage ??
+    record(obj.token_usage).lastTokenUsage ??
+    record(obj.tokenUsage).last_token_usage ??
+    record(obj.tokenUsage).lastTokenUsage ??
+    record(obj.payload).last_token_usage ??
+    record(record(obj.payload).info).last_token_usage ??
+    record(record(obj.payload).info).lastTokenUsage;
+  if (nestedLast && typeof nestedLast === "object") {
+    return readSingleTurnContextTokens(record(nestedLast));
+  }
+  // If this container only holds cumulative total_token_usage without last_token_usage or direct input_tokens, never impersonate cumulative usage.
+  if (
+    obj.total_token_usage ||
+    obj.totalTokenUsage ||
+    record(obj.info).total_token_usage ||
+    record(record(obj.payload).info).total_token_usage
+  ) {
+    const direct = readSingleTurnContextTokens(obj);
+    return direct > 0 ? direct : 0;
+  }
+  return readSingleTurnContextTokens(obj);
+}
+
+function readDirectContextLimit(obj: Event): number | undefined {
+  const effective =
+    count(obj.effective_context_window) ||
+    count(obj.effectiveContextWindow) ||
+    count(obj.model_context_window) ||
+    count(obj.modelContextWindow);
+  if (effective >= 1000) return effective;
+  const pct = obj.effective_context_window_percent ?? obj.effectiveContextWindowPercent;
+  const baseWindow = count(obj.contextWindow) || count(obj.context_window);
+  if (baseWindow >= 1000) return effectiveContextWindow(baseWindow, pct);
+  const fallback =
     count(obj.max_context_tokens) ||
     count(obj.maxContextTokens) ||
     count(obj.contextLimit) ||
     count(obj.context_limit);
-  return limit > 0 ? limit : undefined;
+  return fallback >= 1000 ? fallback : undefined;
 }
+
+/** Extracts an explicit positive context window limit (tokens) reported by a CLI event, nested Codex payload/info, or usage block. */
+export function readContextLimit(raw: unknown): number | undefined {
+  const obj = record(raw);
+  const direct = readDirectContextLimit(obj);
+  if (direct) return direct;
+  const payload = record(obj.payload);
+  for (const candidate of [
+    obj.info,
+    obj.token_usage,
+    obj.tokenUsage,
+    obj.usage,
+    obj.turn_context,
+    obj.metadata,
+    payload,
+    payload.info,
+    payload.token_usage,
+    payload.tokenUsage,
+    payload.usage,
+  ]) {
+    if (candidate && typeof candidate === "object") {
+      const found = readDirectContextLimit(record(candidate));
+      if (found) return found;
+    }
+  }
+  return undefined;
+}
+
+/** True when a Codex `item.*` event represents a tool/command call (implying multiple model calls inside one turn). */
+const isCodexToolItem = (item: Event): boolean => {
+  const kind = String(item.type ?? "").toLowerCase();
+  return [
+    "command_execution",
+    "mcp_tool_call",
+    "file_change",
+    "web_search",
+    "function_call",
+    "tool_call",
+    "custom_tool_call",
+  ].includes(kind);
+};
+
+/** True when an event is a Codex token_count / token_usage update (top-level or nested inside `event_msg`). */
+const isCodexTokenEvent = (event: Event): boolean => {
+  const topType = String(event.type ?? "");
+  if (topType === "token_count" || topType === "thread.token_usage.updated") return true;
+  if (topType === "event_msg") {
+    const pType = String(record(event.payload).type ?? "");
+    return pType === "token_count" || pType === "token_usage";
+  }
+  return false;
+};
+
+/** Extracts a model identifier from Codex `turn_context`, `session_meta`, `thread.started`, or `turn.completed` events. */
+const codexEventModel = (event: Event): string | undefined => {
+  const payload = record(event.payload);
+  const collab = record(payload.collaboration_mode);
+  const settings = record(collab.settings);
+  const found = [event.model, payload.model, settings.model].find((v) => typeof v === "string" && v.trim());
+  return typeof found === "string" ? found.trim() : undefined;
+};
 
 /** What is known of a run while it goes on: kept when it is ended before it could answer. */
 export interface RunProgress {
@@ -970,69 +1081,122 @@ export interface RunProgress {
   model?: string;
 }
 
-/** Reads from the events of Claude Code and Antigravity, as they come, what a run has used, its session and its model. */
+/** Reads from the events of Claude Code, Codex, Gemini CLI, and Antigravity, as they come, what a run has used, its session and its model. */
 export function watchRun(onProgress: (p: RunProgress) => void) {
   // A message is told once for each of its parts, each time with what all of it used.
   const used = new Map<string, ReturnType<typeof readUsage>>();
+  let codexSawTokenCount = false;
+  let codexSawToolItem = false;
+  let lastKnownLimit: number | undefined;
   return lineReader((line) => {
     const event = parse(line);
-    if (event?.type === "system" && event.subtype === "init") {
+    if (!event) return;
+    if (event.type === "system" && event.subtype === "init") {
       const limit = readContextLimit(event);
+      if (limit) lastKnownLimit = limit;
       onProgress({
         ...(typeof event.session_id === "string" ? { sessionId: event.session_id } : {}),
         ...(typeof event.model === "string" ? { model: event.model } : {}),
         ...(limit ? { contextLimit: limit } : {}),
       });
     }
-    if (event?.type === "init" && typeof event.session_id === "string") {
+    if (event.type === "init" && typeof event.session_id === "string") {
       const limit = readContextLimit(event);
+      if (limit) lastKnownLimit = limit;
       onProgress({
         sessionId: event.session_id,
         ...(typeof event.model === "string" ? { model: event.model } : {}),
         ...(limit ? { contextLimit: limit } : {}),
       });
     }
-    if (event?.type === "thread.started" && typeof event.thread_id === "string") {
+    if (event.type === "thread.started" && typeof event.thread_id === "string") {
       const limit = readContextLimit(event);
-      onProgress({ sessionId: event.thread_id, ...(limit ? { contextLimit: limit } : {}) });
+      if (limit) lastKnownLimit = limit;
+      const model = codexEventModel(event);
+      onProgress({
+        sessionId: event.thread_id,
+        ...(model ? { model } : {}),
+        ...(limit ? { contextLimit: limit } : {}),
+      });
     }
-    if (event?.type === "turn.completed" && event.usage) {
+    if (event.type === "turn_context" || event.type === "session_meta") {
+      const limit = readContextLimit(event);
+      if (limit) lastKnownLimit = limit;
+      const model = codexEventModel(event);
+      if (model || limit) {
+        onProgress({ ...(model ? { model } : {}), ...(limit ? { contextLimit: limit } : {}) });
+      }
+    }
+    if ((event.type === "item.started" || event.type === "item.completed") && isCodexToolItem(record(event.item))) {
+      codexSawToolItem = true;
+    }
+    if (isCodexTokenEvent(event)) {
+      const ctx = readContextTokens(event);
+      const limit = readContextLimit(event);
+      if (limit) lastKnownLimit = limit;
+      if (ctx > 0) codexSawTokenCount = true;
+      if (ctx > 0 || limit) {
+        onProgress({
+          ...(ctx > 0 ? { contextTokens: ctx } : {}),
+          ...(limit ? { contextLimit: limit } : {}),
+        });
+      }
+      return;
+    }
+    if (event.type === "turn.completed" && event.usage) {
       const u = readUsage(event.usage);
-      const ctx = readContextTokens(event.usage);
-      const limit = readContextLimit(event.usage) ?? readContextLimit(event);
+      const limit = readContextLimit(event) ?? readContextLimit(event.usage);
+      if (limit) lastKnownLimit = limit;
+      const model = codexEventModel(event);
+      // Prefer explicit last_token_usage; only fall back to turn.completed.usage when no tool calls made it cumulative.
+      const explicitLast =
+        record(event).last_token_usage ??
+        record(event.usage).last_token_usage ??
+        record(event.info).last_token_usage;
+      let ctx = explicitLast ? readContextTokens(explicitLast) : 0;
+      if (!ctx && !codexSawTokenCount && !codexSawToolItem) {
+        const candidate = readContextTokens(event.usage);
+        if (candidate > 0 && (!lastKnownLimit || candidate <= lastKnownLimit)) ctx = candidate;
+      }
       onProgress({
         tokens: u.tokens,
         inputTokens: u.inputTokens,
         outputTokens: u.outputTokens,
+        ...(model ? { model } : {}),
         ...(ctx > 0 ? { contextTokens: ctx } : {}),
         ...(limit ? { contextLimit: limit } : {}),
       });
     }
-    if (event?.event === "init") {
+    if (event.event === "init") {
       const init = record(event.init);
       const { model } = init;
       const limit = readContextLimit(init) ?? readContextLimit(event);
+      if (limit) lastKnownLimit = limit;
       onProgress({
         ...(typeof event.conversation_id === "string" ? { sessionId: event.conversation_id } : {}),
         ...(typeof model === "string" ? { model } : {}),
         ...(limit ? { contextLimit: limit } : {}),
       });
     }
-    if (event?.type === "result") {
+    if (event.type === "result") {
       const modelUsage = record(event.modelUsage);
       const limits = Object.values(modelUsage)
         .map((m) => readContextLimit(m))
         .filter((n): n is number => !!n);
       const limit = limits[0] ?? readContextLimit(event) ?? readContextLimit(event.usage);
-      if (limit) onProgress({ contextLimit: limit });
+      if (limit) {
+        lastKnownLimit = limit;
+        onProgress({ contextLimit: limit });
+      }
     }
-    const step = record(event?.event === "step_update" ? event.step_update : null);
-    const message = record(event?.type === "assistant" ? event.message : null);
+    const step = record(event.event === "step_update" ? event.step_update : null);
+    const message = record(event.type === "assistant" ? event.message : null);
     const usage = record(message.usage ?? step.usage);
     const id = message.id ?? step.step_index;
-    const isOwnAssistant = event?.type === "assistant" && !event.parent_tool_use_id;
-    const ctx = isOwnAssistant || event?.event === "step_update" ? readContextTokens(usage) : 0;
+    const isOwnAssistant = event.type === "assistant" && !event.parent_tool_use_id;
+    const ctx = isOwnAssistant || event.event === "step_update" ? readContextTokens(usage) : 0;
     const limit = readContextLimit(usage) ?? readContextLimit(step);
+    if (limit) lastKnownLimit = limit;
     if (id === undefined || typeof usage.output_tokens !== "number") {
       if (ctx > 0 || limit) {
         onProgress({ ...(ctx > 0 ? { contextTokens: ctx } : {}), ...(limit ? { contextLimit: limit } : {}) });
@@ -1051,7 +1215,7 @@ export function watchRun(onProgress: (p: RunProgress) => void) {
   });
 }
 
-/** A stream of events as the one list the rest of the runner reads, the answers of Antigravity and Codex told as Claude Code's is. */
+/** A stream of events as the one list the rest of the runner reads, the answers of Antigravity, Gemini CLI, and Codex told as Claude Code's is. */
 export function asOneAnswer(stdout: string): string {
   const events = stdout
     .split("\n")
@@ -1063,10 +1227,19 @@ export function asOneAnswer(stdout: string): string {
     const end = events.filter((e) => e.type === "result").at(-1);
     const stats = record(end?.stats);
     const failed = end?.status !== "success";
-    const answer = events.slice(events.map((e) => e.type).lastIndexOf("tool_use") + 1)
-      .filter((e) => e.type === "message" && e.role === "assistant").map((e) => e.content).join("");
+    const answer = events
+      .slice(events.map((e) => e.type).lastIndexOf("tool_use") + 1)
+      .filter((e) => e.type === "message" && e.role === "assistant")
+      .map((e) => e.content)
+      .join("");
     const result = failed ? String(record(end?.error).message ?? "Gemini stream ended without a successful result") : answer;
     const contextWindow = readContextLimit(end) ?? readContextLimit(stats) ?? readContextLimit(init);
+    // Prefer per-message usage on assistant events if emitted; stats is cumulative across tool_calls.
+    const lastMsgUsage = [...events]
+      .reverse()
+      .find((e) => e.type === "message" && e.role === "assistant" && (e.usage || e.usageMetadata));
+    const perTurnCtx = lastMsgUsage ? readContextTokens(lastMsgUsage.usage ?? lastMsgUsage.usageMetadata) : 0;
+    const hadToolCalls = count(stats.tool_calls) > 0 || events.some((e) => e.type === "tool_use");
     return JSON.stringify([
       {
         type: "result",
@@ -1075,27 +1248,42 @@ export function asOneAnswer(stdout: string): string {
         session_id: init.session_id,
         ...(typeof init.model === "string" && init.model ? { model: init.model } : {}),
         ...(contextWindow ? { contextWindow } : {}),
+        ...(perTurnCtx > 0 ? { contextTokens: perTurnCtx } : hadToolCalls ? { cumulativeUsageOnly: true } : {}),
         usage: { ...stats, cached_input_tokens: stats.cached },
       },
     ]);
   }
   const thread = events.find((e) => e.type === "thread.started");
-  if (thread) {
+  const hasCodexTokenOrTurn = events.some((e) => isCodexTokenEvent(e) || e.type === "turn.completed" || e.type === "turn.failed");
+  if (thread || hasCodexTokenOrTurn) {
     const said = events.map((e) => record(e.type === "item.completed" ? e.item : null)).filter((i) => i.type === "agent_message");
     const end = events.filter((e) => e.type === "turn.completed" || e.type === "turn.failed").at(-1);
     const failed = end?.type === "turn.failed";
     const result = failed ? String(record(end!.error).message ?? "turn failed") : String(said.at(-1)?.text ?? "");
-    const contextWindow = readContextLimit(end) ?? readContextLimit(end?.usage) ?? readContextLimit(thread);
-    const model = [end?.model, thread.model].find((v) => typeof v === "string" && v);
+    const lastTokenEvent = [...events].reverse().find((e) => isCodexTokenEvent(e) && (readContextTokens(e) > 0 || readContextLimit(e)));
+    const contextWindow =
+      [...events]
+        .reverse()
+        .map((e) => readContextLimit(e))
+        .find((n): n is number => !!n);
+    const model = [...events]
+      .reverse()
+      .map((e) => codexEventModel(e))
+      .find((m): m is string => !!m);
+    const explicitLastCtx =
+      (lastTokenEvent ? readContextTokens(lastTokenEvent) : 0) ||
+      (end ? readContextTokens(record(end).last_token_usage ?? record(end.usage).last_token_usage ?? record(end.info).last_token_usage) : 0);
+    const hadToolCalls = events.some((e) => (e.type === "item.started" || e.type === "item.completed") && isCodexToolItem(record(e.item)));
     return JSON.stringify([
       {
         type: "result",
         is_error: failed,
         result,
         usage: end?.usage,
-        session_id: thread.thread_id,
+        ...(thread?.thread_id ? { session_id: thread.thread_id } : {}),
         ...(model ? { model } : {}),
         ...(contextWindow ? { contextWindow } : {}),
+        ...(explicitLastCtx > 0 ? { contextTokens: explicitLastCtx } : hadToolCalls ? { cumulativeUsageOnly: true } : {}),
       },
     ]);
   }

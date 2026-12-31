@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, type Location } from "react-router-dom";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { computeChatAutoCompact, type AgentChatTalkInfo, type AgentInfo, type AgentMessageInfo, type AgentProject, type AgentTaskInfo, type AgentToolUse } from "@nootion/shared";
+import { computeChatAutoCompact, evaluateChatAutoCompact, type AgentChatInfo, type AgentChatTalkInfo, type AgentInfo, type AgentMessageInfo, type AgentProject, type AgentTaskInfo, type AgentToolUse } from "@nootion/shared";
 import {
   AgentTalks,
   applyChatTune,
@@ -878,25 +878,116 @@ describe("reply markdown copy, sidebar owner avatar, and global avatar hover tit
     expect(unknownHtml).toContain("18.5K");
     expect(unknownHtml).toContain('data-context-percent=""');
 
-    // Popover body displays model context, auto-compact watermark, and one-click compact button
+    // Popover body displays model context, Nootion auto-compact settings (auto/custom/off), CLI native distinction, and one-click compact
+    const autoTokenCompact = evaluateChatAutoCompact({
+      mode: "auto",
+      chars: 25_400,
+      messageCount: 10,
+      contextTokens: 48_000,
+      contextLimit: 258_400,
+    });
     const popHtml = renderToStaticMarkup(
       createElement(ChatContextPopoverBody, {
-        modelValue: "50K / 200K (25%)",
-        compactValue: "19.2K / 24K chars (80%)",
-        contextPct: 25,
-        compactPct: 80,
+        modelValue: "48K / 258.4K (19%)",
+        compactValue: "48K / 193.8K tokens (25%)",
+        compactHint: "Auto 75% of window · alerts at ≥80%",
+        contextPct: 19,
+        compactPct: 25,
         contextBarTone: "bg-accent",
-        compactBarTone: "bg-warn",
+        compactBarTone: "bg-accent",
+        autoCompact: autoTokenCompact,
+        config: { autoCompactMode: "auto", autoCompactThreshold: null, autoCompactUnit: "chars" },
+        contextLimit: 258_400,
+        canEditConfig: true,
+        onChangeConfig: noop,
         canCompact: true,
         onCompact: noop,
       }),
     );
     expect(popHtml).toContain("data-chat-context-popover");
-    expect(popHtml).toContain("50K / 200K (25%)");
-    expect(popHtml).toContain("19.2K / 24K chars (80%)");
+    expect(popHtml).toContain("48K / 258.4K (19%)");
+    expect(popHtml).toContain("48K / 193.8K tokens (25%)");
+    expect(popHtml).toContain("data-context-autocompact-settings");
+    expect(popHtml).toContain('data-autocompact-mode="auto"');
+    expect(popHtml).toContain('data-autocompact-mode="custom"');
+    expect(popHtml).toContain('data-autocompact-mode="off"');
+    expect(popHtml).toContain("data-context-cli-note");
+    expect(popHtml).toContain("CLI native");
     expect(popHtml).toContain("data-context-compact-button");
 
-    // Floating auto-compact banner hidden below 80%, visible at >= 80% with absolute positioning (zero CLS)
+    // Custom mode reveals threshold input, unit toggle (tokens/chars), and apply button
+    const customPopHtml = renderToStaticMarkup(
+      createElement(ChatContextPopoverBody, {
+        modelValue: "48K / 258.4K (19%)",
+        compactValue: "48K / 120K tokens (40%)",
+        contextPct: 19,
+        compactPct: 40,
+        contextBarTone: "bg-accent",
+        compactBarTone: "bg-accent",
+        config: { autoCompactMode: "custom", autoCompactThreshold: 120_000, autoCompactUnit: "tokens" },
+        contextLimit: 258_400,
+        canEditConfig: true,
+        onChangeConfig: noop,
+        canCompact: true,
+        onCompact: noop,
+      }),
+    );
+    expect(customPopHtml).toContain("data-context-custom-row");
+    expect(customPopHtml).toContain("data-autocompact-threshold-input");
+    expect(customPopHtml).toContain('data-autocompact-unit="tokens"');
+    expect(customPopHtml).toContain('data-autocompact-unit="chars"');
+    expect(customPopHtml).toContain("data-autocompact-apply");
+
+    // Off mode keeps manual compact button enabled and clearly notes CLI native compaction is unaffected
+    const offCompact = evaluateChatAutoCompact({
+      mode: "off",
+      chars: 60_000,
+      messageCount: 20,
+      contextTokens: 200_000,
+      contextLimit: 258_400,
+    });
+    const offPopHtml = renderToStaticMarkup(
+      createElement(ChatContextPopoverBody, {
+        modelValue: "200K / 258.4K (77%)",
+        compactValue: "Off",
+        contextPct: 77,
+        compactPct: 0,
+        contextBarTone: "bg-accent",
+        compactBarTone: "bg-dim",
+        autoCompact: offCompact,
+        config: { autoCompactMode: "off", autoCompactThreshold: null, autoCompactUnit: "chars" },
+        canEditConfig: true,
+        onChangeConfig: noop,
+        canCompact: true,
+        onCompact: noop,
+      }),
+    );
+    expect(offPopHtml).toContain("Off");
+    expect(offPopHtml).toContain("data-context-cli-note");
+    expect(offPopHtml).toContain("data-context-compact-button");
+    expect(offPopHtml).not.toContain('disabled="" data-context-compact-button');
+
+    // Floating auto-compact banner hidden when off, when <=6 messages, or below 80%; visible at >= 80% with absolute positioning (zero CLS)
+    expect(
+      renderToStaticMarkup(
+        createElement(ChatAutoCompactBanner, {
+          autoCompact: offCompact,
+          canCompact: true,
+          onCompact: noop,
+          onDismiss: noop,
+        }),
+      ),
+    ).toBe("");
+    expect(
+      renderToStaticMarkup(
+        createElement(ChatAutoCompactBanner, {
+          autoCompact: evaluateChatAutoCompact({ mode: "auto", chars: 25_400, messageCount: 4, contextTokens: 200_000, contextLimit: 258_400 }),
+          canCompact: true,
+          onCompact: noop,
+          onDismiss: noop,
+        }),
+      ),
+    ).toBe("");
     expect(
       renderToStaticMarkup(
         createElement(ChatAutoCompactBanner, {
@@ -919,6 +1010,33 @@ describe("reply markdown copy, sidebar owner avatar, and global avatar hover tit
     expect(bannerHtml).toContain("absolute right-0 bottom-full left-0");
     expect(bannerHtml).toContain("85%");
     expect(bannerHtml).toContain("data-chat-autocompact-action");
+
+    // Optimistic applyChatTune recalculates autoCompact immediately when switching modes
+    const tunedChat: AgentChatInfo = {
+      id: "c-ac",
+      spaceId: "s1",
+      projectId: null,
+      title: "GPT-6",
+      agentId: "a1",
+      model: "gpt-6.3-astra",
+      effort: "",
+      summary: "",
+      summarizedSeq: 0,
+      waiting: false,
+      contextTokens: 160_000,
+      contextLimit: 258_400,
+      autoCompactMode: "auto",
+      autoCompactThreshold: null,
+      autoCompactUnit: "chars",
+      autoCompact: evaluateChatAutoCompact({ mode: "auto", chars: 25_400, messageCount: 10, contextTokens: 160_000, contextLimit: 258_400 }),
+      createdAt: "2026-12-31T00:00:00.000Z",
+      updatedAt: "2026-12-31T00:00:00.000Z",
+    };
+    expect(tunedChat.autoCompact?.nearThreshold).toBe(true);
+    const turnedOffChat = applyChatTune(tunedChat, { autoCompactMode: "off" });
+    expect(turnedOffChat.autoCompact).toMatchObject({ mode: "off", enabled: false, nearThreshold: false });
+    const customChat = applyChatTune(tunedChat, { autoCompactMode: "custom", autoCompactThreshold: 250_000, autoCompactUnit: "tokens" });
+    expect(customChat.autoCompact).toMatchObject({ mode: "custom", unit: "tokens", threshold: 250_000, nearThreshold: false });
   });
 
   it("trims chat slash commands to /compact, /plan, /new by default and adds /review, /test only for repo-bound projects", () => {

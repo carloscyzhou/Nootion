@@ -733,7 +733,7 @@ it("includes ownerName and ownerAvatar on conversation list, read, and archived 
   expect(archived.find((c) => c.id === chat.id)).toMatchObject({ ownerName: me.name, ownerAvatar: expectedAvatar });
 });
 
-it("persists chat context window tokens/limit, computes auto-compact watermark consistently across web and MCP, and resets on compact/switch", async () => {
+it("persists chat context window, model-switch refresh, configurable auto-compact (auto/custom/off), and unified web/MCP evaluation", async () => {
   const { chat, token, say, read } = await begin(null);
   const call = async (key: string, p: string, payload?: object) => {
     const res = await app.inject({
@@ -746,74 +746,158 @@ it("persists chat context window tokens/limit, computes auto-compact watermark c
     return res.json();
   };
 
-  // Initial state: no reported context yet, autoCompact at 0
+  // Initial state (backward-compatible default): mode="auto", no reported context yet, autoCompact at 0
   expect((await read()).chat).toMatchObject({
     contextTokens: null,
     contextLimit: null,
-    autoCompact: { chars: 0, thresholdChars: 24_000, ratio: 0, nearThreshold: false },
+    autoCompactMode: "auto",
+    autoCompactThreshold: null,
+    autoCompactUnit: "chars",
+    autoCompact: {
+      mode: "auto",
+      enabled: true,
+      unit: "chars",
+      basis: "fallback_chars",
+      current: 0,
+      threshold: 24_000,
+      thresholdChars: 24_000,
+      chars: 0,
+      messageCount: 0,
+      eligible: false,
+      ratio: 0,
+      nearThreshold: false,
+      shouldCompact: false,
+    },
   });
 
-  // Runner reports real context window occupancy + limit via heartbeat
+  // Runner syncs local Codex model metadata (with real effective context windows) and reports GPT-6.3-Astra turn occupancy
   await call(token, "/api/agents/heartbeat", {
     status: "idle",
     chatId: chat.id,
     tokensDelta: 1200,
     inputTokensDelta: 900,
     outputTokensDelta: 300,
-    model: "claude-opus-4-6",
-    contextTokens: 54_000,
-    contextLimit: 200_000,
+    model: "gpt-6.3-astra",
+    contextTokens: 48_000,
+    contextLimit: 258_400,
+    tuning: {
+      model: true,
+      efforts: ["low", "medium", "high"],
+      models: [
+        { id: "gpt-6.3-astra", efforts: ["low", "high"], contextWindow: 258_400 },
+        { id: "gpt-6.2-sol", efforts: ["medium"], contextWindow: 475_000 },
+      ],
+    },
   });
 
-  // Send two long messages crossing >= 80% of 24,000 chars (19,200+)
-  const m1 = await say("a".repeat(10_000));
-  const m2 = await say("b".repeat(10_000));
+  // Send 7 messages totaling >24K chars (25.4K chars): on GPT-6.3-Astra (258.4K window, 48K tokens), auto mode uses tokens (193.8K threshold) -> NO false alert!
+  for (let i = 0; i < 6; i++) await say(`msg${i}-` + "a".repeat(3000));
+  const m7 = await say("msg6-" + "b".repeat(7400));
 
-  const webRead = (await read()).chat;
-  expect(webRead).toMatchObject({
-    contextTokens: 54_000,
-    contextLimit: 200_000,
-    autoCompact: { chars: 20_000, thresholdChars: 24_000, nearThreshold: true },
-  });
-  expect(webRead.autoCompact!.ratio).toBeCloseTo(20_000 / 24_000, 4);
-
-  // MCP query & readMessages endpoints expose identical context & autoCompact metadata
-  const mcpQuery = (await admin.get(url("/chats/query"))).json() as { chats: AgentChatInfo[] };
-  expect(mcpQuery.chats.find((c) => c.id === chat.id)).toMatchObject({
-    contextTokens: 54_000,
-    contextLimit: 200_000,
-    autoCompact: { chars: 20_000, thresholdChars: 24_000, nearThreshold: true },
-  });
-  const mcpRead = (await admin.get(url(`/chats/${chat.id}/messages`))).json() as { chat: AgentChatInfo };
-  expect(mcpRead.chat).toMatchObject({
-    contextTokens: 54_000,
-    contextLimit: 200_000,
-    autoCompact: { chars: 20_000, thresholdChars: 24_000, nearThreshold: true },
+  const gpt6Read = (await read()).chat;
+  expect(gpt6Read).toMatchObject({
+    contextTokens: 48_000,
+    contextLimit: 258_400,
+    autoCompact: {
+      mode: "auto",
+      enabled: true,
+      unit: "tokens",
+      basis: "tokens",
+      current: 48_000,
+      threshold: 193_800,
+      messageCount: 7,
+      eligible: true,
+      nearThreshold: false,
+      shouldCompact: false,
+    },
   });
 
-  // Unknown model: runner reports contextTokens with contextLimit: null (no guessed fake limit)
+  // Approaching 80% of 193.8K tokens (160K) with >6 messages triggers unified nearThreshold across web and MCP
   await call(token, "/api/agents/heartbeat", {
     status: "idle",
     chatId: chat.id,
-    contextTokens: 18_500,
-    contextLimit: null,
+    contextTokens: 160_000,
+    contextLimit: 258_400,
   });
-  expect((await read()).chat).toMatchObject({ contextTokens: 18_500, contextLimit: null });
+  const webNear = (await read()).chat;
+  expect(webNear.autoCompact).toMatchObject({
+    unit: "tokens",
+    current: 160_000,
+    threshold: 193_800,
+    nearThreshold: true,
+    shouldCompact: false,
+  });
+  const mcpQuery = (await admin.get(url("/chats/query"))).json() as { chats: AgentChatInfo[] };
+  expect(mcpQuery.chats.find((c) => c.id === chat.id)?.autoCompact).toEqual(webNear.autoCompact);
+  const mcpRead = (await admin.get(url(`/chats/${chat.id}/messages`))).json() as { chat: AgentChatInfo };
+  expect(mcpRead.chat.autoCompact).toEqual(webNear.autoCompact);
 
-  // Compacting (/summary) resets contextTokens to 0, contextLimit to null, and drops autoCompact below threshold
-  const summaryRes = await call(token, url(`/chats/${chat.id}/summary`), { summary: "Compact summary", seq: m2.seq });
+  // Switching model immediately refreshes contextLimit from trusted CLI metadata (258.4K -> 475K), clearing alert
+  const switchedSol = await admin.patch(url(`/chats/${chat.id}`), { model: "gpt-6.2-sol" });
+  expect(switchedSol.statusCode).toBe(200);
+  expect(switchedSol.json().chat).toMatchObject({
+    contextLimit: 475_000,
+    autoCompact: { unit: "tokens", threshold: 356_250, nearThreshold: false },
+  });
+
+  // Switching to an unknown model sets contextLimit: null (never guesses) and falls back to 24K chars cleanly
+  const switchedUnknown = await admin.patch(url(`/chats/${chat.id}`), { model: "custom-local-llm-v9" });
+  expect(switchedUnknown.statusCode).toBe(200);
+  expect(switchedUnknown.json().chat).toMatchObject({
+    contextLimit: null,
+    autoCompact: { unit: "chars", basis: "fallback_chars", threshold: 24_000, nearThreshold: true, shouldCompact: true },
+  });
+
+  // Custom mode persists per conversation (chars and tokens)
+  const customChars = await admin.patch(url(`/chats/${chat.id}`), {
+    autoCompactMode: "custom",
+    autoCompactThreshold: 80_000,
+    autoCompactUnit: "chars",
+  });
+  expect(customChars.statusCode).toBe(200);
+  expect(customChars.json().chat).toMatchObject({
+    autoCompactMode: "custom",
+    autoCompactThreshold: 80_000,
+    autoCompactUnit: "chars",
+    autoCompact: { mode: "custom", unit: "chars", basis: "custom_chars", threshold: 80_000, nearThreshold: false, shouldCompact: false },
+  });
+
+  // Off mode disables Nootion auto-compact alert while preserving manual compaction (/summary)
+  const turnedOff = await admin.patch(url(`/chats/${chat.id}`), { autoCompactMode: "off" });
+  expect(turnedOff.statusCode).toBe(200);
+  expect(turnedOff.json().chat).toMatchObject({
+    autoCompactMode: "off",
+    autoCompactThreshold: null,
+    autoCompact: { mode: "off", enabled: false, nearThreshold: false, shouldCompact: false },
+  });
+
+  // Manual compact (/summary) STILL works when auto-compact is off, resets contextTokens to 0 & unsummarized count to 0
+  const summaryRes = await call(token, url(`/chats/${chat.id}/summary`), { summary: "Compact summary", seq: m7.seq });
   expect(summaryRes.chat).toMatchObject({
     contextTokens: 0,
     contextLimit: null,
-    autoCompact: { chars: 0, thresholdChars: 24_000, ratio: 0, nearThreshold: false },
+    autoCompactMode: "off",
+    autoCompact: { mode: "off", enabled: false, chars: 0, messageCount: 0, nearThreshold: false },
   });
 
-  // Replacing a message (rewind) also resets contextTokens to 0
+  // Message-count boundary (<= 6): switch back to auto mode, send 2 huge messages (20K chars) -> NO false alert!
+  await admin.patch(url(`/chats/${chat.id}`), { autoCompactMode: "auto" });
+  await say("x".repeat(10_000));
+  const mSmall = await say("y".repeat(10_000));
+  expect((await read()).chat.autoCompact).toMatchObject({
+    mode: "auto",
+    unit: "chars",
+    chars: 20_000,
+    messageCount: 2,
+    eligible: false,
+    nearThreshold: false,
+    shouldCompact: false,
+  });
+
+  // Replacing a message (rewind) resets contextTokens to 0
   await call(token, "/api/agents/heartbeat", { status: "idle", chatId: chat.id, contextTokens: 12_000, contextLimit: 200_000 });
-  const m3 = await say("fresh turn");
   expect((await read()).chat.contextTokens).toBe(12_000);
-  const replaced = await admin.post(url(`/chats/${chat.id}/messages`), { body: "rewound turn", replaceId: m3.id });
+  const replaced = await admin.post(url(`/chats/${chat.id}/messages`), { body: "rewound turn", replaceId: mSmall.id });
   expect(replaced.statusCode).toBe(200);
   expect((await read()).chat.contextTokens).toBe(0);
-  expect(m1.id).toBeTruthy();
 });
