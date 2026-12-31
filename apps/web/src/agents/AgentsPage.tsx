@@ -186,7 +186,8 @@ export function AgentsPage() {
         userId,
         isOwner: w.role === "owner",
         personal: w.kind === "personal",
-        canEdit: atLeast(role, "editor"),
+        canEditRules: atLeast(role, "editor"),
+        canEdit: true,
         canComment: atLeast(role, "commenter"),
         openAgent,
         openTask: (id) => {
@@ -246,6 +247,15 @@ export function AgentsPage() {
   const wantedAgent = params.get("agent");
   const agent = [...team, ...theirs].find((a) => a.id === wantedAgent);
   const row = (a: AgentInSpaces, among: AgentInSpaces[], shown = a.agent, doing?: string | null, inProject: string | null = null) => {
+    if (shown.peer) return (
+      <div key={a.id} className="flex h-12 min-w-0 items-center gap-2 px-3">
+        <AgentMark agent={shown} kind={shown.kind} size={20} />
+        <div className="min-w-0 flex-1">
+          <div className="truncate text-sm" title={shown.name}>{shown.name}</div>
+          <div className="truncate text-xs text-dim">{[shown.kind, shown.effort, agentState(shown)].filter(Boolean).join(" / ")}</div>
+        </div>
+      </div>
+    );
     const item = (entry: AgentInSpaces, display = entry.agent, work?: string | null) => (
       <AgentRow
         agent={display}
@@ -540,7 +550,7 @@ export function AgentsPage() {
           <span className="min-w-0 flex-1 truncate">{t("agents.chat.archived")}</span>
           <ChevronRight size={16} className={opened.__history ? "rotate-90" : ""} />
         </RailRow>
-        {opened.__history && spaces.filter((s) => s.canEdit).map((s) => (
+        {opened.__history && spaces.map((s) => (
           <ArchivedChats key={s.spaceId} space={s} shown={!agent && !task && view === CHAT ? params.get("chat") : null} onOpen={(c) => openConversation(c.projectId, c.id)} />
         ))}
       </RailSection>
@@ -1106,6 +1116,7 @@ function ArchivedChats({ space, shown, onOpen }: { space: AgentSpace; shown: str
                 <span className="min-w-0 flex-1 truncate" title={title}>{title}</span>
               </RailRow>
             </div>
+            {chat.readOnly ? <span className="shrink-0 text-xs text-dim">{t("tokens.readOnly")}</span> : <>
             <IconButton label={t("agents.project.unarchive")} disabled={act.isPending} className="size-8 shrink-0 rounded-lg" data-chat-unarchive=""
               onClick={() => act.mutate({ path: `/chats/${chat.id}`, method: "PATCH", body: { archived: false } })}>
               <ArchiveRestore size={16} />
@@ -1116,6 +1127,7 @@ function ArchivedChats({ space, shown, onOpen }: { space: AgentSpace; shown: str
               }}>
               <Trash2 size={16} />
             </IconButton>
+            </>}
           </div>
         );
       })}

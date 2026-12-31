@@ -468,23 +468,34 @@ export function createAgentChats(app: FastifyInstance) {
     createdAt: chat.createdAt.toISOString(), updatedAt: chat.updatedAt.toISOString(),
   });
 
-  function sharedMessages(chat: Row): AgentMessageInfo[] {
-    const rows = db.select({ fromType: agentMessages.fromType,
+  function sharedMessages(chat: Row, caller: AgentCaller) {
+    const rows = db.select({ id: agentMessages.id, fromType: agentMessages.fromType,
       body: agentMessages.body, createdAt: agentMessages.createdAt })
       .from(agentMessages).where(and(eq(agentMessages.spaceId, chat.spaceId),
         eq(agentMessages.threadId, threadOf(chat.id)))).orderBy(asc(agentMessages.seq)).all();
-    return rows.map((m, index) => ({
+    // Only link tasks still shared in this project. Keep the original message IDs private.
+    const tasks: Record<string, AgentTaskInfo[]> = {};
+    const aliases = new Map(rows.map((m, index) => [m.id, chat.id + "-" + index]));
+    const linked = db.select({ id: agentTasks.id, messageId: agentTaskChats.messageId })
+      .from(agentTasks).innerJoin(agentTaskChats, eq(agentTaskChats.taskId, agentTasks.id))
+      .where(and(eq(agentTasks.spaceId, chat.spaceId), eq(agentTasks.projectId, chat.projectId!), eq(agentTaskChats.chatId, chat.id))).all();
+    for (const link of linked) {
+      const alias = link.messageId && aliases.get(link.messageId);
+      if (alias) (tasks[alias] ??= []).push(collab.getTask(chat.spaceId, link.id, caller));
+    }
+    const messages = rows.map((m, index): AgentMessageInfo => ({
       id: chat.id + "-" + index, seq: index + 1, cursor: "", spaceId: chat.spaceId,
       projectId: chat.projectId, threadId: threadOf(chat.id), taskId: null,
       fromType: m.fromType, fromUserId: null, fromAgentId: null, toAgentId: null,
       senderName: m.fromType, recipientName: null, kind: "message",
       body: m.body.split(/\r?\n/).map(line =>
-        /^(?:OK|Done|Approved|Tests passed|收到|同意|已完成|测试通过|验收通过|继续|谢谢)[。.!！]?$/iu.test(line.trim())
+        /^(?:OK|Done|Approved|Tests passed|Terminé|Approuvé|Tests réussis|Fertig|Genehmigt|Tests bestanden|Hecho|Aprobado|Pruebas superadas|Fatto|Approvato|Test superati|收到|同意|已完成|测试通过|验收通过|继续|谢谢)[。.!！]?$/iu.test(line.trim())
           ? line.trim() : "…").join("\n").replace(/…(?:\n…)+/g, "…"),
       files: [], attachmentUrl: null, replyToId: null, mentions: [], round: 0,
       pageId: null, commentThreadId: null, answeredAt: null, question: null,
       answerTo: null, readBy: [], createdAt: m.createdAt.toISOString(),
     }));
+    return { messages, tasks };
   }
 
   const teamOf = (userId: string, spaceId: string) => collab.listAgents(spaceId, { viewer: { userId, all: false } }).filter((a) => !a.parentAgentId && !a.revokedAt);
@@ -640,7 +651,7 @@ export function createAgentChats(app: FastifyInstance) {
       const peer = row(spaceId, id);
       if (caller.type === "human" && peer?.projectId && peer.ownerUserId !== caller.userId) {
         requireProject(spaceId, peer.projectId);
-        return { chat: sharedInfo(peer), messages: sharedMessages(peer), usageBy: [], tasks: {}, talks: {}, liveActivity: null };
+        return { chat: sharedInfo(peer), ...sharedMessages(peer, caller), usageBy: [], talks: {}, liveActivity: null };
       }
       const chat = own(caller, spaceId, id);
       const viewer = collab.viewerOf(caller, false);

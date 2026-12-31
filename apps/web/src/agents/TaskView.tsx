@@ -202,6 +202,11 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
                 <span>{t("agents.files.changes")}</span>
                 {changedCount > 0 && <span className="text-xs text-dim tabular-nums">{changedCount}</span>}
               </Button>
+              {!canEdit && task.project && (
+                <Button type="button" variant="ghost" onClick={() => setEditing(true)}>
+                  {t("agents.task.edit")}
+                </Button>
+              )}
               {canEdit && (
                 <TaskActions
                   task={task}
@@ -949,7 +954,9 @@ function TaskActions({
 }
 
 function EditTask({ task, onClose }: { task: AgentTaskInfo; onClose: () => void }) {
-  const { spaceId, projects } = useAgentSpace();
+  const space = useAgentSpace();
+  const { spaceId, projects } = space;
+  const textOnly = !mayChange(space, task);
   const save = useAgentAction(spaceId);
   const [draft, setDraft] = useState({
     title: task.title,
@@ -965,10 +972,11 @@ function EditTask({ task, onClose }: { task: AgentTaskInfo; onClose: () => void 
       className="space-y-4"
       onSubmit={(e) => {
         e.preventDefault();
-        save.mutate({ path: `/tasks/${task.id}`, method: "PATCH", body: { ...draft, fileIds: files.ids } }, { onSuccess: onClose });
+        save.mutate({ path: `/tasks/${task.id}`, method: "PATCH", body: textOnly ? { title: draft.title, description: draft.description, acceptanceCriteria: draft.acceptanceCriteria } : { ...draft, fileIds: files.ids } }, { onSuccess: onClose });
       }}
       data-task-edit-form
     >
+      {textOnly ? <TaskFields draft={draft} set={set} /> : (
       <div className="grid gap-x-6 gap-y-4 @4xl:grid-cols-[17rem_minmax(0,1fr)]">
         <PageTree
           className="h-80 @max-4xl:order-last @4xl:h-auto"
@@ -989,6 +997,7 @@ function EditTask({ task, onClose }: { task: AgentTaskInfo; onClose: () => void 
           </Labelled>
         </div>
       </div>
+      )}
       <ErrorText error={save.error} />
       <div className="flex justify-end gap-2">
         <Button type="button" variant="ghost" onClick={onClose}>
@@ -1018,7 +1027,7 @@ interface TaskDraft {
 }
 
 /** The text of a task: what to do, and how one will know that it is done. */
-export function TaskFields({ draft, set, files }: { draft: TaskDraft; set: (part: Partial<TaskDraft>) => void; files: Files }) {
+export function TaskFields({ draft, set, files }: { draft: TaskDraft; set: (part: Partial<TaskDraft>) => void; files?: Files }) {
   return (
     <>
       <div className="space-y-3">
@@ -1033,7 +1042,7 @@ export function TaskFields({ draft, set, files }: { draft: TaskDraft; set: (part
           data-task-title
         />
         {/* The pictures are part of what is described: under the words, in the same box. */}
-        <div {...files.target} className={`rounded-xl bg-fill focus-within:ring-2 focus-within:ring-accent ${files.over ? "ring-2 ring-accent" : ""}`}>
+        <div {...files?.target} className={`rounded-xl bg-fill focus-within:ring-2 focus-within:ring-accent ${files?.over ? "ring-2 ring-accent" : ""}`}>
           <textarea
             value={draft.description}
             onChange={(e) => set({ description: e.target.value })}
@@ -1042,10 +1051,12 @@ export function TaskFields({ draft, set, files }: { draft: TaskDraft; set: (part
             className="block h-60 w-full resize-none overflow-y-auto overscroll-contain bg-transparent px-4 py-3 text-sm outline-none placeholder:text-dim"
             data-task-description
           />
+          {files && <>
           <ChosenFiles files={files} preview className="max-h-40 overflow-y-auto overscroll-contain px-4 *:bg-card" />
           <div className="flex h-12 items-center px-2">
             <AttachButton files={files} label />
           </div>
+          </>}
         </div>
       </div>
       <Section title={t("agents.task.acceptance")}>

@@ -1,3 +1,4 @@
+import { ProjectPeople } from "./ProjectPeople";
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, CheckCircle2, Folder, FolderGit2, GitBranch, Loader2, Lock, Maximize2, Minimize2, RefreshCw, UserPlus } from "lucide-react";
@@ -82,7 +83,8 @@ function ProjectForm({
   onDeleted: () => void;
   children: React.ReactNode;
 }) {
-  const { spaceId, canEdit, allAgents, projects, openAgent } = useAgentSpace();
+  const { spaceId, canEdit: canManage, agents, allAgents, projects, openAgent } = useAgentSpace();
+  const canEdit = canManage || !!project;
   const qc = useQueryClient();
   const githubRepos = useQuery({
     queryKey: githubReposKey,
@@ -141,7 +143,7 @@ function ProjectForm({
   const [badRepository, setBadRepository] = useState(false);
   const [rulesFullscreen, setRulesFullscreen] = useState(false);
   const set = (part: Partial<typeof draft>) => setDraft((d) => ({ ...d, ...part }));
-  const removedMembers = liveProject ? allAgents.filter((a) => !a.revokedAt && liveProject.removedAgentIds?.includes(a.id)) : [];
+  const removedMembers = liveProject ? allAgents.filter((a) => !a.peer && !a.revokedAt && liveProject.removedAgentIds?.includes(a.id)) : [];
 
   const shown = useShown();
   useEffect(() => {
@@ -169,7 +171,7 @@ function ProjectForm({
           {
             path: project ? `/projects/${project.id}` : "/projects",
             method: project ? "PATCH" : "POST",
-            body: { ...draft, name, ...(project ? { assigneeAgentIds: [], reviewerAgentId: null } : {}) },
+            body: { ...draft, name, ...(project && project.repository === draft.repository ? { repository: undefined } : {}) },
           },
           { onSuccess: ({ project: saved }) => onSaved(saved) },
         );
@@ -225,6 +227,16 @@ function ProjectForm({
               className="ag-scroll -m-1 flex min-h-0 min-w-0 flex-col gap-5 p-1 md:overflow-y-auto md:overscroll-contain"
               data-project-settings
             >
+              {liveProject && <ProjectPeople projectId={liveProject.id} />}
+              {liveProject && canManage && (
+                <select aria-label={t("agents.project.addMember")} value="" disabled={memberAct.isPending}
+                  className="h-9 min-w-0 shrink-0 truncate rounded-lg bg-fill px-2 text-sm focus-visible:ring-2 focus-visible:ring-accent"
+                  onChange={e => memberAct.mutate({ path: `/projects/${liveProject.id}/members/${e.target.value}`, method: "PUT" })}>
+                  <option value="" disabled>{t("agents.project.addMember")}</option>
+                  {agents.filter(a => !a.revokedAt && !a.archived && !a.parentAgentId && !liveProject.memberAgentIds.includes(a.id))
+                    .map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
+                </select>
+              )}
               <Section
                 title={t("agents.project.repository")}
                 aside={
@@ -412,7 +424,7 @@ function ProjectForm({
         </div>
 
         <PaneFoot>
-          {project && canEdit && (
+          {project && canManage && (
             <div className="flex items-center gap-2">
               <Button
                 type="button"

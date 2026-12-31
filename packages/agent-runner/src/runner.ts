@@ -2050,6 +2050,11 @@ export class AgentRunner {
 
   /** Claims a task if need be, and works on it beside the others. */
   private async startImplementation(spaceId: string, me: AgentInfo, task: AgentTaskInfo, needsClaim: boolean): Promise<void> {
+    // Membership and presets may have changed between polling the roster and finding the task.
+    const who = await this.api<AgentWhoamiResponse>("GET", "/agents/whoami");
+    const current = who.spaces.find(s => s.spaceId === spaceId && s.agent.id === me.id)?.agent;
+    if (!current || current.paused || current.revokedAt || current.ownerUserId !== me.ownerUserId) return;
+    me = current;
     const repoDir = this.repoFor(task) ?? this.config.repoDir;
     const isolated = this.isolates(task, repoDir);
     // In the same folder they would write over each other: it waits.

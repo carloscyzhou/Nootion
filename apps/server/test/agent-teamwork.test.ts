@@ -138,6 +138,7 @@ describe("agents of several people in one space", () => {
     const path = url("/tasks/" + task.id);
     expect((await lea.get(url("/tasks"))).json().tasks).toMatchObject([{ id: task.id }]);
     expect((await admin.patch(path, { assignedUserId: leaId })).json().task.assignedUserId).toBe(leaId);
+    expect((await events("task_status_changed", lea)).some(e => e.payload.assignedName === "Lea")).toBe(true);
     expect((await mine.call("task_claim", { task_id: task.id })).error).toBe(true);
     expect((await admin.patch(path, { assigneeAgentIds: [hers.id] })).statusCode).toBe(403);
     expect((await lea.patch(path, { assigneeAgentIds: [mine.id] })).statusCode).toBe(403);
@@ -147,7 +148,12 @@ describe("agents of several people in one space", () => {
     expect((await hers.call("task_claim", { task_id: task.id })).error).toBe(false);
     expect((await hers.call("task_submit", { task_id: task.id, result_summary: "done" })).error).toBe(false);
     expect((await lea.post(path + "/review", { verdict: "approve", comment: "ok" })).statusCode).toBe(403);
-    expect((await admin.post(path + "/review", { verdict: "approve", comment: "ok" })).json().task.status).toBe("done");
+    const discussion = await admin.get(url("/messages/thread?taskId=" + task.id));
+    expect(discussion.statusCode).toBe(200);
+    expect(discussion.body).not.toContain("secret-laptop");
+    const approved = (await admin.post(path + "/review", { verdict: "approve", comment: "ok" })).json().task;
+    expect(approved.status).toBe("done");
+    expect(JSON.stringify(approved)).not.toContain("secret-laptop");
   });
 
   it("are seen by their own person, and by others only when they ask", async () => {

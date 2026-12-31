@@ -33,6 +33,7 @@ export interface AgentSpace {
   isOwner: boolean;
   personal: boolean;
   /** Editors act on tasks; the others read. */
+  canEditRules?: boolean;
   canEdit: boolean;
   canComment: boolean;
   openTask: (id: string | null) => void;
@@ -68,9 +69,10 @@ export interface AgentInSpaces {
 export function agentsOf(spaces: Pick<AgentSpace, "agents">[]): AgentInSpaces[] {
   const found = new Map<string, AgentInSpaces>();
   for (const agent of spaces.flatMap((s) => s.agents)) {
-    const known = found.get(agent.identityId);
+    const key = agent.peer ? agent.id : agent.identityId;
+    const known = found.get(key);
     if (known) known.members.push(agent);
-    else found.set(agent.identityId, { id: agent.identityId, agent, members: [agent] });
+    else found.set(key, { id: key, agent, members: [agent] });
   }
   return [...found.values()];
 }
@@ -156,8 +158,8 @@ export function heldUp(tasks: AgentTaskInfo[]): { blocked: number; asking: numbe
 export const isRounds = (body: string) => body.startsWith("🛑");
 
 /** Whether one decides about a task: whose it is, or who runs the space. */
-export const mayChange = (space: Pick<AgentSpace, "canEdit" | "isOwner" | "userId">, task: Pick<AgentTaskInfo, "ownerUserId">) =>
-  space.canEdit && (space.isOwner || !task.ownerUserId || task.ownerUserId === space.userId);
+export const mayChange = (space: Pick<AgentSpace, "canEdit" | "isOwner" | "userId">, task: Pick<AgentTaskInfo, "ownerUserId"> & Partial<Pick<AgentTaskInfo, "project">>) =>
+  space.canEdit && ((space.isOwner && !task.project) || !task.ownerUserId || task.ownerUserId === space.userId);
 
 const PRIORITY_RANK = { urgent: 0, high: 1, medium: 2, low: 3 };
 

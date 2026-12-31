@@ -36,10 +36,10 @@ export function RulesDialog({ onClose }: { onClose: () => void }) {
 }
 
 function RulesForm({ spaces }: { spaces: ReturnType<typeof useAgentBoard> }) {
-  const canEdit = spaces.some((s) => s.canEdit);
+  const canEdit = spaces.some((s) => s.canEditRules);
   const rules = common(spaces.map((s) => s.settings.rules)) ?? spaces.find((s) => s.settings.rules.trim())?.settings.rules ?? "";
   const draft = useDraft(rules, (text) =>
-    spaces.filter((s) => s.canEdit).map((s) => ({ spaceId: s.spaceId, path: "/settings", method: "PUT", body: { rules: text } })),
+    spaces.filter((s) => s.canEditRules).map((s) => ({ spaceId: s.spaceId, path: "/settings", method: "PUT", body: { rules: text } })),
   );
   return (
     <form

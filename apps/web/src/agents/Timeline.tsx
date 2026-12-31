@@ -1,3 +1,4 @@
+import { ProjectPeople } from "./ProjectPeople";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { CheckCheck, ChevronRight, Clock, CornerUpLeft, X } from "lucide-react";
@@ -77,7 +78,7 @@ const SYSTEM = new Set<AgentEventInfo["eventType"]>([
 ]);
 /** What only keeps things running, or changes nothing one waits for: folded away under one line. */
 const isSystem = (e: AgentEventInfo) =>
-  SYSTEM.has(e.eventType) || (e.eventType === "task_status_changed" && (!e.payload.newStatus || e.payload.newStatus === e.payload.previousStatus));
+  SYSTEM.has(e.eventType) || (e.eventType === "task_status_changed" && !("assignedName" in e.payload) && (!e.payload.newStatus || e.payload.newStatus === e.payload.previousStatus));
 
 /** What the tools were that a command line used, the last ones. */
 const toolsOf = ({ payload }: AgentEventInfo): string[] =>
@@ -183,6 +184,7 @@ export function sentence(e: AgentEventInfo, nameOf: (agentId: string) => string 
       if (p.auto) return { who: null, what: t("agents.event.task_auto_done"), more: "" };
       return { who, what: t(p.verdict === "approve" ? "agents.event.task_accepted" : "agents.event.task_sent_back"), more: text(p.comment) };
     case "task_status_changed": {
+      if ("assignedName" in p) return { who, what: t("agents.event.task_updated"), more: text(p.assignedName) || t("agents.task.unassigned") };
       const status = AGENT_TASK_STATUSES.find((s) => s === p.newStatus) as AgentTaskStatus | undefined;
       return status && p.newStatus !== p.previousStatus
         ? { who, what: t("agents.event.task_status_changed", { status: t(`agents.status.${status}`) }), more: "" }
@@ -193,7 +195,7 @@ export function sentence(e: AgentEventInfo, nameOf: (agentId: string) => string 
       const start = startedWith(e);
       if (start !== null) return { who, what: t("agents.event.task_started"), more: start };
       const note = progressText(text(p.progressNote));
-      return note ? { who, what: typeof p.percent === "number" ? `${p.percent}%` : "", more: note } : null;
+      return note || typeof p.percent === "number" ? { who, what: typeof p.percent === "number" ? `${p.percent}%` : "", more: note } : null;
     }
     case "task_activity": {
       const files = typeof p.filesChanged === "number" ? p.filesChanged : null;
@@ -348,6 +350,8 @@ export function Timeline({
   onSentBack?: () => void;
 }) {
   const { spaceId, canComment, showOthers, allAgents, tasks, openTask } = useAgentSpace();
+  const current = tasks.find(x => x.id === taskId);
+  const mayDiscuss = canComment || !!current?.project || !!projectId;
   const [replyTo, setReplyTo] = useState<AgentMessageInfo | null>(null);
   const [systemOpen, setSystemOpen] = useState(false);
   const [groupMode, setGroupMode] = useState<"grouped" | "flat">(taskId ? "flat" : "grouped");
@@ -412,9 +416,12 @@ export function Timeline({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-agents-timeline>
-      {canComment && (
+      {mayDiscuss && (
         <div className={`shrink-0 pt-1 pb-3 ${pad}`}>
           <div>
+            {current?.project && current.status === "todo" && !current.assigneeAgentId && !current.assigneeAgentIds.length && !current.invited.length && (
+              <ProjectPeople projectId={current.project.id} task={current} />
+            )}
             <Composer
               key={taskId ?? projectId ?? ""}
               taskId={taskId}
@@ -500,7 +507,7 @@ export function Timeline({
                     <ol className="divide-y divide-line px-4 py-1">
                       {group.items.map(({ id, message, event, more, talk }) =>
                         message ? (
-                          <MessageItem key={id} message={message} talk={talk} showTask={false} onReply={canComment ? () => reply(message) : undefined} />
+                          <MessageItem key={id} message={message} talk={talk} showTask={false} onReply={mayDiscuss ? () => reply(message) : undefined} />
                         ) : (
                           <EventItem key={id} event={event!} earlier={more} showTask={false} />
                         ),
@@ -515,7 +522,7 @@ export function Timeline({
           <ol>
             {items.map(({ id, message, event, more, talk }) =>
               message ? (
-                <MessageItem key={id} message={message} talk={talk} showTask={!taskId} onReply={canComment ? () => reply(message) : undefined} />
+                <MessageItem key={id} message={message} talk={talk} showTask={!taskId} onReply={mayDiscuss ? () => reply(message) : undefined} />
               ) : (
                 <EventItem key={id} event={event!} earlier={more} showTask={!taskId} />
               ),

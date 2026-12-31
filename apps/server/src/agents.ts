@@ -850,13 +850,19 @@ export function createAgentCollaboration(app: FastifyInstance) {
   }
 
   function nameMaps(spaceId: string, viewerId?: string) {
+    const hidden = new Map<string, string>();
     const agentNames = new Map(
       db
         .select({ id: agents.id, name: agents.name, kind: agents.kind, owner: agents.ownerUserId })
         .from(agents)
         .where(eq(agents.spaceId, spaceId))
         .all()
-        .map((a) => [a.id, viewerId && viewerId !== a.owner ? (isKnownKind(a.kind) ? a.kind : "other") : a.name]),
+        .map((a) => {
+          const peer = viewerId && viewerId !== a.owner;
+          const name = peer ? (isKnownKind(a.kind) ? a.kind : "other") : a.name;
+          if (peer && a.name && name !== a.name) hidden.set(a.name, name);
+          return [a.id, name] as const;
+        }),
     );
     const userNames = new Map(
       db
@@ -883,7 +889,15 @@ export function createAgentCollaboration(app: FastifyInstance) {
         .all()
         .flatMap((m) => (m.taskId && m.question ? [[m.taskId, m] as const] : [])),
     );
-    return { agentNames, userNames, projects, openQuestions };
+    const visibleText = (text: string) => {
+      for (const [real, label] of hidden) {
+        if (!text.includes(real)) continue;
+        const escaped = real.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        text = text.replace(new RegExp(`(?<![\\w-])${escaped}(?![\\w-])`, "g"), label);
+      }
+      return text;
+    };
+    return { agentNames, userNames, projects, openQuestions, visibleText };
   }
 
   const iso = (ms: number | undefined) => (ms ? new Date(ms).toISOString() : null);
@@ -1022,7 +1036,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
     row: typeof agentMessages.$inferSelect,
     names?: ReturnType<typeof nameMaps>,
   ): AgentMessageInfo {
-    const { agentNames, userNames } = names ?? nameMaps(row.spaceId);
+    const { agentNames, userNames, visibleText } = names ?? nameMaps(row.spaceId);
     const senderName =
       row.fromType === "system"
         ? "System"
@@ -1044,7 +1058,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       toAgentId: row.toAgentId,
       recipientName: row.toAgentId ? (agentNames.get(row.toAgentId) ?? null) : null,
       kind: row.kind,
-      body: row.body,
+      body: visibleText(row.body),
       files: agentFilesOf(db, row.fileIds),
       attachmentUrl: row.attachmentUrl,
       replyToId: row.replyToId,
@@ -1150,7 +1164,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
     const locale = (db.select({ locale: users.locale }).from(users).where(eq(users.id, chat.ownerUserId)).get()?.locale ?? "en") as Locale;
     const executorId = task.lastSubmittedByAgentId ?? task.assigneeAgentId;
     const senderAgent = executorId && ownerOf(executorId) === chat.ownerUserId ? agentRow(executorId) : undefined;
-    const reviewerName = task.reviewerAgentId ? agentRow(task.reviewerAgentId)?.name ?? null : null;
+    const reviewerName = task.reviewerAgentId ? nameMaps(chat.spaceId, chat.ownerUserId).agentNames.get(task.reviewerAgentId) ?? null : null;
 
     const body = formatChatTaskReceipt(locale, {
       taskId: task.id,
@@ -1159,7 +1173,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       resultSummary: task.resultSummary,
       reviewComment: opts.reviewComment ?? null,
       blockedReason: task.blockedReason,
-      branch: task.branch,
+      branch: senderAgent ? task.branch : null,
       prUrl: task.prUrl,
       testResult: task.testResult,
       reviewerName,
@@ -2245,7 +2259,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       throw new HttpError(404, "agent_not_found", `There is no agent "${agentId}" ${on ? "in this space" : "on this project"}.`);
     }
     requireManager(spaceId, actorUserId, agent, "project_member");
-    if (membersOf(projectId).some((m) => m.agentId === agentId && !m.removedAt) === on) return toProject(project);
+    if (membersOf(projectId).some((m) => m.agentId === agentId && !m.removedAt) === on) return projectView(project, actorUserId);
     const ids = [agentId, ...membersOf(projectId).filter((m) => parentOf(m.agentId) === agentId).map((m) => m.agentId)];
     const without = (list: string[]) => list.filter((id) => !ids.includes(id));
     db.transaction(() => {
@@ -2292,7 +2306,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       logEvent(spaceId, "project_member_removed", { agentId, actorUserId, payload: { projectId, project: project.name, name: agent.name, returned: waiting.map((x) => x.id) }, now });
     });
     notifySpaceUi(spaceId);
-    return toProject(projectRow(spaceId, projectId));
+    return projectView(projectRow(spaceId, projectId), actorUserId);
   }
 
   const toProject = ({ createdAt, updatedAt, archivedAt, ...p }: typeof agentProjects.$inferSelect, members = membersOf(p.id)): AgentProject => ({
@@ -2315,8 +2329,10 @@ export function createAgentCollaboration(app: FastifyInstance) {
     .where(eq(effectiveWorkspaceMembers.workspaceId, spaceId)).all().map(u => ({ id: u.id, name: u.name, avatar: avatarUrl(u) }));
 
   const publicRepository = (repo: string) => /^(?:(?:https:\/\/github\.com\/|git@github\.com:))?[\w-]+\/[\w.-]+$/.test(repo) ? repo : "";
+  const projectView = (row: typeof agentProjects.$inferSelect, viewerId?: string) =>
+    viewerId && row.ownerUserId !== viewerId ? { ...toProject(row), repository: publicRepository(row.repository) } : toProject(row);
   const listProjects = (spaceId: string, viewerId?: string): AgentProject[] =>
-    db.select().from(agentProjects).where(eq(agentProjects.spaceId, spaceId)).orderBy(asc(agentProjects.createdAt)).all().map((p) => viewerId && p.ownerUserId !== viewerId ? { ...toProject(p), repository: publicRepository(p.repository) } : toProject(p));
+    db.select().from(agentProjects).where(eq(agentProjects.spaceId, spaceId)).orderBy(asc(agentProjects.createdAt)).all().map((p) => projectView(p, viewerId));
 
   /** Its agents and pages, as sent: known in this space, each one once. */
   function checkedProject(spaceId: string, actorUserId: string, input: AgentProjectUpdate): AgentProjectUpdate {
@@ -2376,8 +2392,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       .get();
     joinProject(row.id, row.assigneeAgentIds, now);
     logEvent(spaceId, "project_updated", { ...projectActor(actorUserId, byAgentId), payload: { projectId, project: row.name, changed: Object.keys(input), actor: byAgentId ? "agent" : "person", ...(byAgentId ? { byAgentId } : {}) }, now });
-    const result = toProject(row);
-    return row.ownerUserId === actorUserId ? result : { ...result, repository: publicRepository(result.repository) };
+    return projectView(row, actorUserId);
   }
 
   /**
@@ -2575,7 +2590,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
     return {
       agent: ownInfo(row, now),
       space: { id: spaceId, name: db.select({ name: workspaces.name }).from(workspaces).where(eq(workspaces.id, spaceId)).get()!.name },
-      project: project ? toProject(project) : null,
+      project: project ? projectView(project, via.userId) : null,
       rules: [settingsOf(row).rules, project?.rules].filter(Boolean).join("\n\n"),
       team: listAgents(spaceId, { now, viewer: { userId: via.userId } }).filter((a) => a.id !== row.id && (a.scope === "global" || a.projectId === projectId || projectId === null)),
       resumed,
@@ -3696,12 +3711,17 @@ export function createAgentCollaboration(app: FastifyInstance) {
       for (const i of db.select().from(agentIdentities).where(inArray(agentIdentities.id, ids)).all()) identities.set(i.id, i);
     }
     const people = opts.viewer?.all ? projectPeople(spaceId) : [];
+    const activeRuns = new Map(taskIds.length && opts.viewer?.all
+      ? db.select({ id: agentTasks.id, ran: agentTasks.ran }).from(agentTasks)
+          .where(and(eq(agentTasks.spaceId, spaceId), inArray(agentTasks.id, taskIds))).all().map(t => [t.id, t.ran])
+      : []);
     return rows.map((r) => {
       const info = toAgentInfo(r, titles, now);
       if (opts.viewer && r.ownerUserId !== opts.viewer.userId) {
         const kind = isKnownKind(r.kind) ? r.kind : "other";
-        const model = info.tuning?.models.some(m => m.id === info.model) && /^[a-z0-9._-]+$/i.test(info.model) ? info.model : "";
-        const effort = /^[a-z]+$/i.test(info.effort) ? info.effort : "";
+        const run = r.currentTaskId ? activeRuns.get(r.currentTaskId) : undefined;
+        const model = run?.model && /^[a-z0-9._-]+$/i.test(run.model) ? run.model : "";
+        const effort = run?.effort && /^[a-z]+$/i.test(run.effort) ? run.effort : "";
         return {
           peer: true, id: r.id, identityId: "", spaceId, ownerUserId: r.ownerUserId, ownerName: info.ownerName,
           ownerAvatar: people.find(p => p.id === r.ownerUserId)?.avatar ?? null,
@@ -3927,7 +3947,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       });
 
       tellInvited(caller, row, invited, now);
-      const info = toTaskInfo(row);
+      const info = toTaskInfo(row, nameMaps(spaceId, caller.userId));
       const summary = `Task created: ${row.title}`;
       if (given.length) pushAssigned(info, given, summary);
       else emitPush({ type: "task_created", spaceId, taskId: row.id, targetAgentId: null, summary, task: info });
@@ -3996,7 +4016,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         body: `💡 **${proposer}** proposed task **${row.title}** (to be confirmed).`,
         now,
       });
-      const info = toTaskInfo(row);
+      const info = toTaskInfo(row, nameMaps(spaceId, caller.userId));
       emitPush({
         seq: sysMsg.seq,
         type: "task_created",
@@ -4231,7 +4251,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         return updated;
       });
 
-      const info = toTaskInfo(claimedRow);
+      const info = toTaskInfo(claimedRow, nameMaps(spaceId, caller.userId));
       emitPush({
         type: "task_updated",
         spaceId,
@@ -4853,7 +4873,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
           kind: task.skipReview ? "status_update" : "review_request",
           body: [
             task.skipReview ? `**${submitterName}** finished **${updated.title}**.` : `**${submitterName}** submitted **${updated.title}** for review.`,
-            updated.branch ? `- Branch: \`${updated.branch}\`` : null,
+            updated.branch && !updated.projectId ? `- Branch: \`${updated.branch}\`` : null,
             updated.prUrl ? `- PR: ${updated.prUrl}` : null,
             updated.testResult ? `- Tests: ${updated.testResult}` : null,
             `\n${updated.resultSummary ?? ""}`,
@@ -4967,7 +4987,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
   }
 
   function reviewTask(caller: AgentCaller, spaceId: string, taskId: string, input: TaskReviewInput, now = new Date()): AgentTaskInfo {
-    return withIdempotency(spaceId, caller, `task_review:${taskId}`, input.idempotencyKey, () => {
+    const reviewed = withIdempotency(spaceId, caller, `task_review:${taskId}`, input.idempotencyKey, () => {
       const task = taskFor(caller, spaceId, taskId, "task_review");
 
       let reviewerName = "Human";
@@ -5119,6 +5139,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       });
       return info;
     });
+    return getTask(spaceId, reviewed.id, caller);
   }
 
   function blockTask(caller: AgentCaller, spaceId: string, taskId: string, input: TaskBlockInput, now = new Date()): AgentTaskInfo {
@@ -5580,7 +5601,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
     const named = givenTo(spaceId, input);
     if (task.projectId || input.projectId) {
       for (const agentId of named ?? []) requireReachable(caller, spaceId, agentId, "task_assign");
-      if (named || input.status || input.model !== undefined || input.effort !== undefined) {
+      if (!collaboration && input.assignedUserId === undefined) {
         requireReachable(caller, spaceId, task.assigneeAgentId, "task_update");
       }
     }
@@ -5713,7 +5734,10 @@ export function createAgentCollaboration(app: FastifyInstance) {
       payload: {
         previousStatus: prevStatus,
         newStatus: updated.status,
-        assignedUserId: updated.assignedUserId,
+        ...(task.assignedUserId !== updated.assignedUserId ? {
+          assignedUserId: updated.assignedUserId,
+          assignedName: updated.assignedUserId ? userNameOf(updated.assignedUserId) : null,
+        } : {}),
         assigneeAgentId: updated.assigneeAgentId,
         ...(updated.model !== task.model || updated.effort !== task.effort
           ? { before: { model: task.model, effort: task.effort }, after: { model: updated.model, effort: updated.effort } }
@@ -6372,7 +6396,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
     const recent = (truncatedCount > 0 ? filtered.slice(truncatedCount) : filtered).map((r) => toMessageInfo(r, names));
     const specTask = opts.taskId && sinceSeq === null ? db.select().from(agentTasks).where(and(eq(agentTasks.id, opts.taskId), eq(agentTasks.spaceId, spaceId))).get() : undefined;
     // What the messages below say already isn't said twice.
-    const effectiveSpec = specTask ? buildEffectiveSpec(specTask, older) : "";
+    const effectiveSpec = specTask ? names.visibleText(buildEffectiveSpec(specTask, older)) : "";
 
     const summaryBits: string[] = [`Total messages: ${all.length} (max round: ${maxRound}).`];
     if (sinceSeq !== null) summaryBits.push(`Incremental since seq:${sinceSeq}: ${afterCursor.length} new message(s).`);
@@ -6581,7 +6605,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       eventType: r.eventType,
       payload: opts.viewer && (r.agentId ? ownerOf(r.agentId) !== opts.viewer.userId : r.actorUserId !== opts.viewer.userId)
         ? Object.fromEntries(Object.entries(r.payload ?? {}).filter(([key]) =>
-          ["previousStatus", "newStatus", "assignedUserId", "projectId", "progressPercent"].includes(key) || (key === "why" && r.payload.why === "owner_lost_access"))) : r.payload,
+          ["previousStatus", "newStatus", "assignedUserId", "assignedName", "projectId", "progressPercent", "percent", "done", "steps"].includes(key) || (key === "why" && r.payload.why === "owner_lost_access"))) : r.payload,
       createdAt: r.createdAt.toISOString(),
     }));
     return { events, nextCursor };
@@ -6683,7 +6707,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
             id: d.id,
             title: d.title,
             status: d.status,
-            branch: d.branch,
+            branch: userId && ownerOf(d.assigneeAgentId ?? d.lastSubmittedByAgentId) !== userId ? null : d.branch,
             prUrl: d.prUrl,
             resultSummary: d.resultSummary,
             files: agentFilesOf(db, d.resultFileIds),
@@ -6748,7 +6772,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
     const afterCursor = from !== undefined ? signalMsgs.filter((m) => m.seq > from) : signalMsgs;
     const boundedLimit = Math.min(Math.max(recentMessages, 1), compact ? 12 : 25);
     const recentRaw = afterCursor.slice(-boundedLimit).map((m) => toMessageInfo(m, names));
-    const effectiveSpec = compact ? buildEffectiveSpec(taskRow, allTaskMsgs) : "";
+    const effectiveSpec = compact ? names.visibleText(buildEffectiveSpec(taskRow, allTaskMsgs)) : "";
 
     const actorOwnerId = reader?.ownerUserId ?? userId;
     const ownerSkills = actorOwnerId
@@ -6871,7 +6895,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         totalMessages: allTaskMsgs.length,
         maxRoundsSeen,
         maxThreadRounds: AGENT_LIMITS.threadRounds,
-        latestReviewFeedback: latestReview?.body ?? null,
+        latestReviewFeedback: latestReview ? names.visibleText(latestReview.body) : null,
         openQuestions,
         recentMessages: recent,
         nextCursor: maxSeq !== null ? `seq:${maxSeq}` : null,
@@ -7237,14 +7261,17 @@ export function createAgentCollaboration(app: FastifyInstance) {
       }
       if (event.message) {
         const msg = event.message;
+        const names = nameMaps(opts.spaceId, userId);
+        const body = names.visibleText(msg.body);
+        event = { ...event, summary: names.visibleText(event.summary), message: { ...msg, body } };
         if (msg.fromAgentId && ownerOf(msg.fromAgentId) !== userId || msg.toAgentId && ownerOf(msg.toAgentId) !== userId) {
-          event = { ...event, summary: "", message: { ...msg, senderName: msg.fromAgentId ? "Agent" : msg.senderName,
+          event = { ...event, summary: "", message: { ...msg, body, senderName: msg.fromAgentId ? "Agent" : msg.senderName,
             recipientName: null, activity: null, readBy: [] } };
         }
       }
       if (!opts.agentId) {
         if (event.targetAgentId && ownerOf(event.targetAgentId) !== userId) return;
-        if (event.message && !messageFor({ userId }, event.message)) return;
+        if (event.message && !event.message.projectId && !event.task?.project && !messageFor({ userId }, event.message)) return;
         if (!event.message) {
           opts.send({ ...event, summary: "" });
           return;

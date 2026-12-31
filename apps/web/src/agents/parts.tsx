@@ -1,3 +1,4 @@
+import { Avatar } from "../components/Avatar";
 import { Fragment, useEffect, useId, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { AlertTriangle, Bot, Check, ChevronDown, Copy, Loader2 } from "lucide-react";
 import {
@@ -180,7 +181,11 @@ export function AgentMark({ kind, size = 22, agent }: { kind: AgentKind; size?: 
           <Bot className="h-full w-full text-dim" strokeWidth={1.75} />
         )}
       </span>
-      {dot && (
+      {agent?.peer ? (
+        <span className="absolute -right-1 -bottom-1 rounded-full ring-1 ring-canvas" title={agent.ownerName}>
+          <Avatar name={agent.ownerName} url={agent.ownerAvatar} size={Math.max(12, Math.round(size / 2))} />
+        </span>
+      ) : dot && (
         <span
           className={`absolute rounded-full ring-2 ring-canvas ${size > 60 ? "-right-1 -bottom-1 size-4 ring-4" : tile ? "-right-0.5 -bottom-0.5 size-2.5" : "-right-0.5 -bottom-0.5 size-1.5"} ${dot}`}
         />
