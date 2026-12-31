@@ -734,7 +734,8 @@ export const defaultCliAnswerer: AgentAnswerer = async (input) => {
     ? buildChatInvocation(input.kind, input.cwd, prompt, input.tune, input.sessionId, mcpOpts)
     : buildAnswerInvocation(input.kind, input.cwd, prompt, input.tune, input.sessionId, mcpOpts);
   const { stdout, stderr } = await runCli(input.kind, spec, input.cwd, {
-    timeout: 10 * 60_000,
+    // Project chats with full CLI access do real work (edit, test, push): ten minutes killed them mid-run.
+    timeout: (input.fullAccess ? 60 : 10) * 60_000,
     onActivity: input.onActivity,
     onProgress: input.onProgress,
     signal: input.signal,
@@ -901,6 +902,7 @@ async function runCli(
     probe,
     logDir,
     gitCredential,
+    timeout,
     ...opts
   }: {
     timeout?: number;
@@ -948,6 +950,7 @@ async function runCli(
     throw new Error(typeof opts.signal.reason === "string" && opts.signal.reason ? opts.signal.reason : "aborted");
   }
   let exitCode: number | null;
+  let timedOut = false;
   try {
     exitCode = await new Promise<number | null>((resolve, reject) => {
       const seenStreamIds = new Set<string>();
@@ -965,6 +968,7 @@ async function runCli(
       const pollTimer = transcriptWatcher ? setInterval(() => transcriptWatcher.poll(), 500) : null;
       pollTimer?.unref();
       let forceKillTimer: ReturnType<typeof setTimeout> | null = null;
+      let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
       let toolWatcher: ReturnType<typeof watchToolStream> | null = null;
       let runWatcher: ReturnType<typeof watchRun> | null = null;
       // Told on the way: a long run, or one stopped before its end, says how much of the plan is used all the same.
@@ -982,6 +986,7 @@ async function runCli(
         planWatcher?.flush();
         if (pollTimer) clearInterval(pollTimer);
         if (forceKillTimer) clearTimeout(forceKillTimer);
+        if (timeoutTimer) clearTimeout(timeoutTimer);
         toolWatcher?.flush();
         runWatcher?.flush();
         transcriptWatcher?.flush();
@@ -1004,6 +1009,18 @@ async function runCli(
         forceKillTimer.unref?.();
       };
       opts.signal?.addEventListener("abort", onSignalAbort, { once: true });
+      if (timeout) {
+        timeoutTimer = setTimeout(() => {
+          timedOut = true;
+          try {
+            child.kill("SIGTERM");
+          } catch {
+            // Already exited.
+          }
+          onSignalAbort();
+        }, timeout);
+        timeoutTimer.unref?.();
+      }
       child.stdout.on("data", (chunk: Buffer) => stdoutChunks.push(chunk));
       if (planWatcher) child.stdout.on("data", planWatcher);
       child.stderr.on("data", (chunk: Buffer) => stderrChunks.push(chunk));
@@ -1058,6 +1075,15 @@ async function runCli(
     }
     throw err;
   }
+  if (timedOut && probe) {
+    throw new ProbeUnknownError({ outcome: "unknown", command, exitCode, output: "timeout", basis: "Probe process error/timeout — treated as unknown (non-blocking)", at: new Date().toISOString(), source: "probe" });
+  }
+  if (timedOut) {
+    // Said plainly: a bare "exited with code 143" hid that the runner itself stopped it.
+    throw new Error(
+      `${spec.binary} was stopped by the runner after ${Math.round((timeout ?? 0) / 60_000)} minutes without finishing (timeout, exit ${exitCode ?? "signal"}). ${sanitizeProbeOutput(stderr0(stderrChunks, stdoutChunks), 400)}`.trim(),
+    );
+  }
   if (opts.signal?.aborted) {
     throw new Error(typeof opts.signal.reason === "string" && opts.signal.reason ? opts.signal.reason : "aborted");
   }
@@ -1086,6 +1112,10 @@ async function runCli(
     throw new Error(`${spec.binary} exited with code ${exitCode ?? "signal"}: ${sanitizeProbeOutput(stderr || stdout, 800)}`);
   }
   return { stdout, stderr };
+}
+
+function stderr0(err: Buffer[], out: Buffer[]): string {
+  return Buffer.concat(err).toString("utf8") || Buffer.concat(out).toString("utf8");
 }
 
 /** What a JSON answer says went wrong. */
