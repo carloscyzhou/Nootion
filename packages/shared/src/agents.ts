@@ -1045,6 +1045,8 @@ export interface AgentTaskInfo {
   /** Every agent the task was given to. Any of them may claim it; the one that did is `assigneeAgentId`. */
   assigneeAgentIds: string[];
   reviewerAgentId: string | null;
+  /** The conversation whose turn it is to review it: it is told there, no other session does it. */
+  reviewChatId?: string | null;
   reviewerName: string | null;
   lastSubmittedByAgentId: string | null;
   pendingHandoffToAgentId: string | null;

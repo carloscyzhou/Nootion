@@ -986,6 +986,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       assigneeName: row.assigneeAgentId ? (agentNames.get(row.assigneeAgentId) ?? null) : null,
       assigneeAgentIds: row.assigneeAgentIds,
       reviewerAgentId: row.reviewerAgentId,
+      reviewChatId: ["done", "cancelled"].includes(row.status) ? null : (reviewChats(row.id)[0]?.id ?? null),
       reviewerName: (() => {
         const reviewer = row.reviewerAgentId ?? giverOf(row, row.lastSubmittedByAgentId ?? row.assigneeAgentId);
         return (reviewer ? agentNames.get(reviewer) : userNames.get(row.ownerUserId)) ?? null;
@@ -1132,8 +1133,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
     const status = opts.overrideStatus ?? (task.status as ChatReceiptStatus);
     if (!["done", "in_review", "blocked", "cancelled", "unresponsive", "recovered"].includes(status)) return null;
 
-    const route = db.select().from(agentTaskChats).where(and(eq(agentTaskChats.taskId, task.id), eq(agentTaskChats.reviewing, true))).get();
-    const origin = route ? { threadId: `${CHAT_THREAD}:${route.chatId}` } : task.chatMessageId
+    const route = reviewChats(task.id)[0];
+    const origin = route ? { threadId: `${CHAT_THREAD}:${route.id}` } : task.chatMessageId
       ? db.select({ threadId: agentMessages.threadId }).from(agentMessages)
           .where(and(eq(agentMessages.id, task.chatMessageId), eq(agentMessages.spaceId, task.spaceId))).get()
       : null;
@@ -1147,7 +1148,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       .get()?.chat;
     if (!chat) return null;
 
-    const reasonKey = opts.reasonKey ?? (status === "blocked" ? blockReasonKey(task.blockedReason ?? "") : "");
+    const reasonKey = opts.reasonKey ?? (status === "blocked" ? blockReasonKey(task.blockedReason ?? "") : status === "in_review" ? chatId : "");
     const wakeId = chatWakeupId(task.id, status, task.attemptCount, reasonKey);
     const rcptId = chatReceiptId(task.id, status, task.attemptCount, reasonKey);
     if (db.select({ id: agentMessages.id }).from(agentMessages).where(inArray(agentMessages.id, [wakeId, rcptId])).get()) return null;
@@ -1204,7 +1205,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       lastProgressAt: opts.lastProgressAt ?? null,
       actionsText: opts.actionsText ?? null,
       wakeup: shouldWake ? { attempt: priorWakeups + 1, max: maxWakeups } : null,
-      wakeupLimitReached: limitReached && status === "blocked" ? maxWakeups : null,
+      wakeupLimitReached: limitReached && (status === "blocked" || status === "in_review") ? maxWakeups : null,
     });
 
     const id = shouldWake ? wakeId : rcptId;
@@ -3960,6 +3961,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
   function skipsReview(caller: AgentCaller, spaceId: string, input: Pick<TaskCreateInput, "skipReview" | "reviewerAgentId">, projectId: string | null, reviewerAgentId: string | null): boolean {
     const person = caller.type === "human" && !caller.tokenId;
     if (input.skipReview !== undefined) {
+      // Whoever gives a task says whether it needs a review, unless a person wants all of the project's work reviewed.
+      if (caller.type === "agent") return input.skipReview && !reviewerAgentId && (!projectId || projectRow(spaceId, projectId).skipReview);
       if (input.skipReview && !person) throw new HttpError(403, "review_required", "Only a person, in Nootion, says that nobody reviews a task.");
       return input.skipReview;
     }
@@ -4026,8 +4029,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
           maxAttempts: input.maxAttempts,
           tokenBudget: input.tokenBudget ?? null,
           tokenBudgetBy: input.tokenBudget === undefined ? null : setBy(caller, now),
-          // What an agent made for its person and does itself is accepted as if they had made it.
-          skipReview: at && caller.type === "agent" && given.length === 1 && given[0] === caller.agentId ? !projectId || projectRow(spaceId, projectId).skipReview : skipsReview(caller, spaceId, input, projectId, reviewerAgentId),
+          skipReview: skipsReview(caller, spaceId, input, projectId, reviewerAgentId),
           model: input.model ?? "",
           effort: input.effort ?? "",
           dispatchNote: at?.dispatchNote || null,
@@ -4195,7 +4197,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
     if (!userId) return task;
     const executor = ownerOf(task.assigneeAgentId ?? task.lastSubmittedByAgentId) ?? task.ownerUserId;
     if (executor === userId && task.ownerUserId === userId) return task;
-    return { ...task, worktree: null, branch: null, activity: null, handoff: null, handoffNote: null,
+    return { ...task, reviewChatId: null, worktree: null, branch: null, activity: null, handoff: null, handoffNote: null,
       dispatchNote: null, paused: task.paused && { ...task.paused, byName: "" },
       usageBy: [], tokenBudgetBy: null, tokensUsed: 0, costCentsUsed: 0, blockedProbe: null,
       ran: null, project: task.project && { ...task.project, repository: publicRepository(task.project.repository) } };
@@ -4864,9 +4866,34 @@ export function createAgentCollaboration(app: FastifyInstance) {
     return { ok: true };
   }
 
+  /** Whoever gives a task reviews it, also when it did the work itself: not a sub-agent, nor when someone else is named. */
+  const acceptsOwn = (task: TaskRow, agentId: string): boolean =>
+    task.createdByType === "agent" && task.createdById === agentId && !parentOf(agentId) &&
+    (!task.reviewerAgentId || task.reviewerAgentId === agentId);
+
+  /** The conversations that review a task, one after the other, as they asked for it: whoever answers in them now. */
+  const reviewChats = (taskId: string) =>
+    db
+      .select({ id: agentChats.id, agentId: agentChats.agentId })
+      .from(agentTaskChats)
+      .innerJoin(agentChats, eq(agentChats.id, agentTaskChats.chatId))
+      .leftJoin(agentChatArchives, and(eq(agentChatArchives.chatId, agentChats.id), eq(agentChatArchives.userId, agentChats.ownerUserId)))
+      .leftJoin(agentMessages, eq(agentMessages.id, agentTaskChats.messageId))
+      .where(and(eq(agentTaskChats.taskId, taskId), eq(agentTaskChats.reviewing, true), isNull(agentChatArchives.chatId)))
+      .orderBy(asc(agentMessages.seq))
+      .all();
+
+  /** The reviewer a task shows is the agent of the conversation whose turn it is. */
+  function syncReviewer(taskId: string): void {
+    const agentId = reviewChats(taskId)[0]?.agentId;
+    const task = agentId ? db.select().from(agentTasks).where(eq(agentTasks.id, taskId)).get() : undefined;
+    if (!task || task.reviewerAgentId === agentId) return;
+    db.update(agentTasks).set({ reviewerAgentId: agentId, version: task.version + 1 }).where(eq(agentTasks.id, taskId)).run();
+  }
+
   /** The agent that gave a task, which reviews it unless another is named. Null: a person does, also when it would be its own work. */
   function giverOf(task: TaskRow, authorId: string | null): string | null {
-    if (task.createdByType !== "agent" || barredFromReview(task.createdById, authorId)) return null;
+    if (task.createdByType !== "agent" || (barredFromReview(task.createdById, authorId) && !(authorId && acceptsOwn(task, authorId)))) return null;
     const giver = agentRow(task.createdById);
     return giver && !giver.revokedAt && scopeOf(giver.identityId) !== "app" ? giver.id : null;
   }
@@ -4904,7 +4931,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         validateAgentInSpace(spaceId, input.reviewerAgentId, "Reviewer agent");
         requireReachable(caller, spaceId, input.reviewerAgentId, "name_reviewer");
         // Who reviews is for the one that gave the task to say, not for the one that did it.
-        const said = task.reviewerAgentId ?? giverOf(task, submitterAgentId);
+        const said = reviewChats(task.id)[0]?.agentId ?? task.reviewerAgentId ?? giverOf(task, submitterAgentId);
         if (caller.type === "agent" && input.reviewerAgentId !== said && !(task.createdByType === "agent" && task.createdById === caller.agentId)) {
           throw new HttpError(403, "reviewer_not_yours", "Whoever gave the task reviews it, or names who does: leave reviewer_agent_id out.");
         }
@@ -4913,7 +4940,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
 
       const designatedReviewer = task.skipReview
         ? null
-        : (input.reviewerAgentId ??
+        : (reviewChats(task.id)[0]?.agentId ??
+        input.reviewerAgentId ??
         (task.reviewerAgentId && !barredFromReview(task.reviewerAgentId, submitterAgentId) ? task.reviewerAgentId : null) ??
         giverOf(task, submitterAgentId));
 
@@ -5099,20 +5127,28 @@ export function createAgentCollaboration(app: FastifyInstance) {
       let reviewerName = "Human";
       let reviewerAgentId: string | null = null;
       let commentOwnerUserId = caller.userId;
+      const chatsToReview = reviewChats(task.id);
 
       if (caller.type === "agent") {
         const agent = guardAgentAction(caller.agentId, { now });
-        if (task.assigneeAgentId === agent.id || task.lastSubmittedByAgentId === agent.id) {
+        const turn = chatsToReview[0];
+        const inTurn = !!turn && runningOf(identityOf(agent.identityId)!).includes(`${CHAT_WORK}${turn.id}`);
+        if (turn && turn.agentId !== agent.id && !inTurn) {
+          throw new HttpError(403, "reviewer_required", "The conversation that asked to review this task does it, one after the other when several did; or a person.");
+        }
+        // It is the conversation that reviews, not the session that did the work, though the agent may be the same.
+        const authors = inTurn ? [] : [task.assigneeAgentId, task.lastSubmittedByAgentId].filter((id) => id !== agent.id || !!turn || !acceptsOwn(task, agent.id));
+        if (authors.includes(agent.id)) {
           throw new HttpError(
             403,
             "self_review_forbidden",
-            "An agent cannot review its own task (§4.2). Another agent or a human must review it.",
+            "You did this task, but someone else gave it: whoever gave it, the agent they named, or a person reviews it.",
           );
         }
-        if ([task.assigneeAgentId, task.lastSubmittedByAgentId].some((id) => barredFromReview(agent.id, id))) {
+        if (authors.some((id) => barredFromReview(agent.id, id))) {
           throw refused(spaceId, caller, "task_review", new HttpError(403, "self_review_forbidden", SAME_TREE), { taskId });
         }
-        if (task.reviewerAgentId ? task.reviewerAgentId !== agent.id && !decidesOn(agent, task) : !decidesOn(agent, task)) {
+        if (!turn && (task.reviewerAgentId ? task.reviewerAgentId !== agent.id && !decidesOn(agent, task) : !decidesOn(agent, task))) {
           throw new HttpError(403, "reviewer_required", "Whoever gave this task reviews it, or the agent they named; a conversation of the same person can too.");
         }
         reviewerAgentId = agent.id;
@@ -5158,6 +5194,23 @@ export function createAgentCollaboration(app: FastifyInstance) {
           })
           .returning()
           .get();
+
+        // Another conversation asked to review it too: its turn. A person's word is the last one.
+        const nextChat = caller.type === "agent" ? chatsToReview[1] : undefined;
+        if (nextChat) {
+          db.update(agentTaskChats).set({ reviewing: false }).where(and(eq(agentTaskChats.taskId, task.id), eq(agentTaskChats.chatId, chatsToReview[0]!.id))).run();
+          const passed = db
+            .update(agentTasks)
+            .set({ reviewerAgentId: nextChat.agentId, updatedAt: now, version: task.version + 1 })
+            .where(eq(agentTasks.id, task.id))
+            .returning()
+            .get();
+          logEvent(spaceId, "task_reviewed", { agentId: reviewerAgentId, actorUserId: null, taskId: task.id, payload: { verdict: "approve", comment: input.comment, nextReviewerAgentId: nextChat.agentId }, now });
+          const info = toTaskInfo(passed);
+          emitPush({ seq: msgRow.seq, type: "task_review_requested", spaceId, taskId: task.id, targetAgentId: nextChat.agentId, summary: `${reviewerName} approved "${task.title}": the next review`, task: info, message: toMessageInfo(msgRow) });
+          writeChatTaskReceipt(passed, { now });
+          return info;
+        }
 
         if (input.syncToPage && task.relatedPageIds.length > 0) {
           postMilestoneToPageComment(
@@ -5721,6 +5774,10 @@ export function createAgentCollaboration(app: FastifyInstance) {
     if (input.reviewerAgentId !== task.reviewerAgentId) requireReachable(caller, spaceId, input.reviewerAgentId, "name_reviewer");
 
     joinProject(inProject, given ?? task.assigneeAgentIds, now);
+    // Whom someone names reviews it, instead of the conversations.
+    if (input.reviewerAgentId !== undefined && input.reviewerAgentId !== task.reviewerAgentId) {
+      db.update(agentTaskChats).set({ reviewing: false }).where(eq(agentTaskChats.taskId, task.id)).run();
+    }
     const prevStatus = task.status;
     const prevAssignee = task.assigneeAgentId;
     const nextList = given ?? task.assigneeAgentIds;
@@ -8070,6 +8127,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
     abortChat,
     notifyChatAlert,
     barredFromReview,
+    reviewChats,
+    syncReviewer,
     updateTask,
     /** Ensures a task has at least one fresh safety slice of token budget when continued/steered on behalf of a person. */
     ensureFollowUpBudget(

@@ -410,6 +410,8 @@ export const agentChatActionsInput = z.object({
         priority: z.enum(AGENT_TASK_PRIORITIES).default("medium"),
         /** Numbers in this list, from 1, of tasks before it. */
         after: z.array(z.number().int().min(1)).max(20).default([]),
+        /** False: done once submitted. */
+        review: z.boolean().optional(),
         why: z.string().trim().max(300).default(""),
       }),
     )
@@ -432,6 +434,8 @@ export const agentChatActionsInput = z.object({
         reopen: z.boolean().optional(),
         /** Hands the task on to this agent, by name, with all that was done. */
         agent: z.string().trim().min(1).max(120).optional(),
+        /** False: this conversation needn't review what it asks for. */
+        review: z.boolean().optional(),
       }),
     )
     .max(12)

@@ -2022,14 +2022,13 @@ export class AgentRunner {
       }
     };
 
-    // 1. The reviews that name this agent, of work it didn't do itself.
+    // 1. The reviews that name this agent: also of its own work, when it gave the task. Those of a conversation are done there.
     if (this.config.autoReview !== false) {
       const reviewCandidates = tasks.filter(
         (t) =>
           t.status === "in_review" &&
-          t.assigneeAgentId !== me.id &&
-          t.lastSubmittedByAgentId !== me.id &&
           t.reviewerAgentId === me.id &&
+          !t.reviewChatId &&
           (this.reviewedTaskVersions.get(`${t.id}:v${t.version}`) ?? 0) <= Date.now(),
       );
       for (const target of reviewCandidates) {

@@ -209,7 +209,20 @@ describe("tasks nobody has to review", () => {
     // Made by an agent, or by an app through a person's token: whoever gave it reviews it.
     const given = (await a.api("POST", url("/tasks"), { title: "T", acceptanceCriteria: "- ok", assigneeAgentIds: [b.id] })).task;
     expect(given.skipReview).toBe(false);
-    expect(await a.api("POST", url("/tasks"), { title: "T", acceptanceCriteria: "- ok", skipReview: true })).toMatchObject({ status: 403, error: "review_required" });
+    // The agent that gives it may say that nobody has to, but not against a project whose work a person wants reviewed.
+    const gives = async (more: object) => (await a.api("POST", url("/tasks"), { title: "T", acceptanceCriteria: "- ok", ...more })).task;
+    expect((await gives({ skipReview: true })).skipReview).toBe(true);
+    expect((await gives({ skipReview: true, projectId: project.id })).skipReview).toBe(false);
+
+    // Given and done by the same agent, it is still reviewed, by whoever gave it; done for someone else, it isn't its to accept.
+    const own = await gives({ assigneeAgentIds: [a.id] });
+    await a.on(own.id, "claim");
+    expect((await a.on(own.id, "submit", { resultSummary: "Done" })).task).toMatchObject({ status: "in_review", reviewerAgentId: a.id });
+    expect((await a.on(own.id, "review", { verdict: "approve", comment: "ok" })).task.status).toBe("done");
+    const others = (await b.api("POST", url("/tasks"), { title: "T", acceptanceCriteria: "- ok", assigneeAgentIds: [a.id] })).task;
+    await a.on(others.id, "claim");
+    expect((await a.on(others.id, "submit", { resultSummary: "Done" })).task).toMatchObject({ status: "in_review", reviewerAgentId: b.id });
+    expect(await a.on(others.id, "review", { verdict: "approve", comment: "ok" })).toMatchObject({ status: 403, error: "self_review_forbidden" });
     await b.on(given.id, "claim");
     expect((await b.on(given.id, "submit", { resultSummary: "Done" })).task).toMatchObject({ status: "in_review", reviewerAgentId: a.id });
 
