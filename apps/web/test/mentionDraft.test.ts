@@ -20,3 +20,16 @@ it("leaves files, images and edited labels as typed", () => {
   const body = "![img](/page/id) @file.ts ";
   expect(mentionDraft(body + page).edit(body + "@Suggest", body.length + 8).text).toBe(body + "@Suggest");
 });
+
+it("handles project conversation mentions alongside pages, keeps duplicate titles distinct, and ignores chat=new", () => {
+  const chatA = "[Auth Review](/agents?space=s1&project=p1&task=chat&chat=chat-a)";
+  const chatB = "[Auth Review](/agents?space=s1&project=p1&task=chat&chat=chat-b)";
+  const draft = mentionDraft(`${chatA} 和 ${chatB} 以及 ${page}`);
+  expect(draft.value).toBe("@Auth Review 和 @Auth Review 以及 @Suggestion");
+  expect(draft.ranges.map((r) => draft.value.slice(r.start, r.end))).toEqual(["@Auth Review", "@Auth Review", "@Suggestion"]);
+  expect(draft.edit("@Auth Review 以及 @Suggestion", 0).text).toBe(`${chatB} 以及 ${page}`);
+  expect(draft.edit("@Auth Review 以及 @Suggestion", 12).text).toBe(`${chatA} 以及 ${page}`);
+  // chat=new is not a historical conversation reference
+  const newLink = "[New](/agents?project=p1&task=chat&chat=new)";
+  expect(mentionDraft(newLink).value).toBe(newLink);
+});

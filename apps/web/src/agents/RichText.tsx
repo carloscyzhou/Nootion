@@ -1,7 +1,7 @@
 import { Fragment, memo, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, useInRouterContext } from "react-router-dom";
-import { Braces, Check, Copy, Database, FileCode2, FileImage, FileText, Hash, Lock, Settings2, SquareTerminal, Table2, type LucideIcon } from "lucide-react";
-import { t } from "@nootion/shared";
+import { Braces, Check, Copy, Database, FileCode2, FileImage, FileText, Hash, Lock, MessageSquareText, Settings2, SquareTerminal, Table2, type LucideIcon } from "lucide-react";
+import { parseChatMentionHref, t } from "@nootion/shared";
 import { highlightLines, isLoaded, loadLanguage, MERMAID, PLAIN_TEXT, resolveLanguage } from "../editor/codeLanguages";
 import { open, updateTabs } from "../lib/tabs";
 import { api } from "../lib/api";
@@ -113,6 +113,35 @@ function PageLinkChip({ href, pageId, label }: { href: string; pageId: string; l
   );
 }
 
+function ChatLinkChip({ href, chatId, label }: { href: string; chatId: string; label: string }) {
+  const inRouter = useInRouterContext();
+  const cls =
+    "inline-flex items-baseline gap-1 rounded-md bg-fill px-1.5 py-0.5 text-xs font-medium text-link underline-offset-2 hover:underline focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none";
+  const content = (
+    <>
+      <MessageSquareText size={12} className="shrink-0 self-center text-dim" aria-hidden />
+      <span>{label}</span>
+    </>
+  );
+  return inRouter ? (
+    <Link
+      to={href}
+      className={cls}
+      data-chat-link={chatId}
+      onClick={(event) => {
+        if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        updateTabs((state) => (state.enabled ? open(state, href, { current: location.pathname + location.search }) : state));
+      }}
+    >
+      {content}
+    </Link>
+  ) : (
+    <a href={href} className={cls} data-chat-link={chatId}>
+      {content}
+    </a>
+  );
+}
+
 /** Always as tall, whatever it shows: nothing moves when it arrives. */
 const Picture = ({ src, alt }: { src: string; alt: string }) => (
   <button
@@ -210,6 +239,10 @@ function inline(text: string, onOpenFile: ((target: FileLinkTarget) => void) | n
       if (pageMatch) {
         return <PageLinkChip key={i} href={src} pageId={pageMatch[1]!} label={label} />;
       }
+      const chatId = !link[1] ? parseChatMentionHref(src) : null;
+      if (chatId) {
+        return <ChatLinkChip key={i} href={src} chatId={chatId} label={label} />;
+      }
       if (/^https?:\/\//i.test(href)) {
         return (
           <A key={i} href={href}>
@@ -232,6 +265,8 @@ function inline(text: string, onOpenFile: ((target: FileLinkTarget) => void) | n
       const src = typeof window !== "undefined" && part.startsWith(window.location.origin + "/") ? part.slice(window.location.origin.length) : part;
       const page = NOOTION_PAGE.exec(src);
       if (page) return <PageLinkChip key={i} href={src} pageId={page[1]!} label={part} />;
+      const chatId = parseChatMentionHref(src);
+      if (chatId) return <ChatLinkChip key={i} href={src} chatId={chatId} label={part} />;
       return (
         <A key={i} href={part}>
           {part}

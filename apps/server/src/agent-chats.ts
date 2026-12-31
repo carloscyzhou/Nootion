@@ -8,6 +8,7 @@ import {
   CHAT_WAKEUP_PREFIX,
   CHAT_WORK,
   dispatch,
+  extractReferencedChatIds,
   isBuiltInCli,
   isKnownKind,
   quotaOut,
@@ -22,10 +23,16 @@ import {
   type AgentChatActivityInput,
   type AgentChatContext,
   type AgentChatInfo,
+  type AgentChatListItem,
+  type AgentChatMessagesQueryInput,
+  type AgentChatMessagesResponse,
+  type AgentChatQueryInput,
+  type AgentChatQueryResponse,
   type AgentChatQueueInput,
   type AgentChatRecallInput,
   type AgentChatTalkInfo,
   type AgentMessageInfo,
+  type AgentReferencedChat,
   type AgentTaskInfo,
   type AgentToolUse,
   type AgentUnresponsiveInfo,
@@ -580,6 +587,99 @@ export function createAgentChats(app: FastifyInstance) {
     return { messages, tasks };
   }
 
+  /** Distinct participating agent labels for a conversation (sanitized to kind labels for shared peer chats). */
+  function chatAgentLabels(
+    chat: Row,
+    messages: readonly { fromType: string; fromAgentId: string | null }[],
+    agentNames: Map<string, string>,
+  ): string[] {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    const add = (agentId: string | null) => {
+      if (!agentId) return;
+      const label = agentNames.get(agentId);
+      if (label && !seen.has(label)) {
+        seen.add(label);
+        out.push(label);
+      }
+    };
+    add(chat.agentId);
+    for (const m of messages) if (m.fromType === "agent") add(m.fromAgentId);
+    return out;
+  }
+
+  /** Compact, budget-capped summary of a referenced project conversation for context injection. */
+  function buildReferencedChat(
+    refChat: Row,
+    viewerUserId: string,
+    ownAgentNames: Map<string, string>,
+    shared: ReturnType<typeof sharedNames> | null,
+  ): AgentReferencedChat {
+    const isPeer = refChat.ownerUserId !== viewerUserId;
+    const clean = (raw: string) => (isPeer ? shared!.cleanText(raw) : redactSecrets(raw));
+    const agentNames = isPeer ? shared!.agentNames : ownAgentNames;
+    const userNames = isPeer
+      ? shared!.userNames
+      : new Map(db.select({ id: users.id, name: users.name }).from(users).all().map((u) => [u.id, u.name]));
+    const rows = db
+      .select({
+        fromType: agentMessages.fromType,
+        fromAgentId: agentMessages.fromAgentId,
+        fromUserId: agentMessages.fromUserId,
+        kind: agentMessages.kind,
+        body: agentMessages.body,
+      })
+      .from(agentMessages)
+      .where(and(eq(agentMessages.spaceId, refChat.spaceId), eq(agentMessages.threadId, threadOf(refChat.id))))
+      .orderBy(asc(agentMessages.seq))
+      .all()
+      .filter((m) => m.kind !== "status_update");
+    const agentsList = chatAgentLabels(refChat, rows, agentNames);
+    const title = isPeer
+      ? sharedInfo(refChat, clean).title
+      : clean(refChat.title).trim() || refChat.createdAt.toISOString().slice(0, 16).replace("T", " ") + " UTC";
+    const summary = trimReceiptText(clean(refChat.summary), 1000);
+    // Keep up to the last 6 non-status turns (~3 rounds) within a tight per-chat character budget.
+    const recentRows = rows.slice(-6);
+    const recentTurns: { from: string; body: string }[] = [];
+    let remaining = 2400 - summary.length;
+    for (let i = recentRows.length - 1; i >= 0 && remaining > 40; i--) {
+      const m = recentRows[i]!;
+      const from =
+        m.fromType === "system"
+          ? "System"
+          : m.fromType === "agent"
+            ? (m.fromAgentId ? (agentNames.get(m.fromAgentId) ?? "Agent") : "Agent")
+            : m.fromUserId
+              ? (userNames.get(m.fromUserId) ?? "Person")
+              : "Person";
+      const body = trimReceiptText(clean(m.body), Math.min(420, remaining));
+      if (!body) continue;
+      recentTurns.unshift({ from, body });
+      remaining -= body.length;
+    }
+    return {
+      id: refChat.id,
+      title,
+      archived: !!refChat.archivedAt,
+      readOnly: isPeer,
+      agents: agentsList,
+      summary,
+      recentTurns,
+    };
+  }
+
+  /** Whether a caller may read `chat` (own chat, or a shared project chat in the same space; private chats hidden when on another's task). */
+  function canReadChat(caller: AgentCaller, spaceId: string, chat: Row | undefined, onOthersTask = false): chat is Row {
+    if (!chat || chat.spaceId !== spaceId) return false;
+    if (chat.ownerUserId === caller.userId) {
+      if (onOthersTask && !chat.projectId) return false;
+      return true;
+    }
+    if (!chat.projectId) return false;
+    return !!db.select({ id: agentProjects.id }).from(agentProjects).where(and(eq(agentProjects.id, chat.projectId), eq(agentProjects.spaceId, spaceId))).get();
+  }
+
   const teamOf = (userId: string, spaceId: string) => collab.listAgents(spaceId, { viewer: { userId, all: false } }).filter((a) => !a.parentAgentId && !a.revokedAt);
   function requireAgent(userId: string, spaceId: string, agentId: string) {
     if (!teamOf(userId, spaceId).some((a) => a.id === agentId)) throw new HttpError(400, "unknown_agent", "Talk with one of your own agents in this space.");
@@ -627,6 +727,181 @@ export function createAgentChats(app: FastifyInstance) {
         const group = groups.get(r.id);
         return { ...toInfo(r, group?.running), openTaskIds: group?.ids ?? [] };
       });
+    },
+
+    /** Lists or searches readable conversations (own + shared project chats, active and/or archived) with pagination for MCP and API clients. */
+    query(
+      caller: AgentCaller,
+      spaceId: string,
+      input: AgentChatQueryInput,
+      opts: { onOthersTask?: boolean } = {},
+    ): AgentChatQueryResponse {
+      if (input.projectId) requireProject(spaceId, input.projectId);
+      const visibility = opts.onOthersTask
+        ? isNotNull(agentChats.projectId)
+        : or(eq(agentChats.ownerUserId, caller.userId), isNotNull(agentChats.projectId));
+      const rows = db
+        .select()
+        .from(agentChats)
+        .where(
+          and(
+            eq(agentChats.spaceId, spaceId),
+            visibility,
+            input.projectId ? eq(agentChats.projectId, input.projectId) : undefined,
+            input.archived === "active" ? isNull(agentChats.archivedAt) : input.archived === "archived" ? isNotNull(agentChats.archivedAt) : undefined,
+          ),
+        )
+        .orderBy(desc(agentChats.updatedAt), desc(agentChats.id))
+        .all();
+      const hasPeer = rows.some((r) => r.ownerUserId !== caller.userId);
+      const shared = hasPeer ? sharedNames(spaceId, caller.userId) : null;
+      const ownAgentNames = new Map(
+        db.select({ id: agents.id, name: agents.name }).from(agents).where(eq(agents.spaceId, spaceId)).all().map((a) => [a.id, a.name]),
+      );
+      const words = (input.q ?? "")
+        .toLowerCase()
+        .split(/\s+/)
+        .filter(Boolean);
+      const threadIds = rows.map((r) => threadOf(r.id));
+      const threadMsgRows = threadIds.length
+        ? db
+            .select({ threadId: agentMessages.threadId, fromType: agentMessages.fromType, fromAgentId: agentMessages.fromAgentId, kind: agentMessages.kind, body: agentMessages.body })
+            .from(agentMessages)
+            .where(and(eq(agentMessages.spaceId, spaceId), inArray(agentMessages.threadId, threadIds)))
+            .all()
+        : [];
+      const msgsByThread = new Map<string, typeof threadMsgRows>();
+      for (const m of threadMsgRows) {
+        const list = msgsByThread.get(m.threadId);
+        if (list) list.push(m);
+        else msgsByThread.set(m.threadId, [m]);
+      }
+      const matched: AgentChatListItem[] = [];
+      for (const r of rows) {
+        const isPeer = r.ownerUserId !== caller.userId;
+        const base = isPeer ? sharedInfo(r, shared!.cleanText) : toInfo(r);
+        const msgs = msgsByThread.get(threadOf(r.id)) ?? [];
+        const agentLabels = chatAgentLabels(r, msgs, isPeer ? shared!.agentNames : ownAgentNames);
+        if (words.length) {
+          const clean = (raw: string) => (isPeer ? shared!.cleanText(raw) : redactSecrets(raw));
+          const headerText = `${base.title} ${base.summary} ${agentLabels.join(" ")}`.toLowerCase();
+          let ok = words.every((w) => headerText.includes(w));
+          if (!ok) {
+            const fullText = `${headerText}\n${msgs
+              .filter((m) => m.kind !== "status_update")
+              .map((m) => clean(m.body))
+              .join("\n")}`.toLowerCase();
+            ok = words.every((w) => fullText.includes(w));
+          }
+          if (!ok) continue;
+        }
+        matched.push({ ...base, agents: agentLabels });
+      }
+      const total = matched.length;
+      const page = matched.slice(input.offset, input.offset + input.limit);
+      const next = input.offset + page.length;
+      return { chats: page, total, nextOffset: page.length && next < total ? next : null };
+    },
+
+    /** Reads a readable conversation's metadata and paginated message history (same access and peer-sanitization rules as web UI). */
+    readMessages(
+      caller: AgentCaller,
+      spaceId: string,
+      id: string,
+      input: AgentChatMessagesQueryInput,
+      opts: { onOthersTask?: boolean } = {},
+    ): AgentChatMessagesResponse {
+      const chat = row(spaceId, id);
+      if (!canReadChat(caller, spaceId, chat, opts.onOthersTask)) {
+        throw new HttpError(404, "not_found", "There is no such conversation.");
+      }
+      const isPeer = chat.ownerUserId !== caller.userId;
+      const shared = isPeer ? sharedNames(spaceId, caller.userId) : null;
+      const ownAgentNames = isPeer
+        ? shared!.agentNames
+        : new Map(db.select({ id: agents.id, name: agents.name }).from(agents).where(eq(agents.spaceId, spaceId)).all().map((a) => [a.id, a.name]));
+      const userNames = isPeer
+        ? shared!.userNames
+        : new Map(db.select({ id: users.id, name: users.name }).from(users).all().map((u) => [u.id, u.name]));
+      const allRows = db
+        .select()
+        .from(agentMessages)
+        .where(and(eq(agentMessages.spaceId, spaceId), eq(agentMessages.threadId, threadOf(chat.id))))
+        .orderBy(asc(agentMessages.seq))
+        .all();
+      const filtered = input.excludeNoise ? allRows.filter((m) => m.kind !== "status_update") : allRows;
+      const total = filtered.length;
+      let pageRows: typeof filtered;
+      let hasMore = false;
+      if (input.beforeSeq !== undefined) {
+        const older = filtered.filter((m) => m.seq < input.beforeSeq!);
+        hasMore = older.length > input.limit;
+        pageRows = older.slice(-input.limit);
+      } else if (input.afterSeq !== undefined) {
+        const newer = filtered.filter((m) => m.seq > input.afterSeq!);
+        hasMore = newer.length > input.limit;
+        pageRows = newer.slice(0, input.limit);
+      } else {
+        hasMore = filtered.length > input.limit;
+        pageRows = filtered.slice(-input.limit);
+      }
+      const messages = pageRows.map((m): AgentMessageInfo => {
+        const senderName =
+          m.fromType === "system"
+            ? "System"
+            : m.fromType === "agent"
+              ? m.fromAgentId
+                ? (ownAgentNames.get(m.fromAgentId) ?? "Agent")
+                : "Agent"
+              : m.fromUserId
+                ? (userNames.get(m.fromUserId) ?? "Human")
+                : "Human";
+        return {
+          id: m.id,
+          seq: m.seq,
+          cursor: `seq:${m.seq}`,
+          spaceId: m.spaceId,
+          projectId: m.projectId,
+          threadId: m.threadId,
+          taskId: m.taskId,
+          fromType: m.fromType,
+          fromUserId: m.fromUserId,
+          fromAgentId: m.fromAgentId,
+          toAgentId: m.toAgentId,
+          senderName,
+          recipientName: m.toAgentId ? (ownAgentNames.get(m.toAgentId) ?? null) : null,
+          kind: m.kind,
+          body: isPeer ? shared!.cleanText(m.body) : m.body,
+          files: agentFilesOf(db, m.fileIds),
+          attachmentUrl: m.attachmentUrl,
+          replyToId: m.replyToId,
+          mentions: m.mentions,
+          round: m.round,
+          pageId: m.pageId,
+          commentThreadId: m.commentThreadId,
+          answeredAt: m.answeredAt?.toISOString() ?? null,
+          question: null,
+          answerTo: null,
+          readBy: m.readBy,
+          createdAt: m.createdAt.toISOString(),
+        };
+      });
+      const base = isPeer ? sharedInfo(chat, shared!.cleanText) : toInfo(chat);
+      const agentsList = chatAgentLabels(chat, allRows, ownAgentNames);
+      const oldestSeq = pageRows[0]?.seq ?? null;
+      const latestSeq = pageRows.at(-1)?.seq ?? null;
+      const hasOlder = oldestSeq !== null && filtered.some((m) => m.seq < oldestSeq);
+      const hasNewer = latestSeq !== null && filtered.some((m) => m.seq > latestSeq);
+      return {
+        chat: { ...base, agents: agentsList },
+        messages,
+        total,
+        hasMore,
+        oldestSeq,
+        latestSeq,
+        nextBeforeSeq: hasOlder ? oldestSeq : null,
+        nextAfterSeq: hasNewer ? latestSeq : null,
+      };
     },
 
     create(caller: AgentCaller, spaceId: string, input: z.output<typeof agentChatInput>, now = new Date()): AgentChatInfo {
@@ -944,6 +1219,28 @@ export function createAgentChats(app: FastifyInstance) {
       const live = liveActivity.get(id);
       const tools = live?.tools.length && pending.some((m) => m.id === live.replyToId)
         ? live.tools : pending.find((m) => m.activity?.length)?.activity;
+      // Extract referenced project conversations from recent messages (most recently referenced first, capped at 5).
+      const refIds: string[] = [];
+      const refSeen = new Set<string>([id]);
+      for (const m of [...said].reverse()) {
+        for (const refId of extractReferencedChatIds(m.body)) {
+          if (refSeen.has(refId)) continue;
+          refSeen.add(refId);
+          refIds.push(refId);
+          if (refIds.length >= 5) break;
+        }
+        if (refIds.length >= 5) break;
+      }
+      const refRows = refIds
+        .map((refId) => row(spaceId, refId))
+        .filter((refChat): refChat is Row => {
+          if (!refChat || refChat.spaceId !== spaceId) return false;
+          // Project chat references stay within the same project; others' private chats are never injected.
+          if (chat.projectId) return refChat.projectId === chat.projectId;
+          return refChat.ownerUserId === chat.ownerUserId && !!refChat.projectId;
+        });
+      const refShared = refRows.some((r) => r.ownerUserId !== chat.ownerUserId) ? sharedNames(spaceId, chat.ownerUserId) : null;
+      const referencedChats = refRows.map((r) => buildReferencedChat(r, chat.ownerUserId, names, refShared));
       return {
         chat: toInfo(chat),
         recentQuestions,
@@ -958,6 +1255,7 @@ export function createAgentChats(app: FastifyInstance) {
         projectRepository: project?.repository ?? null,
         rules: [rules, project?.rules].filter(Boolean).join("\n\n"),
         messages: said.map((m) => ({ id: m.id, seq: m.seq, fromType: m.fromType, senderName: m.fromAgentId ? (names.get(m.fromAgentId) ?? "") : "", body: m.body })),
+        ...(referencedChats.length ? { referencedChats } : {}),
         memory: app.memory
           .notesFor({ spaceId, projectId: chat.projectId, userId: chat.ownerUserId, text: `${chat.title}\n${said.at(-1)?.body ?? ""}` })
           .map(({ kind, title, body }) => ({ kind, title, body })),

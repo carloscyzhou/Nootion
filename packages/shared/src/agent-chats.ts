@@ -185,6 +185,85 @@ export const agentChatActionsInput = z.object({
 });
 export type AgentChatActions = z.infer<typeof agentChatActionsInput>;
 
+/** Compact summary of another project conversation referenced via `@` in the current turn. */
+export interface AgentReferencedChat {
+  id: string;
+  title: string;
+  archived: boolean;
+  readOnly: boolean;
+  agents: string[];
+  summary: string;
+  recentTurns: { from: string; body: string }[];
+}
+
+/** Conversation summary returned by search/list read endpoints (web and MCP). */
+export interface AgentChatListItem extends AgentChatInfo {
+  /** Participating agent names (sanitized to kind labels for shared peer conversations). */
+  agents?: string[];
+}
+
+export interface AgentChatQueryResponse {
+  chats: AgentChatListItem[];
+  total: number;
+  nextOffset: number | null;
+}
+
+export interface AgentChatMessagesResponse {
+  chat: AgentChatListItem;
+  messages: AgentMessageInfo[];
+  total: number;
+  hasMore: boolean;
+  oldestSeq: number | null;
+  latestSeq: number | null;
+  nextBeforeSeq: number | null;
+  nextAfterSeq: number | null;
+}
+
+export const agentChatQueryInput = z.object({
+  projectId: id.optional(),
+  q: z.string().trim().max(200).optional(),
+  archived: z.enum(["all", "active", "archived"]).default("all"),
+  limit: z.coerce.number().int().min(1).max(100).default(20),
+  offset: z.coerce.number().int().min(0).default(0),
+});
+export type AgentChatQueryInput = z.infer<typeof agentChatQueryInput>;
+
+export const agentChatMessagesQueryInput = z.object({
+  limit: z.coerce.number().int().min(1).max(100).default(30),
+  beforeSeq: z.coerce.number().int().min(1).optional(),
+  afterSeq: z.coerce.number().int().min(0).optional(),
+  excludeNoise: z
+    .union([z.boolean(), z.enum(["0", "1", "true", "false"])])
+    .optional()
+    .transform((v) => (v === undefined ? true : v === true || v === "1" || v === "true")),
+});
+export type AgentChatMessagesQueryInput = z.infer<typeof agentChatMessagesQueryInput>;
+
+/** Extracts the referenced conversation id from an internal `/agents?...chat=<id>` link, or null. */
+export function parseChatMentionHref(href: string): string | null {
+  const clean = href.split("#")[0] ?? "";
+  const qIndex = clean.indexOf("?");
+  if (qIndex < 0) return null;
+  const pathname = clean.slice(0, qIndex).replace(/\/+$/, "");
+  if (pathname !== "/agents") return null;
+  const chat = new URLSearchParams(clean.slice(qIndex + 1)).get("chat");
+  return chat && chat !== "new" && /^[\w-]+$/.test(chat) ? chat : null;
+}
+
+/** Deduplicated conversation ids referenced via markdown chat links in message text. */
+export function extractReferencedChatIds(text: string): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const match of text.matchAll(/(?<!!)\[[^[\]\r\n]+\]\((?:https?:\/\/[^()\s/]+)?(\/agents\?[^()\s]+)\)/g)) {
+    const refId = parseChatMentionHref(match[1]!);
+    if (refId && !seen.has(refId)) {
+      seen.add(refId);
+      out.push(refId);
+    }
+  }
+  return out;
+}
+
 /** What a runner answers a message of a conversation with. */
 export interface AgentChatContext {
   recentQuestions?: { to: string; threadId: string; question: string }[];
@@ -198,6 +277,8 @@ export interface AgentChatContext {
   rules: string;
   /** Since the summary, up to the message to answer. */
   messages: Pick<AgentMessageInfo, "id" | "seq" | "fromType" | "senderName" | "body">[];
+  /** Historical project conversations referenced via `@` in this conversation (sanitized & budget-capped). */
+  referencedChats?: AgentReferencedChat[];
   memory: { kind: string; title: string; body: string }[];
   team: { name: string; kind: string; duty: string; online: boolean; /** Of its plan, in percent; null: not known. */ left: number | null; models: string[]; efforts: string[] }[];
   tasks: { id?: string; title: string; status: string; agent: string | null; percent: number | null; lastProgressAt?: string | null; lastProgress?: string | null; unresponsiveSince?: string | null }[];

@@ -72,7 +72,7 @@ import { githubBlock } from "./github-address.js";
 const VERSION = "1.12.0";
 
 const COMPACT_RUNNER_INSTRUCTIONS = `Nootion MCP (task-scoped toolset). You are an authenticated agent executing a task.
-- Use \`context_pack\` with \`known_hashes\` to skip unchanged sections; use \`message_thread\` with \`since\` cursor and \`exclude_noise: true\` for incremental updates.
+- Use \`context_pack\` with \`known_hashes\` to skip unchanged sections; use \`message_thread\` with \`since\` cursor and \`exclude_noise: true\` for incremental updates; use \`chat_list\` / \`chat_read\` for project conversation history and \`project_memory\` for project memory & the "Current progress & TODO" card.
 - Batch independent read-only calls in one round-trip via \`mcp_batch\`.
 - Only the tools this task seems to need are listed: \`tool_call\` reaches all others.
 - ${EFFICIENCY_RULES}
@@ -162,6 +162,7 @@ Working with other agents. When the person asks this conversation to connect to 
 - Other services of your person (their connectors, when they have any): connector_list tells which and what they do, connector_call uses them, connector_add connects a new MCP server, connector_update changes or disables one, connector_check refreshes its tools, and connector_delete removes one when your person asks.
 - Reusable skills of your person: skill_list tells which skills are available, skill_get reads a skill's full instructions, skill_add creates a new one, skill_update changes it or turns it off and on, skill_delete removes it, and skill_import_url imports one from a URL (e.g. a GitHub or raw Markdown/SKILL.md link) when your person sends one.
 - Giving out work. ${DISPATCH_RULES}
+- Project conversations & shared memory: use \`chat_list\` (filter by \`project_id\`, search \`query\`, include archived) and \`chat_read\` (paginated with \`before_seq\`/\`after_seq\`) to inspect project conversation history (others' project chats are read-only & sanitized). Use \`project_memory\` to read a project's "Current progress & TODO" (当前进度与待办) card together with its shared memory entries.
 - ${MEMORY_RULES}
 - ${DESIGN_RULES}
 - Pictures and files go with messages, tasks, submissions and reviews (file_ids): file_upload gives a command that sends them from your disk, and read_file shows or saves the ones you get. Show what you made (a screenshot, a report) rather than describe it.
@@ -1601,6 +1602,25 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     },
   );
 
+  /** Resolves the space containing a project id when space_id is omitted. */
+  const resolveProjectSpace = async (given?: string, projectId?: string): Promise<string> => {
+    if (given) return given;
+    const spaces = await reachable();
+    if (spaces.length === 1) return spaces[0]!.id;
+    if (projectId) {
+      for (const { id: sid } of spaces) {
+        try {
+          const { projects } = await call<{ projects: { id: string }[] }>("GET", `/spaces/${encodeURIComponent(sid)}/agents/projects`);
+          if (projects.some((p) => p.id === projectId)) return sid;
+        } catch (err) {
+          if (!(err instanceof ApiError)) throw err;
+        }
+      }
+      throw new ApiError(`There is no project "${projectId}" in the spaces this connection reaches.`, "unknown_project");
+    }
+    return resolveAgentSpace(given);
+  };
+
   agentTool(
     "project_list",
     {
@@ -1613,6 +1633,121 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     async ({ space_id }) => {
       const lists = await inSpaces(space_id, (sid) => call<{ projects: unknown[] }>("GET", `/spaces/${encodeURIComponent(sid)}/agents/projects`));
       return json({ projects: lists.flatMap((l) => l.projects) });
+    },
+  );
+
+  agentTool(
+    "chat_list",
+    {
+      title: "List and search project conversations",
+      description:
+        "Lists or searches project conversations you can view (your own and shared project conversations of others, including archived ones by default), latest updated first, with pagination. Same permissions as the web UI: other people's non-project chats are never visible, and their shared project chats are read-only and sanitized. Pair with chat_read to read messages.",
+      inputSchema: {
+        project_id: z.string().max(64).optional().describe("Only conversations in this project (from project_list)."),
+        query: z.string().max(200).optional().describe("Words to match against titles, summaries, participating agents, or message text."),
+        archived: z.enum(["all", "active", "archived"]).optional().describe('Default "all" (both active and archived).'),
+        limit: z.number().int().min(1).max(100).optional().describe("Maximum conversations to return (default 20)."),
+        offset: z.number().int().min(0).optional().describe("nextOffset of the previous page."),
+        space_id: spaceParam,
+      },
+      annotations: read,
+    },
+    async ({ project_id, query, archived, limit, offset, space_id }) => {
+      const params = new URLSearchParams();
+      if (project_id) params.set("projectId", project_id);
+      if (query) params.set("q", query);
+      if (archived) params.set("archived", archived);
+      if (limit !== undefined) params.set("limit", String(limit));
+      if (offset !== undefined) params.set("offset", String(offset));
+      const qs = params.toString();
+      if (space_id || project_id) {
+        const sid = await resolveProjectSpace(space_id, project_id);
+        return lean(await call("GET", `/spaces/${encodeURIComponent(sid)}/agents/chats/query${qs ? `?${qs}` : ""}`));
+      }
+      const perSpaceParams = new URLSearchParams();
+      if (query) perSpaceParams.set("q", query);
+      if (archived) perSpaceParams.set("archived", archived);
+      perSpaceParams.set("limit", "100");
+      perSpaceParams.set("offset", "0");
+      const lists = await inSpaces(undefined, (sid) =>
+        call<{ chats: { updatedAt: string; id: string }[]; total: number }>("GET", `/spaces/${encodeURIComponent(sid)}/agents/chats/query?${perSpaceParams}`),
+      );
+      const all = lists.flatMap((l) => l.chats).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id));
+      const start = offset ?? 0;
+      const size = limit ?? 20;
+      const page = all.slice(start, start + size);
+      const next = start + page.length;
+      return lean({ chats: page, total: all.length, nextOffset: page.length && next < all.length ? next : null });
+    },
+  );
+
+  agentTool(
+    "chat_read",
+    {
+      title: "Read a conversation's messages",
+      description:
+        "Reads a project conversation's metadata, summary, participating agents, and paginated historical messages (including archived conversations). Defaults to the latest messages; pass before_seq (nextBeforeSeq) to page backwards into older history or after_seq (nextAfterSeq) to fetch newer messages. Permissions match the web UI: other people's non-project chats are inaccessible and shared project chats are read-only & sanitized.",
+      inputSchema: {
+        chat_id: id("conversation"),
+        limit: z.number().int().min(1).max(100).optional().describe("Maximum messages per page (default 30)."),
+        before_seq: z.number().int().min(1).optional().describe("Return messages strictly older than this seq (pass nextBeforeSeq to page backwards)."),
+        after_seq: z.number().int().min(0).optional().describe("Return messages strictly newer than this seq (pass nextAfterSeq to page forwards)."),
+        exclude_noise: z.boolean().optional().describe("Default true: omit repetitive status_update notices."),
+        space_id: spaceParam,
+      },
+      annotations: read,
+    },
+    async ({ chat_id, limit, before_seq, after_seq, exclude_noise, space_id }) => {
+      const params = new URLSearchParams();
+      if (limit !== undefined) params.set("limit", String(limit));
+      if (before_seq !== undefined) params.set("beforeSeq", String(before_seq));
+      if (after_seq !== undefined) params.set("afterSeq", String(after_seq));
+      if (exclude_noise !== undefined) params.set("excludeNoise", exclude_noise ? "1" : "0");
+      const qs = params.toString();
+      const fetchIn = (sid: string) => call("GET", `/spaces/${encodeURIComponent(sid)}/agents/chats/${encodeURIComponent(chat_id)}/messages${qs ? `?${qs}` : ""}`);
+      if (space_id) return lean(await fetchIn(space_id));
+      const joined = await joinedSpace();
+      if (joined) return lean(await fetchIn(joined));
+      if (scope.workspaceIds.length === 1) return lean(await fetchIn(scope.workspaceIds[0]!));
+      const spaces = await reachable();
+      for (const { id: sid } of spaces) {
+        try {
+          return lean(await fetchIn(sid));
+        } catch (err) {
+          if (!(err instanceof ApiError) || err.code !== "not_found") throw err;
+        }
+      }
+      throw new ApiError(`There is no conversation "${chat_id}" you can read. Take the id from chat_list.`, "not_found");
+    },
+  );
+
+  agentTool(
+    "project_memory",
+    {
+      title: "Read project memory and current progress card",
+      description:
+        "Reads a project's shared memory entries together with its active 'Current progress & TODO' (当前进度与待办) progress card (`progressCard`). Supports optional search (`query`), kind/status filters, and pagination (`limit`, `offset`). Permissions match the web UI.",
+      inputSchema: {
+        project_id: id("project"),
+        query: z.string().max(200).optional().describe("Words that all occur in the title, text or tags."),
+        kind: z.enum(MEMORY_KINDS).optional().describe("Optional filter for the memory list; progressCard always reflects the active progress card."),
+        status: z.enum([...MEMORY_STATUSES, "all"]).optional().describe("Default active."),
+        limit: z.number().int().min(1).max(100).optional().describe("Maximum memory entries per page (default 20)."),
+        offset: z.number().int().min(0).optional().describe("nextOffset of the previous page."),
+        space_id: spaceParam,
+      },
+      annotations: read,
+    },
+    async ({ project_id, query, kind, status, limit, offset, space_id }) => {
+      const sid = await resolveProjectSpace(space_id, project_id);
+      const params = new URLSearchParams();
+      if (query) params.set("q", query);
+      if (kind) params.set("kind", kind);
+      if (status) params.set("status", status);
+      if (limit !== undefined) params.set("limit", String(limit));
+      if (offset !== undefined) params.set("offset", String(offset));
+      const qs = params.toString();
+      return json(await call("GET", `/spaces/${encodeURIComponent(sid)}/agents/projects/${encodeURIComponent(project_id)}/memory${qs ? `?${qs}` : ""}`));
     },
   );
 

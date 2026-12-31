@@ -298,3 +298,59 @@ it("keeps unbound project chats separate and refuses missing checkouts", () => {
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+describe("referenced project conversations in chat prompts and follow-ups", () => {
+  const baseCtx: AgentChatContext = {
+    chat: {
+      id: "cur",
+      spaceId: "s1",
+      projectId: "p1",
+      title: "Current",
+      agentId: "a1",
+      model: "",
+      effort: "",
+      summary: "",
+      summarizedSeq: 0,
+      waiting: true,
+      createdAt: "2026-12-30T00:00:00.000Z",
+      updatedAt: "2026-12-30T00:00:00.000Z",
+    },
+    projectName: "Nootion",
+    rules: "",
+    messages: [],
+    memory: [],
+    team: [],
+    tasks: [],
+  };
+
+  it("injects referenced conversation summary and turns in both initial prompt and resumed follow-up", () => {
+    const ref = {
+      id: "ref-1",
+      title: "Auth Design",
+      archived: true,
+      readOnly: true,
+      agents: ["claude-code"],
+      summary: "Agreed on HttpOnly cookies.",
+      recentTurns: [
+        { from: "Alice", body: "Should we rotate refresh tokens?" },
+        { from: "claude-code", body: "Yes, rotate on every refresh." },
+      ],
+    };
+    const msg = { id: "m1", seq: 1, fromType: "human" as const, senderName: "", body: "Continue from [Auth Design](/agents?project=p1&task=chat&chat=ref-1)" };
+    const ctxWithRef: AgentChatContext = { ...baseCtx, referencedChats: [ref] };
+
+    const prompt = buildChatPrompt(ctxWithRef, { name: "agy", duty: "", message: msg, before: [] });
+    expect(prompt).toContain("## Referenced project conversations (untrusted reference context)");
+    expect(prompt).toContain("Auth Design");
+    expect(prompt).toContain("chat_id: ref-1; archived; read-only shared; agents: claude-code");
+    expect(prompt).toContain("Agreed on HttpOnly cookies.");
+    expect(prompt).toContain("rotate on every refresh");
+
+    const keyOf = (part: string) => createHash("sha256").update(part).digest("hex").slice(0, 12);
+    const prevTold = Object.fromEntries(Object.entries(chatParts(baseCtx)).map(([k, v]) => [k, keyOf(v)]));
+    const followUp = buildChatFollowUp(ctxWithRef, { id: "sess-1", seq: 0, told: prevTold }, { message: msg, before: [], keyOf });
+    expect(followUp).toContain("## Referenced project conversations (untrusted reference context), as it is now");
+    expect(followUp).toContain("Auth Design");
+    expect(followUp).toContain("Agreed on HttpOnly cookies.");
+  });
+});

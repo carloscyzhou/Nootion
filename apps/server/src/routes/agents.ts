@@ -7,6 +7,8 @@ import {
   agentChatActivityInput,
   agentChatInput,
   agentChatMessageInput,
+  agentChatMessagesQueryInput,
+  agentChatQueryInput,
   agentChatQueueInput,
   agentChatRecallInput,
   agentChatSummaryInput,
@@ -26,6 +28,7 @@ import {
   agentWaitInput,
   atLeast,
   createAgentTokenInput,
+  memoryListQuery,
   messageSendInput,
   runnerAccountActionInput,
   runnerAccountSyncInput,
@@ -52,7 +55,7 @@ import {
 } from "@nootion/shared";
 import { createAgentPlans } from "../agent-plans.js";
 import { listWorkspaceChanges, listWorkspaceTree, readWorkspaceFile, resolveLocalWorkspace } from "../agent-workspace.js";
-import { agentCallerIn, conversationScope, kindOfClient, MCP_CLIENT_HEADER, resolveSpaceCaller, WAIT_HEADER, waits, type AgentCaller } from "../agents.js";
+import { agentCallerIn, conversationScope, kindOfClient, MCP_CLIENT_HEADER, onOthersTask, resolveSpaceCaller, WAIT_HEADER, waits, type AgentCaller } from "../agents.js";
 import { connectScript, PAIRING_CODE, runnerSource } from "../agent-pairing.js";
 import { findTokenUser } from "../api-tokens.js";
 import { sendAttachment } from "../attachments.js";
@@ -428,6 +431,29 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
     return { projects: app.agentCollab.listProjects(req.params.spaceId, caller.userId) };
   });
 
+  app.get<{ Params: { spaceId: string; projectId: string } }>("/spaces/:spaceId/agents/projects/:projectId/memory", async (req) => {
+    const { spaceId, projectId } = req.params;
+    const caller = resolveSpaceCaller(app, req, spaceId);
+    const project = app.agentCollab.listProjects(spaceId, caller.userId).find((p) => p.id === projectId);
+    if (!project) throw new HttpError(404, "unknown_project", "There is no such project in this space.");
+    const query = parseBody(memoryListQuery, req.query);
+    const who = {
+      userId: caller.userId,
+      agentId: conversationScope(app, req)?.agentId ?? req.tokenScope?.agentId ?? null,
+      onOthersTask: onOthersTask(app, req, caller.userId),
+    };
+    const progress = app.memory.list(who, { scope: "project", space: spaceId, project: projectId, kind: "progress", status: "active", limit: 10, offset: 0 });
+    const list = app.memory.list(who, { ...query, scope: "project", space: spaceId, project: projectId });
+    return {
+      project: { id: project.id, spaceId: project.spaceId, name: project.name, repository: project.repository, archived: !!project.archivedAt },
+      progressCard: progress.entries[0] ?? null,
+      progressCards: progress.entries,
+      memory: list.entries,
+      total: list.total,
+      nextOffset: list.nextOffset,
+    };
+  });
+
   app.post<{ Params: { spaceId: string } }>("/spaces/:spaceId/agents/projects", async (req) => {
     if (req.tokenScope) {
       // Someone's app, or a conversation, may start one.
@@ -718,6 +744,17 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
   app.get<{ Params: { spaceId: string } }>("/spaces/:spaceId/agents/chats/archived", async (req) => ({
     chats: chats.archived(inPerson(req, req.params.spaceId), req.params.spaceId),
   }));
+  // Read-only conversation search & paginated history accessible to both humans and MCP/agent tokens (same space & project visibility rules).
+  app.get<{ Params: { spaceId: string } }>("/spaces/:spaceId/agents/chats/query", async (req) => {
+    const caller = resolveSpaceCaller(app, req, req.params.spaceId);
+    return chats.query(caller, req.params.spaceId, parseBody(agentChatQueryInput, req.query), { onOthersTask: onOthersTask(app, req, caller.userId) });
+  });
+  app.get<InChat>("/spaces/:spaceId/agents/chats/:chatId/messages", async (req) => {
+    const caller = resolveSpaceCaller(app, req, req.params.spaceId);
+    return chats.readMessages(caller, req.params.spaceId, req.params.chatId, parseBody(agentChatMessagesQueryInput, req.query), {
+      onOthersTask: onOthersTask(app, req, caller.userId),
+    });
+  });
   app.post<{ Params: { spaceId: string } }>("/spaces/:spaceId/agents/chats", async (req) => ({
     chat: chats.create(inPerson(req, req.params.spaceId), req.params.spaceId, parseBody(agentChatInput, req.body)),
   }));
