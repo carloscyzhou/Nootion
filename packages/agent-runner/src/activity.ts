@@ -814,8 +814,9 @@ export const watchToolStream = (
     said = { id: "", text: "" };
   }
   const thoughts = new Map<string, string>();
+  let grokThought = 0;
   return lineReader((line) => {
-    const event = parse(line);
+    const event = grokEvent(parse(line), () => grokThought, () => grokThought++);
     if (!event) return;
     // What sub-agents say and plan is theirs.
     const own = !event.parent_tool_use_id;
@@ -907,6 +908,41 @@ export const watchToolStream = (
 
 const count = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.round(v) : 0);
 
+/**
+ * Grok Build (`--output-format stream-json`) streams `thinking` deltas and `tool_call` started/completed events of its own
+ * shape; told here as the Claude Code shapes the watcher already knows, so its thoughts and tools show live.
+ */
+export function grokEvent(event: Event | null, block: () => number, nextBlock: () => void): Event | null {
+  if (!event) return event;
+  if (event.type === "thinking" && (event.subtype === "delta" || event.subtype === "completed")) {
+    const id = `grok-think-${event.session_id ?? ""}-${block()}`.slice(0, 128);
+    if (event.subtype === "completed") {
+      nextBlock();
+      return { type: "thinking", id, state: "COMPLETED" };
+    }
+    return typeof event.text === "string" ? { type: "thinking", id, delta: event.text } : null;
+  }
+  if (event.type === "tool_call" && typeof event.call_id === "string") {
+    const call = record(event.tool_call);
+    const key = Object.keys(call).find((k) => k.endsWith("ToolCall")) ?? "";
+    const body = record(call[key]);
+    const raw = key.replace(/ToolCall$/, "") || "tool";
+    const name = raw === "mcp" ? String(record(body.args).toolName ?? record(body.args).name ?? "mcp") : raw.charAt(0).toUpperCase() + raw.slice(1);
+    const id = event.call_id.replace(/\s+/g, "_").slice(0, 128);
+    if (event.subtype === "started") {
+      return { type: "assistant", message: { content: [{ type: "tool_use", id, name, input: body.args }] } };
+    }
+    if (event.subtype === "completed") {
+      const result = record(body.result);
+      const ok = "success" in result;
+      const detail = record(ok ? result.success : (result.error ?? result.failure ?? result.rejected ?? result));
+      const content = [detail.stdout, detail.stderr, detail.content, detail.output, detail.message].filter((v) => typeof v === "string" && v).join("\n") || JSON.stringify(detail);
+      return { type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, is_error: !ok, content }] } };
+    }
+  }
+  return event;
+}
+
 /** Computes effective context window size (tokens), applying `effective_context_window_percent` when present. */
 export function effectiveContextWindow(windowTokens: unknown, effectivePercent?: unknown): number | undefined {
   const base = count(windowTokens);
@@ -921,8 +957,9 @@ export function readUsage(raw: unknown): { tokens: number; inputTokens: number; 
   const usage = record(raw);
   // Codex counts what came from its cache as input too.
   const cached = count(usage.cached_input_tokens) || count(record(usage.input_tokens_details).cached_tokens);
-  const inputTokens = Math.max(0, count(usage.input_tokens) - cached);
-  const said = count(usage.output_tokens);
+  const inputTokens = Math.max(0, (count(usage.input_tokens) || count(usage.inputTokens)) - cached);
+  // Grok Build says it in camelCase.
+  const said = count(usage.output_tokens) || count(usage.outputTokens);
   const total = Math.max(0, count(usage.total_tokens) - cached);
   const outputTokens = inputTokens || said ? Math.max(said, total - inputTokens) : 0;
   return { tokens: Math.max(total, inputTokens + outputTokens), inputTokens, outputTokens };
@@ -931,9 +968,9 @@ export function readUsage(raw: unknown): { tokens: number; inputTokens: number; 
 function readSingleTurnContextTokens(usage: Event): number {
   const explicit = count(usage.context_tokens) || count(usage.contextTokens);
   if (explicit > 0) return explicit;
-  const input = count(usage.input_tokens) || count(usage.prompt_tokens) || count(usage.prompt) || count(usage.promptTokenCount);
-  const cacheRead = count(usage.cache_read_input_tokens) || count(usage.cacheReadInputTokens);
-  const cacheCreate = count(usage.cache_creation_input_tokens) || count(usage.cacheCreationInputTokens);
+  const input = count(usage.input_tokens) || count(usage.inputTokens) || count(usage.prompt_tokens) || count(usage.prompt) || count(usage.promptTokenCount);
+  const cacheRead = count(usage.cache_read_input_tokens) || count(usage.cacheReadInputTokens) || count(usage.cacheReadTokens);
+  const cacheCreate = count(usage.cache_creation_input_tokens) || count(usage.cacheCreationInputTokens) || count(usage.cacheWriteTokens);
   if (cacheRead > 0 || cacheCreate > 0) return input + cacheRead + cacheCreate;
   const cached =
     count(usage.cached_input_tokens) ||

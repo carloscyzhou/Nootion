@@ -260,7 +260,7 @@ const CLIS: Record<AgentCliKind, Cli> = {
         // Grok's acceptEdits still asks for every unlisted shell command, and a headless
         // `-p` run has no one to approve, so the whole turn is cancelled. Unattended runs
         // use --always-approve (Grok's documented mode for scripts/CI); --deny still applies.
-        ...["-p", prompt, "--output-format", "json", "--no-auto-update", "--always-approve"],
+        ...["-p", prompt, "--output-format", "stream-json", "--no-auto-update", "--always-approve"],
         ...each("--deny", ["Bash(git push --force*)", "Bash(git push -f*)"]),
       ],
     }),
@@ -269,7 +269,7 @@ const CLIS: Record<AgentCliKind, Cli> = {
         "-p",
         prompt,
         "--output-format",
-        "json",
+        "stream-json",
         "--no-auto-update",
         "--permission-mode",
         "plan",
