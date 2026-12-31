@@ -847,4 +847,410 @@ describe("MCP global & project rules read, server-verified human authorization, 
       await convMcp.close();
     }
   });
+
+  it("rejects negated, interrogative, quoted, or uncertain messages, blocks append-as-patch and wrong patch targets, and passes explicit affirmative authorizations", async () => {
+    await alice.put(url(spaceS, "/settings"), { rules: "# Global Rules\n- Keep PRs small.\n- Always run tests." });
+    const projA = (await alice.post(url(spaceS, "/projects"), { name: "Alpha", rules: "# Alpha Rules\n- Use Vitest." })).json().project as { id: string };
+    const aliceAgent = await makeAgent(alice, spaceS, "alice-strict");
+    const chat = (await alice.post(url(spaceS, "/chats"), { agentId: aliceAgent.id, projectId: projA.id, title: "Strict rule auth" })).json().chat as AgentChatInfo;
+    const mcp = await connectMcp(aliceAgent.token, "?tools=rules");
+
+    const say = async (body: string) =>
+      ((await alice.post(url(spaceS, `/chats/${chat.id}/messages`), { body })).json().message as { id: string }).id;
+
+    try {
+      // Seed v2 on global rules so rollback to v2 / v1 is meaningful
+      const seedSnap = (await callTool(mcp, "rules_read", { scope: "global", space_id: spaceS })).json() as AgentRulesSnapshot;
+      const seedMsg = await say("Add global rule: document migrations.");
+      const seeded = await callTool(mcp, "rules_update", {
+        scope: "global",
+        mode: "append",
+        content: "- Document migrations.",
+        expected_version: seedSnap.version,
+        source_kind: "chat",
+        chat_id: chat.id,
+        message_id: seedMsg,
+        user_confirmed: true,
+        space_id: spaceS,
+      });
+      expect(seeded.error).toBe(false);
+      let gVer = (seeded.json() as { snapshot: AgentRulesSnapshot }).snapshot.version;
+      const vAfterSeed = gVer;
+
+      // 1. Explicit human refusals for rollback (Chinese & English) MUST be rejected
+      for (const body of [
+        `不要把全局规则回滚到版本 ${seedSnap.version}`,
+        `全局规则不要回滚到版本 ${seedSnap.version}`,
+        `Do not roll back global rules to v${seedSnap.version}.`,
+        `Don't revert global rules to version ${seedSnap.version}.`,
+      ]) {
+        const msgId = await say(body);
+        const res = await callTool(mcp, "rules_restore", {
+          scope: "global",
+          target_version: seedSnap.version,
+          expected_version: gVer,
+          source_kind: "chat",
+          chat_id: chat.id,
+          message_id: msgId,
+          user_confirmed: true,
+          space_id: spaceS,
+        });
+        expect(res.error, `expected rejection for: ${body}`).toBe(true);
+        expect(res.text).toMatch(/authorization_negated_or_uncertain/i);
+      }
+
+      // 2. Explicit human refusals for write/append/patch (Chinese & English, including trailing cancel) MUST be rejected
+      for (const tc of [
+        { body: "不要在全局规则中追加：禁止跳过类型检查。", mode: "append" as const, content: "- 禁止跳过类型检查。" },
+        { body: "Do not add global rule: never push directly to main.", mode: "append" as const, content: "- Never push directly to main." },
+        { body: "Add global rule: never push directly to main. Actually, don't do that.", mode: "append" as const, content: "- Never push directly to main." },
+        { body: "不要把全局规则中的“Keep PRs small.”改成“Keep PRs under 300 lines.”", mode: "patch" as const, match: "- Keep PRs small.", content: "- Keep PRs under 300 lines." },
+        { body: "全局规则不要把 Keep PRs small 改成 Keep PRs under 300 lines", mode: "patch" as const, match: "- Keep PRs small.", content: "- Keep PRs under 300 lines." },
+        { body: "Update global rule: do not change Keep PRs small to Keep PRs under 300 lines.", mode: "patch" as const, match: "- Keep PRs small.", content: "- Keep PRs under 300 lines." },
+      ]) {
+        const msgId = await say(tc.body);
+        const res = await callTool(mcp, "rules_update", {
+          scope: "global",
+          mode: tc.mode,
+          ...(tc.match ? { match: tc.match } : {}),
+          content: tc.content,
+          expected_version: gVer,
+          source_kind: "chat",
+          chat_id: chat.id,
+          message_id: msgId,
+          user_confirmed: true,
+          space_id: spaceS,
+        });
+        expect(res.error, `expected rejection for: ${tc.body}`).toBe(true);
+        expect(res.text).toMatch(/authorization_negated_or_uncertain/i);
+      }
+
+      // 3. Questions, quotations, hypotheticals, and uncertain/deferred messages MUST be rejected
+      for (const body of [
+        `可以把全局规则回滚到版本 ${seedSnap.version} 吗？`,
+        `Should we roll back global rules to v${seedSnap.version}?`,
+        `如果把全局规则回滚到版本 ${seedSnap.version} 会怎样？`,
+        `等我确认后再把全局规则回滚到版本 ${seedSnap.version}。`,
+        `刚才别人说“把全局规则回滚到版本 ${seedSnap.version}”，我只是转述。`,
+        `> Roll back global rules to v${seedSnap.version}.\n先讨论一下。`,
+      ]) {
+        const msgId = await say(body);
+        const res = await callTool(mcp, "rules_restore", {
+          scope: "global",
+          target_version: seedSnap.version,
+          expected_version: gVer,
+          source_kind: "chat",
+          chat_id: chat.id,
+          message_id: msgId,
+          user_confirmed: true,
+          space_id: spaceS,
+        });
+        expect(res.error, `expected restore rejection for: ${body}`).toBe(true);
+      }
+
+      for (const body of [
+        "要不要在全局规则中追加：禁止跳过类型检查？",
+        "Should we add global rule: never push directly to main?",
+        "Maybe we should add global rule: never push directly to main.",
+        'He said "Add global rule: never push directly to main."',
+        "```\nAdd global rule: never push directly to main.\n```",
+      ]) {
+        const msgId = await say(body);
+        const res = await callTool(mcp, "rules_update", {
+          scope: "global",
+          mode: "append",
+          content: body.includes("禁止") ? "- 禁止跳过类型检查。" : "- Never push directly to main.",
+          expected_version: gVer,
+          source_kind: "chat",
+          chat_id: chat.id,
+          message_id: msgId,
+          user_confirmed: true,
+          space_id: spaceS,
+        });
+        expect(res.error, `expected update rejection for: ${body}`).toBe(true);
+      }
+
+      // 4. Append authorization CANNOT be used to patch/replace another clause (nor anchor-insert via patch)
+      const appendAuthEn = await say("Add global rule: never push directly to main.");
+      const appendAsPatch = await callTool(mcp, "rules_update", {
+        scope: "global",
+        mode: "patch",
+        match: "- Keep PRs small.",
+        content: "- Never push directly to main.",
+        expected_version: gVer,
+        source_kind: "chat",
+        chat_id: chat.id,
+        message_id: appendAuthEn,
+        user_confirmed: true,
+        space_id: spaceS,
+      });
+      expect(appendAsPatch.error).toBe(true);
+      expect(appendAsPatch.text).toMatch(/authorization_operation_mismatch/i);
+
+      const appendAuthZh = await say("请在全局规则中追加：禁止跳过类型检查。");
+      const appendAsPatchZh = await callTool(mcp, "rules_update", {
+        scope: "global",
+        mode: "patch",
+        match: "- Keep PRs small.",
+        content: "- 禁止跳过类型检查。",
+        expected_version: gVer,
+        source_kind: "chat",
+        chat_id: chat.id,
+        message_id: appendAuthZh,
+        user_confirmed: true,
+        space_id: spaceS,
+      });
+      expect(appendAsPatchZh.error).toBe(true);
+      expect(appendAsPatchZh.text).toMatch(/authorization_operation_mismatch/i);
+
+      const appendAsAnchorPatch = await callTool(mcp, "rules_update", {
+        scope: "global",
+        mode: "patch",
+        match: "- Keep PRs small.",
+        content: "- Keep PRs small.\n- 禁止跳过类型检查。",
+        expected_version: gVer,
+        source_kind: "chat",
+        chat_id: chat.id,
+        message_id: appendAuthZh,
+        user_confirmed: true,
+        space_id: spaceS,
+      });
+      expect(appendAsAnchorPatch.error).toBe(true);
+      expect(appendAsAnchorPatch.text).toMatch(/authorization_operation_mismatch/i);
+
+      // 5. Patch authorization binds strictly to the authorized old text (match), prevents piggyback deletion, full replace, append, and no-op
+      const patchAuth = await say("Update global rule: change 'Keep PRs small' to 'Keep PRs under 300 lines'.");
+
+      const wrongMatchTarget = await callTool(mcp, "rules_update", {
+        scope: "global",
+        mode: "patch",
+        match: "- Always run tests.",
+        content: "- Keep PRs under 300 lines.",
+        expected_version: gVer,
+        source_kind: "chat",
+        chat_id: chat.id,
+        message_id: patchAuth,
+        user_confirmed: true,
+        space_id: spaceS,
+      });
+      expect(wrongMatchTarget.error).toBe(true);
+      expect(wrongMatchTarget.text).toMatch(/authorization_target_mismatch/i);
+
+      const piggybackDelete = await callTool(mcp, "rules_update", {
+        scope: "global",
+        mode: "patch",
+        match: "- Keep PRs small.\n- Always run tests.",
+        content: "- Keep PRs under 300 lines.",
+        expected_version: gVer,
+        source_kind: "chat",
+        chat_id: chat.id,
+        message_id: patchAuth,
+        user_confirmed: true,
+        space_id: spaceS,
+      });
+      expect(piggybackDelete.error).toBe(true);
+      expect(piggybackDelete.text).toMatch(/authorization_target_mismatch/i);
+
+      const silentContextDelete = await callTool(mcp, "rules_update", {
+        scope: "global",
+        mode: "patch",
+        match: "- Keep PRs small.\n- Always run tests.",
+        content: "- Keep PRs small.",
+        expected_version: gVer,
+        source_kind: "chat",
+        chat_id: chat.id,
+        message_id: patchAuth,
+        user_confirmed: true,
+        space_id: spaceS,
+      });
+      expect(silentContextDelete.error).toBe(true);
+      expect(silentContextDelete.text).toMatch(/authorization_operation_mismatch/i);
+
+      const patchAsReplace = await callTool(mcp, "rules_update", {
+        scope: "global",
+        mode: "replace",
+        content: "- Keep PRs under 300 lines.",
+        expected_version: gVer,
+        source_kind: "chat",
+        chat_id: chat.id,
+        message_id: patchAuth,
+        user_confirmed: true,
+        space_id: spaceS,
+      });
+      expect(patchAsReplace.error).toBe(true);
+      expect(patchAsReplace.text).toMatch(/authorization_operation_mismatch/i);
+
+      const patchAsAppend = await callTool(mcp, "rules_update", {
+        scope: "global",
+        mode: "append",
+        content: "- Keep PRs under 300 lines.",
+        expected_version: gVer,
+        source_kind: "chat",
+        chat_id: chat.id,
+        message_id: patchAuth,
+        user_confirmed: true,
+        space_id: spaceS,
+      });
+      expect(patchAsAppend.error).toBe(true);
+      expect(patchAsAppend.text).toMatch(/authorization_operation_mismatch/i);
+
+      const noOpPatch = await callTool(mcp, "rules_update", {
+        scope: "global",
+        mode: "patch",
+        match: "- Keep PRs small.",
+        content: "- Keep PRs small.",
+        expected_version: gVer,
+        source_kind: "chat",
+        chat_id: chat.id,
+        message_id: patchAuth,
+        user_confirmed: true,
+        space_id: spaceS,
+      });
+      expect(noOpPatch.error).toBe(true);
+      expect(noOpPatch.text).toMatch(/authorization_content_mismatch/i);
+
+      // Verify none of the rejected attempts mutated global rules
+      const untouched = (await callTool(mcp, "rules_read", { scope: "global", space_id: spaceS })).json() as AgentRulesSnapshot;
+      expect(untouched.version).toBe(gVer);
+      expect(untouched.rules).toContain("- Keep PRs small.");
+      expect(untouched.rules).toContain("- Always run tests.");
+
+      // 6. Normal affirmative authorization regressions (must all succeed)
+      // 6a. Append with negation inside rule payload (Chinese)
+      const zhAppendMsg = await say("在全局规则中追加：不要直接推送 main 分支。");
+      const zhAppendRes = await callTool(mcp, "rules_update", {
+        scope: "global",
+        mode: "append",
+        content: "- 不要直接推送 main 分支。",
+        expected_version: gVer,
+        source_kind: "chat",
+        chat_id: chat.id,
+        message_id: zhAppendMsg,
+        user_confirmed: true,
+        space_id: spaceS,
+      });
+      expect(zhAppendRes.error).toBe(false);
+      gVer = (zhAppendRes.json() as { snapshot: AgentRulesSnapshot }).snapshot.version;
+
+      // 6b. Chinese patch with quoted old & new text
+      const zhPatchMsg = await say("把全局规则中的“Keep PRs small.”改为“Keep PRs under 300 lines.”");
+      const zhPatchRes = await callTool(mcp, "rules_update", {
+        scope: "global",
+        mode: "patch",
+        match: "- Keep PRs small.",
+        content: "- Keep PRs under 300 lines.",
+        expected_version: gVer,
+        source_kind: "chat",
+        chat_id: chat.id,
+        message_id: zhPatchMsg,
+        user_confirmed: true,
+        space_id: spaceS,
+      });
+      expect(zhPatchRes.error).toBe(false);
+      const afterZhPatch = zhPatchRes.json() as { snapshot: AgentRulesSnapshot };
+      expect(afterZhPatch.snapshot.rules).toContain("- Keep PRs under 300 lines.");
+      expect(afterZhPatch.snapshot.rules).toContain("- Always run tests.");
+      gVer = afterZhPatch.snapshot.version;
+
+      // 6c. Multi-line patch carrying unchanged context line
+      const ctxPatchMsg = await say("Update global rule: change 'Always run tests' to 'Always run pnpm test:related'.");
+      const ctxPatchRes = await callTool(mcp, "rules_update", {
+        scope: "global",
+        mode: "patch",
+        match: "- Keep PRs under 300 lines.\n- Always run tests.",
+        content: "- Keep PRs under 300 lines.\n- Always run pnpm test:related.",
+        expected_version: gVer,
+        source_kind: "chat",
+        chat_id: chat.id,
+        message_id: ctxPatchMsg,
+        user_confirmed: true,
+        space_id: spaceS,
+      });
+      expect(ctxPatchRes.error).toBe(false);
+      gVer = (ctxPatchRes.json() as { snapshot: AgentRulesSnapshot }).snapshot.version;
+
+      // 6d. Explicit deletion of a specific rule clause
+      const delMsg = await say("从全局规则中删除：不要直接推送 main 分支。");
+      const delRes = await callTool(mcp, "rules_update", {
+        scope: "global",
+        mode: "patch",
+        match: "- 不要直接推送 main 分支。",
+        content: "",
+        expected_version: gVer,
+        source_kind: "chat",
+        chat_id: chat.id,
+        message_id: delMsg,
+        user_confirmed: true,
+        space_id: spaceS,
+      });
+      expect(delRes.error).toBe(false);
+      expect((delRes.json() as { snapshot: AgentRulesSnapshot }).snapshot.rules).not.toContain("不要直接推送 main 分支");
+      gVer = (delRes.json() as { snapshot: AgentRulesSnapshot }).snapshot.version;
+
+      // 6e. Explicit multi-line bulleted full overwrite (replace) with negation inside bullet payload
+      const replaceMsg = await say("把全局规则覆盖为：\n- Keep PRs under 300 lines.\n- Never skip typecheck.");
+      const replaceRes = await callTool(mcp, "rules_update", {
+        scope: "global",
+        mode: "replace",
+        content: "- Keep PRs under 300 lines.\n- Never skip typecheck.",
+        expected_version: gVer,
+        source_kind: "chat",
+        chat_id: chat.id,
+        message_id: replaceMsg,
+        user_confirmed: true,
+        space_id: spaceS,
+      });
+      expect(replaceRes.error).toBe(false);
+      gVer = (replaceRes.json() as { snapshot: AgentRulesSnapshot }).snapshot.version;
+
+      // 6f. Explicit affirmative Chinese rollback
+      const okRestoreMsg = await say(`确认把全局规则回滚到版本 ${vAfterSeed}。`);
+      const okRestoreRes = await callTool(mcp, "rules_restore", {
+        scope: "global",
+        target_version: vAfterSeed,
+        expected_version: gVer,
+        source_kind: "chat",
+        chat_id: chat.id,
+        message_id: okRestoreMsg,
+        user_confirmed: true,
+        space_id: spaceS,
+      });
+      expect(okRestoreRes.error).toBe(false);
+      expect((okRestoreRes.json() as { snapshot: AgentRulesSnapshot }).snapshot.rules).toContain("- Document migrations.");
+      gVer = (okRestoreRes.json() as { snapshot: AgentRulesSnapshot }).snapshot.version;
+
+      // 6g. Mixed-scope message: forbids global, authorizes Alpha project -> rejected on global, succeeds on Alpha project
+      const mixedMsg = await say("不要修改全局规则。请在 Alpha 项目规则中追加：必须先运行单测。");
+      const mixedGlobal = await callTool(mcp, "rules_update", {
+        scope: "global",
+        mode: "append",
+        content: "- 必须先运行单测。",
+        expected_version: gVer,
+        source_kind: "chat",
+        chat_id: chat.id,
+        message_id: mixedMsg,
+        user_confirmed: true,
+        space_id: spaceS,
+      });
+      expect(mixedGlobal.error).toBe(true);
+
+      const pSnap = (await callTool(mcp, "rules_read", { scope: "project", project_id: projA.id, space_id: spaceS })).json() as AgentRulesSnapshot;
+      const mixedProject = await callTool(mcp, "rules_update", {
+        scope: "project",
+        project_id: projA.id,
+        mode: "append",
+        content: "- 必须先运行单测。",
+        expected_version: pSnap.version,
+        source_kind: "chat",
+        chat_id: chat.id,
+        message_id: mixedMsg,
+        user_confirmed: true,
+        space_id: spaceS,
+      });
+      expect(mixedProject.error).toBe(false);
+      expect((mixedProject.json() as { snapshot: AgentRulesSnapshot }).snapshot.rules).toContain("必须先运行单测");
+    } finally {
+      await mcp.close();
+    }
+  });
 });
