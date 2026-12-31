@@ -4454,6 +4454,12 @@ export function createAgentCollaboration(app: FastifyInstance) {
       })
       .onConflictDoNothing()
       .run();
+    if (input.relationType === "dependency" && !task.dependsOn.includes(input.toTaskId)) {
+      db.update(agentTasks)
+        .set({ dependsOn: [...task.dependsOn, input.toTaskId], updatedAt: now, version: task.version + 1 })
+        .where(eq(agentTasks.id, task.id))
+        .run();
+    }
     const all = listTaskRelationsRaw(spaceId, fromTaskId);
     return all.find((r) => r.fromTaskId === fromTaskId && r.toTaskId === input.toTaskId && r.relationType === input.relationType)!;
   }
@@ -4461,8 +4467,9 @@ export function createAgentCollaboration(app: FastifyInstance) {
   function removeTaskRelation(caller: AgentCaller, spaceId: string, fromTaskId: string, relationId: string): { ok: true } {
     const task = taskFor(caller, spaceId, fromTaskId, "task_update");
     requireTaskDirector(caller, task);
-    const deleted = db
-      .delete(agentTaskRelations)
+    const existing = db
+      .select()
+      .from(agentTaskRelations)
       .where(
         and(
           eq(agentTaskRelations.id, relationId),
@@ -4470,9 +4477,21 @@ export function createAgentCollaboration(app: FastifyInstance) {
           or(eq(agentTaskRelations.fromTaskId, fromTaskId), eq(agentTaskRelations.toTaskId, fromTaskId)),
         ),
       )
-      .run();
-    if (deleted.changes === 0) {
+      .get();
+    if (!existing) {
       throw new HttpError(404, "not_found", `Task relation ${relationId} not found.`);
+    }
+    db.delete(agentTaskRelations).where(eq(agentTaskRelations.id, existing.id)).run();
+    if (existing.relationType === "dependency") {
+      const depTask = existing.fromTaskId === task.id
+        ? task
+        : db.select().from(agentTasks).where(and(eq(agentTasks.id, existing.fromTaskId), eq(agentTasks.spaceId, spaceId))).get();
+      if (depTask && depTask.dependsOn.includes(existing.toTaskId)) {
+        db.update(agentTasks)
+          .set({ dependsOn: depTask.dependsOn.filter((id) => id !== existing.toTaskId), updatedAt: new Date(), version: depTask.version + 1 })
+          .where(eq(agentTasks.id, depTask.id))
+          .run();
+      }
     }
     return { ok: true };
   }
@@ -6432,7 +6451,38 @@ export function createAgentCollaboration(app: FastifyInstance) {
       null,
       now,
     );
+    const reopening = ["done", "in_review", "failed"].includes(prevStatus) && ["proposed", "todo", "in_progress"].includes(nextStatus);
+    const reopenRoundPatch = (() => {
+      if (!reopening) return {};
+      const { rounds: existingRounds } = ensureCurrentRound(task, task.rounds ?? []);
+      const nextRoundNum = (task.currentRound ?? 1) + 1;
+      const nextRound: TaskExecutionRound = {
+        round: nextRoundNum,
+        kind: prevStatus === "done" ? "rework" : "resume",
+        startedAt: now.toISOString(),
+        submittedAt: null,
+        finishedAt: null,
+        agentId: nextAssignee,
+        agentName: nextAssignee ? (agentRow(nextAssignee)?.name ?? null) : null,
+        branch: task.branch,
+        commits: [],
+        filesChanged: [],
+        testResult: null,
+        resultSummary: null,
+        reviewDecision: null,
+        reviewComment: null,
+        tokensUsed: 0,
+        cliSessionId: task.cliSessionId ?? null,
+        fallbackReason: null,
+      };
+      return {
+        currentRound: nextRoundNum,
+        rounds: [...existingRounds, nextRound],
+        ...(prevStatus === "done" ? { reworkCount: (task.reworkCount ?? 0) + 1 } : {}),
+      };
+    })();
     const changes = {
+        ...reopenRoundPatch,
         ...(input.assignedUserId !== undefined ? { assignedUserId: input.assignedUserId } : {}),
         ...(input.projectId !== undefined ? { projectId: input.projectId } : {}),
         ...(input.title !== undefined ? { title: input.title } : {}),

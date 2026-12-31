@@ -619,4 +619,110 @@ describe("Stage 1: task decoupling, steering, rework/continue, relations & share
     expect(sub2.task?.rounds?.[1]?.testResult).toBeNull();
     expect(sub2.task?.testResult).toBeNull();
   });
+
+  it("opens a new round when reopening a done or in_review task via PATCH without overwriting prior rounds", async () => {
+    const worker = await makeAgent(alice, "alice-patch-reopen-worker");
+    const reviewer = await makeAgent(alice, "alice-patch-reopen-reviewer");
+    const task = (
+      await alice.post(url("/tasks"), {
+        projectId,
+        title: "PATCH reopen round preservation",
+        acceptanceCriteria: "- ok",
+        assigneeAgentId: worker.id,
+        reviewerAgentId: reviewer.id,
+      })
+    ).json().task as AgentTaskInfo;
+
+    await worker.api("POST", url(`/tasks/${task.id}/claim`), {});
+    await worker.api("POST", url(`/tasks/${task.id}/submit`), { resultSummary: "r1 summary", testResult: "r1 ok" });
+    await reviewer.api("POST", url(`/tasks/${task.id}/review`), { verdict: "approve", comment: "LGTM1" });
+
+    // Reopen done task via PATCH status=todo
+    const reopenRes = await alice.patch(url(`/tasks/${task.id}`), { status: "todo" });
+    expect(reopenRes.statusCode).toBe(200);
+    const reopened = reopenRes.json().task as AgentTaskInfo;
+    expect(reopened.currentRound).toBe(2);
+    expect(reopened.rounds).toHaveLength(2);
+    expect(reopened.rounds?.[0]).toMatchObject({ round: 1, testResult: "r1 ok", resultSummary: "r1 summary", reviewDecision: "approve", reviewComment: "LGTM1" });
+    expect(reopened.rounds?.[1]).toMatchObject({ round: 2, reviewDecision: null, reviewComment: null, finishedAt: null });
+
+    await worker.api("POST", url(`/tasks/${task.id}/claim`), {});
+    const sub2 = await worker.api("POST", url(`/tasks/${task.id}/submit`), { resultSummary: "r2 summary", testResult: "r2 ok" });
+    expect(sub2.status).toBe(200);
+    expect(sub2.task?.rounds?.[0]).toMatchObject({ round: 1, testResult: "r1 ok", reviewDecision: "approve", reviewComment: "LGTM1" });
+    expect(sub2.task?.rounds?.[1]).toMatchObject({ round: 2, testResult: "r2 ok", resultSummary: "r2 summary", reviewDecision: null, finishedAt: null });
+
+    // Reopening in_review task via PATCH status=todo also preserves round 2 and opens round 3
+    const reopenInReview = await alice.patch(url(`/tasks/${task.id}`), { status: "todo" });
+    expect(reopenInReview.statusCode).toBe(200);
+    expect(reopenInReview.json().task.currentRound).toBe(3);
+    expect(reopenInReview.json().task.rounds).toHaveLength(3);
+    expect(reopenInReview.json().task.rounds[1]).toMatchObject({ round: 2, testResult: "r2 ok" });
+  });
+
+  it("syncs dependsOn when adding and removing dependency relations via /relations", async () => {
+    const worker = await makeAgent(alice, "alice-rel-dep-worker");
+    const upstream = (await alice.post(url("/tasks"), { projectId, title: "Upstream task", acceptanceCriteria: "- up" })).json().task as AgentTaskInfo;
+    const downstream = (
+      await alice.post(url("/tasks"), {
+        projectId,
+        title: "Downstream task",
+        acceptanceCriteria: "- down",
+        assigneeAgentId: worker.id,
+      })
+    ).json().task as AgentTaskInfo;
+
+    // Add dependency via POST /relations
+    const addRes = await alice.post(url(`/tasks/${downstream.id}/relations`), {
+      toTaskId: upstream.id,
+      relationType: "dependency",
+    });
+    expect(addRes.statusCode).toBe(200);
+    const relId = addRes.json().relation.id as string;
+
+    const afterAdd = (await alice.get(url(`/tasks/${downstream.id}`))).json().task as AgentTaskInfo;
+    expect(afterAdd.dependsOn).toContain(upstream.id);
+
+    // Claiming downstream while upstream is incomplete must be blocked
+    const blockedClaim = await worker.api("POST", url(`/tasks/${downstream.id}/claim`), {});
+    expect(blockedClaim.status).toBe(409);
+
+    // Delete dependency via DELETE /relations/:relationId
+    const delRes = await alice.delete(url(`/tasks/${downstream.id}/relations/${relId}`));
+    expect(delRes.statusCode).toBe(200);
+
+    const afterDel = (await alice.get(url(`/tasks/${downstream.id}`))).json().task as AgentTaskInfo;
+    expect(afterDel.dependsOn).toEqual([]);
+
+    // Claiming downstream now succeeds
+    const okClaim = await worker.api("POST", url(`/tasks/${downstream.id}/claim`), {});
+    expect(okClaim.status).toBe(200);
+  });
+
+  it("backfills legacy depends_on into agent_task_relations in migration 0111 and skips missing targets", async () => {
+    const tA = (await alice.post(url("/tasks"), { projectId, title: "Legacy dep A", acceptanceCriteria: "- a" })).json().task as AgentTaskInfo;
+    const tB = (await alice.post(url("/tasks"), { projectId, title: "Legacy dep B", acceptanceCriteria: "- b" })).json().task as AgentTaskInfo;
+
+    // Simulate pre-0111 state: B has depends_on=[A, non-existent], relation table is empty
+    const sqlite = app.db.$client;
+    sqlite.prepare("UPDATE agent_tasks SET depends_on = ? WHERE id = ?").run(JSON.stringify([tA.id, "missing-task-id"]), tB.id);
+    sqlite.prepare("DELETE FROM agent_task_relations WHERE from_task_id = ?").run(tB.id);
+
+    // Run the 0111 dependency backfill SQL
+    sqlite.exec(`
+      INSERT OR IGNORE INTO agent_task_relations (id, space_id, from_task_id, to_task_id, relation_type, created_at)
+      SELECT 'dep:' || t.id || ':' || d.value, t.space_id, t.id, d.value, 'dependency', t.created_at
+      FROM agent_tasks t, json_each(t.depends_on) d
+      WHERE json_valid(t.depends_on) AND json_type(t.depends_on) = 'array'
+        AND d.type = 'text' AND d.value != '' AND d.value != t.id
+        AND EXISTS (SELECT 1 FROM agent_tasks target WHERE target.id = d.value AND target.space_id = t.space_id);
+    `);
+
+    const rels = (await alice.get(url(`/tasks/${tB.id}/relations`))).json().relations as Array<{ fromTaskId: string; toTaskId: string; relationType: string }>;
+    expect(rels).toEqual([expect.objectContaining({ fromTaskId: tB.id, toTaskId: tA.id, relationType: "dependency" })]);
+
+    // Cycle check now blocks A depending on B
+    const cycleRes = await alice.patch(url(`/tasks/${tA.id}`), { dependsOn: [tB.id] });
+    expect(cycleRes.statusCode).toBe(409);
+  });
 });

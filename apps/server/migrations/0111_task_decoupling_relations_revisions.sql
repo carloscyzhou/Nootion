@@ -45,3 +45,10 @@ SELECT 'pc:' || parent_task_id || ':' || id, space_id, parent_task_id, id, 'pare
 FROM agent_tasks
 WHERE parent_task_id IS NOT NULL AND parent_task_id != '' AND parent_task_id != id
   AND EXISTS (SELECT 1 FROM agent_tasks p WHERE p.id = agent_tasks.parent_task_id);
+--> statement-breakpoint
+INSERT OR IGNORE INTO agent_task_relations (id, space_id, from_task_id, to_task_id, relation_type, created_at)
+SELECT 'dep:' || t.id || ':' || d.value, t.space_id, t.id, d.value, 'dependency', t.created_at
+FROM agent_tasks t, json_each(t.depends_on) d
+WHERE json_valid(t.depends_on) AND json_type(t.depends_on) = 'array'
+  AND d.type = 'text' AND d.value != '' AND d.value != t.id
+  AND EXISTS (SELECT 1 FROM agent_tasks target WHERE target.id = d.value AND target.space_id = t.space_id);
