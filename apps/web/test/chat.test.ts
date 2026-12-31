@@ -709,14 +709,22 @@ it("drops asides already shown in the process from the answer", () => {
   expect(withoutAsides("答案", null)).toBe("答案");
 });
 
-it("folds tools called one after another into one row and keeps thoughts outside", () => {
+it("lists each tool call as its own thin row and keeps thoughts outside", () => {
   const at = "2026-12-30T00:00:00.000Z";
   const tool = (id: string): AgentToolUse => ({ id, at, name: "run_command", what: id, status: "success" });
   const thought: AgentToolUse = { id: "said-x", at, name: "Thinking", what: "Next", output: "Next step", status: "success" };
   const html = renderToStaticMarkup(createElement(ChatProcessLog, { tools: [tool("a"), tool("b"), thought, tool("c")], active: true }));
-  expect(html.split("data-chat-tool-group").length - 1).toBe(1);
-  expect(html.indexOf("data-chat-tool-group")).toBeLessThan(html.indexOf("Next step"));
+  expect(html.split("data-chat-process-item=\"run_command\"").length - 1).toBe(3);
+  expect(html).not.toContain("data-chat-tool-group");
+  expect(html).toContain("h-7");
+  expect(html.indexOf("run_command")).toBeLessThan(html.indexOf("Next step"));
   expect(html.indexOf("Next step")).toBeLessThan(html.lastIndexOf("run_command"));
+});
+
+it("says a waiting chat is queued when the agent is busy elsewhere", () => {
+  const html = renderToStaticMarkup(createElement(ChatProcessLog, { tools: [], active: true, claimed: false, queuedBehind: true, since: new Date().toISOString() }));
+  expect(html).toContain("Queued behind other work");
+  expect(html).not.toContain("Awaiting confirmation");
 });
 
 describe("reply markdown copy, sidebar owner avatar, and global avatar hover titles", () => {

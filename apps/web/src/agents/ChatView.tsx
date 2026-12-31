@@ -2295,6 +2295,7 @@ function Conversation({
                                 active
                                 since={m.createdAt}
                                 claimed={answeringAgent.runningTaskIds.includes(m.threadId)}
+                                queuedBehind={!answeringAgent.runningTaskIds.includes(m.threadId) && answeringAgent.runningTaskIds.length > 0}
                                 updated={liveReplyToId === m.id ? read.data?.liveActivity?.at : undefined}
                               />
                             )

@@ -718,7 +718,7 @@ it("compacts token totals without rounding thousands into 1000K", () => {
   ]);
 });
 
-it("renders task ToolLog with prose thinking, folded consecutive tools, and fixed-height container", () => {
+it("renders task ToolLog with prose thinking, one thin row per tool, and fixed-height container", () => {
   const qc = new QueryClient();
   const at = "2026-12-31T01:00:00.000Z";
   const tools = [
@@ -739,13 +739,15 @@ it("renders task ToolLog with prose thinking, folded consecutive tools, and fixe
   expect(html).toContain("data-task-thinking-prose");
   expect(html).toContain("Inspecting layout details");
   expect(html).toContain("Verifying tests");
-  // Consecutive read_file + edit_file fold into one ToolGroup; standalone run_command renders as a ToolRow
-  expect(html.split("data-tool-group").length - 1).toBe(1);
+  // Each tool call stays its own thin row; thoughts stay between them.
+  expect(html).not.toContain("data-tool-group");
+  expect(html).toContain('data-tool-row="read_file"');
+  expect(html).toContain('data-tool-row="edit_file"');
   expect(html).toContain('data-tool-row="run_command"');
+  expect(html).toContain("h-7");
   expect(html).not.toContain('data-tool-row="Plan"');
-  // Chronological order preserved: thought 1 -> folded group -> thought 2 -> standalone tool
-  expect(html.indexOf("Inspecting layout details")).toBeLessThan(html.indexOf("data-tool-group"));
-  expect(html.indexOf("data-tool-group")).toBeLessThan(html.indexOf("Verifying tests"));
+  expect(html.indexOf("Inspecting layout details")).toBeLessThan(html.indexOf('data-tool-row="read_file"'));
+  expect(html.indexOf('data-tool-row="edit_file"')).toBeLessThan(html.indexOf("Verifying tests"));
   expect(html.indexOf("Verifying tests")).toBeLessThan(html.indexOf('data-tool-row="run_command"'));
 });
 

@@ -304,6 +304,8 @@ export class AgentRunner {
   private readonly replayed = new Set<string>();
   private readonly recoveredSpaces = new Set<string>();
   private readonly taken = new Set<string>();
+  /** Inbox messages kept until their conversation turn is settled, so a dropped queue item can be answered later. */
+  private readonly held = new Map<string, { spaceId: string; message: AgentMessageInfo }>();
   private readonly toAnswer: { spaceId: string; message: AgentMessageInfo }[] = [];
   private answering = false;
   private reading: Promise<void> | null = null;
@@ -1246,8 +1248,12 @@ export class AgentRunner {
           continue;
         }
         if (!named || !(await this.expectsAnswer(message, me))) continue;
+        this.held.set(message.id, { spaceId, message });
         if (message.interrupt && message.threadId.startsWith("chat:")) this.interruptChat(spaceId, message);
-        else this.toAnswer.push({ spaceId, message });
+        else {
+          if (this.answering) this.log("info", `Queued ${message.threadId} while answering another conversation`);
+          this.toAnswer.push({ spaceId, message });
+        }
       }
       this.recoveredSpaces.add(spaceId);
       void this.answerNext();
@@ -1492,6 +1498,11 @@ export class AgentRunner {
       const item = this.toAnswer[i]!;
       if (item.spaceId === spaceId && item.message.threadId === message.threadId) mine.push(...this.toAnswer.splice(i, 1).map((x) => x.message));
     }
+    for (const id of ctx.pendingIds ?? []) {
+      const kept = this.held.get(id);
+      if (kept && kept.message.threadId === message.threadId && !mine.some((m) => m.id === id)) mine.push(kept.message);
+    }
+    mine.sort((a, b) => a.seq - b.seq);
     const still = () => {
       const byId = new Map(mine.map((m) => [m.id, m]));
       return ctx.messages.flatMap((said) => (byId.has(said.id) && (!ctx.pendingIds || ctx.pendingIds.includes(said.id)) ? [{ ...said, message: byId.get(said.id)! }] : []));
@@ -1511,9 +1522,14 @@ export class AgentRunner {
     signal.throwIfAborted();
     const later = still().filter((m) => !batch.some((x) => x.id === m.id));
     this.toAnswer.unshift(...later.map((m) => ({ spaceId, message: m.message })));
-    if (!batch.length) return;
+    if (!batch.length) {
+      this.log("warn", `No pending chat messages left for ${message.threadId}; skipped ${message.id}`);
+      this.held.delete(message.id);
+      return;
+    }
     try {
       await this.answerTogether(spaceId, batch.map((m) => m.message), ctx, read, me, signal);
+      for (const item of batch) this.held.delete(item.id);
     } catch (err) {
       // Nobody is at them any more: they can be taken back again.
       if (!signal.aborted) await this.api("POST", `${chatUrl}/activity`, { at: new Date().toISOString(), tools: [], last: true }).catch(() => {});

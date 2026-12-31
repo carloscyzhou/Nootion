@@ -4131,6 +4131,7 @@ export const de: Catalogue = {
   "agents.chat.thinking": "Denken",
   "agents.chatting": "Im Gespräch",
   "agents.chat.unconfirmed": "Warte auf Bestätigung {duration}",
+  "agents.chat.queuedBehind": "In Warteschlange, andere Arbeit läuft {duration}",
   "agents.chat.silent": "Kein Update seit {duration}",
   "agents.chat.working": "Arbeitet seit {duration}",
   "agents.chat.worked": "{duration} gearbeitet",

@@ -4039,6 +4039,7 @@ export const zh: Catalogue = {
   "agents.chat.thinking": "思考",
   "agents.chatting": "对话中",
   "agents.chat.unconfirmed": "等待执行确认 {duration}",
+  "agents.chat.queuedBehind": "排队中，正在处理其他对话 {duration}",
   "agents.chat.silent": "无进展 {duration}",
   "agents.chat.working": "正在工作 {duration}",
   "agents.chat.worked": "已工作 {duration}",
