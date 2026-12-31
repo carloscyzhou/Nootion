@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { dispatch, knownModelContextLimit, type AgentChatContext, type AgentInfo } from "@nootion/shared";
+import { dispatch, evaluateChatAutoCompact, knownModelContextLimit, modelCatalog, modelContextLimit, type AgentChatContext, type AgentInfo } from "@nootion/shared";
 import { watchRun, type RunProgress } from "../src/activity.js";
 import { buildAnswerInvocation, buildChatInvocation } from "../src/adapters.js";
 import { asOne, buildChatFollowUp, buildChatPrompt, CHAT_WHOLE_CHARS, chatParts, lastThatFit, readChatAnswer, readTitle, takenTogether, toCompress } from "../src/chat.js";
@@ -22,6 +22,91 @@ describe("what was said in a conversation", () => {
     const few = said([CHAT_WHOLE_CHARS, 10, 20]);
     expect(toCompress(few)).toBeNull();
     expect(lastThatFit(few).map((m) => m.id)).toEqual(["m1", "m2"]);
+  });
+
+  it("unifies auto, custom, and off auto-compact rules across window sizes, token/char units, and message-count boundaries", () => {
+    const msgs10 = said(Array(10).fill(2600)); // 26,000 chars (> 24K) and 10 messages (> 6)
+    const msgs4 = said(Array(4).fill(7000)); // 28,000 chars (> 24K) but <= 6 messages
+
+    // 1. Auto mode with large GPT-6 window (258.4K) and low token usage (45K): NO premature compression at 26K chars!
+    const largeWindowAuto = evaluateChatAutoCompact({
+      mode: "auto",
+      chars: 26_000,
+      messageCount: 10,
+      contextTokens: 45_000,
+      contextLimit: 258_400,
+    });
+    expect(largeWindowAuto).toMatchObject({
+      mode: "auto",
+      enabled: true,
+      unit: "tokens",
+      basis: "tokens",
+      current: 45_000,
+      threshold: 193_800,
+      eligible: true,
+      nearThreshold: false,
+      shouldCompact: false,
+    });
+    expect(toCompress(msgs10, { autoCompactMode: "auto", contextTokens: 45_000, contextLimit: 258_400 })).toBeNull();
+
+    // 2. Auto mode approaching (>= 80% of 193.8K = 155,040) alerts; exceeding (> 193.8K) triggers Runner compression
+    const nearLarge = evaluateChatAutoCompact({
+      mode: "auto",
+      chars: 26_000,
+      messageCount: 10,
+      contextTokens: 160_000,
+      contextLimit: 258_400,
+    });
+    expect(nearLarge.nearThreshold).toBe(true);
+    expect(nearLarge.shouldCompact).toBe(false);
+    expect(toCompress(msgs10, { autoCompactMode: "auto", contextTokens: 160_000, contextLimit: 258_400 })).toBeNull();
+    expect(toCompress(msgs10, { autoCompactMode: "auto", contextTokens: 195_000, contextLimit: 258_400 })).not.toBeNull();
+
+    // 3. Message-count boundary (<= 6): neither alerts nor triggers even when tokens exceed threshold (no permanent false alert!)
+    const fewMsgsOver = evaluateChatAutoCompact({
+      mode: "auto",
+      chars: 28_000,
+      messageCount: 4,
+      contextTokens: 200_000,
+      contextLimit: 258_400,
+    });
+    expect(fewMsgsOver).toMatchObject({ eligible: false, nearThreshold: false, shouldCompact: false });
+    expect(toCompress(msgs4, { autoCompactMode: "auto", contextTokens: 200_000, contextLimit: 258_400 })).toBeNull();
+
+    // 4. Known window without token telemetry yet: scales char threshold (not 24K) to avoid premature compression
+    const modelChars = evaluateChatAutoCompact({
+      mode: "auto",
+      chars: 26_000,
+      messageCount: 10,
+      contextTokens: null,
+      contextLimit: 258_400,
+    });
+    expect(modelChars).toMatchObject({ unit: "chars", basis: "model_chars", threshold: 193_800, nearThreshold: false, shouldCompact: false });
+    expect(toCompress(msgs10, { autoCompactMode: "auto", contextTokens: null, contextLimit: 258_400 })).toBeNull();
+
+    // 5. Unknown window: explicit backward-compatible 24K char fallback
+    const unknownFallback = evaluateChatAutoCompact({
+      mode: "auto",
+      chars: 26_000,
+      messageCount: 10,
+      contextTokens: 18_500,
+      contextLimit: null,
+    });
+    expect(unknownFallback).toMatchObject({ unit: "chars", basis: "fallback_chars", threshold: 24_000, nearThreshold: true, shouldCompact: true });
+    expect(toCompress(msgs10, { autoCompactMode: "auto", contextTokens: 18_500, contextLimit: null })).not.toBeNull();
+
+    // 6. Custom mode (tokens and chars), including custom tokens when CLI hasn't reported tokens yet
+    expect(
+      evaluateChatAutoCompact({ mode: "custom", customThreshold: 100_000, customUnit: "tokens", chars: 26_000, messageCount: 10, contextTokens: null, contextLimit: 258_400 }),
+    ).toMatchObject({ unit: "tokens", basis: "custom_tokens", current: null, threshold: 100_000, nearThreshold: false, shouldCompact: false });
+    expect(toCompress(msgs10, { autoCompactMode: "custom", autoCompactThreshold: 100_000, autoCompactUnit: "tokens", contextTokens: 105_000, contextLimit: 258_400 })).not.toBeNull();
+    expect(toCompress(msgs10, { autoCompactMode: "custom", autoCompactThreshold: 50_000, autoCompactUnit: "chars", contextTokens: 200_000, contextLimit: 258_400 })).toBeNull();
+
+    // 7. Off mode: disables Nootion auto-compact completely
+    expect(
+      evaluateChatAutoCompact({ mode: "off", chars: 500_000, messageCount: 50, contextTokens: 250_000, contextLimit: 258_400 }),
+    ).toMatchObject({ mode: "off", enabled: false, nearThreshold: false, shouldCompact: false });
+    expect(toCompress(msgs10, { autoCompactMode: "off", contextTokens: 250_000, contextLimit: 258_400 })).toBeNull();
   });
 
   it("an answer is told apart from what it asks to be made", () => {
@@ -71,13 +156,27 @@ describe("what a run has used", () => {
       { tokens: 19895, inputTokens: 19700, outputTokens: 195, contextTokens: 2414 },
     ]);
   });
-  it("resolves known model context window limits and returns null for unknown models", () => {
+  it("resolves trusted CLI model metadata before static known limits and returns null for unknown models", () => {
     expect(knownModelContextLimit("claude-opus-4-6")).toBe(200_000);
     expect(knownModelContextLimit("claude-opus-4-6[1m]")).toBe(1_000_000);
     expect(knownModelContextLimit("gemini-2.5-pro")).toBe(1_000_000);
     expect(knownModelContextLimit("gpt-5-codex")).toBe(400_000);
+    expect(knownModelContextLimit("gpt-6.3-astra")).toBeNull();
     expect(knownModelContextLimit("unknown-custom-model")).toBeNull();
     expect(knownModelContextLimit("")).toBeNull();
+
+    // Local CLI metadata (e.g. codex debug models) supplies exact per-variant windows and survives modelCatalog normalization
+    const catalog = modelCatalog("codex", {
+      model: true,
+      efforts: ["low", "medium", "high"],
+      models: [
+        { id: "gpt-6.3-astra", efforts: ["low", "high"], contextWindow: 258_400 },
+        { id: "gpt-6.2-sol", efforts: ["medium"], contextWindow: 475_000 },
+      ],
+    });
+    expect(modelContextLimit("gpt-6.3-astra", catalog)).toBe(258_400);
+    expect(modelContextLimit("gpt-6.2-sol", catalog)).toBe(475_000);
+    expect(modelContextLimit("gpt-6.9-unlisted", catalog)).toBeNull();
   });
 });
 

@@ -6,33 +6,215 @@ import { t } from "./i18n/index.js";
 /** Without substantive progress on an active chat turn for this long, proactively alert the user. */
 export const CHAT_STALLED_MS = TASK_STALLED_MS;
 
-/** Above this many characters of unsummarized conversation text, the runner auto-compresses older messages into a summary. */
+/** Compatibility fallback character threshold when model context window is unknown. */
 export const CHAT_WHOLE_CHARS = 24_000;
-/** Watermark ratio (80% of CHAT_WHOLE_CHARS) at which the UI alerts that auto-compression is approaching. */
+/** Recent unsummarized messages kept whole when Nootion auto-compresses older messages. */
+export const CHAT_KEPT_WHOLE = 6;
+/** Watermark ratio (80% of the active auto-compact threshold) at which the UI alerts that auto-compression is approaching. */
 export const CHAT_AUTO_COMPACT_WARN_RATIO = 0.8;
+/** In auto mode with a reliable model window, Nootion triggers auto-compact at 75% of the effective window. */
+export const CHAT_AUTO_COMPACT_TOKEN_RATIO = 0.75;
+/** Upper bound for scaled auto char threshold when a model's window is known but per-turn tokens are not yet reported. */
+export const CHAT_AUTO_COMPACT_MAX_AUTO_CHARS = 400_000;
+/** Allowed range for user-configured custom auto-compact thresholds (tokens or chars). */
+export const CHAT_AUTO_COMPACT_MIN_THRESHOLD = 4_000;
+export const CHAT_AUTO_COMPACT_MAX_THRESHOLD = 2_000_000;
+/** Default custom threshold when switching to custom mode in tokens without an explicit value. */
+export const CHAT_AUTO_COMPACT_DEFAULT_CUSTOM_TOKENS = 120_000;
 
-/** Auto-compression watermark computed from unsummarized conversation body length vs CHAT_WHOLE_CHARS. */
-export interface AgentChatAutoCompactInfo {
-  /** Unsummarized character count (messages with seq > summarizedSeq, excluding status_update). */
-  chars: number;
-  /** Character threshold at which auto-compression triggers (24,000 chars). */
-  thresholdChars: number;
-  /** Watermark ratio (`chars / thresholdChars`). */
-  ratio: number;
-  /** True when `ratio >= 0.8` (approaching auto-compact). */
-  nearThreshold: boolean;
+export const CHAT_AUTO_COMPACT_MODES = ["auto", "custom", "off"] as const;
+export type ChatAutoCompactMode = (typeof CHAT_AUTO_COMPACT_MODES)[number];
+export const chatAutoCompactModeSchema = z.enum(CHAT_AUTO_COMPACT_MODES);
+
+export const CHAT_AUTO_COMPACT_UNITS = ["chars", "tokens"] as const;
+export type ChatAutoCompactUnit = (typeof CHAT_AUTO_COMPACT_UNITS)[number];
+export const chatAutoCompactUnitSchema = z.enum(CHAT_AUTO_COMPACT_UNITS);
+
+export const chatAutoCompactThresholdSchema = z
+  .number()
+  .int()
+  .min(CHAT_AUTO_COMPACT_MIN_THRESHOLD)
+  .max(CHAT_AUTO_COMPACT_MAX_THRESHOLD);
+
+export type ChatAutoCompactBasis = "tokens" | "model_chars" | "fallback_chars" | "custom_tokens" | "custom_chars" | "off";
+
+/** Normalized persisted Nootion auto-compact settings for a conversation (backward compatible with legacy rows). */
+export interface ChatAutoCompactConfig {
+  autoCompactMode: ChatAutoCompactMode;
+  autoCompactThreshold: number | null;
+  autoCompactUnit: ChatAutoCompactUnit;
 }
 
-/** Computes auto-compression watermark metadata from unsummarized body character count. */
-export function computeChatAutoCompact(chars: number, thresholdChars = CHAT_WHOLE_CHARS): AgentChatAutoCompactInfo {
-  const safeChars = Math.max(0, Math.round(chars));
-  const ratio = thresholdChars > 0 ? safeChars / thresholdChars : 0;
+/** Normalizes Nootion auto-compact settings, preserving backward compatibility for legacy chats without config columns. */
+export function normalizeChatAutoCompactConfig(chat?: {
+  autoCompactMode?: ChatAutoCompactMode | null;
+  autoCompactThreshold?: number | null;
+  autoCompactUnit?: ChatAutoCompactUnit | null;
+}): ChatAutoCompactConfig {
+  const mode: ChatAutoCompactMode =
+    chat?.autoCompactMode === "off" ? "off" : chat?.autoCompactMode === "custom" ? "custom" : "auto";
+  const unit: ChatAutoCompactUnit = chat?.autoCompactUnit === "tokens" ? "tokens" : "chars";
+  if (mode !== "custom") {
+    return { autoCompactMode: mode, autoCompactThreshold: null, autoCompactUnit: unit };
+  }
+  const raw = typeof chat?.autoCompactThreshold === "number" && Number.isFinite(chat.autoCompactThreshold)
+    ? Math.round(chat.autoCompactThreshold)
+    : unit === "tokens"
+      ? CHAT_AUTO_COMPACT_DEFAULT_CUSTOM_TOKENS
+      : CHAT_WHOLE_CHARS;
+  const threshold = Math.min(CHAT_AUTO_COMPACT_MAX_THRESHOLD, Math.max(CHAT_AUTO_COMPACT_MIN_THRESHOLD, raw));
+  return { autoCompactMode: "custom", autoCompactThreshold: threshold, autoCompactUnit: unit };
+}
+
+/** Unified auto-compression watermark & trigger evaluation shared across Web UI, Server, and Runner. */
+export interface AgentChatAutoCompactInfo {
+  /** Active Nootion auto-compact mode (`auto` | `custom` | `off`). Does not affect CLI's own native compaction. */
+  mode: ChatAutoCompactMode;
+  /** Whether Nootion auto-compact is enabled (`mode !== "off"`). */
+  enabled: boolean;
+  /** Unit of `current` and `threshold` (`tokens` or `chars`). */
+  unit: ChatAutoCompactUnit;
+  /** How the active threshold was derived. */
+  basis: ChatAutoCompactBasis;
+  /** Current measured value in `unit` (`null` when `mode === "off"` or token telemetry is unavailable for a token threshold). */
+  current: number | null;
+  /** Effective trigger threshold in `unit` (`null` when `mode === "off"`). */
+  threshold: number | null;
+  /** Watermark ratio (`current / threshold`), 0 when off or unavailable. */
+  ratio: number;
+  /** Unsummarized character count (messages with seq > summarizedSeq, excluding status_update). */
+  chars: number;
+  /** Unsummarized message count (messages with seq > summarizedSeq, excluding status_update). */
+  messageCount: number;
+  /** Minimum unsummarized messages required before Nootion auto-compact splits older vs recent (`> minMessages`). */
+  minMessages: number;
+  /** True when `enabled && messageCount > minMessages` (Nootion auto-compact can actually trigger). */
+  eligible: boolean;
+  /** True when `eligible && current !== null && threshold !== null && ratio >= 0.8`. */
+  nearThreshold: boolean;
+  /** True when `eligible && current !== null && threshold !== null && current > threshold`. */
+  shouldCompact: boolean;
+  /** Effective char threshold when `unit === "chars"`, else compatibility fallback `CHAT_WHOLE_CHARS`. */
+  thresholdChars: number;
+}
+
+export interface EvaluateChatAutoCompactInput {
+  mode?: ChatAutoCompactMode | null;
+  customThreshold?: number | null;
+  customUnit?: ChatAutoCompactUnit | null;
+  chars: number;
+  messageCount: number;
+  contextTokens?: number | null;
+  contextLimit?: number | null;
+}
+
+/**
+ * Single source of truth for Nootion auto-compact watermark, UI warning, and Runner trigger condition:
+ * - `off`: never triggers Nootion auto-compact or alerts (manual `/compact` and CLI native compaction unaffected).
+ * - `custom`: compares unsummarized chars or real latest-turn context tokens against the user's configured threshold.
+ * - `auto`: scales to 75% of reliable `contextLimit` (in tokens when real token occupancy is reported, else scaled chars);
+ *   falls back cleanly to `CHAT_WHOLE_CHARS` (24,000 chars) when the model window is unknown.
+ * - Always requires `messageCount > CHAT_KEPT_WHOLE` (6) so UI never shows permanent false alerts when Runner cannot split.
+ */
+export function evaluateChatAutoCompact(input: EvaluateChatAutoCompactInput): AgentChatAutoCompactInfo {
+  const cfg = normalizeChatAutoCompactConfig({
+    autoCompactMode: input.mode,
+    autoCompactThreshold: input.customThreshold,
+    autoCompactUnit: input.customUnit,
+  });
+  const safeChars = Math.max(0, Math.round(input.chars));
+  const safeMessages = Math.max(0, Math.round(input.messageCount));
+  const hasLimit = typeof input.contextLimit === "number" && Number.isFinite(input.contextLimit) && input.contextLimit > 0;
+  // A non-zero token reading (or 0 right after compact when no unsummarized messages exist) is real token telemetry;
+  // 0 with existing unsummarized messages means the CLI has not reported per-turn tokens.
+  const hasMeasuredTokens =
+    typeof input.contextTokens === "number" &&
+    Number.isFinite(input.contextTokens) &&
+    (input.contextTokens > 0 || (input.contextTokens === 0 && safeMessages === 0));
+  const eligible = cfg.autoCompactMode !== "off" && safeMessages > CHAT_KEPT_WHOLE;
+
+  if (cfg.autoCompactMode === "off") {
+    return {
+      mode: "off",
+      enabled: false,
+      unit: cfg.autoCompactUnit,
+      basis: "off",
+      current: null,
+      threshold: null,
+      ratio: 0,
+      chars: safeChars,
+      messageCount: safeMessages,
+      minMessages: CHAT_KEPT_WHOLE,
+      eligible: false,
+      nearThreshold: false,
+      shouldCompact: false,
+      thresholdChars: CHAT_WHOLE_CHARS,
+    };
+  }
+
+  let unit: ChatAutoCompactUnit;
+  let basis: ChatAutoCompactBasis;
+  let current: number | null;
+  let threshold: number;
+
+  if (cfg.autoCompactMode === "custom") {
+    unit = cfg.autoCompactUnit;
+    threshold = cfg.autoCompactThreshold!;
+    if (unit === "tokens") {
+      basis = "custom_tokens";
+      current = hasMeasuredTokens ? Math.round(input.contextTokens!) : null;
+    } else {
+      basis = "custom_chars";
+      current = safeChars;
+    }
+  } else if (hasLimit && hasMeasuredTokens) {
+    unit = "tokens";
+    basis = "tokens";
+    threshold = Math.max(CHAT_AUTO_COMPACT_MIN_THRESHOLD, Math.round(input.contextLimit! * CHAT_AUTO_COMPACT_TOKEN_RATIO));
+    current = Math.round(input.contextTokens!);
+  } else if (hasLimit) {
+    unit = "chars";
+    basis = "model_chars";
+    threshold = Math.min(
+      CHAT_AUTO_COMPACT_MAX_AUTO_CHARS,
+      Math.max(CHAT_WHOLE_CHARS, Math.round(input.contextLimit! * CHAT_AUTO_COMPACT_TOKEN_RATIO)),
+    );
+    current = safeChars;
+  } else {
+    unit = "chars";
+    basis = "fallback_chars";
+    threshold = CHAT_WHOLE_CHARS;
+    current = safeChars;
+  }
+
+  const ratio = current !== null && threshold > 0 ? current / threshold : 0;
   return {
-    chars: safeChars,
-    thresholdChars,
+    mode: cfg.autoCompactMode,
+    enabled: true,
+    unit,
+    basis,
+    current,
+    threshold,
     ratio,
-    nearThreshold: ratio >= CHAT_AUTO_COMPACT_WARN_RATIO,
+    chars: safeChars,
+    messageCount: safeMessages,
+    minMessages: CHAT_KEPT_WHOLE,
+    eligible,
+    nearThreshold: eligible && current !== null && ratio >= CHAT_AUTO_COMPACT_WARN_RATIO,
+    shouldCompact: eligible && current !== null && current > threshold,
+    thresholdChars: unit === "chars" ? threshold : CHAT_WHOLE_CHARS,
   };
+}
+
+/** Legacy helper computing char-based auto-compact watermark (assumes message count is eligible). */
+export function computeChatAutoCompact(chars: number, thresholdChars = CHAT_WHOLE_CHARS): AgentChatAutoCompactInfo {
+  return evaluateChatAutoCompact({
+    mode: thresholdChars === CHAT_WHOLE_CHARS ? "auto" : "custom",
+    customThreshold: thresholdChars === CHAT_WHOLE_CHARS ? null : thresholdChars,
+    customUnit: "chars",
+    chars,
+    messageCount: CHAT_KEPT_WHOLE + 1,
+  });
 }
 
 /** Live or persisted thinking & tool call trace for a conversation turn. */
@@ -105,9 +287,15 @@ export interface AgentChatInfo {
   tokensUsed?: number;
   /** Latest turn's real context window occupancy in tokens (input + cache), null when unreported or 0 after reset. */
   contextTokens?: number | null;
-  /** Model context window limit in tokens (CLI contextWindow or known model table; null when unknown). */
+  /** Model context window limit in tokens (CLI contextWindow / local model metadata / known table; null when unknown). */
   contextLimit?: number | null;
-  /** Auto-compression watermark based on unsummarized body length vs CHAT_WHOLE_CHARS (24,000 chars). */
+  /** Persisted Nootion auto-compact mode (`auto` | `custom` | `off`). */
+  autoCompactMode?: ChatAutoCompactMode;
+  /** Persisted custom Nootion auto-compact threshold (used when `autoCompactMode === "custom"`). */
+  autoCompactThreshold?: number | null;
+  /** Persisted custom Nootion auto-compact unit (`chars` | `tokens`). */
+  autoCompactUnit?: ChatAutoCompactUnit;
+  /** Unified Nootion auto-compression watermark & trigger evaluation. */
   autoCompact?: AgentChatAutoCompactInfo;
   /** Brief live progress/status text while the agent is actively answering. */
   liveStatus?: string | null;
@@ -153,6 +341,9 @@ export const agentChatInput = z.object({
   backupEffort: effortSchema.default(""),
   model: modelSchema.default(""),
   effort: effortSchema.default(""),
+  autoCompactMode: chatAutoCompactModeSchema.optional(),
+  autoCompactThreshold: chatAutoCompactThresholdSchema.nullable().optional(),
+  autoCompactUnit: chatAutoCompactUnitSchema.optional(),
 });
 export const agentChatUpdateInput = z.object({
   title: z.string().trim().min(1).max(120).optional(),
@@ -163,6 +354,9 @@ export const agentChatUpdateInput = z.object({
   backupEffort: effortSchema.optional(),
   model: modelSchema.optional(),
   effort: effortSchema.optional(),
+  autoCompactMode: chatAutoCompactModeSchema.optional(),
+  autoCompactThreshold: chatAutoCompactThresholdSchema.nullable().optional(),
+  autoCompactUnit: chatAutoCompactUnitSchema.optional(),
   archived: z.boolean().optional(),
 });
 

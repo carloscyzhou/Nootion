@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { AGENT_CLI_KINDS, CLAUDE_CODE_MODELS, agentKindOf, isBuiltInCli, type AgentCliKind, type AgentKind, type AgentModel, type AgentTuning } from "@nootion/shared";
+import { effectiveContextWindow } from "./activity.js";
 import { DEFAULT_ALLOWED_COMMANDS } from "./security.js";
 
 export interface CliInvocationSpec {
@@ -75,10 +76,62 @@ export function noteAntigravityUsual(home: string, since: Date): void {
   }
 }
 
-/** Codex tells its models as data, each with how hard it can think. */
+/** Codex tells its models as data, each with how hard it can think and its effective context window. */
 export function codexModels(out: string): AgentModel[] {
-  const { models } = JSON.parse(out) as { models: { slug: string; visibility?: string; supported_reasoning_levels?: { effort: string }[] }[] };
-  return models.filter((m) => m.visibility !== "hide").map((m) => ({ id: m.slug, efforts: (m.supported_reasoning_levels ?? []).map((l) => l.effort) }));
+  const { models } = JSON.parse(out) as {
+    models: {
+      slug: string;
+      visibility?: string;
+      supported_reasoning_levels?: { effort: string }[];
+      context_window?: number;
+      effective_context_window_percent?: number;
+    }[];
+  };
+  return models
+    .filter((m) => m.visibility !== "hide")
+    .map((m) => {
+      const cw = effectiveContextWindow(m.context_window, m.effective_context_window_percent);
+      return {
+        id: m.slug,
+        efforts: (m.supported_reasoning_levels ?? []).map((l) => l.effort),
+        ...(cw ? { contextWindow: cw } : {}),
+      };
+    });
+}
+
+/**
+ * Reads a Codex model's real effective context window from trusted local Codex files
+ * (`config.toml` explicit `model_context_window` override or `models_cache.json`).
+ * Returns `null` when absent — never guesses.
+ */
+export function readLocalCodexModelContextLimit(
+  model: string | null | undefined,
+  home = os.homedir(),
+  env: Record<string, string | undefined> = process.env,
+): number | null {
+  const codexDir = env.CODEX_HOME || path.join(env.NOOTION_CLI_CONFIG_DIR || home, ".codex");
+  // Explicit user-configured model_context_window in top-level config.toml takes priority.
+  try {
+    const top = fs.readFileSync(path.join(codexDir, "config.toml"), "utf8").split(/^\s*\[/m)[0] ?? "";
+    const raw = /^\s*model_context_window\s*=\s*(\d+)/m.exec(top)?.[1];
+    const parsed = raw ? Number.parseInt(raw, 10) : 0;
+    if (Number.isFinite(parsed) && parsed >= 1000) return parsed;
+  } catch {
+    // No config.toml.
+  }
+  const wanted = model?.trim().toLowerCase();
+  if (!wanted) return null;
+  try {
+    const cache = JSON.parse(fs.readFileSync(path.join(codexDir, "models_cache.json"), "utf8")) as {
+      models?: { slug?: string; context_window?: number; effective_context_window_percent?: number }[];
+    };
+    const match = (cache.models ?? []).find((m) => typeof m.slug === "string" && m.slug.trim().toLowerCase() === wanted);
+    const cw = match ? effectiveContextWindow(match.context_window, match.effective_context_window_percent) : undefined;
+    if (cw) return cw;
+  } catch {
+    // No models_cache.json.
+  }
+  return null;
 }
 
 /** The tools of Nootion that change nothing, which an answer may use. */
