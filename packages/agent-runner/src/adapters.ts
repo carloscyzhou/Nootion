@@ -18,7 +18,7 @@ import {
   type TaskHandoff,
 } from "@nootion/shared";
 import { planUsage, readCodexSessionContext } from "./account.js";
-import { asOneAnswer, createAntigravityTranscriptWatcher, readContextLimit, readContextTokens, readUsage, watchRun, watchToolStream, type OnActivity, type RunProgress } from "./activity.js";
+import { asOneAnswer, createAntigravityTranscriptWatcher, lineReader, readContextLimit, readContextTokens, readUsage, watchRun, watchToolStream, type OnActivity, type RunProgress } from "./activity.js";
 import { antigravityIsolationArgs, cliEnv, findCli, invocation, isolatedCliSpawnEnv, canResume, canResumeAnswer, noteAntigravityUsual, readLocalCodexModelContextLimit, type CliInvocationSpec, type CliTune } from "./clis.js";
 import { listed, type LocalFile } from "./files.js";
 import { formatCachedSkillsLines, type CachedSkill } from "./skills.js";
@@ -930,7 +930,19 @@ async function runCli(
       let forceKillTimer: ReturnType<typeof setTimeout> | null = null;
       let toolWatcher: ReturnType<typeof watchToolStream> | null = null;
       let runWatcher: ReturnType<typeof watchRun> | null = null;
+      // Told on the way: a long run, or one stopped before its end, says how much of the plan is used all the same.
+      const limits: string[] = [];
+      const planWatcher = streams
+        ? lineReader((line) => {
+            if (!line.includes('"rate_limit_event"')) return;
+            const plan = planIn(`[${[...limits, line].join(",")}]`);
+            if (!plan) return;
+            limits.push(line);
+            plansSaid.set(kind, plan);
+          })
+        : null;
       const finishWatchers = () => {
+        planWatcher?.flush();
         if (pollTimer) clearInterval(pollTimer);
         if (forceKillTimer) clearTimeout(forceKillTimer);
         toolWatcher?.flush();
@@ -956,6 +968,7 @@ async function runCli(
       };
       opts.signal?.addEventListener("abort", onSignalAbort, { once: true });
       child.stdout.on("data", (chunk: Buffer) => stdoutChunks.push(chunk));
+      if (planWatcher) child.stdout.on("data", planWatcher);
       child.stderr.on("data", (chunk: Buffer) => stderrChunks.push(chunk));
       if (onProgress && streams) {
         runWatcher = watchRun(onProgress);
@@ -1015,7 +1028,7 @@ async function runCli(
   const printed = Buffer.concat(stdoutChunks).toString("utf8");
   const stdout = streams || (kind === "codex" && spec.args.includes("--json")) ? asOneAnswer(printed) : printed;
   const stderr = Buffer.concat(stderrChunks).toString("utf8");
-  const plan = planIn(stdout);
+  const plan = streams ? null : planIn(stdout);
   if (plan) plansSaid.set(kind, plan);
   // Some say with exit code 0 that they couldn't.
   const failed = exitCode === 0 ? errorIn(stdout) : null;
