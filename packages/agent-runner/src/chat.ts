@@ -6,6 +6,7 @@ import {
   CHAT_WHOLE_CHARS,
   DISPATCH_RULES,
   agentChatActionsInput,
+  chatTextLength,
   evaluateChatAutoCompact,
   type AgentChatActions,
   type AgentChatContext,
@@ -31,7 +32,7 @@ const PLAN_RULE =
 
 type Said = AgentChatContext["messages"];
 const line = (m: Said[number]) => `${m.fromType === "human" ? "Person" : m.fromType === "system" ? "System" : m.senderName || "Agent"}: ${m.body}`;
-const lengthOf = (said: Said) => said.reduce((n, m) => n + m.body.length, 0);
+const lengthOf = (said: Said) => said.reduce((n, m) => n + chatTextLength(m.body), 0);
 
 function formatReferencedChats(refs: AgentChatContext["referencedChats"]): string {
   if (!refs?.length) return "";
@@ -96,7 +97,7 @@ export function toCompress(
 /** The last messages that fit, when they couldn't be summed up. */
 export function lastThatFit(before: Said, maxChars = CHAT_WHOLE_CHARS): Said {
   let from = before.length;
-  for (let chars = 0; from > 0 && (chars += before[from - 1]!.body.length) <= maxChars; ) from--;
+  for (let chars = 0; from > 0 && (chars += chatTextLength(before[from - 1]!.body)) <= maxChars; ) from--;
   return before.slice(from);
 }
 

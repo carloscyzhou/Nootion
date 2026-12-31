@@ -61,13 +61,13 @@ const NEGATED_SUFFIX_ACTION_RE =
 const STANDALONE_REFUSAL_RE =
   /不要|先别|暂不|先不|别改|别加|别删|别执行|别做|别动|别这样|算了|免了|不同意|不批准|拒绝|取消|撤回|暂缓|待确认|待定|等我确认|等确认后|先讨论|先观察|[?？]|\b(?:do\s+not|don'?t|never\s+mind|cancel|abort|stop|hold\s+off|wait\s+(?:until|for)|pending\s+confirmation|not\s+yet|not\s+now|nope)\b|(?<![a-z0-9])no(?=[,!.:\s]|$)/i;
 
-const STOP_WORDS = new Set([
-  "a", "an", "the", "to", "of", "in", "on", "at", "for", "and", "or", "is", "are", "be", "with", "by", "this", "that", "it", "from", "as",
-]);
-const POLARITY_TOKENS = new Set([
-  "never", "not", "always", "must", "only", "allow", "bypass", "skip", "disable", "forbid",
-  "禁止", "不得", "不要", "必须", "允许", "跳过",
-]);
+const QUOTED_SPAN_RE =
+  /“([^”\n]+)”|‘([^’\n]+)’|「([^」\n]+)」|『([^』\n]+)』|"([^"\n]+)"|`([^`\n]+)`|(?<![a-z0-9])'([^'\n]{2,})'(?![a-z0-9])/gi;
+const TRAILING_POLITENESS_RE =
+  /(?:[\s,，。!！]+(?:please|thanks|thank\s+you|thx|谢谢|感谢|麻烦了|辛苦了|好吗|吧))+\s*[.。!！]*$/i;
+const PATCH_CONNECTOR_RE =
+  /\s*(?:修改为|修改成|改为|改成|替换为|替换成|更新为|更新成|调整为|调整成|换成|改写为|改写成|变更为|变成|->|=>|→)\s*[:：]?\s*|\s+\b(?:to|with|into)\b\s*[:：]?\s*/gi;
+const LINE_REF_SUFFIX_RE = /(?:\s+(?:line|rule|clause|item|entry)|(?:这一行|这行|那一行|那行|这一条|这条|那一条|那条|条款|规则))\s*$/i;
 
 function escapeRe(s: string) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -249,30 +249,78 @@ function mentionsNamedProject(text: string, project: { id: string; name: string 
   return new RegExp(`(?<![a-z0-9])${escapeRe(name)}(?![a-z0-9])`, "i").test(text);
 }
 
-function extractTokens(text: string): string[] {
-  const normalized = text.toLowerCase();
-  const tokens: string[] = [];
-  for (const m of normalized.matchAll(/[a-z0-9][a-z0-9._:/-]*/g)) {
-    const w = m[0].replace(/^[._:/-]+|[._:/-]+$/g, "");
-    if (w.length >= 2 && !STOP_WORDS.has(w)) tokens.push(w);
-  }
-  for (const m of normalized.matchAll(/[\u4e00-\u9fff]+/g)) {
-    const run = m[0];
-    if (run.length === 1) tokens.push(run);
-    else {
-      for (let i = 0; i < run.length - 1; i++) tokens.push(run.slice(i, i + 2));
+function extractScopeRelevantText(text: string, targetScope: AgentRuleScope): string {
+  const keptLines: string[] = [];
+  let skipBulletBlock = false;
+  for (const rawLine of text.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) {
+      skipBulletBlock = false;
+      keptLines.push("");
+      continue;
     }
+    if (skipBulletBlock && /^(?:[-*+]|\d+\.)\s+/.test(trimmed)) continue;
+    skipBulletBlock = false;
+
+    const clauses = splitDirectiveClauses(trimmed);
+    const keptClauses = clauses.filter((c) => !mentionsOtherScopeOnly(c, targetScope));
+    if (!keptClauses.length) {
+      if (/[:：]\s*$/.test(trimmed)) skipBulletBlock = true;
+      continue;
+    }
+    keptLines.push(keptClauses.join(" "));
   }
-  return [...new Set(tokens)];
+  return keptLines.join("\n").trim();
 }
 
-function tokenMatchRatio(tokens: string[], authNormalized: string): number {
-  if (!tokens.length) return 1;
-  let matched = 0;
-  for (const tok of tokens) {
-    if (authNormalized.includes(tok)) matched++;
+function normalizeRuleText(text: string): string {
+  return text
+    .replace(/^\s*(?:#+\s+|[-*+]\s+|\d+[.)]\s+)/, "")
+    .replace(/^[\s"'`“”‘’「」『』*_]+|[\s"'`“”‘’「」『』*_]+$/g, "")
+    .toLowerCase()
+    .replace(/([\u4e00-\u9fff])([a-z0-9])/g, "$1 $2")
+    .replace(/([a-z0-9])([\u4e00-\u9fff])/g, "$1 $2")
+    .replace(/\s*(<=|>=|!=|≤|≥|<|>|=)\s*/g, " $1 ")
+    .replace(/[“”‘’「」『』"`()（）【】[\]{}，,；;！!？?、]/g, " ")
+    .replace(/(?<![a-z0-9])'(?![a-z0-9])|(?<![a-z0-9])'|'(?![a-z0-9])/g, " ")
+    .replace(/[.:。：](?=\s|$)/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function stripTrailingPoliteness(text: string): string {
+  return text.trim().replace(TRAILING_POLITENESS_RE, "").trim();
+}
+
+function extractQuotedSpans(text: string): string[] {
+  const spans: string[] = [];
+  for (const m of text.matchAll(QUOTED_SPAN_RE)) {
+    const inner = m[1] ?? m[2] ?? m[3] ?? m[4] ?? m[5] ?? m[6] ?? m[7];
+    if (inner?.trim()) spans.push(inner.trim());
   }
-  return matched / tokens.length;
+  return spans;
+}
+
+function findQuotedRanges(text: string): [number, number][] {
+  const ranges: [number, number][] = [];
+  for (const m of text.matchAll(QUOTED_SPAN_RE)) {
+    if (m.index !== undefined) ranges.push([m.index, m.index + m[0].length]);
+  }
+  return ranges;
+}
+
+function isInsideRanges(idx: number, ranges: [number, number][]): boolean {
+  return ranges.some(([s, e]) => idx >= s && idx < e);
+}
+
+function extractExactTokens(normalized: string): string[] {
+  if (!normalized) return [];
+  return normalized.split(/\s+/).filter(Boolean);
+}
+
+function containsWholePhrase(haystack: string, needle: string): boolean {
+  if (!needle) return false;
+  return new RegExp(`(?:^|\\s)${escapeRe(needle)}(?=\\s|$)`).test(haystack);
 }
 
 function diffRuleLines(oldText: string, newText: string): { removed: string[]; added: string[] } {
@@ -297,39 +345,224 @@ function diffRuleLines(oldText: string, newText: string): { removed: string[]; a
   return { removed, added };
 }
 
-function verifyLinesBoundToAuth(
-  lines: string[],
-  authNormalized: string,
-  minLineRatio: number,
-  minOverallRatio: number,
-  errorCode: string,
-  polarityMessage: string,
-  mismatchMessage: string,
-) {
-  const allTokens: string[] = [];
-  for (const line of lines) {
-    const tokens = extractTokens(line);
-    if (!tokens.length) continue;
-    allTokens.push(...tokens);
-    for (const tok of tokens) {
-      if (POLARITY_TOKENS.has(tok) && !authNormalized.includes(tok)) {
-        throw new HttpError(403, errorCode, polarityMessage);
-      }
-    }
-    if (tokenMatchRatio(tokens, authNormalized) < minLineRatio) {
-      throw new HttpError(403, errorCode, mismatchMessage);
-    }
-  }
-  const uniqueTokens = [...new Set(allTokens)];
-  if (!uniqueTokens.length || tokenMatchRatio(uniqueTokens, authNormalized) < minOverallRatio) {
-    throw new HttpError(403, errorCode, mismatchMessage);
-  }
+function stripOldBoilerplate(raw: string): string {
+  let s = raw.trim();
+  s = s.replace(/^(?:请|麻烦|帮我|确认)?\s*(?:把|将|对|在|从|由)?\s*/i, "");
+  s = s.replace(
+    /^(?:本)?(?:全局|空间|项目|[\w\u4e00-\u9fff-]{1,24})\s*(?:的)?(?:规则|规范|准则)\s*(?:中|里|内)?(?:的)?\s*/i,
+    "",
+  );
+  s = s.replace(/^(?:规则|规范|准则)\s*(?:中|里|内)?(?:的)?\s*/i, "");
+  s = s.replace(
+    /^(?:please\s+)?(?:change|replace|update|modify|edit|rewrite|convert|from)\s+/i,
+    "",
+  );
+  s = s.replace(
+    /^(?:the\s+)?(?:(?:global|space|project|[\w-]{1,24})\s+)*(?:standing\s+)?rules?\s*(?:entry|line|clause)?\s*(?:of|for|in)?\s*/i,
+    "",
+  );
+  s = s.replace(/\s+(?:in|of|for)\s+(?:the\s+)?(?:global|space|project|[\w-]{1,24})\s+(?:standing\s+)?rules?\s*$/i, "");
+  return s.trim();
 }
 
-function verifyContentBinding(payloadText: string, intentText: string, op: Extract<RuleAuthOperation, { kind: "update" }>) {
-  const authNormalized = payloadText.toLowerCase();
+function stripNewBoilerplate(raw: string): string {
+  let s = stripTrailingPoliteness(raw);
+  s = s.replace(/\s+(?:in|for)\s+(?:the\s+)?(?:global|space|project|[\w-]{1,24})\s+(?:standing\s+)?rules?\s*[.。!！]*$/i, "");
+  s = stripTrailingPoliteness(s);
+  const quoted = extractQuotedSpans(s);
+  if (quoted.length === 1) {
+    const outside = stripTrailingPoliteness(s.replace(QUOTED_SPAN_RE, " ").replace(/[:：.。!！,\s]+/g, " "));
+    if (!outside) return quoted[0];
+  }
+  return s.replace(/^[:：]\s*/, "").trim();
+}
+
+interface PatchBinding {
+  oldLines: string[];
+  newLines: string[];
+  oldQuoted: boolean;
+  oldLineRef: boolean;
+}
+
+function extractPatchBindings(scopedPayloadText: string): PatchBinding[] {
+  const bindings: PatchBinding[] = [];
+  const rawLines = scopedPayloadText.split(/\r?\n/);
+
+  // 1. Multi-line block patch: header + old bullets + standalone connector line + new bullets
+  for (let i = 0; i < rawLines.length; i++) {
+    const trimmed = rawLines[i].trim();
+    if (!/^(?:修改为|修改成|改为|改成|替换为|替换成|更新为|更新成|调整为|调整成|换成|to|with|into|->|=>|→)\s*[:：]?\s*$/i.test(trimmed)) {
+      continue;
+    }
+    const oldBlock: string[] = [];
+    for (let j = i - 1; j >= 0; j--) {
+      const l = rawLines[j].trim();
+      if (!l || /[:：]\s*$/.test(l)) break;
+      if (/^(?:[-*+]|\d+[.)])\s+(?!\[[ xX]\])/.test(l)) oldBlock.unshift(normalizeRuleText(l));
+      else break;
+    }
+    const newBlock: string[] = [];
+    for (let j = i + 1; j < rawLines.length; j++) {
+      const l = rawLines[j].trim();
+      if (!l) break;
+      if (/^(?:[-*+]|\d+[.)])\s+(?!\[[ xX]\])/.test(l)) newBlock.push(normalizeRuleText(l));
+      else break;
+    }
+    if (oldBlock.filter(Boolean).length && newBlock.filter(Boolean).length) {
+      bindings.push({ oldLines: oldBlock.filter(Boolean), newLines: newBlock.filter(Boolean), oldQuoted: false, oldLineRef: false });
+    }
+  }
+
+  // 2. Single-line / clause-level old -> new patch directives
+  for (const rawLine of rawLines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const candidates = [line, ...splitDirectiveClauses(line)];
+    for (const candidate of candidates) {
+      let work = candidate;
+      const colonIdx = work.search(/[:：]/);
+      if (colonIdx >= 0) {
+        const afterColon = work.slice(colonIdx + 1).trim();
+        const afterRanges = findQuotedRanges(afterColon);
+        const hasConnAfter = [...afterColon.matchAll(PATCH_CONNECTOR_RE)].some((m) => m.index !== undefined && !isInsideRanges(m.index, afterRanges));
+        if (hasConnAfter) work = afterColon;
+      }
+
+      const ranges = findQuotedRanges(work);
+      for (const m of work.matchAll(PATCH_CONNECTOR_RE)) {
+        if (m.index === undefined || isInsideRanges(m.index, ranges)) continue;
+        const rawOld = work.slice(0, m.index).trim();
+        const rawNew = work.slice(m.index + m[0].length).trim();
+        if (!rawOld || !rawNew) continue;
+
+        const oldQuotedSpans = extractQuotedSpans(rawOld);
+        let oldNorm = "";
+        let oldQuoted = false;
+        let oldLineRef = false;
+        if (oldQuotedSpans.length === 1) {
+          oldNorm = normalizeRuleText(oldQuotedSpans[0]);
+          oldQuoted = true;
+        } else {
+          let cleanedOld = stripOldBoilerplate(rawOld);
+          if (LINE_REF_SUFFIX_RE.test(cleanedOld)) {
+            oldLineRef = true;
+            cleanedOld = cleanedOld.replace(LINE_REF_SUFFIX_RE, "").trim();
+          }
+          oldNorm = normalizeRuleText(cleanedOld);
+        }
+
+        const newNorm = normalizeRuleText(stripNewBoilerplate(rawNew));
+        if (oldNorm && newNorm) {
+          bindings.push({ oldLines: [oldNorm], newLines: [newNorm], oldQuoted, oldLineRef });
+        }
+      }
+    }
+  }
+
+  return bindings;
+}
+
+function linesEqualExact(a: string[], b: string[]): boolean {
+  if (a.length !== b.length) return false;
+  return a.every((line, idx) => line === b[idx]);
+}
+
+function matchesOldBinding(binding: PatchBinding, submittedOld: string[], submittedNew: string[]): boolean {
+  if (linesEqualExact(binding.oldLines, submittedOld)) return true;
+  if (
+    binding.oldLineRef &&
+    !binding.oldQuoted &&
+    binding.oldLines.length === 1 &&
+    submittedOld.length === 1 &&
+    submittedNew.length === 1 &&
+    binding.newLines.length === 1
+  ) {
+    const oldRef = binding.oldLines[0];
+    const oldSub = submittedOld[0];
+    const newSub = submittedNew[0];
+    if (!containsWholePhrase(oldSub, oldRef)) return false;
+    // Allow shorthand reference (e.g. "change Vitest line to use Vitest with ...") only when expanding that exact base line
+    // and every token of the matched old line is already accounted for in the authorized old/new text.
+    const allowedTokens = new Set([...extractExactTokens(oldRef), ...extractExactTokens(binding.newLines[0])]);
+    const oldSubTokens = extractExactTokens(oldSub);
+    if (!oldSubTokens.length || !oldSubTokens.every((tok) => allowedTokens.has(tok))) return false;
+    if (!containsWholePhrase(newSub, oldSub)) return false;
+    return true;
+  }
+  return false;
+}
+
+function extractAuthorizedPayloads(scopedPayloadText: string, opRe: RegExp): string[][] {
+  const payloads: string[][] = [];
+  const rawLines = scopedPayloadText.split(/\r?\n/);
+
+  for (let i = 0; i < rawLines.length; i++) {
+    const line = rawLines[i].trim();
+    if (!line || !opRe.test(line)) continue;
+
+    // Case 1: Colon introduces payload (inline or following bullet block)
+    const colonIdx = line.search(/[:：]/);
+    if (colonIdx >= 0 && opRe.test(line.slice(0, colonIdx))) {
+      const suffix = line.slice(colonIdx + 1).trim();
+      if (!suffix) {
+        const block: string[] = [];
+        for (let j = i + 1; j < rawLines.length; j++) {
+          const next = rawLines[j].trim();
+          if (!next) break;
+          if (/^[-*+]\s+\[[ xX]\]/.test(next)) break;
+          if (/^(?:[-*+]|\d+[.)])\s+/.test(next)) {
+            const norm = normalizeRuleText(next);
+            if (norm) block.push(norm);
+          } else {
+            break;
+          }
+        }
+        if (block.length) payloads.push(block);
+      } else {
+        const cleaned = normalizeRuleText(stripNewBoilerplate(suffix));
+        if (cleaned) payloads.push([cleaned]);
+        const firstClause = splitDirectiveClauses(suffix)[0];
+        if (firstClause && firstClause !== suffix) {
+          const rest = stripTrailingPoliteness(suffix.slice(firstClause.length));
+          if (!rest) {
+            const normClause = normalizeRuleText(stripNewBoilerplate(firstClause));
+            if (normClause) payloads.push([normClause]);
+          }
+        }
+      }
+      continue;
+    }
+
+    // Case 2: Quoted payload(s) on the directive line (e.g. 把“...”加入全局规则 / Add "..." to global rules)
+    const quoted = extractQuotedSpans(line).map(normalizeRuleText).filter(Boolean);
+    if (quoted.length === 1) {
+      payloads.push([quoted[0]]);
+    } else if (quoted.length > 1) {
+      payloads.push(quoted);
+    }
+
+    // Case 3: Chinese "把/将 <payload> 加入/纳入/添加/追加到 全局/项目规则"
+    const zhBeforeVerb = /(?:把|将)\s*(.+?)\s*(?:加入|添加|追加|纳入|写入|补充)(?:到|至)?\s*(?:全局|空间|本项目|项目|[\w\u4e00-\u9fff-]{1,24})?(?:规则|规范|准则)/i.exec(line);
+    if (zhBeforeVerb?.[1]) {
+      const norm = normalizeRuleText(zhBeforeVerb[1]);
+      if (norm) payloads.push([norm]);
+    }
+
+    // Case 4: Unquoted payload after op + scope (e.g. "Add a global rule to never push directly to main.")
+    const afterScope =
+      /(?:规则|规范|准则|\brules?\b)\s*(?:中|里|内)?\s*(?:追加|加入|添加|新增|纳入|写入|删除|移除|去掉|删掉|\bto\b|\bthat\b|\bof\b)?\s*[:：]?\s*(.+)$/i.exec(line);
+    if (afterScope?.[1]) {
+      const norm = normalizeRuleText(stripNewBoilerplate(afterScope[1]));
+      if (norm) payloads.push([norm]);
+    }
+  }
+
+  return payloads;
+}
+
+function verifyContentBinding(scopedPayloadText: string, scopedIntentText: string, op: Extract<RuleAuthOperation, { kind: "update" }>) {
   if (op.mode === "replace" && !op.content.trim()) {
-    if (!CLEAR_INTENT_RE.test(intentText)) {
+    if (!CLEAR_INTENT_RE.test(scopedIntentText)) {
       throw new HttpError(403, "authorization_content_mismatch", "Clearing rules requires explicit clear/empty authorization from the human.");
     }
     return;
@@ -342,18 +575,14 @@ function verifyContentBinding(payloadText: string, intentText: string, op: Extra
       throw new HttpError(403, "authorization_target_mismatch", "Patch authorization requires a non-empty existing rule target.");
     }
     if (!op.content.trim()) {
-      if (!DELETE_INTENT_RE.test(intentText)) {
+      if (!DELETE_INTENT_RE.test(scopedIntentText)) {
         throw new HttpError(403, "authorization_operation_mismatch", "Removing a rule requires explicit remove/delete authorization from the human.");
       }
-      verifyLinesBoundToAuth(
-        matchLines,
-        authNormalized,
-        0.75,
-        0.75,
-        "authorization_target_mismatch",
-        "Removed rule target contains directive terms not present in the human authorization.",
-        "Human authorization must explicitly specify the rule text being removed.",
-      );
+      const submittedTarget = matchLines.map(normalizeRuleText).filter(Boolean);
+      const allowedTargets = extractAuthorizedPayloads(scopedPayloadText, DELETE_INTENT_RE);
+      if (!submittedTarget.length || !allowedTargets.some((p) => linesEqualExact(p, submittedTarget))) {
+        throw new HttpError(403, "authorization_target_mismatch", "Human authorization must explicitly and exactly specify the rule text being removed.");
+      }
       return;
     }
 
@@ -362,53 +591,225 @@ function verifyContentBinding(payloadText: string, intentText: string, op: Extra
     }
     const { removed: changedMatchLines, added: changedContentLines } = diffRuleLines(matchText, op.content);
     if (!changedContentLines.length && changedMatchLines.length) {
-      if (!DELETE_INTENT_RE.test(intentText)) {
+      if (!DELETE_INTENT_RE.test(scopedIntentText)) {
         throw new HttpError(403, "authorization_operation_mismatch", "Removing a rule line via patch requires explicit remove/delete authorization from the human.");
       }
-      verifyLinesBoundToAuth(
-        changedMatchLines,
-        authNormalized,
-        0.75,
-        0.75,
-        "authorization_target_mismatch",
-        "Removed rule target contains directive terms not present in the human authorization.",
-        "Human authorization must explicitly specify the rule text being removed.",
-      );
+      const submittedTarget = changedMatchLines.map(normalizeRuleText).filter(Boolean);
+      const allowedTargets = extractAuthorizedPayloads(scopedPayloadText, DELETE_INTENT_RE);
+      if (!submittedTarget.length || !allowedTargets.some((p) => linesEqualExact(p, submittedTarget))) {
+        throw new HttpError(403, "authorization_target_mismatch", "Human authorization must explicitly and exactly specify the rule text being removed.");
+      }
       return;
     }
 
-    const oldTargetLines = changedMatchLines.length ? changedMatchLines : matchLines;
-    verifyLinesBoundToAuth(
-      oldTargetLines,
-      authNormalized,
-      0.75,
-      0.75,
-      "authorization_target_mismatch",
-      "Modified old rule target contains directive terms not present in the human authorization.",
-      "Human authorization must explicitly specify the existing rule text being modified.",
-    );
-    verifyLinesBoundToAuth(
-      changedContentLines,
-      authNormalized,
-      0.75,
-      0.8,
-      "authorization_content_mismatch",
-      "Rule content introduces directive terms not present in the human authorization.",
-      "New rule text does not match what the human explicitly authorized.",
-    );
+    const submittedOld = (changedMatchLines.length ? changedMatchLines : matchLines).map(normalizeRuleText).filter(Boolean);
+    const submittedNew = changedContentLines.map(normalizeRuleText).filter(Boolean);
+    if (!submittedOld.length || !submittedNew.length) {
+      throw new HttpError(403, "authorization_content_mismatch", "Patch authorization requires both authorized old text and new text.");
+    }
+
+    const bindings = extractPatchBindings(scopedPayloadText);
+    const oldMatched = bindings.filter((b) => matchesOldBinding(b, submittedOld, submittedNew));
+    if (!oldMatched.length) {
+      throw new HttpError(
+        403,
+        "authorization_target_mismatch",
+        "Human authorization does not match the existing rule text being modified.",
+      );
+    }
+    if (!oldMatched.some((b) => linesEqualExact(b.newLines, submittedNew))) {
+      throw new HttpError(
+        403,
+        "authorization_content_mismatch",
+        "New rule text does not exactly match the values and wording authorized by the human.",
+      );
+    }
     return;
   }
 
-  const lines = op.content.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-  verifyLinesBoundToAuth(
-    lines,
-    authNormalized,
-    0.75,
-    0.8,
-    "authorization_content_mismatch",
-    "Rule content introduces directive terms not present in the human authorization.",
-    "Each rule line being written must match what the human explicitly authorized.",
+  const submittedLines = op.content.split(/\r?\n/).map(normalizeRuleText).filter(Boolean);
+  const opRe = op.mode === "append" ? APPEND_INTENT_RE : REPLACE_INTENT_RE;
+  const allowedPayloads = extractAuthorizedPayloads(scopedPayloadText, opRe);
+  if (!submittedLines.length || !allowedPayloads.some((p) => linesEqualExact(p, submittedLines))) {
+    throw new HttpError(
+      403,
+      "authorization_content_mismatch",
+      "Rule content does not exactly match what the human explicitly authorized.",
+    );
+  }
+}
+
+const EXPLICIT_VER_SRC = String.raw`(?:version\s*#?\s*|v\s*|版本\s*#?\s*v?|第\s*|#)(\d+)(?:\s*版)?|(\d+)\s*版`;
+const BARE_VER_SRC = String.raw`(\d+)(?!\s*(?:days?|hours?|minutes?|mins?|secs?|seconds?|weeks?|months?|lines?|commits?|prs?|items?|rules?|天|小时|分钟|秒|周|月|行|条|个|次))`;
+const PAIR_TGT_VER_SRC = String.raw`(?:version\s*#?\s*|v\s*|版本\s*#?\s*v?|第\s*|#)?${BARE_VER_SRC}(?:\s*版)?`;
+
+function parseCapturedVersion(m: RegExpMatchArray, ...groupIndices: number[]): number | null {
+  for (const idx of groupIndices) {
+    const raw = m[idx];
+    if (raw) {
+      const n = Number.parseInt(raw, 10);
+      if (Number.isInteger(n) && n >= 0) return n;
+    }
+  }
+  return null;
+}
+
+function collectAlternativeTargets(tail: string, targets: Set<number>) {
+  let rest = tail;
+  const altRe = new RegExp(`^\\s*(?:或|或者|还是|和|与|\\/|\\bor\\b|\\band\\b)\\s*${PAIR_TGT_VER_SRC}`, "i");
+  while (true) {
+    const alt = altRe.exec(rest);
+    if (!alt) break;
+    const v = parseCapturedVersion(alt, 1);
+    if (v !== null) targets.add(v);
+    rest = rest.slice(alt[0].length);
+  }
+}
+
+function verifyRestoreTargetBinding(scopedIntentText: string, requestedTarget: number) {
+  const sourceVersions = new Set<number>();
+  const targetVersions = new Set<number>();
+
+  // 1. Directional "from <src> ... to <tgt>" (English & Chinese) and arrow "<src> -> <tgt>"
+  const zhFromToRe = new RegExp(
+    `(?:从|由)\\s*(?:${EXPLICIT_VER_SRC})\\s*(?:回滚|恢复|回退|还原|退回|切回|重置|回)?\\s*(?:到|至|为|成|->|=>|→)\\s*${PAIR_TGT_VER_SRC}`,
+    "gi",
   );
+  for (const m of scopedIntentText.matchAll(zhFromToRe)) {
+    const src = parseCapturedVersion(m, 1, 2);
+    const tgt = parseCapturedVersion(m, 3);
+    if (src !== null) sourceVersions.add(src);
+    if (tgt !== null) {
+      targetVersions.add(tgt);
+      if (m.index !== undefined) collectAlternativeTargets(scopedIntentText.slice(m.index + m[0].length), targetVersions);
+    }
+  }
+
+  const zhVerFromToRe = new RegExp(
+    `版本\\s*(?:从|由)\\s*${BARE_VER_SRC}\\s*(?:回滚|恢复|回退|还原|退回|切回|重置|回)?\\s*(?:到|至|为|成|->|=>|→)\\s*${PAIR_TGT_VER_SRC}`,
+    "gi",
+  );
+  for (const m of scopedIntentText.matchAll(zhVerFromToRe)) {
+    const src = parseCapturedVersion(m, 1);
+    const tgt = parseCapturedVersion(m, 2);
+    if (src !== null) sourceVersions.add(src);
+    if (tgt !== null) {
+      targetVersions.add(tgt);
+      if (m.index !== undefined) collectAlternativeTargets(scopedIntentText.slice(m.index + m[0].length), targetVersions);
+    }
+  }
+
+  const enFromToRe = new RegExp(
+    `\\b(?:from|revert|roll\\s*back|rollback|restore)\\s+(?:${EXPLICIT_VER_SRC})\\s+(?:back\\s+)?(?:to|->|=>|→)\\s+${PAIR_TGT_VER_SRC}\\b`,
+    "gi",
+  );
+  for (const m of scopedIntentText.matchAll(enFromToRe)) {
+    const src = parseCapturedVersion(m, 1, 2);
+    const tgt = parseCapturedVersion(m, 3);
+    if (src !== null) sourceVersions.add(src);
+    if (tgt !== null) {
+      targetVersions.add(tgt);
+      if (m.index !== undefined) collectAlternativeTargets(scopedIntentText.slice(m.index + m[0].length), targetVersions);
+    }
+  }
+
+  const arrowRe = new RegExp(`(?:${EXPLICIT_VER_SRC})\\s*(?:->|=>|→)\\s*${PAIR_TGT_VER_SRC}`, "gi");
+  for (const m of scopedIntentText.matchAll(arrowRe)) {
+    const src = parseCapturedVersion(m, 1, 2);
+    const tgt = parseCapturedVersion(m, 3);
+    if (src !== null) sourceVersions.add(src);
+    if (tgt !== null) {
+      targetVersions.add(tgt);
+      if (m.index !== undefined) collectAlternativeTargets(scopedIntentText.slice(m.index + m[0].length), targetVersions);
+    }
+  }
+
+  // 2. Standalone source markers (e.g. "to v1 from v3", "从版本 3 回滚，恢复到版本 1")
+  const standaloneSourceRe = new RegExp(`(?:\\bfrom\\s+|(?:从|由)\\s*)(?:${EXPLICIT_VER_SRC})`, "gi");
+  for (const m of scopedIntentText.matchAll(standaloneSourceRe)) {
+    const src = parseCapturedVersion(m, 1, 2);
+    if (src !== null) sourceVersions.add(src);
+  }
+
+  // 3. Explicit target markers ("回滚到版本 X", "roll back ... to vX", "target version: X")
+  const zhTargetRe = new RegExp(
+    `(?:回滚|恢复|回退|还原|退回|切回|重置|回)[^，。,.;；\\n从由]{0,30}?(?:到|至|为|成)\\s*(?:${EXPLICIT_VER_SRC})`,
+    "gi",
+  );
+  for (const m of scopedIntentText.matchAll(zhTargetRe)) {
+    const tgt = parseCapturedVersion(m, 1, 2);
+    if (tgt !== null) {
+      targetVersions.add(tgt);
+      if (m.index !== undefined) collectAlternativeTargets(scopedIntentText.slice(m.index + m[0].length), targetVersions);
+    }
+  }
+
+  const enTargetRe = new RegExp(
+    `\\b(?:roll\\s*back|rollback|restore|revert|reset|go\\s+back|switch\\s+back)\\b[^.,;!\\n]{0,60}?\\b(?:back\\s+)?to\\s+(?:${EXPLICIT_VER_SRC})\\b`,
+    "gi",
+  );
+  for (const m of scopedIntentText.matchAll(enTargetRe)) {
+    const tgt = parseCapturedVersion(m, 1, 2);
+    if (tgt !== null) {
+      targetVersions.add(tgt);
+      if (m.index !== undefined) collectAlternativeTargets(scopedIntentText.slice(m.index + m[0].length), targetVersions);
+    }
+  }
+
+  const labelTargetRe = new RegExp(`(?:目标版本|恢复版本|回滚版本|\\btarget\\s+version)\\s*(?:[:：=为是]|\\s)\\s*${PAIR_TGT_VER_SRC}`, "gi");
+  for (const m of scopedIntentText.matchAll(labelTargetRe)) {
+    const tgt = parseCapturedVersion(m, 1);
+    if (tgt !== null) {
+      targetVersions.add(tgt);
+      if (m.index !== undefined) collectAlternativeTargets(scopedIntentText.slice(m.index + m[0].length), targetVersions);
+    }
+  }
+
+  // 4. Bare "restore version X" / "恢复...版本 X" (never "revert"/"撤销") allowed ONLY when a single version is mentioned overall
+  if (targetVersions.size === 0 && sourceVersions.size === 0) {
+    const allMentioned = new Set<number>();
+    const allVerRe = new RegExp(EXPLICIT_VER_SRC, "gi");
+    for (const m of scopedIntentText.matchAll(allVerRe)) {
+      const v = parseCapturedVersion(m, 1, 2);
+      if (v !== null) allMentioned.add(v);
+    }
+    const bareRestoreRe = new RegExp(`(?:\\brestore\\b|恢复|还原)[^，。,.;；\\n]{0,24}?(?:${EXPLICIT_VER_SRC})`, "gi");
+    if (allMentioned.size === 1 && bareRestoreRe.test(scopedIntentText)) {
+      const [only] = [...allMentioned];
+      targetVersions.add(only);
+    }
+  }
+
+  if (targetVersions.size === 0) {
+    throw new HttpError(
+      403,
+      "authorization_target_mismatch",
+      `Human authorization does not explicitly specify a target version to restore (e.g. "roll back to v${requestedTarget}"); ask the human to confirm.`,
+    );
+  }
+  if (targetVersions.size > 1) {
+    throw new HttpError(
+      403,
+      "authorization_target_mismatch",
+      "Human authorization mentions multiple candidate target versions; ask the human to confirm a single target version.",
+    );
+  }
+
+  const [resolvedTarget] = [...targetVersions];
+  if (sourceVersions.has(resolvedTarget)) {
+    throw new HttpError(
+      403,
+      "authorization_target_mismatch",
+      `Target version ${resolvedTarget} conflicts with the source version in the human authorization; ask the human to confirm.`,
+    );
+  }
+  if (resolvedTarget !== requestedTarget) {
+    throw new HttpError(
+      403,
+      "authorization_target_mismatch",
+      `Human authorization specifies target version ${resolvedTarget}, not version ${requestedTarget}.`,
+    );
+  }
 }
 
 function toVersionInfo(row: typeof agentRuleVersions.$inferSelect): AgentRuleVersionInfo {
@@ -582,23 +983,15 @@ export function createAgentRules(app: FastifyInstance) {
 
     assertExplicitAffirmativeDirective(intentText, scope, operation);
 
+    const scopedPayloadText = extractScopeRelevantText(payloadText, scope);
+    const scopedIntentText = extractScopeRelevantText(intentText, scope);
+
     if (operation.kind === "restore") {
-      const v = operation.targetVersion;
-      const versionPatterns = [
-        new RegExp(`\\bv\\s*${v}\\b`, "i"),
-        new RegExp(`\\bversion\\s*#?\\s*${v}\\b`, "i"),
-        new RegExp(`(?<![0-9])版本\\s*#?\\s*v?\\s*${v}(?![0-9])`, "i"),
-        new RegExp(`(?<![0-9])第\\s*${v}\\s*版(?![0-9])`),
-        new RegExp(`(?<![0-9])#${v}(?![0-9])`),
-        new RegExp(`(?<![0-9])${v}\\s*版(?![0-9])`),
-      ];
-      if (!versionPatterns.some((re) => re.test(intentText))) {
-        throw new HttpError(403, "authorization_target_mismatch", `Human authorization must explicitly specify target version ${v} for rollback.`);
-      }
+      verifyRestoreTargetBinding(scopedIntentText, operation.targetVersion);
       return;
     }
 
-    verifyContentBinding(payloadText, intentText, operation);
+    verifyContentBinding(scopedPayloadText, scopedIntentText, operation);
   }
 
   /** Validates caller authorization & server-verifiable human provenance to prevent self-attestation, cross-scope reuse, or prompt-injection. */

@@ -124,30 +124,38 @@ export function modelContextLimit(model: string | null | undefined, tuning?: Pic
 }
 
 /**
- * Known context window size (tokens) for recognized model families when a CLI does not report `contextWindow` itself.
- * Returns `null` for unrecognized or variant-dependent models (such as GPT-6 variants whose windows differ per model) — never guesses a fake limit.
+ * Known context window size (tokens) for strictly recognized official models when a CLI does not report `contextWindow`
+ * or local model metadata. Returns `null` for unrecognized, custom, or variant-dependent models — never guesses a fake limit.
  */
 export function knownModelContextLimit(model: string | null | undefined): number | null {
   const raw = model?.trim().toLowerCase();
   if (!raw) return null;
   const id = raw.includes("/") ? raw.slice(raw.lastIndexOf("/") + 1) : raw;
-  // Claude family (1M variants when explicitly suffixed, otherwise 200k).
-  if (/^claude-/.test(id) || /^(?:opus|sonnet|haiku)$/.test(id)) {
-    return /\[1m\]|(?:^|[-_])1m\b/.test(id) ? 1_000_000 : 200_000;
+  // Claude official models (1M variants when explicitly suffixed, otherwise 200k).
+  if (
+    /^(?:opus|sonnet|haiku)(?:\[1m\]|-1m)?$/.test(id) ||
+    /^claude-(?:opus|sonnet|haiku|fable)-[345](?:[.-]\d+)?(?:-20\d{6})?(?:\[1m\]|-1m)?$/.test(id) ||
+    /^claude-3(?:[.-][57])?-(?:opus|sonnet|haiku)(?:-20\d{6}|-latest)?$/.test(id)
+  ) {
+    return /\[1m\]|-1m$/.test(id) ? 1_000_000 : 200_000;
   }
-  // Gemini / Antigravity Gemini family.
-  if (/^gemini-/.test(id)) {
-    if (/^gemini-1\.5-pro\b/.test(id)) return 2_000_000;
-    if (/^gemini-(?:1\.5-flash|2\.\d|3(?:\.\d)?|4(?:\.\d)?|pro|flash)\b/.test(id)) return 1_000_000;
-    return null;
+  // Gemini / Antigravity official Gemini models.
+  if (/^gemini-1\.5-pro(?:-\d{3}|-latest|-exp-\d{4})?$/.test(id)) return 2_000_000;
+  if (
+    /^gemini-1\.5-flash(?:-8b)?(?:-\d{3}|-latest)?$/.test(id) ||
+    /^gemini-(?:2\.[05]|3(?:\.\d)?)-(?:pro|flash|flash-lite)(?:-preview|-exp|-latest|-\d{2}-\d{2}|-\d{3})*$/.test(id) ||
+    /^gemini-4-(?:neon|helium|carbon|hydrogen|argon)(?:-(?:none|minimal|low|medium|high|xhigh|max|ultra))?$/.test(id) ||
+    /^gemini-(?:pro|flash)$/.test(id)
+  ) {
+    return 1_000_000;
   }
-  // OpenAI / Codex family.
-  if (/^gpt-5(?:$|[.-])/.test(id)) return 400_000;
-  if (/^gpt-4\.1(?:$|[.-])/.test(id)) return 1_000_000;
-  if (/^gpt-4o(?:$|[.-])/.test(id)) return 128_000;
-  if (/^(?:o1|o3|o4-mini|codex-mini)(?:$|[.-])/.test(id)) return 200_000;
-  // DeepSeek family.
-  if (/^deepseek-/.test(id)) return 128_000;
+  // OpenAI / Codex official models (GPT-6 variants differ per model and rely on CLI metadata).
+  if (/^gpt-5(?:\.\d)?(?:-(?:codex|codex-mini|codex-max|mini|nano|pro|chat-latest))?(?:-20\d{2}-\d{2}-\d{2})?$/.test(id)) return 400_000;
+  if (/^gpt-4\.1(?:-(?:mini|nano))?(?:-20\d{2}-\d{2}-\d{2})?$/.test(id)) return 1_000_000;
+  if (/^gpt-4o(?:-mini)?(?:-20\d{2}-\d{2}-\d{2}|-latest)?$/.test(id)) return 128_000;
+  if (/^(?:o1(?:-pro)?|o3(?:-mini|-pro)?|o4-mini|codex-mini(?:-latest)?)(?:-20\d{2}-\d{2}-\d{2})?$/.test(id)) return 200_000;
+  // DeepSeek official models.
+  if (/^deepseek-(?:chat|reasoner|coder|v3(?:\.\d)?|r1)(?:-\d{4})?$/.test(id)) return 128_000;
   return null;
 }
 

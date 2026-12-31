@@ -8,6 +8,12 @@ export const CHAT_STALLED_MS = TASK_STALLED_MS;
 
 /** Compatibility fallback character threshold when model context window is unknown. */
 export const CHAT_WHOLE_CHARS = 24_000;
+/** Counts Unicode code points (matching SQLite `LENGTH(body)`) so server and Runner agree on emoji / surrogate-pair length. */
+export function chatTextLength(text: string): number {
+  let n = 0;
+  for (const _ of text) n++;
+  return n;
+}
 /** Recent unsummarized messages kept whole when Nootion auto-compresses older messages. */
 export const CHAT_KEPT_WHOLE = 6;
 /** Watermark ratio (80% of the active auto-compact threshold) at which the UI alerts that auto-compression is approaching. */
