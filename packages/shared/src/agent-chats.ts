@@ -48,6 +48,10 @@ export interface AgentChatInfo {
   spaceId: string;
   projectId: string | null;
   title: string;
+  /** Owner user display name for compact avatar & hover tooltip. */
+  ownerName?: string;
+  /** Owner user avatar URL, if uploaded. */
+  ownerAvatar?: string | null;
   agentId: string | null;
   backupMode?: ChatBackupMode;
   backupAgentId?: string | null;

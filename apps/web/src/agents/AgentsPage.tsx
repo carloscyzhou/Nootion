@@ -52,7 +52,7 @@ import { Crossfade } from "../ui/crossfade";
 import { Empty } from "../ui/empty";
 import { AgentView, mostTelling } from "./AgentView";
 import { Board, BoardSkeleton, isAtWork, projectColor, TaskCard } from "./Board";
-import { ChatRunningIcon, ChatView, isChatActive } from "./ChatView";
+import { ChatOwnerAvatar, ChatRunningIcon, ChatView, isChatActive } from "./ChatView";
 import { ConnectorsDialog } from "./ConnectorsDialog";
 import { ConnectAgentsDialog, type ConnectWay } from "./ConnectAgents";
 import {
@@ -458,8 +458,9 @@ export function AgentsPage() {
                           onClick={() => openConversation(p.id, c.id)}
                           data={{ "data-chat": c.id }}
                         >
-                          <ChatRunningIcon active={isChatActive(c)} idleIcon />
+                          <ChatOwnerAvatar chat={c} size={18} />
                           <span className="min-w-0 flex-1 truncate" title={c.title}>{c.title || t("agents.chat.new")}</span>
+                          {isChatActive(c) && <ChatRunningIcon active />}
                         </RailRow>
                         {c.openTaskIds?.map((id) => {
                           const child = children.get(id);
@@ -1082,6 +1083,7 @@ function ArchivedChats({ space, shown, onOpen }: { space: AgentSpace; shown: str
                 onClick={() => onOpen(chat)}
                 data={{ "data-archived-chat": chat.id }}
               >
+                <ChatOwnerAvatar chat={chat} size={16} />
                 <span className="min-w-0 flex-1 truncate" title={title}>{title}</span>
               </RailRow>
             </div>

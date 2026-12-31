@@ -3936,6 +3936,7 @@ export const zh: Catalogue = {
   "agents.chat.listExpand": "展开对话列表",
   "agents.chat.listResize": "拖拽调整对话列表宽度",
   "agents.chat.quote": "引用",
+  "agents.chat.copyMarkdown": "复制 Markdown",
   "agents.chat.annotate": "批注",
   "agents.chat.annotatePlaceholder": "输入批注后按回车…",
   "agents.sidebar.collapse": "收起项目与 Agent 栏",

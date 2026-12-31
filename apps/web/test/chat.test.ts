@@ -9,6 +9,7 @@ import {
   ChatApprovals,
   ChatBackupPanel,
   ChatBackupPopover,
+  ChatOwnerAvatar,
   ChatQuotaNotice,
   ChatRunningIcon,
   chatTaskList,
@@ -20,15 +21,18 @@ import {
   messageStates,
   parseReceipt,
   resolveChatAgent,
+  Said,
   turnOf,
 } from "../src/agents/ChatView";
+import { Avatar } from "../src/components/Avatar";
+import { copyText } from "../src/lib/browser";
 import { CodeContentView, isMarkdownPath, MarkdownPreviewView, quoteOf } from "../src/agents/FileViewer";
 import { loadLanguage } from "../src/editor/codeLanguages";
 import { matchFiles } from "../src/agents/fileLinks";
 import { PaneResizeHandle, buildAgentsPath, clampPaneWidth, isAgentsRoute, readPaneCollapsed, readPaneWidth, readSidebarCollapsed, splitPaneKey } from "../src/agents/pane";
 import { PaneLocationContext, ShownContext, usePaneSearchParams } from "../src/lib/shown";
 import { AgentSpaceProvider, type AgentSpace } from "../src/agents/data";
-import { agentDoing, agentState } from "../src/agents/parts";
+import { AgentMark, agentDoing, agentState, CopyMarkdownButton } from "../src/agents/parts";
 import { AgentCascadeMenu, defaultOf } from "../src/agents/ModelPicker";
 import { RichText } from "../src/agents/RichText";
 import { ComposerErrorBar } from "../src/agents/MessageBox";
@@ -708,4 +712,105 @@ it("folds tools called one after another into one row and keeps thoughts outside
   expect(html.split("data-chat-tool-group").length - 1).toBe(1);
   expect(html.indexOf("data-chat-tool-group")).toBeLessThan(html.indexOf("Next step"));
   expect(html.indexOf("Next step")).toBeLessThan(html.lastIndexOf("run_command"));
+});
+
+describe("reply markdown copy, sidebar owner avatar, and global avatar hover titles", () => {
+  it("renders a fixed-height Copy Markdown button on agent replies and falls back when clipboard API is absent", async () => {
+    expect(renderToStaticMarkup(createElement(CopyMarkdownButton, { text: "   " }))).toBe("");
+    const btnHtml = renderToStaticMarkup(createElement(CopyMarkdownButton, { text: "## Heading\n\n- item" }));
+    expect(btnHtml).toContain("data-copy-markdown");
+    expect(btnHtml).toContain('aria-label="Copy Markdown"');
+    expect(btnHtml).toContain('title="Copy Markdown"');
+    expect(btnHtml).toContain("h-7");
+    expect(btnHtml).toContain('width="16" height="16"');
+    expect(btnHtml).toContain("inline-grid");
+
+    const space = {
+      spaceId: "s1",
+      allAgents: [{ id: "a1", name: "claude-macmini", kind: "claude-code", status: "online", scope: "global", paused: false, quota: null, runningTaskIds: [], tasksAtOnce: 2 }],
+      tasks: [],
+      openTask: () => {},
+    } as unknown as AgentSpace;
+    const reply = message("r1", 2, {
+      fromType: "agent",
+      fromAgentId: "a1",
+      senderName: "claude-macmini",
+      body: "**Done**\n\n- item",
+      files: [],
+      createdAt: "2026-12-31T08:00:00Z",
+    });
+    const replyHtml = renderToStaticMarkup(
+      createElement(AgentSpaceProvider, {
+        value: space,
+        children: createElement(Said, {
+          message: reply,
+          tasks: [],
+          talks: [],
+          editing: false,
+          onEdit: () => {},
+          busy: false,
+        }),
+      }),
+    );
+    expect(replyHtml).toContain("data-chat-reply-actions");
+    expect(replyHtml).toContain("h-8");
+    expect(replyHtml).toContain("data-copy-markdown");
+    expect(replyHtml).toContain('title="claude-macmini"');
+
+    // Clipboard fallback via execCommand when navigator.clipboard is unavailable
+    const origNav = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    const origDoc = Object.getOwnPropertyDescriptor(globalThis, "document");
+    let copied = "";
+    let removed = false;
+    Object.defineProperty(globalThis, "navigator", { value: {}, configurable: true });
+    Object.defineProperty(globalThis, "document", {
+      value: {
+        createElement: () => ({
+          value: "",
+          style: {},
+          setAttribute: () => {},
+          select: function (this: { value: string }) {
+            copied = this.value;
+          },
+          remove: () => {
+            removed = true;
+          },
+        }),
+        body: { appendChild: () => {} },
+        execCommand: (cmd: string) => cmd === "copy",
+      },
+      configurable: true,
+    });
+    try {
+      expect(await copyText("```ts\nconst x = 1;\n```")).toBe(true);
+      expect(copied).toBe("```ts\nconst x = 1;\n```");
+      expect(removed).toBe(true);
+    } finally {
+      if (origNav) Object.defineProperty(globalThis, "navigator", origNav);
+      else delete (globalThis as { navigator?: unknown }).navigator;
+      if (origDoc) Object.defineProperty(globalThis, "document", origDoc);
+      else delete (globalThis as { document?: unknown }).document;
+    }
+  });
+
+  it("renders owner avatar for conversation list items and native hover titles on Avatar and AgentMark", () => {
+    const initialsHtml = renderToStaticMarkup(createElement(Avatar, { name: "Carlos Zhou", url: null, size: 18 }));
+    expect(initialsHtml).toContain('title="Carlos Zhou"');
+    expect(initialsHtml).toContain("CZ");
+
+    const imageHtml = renderToStaticMarkup(createElement(Avatar, { name: "Carlos Zhou", url: "/api/users/u1/avatar?v=1", size: 18 }));
+    expect(imageHtml).toContain('<img src="/api/users/u1/avatar?v=1"');
+    expect(imageHtml).toContain('title="Carlos Zhou"');
+
+    const ownerHtml = renderToStaticMarkup(createElement(ChatOwnerAvatar, { chat: { ownerName: "Alice Wang", ownerAvatar: "/api/users/u2/avatar?v=2" }, size: 18 }));
+    expect(ownerHtml).toContain('title="Alice Wang"');
+    expect(ownerHtml).toContain("shrink-0");
+
+    const fallbackHtml = renderToStaticMarkup(createElement(ChatOwnerAvatar, { chat: {}, size: 18 }));
+    expect(fallbackHtml).toContain("<svg");
+    expect(fallbackHtml).toContain("shrink-0");
+
+    const markHtml = renderToStaticMarkup(createElement(AgentMark, { kind: "claude-code", size: 20, title: "claude-macmini" }));
+    expect(markHtml).toContain('title="claude-macmini"');
+  });
 });

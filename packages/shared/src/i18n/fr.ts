@@ -4027,6 +4027,7 @@ export const fr: Messages = {
   "agents.chat.listExpand": "Développer la liste des discussions",
   "agents.chat.listResize": "Redimensionner la liste des discussions",
   "agents.chat.quote": "Citer",
+  "agents.chat.copyMarkdown": "Copier en Markdown",
   "agents.chat.annotate": "Annoter",
   "agents.chat.annotatePlaceholder": "Ajouter une note puis Entrée…",
   "agents.sidebar.collapse": "Réduire la barre des projets",

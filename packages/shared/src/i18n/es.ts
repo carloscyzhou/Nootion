@@ -4024,6 +4024,7 @@ export const es: Catalogue = {
   "agents.chat.listExpand": "Expandir lista de chats",
   "agents.chat.listResize": "Ajustar ancho de la lista de chats",
   "agents.chat.quote": "Citar",
+  "agents.chat.copyMarkdown": "Copiar Markdown",
   "agents.chat.annotate": "Anotar",
   "agents.chat.annotatePlaceholder": "Añade una nota y pulsa Intro…",
   "agents.sidebar.collapse": "Contraer barra de proyectos",

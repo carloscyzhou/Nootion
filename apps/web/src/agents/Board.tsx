@@ -277,7 +277,7 @@ export function TaskCard({ task, space, place }: { task: AgentTaskInfo; space: A
         ) : on.length > 0 && (
           <span className="flex min-w-0 items-center gap-2" title={on.map((a) => (a.revokedAt ? a.name : `${a.name} · ${agentState(a)}`)).join(", ")}>
             {on.slice(0, 4).map((a) => (
-              <AgentMark key={a.id} kind={a.kind} size={16} agent={a.revokedAt ? undefined : a} />
+              <AgentMark key={a.id} kind={a.kind} size={16} agent={a.revokedAt ? undefined : a} title={a.name} />
             ))}
             {on.length === 1 && !pr && (
               <span className="truncate">
@@ -390,7 +390,7 @@ export function ActiveChatCard({
       <div className="mt-auto flex h-5 shrink-0 items-center gap-2 text-xs text-dim">
         {who && (
           <span className="flex min-w-0 items-center gap-1.5" title={`${who.name} · ${agentState(who)}`}>
-            <AgentMark kind={who.kind} size={16} agent={who} />
+            <AgentMark kind={who.kind} size={16} agent={who} title={`${who.name} · ${agentState(who)}`} />
             <span className="truncate">{who.name}</span>
             {loadOf(who) && (
               <span className="shrink-0 tabular-nums" title={t("agents.atOnce.now")} data-load>

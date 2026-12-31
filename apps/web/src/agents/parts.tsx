@@ -147,7 +147,7 @@ export const agentDoing = (agent: AgentInfo): string =>
   (!isChatting(agent) && !agent.paused && !outOf(agent) && agent.status !== "offline" && (agent.activity || agent.currentTaskTitle)) || agentState(agent);
 
 /** An agent by the logo of its tool, with how it is; the larger ones stand on a tile. */
-export function AgentMark({ kind, size = 22, agent }: { kind: AgentKind; size?: number; agent?: AgentInfo }) {
+export function AgentMark({ kind, size = 22, agent, title }: { kind: AgentKind; size?: number; agent?: AgentInfo; title?: string }) {
   const dot =
     agent &&
     (agent.paused
@@ -157,8 +157,9 @@ export function AgentMark({ kind, size = 22, agent }: { kind: AgentKind; size?: 
         : { online: "bg-good", busy: "bg-accent", offline: "bg-dim/60" }[agent.status]);
   const tile = size >= 32;
   const logo = isKnownKind(kind) ? LOGOS[kind] : undefined;
+  const tooltip = (title ?? agent?.name ?? "").trim() || undefined;
   return (
-    <span className="relative inline-flex shrink-0" style={{ width: size, height: size }}>
+    <span className="relative inline-flex shrink-0" style={{ width: size, height: size }} title={tooltip}>
       <span
         aria-hidden
         className={`flex h-full w-full items-center justify-center ${tile ? "rounded-[24%] border border-line bg-white p-[18%] dark:bg-[#2c2c2e]" : ""}`}
@@ -808,6 +809,45 @@ export function Switch({
       <span className={`relative h-[26px] w-[44px] shrink-0 rounded-full transition-colors ${checked ? "bg-accent" : "bg-ink/15"}`}>
         <span className={`absolute top-0.5 left-0.5 size-[22px] rounded-full bg-white shadow transition-transform ${checked ? "translate-x-[18px]" : ""}`} />
       </span>
+    </button>
+  );
+}
+
+/** One-click button to copy raw Markdown text with fixed-height transient feedback and clipboard fallback. */
+export function CopyMarkdownButton({ text, className = "" }: { text: string; className?: string }) {
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(false), 1500);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
+  if (!text.trim()) return null;
+  const label = copied ? t("common.copied") : t("agents.chat.copyMarkdown");
+  return (
+    <button
+      type="button"
+      onClick={() => void copyText(text).then((ok) => { if (ok) setCopied(true); })}
+      aria-label={label}
+      title={label}
+      data-copy-markdown=""
+      data-copied={copied ? "true" : undefined}
+      className={`inline-flex h-7 shrink-0 items-center rounded-lg px-2 text-xs text-dim transition-colors hover:bg-fill hover:text-ink ${RING} ${className}`}
+    >
+      <SwapLabel
+        swapped={copied}
+        idle={
+          <>
+            <Copy size={16} className="shrink-0" aria-hidden />
+            <span>{t("common.copy")}</span>
+          </>
+        }
+        done={
+          <>
+            <Check size={16} className="shrink-0 text-good" aria-hidden />
+            <span className="text-good">{t("common.copied")}</span>
+          </>
+        }
+      />
     </button>
   );
 }

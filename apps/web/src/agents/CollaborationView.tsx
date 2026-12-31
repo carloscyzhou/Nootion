@@ -9,7 +9,7 @@ import { Badge } from "../ui/badge";
 import { Progress } from "../ui/progress";
 import { isAtWork } from "./Board";
 import { holdersOf, progressText, spacePath, useAgentSpace } from "./data";
-import { AgentMark, agentState, Ago, cardClass, headingClass, LastSign, StatusText } from "./parts";
+import { AgentMark, agentState, Ago, cardClass, CopyMarkdownButton, headingClass, LastSign, StatusText } from "./parts";
 import { RichText } from "./RichText";
 
 export interface RollupResult {
@@ -280,7 +280,7 @@ export function CollaborationView({ task }: { task: AgentTaskInfo }) {
                       <li key={m.id} className="flex items-start gap-2.5" data-collab-exchange={m.id}>
                         <span className="mt-0.5 shrink-0">
                           {m.fromType === "agent" ? (
-                            <AgentMark kind={fromAgent?.kind ?? "other"} size={22} agent={fromAgent && !fromAgent.revokedAt ? fromAgent : undefined} />
+                            <AgentMark kind={fromAgent?.kind ?? "other"} size={22} agent={fromAgent && !fromAgent.revokedAt ? fromAgent : undefined} title={m.senderName} />
                           ) : (
                             <Avatar name={m.senderName} url={users.data?.find((u) => u.id === m.fromUserId)?.avatarUrl} size={22} />
                           )}
@@ -302,6 +302,11 @@ export function CollaborationView({ task }: { task: AgentTaskInfo }) {
                           >
                             <RichText text={m.body} files={m.files} className="text-sm text-ink" />
                           </div>
+                          {!isHuman && m.body.trim() && (
+                            <div className="flex h-8 items-center gap-1" data-chat-reply-actions="">
+                              <CopyMarkdownButton text={m.body} />
+                            </div>
+                          )}
                           {fromTask && (
                             <button
                               type="button"
@@ -356,7 +361,7 @@ function TaskTreeNode({
       <div className="rounded-xl border border-line bg-canvas p-3">
         <div className="flex items-center gap-2.5">
           {lead ? (
-            <AgentMark kind={lead.kind} size={22} agent={lead.revokedAt ? undefined : lead} />
+            <AgentMark kind={lead.kind} size={22} agent={lead.revokedAt ? undefined : lead} title={lead.name} />
           ) : (
             <AgentMark kind="other" size={22} />
           )}
@@ -428,7 +433,7 @@ function ParticipantNode({
   const inner = (
     <div className="flex min-h-12 items-center gap-2.5 rounded-xl border border-line bg-canvas px-3 py-2 text-left text-xs">
       {agent ? (
-        <AgentMark kind={agent.kind} size={22} agent={agent.revokedAt ? undefined : agent} />
+        <AgentMark kind={agent.kind} size={22} agent={agent.revokedAt ? undefined : agent} title={name} />
       ) : (
         <Avatar name={name} url={humanAvatar} size={22} />
       )}

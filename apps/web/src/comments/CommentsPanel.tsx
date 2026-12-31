@@ -227,7 +227,12 @@ function Comment({ comment, pageId, threadId, canComment }: { comment: CommentIn
   return (
     <div className="group text-sm" data-comment={comment.id}>
       <div className="mb-0.5 flex items-center gap-2">
-        <Avatar name={comment.agentName ?? comment.authorName} url={comment.agentName ? null : comment.authorAvatarUrl} size={20} />
+        <Avatar
+          name={comment.agentName ?? comment.authorName}
+          url={comment.agentName ? null : comment.authorAvatarUrl}
+          size={20}
+          title={comment.agentName ? `${comment.agentName} (${comment.authorName})` : comment.authorName}
+        />
         <span className="min-w-0 truncate font-medium" title={comment.agentName ? `${comment.agentName} (${comment.authorName})` : undefined}>
           {comment.agentName ?? comment.authorName}
         </span>

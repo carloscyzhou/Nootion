@@ -16,7 +16,7 @@ import {
   type AutoHandoffAgent,
 } from "@nootion/shared";
 import { eq } from "drizzle-orm";
-import { agentMessages } from "../src/db/schema.js";
+import { agentMessages, users } from "../src/db/schema.js";
 import { makeApp, setupAdmin, type Client } from "./helpers.js";
 
 vi.setConfig({ testTimeout: 20_000 });
@@ -714,4 +714,21 @@ it("auto quota handoff selects the best online agent by 5h/7d quota & complexity
     shortLeft: 85,
     longLeft: 80,
   });
+});
+
+it("includes ownerName and ownerAvatar on conversation list, read, and archived responses", async () => {
+  const { chat, read } = await begin(null);
+  const me = (await admin.get("/api/auth/me")).json().user as { id: string; name: string };
+  expect(chat.ownerName).toBe(me.name);
+  expect(chat.ownerAvatar).toBeNull();
+  app.db.update(users).set({ avatar: "abc.png" }).where(eq(users.id, me.id)).run();
+  const expectedAvatar = `/api/users/${me.id}/avatar?v=abc.png`;
+
+  const listed = (await admin.get(url("/chats"))).json().chats as AgentChatInfo[];
+  expect(listed.find((c) => c.id === chat.id)).toMatchObject({ ownerName: me.name, ownerAvatar: expectedAvatar });
+  expect((await read()).chat).toMatchObject({ ownerName: me.name, ownerAvatar: expectedAvatar });
+
+  await admin.patch(url(`/chats/${chat.id}`), { archived: true });
+  const archived = (await admin.get(url("/chats/archived"))).json().chats as AgentChatInfo[];
+  expect(archived.find((c) => c.id === chat.id)).toMatchObject({ ownerName: me.name, ownerAvatar: expectedAvatar });
 });

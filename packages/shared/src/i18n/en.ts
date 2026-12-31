@@ -3999,6 +3999,7 @@ export const en = {
   "agents.chat.listExpand": "Expand chat list",
   "agents.chat.listResize": "Resize chat list",
   "agents.chat.quote": "Quote",
+  "agents.chat.copyMarkdown": "Copy Markdown",
   "agents.chat.annotate": "Annotate",
   "agents.chat.annotatePlaceholder": "Add a note and press Enter…",
   "agents.sidebar.collapse": "Collapse projects sidebar",

@@ -4028,6 +4028,7 @@ export const de: Catalogue = {
   "agents.chat.listExpand": "Chatliste ausklappen",
   "agents.chat.listResize": "Breite der Chatliste anpassen",
   "agents.chat.quote": "Zitieren",
+  "agents.chat.copyMarkdown": "Markdown kopieren",
   "agents.chat.annotate": "Kommentieren",
   "agents.chat.annotatePlaceholder": "Anmerkung eingeben und Enter drücken…",
   "agents.sidebar.collapse": "Projekt-Seitenleiste einklappen",

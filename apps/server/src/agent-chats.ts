@@ -54,6 +54,7 @@ import { usageList } from "./agent-usage.js";
 import { agentTaskChats, agentChats, agentIdentities, agentMessages, agentProjects, agents, agentTasks, pages, users } from "./db/schema.js";
 import { HttpError } from "./http.js";
 import { withLocale } from "./i18n.js";
+import { avatarUrl } from "./users.js";
 
 /**
  * Conversations of a person with their agents, about a project or about all tasks. What is said are messages like any
@@ -438,14 +439,35 @@ export function createAgentChats(app: FastifyInstance) {
     }
     return counts;
   };
-  const toInfo = ({ ownerUserId: _, archivedAt, usageBy, createdAt, updatedAt, ...row }: Row, runningTasksCount = 0): AgentChatInfo => {
+  type OwnerMeta = { name: string; avatar: string | null };
+  const ownerMap = (ids: readonly string[]) => {
+    const unique = [...new Set(ids.filter(Boolean))];
+    if (!unique.length) return new Map<string, OwnerMeta>();
+    return new Map(
+      db
+        .select({ id: users.id, name: users.name, avatar: users.avatar })
+        .from(users)
+        .where(inArray(users.id, unique))
+        .all()
+        .map((u) => [u.id, { name: u.name, avatar: avatarUrl(u) }] as const),
+    );
+  };
+  const ownerOf = (userId: string, owners?: Map<string, OwnerMeta>): OwnerMeta | null => {
+    const hit = owners?.get(userId);
+    if (hit) return hit;
+    const u = db.select({ id: users.id, name: users.name, avatar: users.avatar }).from(users).where(eq(users.id, userId)).get();
+    return u ? { name: u.name, avatar: avatarUrl(u) } : null;
+  };
+  const toInfo = ({ ownerUserId, archivedAt, usageBy, createdAt, updatedAt, ...row }: Row, runningTasksCount = 0, owners?: Map<string, OwnerMeta>): AgentChatInfo => {
     const isWaiting = waiting(row.id);
     const live = isWaiting ? liveActivity.get(row.id) : undefined;
     const stalled = isWaiting ? (unresponsiveState.get(row.id)?.info ?? live?.unresponsive ?? null) : null;
     const latestTool = live?.tools ? [...live.tools].reverse().find((u) => u.status === "running") ?? live.tools.at(-1) : undefined;
     const tokensUsed = Object.values(usageBy ?? {}).reduce((sum, u) => sum + (u?.tokens ?? 0), 0);
+    const owner = ownerOf(ownerUserId, owners);
     return {
       ...row,
+      ...(owner ? { ownerName: owner.name, ownerAvatar: owner.avatar } : {}),
       backupMode: normalizeChatBackupMode(row),
       archived: !!archivedAt,
       waiting: isWaiting,
@@ -513,22 +535,26 @@ export function createAgentChats(app: FastifyInstance) {
     return { agentNames, userNames, cleanText };
   }
 
-  const sharedInfo = (chat: Row, clean: (s: string) => string): AgentChatInfo => ({
-    id: chat.id,
-    spaceId: chat.spaceId,
-    projectId: chat.projectId,
-    readOnly: true,
-    title: clean(chat.title).trim() || chat.createdAt.toISOString().slice(0, 16).replace("T", " ") + " UTC",
-    agentId: null,
-    model: chat.model,
-    effort: chat.effort,
-    summary: clean(chat.summary),
-    summarizedSeq: chat.summarizedSeq,
-    archived: !!chat.archivedAt,
-    waiting: false,
-    createdAt: chat.createdAt.toISOString(),
-    updatedAt: chat.updatedAt.toISOString(),
-  });
+  const sharedInfo = (chat: Row, clean: (s: string) => string, owners?: Map<string, OwnerMeta>): AgentChatInfo => {
+    const owner = ownerOf(chat.ownerUserId, owners);
+    return {
+      id: chat.id,
+      spaceId: chat.spaceId,
+      projectId: chat.projectId,
+      readOnly: true,
+      title: clean(chat.title).trim() || chat.createdAt.toISOString().slice(0, 16).replace("T", " ") + " UTC",
+      ...(owner ? { ownerName: owner.name, ownerAvatar: owner.avatar } : {}),
+      agentId: null,
+      model: chat.model,
+      effort: chat.effort,
+      summary: clean(chat.summary),
+      summarizedSeq: chat.summarizedSeq,
+      archived: !!chat.archivedAt,
+      waiting: false,
+      createdAt: chat.createdAt.toISOString(),
+      updatedAt: chat.updatedAt.toISOString(),
+    };
+  };
 
   function sharedMessages(chat: Row, caller: AgentCaller, names = sharedNames(chat.spaceId, caller.userId)) {
     const rows = db
@@ -706,7 +732,8 @@ export function createAgentChats(app: FastifyInstance) {
         .orderBy(desc(agentChats.archivedAt))
         .all();
       const names = rows.some((r) => r.ownerUserId !== caller.userId) ? sharedNames(spaceId, caller.userId) : null;
-      return rows.map((r) => (r.ownerUserId === caller.userId ? toInfo(r) : sharedInfo(r, names!.cleanText)));
+      const owners = ownerMap(rows.map((r) => r.ownerUserId));
+      return rows.map((r) => (r.ownerUserId === caller.userId ? toInfo(r, 0, owners) : sharedInfo(r, names!.cleanText, owners)));
     },
 
     /** For good, with all that was said in it. The tasks made in it stay. */
@@ -729,10 +756,11 @@ export function createAgentChats(app: FastifyInstance) {
         .all();
       const groups = tasksByChat(spaceId, rows.map((r) => r.id));
       const names = rows.some((r) => r.ownerUserId !== caller.userId) ? sharedNames(spaceId, caller.userId) : null;
+      const owners = ownerMap(rows.map((r) => r.ownerUserId));
       return rows.map((r) => {
-        if (r.ownerUserId !== caller.userId) return sharedInfo(r, names!.cleanText);
+        if (r.ownerUserId !== caller.userId) return sharedInfo(r, names!.cleanText, owners);
         const group = groups.get(r.id);
-        return { ...toInfo(r, group?.running), openTaskIds: group?.ids ?? [] };
+        return { ...toInfo(r, group?.running, owners), openTaskIds: group?.ids ?? [] };
       });
     },
 
@@ -783,10 +811,11 @@ export function createAgentChats(app: FastifyInstance) {
         if (list) list.push(m);
         else msgsByThread.set(m.threadId, [m]);
       }
+      const owners = ownerMap(rows.map((r) => r.ownerUserId));
       const matched: AgentChatListItem[] = [];
       for (const r of rows) {
         const isPeer = r.ownerUserId !== caller.userId;
-        const base = isPeer ? sharedInfo(r, shared!.cleanText) : toInfo(r);
+        const base = isPeer ? sharedInfo(r, shared!.cleanText, owners) : toInfo(r, 0, owners);
         const msgs = msgsByThread.get(threadOf(r.id)) ?? [];
         const agentLabels = chatAgentLabels(r, msgs, isPeer ? shared!.agentNames : ownAgentNames);
         if (words.length) {

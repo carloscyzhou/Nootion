@@ -58,6 +58,7 @@ import {
   type ChatBackupMode,
   type WorkspaceChangesResponse,
 } from "@nootion/shared";
+import { Avatar } from "../components/Avatar";
 import { SkeletonBar, SkeletonLines } from "../components/Skeleton";
 import { Popover } from "../database/Popover";
 import { api } from "../lib/api";
@@ -78,7 +79,7 @@ import { projectChats, projectPages, useMentions, type SlashCommand } from "./Me
 import { ComposerErrorBar, MessageBox, SendButton } from "./MessageBox";
 import { AgentCascadeMenu, AgentCascadePicker, CASCADE_POPOVER_WIDTH, canChooseEffort, canChooseModel, compactTuneSummary, EffortPicker, ModelPicker } from "./ModelPicker";
 import { PaneResizeHandle, splitPaneKey, usePaneState } from "./pane";
-import { AgentMark, Ago, agentState, Button, cardClass, clock, IconButton, Picker, QuotaRing, StatusText } from "./parts";
+import { AgentMark, Ago, agentState, Button, cardClass, clock, CopyMarkdownButton, IconButton, Picker, QuotaRing, StatusText } from "./parts";
 import { FileTypeIcon, inlineImage, RichText } from "./RichText";
 import { Talk } from "./Timeline";
 import { ChatProcessLog, withoutAsides } from "./ToolLog";
@@ -86,7 +87,7 @@ import { UsagePill } from "./Usage";
 
 const HEAD = "flex h-12 shrink-0 items-center gap-1 border-b border-line px-2 @3xl:px-3";
 const ROW =
-  "flex h-14 w-full items-center gap-3 rounded-lg px-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset";
+  "flex h-14 w-full items-center gap-2.5 rounded-lg px-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset";
 const CHAT_LIST_BOUNDS = { defaultWidth: 256, min: 200, max: 360 } as const;
 /** Not yet begun: it is made with its first message. */
 const NEW = "new";
@@ -400,6 +401,16 @@ export function isChatActive(chat: Pick<AgentChatInfo, "waiting" | "runningTasks
   return Boolean(chat.waiting || (chat.runningTasksCount ?? 0) > 0);
 }
 
+/** Compact owner avatar for conversation list items; falls back to chat icon when owner metadata is absent. */
+export function ChatOwnerAvatar({ chat, size = 18 }: { chat: Pick<AgentChatInfo, "ownerName" | "ownerAvatar">; size?: number }) {
+  if (chat.ownerName) return <Avatar name={chat.ownerName} url={chat.ownerAvatar} size={size} />;
+  return (
+    <span className="inline-flex shrink-0 items-center justify-center text-dim" style={{ width: size, height: size }}>
+      <MessageSquareText size={Math.max(12, size - 2)} aria-hidden />
+    </span>
+  );
+}
+
 /** Fixed-size loading indicator slot for conversation list rows and dropdown items (zero layout shift). */
 export function ChatRunningIcon({ active, idleIcon }: { active: boolean; idleIcon?: boolean }) {
   return (
@@ -521,12 +532,13 @@ export function ChatView({ spaces, project, agentIds }: { spaces: AgentSpace[]; 
                         data-chat={c.id}
                         data-chat-running={active ? "true" : undefined}
                       >
-                        {who ? <AgentMark kind={who.kind} size={20} agent={who} /> : <MessageSquareText size={16} className="shrink-0 text-dim" />}
+                        <ChatOwnerAvatar chat={c} size={20} />
                         <span className="min-w-0 flex-1">
                           <span className="block truncate text-sm font-medium" title={c.title}>
                             {c.title || t("agents.chat.new")}
                           </span>
-                          <span className="flex min-w-0 items-center gap-2 text-xs text-dim">
+                          <span className="flex min-w-0 items-center gap-1.5 text-xs text-dim">
+                            {who && <AgentMark kind={who.kind} size={14} agent={who} />}
                             {c.waiting ? (
                               <span className="truncate">{t("agents.chat.waiting", { name: who?.name ?? "" })}</span>
                             ) : (
@@ -1124,7 +1136,8 @@ function Conversation({
                 ...chats.map((c) => ({
                   value: c.id,
                   label: c.title || t("agents.chat.new"),
-                  icon: <ChatRunningIcon active={isChatActive(c)} idleIcon />,
+                  icon: <ChatOwnerAvatar chat={c} size={18} />,
+                  extra: isChatActive(c) ? <ChatRunningIcon active /> : undefined,
                 })),
               ]}
               value={chat?.id ?? NEW}
@@ -2043,6 +2056,11 @@ function ReceiptCard({ message: m, tasks }: { message: AgentMessageInfo; tasks: 
           >
             <RichText text={m.body} files={m.files} className="text-sm" />
             <FileList files={m.files.filter((f) => !m.body.includes(`](${f.url})`) || !inlineImage(f.mimeType))} />
+            {m.body.trim() && (
+              <div className="mt-2 flex h-8 items-center gap-1" data-chat-reply-actions="">
+                <CopyMarkdownButton text={m.body} />
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -2119,12 +2137,12 @@ export function AgentTalks({ talks }: { talks: AgentChatTalkInfo[] }) {
               <ChevronRight size={16} className={`shrink-0 text-dim transition-transform ${isOpen ? "rotate-90" : ""}`} aria-hidden />
               <span className="min-w-0 flex-1 space-y-1">
                 <span className="flex h-5 items-center gap-1.5">
-                  <AgentMark kind={from?.kind ?? "other"} size={16} />
+                  <AgentMark kind={from?.kind ?? "other"} size={16} title={first.senderName} />
                   <span className="min-w-0 truncate font-medium text-ink" title={first.senderName}>
                     {first.senderName}
                   </span>
                   <span className="shrink-0 text-dim">→</span>
-                  <AgentMark kind={to?.kind ?? "other"} size={16} />
+                  <AgentMark kind={to?.kind ?? "other"} size={16} title={toName || undefined} />
                   <span className="min-w-0 truncate font-medium text-ink" title={toName}>
                     {toName}
                   </span>
@@ -2149,7 +2167,7 @@ export function AgentTalks({ talks }: { talks: AgentChatTalkInfo[] }) {
   );
 }
 
-const Said = memo(function Said({
+export const Said = memo(function Said({
   message: m,
   tasks,
   talks,
@@ -2224,10 +2242,11 @@ const Said = memo(function Said({
     }
     const receipt = isReceipt(m);
     if (receipt) return <ReceiptCard message={m} tasks={tasks} />;
+    const markdown = withoutAsides(m.body, m.activity);
     return (
       <li className="group space-y-2" data-chat-message="agent">
         <div className="flex h-6 items-center gap-2 text-xs text-dim">
-          <AgentMark kind={agent?.kind ?? "other"} size={20} agent={agent} />
+          <AgentMark kind={agent?.kind ?? "other"} size={20} agent={agent} title={m.senderName} />
           <span className="truncate font-medium text-ink">{m.senderName}</span>
           <Ago at={m.createdAt} className="shrink-0" />
           {replyInfo && (
@@ -2264,10 +2283,15 @@ const Said = memo(function Said({
         {m.activity?.length ? <ChatProcessLog tools={m.activity} active={false} /> : null}
         <AgentTalks talks={talks} />
         <div ref={bodyRef} data-chat-message-body="" data-sender={m.senderName}>
-          <RichText text={withoutAsides(m.body, m.activity)} files={m.files} className="text-sm" />
+          <RichText text={markdown} files={m.files} className="text-sm" />
         </div>
         {/* Pictures shown in the text aren't shown again under it. */}
         <FileList files={m.files.filter((f) => !m.body.includes(`](${f.url})`) || !inlineImage(f.mimeType))} />
+        {markdown.trim() && (
+          <div className="flex h-8 items-center gap-1" data-chat-reply-actions="">
+            <CopyMarkdownButton text={markdown} />
+          </div>
+        )}
         <Made tasks={tasks} />
       </li>
     );

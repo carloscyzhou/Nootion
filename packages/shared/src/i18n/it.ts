@@ -4023,6 +4023,7 @@ export const it: Catalogue = {
   "agents.chat.listExpand": "Espandi elenco chat",
   "agents.chat.listResize": "Ridimensiona elenco chat",
   "agents.chat.quote": "Cita",
+  "agents.chat.copyMarkdown": "Copia Markdown",
   "agents.chat.annotate": "Annota",
   "agents.chat.annotatePlaceholder": "Aggiungi una nota e premi Invio…",
   "agents.sidebar.collapse": "Comprimi barra progetti",
