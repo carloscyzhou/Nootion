@@ -1456,11 +1456,11 @@ function Conversation({
               <FolderTree size={16} />
             </IconButton>
           )}
-          {chat && canEdit && (
+          {chat && mayEdit && !chat.archived && (
             <IconButton
               label={t("agents.chat.archive")}
               onClick={async () => {
-                if (await ask(t("agents.chat.confirmArchive", { title: chat.title })))
+                if (await ask(t("agents.chat.confirmArchive", { title: chat.title || t("agents.chat.new") })))
                   act.mutate({ path: `/chats/${chat.id}`, method: "PATCH", body: { archived: true } });
               }}
               className="size-8 rounded-lg"
@@ -1509,7 +1509,7 @@ function Conversation({
             <span className="min-w-0 flex-1 truncate text-bad" role="alert" title={act.error?.message}>
               {act.error?.message}
             </span>
-            {mayEdit && !chat.readOnly && (
+            {mayEdit && (
               <>
                 <Button
                   small
@@ -1520,18 +1520,20 @@ function Conversation({
                 >
                   {t("agents.project.unarchive")}
                 </Button>
-                <Button
-                  small
-                  variant="plain"
-                  disabled={act.isPending}
-                  onClick={async () => {
-                    if (await ask(t("agents.chat.confirmDelete", { title: chat.title || t("agents.chat.new") })))
-                      act.mutate({ path: `/chats/${chat.id}`, method: "DELETE" });
-                  }}
-                  data-chat-delete=""
-                >
-                  {t("common.delete")}
-                </Button>
+                {!chat.readOnly && (
+                  <Button
+                    small
+                    variant="plain"
+                    disabled={act.isPending}
+                    onClick={async () => {
+                      if (await ask(t("agents.chat.confirmDelete", { title: chat.title || t("agents.chat.new") })))
+                        act.mutate({ path: `/chats/${chat.id}`, method: "DELETE" });
+                    }}
+                    data-chat-delete=""
+                  >
+                    {t("common.delete")}
+                  </Button>
+                )}
               </>
             )}
           </div>

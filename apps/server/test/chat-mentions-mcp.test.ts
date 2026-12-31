@@ -238,7 +238,10 @@ describe("MCP project chats (list/search/paginated read) & project memory/progre
       expect(allIds.sort()).toEqual([aliceActive.id, aliceArchived.id, bobProjectChat.id].sort());
       expect(allIds).not.toContain(alicePrivate.id);
 
-      // Archived filter
+      // Archived filter is per-user: Alice archiving aliceArchived does NOT archive it for Bob until Bob archives it himself
+      const archBeforeBob = (await callTool(bobMcp, "chat_list", { project_id: projP, archived: "archived" })).json();
+      expect(archBeforeBob.chats).toEqual([]);
+      await bob.patch(url(spaceS, `/chats/${aliceArchived.id}`), { archived: true });
       const archOnly = (await callTool(bobMcp, "chat_list", { project_id: projP, archived: "archived" })).json();
       expect(archOnly.chats.map((c: { id: string }) => c.id)).toEqual([aliceArchived.id]);
       expect(archOnly.chats[0].readOnly).toBe(true);

@@ -71,7 +71,7 @@ import {
   type AgentSpace,
 } from "./data";
 import { buildAgentsPath, nextProjectRailClick, nextRailOpen, PaneResizeHandle, RailSheet, splitPaneKey, usePaneState } from "./pane";
-import { AgentMark, agentDoing, agentState, Button, IconButton, isChatting, StatusText, loadOf, Picker, Segments } from "./parts";
+import { AgentMark, agentDoing, agentState, ArchivedProjectBanner, Button, IconButton, isChatting, ProjectUnarchiveIconButton, StatusText, loadOf, Picker, Segments } from "./parts";
 import { LazyScroll } from "./LazyScroll";
 import { ProjectDialog } from "./ProjectDialog";
 import { QuotaSkeleton, QuotaView } from "./QuotaView";
@@ -518,17 +518,21 @@ export function AgentsPage() {
                 {projectList
                   .filter(({ project: p }) => !!p.archivedAt)
                   .map(({ project: p, tasks: its }) => (
-                    <RailRow
-                      key={p.id}
-                      active={p.id === project?.id && !agent && !task}
-                      tabPath={buildAgentsPath({ space: explicitSpace, project: p.id })}
-                      onClick={() => select(null, { project: p.id })}
-                      data={{ "data-project": p.name }}
-                    >
-                      <Folder size={15} className="shrink-0" style={{ color: projectColor(p.id, p.color) }} />
-                      <span className="min-w-0 flex-1 truncate text-sm text-dim">{p.name}</span>
-                      <Open tasks={its} userId={userId} />
-                    </RailRow>
+                    <div key={p.id} className="flex h-9 items-center">
+                      <div className="min-w-0 flex-1">
+                        <RailRow
+                          active={p.id === project?.id && !agent && !task}
+                          tabPath={buildAgentsPath({ space: explicitSpace, project: p.id })}
+                          onClick={() => select(null, { project: p.id })}
+                          data={{ "data-project": p.name }}
+                        >
+                          <Folder size={15} className="shrink-0" style={{ color: projectColor(p.id, p.color) }} />
+                          <span className="min-w-0 flex-1 truncate text-sm text-dim" title={p.name}>{p.name}</span>
+                          <Open tasks={its} userId={userId} />
+                        </RailRow>
+                      </div>
+                      <ProjectUnarchiveIconButton spaceId={p.spaceId} projectId={p.id} />
+                    </div>
                   ))}
               </div>
             )}
@@ -674,6 +678,8 @@ export function AgentsPage() {
             {!inside && view !== QUOTA && (
               <div className={TABS}>{viewSegments("w-full overflow-x-auto [scrollbar-width:none]")}</div>
             )}
+
+            {project?.archivedAt && !inside && view !== QUOTA && <ArchivedProjectBanner project={project} />}
 
             {/* Bounded main viewport area */}
             <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -1087,18 +1093,18 @@ function ArchivedChats({ space, shown, onOpen }: { space: AgentSpace; shown: str
                 <span className="min-w-0 flex-1 truncate" title={title}>{title}</span>
               </RailRow>
             </div>
-            {chat.readOnly ? <span className="shrink-0 text-xs text-dim">{t("tokens.readOnly")}</span> : <>
             <IconButton label={t("agents.project.unarchive")} disabled={act.isPending} className="size-8 shrink-0 rounded-lg" data-chat-unarchive=""
               onClick={() => act.mutate({ path: `/chats/${chat.id}`, method: "PATCH", body: { archived: false } })}>
               <ArchiveRestore size={16} />
             </IconButton>
-            <IconButton label={t("common.delete")} disabled={act.isPending} className="size-8 shrink-0 rounded-lg" data-chat-delete=""
-              onClick={async () => {
-                if (await ask(t("agents.chat.confirmDelete", { title }))) act.mutate({ path: `/chats/${chat.id}`, method: "DELETE" });
-              }}>
-              <Trash2 size={16} />
-            </IconButton>
-            </>}
+            {!chat.readOnly && (
+              <IconButton label={t("common.delete")} disabled={act.isPending} className="size-8 shrink-0 rounded-lg" data-chat-delete=""
+                onClick={async () => {
+                  if (await ask(t("agents.chat.confirmDelete", { title }))) act.mutate({ path: `/chats/${chat.id}`, method: "DELETE" });
+                }}>
+                <Trash2 size={16} />
+              </IconButton>
+            )}
           </div>
         );
       })}

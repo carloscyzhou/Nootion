@@ -743,6 +743,13 @@
       "when": 1798608000000,
       "tag": "0107_chat_context_window",
       "breakpoints": true
+    },
+    {
+      "idx": 106,
+      "version": "6",
+      "when": 1798609000000,
+      "tag": "0108_agent_chat_archives",
+      "breakpoints": true
     }
   ]
 }

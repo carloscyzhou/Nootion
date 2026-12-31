@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { and, desc, eq, inArray, isNull } from "drizzle-orm";
 import {
+  AGENT_TOKEN_PREFIX,
   parseLoopbackCallbackUrl,
   redactSecrets,
   RUNNER_CONTROL_TOKEN_PREFIX,
@@ -11,6 +12,7 @@ import {
   type RunnerBindCreateInput,
   type RunnerBindRedeemInput,
   type RunnerBindRedeemResponse,
+  type RunnerClaimInput,
   type RunnerCliToolInfo,
   type RunnerCommandCreateInput,
   type RunnerCommandInfo,
@@ -18,7 +20,7 @@ import {
   type RunnerHeartbeatInput,
 } from "@nootion/shared";
 import { hashToken } from "./auth/tokens.js";
-import { personalRunners, runnerCommands, users, workspaces } from "./db/schema.js";
+import { agentIdentities, agents, personalRunners, runnerCommands, users, workspaces } from "./db/schema.js";
 import { HttpError, notFound } from "./http.js";
 import { getWorkspaceRole, memberWorkspaceIds } from "./permissions.js";
 
@@ -166,36 +168,33 @@ export function createRunnerControl(app: FastifyInstance) {
     return bindView(bind, now);
   }
 
-  /** Exchanges a one-time bind code from the user's terminal for a personal runner control token (`ntr_...`). */
-  function redeemBindCode(input: RunnerBindRedeemInput, now = Date.now()): RunnerBindRedeemResponse {
-    const hash = hashToken(input.code);
-    const bind = [...binds.values()].find((x) => x.codeHash === hash);
-    if (!bind) {
-      throw new HttpError(410, "bind_not_found", "This bind code is no longer valid: generate a new one in Nootion.");
-    }
-    if (now >= bind.expiresAt) {
-      throw new HttpError(410, "bind_expired", "This bind code has expired: generate a new one in Nootion.");
-    }
-    if (bind.runnerId) {
-      throw new HttpError(410, "bind_used", "This bind code was already used: generate a new one in Nootion.");
-    }
-    const user = db.select({ id: users.id, name: users.name, disabled: users.disabled }).from(users).where(eq(users.id, bind.userId)).get();
-    if (!user || user.disabled) throw new HttpError(403, "forbidden", "User account is unavailable.");
-
+  /** Issues (or reuses per owner+machine) a personal runner record and fresh `ntr_...` control token. */
+  function issueRunnerForUser(
+    user: { id: string; name: string },
+    input: {
+      machine: string;
+      name?: string;
+      platform: string;
+      arch: string;
+      runnerVersion: string;
+      cliTools?: RunnerCliToolInfo[];
+    },
+    now = Date.now(),
+  ): RunnerBindRedeemResponse {
     const token = `${RUNNER_CONTROL_TOKEN_PREFIX}${randomBytes(32).toString("base64url")}`;
     const tokenHash = hashToken(token);
     const machine = input.machine.trim();
-    const displayName = bind.name || input.name?.trim() || machine;
     const cliTools = sanitizeCliTools(input.cliTools);
     const nowDate = new Date(now);
 
-    // Reuse an existing non-revoked personal runner on the same (ownerUserId, machine) so re-binding doesn't create duplicates.
+    // Reuse an existing non-revoked personal runner on the same (ownerUserId, machine) so re-binding or claiming doesn't create duplicates.
     const existing = db
       .select()
       .from(personalRunners)
       .where(and(eq(personalRunners.ownerUserId, user.id), eq(personalRunners.machine, machine), isNull(personalRunners.revokedAt)))
       .get();
 
+    const displayName = input.name?.trim() || existing?.name || machine;
     let runnerId: string;
     if (existing) {
       runnerId = existing.id;
@@ -235,7 +234,6 @@ export function createRunnerControl(app: FastifyInstance) {
         .run();
     }
 
-    bind.runnerId = runnerId;
     return {
       baseUrl: app.config.appUrl,
       runnerId,
@@ -245,6 +243,86 @@ export function createRunnerControl(app: FastifyInstance) {
       machine,
       name: displayName,
     };
+  }
+
+  /** Exchanges a one-time bind code from the user's terminal for a personal runner control token (`ntr_...`). */
+  function redeemBindCode(input: RunnerBindRedeemInput, now = Date.now()): RunnerBindRedeemResponse {
+    const hash = hashToken(input.code);
+    const bind = [...binds.values()].find((x) => x.codeHash === hash);
+    if (!bind) {
+      throw new HttpError(410, "bind_not_found", "This bind code is no longer valid: generate a new one in Nootion.");
+    }
+    if (now >= bind.expiresAt) {
+      throw new HttpError(410, "bind_expired", "This bind code has expired: generate a new one in Nootion.");
+    }
+    if (bind.runnerId) {
+      throw new HttpError(410, "bind_used", "This bind code was already used: generate a new one in Nootion.");
+    }
+    const user = db.select({ id: users.id, name: users.name, disabled: users.disabled }).from(users).where(eq(users.id, bind.userId)).get();
+    if (!user || user.disabled) throw new HttpError(403, "forbidden", "User account is unavailable.");
+
+    const issued = issueRunnerForUser(
+      user,
+      {
+        machine: input.machine,
+        name: bind.name || input.name,
+        platform: input.platform,
+        arch: input.arch,
+        runnerVersion: input.runnerVersion,
+        cliTools: input.cliTools,
+      },
+      now,
+    );
+    bind.runnerId = issued.runnerId;
+    return issued;
+  }
+
+  /**
+   * Lets an already-paired local runner auto-claim its personal control channel using an existing global agent token (`nta_...`).
+   * Strictly bound to the token's own `ownerUserId`; cross-user or invalid/revoked tokens are rejected.
+   */
+  function claimWithAgentToken(
+    bearerToken: string | undefined,
+    input: RunnerClaimInput,
+    now = Date.now(),
+  ): RunnerBindRedeemResponse {
+    if (!bearerToken || !bearerToken.startsWith(AGENT_TOKEN_PREFIX)) {
+      throw new HttpError(401, "bad_agent_token", "Valid agent token required to claim personal runner.");
+    }
+    const row = db
+      .select({
+        identityId: agentIdentities.id,
+        ownerUserId: agentIdentities.ownerUserId,
+        userId: users.id,
+        userName: users.name,
+        disabled: users.disabled,
+      })
+      .from(agentIdentities)
+      .innerJoin(users, eq(users.id, agentIdentities.ownerUserId))
+      .where(
+        and(
+          eq(agentIdentities.tokenHash, hashToken(bearerToken)),
+          isNull(agentIdentities.revokedAt),
+          eq(agentIdentities.scope, "global"),
+          isNull(agentIdentities.parentAgentId),
+        ),
+      )
+      .get();
+    if (!row || row.disabled) {
+      throw new HttpError(401, "bad_agent_token", "Agent token is invalid, revoked, or unavailable.");
+    }
+    const activeMembership = db
+      .select({ id: agents.id })
+      .from(agents)
+      .where(and(eq(agents.identityId, row.identityId), isNull(agents.revokedAt)))
+      .get();
+    if (!activeMembership) {
+      throw new HttpError(401, "bad_agent_token", "Agent token has no active space membership.");
+    }
+    if (input.ownerUserId && input.ownerUserId !== row.ownerUserId) {
+      throw new HttpError(403, "cross_user_claim_forbidden", "Cannot claim a personal runner for another user.");
+    }
+    return issueRunnerForUser({ id: row.userId, name: row.userName }, input, now);
   }
 
   /** Authenticates a personal runner daemon strictly by its `ntr_...` token. */
@@ -593,6 +671,7 @@ export function createRunnerControl(app: FastifyInstance) {
     createBindCode,
     getBindCode,
     redeemBindCode,
+    claimWithAgentToken,
     authenticateRunner,
     heartbeat,
     pollCommands,

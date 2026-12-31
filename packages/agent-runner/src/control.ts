@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
+  AGENT_TOKEN_PREFIX,
   isBuiltInCli,
   parseLoopbackCallbackUrl,
   redactSecrets,
@@ -32,7 +33,7 @@ import {
 } from "./accounts.js";
 import { detectCliTools, runWhitelistedCliAction, type CliActionSpawn, type VersionRunner } from "./cli-tools.js";
 import { cliEnv, findCli, isolatedCliSpawnEnv } from "./clis.js";
-import { savedConnections } from "./connect.js";
+import { savedConnections, type SavedConnection } from "./connect.js";
 import { defaultDataDir, ensureProfileDirs, registerProfile, resolveUserProfile, writeUserMcpConfig, type RunnerProfile } from "./profile.js";
 import { installedRunnerPath, restartRunnerProcess, sha256File } from "./self-update.js";
 import { stopService } from "./service.js";
@@ -172,6 +173,101 @@ export async function bindPersonalRunner(opts: {
   };
   saveControlConfig(home, config, profile.dataDir);
   return { config, profile };
+}
+
+/**
+ * Auto-claims a personal runner control token (`ntr_...`) for an existing runner that has `agents.json`
+ * but no `control.json` yet, using its saved `nta_...` agent token without disrupting existing agents.
+ */
+export async function claimPersonalRunner(opts: {
+  home?: string;
+  dataDir?: string;
+  connections?: SavedConnection[];
+  ownerUserId?: string;
+  machine?: string;
+  name?: string;
+  fetchFn?: typeof fetch;
+  findBinary?: (kind: AgentCliKind, home: string) => string | null;
+  runVersion?: VersionRunner;
+  npmBinary?: string | null;
+}): Promise<{ config: PersonalRunnerControlConfig | null; claimed: boolean; status?: number; error?: string }> {
+  const home = opts.home ?? os.homedir();
+  const dataDir = opts.dataDir ?? defaultDataDir(home);
+  const existing = readControlConfig(home, dataDir);
+  if (existing) return { config: existing, claimed: false };
+
+  const rawConnections = opts.connections ?? savedConnections(home, dataDir);
+  const seen = new Set<string>();
+  const candidates = rawConnections.filter((c) => {
+    if (!c.baseUrl || !c.token?.startsWith(AGENT_TOKEN_PREFIX)) return false;
+    const key = `${c.baseUrl.replace(/\/+$/, "")}|${c.token}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  if (!candidates.length) return { config: null, claimed: false };
+
+  const doFetch = opts.fetchFn ?? fetch;
+  const cliTools = await detectCliTools({
+    home,
+    checkLatest: false,
+    fetchFn: doFetch,
+    findBinary: opts.findBinary,
+    runVersion: opts.runVersion,
+    npmBinary: opts.npmBinary,
+  }).catch(() => [] as RunnerCliToolInfo[]);
+  const runnerVersion = sha256File(installedRunnerPath(home))?.slice(0, 12) ?? "dev";
+  const machine = opts.machine ?? os.hostname();
+
+  let lastStatus: number | undefined;
+  let lastError: string | undefined;
+
+  for (const conn of candidates) {
+    const baseUrl = conn.baseUrl.replace(/\/+$/, "");
+    const expectedOwner = opts.ownerUserId || conn.ownerUserId || undefined;
+    try {
+      const res = await doFetch(`${baseUrl}/api/runner/claim`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${conn.token}`,
+        },
+        body: JSON.stringify({
+          machine,
+          ...(opts.name ? { name: opts.name } : {}),
+          platform: process.platform,
+          arch: process.arch,
+          runnerVersion,
+          cliTools,
+          ...(expectedOwner ? { ownerUserId: expectedOwner } : {}),
+        }),
+      });
+      const body = (await res.json().catch(() => ({}))) as Partial<RunnerBindRedeemResponse> & { message?: string };
+      if (res.ok && body.runnerId && body.runnerToken && body.ownerUserId) {
+        const config: PersonalRunnerControlConfig = {
+          baseUrl: body.baseUrl ?? baseUrl,
+          runnerId: body.runnerId,
+          runnerToken: body.runnerToken,
+          ownerUserId: body.ownerUserId,
+          ownerName: body.ownerName ?? "",
+          machine: body.machine ?? machine,
+          name: body.name ?? machine,
+          boundAt: new Date().toISOString(),
+        };
+        saveControlConfig(home, config, dataDir);
+        return { config, claimed: true };
+      }
+      lastStatus = res.status;
+      lastError = body.message ?? `Claim failed (HTTP ${res.status})`;
+      if (res.status === 403) {
+        return { config: null, claimed: false, status: res.status, error: lastError };
+      }
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  return { config: null, claimed: false, status: lastStatus, error: lastError };
 }
 
 interface ActiveLoginSession {

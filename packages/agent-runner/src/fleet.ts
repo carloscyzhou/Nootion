@@ -5,7 +5,7 @@ import { cliEnvForAccount, reconcileServerAccountAction, syncLocalAccounts, type
 import { askPlan, planTold } from "./adapters.js";
 import { detectAvailableClis, findCli, defaultsOf, tuningOf } from "./clis.js";
 import { connectFound, prepareMcp, savedComputers, savedConnections, type SavedConnection } from "./connect.js";
-import { PersonalRunnerControl, readControlConfig } from "./control.js";
+import { claimPersonalRunner, PersonalRunnerControl, readControlConfig } from "./control.js";
 import { FairCliQueue } from "./fair-queue.js";
 import { acquireInstanceLock, type AcquiredInstanceLock } from "./lock.js";
 import { cliEnvForProfile, defaultDataDir, writeUserMcpConfig, type RunnerProfile } from "./profile.js";
@@ -28,6 +28,8 @@ export class Fleet {
   private readonly asked = new Set<string>();
   private readonly fairQueues = new Map<string, FairCliQueue>();
   private control: PersonalRunnerControl | null = null;
+  private controlClaimRefused = false;
+  private ensureControlPromise: Promise<void> | null = null;
   private lock: AcquiredInstanceLock | null = null;
   private timer: NodeJS.Timeout | null = null;
   private stopped = false;
@@ -60,6 +62,8 @@ export class Fleet {
       /** Goes on trying when Nootion can't be reached, and connects what is installed later. */
       background: boolean;
       retryMs?: number;
+      fetchFn?: typeof fetch;
+      machine?: string;
       log?: (message: string) => void;
     },
   ) {}
@@ -145,13 +149,50 @@ export class Fleet {
       this.timer = setInterval(() => void this.look().catch((err) => this.say((err as Error).message)), lookEveryMs);
       void this.look().catch((err) => this.say((err as Error).message));
     }
-    if (!this.opts.managedAccount) {
-      const controlCfg = readControlConfig(this.opts.home, this.dataDir);
-      if (controlCfg) {
+    await Promise.all([
+      this.ensureControl(),
+      ...this.present().map((c) => this.run(c)),
+    ]);
+    return { started: true };
+  }
+
+  /** Ensures the personal runner control plane is started, auto-claiming control.json from agents.json if needed. */
+  private async ensureControl(): Promise<void> {
+    if (this.opts.managedAccount || this.control || this.stopped) return;
+    if (this.ensureControlPromise) return this.ensureControlPromise;
+    this.ensureControlPromise = (async () => {
+      try {
+        let controlCfg = readControlConfig(this.opts.home, this.dataDir);
+        if (!controlCfg && !this.controlClaimRefused) {
+          const conns = savedConnections(this.opts.home, this.dataDir);
+          if (conns.length > 0) {
+            const claimed = await claimPersonalRunner({
+              home: this.opts.home,
+              dataDir: this.dataDir,
+              connections: conns,
+              ownerUserId: this.opts.profile?.ownerUserId || undefined,
+              machine: this.opts.machine,
+              fetchFn: this.opts.fetchFn,
+            });
+            if (claimed.config) {
+              controlCfg = claimed.config;
+              if (claimed.claimed) {
+                this.say(`Auto-claimed personal runner "${controlCfg.name}" for ${controlCfg.ownerName || controlCfg.ownerUserId}.`);
+              }
+            } else if (claimed.status === 403) {
+              this.controlClaimRefused = true;
+              this.say(`Personal runner auto-claim refused: ${claimed.error ?? "HTTP 403"}`);
+            } else if (claimed.error) {
+              this.say(`Personal runner auto-claim deferred: ${claimed.error}`);
+            }
+          }
+        }
+        if (!controlCfg || this.stopped || this.control) return;
         this.control = new PersonalRunnerControl({
           home: this.opts.home,
           dataDir: this.dataDir,
           config: controlCfg,
+          fetchFn: this.opts.fetchFn,
           log: (m) => this.say(m),
           onRestart: async () => {
             await this.stop();
@@ -162,10 +203,13 @@ export class Fleet {
           },
         });
         await this.control.start();
+      } catch (err) {
+        this.say(`Personal runner control startup failed (existing agents unaffected): ${(err as Error).message}`);
+      } finally {
+        this.ensureControlPromise = null;
       }
-    }
-    await Promise.all(this.present().map((c) => this.run(c)));
-    return { started: true };
+    })();
+    return this.ensureControlPromise;
   }
 
   private say(message: string) {
@@ -218,6 +262,9 @@ export class Fleet {
       for (const [baseUrl, token] of byBase) {
         await syncLocalAccounts(home, { baseUrl, token }).catch(() => {});
       }
+    }
+    if (!this.opts.managedAccount && !this.control && !this.controlClaimRefused) {
+      await this.ensureControl();
     }
     await this.maybeAutoUpdate();
   }

@@ -1,8 +1,9 @@
 import { createElement } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, type Location } from "react-router-dom";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { computeChatAutoCompact, type AgentChatTalkInfo, type AgentInfo, type AgentMessageInfo, type AgentTaskInfo, type AgentToolUse } from "@nootion/shared";
+import { computeChatAutoCompact, type AgentChatTalkInfo, type AgentInfo, type AgentMessageInfo, type AgentProject, type AgentTaskInfo, type AgentToolUse } from "@nootion/shared";
 import {
   AgentTalks,
   applyChatTune,
@@ -36,7 +37,7 @@ import { matchFiles } from "../src/agents/fileLinks";
 import { PaneResizeHandle, buildAgentsPath, clampPaneWidth, isAgentsRoute, readPaneCollapsed, readPaneWidth, readSidebarCollapsed, splitPaneKey } from "../src/agents/pane";
 import { PaneLocationContext, ShownContext, usePaneSearchParams } from "../src/lib/shown";
 import { AgentSpaceProvider, type AgentSpace } from "../src/agents/data";
-import { AgentMark, agentDoing, agentState, CopyMarkdownButton } from "../src/agents/parts";
+import { AgentMark, agentDoing, agentState, ArchivedProjectBanner, CopyMarkdownButton, ProjectUnarchiveIconButton } from "../src/agents/parts";
 import { AgentCascadeMenu, defaultOf } from "../src/agents/ModelPicker";
 import { RichText } from "../src/agents/RichText";
 import { ComposerErrorBar } from "../src/agents/MessageBox";
@@ -939,5 +940,49 @@ describe("reply markdown copy, sidebar owner avatar, and global avatar hover tit
     for (const removed of ["files", "memory", "skills", "tasks", "status"]) {
       expect(names(true, true)).not.toContain(removed);
     }
+  });
+});
+
+describe("archived project one-click restore UI", () => {
+  it("renders one-click restore controls in both archived project sidebar row and banner for all members", () => {
+    const qc = new QueryClient();
+    const project: AgentProject = {
+      id: "proj-1",
+      spaceId: "space-1",
+      ownerUserId: "other-owner",
+      name: "Shared Archived",
+      color: null,
+      pageIds: [],
+      rules: "",
+      repository: "",
+      assigneeAgentIds: [],
+      reviewerAgentId: null,
+      skipReview: true,
+      memberAgentIds: [],
+      removedAgentIds: [],
+      archivedAt: "2026-12-31T00:00:00.000Z",
+      createdAt: "2026-12-30T00:00:00.000Z",
+      updatedAt: "2026-12-31T00:00:00.000Z",
+    };
+
+    const rowBtnHtml = renderToStaticMarkup(
+      createElement(QueryClientProvider, {
+        client: qc,
+        children: createElement(ProjectUnarchiveIconButton, { spaceId: "space-1", projectId: "proj-1" }),
+      }),
+    );
+    expect(rowBtnHtml).toContain('data-project-unarchive="proj-1"');
+    expect(rowBtnHtml).toContain('aria-label="Unarchive"');
+
+    const bannerHtml = renderToStaticMarkup(
+      createElement(QueryClientProvider, {
+        client: qc,
+        children: createElement(ArchivedProjectBanner, { project }),
+      }),
+    );
+    expect(bannerHtml).toContain("data-project-archived");
+    expect(bannerHtml).toContain("data-project-unarchive");
+    expect(bannerHtml).toContain("Archived");
+    expect(bannerHtml).toContain("Unarchive");
   });
 });

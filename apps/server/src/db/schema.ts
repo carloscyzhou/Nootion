@@ -1742,6 +1742,27 @@ export const agentChats = sqliteTable(
   (t) => [index("agent_chats_owner_idx").on(t.spaceId, t.ownerUserId, t.updatedAt)],
 );
 
+/** Per-user archive state for conversations: archiving a chat hides it only from that user's own view. */
+export const agentChatArchives = sqliteTable(
+  "agent_chat_archives",
+  {
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    chatId: text("chat_id")
+      .notNull()
+      .references(() => agentChats.id, { onDelete: "cascade" }),
+    archivedAt: integer("archived_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(unixepoch('subsec') * 1000)`),
+  },
+  (t) => [
+    primaryKey({ columns: [t.userId, t.chatId] }),
+    index("agent_chat_archives_chat_idx").on(t.chatId),
+    index("agent_chat_archives_user_archived_idx").on(t.userId, t.archivedAt),
+  ],
+);
+
 /**
  * Pictures and files that people and agents send each other with messages and tasks: of a space, not of a page. Who
  * may read the message or the task may read them. One that none of them names is deleted after a while.

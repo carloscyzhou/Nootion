@@ -1,6 +1,6 @@
 import { Avatar } from "../components/Avatar";
 import { Fragment, useEffect, useId, useRef, useState, type ComponentProps, type ReactNode } from "react";
-import { AlertTriangle, Bot, Check, ChevronDown, Copy, Loader2 } from "lucide-react";
+import { AlertTriangle, Archive, ArchiveRestore, Bot, Check, ChevronDown, Copy, Loader2 } from "lucide-react";
 import {
   agentKindTitle,
   intlLocale,
@@ -15,6 +15,7 @@ import {
   type AgentKind,
   type AgentPlan,
   type AgentPlanWindow,
+  type AgentProject,
   type AgentQuota,
   type KnownAgentKind,
   type AgentTaskInfo,
@@ -23,7 +24,7 @@ import {
 } from "@nootion/shared";
 import { Popover } from "../database/Popover";
 import { copyText } from "../lib/browser";
-import { isStalled, lastSign } from "./data";
+import { isStalled, lastSign, useAgentAction } from "./data";
 import { Button as UiButton } from "../ui/button";
 import { SwapLabel } from "../ui/swap";
 import antigravityLogo from "./logos/antigravity.svg";
@@ -956,6 +957,49 @@ export function Clamp({ max = 320, fade = "from-card", children }: { max?: numbe
           {t(open ? "agents.less" : "agents.more")}
         </button>
       )}
+    </div>
+  );
+}
+
+/** One-click restore button for an archived shared project in the sidebar (available to every space member). */
+export function ProjectUnarchiveIconButton({ spaceId, projectId }: { spaceId: string; projectId: string }) {
+  const act = useAgentAction(spaceId);
+  return (
+    <IconButton
+      label={t("agents.project.unarchive")}
+      disabled={act.isPending}
+      className="size-8 shrink-0 rounded-lg"
+      data-project-unarchive={projectId}
+      onClick={() => act.mutate({ path: `/projects/${projectId}`, method: "PATCH", body: { archived: false } })}
+    >
+      <ArchiveRestore size={16} />
+    </IconButton>
+  );
+}
+
+/** Fixed-height archived status bar for shared projects with one-click restore for all space members. */
+export function ArchivedProjectBanner({ project }: { project: AgentProject }) {
+  const act = useAgentAction(project.spaceId);
+  return (
+    <div
+      className="flex min-h-12 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-line bg-canvas px-4 py-1.5 text-sm text-dim @3xl:h-12 @3xl:flex-nowrap @3xl:px-6 @3xl:py-0"
+      data-project-archived=""
+    >
+      <Archive size={16} className="shrink-0" aria-hidden />
+      <span className="shrink-0">{t("agents.project.archived")}</span>
+      <span className="min-w-0 flex-1 truncate text-bad" role="alert" title={act.error?.message}>
+        {act.error?.message}
+      </span>
+      <Button
+        small
+        variant="plain"
+        disabled={act.isPending}
+        onClick={() => act.mutate({ path: `/projects/${project.id}`, method: "PATCH", body: { archived: false } })}
+        data-project-unarchive=""
+      >
+        <ArchiveRestore size={14} aria-hidden />
+        {t("agents.project.unarchive")}
+      </Button>
     </div>
   );
 }

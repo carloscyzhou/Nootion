@@ -115,6 +115,7 @@ import { currentTokenScope, outsideTokenScope, type TokenScope } from "./api-tok
 import { hashToken, newToken } from "./auth/tokens.js";
 import type { ProseMirrorNode } from "./collab.js";
 import {
+  agentChatArchives,
   agentChats,
   agentTaskChats,
   agentComputers,
@@ -1119,10 +1120,11 @@ export function createAgentCollaboration(app: FastifyInstance) {
     if (!origin?.threadId.startsWith(`${CHAT_THREAD}:`)) return null;
     const chatId = origin.threadId.slice(`${CHAT_THREAD}:`.length);
     const chat = db
-      .select()
+      .select({ chat: agentChats })
       .from(agentChats)
-      .where(and(eq(agentChats.id, chatId), eq(agentChats.spaceId, task.spaceId), isNull(agentChats.archivedAt)))
-      .get();
+      .leftJoin(agentChatArchives, and(eq(agentChatArchives.chatId, agentChats.id), eq(agentChatArchives.userId, agentChats.ownerUserId)))
+      .where(and(eq(agentChats.id, chatId), eq(agentChats.spaceId, task.spaceId), isNull(agentChatArchives.chatId)))
+      .get()?.chat;
     if (!chat) return null;
 
     const reasonKey = opts.reasonKey ?? (status === "blocked" ? blockReasonKey(task.blockedReason ?? "") : "");
@@ -2392,6 +2394,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       .get();
     joinProject(row.id, row.assigneeAgentIds, now);
     logEvent(spaceId, "project_updated", { ...projectActor(actorUserId, byAgentId), payload: { projectId, project: row.name, changed: Object.keys(input), actor: byAgentId ? "agent" : "person", ...(byAgentId ? { byAgentId } : {}) }, now });
+    notifySpaceUi(spaceId);
     return projectView(row, actorUserId);
   }
 
@@ -5901,7 +5904,14 @@ export function createAgentCollaboration(app: FastifyInstance) {
         const thread = parentMsg?.threadId ?? inThread!;
         const chat = db.select().from(agentChats).where(and(eq(agentChats.spaceId, spaceId),
           eq(agentChats.id, thread.slice("chat:".length)), eq(agentChats.ownerUserId, caller.userId))).get();
-        if (!thread.startsWith("chat:") || !chat || chat.archivedAt || (caller.type === "agent" && caller.agentId !== chat.agentId)) {
+        const ownerArchived = chat
+          ? !!db
+              .select({ chatId: agentChatArchives.chatId })
+              .from(agentChatArchives)
+              .where(and(eq(agentChatArchives.userId, chat.ownerUserId), eq(agentChatArchives.chatId, chat.id)))
+              .get()
+          : false;
+        if (!thread.startsWith("chat:") || !chat || ownerArchived || (caller.type === "agent" && caller.agentId !== chat.agentId)) {
           throw new HttpError(404, "not_found", "There is no such conversation.");
         }
       }
@@ -6274,9 +6284,15 @@ export function createAgentCollaboration(app: FastifyInstance) {
     // A runner can exit between marking inbox items read and replying. Replay only
     // outstanding turns on its first poll, in order (including task wakeups).
     if (opts.recoverChats && caller.type === "agent" && !opts.since) {
-      const threads = new Set(db.select({ id: agentChats.id }).from(agentChats)
-        .where(and(eq(agentChats.spaceId, spaceId), eq(agentChats.ownerUserId, caller.userId), isNull(agentChats.archivedAt)))
-        .all().map((c) => CHAT_WORK + c.id));
+      const threads = new Set(
+        db
+          .select({ id: agentChats.id })
+          .from(agentChats)
+          .leftJoin(agentChatArchives, and(eq(agentChatArchives.chatId, agentChats.id), eq(agentChatArchives.userId, caller.userId)))
+          .where(and(eq(agentChats.spaceId, spaceId), eq(agentChats.ownerUserId, caller.userId), isNull(agentChatArchives.chatId)))
+          .all()
+          .map((c) => CHAT_WORK + c.id),
+      );
       const grouped = new Map<string, typeof rows>();
       for (const row of rows) {
         if (!threads.has(row.threadId)) continue;

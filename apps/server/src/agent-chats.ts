@@ -52,7 +52,7 @@ import type { agentChatInput, agentChatMessageInput, agentChatSummaryInput, agen
 import type { AgentCaller } from "./agents.js";
 import { agentFilesOf } from "./agent-files.js";
 import { usageList } from "./agent-usage.js";
-import { agentTaskChats, agentChats, agentIdentities, agentMessages, agentProjects, agents, agentTasks, pages, users } from "./db/schema.js";
+import { agentChatArchives, agentTaskChats, agentChats, agentIdentities, agentMessages, agentProjects, agents, agentTasks, pages, users } from "./db/schema.js";
 import { HttpError } from "./http.js";
 import { withLocale } from "./i18n.js";
 import { avatarUrl } from "./users.js";
@@ -465,7 +465,32 @@ export function createAgentChats(app: FastifyInstance) {
       .get(threadOf(chatId), summarizedSeq) as { total: number } | undefined;
     return res?.total ?? 0;
   };
-  const toInfo = ({ ownerUserId, archivedAt, usageBy, createdAt, updatedAt, ...row }: Row, runningTasksCount = 0, owners?: Map<string, OwnerMeta>): AgentChatInfo => {
+  const isArchivedFor = (userId: string, chatId: string): boolean =>
+    !!db
+      .select({ chatId: agentChatArchives.chatId })
+      .from(agentChatArchives)
+      .where(and(eq(agentChatArchives.userId, userId), eq(agentChatArchives.chatId, chatId)))
+      .get();
+
+  const setArchivedFor = (userId: string, chatId: string, archived: boolean, now: Date): boolean => {
+    const was = isArchivedFor(userId, chatId);
+    if (archived) {
+      db.insert(agentChatArchives)
+        .values({ userId, chatId, archivedAt: now })
+        .onConflictDoUpdate({ target: [agentChatArchives.userId, agentChatArchives.chatId], set: { archivedAt: now } })
+        .run();
+    } else {
+      db.delete(agentChatArchives).where(and(eq(agentChatArchives.userId, userId), eq(agentChatArchives.chatId, chatId))).run();
+    }
+    return was;
+  };
+
+  const toInfo = (
+    { ownerUserId, archivedAt: _legacyArchivedAt, usageBy, createdAt, updatedAt, ...row }: Row,
+    runningTasksCount = 0,
+    owners?: Map<string, OwnerMeta>,
+    archived?: boolean,
+  ): AgentChatInfo => {
     const isWaiting = waiting(row.id);
     const live = isWaiting ? liveActivity.get(row.id) : undefined;
     const stalled = isWaiting ? (unresponsiveState.get(row.id)?.info ?? live?.unresponsive ?? null) : null;
@@ -477,7 +502,7 @@ export function createAgentChats(app: FastifyInstance) {
       ...row,
       ...(owner ? { ownerName: owner.name, ownerAvatar: owner.avatar } : {}),
       backupMode: normalizeChatBackupMode(row),
-      archived: !!archivedAt,
+      archived: archived ?? isArchivedFor(ownerUserId, row.id),
       waiting: isWaiting,
       runningTasksCount,
       tokensUsed,
@@ -546,7 +571,7 @@ export function createAgentChats(app: FastifyInstance) {
     return { agentNames, userNames, cleanText };
   }
 
-  const sharedInfo = (chat: Row, clean: (s: string) => string, owners?: Map<string, OwnerMeta>): AgentChatInfo => {
+  const sharedInfo = (chat: Row, clean: (s: string) => string, owners?: Map<string, OwnerMeta>, archived = false): AgentChatInfo => {
     const owner = ownerOf(chat.ownerUserId, owners);
     return {
       id: chat.id,
@@ -563,7 +588,7 @@ export function createAgentChats(app: FastifyInstance) {
       contextTokens: chat.contextTokens ?? null,
       contextLimit: chat.contextLimit ?? null,
       autoCompact: computeChatAutoCompact(unsummarizedCharsOf(chat.id, chat.summarizedSeq)),
-      archived: !!chat.archivedAt,
+      archived,
       waiting: false,
       createdAt: chat.createdAt.toISOString(),
       updatedAt: chat.updatedAt.toISOString(),
@@ -708,7 +733,7 @@ export function createAgentChats(app: FastifyInstance) {
     return {
       id: refChat.id,
       title,
-      archived: !!refChat.archivedAt,
+      archived: isArchivedFor(viewerUserId, refChat.id),
       readOnly: isPeer,
       agents: agentsList,
       summary,
@@ -740,14 +765,16 @@ export function createAgentChats(app: FastifyInstance) {
   return {
     archived(caller: AgentCaller, spaceId: string): AgentChatInfo[] {
       const rows = db
-        .select()
+        .select({ chat: agentChats })
         .from(agentChats)
-        .where(and(eq(agentChats.spaceId, spaceId), or(eq(agentChats.ownerUserId, caller.userId), isNotNull(agentChats.projectId)), isNotNull(agentChats.archivedAt)))
-        .orderBy(desc(agentChats.archivedAt))
-        .all();
+        .innerJoin(agentChatArchives, and(eq(agentChatArchives.chatId, agentChats.id), eq(agentChatArchives.userId, caller.userId)))
+        .where(and(eq(agentChats.spaceId, spaceId), or(eq(agentChats.ownerUserId, caller.userId), isNotNull(agentChats.projectId))))
+        .orderBy(desc(agentChatArchives.archivedAt))
+        .all()
+        .map((r) => r.chat);
       const names = rows.some((r) => r.ownerUserId !== caller.userId) ? sharedNames(spaceId, caller.userId) : null;
       const owners = ownerMap(rows.map((r) => r.ownerUserId));
-      return rows.map((r) => (r.ownerUserId === caller.userId ? toInfo(r, 0, owners) : sharedInfo(r, names!.cleanText, owners)));
+      return rows.map((r) => (r.ownerUserId === caller.userId ? toInfo(r, 0, owners, true) : sharedInfo(r, names!.cleanText, owners, true)));
     },
 
     /** For good, with all that was said in it. The tasks made in it stay. */
@@ -763,18 +790,20 @@ export function createAgentChats(app: FastifyInstance) {
 
     list(caller: AgentCaller, spaceId: string): AgentChatInfo[] {
       const rows = db
-        .select()
+        .select({ chat: agentChats })
         .from(agentChats)
-        .where(and(eq(agentChats.spaceId, spaceId), or(eq(agentChats.ownerUserId, caller.userId), isNotNull(agentChats.projectId)), isNull(agentChats.archivedAt)))
+        .leftJoin(agentChatArchives, and(eq(agentChatArchives.chatId, agentChats.id), eq(agentChatArchives.userId, caller.userId)))
+        .where(and(eq(agentChats.spaceId, spaceId), or(eq(agentChats.ownerUserId, caller.userId), isNotNull(agentChats.projectId)), isNull(agentChatArchives.chatId)))
         .orderBy(desc(agentChats.updatedAt))
-        .all();
+        .all()
+        .map((r) => r.chat);
       const groups = tasksByChat(spaceId, rows.map((r) => r.id));
       const names = rows.some((r) => r.ownerUserId !== caller.userId) ? sharedNames(spaceId, caller.userId) : null;
       const owners = ownerMap(rows.map((r) => r.ownerUserId));
       return rows.map((r) => {
-        if (r.ownerUserId !== caller.userId) return sharedInfo(r, names!.cleanText, owners);
+        if (r.ownerUserId !== caller.userId) return sharedInfo(r, names!.cleanText, owners, false);
         const group = groups.get(r.id);
-        return { ...toInfo(r, group?.running, owners), openTaskIds: group?.ids ?? [] };
+        return { ...toInfo(r, group?.running, owners, false), openTaskIds: group?.ids ?? [] };
       });
     },
 
@@ -789,19 +818,22 @@ export function createAgentChats(app: FastifyInstance) {
       const visibility = opts.onOthersTask
         ? isNotNull(agentChats.projectId)
         : or(eq(agentChats.ownerUserId, caller.userId), isNotNull(agentChats.projectId));
-      const rows = db
-        .select()
+      const joined = db
+        .select({ chat: agentChats, archivedAt: agentChatArchives.archivedAt })
         .from(agentChats)
+        .leftJoin(agentChatArchives, and(eq(agentChatArchives.chatId, agentChats.id), eq(agentChatArchives.userId, caller.userId)))
         .where(
           and(
             eq(agentChats.spaceId, spaceId),
             visibility,
             input.projectId ? eq(agentChats.projectId, input.projectId) : undefined,
-            input.archived === "active" ? isNull(agentChats.archivedAt) : input.archived === "archived" ? isNotNull(agentChats.archivedAt) : undefined,
+            input.archived === "active" ? isNull(agentChatArchives.chatId) : input.archived === "archived" ? isNotNull(agentChatArchives.chatId) : undefined,
           ),
         )
         .orderBy(desc(agentChats.updatedAt), desc(agentChats.id))
         .all();
+      const rows = joined.map((r) => r.chat);
+      const archivedById = new Map(joined.map((r) => [r.chat.id, !!r.archivedAt]));
       const hasPeer = rows.some((r) => r.ownerUserId !== caller.userId);
       const shared = hasPeer ? sharedNames(spaceId, caller.userId) : null;
       const ownAgentNames = new Map(
@@ -829,7 +861,8 @@ export function createAgentChats(app: FastifyInstance) {
       const matched: AgentChatListItem[] = [];
       for (const r of rows) {
         const isPeer = r.ownerUserId !== caller.userId;
-        const base = isPeer ? sharedInfo(r, shared!.cleanText, owners) : toInfo(r, 0, owners);
+        const isArchived = archivedById.get(r.id) ?? false;
+        const base = isPeer ? sharedInfo(r, shared!.cleanText, owners, isArchived) : toInfo(r, 0, owners, isArchived);
         const msgs = msgsByThread.get(threadOf(r.id)) ?? [];
         const agentLabels = chatAgentLabels(r, msgs, isPeer ? shared!.agentNames : ownAgentNames);
         if (words.length) {
@@ -936,7 +969,8 @@ export function createAgentChats(app: FastifyInstance) {
           createdAt: m.createdAt.toISOString(),
         };
       });
-      const base = isPeer ? sharedInfo(chat, shared!.cleanText) : toInfo(chat);
+      const archived = isArchivedFor(caller.userId, chat.id);
+      const base = isPeer ? sharedInfo(chat, shared!.cleanText, undefined, archived) : toInfo(chat, 0, undefined, archived);
       const agentsList = chatAgentLabels(chat, allRows, ownAgentNames);
       const oldestSeq = pageRows[0]?.seq ?? null;
       const latestSeq = pageRows.at(-1)?.seq ?? null;
@@ -974,6 +1008,26 @@ export function createAgentChats(app: FastifyInstance) {
     },
 
     update(caller: AgentCaller, spaceId: string, id: string, { archived, ...input }: z.output<typeof agentChatUpdateInput>, now = new Date()): AgentChatInfo {
+      const hasMetaChanges = Object.values(input).some((v) => v !== undefined);
+      // Archiving/unarchiving is strictly per-user: any member who can read the chat may toggle it for their own view only.
+      if (!hasMetaChanges && archived !== undefined) {
+        const candidate = row(spaceId, id);
+        if (caller.type !== "human" || !canReadChat(caller, spaceId, candidate)) {
+          throw new HttpError(404, "not_found", "There is no such conversation.");
+        }
+        const isOwner = candidate.ownerUserId === caller.userId;
+        db.transaction(() => {
+          const wasArchived = setArchivedFor(caller.userId, candidate.id, archived, now);
+          if (isOwner && archived === false && wasArchived) {
+            db.update(agentChats).set({ updatedAt: now }).where(eq(agentChats.id, candidate.id)).run();
+          }
+        });
+        const fresh = row(spaceId, candidate.id)!;
+        return isOwner
+          ? toInfo(fresh, 0, undefined, archived)
+          : sharedInfo(fresh, sharedNames(spaceId, caller.userId).cleanText, undefined, archived);
+      }
+
       const chat = own(caller, spaceId, id);
       if (input.agentId && input.agentId !== chat.agentId) requireAgent(caller.userId, spaceId, input.agentId);
       const currentMode = normalizeChatBackupMode(chat);
@@ -1018,13 +1072,13 @@ export function createAgentChats(app: FastifyInstance) {
       };
       const agentChanged = input.agentId !== undefined && input.agentId !== chat.agentId;
       const updated = db.transaction(() => {
+        const wasArchived = archived !== undefined ? setArchivedFor(caller.userId, chat.id, archived, now) : false;
         const result = db
           .update(agentChats)
           .set({
             ...patch,
             ...(agentChanged ? { contextTokens: 0, contextLimit: null } : {}),
-            ...(archived !== undefined ? { archivedAt: archived ? now : null } : {}),
-            ...(archived === false && chat.archivedAt ? { updatedAt: now } : {}),
+            ...(archived === false && wasArchived ? { updatedAt: now } : {}),
           })
           .where(eq(agentChats.id, chat.id))
           .returning()
@@ -1096,7 +1150,7 @@ export function createAgentChats(app: FastifyInstance) {
       if (caller.type === "human" && peer?.projectId && peer.ownerUserId !== caller.userId) {
         requireProject(spaceId, peer.projectId);
         const names = sharedNames(spaceId, caller.userId);
-        return { chat: sharedInfo(peer, names.cleanText), ...sharedMessages(peer, caller, names), usageBy: [], talks: {}, liveActivity: null };
+        return { chat: sharedInfo(peer, names.cleanText, undefined, isArchivedFor(caller.userId, peer.id)), ...sharedMessages(peer, caller, names), usageBy: [], talks: {}, liveActivity: null };
       }
       const chat = own(caller, spaceId, id);
       const viewer = collab.viewerOf(caller, false);
@@ -1240,7 +1294,7 @@ export function createAgentChats(app: FastifyInstance) {
     quotaHandoff(caller: AgentCaller, spaceId: string, id: string, messageId: string) {
       const chat = answered(caller, spaceId, id);
       const backupMode = normalizeChatBackupMode(chat);
-      if (backupMode === "off" || caller.type !== "agent" || chat.archivedAt || chat.agentId !== caller.agentId) return { moved: false };
+      if (backupMode === "off" || caller.type !== "agent" || isArchivedFor(chat.ownerUserId, chat.id) || chat.agentId !== caller.agentId) return { moved: false };
       const now = new Date();
       const team = teamOf(chat.ownerUserId, spaceId);
       const current = team.find((a) => a.id === caller.agentId);
@@ -1434,7 +1488,7 @@ export function createAgentChats(app: FastifyInstance) {
       return {
         chat: toInfo(chat),
         recentQuestions,
-        pendingIds: pending.filter((m) => caller.type === "agent" && m.toAgentId === caller.agentId && !chat.archivedAt).map((m) => m.id),
+        pendingIds: pending.filter((m) => caller.type === "agent" && m.toAgentId === caller.agentId && !isArchivedFor(chat.ownerUserId, chat.id)).map((m) => m.id),
         checkpoint: tools?.slice(-15).map((t) => [t.status, t.name, t.what, t.steps].map((v) => typeof v === "object" ? JSON.stringify(v) : v).join(" ")).join("\n").slice(-3000),
         projectPages: project?.pageIds.length
           ? db.select({ id: pages.id, title: pages.title }).from(pages)
@@ -1785,7 +1839,13 @@ export function createAgentChats(app: FastifyInstance) {
     sweepUnresponsive(now = new Date()): string[] {
       const nowMs = now.getTime();
       const alerted: string[] = [];
-      const activeChats = db.select().from(agentChats).where(isNull(agentChats.archivedAt)).all();
+      const activeChats = db
+        .select({ chat: agentChats })
+        .from(agentChats)
+        .leftJoin(agentChatArchives, and(eq(agentChatArchives.chatId, agentChats.id), eq(agentChatArchives.userId, agentChats.ownerUserId)))
+        .where(isNull(agentChatArchives.chatId))
+        .all()
+        .map((r) => r.chat);
       for (const chat of activeChats) {
         const recent = db
           .select({ id: agentMessages.id, seq: agentMessages.seq, fromType: agentMessages.fromType, kind: agentMessages.kind, replyToId: agentMessages.replyToId, interrupt: agentMessages.interrupt, createdAt: agentMessages.createdAt })

@@ -13,7 +13,8 @@ import {
   resolveWhitelistedCliCommand,
   runWhitelistedCliAction,
 } from "../src/cli-tools.js";
-import { extractAuthUrl, PersonalRunnerControl, type PersonalRunnerControlConfig } from "../src/control.js";
+import { claimPersonalRunner, extractAuthUrl, PersonalRunnerControl, readControlConfig, type PersonalRunnerControlConfig } from "../src/control.js";
+import { Fleet } from "../src/fleet.js";
 import { createAccount, getAccount, listAccounts } from "../src/accounts.js";
 
 let home: string;
@@ -303,5 +304,191 @@ describe("PersonalRunnerControl remote login, loopback callback & lifecycle comm
       "delete:claude-code-work:true",
     ]);
     expect(unbound).toBe(true);
+  });
+});
+
+describe("Existing Runner auto-claim from agents.json without re-binding", () => {
+  function writeAgentsJson(dataDir: string, connections: Record<string, unknown>[]) {
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.writeFileSync(path.join(dataDir, "agents.json"), JSON.stringify({ connections }, null, 2), { mode: 0o600 });
+  }
+
+  it("auto-claims control.json on first run, stays idempotent on repeat startup, and handles revoked/cross-user tokens safely", async () => {
+    const dataDir = path.join(home, ".nootion");
+    writeAgentsJson(dataDir, [
+      {
+        baseUrl: "https://nootion.example.com",
+        spaces: [{ id: "s1", name: "Main" }],
+        kind: "claude-code",
+        name: "claude-old",
+        token: "nta_revoked_first",
+        ownerUserId: "user-1",
+      },
+      {
+        baseUrl: "https://nootion.example.com",
+        spaces: [{ id: "s1", name: "Main" }],
+        kind: "codex",
+        name: "codex-live",
+        token: "nta_valid_second",
+        ownerUserId: "user-1",
+      },
+    ]);
+
+    const seenAuth: string[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "https://nootion.example.com/api/runner/claim") {
+        const auth = String((init?.headers as Record<string, string>)?.authorization ?? "");
+        seenAuth.push(auth);
+        if (auth === "Bearer nta_revoked_first") {
+          return new Response(JSON.stringify({ message: "Agent token revoked" }), { status: 401 });
+        }
+        const body = JSON.parse(String(init?.body)) as { machine: string; ownerUserId?: string };
+        expect(body.ownerUserId).toBe("user-1");
+        return new Response(
+          JSON.stringify({
+            baseUrl: "https://nootion.example.com",
+            runnerId: "runner-auto-1",
+            runnerToken: "ntr_claimed_secret",
+            ownerUserId: "user-1",
+            ownerName: "Carlos",
+            machine: body.machine,
+            name: "Mac Mini",
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 404 });
+    }) as unknown as typeof fetch;
+
+    // First claim: falls back past revoked token to valid token and writes control.json with 0600 permissions.
+    const first = await claimPersonalRunner({
+      home,
+      dataDir,
+      machine: "mac-mini",
+      fetchFn: fetchMock,
+      findBinary: () => null,
+    });
+    expect(first.claimed).toBe(true);
+    expect(first.config?.runnerId).toBe("runner-auto-1");
+    expect(first.config?.runnerToken).toBe("ntr_claimed_secret");
+    expect(seenAuth).toEqual(["Bearer nta_revoked_first", "Bearer nta_valid_second"]);
+    expect(readControlConfig(home, dataDir)?.runnerId).toBe("runner-auto-1");
+
+    // Second startup is strictly idempotent: existing control.json is reused without hitting /api/runner/claim again.
+    const callsBefore = seenAuth.length;
+    const second = await claimPersonalRunner({
+      home,
+      dataDir,
+      machine: "mac-mini",
+      fetchFn: fetchMock,
+      findBinary: () => null,
+    });
+    expect(second.claimed).toBe(false);
+    expect(second.config?.runnerId).toBe("runner-auto-1");
+    expect(seenAuth).toHaveLength(callsBefore);
+
+    // Cross-user 403 refusal writes no control.json and stops immediately.
+    const otherDir = path.join(home, ".nootion-cross");
+    writeAgentsJson(otherDir, [
+      {
+        baseUrl: "https://nootion.example.com",
+        spaces: [{ id: "s1", name: "Main" }],
+        kind: "claude-code",
+        name: "cross-1",
+        token: "nta_wrong_owner",
+        ownerUserId: "user-other",
+      },
+      {
+        baseUrl: "https://nootion.example.com",
+        spaces: [{ id: "s1", name: "Main" }],
+        kind: "codex",
+        name: "cross-2",
+        token: "nta_should_not_retry",
+        ownerUserId: "user-other",
+      },
+    ]);
+    let crossAttempts = 0;
+    const crossFetch = vi.fn(async () => {
+      crossAttempts++;
+      return new Response(JSON.stringify({ message: "Cross-user claim forbidden" }), { status: 403 });
+    }) as unknown as typeof fetch;
+    const rejected = await claimPersonalRunner({
+      home,
+      dataDir: otherDir,
+      machine: "mac-mini",
+      fetchFn: crossFetch,
+      findBinary: () => null,
+    });
+    expect(rejected.config).toBeNull();
+    expect(rejected.claimed).toBe(false);
+    expect(rejected.status).toBe(403);
+    expect(crossAttempts).toBe(1);
+    expect(readControlConfig(home, otherDir)).toBeNull();
+  });
+
+  it("Fleet.start auto-claims control.json and starts heartbeat without disrupting startup when agents.json exists", async () => {
+    const dataDir = path.join(home, ".nootion-fleet");
+    writeAgentsJson(dataDir, [
+      {
+        baseUrl: "https://nootion.example.com",
+        spaces: [{ id: "s1", name: "Main" }],
+        kind: "claude-code",
+        name: "claude-existing",
+        token: "nta_existing_agent",
+        ownerUserId: "user-1",
+        ownerName: "Carlos",
+      },
+    ]);
+
+    const hits: string[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      hits.push(url);
+      if (url.endsWith("/api/runner/claim")) {
+        expect((init?.headers as Record<string, string>)?.authorization).toBe("Bearer nta_existing_agent");
+        return new Response(
+          JSON.stringify({
+            baseUrl: "https://nootion.example.com",
+            runnerId: "runner-fleet-1",
+            runnerToken: "ntr_fleet_token",
+            ownerUserId: "user-1",
+            ownerName: "Carlos",
+            machine: "mac-mini",
+            name: "Mac Mini",
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/api/runner/heartbeat")) {
+        expect((init?.headers as Record<string, string>)?.authorization).toBe("Bearer ntr_fleet_token");
+        return new Response(JSON.stringify({ runner: { id: "runner-fleet-1", status: "online" }, commands: [] }), { status: 200 });
+      }
+      if (url.endsWith("/api/runner/poll")) {
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+        });
+      }
+      return new Response(JSON.stringify({ version: "1.0.0" }), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const fleet = new Fleet({
+      home,
+      dataDir,
+      background: false,
+      useLock: false,
+      machine: "mac-mini",
+      fetchFn: fetchMock,
+      only: () => false, // Avoid spawning real CLI runners in unit test while verifying control plane auto-claim.
+      configOf: () => ({ repoDir: home }),
+      log: () => {},
+    });
+
+    const res = await fleet.start();
+    expect(res.started).toBe(true);
+    expect(readControlConfig(home, dataDir)?.runnerId).toBe("runner-fleet-1");
+    expect(hits).toContain("https://nootion.example.com/api/runner/claim");
+    expect(hits).toContain("https://nootion.example.com/api/runner/heartbeat");
+    await fleet.stop();
   });
 });

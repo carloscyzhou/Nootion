@@ -277,4 +277,121 @@ describe("Personal Runner Control Plane security, isolation & lifecycle", () => 
     });
     expect(afterHb.statusCode).toBe(401);
   });
+
+  it("auto-claims personal runner via existing agentToken with idempotency and strict owner isolation", async () => {
+    const ownerAgentRes = await owner.post(`/api/spaces/${sharedSpaceId}/agents/tokens`, { name: "owner-claude", kind: "claude-code" });
+    expect(ownerAgentRes.statusCode).toBe(200);
+    const ownerAgentToken = ownerAgentRes.json().token as string;
+    const ownerAgentId = ownerAgentRes.json().agent.id as string;
+
+    const mateAgentRes = await teammate.post(`/api/spaces/${sharedSpaceId}/agents/tokens`, { name: "mate-claude", kind: "claude-code" });
+    expect(mateAgentRes.statusCode).toBe(200);
+    const mateAgentToken = mateAgentRes.json().token as string;
+
+    const ownerId = await owner.id();
+    const mateId = await teammate.id();
+
+    // 1. First claim creates personal_runners record for owner and issues an ntr_ token.
+    const firstClaim = await app.inject({
+      method: "POST",
+      url: "/api/runner/claim",
+      headers: { authorization: `Bearer ${ownerAgentToken}` },
+      payload: {
+        machine: "shared-mac-mini",
+        name: "Owner Mac Mini",
+        platform: "darwin",
+        arch: "arm64",
+        runnerVersion: "v1",
+        ownerUserId: ownerId,
+      },
+    });
+    expect(firstClaim.statusCode).toBe(200);
+    const first = firstClaim.json() as { runnerId: string; runnerToken: string; ownerUserId: string; name: string };
+    expect(first.runnerToken.startsWith("ntr_")).toBe(true);
+    expect(first.ownerUserId).toBe(ownerId);
+    expect(first.name).toBe("Owner Mac Mini");
+
+    // Owner sees runner online; teammate in same shared space sees nothing.
+    const ownerRunners = (await owner.get("/api/runner-control/runners")).json().runners as { id: string; status: string; name: string }[];
+    expect(ownerRunners).toHaveLength(1);
+    expect(ownerRunners[0]).toMatchObject({ id: first.runnerId, status: "online", name: "Owner Mac Mini" });
+    expect((await teammate.get("/api/runner-control/runners")).json().runners).toEqual([]);
+
+    // 2. Repeat claim for the same (owner, machine) is idempotent: reuses same runnerId and preserves custom name.
+    const secondClaim = await app.inject({
+      method: "POST",
+      url: "/api/runner/claim",
+      headers: { authorization: `Bearer ${ownerAgentToken}` },
+      payload: {
+        machine: "shared-mac-mini",
+        platform: "darwin",
+        arch: "arm64",
+        runnerVersion: "v2",
+      },
+    });
+    expect(secondClaim.statusCode).toBe(200);
+    const second = secondClaim.json() as { runnerId: string; runnerToken: string; name: string };
+    expect(second.runnerId).toBe(first.runnerId);
+    expect(second.name).toBe("Owner Mac Mini");
+    expect((await owner.get("/api/runner-control/runners")).json().runners).toHaveLength(1);
+
+    // Issued control token works for heartbeat.
+    const hb = await app.inject({
+      method: "POST",
+      url: "/api/runner/heartbeat",
+      headers: { authorization: `Bearer ${second.runnerToken}` },
+      payload: { runnerVersion: "v2" },
+    });
+    expect(hb.statusCode).toBe(200);
+
+    // 3. Teammate on the SAME physical machine gets a strictly separate runner record.
+    const mateClaim = await app.inject({
+      method: "POST",
+      url: "/api/runner/claim",
+      headers: { authorization: `Bearer ${mateAgentToken}` },
+      payload: { machine: "shared-mac-mini", platform: "darwin", arch: "arm64", runnerVersion: "v2" },
+    });
+    expect(mateClaim.statusCode).toBe(200);
+    expect(mateClaim.json().runnerId).not.toBe(first.runnerId);
+    expect(mateClaim.json().ownerUserId).toBe(mateId);
+
+    // 4. Cross-user claim attempts are rejected with 403.
+    const cross1 = await app.inject({
+      method: "POST",
+      url: "/api/runner/claim",
+      headers: { authorization: `Bearer ${ownerAgentToken}` },
+      payload: { machine: "shared-mac-mini", ownerUserId: mateId },
+    });
+    expect(cross1.statusCode).toBe(403);
+    const cross2 = await app.inject({
+      method: "POST",
+      url: "/api/runner/claim",
+      headers: { authorization: `Bearer ${mateAgentToken}` },
+      payload: { machine: "shared-mac-mini", ownerUserId: ownerId },
+    });
+    expect(cross2.statusCode).toBe(403);
+
+    // 5. Missing, malformed, non-agent (nt_ / ntr_), and revoked agent tokens are rejected with 401.
+    const apiTokRes = await owner.post("/api/tokens", { name: "api", workspaceIds: [sharedSpaceId], readOnly: false, expiresInDays: null });
+    const apiTok = apiTokRes.json().token as string;
+    for (const badAuth of [undefined, "Bearer nta_invalid_token_value", `Bearer ${apiTok}`, `Bearer ${second.runnerToken}`]) {
+      const bad = await app.inject({
+        method: "POST",
+        url: "/api/runner/claim",
+        ...(badAuth ? { headers: { authorization: badAuth } } : {}),
+        payload: { machine: "shared-mac-mini" },
+      });
+      expect(bad.statusCode, `expected 401 for ${badAuth ?? "missing auth"}`).toBe(401);
+    }
+
+    // Revoking the agent token blocks subsequent claims.
+    expect((await owner.delete(`/api/spaces/${sharedSpaceId}/agents/${ownerAgentId}/token`)).statusCode).toBe(200);
+    const revokedClaim = await app.inject({
+      method: "POST",
+      url: "/api/runner/claim",
+      headers: { authorization: `Bearer ${ownerAgentToken}` },
+      payload: { machine: "shared-mac-mini" },
+    });
+    expect(revokedClaim.statusCode).toBe(401);
+  });
 });

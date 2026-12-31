@@ -3,6 +3,7 @@ import {
   runnerAccountConnectInput,
   runnerBindCreateInput,
   runnerBindRedeemInput,
+  runnerClaimInput,
   runnerCommandCreateInput,
   runnerCommandUpdateInput,
   runnerHeartbeatInput,
@@ -73,6 +74,12 @@ export const runnerControlRoutes: FastifyPluginAsync = async (app) => {
     reply.header("cache-control", "no-store");
     const input = parseBody(runnerBindRedeemInput, req.body ?? {});
     return app.runnerControl.redeemBindCode(input);
+  });
+
+  app.post("/runner/claim", { config: { rateLimit: { max: 20, timeWindow: "1 minute" } } }, async (req, reply) => {
+    reply.header("cache-control", "no-store");
+    const input = parseBody(runnerClaimInput, req.body ?? {});
+    return app.runnerControl.claimWithAgentToken(extractBearer(req), input);
   });
 
   app.post("/runner/heartbeat", async (req, reply) => {
