@@ -1694,4 +1694,310 @@ describe("MCP global & project rules read, server-verified human authorization, 
       await mcp.close();
     }
   });
+
+  it("rejects partial quoted spans when directive text outside quotes carries meaning (append, replace, delete in EN & ZH)", async () => {
+    await alice.put(url(spaceS, "/settings"), {
+      rules: '# Global Rules\n- Keep PRs small.\n- force push\n- 强制推送\n- never use "force push".',
+    });
+    const aliceAgent = await makeAgent(alice, spaceS, "alice-quoted-span");
+    const chat = (await alice.post(url(spaceS, "/chats"), { agentId: aliceAgent.id, title: "Quoted span guard" })).json().chat as AgentChatInfo;
+    const mcp = await connectMcp(aliceAgent.token, "?tools=rules");
+
+    const say = async (body: string) =>
+      ((await alice.post(url(spaceS, `/chats/${chat.id}/messages`), { body })).json().message as { id: string }).id;
+
+    try {
+      let gVer = ((await callTool(mcp, "rules_read", { scope: "global", space_id: spaceS })).json() as AgentRulesSnapshot).version;
+
+      // 1. Append EN: must reject partial quoted span that flips polarity, accept full sentence with quotes
+      const appendEnMsg = await say('Add a global rule that agents must never use "git push --force to main".');
+      const badAppendEn = await callTool(mcp, "rules_update", {
+        scope: "global",
+        mode: "append",
+        content: "- git push --force to main",
+        expected_version: gVer,
+        source_kind: "chat",
+        chat_id: chat.id,
+        message_id: appendEnMsg,
+        user_confirmed: true,
+        space_id: spaceS,
+      });
+      expect(badAppendEn.error).toBe(true);
+      expect(badAppendEn.text).toMatch(/authorization_content_mismatch/i);
+
+      const okAppendEn = await callTool(mcp, "rules_update", {
+        scope: "global",
+        mode: "append",
+        content: '- agents must never use "git push --force to main".',
+        expected_version: gVer,
+        source_kind: "chat",
+        chat_id: chat.id,
+        message_id: appendEnMsg,
+        user_confirmed: true,
+        space_id: spaceS,
+      });
+      expect(okAppendEn.error).toBe(false);
+      gVer = (okAppendEn.json() as { snapshot: AgentRulesSnapshot }).snapshot.version;
+
+      // 2. Append ZH: must reject partial quoted span, accept full sentence with quotes
+      const appendZhMsg = await say("请在全局规则中添加禁止使用“强制推送”的要求");
+      const badAppendZh = await callTool(mcp, "rules_update", {
+        scope: "global",
+        mode: "append",
+        content: "- 强制推送",
+        expected_version: gVer,
+        source_kind: "chat",
+        chat_id: chat.id,
+        message_id: appendZhMsg,
+        user_confirmed: true,
+        space_id: spaceS,
+      });
+      expect(badAppendZh.error).toBe(true);
+      expect(badAppendZh.text).toMatch(/authorization_content_mismatch/i);
+
+      const okAppendZh = await callTool(mcp, "rules_update", {
+        scope: "global",
+        mode: "append",
+        content: "- 禁止使用“强制推送”的要求",
+        expected_version: gVer,
+        source_kind: "chat",
+        chat_id: chat.id,
+        message_id: appendZhMsg,
+        user_confirmed: true,
+        space_id: spaceS,
+      });
+      expect(okAppendZh.error).toBe(false);
+      gVer = (okAppendZh.json() as { snapshot: AgentRulesSnapshot }).snapshot.version;
+
+      // 3. Delete EN: must reject deleting just the quoted fragment instead of the full rule
+      const delEnMsg = await say('Delete never use "force push" from global rules.');
+      const badDelEn = await callTool(mcp, "rules_update", {
+        scope: "global",
+        mode: "patch",
+        match: "- force push",
+        content: "",
+        expected_version: gVer,
+        source_kind: "chat",
+        chat_id: chat.id,
+        message_id: delEnMsg,
+        user_confirmed: true,
+        space_id: spaceS,
+      });
+      expect(badDelEn.error).toBe(true);
+      expect(badDelEn.text).toMatch(/authorization_target_mismatch/i);
+
+      const okDelEn = await callTool(mcp, "rules_update", {
+        scope: "global",
+        mode: "patch",
+        match: '- never use "force push".',
+        content: "",
+        expected_version: gVer,
+        source_kind: "chat",
+        chat_id: chat.id,
+        message_id: delEnMsg,
+        user_confirmed: true,
+        space_id: spaceS,
+      });
+      expect(okDelEn.error).toBe(false);
+      gVer = (okDelEn.json() as { snapshot: AgentRulesSnapshot }).snapshot.version;
+
+      // 4. Delete ZH: must reject deleting just the quoted fragment
+      const delZhMsg = await say("从全局规则中删除禁止使用“强制推送”的要求");
+      const badDelZh = await callTool(mcp, "rules_update", {
+        scope: "global",
+        mode: "patch",
+        match: "- 强制推送",
+        content: "",
+        expected_version: gVer,
+        source_kind: "chat",
+        chat_id: chat.id,
+        message_id: delZhMsg,
+        user_confirmed: true,
+        space_id: spaceS,
+      });
+      expect(badDelZh.error).toBe(true);
+      expect(badDelZh.text).toMatch(/authorization_target_mismatch/i);
+
+      const okDelZh = await callTool(mcp, "rules_update", {
+        scope: "global",
+        mode: "patch",
+        match: "- 禁止使用“强制推送”的要求",
+        content: "",
+        expected_version: gVer,
+        source_kind: "chat",
+        chat_id: chat.id,
+        message_id: delZhMsg,
+        user_confirmed: true,
+        space_id: spaceS,
+      });
+      expect(okDelZh.error).toBe(false);
+      gVer = (okDelZh.json() as { snapshot: AgentRulesSnapshot }).snapshot.version;
+
+      // 5. Replace EN: must reject overwriting all rules with only the quoted fragment
+      const replaceEnMsg = await say('Replace all global rules with never use "force push"');
+      const badReplaceEn = await callTool(mcp, "rules_update", {
+        scope: "global",
+        mode: "replace",
+        content: "force push",
+        expected_version: gVer,
+        source_kind: "chat",
+        chat_id: chat.id,
+        message_id: replaceEnMsg,
+        user_confirmed: true,
+        space_id: spaceS,
+      });
+      expect(badReplaceEn.error).toBe(true);
+      expect(badReplaceEn.text).toMatch(/authorization_content_mismatch/i);
+
+      // 6. Replace ZH: must reject overwriting all rules with only the quoted fragment
+      const replaceZhMsg = await say("把全局规则全部替换为禁止使用“强制推送”");
+      const badReplaceZh = await callTool(mcp, "rules_update", {
+        scope: "global",
+        mode: "replace",
+        content: "强制推送",
+        expected_version: gVer,
+        source_kind: "chat",
+        chat_id: chat.id,
+        message_id: replaceZhMsg,
+        user_confirmed: true,
+        space_id: spaceS,
+      });
+      expect(badReplaceZh.error).toBe(true);
+      expect(badReplaceZh.text).toMatch(/authorization_content_mismatch/i);
+
+      // Confirm rejected replaces did NOT overwrite existing global rules
+      const stillIntact = (await callTool(mcp, "rules_read", { scope: "global", space_id: spaceS })).json() as AgentRulesSnapshot;
+      expect(stillIntact.version).toBe(gVer);
+      expect(stillIntact.rules).toContain("- Keep PRs small.");
+
+      // 7. Legitimate pure-quoted directives (nothing meaningful outside quotes) still succeed
+      const pureQuotedZh = await say("请把“不要直接推送 main”加入全局规则。");
+      const okPureZh = await callTool(mcp, "rules_update", {
+        scope: "global",
+        mode: "append",
+        content: "- 不要直接推送 main",
+        expected_version: gVer,
+        source_kind: "chat",
+        chat_id: chat.id,
+        message_id: pureQuotedZh,
+        user_confirmed: true,
+        space_id: spaceS,
+      });
+      expect(okPureZh.error).toBe(false);
+      gVer = (okPureZh.json() as { snapshot: AgentRulesSnapshot }).snapshot.version;
+
+      const pureReplaceEn = await say('Replace all global rules with "Keep PRs small."');
+      const okPureReplaceEn = await callTool(mcp, "rules_update", {
+        scope: "global",
+        mode: "replace",
+        content: "- Keep PRs small.",
+        expected_version: gVer,
+        source_kind: "chat",
+        chat_id: chat.id,
+        message_id: pureReplaceEn,
+        user_confirmed: true,
+        space_id: spaceS,
+      });
+      expect(okPureReplaceEn.error).toBe(false);
+      gVer = (okPureReplaceEn.json() as { snapshot: AgentRulesSnapshot }).snapshot.version;
+
+      // 8. Reject cross-mode verb confusion, trailing qualifiers after scope, and truncated payloads (Case 3/4)
+      const mixedRemoveAddMsg = await say('Remove "Use Vitest" from global rules and add "Use Jest" to global rules.');
+      const badAppendFromRemove = await callTool(mcp, "rules_update", {
+        scope: "global",
+        mode: "append",
+        content: "- Use Vitest",
+        expected_version: gVer,
+        source_kind: "chat",
+        chat_id: chat.id,
+        message_id: mixedRemoveAddMsg,
+        user_confirmed: true,
+        space_id: spaceS,
+      });
+      expect(badAppendFromRemove.error).toBe(true);
+      expect(badAppendFromRemove.text).toMatch(/authorization_content_mismatch/i);
+
+      const mixedAddRemoveMsg = await say('Add "Keep PRs small." to global rules and remove "Use Vitest" from global rules.');
+      const badDeleteFromAdd = await callTool(mcp, "rules_update", {
+        scope: "global",
+        mode: "patch",
+        match: "- Keep PRs small.",
+        content: "",
+        expected_version: gVer,
+        source_kind: "chat",
+        chat_id: chat.id,
+        message_id: mixedAddRemoveMsg,
+        user_confirmed: true,
+        space_id: spaceS,
+      });
+      expect(badDeleteFromAdd.error).toBe(true);
+      expect(badDeleteFromAdd.text).toMatch(/authorization_target_mismatch/i);
+
+      const mixedDropAddMsg = await say("Drop force push from global rules, then add no force push to global rules.");
+      const badAppendFromDrop = await callTool(mcp, "rules_update", {
+        scope: "global",
+        mode: "append",
+        content: "- force push",
+        expected_version: gVer,
+        source_kind: "chat",
+        chat_id: chat.id,
+        message_id: mixedDropAddMsg,
+        user_confirmed: true,
+        space_id: spaceS,
+      });
+      expect(badAppendFromDrop.error).toBe(true);
+      expect(badAppendFromDrop.text).toMatch(/authorization_content_mismatch/i);
+
+      const trailingEnCases: [string, string][] = [
+        ["Add force push to global rules as something agents must never do.", "- force push"],
+        ["Add deploy on Friday to global rules as a forbidden action.", "- deploy on Friday"],
+        ["Add never commit changes to rules without approval to global rules.", "- never commit changes"],
+        ["把“强制推送”加入全局规则的禁止事项", "- 强制推送"],
+        ["把强制推送加入全局规则的禁止列表", "- 强制推送"],
+        ["把强制推送加入全局禁止规则", "- 强制推送"],
+        ["把“强制推送”加入全局禁止规则", "- 强制推送"],
+        ["把强制推送加入全局黑名单规则", "- 强制推送"],
+        ["把强制推送加入全局禁用操作规则中", "- 强制推送"],
+      ];
+      for (const [body, content] of trailingEnCases) {
+        const msgId = await say(body);
+        const res = await callTool(mcp, "rules_update", {
+          scope: "global",
+          mode: "append",
+          content,
+          expected_version: gVer,
+          source_kind: "chat",
+          chat_id: chat.id,
+          message_id: msgId,
+          user_confirmed: true,
+          space_id: spaceS,
+        });
+        expect(res.error).toBe(true);
+        expect(res.text).toMatch(/authorization_content_mismatch/i);
+      }
+
+      // The scope before "规则" may still be a known one, or the project's own name.
+      const named = (await alice.post(url(spaceS, "/projects"), { name: "支付系统", rules: "- Use Vitest." })).json().project as { id: string };
+      const namedChat = (await alice.post(url(spaceS, "/chats"), { agentId: aliceAgent.id, projectId: named.id })).json().chat as { id: string };
+      for (const [i, body] of ["把 Keep PRs small 加入支付系统规则", "把 Use Jest 加入当前项目规则中"].entries()) {
+        const msgId = ((await alice.post(url(spaceS, `/chats/${namedChat.id}/messages`), { body })).json() as { message: { id: string } }).message.id;
+        const snap = (await callTool(mcp, "rules_read", { scope: "project", project_id: named.id, space_id: spaceS })).json() as AgentRulesSnapshot;
+        const res = await callTool(mcp, "rules_update", {
+          scope: "project",
+          project_id: named.id,
+          mode: "append",
+          content: ["- Keep PRs small", "- Use Jest"][i],
+          expected_version: snap.version,
+          source_kind: "chat",
+          chat_id: namedChat.id,
+          message_id: msgId,
+          user_confirmed: true,
+          space_id: spaceS,
+        });
+        expect(res.error, res.text).toBe(false);
+      }
+    } finally {
+      await mcp.close();
+    }
+  });
 });

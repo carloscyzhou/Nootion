@@ -222,6 +222,13 @@ describe("@nootion/agent-runner security, CLI adapters, and git worktree isolati
     expect(parsed.costCentsUsed).toBe(4);
     expect(parsed.reviewVerdict).toBe("approve");
     expect(parsed.reviewComment).toBe("Clean implementation and passing tests.");
+
+    // Braces inside the comment don't cut the verdict short.
+    const comment = "Wildcard `[\\w-]{1,24}` swallows it; use `${name}` instead.";
+    const braces = parseCliUsageAndOutput(JSON.stringify({ result: `Not yet.\n\`\`\`json\n${JSON.stringify({ verdict: "request_changes", comment })}\n\`\`\`\nDone {x}.` }));
+    expect(braces.reviewVerdict).toBe("request_changes");
+    expect(braces.reviewComment).toBe(comment);
+    expect(parseCliUsageAndOutput(JSON.stringify({ result: '{"verdict":"approve", oops}' })).reviewVerdict).toBeUndefined();
   });
 
   it("creates isolated git worktrees and branches per task and inspects changed files cleanly", () => {

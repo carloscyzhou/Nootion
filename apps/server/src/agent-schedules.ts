@@ -748,12 +748,13 @@ export function createAgentSchedules(app: FastifyInstance) {
     }
     const recipientId =
       task.status === "in_review"
-        ? (task.reviewerAgentId ?? task.assigneeAgentId)
+        ? (task.reviewerAgentId ?? task.assigneeAgentId ?? task.assigneeAgentIds[0] ?? null)
         : (task.assigneeAgentId ?? task.assigneeAgentIds[0] ?? null);
-    if (recipientId) {
-      const avail = checkAgentAvailability(recipientId, task.id, now);
-      if (!avail.ok) return avail.outcome;
+    if (!recipientId) {
+      return { kind: "skip", targetId: task.id, reason: "Target task has no assigned agent; skipped wakeup." };
     }
+    const avail = checkAgentAvailability(recipientId, task.id, now);
+    if (!avail.ok) return avail.outcome;
     return {
       kind: "ready",
       targetId: task.id,

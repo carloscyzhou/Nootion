@@ -72,7 +72,7 @@ import { avatarUrl } from "./users.js";
 export const CHAT_THREAD = "chat";
 export const CHAT_RECEIPT_PREFIX = "rcpt-";
 export const CHAT_WAKEUP_MAX_BLOCKED = 2;
-export const CHAT_WAKEUP_MAX_REVIEW = 2;
+export const CHAT_WAKEUP_MAX_REVIEW = 5;
 export const CHAT_WAKEUP_MAX_UNRESPONSIVE = 1;
 const threadOf = (id: string) => `chat:${id}`;
 /** What was said over again is kept, and shown nowhere. */
@@ -105,7 +105,7 @@ export function chatWakeupId(taskId: string, status: ChatReceiptStatus, attemptC
     status === "done"
       ? `${taskId}:done`
       : status === "in_review"
-        ? `${taskId}:in_review:${attemptCount}`
+        ? `${taskId}:in_review:${attemptCount}:${reasonKey}`
         : status === "cancelled"
           ? `${taskId}:cancelled:${attemptCount}`
           : status === "unresponsive"
@@ -122,7 +122,7 @@ export function chatReceiptId(taskId: string, status: ChatReceiptStatus, attempt
     status === "done"
       ? `${taskId}:done`
       : status === "in_review"
-        ? `${taskId}:in_review:${attemptCount}`
+        ? `${taskId}:in_review:${attemptCount}:${reasonKey}`
         : status === "cancelled"
           ? `${taskId}:cancelled:${attemptCount}`
           : status === "unresponsive"
@@ -243,7 +243,19 @@ export function formatChatTaskReceipt(
       const comment = trimReceiptText(input.reviewComment, 400);
       if (comment && comment !== summary) parts.push(comment);
     }
-    if (input.wakeup) {
+    if (input.status === "in_review" && input.wakeupLimitReached) {
+      parts.push(
+        locale === "zh"
+          ? `⚠️ 本对话已验收 ${input.wakeupLimitReached} 次仍未通过，已停止自动验收，请真人决定。`
+          : `⚠️ This conversation has reviewed it ${input.wakeupLimitReached} times. Automatic reviews stopped: a person decides.`,
+      );
+    } else if (input.status === "in_review" && input.wakeup) {
+      parts.push(
+        locale === "zh"
+          ? "自动唤醒验收：这项任务由本对话验收。请对照任务卡的验收标准核对改动与测试，用 task_review 给出 approve 或 request_changes（写明要改什么），再把结论告诉用户（不要重复创建相同任务）。"
+          : "Auto-wakeup review: this conversation reviews this task. Check the changes and tests against the acceptance criteria of its card, give your verdict with task_review (approve, or request_changes saying what to change), then tell the user (do not create duplicate tasks).",
+      );
+    } else if (input.wakeup) {
       parts.push(
         locale === "zh"
           ? "自动唤醒总结：请向用户汇总该任务的最终结果、关键改动/验证情况与下一步建议（不要重复创建相同任务）。"
@@ -397,9 +409,9 @@ export function createAgentChats(app: FastifyInstance) {
         .all(),
     ).length > 0;
   function linkTask(taskId: string, chatId: string, messageId: string, reviewing: boolean) {
-    if (reviewing) db.update(agentTaskChats).set({ reviewing: false }).where(eq(agentTaskChats.taskId, taskId)).run();
     db.insert(agentTaskChats).values({ taskId, chatId, messageId, reviewing }).onConflictDoNothing().run();
     if (reviewing) db.update(agentTaskChats).set({ reviewing }).where(and(eq(agentTaskChats.taskId, taskId), eq(agentTaskChats.chatId, chatId))).run();
+    collab.syncReviewer(taskId);
   }
 
   /** Message seq is unique across all threads, so the next one comes after every thread's last. */
@@ -412,8 +424,7 @@ export function createAgentChats(app: FastifyInstance) {
         eq(agentTasks.spaceId, chat.spaceId), eq(agentTasks.ownerUserId, chat.ownerUserId),
         notInArray(agentTasks.status, ["done", "cancelled"]))).all();
     for (const { task } of linked) {
-      if (task.reviewerAgentId && task.reviewerAgentId !== chat.agentId) continue;
-      if ([task.assigneeAgentId, task.lastSubmittedByAgentId].some((author) => collab.barredFromReview(next, author))) continue;
+      if (collab.reviewChats(task.id)[0]?.id !== chat.id) continue;
       db.update(agentTasks).set({ reviewerAgentId: next, version: task.version + 1 }).where(eq(agentTasks.id, task.id)).run();
       if (task.status === "in_review" && chat.agentId) {
         const prefix = chatWakeupTaskPrefix(task.id, "in_review");
@@ -1755,8 +1766,7 @@ export function createAgentChats(app: FastifyInstance) {
                 description: task.description,
                 acceptanceCriteria: task.acceptance,
                 assigneeAgentIds: [chosen.agent.id],
-                ...(!collab.barredFromReview(chat.agentId ?? caller.agentId, chosen.agent.id)
-                  ? { reviewerAgentId: chat.agentId ?? caller.agentId } : {}),
+                ...(task.review === false ? { skipReview: true } : { reviewerAgentId: chat.agentId ?? caller.agentId }),
                 priority: task.priority,
                 model: chosen.model,
                 effort: chosen.effort,
@@ -1771,7 +1781,8 @@ export function createAgentChats(app: FastifyInstance) {
               { dispatchNote: withLocale(locale, () => whyDispatched(chosen, task.why)), messageId: asked.id },
             ),
           );
-          linkTask(tasks[i]!.id, id, asked.id, tasks[i]!.reviewerAgentId === (chat.agentId ?? caller.agentId));
+          linkTask(tasks[i]!.id, id, asked.id, !tasks[i]!.skipReview);
+          tasks[i] = collab.getTask(spaceId, tasks[i]!.id, ownerCaller);
         });
         const updated: AgentTaskInfo[] = [];
         for (const [idx, upd] of input.taskUpdates.entries()) {
@@ -1796,16 +1807,13 @@ export function createAgentChats(app: FastifyInstance) {
           if (next && !shouldReopen && ["done", "cancelled", "failed"].includes(existing.status)) {
             throw new HttpError(409, "invalid_task_state", `Task "${existing.title}" is "${existing.status}": there is nothing to hand on.`);
           }
-          const worker = next?.id ?? existing.assigneeAgentId;
-          // A follow-up belongs to the agent handling this conversation, even across chats.
+          // A conversation that asks for more reviews it too, after those that asked before, unless it says it needn't.
           const followUp = shouldReopen || !!next || nextDescription !== undefined || nextAcceptance !== undefined || upd.message?.trim();
-          const reviewer = chat.agentId ?? caller.agentId;
-          const takeReview = followUp && (shouldReopen || !["done", "cancelled", "failed"].includes(existing.status))
-            && ![worker, existing.lastSubmittedByAgentId].some((id) => collab.barredFromReview(reviewer, id));
+          const takeReview = followUp && upd.review !== false && (shouldReopen || !["done", "cancelled", "failed"].includes(existing.status));
           const patch: Parameters<typeof collab.updateTask>[3] = {
             ...(takeReview
-              ? { reviewerAgentId: reviewer, skipReview: false }
-              : next && existing.reviewerAgentId && collab.barredFromReview(existing.reviewerAgentId, next.id)
+              ? { skipReview: false }
+              : next && !existing.reviewChatId && existing.reviewerAgentId && collab.barredFromReview(existing.reviewerAgentId, next.id)
                 ? { reviewerAgentId: null }
                 : {}),
             ...(next ? { assigneeAgentIds: [next.id] } : {}),
@@ -1842,7 +1850,10 @@ export function createAgentChats(app: FastifyInstance) {
               new Date(),
             );
           }
-          if (followUp) linkTask(existing.id, id, asked.id, Boolean(takeReview));
+          if (followUp) {
+            linkTask(existing.id, id, asked.id, Boolean(takeReview));
+            latest = collab.getTask(spaceId, existing.id, ownerCaller);
+          }
           updated.push(latest);
         }
         return { made: tasks, updatedTasks: updated };

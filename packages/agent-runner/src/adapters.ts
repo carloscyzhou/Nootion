@@ -541,14 +541,16 @@ export function parseCliUsageAndOutput(
 
   let reviewVerdict: "approve" | "request_changes" | undefined;
   let reviewComment: string | undefined;
-  const jsonMatch = /\{\s*"verdict"\s*:\s*"(approve|request_changes)"[\s\S]*?\}/.exec(text);
-  if (jsonMatch) {
+  const verdictAt = text.search(/\{\s*"verdict"\s*:\s*"(?:approve|request_changes)"/);
+  // The comment may hold braces of its own: the block ends at the first "}" that makes it valid JSON.
+  for (let end = verdictAt < 0 ? -1 : text.indexOf("}", verdictAt); end >= 0; end = text.indexOf("}", end + 1)) {
     try {
-      const verdictObj = JSON.parse(jsonMatch[0]) as { verdict: "approve" | "request_changes"; comment?: string };
+      const verdictObj = JSON.parse(text.slice(verdictAt, end + 1)) as { verdict: "approve" | "request_changes"; comment?: string };
       reviewVerdict = verdictObj.verdict;
       reviewComment = verdictObj.comment ?? text;
+      break;
     } catch {
-      // Ignore malformed verdict block.
+      // Not the end of the block yet, or a malformed one.
     }
   }
 

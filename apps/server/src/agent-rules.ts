@@ -460,8 +460,14 @@ function extractPatchBindings(scopedPayloadText: string): PatchBinding[] {
         let oldQuoted = false;
         let oldLineRef = false;
         if (oldQuotedSpans.length === 1) {
-          oldNorm = normalizeRuleText(oldQuotedSpans[0]);
-          oldQuoted = true;
+          const cleanedOld = stripOldBoilerplate(rawOld).replace(LINE_REF_SUFFIX_RE, "").trim();
+          const outsideOld = cleanedOld.replace(QUOTED_SPAN_RE, " ").replace(/[\s,，。.;；:：()（）]+/g, "");
+          if (!outsideOld) {
+            oldNorm = normalizeRuleText(oldQuotedSpans[0]);
+            oldQuoted = true;
+          } else {
+            oldNorm = normalizeRuleText(cleanedOld);
+          }
         } else {
           let cleanedOld = stripOldBoilerplate(rawOld);
           if (LINE_REF_SUFFIX_RE.test(cleanedOld)) {
@@ -512,7 +518,57 @@ function matchesOldBinding(binding: PatchBinding, submittedOld: string[], submit
   return false;
 }
 
-function extractAuthorizedPayloads(scopedPayloadText: string, opRe: RegExp): string[][] {
+function isQuotedPayloadOnlyDirective(
+  line: string,
+  mode: "append" | "replace" | "delete",
+  quotedCount: number,
+  projectName?: string | null,
+): boolean {
+  let rest = line.replace(QUOTED_SPAN_RE, " ");
+  if (projectName?.trim()) {
+    const name = projectName.trim();
+    if (/[\u4e00-\u9fff]/.test(name)) rest = rest.split(name).join(" ");
+    else rest = rest.replace(new RegExp(`(?<![a-z0-9])${escapeRe(name)}(?![a-z0-9])`, "gi"), " ");
+  }
+  const enOp =
+    mode === "append"
+      ? "add|append|include|adopt|insert|write|put"
+      : mode === "replace"
+        ? "overwrite|rewrite|replace|set|clear|all|entire|whole|full"
+        : "remove|delete|drop|strip|clear";
+  const zhOp =
+    mode === "append"
+      ? "(?:加入|添加|追加|新增|纳入|写入|补充|加上|增加)(?:到|至|进|入)?|加一条"
+      : mode === "replace"
+        ? "(?:全部|整体)?(?:替换|改为|改成|覆盖|重写|设为|清空)(?:为|成|全部|整个)?"
+        : "(?:删除|移除|去掉|删掉|清除)(?:掉)?";
+
+  rest = rest
+    .replace(/\b(?:please|pls|kindly|thanks|thank\s+you|thx|confirm)\b/gi, " ")
+    .replace(new RegExp(`\\b(?:${enOp})\\b`, "gi"), " ")
+    .replace(/\b(?:global|space-wide|space|workspace|project-level|project|standing|rules?|entry|item|clause|line)\b/gi, " ")
+    .replace(/\b(?:a|an|the|this|current|to|into|in|for|of|with|from|as|that)\b/gi, " ")
+    .replace(/谢谢|感谢|麻烦了|辛苦了|麻烦|帮我|帮忙|请|确认|一下|好吗|吧/g, " ")
+    .replace(new RegExp(zhOp, "g"), " ")
+    .replace(
+      /(?:全局|空间级|空间|本项目|当前项目|该项目|项目)(?:的)?(?:规则|规范|准则)(?:中|里|内)?(?:的)?|(?:规则|规范|准则)(?:中|里|内)?(?:的)?|全局|空间级|空间|本项目|当前项目|该项目|项目/g,
+      " ",
+    )
+    .replace(/这一条|那一条|这条|那条|一条|这一行|那一行|这行|那行|条款/g, " ")
+    .replace(/[把将从往向在]/g, " ");
+  if (quotedCount > 1) {
+    rest = rest.replace(/\band\b/gi, " ").replace(/以及|和|与/g, " ");
+  }
+  rest = rest.replace(/[\s,，。.;；:：、()（）]+/g, "").replace(/[!！]+$/, "");
+  return rest.length === 0;
+}
+
+function extractAuthorizedPayloads(
+  scopedPayloadText: string,
+  opRe: RegExp,
+  mode: "append" | "replace" | "delete",
+  projectName?: string | null,
+): string[][] {
   const payloads: string[][] = [];
   const rawLines = scopedPayloadText.split(/\r?\n/);
 
@@ -553,24 +609,45 @@ function extractAuthorizedPayloads(scopedPayloadText: string, opRe: RegExp): str
       continue;
     }
 
-    // Case 2: Quoted payload(s) on the directive line (e.g. 把“...”加入全局规则 / Add "..." to global rules)
+    // Case 2: Quoted payload(s) ONLY when nothing remains outside quotes after stripping op, scope, and politeness
     const quoted = extractQuotedSpans(line).map(normalizeRuleText).filter(Boolean);
-    if (quoted.length === 1) {
-      payloads.push([quoted[0]]);
-    } else if (quoted.length > 1) {
-      payloads.push(quoted);
+    if (quoted.length > 0 && isQuotedPayloadOnlyDirective(line, mode, quoted.length, projectName)) {
+      if (quoted.length === 1) payloads.push([quoted[0]]);
+      else payloads.push(quoted);
     }
 
-    // Case 3: Chinese "把/将 <payload> 加入/纳入/添加/追加到 全局/项目规则"
-    const zhBeforeVerb = /(?:把|将)\s*(.+?)\s*(?:加入|添加|追加|纳入|写入|补充)(?:到|至)?\s*(?:全局|空间|本项目|项目|[\w\u4e00-\u9fff-]{1,24})?(?:规则|规范|准则)/i.exec(line);
-    if (zhBeforeVerb?.[1]) {
-      const norm = normalizeRuleText(zhBeforeVerb[1]);
-      if (norm) payloads.push([norm]);
+    // Case 3: Chinese "把/将 <payload> 加入/纳入/添加/追加到 全局/项目规则" (append only; nothing meaningful after scope)
+    if (mode === "append") {
+      // Only known scope names: a wildcard would swallow qualifiers such as "全局禁止规则" and invert the meaning.
+      const named = projectName?.trim() ? `|${escapeRe(projectName.trim())}` : "";
+      const zhBeforeVerb = new RegExp(
+        `(?:把|将)\\s*(.+?)\\s*(?:加入|添加|追加|纳入|写入|补充)(?:到|至)?\\s*(?:全局|空间级?|(?:本|当前|该)?项目${named})?\\s*的?(?:规则|规范|准则)(?:中|里|内)?(.*)$`,
+        "i",
+      ).exec(line);
+      if (zhBeforeVerb?.[1] && !stripTrailingPoliteness(zhBeforeVerb[2] ?? "").replace(/[\s,，。.;；!！]+/g, "")) {
+        const norm = normalizeRuleText(zhBeforeVerb[1]);
+        if (norm) payloads.push([norm]);
+      }
     }
 
-    // Case 4: Unquoted payload after op + scope (e.g. "Add a global rule to never push directly to main.")
+    // Case 4: English "<op> <payload> to/into/from <scope> rules" (mode-scoped verbs; anchored to start & end)
+    if (mode === "append" || mode === "delete") {
+      const enBeforeScopeRe =
+        mode === "append"
+          ? /^(?:(?:please|pls|kindly)\s+)?(?:add|append|include|insert|write|put)\s+(.+)\s+\b(?:to|into)\s+(?:the\s+)?(?:(?:global|space(?:-wide)?|workspace|project(?:-level)?)\s+)?(?:standing\s+)?rules?\b(.*)$/i
+          : /^(?:(?:please|pls|kindly)\s+)?(?:remove|delete|drop|strip)\s+(.+)\s+\bfrom\s+(?:the\s+)?(?:(?:global|space(?:-wide)?|workspace|project(?:-level)?)\s+)?(?:standing\s+)?rules?\b(.*)$/i;
+      const enBeforeScope = enBeforeScopeRe.exec(line);
+      if (enBeforeScope?.[1] && !stripTrailingPoliteness(enBeforeScope[2] ?? "").replace(/[\s,，。.;；!！]+/g, "")) {
+        const norm = normalizeRuleText(stripNewBoilerplate(enBeforeScope[1]));
+        if (norm) payloads.push([norm]);
+      }
+    }
+
+    // Case 5: Payload after op + scope (e.g. "Add a global rule that agents must never use ..." / "Replace all global rules with ...")
     const afterScope =
-      /(?:规则|规范|准则|\brules?\b)\s*(?:中|里|内)?\s*(?:追加|加入|添加|新增|纳入|写入|删除|移除|去掉|删掉|\bto\b|\bthat\b|\bof\b)?\s*[:：]?\s*(.+)$/i.exec(line);
+      /(?:规则|规范|准则|\brules?\b)\s*(?:中|里|内)?\s*(?:(?:全部|整体)?(?:覆盖|重写|替换|改为|改成|设为)(?:为|成)?|追加|加入|添加|新增|纳入|写入|删除|移除|去掉|删掉|\bwith\b|\bto\b|\bthat\b|\bof\b)?\s*[:：]?\s*(.+)$/i.exec(
+        line,
+      );
     if (afterScope?.[1]) {
       const norm = normalizeRuleText(stripNewBoilerplate(afterScope[1]));
       if (norm) payloads.push([norm]);
@@ -580,7 +657,12 @@ function extractAuthorizedPayloads(scopedPayloadText: string, opRe: RegExp): str
   return payloads;
 }
 
-function verifyContentBinding(scopedPayloadText: string, scopedIntentText: string, op: Extract<RuleAuthOperation, { kind: "update" }>) {
+function verifyContentBinding(
+  scopedPayloadText: string,
+  scopedIntentText: string,
+  op: Extract<RuleAuthOperation, { kind: "update" }>,
+  projectName?: string | null,
+) {
   if (op.mode === "replace" && !op.content.trim()) {
     if (!CLEAR_INTENT_RE.test(scopedIntentText)) {
       throw new HttpError(403, "authorization_content_mismatch", "Clearing rules requires explicit clear/empty authorization from the human.");
@@ -599,7 +681,7 @@ function verifyContentBinding(scopedPayloadText: string, scopedIntentText: strin
         throw new HttpError(403, "authorization_operation_mismatch", "Removing a rule requires explicit remove/delete authorization from the human.");
       }
       const submittedTarget = matchLines.map(normalizeRuleText).filter(Boolean);
-      const allowedTargets = extractAuthorizedPayloads(scopedPayloadText, DELETE_INTENT_RE);
+      const allowedTargets = extractAuthorizedPayloads(scopedPayloadText, DELETE_INTENT_RE, "delete", projectName);
       if (!submittedTarget.length || !allowedTargets.some((p) => linesEqualExact(p, submittedTarget))) {
         throw new HttpError(403, "authorization_target_mismatch", "Human authorization must explicitly and exactly specify the rule text being removed.");
       }
@@ -615,7 +697,7 @@ function verifyContentBinding(scopedPayloadText: string, scopedIntentText: strin
         throw new HttpError(403, "authorization_operation_mismatch", "Removing a rule line via patch requires explicit remove/delete authorization from the human.");
       }
       const submittedTarget = changedMatchLines.map(normalizeRuleText).filter(Boolean);
-      const allowedTargets = extractAuthorizedPayloads(scopedPayloadText, DELETE_INTENT_RE);
+      const allowedTargets = extractAuthorizedPayloads(scopedPayloadText, DELETE_INTENT_RE, "delete", projectName);
       if (!submittedTarget.length || !allowedTargets.some((p) => linesEqualExact(p, submittedTarget))) {
         throw new HttpError(403, "authorization_target_mismatch", "Human authorization must explicitly and exactly specify the rule text being removed.");
       }
@@ -649,7 +731,7 @@ function verifyContentBinding(scopedPayloadText: string, scopedIntentText: strin
 
   const submittedLines = op.content.split(/\r?\n/).map(normalizeRuleText).filter(Boolean);
   const opRe = op.mode === "append" ? APPEND_INTENT_RE : REPLACE_INTENT_RE;
-  const allowedPayloads = extractAuthorizedPayloads(scopedPayloadText, opRe);
+  const allowedPayloads = extractAuthorizedPayloads(scopedPayloadText, opRe, op.mode, projectName);
   if (!submittedLines.length || !allowedPayloads.some((p) => linesEqualExact(p, submittedLines))) {
     throw new HttpError(
       403,
@@ -1011,7 +1093,7 @@ export function createAgentRules(app: FastifyInstance) {
       return;
     }
 
-    verifyContentBinding(scopedPayloadText, scopedIntentText, operation);
+    verifyContentBinding(scopedPayloadText, scopedIntentText, operation, project?.name ?? null);
   }
 
   /** Validates caller authorization & server-verifiable human provenance to prevent self-attestation, cross-scope reuse, or prompt-injection. */
