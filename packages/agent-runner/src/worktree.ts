@@ -27,15 +27,15 @@ function sanitizeSlug(text: string): string {
     .slice(0, 48) || "agent";
 }
 
-const git = (cwd: string, args: string[]) => gitRaw(cwd, args).trim();
+const git = (cwd: string, args: string[], env?: NodeJS.ProcessEnv) => gitRaw(cwd, args, env).trim();
 
-function gitRaw(cwd: string, args: string[]): string {
+function gitRaw(cwd: string, args: string[], env?: NodeJS.ProcessEnv): string {
   return execFileSync("git", args, {
     cwd,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
     // Nobody is there to type a password, nor to wait for a server that doesn't answer.
-    env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+    env: { ...process.env, GIT_TERMINAL_PROMPT: "0", ...env },
     timeout: 120_000,
   });
 }
@@ -138,6 +138,67 @@ export function prepareDirectRepo(repoDir: string): PreparedWorktree {
   return { branch, worktreePath: dir, baseCommit };
 }
 
+/** What was done on a task can't be reached from here: starting over from the main branch would lose it without a word. */
+export class WorkMissingError extends Error {}
+
+const isAncestor = (dir: string, commit: string, of: string) => {
+  try {
+    git(dir, ["merge-base", "--is-ancestor", commit, of]);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/** A commit of all that is in a worktree, also what isn't committed (but not what is ignored), leaving its branch and index as they are. */
+function snapshot(dir: string, head: string): string {
+  if (!git(dir, ["status", "--porcelain"])) return head;
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "nootion-index-"));
+  try {
+    const env = { GIT_INDEX_FILE: path.join(tmp, "index") };
+    git(dir, ["read-tree", head], env);
+    git(dir, ["add", "-A"], env);
+    const tree = git(dir, ["write-tree"], env);
+    return git(dir, ["-c", "user.name=Nootion", "-c", "user.email=runner@nootion.invalid", "commit-tree", tree, "-p", head, "-m", "Handed over, not committed"]);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+/** Fetches the work of another account's clone on this computer: its commits, and what it left uncommitted. */
+function fetchWork(repoDir: string, from: string, taskId: string): { head: string; all: string } {
+  const ref = `refs/nootion/handoff/${sanitizeSlug(taskId)}`;
+  const head = git(from, ["rev-parse", "HEAD"]);
+  const all = snapshot(from, head);
+  git(from, ["update-ref", ref, all]);
+  git(repoDir, ["fetch", "--quiet", "--no-tags", from, `+${ref}:${ref}`]);
+  return { head, all };
+}
+
+/** Brings fetched work into a worktree: its commits as commits, the rest left uncommitted. Nothing done there is overwritten. */
+function bringIn(dir: string, work: { head: string; all: string }, start: string): void {
+  const clean = !git(dir, ["status", "--porcelain"]);
+  if (!isAncestor(dir, work.head, "HEAD")) {
+    // Begun anew from the main branch, with nothing of its own yet: it goes on from the work instead.
+    if (clean && isAncestor(dir, "HEAD", start)) git(dir, ["reset", "--quiet", "--keep", work.head]);
+    else {
+      try {
+        git(dir, ["merge", "--quiet", "--ff-only", work.head]);
+      } catch {
+        throw new WorkMissingError(`${dir} has other changes than the work handed over (${work.head.slice(0, 7)}): merge them there first.`);
+      }
+    }
+  }
+  if (work.all === work.head || !clean) return;
+  try {
+    git(dir, ["cherry-pick", "--no-commit", work.all]);
+  } catch {
+    git(dir, ["reset", "--quiet", "--merge"]);
+    throw new WorkMissingError(`What was left uncommitted conflicts with ${dir}: it is kept in ${work.all.slice(0, 7)}.`);
+  }
+  git(dir, ["reset", "--quiet"]);
+}
+
 /**
  * Prepares an isolated git worktree and branch for a task (`agent/<agentName>/task-<shortId>`),
  * preventing concurrent agents from colliding on the same working tree or pushing to main (§2, §7.5).
@@ -150,6 +211,8 @@ export function prepareTaskWorktree(opts: {
   existingBranch?: string | null;
   /** Where the task was worked on before, by this agent or the one that handed it over. */
   existingWorktree?: string | null;
+  /** Something was done on it: not finding that is an error, not a reason to start over. */
+  hasWork?: boolean;
 }): PreparedWorktree {
   const repoDir = path.resolve(opts.repoDir);
   const root = path.resolve(opts.worktreesRoot ?? path.join(repoDir, ".nootion-worktrees"));
@@ -171,8 +234,15 @@ export function prepareTaskWorktree(opts: {
   // Others' work merged meanwhile isn't a change of this task.
   const prepared = (): PreparedWorktree => ({ branch, worktreePath, baseCommit: target ? git(worktreePath, ["merge-base", start, "HEAD"]) : start });
 
+  // Each account has a clone of its own: the branch of the one before is in theirs only.
+  const theirs =
+    before && !goesOn && before !== worktreePath && opts.existingBranch && fs.existsSync(path.join(before, ".git")) && git(before, ["rev-parse", "--abbrev-ref", "HEAD"]) === branch
+      ? fetchWork(repoDir, before, opts.taskId)
+      : null;
+
   if (fs.existsSync(path.join(worktreePath, ".git"))) {
     // Re-entering existing worktree (e.g. after review request_changes).
+    if (theirs) bringIn(worktreePath, theirs, start);
     return prepared();
   }
 
@@ -197,8 +267,17 @@ export function prepareTaskWorktree(opts: {
   if (branchExists) {
     git(repoDir, ["worktree", "add", worktreePath, branch]);
   } else {
-    git(repoDir, ["worktree", "add", "-b", branch, worktreePath, start]);
+    let from = theirs?.head ?? start;
+    if (!theirs && opts.existingBranch && opts.hasWork) {
+      try {
+        from = fetchBranch(repoDir, branch);
+      } catch {
+        throw new WorkMissingError(`The work on branch "${branch}" isn't on this computer (${before || "no worktree"}), nor pushed to origin.`);
+      }
+    }
+    git(repoDir, ["worktree", "add", "-b", branch, worktreePath, from]);
   }
+  if (theirs) bringIn(worktreePath, theirs, start);
 
   return prepared();
 }

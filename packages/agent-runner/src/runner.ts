@@ -52,7 +52,7 @@ import { say, speak } from "./say.js";
 import { formatResult } from "./security.js";
 import { detectGuiSession, guiSessionUnknownProbe, type GuiSessionCheck } from "./session.js";
 import { skillsRootDir, syncSkillBundles, type CachedSkill } from "./skills.js";
-import { filesTouched, inspectWorktreeChanges, markSubmitted, MergeConflictError, mergeSubmitted, mergeTarget, prepareDirectRepo, prepareTaskWorktree, PROTECTED_BRANCHES, syncWithTarget, type PreparedWorktree } from "./worktree.js";
+import { WorkMissingError, filesTouched, inspectWorktreeChanges, markSubmitted, MergeConflictError, mergeSubmitted, mergeTarget, prepareDirectRepo, prepareTaskWorktree, PROTECTED_BRANCHES, syncWithTarget, type PreparedWorktree } from "./worktree.js";
 
 export interface AgentRunnerConfig {
   /** Base URL of Nootion (e.g. "https://nootion.wulianxx.com" or "http://127.0.0.1:3000"). */
@@ -2114,9 +2114,10 @@ export class AgentRunner {
     const isolated = this.isolates(task, repoDir);
     // In the same folder they would write over each other: it waits.
     if (!isolated && [...this.slots.values()].some((s) => s.kind === "implement" && path.resolve(s.dir) === path.resolve(repoDir))) return;
-    const wt = fs.existsSync(path.join(repoDir, ".git"))
-      ? isolated
-        ? prepareTaskWorktree({
+    const taskUrl = `/spaces/${encodeURIComponent(spaceId)}/agents/tasks/${encodeURIComponent(task.id)}`;
+    const isolate = () => {
+      try {
+        return prepareTaskWorktree({
             repoDir,
             worktreesRoot: this.config.worktreesRoot,
             agentName: me.name,
@@ -2124,13 +2125,32 @@ export class AgentRunner {
             // Begun in the repository itself, on a computer or before a setting that isn't this one: a branch of its own from here on.
             existingBranch: PROTECTED_BRANCHES.includes(task.branch ?? "") ? null : task.branch,
             existingWorktree: task.worktree,
-          })
+            hasWork: [task.handoff, task.activity].some((a) => a?.commits?.length || a?.files?.length),
+          });
+      } catch (err) {
+        if (err instanceof WorkMissingError) return err;
+        throw err;
+      }
+    };
+    const wt = fs.existsSync(path.join(repoDir, ".git"))
+      ? isolated
+        ? isolate()
         : prepareDirectRepo(repoDir)
       : {
           branch: task.branch ?? "",
           worktreePath: repoDir,
           baseCommit: "",
         };
+
+    if (wt instanceof WorkMissingError) {
+      // Said on the task, rather than only in the log here. Its branch and worktree stay as they are, to go on from once unblocked.
+      this.log("warn", `Can't go on with "${task.title}": ${wt.message}`);
+      if (needsClaim) await this.api("POST", `${taskUrl}/claim`, { idempotencyKey: `claim-${me.id}-${task.id}-v${task.version}` });
+      await this.api("POST", `${taskUrl}/block`, {
+        reason: say(`接手失败，没有从头重做，之前的工作仍在原处：${wt.message}`, `Couldn't take over; nothing was started over and the earlier work is where it was: ${wt.message}`).slice(0, 2000),
+      });
+      return;
+    }
 
     let activeTask = task;
     if (needsClaim) {

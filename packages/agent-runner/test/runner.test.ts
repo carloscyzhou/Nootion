@@ -33,6 +33,7 @@ import {
   removeTaskWorktree,
   sanitizeProbeOutput,
   validateCommandPolicy,
+  WorkMissingError,
 } from "../src/index.js";
 
 const sampleContextPack: AgentContextPack = {
@@ -324,6 +325,68 @@ describe("@nootion/agent-runner security, CLI adapters, and git worktree isolati
       markSubmitted(two.worktreePath, "task-2");
       expect(mergeSubmitted(repoDir, "task-2", "develop")).not.toBeNull();
       expect(onDevelop("a.txt")).toBe("other");
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("goes on in another account's clone with all that was done, or says that it can't", () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "nootion-handoff-test-")));
+    const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+    const write = (dir: string, file: string, text: string) => fs.writeFileSync(path.join(dir, file), text);
+    const save = (dir: string, message: string) => {
+      git(dir, "add", "-A");
+      git(dir, "-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-m", message);
+    };
+    try {
+      git(root, "init", "--bare", "-b", "develop", "origin.git");
+      git(root, "clone", "-q", "origin.git", "one");
+      const [one, two] = [path.join(root, "one"), path.join(root, "two")];
+      git(one, "checkout", "-q", "-B", "develop");
+      write(one, "a.txt", "1");
+      write(one, "gone.txt", "1");
+      save(one, "base");
+      git(one, "push", "-q", "origin", "develop");
+      git(root, "clone", "-q", "origin.git", "two");
+
+      const first = prepareTaskWorktree({ repoDir: one, agentName: "wzx", taskId: "task-1" });
+      write(first.worktreePath, "a.txt", "2");
+      save(first.worktreePath, "work");
+      write(first.worktreePath, "a.txt", "3");
+      write(first.worktreePath, "new.txt", "n");
+      fs.rmSync(path.join(first.worktreePath, "gone.txt"));
+      const left = git(first.worktreePath, "status", "--porcelain");
+
+      const handed = { repoDir: two, agentName: "zxt", taskId: "task-1", existingBranch: first.branch, hasWork: true };
+      const check = (dir: string) => {
+        expect(git(dir, "log", "--format=%s", "-1")).toBe("work");
+        expect(git(dir, "status", "--porcelain")).toBe(left);
+        expect(fs.readFileSync(path.join(dir, "a.txt"), "utf8")).toBe("3");
+      };
+      const next = prepareTaskWorktree({ ...handed, existingWorktree: first.worktreePath });
+      expect(next.worktreePath).not.toBe(first.worktreePath);
+      check(next.worktreePath);
+      check(first.worktreePath);
+      // Taken again, after a claim that failed.
+      check(prepareTaskWorktree({ ...handed, existingWorktree: first.worktreePath }).worktreePath);
+
+      // Begun anew from the main branch by mistake: put right. With work of its own, never overwritten.
+      git(next.worktreePath, "reset", "-q", "--hard", "origin/develop");
+      git(next.worktreePath, "clean", "-fdq");
+      check(prepareTaskWorktree({ ...handed, existingWorktree: first.worktreePath }).worktreePath);
+      git(next.worktreePath, "reset", "-q", "--hard", "origin/develop");
+      git(next.worktreePath, "clean", "-fdq");
+      write(next.worktreePath, "a.txt", "own");
+      save(next.worktreePath, "own");
+      expect(() => prepareTaskWorktree({ ...handed, existingWorktree: first.worktreePath })).toThrow(WorkMissingError);
+      expect(git(next.worktreePath, "log", "--format=%s", "-1")).toBe("own");
+
+      // Neither here nor pushed: no starting over. Once pushed, it is found.
+      git(root, "clone", "-q", "origin.git", "three");
+      const elsewhere = { ...handed, repoDir: path.join(root, "three"), existingWorktree: "/nowhere" };
+      expect(() => prepareTaskWorktree(elsewhere)).toThrow(WorkMissingError);
+      git(first.worktreePath, "push", "-q", "origin", first.branch);
+      expect(git(prepareTaskWorktree(elsewhere).worktreePath, "log", "--format=%s", "-1")).toBe("work");
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }

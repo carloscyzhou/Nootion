@@ -822,6 +822,25 @@ export function createAgentCollaboration(app: FastifyInstance) {
     return task.status === "proposed" && !!task.parentTaskId && made(db.select().from(agentTasks).where(eq(agentTasks.id, task.parentTaskId)).get());
   }
 
+  /**
+   * Whether an agent may steer, stop or hand on a task: whoever decides on it, or the agent its person talks with now in
+   * a chat of the space, whoever gave the task. Reviewing isn't among it (decidesOn).
+   * shortcut: a token doesn't say which of its runs calls, so a task it does beside the chat may too; tell them apart once runs have tokens.
+   */
+  function directs(agent: AgentRow, task: TaskRow): boolean {
+    if (decidesOn(agent, task)) return true;
+    if (agent.ownerUserId !== task.ownerUserId || parentOf(agent.id)) return false;
+    const chatIds = runningOf(identityOf(agent.identityId)!).filter(isChatWork).map((id) => id.slice(CHAT_WORK.length));
+    return (
+      chatIds.length > 0 &&
+      !!db
+        .select({ id: agentChats.id })
+        .from(agentChats)
+        .where(and(inArray(agentChats.id, chatIds), eq(agentChats.spaceId, task.spaceId), eq(agentChats.ownerUserId, task.ownerUserId)))
+        .get()
+    );
+  }
+
   /** Whether an agent is there and can think now. */
   const isPresent = (a: AgentRow | undefined): a is AgentRow => !!a && !a.revokedAt && !a.paused && a.status !== "offline" && !quotaOut(quotaOf(a));
 
@@ -5233,7 +5252,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       const task = taskFor(caller, spaceId, taskId, "task_block");
       if (caller.type === "agent") {
         const agent = guardAgentAction(caller.agentId, { now });
-        if (task.assigneeAgentId !== agent.id && !decidesOn(agent, task)) {
+        if (task.assigneeAgentId !== agent.id && !directs(agent, task)) {
           throw new HttpError(403, "not_task_assignee", "Only the agent on this task, the one that gave it, a conversation or a person can block it.");
         }
       } else if (!task.projectId && !atLeast(WORKSPACE_ROLE_TO_PAGE_ROLE[caller.spaceRole], "editor")) {
@@ -5274,7 +5293,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       const task = taskFor(caller, spaceId, taskId, "task_unblock");
       if (caller.type === "agent") {
         const agent = guardAgentAction(caller.agentId, { now });
-        if (task.assigneeAgentId !== agent.id && !decidesOn(agent, task)) {
+        if (task.assigneeAgentId !== agent.id && !directs(agent, task)) {
           throw new HttpError(403, "not_task_assignee", "Only the agent on this task, the one that gave it, a conversation or a person can unblock it.");
         }
         if (task.status !== "blocked") {
@@ -5337,7 +5356,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       const task = taskFor(caller, spaceId, taskId, "task_handoff");
       if (caller.type === "agent") {
         const agent = guardAgentAction(caller.agentId, { now });
-        if (task.assigneeAgentId !== agent.id && !decidesOn(agent, task)) {
+        if (task.assigneeAgentId !== agent.id && !directs(agent, task)) {
           throw new HttpError(403, "not_task_assignee", "Only the agent on this task, the one that gave it, a conversation or a person can hand off it.");
         }
         if (input.toAgentId === agent.id) {
@@ -5480,7 +5499,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
 
   function requireDecides(caller: AgentCaller, task: TaskRow, now: Date) {
     if (caller.type === "agent") {
-      if (!decidesOn(guardAgentAction(caller.agentId, { now }), task)) throw new HttpError(403, "not_yours", "Only a person, the agent that gave this task, or a conversation can do that.");
+      if (!directs(guardAgentAction(caller.agentId, { now }), task)) throw new HttpError(403, "not_yours", "Only a person, the agent that gave this task, or a conversation can do that.");
     } else if ((!task.projectId && !atLeast(WORKSPACE_ROLE_TO_PAGE_ROLE[caller.spaceRole], "editor")) || !ownsTask(caller, task)) {
       throw refused(task.spaceId, caller, "task_pause", notYours(`This is ${userNameOf(task.ownerUserId)}'s task: they stop it.`), { taskId: task.id });
     }
@@ -5634,7 +5653,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
 
     if (caller.type === "agent") {
       const agent = guardAgentAction(caller.agentId, { now });
-      if (!decidesOn(agent, task)) {
+      if (!directs(agent, task)) {
         const steeringKeys = new Set(["title", "description", "acceptanceCriteria"]);
         const providedKeys = Object.entries(input)
           .filter(([, v]) => v !== undefined)

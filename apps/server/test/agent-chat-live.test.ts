@@ -171,6 +171,41 @@ it("lists the workspace for a person; an agent only names its own conversation",
   expect((await app.inject({ method: "GET", url: url(`/chats/${chat.id}/tree`) })).statusCode).toBe(401);
 });
 
+it("lets the agent its person talks with steer and hand on any task of theirs, only during that chat, and not review it", async () => {
+  const make = async (name: string) => (await admin.post(url("/tokens"), { name, kind: "antigravity" })).json() as { token: string; agent: AgentInfo };
+  const [giver, wzx, zxt] = [await make("giver"), await make("wzx"), await make("zxt")];
+  const { token, chat, say } = await begin(null);
+  const as = (bearer: string, method: "POST" | "PATCH", path: string, payload: object = {}) =>
+    app.inject({ method, url: path.startsWith("/api") ? path : url(path), headers: { authorization: `Bearer ${bearer}` }, payload });
+  const beat = (running: string[]) => as(token, "POST", "/api/agents/heartbeat", { status: "busy", runningTaskIds: running });
+  for (const a of [giver, wzx, zxt]) await as(a.token, "POST", "/api/agents/heartbeat", { status: "idle" });
+
+  const given = async () => (await as(giver.token, "POST", "/tasks", { title: "T", acceptanceCriteria: "- ok", assigneeAgentIds: [wzx.agent.id] })).json().task as { id: string };
+  const task = await given();
+  await as(wzx.token, "POST", `/tasks/${task.id}/claim`);
+  await as(wzx.token, "POST", `/tasks/${task.id}/block`, { reason: "Quota exhausted", waitsFor: "quota" });
+  const reassign = () => as(token, "PATCH", `/tasks/${task.id}`, { assigneeAgentIds: [zxt.agent.id] });
+
+  // Not in a chat, nor by only saying so.
+  expect((await reassign()).statusCode).toBe(403);
+  await beat([`chat:${chat.id}`]);
+  expect((await reassign()).statusCode).toBe(403);
+
+  await say("Give it to zxt");
+  await beat([`chat:${chat.id}`]);
+  const moved = await reassign();
+  expect(moved.statusCode, moved.body).toBe(200);
+  expect(moved.json().task).toMatchObject({ status: "handoff_pending", pendingHandoffToAgentId: zxt.agent.id });
+  for (const step of ["pause", "resume"]) expect((await as(token, "POST", `/tasks/${task.id}/${step}`)).statusCode, step).toBe(200);
+  expect((await as(token, "PATCH", `/tasks/${task.id}`, { status: "done" })).statusCode).toBe(403);
+  expect((await as(token, "PATCH", `/tasks/${task.id}`, { status: "cancelled" })).statusCode).toBe(200);
+
+  const other = await given();
+  await as(wzx.token, "POST", `/tasks/${other.id}/claim`);
+  await as(wzx.token, "POST", `/tasks/${other.id}/submit`, { resultSummary: "done" });
+  expect((await as(token, "POST", `/tasks/${other.id}/review`, { verdict: "approve", comment: "ok" })).json()).toMatchObject({ error: "reviewer_required" });
+});
+
 it("automatically wakes the live chat runner to summarize when a dispatched task reaches done", async () => {
   const worker = (await admin.post(url("/tokens"), { name: "worker", kind: "antigravity" })).json() as { token: string; agent: AgentInfo };
   await app.inject({ method: "POST", url: "/api/agents/heartbeat", headers: { authorization: `Bearer ${worker.token}` }, payload: { status: "idle" } });
