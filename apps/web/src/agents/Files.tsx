@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent } from "react";
-import { Check, CircleAlert, File as FileIcon, FileArchive, FileText, FileVideo, Loader2, Paperclip, RotateCcw, X } from "lucide-react";
+import { Check, CircleAlert, File as FileIcon, FileArchive, FileImage, FileText, FileVideo, Loader2, Paperclip, RotateCcw, X } from "lucide-react";
 import { AGENT_MAX_FILES, t, type AgentFile } from "@nootion/shared";
 import { formatSize } from "../lib/size";
 import { openImageViewer } from "../editor/imageViewer";
@@ -491,6 +491,71 @@ function Card({ name, mimeType, size }: { name: string; mimeType: string; size: 
   );
 }
 
+const UPLOADED_ATTACHMENT = /^\/api\/attachments\/([\w.-]+)$/;
+
+/** Derives the compressed thumbnail URL for an attachment URL, or null for non-attachment URLs. */
+export function attachmentThumbnailUrl(url: string): string | null {
+  const m = UPLOADED_ATTACHMENT.exec(url);
+  return m ? `/api/attachments/${m[1]}/thumbnail` : null;
+}
+
+/**
+ * Viewport-gated thumbnail image with fixed-size placeholder.
+ * Loads only `thumbSrc` when near the viewport; never falls back to the original full-size image on error.
+ */
+export function LazyThumb({
+  thumbSrc,
+  alt,
+  className = "block size-full object-cover",
+}: {
+  thumbSrc: string;
+  alt: string;
+  className?: string;
+}) {
+  const hostRef = useRef<HTMLSpanElement>(null);
+  const [visible, setVisible] = useState(() => typeof IntersectionObserver === "undefined");
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [thumbSrc]);
+
+  useEffect(() => {
+    if (visible) return;
+    const el = hostRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") {
+      setVisible(true);
+      return;
+    }
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setVisible(true);
+          io.disconnect();
+        }
+      },
+      { rootMargin: "200px" },
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [visible]);
+
+  return (
+    <span ref={hostRef} className="relative flex size-full items-center justify-center bg-fill" data-lazy-thumb data-thumb-state={failed ? "error" : visible ? "loaded" : "pending"}>
+      {failed ? (
+        <span className="flex flex-col items-center justify-center gap-1 px-2 text-center text-dim">
+          <FileImage size={18} className="shrink-0" aria-hidden />
+          <span className="max-w-full truncate text-xs">{alt}</span>
+        </span>
+      ) : visible ? (
+        <img src={thumbSrc} alt={alt} loading="lazy" decoding="async" onError={() => setFailed(true)} className={className} />
+      ) : (
+        <FileImage size={18} className="shrink-0 text-dim opacity-40" aria-hidden />
+      )}
+    </span>
+  );
+}
+
 /** The files of a message or a task: pictures in a uniform grid to look at, the others to open. */
 export function FileList({ files, align = "start", className = "" }: { files: AgentFile[]; align?: "start" | "end"; className?: string }) {
   if (!files.length) return null;
@@ -501,6 +566,7 @@ export function FileList({ files, align = "start", className = "" }: { files: Ag
       pictures.map((p) => ({ src: p.url, alt: p.name })),
       index,
     );
+  const thumbOf = (f: AgentFile) => f.thumbnailUrl ?? attachmentThumbnailUrl(f.url) ?? f.url;
   const gridCols = pictures.length === 2 || pictures.length === 4 ? "grid-cols-2" : "grid-cols-3";
   return (
     <div className={`flex flex-col gap-2 ${align === "end" ? "items-end" : "items-start"} ${className}`} data-agent-files data-align={align}>
@@ -511,9 +577,9 @@ export function FileList({ files, align = "start", className = "" }: { files: Ag
           title={pictures[0]!.name}
           aria-label={t("agents.files.open", { name: pictures[0]!.name })}
           onClick={() => open(0)}
-          className="block max-w-full overflow-hidden rounded-xl border border-line bg-fill outline-none hover:brightness-95 focus-visible:ring-2 focus-visible:ring-accent"
+          className="block h-48 w-64 max-w-full overflow-hidden rounded-xl border border-line bg-fill outline-none hover:brightness-95 focus-visible:ring-2 focus-visible:ring-accent sm:w-72"
         >
-          <img src={pictures[0]!.url} alt={pictures[0]!.name} loading="lazy" className="block max-h-52 max-w-full object-contain sm:max-w-80" />
+          <LazyThumb thumbSrc={thumbOf(pictures[0]!)} alt={pictures[0]!.name} className="block size-full object-contain" />
         </button>
       )}
       {pictures.length > 1 && (
@@ -527,7 +593,7 @@ export function FileList({ files, align = "start", className = "" }: { files: Ag
               onClick={() => open(i)}
               className="size-24 max-w-full overflow-hidden rounded-xl border border-line bg-fill outline-none hover:brightness-95 focus-visible:ring-2 focus-visible:ring-accent sm:size-28"
             >
-              <img src={f.url} alt={f.name} loading="lazy" className="block size-full object-cover" />
+              <LazyThumb thumbSrc={thumbOf(f)} alt={f.name} className="block size-full object-cover" />
             </button>
           ))}
         </div>
@@ -537,9 +603,8 @@ export function FileList({ files, align = "start", className = "" }: { files: Ag
           {others.map((f) => (
             <a
               key={f.id}
-              href={f.url}
-              target="_blank"
-              rel="noopener"
+              href={`${f.url}?download=1`}
+              download={f.name}
               title={f.name}
               className="max-w-full rounded-xl outline-none hover:brightness-95 focus-visible:ring-2 focus-visible:ring-accent"
             >

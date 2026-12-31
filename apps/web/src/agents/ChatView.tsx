@@ -86,6 +86,7 @@ import { MemoryPanel } from "./Memory";
 import { mergeChatMessageMentionIntoDraft, projectChats, projectPages, useMentions, type SlashCommand } from "./Mentions";
 import { ComposerErrorBar, MessageBox, SendButton } from "./MessageBox";
 import { AgentCascadeMenu, AgentCascadePicker, CASCADE_POPOVER_WIDTH, canChooseEffort, canChooseModel, compactTuneSummary, EffortPicker, ModelPicker } from "./ModelPicker";
+import { useMobileHeader } from "./mobileHeader";
 import { PaneResizeHandle, splitPaneKey, usePaneState } from "./pane";
 import { AgentMark, Ago, agentState, Button, cardClass, clock, CopyMarkdownButton, IconButton, Picker, QuotaRing, StatusText } from "./parts";
 import { FileTypeIcon, inlineImage, RichText } from "./RichText";
@@ -882,7 +883,7 @@ export function ChatContextPopoverBody({
         <p className="text-xs leading-snug text-pretty text-dim" data-context-cli-note="">
           {t("agents.chat.context.cliNativeNote")}
         </p>
-        <div className="flex items-center justify-end">
+        <div className="flex items-center justify-center">
           <Button small variant="plain" disabled={!canCompact || compacting} onClick={onCompact} data-context-compact-button="">
             <Minimize2 size={14} aria-hidden />
             {t("agents.chat.context.compactNow")}
@@ -975,7 +976,29 @@ const briefText = (text: string, max = 36) => {
   return one.length > max ? `${one.slice(0, max - 1).trimEnd()}…` : one;
 };
 
-type Read = { chat: AgentChatInfo; usageBy?: AgentUsage[]; messages: AgentMessageInfo[]; tasks: Record<string, AgentTaskInfo[]>; talks?: Record<string, AgentChatTalkInfo[]>; liveActivity?: AgentChatActivity | null };
+type Read = {
+  chat: AgentChatInfo;
+  usageBy?: AgentUsage[];
+  messages: AgentMessageInfo[];
+  tasks: Record<string, AgentTaskInfo[]>;
+  talks?: Record<string, AgentChatTalkInfo[]>;
+  liveActivity?: AgentChatActivity | null;
+  hasMore?: boolean;
+  oldestSeq?: number | null;
+  latestSeq?: number | null;
+  nextBeforeSeq?: number | null;
+  nextAfterSeq?: number | null;
+};
+
+/** Merges chat message pages deduplicated by id and ordered by ascending seq. */
+export function mergeChatMessages(existing: readonly AgentMessageInfo[], incoming: readonly AgentMessageInfo[]): AgentMessageInfo[] {
+  if (!existing.length) return [...incoming].sort((a, b) => a.seq - b.seq);
+  if (!incoming.length) return [...existing].sort((a, b) => a.seq - b.seq);
+  const byId = new Map<string, AgentMessageInfo>();
+  for (const m of existing) byId.set(m.id, m);
+  for (const m of incoming) byId.set(m.id, m);
+  return [...byId.values()].sort((a, b) => a.seq - b.seq);
+}
 
 /** The conversations about a project, or about all tasks, or those with one agent: which ones there are, and the one that is open. */
 export function ChatView({ spaces, project, agentIds }: { spaces: AgentSpace[]; project: AgentProject | null; agentIds?: string[] }) {
@@ -1259,6 +1282,7 @@ function Conversation({
   onOpen: (id: string) => void;
 }) {
   const { spaceId, name: spaceName, agents, allAgents, projects, tasks: liveTasks, openTask, canEdit: mayEdit } = useAgentSpace();
+  const mobileHeader = useMobileHeader();
   const [, setParams] = usePaneSearchParams();
   const [importOpen, setImportOpen] = useState(false);
   const [exportFeedback, setExportFeedback] = useState<ChatExportFeedback | null>(null);
@@ -1319,7 +1343,24 @@ function Conversation({
   const say = useAgentAction<{ message: AgentMessageInfo }>(spaceId);
   const read = useQuery({
     queryKey: ["agents", spaceId, "chat", chat?.id],
-    queryFn: () => api<Read>(spacePath(spaceId, `/chats/${chat!.id}`)),
+    queryFn: async () => {
+      const prev = qc.getQueryData<Read>(["agents", spaceId, "chat", chat!.id]);
+      if (prev && prev.latestSeq != null) {
+        const inc = await api<Read>(spacePath(spaceId, `/chats/${chat!.id}?limit=30&afterSeq=${prev.latestSeq}`));
+        const merged = mergeChatMessages(prev.messages, inc.messages);
+        return {
+          ...inc,
+          messages: merged,
+          tasks: { ...prev.tasks, ...inc.tasks },
+          talks: { ...(prev.talks ?? {}), ...(inc.talks ?? {}) },
+          hasMore: prev.hasMore,
+          oldestSeq: prev.oldestSeq ?? inc.oldestSeq ?? null,
+          latestSeq: merged.at(-1)?.seq ?? prev.latestSeq,
+          nextBeforeSeq: prev.nextBeforeSeq ?? null,
+        };
+      }
+      return api<Read>(spacePath(spaceId, `/chats/${chat!.id}?limit=30`));
+    },
     enabled: !!chat,
     // News come by themselves; this only makes up for a lost one.
     refetchInterval: (q) => {
@@ -1442,8 +1483,26 @@ function Conversation({
     setTasksPref(() => (opening ? "open" : "closed"));
   };
 
+  const [olderPages, setOlderPages] = useState<{
+    messages: AgentMessageInfo[];
+    tasks: Record<string, AgentTaskInfo[]>;
+    talks: Record<string, AgentChatTalkInfo[]>;
+    nextBeforeSeq: number | null;
+    hasMore: boolean;
+  } | null>(null);
+  const loadingOlderRef = useRef(false);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const pendingAnchorRef = useRef<{ prevHeight: number; prevTop: number } | null>(null);
+  const programmaticScrollRef = useRef(false);
+  const nextBeforeSeq = olderPages ? olderPages.nextBeforeSeq : (read.data?.nextBeforeSeq ?? null);
+  const hasMoreOlder = olderPages ? olderPages.hasMore : Boolean(read.data?.hasMore && read.data?.nextBeforeSeq != null);
+
   const recallingIds = useRef(new Set<string>());
-  const serverMessages = inTurn((read.data?.messages ?? []).filter((m) => (m.kind !== "status_update" || isSwitchNotice(m)) && !recallingIds.current.has(m.id)));
+  const rawServerMessages = useMemo(
+    () => mergeChatMessages(olderPages?.messages ?? [], read.data?.messages ?? []),
+    [olderPages?.messages, read.data?.messages],
+  );
+  const serverMessages = inTurn(rawServerMessages.filter((m) => (m.kind !== "status_update" || isSwitchNotice(m)) && !recallingIds.current.has(m.id)));
   const { messages, optimisticById } = mergeOptimisticMessages(serverMessages, optimistic, spaceId, `chat:${chat?.id ?? NEW}`);
   const last = messages.at(-1);
   const lastTalk = [...messages].reverse().find((m) => !isReceipt(m) && !isSwitchNotice(m));
@@ -1683,8 +1742,48 @@ function Conversation({
   const [note, setNote] = useState("");
   useLayoutEffect(() => {
     const el = scroller.current;
-    if (el && paneShown && atBottom) el.scrollTop = el.scrollHeight;
-  }, [last?.id, waiting, shown, paneShown, atBottom, read.data?.liveActivity?.tools.length]);
+    if (!el) return;
+    if (pendingAnchorRef.current) {
+      const { prevHeight, prevTop } = pendingAnchorRef.current;
+      pendingAnchorRef.current = null;
+      programmaticScrollRef.current = true;
+      el.scrollTop = prevTop + (el.scrollHeight - prevHeight);
+      requestAnimationFrame(() => {
+        programmaticScrollRef.current = false;
+      });
+      return;
+    }
+    if (paneShown && atBottom) {
+      programmaticScrollRef.current = true;
+      el.scrollTop = el.scrollHeight;
+      requestAnimationFrame(() => {
+        programmaticScrollRef.current = false;
+      });
+    }
+  }, [last?.id, waiting, shown, paneShown, atBottom, read.data?.liveActivity?.tools.length, olderPages?.messages.length]);
+
+  const loadOlder = useCallback(async () => {
+    if (!chat || !hasMoreOlder || nextBeforeSeq == null || loadingOlderRef.current) return;
+    loadingOlderRef.current = true;
+    setLoadingOlder(true);
+    const el = scroller.current;
+    if (el) pendingAnchorRef.current = { prevHeight: el.scrollHeight, prevTop: el.scrollTop };
+    try {
+      const res = await api<Read>(spacePath(spaceId, `/chats/${chat.id}?limit=30&beforeSeq=${nextBeforeSeq}`));
+      setOlderPages((prev) => ({
+        messages: mergeChatMessages(res.messages, prev?.messages ?? []),
+        tasks: { ...(prev?.tasks ?? {}), ...res.tasks },
+        talks: { ...(prev?.talks ?? {}), ...(res.talks ?? {}) },
+        nextBeforeSeq: res.nextBeforeSeq ?? null,
+        hasMore: Boolean(res.hasMore && res.nextBeforeSeq != null),
+      }));
+    } catch {
+      pendingAnchorRef.current = null;
+    } finally {
+      loadingOlderRef.current = false;
+      setLoadingOlder(false);
+    }
+  }, [chat, hasMoreOlder, nextBeforeSeq, spaceId]);
 
   useEffect(() => {
     if (!canEdit || !paneShown) return;
@@ -1954,6 +2053,10 @@ function Conversation({
               const el = e.currentTarget;
               setAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight <= 48);
               if (selection) setSelection(null);
+              mobileHeader.reportScroll(el.scrollTop, { programmatic: programmaticScrollRef.current });
+              if (!programmaticScrollRef.current && el.scrollTop <= 120 && hasMoreOlder && !loadingOlderRef.current) {
+                void loadOlder();
+              }
             }}
             className="ag-scroll flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-3 pt-4 @3xl:px-6 @3xl:pt-6"
           >
@@ -1978,6 +2081,12 @@ function Conversation({
               </div>
             ) : (
               <ol className="mx-auto max-w-3xl space-y-4">
+                {loadingOlder && (
+                  <li className="flex h-8 items-center justify-center text-xs text-dim" role="status" data-chat-loading-older="">
+                    <Loader2 size={14} className="mr-1.5 animate-spin" aria-hidden />
+                    {t("common.loading")}
+                  </li>
+                )}
                 {messages.map((m, i) => {
                   const prevTalk = messages
                     .slice(0, i)

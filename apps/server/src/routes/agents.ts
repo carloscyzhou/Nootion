@@ -854,7 +854,18 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
       .header("x-chat-export-missing", String(bundle.manifest.missingFiles.length))
       .send(bundle.zip);
   });
-  app.get<InChat>("/spaces/:spaceId/agents/chats/:chatId", async (req) => chats.read(inPerson(req, req.params.spaceId), req.params.spaceId, req.params.chatId));
+  app.get<InChat & { Querystring: { limit?: string; beforeSeq?: string; afterSeq?: string } }>("/spaces/:spaceId/agents/chats/:chatId", async (req) => {
+    const parseIntOpt = (v?: string) => {
+      if (v === undefined || v === "") return undefined;
+      const n = Number(v);
+      return Number.isInteger(n) && n >= 0 ? n : undefined;
+    };
+    return chats.read(inPerson(req, req.params.spaceId), req.params.spaceId, req.params.chatId, {
+      limit: parseIntOpt(req.query.limit),
+      beforeSeq: parseIntOpt(req.query.beforeSeq),
+      afterSeq: parseIntOpt(req.query.afterSeq),
+    });
+  });
   app.patch<InChat>("/spaces/:spaceId/agents/chats/:chatId", async (req) => {
     const { spaceId, chatId } = req.params;
     // The agent that answers in it finds a name for it, and changes nothing else.

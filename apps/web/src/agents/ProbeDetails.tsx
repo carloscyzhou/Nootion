@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { ChevronRight } from "lucide-react";
 import { t, type AgentQuotaProbe, type MessageKey } from "@nootion/shared";
 import { Badge } from "../ui/badge";
@@ -13,13 +14,14 @@ const OUTCOME_BADGE: Record<AgentQuotaProbe["outcome"], { variant: "neutral" | "
 /** Flat, token-only probe diagnostic view showing command, time, exit code, decision basis, and sanitized raw output. */
 export function ProbeDetails({
   probe,
-  collapsible = false,
+  collapsible = true,
   defaultOpen = false,
 }: {
   probe: AgentQuotaProbe;
   collapsible?: boolean;
   defaultOpen?: boolean;
 }) {
+  const [open, setOpen] = useState(defaultOpen);
   const { variant, label } = OUTCOME_BADGE[probe.outcome];
   const exitText = probe.exitCode === null ? "—" : String(probe.exitCode);
 
@@ -71,12 +73,18 @@ export function ProbeDetails({
   if (!collapsible) return body;
 
   return (
-    <details className="group mt-2" open={defaultOpen} data-probe-collapsible>
-      <summary className="inline-flex h-8 cursor-pointer list-none items-center gap-1 rounded-lg text-xs font-medium text-link outline-none focus-visible:ring-2 focus-visible:ring-accent [&::-webkit-details-marker]:hidden">
+    <div className="mt-2" data-probe-collapsible data-probe-open={open ? "true" : "false"}>
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg text-xs font-medium text-link outline-none focus-visible:ring-2 focus-visible:ring-accent"
+        data-probe-toggle=""
+      >
         <span>{t("agents.quota.probe.show")}</span>
-        <ChevronRight size={16} className="shrink-0 text-dim transition-transform group-open:rotate-90" />
-      </summary>
-      <div className="mt-2 rounded-xl bg-canvas p-4 ring-1 ring-line">{body}</div>
-    </details>
+        <ChevronRight size={16} className={`shrink-0 text-dim transition-transform ${open ? "rotate-90" : ""}`} />
+      </button>
+      {open && <div className="mt-2 rounded-xl bg-canvas p-4 ring-1 ring-line">{body}</div>}
+    </div>
   );
 }

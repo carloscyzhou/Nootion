@@ -8,6 +8,7 @@ import { api } from "../lib/api";
 import { copyText } from "../lib/browser";
 import { openImageViewer } from "../editor/imageViewer";
 import { parseFileLink, type FileLinkTarget } from "./fileLinks";
+import { attachmentThumbnailUrl, LazyThumb } from "./Files";
 import { useFilePreview } from "./FileViewer";
 
 const LETTERS: Record<string, string> = {
@@ -144,18 +145,25 @@ function ChatLinkChip({ href, chatRef, label }: { href: string; chatRef: ChatMen
 }
 
 /** Always as tall, whatever it shows: nothing moves when it arrives. */
-const Picture = ({ src, alt }: { src: string; alt: string }) => (
-  <button
-    type="button"
-    title={alt}
-    aria-label={t("agents.files.open", { name: alt })}
-    onClick={() => openImageViewer([{ src, alt }])}
-    className="my-1 block h-72 max-w-full overflow-hidden rounded-xl border border-line bg-card outline-none hover:brightness-95 focus-visible:ring-2 focus-visible:ring-accent"
-    data-inline-picture
-  >
-    <img src={src} alt={alt} loading="lazy" className="block h-full max-w-full object-contain" />
-  </button>
-);
+const Picture = ({ src, alt }: { src: string; alt: string }) => {
+  const thumb = attachmentThumbnailUrl(src);
+  return (
+    <button
+      type="button"
+      title={alt}
+      aria-label={t("agents.files.open", { name: alt })}
+      onClick={() => openImageViewer([{ src, alt }])}
+      className="my-1 block h-72 w-72 max-w-full overflow-hidden rounded-xl border border-line bg-card outline-none hover:brightness-95 focus-visible:ring-2 focus-visible:ring-accent"
+      data-inline-picture
+    >
+      {thumb ? (
+        <LazyThumb thumbSrc={thumb} alt={alt} className="block size-full object-contain" />
+      ) : (
+        <img src={src} alt={alt} loading="lazy" className="block h-full max-w-full object-contain" />
+      )}
+    </button>
+  );
+};
 
 function FileLinkButton({ target, label, code, onOpen }: { target: FileLinkTarget; label: string; code?: boolean; onOpen: (target: FileLinkTarget) => void }) {
   const full = `${target.path}${target.line ? `:${target.line}${target.endLine && target.endLine > target.line ? `-${target.endLine}` : ""}` : ""}`;

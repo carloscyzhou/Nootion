@@ -896,7 +896,7 @@ export function Segments<T extends string>({
   disabled,
   className = "",
 }: {
-  options: { value: T; label: string; data?: string }[];
+  options: { value: T; label: ReactNode; data?: string }[];
   value: T | undefined;
   onChange: (value: T) => void;
   label: string;

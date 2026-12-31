@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, notInArray, or } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, lt, ne, notInArray, or } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import {
   AGENT_MAX_BODY_CHARS,
@@ -651,25 +651,110 @@ export function createAgentChats(app: FastifyInstance) {
     };
   };
 
-  function sharedMessages(chat: Row, caller: AgentCaller, names = sharedNames(chat.spaceId, caller.userId)) {
-    const rows = db
-      .select()
-      .from(agentMessages)
-      .where(and(eq(agentMessages.spaceId, chat.spaceId), eq(agentMessages.threadId, threadOf(chat.id))))
-      .orderBy(asc(agentMessages.seq))
-      .all();
+  const DEFAULT_CHAT_PAGE_LIMIT = 30;
+  const clampChatLimit = (limit?: number) => Math.max(1, Math.min(200, Math.round(limit ?? DEFAULT_CHAT_PAGE_LIMIT) || DEFAULT_CHAT_PAGE_LIMIT));
+
+  function queryChatMessagesPage(
+    spaceId: string,
+    chatId: string,
+    opts?: { limit?: number; beforeSeq?: number; afterSeq?: number; excludeNoise?: boolean },
+  ) {
+    const limit = clampChatLimit(opts?.limit);
+    const baseConds = [
+      eq(agentMessages.spaceId, spaceId),
+      eq(agentMessages.threadId, threadOf(chatId)),
+      ...(opts?.excludeNoise ? [ne(agentMessages.kind, "status_update")] : []),
+    ];
+    let rows: (typeof agentMessages.$inferSelect)[];
+    let hasMore = false;
+    if (opts?.beforeSeq !== undefined) {
+      const fetched = db
+        .select()
+        .from(agentMessages)
+        .where(and(...baseConds, lt(agentMessages.seq, opts.beforeSeq)))
+        .orderBy(desc(agentMessages.seq))
+        .limit(limit + 1)
+        .all();
+      hasMore = fetched.length > limit;
+      rows = fetched.slice(0, limit).reverse();
+    } else if (opts?.afterSeq !== undefined) {
+      const fetched = db
+        .select()
+        .from(agentMessages)
+        .where(and(...baseConds, gt(agentMessages.seq, opts.afterSeq)))
+        .orderBy(asc(agentMessages.seq))
+        .limit(limit + 1)
+        .all();
+      hasMore = fetched.length > limit;
+      rows = fetched.slice(0, limit);
+    } else {
+      const fetched = db
+        .select()
+        .from(agentMessages)
+        .where(and(...baseConds))
+        .orderBy(desc(agentMessages.seq))
+        .limit(limit + 1)
+        .all();
+      hasMore = fetched.length > limit;
+      rows = fetched.slice(0, limit).reverse();
+    }
+    const oldestSeq = rows[0]?.seq ?? null;
+    const latestSeq = rows.at(-1)?.seq ?? null;
+    const hasOlder =
+      oldestSeq !== null &&
+      !!db
+        .select({ id: agentMessages.id })
+        .from(agentMessages)
+        .where(and(...baseConds, lt(agentMessages.seq, oldestSeq)))
+        .limit(1)
+        .get();
+    const hasNewer =
+      latestSeq !== null &&
+      !!db
+        .select({ id: agentMessages.id })
+        .from(agentMessages)
+        .where(and(...baseConds, gt(agentMessages.seq, latestSeq)))
+        .limit(1)
+        .get();
+    return {
+      rows,
+      hasMore,
+      oldestSeq,
+      latestSeq,
+      nextBeforeSeq: hasOlder ? oldestSeq : null,
+      nextAfterSeq: hasNewer ? latestSeq : null,
+    };
+  }
+
+  function sharedMessages(
+    chat: Row,
+    caller: AgentCaller,
+    names = sharedNames(chat.spaceId, caller.userId),
+    opts?: { limit?: number; beforeSeq?: number; afterSeq?: number },
+  ) {
+    const page = queryChatMessagesPage(chat.spaceId, chat.id, opts);
+    const { rows } = page;
     // Only link tasks still shared in this project.
     const tasks: Record<string, AgentTaskInfo[]> = {};
-    const rowIds = new Set(rows.map((m) => m.id));
-    const linked = db
-      .select({ id: agentTasks.id, messageId: agentTaskChats.messageId })
-      .from(agentTasks)
-      .innerJoin(agentTaskChats, eq(agentTaskChats.taskId, agentTasks.id))
-      .where(and(eq(agentTasks.spaceId, chat.spaceId), eq(agentTasks.projectId, chat.projectId!), eq(agentTaskChats.chatId, chat.id)))
-      .orderBy(asc(agentTasks.createdAt))
-      .all();
+    const rowIds = rows.map((m) => m.id);
+    const linked = rowIds.length
+      ? db
+          .select({ id: agentTasks.id, messageId: agentTaskChats.messageId })
+          .from(agentTasks)
+          .innerJoin(agentTaskChats, eq(agentTaskChats.taskId, agentTasks.id))
+          .where(
+            and(
+              eq(agentTasks.spaceId, chat.spaceId),
+              eq(agentTasks.projectId, chat.projectId!),
+              eq(agentTaskChats.chatId, chat.id),
+              inArray(agentTaskChats.messageId, rowIds),
+            ),
+          )
+          .orderBy(asc(agentTasks.createdAt))
+          .all()
+      : [];
     for (const link of linked) {
-      if (link.messageId && rowIds.has(link.messageId)) (tasks[link.messageId] ??= []).push(collab.getTask(chat.spaceId, link.id, caller));
+      if (link.messageId) (tasks[link.messageId] ??= []).push(collab.getTask(chat.spaceId, link.id, caller));
     }
     const messages = rows.map((m): AgentMessageInfo => {
       const senderName =
@@ -712,7 +797,15 @@ export function createAgentChats(app: FastifyInstance) {
         createdAt: m.createdAt.toISOString(),
       };
     });
-    return { messages, tasks };
+    return {
+      messages,
+      tasks,
+      hasMore: page.hasMore,
+      oldestSeq: page.oldestSeq,
+      latestSeq: page.latestSeq,
+      nextBeforeSeq: page.nextBeforeSeq,
+      nextAfterSeq: page.nextAfterSeq,
+    };
   }
 
   /** Distinct participating agent labels for a conversation (sanitized to kind labels for shared peer chats). */
@@ -1021,28 +1114,21 @@ export function createAgentChats(app: FastifyInstance) {
       const userNames = isPeer
         ? shared!.userNames
         : new Map(db.select({ id: users.id, name: users.name }).from(users).all().map((u) => [u.id, u.name]));
-      const allRows = db
-        .select()
-        .from(agentMessages)
-        .where(and(eq(agentMessages.spaceId, spaceId), eq(agentMessages.threadId, threadOf(chat.id))))
-        .orderBy(asc(agentMessages.seq))
-        .all();
-      const filtered = input.excludeNoise ? allRows.filter((m) => m.kind !== "status_update") : allRows;
-      const total = filtered.length;
-      let pageRows: typeof filtered;
-      let hasMore = false;
-      if (input.beforeSeq !== undefined) {
-        const older = filtered.filter((m) => m.seq < input.beforeSeq!);
-        hasMore = older.length > input.limit;
-        pageRows = older.slice(-input.limit);
-      } else if (input.afterSeq !== undefined) {
-        const newer = filtered.filter((m) => m.seq > input.afterSeq!);
-        hasMore = newer.length > input.limit;
-        pageRows = newer.slice(0, input.limit);
-      } else {
-        hasMore = filtered.length > input.limit;
-        pageRows = filtered.slice(-input.limit);
-      }
+      const totalRow = db.$client
+        .prepare(
+          input.excludeNoise
+            ? "SELECT COUNT(*) AS n FROM agent_messages WHERE space_id = ? AND thread_id = ? AND kind <> 'status_update'"
+            : "SELECT COUNT(*) AS n FROM agent_messages WHERE space_id = ? AND thread_id = ?",
+        )
+        .get(spaceId, threadOf(chat.id)) as { n: number } | undefined;
+      const total = totalRow?.n ?? 0;
+      const page = queryChatMessagesPage(spaceId, chat.id, {
+        limit: input.limit,
+        beforeSeq: input.beforeSeq,
+        afterSeq: input.afterSeq,
+        excludeNoise: input.excludeNoise,
+      });
+      const pageRows = page.rows;
       const messages = pageRows.map((m): AgentMessageInfo => {
         const senderName =
           m.fromType === "system"
@@ -1086,20 +1172,21 @@ export function createAgentChats(app: FastifyInstance) {
       });
       const archived = isArchivedFor(caller.userId, chat.id);
       const base = isPeer ? sharedInfo(chat, shared!.cleanText, undefined, archived) : toInfo(chat, 0, undefined, archived);
-      const agentsList = chatAgentLabels(chat, allRows, ownAgentNames);
-      const oldestSeq = pageRows[0]?.seq ?? null;
-      const latestSeq = pageRows.at(-1)?.seq ?? null;
-      const hasOlder = oldestSeq !== null && filtered.some((m) => m.seq < oldestSeq);
-      const hasNewer = latestSeq !== null && filtered.some((m) => m.seq > latestSeq);
+      const agentSenderRows = db
+        .selectDistinct({ fromType: agentMessages.fromType, fromAgentId: agentMessages.fromAgentId })
+        .from(agentMessages)
+        .where(and(eq(agentMessages.spaceId, spaceId), eq(agentMessages.threadId, threadOf(chat.id)), eq(agentMessages.fromType, "agent")))
+        .all();
+      const agentsList = chatAgentLabels(chat, agentSenderRows, ownAgentNames);
       return {
         chat: { ...base, agents: agentsList },
         messages,
         total,
-        hasMore,
-        oldestSeq,
-        latestSeq,
-        nextBeforeSeq: hasOlder ? oldestSeq : null,
-        nextAfterSeq: hasNewer ? latestSeq : null,
+        hasMore: page.hasMore,
+        oldestSeq: page.oldestSeq,
+        latestSeq: page.latestSeq,
+        nextBeforeSeq: page.nextBeforeSeq,
+        nextAfterSeq: page.nextAfterSeq,
       };
     },
 
@@ -1295,16 +1382,84 @@ export function createAgentChats(app: FastifyInstance) {
       return toInfo(db.update(agentChats).set({ title }).where(eq(agentChats.id, id)).returning().get());
     },
 
-    read(caller: AgentCaller, spaceId: string, id: string): { chat: AgentChatInfo; usageBy: AgentUsage[]; messages: AgentMessageInfo[]; tasks: Record<string, AgentTaskInfo[]>; talks: Record<string, AgentChatTalkInfo[]>; liveActivity: AgentChatActivity | null } {
+    read(
+      caller: AgentCaller,
+      spaceId: string,
+      id: string,
+      opts?: { limit?: number; beforeSeq?: number; afterSeq?: number },
+    ): {
+      chat: AgentChatInfo;
+      usageBy: AgentUsage[];
+      messages: AgentMessageInfo[];
+      tasks: Record<string, AgentTaskInfo[]>;
+      talks: Record<string, AgentChatTalkInfo[]>;
+      liveActivity: AgentChatActivity | null;
+      hasMore: boolean;
+      oldestSeq: number | null;
+      latestSeq: number | null;
+      nextBeforeSeq: number | null;
+      nextAfterSeq: number | null;
+    } {
       const peer = row(spaceId, id);
       if (caller.type === "human" && peer?.projectId && peer.ownerUserId !== caller.userId) {
         requireProject(spaceId, peer.projectId);
         const names = sharedNames(spaceId, caller.userId);
-        return { chat: sharedInfo(peer, names.cleanText, undefined, isArchivedFor(caller.userId, peer.id)), ...sharedMessages(peer, caller, names), usageBy: [], talks: {}, liveActivity: null };
+        return {
+          chat: sharedInfo(peer, names.cleanText, undefined, isArchivedFor(caller.userId, peer.id)),
+          ...sharedMessages(peer, caller, names, opts),
+          usageBy: [],
+          talks: {},
+          liveActivity: null,
+        };
       }
       const chat = own(caller, spaceId, id);
       const viewer = collab.viewerOf(caller, false);
-      const { messages } = collab.getThread(spaceId, { threadId: threadOf(id), recentLimit: 500, viewer });
+      const page = queryChatMessagesPage(spaceId, id, opts);
+      const agentNames = new Map(db.select({ id: agents.id, name: agents.name }).from(agents).where(eq(agents.spaceId, spaceId)).all().map((a) => [a.id, a.name]));
+      const userNames = new Map(db.select({ id: users.id, name: users.name }).from(users).all().map((u) => [u.id, u.name]));
+      const messages = page.rows.map((m): AgentMessageInfo => {
+        const senderName =
+          m.fromType === "system"
+            ? "System"
+            : m.fromType === "agent"
+              ? m.fromAgentId
+                ? (agentNames.get(m.fromAgentId) ?? "Agent")
+                : "Agent"
+              : m.fromUserId
+                ? (userNames.get(m.fromUserId) ?? "Human")
+                : "Human";
+        return {
+          id: m.id,
+          seq: m.seq,
+          cursor: `seq:${m.seq}`,
+          spaceId: m.spaceId,
+          projectId: m.projectId,
+          threadId: m.threadId,
+          taskId: m.taskId,
+          fromType: m.fromType,
+          fromUserId: m.fromUserId,
+          fromAgentId: m.fromAgentId,
+          toAgentId: m.toAgentId,
+          senderName,
+          recipientName: m.toAgentId ? (agentNames.get(m.toAgentId) ?? null) : null,
+          kind: m.kind,
+          body: m.body,
+          files: agentFilesOf(db, m.fileIds),
+          attachmentUrl: m.attachmentUrl,
+          replyToId: m.replyToId,
+          mentions: m.mentions,
+          round: m.round,
+          pageId: m.pageId,
+          commentThreadId: m.commentThreadId,
+          answeredAt: m.answeredAt?.toISOString() ?? null,
+          question: null,
+          answerTo: null,
+          readBy: m.readBy,
+          activity: m.activity ?? undefined,
+          interrupt: m.interrupt || undefined,
+          createdAt: m.createdAt.toISOString(),
+        };
+      });
       const made = messages.length
         ? db
             .select({ id: agentTasks.id, for: agentTaskChats.messageId })
@@ -1320,8 +1475,19 @@ export function createAgentChats(app: FastifyInstance) {
         .flat()
         .filter((x) => x.status === "claimed" || x.status === "in_progress").length;
       const info = toInfo(chat, runningTasksCount);
-      const names = new Map(db.select({ id: agents.id, name: agents.name }).from(agents).where(eq(agents.spaceId, spaceId)).all().map((a) => [a.id, a.name]));
-      return { chat: info, usageBy: usageList(chat.usageBy, names), messages, tasks, talks: collab.talksDuring(spaceId, chat.projectId, chatTurns(messages, id), viewer), liveActivity: info.waiting ? (liveActivity.get(id) ?? null) : null };
+      return {
+        chat: info,
+        usageBy: usageList(chat.usageBy, agentNames),
+        messages,
+        tasks,
+        talks: collab.talksDuring(spaceId, chat.projectId, chatTurns(messages, id), viewer),
+        liveActivity: info.waiting ? (liveActivity.get(id) ?? null) : null,
+        hasMore: page.hasMore,
+        oldestSeq: page.oldestSeq,
+        latestSeq: page.latestSeq,
+        nextBeforeSeq: page.nextBeforeSeq,
+        nextAfterSeq: page.nextAfterSeq,
+      };
     },
 
     projectOf: (caller: AgentCaller, spaceId: string, id: string) => own(caller, spaceId, id).projectId,

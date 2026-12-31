@@ -49,6 +49,7 @@ import { agentState, Ago, areaClass, Button, cardClass, Clamp, clock, headingCla
 import { AgentsPicker, PriorityPicker, ProjectPicker, ReviewMode, TasksPicker } from "./pickers";
 import { Popover } from "../database/Popover";
 import { ProbeDetails } from "./ProbeDetails";
+import { useMobileHeader } from "./mobileHeader";
 import { RichText } from "./RichText";
 import { Section } from "./Split";
 import { Timeline } from "./Timeline";
@@ -57,6 +58,7 @@ import { UsageTable, usageText, withRest } from "./Usage";
 
 export function TaskView({ task }: { task: AgentTaskInfo }) {
   const space = useAgentSpace();
+  const mobileHeader = useMobileHeader();
   const { spaceId, openTask, tasks } = space;
   const canEdit = !task.readOnly && mayChange(space, task);
   const [editing, setEditing] = useState(false);
@@ -387,7 +389,12 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
       {/* Mobile single active pane (< @4xl) */}
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden @4xl:hidden">
         {mobileTab === "details" ? (
-          <div className="ag-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-3.5 py-4">{detailsBody}</div>
+          <div
+            className="ag-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-3.5 py-4"
+            onScroll={(e) => mobileHeader.reportScroll(e.currentTarget.scrollTop)}
+          >
+            {detailsBody}
+          </div>
         ) : (
           <section className="flex min-h-0 flex-1 flex-col overflow-hidden pt-3.5" aria-label={t("agents.activity")}>
             <Timeline key={task.id} taskId={task.id} sendBack={sendBack} onSentBack={() => setSendBack(0)} />
@@ -758,7 +765,7 @@ function Stopped({ task }: { task: AgentTaskInfo }) {
         </details>
       )}
       {waiting && <SwitchAgent task={task} />}
-      {probe && <ProbeDetails probe={probe} collapsible defaultOpen />}
+      {probe && <ProbeDetails probe={probe} collapsible />}
     </Notice>
   );
 }
@@ -778,7 +785,7 @@ function SwitchAgent({ task }: { task: AgentTaskInfo }) {
     .sort((a, b) => leftOrHalf(b) - leftOrHalf(a));
   if (!others.length) return null;
   return (
-    <div className="mt-3" data-switch-agent>
+    <div className="mt-3 flex justify-center" data-switch-agent>
       <button type="button" ref={trigger} aria-haspopup="dialog" aria-expanded={open} disabled={act.isPending}
         className="h-9 max-w-full truncate rounded-lg bg-fill px-3 text-sm font-medium text-ink hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
         onClick={() => setOpen(!open)}>

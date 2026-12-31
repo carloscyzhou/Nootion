@@ -36,8 +36,8 @@ const draftFiles = (items: Files["items"], lastRemoved: Files["lastRemoved"] = n
 describe("the files of agents' messages and tasks", () => {
   it("are pictures to look at, or files to open", () => {
     const html = shown([file("a.png", "image/png"), file("build.log", "text/plain")]);
-    expect(html).toContain('<img src="/api/attachments/a.png" alt="a.png"');
-    expect(html).toContain('<a href="/api/attachments/build.log" target="_blank" rel="noopener"');
+    expect(html).toContain('<img src="/api/attachments/a.png/thumbnail" alt="a.png"');
+    expect(html).toContain('<a href="/api/attachments/build.log?download=1" download="build.log"');
     expect(html).not.toContain('<img src="/api/attachments/build.log"');
   });
 

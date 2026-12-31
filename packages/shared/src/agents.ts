@@ -1217,6 +1217,8 @@ export interface AgentFile {
   mimeType: string;
   size: number;
   url: string;
+  /** Compressed thumbnail URL for image attachments (same permission boundary as `url`). */
+  thumbnailUrl?: string;
 }
 
 export interface AgentMessageInfo {

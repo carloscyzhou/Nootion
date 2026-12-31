@@ -1,12 +1,15 @@
-import { useState, type ReactNode } from "react";
-import { GitPullRequest, MessageSquareText, Pause } from "lucide-react";
+import { useMemo, useState, type ReactNode } from "react";
+import { GitPullRequest, MessageSquareText, Pause, X } from "lucide-react";
 import { t, type AgentChatInfo, type AgentInfo, type AgentTaskInfo } from "@nootion/shared";
+import { Avatar } from "../components/Avatar";
 import { SkeletonBar } from "../components/Skeleton";
+import { useUserDirectory } from "../lib/queries";
 import { getTabs, openInTab } from "../lib/tabs";
 import { Badge } from "../ui/badge";
 import { Progress as Bar } from "../ui/progress";
-import { blockedText, forPeople, groupTasks, holdersOf, isRounds, progressText, stageOf, STAGES, useAgentAction, type AgentSpace, type Stage } from "./data";
+import { blockedText, forPeople, groupTasks, heldUp, holdersOf, isRounds, progressText, stageOf, STAGES, useAgentAction, type AgentSpace, type Stage } from "./data";
 import { LazyScroll } from "./LazyScroll";
+import { useMobileHeader } from "./mobileHeader";
 import { buildAgentsPath } from "./pane";
 import { AgentMark, agentState, Ago, clock, holdsBack, IconButton, isFull, LastSign, loadOf, PriorityMark, quotaText } from "./parts";
 import { fmtTokens } from "./Usage";
@@ -70,6 +73,66 @@ export function BoardSkeleton() {
   );
 }
 
+export interface BoardUserFilter {
+  mode: "all" | "mine" | "selected";
+  userIds: string[];
+}
+
+export const DEFAULT_BOARD_USER_FILTER: BoardUserFilter = { mode: "all", userIds: [] };
+
+const BOARD_FILTER_STORAGE_PREFIX = "nootion-board-user-filter:";
+
+export function loadBoardUserFilter(scopeKey: string): BoardUserFilter {
+  try {
+    const raw = localStorage.getItem(`${BOARD_FILTER_STORAGE_PREFIX}${scopeKey}`);
+    if (!raw) return DEFAULT_BOARD_USER_FILTER;
+    const parsed = JSON.parse(raw) as Partial<BoardUserFilter>;
+    const mode = parsed.mode === "mine" || parsed.mode === "selected" ? parsed.mode : "all";
+    const userIds = Array.isArray(parsed.userIds) ? parsed.userIds.filter((x): x is string => typeof x === "string") : [];
+    return mode === "selected" && !userIds.length ? DEFAULT_BOARD_USER_FILTER : { mode, userIds };
+  } catch {
+    return DEFAULT_BOARD_USER_FILTER;
+  }
+}
+
+export function saveBoardUserFilter(scopeKey: string, filter: BoardUserFilter): void {
+  try {
+    localStorage.setItem(`${BOARD_FILTER_STORAGE_PREFIX}${scopeKey}`, JSON.stringify(filter));
+  } catch {
+    // Ignore storage quota / privacy mode failures.
+  }
+}
+
+/** Filters tasks by user selection (all / mine / multi-selected user IDs). */
+export function filterTasksByUser(tasks: AgentTaskInfo[], filter: BoardUserFilter, currentUserId?: string): AgentTaskInfo[] {
+  if (filter.mode === "all") return tasks;
+  if (filter.mode === "mine") return currentUserId ? tasks.filter((x) => x.ownerUserId === currentUserId) : tasks;
+  if (!filter.userIds.length) return tasks;
+  const set = new Set(filter.userIds);
+  return tasks.filter((x) => !!x.ownerUserId && set.has(x.ownerUserId));
+}
+
+/** Computes deduplicated in-progress and blocked/attention counts for the Board tab badge. */
+export function boardTabCounts(
+  tasks: AgentTaskInfo[],
+  activeChats: AgentChatInfo[],
+  _currentUserId?: string,
+): { inProgress: number; blocked: number } {
+  const uniqueTasks = new Map<string, AgentTaskInfo>();
+  for (const task of tasks) uniqueTasks.set(task.id, task);
+  const list = [...uniqueTasks.values()];
+  const uniqueChatIds = new Set(activeChats.map((c) => c.id));
+  const { blocked: heldBlocked, asking } = heldUp(list);
+  const blocked = heldBlocked + asking;
+  let inProgress = uniqueChatIds.size;
+  for (const task of list) {
+    if (["blocked", "failed"].includes(task.status)) continue;
+    if (task.openQuestion && forPeople(task.openQuestion)) continue;
+    if (stageOf(task) === "active") inProgress += 1;
+  }
+  return { inProgress, blocked };
+}
+
 /** What the agents work on, by who has to move next; each lane scrolls by itself. */
 export function Board({
   tasks,
@@ -78,6 +141,8 @@ export function Board({
   inProject,
   projectId,
   onOpenChat,
+  userFilter,
+  onUserFilterChange,
 }: {
   tasks: AgentTaskInfo[];
   activeChats?: AgentChatInfo[];
@@ -85,20 +150,67 @@ export function Board({
   inProject: boolean;
   projectId?: string | null;
   onOpenChat?: (chat: AgentChatInfo) => void;
+  userFilter?: BoardUserFilter;
+  onUserFilterChange?: (next: BoardUserFilter) => void;
 }) {
-  const groups = groupTasks(tasks, spaces[0]?.userId);
+  const currentUserId = spaces[0]?.userId;
+  const mobileHeader = useMobileHeader();
+  const users = useUserDirectory();
+  const userById = useMemo(() => new Map((users.data ?? []).map((u) => [u.id, u])), [users.data]);
+  const [localFilter, setLocalFilter] = useState<BoardUserFilter>(DEFAULT_BOARD_USER_FILTER);
+  const activeFilter = userFilter ?? localFilter;
+  const setFilter = (next: BoardUserFilter) => {
+    if (onUserFilterChange) onUserFilterChange(next);
+    else setLocalFilter(next);
+  };
+
+  const owners = useMemo(() => {
+    const seen = new Map<string, { id: string; name: string; avatarUrl?: string | null }>();
+    for (const task of tasks) {
+      if (!task.ownerUserId || seen.has(task.ownerUserId)) continue;
+      const u = userById.get(task.ownerUserId);
+      const name = u?.name ?? task.ownerName ?? task.ownerUserId.slice(0, 8);
+      seen.set(task.ownerUserId, { id: task.ownerUserId, name, avatarUrl: u?.avatarUrl });
+    }
+    return [...seen.values()];
+  }, [tasks, userById]);
+
+  const visibleTasks = useMemo(() => filterTasksByUser(tasks, activeFilter, currentUserId), [tasks, activeFilter, currentUserId]);
+  const visibleChats = useMemo(() => {
+    if (activeFilter.mode === "all") return activeChats;
+    if (activeFilter.mode === "mine") return activeChats.filter((c) => !c.readOnly);
+    if (!activeFilter.userIds.length) return activeChats;
+    return currentUserId && activeFilter.userIds.includes(currentUserId) ? activeChats.filter((c) => !c.readOnly) : [];
+  }, [activeChats, activeFilter, currentUserId]);
+
+  const toggleOwner = (ownerId: string) => {
+    if (activeFilter.mode === "selected") {
+      const exists = activeFilter.userIds.includes(ownerId);
+      const nextIds = exists ? activeFilter.userIds.filter((id) => id !== ownerId) : [...activeFilter.userIds, ownerId];
+      setFilter(nextIds.length ? { mode: "selected", userIds: nextIds } : DEFAULT_BOARD_USER_FILTER);
+    } else {
+      setFilter({ mode: "selected", userIds: [ownerId] });
+    }
+  };
+
+  const groups = groupTasks(visibleTasks, currentUserId);
   const [mobileStage, setMobileStage] = useState<OpenStage>(() =>
-    groups.attention.length ? "attention" : groups.active.length + activeChats.length ? "active" : groups.review.length ? "review" : "todo",
+    groups.attention.length ? "attention" : groups.active.length + visibleChats.length ? "active" : groups.review.length ? "review" : "todo",
   );
 
   const renderLane = (stage: OpenStage, place: string) => {
     const items = groups[stage];
-    const chatsHere = stage === "active" ? activeChats : [];
+    const chatsHere = stage === "active" ? visibleChats : [];
     const totalCount = items.length + chatsHere.length;
     return (
       <Lane key={stage} stage={stage} count={<Badge variant={stage === "attention" && totalCount ? "bad" : "neutral"}>{totalCount}</Badge>}>
         {totalCount > 0 ? (
-          <LazyScroll name={`${place}:${stage}:${inProject ? (projectId ?? tasks[0]?.project?.id ?? "project") : "all"}`} total={totalCount} className={LANE_ROWS}>
+          <LazyScroll
+            name={`${place}:${stage}:${inProject ? (projectId ?? tasks[0]?.project?.id ?? "project") : "all"}`}
+            total={totalCount}
+            onScrollTop={place === "lane" ? (top) => mobileHeader.reportScroll(top) : undefined}
+            className={LANE_ROWS}
+          >
             {(shown) => (
               <>
                 {chatsHere.slice(0, shown).map((chat) => {
@@ -107,7 +219,16 @@ export function Board({
                 })}
                 {items
                   .slice(0, Math.max(0, shown - chatsHere.length))
-                  .map((task) => <TaskCard key={task.id} task={task} space={spaces.find((s) => s.spaceId === task.spaceId)!} place={!inProject} />)}
+                  .map((task) => (
+                    <TaskCard
+                      key={task.id}
+                      task={task}
+                      space={spaces.find((s) => s.spaceId === task.spaceId)!}
+                      place={!inProject}
+                      ownerAvatarUrl={task.ownerUserId ? userById.get(task.ownerUserId)?.avatarUrl : undefined}
+                      onFilterOwner={toggleOwner}
+                    />
+                  ))}
               </>
             )}
           </LazyScroll>
@@ -120,11 +241,77 @@ export function Board({
 
   return (
     <div className={BOARD} data-board>
+      {/* User filter bar: All / Mine / Multi-select owner avatars / Clear */}
+      {owners.length > 0 && (
+        <div
+          className={`mb-3 flex h-9 shrink-0 items-center gap-1.5 overflow-x-auto [scrollbar-width:none] ${mobileHeader.compact ? "max-md:hidden" : ""}`}
+          data-board-user-filter
+        >
+          <button
+            type="button"
+            aria-pressed={activeFilter.mode === "all"}
+            onClick={() => setFilter(DEFAULT_BOARD_USER_FILTER)}
+            data-filter-mode="all"
+            className={`inline-flex h-8 shrink-0 items-center rounded-full px-3 text-xs font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+              activeFilter.mode === "all" ? "bg-ink text-card" : "bg-fill text-dim hover:text-ink"
+            }`}
+          >
+            {t("agents.board.filter.all")}
+          </button>
+          {currentUserId && (
+            <button
+              type="button"
+              aria-pressed={activeFilter.mode === "mine"}
+              onClick={() => setFilter({ mode: "mine", userIds: [] })}
+              data-filter-mode="mine"
+              className={`inline-flex h-8 shrink-0 items-center rounded-full px-3 text-xs font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                activeFilter.mode === "mine" ? "bg-ink text-card" : "bg-fill text-dim hover:text-ink"
+              }`}
+            >
+              {t("agents.board.filter.mine")}
+            </button>
+          )}
+          <span className="mx-0.5 h-4 w-px shrink-0 bg-line" aria-hidden />
+          {owners.map((owner) => {
+            const selected = activeFilter.mode === "selected" && activeFilter.userIds.includes(owner.id);
+            return (
+              <button
+                key={owner.id}
+                type="button"
+                aria-pressed={selected}
+                title={owner.name}
+                aria-label={owner.name}
+                onClick={() => toggleOwner(owner.id)}
+                data-filter-user={owner.id}
+                className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full pr-2.5 pl-1 text-xs font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                  selected ? "bg-accent text-white" : "bg-fill text-ink hover:bg-fill-hover"
+                }`}
+              >
+                <Avatar name={owner.name} url={owner.avatarUrl} size={22} />
+                <span className="max-w-24 truncate">{owner.name}</span>
+              </button>
+            );
+          })}
+          {activeFilter.mode !== "all" && (
+            <button
+              type="button"
+              onClick={() => setFilter(DEFAULT_BOARD_USER_FILTER)}
+              title={t("agents.board.filter.clear")}
+              aria-label={t("agents.board.filter.clear")}
+              data-filter-clear=""
+              className="inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-fill text-dim outline-none hover:bg-fill-hover hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              <X size={14} />
+            </button>
+          )}
+        </div>
+      )}
+
       {/* On a phone: one lane at a time */}
       <div className="mb-3 flex h-9 shrink-0 items-center gap-2 overflow-x-auto [scrollbar-width:none] @2xl:hidden" role="tablist">
         {OPEN_STAGES.map((stage) => {
           const active = mobileStage === stage;
-          const count = groups[stage].length + (stage === "active" ? activeChats.length : 0);
+          const count = groups[stage].length + (stage === "active" ? visibleChats.length : 0);
           return (
             <button
               key={stage}
@@ -210,10 +397,23 @@ export function TaskProgress({ task }: { task: AgentTaskInfo }) {
 /** Whether someone is at work on it now, so that signs of it are to be expected. */
 export const isAtWork = (task: AgentTaskInfo) => ["claimed", "in_progress"].includes(task.status) && !task.openQuestion;
 
-export function TaskCard({ task, space, place }: { task: AgentTaskInfo; space: AgentSpace; place: boolean }) {
+export function TaskCard({
+  task,
+  space,
+  place,
+  ownerAvatarUrl,
+  onFilterOwner,
+}: {
+  task: AgentTaskInfo;
+  space: AgentSpace;
+  place: boolean;
+  ownerAvatarUrl?: string | null;
+  onFilterOwner?: (ownerUserId: string) => void;
+}) {
   const { allAgents, openTask, userId } = space;
   const stage = stageOf(task, userId);
   const theirs = !!task.ownerUserId && task.ownerUserId !== userId;
+  const ownerDisplay = task.ownerName ?? task.initiatorName ?? null;
   const reviewer = stage === "review" ? allAgents.find((a) => a.id === task.reviewerAgentId) : undefined;
   const on = reviewer ? [reviewer] : allAgents.filter((a) => holdersOf(task).includes(a.id));
   const { says, color, waits } = standing(task, space);
@@ -270,6 +470,31 @@ export function TaskCard({ task, space, place }: { task: AgentTaskInfo; space: A
       )}
       <span className="mt-auto block h-1 w-full shrink-0">{stage === "active" && task.progressPercent !== null && <Bar value={task.progressPercent} />}</span>
       <span className="mt-3 flex h-5 w-full shrink-0 items-center gap-2 text-xs text-dim">
+        {task.ownerUserId && ownerDisplay && (
+          <span
+            role={onFilterOwner ? "button" : undefined}
+            tabIndex={onFilterOwner ? 0 : undefined}
+            title={ownerDisplay}
+            aria-label={ownerDisplay}
+            data-task-owner-avatar={task.ownerUserId}
+            onClick={(e) => {
+              if (!onFilterOwner || !task.ownerUserId) return;
+              e.stopPropagation();
+              onFilterOwner(task.ownerUserId);
+            }}
+            onKeyDown={(e) => {
+              if (!onFilterOwner || !task.ownerUserId) return;
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                e.stopPropagation();
+                onFilterOwner(task.ownerUserId);
+              }
+            }}
+            className={`shrink-0 rounded-full outline-none ${onFilterOwner ? "cursor-pointer hover:ring-2 hover:ring-accent focus-visible:ring-2 focus-visible:ring-accent" : ""}`}
+          >
+            <Avatar name={ownerDisplay} url={ownerAvatarUrl} size={18} />
+          </span>
+        )}
         {stage === "review" && !reviewer && task.reviewerName ? (
           <span className="truncate" title={task.reviewerName}>
             {t("agents.task.reviewer")} {task.reviewerName}

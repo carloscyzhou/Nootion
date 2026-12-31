@@ -1,4 +1,4 @@
-import { Component, useCallback, useMemo, useRef, useState, type ReactNode } from "react";
+import { Component, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { keepPreviousData, useQueries, useQuery } from "@tanstack/react-query";
 import {
   Archive,
@@ -52,7 +52,18 @@ import { Badge } from "../ui/badge";
 import { Crossfade } from "../ui/crossfade";
 import { Empty } from "../ui/empty";
 import { AgentView, mostTelling } from "./AgentView";
-import { Board, BoardSkeleton, isAtWork, projectColor, TaskCard } from "./Board";
+import {
+  Board,
+  BoardSkeleton,
+  boardTabCounts,
+  filterTasksByUser,
+  isAtWork,
+  loadBoardUserFilter,
+  projectColor,
+  saveBoardUserFilter,
+  TaskCard,
+  type BoardUserFilter,
+} from "./Board";
 import { ChatOwnerAvatar, ChatRunningIcon, ChatView, isChatActive } from "./ChatView";
 import { ConnectorsDialog } from "./ConnectorsDialog";
 import { ConnectAgentsDialog, type ConnectWay } from "./ConnectAgents";
@@ -74,6 +85,7 @@ import {
 import { buildAgentsPath, nextProjectRailClick, nextRailOpen, PaneResizeHandle, RailSheet, splitPaneKey, usePaneState } from "./pane";
 import { AgentMark, agentDoing, agentState, ArchivedProjectBanner, Button, IconButton, isChatting, ProjectUnarchiveIconButton, StatusText, loadOf, Picker, Segments } from "./parts";
 import { LazyScroll } from "./LazyScroll";
+import { MobileHeaderProvider, useMobileHeader } from "./mobileHeader";
 import { ProjectDialog } from "./ProjectDialog";
 import { QuotaSkeleton, QuotaView } from "./QuotaView";
 import { RulesDialog } from "./RulesDialog";
@@ -146,6 +158,15 @@ export function AgentsPage() {
   // Where one was before a task was opened: back leads there.
   const [lastView, setLastView] = useState(isView(selected) ? selected : params.get("chat") ? CHAT : null);
   const project = projects.flatMap((q) => q.data ?? []).find((p) => p.id === params.get("project")) ?? null;
+  const filterScopeKey = project?.id ?? "all";
+  const [boardUserFilter, setBoardUserFilterState] = useState<BoardUserFilter>(() => loadBoardUserFilter(filterScopeKey));
+  useEffect(() => {
+    setBoardUserFilterState(loadBoardUserFilter(filterScopeKey));
+  }, [filterScopeKey]);
+  const setBoardUserFilter = (next: BoardUserFilter) => {
+    setBoardUserFilterState(next);
+    saveBoardUserFilter(filterScopeKey, next);
+  };
   const select = (task: string | null, to: { space?: string; project?: string | null; closeRail?: boolean } = {}) => {
     const space = list.length > 1 ? (to.space === undefined ? explicitSpace : to.space || undefined) : undefined;
     const inProject = to.project === undefined ? project?.id : to.project;
@@ -595,14 +616,43 @@ export function AgentsPage() {
     </div>
   );
 
+  const currentUserId = spaces[0]?.userId;
+  const filteredBoardTasks = filterTasksByUser(all, boardUserFilter, currentUserId);
+  const filteredBoardChats =
+    boardUserFilter.mode === "all"
+      ? activeChats
+      : boardUserFilter.mode === "mine"
+        ? activeChats.filter((c) => !c.readOnly)
+        : !boardUserFilter.userIds.length
+          ? activeChats
+          : currentUserId && boardUserFilter.userIds.includes(currentUserId)
+            ? activeChats.filter((c) => !c.readOnly)
+            : [];
+  const boardCounts = boardTabCounts(filteredBoardTasks, filteredBoardChats, currentUserId);
+
   const inside = !!task || !!agent;
+  const boardLabel = (
+    <span className="inline-flex items-center gap-1.5 tabular-nums" data-board-tab-counts>
+      <span>{t("agents.board")}</span>
+      {boardCounts.inProgress > 0 && <span data-board-in-progress={boardCounts.inProgress}>{boardCounts.inProgress}</span>}
+      {boardCounts.blocked > 0 && (
+        <>
+          <span className="text-dim" aria-hidden>|</span>
+          <span className="inline-flex items-center gap-0.5 text-bad" data-board-blocked={boardCounts.blocked}>
+            <TriangleAlert size={13} className="shrink-0" aria-hidden />
+            <span>{boardCounts.blocked}</span>
+          </span>
+        </>
+      )}
+    </span>
+  );
   const viewSegments = (className?: string) => (
     <Segments
       className={className}
       label={place}
       options={[
         ...(!project || project.archivedAt ? [{ value: CHAT, label: t("agents.chat"), data: CHAT }] : []),
-        { value: BOARD, label: t("agents.board"), data: BOARD },
+        { value: BOARD, label: boardLabel, data: BOARD },
         { value: CLOSED, label: closed.length ? `${t("agents.group.closed")} ${closed.length}` : t("agents.group.closed"), data: CLOSED },
         { value: ACTIVITY, label: t("agents.activity"), data: ACTIVITY },
       ]}
@@ -631,64 +681,21 @@ export function AgentsPage() {
             </RailSheet>
           )}
 
-          <section className="@container flex h-full min-w-0 flex-1 flex-col overflow-hidden" data-agents-detail>
-            {/* Fixed top bar — never shifts when list data updates */}
-            <header className={HEADER}>
-              <MenuButton className={rail.collapsed ? "" : "md:hidden"} />
-              {rail.collapsed && (
-                <IconButton
-                  label={t("agents.sidebar.expand")}
-                  onClick={rail.toggle}
-                  className="size-8 shrink-0 rounded-lg max-md:hidden"
-                  data-agents-rail-toggle=""
-                >
-                  <PanelLeftOpen size={16} />
-                </IconButton>
-              )}
-              {inside ? (
-                <button
-                  type="button"
-                  onClick={() => select(lastView)}
-                  className="-ml-1.5 flex min-w-0 items-center gap-0.5 rounded-lg py-1.5 pr-2.5 pl-1 text-sm font-medium text-link outline-none hover:bg-link/10 focus-visible:ring-2 focus-visible:ring-accent"
-                  data-back
-                >
-                  <ChevronLeft size={18} className="shrink-0" />
-                  <span className="truncate">{place}</span>
-                </button>
-              ) : (
-                <div className="flex min-w-0 items-center gap-1.5">
-                  <h1 className="min-w-0 truncate text-xl font-semibold tracking-tight">{place}</h1>
-                  {project && (
-                    <IconButton label={t("agents.project.settings")} onClick={() => setDialog(project)} className="size-8" data-edit-project={project.name}>
-                      <Settings2 size={16} />
-                    </IconButton>
-                  )}
-                </div>
-              )}
-              <span className="flex-1" />
-              {!inside && view !== QUOTA && <div className="hidden @2xl:block">{viewSegments()}</div>}
-              <SyncStatus />
-              <button
-                type="button"
-                onClick={() => setRailOpen(true)}
-                aria-label={t("agents.title")}
-                className="flex h-9 shrink-0 items-center gap-1 rounded-full bg-fill px-3 text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-accent md:hidden"
-                data-open-rail
-              >
-                <Users size={16} />
-                <ChevronDown size={13} className="text-dim" />
-              </button>
-            </header>
-
-            {/* Secondary bar on narrow viewports for Board / Closed / Activity tabs */}
-            {!inside && view !== QUOTA && (
-              <div className={TABS}>{viewSegments("w-full overflow-x-auto [scrollbar-width:none]")}</div>
-            )}
-
-            {project?.archivedAt && !inside && view !== QUOTA && <ArchivedProjectBanner project={project} />}
-
-            {/* Bounded main viewport area */}
-            <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          <MobileHeaderProvider resetKey={`${view}:${project?.id ?? ""}:${task?.id ?? ""}:${agent?.id ?? ""}`}>
+            <AgentsDetailChrome
+              railCollapsed={rail.collapsed}
+              onToggleRail={rail.toggle}
+              onOpenRail={() => setRailOpen(true)}
+              inside={inside}
+              place={place}
+              compactTitle={task?.title ?? agent?.agent.name ?? place ?? ""}
+              project={project}
+              view={view}
+              lastView={lastView}
+              onSelect={select}
+              onEditProject={(p) => setDialog(p)}
+              viewSegments={viewSegments}
+            >
               <AgentViewBoundary key={view}>
               {task && taskSpace ? (
                 <AgentSpaceProvider value={taskSpace}>
@@ -729,6 +736,8 @@ export function AgentsPage() {
                   spaces={spaces}
                   inProject={!!project}
                   projectId={project?.id ?? null}
+                  userFilter={boardUserFilter}
+                  onUserFilterChange={setBoardUserFilter}
                   onOpenChat={(chat) =>
                     setParams({
                       ...(explicitSpace ? { space: explicitSpace } : {}),
@@ -740,8 +749,8 @@ export function AgentsPage() {
                 />
               )}
               </AgentViewBoundary>
-            </div>
-          </section>
+            </AgentsDetailChrome>
+          </MobileHeaderProvider>
         </div>
         {typeof dialog === "object" && dialog && "connect" in dialog && (
           <ConnectAgentsDialog first={dialog.connect} projectId={dialog.to} onClose={closeDialog} />
@@ -1117,6 +1126,118 @@ function ArchivedChats({ space, shown, onOpen }: { space: AgentSpace; shown: str
       })}
       <ErrorText error={act.error} />
     </div>
+  );
+}
+
+function AgentsDetailChrome({
+  railCollapsed,
+  onToggleRail,
+  onOpenRail,
+  inside,
+  place,
+  compactTitle,
+  project,
+  view,
+  lastView,
+  onSelect,
+  onEditProject,
+  viewSegments,
+  children,
+}: {
+  railCollapsed: boolean;
+  onToggleRail: () => void;
+  onOpenRail: () => void;
+  inside: boolean;
+  place: string;
+  compactTitle: string;
+  project: AgentProject | null;
+  view: string;
+  lastView: string | null;
+  onSelect: (v: string | null) => void;
+  onEditProject: (p: AgentProject) => void;
+  viewSegments: (className?: string) => ReactNode;
+  children: ReactNode;
+}) {
+  const mobileHeader = useMobileHeader();
+  const compact = mobileHeader.compact;
+  return (
+    <section className="@container flex h-full min-w-0 flex-1 flex-col overflow-hidden" data-agents-detail data-mobile-header-compact={compact ? "true" : undefined}>
+      {/* Fixed top bar — collapses to a single compact row on mobile when scrolling down */}
+      <header className={`${HEADER} ${compact ? "max-md:h-11 max-md:px-3" : ""}`}>
+        <MenuButton className={railCollapsed ? "" : "md:hidden"} />
+        {railCollapsed && (
+          <IconButton
+            label={t("agents.sidebar.expand")}
+            onClick={onToggleRail}
+            className="size-8 shrink-0 rounded-lg max-md:hidden"
+            data-agents-rail-toggle=""
+          >
+            <PanelLeftOpen size={16} />
+          </IconButton>
+        )}
+        {inside ? (
+          <button
+            type="button"
+            onClick={() => onSelect(lastView)}
+            className="-ml-1.5 flex min-w-0 items-center gap-0.5 rounded-lg py-1.5 pr-2.5 pl-1 text-sm font-medium text-link outline-none hover:bg-link/10 focus-visible:ring-2 focus-visible:ring-accent"
+            data-back
+          >
+            <ChevronLeft size={18} className="shrink-0" />
+            <span className={`truncate ${compact ? "max-md:hidden" : ""}`}>{place}</span>
+          </button>
+        ) : (
+          <div className={`flex min-w-0 items-center gap-1.5 ${compact ? "max-md:hidden" : ""}`}>
+            <h1 className="min-w-0 truncate text-xl font-semibold tracking-tight">{place}</h1>
+            {project && (
+              <IconButton label={t("agents.project.settings")} onClick={() => onEditProject(project)} className="size-8" data-edit-project={project.name}>
+                <Settings2 size={16} />
+              </IconButton>
+            )}
+          </div>
+        )}
+        {compact && (
+          <button
+            type="button"
+            onClick={mobileHeader.expand}
+            data-mobile-header-expand=""
+            title={compactTitle}
+            className="flex min-w-0 flex-1 items-center gap-1.5 rounded-lg px-1.5 py-1 text-left text-sm font-semibold text-ink outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent md:hidden"
+          >
+            <span className="min-w-0 flex-1 truncate">{compactTitle}</span>
+            <ChevronDown size={14} className="shrink-0 text-dim" aria-hidden />
+          </button>
+        )}
+        <span className={`flex-1 ${compact ? "max-md:hidden" : ""}`} />
+        {!inside && view !== QUOTA && <div className="hidden @2xl:block">{viewSegments()}</div>}
+        <span className={compact ? "max-md:hidden" : ""}>
+          <SyncStatus />
+        </span>
+        <button
+          type="button"
+          onClick={onOpenRail}
+          aria-label={t("agents.title")}
+          className={`flex shrink-0 items-center gap-1 rounded-full bg-fill text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-accent md:hidden ${compact ? "h-8 px-2.5" : "h-9 px-3"}`}
+          data-open-rail
+        >
+          <Users size={16} />
+          <ChevronDown size={13} className="text-dim" />
+        </button>
+      </header>
+
+      {/* Secondary bar on narrow viewports for Board / Closed / Activity tabs */}
+      {!inside && view !== QUOTA && (
+        <div className={`${TABS} ${compact ? "max-md:hidden" : ""}`}>{viewSegments("w-full overflow-x-auto [scrollbar-width:none]")}</div>
+      )}
+
+      {project?.archivedAt && !inside && view !== QUOTA && (
+        <div className={compact ? "max-md:hidden" : ""}>
+          <ArchivedProjectBanner project={project} />
+        </div>
+      )}
+
+      {/* Bounded main viewport area */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">{children}</div>
+    </section>
   );
 }
 

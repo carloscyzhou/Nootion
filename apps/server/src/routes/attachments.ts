@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { FastifyPluginAsync, FastifyRequest } from "fastify";
 import { eq, inArray, like } from "drizzle-orm";
 import { countFileBlocks, renameFileBlocks, sendAttachment, uploadedMimeType, type AttachmentRow } from "../attachments.js";
+import { sendThumbnail } from "../thumbnails.js";
 import { fileStore, streamToTemp } from "../files.js";
 import { agentFiles, attachments, pages } from "../db/schema.js";
 import { CONTENT_FIELD, editContent, readContent } from "../collab.js";
@@ -55,6 +56,13 @@ export const attachmentRoutes: FastifyPluginAsync = async (app) => {
     const user = requireUser(req);
     const a = readable(req, user.id, req.params.id);
     return sendAttachment(reply, dataDir, a, req.query.download !== undefined, req.headers.range, req.query.embed !== undefined);
+  });
+
+  app.get<{ Params: { id: string }; Querystring: { w?: string } }>("/attachments/:id/thumbnail", async (req, reply) => {
+    const user = requireUser(req);
+    const a = readable(req, user.id, req.params.id);
+    const width = req.query.w ? Number(req.query.w) : 320;
+    return sendThumbnail(reply, dataDir, a, Number.isFinite(width) ? width : 320);
   });
 
   // A link that gives the file for some minutes without signing in: for the command line of an agent.

@@ -14,6 +14,8 @@ import { fileStore, isFileBusy, keepFiles, streamToTemp } from "./files.js";
 import { HttpError } from "./http.js";
 import { getPageRole, getWorkspaceRole } from "./permissions.js";
 
+import { isThumbnailMime } from "./thumbnails.js";
+
 type FileRow = typeof agentFiles.$inferSelect;
 
 export const toAgentFile = (f: Pick<FileRow, "id" | "filename" | "mimeType" | "size">): AgentFile => ({
@@ -22,6 +24,7 @@ export const toAgentFile = (f: Pick<FileRow, "id" | "filename" | "mimeType" | "s
   mimeType: f.mimeType,
   size: f.size,
   url: `/api/attachments/${f.id}`,
+  ...(isThumbnailMime(f.mimeType) ? { thumbnailUrl: `/api/attachments/${f.id}/thumbnail` } : {}),
 });
 
 /** The files of these ids, in their order; those deleted meanwhile are left out. */
