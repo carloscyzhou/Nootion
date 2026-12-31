@@ -1043,6 +1043,10 @@ export function createAgentCollaboration(app: FastifyInstance) {
       assigneeAgentIds: row.assigneeAgentIds,
       reviewerAgentId: row.reviewerAgentId,
       reviewChatId: ["done", "cancelled"].includes(row.status) ? null : (reviewChats(row.id)[0]?.id ?? null),
+      reviewChatTitle: (() => {
+        const id = ["done", "cancelled"].includes(row.status) ? null : (reviewChats(row.id)[0]?.id ?? null);
+        return id ? (db.select({ title: agentChats.title }).from(agentChats).where(eq(agentChats.id, id)).get()?.title ?? null) : null;
+      })(),
       reviewerName: (() => {
         const reviewer = row.reviewerAgentId ?? giverOf(row, row.lastSubmittedByAgentId ?? row.assigneeAgentId);
         return (reviewer ? agentNames.get(reviewer) : userNames.get(row.ownerUserId)) ?? null;
@@ -1111,7 +1115,17 @@ export function createAgentCollaboration(app: FastifyInstance) {
       cliSessionId: row.cliSessionId ?? null,
       cliSessionAccount: row.cliSessionAccount ?? null,
       initiatorUserId: row.initiatorUserId ?? null,
-      initiatorName: row.initiatorUserId ? (userNames.get(row.initiatorUserId) ?? null) : null,
+      initiatorName: (() => {
+        if (row.sourceChatId) {
+          const title = db.select({ title: agentChats.title }).from(agentChats).where(eq(agentChats.id, row.sourceChatId)).get()?.title;
+          if (title) return title;
+        }
+        if (row.createdByType === "agent") {
+          const kind = db.select({ kind: agents.kind }).from(agents).where(eq(agents.id, row.createdById)).get()?.kind;
+          if (kind && !isBuiltInCli(kind)) return agentNames.get(row.createdById) ?? null;
+        }
+        return row.initiatorUserId ? (userNames.get(row.initiatorUserId) ?? null) : null;
+      })(),
       dispatcherAgentId: row.dispatcherAgentId ?? null,
       dispatcherName: row.dispatcherAgentId ? (agentNames.get(row.dispatcherAgentId) ?? null) : null,
       completionSummary: row.completionSummary ?? null,
@@ -1120,6 +1134,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       rounds: row.rounds ?? [],
       revisions: row.revisions ?? [],
       sourceChatId: row.sourceChatId ?? null,
+      sourceChatTitle: row.sourceChatId ? (db.select({ title: agentChats.title }).from(agentChats).where(eq(agentChats.id, row.sourceChatId)).get()?.title ?? null) : null,
       shareResults: row.shareResults ?? true,
     };
   }
@@ -8554,6 +8569,10 @@ export function createAgentCollaboration(app: FastifyInstance) {
       const members = agentsByIdentity.get(ident.id) ?? [];
       const rep = members.find((m) => m.status === "busy") ?? members.find((m) => m.status === "online") ?? members[0];
       if (!rep) continue;
+      const fp = ident.accountFingerprint ?? ident.plan?.account?.fingerprint ?? null;
+      const handle = ident.plan?.account?.label ?? null;
+      // Host CLIs without a signed-in account are not loaded into the account list.
+      if (!fp && !handle) continue;
       const state: RunnerAccountState = rep.paused
         ? "paused"
         : rep.status === "busy"
@@ -8561,8 +8580,6 @@ export function createAgentCollaboration(app: FastifyInstance) {
           : rep.status === "online"
             ? "online"
             : "offline";
-      const fp = ident.accountFingerprint ?? ident.plan?.account?.fingerprint ?? null;
-      const handle = ident.plan?.account?.label ?? null;
       const machine = (ident.computerId ? computerById.get(ident.computerId) : "") ?? "";
       const resolvedRunnerId = ident.runnerId ?? (machine ? (runnerIdByMachine.get(machine) ?? null) : null);
       results.push({

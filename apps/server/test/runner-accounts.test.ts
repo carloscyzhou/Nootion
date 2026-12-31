@@ -175,6 +175,16 @@ describe("Runner multi-account server sync, sanitization, consistency & audit", 
 
   it("deduplicates synced accounts on the same machine sharing the same kind and fingerprint", async () => {
     const main = await createAgent("agy-macmini", "antigravity");
+    const hostBeat = await app.inject({
+      method: "POST",
+      url: "/api/agents/heartbeat",
+      headers: { authorization: `Bearer ${main.token}` },
+      payload: {
+        status: "idle",
+        plan: { at: new Date().toISOString(), windows: [], account: { fingerprint: "hostfp0123456789", label: "antigravity · host" } },
+      },
+    });
+    expect(hostBeat.statusCode).toBe(200);
     const first = await app.inject({
       method: "POST",
       url: "/api/agents/runner-accounts/sync",

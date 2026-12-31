@@ -448,7 +448,7 @@ function StatusBadge({ status }: { status: AgentTaskInfo["status"] }) {
 /** Sleek, compact inline step progression instead of a bulky top stepper card. */
 function InlineTrack({ task }: { task: AgentTaskInfo }) {
   const states = stepStates(task);
-  const who = [task.createdByName, task.assigneeName, null, task.reviewerName, null];
+  const who = [task.sourceChatTitle ?? task.createdByName, task.assigneeName, null, task.reviewChatTitle ?? task.sourceChatTitle ?? task.reviewerName, null];
   const when = [task.createdAt, task.claimedAt, null, null, task.finishedAt];
   const status = t(`agents.status.${task.status}`);
   return (

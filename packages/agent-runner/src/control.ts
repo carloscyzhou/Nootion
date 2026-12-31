@@ -38,7 +38,7 @@ import { cliEnv, findCli, isolatedCliSpawnEnv } from "./clis.js";
 import { savedConnections, type SavedConnection } from "./connect.js";
 import { defaultDataDir, ensureProfileDirs, registerProfile, resolveUserProfile, writeUserMcpConfig, type RunnerProfile } from "./profile.js";
 import { currentWorkspaceConfig, inspectWorkDir, setWorkDir } from "./projects.js";
-import { installedRunnerPath, restartRunnerProcess, sha256File } from "./self-update.js";
+import { checkAndStageRunnerUpdate, installedRunnerPath, restartRunnerProcess, sha256File } from "./self-update.js";
 import { stopService } from "./service.js";
 
 /** Persisted per-user personal runner control credentials stored at `<dataDir>/control.json` (mode 0o600). */
@@ -739,6 +739,31 @@ export class PersonalRunnerControl {
 
     if (cmd.type === "runner_restart") {
       await this.updateCommand(cmd.id, { status: "succeeded", progress: "Restarting personal runner..." });
+      if (this.opts.onRestart) await this.opts.onRestart();
+      else restartRunnerProcess();
+      return;
+    }
+
+    if (cmd.type === "runner_update") {
+      await this.updateCommand(cmd.id, { status: "running", progress: "Downloading the latest runner..." });
+      const runnerPath = installedRunnerPath(this.opts.home);
+      const startedHash = sha256File(runnerPath) ?? "";
+      try {
+        const res = await checkAndStageRunnerUpdate({
+          baseUrl: this.baseUrl,
+          runnerPath,
+          startedHash,
+          fetchFn: this.fetchFn,
+        });
+        await this.updateCommand(cmd.id, {
+          status: "succeeded",
+          progress: res.updated ? "Runner updated; restarting..." : "Runner is already up to date; restarting...",
+          result: { updated: res.updated, downloaded: res.downloaded, nextHash: res.nextHash ?? startedHash },
+        });
+      } catch (err) {
+        await this.updateCommand(cmd.id, { status: "failed", error: (err as Error).message.slice(0, 300) });
+        return;
+      }
       if (this.opts.onRestart) await this.opts.onRestart();
       else restartRunnerProcess();
       return;

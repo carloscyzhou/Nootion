@@ -22,7 +22,8 @@ import { asOneAnswer, createAntigravityTranscriptWatcher, lineReader, readContex
 import { antigravityIsolationArgs, cliEnv, findCli, invocation, isolatedCliSpawnEnv, canResume, canResumeAnswer, noteAntigravityUsual, readLocalCodexModelContextLimit, type CliInvocationSpec, type CliTune } from "./clis.js";
 import { listed, type LocalFile } from "./files.js";
 import { formatCachedSkillsLines, type CachedSkill } from "./skills.js";
-import { antigravityPlan, classifyCliFailure, formatProbeCommand, nearlyUsedUp, planIn, ProbeUnknownError, QuotaError, sanitizeProbeOutput } from "./quota.js";
+import { cliExitHint } from "./log.js";
+import { antigravityPlan, classifyCliFailure, formatProbeCommand, nearlyUsedUp, planIn, ProbeUnknownError, QuotaError, sanitizeProbeOutput, usageJsonPlan } from "./quota.js";
 import { detectGuiSession, guiSessionUnknownProbe, type GuiSessionCheck } from "./session.js";
 import { buildTaskRequirementsHeader } from "./session-continuation.js";
 
@@ -734,7 +735,8 @@ export const defaultCliAnswerer: AgentAnswerer = async (input) => {
     ? buildChatInvocation(input.kind, input.cwd, prompt, input.tune, input.sessionId, mcpOpts)
     : buildAnswerInvocation(input.kind, input.cwd, prompt, input.tune, input.sessionId, mcpOpts);
   const { stdout, stderr } = await runCli(input.kind, spec, input.cwd, {
-    timeout: 10 * 60_000,
+    // Project chats with full CLI access do real work (edit, test, push): ten minutes killed them mid-run.
+    timeout: (input.fullAccess ? 60 : 10) * 60_000,
     onActivity: input.onActivity,
     onProgress: input.onProgress,
     signal: input.signal,
@@ -861,23 +863,44 @@ export function planTold(kind: AgentKind, home: string): AgentPlan | null {
   return fromDisk ?? fromRun;
 }
 
-/** Asks a command line for its plan, where it has a command for that: no model is called, nothing of the plan is used. Strictly Antigravity-only; failures never block tasks. */
+/** Command lines that can be asked for their plan without starting a turn. */
+const PLAN_ASK: Partial<Record<string, string[]>> = {
+  "grok-build": ["usage", "--json"],
+  "gemini-cli": ["usage", "--json"],
+  copilot: ["usage", "--json"],
+  "qwen-code": ["usage", "--json"],
+  opencode: ["usage", "--json"],
+};
+
+/** Asks a command line for its plan, where it has a command for that: no model is called, nothing of the plan is used. Failures never block tasks. */
 export async function askPlan(kind: AgentKind, home: string): Promise<void> {
-  const file = kind === "antigravity" ? findCli(kind, home) : null;
+  const file = findCli(kind, home);
   if (!file) return;
   const spawnEnv = isolatedCliSpawnEnv(kind, home, cliEnv(home));
   const ask = (args: string[]) =>
     new Promise<string>((resolve, reject) => {
-      const child = execFile(file, antigravityIsolationArgs(args, spawnEnv), { cwd: home, env: spawnEnv, timeout: 30_000 }, (err, stdout) => (err ? reject(err) : resolve(stdout)));
+      const spawnArgs = kind === "antigravity" ? antigravityIsolationArgs(args, spawnEnv) : args;
+      const child = execFile(file, spawnArgs, { cwd: home, env: spawnEnv, timeout: 30_000 }, (err, stdout) => (err ? reject(err) : resolve(stdout)));
       child.stdin?.end();
     });
-  const [major = 0, minor = 0, patch = 0] = (/\d+\.\d+\.\d+/.exec(await ask(["--version"]))?.[0] ?? "").split(".").map(Number);
-  // `agy usage` came with 1.5.22.
-  const hasUsage = major > 1 || (major === 1 && (minor > 5 || (minor === 5 && patch >= 22)));
-  const since = new Date();
-  const plan = antigravityPlan(await ask(hasUsage ? ["usage", "--json"] : ["-p", "/usage", "--output-format", "json"]));
-  if (plan) plansSaid.set(kind, plan);
-  noteAntigravityUsual(spawnEnv.HOME || home, since);
+  if (kind === "antigravity") {
+    const [major = 0, minor = 0, patch = 0] = (/\d+\.\d+\.\d+/.exec(await ask(["--version"]))?.[0] ?? "").split(".").map(Number);
+    // `agy usage` came with 1.5.22.
+    const hasUsage = major > 1 || (major === 1 && (minor > 5 || (minor === 5 && patch >= 22)));
+    const since = new Date();
+    const plan = antigravityPlan(await ask(hasUsage ? ["usage", "--json"] : ["-p", "/usage", "--output-format", "json"]));
+    if (plan) plansSaid.set(kind, plan);
+    noteAntigravityUsual(spawnEnv.HOME || home, since);
+    return;
+  }
+  const args = PLAN_ASK[kind];
+  if (!args) return;
+  try {
+    const plan = usageJsonPlan(await ask(args));
+    if (plan) plansSaid.set(kind, plan);
+  } catch {
+    // This command line has no usage JSON, or the ask failed: keep the last known plan.
+  }
 }
 
 function resumedConversationId(args: string[]): string | undefined {
@@ -901,6 +924,7 @@ async function runCli(
     probe,
     logDir,
     gitCredential,
+    timeout,
     ...opts
   }: {
     timeout?: number;
@@ -948,6 +972,7 @@ async function runCli(
     throw new Error(typeof opts.signal.reason === "string" && opts.signal.reason ? opts.signal.reason : "aborted");
   }
   let exitCode: number | null;
+  let timedOut = false;
   try {
     exitCode = await new Promise<number | null>((resolve, reject) => {
       const seenStreamIds = new Set<string>();
@@ -965,6 +990,7 @@ async function runCli(
       const pollTimer = transcriptWatcher ? setInterval(() => transcriptWatcher.poll(), 500) : null;
       pollTimer?.unref();
       let forceKillTimer: ReturnType<typeof setTimeout> | null = null;
+      let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
       let toolWatcher: ReturnType<typeof watchToolStream> | null = null;
       let runWatcher: ReturnType<typeof watchRun> | null = null;
       // Told on the way: a long run, or one stopped before its end, says how much of the plan is used all the same.
@@ -982,6 +1008,7 @@ async function runCli(
         planWatcher?.flush();
         if (pollTimer) clearInterval(pollTimer);
         if (forceKillTimer) clearTimeout(forceKillTimer);
+        if (timeoutTimer) clearTimeout(timeoutTimer);
         toolWatcher?.flush();
         runWatcher?.flush();
         transcriptWatcher?.flush();
@@ -1004,6 +1031,18 @@ async function runCli(
         forceKillTimer.unref?.();
       };
       opts.signal?.addEventListener("abort", onSignalAbort, { once: true });
+      if (timeout) {
+        timeoutTimer = setTimeout(() => {
+          timedOut = true;
+          try {
+            child.kill("SIGTERM");
+          } catch {
+            // Already exited.
+          }
+          onSignalAbort();
+        }, timeout);
+        timeoutTimer.unref?.();
+      }
       child.stdout.on("data", (chunk: Buffer) => stdoutChunks.push(chunk));
       if (planWatcher) child.stdout.on("data", planWatcher);
       child.stderr.on("data", (chunk: Buffer) => stderrChunks.push(chunk));
@@ -1058,6 +1097,15 @@ async function runCli(
     }
     throw err;
   }
+  if (timedOut && probe) {
+    throw new ProbeUnknownError({ outcome: "unknown", command, exitCode, output: "timeout", basis: "Probe process error/timeout — treated as unknown (non-blocking)", at: new Date().toISOString(), source: "probe" });
+  }
+  if (timedOut) {
+    // Said plainly: a bare "exited with code 143" hid that the runner itself stopped it.
+    throw new Error(
+      `${spec.binary} was stopped by the runner after ${Math.round((timeout ?? 0) / 60_000)} minutes without finishing (timeout, exit ${exitCode ?? "signal"}). ${sanitizeProbeOutput(stderr0(stderrChunks, stdoutChunks), 400)}`.trim(),
+    );
+  }
   if (opts.signal?.aborted) {
     throw new Error(typeof opts.signal.reason === "string" && opts.signal.reason ? opts.signal.reason : "aborted");
   }
@@ -1083,9 +1131,17 @@ async function runCli(
   }
   if (failed) throw new Error(`${spec.binary}: ${sanitizeProbeOutput(failed, 800)}`);
   if (exitCode !== 0) {
-    throw new Error(`${spec.binary} exited with code ${exitCode ?? "signal"}: ${sanitizeProbeOutput(stderr || stdout, 800)}`);
+    const detail = sanitizeProbeOutput(stderr || stdout, 800);
+    const permission = spawnArgs.filter((a) => /always-approve|permission-mode|acceptEdits|dangerously-skip-permissions|no-ask-user|sandbox/.test(a)).join(" ");
+    throw new Error(
+      `${cliExitHint(spec.binary, exitCode, detail || `${spec.binary} exited with code ${exitCode ?? "signal"}`)}${permission ? ` [${permission}]` : ""}`,
+    );
   }
   return { stdout, stderr };
+}
+
+function stderr0(err: Buffer[], out: Buffer[]): string {
+  return Buffer.concat(err).toString("utf8") || Buffer.concat(out).toString("utf8");
 }
 
 /** What a JSON answer says went wrong. */
@@ -1112,7 +1168,10 @@ function errorIn(stdout: string): string | null {
     if (errors?.length) return errors.join("\n");
     if (typeof parsed.message === "string" && parsed.message) return parsed.message;
     const reason = parsed.stopReason ?? parsed.stop_reason ?? parsed.subtype;
-    if (reason) return `CLI reported failure (${reason}).${typeof parsed.result === "string" && parsed.result ? ` Partial output: ${parsed.result}` : ""}`;
+    if (reason) {
+      const partial = typeof parsed.result === "string" && parsed.result ? ` Partial output: ${parsed.result}` : "";
+      return cliExitHint("CLI", null, `CLI reported failure (${reason}).${partial}`);
+    }
     return typeof parsed.result === "string" ? parsed.result : "CLI reported an error without a message";
   } catch {
     return null;

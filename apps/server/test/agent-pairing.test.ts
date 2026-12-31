@@ -368,6 +368,10 @@ describe("connecting agents without a key", () => {
       install("aider");
       saveOwnCli("aider", { command: "aider", args: ["--message", "{prompt}"] }, home);
       await fleet.look();
+      await expect.poll(names, { timeout: 5000 }).toEqual(["aider-mbp", "codex-mbp"]);
+      fs.mkdirSync(path.join(home, ".gemini"), { recursive: true });
+      fs.writeFileSync(path.join(home, ".gemini", "google_accounts.json"), JSON.stringify({ active: "dev@example.com" }));
+      await fleet.look();
       await expect.poll(names, { timeout: 5000 }).toEqual(["aider-mbp", "codex-mbp", "gemini-mbp"]);
       expect(JSON.parse(fs.readFileSync(path.join(home, ".gemini", "settings.json"), "utf8")).mcpServers["nootion-agent"].headers.Authorization).toContain(
         "nta_",

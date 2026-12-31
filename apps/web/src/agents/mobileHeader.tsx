@@ -87,7 +87,7 @@ interface MobileHeaderContextValue {
   compact: boolean;
   expand: () => void;
   collapse: () => void;
-  reportScroll: (scrollTop: number, opts?: { programmatic?: boolean; scrollHeight?: number; clientHeight?: number }) => void;
+  reportScroll: (scrollTop: number, opts?: { programmatic?: boolean; scrollHeight?: number; clientHeight?: number; upThreshold?: number }) => void;
   resetScroll: () => void;
 }
 
@@ -180,7 +180,7 @@ export function MobileHeaderProvider({ resetKey, children }: { resetKey: string;
     lastClientHeightRef.current = 0;
   }, []);
 
-  const reportScroll = useCallback((scrollTop: number, opts?: { programmatic?: boolean; scrollHeight?: number; clientHeight?: number }) => {
+  const reportScroll = useCallback((scrollTop: number, opts?: { programmatic?: boolean; scrollHeight?: number; clientHeight?: number; upThreshold?: number }) => {
     if (typeof window !== "undefined" && window.innerWidth >= 768) {
       if (compactRef.current) setCompact(false);
       return;
@@ -209,6 +209,7 @@ export function MobileHeaderProvider({ resetKey, children }: { resetKey: string;
       lastToggleMs: lastToggleMsRef.current,
       scrollHeight: opts?.scrollHeight,
       clientHeight: opts?.clientHeight,
+      upThreshold: opts?.upThreshold,
     });
     if (res.toggled) {
       lastToggleMsRef.current = nowMs;

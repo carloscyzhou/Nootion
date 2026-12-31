@@ -552,6 +552,22 @@ export function parseChatMentionHref(href: string): string | null {
   return parseChatMentionRef(href)?.chatId ?? null;
 }
 
+const TASK_VIEW_IDS = new Set(["board", "chat", "activity", "closed", "quota"]);
+
+/** Parses an internal `/agents?...task=<id>` link into its task id, or null when it is a view or a chat. */
+export function parseTaskMentionHref(href: string): string | null {
+  const clean = href.split("#")[0] ?? "";
+  const qIndex = clean.indexOf("?");
+  if (qIndex < 0) return null;
+  const pathname = clean.slice(0, qIndex).replace(/\/+$/, "");
+  if (pathname !== "/agents") return null;
+  const params = new URLSearchParams(clean.slice(qIndex + 1));
+  if (params.get("chat")) return null;
+  const task = params.get("task");
+  if (!task || TASK_VIEW_IDS.has(task) || !/^[\w-]+$/.test(task)) return null;
+  return task;
+}
+
 /** Merges multiple references to the same conversation (preserving order; combining message IDs for `messages` mode). */
 export function mergeChatMentionRef(existing: ChatMentionRef, incoming: ChatMentionRef): ChatMentionRef {
   if (existing.mode === "messages" && incoming.mode === "messages") {

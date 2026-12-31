@@ -29,6 +29,7 @@ import { accountOf } from "./account.js";
 import { detectAvailableClis, findCli, isolatedCliSpawnEnv, ownClis, saveOwnCli } from "./clis.js";
 import { Fleet } from "./fleet.js";
 import { formatLockConflictMessage, isInstanceLockLive, readInstanceLock } from "./lock.js";
+import { enableImmediateLogs, runnerLogPath } from "./log.js";
 import { defaultDataDir, ensureProfileDirs, findProfile, listProfiles, pruneAccountProfiles, serviceProfileForUser, type RunnerProfile } from "./profile.js";
 import { AgentRunner, type AgentRunnerConfig } from "./runner.js";
 import { checkAndStageRunnerUpdate, installedRunnerPath, sha256File } from "./self-update.js";
@@ -131,6 +132,7 @@ function resolveTargetProfile(
 }
 
 async function main() {
+  enableImmediateLogs();
   const args = process.argv.slice(2);
   const home = os.homedir();
   const profileArg = readArg(args, "--profile") ?? readArg(args, "--user") ?? process.env.NOOTION_PROFILE;
@@ -580,7 +582,7 @@ async function main() {
   if (args[0] === "status") {
     warnIfNotGuiSession(home);
     const target = resolveTargetProfile(home, profileArg, accountArg);
-    const log = path.join(target.dataDir, "runner.log");
+    const log = runnerLogPath(target.dataDir, home);
     const lock = readInstanceLock(target.dataDir);
     console.log(
       runningInBackground(home, target.service)
@@ -588,6 +590,23 @@ async function main() {
         : say("没有在运行。", "Not running."),
     );
     if (fs.existsSync(log)) console.log(`${log}\n${fs.readFileSync(log, "utf8").trimEnd().split("\n").slice(-20).join("\n")}`);
+    else console.log(say(`还没有日志文件：${log}`, `No log file yet: ${log}`));
+    // Isolated accounts each have their own process and log; the host file never contains Grok or other account lines.
+    if (!accountArg && !profileArg) {
+      const accounts = listAccounts(home);
+      if (accounts.length) {
+        console.log("");
+        console.log(say("隔离账号各自写自己的日志（主 runner.log 里不会出现它们）：", "Isolated accounts write their own logs (they never appear in the host runner.log):"));
+        for (const account of accounts) {
+          const accountLog = runnerLogPath(account.dataDir, home);
+          const accountLock = readInstanceLock(account.dataDir);
+          const running = runningInBackground(home, serviceProfileForAccount(account));
+          console.log(
+            `${account.accountId}\t${account.kind}\t${running ? "running" : "stopped"}${accountLock ? `\tpid=${accountLock.pid}` : ""}\t${accountLog}`,
+          );
+        }
+      }
+    }
     return;
   }
 

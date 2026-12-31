@@ -18,6 +18,7 @@ import {
   RotateCw,
   ScanSearch,
   SlidersHorizontal,
+  SquarePen,
   Terminal,
   Trash2,
   Unlink,
@@ -221,7 +222,7 @@ const LIMITS = "grid grid-cols-2 gap-x-4 gap-y-4 @3xl:grid-cols-4 @3xl:gap-x-6";
 export function usePersonalRunners() {
   return useQuery({
     queryKey: ["personal-runners"],
-    queryFn: () => api<{ runners: PersonalRunnerInfo[]; commands: RunnerCommandInfo[] }>("/runner-control/runners"),
+    queryFn: () => api<{ runners: PersonalRunnerInfo[]; commands: RunnerCommandInfo[]; servedRunnerVersion?: string }>("/runner-control/runners"),
     refetchInterval: (q) => {
       const cmds = q.state.data?.commands ?? [];
       const active = cmds.some((c) => c.status === "pending" || c.status === "running" || c.status === "waiting_callback");
@@ -293,6 +294,9 @@ export function RunnerControlSection({
   const [loginTarget, setLoginTarget] = useState<{ runner: PersonalRunnerInfo; kind: AgentCliKind; existingCommandId?: string } | null>(null);
   const [workdirRunner, setWorkdirRunner] = useState<PersonalRunnerInfo | null>(null);
   const [scanRunner, setScanRunner] = useState<PersonalRunnerInfo | null>(null);
+  const [renaming, setRenaming] = useState<PersonalRunnerInfo | null>(null);
+  const [updating, setUpdating] = useState<PersonalRunnerInfo | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
   // Command logs stay collapsed by default and preserve user selection across refreshes (DESIGN.md §5).
   const [showLogsFor, setShowLogsFor] = useState<Record<string, boolean>>({});
 
@@ -322,6 +326,15 @@ export function RunnerControlSection({
     },
   });
 
+  const rename = useMutation({
+    mutationFn: (vars: { runnerId: string; name: string }) =>
+      api<{ runner: PersonalRunnerInfo }>(`/runner-control/runners/${vars.runnerId}`, { method: "PATCH", body: { name: vars.name } }),
+    onSuccess: () => {
+      setRenaming(null);
+      invalidateAll();
+    },
+  });
+
   if (runnersQuery.isLoading) return <RunnerControlSkeleton />;
   if (runnersQuery.isError) {
     return (
@@ -342,6 +355,7 @@ export function RunnerControlSection({
 
   const runners = runnersQuery.data?.runners ?? [];
   const commands = runnersQuery.data?.commands ?? [];
+  const servedRunnerVersion = runnersQuery.data?.servedRunnerVersion ?? "";
 
   if (!runners.length) {
     return (
@@ -406,10 +420,41 @@ export function RunnerControlSection({
                   {[runner.platform, runner.arch].filter(Boolean).join("/") && (
                     <span className="truncate">{[runner.platform, runner.arch].filter(Boolean).join("/")}</span>
                   )}
+                  {servedRunnerVersion && (
+                    <span className="truncate" title={servedRunnerVersion} data-runner-server-version={runner.id}>
+                      {t("agents.runner.versionServer", { version: servedRunnerVersion })}
+                    </span>
+                  )}
+                  {runner.runnerVersion && (
+                    <span className="truncate" title={runner.runnerVersion} data-runner-local-version={runner.id}>
+                      {t("agents.runner.versionLocal", { version: runner.runnerVersion })}
+                    </span>
+                  )}
                   {runner.lastSeenAt && <Ago at={runner.lastSeenAt} />}
                 </div>
               </div>
               <div className="flex shrink-0 items-center gap-1">
+                <IconButton
+                  label={t("agents.runner.rename")}
+                  disabled={rename.isPending}
+                  onClick={() => {
+                    setRenameDraft(runner.name);
+                    setRenaming(runner);
+                  }}
+                  className="size-8"
+                  data-runner-rename={runner.id}
+                >
+                  <SquarePen size={16} />
+                </IconButton>
+                <IconButton
+                  label={t("agents.runner.update")}
+                  disabled={!online || busy}
+                  onClick={() => setUpdating(runner)}
+                  className="size-8"
+                  data-runner-update={runner.id}
+                >
+                  <ArrowUpCircle size={16} />
+                </IconButton>
                 <IconButton
                   label={t("agents.runner.checkCli")}
                   disabled={!online || busy}
@@ -726,6 +771,56 @@ export function RunnerControlSection({
         </Modal>
       )}
 
+      {renaming && (
+        <Modal title={t("agents.runner.renameTitle")} onClose={() => setRenaming(null)}>
+          <div className="flex min-h-0 flex-1 flex-col gap-4">
+            <input
+              value={renameDraft}
+              onChange={(e) => setRenameDraft(e.target.value)}
+              maxLength={60}
+              className={inputClass}
+              data-runner-rename-input
+            />
+            <ErrorText error={rename.error} />
+            <div className="flex shrink-0 justify-end gap-2">
+              <Button variant="plain" onClick={() => setRenaming(null)}>
+                {t("common.cancel")}
+              </Button>
+              <Button
+                disabled={rename.isPending || !renameDraft.trim()}
+                onClick={() => rename.mutate({ runnerId: renaming.id, name: renameDraft.trim() })}
+                data-runner-rename-confirm
+              >
+                {t("common.save")}
+              </Button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {updating && (
+        <Modal title={t("agents.runner.updateTitle")} onClose={() => setUpdating(null)}>
+          <div className="flex min-h-0 flex-1 flex-col gap-4">
+            <p className="text-sm text-ink [overflow-wrap:anywhere]">{t("agents.runner.updateConfirm", { name: updating.name })}</p>
+            <div className="flex shrink-0 justify-end gap-2">
+              <Button variant="plain" onClick={() => setUpdating(null)}>
+                {t("common.cancel")}
+              </Button>
+              <Button
+                disabled={dispatch.isPending}
+                onClick={() => {
+                  dispatch.mutate({ runnerId: updating.id, input: { type: "runner_update", confirmed: true } });
+                  setUpdating(null);
+                }}
+                data-runner-update-confirm
+              >
+                {t("agents.runner.update")}
+              </Button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
       {unbinding && (
         <Modal title={t("agents.runner.unbind")} onClose={() => setUnbinding(null)}>
           <div className="flex min-h-0 flex-1 flex-col gap-4">
@@ -919,7 +1014,7 @@ export function RunnerAccountBlock({
               >
                 {r.account.enabled ? <Pause size={15} /> : <Play size={15} />}
               </IconButton>
-              {onRestart && r.account.environment === "isolated" && (
+              {onRestart && r.account.environment === "isolated" ? (
                 <IconButton
                   label={t("agents.accounts.restart")}
                   disabled={busy}
@@ -927,8 +1022,10 @@ export function RunnerAccountBlock({
                   className="size-8"
                   data-account-restart={r.key}
                 >
-                  <RotateCw size={14} />
+                  <RotateCw size={16} />
                 </IconButton>
+              ) : (
+                <span className="size-8" aria-hidden />
               )}
               <IconButton
                 label={t("agents.accounts.delete")}
@@ -1510,17 +1607,22 @@ export function ThresholdModal({
 
           <label className="block space-y-1.5">
             <span className="block text-xs font-medium text-dim">{t("agents.quota.threshold.percent")}</span>
-            <input
-              type="number"
-              min={1}
-              max={95}
-              step={1}
-              disabled={!enabled}
-              value={percent}
-              onChange={(e) => setPercent(Number(e.target.value))}
-              className={`${inputClass} w-32 tabular-nums`}
-              data-threshold-percent-input
-            />
+            <div className="flex h-9 items-center gap-3">
+              <input
+                type="range"
+                min={1}
+                max={95}
+                step={1}
+                disabled={!enabled}
+                value={clamped}
+                onChange={(e) => setPercent(Number(e.target.value))}
+                className="h-9 min-w-0 flex-1 accent-accent"
+                data-threshold-percent-slider
+              />
+              <span className="w-12 shrink-0 text-right text-sm font-medium text-ink tabular-nums" data-threshold-percent-input>
+                {clamped}%
+              </span>
+            </div>
           </label>
 
           <ErrorText error={error} />

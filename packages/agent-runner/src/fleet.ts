@@ -1,13 +1,14 @@
 import path from "node:path";
-import type { AgentKind } from "@nootion/shared";
+import { AGENT_CLI_KINDS, type AgentKind } from "@nootion/shared";
 import { accountOf, accountSummary, planUsage } from "./account.js";
-import { cliEnvForAccount, reconcileServerAccountAction, syncLocalAccounts, type LocalRunnerAccount } from "./accounts.js";
+import { cliEnvForAccount, listAccounts, reconcileServerAccountAction, syncLocalAccounts, type LocalRunnerAccount } from "./accounts.js";
 import { askPlan, planTold } from "./adapters.js";
 import { detectAvailableClis, findCli, defaultsOf, tuningOf } from "./clis.js";
 import { connectFound, prepareMcp, savedComputers, savedConnections, type SavedConnection } from "./connect.js";
 import { claimPersonalRunner, PersonalRunnerControl, readControlConfig } from "./control.js";
 import { FairCliQueue } from "./fair-queue.js";
-import { acquireInstanceLock, type AcquiredInstanceLock } from "./lock.js";
+import { acquireInstanceLock, readInstanceLock, type AcquiredInstanceLock } from "./lock.js";
+import { runnerLogPath } from "./log.js";
 import { cliEnvForProfile, defaultDataDir, writeUserMcpConfig, type RunnerProfile } from "./profile.js";
 import { AgentRunner, isQuotaProbeDisabled, type AgentRunnerConfig } from "./runner.js";
 import {
@@ -85,9 +86,16 @@ export class Fleet {
     return savedConnections(this.opts.home, this.dataDir).filter((c) => !this.opts.only || this.opts.only(c));
   }
 
-  /** Those that can work here now. */
+  /** Those that can work here now: the command line is installed. Signed-out ones stay listed so they can be signed in. */
   present(): SavedConnection[] {
     return this.mine().filter((c) => findCli(c.kind, this.opts.home));
+  }
+
+  /** Host command lines load only when that CLI already has a signed-in account. Custom CLIs have no account store. */
+  private signedIn(kind: AgentKind): boolean {
+    if (this.opts.managedAccount) return true;
+    if (accountOf(kind, this.opts.home, this.cliEnv)) return true;
+    return !(AGENT_CLI_KINDS as readonly string[]).includes(kind);
   }
 
   private get cliConfigDir(): string | undefined {
@@ -140,6 +148,24 @@ export class Fleet {
         this.say(`Reclaimed stale runner lock from dead PID ${result.reclaimedFrom.pid} (user ${result.reclaimedFrom.userName || result.reclaimedFrom.userId})`);
       }
       this.lock = result;
+    }
+
+    this.say(`Runner log: ${runnerLogPath(this.dataDir, this.opts.home)}`);
+    if (this.opts.managedAccount) {
+      this.say(
+        `Account ${this.opts.managedAccount.accountId} (${this.opts.managedAccount.kind}); this process does not write to ${runnerLogPath(undefined, this.opts.home)}`,
+      );
+    } else {
+      const accounts = listAccounts(this.opts.home);
+      if (accounts.length) {
+        this.say("Isolated accounts write their own logs; they do not appear in this host runner.log:");
+        for (const account of accounts) {
+          const lock = readInstanceLock(account.dataDir);
+          this.say(
+            `  ${account.accountId} (${account.kind}) ${account.enabled ? (lock ? `running pid ${lock.pid}` : "not running") : "disabled"} → ${runnerLogPath(account.dataDir, this.opts.home)}`,
+          );
+        }
+      }
     }
 
     if (this.opts.background) {
@@ -223,7 +249,9 @@ export class Fleet {
     const found = detectAvailableClis(home);
     for (const baseUrl of Object.keys(savedComputers(home, dataDir))) {
       const has = new Set(savedConnections(home, dataDir).flatMap((c) => (c.baseUrl === baseUrl ? [c.kind] : [])));
-      const kinds = found.map((f) => f.kind).filter((kind) => !has.has(kind) && !this.asked.has(`${kind} ${baseUrl}`));
+      const kinds = found
+        .map((f) => f.kind)
+        .filter((kind) => !has.has(kind) && !this.asked.has(`${kind} ${baseUrl}`) && this.signedIn(kind));
       if (!kinds.length || this.opts.only) continue;
       let added: SavedConnection[] = [];
       try {

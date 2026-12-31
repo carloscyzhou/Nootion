@@ -50,7 +50,7 @@ describe("what a command line does", () => {
       { choices: [{ delta: { content: "Done" } }] },
       { type: "result", result: "Done", usage: { inputTokens: 40, outputTokens: 7, cacheReadTokens: 12, totalTokens: 47 } },
     );
-    expect(parseCliUsageAndOutput(asOneAnswer(grok))).toMatchObject({ text: "Done", tokensUsed: 35, inputTokens: 28, outputTokens: 7 });
+    expect(parseCliUsageAndOutput(asOneAnswer(grok))).toMatchObject({ text: "Done", tokensUsed: 47, inputTokens: 40, outputTokens: 7 });
   });
 
   it("ends in the same answer as before", () => {
@@ -75,7 +75,7 @@ describe("what a command line does", () => {
     expect(used(asOneAnswer(lines(...agyRun)))).toEqual(["ok", 18, 10, 8, "gemini-4-neon-low"]);
     const models = { small: { tokens: { prompt: 2, candidates: 1, total: 3 } }, big: { tokens: { prompt: 100, cached: 40, candidates: 7, thoughts: 3, total: 110 } } };
     expect(used(JSON.stringify({ response: "ok", stats: { models } }))).toEqual(["ok", 73, 62, 11, "big"]);
-    expect(parseCliUsageAndOutput(JSON.stringify({ result: "Grok done", usage: { inputTokens: 40, outputTokens: 7, cacheReadTokens: 12, totalTokens: 47 } }))).toMatchObject({ tokensUsed: 35, inputTokens: 28, outputTokens: 7 });
+    expect(parseCliUsageAndOutput(JSON.stringify({ result: "Grok done", usage: { inputTokens: 40, outputTokens: 7, cacheReadTokens: 12, totalTokens: 47 } }))).toMatchObject({ tokensUsed: 47, inputTokens: 40, outputTokens: 7 });
   });
 
   it("reads the events of Codex, also those that say it failed", () => {

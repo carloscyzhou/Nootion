@@ -1665,7 +1665,7 @@ export function createAgentChats(app: FastifyInstance) {
               },
               rules: [collab.settingsForAgent(caller.agentId)?.rules, project?.rules].filter(Boolean).join("\n\n"),
               removedAgentIds: project?.removedAgentIds,
-              excludedAgentIds: [...new Set(open.flatMap((m) => m.readBy))],
+              excludedAgentIds: [],
               now,
             })
           : null;
@@ -1685,8 +1685,7 @@ export function createAgentChats(app: FastifyInstance) {
                 !quotaOut(a.quota) &&
                 !isQuotaThresholdReached(a, now).blocked &&
                 (leastLeft(a, now) ?? 100) > 25 &&
-                !project?.removedAgentIds.includes(a.id) &&
-                !open.some((m) => m.readBy.includes(a.id)),
+                !project?.removedAgentIds.includes(a.id),
             );
       if (!next) return { moved: false };
 

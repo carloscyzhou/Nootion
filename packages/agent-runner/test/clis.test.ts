@@ -21,6 +21,7 @@ import {
   parseCliUsageAndOutput,
   planIn,
   planTold,
+  usageJsonPlan,
   planUsage,
   saveOwnCli,
   signedOutIn,
@@ -66,9 +67,10 @@ describe("command lines of several makers", () => {
     for (const kind of AGENT_CLI_KINDS) {
       const work = JSON.stringify(invocation(kind, "work", "Do it", "/wt", home));
       expect(work).toContain("Do it");
-      // Grok's documented unattended mode is --always-approve; other CLIs retain their own permission models.
+      // Never "approve everything", except CLIs that refuse every tool in a headless session without it.
       if (kind === "antigravity") expect(work).toContain("--dangerously-skip-permissions");
-      else if (kind !== "grok-build") expect(work).not.toMatch(/yolo|always-approve|allow-all|bypass|"--auto"|dangerously/);
+      else if (kind === "grok-build") expect(work).toContain("--always-approve");
+      else expect(work).not.toMatch(/yolo|always-approve|allow-all|bypass|"--auto"|dangerously/);
       const answer = buildAnswerInvocation(kind, "/wt", "Say");
       expect(answer.args.join(" ")).not.toMatch(/auto.edit|acceptEdits|workspace-write|allow-tool=write|allow-tool=shell/);
     }
@@ -124,6 +126,7 @@ describe("command lines of several makers", () => {
     expect(codexModels(JSON.stringify({ models }))).toEqual([{ id: "a-1", efforts: ["low", "ultra"] }]);
     fs.writeFileSync(install("grok"), "#!/bin/sh\necho '  * grok-9 (default)'\n", { mode: 0o755 });
     expect(await tuningOf("grok-build", home)).toMatchObject({ model: true, models: [{ id: "grok-9" }] });
+    expect(defaultsOf("grok-build", home)).toEqual({ model: "grok-9" });
     // Not signed in: named by hand.
     fs.writeFileSync(install("agy"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
     expect(await tuningOf("antigravity", home)).toMatchObject({ model: true, models: [] });
@@ -161,7 +164,7 @@ describe("command lines of several makers", () => {
     expect(signedOutIn("AssertionError: expected the login page to show 401")).toBeNull();
   });
 
-  it("allows Nootion MCP in Grok work but only named read tools in answers", async () => {
+  it("always approves Grok work (headless) but only named read tools in answers", async () => {
     const answer = buildAnswerInvocation("grok-build", home, "Read a page").args;
     expect(answer).toContain("--allow=mcp__nootion-agent__read_page");
     expect(answer).not.toContain("--allow=mcp__nootion-agent");
@@ -175,8 +178,13 @@ describe("command lines of several makers", () => {
     fs.writeFileSync(
       install("grok"),
       `#!/bin/sh
-printf '%s\n' '{"type":"result","is_error":false,"result":"MCP completed"}'
-exit 0
+for arg in "$@"; do
+  if [ "$arg" = '--always-approve' ]; then
+    echo '{"type":"result","is_error":false,"result":"MCP completed"}'
+    exit 0
+  fi
+done
+echo '{"type":"result","is_error":true,"error":"No one can approve this action in a non-interactive session","result":"I will check"}'
 `,
       { mode: 0o755 },
     );
@@ -185,6 +193,7 @@ exit 0
     >[0]);
     expect(result.text).toBe("MCP completed");
     expect(invocation("grok-build", "work", "x", home, home).args).toContain("--deny=Bash(git push --force*)");
+    expect(answer).not.toContain("--always-approve");
   });
 
   it.each([
@@ -192,7 +201,7 @@ exit 0
     [{ is_error: true, error: { message: "Tool approval rejected" }, result: "I will check" }, "Tool approval rejected"],
     [{ is_error: true, errors: ["Tool approval rejected"], result: "I will check" }, "Tool approval rejected"],
     [{ type: "error", message: "Transport failed" }, "Transport failed"],
-    [{ is_error: true, subtype: "error", stopReason: "cancelled", result: "I will check" }, "CLI reported failure (cancelled). Partial output: I will check"],
+    [{ is_error: true, subtype: "error", stopReason: "cancelled", result: "I will check" }, "CLI reported failure (cancelled). Partial output: I will check. The headless command line cancelled the turn."],
   ])("reports structured CLI failures instead of unfinished commentary: %j", async (output, message) => {
     fs.writeFileSync(install("grok"), `#!/bin/sh\necho '${JSON.stringify(output)}'\n`, { mode: 0o755 });
     await expect(defaultCliAnswerer({ kind: "grok-build", cwd: home, prompt: "Hi" } as Parameters<typeof defaultCliAnswerer>[0])).rejects.toThrow(message);
@@ -388,6 +397,25 @@ describe("the account of a command line", () => {
     // Signed in with an API key, or an answer of another shape: nothing is made up.
     for (const out of ["", "usage is not available", usage([]), usage(undefined), '{"status":"ERROR"}']) expect(antigravityPlan(out, now)).toBeNull();
   });
+
+  it("reads Grok monthly usage and a limited pay-as-you-go cap", () => {
+    const now = new Date("2026-12-01T00:00:00Z");
+    const plan = usageJsonPlan(
+      JSON.stringify({
+        status: "ok",
+        plan: "Pro+",
+        period: "monthly",
+        usedPercent: 43.567,
+        resetsAt: "2027-01-24T14:30:37Z",
+        payAsYouGo: { mode: "limited", usedCents: 0, limitCents: 500 },
+      }),
+      now,
+    );
+    expect(plan?.windows).toMatchObject([
+      { name: "pay-as-you-go", usedPercent: 0 },
+      { name: "Pro+", minutes: 30 * 24 * 60, usedPercent: 43.6 },
+    ]);
+  });
 });
 
 it("asks Codex for the marked default in the isolated home, respecting explicit settings", async () => {
@@ -407,6 +435,6 @@ case "$models" in *model/list*) echo '{"id":2,"result":{"data":[{"id":"first"},{
 `);
   expect((await tuningOf("codex", home))?.defaults).toEqual({ model: "actual", effort: "low" });
   put("isolated/config.toml", 'model = "chosen"');
-  expect((await tuningOf("codex", home))?.defaults).toBeUndefined();
+  expect((await tuningOf("codex", home))?.defaults).toEqual({ model: "chosen" });
   expect(defaultsOf("codex", home)).toEqual({ model: "chosen" });
 });

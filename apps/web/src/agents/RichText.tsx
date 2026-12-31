@@ -1,7 +1,7 @@
 import { Fragment, memo, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, useInRouterContext } from "react-router-dom";
-import { Braces, Check, Copy, Database, FileCode2, FileImage, FileText, Hash, Lock, MessageSquareText, Settings2, SquareTerminal, Table2, type LucideIcon } from "lucide-react";
-import { parseChatMentionRef, t, type ChatMentionRef } from "@nootion/shared";
+import { Braces, Check, Copy, Database, FileCode2, FileImage, FileText, Hash, ListTodo, Lock, MessageSquareText, Settings2, SquareTerminal, Table2, type LucideIcon } from "lucide-react";
+import { parseChatMentionRef, parseTaskMentionHref, t, type ChatMentionRef } from "@nootion/shared";
 import { highlightLines, isLoaded, loadLanguage, MERMAID, PLAIN_TEXT, resolveLanguage } from "../editor/codeLanguages";
 import { open, updateTabs } from "../lib/tabs";
 import { api } from "../lib/api";
@@ -144,7 +144,36 @@ function ChatLinkChip({ href, chatRef, label }: { href: string; chatRef: ChatMen
   );
 }
 
-/** Always as tall, whatever it shows: nothing moves when it arrives. */
+function TaskLinkChip({ href, taskId, label }: { href: string; taskId: string; label: string }) {
+  const inRouter = useInRouterContext();
+  const cls =
+    "inline-flex items-baseline gap-1 rounded-md bg-fill px-1.5 py-0.5 text-xs font-medium text-link underline-offset-2 hover:underline focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none";
+  const content = (
+    <>
+      <ListTodo size={12} className="shrink-0 self-center text-dim" aria-hidden />
+      <span>{label}</span>
+    </>
+  );
+  return inRouter ? (
+    <Link
+      to={href}
+      className={cls}
+      data-task-link={taskId}
+      onClick={(event) => {
+        if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        updateTabs((state) => (state.enabled ? open(state, href, { current: location.pathname + location.search }) : state));
+      }}
+    >
+      {content}
+    </Link>
+  ) : (
+    <a href={href} className={cls} data-task-link={taskId}>
+      {content}
+    </a>
+  );
+}
+
+/** Keeps the picture's own ratio, within a fixed maximum, so nothing is letterboxed. */
 const Picture = ({ src, alt }: { src: string; alt: string }) => {
   const thumb = attachmentThumbnailUrl(src);
   return (
@@ -153,13 +182,13 @@ const Picture = ({ src, alt }: { src: string; alt: string }) => {
       title={alt}
       aria-label={t("agents.files.open", { name: alt })}
       onClick={() => openImageViewer([{ src, alt }])}
-      className="my-1 block h-72 w-72 max-w-full overflow-hidden rounded-xl border border-line bg-card outline-none hover:brightness-95 focus-visible:ring-2 focus-visible:ring-accent"
+      className="my-1 inline-flex max-h-72 max-w-full overflow-hidden rounded-xl border border-line bg-card outline-none hover:brightness-95 focus-visible:ring-2 focus-visible:ring-accent"
       data-inline-picture
     >
       {thumb ? (
-        <LazyThumb thumbSrc={thumb} alt={alt} className="block size-full object-contain" />
+        <LazyThumb thumbSrc={thumb} alt={alt} fit="natural" className="block max-h-72 max-w-full object-contain" />
       ) : (
-        <img src={src} alt={alt} loading="lazy" className="block h-full max-w-full object-contain" />
+        <img src={src} alt={alt} loading="lazy" className="block max-h-72 max-w-full object-contain" />
       )}
     </button>
   );
@@ -252,6 +281,10 @@ function inline(text: string, onOpenFile: ((target: FileLinkTarget) => void) | n
       if (chatRef) {
         return <ChatLinkChip key={i} href={src} chatRef={chatRef} label={label} />;
       }
+      const taskId = !link[1] ? parseTaskMentionHref(src) : null;
+      if (taskId) {
+        return <TaskLinkChip key={i} href={src} taskId={taskId} label={label} />;
+      }
       if (/^https?:\/\//i.test(href)) {
         return (
           <A key={i} href={href}>
@@ -276,6 +309,8 @@ function inline(text: string, onOpenFile: ((target: FileLinkTarget) => void) | n
       if (page) return <PageLinkChip key={i} href={src} pageId={page[1]!} label={part} />;
       const chatRef = parseChatMentionRef(src);
       if (chatRef) return <ChatLinkChip key={i} href={src} chatRef={chatRef} label={part} />;
+      const taskId = parseTaskMentionHref(src);
+      if (taskId) return <TaskLinkChip key={i} href={src} taskId={taskId} label={part} />;
       return (
         <A key={i} href={part}>
           {part}

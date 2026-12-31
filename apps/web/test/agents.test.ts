@@ -75,7 +75,7 @@ describe("the plans of the agents", () => {
     expect(whyNoPlan({ kind: "codex", plan: { at: now.toISOString(), windows: [limit] } })).toBe("");
     expect(whyNoPlan({ kind: "codex", plan: null })).toContain("Nothing told yet");
     expect(whyNoPlan({ kind: "antigravity", plan: null })).toContain("Google account");
-    expect(whyNoPlan({ kind: "opencode", plan: null })).toContain("Not available");
+    expect(whyNoPlan({ kind: "opencode", plan: null })).toContain("Nothing told yet");
   });
 
   it("retains the last reset timestamp when a window has already reset (begun=true)", () => {

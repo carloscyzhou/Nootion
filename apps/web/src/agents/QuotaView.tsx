@@ -472,10 +472,12 @@ export function AgentRow({
             <IconButton label={r.account.enabled ? t("agents.accounts.stop") : t("agents.accounts.start")} disabled={busy} onClick={() => onStartStop(r.account!)} className="size-8 @3xl:size-9">
               {r.account.enabled ? <Pause size={16} /> : <Play size={16} />}
             </IconButton>
-            {onRestart && r.account.environment === "isolated" && (
-              <IconButton label={t("agents.accounts.restart")} disabled={busy} onClick={() => onRestart(r.account!)} className="size-8 @3xl:size-9 max-sm:hidden">
-                <RotateCw size={15} />
+            {onRestart && r.account.environment === "isolated" ? (
+              <IconButton label={t("agents.accounts.restart")} disabled={busy} onClick={() => onRestart(r.account!)} className="size-8 @3xl:size-9">
+                <RotateCw size={16} />
               </IconButton>
+            ) : (
+              <span className="size-8 @3xl:size-9" aria-hidden />
             )}
             <IconButton label={t("agents.accounts.delete")} disabled={busy} onClick={() => onDelete(r.account!)} className="size-8 @3xl:size-9">
               <Trash2 size={16} />
@@ -583,7 +585,7 @@ function RowMain({
               <span
                 data-left-window={leftKind ?? undefined}
                 className={`shrink-0 rounded px-1.5 text-xs leading-4 ${
-                  leftKind === "weekly" ? "border border-line bg-card font-medium text-ink" : "bg-fill text-dim"
+                  leftKind === "weekly" || leftKind === "monthly" ? "border border-line bg-card font-medium text-ink" : "bg-fill text-dim"
                 }`}
               >
                 {leftBadge}

@@ -21,6 +21,7 @@ export const RUNNER_COMMAND_TYPES = [
   "account_restart",
   "account_delete",
   "runner_restart",
+  "runner_update",
   "runner_unbind",
 ] as const;
 export type RunnerCommandType = (typeof RUNNER_COMMAND_TYPES)[number];
@@ -286,9 +287,19 @@ export const runnerCommandCreateInput = z.discriminatedUnion("type", [
     type: z.literal("runner_restart"),
   }),
   z.object({
+    type: z.literal("runner_update"),
+    /** Force updates must never run silently: the owner must explicitly confirm in the UI. */
+    confirmed: z.literal(true),
+  }),
+  z.object({
     type: z.literal("runner_unbind"),
   }),
 ]);
+
+export const runnerRenameInput = z.object({
+  name: z.string().trim().min(1).max(60),
+});
+export type RunnerRenameInput = z.infer<typeof runnerRenameInput>;
 export type RunnerCommandCreateInput = z.infer<typeof runnerCommandCreateInput>;
 
 export const runnerCommandUpdateInput = z.object({
