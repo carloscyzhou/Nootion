@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { dispatch, evaluateChatAutoCompact, knownModelContextLimit, modelCatalog, modelContextLimit, type AgentChatContext, type AgentInfo } from "@nootion/shared";
+import { chatTextLength, dispatch, evaluateChatAutoCompact, knownModelContextLimit, modelCatalog, modelContextLimit, type AgentChatContext, type AgentInfo } from "@nootion/shared";
 import { watchRun, type RunProgress } from "../src/activity.js";
 import { buildAnswerInvocation, buildChatInvocation } from "../src/adapters.js";
 import { asOne, buildChatFollowUp, buildChatPrompt, CHAT_WHOLE_CHARS, chatParts, lastThatFit, readChatAnswer, readTitle, takenTogether, toCompress } from "../src/chat.js";
@@ -107,6 +107,13 @@ describe("what was said in a conversation", () => {
       evaluateChatAutoCompact({ mode: "off", chars: 500_000, messageCount: 50, contextTokens: 250_000, contextLimit: 258_400 }),
     ).toMatchObject({ mode: "off", enabled: false, nearThreshold: false, shouldCompact: false });
     expect(toCompress(msgs10, { autoCompactMode: "off", contextTokens: 250_000, contextLimit: 258_400 })).toBeNull();
+
+    // 8. Emoji / surrogate-pair char counting matches SQLite LENGTH(body) (Unicode code points, not UTF-16 code units)
+    const emoji300 = Array.from({ length: 7 }, (_, i) => ({ id: `e${i}`, seq: i + 1, fromType: "human" as const, senderName: "", body: "😀".repeat(300) }));
+    expect(chatTextLength("😀".repeat(300))).toBe(300);
+    expect(toCompress(emoji300, { autoCompactMode: "custom", autoCompactThreshold: 4_000, autoCompactUnit: "chars" })).toBeNull();
+    const emoji600 = Array.from({ length: 7 }, (_, i) => ({ id: `e${i}`, seq: i + 1, fromType: "human" as const, senderName: "", body: "😀".repeat(600) }));
+    expect(toCompress(emoji600, { autoCompactMode: "custom", autoCompactThreshold: 4_000, autoCompactUnit: "chars" })).not.toBeNull();
   });
 
   it("an answer is told apart from what it asks to be made", () => {
@@ -159,8 +166,18 @@ describe("what a run has used", () => {
   it("resolves trusted CLI model metadata before static known limits and returns null for unknown models", () => {
     expect(knownModelContextLimit("claude-opus-4-6")).toBe(200_000);
     expect(knownModelContextLimit("claude-opus-4-6[1m]")).toBe(1_000_000);
+    expect(knownModelContextLimit("claude-sonnet-4-5-20250929")).toBe(200_000);
     expect(knownModelContextLimit("gemini-2.5-pro")).toBe(1_000_000);
+    expect(knownModelContextLimit("gemini-4-neon-low")).toBe(1_000_000);
     expect(knownModelContextLimit("gpt-5-codex")).toBe(400_000);
+    expect(knownModelContextLimit("gpt-4o")).toBe(128_000);
+    expect(knownModelContextLimit("deepseek-chat")).toBe(128_000);
+    // Unknown / custom-local models must never receive a fabricated limit via loose prefix matching
+    expect(knownModelContextLimit("claude-unknown-local")).toBeNull();
+    expect(knownModelContextLimit("gpt-5-custom-local")).toBeNull();
+    expect(knownModelContextLimit("gemini-4-custom-local")).toBeNull();
+    expect(knownModelContextLimit("deepseek-unknown-local")).toBeNull();
+    expect(knownModelContextLimit("o3-custom-local")).toBeNull();
     expect(knownModelContextLimit("gpt-6.3-astra")).toBeNull();
     expect(knownModelContextLimit("unknown-custom-model")).toBeNull();
     expect(knownModelContextLimit("")).toBeNull();

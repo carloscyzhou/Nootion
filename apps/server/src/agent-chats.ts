@@ -1212,11 +1212,9 @@ export function createAgentChats(app: FastifyInstance) {
           .update(agentChats)
           .set({
             ...patch,
-            ...(agentChanged
-              ? { contextTokens: 0, contextLimit: resolveModelContextLimit(nextAgentId, nextModel) }
-              : modelChanged
-                ? { contextLimit: resolveModelContextLimit(nextAgentId, nextModel) }
-                : {}),
+            ...(agentChanged || modelChanged
+              ? { contextTokens: null, contextLimit: resolveModelContextLimit(nextAgentId, nextModel) }
+              : {}),
             ...(archived === false && wasArchived ? { updatedAt: now } : {}),
           })
           .where(eq(agentChats.id, chat.id))

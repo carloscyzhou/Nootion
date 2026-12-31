@@ -832,12 +832,21 @@ it("persists chat context window, model-switch refresh, configurable auto-compac
   const mcpRead = (await admin.get(url(`/chats/${chat.id}/messages`))).json() as { chat: AgentChatInfo };
   expect(mcpRead.chat.autoCompact).toEqual(webNear.autoCompact);
 
-  // Switching model immediately refreshes contextLimit from trusted CLI metadata (258.4K -> 475K), clearing alert
+  // Switching model clears stale contextTokens and refreshes contextLimit from trusted CLI metadata (258.4K -> 128K / 475K), never triggering false compaction from old 160K occupancy
+  const switchedSmall = await admin.patch(url(`/chats/${chat.id}`), { model: "gpt-4o" });
+  expect(switchedSmall.statusCode).toBe(200);
+  expect(switchedSmall.json().chat).toMatchObject({
+    contextTokens: null,
+    contextLimit: 128_000,
+    autoCompact: { unit: "chars", basis: "model_chars", threshold: 96_000, nearThreshold: false, shouldCompact: false },
+  });
+
   const switchedSol = await admin.patch(url(`/chats/${chat.id}`), { model: "gpt-6.2-sol" });
   expect(switchedSol.statusCode).toBe(200);
   expect(switchedSol.json().chat).toMatchObject({
+    contextTokens: null,
     contextLimit: 475_000,
-    autoCompact: { unit: "tokens", threshold: 356_250, nearThreshold: false },
+    autoCompact: { unit: "chars", basis: "model_chars", threshold: 356_250, nearThreshold: false, shouldCompact: false },
   });
 
   // Switching to an unknown model sets contextLimit: null (never guesses) and falls back to 24K chars cleanly
@@ -900,4 +909,20 @@ it("persists chat context window, model-switch refresh, configurable auto-compac
   const replaced = await admin.post(url(`/chats/${chat.id}/messages`), { body: "rewound turn", replaceId: mSmall.id });
   expect(replaced.statusCode).toBe(200);
   expect((await read()).chat.contextTokens).toBe(0);
+
+  // Unicode code-point parity with Runner: 7 messages x 300 code points (299 emojis + 1 digit) = 2100 chars (not 4193 UTF-16 code units)
+  await call(token, url(`/chats/${chat.id}/summary`), { summary: "Reset before emoji test", seq: replaced.json().message.seq });
+  await admin.patch(url(`/chats/${chat.id}`), { autoCompactMode: "custom", autoCompactThreshold: 4_000, autoCompactUnit: "chars" });
+  for (let i = 0; i < 7; i++) await say(`${i}${"😀".repeat(299)}`);
+  expect((await read()).chat.autoCompact).toMatchObject({
+    mode: "custom",
+    unit: "chars",
+    chars: 2100,
+    current: 2100,
+    threshold: 4_000,
+    messageCount: 7,
+    eligible: true,
+    nearThreshold: false,
+    shouldCompact: false,
+  });
 });
