@@ -4375,8 +4375,53 @@ export function createAgentCollaboration(app: FastifyInstance) {
     return false;
   }
 
+  function requireTaskDirector(caller: AgentCaller, task: TaskRow, now = new Date()) {
+    if (caller.type !== "agent") return;
+    const agent = guardAgentAction(caller.agentId, { now });
+    if (!directs(agent, task)) {
+      throw new HttpError(403, "not_yours", "Only the agent that gave this task, a conversation or a person can change it.");
+    }
+  }
+
+  function buildTaskRevision(
+    caller: AgentCaller,
+    task: TaskRow,
+    next: { title?: string; description?: string; acceptanceCriteria?: string; priority?: TaskRow["priority"] },
+    reason: string | null,
+    now: Date,
+  ): TaskRevision | null {
+    const nextTitle = next.title ?? task.title;
+    const nextDescription = next.description ?? task.description;
+    const nextAc = next.acceptanceCriteria ?? task.acceptanceCriteria;
+    const nextPriority = next.priority ?? task.priority;
+    if (nextTitle === task.title && nextDescription === task.description && nextAc === task.acceptanceCriteria && nextPriority === task.priority) {
+      return null;
+    }
+    return {
+      version: task.version + 1,
+      at: now.toISOString(),
+      actorType: caller.type,
+      actorId: caller.type === "agent" ? caller.agentId : caller.userId,
+      actorName: caller.type === "agent" ? (agentRow(caller.agentId)?.name ?? null) : userNameOf(caller.userId),
+      reason,
+      before: {
+        ...(nextTitle !== task.title ? { title: task.title } : {}),
+        ...(nextDescription !== task.description ? { description: task.description } : {}),
+        ...(nextAc !== task.acceptanceCriteria ? { acceptanceCriteria: task.acceptanceCriteria } : {}),
+        ...(nextPriority !== task.priority ? { priority: task.priority } : {}),
+      },
+      after: {
+        ...(nextTitle !== task.title ? { title: nextTitle } : {}),
+        ...(nextDescription !== task.description ? { description: nextDescription } : {}),
+        ...(nextAc !== task.acceptanceCriteria ? { acceptanceCriteria: nextAc } : {}),
+        ...(nextPriority !== task.priority ? { priority: nextPriority } : {}),
+      },
+    };
+  }
+
   function addTaskRelation(caller: AgentCaller, spaceId: string, fromTaskId: string, input: TaskRelationCreateInput, now = new Date()): TaskRelationInfo {
-    taskFor(caller, spaceId, fromTaskId, "task_update");
+    const task = taskFor(caller, spaceId, fromTaskId, "task_update");
+    requireTaskDirector(caller, task, now);
     const target = db.select().from(agentTasks).where(and(eq(agentTasks.id, input.toTaskId), eq(agentTasks.spaceId, spaceId))).get();
     if (!target) throw noTask(input.toTaskId);
     if (fromTaskId === input.toTaskId) {
@@ -4405,10 +4450,21 @@ export function createAgentCollaboration(app: FastifyInstance) {
   }
 
   function removeTaskRelation(caller: AgentCaller, spaceId: string, fromTaskId: string, relationId: string): { ok: true } {
-    taskFor(caller, spaceId, fromTaskId, "task_update");
-    db.delete(agentTaskRelations)
-      .where(and(eq(agentTaskRelations.id, relationId), eq(agentTaskRelations.spaceId, spaceId)))
+    const task = taskFor(caller, spaceId, fromTaskId, "task_update");
+    requireTaskDirector(caller, task);
+    const deleted = db
+      .delete(agentTaskRelations)
+      .where(
+        and(
+          eq(agentTaskRelations.id, relationId),
+          eq(agentTaskRelations.spaceId, spaceId),
+          or(eq(agentTaskRelations.fromTaskId, fromTaskId), eq(agentTaskRelations.toTaskId, fromTaskId)),
+        ),
+      )
       .run();
+    if (deleted.changes === 0) {
+      throw new HttpError(404, "not_found", `Task relation ${relationId} not found.`);
+    }
     return { ok: true };
   }
 
@@ -4416,6 +4472,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
   function steerTask(caller: AgentCaller, spaceId: string, taskId: string, input: TaskSteerInput, now = new Date()): AgentTaskInfo {
     return withIdempotency(spaceId, caller, `task_steer:${taskId}`, input.idempotencyKey, () => {
       const task = taskFor(caller, spaceId, taskId, "task_update");
+      requireTaskDirector(caller, task, now);
       if (["done", "cancelled"].includes(task.status)) {
         throw new HttpError(409, "invalid_transition", "Completed or cancelled tasks cannot be steered in place; use rework or continue.");
       }
@@ -4434,26 +4491,13 @@ export function createAgentCollaboration(app: FastifyInstance) {
             : task.acceptanceCriteria;
       const nextPriority = input.priority ?? task.priority;
 
-      const revision: TaskRevision = {
-        version: task.version + 1,
-        at: now.toISOString(),
-        actorType: caller.type,
-        actorId: caller.type === "agent" ? caller.agentId : caller.userId,
-        actorName: caller.type === "agent" ? (agentRow(caller.agentId)?.name ?? null) : userNameOf(caller.userId),
-        reason: input.reason ?? null,
-        before: {
-          ...(nextTitle !== task.title ? { title: task.title } : {}),
-          ...(nextDescription !== task.description ? { description: task.description } : {}),
-          ...(nextAc !== task.acceptanceCriteria ? { acceptanceCriteria: task.acceptanceCriteria } : {}),
-          ...(nextPriority !== task.priority ? { priority: task.priority } : {}),
-        },
-        after: {
-          ...(nextTitle !== task.title ? { title: nextTitle } : {}),
-          ...(nextDescription !== task.description ? { description: nextDescription } : {}),
-          ...(nextAc !== task.acceptanceCriteria ? { acceptanceCriteria: nextAc } : {}),
-          ...(nextPriority !== task.priority ? { priority: nextPriority } : {}),
-        },
-      };
+      const revision = buildTaskRevision(
+        caller,
+        task,
+        { title: nextTitle, description: nextDescription, acceptanceCriteria: nextAc, priority: nextPriority },
+        input.reason ?? null,
+        now,
+      );
 
       const updated = db
         .update(agentTasks)
@@ -4462,7 +4506,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
           description: nextDescription,
           acceptanceCriteria: nextAc,
           priority: nextPriority,
-          revisions: [...(task.revisions ?? []), revision],
+          ...(revision ? { revisions: [...(task.revisions ?? []), revision] } : {}),
           version: task.version + 1,
           updatedAt: now,
         })
@@ -4488,11 +4532,22 @@ export function createAgentCollaboration(app: FastifyInstance) {
   function reworkTask(caller: AgentCaller, spaceId: string, taskId: string, input: TaskReworkInput, now = new Date()): AgentTaskInfo {
     return withIdempotency(spaceId, caller, `task_rework:${taskId}`, input.idempotencyKey, () => {
       const task = taskFor(caller, spaceId, taskId, "task_update");
+      requireTaskDirector(caller, task, now);
       if (task.status !== "done") {
         throw new HttpError(409, "invalid_transition", "Only completed tasks can enter rework; use review request_changes for in_review tasks.");
       }
+      const named = input.assigneeAgentId !== undefined ? givenTo(spaceId, { assigneeAgentId: input.assigneeAgentId }) : undefined;
+      if (named) {
+        for (const agentId of named) requireReachable(caller, spaceId, agentId, "task_assign");
+      }
+      const shared = named ? shareOut(caller, spaceId, named, task.assigneeAgentIds) : undefined;
+      const given = shared?.given;
+      if (given) {
+        requireMembers(task.projectId, given.filter((id) => !task.assigneeAgentIds.includes(id)));
+        joinProject(task.projectId, given, now);
+      }
       const nextRoundNum = (task.currentRound ?? 1) + 1;
-      const nextAssignee = input.assigneeAgentId !== undefined ? input.assigneeAgentId : task.assigneeAgentId;
+      const nextAssignee = shared ? (shared.given.length === 1 ? shared.given[0]! : null) : task.assigneeAgentId;
       const nextRound: TaskExecutionRound = {
         round: nextRoundNum,
         kind: "rework",
@@ -4522,6 +4577,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
           currentRound: nextRoundNum,
           continuationMode: input.continuationMode,
           assigneeAgentId: nextAssignee,
+          ...(shared ? { assigneeAgentIds: shared.given, invitedAgentIds: shared.invited } : {}),
           rounds: [...(task.rounds ?? []), nextRound],
           handoffNote: input.reason,
           version: task.version + 1,
@@ -5476,9 +5532,20 @@ export function createAgentCollaboration(app: FastifyInstance) {
     now: Date,
   ): AgentTaskInfo {
     const { spaceId } = task;
+    const curRoundNum = task.currentRound ?? 1;
+    const nextRounds = [...(task.rounds ?? [])];
+    const roundIdx = nextRounds.findIndex((r) => r.round === curRoundNum);
+    if (roundIdx >= 0) {
+      nextRounds[roundIdx] = {
+        ...nextRounds[roundIdx]!,
+        finishedAt: now.toISOString(),
+        reviewDecision: "approve",
+        reviewComment: by?.comment ?? null,
+      };
+    }
     const updated = db
       .update(agentTasks)
-      .set({ status: "done", reviewerAgentId: by?.agentId ?? task.reviewerAgentId, finishedAt: now, blockedReason: null, updatedAt: now, version: task.version + 1 })
+      .set({ status: "done", reviewerAgentId: by?.agentId ?? task.reviewerAgentId, finishedAt: now, blockedReason: null, rounds: nextRounds, updatedAt: now, version: task.version + 1 })
       .where(eq(agentTasks.id, task.id))
       .returning()
       .get();
@@ -5623,6 +5690,37 @@ export function createAgentCollaboration(app: FastifyInstance) {
 
       // verdict === "request_changes"
       const nextAttempts = task.attemptCount + 1;
+      const curRoundNum = task.currentRound ?? 1;
+      const nextRoundNum = curRoundNum + 1;
+      const nextRounds = [...(task.rounds ?? [])];
+      const roundIdx = nextRounds.findIndex((r) => r.round === curRoundNum);
+      if (roundIdx >= 0) {
+        nextRounds[roundIdx] = {
+          ...nextRounds[roundIdx]!,
+          finishedAt: now.toISOString(),
+          reviewDecision: "request_changes",
+          reviewComment: input.comment,
+        };
+      }
+      nextRounds.push({
+        round: nextRoundNum,
+        kind: "rework",
+        startedAt: now.toISOString(),
+        submittedAt: null,
+        finishedAt: null,
+        agentId: task.assigneeAgentId,
+        agentName: task.assigneeAgentId ? (agentRow(task.assigneeAgentId)?.name ?? null) : null,
+        branch: task.branch,
+        commits: [],
+        filesChanged: [],
+        testResult: null,
+        resultSummary: null,
+        reviewDecision: null,
+        reviewComment: null,
+        tokensUsed: 0,
+        cliSessionId: task.cliSessionId ?? null,
+        fallbackReason: null,
+      });
 
       const updated = db
         .update(agentTasks)
@@ -5630,6 +5728,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
           status: "in_progress",
           reviewerAgentId: reviewerAgentId ?? task.reviewerAgentId,
           attemptCount: nextAttempts,
+          currentRound: nextRoundNum,
+          rounds: nextRounds,
           blockedReason: null,
           // What is to be done now is named anew.
           progressPercent: null,
@@ -6201,12 +6301,20 @@ export function createAgentCollaboration(app: FastifyInstance) {
     const tellBudget = () => {
       if (newBudget) logEvent(spaceId, "task_budget_changed", { agentId: caller.type === "agent" ? caller.agentId : null, actorUserId: caller.type === "human" ? caller.userId : null, taskId, payload: { before: task.tokenBudget, after: input.tokenBudget, tokensUsed: task.tokensUsed }, now });
     };
+    const revision = buildTaskRevision(
+      caller,
+      task,
+      { title: input.title, description: input.description, acceptanceCriteria: input.acceptanceCriteria, priority: input.priority },
+      null,
+      now,
+    );
     const changes = {
         ...(input.assignedUserId !== undefined ? { assignedUserId: input.assignedUserId } : {}),
         ...(input.projectId !== undefined ? { projectId: input.projectId } : {}),
         ...(input.title !== undefined ? { title: input.title } : {}),
         ...(input.description !== undefined ? { description: input.description } : {}),
         ...(input.acceptanceCriteria !== undefined ? { acceptanceCriteria: input.acceptanceCriteria } : {}),
+        ...(revision ? { revisions: [...(task.revisions ?? []), revision] } : {}),
         ...(shared ? { assigneeAgentIds: shared.given, invitedAgentIds: shared.invited } : {}),
         ...(input.reviewerAgentId !== undefined ? { reviewerAgentId: input.reviewerAgentId } : {}),
         ...(input.priority !== undefined ? { priority: input.priority } : {}),

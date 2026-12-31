@@ -35,7 +35,7 @@ async function makeAgent(client: Client, name: string) {
     token: string;
     agent: AgentInfo;
   };
-  const api = async (method: "GET" | "POST", path: string, payload?: object) => {
+  const api = async (method: "GET" | "POST" | "PATCH" | "DELETE", path: string, payload?: object) => {
     const res = await app.inject({ method, url: path, headers: { authorization: `Bearer ${token}` }, ...(payload ? { payload } : {}) });
     return { status: res.statusCode, ...(res.json() as Record<string, unknown>) } as { status: number; error?: string; task?: AgentTaskInfo; [k: string]: any };
   };
@@ -287,5 +287,202 @@ describe("Stage 1: task decoupling, steering, rework/continue, relations & share
     expect(cont.continuationMode).toBe("new_session_summary");
     const rels = (await alice.get(url(`/tasks/${cont.id}/relations`))).json().relations as TaskRelationInfo[];
     expect(rels.some((r) => r.fromTaskId === cont.id && r.toTaskId === legacy.id && r.relationType === "reference")).toBe(true);
+  });
+
+  it("blocks cross-task relation deletion (404) when relation does not belong to path task", async () => {
+    const a = (await alice.post(url("/tasks"), { projectId, title: "Alice A", acceptanceCriteria: "- a" })).json().task as AgentTaskInfo;
+    const b = (await alice.post(url("/tasks"), { projectId, title: "Alice B", acceptanceCriteria: "- b" })).json().task as AgentTaskInfo;
+    const rel = (await alice.post(url(`/tasks/${a.id}/relations`), { toTaskId: b.id, relationType: "dependency" })).json().relation as TaskRelationInfo;
+
+    const bobTask = (await bob.post(url("/tasks"), { projectId, title: "Bob Task", acceptanceCriteria: "- bob" })).json().task as AgentTaskInfo;
+    const delAttempt = await bob.delete(url(`/tasks/${bobTask.id}/relations/${rel.id}`));
+    expect(delAttempt.statusCode).toBe(404);
+
+    const stillThere = (await alice.get(url(`/tasks/${a.id}/relations`))).json().relations as TaskRelationInfo[];
+    expect(stillThere.some((r) => r.id === rel.id)).toBe(true);
+  });
+
+  it("validates assigneeAgentId on reworkTask and syncs assigneeAgentIds", async () => {
+    const worker1 = await makeAgent(alice, "alice-w1");
+    const worker2 = await makeAgent(alice, "alice-w2");
+    const bobWorker = await makeAgent(bob, "bob-w1");
+
+    const task = (
+      await alice.post(url("/tasks"), {
+        projectId,
+        title: "Rework validation",
+        acceptanceCriteria: "- done",
+        assigneeAgentId: worker1.id,
+        skipReview: true,
+      })
+    ).json().task as AgentTaskInfo;
+
+    await worker1.api("POST", url(`/tasks/${task.id}/claim`), {});
+    await worker1.api("POST", url(`/tasks/${task.id}/submit`), { resultSummary: "Done", testResult: "1 passed" });
+
+    // Assigning rework to another user's agent must be rejected.
+    const crossUser = await alice.post(url(`/tasks/${task.id}/rework`), {
+      reason: "Try cross-user agent",
+      assigneeAgentId: bobWorker.id,
+    });
+    expect(crossUser.statusCode).toBe(403);
+
+    // Assigning rework to Alice's own second agent succeeds and updates assigneeAgentIds.
+    const ok = await alice.post(url(`/tasks/${task.id}/rework`), {
+      reason: "Reassign to worker2",
+      assigneeAgentId: worker2.id,
+    });
+    expect(ok.statusCode).toBe(200);
+    const reworked = ok.json().task as AgentTaskInfo;
+    expect(reworked.assigneeAgentId).toBe(worker2.id);
+    expect(reworked.assigneeAgentIds).toEqual([worker2.id]);
+  });
+
+  it("allows agent token on stage-1 routes for task giver but rejects assignee modifying its own acceptance criteria", async () => {
+    const giver = await makeAgent(alice, "alice-giver");
+    const assignee = await makeAgent(alice, "alice-assignee");
+
+    const created = await giver.api("POST", url("/tasks"), {
+      projectId,
+      title: "Agent-directed task",
+      description: "Spec v1",
+      acceptanceCriteria: "- AC v1",
+      assigneeAgentId: assignee.id,
+    });
+    expect(created.status).toBe(200);
+    const taskId = created.task!.id;
+
+    const other = await giver.api("POST", url("/tasks"), {
+      projectId,
+      title: "Related task",
+      acceptanceCriteria: "- other",
+    });
+    expect(other.status).toBe(200);
+    const otherId = other.task!.id;
+
+    await assignee.api("POST", url(`/tasks/${taskId}/claim`), {});
+
+    // Giver succeeds on steer, relations (POST/GET/DELETE), and continue via real Agent token.
+    const giverSteer = await giver.api("POST", url(`/tasks/${taskId}/steer`), {
+      appendAcceptanceCriteria: "- AC v2",
+      reason: "Giver updated AC",
+    });
+    expect(giverSteer.status).toBe(200);
+    expect(giverSteer.task?.acceptanceCriteria).toContain("AC v2");
+
+    const giverRel = await giver.api("POST", url(`/tasks/${taskId}/relations`), { toTaskId: otherId, relationType: "dependency" });
+    expect(giverRel.status).toBe(200);
+    const relId = (giverRel.relation as TaskRelationInfo).id;
+
+    const giverListRel = await giver.api("GET", url(`/tasks/${taskId}/relations`));
+    expect(giverListRel.status).toBe(200);
+    expect((giverListRel.relations as TaskRelationInfo[]).some((r) => r.id === relId)).toBe(true);
+
+    const giverCont = await giver.api("POST", url(`/tasks/${taskId}/continue`), {
+      title: "Follow-up by giver",
+      acceptanceCriteria: "- follow-up",
+    });
+    expect(giverCont.status).toBe(200);
+
+    // Assignee trying to steer its own acceptance criteria or mutate relations is rejected with 403 not_yours.
+    const assigneeSteer = await assignee.api("POST", url(`/tasks/${taskId}/steer`), {
+      acceptanceCriteria: "- weakened AC",
+    });
+    expect(assigneeSteer.status).toBe(403);
+    expect(assigneeSteer.error).toBe("not_yours");
+
+    const assigneeAddRel = await assignee.api("POST", url(`/tasks/${taskId}/relations`), { toTaskId: otherId, relationType: "reference" });
+    expect(assigneeAddRel.status).toBe(403);
+    expect(assigneeAddRel.error).toBe("not_yours");
+
+    const assigneeDelRel = await assignee.api("DELETE", url(`/tasks/${taskId}/relations/${relId}`));
+    expect(assigneeDelRel.status).toBe(403);
+    expect(assigneeDelRel.error).toBe("not_yours");
+
+    const giverDelRel = await giver.api("DELETE", url(`/tasks/${taskId}/relations/${relId}`));
+    expect(giverDelRel.status).toBe(200);
+  });
+
+  it("records revision history on PATCH updateTask when title, description, acceptanceCriteria, or priority changes", async () => {
+    const task = (
+      await alice.post(url("/tasks"), {
+        projectId,
+        title: "Original title",
+        description: "Original desc",
+        acceptanceCriteria: "- Original AC",
+        priority: "medium",
+      })
+    ).json().task as AgentTaskInfo;
+
+    const patched = (
+      await alice.patch(url(`/tasks/${task.id}`), {
+        description: "Updated desc",
+        acceptanceCriteria: "- Updated AC",
+        priority: "high",
+      })
+    ).json().task as AgentTaskInfo;
+
+    expect(patched.revisions?.length).toBe(1);
+    expect(patched.revisions?.[0]?.before).toEqual({
+      description: "Original desc",
+      acceptanceCriteria: "- Original AC",
+      priority: "medium",
+    });
+    expect(patched.revisions?.[0]?.after).toEqual({
+      description: "Updated desc",
+      acceptanceCriteria: "- Updated AC",
+      priority: "high",
+    });
+  });
+
+  it("records reviewDecision/reviewComment and starts a new round on request_changes without overwriting prior testResult", async () => {
+    const worker = await makeAgent(alice, "alice-round-worker");
+    const reviewer = await makeAgent(alice, "alice-round-reviewer");
+
+    const task = (
+      await alice.post(url("/tasks"), {
+        projectId,
+        title: "Multi-round review",
+        acceptanceCriteria: "- passes all rounds",
+        assigneeAgentId: worker.id,
+        reviewerAgentId: reviewer.id,
+      })
+    ).json().task as AgentTaskInfo;
+
+    await worker.api("POST", url(`/tasks/${task.id}/claim`), {});
+    const sub1 = await worker.api("POST", url(`/tasks/${task.id}/submit`), {
+      resultSummary: "Attempt 1",
+      testResult: "round 1: 3 passed",
+    });
+    expect(sub1.status).toBe(200);
+
+    const reqChanges = await reviewer.api("POST", url(`/tasks/${task.id}/review`), {
+      verdict: "request_changes",
+      comment: "Please handle edge case",
+    });
+    expect(reqChanges.status).toBe(200);
+    expect(reqChanges.task?.currentRound).toBe(2);
+    expect(reqChanges.task?.rounds?.length).toBe(2);
+    expect(reqChanges.task?.rounds?.[0]?.testResult).toBe("round 1: 3 passed");
+    expect(reqChanges.task?.rounds?.[0]?.reviewDecision).toBe("request_changes");
+    expect(reqChanges.task?.rounds?.[0]?.reviewComment).toBe("Please handle edge case");
+
+    const sub2 = await worker.api("POST", url(`/tasks/${task.id}/submit`), {
+      resultSummary: "Attempt 2",
+      testResult: "round 2: 5 passed",
+    });
+    expect(sub2.status).toBe(200);
+    expect(sub2.task?.rounds?.[0]?.testResult).toBe("round 1: 3 passed");
+    expect(sub2.task?.rounds?.[1]?.testResult).toBe("round 2: 5 passed");
+
+    const approved = await reviewer.api("POST", url(`/tasks/${task.id}/review`), {
+      verdict: "approve",
+      comment: "LGTM",
+    });
+    expect(approved.status).toBe(200);
+    expect(approved.task?.status).toBe("done");
+    expect(approved.task?.rounds?.[0]?.reviewDecision).toBe("request_changes");
+    expect(approved.task?.rounds?.[1]?.reviewDecision).toBe("approve");
+    expect(approved.task?.rounds?.[1]?.reviewComment).toBe("LGTM");
   });
 });
