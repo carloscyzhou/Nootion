@@ -4027,6 +4027,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
           priority: row.priority,
           assigneeAgentIds: row.assigneeAgentIds,
           dependsOn: row.dependsOn,
+          ...(caller.type === "human" && caller.tokenId ? { viaToken: true } : {}),
         },
         now,
       });
@@ -5812,6 +5813,10 @@ export function createAgentCollaboration(app: FastifyInstance) {
 
     const eventType: AgentEventType =
       prevStatus === "proposed" && updated.status === "todo" ? "task_approved" : "task_status_changed";
+    const textChanged =
+      (input.title !== undefined && input.title !== task.title) ||
+      (input.description !== undefined && input.description !== task.description) ||
+      (input.acceptanceCriteria !== undefined && input.acceptanceCriteria !== task.acceptanceCriteria);
     logEvent(spaceId, eventType, {
       agentId: caller.type === "agent" ? caller.agentId : null,
       actorUserId: caller.type === "human" ? caller.userId : null,
@@ -5827,6 +5832,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         ...(updated.model !== task.model || updated.effort !== task.effort
           ? { before: { model: task.model, effort: task.effort }, after: { model: updated.model, effort: updated.effort } }
           : {}),
+        ...(textChanged ? (caller.type === "human" && !caller.tokenId ? { textEditedBySession: true } : { textEditedByNonSession: true }) : {}),
       },
       now,
     });
@@ -6122,7 +6128,16 @@ export function createAgentCollaboration(app: FastifyInstance) {
         agentId: caller.type === "agent" ? caller.agentId : null,
         actorUserId: caller.type === "human" ? caller.userId : null,
         taskId: effectiveTaskId,
-        payload: { messageId: row.id, threadId, kind: row.kind, toAgentId: row.toAgentId, mentions, round: row.round, ...(projectId && !talk ? { projectId } : {}) },
+        payload: {
+          messageId: row.id,
+          threadId,
+          kind: row.kind,
+          toAgentId: row.toAgentId,
+          mentions,
+          round: row.round,
+          ...(projectId && !talk ? { projectId } : {}),
+          ...(caller.type === "human" && caller.tokenId ? { viaToken: true } : {}),
+        },
         now,
       });
       if (asks) {

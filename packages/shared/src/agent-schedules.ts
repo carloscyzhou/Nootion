@@ -31,6 +31,10 @@ export type AgentRuleVersionMode = (typeof AGENT_RULE_VERSION_MODES)[number];
 export const AGENT_RULE_SOURCE_KINDS = ["web", "chat", "task", "mcp"] as const;
 export type AgentRuleSourceKind = (typeof AGENT_RULE_SOURCE_KINDS)[number];
 
+/** Server-verifiable human provenance sources accepted for token/MCP rule writes and rollbacks. */
+export const AGENT_RULE_AUTH_SOURCE_KINDS = ["chat", "task"] as const;
+export type AgentRuleAuthSourceKind = (typeof AGENT_RULE_AUTH_SOURCE_KINDS)[number];
+
 /** Validates an IANA time zone identifier via Intl.DateTimeFormat. */
 export function isValidTimeZone(tz: string): boolean {
   if (!tz || tz.length > 64) return false;
