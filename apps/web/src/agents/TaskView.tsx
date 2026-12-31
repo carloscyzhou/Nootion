@@ -862,7 +862,7 @@ function TaskLinks({ task }: { task: AgentTaskInfo }) {
 const PAUSABLE: AgentTaskInfo["status"][] = ["todo", "claimed", "in_progress", "blocked", "handoff_pending", "in_review"];
 
 /** What can be done with a task where it stands: hide redundant Unblock when waiting on an open question. */
-function TaskActions({
+export function TaskActions({
   task,
   waitingForAnswer,
   onEdit,
@@ -914,7 +914,8 @@ function TaskActions({
             {t("agents.task.approve")}
           </Button>
         )}
-        {task.status === "in_review" && !task.reviewerAgentId && (
+        {/* Also when an agent is to review it: a person's word is the last one. */}
+        {task.status === "in_review" && (
           <>
             <Button small variant="plain" onClick={onSendBack} data-task-send-back>
               {t("agents.task.requestChanges")}
