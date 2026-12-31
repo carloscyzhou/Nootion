@@ -34,7 +34,7 @@ import { agentState, clock, kindName, loadOf, QuotaRing, quotaRingWindows, quota
 import { matching } from "../src/agents/PageTree";
 import { Limit, whyNoPlan, windowName } from "../src/agents/PlanUsage";
 import { AgentRow, healthOf } from "../src/agents/QuotaView";
-import { groupAccountsByRunnerAndCli } from "../src/agents/RunnerControlSection";
+import { groupAccountsByRunnerAndCli, RunnerAccountBlock } from "../src/agents/RunnerControlSection";
 import { ConnectAgentsDialog } from "../src/agents/ConnectAgents";
 import { blocksOf } from "../src/agents/RichText";
 import { mentionedAgents } from "../src/agents/Mentions";
@@ -816,6 +816,64 @@ describe("Runner -> CLI -> Account -> Quota grouping & ConnectAgents simplificat
     const src = ConnectAgentsDialog.toString();
     expect(src).not.toContain('way === "terminal"');
     expect(src).not.toContain('way === "accounts"');
+  });
+
+  it("keeps the isolated account restart action visible at 390px mobile without max-sm:hidden", () => {
+    const now = "2026-12-31T12:00:00Z";
+    const row = {
+      key: "id-1",
+      name: "codex-mobile-long-account-name",
+      kind: "codex" as const,
+      shown: null,
+      entry: null,
+      account: {
+        id: "ra-1",
+        accountId: "codex-1",
+        ownerUserId: "u1",
+        label: "codex-mobile-long-account-name",
+        kind: "codex" as const,
+        environment: "isolated" as const,
+        machine: "mac-a",
+        runnerId: "r1",
+        agentId: null,
+        identityId: null,
+        enabled: true,
+        state: "online" as const,
+        desiredAction: null,
+        maskedHandle: "ca***s@gmail.com",
+        fingerprint: null,
+        quota: null,
+        plan: null,
+        lastHeartbeatAt: null,
+        deletedAt: null,
+        createdAt: now,
+        updatedAt: now,
+      },
+      runnerId: "r1",
+      machine: "mac-a",
+      tokens: 1200,
+      health: "ok" as const,
+      threshold: { enabled: true, minRemainingPercent: 20 },
+      thresholdReached: false,
+    };
+    const none = () => {};
+    const html = renderToStaticMarkup(
+      createElement(RunnerAccountBlock, {
+        row,
+        busy: false,
+        onOpenAgent: none,
+        onStartStop: none,
+        onRestart: none,
+        onDelete: none,
+        onRemove: null,
+        onEditThreshold: none,
+      }),
+    );
+    const restartBtn = html.match(/<button[^>]*data-account-restart="id-1"[^>]*>/)?.[0] ?? "";
+    expect(restartBtn).toBeTruthy();
+    expect(restartBtn).not.toContain("max-sm:hidden");
+    expect(restartBtn).not.toContain("@max-sm:hidden");
+    expect(html).toContain("flex-wrap");
   });
 });
 

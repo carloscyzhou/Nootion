@@ -97,11 +97,12 @@ export function saveProject(home: string, space: string, dir: string, dataDir?: 
   fs.writeFileSync(file, `${JSON.stringify({ ...savedProjects(home, dataDir), [space]: dir }, null, 2)}\n`);
 }
 
-const FORBIDDEN_UNIX_ROOTS = new Set([
+const FORBIDDEN_UNIX_ROOTS = [
   "/",
   "/etc",
   "/private/etc",
   "/System",
+  "/Library",
   "/usr",
   "/bin",
   "/sbin",
@@ -109,12 +110,87 @@ const FORBIDDEN_UNIX_ROOTS = new Set([
   "/proc",
   "/sys",
   "/var/db",
+  "/private/var/db",
   "/var/root",
+  "/private/var/root",
   "/var/run",
-]);
+  "/private/var/run",
+  "/var/protected",
+  "/private/var/protected",
+];
 
-/** Expands leading `~` and validates that a user-provided workspace path is safe and non-system. */
-export function resolveSafeWorkDir(rawPath: string, home: string): { ok: true; resolved: string } | { ok: false; error: string } {
+/** Sensitive user directories & CLI credential directories under $HOME that must never be used as agent workspaces. */
+const SENSITIVE_HOME_REL_DIRS = [
+  ".ssh",
+  ".gnupg",
+  ".aws",
+  ".nootion",
+  ".claude",
+  ".codex",
+  ".gemini",
+  ".copilot",
+  ".grok",
+  ".qwen",
+  ".antigravity",
+  ".config/opencode",
+  ".local/share/opencode",
+  ".config/gh",
+  ".config/grok",
+  ".config/claude",
+  ".config/codex",
+];
+
+const CASE_INSENSITIVE_FS = process.platform === "darwin" || process.platform === "win32";
+
+/** Resolves symlinks on the nearest existing ancestor (including dangling symlinks) without creating directories. */
+function canonicalizePath(target: string, depth = 0): string {
+  const abs = path.resolve(target);
+  if (depth > 16) return abs;
+  const tail: string[] = [];
+  let cur = abs;
+  while (true) {
+    try {
+      const real = fs.realpathSync(cur);
+      return tail.length ? path.join(real, ...tail.reverse()) : real;
+    } catch {
+      try {
+        const lstat = fs.lstatSync(cur);
+        if (lstat.isSymbolicLink()) {
+          const linkTarget = path.resolve(path.dirname(cur), fs.readlinkSync(cur));
+          const resolvedLink = canonicalizePath(linkTarget, depth + 1);
+          return tail.length ? path.join(resolvedLink, ...tail.reverse()) : resolvedLink;
+        }
+      } catch {
+        // Entry does not exist yet; continue walking up to the nearest existing ancestor.
+      }
+      const parent = path.dirname(cur);
+      if (parent === cur) return abs;
+      tail.push(path.basename(cur));
+      cur = parent;
+    }
+  }
+}
+
+function normalizeForCompare(p: string): string {
+  const abs = path.resolve(p);
+  const root = path.parse(abs).root;
+  const trimmed = abs === root ? abs : abs.replace(/[\\/]+$/, "");
+  return CASE_INSENSITIVE_FS ? trimmed.toLowerCase() : trimmed;
+}
+
+function isSameOrInside(candidateNorm: string, forbiddenNorm: string): boolean {
+  if (candidateNorm === forbiddenNorm) return true;
+  const rootNorm = normalizeForCompare(path.parse(forbiddenNorm).root || "/");
+  if (forbiddenNorm === rootNorm) return false;
+  return candidateNorm.startsWith(`${forbiddenNorm}${path.sep}`) || candidateNorm.startsWith(`${forbiddenNorm}/`);
+}
+
+/** Expands leading `~` and validates that a user-provided workspace path is safe, non-system, and non-sensitive. */
+export function resolveSafeWorkDir(
+  rawPath: string,
+  home: string,
+  dataDir?: string,
+): { ok: true; resolved: string } | { ok: false; error: string } {
   const trimmed = rawPath.trim();
   if (!trimmed || trimmed.includes("\0")) return { ok: false, error: "Invalid directory path." };
   const expanded =
@@ -123,22 +199,45 @@ export function resolveSafeWorkDir(rawPath: string, home: string): { ok: true; r
     return { ok: false, error: "Directory path must be absolute (or start with ~/)." };
   }
   const resolved = path.resolve(expanded);
-  const parsed = path.parse(resolved);
-  if (resolved === parsed.root) {
-    return { ok: false, error: "Filesystem root cannot be used as a working directory." };
+  const canonical = canonicalizePath(resolved);
+  const candidateNorms = [normalizeForCompare(resolved), normalizeForCompare(canonical)];
+
+  for (const p of [resolved, canonical]) {
+    if (p === path.parse(p).root) {
+      return { ok: false, error: "Filesystem root cannot be used as a working directory." };
+    }
   }
+
   if (process.platform !== "win32") {
     for (const forbidden of FORBIDDEN_UNIX_ROOTS) {
-      if (resolved === forbidden || (forbidden !== "/" && resolved.startsWith(`${forbidden}/`))) {
+      const forbiddenNorms = [normalizeForCompare(forbidden), normalizeForCompare(canonicalizePath(forbidden))];
+      if (candidateNorms.some((cand) => forbiddenNorms.some((f) => isSameOrInside(cand, f)))) {
         return { ok: false, error: `System directory "${resolved}" cannot be used as a working directory.` };
       }
     }
   } else {
-    const lower = resolved.toLowerCase();
-    if (/^[a-z]:\\(windows|program files|program files \(x86\))(\\|$)/.test(lower)) {
-      return { ok: false, error: `System directory "${resolved}" cannot be used as a working directory.` };
+    for (const cand of candidateNorms) {
+      if (/^[a-z]:\\(windows|program files|program files \(x86\)|programdata)(\\|$)/.test(cand)) {
+        return { ok: false, error: `System directory "${resolved}" cannot be used as a working directory.` };
+      }
     }
   }
+
+  // Reject home directory itself (subdirectories like ~/Nootion are allowed, except sensitive dirs below).
+  const homeNorms = [normalizeForCompare(home), normalizeForCompare(canonicalizePath(home))];
+  if (candidateNorms.some((cand) => homeNorms.includes(cand))) {
+    return { ok: false, error: "Home directory itself cannot be used as a working directory; choose a subdirectory instead." };
+  }
+
+  const sensitiveDirs = SENSITIVE_HOME_REL_DIRS.map((rel) => path.join(home, rel));
+  if (dataDir && dataDir.trim()) sensitiveDirs.push(path.resolve(dataDir));
+  for (const dir of sensitiveDirs) {
+    const forbiddenNorms = [normalizeForCompare(dir), normalizeForCompare(canonicalizePath(dir))];
+    if (candidateNorms.some((cand) => forbiddenNorms.some((f) => isSameOrInside(cand, f)))) {
+      return { ok: false, error: `Sensitive or credential directory "${resolved}" cannot be used as a working directory.` };
+    }
+  }
+
   return { ok: true, resolved };
 }
 
@@ -162,8 +261,8 @@ export interface WorkDirInspection {
 }
 
 /** Validates a candidate working directory path on this machine without mutating the filesystem. */
-export function inspectWorkDir(rawPath: string, home: string): WorkDirInspection {
-  const check = resolveSafeWorkDir(rawPath, home);
+export function inspectWorkDir(rawPath: string, home: string, dataDir?: string): WorkDirInspection {
+  const check = resolveSafeWorkDir(rawPath, home, dataDir);
   if (!check.ok) {
     return { ok: false, resolvedPath: null, exists: false, isDirectory: false, writable: false, isGitRepo: false, error: check.error };
   }
@@ -209,8 +308,8 @@ export function currentWorkspaceConfig(home: string, dataDir?: string): RunnerWo
   const projects = savedProjects(home, dataDir);
   const defaultDir = projects["*"]?.trim() || null;
   const reposDir = savedReposDir(home, dataDir);
-  const defCheck = defaultDir ? inspectWorkDir(defaultDir, home) : null;
-  const repoCheck = reposDir ? inspectWorkDir(reposDir, home) : null;
+  const defCheck = defaultDir ? inspectWorkDir(defaultDir, home, dataDir) : null;
+  const repoCheck = reposDir ? inspectWorkDir(reposDir, home, dataDir) : null;
   return {
     defaultDir,
     reposDir,
@@ -231,7 +330,7 @@ export function setWorkDir(opts: {
   dataDir?: string;
   createIfMissing?: boolean;
 }): { ok: true; resolvedPath: string; created: boolean; workspaceConfig: RunnerWorkspaceConfig } | { ok: false; error: string; code: string; workspaceConfig: RunnerWorkspaceConfig } {
-  const safe = resolveSafeWorkDir(opts.rawPath, opts.home);
+  const safe = resolveSafeWorkDir(opts.rawPath, opts.home, opts.dataDir);
   if (!safe.ok) {
     return { ok: false, error: safe.error, code: "invalid_path", workspaceConfig: currentWorkspaceConfig(opts.home, opts.dataDir) };
   }

@@ -4272,6 +4272,8 @@ export const en = {
   "agents.runner.cli.submitCallback": "Submit callback",
   "agents.runner.cli.resumeCallback": "Complete login",
   "agents.runner.cli.loginDone": "Account signed in and online",
+  "agents.runner.cli.connectedStartFailed": "Connected {label}, but failed to start",
+  "agents.runner.cli.retryStart": "Retry start",
   "agents.runner.cli.logs": "Logs",
   "agents.runner.cli.commandGuide": "CLI guide",
   "agents.runner.cli.retry": "Retry",

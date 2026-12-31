@@ -802,4 +802,156 @@ describe("Clean new bind, host account scan/adopt, web workdir & space chat isol
     );
     expect(usedExplicit).toBe(explicitDir);
   });
+
+  it("blocks workdir bypasses via symlinks, case variants, system realpaths, home root, and sensitive/CLI credential dirs before creation", () => {
+    const dataDir = path.join(home, ".nootion");
+    const etcLink = path.join(home, "link-to-etc");
+    fs.symlinkSync("/etc", etcLink);
+    const sshDir = path.join(home, ".ssh");
+    fs.mkdirSync(sshDir, { recursive: true });
+    const sshLink = path.join(home, "link-to-ssh");
+    fs.symlinkSync(sshDir, sshLink);
+    const homeLink = path.join(home, "link-to-home");
+    fs.symlinkSync(home, homeLink);
+
+    const blockedPaths = [
+      etcLink,
+      path.join(etcLink, "new-child"),
+      "/private/var/db",
+      "/Library",
+      "/Library/Application Support",
+      "~",
+      home,
+      homeLink,
+      "~/.ssh",
+      path.join(home, ".ssh", "keys"),
+      sshLink,
+      "~/.nootion",
+      path.join(home, ".nootion", "accounts"),
+      "~/.claude",
+      "~/.codex",
+      "~/.gemini",
+      "~/.copilot",
+      "~/.grok",
+      "~/.qwen",
+      "~/.config/opencode",
+      "~/.local/share/opencode",
+    ];
+    if (process.platform === "darwin") {
+      blockedPaths.push("/ETC", "/eTc/sub", "/LIBRARY", "/Private/Var/Db");
+    }
+
+    for (const candidate of blockedPaths) {
+      const inspect = inspectWorkDir(candidate, home, dataDir);
+      expect(inspect.ok, `inspectWorkDir should reject ${candidate}`).toBe(false);
+      const setRes = setWorkDir({ rawPath: candidate, target: "default", home, dataDir, createIfMissing: true });
+      expect(setRes.ok, `setWorkDir should reject ${candidate}`).toBe(false);
+    }
+
+    // Rejecting ~/.codex/sub with createIfMissing=true must NOT create the directory first
+    expect(fs.existsSync(path.join(home, ".codex", "sub"))).toBe(false);
+    expect(setWorkDir({ rawPath: "~/.codex/sub", target: "default", home, dataDir, createIfMissing: true }).ok).toBe(false);
+    expect(fs.existsSync(path.join(home, ".codex", "sub"))).toBe(false);
+
+    // Normal subdirectories inside $HOME (even when $HOME lives under macOS /var/folders -> /private/var/folders) stay allowed
+    const safeDir = path.join(home, "my-safe-workspace");
+    const ok = setWorkDir({ rawPath: safeDir, target: "default", home, dataDir, createIfMissing: true });
+    expect(ok.ok).toBe(true);
+    expect(fs.statSync(safeDir).isDirectory()).toBe(true);
+  });
+
+  it("preserves account and reports failure (not online/succeeded) when startAccount throws after login or host adoption, and allows retry start", async () => {
+    const updates: { id: string; body: RunnerCommandUpdateInput }[] = [];
+    const syncPayloads: { accountId: string; enabled: boolean; state: string }[] = [];
+    let shouldFailStart = true;
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const m = url.match(/\/api\/runner\/commands\/([^/]+)\/update$/);
+      if (m) {
+        updates.push({ id: m[1]!, body: JSON.parse(String(init?.body)) as RunnerCommandUpdateInput });
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      if (url.endsWith("/api/runner/accounts/connect")) {
+        const body = JSON.parse(String(init?.body)) as { kind: string; label: string };
+        return new Response(
+          JSON.stringify({
+            baseUrl: "https://nootion.example.com",
+            token: "nta_start_fail_token",
+            agent: { id: `agent-${body.label}`, name: body.label, kind: body.kind, ownerUserId: "user-1", ownerName: "Carlos" },
+            spaces: [{ id: "space-1", name: "Main" }],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/api/agents/runner-accounts/sync")) {
+        syncPayloads.push(JSON.parse(String(init?.body)) as { accountId: string; enabled: boolean; state: string });
+        return new Response(JSON.stringify({ ok: true, desiredAction: null }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const fakeChild = Object.assign(new EventEmitter(), {
+      stdout: new EventEmitter(),
+      stderr: new EventEmitter(),
+      kill: vi.fn(),
+    }) as unknown as ChildProcess;
+
+    const ctrl = new PersonalRunnerControl({
+      home,
+      dataDir: path.join(home, ".nootion"),
+      config: makeConfig(),
+      fetchFn: fetchMock,
+      findBinary: (kind) => (kind === "codex" || kind === "claude-code" ? `/usr/local/bin/${kind}` : null),
+      detectHostAccount: (kind) => (kind === "claude-code" ? { fingerprint: "fp_host_claude_fail", label: "claude-code · ca***s@gmail.com" } : null),
+      spawnLogin: () => fakeChild,
+      replayCallback: async (url) => {
+        setImmediate(() => fakeChild.emit("close", 0));
+        return { ok: true, status: 200, url };
+      },
+      startAccountFn: (h, id) => {
+        if (shouldFailStart) throw new Error("launchctl bootstrap failed: EACCES");
+        return { account: getAccount(h, id)!, kept: "login" };
+      },
+    });
+
+    // 1. Remote login connects account, then startAccount throws -> must report failed with connected/startFailed, NOT succeeded/online.
+    const loginPromise = ctrl.executeCommand(makeCmd("account_login_start", { kind: "codex", label: "Codex StartFail" }, "cmd-login-fail"));
+    await new Promise((r) => setTimeout(r, 20));
+    fakeChild.stdout!.emit("data", "Open https://auth.openai.com/oauth/authorize?state=failtest\n");
+    await new Promise((r) => setTimeout(r, 20));
+    await ctrl.executeCommand(
+      makeCmd("account_login_callback", { loginCommandId: "cmd-login-fail", callbackUrl: "http://localhost:1455/callback?code=ok" }, "cmd-cb-fail"),
+    );
+    await loginPromise;
+
+    const loginFinal = updates.filter((u) => u.id === "cmd-login-fail").at(-1)?.body;
+    expect(loginFinal?.status).toBe("failed");
+    expect(loginFinal?.error).toContain("launchctl bootstrap failed");
+    expect(loginFinal?.result?.connected).toBe(true);
+    expect(loginFinal?.result?.startFailed).toBe(true);
+    const loginAcctId = String(loginFinal?.result?.accountId);
+    const savedLoginAcct = getAccount(home, loginAcctId);
+    expect(savedLoginAcct).toBeTruthy();
+    expect(savedLoginAcct?.enabled).toBe(false);
+    expect(syncPayloads.find((p) => p.accountId === loginAcctId)?.state).toBe("stopped");
+    expect(syncPayloads.find((p) => p.accountId === loginAcctId)?.enabled).toBe(false);
+
+    // 2. Host account adoption connects account, then startAccount throws -> same honest failure & preserved stopped account.
+    await ctrl.executeCommand(makeCmd("host_account_adopt", { kind: "claude-code", fingerprint: "fp_host_claude_fail" }, "cmd-adopt-fail"));
+    const adoptFinal = updates.filter((u) => u.id === "cmd-adopt-fail").at(-1)?.body;
+    expect(adoptFinal?.status).toBe("failed");
+    expect(adoptFinal?.error).toContain("launchctl bootstrap failed");
+    expect(adoptFinal?.result?.connected).toBe(true);
+    expect(adoptFinal?.result?.startFailed).toBe(true);
+    const adoptAcctId = String(adoptFinal?.result?.accountId);
+    expect(getAccount(home, adoptAcctId)?.enabled).toBe(false);
+    expect(syncPayloads.find((p) => p.accountId === adoptAcctId)?.state).toBe("stopped");
+
+    // 3. Retrying start via account_start succeeds once the local service issue is resolved.
+    shouldFailStart = false;
+    await ctrl.executeCommand(makeCmd("account_start", { accountId: loginAcctId }, "cmd-retry-start"));
+    const retryFinal = updates.filter((u) => u.id === "cmd-retry-start").at(-1)?.body;
+    expect(retryFinal?.status).toBe("succeeded");
+  });
 });

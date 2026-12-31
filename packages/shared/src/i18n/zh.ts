@@ -4209,6 +4209,8 @@ export const zh: Catalogue = {
   "agents.runner.cli.submitCallback": "提交回调",
   "agents.runner.cli.resumeCallback": "回填回调",
   "agents.runner.cli.loginDone": "账号已登录并上线",
+  "agents.runner.cli.connectedStartFailed": "已接入 {label}，但启动失败",
+  "agents.runner.cli.retryStart": "重试启动",
   "agents.runner.cli.logs": "日志",
   "agents.runner.cli.commandGuide": "终端命令",
   "agents.runner.cli.retry": "重试",

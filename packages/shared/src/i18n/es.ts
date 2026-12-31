@@ -4297,6 +4297,8 @@ export const es: Catalogue = {
   "agents.runner.cli.submitCallback": "Enviar retorno",
   "agents.runner.cli.resumeCallback": "Completar acceso",
   "agents.runner.cli.loginDone": "Cuenta conectada y en línea",
+  "agents.runner.cli.connectedStartFailed": "{label} conectado, pero falló al iniciar",
+  "agents.runner.cli.retryStart": "Reintentar inicio",
   "agents.runner.cli.logs": "Registros",
   "agents.runner.cli.commandGuide": "Guía CLI",
   "agents.runner.cli.retry": "Reintentar",

@@ -265,6 +265,13 @@ describe("Personal Runner Control Plane security, isolation & lifecycle", () => 
     expect(connected.token.startsWith("nta_")).toBe(true);
     expect(connected.agent.name).toBe("Claude Work");
 
+    // Newly connected account must NOT prematurely report online before local daemon startup/heartbeat.
+    const listedAccts = await owner.get(`/api/spaces/${sharedSpaceId}/agents/runner-accounts`);
+    expect(listedAccts.statusCode).toBe(200);
+    const connectedRow = (listedAccts.json().accounts as { accountId: string; state: string }[]).find((a) => a.accountId === "claude-code-work");
+    expect(connectedRow).toBeTruthy();
+    expect(connectedRow?.state).toBe("offline");
+
     // Unbinding revokes the runner token immediately.
     const unbindRes = await owner.delete(`/api/runner-control/runners/${runnerId}`);
     expect(unbindRes.statusCode).toBe(200);
@@ -515,7 +522,7 @@ describe("Personal Runner Control Plane security, isolation & lifecycle", () => 
     });
     expect(progT1.statusCode).toBe(200);
 
-    // NEW task t2 cannot be claimed by a1 while at/below threshold (409 quota_threshold_reached)!
+    // Human manual assignment still follows existing rules and creates t2 assigned to a1.
     const t2Res = await owner.post(`/api/spaces/${sharedSpaceId}/agents/tasks`, {
       title: "New task while threshold reached",
       acceptanceCriteria: "- [ ] Complete new task",
@@ -523,6 +530,56 @@ describe("Personal Runner Control Plane security, isolation & lifecycle", () => 
     });
     expect([200, 201]).toContain(t2Res.statusCode);
     const t2Id = t2Res.json().task.id as string;
+
+    // Agent-to-agent assignment to a1 via server API is rejected with 409 quota_threshold_reached.
+    const agentAssignBlocked = await app.inject({
+      method: "POST",
+      url: `/api/spaces/${sharedSpaceId}/agents/tasks`,
+      headers: { authorization: `Bearer ${a2Token}` },
+      payload: {
+        title: "Agent-assigned task while threshold reached",
+        acceptanceCriteria: "- [ ] Rejected by threshold",
+        assigneeAgentIds: [a1Id],
+      },
+    });
+    expect(agentAssignBlocked.statusCode).toBe(409);
+    expect(agentAssignBlocked.json().error).toBe("quota_threshold_reached");
+
+    // Agent-to-agent handoff to a1 via server API is also rejected with 409 quota_threshold_reached.
+    const tHandoffRes = await owner.post(`/api/spaces/${sharedSpaceId}/agents/tasks`, {
+      title: "Task owned by a2 for handoff test",
+      acceptanceCriteria: "- [ ] Hand off when eligible",
+      assigneeAgentIds: [a2Id],
+    });
+    expect([200, 201]).toContain(tHandoffRes.statusCode);
+    const tHandoffId = tHandoffRes.json().task.id as string;
+    const claimHandoff = await app.inject({
+      method: "POST",
+      url: `/api/spaces/${sharedSpaceId}/agents/tasks/${tHandoffId}/claim`,
+      headers: { authorization: `Bearer ${a2Token}` },
+      payload: {},
+    });
+    expect(claimHandoff.statusCode).toBe(200);
+    const handoffBlocked = await app.inject({
+      method: "POST",
+      url: `/api/spaces/${sharedSpaceId}/agents/tasks/${tHandoffId}/handoff`,
+      headers: { authorization: `Bearer ${a2Token}` },
+      payload: { toAgentId: a1Id, handoffNote: "Please take over" },
+    });
+    expect(handoffBlocked.statusCode).toBe(409);
+    expect(handoffBlocked.json().error).toBe("quota_threshold_reached");
+
+    // Listening todo filter (waitForWork) omits new task t2 while still returning active in-progress task t1.
+    const waitBlocked = await app.inject({
+      method: "POST",
+      url: "/api/agents/wait",
+      headers: { authorization: `Bearer ${a1Token}` },
+      payload: { timeoutSec: 0 },
+    });
+    expect(waitBlocked.statusCode).toBe(200);
+    const waitBlockedIds = (waitBlocked.json().tasks as { id: string }[]).map((t) => t.id);
+    expect(waitBlockedIds).toContain(t1Id);
+    expect(waitBlockedIds).not.toContain(t2Id);
 
     const claimT2Blocked = await app.inject({
       method: "POST",
@@ -547,7 +604,7 @@ describe("Personal Runner Control Plane security, isolation & lifecycle", () => 
     });
     expect(auto?.agent.id).toBe(a2Id);
 
-    // Once quota recovers above threshold (usedPercent: 60 -> 40% left > 25%), restriction lifts and a1 can claim t2!
+    // Once quota recovers above threshold (usedPercent: 60 -> 40% left > 25%), restriction lifts across wait/assign/handoff/claim!
     await app.inject({
       method: "POST",
       url: "/api/agents/heartbeat",
@@ -557,6 +614,35 @@ describe("Personal Runner Control Plane security, isolation & lifecycle", () => 
         plan: { at: new Date().toISOString(), windows: [{ name: "", minutes: 300, usedPercent: 60, resetsAt: futureReset }] },
       },
     });
+    const waitRecovered = await app.inject({
+      method: "POST",
+      url: "/api/agents/wait",
+      headers: { authorization: `Bearer ${a1Token}` },
+      payload: { timeoutSec: 0 },
+    });
+    expect(waitRecovered.statusCode).toBe(200);
+    expect((waitRecovered.json().tasks as { id: string }[]).map((t) => t.id)).toContain(t2Id);
+
+    const handoffRecovered = await app.inject({
+      method: "POST",
+      url: `/api/spaces/${sharedSpaceId}/agents/tasks/${tHandoffId}/handoff`,
+      headers: { authorization: `Bearer ${a2Token}` },
+      payload: { toAgentId: a1Id, handoffNote: "Quota recovered" },
+    });
+    expect(handoffRecovered.statusCode).toBe(200);
+
+    const agentAssignRecovered = await app.inject({
+      method: "POST",
+      url: `/api/spaces/${sharedSpaceId}/agents/tasks`,
+      headers: { authorization: `Bearer ${a2Token}` },
+      payload: {
+        title: "Agent-assigned task after recovery",
+        acceptanceCriteria: "- [ ] Allowed after recovery",
+        assigneeAgentIds: [a1Id],
+      },
+    });
+    expect([200, 201]).toContain(agentAssignRecovered.statusCode);
+
     const claimT2Recovered = await app.inject({
       method: "POST",
       url: `/api/spaces/${sharedSpaceId}/agents/tasks/${t2Id}/claim`,

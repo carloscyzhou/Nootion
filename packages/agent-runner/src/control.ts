@@ -608,7 +608,7 @@ export class PersonalRunnerControl {
     if (cmd.type === "workdir_inspect") {
       const requestedPath = typeof payload.path === "string" && payload.path.trim() ? payload.path.trim() : null;
       const workspaceConfig = currentWorkspaceConfig(this.opts.home, this.opts.dataDir);
-      const inspection = requestedPath ? inspectWorkDir(requestedPath, this.opts.home) : null;
+      const inspection = requestedPath ? inspectWorkDir(requestedPath, this.opts.home, this.opts.dataDir) : null;
       await this.updateCommand(cmd.id, {
         status: "succeeded",
         progress: inspection
@@ -712,7 +712,11 @@ export class PersonalRunnerControl {
       }
       await this.updateCommand(cmd.id, { status: "running", progress: `Executing ${cmd.type} for ${accountId}...` });
       if (cmd.type === "account_start") {
-        (this.opts.startAccountFn ?? startAccount)(this.opts.home, accountId);
+        const started = (this.opts.startAccountFn ?? startAccount)(this.opts.home, accountId);
+        const conn = savedConnections(this.opts.home, started.account.dataDir).find((c) => c.baseUrl === this.baseUrl);
+        if (conn) {
+          await syncLocalAccounts(this.opts.home, { baseUrl: conn.baseUrl, token: conn.token, fetchFn: this.fetchFn, reconcile: false }).catch(() => {});
+        }
       } else if (cmd.type === "account_stop") {
         (this.opts.stopAccountFn ?? stopAccount)(this.opts.home, accountId);
       } else if (cmd.type === "account_restart") {
@@ -951,21 +955,70 @@ export class PersonalRunnerControl {
       ownerName: agent.ownerName,
     });
 
-    try {
-      (this.opts.startAccountFn ?? startAccount)(this.opts.home, finalAccount.accountId, { requireConnected: true });
-    } catch {
-      // Service startup can fail in test/headless sandboxes without launchd/systemd; account is still synced.
-    }
-    await syncLocalAccounts(this.opts.home, { baseUrl, token, fetchFn: this.fetchFn, reconcile: false }).catch(() => {});
+    await this.finishConnectedAccount(cmd.id, finalAccount, {
+      baseUrl,
+      token,
+      agentId: agent.id,
+      successProgress: `Connected ${finalAccount.label}`,
+    });
+  }
 
-    await this.updateCommand(cmd.id, {
+  /** Starts a newly connected account and reports honest status (never swallows startup failure as online/succeeded). */
+  private async finishConnectedAccount(
+    cmdId: string,
+    account: LocalRunnerAccount,
+    opts: { baseUrl: string; token: string; agentId: string; environment?: "host"; successProgress: string },
+  ): Promise<void> {
+    let startError: string | null = null;
+    try {
+      (this.opts.startAccountFn ?? startAccount)(this.opts.home, account.accountId, { requireConnected: true });
+    } catch (err) {
+      startError = redactSecrets(err instanceof Error ? err.message : String(err)).slice(0, 400) || "Failed to start local account service.";
+    }
+
+    if (startError) {
+      const kept = updateAccount(this.opts.home, account.accountId, { enabled: false });
+      await syncLocalAccounts(this.opts.home, {
+        baseUrl: opts.baseUrl,
+        token: opts.token,
+        fetchFn: this.fetchFn,
+        reconcile: false,
+        isRunning: () => false,
+      }).catch(() => {});
+      await this.updateCommand(cmdId, {
+        status: "failed",
+        progress: `Connected ${kept.label}, but failed to start`,
+        error: `Connected ${kept.label}, but failed to start: ${startError}`,
+        result: {
+          connected: true,
+          startFailed: true,
+          startError,
+          accountId: kept.accountId,
+          label: kept.label,
+          ...(opts.environment ? { environment: opts.environment } : {}),
+          maskedHandle: kept.maskedHandle ?? null,
+          agentId: opts.agentId,
+        },
+      });
+      return;
+    }
+
+    await syncLocalAccounts(this.opts.home, {
+      baseUrl: opts.baseUrl,
+      token: opts.token,
+      fetchFn: this.fetchFn,
+      reconcile: false,
+    }).catch(() => {});
+
+    await this.updateCommand(cmdId, {
       status: "succeeded",
-      progress: `Connected ${finalAccount.label}`,
+      progress: opts.successProgress,
       result: {
-        accountId: finalAccount.accountId,
-        label: finalAccount.label,
-        maskedHandle: finalAccount.maskedHandle ?? null,
-        agentId: agent.id,
+        accountId: account.accountId,
+        label: account.label,
+        ...(opts.environment ? { environment: opts.environment } : {}),
+        maskedHandle: account.maskedHandle ?? null,
+        agentId: opts.agentId,
       },
     });
   }
@@ -1093,23 +1146,12 @@ export class PersonalRunnerControl {
       ownerName: agent.ownerName,
     });
 
-    try {
-      (this.opts.startAccountFn ?? startAccount)(this.opts.home, finalAccount.accountId, { requireConnected: true });
-    } catch {
-      // Service startup can fail in headless/test sandboxes without launchd/systemd.
-    }
-    await syncLocalAccounts(this.opts.home, { baseUrl, token, fetchFn: this.fetchFn, reconcile: false }).catch(() => {});
-
-    await this.updateCommand(cmd.id, {
-      status: "succeeded",
-      progress: `Connected local account ${finalAccount.label}`,
-      result: {
-        accountId: finalAccount.accountId,
-        label: finalAccount.label,
-        environment: "host",
-        maskedHandle: finalAccount.maskedHandle ?? null,
-        agentId: agent.id,
-      },
+    await this.finishConnectedAccount(cmd.id, finalAccount, {
+      baseUrl,
+      token,
+      agentId: agent.id,
+      environment: "host",
+      successProgress: `Connected local account ${finalAccount.label}`,
     });
   }
 

@@ -845,48 +845,50 @@ export function RunnerAccountBlock({
       data-row-health={r.health}
     >
       {/* Account header + same-row actions */}
-      <div className="flex min-h-9 min-w-0 items-center gap-2">
-        {!indented && <AgentMark kind={r.kind} size={24} agent={shown ?? undefined} />}
-        <div className="min-w-0 flex-1">
-          <div className="flex min-w-0 items-center gap-1.5 @3xl:gap-2">
-            {r.entry ? (
-              <button
-                type="button"
-                onClick={() => onOpenAgent(r.key)}
-                className="min-w-0 truncate text-sm font-semibold text-ink outline-none hover:text-link focus-visible:ring-2 focus-visible:ring-accent"
-                title={r.name}
-              >
-                {r.name}
-              </button>
-            ) : (
-              <span className="min-w-0 truncate text-sm font-semibold text-ink" title={r.name}>
-                {r.name}
-              </span>
-            )}
-            <Badge variant={badge.variant}>{t(badge.label)}</Badge>
-            {env && <Badge variant="neutral" className="@max-sm:hidden">{t(env)}</Badge>}
-            {shared && (
-              <Badge variant="neutral" className="@max-xl:hidden">
-                {t("agents.quota.sharedAccount.badge", { count: shared.sharedWith.length })}
-              </Badge>
-            )}
-          </div>
-          <div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-dim tabular-nums">
-            {env && <span className="@sm:hidden">{t(env)}</span>}
-            {r.account?.maskedHandle && (
-              <span className="truncate" title={r.account.maskedHandle}>
-                {r.account.maskedHandle}
-              </span>
-            )}
-            {qText && <span className="truncate">{qText}</span>}
-            {shown?.quota?.resetsAt && (
-              <span className="shrink-0">{t("agents.quota.until", { time: clock(shown.quota.resetsAt) })}</span>
-            )}
-            {plan?.at && (
-              <span className="shrink-0">
-                <Ago at={plan.at} />
-              </span>
-            )}
+      <div className="flex min-h-9 min-w-0 flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-40 flex-1 items-center gap-2">
+          {!indented && <AgentMark kind={r.kind} size={24} agent={shown ?? undefined} />}
+          <div className="min-w-0 flex-1">
+            <div className="flex min-w-0 items-center gap-1.5 @3xl:gap-2">
+              {r.entry ? (
+                <button
+                  type="button"
+                  onClick={() => onOpenAgent(r.key)}
+                  className="min-w-0 truncate text-sm font-semibold text-ink outline-none hover:text-link focus-visible:ring-2 focus-visible:ring-accent"
+                  title={r.name}
+                >
+                  {r.name}
+                </button>
+              ) : (
+                <span className="min-w-0 truncate text-sm font-semibold text-ink" title={r.name}>
+                  {r.name}
+                </span>
+              )}
+              <Badge variant={badge.variant}>{t(badge.label)}</Badge>
+              {env && <Badge variant="neutral" className="@max-sm:hidden">{t(env)}</Badge>}
+              {shared && (
+                <Badge variant="neutral" className="@max-xl:hidden">
+                  {t("agents.quota.sharedAccount.badge", { count: shared.sharedWith.length })}
+                </Badge>
+              )}
+            </div>
+            <div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-dim tabular-nums">
+              {env && <span className="@sm:hidden">{t(env)}</span>}
+              {r.account?.maskedHandle && (
+                <span className="truncate" title={r.account.maskedHandle}>
+                  {r.account.maskedHandle}
+                </span>
+              )}
+              {qText && <span className="truncate">{qText}</span>}
+              {shown?.quota?.resetsAt && (
+                <span className="shrink-0">{t("agents.quota.until", { time: clock(shown.quota.resetsAt) })}</span>
+              )}
+              {plan?.at && (
+                <span className="shrink-0">
+                  <Ago at={plan.at} />
+                </span>
+              )}
+            </div>
           </div>
         </div>
 
@@ -897,7 +899,9 @@ export function RunnerAccountBlock({
               variant="plain"
               disabled={busy}
               onClick={onEditThreshold}
+              aria-label={t("agents.quota.threshold.label")}
               title={t("agents.quota.threshold.label")}
+              className="w-8 px-0 @sm:w-auto @sm:px-3"
               data-account-threshold-btn={r.key}
             >
               <SlidersHorizontal size={13} />
@@ -920,7 +924,7 @@ export function RunnerAccountBlock({
                   label={t("agents.accounts.restart")}
                   disabled={busy}
                   onClick={() => onRestart(r.account!)}
-                  className="size-8 max-sm:hidden"
+                  className="size-8"
                   data-account-restart={r.key}
                 >
                   <RotateCw size={14} />
@@ -1280,8 +1284,10 @@ export function HostAccountsModal({
   spaceId: string | null;
   onClose: () => void;
 }) {
+  const qc = useQueryClient();
   const [scanCmdId, setScanCmdId] = useState<string | null>(null);
   const [adoptCmdId, setAdoptCmdId] = useState<string | null>(null);
+  const [retryCmdId, setRetryCmdId] = useState<string | null>(null);
 
   const startScan = useMutation({
     mutationFn: () =>
@@ -1303,7 +1309,19 @@ export function HostAccountsModal({
           ...(spaceId ? { spaceIds: [spaceId], newSpaces: true } : {}),
         },
       }),
-    onSuccess: (res) => setAdoptCmdId(res.command.id),
+    onSuccess: (res) => {
+      setRetryCmdId(null);
+      setAdoptCmdId(res.command.id);
+    },
+  });
+
+  const retryStart = useMutation({
+    mutationFn: (accountId: string) =>
+      api<{ command: RunnerCommandInfo }>(`/runner-control/runners/${runner.id}/commands`, {
+        method: "POST",
+        body: { type: "account_start", accountId },
+      }),
+    onSuccess: (res) => setRetryCmdId(res.command.id),
   });
 
   useEffect(() => {
@@ -1331,18 +1349,39 @@ export function HostAccountsModal({
     },
   });
 
+  const retryQuery = useQuery({
+    queryKey: ["personal-runner-cmd", retryCmdId],
+    queryFn: () => api<{ command: RunnerCommandInfo }>(`/runner-control/commands/${retryCmdId!}`),
+    enabled: Boolean(retryCmdId),
+    refetchInterval: (q) => {
+      const s = q.state.data?.command.status;
+      return s === "succeeded" || s === "failed" || s === "canceled" ? false : 1200;
+    },
+  });
+
   const scanCmd = scanQuery.data?.command ?? null;
   const adoptCmd = adoptQuery.data?.command ?? null;
+  const retryCmd = retryQuery.data?.command ?? null;
   const scanning = startScan.isPending || scanCmd?.status === "pending" || scanCmd?.status === "running";
   const adopting = adopt.isPending || adoptCmd?.status === "pending" || adoptCmd?.status === "running";
+  const retrying = retryStart.isPending || retryCmd?.status === "pending" || retryCmd?.status === "running";
   const detected: HostDetectedAccount[] = Array.isArray(scanCmd?.result?.accounts)
     ? (scanCmd.result.accounts as HostDetectedAccount[])
     : [];
+  const adoptStartFailed = Boolean(adoptCmd?.status === "failed" && adoptCmd.result?.connected && adoptCmd.result?.startFailed);
+  const failedAccountId = adoptStartFailed && typeof adoptCmd?.result?.accountId === "string" ? adoptCmd.result.accountId : null;
+  const failedLabel = adoptStartFailed ? String(adoptCmd?.result?.label ?? adoptCmd?.result?.accountId ?? "") : "";
+  const failedReason = adoptStartFailed ? String(adoptCmd?.result?.startError ?? adoptCmd?.error ?? "") : "";
 
   useEffect(() => {
-    if (adoptCmd?.status === "succeeded") startScan.mutate();
+    if (adoptCmd?.status === "succeeded" || adoptStartFailed || retryCmd?.status === "succeeded") {
+      void qc.invalidateQueries({ queryKey: ["personal-runners"] });
+      if (spaceId) void qc.invalidateQueries({ queryKey: ["runner-accounts", spaceId] });
+      void qc.invalidateQueries({ predicate: ({ queryKey: k }) => k[0] === "agents" });
+      if (adoptCmd?.status === "succeeded" || adoptStartFailed) startScan.mutate();
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [adoptCmd?.status]);
+  }, [adoptCmd?.status, adoptStartFailed, retryCmd?.status]);
 
   return (
     <Modal title={t("agents.runner.detectHostTitle")} onClose={onClose}>
@@ -1387,19 +1426,44 @@ export function HostAccountsModal({
           )}
 
           {adoptCmd && (
-            <div className="flex items-center gap-2 rounded-xl bg-fill px-3.5 py-2.5 text-xs">
-              {adopting ? (
-                <LoaderCircle size={14} className="shrink-0 animate-spin text-link motion-reduce:animate-none" />
-              ) : adoptCmd.status === "succeeded" ? (
-                <CheckCircle2 size={14} className="shrink-0 text-good" />
-              ) : (
-                <AlertCircle size={14} className="shrink-0 text-bad" />
-              )}
-              <span className="min-w-0 flex-1 truncate text-ink">{adoptCmd.error || adoptCmd.progress}</span>
+            <div className="space-y-2 rounded-xl bg-fill px-3.5 py-2.5 text-xs" data-connect-start-failed={adoptStartFailed ? "true" : undefined}>
+              <div className="flex items-start gap-2">
+                {adopting || retrying ? (
+                  <LoaderCircle size={14} className="mt-0.5 shrink-0 animate-spin text-link motion-reduce:animate-none" />
+                ) : adoptCmd.status === "succeeded" || retryCmd?.status === "succeeded" ? (
+                  <CheckCircle2 size={14} className="mt-0.5 shrink-0 text-good" />
+                ) : (
+                  <AlertCircle size={14} className="mt-0.5 shrink-0 text-bad" />
+                )}
+                <div className="min-w-0 flex-1 space-y-1">
+                  <p className="font-medium text-ink [overflow-wrap:anywhere]">
+                    {retryCmd?.status === "succeeded"
+                      ? t("agents.runner.cli.loginDone")
+                      : adoptStartFailed
+                        ? t("agents.runner.cli.connectedStartFailed", { label: failedLabel })
+                        : adoptCmd.error || adoptCmd.progress}
+                  </p>
+                  {adoptStartFailed && retryCmd?.status !== "succeeded" && (
+                    <p className="text-bad [overflow-wrap:anywhere]">{retryCmd?.error || failedReason}</p>
+                  )}
+                </div>
+                {failedAccountId && retryCmd?.status !== "succeeded" && (
+                  <Button
+                    size="sm"
+                    variant="plain"
+                    disabled={retrying}
+                    onClick={() => retryStart.mutate(failedAccountId)}
+                    data-retry-start-account={failedAccountId}
+                  >
+                    <RotateCw size={13} />
+                    <span>{t("agents.runner.cli.retryStart")}</span>
+                  </Button>
+                )}
+              </div>
             </div>
           )}
 
-          <ErrorText error={startScan.error ?? adopt.error ?? scanQuery.error ?? adoptQuery.error} />
+          <ErrorText error={startScan.error ?? adopt.error ?? retryStart.error ?? scanQuery.error ?? adoptQuery.error ?? retryQuery.error} />
         </div>
 
         <div className="flex shrink-0 justify-end gap-2">
@@ -1496,6 +1560,7 @@ export function RemoteLoginModal({
   const qc = useQueryClient();
   const [label, setLabel] = useState("");
   const [commandId, setCommandId] = useState<string | null>(initialCommandId ?? null);
+  const [retryCmdId, setRetryCmdId] = useState<string | null>(null);
   const [callbackUrl, setCallbackUrl] = useState("");
 
   const startLogin = useMutation({
@@ -1509,7 +1574,19 @@ export function RemoteLoginModal({
           ...(spaceId ? { spaceIds: [spaceId], newSpaces: true } : {}),
         },
       }),
-    onSuccess: (res) => setCommandId(res.command.id),
+    onSuccess: (res) => {
+      setRetryCmdId(null);
+      setCommandId(res.command.id);
+    },
+  });
+
+  const retryStart = useMutation({
+    mutationFn: (accountId: string) =>
+      api<{ command: RunnerCommandInfo }>(`/runner-control/runners/${runner.id}/commands`, {
+        method: "POST",
+        body: { type: "account_start", accountId },
+      }),
+    onSuccess: (res) => setRetryCmdId(res.command.id),
   });
 
   const cmdQuery = useQuery({
@@ -1522,15 +1599,31 @@ export function RemoteLoginModal({
     },
   });
 
+  const retryQuery = useQuery({
+    queryKey: ["personal-runner-cmd", retryCmdId],
+    queryFn: () => api<{ command: RunnerCommandInfo }>(`/runner-control/commands/${retryCmdId!}`),
+    enabled: Boolean(retryCmdId),
+    refetchInterval: (q) => {
+      const s = q.state.data?.command.status;
+      return s === "succeeded" || s === "failed" || s === "canceled" ? false : 1200;
+    },
+  });
+
   const command = cmdQuery.data?.command ?? null;
+  const retryCmd = retryQuery.data?.command ?? null;
+  const retrying = retryStart.isPending || retryCmd?.status === "pending" || retryCmd?.status === "running";
+  const startFailed = Boolean(command?.status === "failed" && command.result?.connected && command.result?.startFailed);
+  const failedAccountId = startFailed && typeof command?.result?.accountId === "string" ? command.result.accountId : null;
+  const failedLabel = startFailed ? String(command?.result?.label ?? command?.result?.accountId ?? kindName(kind)) : "";
+  const failedReason = startFailed ? String(command?.result?.startError ?? command?.error ?? "") : "";
 
   useEffect(() => {
-    if (command?.status === "succeeded") {
+    if (command?.status === "succeeded" || startFailed || retryCmd?.status === "succeeded") {
       void qc.invalidateQueries({ queryKey: ["personal-runners"] });
       if (spaceId) void qc.invalidateQueries({ queryKey: ["runner-accounts", spaceId] });
       void qc.invalidateQueries({ predicate: ({ queryKey: k }) => k[0] === "agents" });
     }
-  }, [command?.status, qc, spaceId]);
+  }, [command?.status, startFailed, retryCmd?.status, qc, spaceId]);
 
   const callbackValid = useMemo(() => {
     if (!callbackUrl.trim()) return true;
@@ -1592,14 +1685,30 @@ export function RemoteLoginModal({
                 />
               </label>
             </div>
-          ) : command?.status === "succeeded" ? (
+          ) : command?.status === "succeeded" || retryCmd?.status === "succeeded" ? (
             <div className="flex items-center gap-3 rounded-2xl bg-fill p-4">
               <CheckCircle2 size={20} className="shrink-0 text-good" />
               <div className="min-w-0 flex-1">
                 <p className="truncate text-sm font-semibold text-ink">
-                  {String(command.result?.label ?? command.result?.accountId ?? kindName(kind))}
+                  {String(command?.result?.label ?? command?.result?.accountId ?? kindName(kind))}
                 </p>
                 <p className="truncate text-xs text-good">{t("agents.runner.cli.loginDone")}</p>
+              </div>
+            </div>
+          ) : startFailed ? (
+            <div className="space-y-3 rounded-2xl bg-fill p-4" data-connect-start-failed="true">
+              <div className="flex items-start gap-3">
+                {retrying ? (
+                  <LoaderCircle size={20} className="mt-0.5 shrink-0 animate-spin text-link motion-reduce:animate-none" />
+                ) : (
+                  <AlertCircle size={20} className="mt-0.5 shrink-0 text-bad" />
+                )}
+                <div className="min-w-0 flex-1 space-y-1">
+                  <p className="text-sm font-semibold text-ink [overflow-wrap:anywhere]">
+                    {t("agents.runner.cli.connectedStartFailed", { label: failedLabel })}
+                  </p>
+                  <p className="text-xs text-bad [overflow-wrap:anywhere]">{retryCmd?.error || failedReason}</p>
+                </div>
               </div>
             </div>
           ) : (
@@ -1663,7 +1772,7 @@ export function RemoteLoginModal({
               )}
             </div>
           )}
-          <ErrorText error={startLogin.error ?? sendCallback.error ?? cancelLogin.error ?? cmdQuery.error} />
+          <ErrorText error={startLogin.error ?? sendCallback.error ?? cancelLogin.error ?? retryStart.error ?? cmdQuery.error ?? retryQuery.error} />
         </div>
 
         <div className="flex shrink-0 justify-end gap-2">
@@ -1676,7 +1785,17 @@ export function RemoteLoginModal({
                 {t("agents.runner.cli.startLogin")}
               </Button>
             </>
-          ) : command?.status === "succeeded" || command?.status === "failed" || command?.status === "canceled" ? (
+          ) : startFailed && failedAccountId && retryCmd?.status !== "succeeded" ? (
+            <>
+              <Button variant="plain" onClick={onClose}>
+                {t("common.close")}
+              </Button>
+              <Button disabled={retrying} onClick={() => retryStart.mutate(failedAccountId)} data-retry-start-account={failedAccountId}>
+                <RotateCw size={14} />
+                <span>{t("agents.runner.cli.retryStart")}</span>
+              </Button>
+            </>
+          ) : command?.status === "succeeded" || command?.status === "failed" || command?.status === "canceled" || retryCmd?.status === "succeeded" ? (
             <Button onClick={onClose}>{t("common.close")}</Button>
           ) : (
             <Button variant="plain" disabled={cancelLogin.isPending} onClick={() => (isRunning ? cancelLogin.mutate() : onClose())}>

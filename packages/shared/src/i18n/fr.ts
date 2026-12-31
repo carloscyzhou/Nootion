@@ -4300,6 +4300,8 @@ export const fr: Messages = {
   "agents.runner.cli.submitCallback": "Envoyer le rappel",
   "agents.runner.cli.resumeCallback": "Terminer la connexion",
   "agents.runner.cli.loginDone": "Compte connecté et en ligne",
+  "agents.runner.cli.connectedStartFailed": "{label} connecté, mais le démarrage a échoué",
+  "agents.runner.cli.retryStart": "Réessayer le démarrage",
   "agents.runner.cli.logs": "Journaux",
   "agents.runner.cli.commandGuide": "Commandes CLI",
   "agents.runner.cli.retry": "Réessayer",

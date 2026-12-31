@@ -468,12 +468,36 @@ export function createAgentCollaboration(app: FastifyInstance) {
     return { given, invited };
   }
 
-  /** An agent gives nothing new to one whose plan is used up, or has only enough left for what it is doing. */
+  /** Evaluates whether an agent identity's remaining plan quota has hit its enabled per-account dispatch threshold. */
+  function thresholdOf(agent: Pick<AgentRow, "identityId">, now = new Date()) {
+    const identity = identityOf(agent.identityId);
+    return isQuotaThresholdReached(
+      {
+        plan: identity?.plan ?? null,
+        dispatchQuotaThreshold: {
+          enabled: Boolean(identity?.dispatchQuotaFloorEnabled),
+          minRemainingPercent: identity?.dispatchQuotaFloorPercent ?? 15,
+        },
+      },
+      now,
+    );
+  }
+
+  /** An agent gives nothing new to one whose plan is used up, nearly used up, or at/below its dispatch threshold. */
   function requirePlan(agent: AgentRow, now = new Date()) {
     const quota = quotaOf(agent);
-    if (!quotaOut(quota) && !quotaLow(quota, now)) return;
-    const [code, how] = quotaOut(quota) ? ["quota_exhausted", "is used up"] : ["quota_low", "is nearly used up: it only finishes what it has"];
-    throw new HttpError(409, code!, `The plan of ${agent.name} ${how}${quota!.resetsAt ? ` until ${quota!.resetsAt}` : ""}. Give this to another agent, or later.`);
+    if (quotaOut(quota) || quotaLow(quota, now)) {
+      const [code, how] = quotaOut(quota) ? ["quota_exhausted", "is used up"] : ["quota_low", "is nearly used up: it only finishes what it has"];
+      throw new HttpError(409, code!, `The plan of ${agent.name} ${how}${quota!.resetsAt ? ` until ${quota!.resetsAt}` : ""}. Give this to another agent, or later.`);
+    }
+    const threshold = thresholdOf(agent, now);
+    if (threshold.blocked) {
+      throw new HttpError(
+        409,
+        "quota_threshold_reached",
+        `Remaining quota (${threshold.remaining}%) of ${agent.name} is at or below its dispatch threshold (${threshold.threshold}%). Give this to another agent, or wait for quota recovery.`,
+      );
+    }
   }
 
   /** Whether a task is new work for an agent, which it leaves while its plan is nearly used up: not one it is on, nor a part of that one. */
@@ -2883,7 +2907,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
     // Asked about, and not answered yet: the answer is what it waits for.
     const waits = new Set(asked.filter((m) => m.fromAgentId === row.id).map((m) => m.taskId));
     const inPlace = (projectId: string | null) => !row.projectId || projectId === row.projectId;
-    const low = quotaLow(quotaOf(row), now);
+    const low = quotaLow(quotaOf(row), now) || thresholdOf(row, now).blocked;
     const tasks = pick((t) => {
       if (low && isNewTo(row.id, t)) return null;
       if (t.pendingHandoffToAgentId === row.id) return t.status === "paused" ? null : "handoff";
@@ -4775,17 +4799,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       if (quotaLow(quota, now) && isNewTo(agent.id, wanted)) {
         throw new HttpError(409, "quota_low", `Your plan is nearly used up${quota!.resetsAt ? ` until ${quota!.resetsAt}` : ""}: finish what you have, and leave this to another agent. If there is enough of it after all, say so first (agent_update, quota state "ok").`);
       }
-      const identity = identityOf(agent.identityId);
-      const thresholdCheck = isQuotaThresholdReached(
-        {
-          plan: identity?.plan ?? null,
-          dispatchQuotaThreshold: {
-            enabled: Boolean(identity?.dispatchQuotaFloorEnabled),
-            minRemainingPercent: identity?.dispatchQuotaFloorPercent ?? 15,
-          },
-        },
-        now,
-      );
+      const thresholdCheck = thresholdOf(agent, now);
       if (thresholdCheck.blocked && isNewTo(agent.id, wanted)) {
         throw new HttpError(
           409,
