@@ -83,7 +83,7 @@ function ProjectForm({
   onDeleted: () => void;
   children: React.ReactNode;
 }) {
-  const { spaceId, canEdit: canManage, agents, allAgents, projects, openAgent } = useAgentSpace();
+  const { spaceId, canEdit: canManage, allAgents, projects, openAgent } = useAgentSpace();
   const canEdit = canManage || !!project;
   const qc = useQueryClient();
   const githubRepos = useQuery({
@@ -236,15 +236,6 @@ function ProjectForm({
               data-project-settings
             >
               {liveProject && <ProjectPeople projectId={liveProject.id} />}
-              {liveProject && canManage && (
-                <select aria-label={t("agents.project.addMember")} value="" disabled={memberAct.isPending}
-                  className="h-9 min-w-0 shrink-0 truncate rounded-lg bg-fill px-2 text-sm focus-visible:ring-2 focus-visible:ring-accent"
-                  onChange={e => memberAct.mutate({ path: `/projects/${liveProject.id}/members/${e.target.value}`, method: "PUT" })}>
-                  <option value="" disabled>{t("agents.project.addMember")}</option>
-                  {agents.filter(a => !a.revokedAt && !a.archived && !a.parentAgentId && !liveProject.memberAgentIds.includes(a.id))
-                    .map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
-                </select>
-              )}
               <Section
                 title={t("agents.project.repository")}
                 aside={

@@ -9,9 +9,11 @@ import {
   CHAT_WORK,
   dispatch,
   isBuiltInCli,
+  isKnownKind,
   quotaOut,
   lastTools,
   leastLeft,
+  redactSecrets,
   t,
   tIn,
   unanswered,
@@ -34,6 +36,7 @@ import {
 import type { z } from "zod";
 import type { agentChatInput, agentChatMessageInput, agentChatSummaryInput, agentChatUpdateInput } from "@nootion/shared";
 import type { AgentCaller } from "./agents.js";
+import { agentFilesOf } from "./agent-files.js";
 import { usageList } from "./agent-usage.js";
 import { agentTaskChats, agentChats, agentIdentities, agentMessages, agentProjects, agents, agentTasks, pages, users } from "./db/schema.js";
 import { HttpError } from "./http.js";
@@ -459,42 +462,118 @@ export function createAgentChats(app: FastifyInstance) {
     return chat;
   }
 
-  // Never spread a stored row into a peer response. Legacy text has no provenance.
-  const sharedInfo = (chat: Row): AgentChatInfo => ({
-    id: chat.id, spaceId: chat.spaceId, projectId: chat.projectId, readOnly: true,
-    title: chat.createdAt.toISOString().slice(0, 16).replace("T", " ") + " UTC",
-    agentId: null, model: "", effort: "", summary: "", summarizedSeq: 0,
-    archived: !!chat.archivedAt, waiting: false,
-    createdAt: chat.createdAt.toISOString(), updatedAt: chat.updatedAt.toISOString(),
+  function sharedNames(spaceId: string, viewerUserId: string) {
+    const hidden = new Map<string, string>();
+    const agentNames = new Map(
+      db
+        .select({ id: agents.id, name: agents.name, kind: agents.kind, owner: agents.ownerUserId })
+        .from(agents)
+        .where(eq(agents.spaceId, spaceId))
+        .all()
+        .map((a) => {
+          const peer = a.owner !== viewerUserId;
+          const label = peer ? (isKnownKind(a.kind) ? a.kind : "other") : a.name;
+          if (peer && a.name && label !== a.name) hidden.set(a.name, label);
+          return [a.id, label] as const;
+        }),
+    );
+    const userNames = new Map(
+      db
+        .select({ id: users.id, name: users.name })
+        .from(users)
+        .all()
+        .map((u) => [u.id, u.name]),
+    );
+    const cleanText = (raw: string) => {
+      let text = redactSecrets(raw);
+      for (const [real, label] of hidden) {
+        if (!text.includes(real)) continue;
+        const escaped = real.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        text = text.replace(new RegExp(`(?<![\\w-])${escaped}(?![\\w-])`, "g"), label);
+      }
+      return text;
+    };
+    return { agentNames, userNames, cleanText };
+  }
+
+  const sharedInfo = (chat: Row, clean: (s: string) => string): AgentChatInfo => ({
+    id: chat.id,
+    spaceId: chat.spaceId,
+    projectId: chat.projectId,
+    readOnly: true,
+    title: clean(chat.title).trim() || chat.createdAt.toISOString().slice(0, 16).replace("T", " ") + " UTC",
+    agentId: null,
+    model: chat.model,
+    effort: chat.effort,
+    summary: clean(chat.summary),
+    summarizedSeq: chat.summarizedSeq,
+    archived: !!chat.archivedAt,
+    waiting: false,
+    createdAt: chat.createdAt.toISOString(),
+    updatedAt: chat.updatedAt.toISOString(),
   });
 
-  function sharedMessages(chat: Row, caller: AgentCaller) {
-    const rows = db.select({ id: agentMessages.id, fromType: agentMessages.fromType,
-      body: agentMessages.body, createdAt: agentMessages.createdAt })
-      .from(agentMessages).where(and(eq(agentMessages.spaceId, chat.spaceId),
-        eq(agentMessages.threadId, threadOf(chat.id)))).orderBy(asc(agentMessages.seq)).all();
-    // Only link tasks still shared in this project. Keep the original message IDs private.
+  function sharedMessages(chat: Row, caller: AgentCaller, names = sharedNames(chat.spaceId, caller.userId)) {
+    const rows = db
+      .select()
+      .from(agentMessages)
+      .where(and(eq(agentMessages.spaceId, chat.spaceId), eq(agentMessages.threadId, threadOf(chat.id))))
+      .orderBy(asc(agentMessages.seq))
+      .all();
+    // Only link tasks still shared in this project.
     const tasks: Record<string, AgentTaskInfo[]> = {};
-    const aliases = new Map(rows.map((m, index) => [m.id, chat.id + "-" + index]));
-    const linked = db.select({ id: agentTasks.id, messageId: agentTaskChats.messageId })
-      .from(agentTasks).innerJoin(agentTaskChats, eq(agentTaskChats.taskId, agentTasks.id))
-      .where(and(eq(agentTasks.spaceId, chat.spaceId), eq(agentTasks.projectId, chat.projectId!), eq(agentTaskChats.chatId, chat.id))).all();
+    const rowIds = new Set(rows.map((m) => m.id));
+    const linked = db
+      .select({ id: agentTasks.id, messageId: agentTaskChats.messageId })
+      .from(agentTasks)
+      .innerJoin(agentTaskChats, eq(agentTaskChats.taskId, agentTasks.id))
+      .where(and(eq(agentTasks.spaceId, chat.spaceId), eq(agentTasks.projectId, chat.projectId!), eq(agentTaskChats.chatId, chat.id)))
+      .orderBy(asc(agentTasks.createdAt))
+      .all();
     for (const link of linked) {
-      const alias = link.messageId && aliases.get(link.messageId);
-      if (alias) (tasks[alias] ??= []).push(collab.getTask(chat.spaceId, link.id, caller));
+      if (link.messageId && rowIds.has(link.messageId)) (tasks[link.messageId] ??= []).push(collab.getTask(chat.spaceId, link.id, caller));
     }
-    const messages = rows.map((m, index): AgentMessageInfo => ({
-      id: chat.id + "-" + index, seq: index + 1, cursor: "", spaceId: chat.spaceId,
-      projectId: chat.projectId, threadId: threadOf(chat.id), taskId: null,
-      fromType: m.fromType, fromUserId: null, fromAgentId: null, toAgentId: null,
-      senderName: m.fromType, recipientName: null, kind: "message",
-      body: m.body.split(/\r?\n/).map(line =>
-        /^(?:OK|Done|Approved|Tests passed|Terminé|Approuvé|Tests réussis|Fertig|Genehmigt|Tests bestanden|Hecho|Aprobado|Pruebas superadas|Fatto|Approvato|Test superati|收到|同意|已完成|测试通过|验收通过|继续|谢谢)[。.!！]?$/iu.test(line.trim())
-          ? line.trim() : "…").join("\n").replace(/…(?:\n…)+/g, "…"),
-      files: [], attachmentUrl: null, replyToId: null, mentions: [], round: 0,
-      pageId: null, commentThreadId: null, answeredAt: null, question: null,
-      answerTo: null, readBy: [], createdAt: m.createdAt.toISOString(),
-    }));
+    const messages = rows.map((m): AgentMessageInfo => {
+      const senderName =
+        m.fromType === "system"
+          ? "System"
+          : m.fromType === "agent"
+            ? m.fromAgentId
+              ? (names.agentNames.get(m.fromAgentId) ?? "Agent")
+              : "Agent"
+            : m.fromUserId
+              ? (names.userNames.get(m.fromUserId) ?? "Human")
+              : "Human";
+      return {
+        id: m.id,
+        seq: m.seq,
+        cursor: `seq:${m.seq}`,
+        spaceId: m.spaceId,
+        projectId: m.projectId,
+        threadId: m.threadId,
+        taskId: m.taskId,
+        fromType: m.fromType,
+        fromUserId: m.fromUserId,
+        fromAgentId: m.fromAgentId,
+        toAgentId: m.toAgentId,
+        senderName,
+        recipientName: m.toAgentId ? (names.agentNames.get(m.toAgentId) ?? null) : null,
+        kind: m.kind,
+        body: names.cleanText(m.body),
+        files: agentFilesOf(db, m.fileIds),
+        attachmentUrl: m.attachmentUrl,
+        replyToId: m.replyToId,
+        mentions: m.mentions,
+        round: m.round,
+        pageId: m.pageId,
+        commentThreadId: m.commentThreadId,
+        answeredAt: m.answeredAt?.toISOString() ?? null,
+        question: null,
+        answerTo: null,
+        readBy: m.readBy,
+        createdAt: m.createdAt.toISOString(),
+      };
+    });
     return { messages, tasks };
   }
 
@@ -510,13 +589,14 @@ export function createAgentChats(app: FastifyInstance) {
 
   return {
     archived(caller: AgentCaller, spaceId: string): AgentChatInfo[] {
-      return db
+      const rows = db
         .select()
         .from(agentChats)
         .where(and(eq(agentChats.spaceId, spaceId), or(eq(agentChats.ownerUserId, caller.userId), isNotNull(agentChats.projectId)), isNotNull(agentChats.archivedAt)))
         .orderBy(desc(agentChats.archivedAt))
-        .all()
-        .map((r) => r.ownerUserId === caller.userId ? toInfo(r) : sharedInfo(r));
+        .all();
+      const names = rows.some((r) => r.ownerUserId !== caller.userId) ? sharedNames(spaceId, caller.userId) : null;
+      return rows.map((r) => (r.ownerUserId === caller.userId ? toInfo(r) : sharedInfo(r, names!.cleanText)));
     },
 
     /** For good, with all that was said in it. The tasks made in it stay. */
@@ -538,8 +618,9 @@ export function createAgentChats(app: FastifyInstance) {
         .orderBy(desc(agentChats.updatedAt))
         .all();
       const groups = tasksByChat(spaceId, rows.map((r) => r.id));
+      const names = rows.some((r) => r.ownerUserId !== caller.userId) ? sharedNames(spaceId, caller.userId) : null;
       return rows.map((r) => {
-        if (r.ownerUserId !== caller.userId) return sharedInfo(r);
+        if (r.ownerUserId !== caller.userId) return sharedInfo(r, names!.cleanText);
         const group = groups.get(r.id);
         return { ...toInfo(r, group?.running), openTaskIds: group?.ids ?? [] };
       });
@@ -651,7 +732,8 @@ export function createAgentChats(app: FastifyInstance) {
       const peer = row(spaceId, id);
       if (caller.type === "human" && peer?.projectId && peer.ownerUserId !== caller.userId) {
         requireProject(spaceId, peer.projectId);
-        return { chat: sharedInfo(peer), ...sharedMessages(peer, caller), usageBy: [], talks: {}, liveActivity: null };
+        const names = sharedNames(spaceId, caller.userId);
+        return { chat: sharedInfo(peer, names.cleanText), ...sharedMessages(peer, caller, names), usageBy: [], talks: {}, liveActivity: null };
       }
       const chat = own(caller, spaceId, id);
       const viewer = collab.viewerOf(caller, false);

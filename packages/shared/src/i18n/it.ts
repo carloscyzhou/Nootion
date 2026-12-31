@@ -3925,7 +3925,7 @@ export const it: Catalogue = {
   "agents.chat": "Chat",
   "agents.chats": "Chat",
   "agents.chat.fork": "Nuova chat",
-  "agents.chat.sharedHistory": "I contenuti di cui non è stato possibile verificare la sicurezza sono nascosti",
+  "agents.chat.sharedHistory": "Conversazione condivisa del progetto: avviane una nuova per continuare con il tuo agente",
   "agents.chat.new": "Nuova chat",
   "agents.chat.none": "Ancora nessuna chat",
   "agents.chat.start": "Chiedi, pianifica, assegna",

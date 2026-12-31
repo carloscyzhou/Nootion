@@ -3929,7 +3929,7 @@ export const fr: Messages = {
   "agents.chat": "Discussion",
   "agents.chats": "Discussions",
   "agents.chat.fork": "Nouvelle discussion",
-  "agents.chat.sharedHistory": "Les contenus dont la confidentialité reste incertaine sont masqués",
+  "agents.chat.sharedHistory": "Conversation partagée du projet — créez-en une nouvelle pour continuer avec votre propre agent",
   "agents.chat.new": "Nouvelle discussion",
   "agents.chat.none": "Aucune discussion",
   "agents.chat.start": "Demander, planifier, répartir",

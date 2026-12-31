@@ -91,7 +91,7 @@ export function AgentsPicker({
   /** Someone works on it: whoever is chosen takes their place. */
   one?: boolean;
 }) {
-  const options = useAgentOptions(projectId, value, true);
+  const options = useAgentOptions(projectId, value, false);
   return (
     <Picker
       {...rest}

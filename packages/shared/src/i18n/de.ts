@@ -3930,7 +3930,7 @@ export const de: Catalogue = {
   "agents.chat": "Gespräch",
   "agents.chats": "Gespräche",
   "agents.chat.fork": "Neuer Chat",
-  "agents.chat.sharedHistory": "Inhalte ohne sichere Freigabe sind ausgeblendet",
+  "agents.chat.sharedHistory": "Geteilte Projektunterhaltung – starte eine neue Unterhaltung mit deinem eigenen Agenten",
   "agents.chat.new": "Neues Gespräch",
   "agents.chat.none": "Noch keine Gespräche",
   "agents.chat.start": "Fragen, planen, Aufgaben verteilen",

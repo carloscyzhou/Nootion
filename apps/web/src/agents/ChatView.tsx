@@ -1105,7 +1105,7 @@ function Conversation({
           {place}
           {chat?.readOnly && (
             <Button small variant="plain" title={t("agents.chat.sharedHistory")} disabled={!read.data} onClick={() => {
-              const excerpt = read.data?.messages.map(m => m.body).filter(body => body !== "…").join("\n").slice(-4000);
+              const excerpt = read.data?.messages.map(m => m.body).filter(Boolean).join("\n").slice(-4000);
               if (excerpt) refillDraft(`chat:${projectId ?? spaceId}:${agentIds?.join() ?? ""}`, excerpt, []);
               onOpen(NEW);
             }}>

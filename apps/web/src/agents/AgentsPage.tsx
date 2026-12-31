@@ -110,7 +110,6 @@ export function AgentsPage() {
   const railScrollTop = useRef(0);
   const closeRail = useCallback(() => setRailOpen(false), []);
   const rail = usePaneState(splitPaneKey("nootion-agents-rail", IN_SPLIT), { ...RAIL_BOUNDS, defaultCollapsed: IN_SPLIT });
-  const [showOthers, setShowOthers] = useState(false);
   const userId = useSession().user?.id ?? "";
   const list = workspaces.data ?? [];
   const only = list.find((w) => w.id === params.get("space")) ?? (list.length === 1 ? list[0] : undefined);
@@ -124,8 +123,8 @@ export function AgentsPage() {
   });
   const tasks = useQueries({
     queries: wanted.map((w) => ({
-      queryKey: ["agents", w.id, "tasks", showOthers],
-      queryFn: async () => (await api<{ tasks: AgentTaskInfo[] }>(spacePath(w.id, showOthers ? "/tasks?others=1" : "/tasks"))).tasks,
+      queryKey: ["agents", w.id, "tasks"],
+      queryFn: async () => (await api<{ tasks: AgentTaskInfo[] }>(spacePath(w.id, "/tasks"))).tasks,
       placeholderData: keepPreviousData,
     })),
   });
@@ -178,7 +177,7 @@ export function AgentsPage() {
         name: workspaceName(w),
         agents: team.agents.filter((a) => !a.revokedAt && a.ownerUserId === userId),
         others: team.agents.filter((a) => !a.revokedAt && a.ownerUserId !== userId),
-        showOthers,
+        showOthers: false,
         allAgents: team.agents,
         tasks: work,
         projects: projects[i]!.data ?? [],
@@ -239,23 +238,12 @@ export function AgentsPage() {
   const every = spaces.flatMap((s) => s.tasks);
   const all = project ? every.filter((x) => x.project?.id === project.id) : every;
   const team = agentsOf(spaces);
-  const theirs = agentsOf(spaces.map((s) => ({ agents: s.others })));
-  const owners = [...new Map(theirs.map((a) => [a.agent.ownerUserId, a.agent.ownerName]))].sort(([, a], [, b]) => a.localeCompare(b));
   // Those made by another stand under it.
   const top = team.filter((a) => !a.agent.parentAgentId);
   const subsOf = (of: AgentInSpaces, among: AgentInSpaces[]) => among.filter((a) => of.members.some((m) => m.id === a.agent.parentAgentId)).sort(presentFirst);
   const wantedAgent = params.get("agent");
-  const agent = [...team, ...theirs].find((a) => a.id === wantedAgent);
+  const agent = team.find((a) => a.id === wantedAgent);
   const row = (a: AgentInSpaces, among: AgentInSpaces[], shown = a.agent, doing?: string | null, inProject: string | null = null) => {
-    if (shown.peer) return (
-      <div key={a.id} className="flex h-12 min-w-0 items-center gap-2 px-3">
-        <AgentMark agent={shown} kind={shown.kind} size={20} />
-        <div className="min-w-0 flex-1">
-          <div className="truncate text-sm" title={shown.name}>{shown.name}</div>
-          <div className="truncate text-xs text-dim">{[shown.kind, shown.effort, agentState(shown)].filter(Boolean).join(" / ")}</div>
-        </div>
-      </div>
-    );
     const item = (entry: AgentInSpaces, display = entry.agent, work?: string | null) => (
       <AgentRow
         agent={display}
@@ -592,25 +580,6 @@ export function AgentsPage() {
             </RailRow>
           )}
         </RailSection>
-      )}
-      {theirs.length > 0 && (
-        <div className="space-y-4">
-          <RailRow expanded={showOthers} onClick={() => setShowOthers((on) => !on)} data={{ "data-others": "" }}>
-            <Users size={17} className="shrink-0 text-dim" />
-            <span className="min-w-0 flex-1 truncate">{t("agents.others")}</span>
-            <span className="text-xs text-dim tabular-nums">{theirs.length}</span>
-            <ChevronRight size={14} className={`shrink-0 text-dim transition-transform ${showOthers ? "rotate-90" : ""}`} />
-          </RailRow>
-          {showOthers &&
-            owners.map(([id, name]) => (
-              <RailSection key={id} title={name} add={null}>
-                {theirs
-                  .filter((a) => a.agent.ownerUserId === id && !a.agent.parentAgentId)
-                  .sort(presentFirst)
-                  .map((a) => row(a, theirs, mostTelling(a)))}
-              </RailSection>
-            ))}
-        </div>
       )}
     </div>
   );

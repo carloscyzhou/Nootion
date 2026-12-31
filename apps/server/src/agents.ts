@@ -6637,7 +6637,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         .from(agentMessages)
         .where(and(eq(agentMessages.spaceId, file.spaceId), names(agentMessages.fileIds)))
         .all()
-        .some((m) => !/^chat(?:-old)?:/.test(m.threadId ?? "") && (!!m.projectId || messageFor(viewerOf(caller), m)))
+        .some((m) => !/^chat-old:/.test(m.threadId ?? "") && (!!m.projectId || (!/^chat:/.test(m.threadId ?? "") && messageFor(viewerOf(caller), m))))
     );
   }
 

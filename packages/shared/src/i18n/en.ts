@@ -3901,7 +3901,7 @@ export const en = {
   "agents.chat": "Chat",
   "agents.chats": "Chats",
   "agents.chat.fork": "New chat",
-  "agents.chat.sharedHistory": "Content that could not be verified as safe is hidden",
+  "agents.chat.sharedHistory": "Shared project conversation — start a new chat to continue with your own agent",
   "agents.chat.new": "New chat",
   "agents.chat.none": "No chats yet",
   "agents.chat.start": "Ask, plan, or hand out tasks",

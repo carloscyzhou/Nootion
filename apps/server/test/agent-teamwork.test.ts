@@ -77,17 +77,17 @@ async function globalAgent(who: Client, name: string) {
 const wait = async (call: Call, as: string) => (await call("agent_wait", { as_agent: as, timeout_sec: 0 })).json();
 
 describe("agents of several people in one space", () => {
-  it("shares only safe project history, including archives, until membership ends", async () => {
+  it("shares full project history with secret and peer-agent redaction, including archives, until membership ends", async () => {
     const { id: agentId, call } = await globalAgent(admin, "secret-machine");
     const peer = await globalAgent(lea, "peer");
     const stranger = await inviteUser(app, admin, { name: "Unaffiliated", email: "unaffiliated@example.com", password: "a-long-password-2" });
     const projectId = (await admin.post(url("/projects"), { name: "Shared" })).json().project.id;
-    const title = "personal-memory /Users/private account@example.com token=secret";
+    const title = "Shared design via secret-machine token=nta_1234567890abcdef";
     const { chat } = (await admin.post(url("/chats"), { agentId, projectId, title })).json();
-    const privateChat = (await admin.post(url("/chats"), { agentId, title })).json().chat;
+    const privateChat = (await admin.post(url("/chats"), { agentId, title: "personal-memory private" })).json().chat;
     const path = url("/chats/" + chat.id);
     expect([403, 404]).toContain((await stranger.get(path)).statusCode);
-    expect((await call("memory_write", { scope: "user", kind: "habit", title })).error).toBe(false);
+    expect((await call("memory_write", { scope: "user", kind: "habit", title: "personal-memory" })).error).toBe(false);
     const search = await peer.call("memory_search", { query: "personal-memory" });
     expect(search.error).toBe(false);
     expect(search.json().total).toBe(0);
@@ -95,14 +95,15 @@ describe("agents of several people in one space", () => {
     const disconnect = app.agentCollab.subscribeAll([{ spaceId: team, agentId: null, userId: leaId }], {
       send: event => events.push(event), close: () => {},
     });
-    const body = "测试通过\n" + title;
+    const body = "测试通过\nReview plan with secret-machine and Bearer secret_token_value_123456";
     const { message } = (await admin.post(path + "/messages", { body })).json();
-    expect(JSON.stringify(events)).not.toMatch(/personal-memory|secret-machine|example.com|Users/);
+    expect(JSON.stringify(events)).not.toMatch(/secret-machine|secret_token_value/);
     expect((await lea.get(url("/messages/thread?others=1&threadId=chat:" + chat.id))).statusCode).toBe(404);
     expect((await lea.get(url("/messages/inbox?others=1"))).body).not.toContain("personal-memory");
     const list = (await lea.get(url("/chats"))).json().chats;
     expect(list).toMatchObject([{ id: chat.id, readOnly: true, agentId: null }]);
-    expect(JSON.stringify(list)).not.toMatch(/secret|personal-memory|example.com|Users/);
+    expect(list[0].title).toContain("Shared design");
+    expect(JSON.stringify(list)).not.toMatch(/secret-machine|nta_1234567890abcdef/);
     expect((await lea.get(url("/chats/" + privateChat.id))).statusCode).toBe(404);
     expect((await lea.patch(path, { archived: true })).statusCode).toBe(404);
     expect((await lea.post(path + "/messages", { body: "No" })).statusCode).toBe(404);
@@ -111,8 +112,9 @@ describe("agents of several people in one space", () => {
     await admin.patch(path, { archived: true });
     expect((await lea.get(url("/chats/archived"))).json().chats).toMatchObject([{ id: chat.id, readOnly: true }]);
     const detail = (await lea.get(path)).json();
-    expect(detail.messages).toMatchObject([{ body: "测试通过\n…", files: [] }]);
-    expect(JSON.stringify(detail)).not.toMatch(/secret|personal-memory|example.com|Users/);
+    expect(detail.messages[0].body).toContain("测试通过");
+    expect(detail.messages[0].body).toContain("Review plan with codex");
+    expect(JSON.stringify(detail)).not.toMatch(/secret-machine|nta_1234567890abcdef|secret_token_value/);
     expect((await admin.get(path)).json().messages[0].body).toBe(body);
     const copy = (await lea.post(url("/chats"), { projectId, agentId: peer.id })).json().chat;
     expect(copy.id).not.toBe(chat.id);
@@ -120,8 +122,8 @@ describe("agents of several people in one space", () => {
     const context = await app.inject({ method: "GET", url: url("/chats/" + copy.id + "/context"), headers: { authorization: "Bearer " + peer.token } });
     expect(context.statusCode).toBe(200);
     expect(context.body).toContain("测试通过");
-    expect(context.body).not.toMatch(/personal-memory|secret-machine|example.com|Users/);
-    expect((await peer.call("message_thread", { thread_id: "chat:" + chat.id })).text).not.toContain("personal-memory");
+    expect(context.body).not.toMatch(/secret-machine|secret_token_value/);
+    expect((await peer.call("message_thread", { thread_id: "chat:" + chat.id })).text).not.toContain("secret-machine");
     await admin.delete(`/api/workspaces/${team}/members/${leaId}`);
     expect([403, 404]).toContain((await lea.get(path)).statusCode);
     events.length = 0;
