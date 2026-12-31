@@ -89,14 +89,14 @@ export const WHITELISTED_CLI_SPECS: Record<AgentCliKind, WhitelistedCliSpec> = {
   },
   "grok-build": {
     binary: "grok",
-    officialSource: "https://x.ai/cli/install.sh",
+    officialSource: "https://x.ai/cli/unified/install.sh",
     versionArgs: ["--version"],
     supportedPlatforms: STANDARD_PLATFORMS,
     supportedArchs: STANDARD_ARCHS,
-    unixScriptUrl: "https://x.ai/cli/install.sh",
-    windowsScriptUrl: "https://x.ai/cli/install.ps1",
+    unixScriptUrl: "https://x.ai/cli/unified/install.sh",
+    windowsScriptUrl: "https://x.ai/cli/unified/install.ps1",
     scriptSupportsUpgrade: true,
-    versionTextUrls: ["https://x.ai/cli/stable", "https://storage.googleapis.com/grok-build-public-artifacts/cli/stable"],
+    versionTextUrls: ["https://x.ai/cli/unified/latest", "https://storage.googleapis.com/grok-build-public-artifacts/cli/unified/latest"],
   },
   copilot: {
     binary: "copilot",
@@ -801,8 +801,10 @@ export async function runWhitelistedCliAction(
       opts?.onOutput?.(`$ ${cmd.display}\n`);
     }
 
+    // Keep installation on the same stable unified feed used by version detection.
+    const env = cliEnv(home, kind === "grok-build" ? { GROK_CHANNEL: "stable" } : {});
     let capturedOutput = "";
-    const res = await doSpawn(spawnBinary, spawnArgs, cliEnv(home), (chunk) => {
+    const res = await doSpawn(spawnBinary, spawnArgs, env, (chunk) => {
       capturedOutput = `${capturedOutput}${chunk}`.slice(-16_000);
       opts?.onOutput?.(chunk);
     });

@@ -503,8 +503,8 @@ describe("Existing Runner auto-claim from agents.json without re-binding", () =>
 describe("All 8 CLI specs, preflight checks, failure classification & post-install verification", () => {
   it("uses verified official sources for all 8 CLIs and never references broken @xai-org/grok-cli", () => {
     expect(WHITELISTED_CLI_SPECS["grok-build"].npmPackage).toBeUndefined();
-    expect(WHITELISTED_CLI_SPECS["grok-build"].unixScriptUrl).toBe("https://x.ai/cli/install.sh");
-    expect(WHITELISTED_CLI_SPECS["grok-build"].windowsScriptUrl).toBe("https://x.ai/cli/install.ps1");
+    expect(WHITELISTED_CLI_SPECS["grok-build"].unixScriptUrl).toBe("https://x.ai/cli/unified/install.sh");
+    expect(WHITELISTED_CLI_SPECS["grok-build"].windowsScriptUrl).toBe("https://x.ai/cli/unified/install.ps1");
     expect(WHITELISTED_CLI_SPECS["antigravity"].unixScriptUrl).toBe("https://antigravity.google/cli/install.sh");
     expect(WHITELISTED_CLI_SPECS["antigravity"].windowsScriptUrl).toBe("https://antigravity.google/cli/install.ps1");
     expect(WHITELISTED_CLI_SPECS["antigravity"].rejectLinuxMusl).toBe(true);
@@ -514,6 +514,58 @@ describe("All 8 CLI specs, preflight checks, failure classification & post-insta
     expect(WHITELISTED_CLI_SPECS["claude-code"].npmPackage).toBe("@anthropic-ai/claude-code");
     expect(WHITELISTED_CLI_SPECS["codex"].npmPackage).toBe("@openai/codex");
     expect(WHITELISTED_CLI_SPECS["copilot"].npmPackage).toBe("@github/copilot");
+  });
+
+  it("detects legacy Grok updates from the unified feed, including its official fallback", async () => {
+    const urls: string[] = [];
+    const detected = await detectCliTools({
+      home,
+      kinds: ["grok-build"],
+      checkLatest: true,
+      platform: "darwin",
+      arch: "arm64",
+      hasBash: true,
+      hasDownloader: true,
+      findBinary: () => "/legacy/grok",
+      runVersion: async () => "1.0.122",
+      fetchFn: (async (input) => {
+        urls.push(String(input));
+        return urls.length === 1 ? new Response("unavailable", { status: 503 }) : new Response("2.0.31\n");
+      }) as typeof fetch,
+    });
+    expect(urls).toEqual([
+      "https://x.ai/cli/unified/latest",
+      "https://storage.googleapis.com/grok-build-public-artifacts/cli/unified/latest",
+    ]);
+    expect(detected[0]).toMatchObject({ currentVersion: "1.0.122", latestVersion: "2.0.31", updateAvailable: true, upgradeSupported: true });
+  });
+
+  it.each(["install", "upgrade"] as const)("uses the unified stable installer for Grok %s even with an inherited alpha channel", async (action) => {
+    vi.stubEnv("GROK_CHANNEL", "alpha");
+    try {
+      const fetchInstaller = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => new Response("#!/bin/bash\nexit 0\n"));
+      const result = await runWhitelistedCliAction(action, "grok-build", {
+        home,
+        platform: "darwin",
+        arch: "arm64",
+        hasBash: true,
+        hasDownloader: true,
+        findBinary: () => "/legacy/grok",
+        fetchFn: fetchInstaller as typeof fetch,
+        runSpawn: async (_binary, args, env) => {
+          expect(env.GROK_CHANNEL).toBe("stable");
+          expect(fs.readFileSync(args[0]!, "utf8")).toContain("exit 0");
+          return { ok: true, code: 0 };
+        },
+      });
+      expect(result.ok).toBe(true);
+      expect(fetchInstaller.mock.calls[0]?.[0]).toBe("https://x.ai/cli/unified/install.sh");
+      expect(preflightCliAction(action, "grok-build", {
+        home, platform: "win32", arch: "x64", hasPowerShell: true, binaryPath: "C:\\grok.exe",
+      }).command?.scriptUrl).toBe("https://x.ai/cli/unified/install.ps1");
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("blocks unsupported platforms, musl Linux for Antigravity, low Node versions, missing deps, and HTTP 404 sources", async () => {
