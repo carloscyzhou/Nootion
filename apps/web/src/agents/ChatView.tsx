@@ -632,7 +632,7 @@ function Conversation({
   onSkills: () => void;
   onTasks: () => void;
 }) {
-  const { spaceId, agents, allAgents, projects, tasks: liveTasks, canEdit: mayEdit } = useAgentSpace();
+  const { spaceId, agents, allAgents, projects, tasks: liveTasks, openTask, canEdit: mayEdit } = useAgentSpace();
   // One put away is read only, until it is taken back.
   const canEdit = mayEdit && !chat?.archived && !chat?.readOnly;
   const workspacePages = useWorkspacePages(spaceId).data;
@@ -748,6 +748,7 @@ function Conversation({
           };
         });
 
+  const approval = useAgentAction(spaceId);
   const convTasks = chatTaskList(read.data?.tasks, liveTasks);
   const showTasksDesktop = Boolean(chat && !memory && tasksPref === "open");
   const showTasksMobile = Boolean(chat && !memory && tasksPref === "open");
@@ -1323,6 +1324,11 @@ function Conversation({
                     </Fragment>
                   );
                 })}
+                {chat && canEdit && (
+                  <ChatApprovals tasks={convTasks} pending={approval.isPending} onOpen={openTask}
+                    onApprove={(id) => approval.mutate({ path: `/tasks/${id}`, method: "PATCH", body: { status: "todo" } })}
+                  />
+                )}
                 {!waiting && chat && (chatFiles.data?.files.length ?? 0) > 0 && lastTalk?.fromType === "agent" && (
                   <ChangedFilesSummary files={chatFiles.data!.files} onOpenFile={openFilePreview} onReview={openFiles} />
                 )}
@@ -1353,8 +1359,9 @@ function Conversation({
               </div>
               <div className="relative mx-auto max-w-3xl">
                 <ComposerErrorBar
-                  error={say.error ?? act.error ?? tuneAct.error ?? queueAct.error}
+                  error={approval.error ?? say.error ?? act.error ?? tuneAct.error ?? queueAct.error}
                   onDismiss={() => {
+                    approval.reset();
                     say.reset();
                     act.reset();
                     tuneAct.reset();
@@ -2472,6 +2479,30 @@ function ChatTasksPanel({ tasks, onClose }: { tasks: AgentTaskInfo[]; onClose: (
       </div>
     </div>
   );
+}
+
+export function ChatApprovals({ tasks, pending, onOpen, onApprove }: {
+  tasks: AgentTaskInfo[];
+  pending: boolean;
+  onOpen: (id: string) => void;
+  onApprove: (id: string) => void;
+}) {
+  return tasks.filter((task) => task.status === "proposed").map((task) => (
+    <li key={task.id} className="min-w-0 space-y-1 border-t border-line pt-3" data-chat-approval={task.id}>
+      <div className="flex h-9 min-w-0 items-center gap-3">
+        <button type="button" onClick={() => onOpen(task.id)} title={task.title}
+          className="h-8 min-w-0 flex-1 truncate rounded-lg text-left text-sm font-medium text-ink hover:text-link focus-visible:ring-2 focus-visible:ring-accent">
+          {task.title}
+        </button>
+        <Button small className="shrink-0 whitespace-nowrap" disabled={pending} onClick={() => onApprove(task.id)}>
+          {t("agents.task.approve")}
+        </Button>
+      </div>
+      <p className="text-sm text-dim [overflow-wrap:anywhere]">
+        {t("agents.task.proposalReason", { name: task.createdByName || t("agents.someone") })}
+      </p>
+    </li>
+  ));
 }
 
 /** The tasks an answer made: whose they are, why, and how they stand. */

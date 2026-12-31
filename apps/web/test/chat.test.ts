@@ -6,6 +6,7 @@ import type { AgentChatTalkInfo, AgentInfo, AgentMessageInfo, AgentTaskInfo, Age
 import {
   AgentTalks,
   applyChatTune,
+  ChatApprovals,
   ChatBackupPanel,
   ChatBackupPopover,
   ChatQuotaNotice,
@@ -605,4 +606,17 @@ it("renders AgentCascadeMenu with mobile step navigation and drill-down controls
   expect(html).toContain('data-cascade-model-next="claude-opus-4-6"');
   expect(html).toContain("sm:w-80");
   expect(html).toContain("sm:w-40");
+});
+
+it("shows a proposal once and removes its action when live status changes", () => {
+  const proposal = { id: "p", title: "Check MCP", createdByName: "Agent One", status: "proposed" } as AgentTaskInfo;
+  const render = (live: AgentTaskInfo[], pending = false) => renderToStaticMarkup(createElement(ChatApprovals, {
+    tasks: chatTaskList({ a: [proposal], b: [proposal] }, live),
+    pending, onOpen: () => {}, onApprove: () => {},
+  }));
+  expect(render([]).match(/data-chat-approval/g)).toHaveLength(1);
+  expect(render([])).toContain("Agent One");
+  expect(render([], true)).toContain("disabled");
+  expect(render([{ ...proposal, status: "todo" }])).toBe("");
+  expect(render([{ ...proposal, status: "cancelled" }])).toBe("");
 });

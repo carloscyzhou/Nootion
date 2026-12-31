@@ -319,13 +319,15 @@ export function antigravityPlan(stdout: string, now = new Date()): AgentPlan | n
       const kind = String(b.window ?? b.id ?? "");
       const hours = /(\d+)h$/.exec(kind)?.[1];
       const left = b.remaining_fraction;
+      // For an unused 5h bucket agy can report the poll time plus five hours.
+      const idle = Number(hours) === 5 && left === 1;
       const resetsAt = new Date(String(b.reset_time ?? ""));
       return {
         name: String(name ?? "").trim().slice(0, 40),
         minutes: kind.endsWith("weekly") ? 7 * 24 * 60 : Number(hours) > 0 ? Number(hours) * 60 : null,
         usedPercent: typeof left === "number" ? Math.min(100, Math.max(0, Math.round((1 - left) * 1000) / 10)) : null,
         // What is left was told just now: a time gone by is of the window before, unused since.
-        resetsAt: resetsAt > now ? resetsAt.toISOString() : null,
+        resetsAt: !idle && resetsAt > now ? resetsAt.toISOString() : null,
       };
     }),
   );

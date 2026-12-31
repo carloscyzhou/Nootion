@@ -286,6 +286,21 @@ describe("the account of a command line", () => {
     expect(planTold("antigravity", home)?.windows).toMatchObject([{ usedPercent: 75 }]);
   });
 
+  it("ignores moving reset times only for completely unused Antigravity 5h buckets", () => {
+    for (const minute of [0, 15]) {
+      const now = new Date(Date.UTC(2026, 11, 29, 10, minute));
+      const reset_time = new Date(now.getTime() + 5 * 3600_000).toISOString();
+      const reset = (id: string, remaining_fraction: number) => {
+        const groups = [{ buckets: [{ id, remaining_fraction, reset_time }] }];
+        return antigravityPlan(JSON.stringify({ command: { data: { groups } } }), now)?.windows[0]?.resetsAt;
+      };
+      expect(reset("gemini-5h", 1)).toBeNull();
+      expect(reset("3p-5h", 1)).toBeNull();
+      expect(reset("gemini-5h", 0.9999)).toBe(reset_time);
+      expect(reset("gemini-weekly", 1)).toBe(reset_time);
+    }
+  });
+
   it("read what Antigravity has left, by group of models", () => {
     const now = new Date("2026-12-29T10:00:00Z");
     const usage = (groups: unknown) => JSON.stringify({ status: "SUCCESS", command: { name: "usage", data: { groups } } });
