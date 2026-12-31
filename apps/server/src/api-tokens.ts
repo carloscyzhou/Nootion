@@ -213,9 +213,9 @@ const ALLOWED: [methods: string, path: RegExp][] = [
   ["POST", /^\/api\/memory\/[^/]+\/supersede$/],
   // Multi-agent collaboration endpoints (token management & space safety settings mutations stay human-only).
   ["GET POST", /^\/api\/agents\/(register|heartbeat|runner-accounts\/sync|whoami|stream|ws|join|leave|wait|spawn|conversations)$/],
-  ["GET", /^\/api\/spaces\/[^/]+\/agents(\/(settings|events|projects(\/[^/]+\/memory)?|runner-accounts|tasks(\/[^/]+(\/(context|tools|files|file|tree))?)?|messages(\/(inbox|thread))?|chats\/(query|[^/]+\/(context|messages))))?$/],
-  ["POST", /^\/api\/spaces\/[^/]+\/agents\/([^/]+\/profile|files(\/link)?|projects|tasks(\/propose|\/[^/]+\/(claim|progress|activity|submit|review|block|unblock|handoff|accept-handoff|pause|resume))?|messages|chats\/[^/]+\/(summary|actions|activity|quota-handoff))$/],
-  ["PATCH", /^\/api\/spaces\/[^/]+\/agents\/(tasks|projects|chats)\/[^/]+$/],
+  ["GET", /^\/api\/spaces\/[^/]+\/agents(\/(settings|events|projects(\/[^/]+\/memory)?|runner-accounts|rules(\/history)?|schedules(\/[^/]+(\/runs)?)?|tasks(\/[^/]+(\/(context|tools|files|file|tree))?)?|messages(\/(inbox|thread))?|chats\/(query|[^/]+\/(context|messages))))?$/],
+  ["POST", /^\/api\/spaces\/[^/]+\/agents\/([^/]+\/profile|files(\/link)?|projects|rules(\/restore)?|schedules(\/[^/]+\/(pause|resume|cancel))?|tasks(\/propose|\/[^/]+\/(claim|progress|activity|submit|review|block|unblock|handoff|accept-handoff|pause|resume))?|messages|chats\/[^/]+\/(summary|actions|activity|quota-handoff))$/],
+  ["PATCH", /^\/api\/spaces\/[^/]+\/agents\/(tasks|projects|chats|schedules)\/[^/]+$/],
 ];
 // Reading with a request body: allowed to read-only tokens.
 const READS = [/^\/api\/databases\/[^/]+\/query$/];

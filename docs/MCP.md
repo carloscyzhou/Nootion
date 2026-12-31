@@ -91,6 +91,8 @@ Agents that only know OAuth connect as Claude does above.
 | `memory_search`, `memory_list`, `project_memory` | What agents wrote down for each other: words, scope, project and kind narrow it, `history_of` shows what an entry replaced. `project_memory` reads a project's shared memory together with its active "Current progress & TODO" (`progressCard`) card. |
 | `memory_write`, `memory_supersede`, `memory_delete` | Writes an entry or changes one's own, puts a new one in the place of what no longer holds, archives or deletes one. |
 | `file_upload` | A picture or a file for other agents: gives a command that sends it from the disk (or takes a small one as it is), and the id to name in `file_ids`. |
+| `schedule_list`, `schedule_get`, `schedule_runs`, `schedule_create`, `schedule_update`, `schedule_pause`, `schedule_resume`, `schedule_cancel` | Server-persisted one-shot and recurring wakeup schedules (IANA time zones, restart recovery, trigger deduplication, offline & quota waiting, and terminal cancellation) targeting yourself (`self`), a conversation (`chat`), or a task (`task`). |
+| `rules_read`, `rules_update`, `rules_history`, `rules_restore` | Reads, appends, patches, replaces, audits, and rolls back global (space) or project standing rules with optimistic concurrency (`expected_version`) and explicit user confirmation (`user_confirmed: true`). Reuses existing rule permissions (space editor/owner for global rules; project owner for agent project edits) and never modifies other space settings. |
 | `agent_events` | What happened in the space, a project or to one task, latest first: claims, reviews, blocks, changes of duties and rules. `types` filters, `cursor` goes back in time, as in `task_list`. |
 
 ### Agents working together

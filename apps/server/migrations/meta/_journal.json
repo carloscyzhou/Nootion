@@ -750,6 +750,13 @@
       "when": 1798609000000,
       "tag": "0108_agent_chat_archives",
       "breakpoints": true
+    },
+    {
+      "idx": 107,
+      "version": "6",
+      "when": 1798610000000,
+      "tag": "0109_agent_schedules_and_rule_versions",
+      "breakpoints": true
     }
   ]
 }

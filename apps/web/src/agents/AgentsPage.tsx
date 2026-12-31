@@ -8,6 +8,7 @@ import {
   ChevronRight,
   CircleAlert,
   CircleHelp,
+  Clock,
   Folder,
   Gauge,
   Layers,
@@ -76,6 +77,7 @@ import { LazyScroll } from "./LazyScroll";
 import { ProjectDialog } from "./ProjectDialog";
 import { QuotaSkeleton, QuotaView } from "./QuotaView";
 import { RulesDialog } from "./RulesDialog";
+import { SchedulesDialog } from "./SchedulesDialog";
 import { SkillsDialog } from "./SkillsDialog";
 import { TaskView } from "./TaskView";
 import { ACTIVITY_KINDS, Timeline, type ActivityKind } from "./Timeline";
@@ -101,7 +103,7 @@ export function AgentsPage() {
   const workspaces = useWorkspaces();
   const [params, setParams] = usePaneSearchParams();
   const [dialog, setDialog] = useState<
-    "rules" | "skills" | "connectors" | "project" | AgentProject | { connect: ConnectWay; to: string | null } | null
+    "rules" | "schedules" | "skills" | "connectors" | "project" | AgentProject | { connect: ConnectWay; to: string | null } | null
   >(null);
   // The projects opened or closed by hand; the one shown is open.
   const [opened, setOpened] = useState<Record<string, boolean>>({});
@@ -296,7 +298,7 @@ export function AgentsPage() {
     setRailOpen(false);
     setDialog({ connect: way, to });
   };
-  const openModal = (which: "rules" | "skills" | "connectors" | "project") => {
+  const openModal = (which: "rules" | "schedules" | "skills" | "connectors" | "project") => {
     setRailOpen(false);
     setDialog(which);
   };
@@ -358,6 +360,10 @@ export function AgentsPage() {
   /** What all of them work with, under the work itself. */
   const railFoot = (
     <div className="shrink-0 space-y-1 border-t border-line px-3 py-2">
+      <RailRow onClick={() => openModal("schedules")} data={{ "data-open-schedules": "" }}>
+        <Clock size={16} className="shrink-0 text-dim" />
+        <span className="min-w-0 flex-1 truncate">{t("agents.schedules.title")}</span>
+      </RailRow>
       <RailRow onClick={() => openModal("rules")} data={{ "data-open-rules": "" }}>
         <ScrollText size={16} className="shrink-0 text-dim" />
         <span className="min-w-0 flex-1 truncate">{t("agents.rules.title")}</span>
@@ -760,6 +766,7 @@ export function AgentsPage() {
           />
         )}
         {dialog === "rules" && <RulesDialog onClose={closeDialog} />}
+        {dialog === "schedules" && <SchedulesDialog onClose={closeDialog} />}
         {(dialog === "project" || (typeof dialog === "object" && dialog && "pageIds" in dialog)) && (
           <ProjectDialog
             project={dialog === "project" ? undefined : dialog}

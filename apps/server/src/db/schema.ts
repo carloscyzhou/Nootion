@@ -17,6 +17,14 @@ import type {
   AgentPauseReason,
   AgentPlan,
   AgentQuota,
+  AgentRuleScope,
+  AgentRuleSourceKind,
+  AgentRuleVersionMode,
+  AgentScheduleFrequency,
+  AgentScheduleKind,
+  AgentScheduleRunStatus,
+  AgentScheduleStatus,
+  AgentScheduleTargetType,
   AgentTuning,
   RunnerAccountDesiredAction,
   RunnerAccountEnvironment,
@@ -1241,6 +1249,7 @@ export const spaceAgentSettings = sqliteTable("space_agent_settings", {
     .references(() => workspaces.id, { onDelete: "cascade" }),
   // What every agent of the space must follow, in Markdown, written by its people.
   rules: text("rules").notNull().default(""),
+  rulesVersion: integer("rules_version").notNull().default(1),
   // The most a new task may use before it asks; null: as much as it takes.
   taskTokenBudget: integer("task_token_budget"),
   updatedAt: integer("updated_at", { mode: "timestamp_ms" })
@@ -1501,6 +1510,7 @@ export const agentProjects = sqliteTable(
     name: text("name").notNull(),
     pageIds: text("page_ids", { mode: "json" }).$type<string[]>().notNull().default([]),
     rules: text("rules").notNull().default(""),
+    rulesVersion: integer("rules_version").notNull().default(1),
     repository: text("repository").notNull().default(""),
     assigneeAgentIds: text("assignee_agent_ids", { mode: "json" }).$type<string[]>().notNull().default([]),
     reviewerAgentId: text("reviewer_agent_id").references(() => agents.id, { onDelete: "set null" }),
@@ -1891,4 +1901,120 @@ export const agentTaskChats = sqliteTable(
     reviewing: integer("reviewing", { mode: "boolean" }).notNull().default(false),
   },
   (t) => [primaryKey({ columns: [t.taskId, t.chatId] }), index("task_chats_chat_idx").on(t.chatId)],
+);
+
+/** Server-persisted one-shot & recurring schedules that wake creator/agent, chat, or task. */
+export const agentSchedules = sqliteTable(
+  "agent_schedules",
+  {
+    id: text("id").primaryKey(),
+    spaceId: text("space_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    ownerUserId: text("owner_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    projectId: text("project_id").references(() => agentProjects.id, { onDelete: "set null" }),
+    createdByType: text("created_by_type", { enum: ["human", "agent"] }).notNull(),
+    createdById: text("created_by_id").notNull(),
+    title: text("title").notNull(),
+    prompt: text("prompt").notNull().default(""),
+    kind: text("kind").$type<AgentScheduleKind>().notNull(),
+    runAt: integer("run_at", { mode: "timestamp_ms" }),
+    frequency: text("frequency").$type<AgentScheduleFrequency | null>(),
+    intervalValue: integer("interval_value").notNull().default(1),
+    weekdays: text("weekdays", { mode: "json" }).$type<number[]>().notNull().default([]),
+    monthDay: integer("month_day").notNull().default(1),
+    time: text("time").notNull().default("09:00"),
+    timeZone: text("time_zone").notNull().default("UTC"),
+    targetType: text("target_type").$type<AgentScheduleTargetType>().notNull(),
+    targetAgentId: text("target_agent_id").references(() => agents.id, { onDelete: "set null" }),
+    targetChatId: text("target_chat_id").references(() => agentChats.id, { onDelete: "set null" }),
+    targetTaskId: text("target_task_id").references(() => agentTasks.id, { onDelete: "set null" }),
+    status: text("status").$type<AgentScheduleStatus>().notNull().default("active"),
+    nextRunAt: integer("next_run_at", { mode: "timestamp_ms" }),
+    lastRunAt: integer("last_run_at", { mode: "timestamp_ms" }),
+    lastRunStatus: text("last_run_status").$type<AgentScheduleRunStatus | null>(),
+    lastError: text("last_error"),
+    runCount: integer("run_count").notNull().default(0),
+    consecutiveFailures: integer("consecutive_failures").notNull().default(0),
+    maxRetries: integer("max_retries").notNull().default(3),
+    deferredUntil: integer("deferred_until", { mode: "timestamp_ms" }),
+    pendingTriggerKey: text("pending_trigger_key"),
+    version: integer("version").notNull().default(1),
+    pausedAt: integer("paused_at", { mode: "timestamp_ms" }),
+    cancelledAt: integer("cancelled_at", { mode: "timestamp_ms" }),
+    createdAt: createdAt(),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(unixepoch('subsec') * 1000)`),
+  },
+  (t) => [
+    index("agent_schedules_space_status_idx").on(t.spaceId, t.status, t.nextRunAt),
+    index("agent_schedules_owner_idx").on(t.ownerUserId, t.status),
+    index("agent_schedules_due_idx").on(t.status, t.nextRunAt),
+  ],
+);
+
+/** Execution history & DB-level trigger deduplication for agent schedules. */
+export const agentScheduleRuns = sqliteTable(
+  "agent_schedule_runs",
+  {
+    id: text("id").primaryKey(),
+    scheduleId: text("schedule_id")
+      .notNull()
+      .references(() => agentSchedules.id, { onDelete: "cascade" }),
+    spaceId: text("space_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    triggerKey: text("trigger_key").notNull(),
+    scheduledFor: integer("scheduled_for", { mode: "timestamp_ms" }).notNull(),
+    startedAt: integer("started_at", { mode: "timestamp_ms" }).notNull(),
+    finishedAt: integer("finished_at", { mode: "timestamp_ms" }),
+    status: text("status").$type<AgentScheduleRunStatus>().notNull(),
+    attempts: integer("attempts").notNull().default(1),
+    targetType: text("target_type").$type<AgentScheduleTargetType>().notNull(),
+    targetId: text("target_id"),
+    deliveryId: text("delivery_id"),
+    summary: text("summary"),
+    error: text("error"),
+  },
+  (t) => [
+    uniqueIndex("agent_schedule_runs_schedule_trigger_unique").on(t.scheduleId, t.triggerKey),
+    index("agent_schedule_runs_schedule_idx").on(t.scheduleId, t.startedAt),
+    index("agent_schedule_runs_space_status_idx").on(t.spaceId, t.status),
+  ],
+);
+
+/** Append-only version history & audit log for global and project agent rules. */
+export const agentRuleVersions = sqliteTable(
+  "agent_rule_versions",
+  {
+    id: text("id").primaryKey(),
+    spaceId: text("space_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    scope: text("scope").$type<AgentRuleScope>().notNull(),
+    scopeKey: text("scope_key").notNull(),
+    projectId: text("project_id").references(() => agentProjects.id, { onDelete: "cascade" }),
+    version: integer("version").notNull(),
+    previousVersion: integer("previous_version"),
+    previousContent: text("previous_content").notNull().default(""),
+    content: text("content").notNull().default(""),
+    mode: text("mode").$type<AgentRuleVersionMode>().notNull(),
+    actorType: text("actor_type", { enum: ["human", "agent"] }).notNull(),
+    actorUserId: text("actor_user_id").references(() => users.id, { onDelete: "set null" }),
+    actorAgentId: text("actor_agent_id").references(() => agents.id, { onDelete: "set null" }),
+    actorName: text("actor_name").notNull(),
+    sourceKind: text("source_kind").$type<AgentRuleSourceKind>().notNull(),
+    sourceId: text("source_id"),
+    sourceMessageId: text("source_message_id"),
+    reason: text("reason").notNull().default(""),
+    restoredFromVersion: integer("restored_from_version"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("agent_rule_versions_scope_ver_unique").on(t.spaceId, t.scopeKey, t.version),
+    index("agent_rule_versions_lookup_idx").on(t.spaceId, t.scopeKey, t.createdAt),
+  ],
 );

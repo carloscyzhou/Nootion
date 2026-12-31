@@ -220,6 +220,8 @@ export const MCP_TOOL_GROUPS = {
   github: ["list_github_repositories", "read_github_repository", "read_github_file", "add_github_to_page", "update_github_file"],
   skills: ["skill_list", "skill_get", "skill_add", "skill_update", "skill_delete", "skill_import_url"],
   connectors: ["connector_list", "connector_call", "connector_add", "connector_update", "connector_check", "connector_delete"],
+  schedules: ["schedule_list", "schedule_get", "schedule_create", "schedule_update", "schedule_pause", "schedule_resume", "schedule_cancel", "schedule_runs"],
+  rules: ["rules_read", "rules_update", "rules_history", "rules_restore"],
   collab: [
     "agent_list",
     "agent_whoami",
@@ -526,6 +528,16 @@ export const AGENT_EVENT_TYPES = [
   "runner_account_paused",
   "runner_account_resumed",
   "runner_account_deleted",
+  "schedule_created",
+  "schedule_updated",
+  "schedule_paused",
+  "schedule_resumed",
+  "schedule_cancelled",
+  "schedule_triggered",
+  "schedule_deferred",
+  "schedule_failed",
+  "rules_updated",
+  "rules_restored",
 ] as const;
 export type AgentEventType = (typeof AGENT_EVENT_TYPES)[number];
 
@@ -733,6 +745,8 @@ export interface AgentProject {
   pageIds: string[];
   /** On top of the space's rules. */
   rules: string;
+  /** Optimistic concurrency version of the project's rules. */
+  rulesVersion?: number;
   /** Where the code is: "owner/name" on GitHub, or the address of a repository. Empty: where the agent works by default. */
   repository: string;
   /** Who made it: their agents may change it when asked to. */
@@ -1176,6 +1190,8 @@ export interface SpaceAgentSettings {
   spaceId: string;
   /** Markdown rules every agent of the space follows, written by its people. */
   rules: string;
+  /** Optimistic concurrency version of the space's global rules. */
+  rulesVersion?: number;
   /** The most a new task may use, in tokens, before it asks; null: as much as it takes. */
   taskTokenBudget: number | null;
   updatedAt: string;

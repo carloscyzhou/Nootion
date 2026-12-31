@@ -26,6 +26,15 @@ import {
   agentPairingInput,
   agentPairingUpdate,
   agentRegisterInput,
+  agentRulesHistoryQuery,
+  agentRulesReadQuery,
+  agentRulesRestoreInput,
+  agentRulesUpdateInput,
+  agentScheduleCreateInput,
+  agentScheduleListQuery,
+  agentScheduleResumeInput,
+  agentScheduleRunsQuery,
+  agentScheduleUpdateInput,
   agentSpacesInput,
   agentSpawnInput,
   agentWaitInput,
@@ -987,6 +996,87 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
       before: req.query.cursor || undefined,
       viewer: app.agentCollab.viewerOf(caller, others(req.query)),
       limit: Number.isFinite(limit) ? limit : 100,
+    });
+  });
+
+  // --- Scheduled Wakeups (agent-schedules.ts) ---
+
+  app.get<{ Params: { spaceId: string } }>("/spaces/:spaceId/agents/schedules", async (req) => {
+    const caller = resolveSpaceCaller(app, req, req.params.spaceId);
+    const query = parseBody(agentScheduleListQuery, req.query ?? {});
+    return app.agentSchedules.list(caller, req.params.spaceId, query);
+  });
+
+  app.post<{ Params: { spaceId: string } }>("/spaces/:spaceId/agents/schedules", async (req) => {
+    const caller = resolveSpaceCaller(app, req, req.params.spaceId);
+    const input = parseBody(agentScheduleCreateInput, req.body);
+    return { schedule: app.agentSchedules.create(caller, req.params.spaceId, input) };
+  });
+
+  app.get<{ Params: { spaceId: string; scheduleId: string } }>("/spaces/:spaceId/agents/schedules/:scheduleId", async (req) => {
+    const caller = resolveSpaceCaller(app, req, req.params.spaceId);
+    return app.agentSchedules.get(caller, req.params.spaceId, req.params.scheduleId);
+  });
+
+  app.patch<{ Params: { spaceId: string; scheduleId: string } }>("/spaces/:spaceId/agents/schedules/:scheduleId", async (req) => {
+    const caller = resolveSpaceCaller(app, req, req.params.spaceId);
+    const input = parseBody(agentScheduleUpdateInput, req.body);
+    return { schedule: app.agentSchedules.update(caller, req.params.spaceId, req.params.scheduleId, input) };
+  });
+
+  app.post<{ Params: { spaceId: string; scheduleId: string } }>("/spaces/:spaceId/agents/schedules/:scheduleId/pause", async (req) => {
+    const caller = resolveSpaceCaller(app, req, req.params.spaceId);
+    return { schedule: app.agentSchedules.pause(caller, req.params.spaceId, req.params.scheduleId) };
+  });
+
+  app.post<{ Params: { spaceId: string; scheduleId: string } }>("/spaces/:spaceId/agents/schedules/:scheduleId/resume", async (req) => {
+    const caller = resolveSpaceCaller(app, req, req.params.spaceId);
+    const input = parseBody(agentScheduleResumeInput, req.body ?? {});
+    return { schedule: app.agentSchedules.resume(caller, req.params.spaceId, req.params.scheduleId, input) };
+  });
+
+  app.post<{ Params: { spaceId: string; scheduleId: string } }>("/spaces/:spaceId/agents/schedules/:scheduleId/cancel", async (req) => {
+    const caller = resolveSpaceCaller(app, req, req.params.spaceId);
+    return { schedule: app.agentSchedules.cancel(caller, req.params.spaceId, req.params.scheduleId) };
+  });
+
+  app.get<{ Params: { spaceId: string; scheduleId: string } }>("/spaces/:spaceId/agents/schedules/:scheduleId/runs", async (req) => {
+    const caller = resolveSpaceCaller(app, req, req.params.spaceId);
+    const query = parseBody(agentScheduleRunsQuery, req.query ?? {});
+    return app.agentSchedules.listRuns(caller, req.params.spaceId, req.params.scheduleId, query);
+  });
+
+  // --- Global & Project Rules (Read / Authorized Edit / Version History & Rollback) ---
+
+  app.get<{ Params: { spaceId: string } }>("/spaces/:spaceId/agents/rules", async (req) => {
+    const caller = resolveSpaceCaller(app, req, req.params.spaceId);
+    const query = parseBody(agentRulesReadQuery, req.query ?? {});
+    return app.agentRules.read(caller, req.params.spaceId, query, onOthersTask(app, req, caller.userId));
+  });
+
+  app.post<{ Params: { spaceId: string } }>("/spaces/:spaceId/agents/rules", async (req) => {
+    const caller = resolveSpaceCaller(app, req, req.params.spaceId);
+    const input = parseBody(agentRulesUpdateInput, req.body);
+    return app.agentRules.update(caller, req.params.spaceId, input, {
+      req,
+      viaMcp: Boolean(req.headers[MCP_CLIENT_HEADER]),
+      onOthersTask: onOthersTask(app, req, caller.userId),
+    });
+  });
+
+  app.get<{ Params: { spaceId: string } }>("/spaces/:spaceId/agents/rules/history", async (req) => {
+    const caller = resolveSpaceCaller(app, req, req.params.spaceId);
+    const query = parseBody(agentRulesHistoryQuery, req.query ?? {});
+    return app.agentRules.listHistory(caller, req.params.spaceId, query);
+  });
+
+  app.post<{ Params: { spaceId: string } }>("/spaces/:spaceId/agents/rules/restore", async (req) => {
+    const caller = resolveSpaceCaller(app, req, req.params.spaceId);
+    const input = parseBody(agentRulesRestoreInput, req.body);
+    return app.agentRules.restore(caller, req.params.spaceId, input, {
+      req,
+      viaMcp: Boolean(req.headers[MCP_CLIENT_HEADER]),
+      onOthersTask: onOthersTask(app, req, caller.userId),
     });
   });
 };

@@ -1247,8 +1247,8 @@ export class AgentRunner {
     if (Date.now() - new Date(message.createdAt).getTime() > ANSWERED_WITHIN_MS) return false;
     // One added by hand may know no way to answer without changing anything.
     if (!this.config.answerer && !canAnswer(this.config.kind)) return false;
-    // Auto-wakeup for a task dispatched from this conversation (blocked troubleshooting or done/in_review summary).
-    if (message.threadId.startsWith("chat:") && message.id.startsWith(CHAT_WAKEUP_PREFIX)) {
+    // Auto-wakeup for a task dispatched from this conversation, or a server-persisted scheduled wakeup targeting this chat/agent.
+    if ((message.threadId.startsWith("chat:") || message.threadId.startsWith("schedule:")) && message.id.startsWith(CHAT_WAKEUP_PREFIX)) {
       return message.toAgentId === me.id;
     }
     // Handed over or reviewed: the work itself is the answer.

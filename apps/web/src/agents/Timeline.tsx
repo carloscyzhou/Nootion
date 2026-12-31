@@ -76,6 +76,7 @@ const SYSTEM = new Set<AgentEventInfo["eventType"]>([
   "tuning_changed",
   "settings_updated",
   "project_updated",
+  "schedule_deferred",
 ]);
 /** What only keeps things running, or changes nothing one waits for: folded away under one line. */
 const isSystem = (e: AgentEventInfo) =>
@@ -260,6 +261,18 @@ export function sentence(e: AgentEventInfo, nameOf: (agentId: string) => string 
     case "runner_account_resumed":
     case "runner_account_deleted":
       return { who, what: t(`agents.event.${e.eventType}`, { name: text(p.label) }), more: "" };
+    case "schedule_created":
+    case "schedule_updated":
+    case "schedule_paused":
+    case "schedule_resumed":
+    case "schedule_cancelled":
+    case "schedule_triggered":
+    case "schedule_deferred":
+    case "schedule_failed":
+      return plain(e.eventType, [text(p.title), text(p.error || p.reason)].filter(Boolean).join(" · "));
+    case "rules_updated":
+    case "rules_restored":
+      return plain(e.eventType, [text(p.project), p.version ? `v${p.version}` : "", text(p.reason)].filter(Boolean).join(" · "));
     default:
       // A page left open meets events of a newer server.
       return isMessageKey(`agents.event.${e.eventType}`) ? plain(e.eventType) : null;

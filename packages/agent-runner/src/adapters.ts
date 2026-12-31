@@ -109,7 +109,13 @@ export function selectTaskToolGroups(contextPack: AgentContextPack, mode: "imple
   const text = [task.title, task.description, task.acceptanceCriteria, effectiveSpec].join("\n");
   const words = new Set(text.match(/[a-z]+(?:_[a-z]+)+/g));
   const hasChatRef = extractReferencedChatIds(text).length > 0;
-  const always = [mode === "review" ? "review" : "task", "memory", ...(skills?.length ? ["skills"] : []), ...(connectors?.length ? ["connectors"] : [])];
+  const always = [
+    mode === "review" ? "review" : "task",
+    "memory",
+    ...(mode === "review" ? ["rules_read", "rules_history", "schedule_list", "schedule_get", "schedule_runs"] : ["rules", "schedules"]),
+    ...(skills?.length ? ["skills"] : []),
+    ...(connectors?.length ? ["connectors"] : []),
+  ];
   const listed = expandMcpToolGroups(always)!;
   const named = Object.values(MCP_TOOL_GROUPS)
     .flat()

@@ -542,7 +542,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       db.insert(spaceAgentSettings).values({ spaceId, updatedAt: new Date() }).onConflictDoNothing().run();
       row = read()!;
     }
-    return { spaceId: row.spaceId, rules: row.rules, taskTokenBudget: row.taskTokenBudget, updatedAt: row.updatedAt.toISOString() };
+    return { spaceId: row.spaceId, rules: row.rules, rulesVersion: row.rulesVersion, taskTokenBudget: row.taskTokenBudget, updatedAt: row.updatedAt.toISOString() };
   }
 
   /** What applies to an agent: the space's rules, then its own. */
@@ -2221,10 +2221,34 @@ export function createAgentCollaboration(app: FastifyInstance) {
     now = new Date(),
   ): SpaceAgentSettings {
     const current = getSettings(spaceId);
-    const next = { spaceId, rules: input.rules ?? current.rules, taskTokenBudget: input.taskTokenBudget === undefined ? current.taskTokenBudget : input.taskTokenBudget, updatedAt: now };
+    const rulesChanged = input.rules !== undefined && input.rules !== current.rules;
+    const prevVersion = current.rulesVersion ?? 1;
+    const nextVersion = rulesChanged ? prevVersion + 1 : prevVersion;
+    const next = {
+      spaceId,
+      rules: input.rules ?? current.rules,
+      rulesVersion: nextVersion,
+      taskTokenBudget: input.taskTokenBudget === undefined ? current.taskTokenBudget : input.taskTokenBudget,
+      updatedAt: now,
+    };
     db.insert(spaceAgentSettings).values(next).onConflictDoUpdate({ target: spaceAgentSettings.spaceId, set: next }).run();
     // That they changed, not the text, which may be long.
-    if (next.rules !== current.rules) logEvent(spaceId, "settings_updated", { actorUserId, payload: { rules: "updated" }, now });
+    if (rulesChanged) {
+      logEvent(spaceId, "settings_updated", { actorUserId, payload: { rules: "updated", version: nextVersion }, now });
+      app.agentRules?.recordDirectChange({
+        spaceId,
+        scope: "global",
+        projectId: null,
+        previousVersion: prevVersion,
+        version: nextVersion,
+        previousContent: current.rules,
+        content: next.rules,
+        actorUserId,
+        actorName: userNameOf(actorUserId),
+        sourceKind: "web",
+        now,
+      });
+    }
     return getSettings(spaceId);
   }
 
@@ -2386,13 +2410,37 @@ export function createAgentCollaboration(app: FastifyInstance) {
     if (before.ownerUserId !== actorUserId && rest.repository !== undefined && publicRepository(rest.repository) !== rest.repository) {
       throw notYours("Choose a shared repository without local paths or credentials.");
     }
+    const rulesChanged = rest.rules !== undefined && rest.rules !== before.rules;
+    const prevRulesVersion = before.rulesVersion;
+    const nextRulesVersion = rulesChanged ? prevRulesVersion + 1 : prevRulesVersion;
     const row = db
       .update(agentProjects)
-      .set({ ...rest, ...(archived !== undefined ? { archivedAt: archived ? now : null } : {}), updatedAt: now })
+      .set({
+        ...rest,
+        ...(rulesChanged ? { rulesVersion: nextRulesVersion } : {}),
+        ...(archived !== undefined ? { archivedAt: archived ? now : null } : {}),
+        updatedAt: now,
+      })
       .where(eq(agentProjects.id, before.id))
       .returning()
       .get();
     joinProject(row.id, row.assigneeAgentIds, now);
+    if (rulesChanged) {
+      app.agentRules?.recordDirectChange({
+        spaceId,
+        scope: "project",
+        projectId: row.id,
+        previousVersion: prevRulesVersion,
+        version: nextRulesVersion,
+        previousContent: before.rules,
+        content: row.rules,
+        actorUserId,
+        actorAgentId: byAgentId ?? null,
+        actorName: byAgentId ? (agentRow(byAgentId)?.name ?? "Agent") : userNameOf(actorUserId),
+        sourceKind: byAgentId ? "mcp" : "web",
+        now,
+      });
+    }
     logEvent(spaceId, "project_updated", { ...projectActor(actorUserId, byAgentId), payload: { projectId, project: row.name, changed: Object.keys(input), actor: byAgentId ? "agent" : "person", ...(byAgentId ? { byAgentId } : {}) }, now });
     notifySpaceUi(spaceId);
     return projectView(row, actorUserId);
@@ -3275,6 +3323,9 @@ export function createAgentCollaboration(app: FastifyInstance) {
       }
       if (out || quotaOut(before)) for (const child of childrenOf(m.id)) setQuota(child.identityId, out ? input : null, now, inferred, true);
       notifySpaceUi(m.spaceId);
+      if (!out && (quotaOut(before) || quotaLow(before, now)) && !quotaLow(next, now)) {
+        app.agentSchedules?.onAgentAvailable(m.id, now);
+      }
     }
   }
 
@@ -3443,6 +3494,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         targetAgentId: null,
         summary: `Agent ${updated.name} (${updated.kind}) is online`,
       });
+      app.agentSchedules?.onAgentAvailable(updated.id, now);
       return {
         agentId: updated.id,
         spaceId: updated.spaceId,
@@ -3630,6 +3682,9 @@ export function createAgentCollaboration(app: FastifyInstance) {
     }
     const finalRow = input.tokensDelta || input.costCentsDelta ? db.select().from(agents).where(eq(agents.id, current.id)).get()! : updated;
     notifySpaceUi(current.spaceId);
+    if (!finalRow.paused && finalRow.status !== "offline") {
+      app.agentSchedules?.onAgentAvailable(finalRow.id, now);
+    }
     return {
       ok: true,
       serverTime: now.toISOString(),
@@ -7863,6 +7918,65 @@ export function createAgentCollaboration(app: FastifyInstance) {
     answerInvitation,
     listConversations,
     isConversation: (agentId: string) => scopeOf(agentRow(agentId)?.identityId ?? "") === "conversation" && !parentOf(agentId),
+    isSubAgent: (agentId: string) => Boolean(parentOf(agentId)),
+    pushWakeupMessage(
+      spaceId: string,
+      opts: {
+        id: string;
+        threadId: string;
+        taskId?: string | null;
+        projectId?: string | null;
+        toAgentId: string | null;
+        body: string;
+        pushType: "message_received" | "task_updated" | "task_assigned";
+        now?: Date;
+      },
+    ): AgentMessageInfo | null {
+      const now = opts.now ?? new Date();
+      const seq = ((db.$client.prepare("SELECT COALESCE(MAX(seq), 0) + 1 AS s FROM agent_messages").get() as { s: number } | undefined)?.s ?? 1);
+      const inserted = db
+        .insert(agentMessages)
+        .values({
+          id: opts.id,
+          seq,
+          spaceId,
+          taskId: opts.taskId ?? null,
+          projectId: opts.projectId ?? null,
+          threadId: opts.threadId,
+          fromType: "system",
+          fromAgentId: null,
+          fromUserId: null,
+          toAgentId: opts.toAgentId,
+          kind: "system",
+          body: opts.body,
+          fileIds: [],
+          mentions: opts.toAgentId ? [opts.toAgentId] : [],
+          round: 1,
+          readBy: [],
+          createdAt: now,
+        })
+        .onConflictDoNothing()
+        .returning()
+        .get();
+      if (!inserted) return null;
+      if (opts.threadId.startsWith(`${CHAT_THREAD}:`)) {
+        const chatId = opts.threadId.slice(`${CHAT_THREAD}:`.length);
+        db.update(agentChats).set({ updatedAt: now }).where(eq(agentChats.id, chatId)).run();
+      }
+      const info = toMessageInfo(inserted);
+      const taskRow = opts.taskId ? db.select().from(agentTasks).where(eq(agentTasks.id, opts.taskId)).get() : undefined;
+      emitPush({
+        seq: info.seq,
+        type: opts.pushType,
+        spaceId,
+        taskId: opts.taskId ?? null,
+        targetAgentId: opts.toAgentId,
+        summary: info.body.slice(0, 140),
+        ...(taskRow ? { task: toTaskInfo(taskRow) } : {}),
+        message: info,
+      });
+      return info;
+    },
     spawnAgent,
     endSubAgent,
     stopOrphans,
