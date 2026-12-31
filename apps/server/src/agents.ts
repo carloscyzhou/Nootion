@@ -7,6 +7,7 @@ import {
   agentKindOf,
   AGENT_LIMITS,
   AGENT_TOOL_USE_LIMITS,
+  CHAT_WAKEUP_PREFIX,
   chosenModel,
   CLAUDE_CODE_MODELS,
   CONTEXT_PACK_DEFAULTS,
@@ -6426,7 +6427,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
   };
 
   /** Identifies repetitive low-value thread noise (duplicate blocked/unblocked alerts, boilerplate acks). */
-  const isThreadNoise = (m: { kind: string; fromType: string; body: string }): boolean => {
+  const isThreadNoise = (m: { id?: string; kind: string; fromType: string; body: string }): boolean => {
+    if (m.id?.startsWith(CHAT_WAKEUP_PREFIX)) return false;
     const body = m.body.trim();
     if (m.kind === "status_update" && /^已收到你的新要求|^Received your new/i.test(body)) return true;
     if (m.kind === "system" && /blocked(?:\s+by\b|\s*:)|unblocked|Quota exhausted|Signed out/i.test(body)) return true;

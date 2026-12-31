@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Client as McpClient } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { eq } from "drizzle-orm";
+import { AgentRunner } from "@nootion/agent-runner";
 import { computeNextScheduleRun, type AgentChatInfo, type AgentInfo, type AgentScheduleInfo, type AgentScheduleRunInfo } from "@nootion/shared";
 import { agentScheduleRuns, agentSchedules } from "../src/db/schema.js";
 import { openDb } from "../src/db/index.js";
@@ -458,6 +459,164 @@ describe("Server-persisted scheduled wakeups (Web API + MCP + scheduler edge cas
       db2.$client.close();
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("delivers scheduled task wakeups end-to-end to an active AgentRunner (running steer + blocked answer) while honoring paused/cancelled constraints", async () => {
+    const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), "nootion-sched-e2e-"));
+    const aliceAgent = await makeAgent(alice, spaceS, "alice-e2e-runner");
+
+    const runningTask = (
+      await alice.post(url(spaceS, "/tasks"), {
+        title: "Long running task",
+        description: "Wait for scheduled checkpoint",
+        acceptanceCriteria: "- [ ] Report status",
+        assigneeAgentIds: [aliceAgent.id],
+      })
+    ).json().task as { id: string };
+
+    const blockedTask = (
+      await alice.post(url(spaceS, "/tasks"), {
+        title: "Blocked task awaiting check",
+        description: "Wait on external vendor",
+        acceptanceCriteria: "- [ ] Follow up",
+        assigneeAgentIds: [aliceAgent.id],
+      })
+    ).json().task as { id: string };
+    await aliceAgent.api("POST", url(spaceS, `/tasks/${blockedTask.id}/claim`), {});
+    await aliceAgent.api("POST", url(spaceS, `/tasks/${blockedTask.id}/block`), { reason: "Waiting on vendor" });
+
+    const pausedTask = (
+      await alice.post(url(spaceS, "/tasks"), {
+        title: "Paused task",
+        description: "Must stay paused",
+        acceptanceCriteria: "- [ ] Keep paused",
+        assigneeAgentIds: [aliceAgent.id],
+      })
+    ).json().task as { id: string };
+    await alice.post(url(spaceS, `/tasks/${pausedTask.id}/pause`), {});
+
+    const runAt = new Date(Date.now() + 60_000);
+    const runSched = (
+      await alice.post(url(spaceS, "/schedules"), {
+        title: "Running task checkpoint",
+        prompt: "Check CI logs and report now",
+        kind: "once",
+        runAt: runAt.toISOString(),
+        timeZone: "Asia/Shanghai",
+        targetType: "task",
+        targetTaskId: runningTask.id,
+      })
+    ).json().schedule as AgentScheduleInfo;
+
+    const blockedSched = (
+      await alice.post(url(spaceS, "/schedules"), {
+        title: "Blocked task follow-up",
+        prompt: "Check if vendor unblocked",
+        kind: "once",
+        runAt: runAt.toISOString(),
+        timeZone: "Asia/Shanghai",
+        targetType: "task",
+        targetTaskId: blockedTask.id,
+      })
+    ).json().schedule as AgentScheduleInfo;
+
+    const pausedSched = (
+      await alice.post(url(spaceS, "/schedules"), {
+        title: "Paused task wakeup",
+        prompt: "Should never fire",
+        kind: "once",
+        runAt: runAt.toISOString(),
+        timeZone: "Asia/Shanghai",
+        targetType: "task",
+        targetTaskId: pausedTask.id,
+      })
+    ).json().schedule as AgentScheduleInfo;
+
+    const followUps: string[] = [];
+    const answered: string[] = [];
+    let execRound = 0;
+    let resolveStarted!: () => void;
+    const started = new Promise<void>((r) => {
+      resolveStarted = r;
+    });
+    let resolveFinished!: () => void;
+    const finished = new Promise<void>((r) => {
+      resolveFinished = r;
+    });
+    let resolveAnswered!: () => void;
+    const answeredDone = new Promise<void>((r) => {
+      resolveAnswered = r;
+    });
+
+    const runner = new AgentRunner({
+      baseUrl: base,
+      agentToken: aliceAgent.token,
+      kind: "claude-code",
+      repoDir,
+      dataDir: repoDir,
+      autoReview: false,
+      disableQuotaProbe: true,
+      heartbeatIntervalMs: 60_000,
+      fallbackPollIntervalMs: 250,
+      log: () => {},
+      answerer: async (input) => {
+        answered.push(input.body);
+        setTimeout(resolveAnswered, 30);
+        return { text: "Checked blocked vendor status.", tokensUsed: 0, costCentsUsed: 0 };
+      },
+      executor: async (input) => {
+        execRound++;
+        if (execRound === 1) {
+          resolveStarted();
+          await new Promise<void>((_, reject) => {
+            if (input.signal?.aborted) return reject(new Error("aborted"));
+            input.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+          });
+        }
+        if (input.followUpPrompt) followUps.push(input.followUpPrompt);
+        setTimeout(resolveFinished, 30);
+        return { summary: "Reported CI checkpoint from scheduled wakeup", tokensUsed: 15, costCentsUsed: 0 };
+      },
+    });
+
+    try {
+      await runner.start();
+      // Wait until the runner has claimed & started step 1 of runningTask
+      await Promise.race([started, new Promise((_, rej) => setTimeout(() => rej(new Error("timed out waiting for task start")), 5000))]);
+
+      // Fire all three schedules at once via server scheduler tick
+      const tickRes = app.agentSchedules.tick(new Date(runAt.getTime() + 5_000));
+      expect(tickRes.succeeded).toBe(2); // runningTask + blockedTask
+      expect(tickRes.skipped).toBe(1); // pausedTask skipped without auto-resuming
+
+      await Promise.race([finished, new Promise((_, rej) => setTimeout(() => rej(new Error("timed out waiting for steered task")), 5000))]);
+      await Promise.race([answeredDone, new Promise((_, rej) => setTimeout(() => rej(new Error("timed out waiting for blocked task answer")), 5000))]);
+      await new Promise((r) => setTimeout(r, 120));
+
+      // 1. Running task executor ACTUALLY received the scheduled wakeup prompt via steering
+      expect(execRound).toBe(2);
+      expect(followUps).toHaveLength(1);
+      expect(followUps[0]).toContain("[Scheduled Wakeup] Running task checkpoint");
+      expect(followUps[0]).toContain("Check CI logs and report now");
+
+      // 2. Blocked task wakeup was consumed by runner answerer and posted back to the task thread
+      expect(answered).toHaveLength(1);
+      expect(answered[0]).toContain("[Scheduled Wakeup] Blocked task follow-up");
+      const blockedThread = (await alice.get(url(spaceS, `/messages/thread?taskId=${blockedTask.id}`))).json().messages as { fromType: string; body: string }[];
+      expect(blockedThread.some((m) => m.fromType === "agent" && m.body.includes("Checked blocked vendor status."))).toBe(true);
+
+      // 3. Paused task remained paused and received zero wakeup messages
+      const pausedAfter = (await alice.get(url(spaceS, `/tasks/${pausedTask.id}`))).json().task as { status: string };
+      expect(pausedAfter.status).toBe("paused");
+      const pausedThread = (await alice.get(url(spaceS, `/messages/thread?taskId=${pausedTask.id}`))).json().messages as { body: string }[];
+      expect(pausedThread.some((m) => m.body.includes("Paused task wakeup"))).toBe(false);
+      expect((await alice.get(url(spaceS, `/schedules/${pausedSched.id}`))).json().schedule.lastRunStatus).toBe("skipped");
+      expect((await alice.get(url(spaceS, `/schedules/${runSched.id}`))).json().schedule.status).toBe("completed");
+      expect((await alice.get(url(spaceS, `/schedules/${blockedSched.id}`))).json().schedule.status).toBe("completed");
+    } finally {
+      await runner.stop();
+      fs.rmSync(repoDir, { recursive: true, force: true });
     }
   });
 });

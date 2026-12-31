@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { AgentInfo, AgentMessageInfo, AgentTaskInfo } from "@nootion/shared";
-import { AgentRunner } from "../src/runner.js";
+import { AgentRunner, isScheduledTaskWakeup, isSteerMessage } from "../src/runner.js";
 
 const cleanups: (() => Promise<void> | void)[] = [];
 afterEach(async () => {
@@ -756,5 +756,390 @@ describe("mid-task immediate human steering", () => {
 
     expect(aborted).toBe(false);
     expect(submitted).toBe(true);
+  });
+
+  it("recognizes scheduled task wakeups in isSteerMessage and expectsAnswer while rejecting spoofed or mismatched recipients", async () => {
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), "nootion-sched-wake-unit-"));
+    cleanups.push(() => fs.rmSync(repo, { recursive: true, force: true }));
+    const runner = new AgentRunner({
+      baseUrl: "http://127.0.0.1:9",
+      agentToken: "nta_test",
+      kind: "claude-code",
+      repoDir: repo,
+      disableQuotaProbe: true,
+      answerer: async () => ({ text: "ok", tokensUsed: 0, costCentsUsed: 0 }),
+    });
+    const me = { id: "agent-1", ownerUserId: "user-1" } as AgentInfo;
+    const baseMsg = {
+      seq: 5,
+      spaceId: "space-1",
+      projectId: null,
+      fromType: "system" as const,
+      fromAgentId: null,
+      fromUserId: null,
+      senderName: "System",
+      toAgentId: "agent-1",
+      kind: "system" as const,
+      body: "[Scheduled Wakeup] Check progress",
+      files: [],
+      mentions: ["agent-1"],
+      replyToId: null,
+      question: null,
+      answeredAt: null,
+      round: 1,
+      createdAt: new Date().toISOString(),
+    };
+
+    const taskWake = { ...baseMsg, id: "wake-sched-12345678-abcdef012345", taskId: "task-1", threadId: "task:task-1" } as unknown as AgentMessageInfo;
+    const chatWake = { ...baseMsg, id: "wake-sched-12345678-abcdef012345", taskId: null, threadId: "chat:chat-1" } as unknown as AgentMessageInfo;
+    const selfWake = { ...baseMsg, id: "wake-sched-12345678-abcdef012345", taskId: null, threadId: "schedule:sched-1" } as unknown as AgentMessageInfo;
+
+    const expects = (m: AgentMessageInfo) =>
+      (runner as unknown as { expectsAnswer: (msg: AgentMessageInfo, agent: AgentInfo) => Promise<boolean> }).expectsAnswer(m, me);
+
+    expect(isScheduledTaskWakeup(taskWake, "agent-1")).toBe(true);
+    expect(isSteerMessage(taskWake, "agent-1")).toBe(true);
+    expect(await expects(chatWake)).toBe(true);
+    expect(await expects(selfWake)).toBe(true);
+    expect(await expects(taskWake)).toBe(true);
+
+    // Wrong recipient, non-schedule system message, or spoofed non-system message must all be rejected
+    expect(isScheduledTaskWakeup({ ...taskWake, toAgentId: "agent-2" }, "agent-1")).toBe(false);
+    expect(isSteerMessage({ ...taskWake, toAgentId: "agent-2" }, "agent-1")).toBe(false);
+    expect(await expects({ ...taskWake, toAgentId: "agent-2" })).toBe(false);
+
+    const genericSystem: AgentMessageInfo = { ...taskWake, id: "sys-alert-1", body: "Task blocked" };
+    expect(isScheduledTaskWakeup(genericSystem, "agent-1")).toBe(false);
+    expect(isSteerMessage(genericSystem, "agent-1")).toBe(false);
+    expect(await expects(genericSystem)).toBe(false);
+
+    const spoofedAgent: AgentMessageInfo = { ...taskWake, fromType: "agent", fromAgentId: "agent-2", kind: "system" };
+    expect(isScheduledTaskWakeup(spoofedAgent, "agent-1")).toBe(false);
+    expect(await expects(spoofedAgent)).toBe(false);
+  });
+
+  it("steers a running task when a scheduled task wakeup arrives and skips paused/cancelled/reassigned tasks on answer path", async () => {
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), "nootion-sched-steer-"));
+    cleanups.push(() => fs.rmSync(repo, { recursive: true, force: true }));
+
+    const agent: AgentInfo = {
+      id: "agent-1",
+      spaceId: "space-1",
+      identityId: "id-1",
+      ownerUserId: "user-1",
+      ownerName: "Carlos",
+      parentAgentId: null,
+      expiresAt: null,
+      accepts: null,
+      quota: null,
+      plan: null,
+      planCheckedAt: null,
+      spaceIds: ["space-1"],
+      newSpaces: false,
+      model: "",
+      effort: "",
+      presets: {},
+      tuning: null,
+      scope: "global",
+      projectId: null,
+      name: "worker-1",
+      kind: "claude-code",
+      duty: "",
+      activity: "",
+      capabilities: [],
+      memoryScope: null,
+      status: "online",
+      listening: true,
+      paused: false,
+      pausedReason: null,
+      lastHeartbeatAt: null,
+      currentTaskId: null,
+      currentTaskTitle: null,
+      tasksAtOnce: 1,
+      runningTaskIds: [],
+      revokedAt: null,
+      budget: { tokensUsedToday: 0, costCentsUsedToday: 0, usageResetDay: "2026-12-31" },
+      overrides: {},
+      createdAt: "2026-12-31T00:00:00Z",
+      updatedAt: "2026-12-31T00:00:00Z",
+    };
+
+    const tasks = new Map<string, AgentTaskInfo>();
+    const makeTask = (id: string, status: AgentTaskInfo["status"], assigneeAgentId = "agent-1"): AgentTaskInfo =>
+      ({
+        id,
+        spaceId: "space-1",
+        project: null,
+        parentTaskId: null,
+        title: `Task ${id}`,
+        description: "Work",
+        acceptanceCriteria: "- [ ] Done",
+        status,
+        priority: "high",
+        assigneeAgentId,
+        assigneeAgentIds: [assigneeAgentId],
+        assigneeName: "worker-1",
+        invited: [],
+        reviewerAgentId: null,
+        reviewerName: null,
+        skipReview: false,
+        createdByType: "human",
+        createdById: "user-1",
+        createdByName: "Carlos",
+        ownerUserId: "user-1",
+        ownerName: "Carlos",
+        branch: null,
+        worktree: null,
+        prUrl: null,
+        model: "",
+        effort: "",
+        ran: null,
+        dependsOn: [],
+        relatedPageIds: [],
+        requiredCapabilities: [],
+        files: [],
+        resultFiles: [],
+        progressPercent: 0,
+        progressNote: null,
+        steps: [],
+        activity: null,
+        handoff: null,
+        resultSummary: null,
+        testResult: null,
+        blockedReason: null,
+        blockedProbe: null,
+        waitsFor: null,
+        resumesAt: null,
+        paused: null,
+        handoffNote: null,
+        dispatchNote: null,
+        pendingHandoffToAgentId: null,
+        lastSubmittedByAgentId: null,
+        openQuestion: null,
+        attemptCount: 0,
+        maxAttempts: 3,
+        tokensUsed: 0,
+        costCentsUsed: 0,
+        usageBy: [],
+        tokenBudget: null,
+        tokenBudgetBy: null,
+        version: 1,
+        claimedAt: null,
+        finishedAt: null,
+        createdAt: "2026-12-31T00:00:00Z",
+        updatedAt: "2026-12-31T00:00:00Z",
+      }) as unknown as AgentTaskInfo;
+
+    const activeTask = makeTask("task-run", "todo");
+    const pausedTask = makeTask("task-paused", "paused");
+    const cancelledTask = makeTask("task-cancelled", "cancelled");
+    const otherTask = makeTask("task-other", "blocked", "agent-2");
+    for (const t of [activeTask, pausedTask, cancelledTask, otherTask]) tasks.set(t.id, t);
+
+    const threadMsgs: AgentMessageInfo[] = [];
+    const inboxMsgs: AgentMessageInfo[] = [];
+    const postedReplies: { replyToId?: string; kind?: string; body: string }[] = [];
+    let sseRes: http.ServerResponse | null = null;
+
+    const server = http.createServer((req, res) => {
+      const u = new URL(req.url!, "http://127.0.0.1");
+      const chunks: Buffer[] = [];
+      req.on("data", (c) => chunks.push(c));
+      req.on("end", () => {
+        const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : {};
+        const sendJson = (obj: unknown) => {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify(obj));
+        };
+        if (u.pathname === "/api/agents/stream") {
+          res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+          res.write("event: ping\ndata: {}\n\n");
+          sseRes = res;
+          return;
+        }
+        if (u.pathname === "/api/agents/register") return sendJson({ agentId: agent.id, agent, spaces: [{ spaceId: "space-1", name: "Main", agent }] });
+        if (u.pathname === "/api/agents/whoami") return sendJson({ callerType: "agent", spaceId: "space-1", agent, locale: "en", settings: { rules: "" }, limits: { tasksAtOnce: 1 }, spaces: [{ spaceId: "space-1", name: "Main", agent }] });
+        if (u.pathname === "/api/agents/heartbeat") return sendJson({ agent: { ...agent, runningTaskIds: body.runningTaskIds ?? [] } });
+        if (u.pathname === "/api/spaces/space-1/agents/tasks") return sendJson({ tasks: [...tasks.values()] });
+        if (u.pathname === "/api/spaces/space-1/agents/messages/inbox") {
+          const batch = inboxMsgs.splice(0);
+          return sendJson({ messages: batch });
+        }
+        if (u.pathname === "/api/spaces/space-1/agents/messages/thread") {
+          const tid = u.searchParams.get("taskId") ?? u.searchParams.get("threadId")?.replace(/^task:/, "");
+          return sendJson({ messages: threadMsgs.filter((m) => m.taskId === tid) });
+        }
+        if (u.pathname === "/api/spaces/space-1/agents/messages" && req.method === "POST") {
+          postedReplies.push({ replyToId: body.replyToId, kind: body.kind, body: body.body });
+          return sendJson({ message: { id: `reply-${postedReplies.length}`, seq: 100 + postedReplies.length, ...body } });
+        }
+        const mTask = /^\/api\/spaces\/space-1\/agents\/tasks\/([^/]+)(\/([^/]+))?$/.exec(u.pathname);
+        if (mTask) {
+          const t = tasks.get(mTask[1]!);
+          if (!t) {
+            res.writeHead(404, { "content-type": "application/json" });
+            return res.end(JSON.stringify({ error: "not_found" }));
+          }
+          const sub = mTask[3];
+          if (!sub) return sendJson({ task: t });
+          if (sub === "claim") {
+            t.status = "in_progress";
+            t.version++;
+            return sendJson({ task: t });
+          }
+          if (sub === "context") {
+            return sendJson({
+              contextPack: {
+                generatedAt: "2026-12-31T00:00:00Z",
+                task: t,
+                dependencies: [],
+                relatedPages: [],
+                memory: [],
+                discussionSummary: { totalMessages: 0, maxRoundsSeen: 0, maxThreadRounds: 10, latestReviewFeedback: null, openQuestions: [], recentMessages: [], nextCursor: null },
+                budgetChars: 12_000,
+              },
+            });
+          }
+          if (sub === "submit") {
+            t.status = "done";
+            t.version++;
+            return sendJson({ task: t });
+          }
+          return sendJson({ task: t });
+        }
+        return sendJson({ ok: true });
+      });
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+    cleanups.push(() => {
+      sseRes?.end();
+      server.close();
+    });
+
+    const followUps: string[] = [];
+    const answeredBodies: string[] = [];
+    let abortReason: unknown = null;
+    let round = 0;
+    let resolveDone!: () => void;
+    const done = new Promise<void>((r) => {
+      resolveDone = r;
+    });
+
+    const runner = new AgentRunner({
+      baseUrl: `http://127.0.0.1:${port}`,
+      agentToken: "nta_test",
+      kind: "claude-code",
+      repoDir: repo,
+      disableQuotaProbe: true,
+      heartbeatIntervalMs: 60_000,
+      fallbackPollIntervalMs: 60_000,
+      answerer: async (input) => {
+        answeredBodies.push(input.body);
+        return { text: "Handled idle wakeup", tokensUsed: 0, costCentsUsed: 0 };
+      },
+      executor: async (input) => {
+        round++;
+        if (round === 1) {
+          const wakeMsg: AgentMessageInfo = {
+            id: "wake-sched-deadbeef-112233445566",
+            seq: 20,
+            spaceId: "space-1",
+            taskId: "task-run",
+            projectId: null,
+            threadId: "task:task-run",
+            fromType: "system",
+            fromAgentId: null,
+            fromUserId: null,
+            senderName: "System",
+            toAgentId: "agent-1",
+            kind: "system",
+            body: "[Scheduled Wakeup] Mid-run checkpoint (2027-01-10 09:00 Asia/Shanghai)\n\nReport current test status.",
+            files: [],
+            mentions: ["agent-1"],
+            replyToId: null,
+            question: null,
+            answeredAt: null,
+            round: 1,
+            createdAt: new Date().toISOString(),
+          } as unknown as AgentMessageInfo;
+          threadMsgs.push(wakeMsg);
+          inboxMsgs.push(wakeMsg);
+          // Push SSE event for the scheduled wakeup while step 1 is running
+          sseRes?.write(
+            `id: seq:20\nevent: message\ndata: ${JSON.stringify({
+              seq: 20,
+              cursor: "seq:20",
+              type: "task_updated",
+              spaceId: "space-1",
+              taskId: "task-run",
+              targetAgentId: "agent-1",
+              summary: wakeMsg.body,
+              task: activeTask,
+              message: wakeMsg,
+              createdAt: wakeMsg.createdAt,
+            })}\n\n`,
+          );
+          await new Promise<void>((resolve, reject) => {
+            if (input.signal?.aborted) {
+              abortReason = input.signal.reason;
+              return reject(new Error("aborted"));
+            }
+            input.signal?.addEventListener("abort", () => {
+              abortReason = input.signal?.reason;
+              reject(new Error("aborted"));
+            });
+          });
+        }
+        if (input.followUpPrompt) followUps.push(input.followUpPrompt);
+        setTimeout(resolveDone, 30);
+        return { summary: "Handled scheduled checkpoint", tokensUsed: 10, costCentsUsed: 0 };
+      },
+    });
+    cleanups.push(() => runner.stop());
+
+    await runner.start();
+    await Promise.race([done, new Promise((_, rej) => setTimeout(() => rej(new Error("timed out waiting for steered completion")), 5000))]);
+
+    expect(abortReason).toBe("scheduled_wakeup");
+    expect(round).toBe(2);
+    expect(followUps).toHaveLength(1);
+    expect(followUps[0]).toContain("[Scheduled Wakeup]");
+    expect(followUps[0]).toContain("Report current test status.");
+    // Running task wakeup must NOT also trigger answerer
+    expect(answeredBodies).toHaveLength(0);
+
+    // Now test paused, cancelled, and reassigned tasks on the answer path: none may invoke answerer
+    for (const [idx, tid] of ["task-paused", "task-cancelled", "task-other"].entries()) {
+      const m: AgentMessageInfo = {
+        id: `wake-sched-guard000-00000000000${idx}`,
+        seq: 30 + idx,
+        spaceId: "space-1",
+        taskId: tid,
+        projectId: null,
+        threadId: `task:${tid}`,
+        fromType: "system",
+        fromAgentId: null,
+        fromUserId: null,
+        senderName: "System",
+        toAgentId: "agent-1",
+        kind: "system",
+        body: `[Scheduled Wakeup] Should skip ${tid}`,
+        files: [],
+        mentions: ["agent-1"],
+        replyToId: null,
+        question: null,
+        answeredAt: null,
+        round: 1,
+        createdAt: new Date().toISOString(),
+      } as unknown as AgentMessageInfo;
+      inboxMsgs.push(m);
+    }
+    await runner.pollFallback();
+    await new Promise((r) => setTimeout(r, 80));
+    expect(answeredBodies).toHaveLength(0);
+    expect(tasks.get("task-paused")?.status).toBe("paused");
+    expect(tasks.get("task-cancelled")?.status).toBe("cancelled");
   });
 });

@@ -2,9 +2,11 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { AgentScheduleInfo, AgentScheduleRunInfo, AgentScheduleStatus } from "@nootion/shared";
 import {
   fetchSchedulesPage,
+  formatDateTimeInputInTimeZone,
   mergeRunsPages,
   mergeSchedulesPages,
   nextRunsPageParam,
+  parseDateTimeInputInTimeZone,
   RUNS_PAGE_SIZE,
   SCHEDULES_PAGE_SIZE,
   scheduleListPath,
@@ -166,5 +168,36 @@ describe("SchedulesDialog pagination and filter preservation", () => {
   it("preserves schedule filter selection across remounts via kept store", () => {
     keep<ScheduleFilter>("schedules:filter", "all", () => "paused");
     expect(takeKept<ScheduleFilter>("schedules:filter", "all")).toBe("paused");
+  });
+
+  it("converts one-shot schedule datetimes bidirectionally in the selected IANA time zone regardless of host local zone", () => {
+    // Repro: selecting Asia/Shanghai 2027-01-10 09:00 must resolve to 2027-01-10T01:00:00.000Z (never 2027-01-09T22:00:00.000Z / Shanghai 06:00)
+    const shanghaiIso = parseDateTimeInputInTimeZone("2027-01-10T09:00", "Asia/Shanghai");
+    expect(shanghaiIso).toBe("2027-01-10T01:00:00.000Z");
+    // Editing that schedule back in Asia/Shanghai restores 2027-01-10T09:00
+    expect(formatDateTimeInputInTimeZone(shanghaiIso, "Asia/Shanghai")).toBe("2027-01-10T09:00");
+    // Viewing the same UTC instant in Australia/Sydney (AEDT, UTC+11 in Jan) shows 12:00
+    expect(formatDateTimeInputInTimeZone(shanghaiIso, "Australia/Sydney")).toBe("2027-01-10T12:00");
+
+    // Cross-timezone & DST checks (winter vs summer)
+    expect(parseDateTimeInputInTimeZone("2027-01-10T09:00", "Australia/Sydney")).toBe("2027-01-09T22:00:00.000Z");
+    expect(parseDateTimeInputInTimeZone("2027-07-10T09:00", "Australia/Sydney")).toBe("2027-07-09T23:00:00.000Z");
+    expect(parseDateTimeInputInTimeZone("2027-01-10T09:00", "America/New_York")).toBe("2027-01-10T14:00:00.000Z");
+    expect(parseDateTimeInputInTimeZone("2027-07-10T09:00", "America/New_York")).toBe("2027-07-10T13:00:00.000Z");
+    expect(formatDateTimeInputInTimeZone("2027-07-10T13:00:00.000Z", "America/New_York")).toBe("2027-07-10T09:00");
+
+    // Midnight boundary in selected IANA zone (verifies 24 -> 00 hourCycle handling)
+    const midnightUtc = parseDateTimeInputInTimeZone("2027-01-10T00:05", "Asia/Shanghai");
+    expect(midnightUtc).toBe("2027-01-09T16:05:00.000Z");
+    expect(formatDateTimeInputInTimeZone(midnightUtc, "Asia/Shanghai")).toBe("2027-01-10T00:05");
+
+    // Default create value (+30m) formats in the chosen zone rather than browser local zone
+    const fixedNow = new Date("2027-01-10T00:00:00.000Z");
+    expect(formatDateTimeInputInTimeZone(null, "Asia/Shanghai", fixedNow)).toBe("2027-01-10T08:30");
+    expect(formatDateTimeInputInTimeZone(null, "America/New_York", fixedNow)).toBe("2027-01-09T19:30");
+
+    // Invalid time zone or malformed datetime fails cleanly
+    expect(parseDateTimeInputInTimeZone("2027-01-10T09:00", "Invalid/Zone")).toBeNull();
+    expect(parseDateTimeInputInTimeZone("not-a-date", "Asia/Shanghai")).toBeNull();
   });
 });

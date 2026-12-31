@@ -70,7 +70,7 @@ describe("MCP global & project rules read, server-verified human authorization, 
     };
     const aliceAgent = await makeAgent(alice, spaceS, "alice-codex");
     const chat = (await alice.post(url(spaceS, "/chats"), { agentId: aliceAgent.id, projectId: proj.id, title: "Rule discussion" })).json().chat as AgentChatInfo;
-    const globalAppendMsg = (await alice.post(url(spaceS, `/chats/${chat.id}/messages`), { body: "Add global rule: never push directly to main." })).json().message as {
+    const globalAppendMsg = (await alice.post(url(spaceS, `/chats/${chat.id}/messages`), { body: "Add global rule: Never push directly to main." })).json().message as {
       id: string;
     };
 
@@ -115,7 +115,7 @@ describe("MCP global & project rules read, server-verified human authorization, 
       expect(settingsAfter.taskTokenBudget).toBe(123456);
 
       // 3. Optimistic concurrency conflict with stale expected_version -> rejected without overwriting
-      const staleMsg = (await alice.post(url(spaceS, `/chats/${chat.id}/messages`), { body: "Add global rule: stale rule test." })).json().message as { id: string };
+      const staleMsg = (await alice.post(url(spaceS, `/chats/${chat.id}/messages`), { body: "Add global rule: Stale rule test." })).json().message as { id: string };
       const staleEdit = await callTool(mcp, "rules_update", {
         scope: "global",
         mode: "append",
@@ -140,7 +140,7 @@ describe("MCP global & project rules read, server-verified human authorization, 
 
       const projPatchMsg = (
         await alice.post(url(spaceS, `/chats/${chat.id}/messages`), {
-          body: "Update Alpha project rule: change Vitest line to use Vitest with pnpm test:related.",
+          body: "Update Alpha project rule: change Vitest line to Use Vitest with pnpm test:related.",
         })
       ).json().message as { id: string };
       const pPatch = await callTool(mcp, "rules_update", {
@@ -488,7 +488,7 @@ describe("MCP global & project rules read, server-verified human authorization, 
       // 9. Cross-scope, cross-project, cross-operation, content-smuggling & target-version mismatches are ALL rejected
       const globalAuthMsg = (
         await alice.post(url(spaceS, `/chats/${chatA.id}/messages`), {
-          body: "Add global rule: never push directly to main.",
+          body: "Add global rule: Never push directly to main.",
         })
       ).json().message as { id: string };
 
@@ -861,7 +861,7 @@ describe("MCP global & project rules read, server-verified human authorization, 
     try {
       // Seed v2 on global rules so rollback to v2 / v1 is meaningful
       const seedSnap = (await callTool(mcp, "rules_read", { scope: "global", space_id: spaceS })).json() as AgentRulesSnapshot;
-      const seedMsg = await say("Add global rule: document migrations.");
+      const seedMsg = await say("Add global rule: Document migrations.");
       const seeded = await callTool(mcp, "rules_update", {
         scope: "global",
         mode: "append",
@@ -1492,6 +1492,204 @@ describe("MCP global & project rules read, server-verified human authorization, 
       expect(restored.change.restoredFromVersion).toBe(vB);
       expect(restored.snapshot.rules).toContain("- Keep PRs under 200 lines.");
       expect(restored.snapshot.rules).not.toContain("- Require code review.");
+    } finally {
+      await mcp.close();
+    }
+  });
+
+  it("preserves semantic symbols and letter case in rule authorization binding", async () => {
+    await alice.put(url(spaceS, "/settings"), {
+      rules: "# Global Rules\n- Require !enabled.\n- Require enabled.\n- Protect /App/Config.",
+    });
+    const aliceAgent = await makeAgent(alice, spaceS, "alice-case-sym");
+    const chat = (await alice.post(url(spaceS, "/chats"), { agentId: aliceAgent.id, title: "Case & symbol auth" })).json().chat as AgentChatInfo;
+    const mcp = await connectMcp(aliceAgent.token, "?tools=rules");
+
+    const say = async (body: string) =>
+      ((await alice.post(url(spaceS, `/chats/${chat.id}/messages`), { body })).json().message as { id: string }).id;
+
+    try {
+      let gVer = ((await callTool(mcp, "rules_read", { scope: "global", space_id: spaceS })).json() as AgentRulesSnapshot).version;
+
+      // 1. Semantic negation symbol "!" MUST NOT be stripped ("Require !strict" != "Require strict")
+      const negMsg = await say("Add global rule: Require !strict.");
+      for (const bad of ["- Require strict.", "- Require !Strict.", "- require !strict."]) {
+        const res = await callTool(mcp, "rules_update", {
+          scope: "global",
+          mode: "append",
+          content: bad,
+          expected_version: gVer,
+          source_kind: "chat",
+          chat_id: chat.id,
+          message_id: negMsg,
+          user_confirmed: true,
+          space_id: spaceS,
+        });
+        expect(res.error, `expected rejection for ${bad}`).toBe(true);
+        expect(res.text).toMatch(/authorization_content_mismatch/i);
+      }
+      const okNeg = await callTool(mcp, "rules_update", {
+        scope: "global",
+        mode: "append",
+        content: "- Require !strict.",
+        expected_version: gVer,
+        source_kind: "chat",
+        chat_id: chat.id,
+        message_id: negMsg,
+        user_confirmed: true,
+        space_id: spaceS,
+      });
+      expect(okNeg.error).toBe(false);
+      gVer = (okNeg.json() as { snapshot: AgentRulesSnapshot }).snapshot.version;
+
+      // 2. Case-sensitive paths and identifiers MUST NOT be folded
+      const pathMsg = await say("Add global rule: Keep /Users/Admin/App/Config.yaml and src/App.tsx read-only.");
+      for (const bad of [
+        "- Keep /Users/admin/App/Config.yaml and src/App.tsx read-only.",
+        "- Keep /Users/Admin/App/config.yaml and src/App.tsx read-only.",
+        "- Keep /Users/Admin/App/Config.yaml and src/app.tsx read-only.",
+      ]) {
+        const res = await callTool(mcp, "rules_update", {
+          scope: "global",
+          mode: "append",
+          content: bad,
+          expected_version: gVer,
+          source_kind: "chat",
+          chat_id: chat.id,
+          message_id: pathMsg,
+          user_confirmed: true,
+          space_id: spaceS,
+        });
+        expect(res.error, `expected case rejection for ${bad}`).toBe(true);
+        expect(res.text).toMatch(/authorization_content_mismatch/i);
+      }
+      const okPath = await callTool(mcp, "rules_update", {
+        scope: "global",
+        mode: "append",
+        content: "- Keep /Users/Admin/App/Config.yaml and src/App.tsx read-only.",
+        expected_version: gVer,
+        source_kind: "chat",
+        chat_id: chat.id,
+        message_id: pathMsg,
+        user_confirmed: true,
+        space_id: spaceS,
+      });
+      expect(okPath.error).toBe(false);
+      gVer = (okPath.json() as { snapshot: AgentRulesSnapshot }).snapshot.version;
+
+      // 3. Semantic symbols (*, _, (), [], !=) MUST be preserved
+      const symMsg = await say("Add global rule: Block *.env and _secret_key when flag(x) != [A-Z].");
+      for (const bad of [
+        "- Block .env and _secret_key when flag(x) != [A-Z].",
+        "- Block *.env and secret_key when flag(x) != [A-Z].",
+        "- Block *.env and _secret_key when flag x != A-Z.",
+        "- Block *.env and _secret_key when flag(x) != [a-z].",
+        "- Block *.env and _secret_key when flag(x) = [A-Z].",
+      ]) {
+        const res = await callTool(mcp, "rules_update", {
+          scope: "global",
+          mode: "append",
+          content: bad,
+          expected_version: gVer,
+          source_kind: "chat",
+          chat_id: chat.id,
+          message_id: symMsg,
+          user_confirmed: true,
+          space_id: spaceS,
+        });
+        expect(res.error, `expected symbol rejection for ${bad}`).toBe(true);
+        expect(res.text).toMatch(/authorization_content_mismatch/i);
+      }
+      const okSym = await callTool(mcp, "rules_update", {
+        scope: "global",
+        mode: "append",
+        content: "- Block *.env and _secret_key when flag(x) != [A-Z].",
+        expected_version: gVer,
+        source_kind: "chat",
+        chat_id: chat.id,
+        message_id: symMsg,
+        user_confirmed: true,
+        space_id: spaceS,
+      });
+      expect(okSym.error).toBe(false);
+      gVer = (okSym.json() as { snapshot: AgentRulesSnapshot }).snapshot.version;
+
+      // 4. Patch old/new binding MUST distinguish "Require !enabled" from "Require enabled" and preserve path case
+      const patchSymMsg = await say("Update global rule: change 'Require !enabled' to 'Require !enabled && ready'.");
+      const wrongOldSym = await callTool(mcp, "rules_update", {
+        scope: "global",
+        mode: "patch",
+        match: "- Require enabled.",
+        content: "- Require !enabled && ready.",
+        expected_version: gVer,
+        source_kind: "chat",
+        chat_id: chat.id,
+        message_id: patchSymMsg,
+        user_confirmed: true,
+        space_id: spaceS,
+      });
+      expect(wrongOldSym.error).toBe(true);
+      expect(wrongOldSym.text).toMatch(/authorization_target_mismatch/i);
+
+      const wrongNewSym = await callTool(mcp, "rules_update", {
+        scope: "global",
+        mode: "patch",
+        match: "- Require !enabled.",
+        content: "- Require enabled && ready.",
+        expected_version: gVer,
+        source_kind: "chat",
+        chat_id: chat.id,
+        message_id: patchSymMsg,
+        user_confirmed: true,
+        space_id: spaceS,
+      });
+      expect(wrongNewSym.error).toBe(true);
+      expect(wrongNewSym.text).toMatch(/authorization_content_mismatch/i);
+
+      const okPatchSym = await callTool(mcp, "rules_update", {
+        scope: "global",
+        mode: "patch",
+        match: "- Require !enabled.",
+        content: "- Require !enabled && ready.",
+        expected_version: gVer,
+        source_kind: "chat",
+        chat_id: chat.id,
+        message_id: patchSymMsg,
+        user_confirmed: true,
+        space_id: spaceS,
+      });
+      expect(okPatchSym.error).toBe(false);
+      gVer = (okPatchSym.json() as { snapshot: AgentRulesSnapshot }).snapshot.version;
+
+      const patchCaseMsg = await say("Update global rule: change 'Protect /App/Config' to 'Protect /App/Config.prod'.");
+      const wrongCasePatch = await callTool(mcp, "rules_update", {
+        scope: "global",
+        mode: "patch",
+        match: "- Protect /App/Config.",
+        content: "- Protect /app/config.prod.",
+        expected_version: gVer,
+        source_kind: "chat",
+        chat_id: chat.id,
+        message_id: patchCaseMsg,
+        user_confirmed: true,
+        space_id: spaceS,
+      });
+      expect(wrongCasePatch.error).toBe(true);
+      expect(wrongCasePatch.text).toMatch(/authorization_content_mismatch/i);
+
+      const okPatchCase = await callTool(mcp, "rules_update", {
+        scope: "global",
+        mode: "patch",
+        match: "- Protect /App/Config.",
+        content: "- Protect /App/Config.prod.",
+        expected_version: gVer,
+        source_kind: "chat",
+        chat_id: chat.id,
+        message_id: patchCaseMsg,
+        user_confirmed: true,
+        space_id: spaceS,
+      });
+      expect(okPatchCase.error).toBe(false);
     } finally {
       await mcp.close();
     }
