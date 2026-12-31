@@ -4087,7 +4087,6 @@ export function createAgentCollaboration(app: FastifyInstance) {
               reviewComment: null,
               tokensUsed: 0,
               cliSessionId: input.inheritSessionId ?? null,
-          cliSessionAccount: input.inheritSessionAccount ?? null,
               fallbackReason: null,
             },
           ],
