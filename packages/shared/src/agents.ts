@@ -80,6 +80,8 @@ export const RUNNER_HEADER = "x-nootion-runner";
 export interface AgentModel {
   id: string;
   efforts?: string[];
+  /** Effective context window size in tokens reported by the local CLI's own model metadata, when available. */
+  contextWindow?: number;
   /** How the server shows it (agent-models.ts): for people, under the heading of its series, with its other names. */
   name?: string;
   group?: string;
@@ -1421,7 +1423,15 @@ const presetSchema = z.object({ model: modelSchema.default(""), effort: effortSc
 const tasksAtOnceSchema = z.number().int().min(0).max(TASKS_AT_ONCE.max);
 const tuningSchema = z.object({
   model: z.boolean(),
-  models: z.array(z.object({ id: modelSchema.min(1), efforts: z.array(effortSchema.min(1)).max(12).optional() })).max(300),
+  models: z
+    .array(
+      z.object({
+        id: modelSchema.min(1),
+        efforts: z.array(effortSchema.min(1)).max(12).optional(),
+        contextWindow: z.number().int().min(1000).max(100_000_000).optional(),
+      }),
+    )
+    .max(300),
   efforts: z.array(effortSchema.min(1)).max(12),
   defaults: z.object({ model: modelSchema.optional(), effort: effortSchema.optional() }).optional(),
 });

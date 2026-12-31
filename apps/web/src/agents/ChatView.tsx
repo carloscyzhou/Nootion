@@ -37,10 +37,16 @@ import {
 import {
   isBuiltInCli,
   AGENT_MAX_FILES,
+  CHAT_AUTO_COMPACT_DEFAULT_CUSTOM_TOKENS,
+  CHAT_AUTO_COMPACT_MAX_THRESHOLD,
+  CHAT_AUTO_COMPACT_MIN_THRESHOLD,
   CHAT_COMPACT,
   CHAT_WAKEUP_PREFIX,
+  CHAT_WHOLE_CHARS,
   chosenModel,
-  computeChatAutoCompact,
+  evaluateChatAutoCompact,
+  modelContextLimit,
+  normalizeChatAutoCompactConfig,
   normalizeChatBackupMode,
   quotaOut,
   t,
@@ -55,6 +61,8 @@ import {
   type AgentProject,
   type AgentTaskInfo,
   type AgentUsage,
+  type ChatAutoCompactMode,
+  type ChatAutoCompactUnit,
   type ChatBackupMode,
   type WorkspaceChangesResponse,
 } from "@nootion/shared";
@@ -427,11 +435,46 @@ export function buildChatSlashCommands(opts: {
   ];
 }
 
-/** Fixed-height circular context window indicator for the composer toolbar with hover/click popover and one-click compact. */
+export interface ChatAutoCompactConfigPatch {
+  autoCompactMode: ChatAutoCompactMode;
+  autoCompactThreshold: number | null;
+  autoCompactUnit: ChatAutoCompactUnit;
+}
+
+/** Formats the Nootion auto-compact watermark string with explicit threshold, unit, and percentage. */
+export function formatAutoCompactValue(compact: AgentChatAutoCompactInfo): string {
+  if (!compact.enabled || compact.threshold == null) return t("agents.chat.context.off");
+  const maxStr = fmtTokens(compact.threshold);
+  if (compact.unit === "tokens") {
+    if (compact.current == null) return t("agents.chat.context.tokens", { current: "–", max: maxStr });
+    const pct = Math.min(100, Math.round(compact.ratio * 100));
+    return `${t("agents.chat.context.tokens", { current: fmtTokens(compact.current), max: maxStr })} (${pct}%)`;
+  }
+  const pct = Math.min(100, Math.round(compact.ratio * 100));
+  return `${t("agents.chat.context.chars", { current: fmtTokens(compact.current ?? compact.chars), max: maxStr })} (${pct}%)`;
+}
+
+/** Concise factual condition line explaining when Nootion auto-compact triggers (no filler prose). */
+export function formatAutoCompactHint(compact: AgentChatAutoCompactInfo): string | null {
+  if (!compact.enabled) return null;
+  if (compact.unit === "tokens" && compact.current == null) return t("agents.chat.context.tokensPending");
+  if (!compact.eligible) return t("agents.chat.context.minMessagesHint", { min: compact.minMessages, count: compact.messageCount });
+  if (compact.basis === "tokens") return t("agents.chat.context.autoHintTokens");
+  if (compact.basis === "model_chars") return t("agents.chat.context.autoHintModelChars");
+  if (compact.basis === "fallback_chars") return t("agents.chat.context.autoHintFallback");
+  return null;
+}
+
+/** Fixed-height circular context window indicator for the composer toolbar with hover/click popover, auto-compact settings, and one-click compact. */
 export function ChatContextRing({
   contextTokens,
   contextLimit,
   autoCompact,
+  autoCompactMode,
+  autoCompactThreshold,
+  autoCompactUnit,
+  canEditConfig,
+  onChangeConfig,
   canCompact,
   compacting,
   onCompact,
@@ -439,6 +482,11 @@ export function ChatContextRing({
   contextTokens?: number | null;
   contextLimit?: number | null;
   autoCompact?: AgentChatAutoCompactInfo;
+  autoCompactMode?: ChatAutoCompactMode;
+  autoCompactThreshold?: number | null;
+  autoCompactUnit?: ChatAutoCompactUnit;
+  canEditConfig?: boolean;
+  onChangeConfig?: (patch: ChatAutoCompactConfigPatch) => void;
   canCompact: boolean;
   compacting?: boolean;
   onCompact: () => void;
@@ -460,10 +508,25 @@ export function ChatContextRing({
   const hasUsed = contextTokens != null && contextTokens >= 0;
   const contextRatio = hasLimit && hasUsed ? Math.max(0, contextTokens / contextLimit) : null;
   const contextPct = contextRatio != null ? Math.min(100, Math.round(contextRatio * 100)) : null;
-  const compact = autoCompact ?? computeChatAutoCompact(0);
-  const compactPct = Math.min(100, Math.round(compact.ratio * 100));
+  const cfg = normalizeChatAutoCompactConfig({
+    autoCompactMode: autoCompactMode ?? autoCompact?.mode,
+    autoCompactThreshold: autoCompactThreshold ?? (autoCompact?.mode === "custom" ? autoCompact.threshold : null),
+    autoCompactUnit: autoCompactUnit ?? autoCompact?.unit,
+  });
+  const compact =
+    autoCompact ??
+    evaluateChatAutoCompact({
+      mode: cfg.autoCompactMode,
+      customThreshold: cfg.autoCompactThreshold,
+      customUnit: cfg.autoCompactUnit,
+      chars: 0,
+      messageCount: 0,
+      contextTokens: contextTokens ?? null,
+      contextLimit: contextLimit ?? null,
+    });
+  const compactPct = compact.enabled && compact.current != null ? Math.min(100, Math.round(compact.ratio * 100)) : 0;
 
-  const urgency = Math.max(contextRatio ?? 0, compact.nearThreshold ? compact.ratio : 0);
+  const urgency = Math.max(contextRatio ?? 0, compact.enabled && compact.nearThreshold ? compact.ratio : 0);
   const state: "normal" | "warn" | "bad" = urgency >= 0.95 ? "bad" : urgency >= 0.8 ? "warn" : "normal";
   const ringTone = state === "bad" ? "text-bad" : state === "warn" ? "text-warn" : contextPct ? "text-accent" : "text-dim";
   const textTone = state === "bad" ? "text-bad" : state === "warn" ? "text-warn" : contextPct != null || (hasUsed && contextTokens > 0) ? "text-ink" : "text-dim";
@@ -480,9 +543,12 @@ export function ChatContextRing({
         ? `${fmtTokens(contextTokens)} / ${t("agents.chat.context.unknownLimit")}`
         : hasUsed
           ? `0 / ${hasLimit ? fmtTokens(contextLimit) : t("agents.chat.context.unknownLimit")}`
-          : "–";
-  const compactValue = `${t("agents.chat.context.chars", { current: fmtTokens(compact.chars), max: fmtTokens(compact.thresholdChars) })} (${compactPct}%)`;
-  const tooltip = `${t("agents.chat.context.model")}: ${modelValue}\n${t("agents.chat.context.autoCompact")}: ${compactValue}`;
+          : hasLimit
+            ? `– / ${fmtTokens(contextLimit)}`
+            : "–";
+  const compactValue = formatAutoCompactValue(compact);
+  const compactHint = formatAutoCompactHint(compact);
+  const tooltip = `${t("agents.chat.context.model")}: ${modelValue}\n${t("agents.chat.context.nootionAutoCompact")}: ${compactValue}`;
 
   const close = () => {
     clearTimer();
@@ -500,7 +566,14 @@ export function ChatContextRing({
   };
 
   const contextBarTone = (contextRatio ?? 0) >= 0.95 ? "bg-bad" : (contextRatio ?? 0) >= 0.8 ? "bg-warn" : "bg-accent";
-  const compactBarTone = compact.ratio >= 0.95 ? "bg-bad" : compact.ratio >= 0.8 ? "bg-warn" : "bg-accent";
+  const compactBarTone =
+    !compact.enabled || compact.current == null
+      ? "bg-dim"
+      : compact.nearThreshold && compact.ratio >= 0.95
+        ? "bg-bad"
+        : compact.nearThreshold
+          ? "bg-warn"
+          : "bg-accent";
 
   return (
     <>
@@ -524,6 +597,7 @@ export function ChatContextRing({
         data-chat-context-ring={state}
         data-context-percent={contextPct ?? ""}
         data-compact-percent={compactPct}
+        data-compact-mode={compact.mode}
         className={`flex h-7 shrink-0 items-center gap-1.5 rounded-full border border-line bg-card px-2 text-xs font-medium whitespace-nowrap tabular-nums transition-colors outline-none hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent ${textTone}`}
       >
         <svg className={`size-3.5 shrink-0 -rotate-90 ${ringTone}`} viewBox="0 0 18 18" aria-hidden>
@@ -543,19 +617,35 @@ export function ChatContextRing({
         <span>{labelText}</span>
       </button>
       {open && (
-        <Popover anchor={button.current} onClose={close} width={288}>
+        <Popover anchor={button.current} onClose={close} width={304}>
           <ChatContextPopoverBody
             modelValue={modelValue}
             compactValue={compactValue}
+            compactHint={compactHint}
             contextPct={contextPct}
             compactPct={compactPct}
             contextBarTone={contextBarTone}
             compactBarTone={compactBarTone}
+            autoCompact={compact}
+            config={cfg}
+            contextLimit={contextLimit ?? null}
+            canEditConfig={Boolean(canEditConfig && onChangeConfig)}
+            onChangeConfig={
+              onChangeConfig
+                ? (patch) => {
+                    pinned.current = true;
+                    onChangeConfig(patch);
+                  }
+                : undefined
+            }
             canCompact={canCompact}
             compacting={compacting}
             onCompact={() => {
               onCompact();
               close();
+            }}
+            onPin={() => {
+              pinned.current = true;
             }}
             onMouseEnter={onEnter}
             onMouseLeave={onLeave}
@@ -566,32 +656,100 @@ export function ChatContextRing({
   );
 }
 
-/** Popover content for ChatContextRing: model context occupancy, auto-compact watermark, and one-click compact. */
+/** Popover content for ChatContextRing: model context occupancy, Nootion auto-compact settings, CLI native distinction, and one-click compact. */
 export function ChatContextPopoverBody({
   modelValue,
   compactValue,
+  compactHint,
   contextPct,
   compactPct,
   contextBarTone,
   compactBarTone,
+  autoCompact,
+  config,
+  contextLimit,
+  canEditConfig,
+  onChangeConfig,
   canCompact,
   compacting,
   onCompact,
+  onPin,
   onMouseEnter,
   onMouseLeave,
 }: {
   modelValue: string;
   compactValue: string;
+  compactHint?: string | null;
   contextPct: number | null;
   compactPct: number;
   contextBarTone: string;
   compactBarTone: string;
+  autoCompact?: AgentChatAutoCompactInfo;
+  config?: { autoCompactMode: ChatAutoCompactMode; autoCompactThreshold: number | null; autoCompactUnit: ChatAutoCompactUnit };
+  contextLimit?: number | null;
+  canEditConfig?: boolean;
+  onChangeConfig?: (patch: ChatAutoCompactConfigPatch) => void;
   canCompact: boolean;
   compacting?: boolean;
   onCompact: () => void;
+  onPin?: () => void;
   onMouseEnter?: () => void;
   onMouseLeave?: () => void;
 }) {
+  const cfg = normalizeChatAutoCompactConfig(
+    config ?? {
+      autoCompactMode: autoCompact?.mode ?? "auto",
+      autoCompactThreshold: autoCompact?.mode === "custom" ? autoCompact.threshold : null,
+      autoCompactUnit: autoCompact?.unit ?? "chars",
+    },
+  );
+  const defaultCustomUnit: ChatAutoCompactUnit =
+    cfg.autoCompactMode === "custom" ? cfg.autoCompactUnit : autoCompact?.unit ?? (contextLimit ? "tokens" : "chars");
+  const defaultCustomK = Math.max(
+    CHAT_AUTO_COMPACT_MIN_THRESHOLD / 1000,
+    Math.min(
+      CHAT_AUTO_COMPACT_MAX_THRESHOLD / 1000,
+      Math.round(
+        (cfg.autoCompactThreshold ??
+          autoCompact?.threshold ??
+          (defaultCustomUnit === "tokens" ? CHAT_AUTO_COMPACT_DEFAULT_CUSTOM_TOKENS : CHAT_WHOLE_CHARS)) / 1000,
+      ),
+    ),
+  );
+  const [draftUnit, setDraftUnit] = useState<ChatAutoCompactUnit>(defaultCustomUnit);
+  const [draftK, setDraftK] = useState<string>(String(defaultCustomK));
+
+  useEffect(() => {
+    setDraftUnit(defaultCustomUnit);
+    setDraftK(String(defaultCustomK));
+  }, [cfg.autoCompactMode, cfg.autoCompactThreshold, cfg.autoCompactUnit, defaultCustomUnit, defaultCustomK]);
+
+  const parsedK = Number(draftK);
+  const validK = Number.isFinite(parsedK) && parsedK >= CHAT_AUTO_COMPACT_MIN_THRESHOLD / 1000 && parsedK <= CHAT_AUTO_COMPACT_MAX_THRESHOLD / 1000;
+  const applyCustom = (nextUnit = draftUnit, nextKStr = draftK) => {
+    if (!onChangeConfig) return;
+    const num = Number(nextKStr);
+    const clamped = Math.min(
+      CHAT_AUTO_COMPACT_MAX_THRESHOLD,
+      Math.max(
+        CHAT_AUTO_COMPACT_MIN_THRESHOLD,
+        Math.round((Number.isFinite(num) && num > 0 ? num : defaultCustomK) * 1000),
+      ),
+    );
+    setDraftK(String(Math.round(clamped / 1000)));
+    onChangeConfig({ autoCompactMode: "custom", autoCompactThreshold: clamped, autoCompactUnit: nextUnit });
+  };
+
+  const selectMode = (nextMode: ChatAutoCompactMode) => {
+    if (!onChangeConfig) return;
+    onPin?.();
+    if (nextMode === "custom") {
+      applyCustom(draftUnit, draftK);
+      return;
+    }
+    onChangeConfig({ autoCompactMode: nextMode, autoCompactThreshold: null, autoCompactUnit: cfg.autoCompactUnit });
+  };
+
   return (
     <div
       onMouseEnter={onMouseEnter}
@@ -610,22 +768,126 @@ export function ChatContextPopoverBody({
           <div className={`h-full rounded-full transition-[width] duration-200 ${contextBarTone}`} style={{ width: `${contextPct ?? 0}%` }} />
         </div>
       </div>
+
       <div className="space-y-1.5">
         <div className="flex h-4 items-center justify-between gap-2">
-          <span className="min-w-0 truncate text-dim">{t("agents.chat.context.autoCompact")}</span>
-          <span className="shrink-0 font-medium whitespace-nowrap text-ink tabular-nums" data-context-compact-value="">
+          <span className="min-w-0 truncate text-dim">{t("agents.chat.context.nootionAutoCompact")}</span>
+          <span
+            className={`shrink-0 font-medium whitespace-nowrap tabular-nums ${cfg.autoCompactMode === "off" ? "text-dim" : "text-ink"}`}
+            data-context-compact-value=""
+          >
             {compactValue}
           </span>
         </div>
         <div className="h-1.5 w-full overflow-hidden rounded-full bg-fill">
           <div className={`h-full rounded-full transition-[width] duration-200 ${compactBarTone}`} style={{ width: `${compactPct}%` }} />
         </div>
+        {compactHint && (
+          <p className="text-xs leading-snug text-pretty text-dim tabular-nums" data-context-compact-hint="">
+            {compactHint}
+          </p>
+        )}
       </div>
-      <div className="flex items-center justify-end border-t border-line pt-2">
-        <Button small variant="plain" disabled={!canCompact || compacting} onClick={onCompact} data-context-compact-button="">
-          <Minimize2 size={14} aria-hidden />
-          {t("agents.chat.context.compactNow")}
-        </Button>
+
+      {canEditConfig && onChangeConfig && (
+        <div className="space-y-2 border-t border-line pt-2" data-context-autocompact-settings="">
+          <div
+            role="group"
+            aria-label={t("agents.chat.context.nootionAutoCompact")}
+            className="grid h-7 grid-cols-3 gap-0.5 rounded-lg bg-fill p-0.5"
+          >
+            {(
+              [
+                ["auto", t("agents.chat.context.modeAuto")],
+                ["custom", t("agents.chat.context.modeCustom")],
+                ["off", t("agents.chat.context.modeOff")],
+              ] as const
+            ).map(([mode, label]) => (
+              <button
+                key={mode}
+                type="button"
+                aria-pressed={cfg.autoCompactMode === mode}
+                onClick={() => selectMode(mode)}
+                data-autocompact-mode={mode}
+                className={`flex h-full min-w-0 items-center justify-center rounded-md px-1.5 text-xs whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                  cfg.autoCompactMode === mode ? "bg-card font-medium text-ink" : "text-dim hover:text-ink"
+                }`}
+              >
+                <span className="truncate">{label}</span>
+              </button>
+            ))}
+          </div>
+
+          {cfg.autoCompactMode === "custom" && (
+            <div className="flex h-8 items-center gap-1.5" data-context-custom-row="">
+              <input
+                type="number"
+                min={CHAT_AUTO_COMPACT_MIN_THRESHOLD / 1000}
+                max={CHAT_AUTO_COMPACT_MAX_THRESHOLD / 1000}
+                step={1}
+                value={draftK}
+                onFocus={() => onPin?.()}
+                onChange={(e) => setDraftK(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    applyCustom();
+                  }
+                }}
+                aria-label={t("agents.chat.context.thresholdLabel")}
+                data-autocompact-threshold-input=""
+                className="h-7 min-w-0 flex-1 rounded-lg border border-line bg-canvas px-2 text-xs text-ink tabular-nums outline-none focus:ring-2 focus:ring-accent"
+              />
+              <span className="shrink-0 text-xs font-medium text-dim select-none">K</span>
+              <div role="group" className="flex h-7 shrink-0 items-center rounded-lg bg-fill p-0.5">
+                {(
+                  [
+                    ["tokens", t("agents.chat.context.unitTokens")],
+                    ["chars", t("agents.chat.context.unitChars")],
+                  ] as const
+                ).map(([unit, label]) => (
+                  <button
+                    key={unit}
+                    type="button"
+                    aria-pressed={draftUnit === unit}
+                    onClick={() => {
+                      onPin?.();
+                      setDraftUnit(unit);
+                      applyCustom(unit, draftK);
+                    }}
+                    data-autocompact-unit={unit}
+                    className={`flex h-full items-center rounded-md px-1.5 text-xs whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                      draftUnit === unit ? "bg-card font-medium text-ink" : "text-dim hover:text-ink"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                disabled={!validK}
+                onClick={() => applyCustom()}
+                data-autocompact-apply=""
+                className="flex h-7 shrink-0 items-center rounded-lg bg-fill px-2 text-xs font-medium whitespace-nowrap text-ink transition-colors outline-none hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
+              >
+                {t("agents.chat.context.apply")}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      <div className="space-y-2 border-t border-line pt-2">
+        <p className="text-xs leading-snug text-pretty text-dim" data-context-cli-note="">
+          {t("agents.chat.context.cliNativeNote")}
+        </p>
+        <div className="flex items-center justify-end">
+          <Button small variant="plain" disabled={!canCompact || compacting} onClick={onCompact} data-context-compact-button="">
+            <Minimize2 size={14} aria-hidden />
+            {t("agents.chat.context.compactNow")}
+          </Button>
+        </div>
       </div>
     </div>
   );
@@ -645,9 +907,10 @@ export function ChatAutoCompactBanner({
   onCompact: () => void;
   onDismiss: () => void;
 }) {
-  if (!autoCompact?.nearThreshold) return null;
+  if (!autoCompact?.enabled || !autoCompact.nearThreshold) return null;
   const percent = Math.min(100, Math.round(autoCompact.ratio * 100));
   const label = t("agents.chat.context.approachingAutoCompact", { percent });
+  const detail = `${label} · ${formatAutoCompactValue(autoCompact)}`;
   return (
     <div
       role="status"
@@ -655,7 +918,7 @@ export function ChatAutoCompactBanner({
       data-chat-autocompact-banner=""
     >
       <Minimize2 size={14} className="shrink-0 text-warn" aria-hidden />
-      <span className="min-w-0 flex-1 truncate font-medium text-ink tabular-nums" title={label}>
+      <span className="min-w-0 flex-1 truncate font-medium text-ink tabular-nums" title={detail}>
         {label}
       </span>
       <button
@@ -905,10 +1168,21 @@ export function ChatView({ spaces, project, agentIds }: { spaces: AgentSpace[]; 
 /** Being sent, or not sent for some reason: still there when the conversation is left for a moment. */
 const sendingOf = (draft: string) => `${draft}:sending`;
 const NONE_SENT: OptimisticMessage[] = [];
-const NO_TUNE = { backupMode: "off" as ChatBackupMode, backupAgentId: null as string | null, backupModel: "", backupEffort: "", agentId: "", model: "", effort: "" };
+const NO_TUNE = {
+  backupMode: "off" as ChatBackupMode,
+  backupAgentId: null as string | null,
+  backupModel: "",
+  backupEffort: "",
+  agentId: "",
+  model: "",
+  effort: "",
+  autoCompactMode: "auto" as ChatAutoCompactMode,
+  autoCompactThreshold: null as number | null,
+  autoCompactUnit: "chars" as ChatAutoCompactUnit,
+};
 export type ChatTune = typeof NO_TUNE;
 
-/** Applies a composer tuning patch (agent/backup/model/effort) to a cached chat object without leaving stale backup tuning behind. */
+/** Applies a composer tuning patch (agent/backup/model/effort/auto-compact) to a cached chat object without leaving stale backup or watermark state behind. */
 export function applyChatTune(chat: AgentChatInfo, part: Partial<ChatTune>): AgentChatInfo {
   const currentMode = normalizeChatBackupMode(chat);
   const nextMode: ChatBackupMode =
@@ -927,9 +1201,30 @@ export function applyChatTune(chat: AgentChatInfo, part: Partial<ChatTune>): Age
               : currentMode;
   const nextBackupAgentId = nextMode === "manual" ? (part.backupAgentId ?? chat.backupAgentId ?? null) : null;
   const switched = nextMode === "manual" && nextBackupAgentId !== (chat.backupAgentId ?? null);
+  const compactCfg = normalizeChatAutoCompactConfig({
+    autoCompactMode: part.autoCompactMode ?? chat.autoCompactMode,
+    autoCompactThreshold: part.autoCompactThreshold !== undefined ? part.autoCompactThreshold : chat.autoCompactThreshold,
+    autoCompactUnit: part.autoCompactUnit ?? chat.autoCompactUnit,
+  });
+  const compactChanged =
+    part.autoCompactMode !== undefined || part.autoCompactThreshold !== undefined || part.autoCompactUnit !== undefined;
+  const nextAutoCompact =
+    compactChanged && chat.autoCompact
+      ? evaluateChatAutoCompact({
+          mode: compactCfg.autoCompactMode,
+          customThreshold: compactCfg.autoCompactThreshold,
+          customUnit: compactCfg.autoCompactUnit,
+          chars: chat.autoCompact.chars,
+          messageCount: chat.autoCompact.messageCount,
+          contextTokens: chat.contextTokens ?? null,
+          contextLimit: chat.contextLimit ?? null,
+        })
+      : chat.autoCompact;
   return {
     ...chat,
     ...part,
+    ...compactCfg,
+    ...(nextAutoCompact ? { autoCompact: nextAutoCompact } : {}),
     backupMode: nextMode,
     backupAgentId: nextBackupAgentId,
     ...(nextMode !== "manual"
@@ -1035,10 +1330,10 @@ function Conversation({
     },
   });
   const chatStamp = chat
-    ? `${chat.waiting ? "1" : "0"}:${chat.updatedAt}:${chat.title}:${chat.agentId ?? ""}:${chat.contextTokens ?? ""}:${chat.autoCompact?.chars ?? ""}`
+    ? `${chat.waiting ? "1" : "0"}:${chat.updatedAt}:${chat.title}:${chat.agentId ?? ""}:${chat.model}:${chat.contextTokens ?? ""}:${chat.contextLimit ?? ""}:${chat.autoCompactMode ?? ""}:${chat.autoCompactThreshold ?? ""}:${chat.autoCompactUnit ?? ""}:${chat.autoCompact?.chars ?? ""}:${chat.autoCompact?.messageCount ?? ""}`
     : "";
   const readStamp = read.data
-    ? `${read.data.chat.waiting ? "1" : "0"}:${read.data.chat.updatedAt}:${read.data.chat.title}:${read.data.chat.agentId ?? ""}:${read.data.chat.contextTokens ?? ""}:${read.data.chat.autoCompact?.chars ?? ""}`
+    ? `${read.data.chat.waiting ? "1" : "0"}:${read.data.chat.updatedAt}:${read.data.chat.title}:${read.data.chat.agentId ?? ""}:${read.data.chat.model}:${read.data.chat.contextTokens ?? ""}:${read.data.chat.contextLimit ?? ""}:${read.data.chat.autoCompactMode ?? ""}:${read.data.chat.autoCompactThreshold ?? ""}:${read.data.chat.autoCompactUnit ?? ""}:${read.data.chat.autoCompact?.chars ?? ""}:${read.data.chat.autoCompact?.messageCount ?? ""}`
     : "";
   useEffect(() => {
     if (!chat?.id || !read.data || read.isFetching) return;
@@ -1114,10 +1409,16 @@ function Conversation({
                       : currentMode;
           const nextBackupAgentId = nextMode === "manual" ? (part.backupAgentId ?? now.backupAgentId ?? null) : null;
           const switched = nextMode === "manual" && nextBackupAgentId !== now.backupAgentId;
+          const compactCfg = normalizeChatAutoCompactConfig({
+            autoCompactMode: part.autoCompactMode ?? now.autoCompactMode,
+            autoCompactThreshold: part.autoCompactThreshold !== undefined ? part.autoCompactThreshold : now.autoCompactThreshold,
+            autoCompactUnit: part.autoCompactUnit ?? now.autoCompactUnit,
+          });
           return {
             ...now,
             agentId: agent?.id ?? "",
             ...part,
+            ...compactCfg,
             backupMode: nextMode,
             backupAgentId: nextBackupAgentId,
             ...(nextMode !== "manual"
@@ -1195,7 +1496,24 @@ function Conversation({
     wasWaiting.current = waiting;
   }, [waiting, qc, spaceId]);
   const fill = (text: string) => setBody((now) => [now.trim(), text].filter(Boolean).join("\n"));
-  const [compactDismissedSeq, setCompactDismissedSeq] = useState<number | null>(null);
+  const [compactDismissedKey, setCompactDismissedKey] = useState<string | null>(null);
+  const compactBannerKey = activeChat
+    ? `${activeChat.summarizedSeq}:${activeChat.autoCompactMode ?? "auto"}:${activeChat.autoCompactThreshold ?? ""}:${activeChat.autoCompactUnit ?? "chars"}`
+    : null;
+  const previewContextLimit =
+    activeChat?.contextLimit ??
+    (agent ? modelContextLimit(set.model || agent.model || agent.tuning?.defaults?.model, agent.tuning) : null);
+  const previewAutoCompact =
+    activeChat?.autoCompact ??
+    evaluateChatAutoCompact({
+      mode: set.autoCompactMode,
+      customThreshold: set.autoCompactThreshold,
+      customUnit: set.autoCompactUnit,
+      chars: 0,
+      messageCount: 0,
+      contextTokens: activeChat?.contextTokens ?? null,
+      contextLimit: previewContextLimit,
+    });
   const triggerCompact = () => {
     if (!chat || say.isPending) return;
     say.mutate({ path: `/chats/${chat.id}/messages`, body: { body: CHAT_COMPACT } });
@@ -1241,6 +1559,7 @@ function Conversation({
               backupEffort: begun.backupEffort,
               model: begun.model,
               effort: begun.effort,
+              ...normalizeChatAutoCompactConfig(begun),
             },
           });
           id = made.id;
@@ -1783,13 +2102,13 @@ function Conversation({
                 />
                 {chat &&
                   !(approval.error ?? say.error ?? act.error ?? tuneAct.error ?? queueAct.error) &&
-                  compactDismissedSeq !== (activeChat?.summarizedSeq ?? 0) && (
+                  compactDismissedKey !== compactBannerKey && (
                     <ChatAutoCompactBanner
                       autoCompact={activeChat?.autoCompact}
                       canCompact={Boolean(chat && !waiting && !say.isPending)}
                       compacting={say.isPending}
                       onCompact={triggerCompact}
-                      onDismiss={() => setCompactDismissedSeq(activeChat?.summarizedSeq ?? 0)}
+                      onDismiss={() => setCompactDismissedKey(compactBannerKey)}
                     />
                   )}
                 {chat && serverQueued.length > 0 && (
@@ -1899,8 +2218,13 @@ function Conversation({
                       />
                       <ChatContextRing
                         contextTokens={activeChat?.contextTokens}
-                        contextLimit={activeChat?.contextLimit}
-                        autoCompact={activeChat?.autoCompact}
+                        contextLimit={previewContextLimit}
+                        autoCompact={previewAutoCompact}
+                        autoCompactMode={set.autoCompactMode}
+                        autoCompactThreshold={set.autoCompactThreshold}
+                        autoCompactUnit={set.autoCompactUnit}
+                        canEditConfig={canEdit}
+                        onChangeConfig={tune}
                         canCompact={Boolean(chat && !waiting && !say.isPending)}
                         compacting={say.isPending}
                         onCompact={triggerCompact}

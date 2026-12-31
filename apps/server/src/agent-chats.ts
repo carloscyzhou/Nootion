@@ -11,16 +11,18 @@ import {
   CHAT_WAKEUP_PREFIX,
   CHAT_WORK,
   LOW,
-  computeChatAutoCompact,
   dispatch,
+  evaluateChatAutoCompact,
   extractReferencedChats,
   isBuiltInCli,
   isKnownKind,
   mergeChatMentionRef,
+  modelContextLimit,
   quotaOut,
   lastTools,
   leastLeft,
   modelName,
+  normalizeChatAutoCompactConfig,
   normalizeChatBackupMode,
   redactSecrets,
   selectAutoHandoff,
@@ -464,11 +466,25 @@ export function createAgentChats(app: FastifyInstance) {
     const u = db.select({ id: users.id, name: users.name, avatar: users.avatar }).from(users).where(eq(users.id, userId)).get();
     return u ? { name: u.name, avatar: avatarUrl(u) } : null;
   };
-  const unsummarizedCharsOf = (chatId: string, summarizedSeq: number): number => {
+  const unsummarizedStatsOf = (chatId: string, summarizedSeq: number): { chars: number; messageCount: number } => {
     const res = db.$client
-      .prepare("SELECT COALESCE(SUM(LENGTH(body)), 0) AS total FROM agent_messages WHERE thread_id = ? AND seq > ? AND kind <> 'status_update'")
-      .get(threadOf(chatId), summarizedSeq) as { total: number } | undefined;
-    return res?.total ?? 0;
+      .prepare(
+        "SELECT COALESCE(SUM(LENGTH(body)), 0) AS chars, COUNT(*) AS messageCount FROM agent_messages WHERE thread_id = ? AND seq > ? AND kind <> 'status_update'",
+      )
+      .get(threadOf(chatId), summarizedSeq) as { chars: number; messageCount: number } | undefined;
+    return { chars: res?.chars ?? 0, messageCount: res?.messageCount ?? 0 };
+  };
+  const resolveModelContextLimit = (agentId: string | null, chatModel: string): number | null => {
+    const trimmed = chatModel.trim();
+    if (!agentId) return trimmed ? modelContextLimit(trimmed) : null;
+    const rowAgent = db
+      .select({ identityModel: agentIdentities.model, tuning: agentIdentities.tuning })
+      .from(agents)
+      .innerJoin(agentIdentities, eq(agentIdentities.id, agents.identityId))
+      .where(eq(agents.id, agentId))
+      .get();
+    const effectiveModel = trimmed || rowAgent?.identityModel?.trim() || rowAgent?.tuning?.defaults?.model?.trim() || "";
+    return effectiveModel ? modelContextLimit(effectiveModel, rowAgent?.tuning ?? null) : null;
   };
   const isArchivedFor = (userId: string, chatId: string): boolean =>
     !!db
@@ -502,17 +518,29 @@ export function createAgentChats(app: FastifyInstance) {
     const latestTool = live?.tools ? [...live.tools].reverse().find((u) => u.status === "running") ?? live.tools.at(-1) : undefined;
     const tokensUsed = Object.values(usageBy ?? {}).reduce((sum, u) => sum + (u?.tokens ?? 0), 0);
     const owner = ownerOf(ownerUserId, owners);
-    const autoCompact = computeChatAutoCompact(unsummarizedCharsOf(row.id, row.summarizedSeq));
+    const stats = unsummarizedStatsOf(row.id, row.summarizedSeq);
+    const compactCfg = normalizeChatAutoCompactConfig(row);
+    const effectiveLimit = row.contextLimit ?? resolveModelContextLimit(row.agentId, row.model);
+    const autoCompact = evaluateChatAutoCompact({
+      mode: compactCfg.autoCompactMode,
+      customThreshold: compactCfg.autoCompactThreshold,
+      customUnit: compactCfg.autoCompactUnit,
+      chars: stats.chars,
+      messageCount: stats.messageCount,
+      contextTokens: row.contextTokens ?? null,
+      contextLimit: effectiveLimit,
+    });
     return {
       ...row,
       ...(owner ? { ownerName: owner.name, ownerAvatar: owner.avatar } : {}),
       backupMode: normalizeChatBackupMode(row),
+      ...compactCfg,
       archived: archived ?? isArchivedFor(ownerUserId, row.id),
       waiting: isWaiting,
       runningTasksCount,
       tokensUsed,
       contextTokens: row.contextTokens ?? null,
-      contextLimit: row.contextLimit ?? null,
+      contextLimit: effectiveLimit,
       autoCompact,
       liveStatus: latestTool ? (latestTool.what || latestTool.name) : null,
       liveToolCount: live?.tools.length ?? 0,
@@ -578,6 +606,9 @@ export function createAgentChats(app: FastifyInstance) {
 
   const sharedInfo = (chat: Row, clean: (s: string) => string, owners?: Map<string, OwnerMeta>, archived = false): AgentChatInfo => {
     const owner = ownerOf(chat.ownerUserId, owners);
+    const stats = unsummarizedStatsOf(chat.id, chat.summarizedSeq);
+    const compactCfg = normalizeChatAutoCompactConfig(chat);
+    const effectiveLimit = chat.contextLimit ?? resolveModelContextLimit(chat.agentId, chat.model);
     return {
       id: chat.id,
       spaceId: chat.spaceId,
@@ -590,9 +621,18 @@ export function createAgentChats(app: FastifyInstance) {
       effort: chat.effort,
       summary: clean(chat.summary),
       summarizedSeq: chat.summarizedSeq,
+      ...compactCfg,
       contextTokens: chat.contextTokens ?? null,
-      contextLimit: chat.contextLimit ?? null,
-      autoCompact: computeChatAutoCompact(unsummarizedCharsOf(chat.id, chat.summarizedSeq)),
+      contextLimit: effectiveLimit,
+      autoCompact: evaluateChatAutoCompact({
+        mode: compactCfg.autoCompactMode,
+        customThreshold: compactCfg.autoCompactThreshold,
+        customUnit: compactCfg.autoCompactUnit,
+        chars: stats.chars,
+        messageCount: stats.messageCount,
+        contextTokens: chat.contextTokens ?? null,
+        contextLimit: effectiveLimit,
+      }),
       archived,
       waiting: false,
       createdAt: chat.createdAt.toISOString(),
@@ -1068,7 +1108,25 @@ export function createAgentChats(app: FastifyInstance) {
         mode === "manual" && input.backupAgentId
           ? { backupMode: "manual" as const, backupAgentId: input.backupAgentId, backupModel: input.backupModel, backupEffort: input.backupEffort }
           : { backupMode: mode === "auto" ? ("auto" as const) : ("off" as const), backupAgentId: null, backupModel: "", backupEffort: "" };
-      return toInfo(db.insert(agentChats).values({ ...input, ...backup, id: randomUUID(), spaceId, ownerUserId: caller.userId, createdAt: now, updatedAt: now }).returning().get());
+      const compactCfg = normalizeChatAutoCompactConfig(input);
+      const initialLimit = resolveModelContextLimit(input.agentId, input.model);
+      return toInfo(
+        db
+          .insert(agentChats)
+          .values({
+            ...input,
+            ...backup,
+            ...compactCfg,
+            contextLimit: initialLimit,
+            id: randomUUID(),
+            spaceId,
+            ownerUserId: caller.userId,
+            createdAt: now,
+            updatedAt: now,
+          })
+          .returning()
+          .get(),
+      );
     },
 
     update(caller: AgentCaller, spaceId: string, id: string, { archived, ...input }: z.output<typeof agentChatUpdateInput>, now = new Date()): AgentChatInfo {
@@ -1130,18 +1188,35 @@ export function createAgentChats(app: FastifyInstance) {
                   }),
             }
           : { backupMode: nextMode, backupAgentId: null, backupModel: "", backupEffort: "" };
+      const compactChanged =
+        input.autoCompactMode !== undefined || input.autoCompactThreshold !== undefined || input.autoCompactUnit !== undefined;
+      const compactPatch = compactChanged
+        ? normalizeChatAutoCompactConfig({
+            autoCompactMode: input.autoCompactMode ?? chat.autoCompactMode,
+            autoCompactThreshold: input.autoCompactThreshold !== undefined ? input.autoCompactThreshold : chat.autoCompactThreshold,
+            autoCompactUnit: input.autoCompactUnit ?? chat.autoCompactUnit,
+          })
+        : {};
       const patch = {
         ...input,
         ...backupPatch,
+        ...compactPatch,
       };
       const agentChanged = input.agentId !== undefined && input.agentId !== chat.agentId;
+      const modelChanged = input.model !== undefined && input.model !== chat.model;
+      const nextAgentId = input.agentId ?? chat.agentId;
+      const nextModel = input.model ?? chat.model;
       const updated = db.transaction(() => {
         const wasArchived = archived !== undefined ? setArchivedFor(caller.userId, chat.id, archived, now) : false;
         const result = db
           .update(agentChats)
           .set({
             ...patch,
-            ...(agentChanged ? { contextTokens: 0, contextLimit: null } : {}),
+            ...(agentChanged
+              ? { contextTokens: 0, contextLimit: resolveModelContextLimit(nextAgentId, nextModel) }
+              : modelChanged
+                ? { contextLimit: resolveModelContextLimit(nextAgentId, nextModel) }
+                : {}),
             ...(archived === false && wasArchived ? { updatedAt: now } : {}),
           })
           .where(eq(agentChats.id, chat.id))
@@ -1150,9 +1225,11 @@ export function createAgentChats(app: FastifyInstance) {
         if (result.agentId && result.agentId !== chat.agentId) transferReviews(chat, result.agentId);
         return result;
       });
+      if (compactChanged || modelChanged || agentChanged) {
+        app.liveEvents?.notifyAgentsChanged(spaceId);
+      }
 
       // Record Agent / model / effort switches in the conversation timeline without interrupting any active turn.
-      const modelChanged = input.model !== undefined && input.model !== chat.model;
       const effortChanged = input.effort !== undefined && input.effort !== chat.effort;
       if (agentChanged || modelChanged || effortChanged) {
         const lastRow = db
@@ -1431,7 +1508,7 @@ export function createAgentChats(app: FastifyInstance) {
             backupModel: "",
             backupEffort: "",
             contextTokens: 0,
-            contextLimit: null,
+            contextLimit: resolveModelContextLimit(next.id, nextModel),
             updatedAt: now,
           })
           .where(eq(agentChats.id, id))
@@ -1631,7 +1708,7 @@ export function createAgentChats(app: FastifyInstance) {
       if (!there || seq <= chat.summarizedSeq) return toInfo(chat);
       const updated = db
         .update(agentChats)
-        .set({ summary, summarizedSeq: seq, contextTokens: 0, contextLimit: null })
+        .set({ summary, summarizedSeq: seq, contextTokens: 0, contextLimit: resolveModelContextLimit(chat.agentId, chat.model) })
         .where(eq(agentChats.id, id))
         .returning()
         .get();

@@ -10,9 +10,10 @@ import {
   MAX_SAME_REASON_BLOCK_CYCLES,
   CHAT_COMPACT,
   CHAT_WAKEUP_PREFIX,
-  knownModelContextLimit,
+  evaluateChatAutoCompact,
   lastTools,
   lightModel,
+  modelContextLimit,
   PLAN_TOOL_ID,
   modelToRun,
   runFor,
@@ -42,7 +43,7 @@ import type { PlanUsage } from "./account.js";
 import { toSanitizedSyncPayload, type LocalRunnerAccount } from "./accounts.js";
 import type { OnActivity, RunProgress } from "./activity.js";
 import { asOne, buildChatFollowUp, buildChatPrompt, buildSummaryPrompt, buildTitlePrompt, chatParts, lastThatFit, readChatAnswer, readTitle, takenTogether, toCompress, type ChatSession } from "./chat.js";
-import { canAnswer } from "./clis.js";
+import { canAnswer, readLocalCodexModelContextLimit } from "./clis.js";
 import type { FairCliQueue } from "./fair-queue.js";
 import { fetchFiles, filesFolder, filesOf, filesToSend, optimizeScreenshotsForSend, removeFolder, sendLinked, type LocalFile } from "./files.js";
 import { nextTry, ProbeUnknownError, QuotaError, sanitizeProbeOutput } from "./quota.js";
@@ -1632,6 +1633,17 @@ export class AgentRunner {
         scheduleChatFlush(Math.max(50, CHAT_FLUSH_COOLDOWN_MS - (nowMs - liveLastFlushAt)));
       }
     };
+    const resolveTrustedLimit = (ctxLimit?: number | null, modelName?: string): number | null => {
+      if (typeof ctxLimit === "number" && ctxLimit > 0) return Math.round(ctxLimit);
+      const effectiveModel = modelName || tune.model || me.tuning?.defaults?.model || this.usualModelNow();
+      const fromTuning = modelContextLimit(effectiveModel, me.tuning ?? this.tuningNow);
+      if (fromTuning) return fromTuning;
+      if (this.config.kind === "codex") {
+        const localLimit = readLocalCodexModelContextLimit(effectiveModel);
+        if (localLimit) return localLimit;
+      }
+      return null;
+    };
     const ask = async (
       prompt: string,
       { model, effort }: { model: string; effort: string },
@@ -1642,10 +1654,11 @@ export class AgentRunner {
       const seen: RunProgress = {};
       const fallbackModel = model || me.tuning?.defaults?.model || this.usualModelNow();
       const resolveContext = (ctxTokens?: number, ctxLimit?: number, ranModel?: string) => {
-        if (!opts?.updateContext || ctxTokens === undefined) return {};
-        const effectiveModel = ranModel || fallbackModel;
-        const limit = ctxLimit ?? (effectiveModel ? knownModelContextLimit(effectiveModel) : null);
-        return { contextTokens: ctxTokens, contextLimit: limit };
+        if (!opts?.updateContext) return {};
+        const limit = resolveTrustedLimit(ctxLimit, ranModel || fallbackModel);
+        if (ctxTokens !== undefined) return { contextTokens: ctxTokens, contextLimit: limit };
+        if (limit !== null && limit !== (ctx.chat.contextLimit ?? null)) return { contextLimit: limit };
+        return {};
       };
       const said = await this.answerer({
         onProgress: (p) => void Object.assign(seen, p),
@@ -1670,7 +1683,7 @@ export class AgentRunner {
         // Stopped or failed: what it took until then was used all the same.
         const { tokens = 0, inputTokens, outputTokens, model: ran, contextTokens, contextLimit } = seen;
         const ctxPatch = resolveContext(contextTokens, contextLimit, ran);
-        if (tokens > 0 || "contextTokens" in ctxPatch) {
+        if (tokens > 0 || "contextTokens" in ctxPatch || "contextLimit" in ctxPatch) {
           await this.sendHeartbeat(this.usedIn({ tokensUsed: tokens, inputTokens, outputTokens, model: ran, costCentsUsed: 0 }, fallbackModel), {
             chatId: ctx.chat.id,
             ...ctxPatch,
@@ -1679,7 +1692,7 @@ export class AgentRunner {
         throw err;
       });
       const ctxPatch = resolveContext(said.contextTokens ?? seen.contextTokens, said.contextLimit ?? seen.contextLimit, said.model ?? seen.model);
-      if (said.tokensUsed > 0 || said.costCentsUsed > 0 || "contextTokens" in ctxPatch) {
+      if (said.tokensUsed > 0 || said.costCentsUsed > 0 || "contextTokens" in ctxPatch || "contextLimit" in ctxPatch) {
         await this.sendHeartbeat(this.usedIn(said, fallbackModel), { chatId: ctx.chat.id, ...ctxPatch });
       }
       return { text: said.text.trim(), sessionId: said.sessionId };
@@ -1695,7 +1708,21 @@ export class AgentRunner {
     const compact = now.body.trim() === CHAT_COMPACT;
     const reply = (body: string, fileIds: string[] = []) =>
       this.api<{ message?: AgentMessageInfo }>("POST", `${url}/messages`, { replyToId: message.id, body: body.slice(0, 19_000) || say("收到。", "Got it."), fileIds, idempotencyKey: `answer-${message.id}` });
-    const compress = compact ? (before.length ? { older: before, recent: [] } : null) : toCompress(before);
+    const effectiveChatLimit = resolveTrustedLimit(ctx.chat.contextLimit, tune.model);
+    const autoCompactEval = evaluateChatAutoCompact({
+      mode: ctx.chat.autoCompactMode,
+      customThreshold: ctx.chat.autoCompactThreshold,
+      customUnit: ctx.chat.autoCompactUnit,
+      chars: before.reduce((n, m) => n + m.body.length, 0),
+      messageCount: before.length,
+      contextTokens: ctx.chat.contextTokens ?? null,
+      contextLimit: effectiveChatLimit,
+    });
+    const compress = compact
+      ? before.length
+        ? { older: before, recent: [] }
+        : null
+      : toCompress(before, { ...ctx.chat, contextLimit: effectiveChatLimit });
     if (compact && !compress) return void (await reply(say("还没有可压缩的内容。", "There is nothing to sum up yet.")));
     if (compress) {
       // As long as this, a session costs more each time than one begun anew from what is told in short.
@@ -1705,9 +1732,9 @@ export class AgentRunner {
         const { text: summary } = await ask(buildSummaryPrompt(ctx.chat.summary, compress.older), light ? modelToRun(me.tuning, light.id, "low") : tune);
         if (!summary) throw new Error("the summary is empty");
         await this.api("POST", `${chatUrl}/summary`, { summary: summary.slice(0, 12_000), seq: compress.older.filter((m) => m.seq < firstSeq).at(-1)!.seq });
+        this.setTaskSession(this.config.kind, sessionKey, "null");
         if (compact) {
-          this.setTaskSession(this.config.kind, sessionKey, "null");
-          await this.sendHeartbeat(undefined, { chatId: ctx.chat.id, contextTokens: 0, contextLimit: null }).catch(() => {});
+          await this.sendHeartbeat(undefined, { chatId: ctx.chat.id, contextTokens: 0, contextLimit: effectiveChatLimit }).catch(() => {});
           return void (await reply(say("已压缩较早的对话，之后从摘要继续。", "Summed up what was said before; the conversation goes on from there.")));
         }
         ctx = await read();
@@ -1715,7 +1742,7 @@ export class AgentRunner {
       } catch (err) {
         if (err instanceof QuotaError || signal.aborted || compact) throw err;
         this.log("warn", `Couldn't sum up the conversation: ${(err as Error).message}`);
-        before = lastThatFit(before);
+        before = lastThatFit(before, autoCompactEval.thresholdChars);
       }
     }
 

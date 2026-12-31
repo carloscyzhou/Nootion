@@ -37,11 +37,17 @@ export function modelCatalog(kind: AgentKind, tuning: AgentTuning, known: readon
   const ids = [...told.keys()];
   const models = new Map<string, AgentModel>();
   const efforts = (base: string) => AGENT_EFFORTS.filter((e) => told.has(`${base}-${e}`));
+  const contextWindowOf = (base: string) =>
+    efforts(base)
+      .map((e) => told.get(`${base}-${e}`)?.contextWindow)
+      .find((v): v is number => typeof v === "number" && v > 0);
   for (const m of told.values()) {
     // One name alone that ends so ("codex-max") is a model of its own.
     const base = m.efforts ? undefined : EFFORT_END.exec(m.id)?.[1];
-    if (base && !told.has(base) && efforts(base).length > 1) models.set(base, { id: base, efforts: efforts(base), effortInId: true });
-    else models.set(m.id, { ...m });
+    if (base && !told.has(base) && efforts(base).length > 1) {
+      const cw = contextWindowOf(base);
+      models.set(base, { id: base, efforts: efforts(base), effortInId: true, ...(cw ? { contextWindow: cw } : {}) });
+    } else models.set(m.id, { ...m });
   }
   for (const id of ids) {
     // Claude Code's short names stand for the latest of their family; a dated one for the same without its date.
@@ -51,7 +57,9 @@ export function modelCatalog(kind: AgentKind, tuning: AgentTuning, known: readon
         : /^(.+)-20\d{6}$/.exec(id)?.[1];
     const model = target ? models.get(target) : undefined;
     if (!model) continue;
+    const removed = models.get(id);
     models.delete(id);
+    if (!model.contextWindow && removed?.contextWindow) model.contextWindow = removed.contextWindow;
     model.aliases = [...(model.aliases ?? []), id];
   }
   const list = [...models.values()].map((m) => ({ m, ...partsOf(m.id), vendor: m.id.includes("/") ? m.id.split("/")[0]! : (partsOf(m.id).family[0] ?? "") }));
@@ -89,8 +97,35 @@ export function modelToRun(tuning: AgentTuning | null, model: string, effort: st
 }
 
 /**
+ * Resolves a model's trusted context window size (tokens), prioritizing local CLI model metadata
+ * (`tuning.models[].contextWindow`, e.g. from `codex debug models`) before falling back to the
+ * conservative static table `knownModelContextLimit`. Returns `null` when unknown — never guesses.
+ */
+export function modelContextLimit(model: string | null | undefined, tuning?: Pick<AgentTuning, "models"> | null): number | null {
+  const raw = model?.trim();
+  if (!raw) return null;
+  const lower = raw.toLowerCase();
+  const short = lower.includes("/") ? lower.slice(lower.lastIndexOf("/") + 1) : lower;
+  const baseOf = EFFORT_END.exec(short)?.[1];
+  const models = tuning?.models ?? [];
+  for (const m of models) {
+    if (typeof m.contextWindow !== "number" || m.contextWindow <= 0) continue;
+    const mid = m.id.toLowerCase();
+    if (
+      mid === lower ||
+      mid === short ||
+      (baseOf && mid === baseOf) ||
+      m.aliases?.some((a) => a.toLowerCase() === lower || a.toLowerCase() === short)
+    ) {
+      return Math.round(m.contextWindow);
+    }
+  }
+  return knownModelContextLimit(raw);
+}
+
+/**
  * Known context window size (tokens) for recognized model families when a CLI does not report `contextWindow` itself.
- * Returns `null` for unrecognized models — never guesses a fake limit.
+ * Returns `null` for unrecognized or variant-dependent models (such as GPT-6 variants whose windows differ per model) — never guesses a fake limit.
  */
 export function knownModelContextLimit(model: string | null | undefined): number | null {
   const raw = model?.trim().toLowerCase();

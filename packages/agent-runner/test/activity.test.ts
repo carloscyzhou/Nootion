@@ -3,7 +3,9 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { asOneAnswer, createAntigravityTranscriptWatcher, lineReader, toolEventsIn, toolsIn, watchStream, watchToolStream, type ToolActivityUpdate } from "../src/activity.js";
+import { readCodexSessionContext } from "../src/account.js";
+import { asOneAnswer, createAntigravityTranscriptWatcher, effectiveContextWindow, lineReader, readContextLimit, readContextTokens, toolEventsIn, toolsIn, watchRun, watchStream, watchToolStream, type RunProgress, type ToolActivityUpdate } from "../src/activity.js";
+import { codexModels, readLocalCodexModelContextLimit } from "../src/clis.js";
 import { AgentRunner, invocation, extractSessionId, parseCliUsageAndOutput } from "../src/index.js";
 
 const lines = (...events: object[]) => events.map((e) => JSON.stringify(e)).join("\n");
@@ -810,5 +812,301 @@ describe("real-time activity flush throttling and serialization", () => {
     const parsedUnknown = parseCliUsageAndOutput(unknownStream);
     expect(parsedUnknown.contextTokens).toBe(18_500);
     expect(parsedUnknown.contextLimit).toBeUndefined();
+  });
+
+  it("extracts real Codex GPT-6 model_context_window and latest-turn last_token_usage without impersonating cumulative multi-tool usage", () => {
+    // 1. Nested Codex event_msg token_count: uses last_token_usage (48K), NOT cumulative total_token_usage (336.2K), and reads model_context_window (258.4K)
+    const codexNestedStream = asOneAnswer(
+      lines(
+        { type: "thread.started", thread_id: "thr-gpt6-1" },
+        { type: "turn_context", payload: { model: "gpt-6.3-astra" } },
+        { type: "item.completed", item: { type: "command_execution", command: "pnpm test", exit_code: 0 } },
+        {
+          type: "event_msg",
+          payload: {
+            type: "token_count",
+            info: {
+              model_context_window: 258_400,
+              last_token_usage: { input_tokens: 48_000, cached_input_tokens: 40_000, output_tokens: 600, total_tokens: 48_600 },
+              total_token_usage: { input_tokens: 336_200, cached_input_tokens: 300_000, output_tokens: 4_100, total_tokens: 340_300 },
+            },
+          },
+        },
+        { type: "item.completed", item: { type: "agent_message", text: "all fixed" } },
+        { type: "turn.completed", usage: { input_tokens: 336_200, cached_input_tokens: 300_000, output_tokens: 4_100, total_tokens: 340_300 } },
+      ),
+    );
+    expect(parseCliUsageAndOutput(codexNestedStream)).toMatchObject({
+      text: "all fixed",
+      model: "gpt-6.3-astra",
+      contextTokens: 48_000,
+      contextLimit: 258_400,
+    });
+
+    // 2. Multi-tool Codex exec --json WITHOUT token_count in stdout: never passes cumulative 336.2K off as single-turn contextTokens
+    const codexMultiToolCumulativeOnly = asOneAnswer(
+      lines(
+        { type: "thread.started", thread_id: "thr-gpt6-2", model: "gpt-6.3-astra" },
+        { type: "item.completed", item: { type: "command_execution", command: "git status", exit_code: 0 } },
+        { type: "item.completed", item: { type: "agent_message", text: "done" } },
+        { type: "turn.completed", usage: { input_tokens: 336_200, cached_input_tokens: 300_000, output_tokens: 4_100, total_tokens: 340_300 } },
+      ),
+    );
+    const parsedMulti = parseCliUsageAndOutput(codexMultiToolCumulativeOnly);
+    expect(parsedMulti.text).toBe("done");
+    expect(parsedMulti.tokensUsed).toBeGreaterThan(0);
+    expect(parsedMulti.contextTokens).toBeUndefined();
+    expect(parsedMulti.contextLimit).toBeUndefined();
+
+    // 3. watchRun handles nested Codex token_count + turn_context and ignores cumulative turn.completed contextTokens after tool calls
+    const progress: RunProgress[] = [];
+    const watcher = watchRun((p) => progress.push(p));
+    for (const ev of [
+      { type: "thread.started", thread_id: "thr-gpt6-3" },
+      { type: "turn_context", payload: { model: "gpt-6.2-sol" } },
+      { type: "item.started", item: { type: "command_execution" } },
+      {
+        type: "event_msg",
+        payload: {
+          type: "token_count",
+          info: {
+            model_context_window: 475_000,
+            last_token_usage: { input_tokens: 61_500, cached_input_tokens: 55_000, output_tokens: 300, total_tokens: 61_800 },
+            total_token_usage: { input_tokens: 240_000, cached_input_tokens: 210_000, output_tokens: 2_000, total_tokens: 242_000 },
+          },
+        },
+      },
+      { type: "turn.completed", usage: { input_tokens: 240_000, cached_input_tokens: 210_000, output_tokens: 2_000, total_tokens: 242_000 } },
+    ]) {
+      watcher(Buffer.from(`${JSON.stringify(ev)}\n`));
+    }
+    expect(progress.find((p) => p.model === "gpt-6.2-sol")).toBeTruthy();
+    expect(progress.find((p) => p.contextTokens === 61_500 && p.contextLimit === 475_000)).toBeTruthy();
+    // Final turn.completed must NOT overwrite contextTokens with cumulative 240,000
+    expect(progress.at(-1)?.contextTokens).toBeUndefined();
+
+    // 4. Direct helper edge cases: total_token_usage alone never returns as contextTokens; effective_context_window_percent is applied
+    expect(readContextTokens({ info: { total_token_usage: { input_tokens: 336_200 } } })).toBe(0);
+    expect(readContextLimit({ payload: { info: { model_context_window: 258_400 } } })).toBe(258_400);
+    expect(effectiveContextWindow(272_000, 95)).toBe(258_400);
+    expect(effectiveContextWindow(500_000, 95)).toBe(475_000);
+
+    // 5. Gemini CLI multi-tool stream without per-message usage does NOT treat cumulative stats.input_tokens as contextTokens
+    const geminiMulti = asOneAnswer(
+      lines(
+        { type: "init", session_id: "gem-1", model: "gemini-2.5-pro" },
+        { type: "tool_use", tool_id: "t1", tool_name: "read_file", parameters: { path: "a.ts" } },
+        { type: "tool_result", tool_id: "t1", output: "ok" },
+        { type: "message", role: "assistant", content: "checked" },
+        { type: "result", status: "success", stats: { input_tokens: 320_000, cached: 250_000, output_tokens: 1_200, total_tokens: 321_200, tool_calls: 3 } },
+      ),
+    );
+    const parsedGem = parseCliUsageAndOutput(geminiMulti);
+    expect(parsedGem.contextLimit).toBe(1_000_000);
+    expect(parsedGem.contextTokens).toBeUndefined();
+  });
+
+  it("reads trusted Codex local model metadata (codex debug models, models_cache.json, config.toml) and session rollout token_count", () => {
+    const models = codexModels(
+      JSON.stringify({
+        models: [
+          { slug: "gpt-6.3-astra", visibility: "list", context_window: 272_000, effective_context_window_percent: 95, supported_reasoning_levels: [{ effort: "low" }, { effort: "high" }] },
+          { slug: "gpt-6.2-sol", visibility: "list", context_window: 500_000, effective_context_window_percent: 95, supported_reasoning_levels: [{ effort: "medium" }] },
+          { slug: "hidden-exp", visibility: "hide", context_window: 272_000 },
+        ],
+      }),
+    );
+    expect(models).toEqual([
+      { id: "gpt-6.3-astra", efforts: ["low", "high"], contextWindow: 258_400 },
+      { id: "gpt-6.2-sol", efforts: ["medium"], contextWindow: 475_000 },
+    ]);
+
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "nootion-codex-meta-"));
+    try {
+      const codexDir = path.join(tmpHome, ".codex");
+      const sessionsDir = path.join(codexDir, "sessions", "2026", "12", "31");
+      fs.mkdirSync(sessionsDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(codexDir, "models_cache.json"),
+        JSON.stringify({
+          models: [
+            { slug: "gpt-6.3-astra", context_window: 272_000, effective_context_window_percent: 95 },
+            { slug: "gpt-6.2-sol", context_window: 500_000, effective_context_window_percent: 95 },
+          ],
+        }),
+      );
+      expect(readLocalCodexModelContextLimit("gpt-6.3-astra", tmpHome, {})).toBe(258_400);
+      expect(readLocalCodexModelContextLimit("gpt-6.2-sol", tmpHome, {})).toBe(475_000);
+      expect(readLocalCodexModelContextLimit("unknown-future-gpt", tmpHome, {})).toBeNull();
+
+      // Explicit config.toml override takes priority
+      fs.writeFileSync(path.join(codexDir, "config.toml"), 'model = "gpt-6.3-astra"\nmodel_context_window = 200000\n');
+      expect(readLocalCodexModelContextLimit("gpt-6.3-astra", tmpHome, {})).toBe(200_000);
+
+      // Session rollout matching threadId provides real last_token_usage + model_context_window + turn_context model
+      const threadId = "019b7a2c-9999-7777-8888-abcdef123456";
+      fs.writeFileSync(
+        path.join(sessionsDir, `rollout-2026-12-31T17-00-00-${threadId}.jsonl`),
+        lines(
+          { type: "turn_context", payload: { model: "gpt-6.3-astra" } },
+          {
+            type: "event_msg",
+            payload: {
+              type: "token_count",
+              info: {
+                model_context_window: 258_400,
+                last_token_usage: { input_tokens: 52_300, cached_input_tokens: 48_000, output_tokens: 420, total_tokens: 52_720 },
+                total_token_usage: { input_tokens: 336_200, cached_input_tokens: 300_000, output_tokens: 3_200, total_tokens: 339_400 },
+              },
+            },
+          },
+        ),
+      );
+      expect(readCodexSessionContext(threadId, tmpHome, {})).toEqual({
+        contextTokens: 52_300,
+        contextLimit: 258_400,
+        model: "gpt-6.3-astra",
+      });
+      expect(readCodexSessionContext("nonexistent-thread-id", tmpHome, {})).toBeNull();
+    } finally {
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps Runner session continuation and auto-compact trigger unified across auto, off, custom settings, and manual /compact", async () => {
+    const calls: { url: string; body: Record<string, unknown> }[] = [];
+    let replySeq = 100;
+    const server = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        const body = chunks.length ? (JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>) : {};
+        calls.push({ url: req.url ?? "", body });
+        res.writeHead(200, { "content-type": "application/json" });
+        if ((req.url ?? "").endsWith("/messages")) {
+          res.end(JSON.stringify({ message: { id: `reply-${calls.length}`, seq: ++replySeq } }));
+        } else if ((req.url ?? "").endsWith("/heartbeat")) {
+          res.end(JSON.stringify({ ok: true, agent: { id: "a1", runningTaskIds: [] } }));
+        } else {
+          res.end(JSON.stringify({ ok: true }));
+        }
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "nootion-runner-ac-"));
+    try {
+      const resumedSessions: (string | undefined)[] = [];
+      const runner = new AgentRunner({
+        baseUrl: `http://127.0.0.1:${port}`,
+        agentToken: "nta_test",
+        kind: "codex",
+        repoDir: tmpDir,
+        dataDir: tmpDir,
+        answerer: async (input) => {
+          resumedSessions.push(input.sessionId);
+          return {
+            text: input.prompt?.includes("Sum up a conversation") ? "Condensed summary." : "Reply ok.",
+            tokensUsed: 1200,
+            inputTokens: 900,
+            outputTokens: 300,
+            contextTokens: 48_000,
+            contextLimit: 258_400,
+            model: "gpt-6.3-astra",
+            costCentsUsed: 0,
+            sessionId: input.sessionId ?? "sess-gpt6-1",
+          };
+        },
+      });
+      (runner as unknown as { running: boolean }).running = true;
+      const history = Array.from({ length: 8 }, (_, i) => ({
+        id: `m${i + 1}`,
+        seq: i + 1,
+        fromType: i % 2 === 0 ? ("human" as const) : ("agent" as const),
+        senderName: i % 2 === 0 ? "Carlos" : "codex",
+        body: "x".repeat(3_500), // 28,000 chars (> 24K) and 8 messages (> 6)
+      }));
+      const me = {
+        id: "a1",
+        name: "codex",
+        kind: "codex",
+        duty: "",
+        model: "gpt-6.3-astra",
+        effort: "",
+        capabilities: [],
+        tuning: { model: true, efforts: ["low", "high"], models: [{ id: "gpt-6.3-astra", contextWindow: 258_400 }] },
+      };
+      const runTurn = async (
+        chatPatch: Record<string, unknown>,
+        msg: { id: string; seq: number; body: string },
+      ) => {
+        const ctx = {
+          chat: {
+            id: "c1",
+            spaceId: "s1",
+            projectId: null,
+            title: "GPT-6",
+            summary: "",
+            summarizedSeq: 0,
+            model: "gpt-6.3-astra",
+            effort: "",
+            contextTokens: 48_000,
+            contextLimit: 258_400,
+            autoCompactMode: "auto",
+            autoCompactThreshold: null,
+            autoCompactUnit: "chars",
+            ...chatPatch,
+          },
+          rules: "",
+          team: [],
+          tasks: [],
+          memory: [],
+          messages: [...history, { id: msg.id, seq: msg.seq, fromType: "human" as const, senderName: "Carlos", body: msg.body }],
+        };
+        await (
+          runner as unknown as {
+            answerTogether: (s: string, b: unknown[], c: unknown, r: () => Promise<unknown>, m: unknown, sig: AbortSignal) => Promise<void>;
+          }
+        ).answerTogether(
+          "s1",
+          [{ id: msg.id, seq: msg.seq, threadId: "chat:c1", spaceId: "s1", fromType: "human", senderName: "Carlos", body: msg.body, kind: "message", createdAt: new Date().toISOString(), mentions: [], readBy: [] }],
+          ctx,
+          async () => ctx,
+          me,
+          new AbortController().signal,
+        );
+      };
+
+      // 1. Auto mode on GPT-6 (258.4K window, 48K tokens, 28K chars): does NOT trigger premature summary & establishes session
+      await runTurn({}, { id: "m9", seq: 9, body: "keep going" });
+      expect(calls.some((c) => c.url.endsWith("/summary"))).toBe(false);
+      expect(resumedSessions.at(-1)).toBeUndefined();
+
+      // 2. Setting autoCompactMode="off" even at 250K tokens: continues existing session and skips auto-compact
+      history.push(
+        { id: "m9", seq: 9, fromType: "human", senderName: "Carlos", body: "keep going" },
+        { id: "r1", seq: replySeq, fromType: "agent", senderName: "codex", body: "Reply ok." },
+      );
+      await runTurn({ autoCompactMode: "off", contextTokens: 250_000 }, { id: "m10", seq: replySeq + 1, body: "next step" });
+      expect(calls.some((c) => c.url.endsWith("/summary"))).toBe(false);
+      expect(resumedSessions.at(-1)).toBe("sess-gpt6-1");
+
+      // 3. Manual /compact STILL works when autoCompactMode="off", posts /summary, resets context, and clears session for the next turn
+      history.push(
+        { id: "m10", seq: replySeq - 1, fromType: "human", senderName: "Carlos", body: "next step" },
+        { id: "r2", seq: replySeq, fromType: "agent", senderName: "codex", body: "Reply ok." },
+      );
+      await runTurn({ autoCompactMode: "off", contextTokens: 250_000 }, { id: "m11", seq: replySeq + 1, body: "/compact" });
+      expect(calls.some((c) => c.url.endsWith("/summary"))).toBe(true);
+      const resetHb = calls.filter((c) => c.url.endsWith("/heartbeat")).at(-1);
+      expect(resetHb?.body).toMatchObject({ chatId: "c1", contextTokens: 0, contextLimit: 258_400 });
+
+      // 4. Subsequent turn after /compact starts a fresh session (no stale sessionId reused)
+      await runTurn({ autoCompactMode: "off", summary: "Condensed summary.", summarizedSeq: replySeq, contextTokens: 0 }, { id: "m12", seq: replySeq + 2, body: "fresh question" });
+      expect(resumedSessions.at(-1)).toBeUndefined();
+    } finally {
+      server.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

@@ -39,6 +39,8 @@ import type {
   AgentStatus,
   AgentTaskPriority,
   AgentTaskStatus,
+  ChatAutoCompactMode,
+  ChatAutoCompactUnit,
   ChatBackupMode,
   CoverCredit,
   CustomTheme,
@@ -1743,6 +1745,10 @@ export const agentChats = sqliteTable(
     /** Latest turn's real context window occupancy (tokens) and model context limit reported by runner. */
     contextTokens: integer("context_tokens"),
     contextLimit: integer("context_limit"),
+    /** Persisted Nootion auto-compact settings (does not affect CLI native compaction). */
+    autoCompactMode: text("auto_compact_mode").$type<ChatAutoCompactMode>().notNull().default("auto"),
+    autoCompactThreshold: integer("auto_compact_threshold"),
+    autoCompactUnit: text("auto_compact_unit").$type<ChatAutoCompactUnit>().notNull().default("chars"),
     archivedAt: integer("archived_at", { mode: "timestamp_ms" }),
     createdAt: createdAt(),
     updatedAt: integer("updated_at", { mode: "timestamp_ms" })
