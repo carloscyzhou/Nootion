@@ -340,6 +340,10 @@ export class PersonalRunnerControl {
   }
 
   private async request<T>(apiPath: string, body: unknown, signal?: AbortSignal): Promise<{ ok: boolean; status: number; data: T | null }> {
+    const current = readControlConfig(this.opts.home, this.opts.dataDir);
+    if (current && current.runnerId === this.opts.config.runnerId && current.baseUrl === this.opts.config.baseUrl) {
+      this.opts.config.runnerToken = current.runnerToken;
+    }
     const res = await this.fetchFn(`${this.baseUrl}${apiPath}`, {
       method: "POST",
       headers: {
@@ -383,6 +387,8 @@ export class PersonalRunnerControl {
     });
     if (res.status === 401) {
       this.log("Personal runner token revoked on server; stopping control loop.");
+      const current = readControlConfig(this.opts.home, this.opts.dataDir);
+      if (current?.runnerToken === this.opts.config.runnerToken) clearControlConfig(this.opts.home, this.opts.dataDir);
       await this.stop();
       return [];
     }

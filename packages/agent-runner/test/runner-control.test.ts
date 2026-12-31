@@ -16,7 +16,7 @@ import {
   runWhitelistedCliAction,
   WHITELISTED_CLI_SPECS,
 } from "../src/cli-tools.js";
-import { bindPersonalRunner, claimPersonalRunner, extractAuthUrl, PersonalRunnerControl, readControlConfig, type PersonalRunnerControlConfig } from "../src/control.js";
+import { bindPersonalRunner, claimPersonalRunner, extractAuthUrl, PersonalRunnerControl, readControlConfig, saveControlConfig, type PersonalRunnerControlConfig } from "../src/control.js";
 import { Fleet } from "../src/fleet.js";
 import { cliEnvForAccount, createAccount, deleteAccount, getAccount, listAccounts } from "../src/accounts.js";
 import { savedConnections } from "../src/connect.js";
@@ -119,6 +119,44 @@ describe("CLI version detection & whitelisted install/upgrade", () => {
 });
 
 describe("PersonalRunnerControl remote login, loopback callback & lifecycle commands", () => {
+  it("uses a rotated control token from control.json for subsequent requests", async () => {
+    const dataDir = path.join(home, ".nootion-rotated-control");
+    const config = makeConfig();
+    saveControlConfig(home, config, dataDir);
+    const auth: string[] = [];
+    const ctrl = new PersonalRunnerControl({
+      home,
+      dataDir,
+      config,
+      fetchFn: (async (_input, init) => {
+        auth.push((init?.headers as Record<string, string>).authorization);
+        return new Response(JSON.stringify({ commands: [] }), { status: 200 });
+      }) as typeof fetch,
+    });
+
+    const next = { ...config, runnerToken: "ntr_rotated_token" };
+    saveControlConfig(home, next, dataDir);
+    await ctrl.sendHeartbeat([]);
+    expect(auth).toEqual(["Bearer ntr_rotated_token"]);
+  });
+
+  it("does not delete a newly rotated control config when an old-token request gets 401", async () => {
+    const dataDir = path.join(home, ".nootion-rotated-control-401");
+    const config = makeConfig();
+    saveControlConfig(home, config, dataDir);
+    const ctrl = new PersonalRunnerControl({
+      home,
+      dataDir,
+      config,
+      fetchFn: (async () => {
+        saveControlConfig(home, { ...config, runnerToken: "ntr_rotated_token" }, dataDir);
+        return new Response("{}", { status: 401 });
+      }) as typeof fetch,
+    });
+    await ctrl.sendHeartbeat([]);
+    expect(readControlConfig(home, dataDir)?.runnerToken).toBe("ntr_rotated_token");
+  });
+
   it("extracts HTTPS OAuth URL from ANSI output while ignoring localhost URLs", () => {
     const raw =
       "Listening on http://localhost:1455/callback\n\u001b[34mhttps://auth.openai.com/oauth/authorize?client_id=abc&state=xyz.\u001b[0m\n";
