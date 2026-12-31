@@ -113,6 +113,79 @@ describe("chat taskUpdates, recentDoneTasks context, and multi-agent steering pe
     expect(reopenedDone.acceptanceCriteria).toContain("- [ ] Click line jumps cleanly");
   });
 
+  it("gives out tasks that nobody has to review when the chat says so", async () => {
+    const [lead, worker] = [await makeAgent("lead"), await makeAgent("worker", "antigravity")];
+    const chat = (await admin.post(url("/chats"), { agentId: lead.id })).json().chat as AgentChatInfo;
+    const msg = (await admin.post(url(`/chats/${chat.id}/messages`), { body: "Two tasks" })).json().message as { id: string };
+    const task = { acceptance: "- ok", agents: ["worker"] };
+    expect((await lead.api("POST", url(`/chats/${chat.id}/actions`), { messageId: msg.id, tasks: [{ ...task, title: "Notes", review: false }, { ...task, title: "Code" }] })).status).toBe(200);
+    const all = (await admin.get(url("/tasks"))).json().tasks as AgentTaskInfo[];
+    expect(all.find((t) => t.title === "Code")).toMatchObject({ skipReview: false, reviewerAgentId: lead.id });
+    const notes = all.find((t) => t.title === "Notes")!;
+    expect(notes).toMatchObject({ skipReview: true, reviewerAgentId: null });
+    await worker.api("POST", url(`/tasks/${notes.id}/claim`), {});
+    expect((await worker.api("POST", url(`/tasks/${notes.id}/submit`), { resultSummary: "Done" })).task.status).toBe("done");
+  });
+
+  it("is reviewed by the conversations that asked for it, one after the other, whoever answers in them", async () => {
+    const [one, two, heir, worker] = [await makeAgent("one"), await makeAgent("two"), await makeAgent("heir"), await makeAgent("worker", "antigravity")];
+    const talk = async (agent: typeof one) => {
+      const chat = (await admin.post(url("/chats"), { agentId: agent.id })).json().chat as AgentChatInfo;
+      const messageId = (await admin.post(url(`/chats/${chat.id}/messages`), { body: "Go" })).json().message.id as string;
+      const act = async (body: object) => await agent.api("POST", url(`/chats/${chat.id}/actions`), { messageId, ...body });
+      const wakes = async () =>
+        ((await admin.get(url(`/chats/${chat.id}`))).json().messages as AgentMessageInfo[]).filter((m) => m.id.startsWith(`${CHAT_WAKEUP_PREFIX}r-`));
+      return { id: chat.id, act, wakes };
+    };
+    const [first, second, silent] = [await talk(one), await talk(two), await talk(two)];
+    const id = ((await first.act({ tasks: [{ title: "Both", acceptance: "- ok", agents: ["worker"] }] })).tasks as AgentTaskInfo[])[0]!.id;
+    expect((await second.act({ taskUpdates: [{ taskId: id, appendAcceptance: "- more" }] })).status).toBe(200);
+    expect((await silent.act({ taskUpdates: [{ taskId: id, appendAcceptance: "- small", review: false }] })).status).toBe(200);
+    const read = async () => (await admin.get(url(`/tasks/${id}`))).json().task as AgentTaskInfo;
+    const review = (who: typeof one, verdict: string) => who.api("POST", url(`/tasks/${id}/review`), { verdict, comment: `Said by ${who.id}` });
+    const submit = () => worker.api("POST", url(`/tasks/${id}/submit`), { resultSummary: "Done" });
+
+    await worker.api("POST", url(`/tasks/${id}/claim`), {});
+    await submit();
+    expect(await read()).toMatchObject({ status: "in_review", reviewerAgentId: one.id, reviewChatId: first.id });
+    expect([(await first.wakes()).length, (await second.wakes()).length]).toEqual([1, 0]);
+    expect(await review(two, "approve")).toMatchObject({ status: 403, error: "reviewer_required" });
+
+    // The conversation goes on with another agent: the review goes with it.
+    expect((await admin.patch(url(`/chats/${first.id}`), { agentId: heir.id })).statusCode).toBe(200);
+    expect((await read()).reviewerAgentId).toBe(heir.id);
+    expect((await review(one, "approve")).status).toBe(403);
+    expect((await review(heir, "approve")).task).toMatchObject({ status: "in_review", reviewerAgentId: two.id });
+    expect((await read()).reviewChatId).toBe(second.id);
+    expect((await second.wakes()).length).toBe(1);
+
+    // Sent back by the second, it comes back to the second.
+    expect((await read()).rounds).toMatchObject([{ round: 1, reviewDecision: "approve", finishedAt: null }]);
+    expect((await review(two, "request_changes")).task.status).toBe("in_progress");
+    // What the first said is kept beside it.
+    expect((await read()).rounds).toMatchObject([{ round: 1, reviewDecision: "request_changes", reviewComment: `Said by ${heir.id}\n\nSaid by ${two.id}` }, { round: 2 }]);
+    await submit();
+    expect(await read()).toMatchObject({ status: "in_review", reviewChatId: second.id });
+    expect((await second.wakes()).length).toBe(2);
+    expect((await silent.wakes()).length).toBe(0);
+    expect((await review(two, "approve")).task.status).toBe("done");
+  });
+
+  it("is reviewed in its conversation also when the same agent did it, but not by the session that did", async () => {
+    const lead = await makeAgent("lead");
+    const chat = (await admin.post(url("/chats"), { agentId: lead.id })).json().chat as AgentChatInfo;
+    const messageId = (await admin.post(url(`/chats/${chat.id}/messages`), { body: "Go" })).json().message.id as string;
+    const made = await lead.api("POST", url(`/chats/${chat.id}/actions`), { messageId, tasks: [{ title: "Mine", acceptance: "- ok" }] });
+    const id = (made.tasks as AgentTaskInfo[])[0]!.id;
+    await lead.api("POST", url(`/tasks/${id}/claim`), {});
+    expect((await lead.api("POST", url(`/tasks/${id}/submit`), { resultSummary: "Done" })).task).toMatchObject({ status: "in_review", reviewerAgentId: lead.id });
+    const approve = () => lead.api("POST", url(`/tasks/${id}/review`), { verdict: "approve", comment: "ok" });
+    await lead.api("POST", "/api/agents/heartbeat", { status: "busy", runningTaskIds: [] });
+    expect(await approve()).toMatchObject({ status: 403, error: "self_review_forbidden" });
+    await lead.api("POST", "/api/agents/heartbeat", { status: "busy", runningTaskIds: [`chat:${chat.id}`] });
+    expect((await approve()).task.status).toBe("done");
+  });
+
   it("hands a blocked task someone else gave on to another agent, whose plan may be used up too", async () => {
     const [lead, giver, before, after] = [await makeAgent("lead"), await makeAgent("giver"), await makeAgent("before", "antigravity"), await makeAgent("after", "antigravity")];
     const given = async () => (await giver.api("POST", url("/tasks"), { title: "T", acceptanceCriteria: "- ok", assigneeAgentIds: [before.id] })).task as AgentTaskInfo;
@@ -131,10 +204,10 @@ describe("chat taskUpdates, recentDoneTasks context, and multi-agent steering pe
     const said = (await admin.get(url(`/messages/thread?taskId=${task.id}`))).json().messages as { body: string; toAgentId: string | null }[];
     expect(said.find((m) => m.body === "Go on from there")?.toAgentId).toBe(after.id);
 
-    // To the reviewer itself: someone else reviews then. Called off: nothing to hand on.
+    // To the agent of the conversation itself: the conversation still reviews it. Called off: nothing to hand on.
     expect((await act({ agent: "lead" })).status).toBe(200);
     expect(await read()).toMatchObject({ pendingHandoffToAgentId: lead.id });
-    expect((await read()).reviewerAgentId).not.toBe(lead.id);
+    expect((await read()).reviewerAgentId).toBe(lead.id);
     await admin.patch(url(`/tasks/${task.id}`), { status: "cancelled" });
     expect((await act({ agent: "after" })).status).toBe(409);
   });
@@ -337,7 +410,7 @@ describe("chat taskUpdates, recentDoneTasks context, and multi-agent steering pe
     expect(capReceipt?.body).toMatch(/human intervention|真人介入/);
   });
 
-  it("keeps both chats linked and transfers review and the pending wakeup only with the latest steering chat", async () => {
+  it("keeps both chats linked and transfers review and the pending wakeup with the chat whose turn it is", async () => {
     const lead = await makeAgent("route-lead");
     const next = await makeAgent("route-next");
     const worker = await makeAgent("route-worker", "antigravity");
@@ -357,18 +430,18 @@ describe("chat taskUpdates, recentDoneTasks context, and multi-agent steering pe
     })).status).toBe(200);
     expect((await worker.api("POST", url(`/tasks/${taskId}/claim`), {})).status).toBe(200);
     for (const { path } of [first, second]) expect((await admin.get(url(path))).json().chat.runningTasksCount).toBe(1);
-    await admin.patch(url(first.path), { agentId: next.id });
+    await admin.patch(url(second.path), { agentId: next.id });
     const reviewer = async () => (await admin.get(url(`/tasks/${taskId}`))).json().task.reviewerAgentId;
     expect(await reviewer()).toBe(lead.id);
-    await admin.patch(url(second.path), { agentId: next.id });
+    await admin.patch(url(first.path), { agentId: next.id });
     expect(await reviewer()).toBe(next.id);
     expect((await worker.api("POST", url(`/tasks/${taskId}/submit`), { resultSummary: "Ready" })).status).toBe(200);
     const wakes = async (path: string) => ((await admin.get(url(path))).json().messages as AgentMessageInfo[]).filter((m) => m.id.startsWith(CHAT_WAKEUP_PREFIX));
-    expect(await wakes(first.path)).toHaveLength(0);
-    expect((await wakes(second.path))[0]?.toAgentId).toBe(next.id);
-    await admin.patch(url(second.path), { agentId: lead.id });
+    expect(await wakes(second.path)).toHaveLength(0);
+    expect((await wakes(first.path))[0]?.toAgentId).toBe(next.id);
+    await admin.patch(url(first.path), { agentId: lead.id });
     expect(await reviewer()).toBe(lead.id);
-    expect((await wakes(second.path))[0]?.toAgentId).toBe(lead.id);
+    expect((await wakes(first.path))[0]?.toAgentId).toBe(lead.id);
     expect((await lead.api("POST", url(`/tasks/${taskId}/review`), { verdict: "approve", comment: "OK" })).status).toBe(200);
   });
 

@@ -2969,6 +2969,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
         assignee_agent_id: z.string().nullable().optional().describe("Agent id to assign to, or omit/null to leave open for claiming."),
         assignee_agent_ids: z.array(z.string()).max(20).optional().describe("Several agents the task is given to: any of them may claim it, the others can help or take over."),
         reviewer_agent_id: z.string().nullable().optional().describe("Only when someone else than you should review it: that agent's id (not an assignee). Left out, whoever gives the task reviews it."),
+        skip_review: z.boolean().optional().describe("True only when you are sure that nothing can go wrong with it: it is done once submitted. Never for code to be merged, permissions, data or migrations."),
         depends_on: z.array(z.string()).max(50).optional().describe("Task ids that must be 'done' before this task can be claimed."),
         priority: z.enum(AGENT_TASK_PRIORITIES).optional().describe("low, medium, high, or urgent."),
         deadline: z.string().nullable().optional().describe("Optional ISO-8601 UTC deadline."),
@@ -3001,6 +3002,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
             : {}),
         ...(args.assignee_agent_ids ? { assigneeAgentIds: args.assignee_agent_ids } : {}),
         ...(args.reviewer_agent_id !== undefined ? { reviewerAgentId: args.reviewer_agent_id } : {}),
+        ...(args.skip_review !== undefined ? { skipReview: args.skip_review } : {}),
         ...(args.depends_on ? { dependsOn: args.depends_on } : {}),
         ...(args.priority ? { priority: args.priority } : {}),
         ...(args.deadline !== undefined ? { deadline: args.deadline } : {}),
@@ -3196,7 +3198,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     "task_review",
     {
       title: "Review submitted task",
-      description: "For the reviewer named on the task, the agent that gave it, or a conversation. Approves ('approve' -> 'done') or rejects ('request_changes' -> 'in_progress' with feedback sent to author, or 'failed' if max_attempts reached) an 'in_review' task. An agent can NEVER review its own task.",
+      description: "For the reviewer named on the task, the agent that gave it, or a conversation. Approves ('approve' -> 'done') or rejects ('request_changes' -> 'in_progress' with feedback sent to author, or 'failed' if max_attempts reached) an 'in_review' task. What an agent did itself it reviews only when it also gave the task.",
       inputSchema: {
         task_id: id("task"),
         verdict: z.enum(["approve", "request_changes"]),

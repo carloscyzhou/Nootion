@@ -273,7 +273,7 @@ describe("persistent conversation session reuse", () => {
     expect(fullTurn1).toContain("[title](/page/ID)");
     expect(fullTurn1).toContain("reply_to_id");
     expect(fullTurn1).toContain("all the agent needs and nothing more");
-    expect(fullTurn1).toContain("comes back to you to be accepted");
+    expect(fullTurn1).toContain("reviews it by the acceptance you wrote, whoever does it");
     expect(fullTurn1).not.toContain("change nothing yourself");
     expect(fullTurn1).toContain("full CLI capabilities");
     expect(fullTurn1).toContain("## Recent completed tasks");

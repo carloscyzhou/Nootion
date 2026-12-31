@@ -219,8 +219,8 @@ describe("agents tabs matching, deduplication and titles", () => {
       agents: new Map([[agent.id, agent]]),
     };
 
-    expect(resolveAgentsTab("/agents", meta)).toMatchObject({ title: "AI Agents", icon: "agents" });
-    expect(resolveAgentsTab("/agents?space=w2", meta)).toMatchObject({ title: "AI Agents / Team Space", icon: "agents" });
+    expect(resolveAgentsTab("/agents", meta)).toMatchObject({ title: "Agents", icon: "agents" });
+    expect(resolveAgentsTab("/agents?space=w2", meta)).toMatchObject({ title: "Agents / Team Space", icon: "agents" });
     expect(resolveAgentsTab("/agents?project=p1", meta)).toMatchObject({ title: "Nootion Core", icon: "project", projectColor: "#2563eb" });
     expect(resolveAgentsTab("/agents?project=p1&task=board", meta)).toMatchObject({ title: "Nootion Core", icon: "project" });
     expect(resolveAgentsTab("/agents?project=p1&task=chat&chat=c1", meta)).toMatchObject({
@@ -242,7 +242,7 @@ describe("agents tabs matching, deduplication and titles", () => {
       tooltip: "Nootion Core / agy-macmini",
       icon: "agent",
     });
-    expect(resolveAgentsTab("/agents?task=quota", meta)).toMatchObject({ title: "Accounts & Usage", icon: "quota" });
+    expect(resolveAgentsTab("/agents?task=quota", meta)).toMatchObject({ title: "Accounts & Quota", icon: "quota" });
     expect(resolveAgentsTab("/agents?project=p1&task=activity", meta)).toMatchObject({ title: "Nootion Core / Activity", icon: "activity" });
     expect(resolveAgentsTab("/agents?project=p1&task=closed", meta)).toMatchObject({ title: "Nootion Core / Closed", icon: "closed" });
   });
