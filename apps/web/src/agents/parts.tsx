@@ -442,6 +442,31 @@ export function quotaWindowDetails(windows: readonly AgentPlanWindow[], quota?: 
   return lines.length ? lines.join("\n") : quotaText(quota ?? null, false) || (fallbackPct != null ? `${fallbackPct}%` : "");
 }
 
+/**
+ * Remaining plan of several accounts of one CLI, as the average used share of each matching window.
+ * Pay-as-you-go is left out: it is an extra cap, not the plan those accounts share.
+ */
+export function aggregateCliPlan(plans: readonly (AgentPlan | null | undefined)[]): AgentPlan | null {
+  const buckets = new Map<string, { name: string; minutes: number | null; used: number[]; resetsAt: string | null }>();
+  for (const plan of plans) {
+    for (const window of plan?.windows ?? []) {
+      if (window.usedPercent == null || /^pay-as-you-go$/i.test(window.name.trim())) continue;
+      const key = `${window.name.trim().toLowerCase()}|${window.minutes ?? ""}`;
+      const bucket = buckets.get(key) ?? { name: window.name, minutes: window.minutes, used: [], resetsAt: window.resetsAt };
+      bucket.used.push(window.usedPercent);
+      if (window.resetsAt && (!bucket.resetsAt || window.resetsAt < bucket.resetsAt)) bucket.resetsAt = window.resetsAt;
+      buckets.set(key, bucket);
+    }
+  }
+  const windows = [...buckets.values()].map((bucket) => ({
+    name: bucket.name,
+    minutes: bucket.minutes,
+    usedPercent: Math.round((bucket.used.reduce((sum, value) => sum + value, 0) / bucket.used.length) * 10) / 10,
+    resetsAt: bucket.resetsAt,
+  }));
+  return windows.length ? { at: new Date().toISOString(), windows } : null;
+}
+
 /** Compact circular remaining-quota indicator (short 5h + long 7d when available), color-coded by urgency with full details on hover. */
 export function QuotaRing({
   plan,

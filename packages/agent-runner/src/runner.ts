@@ -308,6 +308,9 @@ export class AgentRunner {
   private readonly held = new Map<string, { spaceId: string; message: AgentMessageInfo }>();
   private readonly toAnswer: { spaceId: string; message: AgentMessageInfo }[] = [];
   private answering = false;
+  /** Conversations being answered now. Different conversations run together, up to `tasksAtOnce`. */
+  private readonly answeringThreads = new Set<string>();
+  private pumpingAnswers = false;
   private reading: Promise<void> | null = null;
   private readAgain = false;
   private me: AgentWhoamiResponse["spaces"] = [];
@@ -391,7 +394,7 @@ export class AgentRunner {
 
   /** True when executing any task, chat turn, or queued message so auto-update never interrupts live work. */
   get isBusy(): boolean {
-    return this.slots.size > 0 || this.answering || this.toAnswer.length > 0 || this.postponed.length > 0 || this.working;
+    return this.slots.size > 0 || this.answering || this.answeringThreads.size > 0 || this.toAnswer.length > 0 || this.postponed.length > 0 || this.working;
   }
 
   private async api<T>(method: "GET" | "POST" | "PATCH" | "PUT" | "DELETE", apiPath: string, body?: unknown): Promise<T> {
@@ -1251,7 +1254,7 @@ export class AgentRunner {
         this.held.set(message.id, { spaceId, message });
         if (message.interrupt && message.threadId.startsWith("chat:")) this.interruptChat(spaceId, message);
         else {
-          if (this.answering) this.log("info", `Queued ${message.threadId} while answering another conversation`);
+          if (this.answeringThreads.size) this.log("info", `Queued ${message.threadId} while answering another conversation`);
           this.toAnswer.push({ spaceId, message });
         }
       }
@@ -1304,23 +1307,51 @@ export class AgentRunner {
     return agents.some((a) => a.id === message.fromAgentId && a.ownerUserId === me.ownerUserId);
   }
 
-  /** Answers one after the other, also while a task is being worked on. */
+  /** How many more conversations can start beside the work already running. */
+  private chatRoom(): number {
+    const busy = new Set([...this.slots.keys(), ...this.answeringThreads]);
+    return Math.max(1, this.tasksAtOnce) - busy.size;
+  }
+
+  /**
+   * Answers conversations side by side, up to as many as this agent does at once.
+   * Messages of one conversation stay in order. Other messages are still answered one after another.
+   */
   private async answerNext(): Promise<void> {
-    if (this.answering) return;
+    if (this.pumpingAnswers) return;
+    this.pumpingAnswers = true;
     this.answering = true;
     try {
       while (this.running && this.toAnswer.length) {
-        const { spaceId, message } = this.toAnswer.shift()!;
+        const index = this.toAnswer.findIndex(({ message }) => {
+          if (!message.threadId.startsWith("chat:")) return true;
+          if (this.answeringThreads.has(message.threadId) || this.slots.has(message.threadId)) return false;
+          return this.chatRoom() > 0;
+        });
+        if (index < 0) return;
+        const { spaceId, message } = this.toAnswer.splice(index, 1)[0]!;
         if (this.usedUp) {
           if (await this.passChat(spaceId, message)) continue;
           this.postponed.push({ spaceId, message });
           await this.sayLater(spaceId, message).catch((err) => this.log("warn", `Couldn't tell ${message.senderName}: ${(err as Error).message}`));
           continue;
         }
-        await this.answer(spaceId, message).catch((err) => this.log("error", `Couldn't answer ${message.senderName}: ${(err as Error).message}`));
+        if (!message.threadId.startsWith("chat:")) {
+          await this.answer(spaceId, message).catch((err) => this.log("error", `Couldn't answer ${message.senderName}: ${(err as Error).message}`));
+          continue;
+        }
+        this.answeringThreads.add(message.threadId);
+        void this.answer(spaceId, message)
+          .catch((err) => this.log("error", `Couldn't answer ${message.senderName}: ${(err as Error).message}`))
+          .finally(() => {
+            this.answeringThreads.delete(message.threadId);
+            void this.answerNext();
+          });
       }
     } finally {
-      this.answering = false;
+      this.answering = this.answeringThreads.size > 0;
+      this.pumpingAnswers = false;
+      if (this.running && this.toAnswer.length && this.chatRoom() > 0) void this.answerNext();
     }
   }
 

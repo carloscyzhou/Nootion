@@ -3,7 +3,7 @@ import { createElement } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it } from "vitest";
-import { AGENT_EVENT_TYPES, chosenModel, leastLeft, leftOf, setLocaleResolver, sanitizeAgentText, sortPlanWindows, type AgentInfo, type AgentMessageInfo, type AgentQuota, type AgentTaskInfo } from "@nootion/shared";
+import { AGENT_EVENT_TYPES, chosenModel, isQuotaThresholdReached, leastLeft, leftOf, setLocaleResolver, sanitizeAgentText, sortPlanWindows, type AgentInfo, type AgentMessageInfo, type AgentQuota, type AgentTaskInfo } from "@nootion/shared";
 import {
   agentBlockedCount,
   agentsOf,
@@ -809,8 +809,48 @@ describe("Runner -> CLI -> Account -> Quota grouping & ConnectAgents simplificat
     expect(r1Codex.find((r) => r.name === "codex-a2")?.thresholdReached).toBe(false);
     // Runner 2 has only its own codex account (no cross-talk from r1)
     expect((grouped.byRunner.get("r2")?.get("codex") ?? []).map((r) => r.name)).toEqual(["codex-b1"]);
-    // Unmatched legacy account is preserved cleanly in unattached
+    // A live agent whose fingerprint has not arrived yet stays visible.
     expect(grouped.unattached.map((r) => r.name)).toEqual(["claude-legacy"]);
+    expect(grouped.removed).toEqual([]);
+  });
+
+  it("drops a revoked agent that never had a CLI account, and keeps inactive conversation agents", () => {
+    const now = new Date("2026-12-31T12:00:00Z");
+    const mkAgent = (id: string, name: string, extra: Partial<AgentInfo> = {}): AgentInSpaces => {
+      const a = {
+        id: `ag-${id}`,
+        identityId: id,
+        spaceId: "s1",
+        ownerUserId: "u1",
+        ownerName: "Carlos",
+        name,
+        kind: "claude-code",
+        scope: "global" as const,
+        status: "offline" as const,
+        listening: false,
+        paused: false,
+        pausedReason: null,
+        quota: null,
+        plan: null,
+        planCheckedAt: null,
+        budget: { tokensUsedToday: 0, costCentsUsedToday: 0, usageResetDay: "2026-12-31" },
+        ...extra,
+      } as unknown as AgentInfo;
+      return { id, agent: a, members: [a], spaces: ["s1"] } as unknown as AgentInSpaces;
+    };
+    const grouped = groupAccountsByRunnerAndCli(
+      [],
+      [
+        mkAgent("id-gone", "old-no-account", { revokedAt: now.toISOString() }),
+        mkAgent("id-chat", "chat-helper", { scope: "conversation", status: "offline" }),
+        mkAgent("id-live-chat", "live-chat", { scope: "conversation", status: "online" }),
+      ],
+      [],
+      now,
+    );
+    expect(grouped.allRows.map((row) => row.name)).toEqual([]);
+    expect(grouped.unattached).toEqual([]);
+    expect(grouped.removed.map((row) => row.name)).toEqual(["chat-helper"]);
   });
 
   it("keeps one row when two runner accounts share the same CLI fingerprint", () => {
@@ -840,6 +880,47 @@ describe("Runner -> CLI -> Account -> Quota grouping & ConnectAgents simplificat
     const grouped = groupAccountsByRunnerAndCli(runners, team, accounts, now);
     expect(grouped.allRows).toHaveLength(1);
     expect(grouped.byRunner.get("r1")?.get("claude-code")).toHaveLength(1);
+  });
+
+  it("blocks a new dispatch only when the matching window is at or below its own floor", () => {
+    const now = new Date("2026-12-31T12:00:00Z");
+    const future = new Date(now.getTime() + 3600_000).toISOString();
+    const plan = {
+      at: now.toISOString(),
+      windows: [
+        { name: "Gemini Models", minutes: 300, usedPercent: 10, resetsAt: future },
+        { name: "Claude and GPT models", minutes: 10080, usedPercent: 90, resetsAt: future },
+      ],
+    };
+    expect(
+      isQuotaThresholdReached(
+        {
+          plan,
+          dispatchQuotaThreshold: {
+            enabled: true,
+            minRemainingPercent: 15,
+            floors: [
+              { name: "Gemini Models", minutes: 300, minRemainingPercent: 20 },
+              { name: "Claude and GPT models", minutes: 10080, minRemainingPercent: 5 },
+            ],
+          },
+        },
+        now,
+      ).blocked,
+    ).toBe(false);
+    expect(
+      isQuotaThresholdReached(
+        {
+          plan,
+          dispatchQuotaThreshold: {
+            enabled: true,
+            minRemainingPercent: 15,
+            floors: [{ name: "Claude and GPT models", minutes: 10080, minRemainingPercent: 15 }],
+          },
+        },
+        now,
+      ).blocked,
+    ).toBe(true);
   });
 
   it("removes legacy standalone terminal/accounts CLI connect tabs from ConnectAgentsDialog", () => {

@@ -54,8 +54,8 @@ import { Button } from "../ui/button";
 import { Empty } from "../ui/empty";
 import { mostTelling } from "./AgentView";
 import type { AgentInSpaces } from "./data";
-import { AgentMark, Ago, cardClass, clock, CopyLine, IconButton, inputClass, kindName, quotaText, Segments, Switch } from "./parts";
-import { Limit, whyNoPlan } from "./PlanUsage";
+import { AgentMark, Ago, aggregateCliPlan, cardClass, clock, CopyLine, IconButton, inputClass, kindName, QuotaRing, quotaText, Segments, Switch } from "./parts";
+import { Limit, whyNoPlan, windowName } from "./PlanUsage";
 import { ProbeDetails } from "./ProbeDetails";
 import { detectWindows } from "./RunnerGuide";
 import { fmtTokens, UsageTable, usageToday } from "./Usage";
@@ -94,6 +94,8 @@ export interface UnifiedAccountRow {
 export interface RunnerGroupedView {
   byRunner: Map<string, Map<AgentKind, UnifiedAccountRow[]>>;
   unattached: UnifiedAccountRow[];
+  /** Conversation agents and other records that have no CLI account but took part in work. */
+  removed: UnifiedAccountRow[];
   allRows: UnifiedAccountRow[];
 }
 
@@ -183,8 +185,20 @@ export function groupAccountsByRunnerAndCli(
   const byRunner = new Map<string, Map<AgentKind, UnifiedAccountRow[]>>();
   for (const r of runners) byRunner.set(r.id, new Map());
   const unattached: UnifiedAccountRow[] = [];
+  const removed: UnifiedAccountRow[] = [];
+  const kept: UnifiedAccountRow[] = [];
 
   for (const row of allRows) {
+    const conversation = row.shown?.scope === "conversation";
+    const hasAccount = Boolean(row.account || row.shown?.plan?.account?.fingerprint || row.shown?.sharedAccount?.fingerprint);
+    if (conversation) {
+      // Conversation agents have no CLI account; inactive ones stay findable under removed agents.
+      if (row.shown?.revokedAt || row.shown?.archived || row.shown?.status === "offline") removed.push(row);
+      continue;
+    }
+    // Revoked global agents that never had a CLI account are dropped. Live ones stay, even before the fingerprint arrives.
+    if (!hasAccount && row.shown?.scope === "global" && (row.shown.revokedAt || row.shown.archived)) continue;
+    kept.push(row);
     let targetRunnerId: string | null = null;
     if (row.runnerId && runnerIds.has(row.runnerId)) {
       targetRunnerId = row.runnerId;
@@ -210,9 +224,10 @@ export function groupAccountsByRunnerAndCli(
     for (const list of cliMap.values()) sortRows(list);
   }
   sortRows(unattached);
-  sortRows(allRows);
+  sortRows(removed);
+  sortRows(kept);
 
-  return { byRunner, unattached, allRows };
+  return { byRunner, unattached, removed, allRows: kept };
 }
 
 const RUNNER_HEADER = "flex h-16 min-w-0 items-center gap-3 px-4 @3xl:px-5";
@@ -274,6 +289,7 @@ export function RunnerControlSection({
   onDeleteAccount,
   onRemoveAgent,
   onEditThreshold,
+  onRenameAccount,
 }: {
   runnersQuery: ReturnType<typeof usePersonalRunners>;
   byRunner: Map<string, Map<AgentKind, UnifiedAccountRow[]>>;
@@ -288,6 +304,7 @@ export function RunnerControlSection({
   onDeleteAccount: (a: RunnerAccountInfo) => void;
   onRemoveAgent: (a: AgentInfo) => void;
   onEditThreshold: (row: UnifiedAccountRow) => void;
+  onRenameAccount: (row: UnifiedAccountRow, name: string) => void;
 }) {
   const qc = useQueryClient();
   const [unbinding, setUnbinding] = useState<PersonalRunnerInfo | null>(null);
@@ -641,6 +658,10 @@ export function RunnerControlSection({
                           {versionText}
                         </p>
                       </div>
+                      <QuotaRing
+                        plan={aggregateCliPlan(cliAccounts.map((row) => row.shown?.plan ?? row.account?.plan ?? null))}
+                        kind={tool.kind}
+                      />
                       <div className="flex shrink-0 items-center gap-1.5">
                         {tool.installed && tool.updateAvailable && tool.upgradeSupported && (
                           <Button
@@ -708,6 +729,7 @@ export function RunnerControlSection({
                                 : null
                             }
                             onEditThreshold={() => onEditThreshold(row)}
+                            onRename={row.shown ? (name) => onRenameAccount(row, name) : undefined}
                           />
                         ))}
                       </ul>
@@ -725,6 +747,10 @@ export function RunnerControlSection({
                       <div className="min-w-0 flex-1">
                         <span className="truncate text-sm font-semibold text-ink">{kindName(kind)}</span>
                       </div>
+                      <QuotaRing
+                        plan={aggregateCliPlan(cliAccounts.map((row) => row.shown?.plan ?? row.account?.plan ?? null))}
+                        kind={kind}
+                      />
                     </div>
                     <ul className="divide-y divide-line border-t border-line bg-fill" data-cli-accounts={kind}>
                       {cliAccounts.map((row) => (
@@ -743,6 +769,7 @@ export function RunnerControlSection({
                               : null
                           }
                           onEditThreshold={() => onEditThreshold(row)}
+                          onRename={row.shown ? (name) => onRenameAccount(row, name) : undefined}
                         />
                       ))}
                     </ul>
@@ -903,6 +930,7 @@ export function RunnerAccountBlock({
   onDelete,
   onRemove,
   onEditThreshold,
+  onRename,
 }: {
   row: UnifiedAccountRow;
   indented?: boolean;
@@ -913,8 +941,11 @@ export function RunnerAccountBlock({
   onDelete: (a: RunnerAccountInfo) => void;
   onRemove: (() => void) | null;
   onEditThreshold: () => void;
+  onRename?: (name: string) => void;
 }) {
   const [usageOpen, setUsageOpen] = useState(false);
+  const [renaming, setRenaming] = useState(false);
+  const [nameDraft, setNameDraft] = useState(r.name);
   const shown = r.shown;
   const paused = !!shown?.paused || (!!r.account && !r.account.enabled);
   const badge: { variant: "neutral" | "good" | "warn" | "bad"; label: MessageKey } =
@@ -947,7 +978,7 @@ export function RunnerAccountBlock({
   const qText = shown ? quotaText(shown.quota, shown.scope === "conversation") : "";
   const thresholdLabel = r.threshold.enabled
     ? t("agents.quota.threshold.on", { percent: r.threshold.minRemainingPercent })
-    : t("agents.quota.threshold.off");
+    : t("agents.quota.threshold.label");
   const canThreshold = Boolean(r.account || shown);
 
   return (
@@ -975,6 +1006,20 @@ export function RunnerAccountBlock({
                 <span className="min-w-0 truncate text-sm font-semibold text-ink" title={r.name}>
                   {r.name}
                 </span>
+              )}
+              {onRename && shown && !renaming && (
+                <IconButton
+                  label={t("agents.accounts.rename")}
+                  disabled={busy}
+                  onClick={() => {
+                    setNameDraft(r.name);
+                    setRenaming(true);
+                  }}
+                  className="size-7"
+                  data-account-rename={r.key}
+                >
+                  <SquarePen size={14} />
+                </IconButton>
               )}
               <Badge variant={badge.variant}>{t(badge.label)}</Badge>
               {env && <Badge variant="neutral" className="@max-sm:hidden">{t(env)}</Badge>}
@@ -1073,6 +1118,33 @@ export function RunnerAccountBlock({
         </div>
       </div>
 
+      {renaming && onRename && (
+        <form
+          className="flex h-9 min-w-0 items-center gap-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            const next = nameDraft.trim();
+            if (next && next !== r.name) onRename(next);
+            setRenaming(false);
+          }}
+        >
+          <input
+            value={nameDraft}
+            onChange={(event) => setNameDraft(event.target.value)}
+            className={`${inputClass} h-9 min-w-0 flex-1`}
+            maxLength={80}
+            autoFocus
+            data-account-rename-input={r.key}
+          />
+          <Button size="sm" type="submit" disabled={busy || !nameDraft.trim()}>
+            {t("common.save")}
+          </Button>
+          <Button size="sm" variant="plain" type="button" onClick={() => setRenaming(false)}>
+            {t("common.cancel")}
+          </Button>
+        </form>
+      )}
+
       {/* Quota Layer: Multi-pool & 5h/7d windows directly under the account */}
       {windows.length > 0 ? (
         <ul className={LIMITS} data-account-limits={r.key}>
@@ -1090,6 +1162,19 @@ export function RunnerAccountBlock({
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 text-xs text-dim tabular-nums">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <span>{t("agents.quota.panel.spentToday", { tokens: fmtTokens(r.tokens) })}</span>
+          {usage.length > 1 && (
+            <span
+              className="flex min-w-0 flex-wrap items-center gap-1.5"
+              title={usage.map((item) => `${item.model || t("agents.usage.noModel")}: ${fmtTokens(item.totalTokens)}`).join("\n")}
+              data-model-usage={r.key}
+            >
+              {usage.map((item) => (
+                <span key={item.model || "none"} className="truncate">
+                  {item.model || t("agents.usage.noModel")} {fmtTokens(item.totalTokens)}
+                </span>
+              ))}
+            </span>
+          )}
           {(inputTokens > 0 || outputTokens > 0) && (
             <>
               <Badge variant="neutral">{`${t("agents.usage.input")} ${fmtTokens(inputTokens)}`}</Badge>
@@ -1596,7 +1681,7 @@ export function HostAccountsModal({
   );
 }
 
-/** Per-account toggleable remaining quota dispatch floor modal. */
+/** Per-account remaining-quota floors, one slider for each plan window the CLI reports. */
 export function ThresholdModal({
   row,
   saving,
@@ -1610,10 +1695,20 @@ export function ThresholdModal({
   onSave: (value: AgentDispatchQuotaThreshold) => void;
   onClose: () => void;
 }) {
-  const [enabled, setEnabled] = useState(row.threshold.enabled);
-  const [percent, setPercent] = useState(row.threshold.minRemainingPercent || DEFAULT_DISPATCH_QUOTA_THRESHOLD);
+  const windows = sortPlanWindows(row.shown?.plan?.windows ?? row.account?.plan?.windows ?? [], row.kind);
+  const fallback = row.threshold.minRemainingPercent || DEFAULT_DISPATCH_QUOTA_THRESHOLD;
+  const [floors, setFloors] = useState(() =>
+    (windows.length ? windows : [{ name: "", minutes: null, usedPercent: null, resetsAt: null }]).map((window) => {
+      const saved = row.threshold.floors?.find((floor) => floor.name === window.name && floor.minutes === window.minutes);
+      return {
+        name: window.name,
+        minutes: window.minutes,
+        minRemainingPercent: saved?.minRemainingPercent ?? fallback,
+      };
+    }),
+  );
 
-  const clamped = Math.max(1, Math.min(95, Math.round(Number(percent) || DEFAULT_DISPATCH_QUOTA_THRESHOLD)));
+  const clamp = (value: number) => Math.max(1, Math.min(95, Math.round(value) || DEFAULT_DISPATCH_QUOTA_THRESHOLD));
 
   return (
     <Modal title={t("agents.quota.threshold.label")} onClose={onClose}>
@@ -1624,38 +1719,59 @@ export function ThresholdModal({
             <span className="min-w-0 flex-1 truncate text-sm font-semibold text-ink">{row.name}</span>
           </div>
 
-          <Switch label={t("agents.quota.threshold.enable")} checked={enabled} onChange={setEnabled} />
-
-          <label className="block space-y-1.5">
-            <span className="block text-xs font-medium text-dim">{t("agents.quota.threshold.percent")}</span>
-            <div className="flex h-9 items-center gap-3">
-              <input
-                type="range"
-                min={1}
-                max={95}
-                step={1}
-                disabled={!enabled}
-                value={clamped}
-                onChange={(e) => setPercent(Number(e.target.value))}
-                className="h-9 min-w-0 flex-1 accent-accent"
-                data-threshold-percent-slider
-              />
-              <span className="w-12 shrink-0 text-right text-sm font-medium text-ink tabular-nums" data-threshold-percent-input>
-                {clamped}%
-              </span>
-            </div>
-          </label>
+          {floors.map((floor, index) => {
+            const clamped = clamp(floor.minRemainingPercent);
+            const label = windows.length ? windowName(floor) : t("agents.quota.threshold.percent");
+            return (
+              <label key={`${floor.name}|${floor.minutes ?? ""}|${index}`} className="block space-y-1.5">
+                <span className="block truncate text-xs font-medium text-dim" title={label}>
+                  {label}
+                </span>
+                <div className="flex h-9 items-center gap-3">
+                  <input
+                    type="range"
+                    min={1}
+                    max={95}
+                    step={1}
+                    value={clamped}
+                    onChange={(event) =>
+                      setFloors((current) =>
+                        current.map((item, itemIndex) => (itemIndex === index ? { ...item, minRemainingPercent: Number(event.target.value) } : item)),
+                      )
+                    }
+                    className="h-9 min-w-0 flex-1 accent-accent"
+                    data-threshold-percent-slider={index}
+                  />
+                  <span className="w-12 shrink-0 text-right text-sm font-medium text-ink tabular-nums">{clamped}%</span>
+                </div>
+              </label>
+            );
+          })}
 
           <ErrorText error={error} />
         </div>
 
         <div className="flex shrink-0 justify-end gap-2">
+          <Button
+            variant="plain"
+            disabled={saving}
+            onClick={() => onSave({ enabled: false, minRemainingPercent: fallback, floors: [] })}
+            data-threshold-clear-btn
+          >
+            {t("agents.quota.threshold.clear")}
+          </Button>
           <Button variant="plain" onClick={onClose}>
             {t("common.cancel")}
           </Button>
           <Button
             disabled={saving}
-            onClick={() => onSave({ enabled, minRemainingPercent: clamped })}
+            onClick={() =>
+              onSave({
+                enabled: true,
+                minRemainingPercent: Math.min(...floors.map((floor) => clamp(floor.minRemainingPercent))),
+                floors: floors.map((floor) => ({ ...floor, minRemainingPercent: clamp(floor.minRemainingPercent) })),
+              })
+            }
             data-threshold-save-btn
           >
             {t("common.save")}

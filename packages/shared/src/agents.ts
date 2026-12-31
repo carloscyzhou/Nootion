@@ -672,16 +672,35 @@ export interface AgentAccepts {
 export const AGENT_SCOPES = ["global", "conversation", "app"] as const;
 export type AgentScope = (typeof AGENT_SCOPES)[number];
 
-/** Per-account toggleable remaining quota floor below which new task/handoff dispatch stops (running work continues). */
-export interface AgentDispatchQuotaThreshold {
-  enabled: boolean;
-  /** Integer percentage 1..95; when least remaining window <= this value, stop new task dispatch. */
+/** One remaining-quota floor for a named plan window (5h, 7d, a model pool, or pay-as-you-go). */
+export interface AgentDispatchQuotaFloor {
+  /** Window name as the CLI reports it; empty for an unnamed overall window. */
+  name: string;
+  /** Window length in minutes; null for a cap that does not reset (pay-as-you-go). */
+  minutes: number | null;
+  /** Integer percentage 1..95. */
   minRemainingPercent: number;
 }
+
+/** Per-account remaining quota floors below which new task/handoff dispatch stops (running work continues). */
+export interface AgentDispatchQuotaThreshold {
+  enabled: boolean;
+  /** Fallback when `floors` is empty: the tightest remaining window. */
+  minRemainingPercent: number;
+  /** Per-window floors. Empty or omitted: only `minRemainingPercent` applies. */
+  floors?: AgentDispatchQuotaFloor[];
+}
+
+export const agentDispatchQuotaFloorInput = z.object({
+  name: z.string().trim().max(40).default(""),
+  minutes: z.number().int().min(1).max(525_600).nullable(),
+  minRemainingPercent: z.number().int().min(1).max(95),
+});
 
 export const agentDispatchQuotaThresholdInput = z.object({
   enabled: z.boolean(),
   minRemainingPercent: z.number().int().min(1).max(95).default(15),
+  floors: z.array(agentDispatchQuotaFloorInput).max(16).optional(),
 });
 export type AgentDispatchQuotaThresholdInput = z.infer<typeof agentDispatchQuotaThresholdInput>;
 

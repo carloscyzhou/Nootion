@@ -30,6 +30,7 @@ import {
   tIn,
   WORKSPACE_ROLE_TO_PAGE_ROLE,
   type AgentBudget,
+  type AgentDispatchQuotaFloor,
   type AgentDispatchQuotaThreshold,
   type AgentPresets,
   type AgentCliAccount,
@@ -224,6 +225,40 @@ function parseCursorSeq(cursor?: string | null): number | null {
 
 /** What command lines do goes into the log of events in one entry for so long; the task itself shows it at once. */
 const ACTIVITY_LOGGED_EVERY_MS = 2 * 60_000;
+
+/** Reads the stored dispatch floors of an identity or runner account. */
+function thresholdRecord(
+  row:
+    | {
+        dispatchQuotaFloorEnabled?: boolean | null;
+        dispatchQuotaFloorPercent?: number | null;
+        dispatchQuotaFloors?: AgentDispatchQuotaFloor[] | null;
+      }
+    | null
+    | undefined,
+): AgentDispatchQuotaThreshold {
+  const floors = Array.isArray(row?.dispatchQuotaFloors) ? row.dispatchQuotaFloors : [];
+  return {
+    enabled: Boolean(row?.dispatchQuotaFloorEnabled),
+    minRemainingPercent: row?.dispatchQuotaFloorPercent ?? 15,
+    ...(floors.length ? { floors } : {}),
+  };
+}
+
+/** Clamps a threshold payload before it is written. */
+function savedThreshold(input: AgentDispatchQuotaThreshold) {
+  const floors = (input.floors ?? []).slice(0, 16).map((floor) => ({
+    name: floor.name.trim().slice(0, 40),
+    minutes: floor.minutes,
+    minRemainingPercent: Math.max(1, Math.min(95, Math.round(floor.minRemainingPercent))),
+  }));
+  const pct = Math.max(1, Math.min(95, Math.round(input.minRemainingPercent)));
+  return {
+    dispatchQuotaFloorEnabled: Boolean(input.enabled),
+    dispatchQuotaFloorPercent: floors.length ? Math.min(...floors.map((floor) => floor.minRemainingPercent)) : pct,
+    dispatchQuotaFloors: floors.length ? floors : null,
+  };
+}
 
 export function createAgentCollaboration(app: FastifyInstance) {
   const { db } = app;
@@ -474,10 +509,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
     return isQuotaThresholdReached(
       {
         plan: identity?.plan ?? null,
-        dispatchQuotaThreshold: {
-          enabled: Boolean(identity?.dispatchQuotaFloorEnabled),
-          minRemainingPercent: identity?.dispatchQuotaFloorPercent ?? 15,
-        },
+        dispatchQuotaThreshold: thresholdRecord(identity),
       },
       now,
     );
@@ -691,10 +723,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       !runnerRow && identity?.computerId
         ? (db.select({ machine: agentComputers.machine }).from(agentComputers).where(eq(agentComputers.id, identity.computerId)).get()?.machine ?? null)
         : null;
-    const dispatchQuotaThreshold: AgentDispatchQuotaThreshold = {
-      enabled: Boolean(identity?.dispatchQuotaFloorEnabled),
-      minRemainingPercent: identity?.dispatchQuotaFloorPercent ?? 15,
-    };
+    const dispatchQuotaThreshold = thresholdRecord(identity);
     return {
       id: row.id,
       spaceId: row.spaceId,
@@ -2276,16 +2305,15 @@ export function createAgentCollaboration(app: FastifyInstance) {
     if (input.projectId) projectRow(spaceId, input.projectId);
     tune(row, input, { actorUserId, payload: { from: "settings" } });
     if (input.dispatchQuotaThreshold !== undefined) {
-      const enabled = Boolean(input.dispatchQuotaThreshold.enabled);
-      const pct = Math.max(1, Math.min(95, Math.round(input.dispatchQuotaThreshold.minRemainingPercent)));
+      const saved = savedThreshold(input.dispatchQuotaThreshold);
       db.update(agentIdentities)
-        .set({ dispatchQuotaFloorEnabled: enabled, dispatchQuotaFloorPercent: pct })
+        .set(saved)
         .where(eq(agentIdentities.id, row.identityId))
         .run();
       const memberIds = membershipsOf(row.identityId).map((m) => m.id);
       if (memberIds.length) {
         db.update(runnerAccounts)
-          .set({ dispatchQuotaFloorEnabled: enabled, dispatchQuotaFloorPercent: pct, updatedAt: now })
+          .set({ ...saved, updatedAt: now })
           .where(and(eq(runnerAccounts.ownerUserId, row.ownerUserId), inArray(runnerAccounts.agentId, memberIds)))
           .run();
       }
@@ -8351,10 +8379,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       fingerprint: row.fingerprint ?? null,
       quota: row.quota ?? null,
       plan: row.plan ?? null,
-      dispatchQuotaThreshold: extra?.dispatchQuotaThreshold ?? {
-        enabled: Boolean(row.dispatchQuotaFloorEnabled),
-        minRemainingPercent: row.dispatchQuotaFloorPercent ?? 15,
-      },
+      dispatchQuotaThreshold: extra?.dispatchQuotaThreshold ?? thresholdRecord(row),
       lastHeartbeatAt: row.lastHeartbeatAt ? row.lastHeartbeatAt.toISOString() : null,
       deletedAt: row.deletedAt ? row.deletedAt.toISOString() : null,
       createdAt: row.createdAt.toISOString(),
@@ -8603,9 +8628,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       if (ident) coveredIdentityIds.add(ident.id);
       const conflict = linked?.paused && linked.pausedReason === "account_conflict" ? "account_conflict" : null;
       const resolvedRunnerId = row.runnerId ?? ident?.runnerId ?? (row.machine ? (runnerIdByMachine.get(row.machine) ?? null) : null);
-      const dispatchQuotaThreshold: AgentDispatchQuotaThreshold = ident
-        ? { enabled: Boolean(ident.dispatchQuotaFloorEnabled), minRemainingPercent: ident.dispatchQuotaFloorPercent ?? 15 }
-        : { enabled: Boolean(row.dispatchQuotaFloorEnabled), minRemainingPercent: row.dispatchQuotaFloorPercent ?? 15 };
+      const dispatchQuotaThreshold = thresholdRecord(ident ?? row);
       return toRunnerAccountInfo(row, {
         identityId: linked?.identityId ?? null,
         agentName: linked?.name ?? null,
@@ -8686,10 +8709,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         fingerprint: fp,
         quota: quotaOf(rep),
         plan: ident.plan ?? null,
-        dispatchQuotaThreshold: {
-          enabled: Boolean(ident.dispatchQuotaFloorEnabled),
-          minRemainingPercent: ident.dispatchQuotaFloorPercent ?? 15,
-        },
+        dispatchQuotaThreshold: thresholdRecord(ident),
         lastHeartbeatAt: rep.lastHeartbeatAt ? rep.lastHeartbeatAt.toISOString() : null,
         deletedAt: null,
         createdAt: ident.createdAt.toISOString(),
@@ -8706,6 +8726,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
     for (const ident of revokedIdentities) {
       if (!isBuiltInCli(ident.kind)) continue;
       const fp = ident.accountFingerprint ?? ident.plan?.account?.fingerprint ?? null;
+      // Agents that never had a CLI account stay off this list. Conversation agents are shown separately.
+      if (!fp) continue;
       if (fp && shownFingerprints.has(`${ident.kind}:${fp}`)) continue;
       const member = db.select().from(agents).where(eq(agents.identityId, ident.id)).orderBy(asc(agents.createdAt)).get();
       if (!member) continue;
@@ -8729,10 +8751,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         fingerprint: fp,
         quota: null,
         plan: ident.plan ?? null,
-        dispatchQuotaThreshold: {
-          enabled: Boolean(ident.dispatchQuotaFloorEnabled),
-          minRemainingPercent: ident.dispatchQuotaFloorPercent ?? 15,
-        },
+        dispatchQuotaThreshold: thresholdRecord(ident),
         lastHeartbeatAt: member.lastHeartbeatAt ? member.lastHeartbeatAt.toISOString() : null,
         deletedAt: (ident.revokedAt ?? member.revokedAt ?? ident.createdAt).toISOString(),
         createdAt: ident.createdAt.toISOString(),
@@ -8923,8 +8942,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
     now = new Date(),
   ): { account: RunnerAccountInfo } {
     if (!getWorkspaceRole(db, actorUserId, spaceId)) throw new HttpError(403, "forbidden", "Space membership required.");
-    const enabled = Boolean(input.enabled);
-    const pct = Math.max(1, Math.min(95, Math.round(input.minRemainingPercent)));
+    const saved = savedThreshold(input);
 
     if (accountRowId.startsWith("host-identity:")) {
       const identId = accountRowId.slice("host-identity:".length);
@@ -8932,7 +8950,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       if (!ident) throw notFound();
       if (ident.ownerUserId !== actorUserId) throw new HttpError(403, "forbidden", "Only the account owner can update quota threshold.");
       db.update(agentIdentities)
-        .set({ dispatchQuotaFloorEnabled: enabled, dispatchQuotaFloorPercent: pct })
+        .set(saved)
         .where(eq(agentIdentities.id, ident.id))
         .run();
       for (const m of membershipsOf(ident.id)) notifySpaceUi(m.spaceId);
@@ -8945,14 +8963,14 @@ export function createAgentCollaboration(app: FastifyInstance) {
     if (!row) throw notFound();
     if (row.ownerUserId !== actorUserId) throw new HttpError(403, "forbidden", "Only the account owner can update quota threshold.");
     db.update(runnerAccounts)
-      .set({ dispatchQuotaFloorEnabled: enabled, dispatchQuotaFloorPercent: pct, updatedAt: now })
+      .set({ ...saved, updatedAt: now })
       .where(eq(runnerAccounts.id, row.id))
       .run();
     if (row.agentId) {
       const linked = db.select({ identityId: agents.identityId }).from(agents).where(eq(agents.id, row.agentId)).get();
       if (linked) {
         db.update(agentIdentities)
-          .set({ dispatchQuotaFloorEnabled: enabled, dispatchQuotaFloorPercent: pct })
+          .set(saved)
           .where(eq(agentIdentities.id, linked.identityId))
           .run();
         for (const m of membershipsOf(linked.identityId)) notifySpaceUi(m.spaceId);

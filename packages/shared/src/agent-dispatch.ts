@@ -40,12 +40,18 @@ export interface QuotaThresholdCheck {
   remaining: number | null;
 }
 
+/** Stable key for one plan window, so a floor can be matched to the window the CLI reported. */
+export function quotaFloorKey(window: Pick<AgentPlanWindow, "name" | "minutes">): string {
+  return `${window.name.trim().toLowerCase()}|${window.minutes ?? ""}`;
+}
+
 /**
- * Evaluates a per-account toggleable remaining-quota floor for NEW dispatches, claims, and handoffs.
+ * Evaluates a per-account remaining-quota floor for NEW dispatches, claims, and handoffs.
  * - Off / unset -> never blocks.
- * - Unknown remaining quota (`leastLeft === null`) -> never fabricates a percentage and never blocks.
- * - Remaining <= threshold -> blocks NEW dispatch/claim/handoff while existing running tasks continue unaffected.
- * - Recovers automatically when quota rises above threshold or windows reset.
+ * - Unknown remaining quota -> never fabricates a percentage and never blocks.
+ * - With per-window floors, a window blocks only when its own remaining is known and at or below its floor.
+ * - Without floors, the tightest remaining window is compared with `minRemainingPercent`.
+ * - Recovers automatically when quota rises above the floor or windows reset.
  */
 export function isQuotaThresholdReached(
   agent: Pick<AgentInfo, "plan"> & Partial<Pick<AgentInfo, "dispatchQuotaThreshold">>,
@@ -54,9 +60,28 @@ export function isQuotaThresholdReached(
   const cfg = agent.dispatchQuotaThreshold;
   const remaining = leastLeft(agent, now);
   if (!cfg?.enabled) return { blocked: false, threshold: null, remaining };
-  const threshold = Math.max(1, Math.min(95, Math.round(cfg.minRemainingPercent)));
-  if (remaining === null) return { blocked: false, threshold, remaining: null };
-  return { blocked: remaining <= threshold, threshold, remaining };
+  const floors = (cfg.floors ?? []).filter((floor) => Number.isFinite(floor.minRemainingPercent));
+  if (!floors.length) {
+    const threshold = Math.max(1, Math.min(95, Math.round(cfg.minRemainingPercent)));
+    if (remaining === null) return { blocked: false, threshold, remaining: null };
+    return { blocked: remaining <= threshold, threshold, remaining };
+  }
+  let blocked = false;
+  let threshold: number | null = null;
+  let tightest: number | null = null;
+  for (const floor of floors) {
+    const match = (agent.plan?.windows ?? []).find((window) => quotaFloorKey(window) === quotaFloorKey(floor));
+    if (!match) continue;
+    const left = leftOf(match, now).percent;
+    if (left === null) continue;
+    const pct = Math.max(1, Math.min(95, Math.round(floor.minRemainingPercent)));
+    if (tightest === null || left < tightest) tightest = left;
+    if (left <= pct) {
+      blocked = true;
+      threshold = pct;
+    }
+  }
+  return { blocked, threshold, remaining: tightest };
 }
 
 /** Hardly anything is left of its five hours: what isn't urgent waits until they begin anew. */

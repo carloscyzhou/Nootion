@@ -15,6 +15,7 @@ import type {
   AgentKind,
   AgentMessageKind,
   AgentPauseReason,
+  AgentDispatchQuotaFloor,
   AgentPlan,
   AgentQuota,
   AgentRuleScope,
@@ -1304,6 +1305,8 @@ export const agentIdentities = sqliteTable(
     // Per-account toggleable remaining quota floor below which new task/handoff dispatch stops.
     dispatchQuotaFloorEnabled: integer("dispatch_quota_floor_enabled", { mode: "boolean" }).notNull().default(false),
     dispatchQuotaFloorPercent: integer("dispatch_quota_floor_percent").notNull().default(15),
+    /** Per-window remaining floors (name, minutes, percent). Null: only the single fallback percent applies. */
+    dispatchQuotaFloors: text("dispatch_quota_floors", { mode: "json" }).$type<AgentDispatchQuotaFloor[]>(),
     // Non-secret hash of the CLI account signed in (enforces 1 CLI account = 1 Agent per owner + kind).
     accountFingerprint: text("account_fingerprint"),
     // The spaces it was kept or taken out of: never let in by itself.
@@ -1358,6 +1361,8 @@ export const runnerAccounts = sqliteTable(
     agentId: text("agent_id"),
     dispatchQuotaFloorEnabled: integer("dispatch_quota_floor_enabled", { mode: "boolean" }).notNull().default(false),
     dispatchQuotaFloorPercent: integer("dispatch_quota_floor_percent").notNull().default(15),
+    /** Per-window remaining floors (name, minutes, percent). Null: only the single fallback percent applies. */
+    dispatchQuotaFloors: text("dispatch_quota_floors", { mode: "json" }).$type<AgentDispatchQuotaFloor[]>(),
     enabled: integer("enabled", { mode: "boolean" }).notNull().default(true),
     state: text("state").$type<RunnerAccountState>().notNull().default("offline"),
     desiredAction: text("desired_action").$type<RunnerAccountDesiredAction | null>(),

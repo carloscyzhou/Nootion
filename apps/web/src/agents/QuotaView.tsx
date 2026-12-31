@@ -189,9 +189,47 @@ export function QuotaView({
     },
   });
 
+  const renameAccount = useMutation({
+    mutationFn: (vars: { row: UnifiedAccountRow; name: string }) => {
+      if (!vars.row.shown) throw new Error("No agent to rename.");
+      return api(spacePath(vars.row.shown.spaceId, `/${vars.row.shown.id}`), { method: "PATCH", body: { name: vars.name } });
+    },
+    onSuccess: () => {
+      void qc.invalidateQueries({ predicate: ({ queryKey: k }) => k[0] === "agents" });
+      invalidateAccounts();
+    },
+  });
+
   const grouped = groupAccountsByRunnerAndCli(personalRunners, team, accounts);
   const rows = grouped.allRows;
   const disconnected = accounts.filter((account) => account.deletedAt);
+  const seenConversations = new Set(grouped.removed.map((row) => row.key));
+  const removedConversations = [
+    ...grouped.removed,
+    ...spaces
+      .flatMap((space) => space.allAgents)
+      .filter(
+        (agent) =>
+          agent.scope === "conversation" &&
+          agent.ownerUserId === userId &&
+          (agent.revokedAt || agent.archived || agent.status === "offline") &&
+          !seenConversations.has(agent.identityId),
+      )
+      .map((agent) => ({
+        key: agent.identityId,
+        name: agent.name,
+        kind: agent.kind,
+        shown: agent,
+        entry: null,
+        account: null,
+        runnerId: null,
+        machine: "",
+        tokens: agent.budget.tokensUsedToday,
+        health: "offline" as const,
+        threshold: agent.dispatchQuotaThreshold ?? { enabled: false, minRemainingPercent: 15 },
+        thresholdReached: false,
+      })),
+  ].filter((row) => !disconnected.some((account) => account.identityId === row.shown?.identityId));
 
   const totalTokens = rows.reduce((s, r) => s + r.tokens, 0);
   // Only what is online, not paused, not limited, and not held by its own threshold counts as available.
@@ -258,6 +296,7 @@ export function QuotaView({
               saveThreshold.reset();
               setThresholdTarget(row);
             }}
+            onRenameAccount={(row, name) => renameAccount.mutate({ row, name })}
           />
         </Section>
 
@@ -289,13 +328,14 @@ export function QuotaView({
                     saveThreshold.reset();
                     setThresholdTarget(row);
                   }}
+                  onRename={row.shown ? (name) => renameAccount.mutate({ row, name }) : undefined}
                 />
               ))}
             </ul>
           </Section>
         )}
 
-        {disconnected.length > 0 && (
+        {(disconnected.length > 0 || removedConversations.length > 0) && (
           <Section title={t("agents.quota.disconnected")}>
             <div className={`${cardClass} overflow-hidden`} data-disconnected-accounts>
               <button
@@ -307,7 +347,9 @@ export function QuotaView({
               >
                 <ChevronRight size={16} className={`shrink-0 text-dim transition-transform motion-reduce:transition-none ${disconnectedOpen ? "rotate-90" : ""}`} />
                 <span className="min-w-0 flex-1 truncate">{t("agents.quota.disconnected")}</span>
-                <span className="shrink-0 text-xs text-dim tabular-nums">{disconnected.length}</span>
+                <span className="shrink-0 text-xs text-dim tabular-nums">
+                  {disconnected.length + removedConversations.length}
+                </span>
               </button>
               {disconnectedOpen && (
                 <ul className="divide-y divide-line border-t border-line">
@@ -320,6 +362,16 @@ export function QuotaView({
                         <p className="truncate text-xs text-dim" title={account.maskedHandle ?? account.kind}>
                           {account.maskedHandle || account.kind}
                         </p>
+                      </div>
+                    </li>
+                  ))}
+                  {removedConversations.map((row) => (
+                    <li key={row.key} className="flex h-14 min-w-0 items-center gap-3 px-4" data-removed-conversation={row.key}>
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-sm font-medium text-ink" title={row.name}>
+                          {row.name}
+                        </p>
+                        <p className="truncate text-xs text-dim">{t("agents.quota.conversationAgent")}</p>
                       </div>
                     </li>
                   ))}
