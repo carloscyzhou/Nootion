@@ -1729,17 +1729,18 @@ export function createAgentChats(app: FastifyInstance) {
       const owner = db.select({ name: users.name, locale: users.locale }).from(users).where(eq(users.id, chat.ownerUserId)).get()!;
       const locale = owner.locale as Locale;
       const ownerCaller: AgentCaller = { type: "human", userId: chat.ownerUserId, userName: owner.name, spaceRole: "owner" };
+      const named = (name: string) => {
+        const found = team.find((a) => a.name.toLowerCase() === name.replace(/^@/, "").toLowerCase());
+        if (!found) throw new HttpError(400, "unknown_agent", `There is no agent "${name}". There are: ${team.map((a) => a.name).join(", ")}.`);
+        return found;
+      };
       const { made, updatedTasks } = db.transaction(() => {
         const tasks: AgentTaskInfo[] = [];
         input.tasks.forEach((task, i) => {
           // Only those it named, or itself: who may not be used is in the rules it was given.
-          const named = task.agents.map((name) => {
-            const found = team.find((a) => a.name.toLowerCase() === name.replace(/^@/, "").toLowerCase());
-            if (!found) throw new HttpError(400, "unknown_agent", `There is no agent "${name}". There are: ${team.map((a) => a.name).join(", ")}.`);
-            return found;
-          });
+          const chosenFrom = task.agents.map(named);
           const self = team.filter((a) => a.id === caller.agentId);
-          const chosen = dispatch(named.length ? named : self, { title: task.title, description: task.description, acceptanceCriteria: task.acceptance, priority: task.priority }, task);
+          const chosen = dispatch(chosenFrom.length ? chosenFrom : self, { title: task.title, description: task.description, acceptanceCriteria: task.acceptance, priority: task.priority }, task);
           if (!chosen) throw new HttpError(400, "unknown_agent", "Nobody can do this task.");
           if (task.after.some((n) => n > i)) throw new HttpError(400, "invalid_input", "A task can only come after those before it.");
           tasks.push(
@@ -1789,13 +1790,23 @@ export function createAgentChats(app: FastifyInstance) {
                 ? [existing.acceptanceCriteria, upd.appendAcceptance].filter(Boolean).join("\n").slice(0, 10_000)
                 : undefined;
           const shouldReopen = Boolean(upd.reopen && ["done", "in_review", "blocked", "paused", "failed"].includes(existing.status));
+          const next = upd.agent ? named(upd.agent) : null;
+          if (next && !shouldReopen && ["done", "cancelled", "failed"].includes(existing.status)) {
+            throw new HttpError(409, "invalid_task_state", `Task "${existing.title}" is "${existing.status}": there is nothing to hand on.`);
+          }
+          const worker = next?.id ?? existing.assigneeAgentId;
           // A follow-up belongs to the agent handling this conversation, even across chats.
-          const followUp = shouldReopen || nextDescription !== undefined || nextAcceptance !== undefined || upd.message?.trim();
+          const followUp = shouldReopen || !!next || nextDescription !== undefined || nextAcceptance !== undefined || upd.message?.trim();
           const reviewer = chat.agentId ?? caller.agentId;
           const takeReview = followUp && (shouldReopen || !["done", "cancelled", "failed"].includes(existing.status))
-            && ![existing.assigneeAgentId, existing.lastSubmittedByAgentId].some((id) => collab.barredFromReview(reviewer, id));
+            && ![worker, existing.lastSubmittedByAgentId].some((id) => collab.barredFromReview(reviewer, id));
           const patch: Parameters<typeof collab.updateTask>[3] = {
-            ...(takeReview ? { reviewerAgentId: reviewer, skipReview: false } : {}),
+            ...(takeReview
+              ? { reviewerAgentId: reviewer, skipReview: false }
+              : next && existing.reviewerAgentId && collab.barredFromReview(existing.reviewerAgentId, next.id)
+                ? { reviewerAgentId: null }
+                : {}),
+            ...(next ? { assigneeAgentIds: [next.id] } : {}),
             ...(upd.title !== undefined ? { title: upd.title } : {}),
             ...(nextDescription !== undefined ? { description: nextDescription } : {}),
             ...(nextAcceptance !== undefined ? { acceptanceCriteria: nextAcceptance } : {}),
@@ -1818,7 +1829,7 @@ export function createAgentChats(app: FastifyInstance) {
               spaceId,
               {
                 taskId: existing.id,
-                ...(latest.assigneeAgentId ? { toAgentId: latest.assigneeAgentId } : {}),
+                ...((next?.id ?? latest.assigneeAgentId) ? { toAgentId: next?.id ?? latest.assigneeAgentId! } : {}),
                 kind: "message",
                 body: upd.message.trim(),
                 fileIds,

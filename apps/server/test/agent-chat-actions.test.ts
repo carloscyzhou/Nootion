@@ -113,6 +113,32 @@ describe("chat taskUpdates, recentDoneTasks context, and multi-agent steering pe
     expect(reopenedDone.acceptanceCriteria).toContain("- [ ] Click line jumps cleanly");
   });
 
+  it("hands a blocked task someone else gave on to another agent, whose plan may be used up too", async () => {
+    const [lead, giver, before, after] = [await makeAgent("lead"), await makeAgent("giver"), await makeAgent("before", "antigravity"), await makeAgent("after", "antigravity")];
+    const given = async () => (await giver.api("POST", url("/tasks"), { title: "T", acceptanceCriteria: "- ok", assigneeAgentIds: [before.id] })).task as AgentTaskInfo;
+    const task = await given();
+    await before.api("POST", url(`/tasks/${task.id}/claim`), { branch: "agent/before/t", worktree: "/w/before" });
+    expect((await before.api("POST", url(`/tasks/${task.id}/block`), { reason: "Quota exhausted", waitsFor: "quota" })).status).toBe(200);
+    await after.api("POST", "/api/agents/heartbeat", { status: "idle", quota: { state: "exhausted", reason: "used up", resetsAt: null } });
+
+    const chat = (await admin.post(url("/chats"), { agentId: lead.id })).json().chat as AgentChatInfo;
+    const msg = (await admin.post(url(`/chats/${chat.id}/messages`), { body: "Give it to after" })).json().message as { id: string };
+    const act = (update: object) => lead.api("POST", url(`/chats/${chat.id}/actions`), { messageId: msg.id, taskUpdates: [{ taskId: task.id, ...update }] });
+    expect((await act({ agent: "nobody" })).status).toBe(400);
+    expect((await act({ agent: "@After", message: "Go on from there" })).status).toBe(200);
+    const read = async () => (await admin.get(url(`/tasks/${task.id}`))).json().task as AgentTaskInfo;
+    expect(await read()).toMatchObject({ status: "handoff_pending", pendingHandoffToAgentId: after.id, waitsFor: null, reviewerAgentId: lead.id, worktree: "/w/before", branch: "agent/before/t" });
+    const said = (await admin.get(url(`/messages/thread?taskId=${task.id}`))).json().messages as { body: string; toAgentId: string | null }[];
+    expect(said.find((m) => m.body === "Go on from there")?.toAgentId).toBe(after.id);
+
+    // To the reviewer itself: someone else reviews then. Called off: nothing to hand on.
+    expect((await act({ agent: "lead" })).status).toBe(200);
+    expect(await read()).toMatchObject({ pendingHandoffToAgentId: lead.id });
+    expect((await read()).reviewerAgentId).not.toBe(lead.id);
+    await admin.patch(url(`/tasks/${task.id}`), { status: "cancelled" });
+    expect((await act({ agent: "after" })).status).toBe(409);
+  });
+
   it("allows an active assignee to sync description and acceptance criteria after another agent posts a steering message", async () => {
     const lead = await makeAgent("lead-steer");
     const worker = await makeAgent("worker-steer", "antigravity");

@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { readCodexSessionContext } from "../src/account.js";
+import { resolveCliContext } from "../src/adapters.js";
 import { asOneAnswer, createAntigravityTranscriptWatcher, effectiveContextWindow, lineReader, readContextLimit, readContextTokens, toolEventsIn, toolsIn, watchRun, watchStream, watchToolStream, type RunProgress, type ToolActivityUpdate } from "../src/activity.js";
 import { codexModels, readLocalCodexModelContextLimit } from "../src/clis.js";
 import { AgentRunner, invocation, extractSessionId, parseCliUsageAndOutput } from "../src/index.js";
@@ -968,6 +969,27 @@ describe("real-time activity flush throttling and serialization", () => {
         model: "gpt-6.3-astra",
       });
       expect(readCodexSessionContext("nonexistent-thread-id", tmpHome, {})).toBeNull();
+
+      // The next turn, with another model and nothing used yet: nothing of the turn before is told as its own.
+      const next = "019b7a2c-9999-7777-8888-abcdef654321";
+      const count = { type: "event_msg", payload: { type: "token_count", info: { model_context_window: 400_000, last_token_usage: { input_tokens: 160_000 } } } };
+      const rollout = (...turn: object[]) =>
+        fs.writeFileSync(path.join(sessionsDir, `rollout-2026-12-31T18-00-00-${next}.jsonl`), lines({ type: "turn_context", payload: { model: "gpt-6.3-astra" } }, count, ...turn));
+      rollout({ type: "turn_context", payload: { model: "gpt-4o" } });
+      expect(readCodexSessionContext(next, tmpHome, {})).toEqual({ model: "gpt-4o" });
+
+      // The window: what the command line says, then this computer's own setting, then the table. The whole way, as it is told.
+      const resolve = (event: object, sessionId?: string) => resolveCliContext("codex", JSON.stringify([event]), { home: tmpHome, env: {}, sessionId });
+      const answer = { type: "result", result: "ok", model: "gpt-5" };
+      fs.writeFileSync(path.join(tmpHome, ".codex", "config.toml"), "model_context_window = 128000\n");
+      expect(resolve(answer).contextLimit).toBe(128_000);
+      expect(resolve({ ...answer, model_context_window: 300_000 }).contextLimit).toBe(300_000);
+      // What a whole run used, beyond the window that counts here, is no occupancy.
+      expect(resolve({ ...answer, usage: { input_tokens: 200_000, output_tokens: 5 } }).contextTokens).toBeUndefined();
+      expect(resolve({ ...answer, model: undefined }, next)).toMatchObject({ model: "gpt-4o", contextLimit: 128_000 });
+      expect(resolve({ ...answer, model: undefined }, next).contextTokens).toBeUndefined();
+      fs.rmSync(path.join(tmpHome, ".codex", "config.toml"));
+      expect(resolve(answer).contextLimit).toBe(400_000);
     } finally {
       fs.rmSync(tmpHome, { recursive: true, force: true });
     }

@@ -1680,12 +1680,12 @@ export class AgentRunner {
     const resolveTrustedLimit = (ctxLimit?: number | null, modelName?: string): number | null => {
       if (typeof ctxLimit === "number" && ctxLimit > 0) return Math.round(ctxLimit);
       const effectiveModel = modelName || tune.model || me.tuning?.defaults?.model || this.usualModelNow();
-      const fromTuning = modelContextLimit(effectiveModel, me.tuning ?? this.tuningNow);
-      if (fromTuning) return fromTuning;
       if (this.config.kind === "codex") {
         const localLimit = readLocalCodexModelContextLimit(effectiveModel);
         if (localLimit) return localLimit;
       }
+      const fromTuning = modelContextLimit(effectiveModel, me.tuning ?? this.tuningNow);
+      if (fromTuning) return fromTuning;
       return null;
     };
     const ask = async (
