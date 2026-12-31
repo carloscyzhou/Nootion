@@ -1,10 +1,11 @@
 import { mentionDraft } from "./mentionDraft";
 import { useEffect, useMemo, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
-import type { LucideIcon } from "lucide-react";
-import type { AgentInfo, PageSummary } from "@nootion/shared";
+import { MessageSquareText, type LucideIcon } from "lucide-react";
+import { t, type AgentChatInfo, type AgentInfo, type PageSummary } from "@nootion/shared";
 import { PageGlyph } from "../lib/icons";
 import { pageTitle } from "../lib/tree";
 import { matchFiles } from "./fileLinks";
+import { buildAgentsPath } from "./pane";
 import { AgentMark, agentState } from "./parts";
 import { FileTypeIcon } from "./RichText";
 
@@ -31,6 +32,34 @@ export function mentionedAgents(body: string, agents: Pick<AgentInfo, "id" | "na
 
 const NO_FILES: string[] = [];
 const NO_PAGES: PageSummary[] = [];
+const NO_CHATS: AgentChatInfo[] = [];
+
+/** Historical conversations inside a project (active and archived, own and read-only shared), excluding the current chat. */
+export function projectChats(
+  active: readonly AgentChatInfo[],
+  archived: readonly AgentChatInfo[],
+  projectId: string | null | undefined,
+  currentChatId?: string | null,
+): AgentChatInfo[] {
+  if (!projectId) return NO_CHATS;
+  const seen = new Set<string>();
+  const out: AgentChatInfo[] = [];
+  for (const list of [active, archived]) {
+    for (const c of list) {
+      if (c.projectId !== projectId || c.id === currentChatId || seen.has(c.id)) continue;
+      seen.add(c.id);
+      out.push(c);
+    }
+  }
+  return out.sort((a, b) => Number(!!a.archived) - Number(!!b.archived) || b.updatedAt.localeCompare(a.updatedAt));
+}
+
+/** Structured markdown reference inserted when a project conversation is picked from `@`. */
+export function formatChatMention(chat: Pick<AgentChatInfo, "id" | "spaceId" | "projectId" | "title">): string {
+  const safe = (chat.title || t("agents.chat.new")).replace(/[[\]\r\n]/g, " ").trim() || chat.id;
+  const href = buildAgentsPath({ space: chat.spaceId, project: chat.projectId, task: "chat", chat: chat.id });
+  return `[${safe}](${href})`;
+}
 
 /** Pages linked to a project, including all nested descendants. */
 export function projectPages(allPages: PageSummary[], rootPageIds: string[]): PageSummary[] {
@@ -59,13 +88,15 @@ export function formatPageMention(page: Pick<PageSummary, "id" | "title">): stri
 type Choice =
   | { kind: "agent"; key: string; agent: AgentInfo }
   | { kind: "page"; key: string; page: PageSummary }
+  | { kind: "chat"; key: string; chat: AgentChatInfo }
   | { kind: "file"; key: string; path: string }
   | { kind: "command"; key: string; command: SlashCommand };
 
-/** Names agents, project pages, or files as one types "@", and runs slash commands as one types "/". */
+/** Names agents, project pages, project conversations, or files as one types "@", and runs slash commands as one types "/". */
 export function useMentions({
   agents,
   pages = NO_PAGES,
+  chats = NO_CHATS,
   files = NO_FILES,
   commands = [],
   body,
@@ -75,6 +106,7 @@ export function useMentions({
 }: {
   agents: AgentInfo[];
   pages?: PageSummary[];
+  chats?: AgentChatInfo[];
   files?: string[];
   commands?: SlashCommand[];
   body: string;
@@ -106,6 +138,19 @@ export function useMentions({
     () => (naming ? pages.filter((p) => pageTitle(p.title).toLocaleLowerCase().includes(q)).slice(0, 20) : NO_PAGES),
     [pages, q, naming],
   );
+  const foundChats = useMemo(
+    () =>
+      naming
+        ? chats
+            .filter((c) => {
+              const title = (c.title || t("agents.chat.new")).toLocaleLowerCase();
+              return title.includes(q) || (c.summary ?? "").toLocaleLowerCase().includes(q);
+            })
+            .slice(0, 20)
+        : NO_CHATS,
+    [chats, q, naming],
+  );
+  const agentNames = useMemo(() => new Map(agents.map((a) => [a.id, a.name])), [agents]);
 
   const choices: Choice[] = dismissed
     ? []
@@ -115,6 +160,7 @@ export function useMentions({
             .filter((a) => a.name.toLocaleLowerCase().includes(q))
             .map((agent): Choice => ({ kind: "agent", key: `a:${agent.id}`, agent })),
           ...foundPages.map((page): Choice => ({ kind: "page", key: `p:${page.id}`, page })),
+          ...foundChats.map((chat): Choice => ({ kind: "chat", key: `h:${chat.id}`, chat })),
           ...found.map((p): Choice => ({ kind: "file", key: `f:${p}`, path: p })),
         ]
       : slashTyped
@@ -150,6 +196,12 @@ export function useMentions({
       put(`${body.slice(0, start)}${inserted} ${body.slice(caret)}`, start + inserted.length + 1);
       return;
     }
+    if (choice.kind === "chat") {
+      const inserted = formatChatMention(choice.chat);
+      const start = caret - (query?.length ?? 0) - 1;
+      put(`${body.slice(0, start)}${inserted} ${body.slice(caret)}`, start + inserted.length + 1);
+      return;
+    }
     const inserted = choice.kind === "agent" ? choice.agent.name : choice.path;
     const start = caret - (query?.length ?? 0);
     put(`${body.slice(0, start)}${inserted} ${body.slice(caret)}`, start + inserted.length + 1);
@@ -160,7 +212,7 @@ export function useMentions({
     list: choices.length > 0 && (
       <div
         role="listbox"
-        className={`absolute left-0 z-10 max-h-72 w-96 max-w-full overflow-y-auto rounded-xl bg-card p-1.5 ring-1 ring-line ${above ? "bottom-full mb-2" : "top-full mt-2"}`}
+        className={`ag-scroll absolute left-0 z-10 h-72 w-96 max-w-full overflow-y-auto overscroll-contain rounded-xl bg-card p-1.5 ring-1 ring-line ${above ? "bottom-full mb-2" : "top-full mt-2"}`}
         data-mention-list
       >
         {choices.map((c, i) => (
@@ -174,7 +226,8 @@ export function useMentions({
               e.preventDefault();
               choose(c);
             }}
-            className={`flex h-10 cursor-pointer items-center gap-2.5 rounded-lg px-2.5 ${i === active ? "bg-fill" : ""}`}
+            className={`flex h-10 shrink-0 cursor-pointer items-center gap-2.5 rounded-lg px-2.5 ${i === active ? "bg-fill" : ""}`}
+            {...(c.kind === "chat" ? { "data-mention-chat": c.chat.id } : {})}
           >
             {c.kind === "agent" ? (
               <>
@@ -191,6 +244,24 @@ export function useMentions({
                 </span>
                 <span className="min-w-0 flex-1 truncate text-sm" title={pageTitle(c.page.title)}>
                   {pageTitle(c.page.title)}
+                </span>
+              </>
+            ) : c.kind === "chat" ? (
+              <>
+                <span className="flex w-6 shrink-0 items-center justify-center text-dim">
+                  <MessageSquareText size={15} aria-hidden />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-sm" title={c.chat.title || t("agents.chat.new")}>
+                    {c.chat.title || t("agents.chat.new")}
+                  </span>
+                  <span className="flex h-4 min-w-0 items-center gap-2 text-xs text-dim">
+                    <span className="truncate">
+                      {(c.chat.agentId ? agentNames.get(c.chat.agentId) : undefined) ?? t("agents.chat")}
+                    </span>
+                    {c.chat.archived && <span className="shrink-0">{t("agents.project.archived")}</span>}
+                    {c.chat.readOnly && <span className="shrink-0">{t("tokens.readOnly")}</span>}
+                  </span>
                 </span>
               </>
             ) : c.kind === "file" ? (

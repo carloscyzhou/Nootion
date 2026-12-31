@@ -5,6 +5,7 @@ import {
   DESIGN_RULES,
   EFFICIENCY_RULES,
   expandMcpToolGroups,
+  extractReferencedChatIds,
   MCP_TOOL_GROUPS,
   MEMORY_RULES,
   SKILL_RULES,
@@ -100,12 +101,19 @@ const RUNNERS_OWN = new Set<string>(["agent_register", "agent_wait", "agent_hear
 /** The tools every task uses, and those it names. What is left out is one `tool_call` away, so that a wrong guess stops nothing. */
 export function selectTaskToolGroups(contextPack: AgentContextPack, mode: "implement" | "review"): string[] {
   const { task, effectiveSpec, relatedPages, skills, connectors } = contextPack;
-  const words = new Set([task.title, task.description, task.acceptanceCriteria, effectiveSpec].join("\n").match(/[a-z]+(?:_[a-z]+)+/g));
+  const text = [task.title, task.description, task.acceptanceCriteria, effectiveSpec].join("\n");
+  const words = new Set(text.match(/[a-z]+(?:_[a-z]+)+/g));
+  const hasChatRef = extractReferencedChatIds(text).length > 0;
   const always = [mode === "review" ? "review" : "task", "memory", ...(skills?.length ? ["skills"] : []), ...(connectors?.length ? ["connectors"] : [])];
   const listed = expandMcpToolGroups(always)!;
   const named = Object.values(MCP_TOOL_GROUPS)
     .flat()
-    .filter((tool) => !listed.has(tool) && !RUNNERS_OWN.has(tool) && (words.has(tool) || (tool === "read_page" && relatedPages.length > 0)));
+    .filter(
+      (tool) =>
+        !listed.has(tool) &&
+        !RUNNERS_OWN.has(tool) &&
+        (words.has(tool) || (tool === "read_page" && relatedPages.length > 0) || (hasChatRef && (tool === "chat_list" || tool === "chat_read"))),
+    );
   return [...always, ...new Set(named)];
 }
 

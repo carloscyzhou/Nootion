@@ -72,7 +72,7 @@ import { FileList, refillDraft, useDraft } from "./Files";
 import type { FileLinkTarget } from "./fileLinks";
 import { FilePreviewProvider, useWorkspaceTree, WorkspaceFilesDrawer, type FileScope } from "./FileViewer";
 import { MemoryPanel } from "./Memory";
-import { projectPages, useMentions, type SlashCommand } from "./Mentions";
+import { projectChats, projectPages, useMentions, type SlashCommand } from "./Mentions";
 import { ComposerErrorBar, MessageBox, SendButton } from "./MessageBox";
 import { AgentCascadeMenu, AgentCascadePicker, canChooseEffort, canChooseModel, compactTuneSummary, EffortPicker, ModelPicker } from "./ModelPicker";
 import { PaneResizeHandle, splitPaneKey, usePaneState } from "./pane";
@@ -638,6 +638,20 @@ function Conversation({
   const workspacePages = useWorkspacePages(spaceId).data;
   const project = projects.find((p) => p.id === projectId);
   const linkedPages = useMemo(() => projectPages(workspacePages ?? [], project?.pageIds ?? []), [workspacePages, project?.pageIds]);
+  const spaceChats = useQuery({
+    queryKey: ["agents", spaceId, "chats"],
+    queryFn: async () => (await api<{ chats: AgentChatInfo[] }>(spacePath(spaceId, "/chats"))).chats,
+    enabled: !!projectId && canEdit,
+  });
+  const spaceArchivedChats = useQuery({
+    queryKey: ["agents", spaceId, "archivedChats"],
+    queryFn: async () => (await api<{ chats: AgentChatInfo[] }>(spacePath(spaceId, "/chats/archived"))).chats,
+    enabled: !!projectId && canEdit,
+  });
+  const mentionableChats = useMemo(
+    () => projectChats(spaceChats.data ?? [], spaceArchivedChats.data ?? [], projectId, chat?.id),
+    [spaceChats.data, spaceArchivedChats.data, projectId, chat?.id],
+  );
   const qc = useQueryClient();
   const draftName = `chat:${chat?.id ?? `${projectId ?? spaceId}:${agentIds?.join() ?? ""}`}`;
   const { body, setBody, files } = useDraft(spaceId, draftName);
@@ -836,6 +850,7 @@ function Conversation({
   const mentions = useMentions({
     agents: team,
     pages: linkedPages,
+    chats: mentionableChats,
     files: tree.data?.files ?? NO_FILES,
     commands: slashCommands,
     body,

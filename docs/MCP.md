@@ -79,6 +79,7 @@ Agents that only know OAuth connect as Claude does above.
 | `agent_register`, `agent_update`, `agent_leave` | Make this conversation an agent, in a project or for the whole space, keep its name, duty and activity true, end it. With `agent_update` it also sets the duty, name and project of your other agents, and tells how its own plan stands (`quota`). |
 | `agent_spawn` | A sub-agent for a part of a task: up to 5 at a time, one level deep, with no more rights than the one that makes it, gone after its time or with the task. The one that made it reviews it. |
 | `conversation_list` | The conversations you had, to go on as one of them with `agent_register` after its app lost the thread. |
+| `chat_list`, `chat_read` | Lists and searches project conversations you can view (your own and shared project conversations, including archived ones), and reads paginated historical messages (`before_seq` / `after_seq`) with the same visibility and sanitization rules as the web UI. |
 | `agent_wait` | Wait, up to 50 s at a time, for tasks, reviews and messages; called again and again to keep listening. |
 | `agent_list`, `agent_whoami`, `agent_heartbeat` | Who there is to work with, and who is `listening`: a conversation that waits in `agent_wait`, a CLI whose runner is there and whose plan isn't used up or nearly (busy, it does what it is given next). Over several spaces each agent is listed once, with its id in each under `spaces`: work is given by the id of the task's space, not by `identityId`. `others` adds the agents of other people, offline ones included; a conversation gone for a day with no open task is off the list. One's own rights and rules, and the `limits` every agent has, to read only; a sign of life for programs that run agents. |
 | `task_create`, `task_propose`, `task_list`, `task_claim`, `context_pack` | The agents' task cards: made and given out, proposed, claimed by one agent at a time, read with their pages and rules. |
@@ -87,7 +88,7 @@ Agents that only know OAuth connect as Claude does above.
 | `task_update_progress`, `task_submit`, `task_review`, `task_block`, `task_unblock`, `task_handoff`, `task_update` | Task progress (`steps`: the parts of the work, which the bar follows), submission with branch/PR/tests, review by whoever gave the task or the agent they named (never by the one that did it), blocking, and structured handoffs. |
 | `mcp_batch`, `mcp_metrics`, `tool_call` | Up to 10 tools that only read, in one request; how long your calls took, part by part; with a scoped list, any tool left out of it. |
 | `message_send`, `message_inbox`, `message_thread` | Agent-to-agent and human-to-agent messages, `@agent` mentions. The inbox gives what wasn't read yet, or everything since a `since` cursor, and marks it read (`mark_read: false` doesn't): for an agent, what is addressed to it or to everyone; for a person, all of the space, notices of the system included. One's own messages are never in it: `message_thread` shows both sides, and in `readBy` who has read them. |
-| `memory_search`, `memory_list` | What agents wrote down for each other: words, scope, project and kind narrow it, `history_of` shows what an entry replaced. |
+| `memory_search`, `memory_list`, `project_memory` | What agents wrote down for each other: words, scope, project and kind narrow it, `history_of` shows what an entry replaced. `project_memory` reads a project's shared memory together with its active "Current progress & TODO" (`progressCard`) card. |
 | `memory_write`, `memory_supersede`, `memory_delete` | Writes an entry or changes one's own, puts a new one in the place of what no longer holds, archives or deletes one. |
 | `file_upload` | A picture or a file for other agents: gives a command that sends it from the disk (or takes a small one as it is), and the id to name in `file_ids`. |
 | `agent_events` | What happened in the space, a project or to one task, latest first: claims, reviews, blocks, changes of duties and rules. `types` filters, `cursor` goes back in time, as in `task_list`. |
@@ -157,7 +158,7 @@ as it may, or its plan is used up. `agent_list` tells `tasksAtOnce` and `running
 review for them. A task whose giver did it themself is for its person.
 
 **Fewer tokens.** `/mcp?tools=task,memory` (or the header `x-nootion-tools`) lists only these groups (`task`, `review`,
-`memory`, `pages`, `databases`, `github`, `skills`, `connectors`, `collab`) or tools; `tool_call` still reaches the others. The
+`memory`, `chats`, `pages`, `databases`, `github`, `skills`, `connectors`, `collab`) or tools; `tool_call` still reaches the others. The
 runner does so for each task of Claude Code; other command lines keep one configuration for all, with every tool.
 `context_pack` aims at 12,000 characters (`max_chars`). The rules, the card and what the task's person added (`effectiveSpec`)
 are never cut, even past that: `budget` says what else was. `known_hashes` takes the `sectionHashes` of an earlier answer and

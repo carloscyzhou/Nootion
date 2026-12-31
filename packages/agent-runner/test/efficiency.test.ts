@@ -170,11 +170,19 @@ describe("Token & speed runner optimizations", () => {
     const groups = selectTaskToolGroups(pack, "implement");
     // One it names comes alone, not with its whole group.
     expect(selectTaskToolGroups({ ...pack, effectiveSpec: "Fix query_database for 数据库, not agent_wait" }, "review")).toEqual(["review", "memory", "query_database"]);
+    expect(selectTaskToolGroups({ ...pack, effectiveSpec: "Follow up on [Old Chat](/agents?project=p1&task=chat&chat=c-9)" }, "implement")).toEqual([
+      "task",
+      "memory",
+      "chat_list",
+      "chat_read",
+    ]);
     expect(groups).toEqual(["task", "memory"]);
     const allowed = expandMcpToolGroups(groups)!;
-    expect(allowed.size).toBe(18);
+    expect(allowed.size).toBe(19);
     expect(allowed.has("context_pack")).toBe(true);
+    expect(allowed.has("project_memory")).toBe(true);
     expect(allowed.has("create_database")).toBe(false);
+    expect(expandMcpToolGroups(["chats"])).toEqual(new Set(["chat_list", "chat_read"]));
   });
 
   it("10) enforces tiered testing in EFFICIENCY_RULES and extracts Tests:/测试： summary lines", () => {
