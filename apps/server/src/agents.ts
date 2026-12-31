@@ -7874,6 +7874,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
     listTalks,
     talksDuring,
     listEvents,
+    logEvent,
     buildContextPack,
     onPageCommentAdded,
     sweepTimeouts,

@@ -1,6 +1,6 @@
 /** Who does a task, with which model and how much thought: by what is left of the plans, and what the task is like. */
-import type { AgentInfo, AgentPlanWindow } from "./agents.js";
-import { chosenModel, classifyTaskComplexity, lightModel, modelToRun, recommendModelAndEffort, type TaskComplexity, type TaskTierInput } from "./agent-models.js";
+import { agentKindTitle, isBuiltInCli, quotaOut, type AgentInfo, type AgentPlanWindow } from "./agents.js";
+import { chosenModel, classifyTaskComplexity, lightModel, modelName, modelToRun, recommendModelAndEffort, type TaskComplexity, type TaskTierInput } from "./agent-models.js";
 
 /** At this much, in percent, or less, little is left. */
 export const LOW = 10;
@@ -22,6 +22,12 @@ export function leastLeft({ plan }: Pick<AgentInfo, "plan">, now = new Date()): 
 /** What is left of the five hours an agent works in, in percent; null when that isn't known, or it has begun anew. */
 export function shortLeft({ plan }: Pick<AgentInfo, "plan">, now = new Date()): number | null {
   const known = (plan?.windows ?? []).filter((w) => w.minutes === 300).flatMap((w) => leftOf(w, now).percent ?? []);
+  return known.length ? Math.min(...known) : null;
+}
+
+/** What is left of the weekly (7d) limit, in percent; null when that isn't known, or it has begun anew. */
+export function longLeft({ plan }: Pick<AgentInfo, "plan">, now = new Date()): number | null {
+  const known = (plan?.windows ?? []).filter((w) => w.minutes !== null && w.minutes >= 1440).flatMap((w) => leftOf(w, now).percent ?? []);
   return known.length ? Math.min(...known) : null;
 }
 
@@ -137,5 +143,151 @@ export function dispatch<A extends DispatchAgent>(
     left,
     insteadOf: agent === first ? null : first,
     saves: !!light || !!less,
+  };
+}
+
+const RULE_EXCLUSION_PATTERNS = [
+  /不碰|禁用|停用|排除|不要用|不使用|禁止使用|不派任务|不交接|别碰|勿碰|勿用/,
+  /\b(?:do\s+not\s+(?:use|touch|assign|handoff|hand\s+off)|don'?t\s+(?:use|touch|assign|handoff|hand\s+off)|never\s+(?:use|touch|assign|handoff|hand\s+off)|exclud(?:e|ed)|disabl(?:e|ed)|forbid(?:den)?|ban(?:ned)?|skip)\b/i,
+];
+
+const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+function lineMentionsToken(line: string, token: string): boolean {
+  const clean = token.trim();
+  if (!clean) return false;
+  if (/^[a-z0-9 _-]+$/i.test(clean)) {
+    return new RegExp(`(?<![a-z0-9-])${escapeRegex(clean)}(?![a-z0-9-])`, "i").test(line);
+  }
+  return line.toLowerCase().includes(clean.toLowerCase());
+}
+
+/** Checks whether space/project rules explicitly prohibit using or touching this agent (by name or CLI kind). */
+export function isAgentExcludedByRules(agent: Pick<AgentInfo, "name" | "kind">, rules: string | null | undefined): boolean {
+  if (!rules?.trim()) return false;
+  const tokens = new Set<string>([agent.name]);
+  if (agent.kind && agent.kind !== "other") {
+    tokens.add(agent.kind);
+    tokens.add(agentKindTitle(agent.kind));
+  }
+  for (const rawLine of rules.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || !RULE_EXCLUSION_PATTERNS.some((re) => re.test(line))) continue;
+    for (const token of tokens) {
+      if (lineMentionsToken(line, token)) return true;
+    }
+  }
+  return false;
+}
+
+export type AutoHandoffAgent = Pick<
+  AgentInfo,
+  "id" | "name" | "kind" | "status" | "listening" | "paused" | "scope" | "model" | "effort" | "tuning" | "plan" | "quota"
+> &
+  Partial<Pick<AgentInfo, "archived" | "revokedAt" | "ownerUserId" | "presets" | "runningTaskIds" | "tasksAtOnce">>;
+
+export interface AutoHandoffSelection<A extends AutoHandoffAgent = AutoHandoffAgent> {
+  agent: A;
+  model: string;
+  effort: string;
+  tier: TaskComplexity;
+  saves: boolean;
+  shortLeft: number | null;
+  longLeft: number | null;
+  leastLeft: number | null;
+  reason: string;
+}
+
+/**
+ * Selects the best online agent, model, and thinking effort for automatic conversation handoff:
+ * filters offline, paused, archived, exhausted, critically low (<= LOW), project-removed, loop-excluded,
+ * and rule-excluded agents; scores remaining 5h & 7d headroom, current load, and task complexity fit.
+ */
+export function selectAutoHandoff<A extends AutoHandoffAgent>(
+  candidates: readonly A[],
+  opts: {
+    currentAgentId: string;
+    ownerUserId?: string;
+    task: TaskTierInput;
+    rules?: string | null;
+    removedAgentIds?: readonly string[];
+    excludedAgentIds?: readonly string[];
+    now?: Date;
+  },
+): AutoHandoffSelection<A> | null {
+  const now = opts.now ?? new Date();
+  const baseTier = classifyTaskComplexity(opts.task).tier;
+  const eligible = candidates.filter((a) => {
+    if (a.id === opts.currentAgentId) return false;
+    if (opts.ownerUserId !== undefined && a.ownerUserId !== opts.ownerUserId) return false;
+    if (a.scope !== "global" || !isBuiltInCli(a.kind)) return false;
+    if (!a.listening || a.status === "offline" || a.paused || a.archived || a.revokedAt) return false;
+    if (quotaOut(a.quota) || usedUp(a, now)) return false;
+    const min = leastLeft(a, now);
+    if (min !== null && min <= LOW) return false;
+    if (opts.removedAgentIds?.includes(a.id) || opts.excludedAgentIds?.includes(a.id)) return false;
+    if (isAgentExcludedByRules(a, opts.rules)) return false;
+    return true;
+  });
+  if (!eligible.length) return null;
+
+  const ranked = eligible.map((agent) => {
+    const s5 = shortLeft(agent, now);
+    const s7 = longLeft(agent, now);
+    const min = leastLeft(agent, now);
+    const e5 = s5 ?? min ?? 50;
+    const e7 = s7 ?? min ?? 50;
+    const eMin = min ?? 50;
+
+    const run = runFor(agent, opts.task, now);
+    const picked = chosenModel({ model: run.model, effort: run.effort, tuning: agent.tuning });
+    const quotaScore = 0.55 * e5 + 0.35 * e7 + 0.1 * eMin;
+    const savingPenalty = eMin <= SAVING ? -20 : 0;
+    const running = agent.runningTaskIds?.length ?? 0;
+    const capacity = Math.max(1, agent.tasksAtOnce ?? 1);
+    const loadPenalty = (agent.status === "busy" ? 5 : 0) + Math.min(12, (running / capacity) * 8);
+    const strongEffort = ["high", "xhigh", "max", "ultra"].includes(picked.effort);
+    const fitBonus =
+      baseTier === "complex"
+        ? (!run.saves ? 8 : -8) + (strongEffort ? 4 : 0)
+        : baseTier === "simple"
+          ? lightModel(agent.tuning)
+            ? 3
+            : 0
+          : !run.saves
+            ? 2
+            : 0;
+    const score = quotaScore + savingPenalty - loadPenalty + fitBonus;
+
+    return { agent, run, picked, s5, s7, min, e5, e7, score };
+  });
+
+  ranked.sort((a, b) => b.score - a.score || b.e5 - a.e5 || b.e7 - a.e7 || a.agent.name.localeCompare(b.agent.name));
+  const best = ranked[0]!;
+  const quotaParts = [
+    best.s5 !== null ? `5h ${best.s5}%` : null,
+    best.s7 !== null ? `7d ${best.s7}%` : null,
+    best.s5 === null && best.s7 === null && best.min !== null ? `quota ${best.min}%` : null,
+  ].filter(Boolean);
+  const modelLabel = best.picked.model
+    ? (best.agent.tuning?.models.find((m) => m.id === best.picked.model)?.name ?? modelName(best.picked.model))
+    : "";
+  const reasonParts = [
+    quotaParts.length ? quotaParts.join(" / ") : "quota ok",
+    `complexity ${best.run.tier}`,
+    best.run.saves ? "saving mode" : null,
+    modelLabel ? [modelLabel, best.picked.effort].filter(Boolean).join(" ") : best.picked.effort || null,
+  ].filter(Boolean);
+
+  return {
+    agent: best.agent,
+    model: best.picked.model,
+    effort: best.picked.effort,
+    tier: best.run.tier,
+    saves: best.run.saves,
+    shortLeft: best.s5,
+    longLeft: best.s7,
+    leastLeft: best.min,
+    reason: reasonParts.join(" · "),
   };
 }

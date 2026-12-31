@@ -485,6 +485,7 @@ export const AGENT_EVENT_TYPES = [
   "task_unblocked",
   "task_handoff_requested",
   "task_handoff_accepted",
+  "chat_handoff",
   "task_paused",
   "task_resumed",
   "task_status_changed",

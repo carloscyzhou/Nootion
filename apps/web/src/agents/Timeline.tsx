@@ -226,6 +226,12 @@ export function sentence(e: AgentEventInfo, nameOf: (agentId: string) => string 
     }
     case "task_handoff_accepted":
       return plain(e.eventType, typeof p.percent === "number" ? `${p.percent}%` : "");
+    case "chat_handoff": {
+      const from = text(p.fromName) || nameOf(text(p.fromAgentId));
+      const to = text(p.toName) || nameOf(text(p.toAgentId));
+      const more = [p.mode === "auto" && t("agents.chat.autoBackup"), text(p.reason)].filter(Boolean).join(" · ");
+      return from && to ? { who, what: t("agents.event.chat_handoff", { from, to }), more } : plain(e.eventType, more);
+    }
     // The question itself tells it.
     case "question_asked":
     case "question_answered":
@@ -642,6 +648,7 @@ const DOT: Partial<Record<AgentEventInfo["eventType"], string>> = {
   task_resumed: "bg-good",
   task_handoff_requested: "bg-accent",
   task_handoff_accepted: "bg-accent",
+  chat_handoff: "bg-accent",
 };
 const dotOf = (e: AgentEventInfo) =>
   e.eventType === "task_reviewed" ? (e.payload.verdict === "approve" ? "bg-good" : "bg-warn") : (DOT[e.eventType] ?? "bg-dim");

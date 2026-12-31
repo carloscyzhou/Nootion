@@ -522,12 +522,62 @@ it("renders compact quota-handoff trigger, model/effort popover panel, and appli
   expect(setPanel).toContain("data-chat-backup-effort");
   expect(setPanel).toContain("Claude Opus 4.6");
 
+  const autoTrigger = renderToStaticMarkup(
+    createElement(ChatBackupPopover, {
+      candidates: [backupAgent],
+      allAgents: [backupAgent],
+      backupMode: "auto",
+      backupAgentId: null,
+      backupModel: "",
+      backupEffort: "",
+      onChange: () => {},
+    }),
+  );
+  expect(autoTrigger).toContain('data-chat-backup-trigger="auto"');
+  expect(autoTrigger).toContain("Auto handoff");
+  expect(autoTrigger).not.toContain("claude-macmini");
+
+  const cascadeAutoHtml = renderToStaticMarkup(
+    createElement(AgentCascadeMenu, {
+      agents: [backupAgent],
+      selectedAgentId: null,
+      selectedModel: "",
+      selectedEffort: "",
+      allowNone: true,
+      allowAuto: true,
+      autoSelected: true,
+      onSelectAuto: () => {},
+      onSelect: () => {},
+      onClose: () => {},
+    }),
+  );
+  expect(cascadeAutoHtml).toContain("data-cascade-none");
+  expect(cascadeAutoHtml).toContain("data-cascade-auto");
+  expect(cascadeAutoHtml).toContain('aria-selected="true"');
+
+  const autoPanel = renderToStaticMarkup(
+    createElement(ChatBackupPanel, {
+      list: [backupAgent],
+      backupMode: "auto",
+      chosenBackup: undefined,
+      backupModel: "",
+      backupEffort: "",
+      onChange: () => {},
+      onClose: () => {},
+    }),
+  );
+  expect(autoPanel).toContain("data-chat-backup-popover");
+  expect(autoPanel).toContain("Auto handoff");
+  expect(autoPanel).not.toContain("data-chat-backup-model");
+  expect(autoPanel).not.toContain("data-chat-backup-effort");
+
   const baseChat = {
     id: "c1",
     spaceId: "s1",
     projectId: null,
     title: "Test",
     agentId: "a1",
+    backupMode: "off" as const,
     backupAgentId: null,
     backupModel: "",
     backupEffort: "",
@@ -540,11 +590,15 @@ it("renders compact quota-handoff trigger, model/effort popover panel, and appli
     updatedAt: "2026-12-30T00:00:00.000Z",
   };
   const staged = applyChatTune(baseChat, { backupAgentId: "b1", backupModel: "claude-opus-4-6", backupEffort: "high" });
-  expect(staged).toMatchObject({ backupAgentId: "b1", backupModel: "claude-opus-4-6", backupEffort: "high" });
+  expect(staged).toMatchObject({ backupMode: "manual", backupAgentId: "b1", backupModel: "claude-opus-4-6", backupEffort: "high" });
+  const toAuto = applyChatTune(staged, { backupMode: "auto" });
+  expect(toAuto).toMatchObject({ backupMode: "auto", backupAgentId: null, backupModel: "", backupEffort: "" });
   const switched = applyChatTune(staged, { backupAgentId: "b2" });
-  expect(switched).toMatchObject({ backupAgentId: "b2", backupModel: "", backupEffort: "" });
+  expect(switched).toMatchObject({ backupMode: "manual", backupAgentId: "b2", backupModel: "", backupEffort: "" });
   const cleared = applyChatTune(staged, { backupAgentId: null });
-  expect(cleared).toMatchObject({ backupAgentId: null, backupModel: "", backupEffort: "" });
+  expect(cleared).toMatchObject({ backupMode: "off", backupAgentId: null, backupModel: "", backupEffort: "" });
+  const offFromAuto = applyChatTune(toAuto, { backupMode: "off" });
+  expect(offFromAuto).toMatchObject({ backupMode: "off", backupAgentId: null, backupModel: "", backupEffort: "" });
 });
 
 it("shows what agents discussed for an answer as a closed card: who asked whom, and what", () => {

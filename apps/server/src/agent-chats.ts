@@ -7,6 +7,7 @@ import {
   CHAT_STALLED_MS,
   CHAT_WAKEUP_PREFIX,
   CHAT_WORK,
+  LOW,
   dispatch,
   extractReferencedChatIds,
   isBuiltInCli,
@@ -14,10 +15,14 @@ import {
   quotaOut,
   lastTools,
   leastLeft,
+  modelName,
+  normalizeChatBackupMode,
   redactSecrets,
+  selectAutoHandoff,
   t,
   tIn,
   unanswered,
+  usedUp,
   type AgentChatActions,
   type AgentChatActivity,
   type AgentChatActivityInput,
@@ -37,6 +42,7 @@ import {
   type AgentToolUse,
   type AgentUnresponsiveInfo,
   type AgentUsage,
+  type ChatBackupMode,
   type Dispatch,
   type Locale,
 } from "@nootion/shared";
@@ -440,6 +446,7 @@ export function createAgentChats(app: FastifyInstance) {
     const tokensUsed = Object.values(usageBy ?? {}).reduce((sum, u) => sum + (u?.tokens ?? 0), 0);
     return {
       ...row,
+      backupMode: normalizeChatBackupMode(row),
       archived: !!archivedAt,
       waiting: isWaiting,
       runningTasksCount,
@@ -907,29 +914,64 @@ export function createAgentChats(app: FastifyInstance) {
     create(caller: AgentCaller, spaceId: string, input: z.output<typeof agentChatInput>, now = new Date()): AgentChatInfo {
       requireProject(spaceId, input.projectId);
       requireAgent(caller.userId, spaceId, input.agentId);
-      if (input.backupAgentId) requireAgent(caller.userId, spaceId, input.backupAgentId);
-      const backup = input.backupAgentId
-        ? { backupAgentId: input.backupAgentId, backupModel: input.backupModel, backupEffort: input.backupEffort }
-        : { backupAgentId: null, backupModel: "", backupEffort: "" };
+      const mode: ChatBackupMode =
+        input.backupMode === "auto"
+          ? "auto"
+          : input.backupMode === "off"
+            ? "off"
+            : input.backupAgentId
+              ? "manual"
+              : "off";
+      if (mode === "manual" && input.backupAgentId) requireAgent(caller.userId, spaceId, input.backupAgentId);
+      const backup =
+        mode === "manual" && input.backupAgentId
+          ? { backupMode: "manual" as const, backupAgentId: input.backupAgentId, backupModel: input.backupModel, backupEffort: input.backupEffort }
+          : { backupMode: mode === "auto" ? ("auto" as const) : ("off" as const), backupAgentId: null, backupModel: "", backupEffort: "" };
       return toInfo(db.insert(agentChats).values({ ...input, ...backup, id: randomUUID(), spaceId, ownerUserId: caller.userId, createdAt: now, updatedAt: now }).returning().get());
     },
 
     update(caller: AgentCaller, spaceId: string, id: string, { archived, ...input }: z.output<typeof agentChatUpdateInput>, now = new Date()): AgentChatInfo {
       const chat = own(caller, spaceId, id);
-      if (input.backupAgentId) requireAgent(caller.userId, spaceId, input.backupAgentId);
       if (input.agentId && input.agentId !== chat.agentId) requireAgent(caller.userId, spaceId, input.agentId);
-      const cleared = input.backupAgentId === null;
-      const switched = input.backupAgentId !== undefined && input.backupAgentId !== chat.backupAgentId;
+      const currentMode = normalizeChatBackupMode(chat);
+      const nextMode: ChatBackupMode =
+        input.backupMode === "auto"
+          ? "auto"
+          : input.backupMode === "off"
+            ? "off"
+            : input.backupAgentId === null
+              ? "off"
+              : input.backupAgentId
+                ? "manual"
+                : input.backupMode === "manual"
+                  ? chat.backupAgentId
+                    ? "manual"
+                    : "off"
+                  : currentMode;
+      const nextBackupAgentId = nextMode === "manual" ? (input.backupAgentId ?? chat.backupAgentId) : null;
+      if (nextMode === "manual" && nextBackupAgentId && nextBackupAgentId !== chat.backupAgentId) {
+        requireAgent(caller.userId, spaceId, nextBackupAgentId);
+      }
+      const switched = nextMode === "manual" && nextBackupAgentId !== chat.backupAgentId;
+      const backupPatch =
+        nextMode === "manual"
+          ? {
+              backupMode: "manual" as const,
+              backupAgentId: nextBackupAgentId,
+              ...(switched
+                ? {
+                    backupModel: input.backupModel ?? "",
+                    backupEffort: input.backupEffort ?? "",
+                  }
+                : {
+                    ...(input.backupModel !== undefined ? { backupModel: input.backupModel } : {}),
+                    ...(input.backupEffort !== undefined ? { backupEffort: input.backupEffort } : {}),
+                  }),
+            }
+          : { backupMode: nextMode, backupAgentId: null, backupModel: "", backupEffort: "" };
       const patch = {
         ...input,
-        ...(cleared
-          ? { backupModel: "", backupEffort: "" }
-          : switched
-            ? {
-                ...(input.backupModel === undefined ? { backupModel: "" } : {}),
-                ...(input.backupEffort === undefined ? { backupEffort: "" } : {}),
-              }
-            : {}),
+        ...backupPatch,
       };
       const updated = db.transaction(() => {
         const result = db
@@ -1147,38 +1189,134 @@ export function createAgentChats(app: FastifyInstance) {
     // routing together. Do not return the turn to a previous reader on reset.
     quotaHandoff(caller: AgentCaller, spaceId: string, id: string, messageId: string) {
       const chat = answered(caller, spaceId, id);
-      if (!chat.backupAgentId || caller.type !== "agent" || chat.archivedAt || chat.agentId !== caller.agentId) return { moved: false };
+      const backupMode = normalizeChatBackupMode(chat);
+      if (backupMode === "off" || caller.type !== "agent" || chat.archivedAt || chat.agentId !== caller.agentId) return { moved: false };
+      const now = new Date();
       const team = teamOf(chat.ownerUserId, spaceId);
-      if (team.find((a) => a.id === caller.agentId)?.quota?.state !== "exhausted") return { moved: false };
+      const current = team.find((a) => a.id === caller.agentId);
+      const depleted =
+        current?.quota?.state === "exhausted" ||
+        current?.quota?.state === "low" ||
+        (current ? usedUp(current, now) || (leastLeft(current, now) ?? 100) <= LOW : false);
+      if (!depleted) return { moved: false };
       const project = collab.listProjects(spaceId, chat.ownerUserId).find((p) => p.id === chat.projectId);
       if (chat.projectId && (!project || project.archivedAt)) return { moved: false };
       const open = unanswered(db.select().from(agentMessages).where(eq(agentMessages.threadId, threadOf(id))).all());
       if (!open.some((m) => m.id === messageId) || open.some((m) => m.toAgentId !== caller.agentId)) return { moved: false };
-      const next = team.find((a) => a.id === chat.backupAgentId && a.id !== caller.agentId && a.ownerUserId === chat.ownerUserId &&
-        a.scope === "global" && isBuiltInCli(a.kind) && a.listening && !a.paused && !a.archived &&
-        !quotaOut(a.quota) && (leastLeft(a) ?? 100) > 25 && !project?.removedAgentIds.includes(a.id) &&
-        !open.some((m) => m.readBy.includes(a.id)));
+
+      const picked =
+        backupMode === "auto"
+          ? selectAutoHandoff(team, {
+              currentAgentId: caller.agentId,
+              ownerUserId: chat.ownerUserId,
+              task: {
+                title: chat.title || firstTitle(open.map((m) => m.body).filter(Boolean).join("\n\n")),
+                description: [chat.summary, ...open.map((m) => m.body)].filter(Boolean).join("\n\n"),
+              },
+              rules: [collab.settingsForAgent(caller.agentId)?.rules, project?.rules].filter(Boolean).join("\n\n"),
+              removedAgentIds: project?.removedAgentIds,
+              excludedAgentIds: [...new Set(open.flatMap((m) => m.readBy))],
+              now,
+            })
+          : null;
+      const next =
+        backupMode === "auto"
+          ? picked?.agent
+          : team.find(
+              (a) =>
+                a.id === chat.backupAgentId &&
+                a.id !== caller.agentId &&
+                a.ownerUserId === chat.ownerUserId &&
+                a.scope === "global" &&
+                isBuiltInCli(a.kind) &&
+                a.listening &&
+                !a.paused &&
+                !a.archived &&
+                !quotaOut(a.quota) &&
+                (leastLeft(a, now) ?? 100) > 25 &&
+                !project?.removedAgentIds.includes(a.id) &&
+                !open.some((m) => m.readBy.includes(a.id)),
+            );
       if (!next) return { moved: false };
+
+      const nextModel = picked ? picked.model : chat.backupModel;
+      const nextEffort = picked ? picked.effort : chat.backupEffort;
+      const fromName = current?.name ?? caller.agentId;
+      const modelLabel = nextModel
+        ? (next.tuning?.models.find((m) => m.id === nextModel)?.name ?? modelName(nextModel))
+        : "";
+      const tuneSummary = [modelLabel, nextEffort].filter(Boolean).join(" · ");
+      const noticeBody = picked
+        ? `自动交接：${fromName} → ${next.name}（${[tuneSummary, picked.reason].filter(Boolean).join("；")}）`
+        : `额度耗尽交接：${fromName} → ${next.name}${tuneSummary ? `（${tuneSummary}）` : ""}`;
+
       db.transaction(() => {
         transferReviews(chat, next.id);
         db.update(agentMessages).set({ toAgentId: next.id }).where(inArray(agentMessages.id, open.map((m) => m.id))).run();
         db.update(agentChats)
           .set({
             agentId: next.id,
-            model: chat.backupModel,
-            effort: chat.backupEffort,
+            model: nextModel,
+            effort: nextEffort,
+            backupMode: backupMode === "auto" ? "auto" : "off",
             backupAgentId: null,
             backupModel: "",
             backupEffort: "",
-            updatedAt: new Date(),
+            updatedAt: now,
           })
           .where(eq(agentChats.id, id))
           .run();
+        db.insert(agentMessages)
+          .values({
+            id: `sw-${randomUUID()}`,
+            spaceId,
+            projectId: chat.projectId,
+            threadId: threadOf(id),
+            seq: globalSeq() + 1,
+            fromType: "system",
+            fromAgentId: caller.agentId,
+            kind: "status_update",
+            body: noticeBody,
+            createdAt: now,
+          })
+          .run();
+      });
+      collab.logEvent(spaceId, "chat_handoff", {
+        agentId: caller.agentId,
+        payload: {
+          chatId: id,
+          projectId: chat.projectId,
+          mode: backupMode,
+          fromAgentId: caller.agentId,
+          fromName,
+          toAgentId: next.id,
+          toName: next.name,
+          model: nextModel,
+          effort: nextEffort,
+          ...(picked
+            ? {
+                tier: picked.tier,
+                saves: picked.saves,
+                shortLeft: picked.shortLeft,
+                longLeft: picked.longLeft,
+                leastLeft: picked.leastLeft,
+                reason: picked.reason,
+              }
+            : { reason: "manual_backup" }),
+        },
+        now,
       });
       liveActivity.delete(id);
       unresponsiveState.delete(id);
       app.liveEvents?.notifyAgentsChanged(spaceId);
-      return { moved: true, name: next.name };
+      return {
+        moved: true,
+        name: next.name,
+        mode: backupMode,
+        model: nextModel,
+        effort: nextEffort,
+        ...(picked ? { reason: picked.reason, tier: picked.tier } : {}),
+      };
     },
 
     /** All that is needed to answer, whoever answered before: what was said since the summary, the memory, the rules and the team. */

@@ -5,7 +5,16 @@ import path from "node:path";
 import type { FastifyInstance } from "fastify";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AgentRunner, QuotaError, type AgentAnswerer } from "@nootion/agent-runner";
-import type { AgentChatInfo, AgentInfo, AgentMessageInfo, AgentUsage } from "@nootion/shared";
+import {
+  isAgentExcludedByRules,
+  longLeft,
+  selectAutoHandoff,
+  type AgentChatInfo,
+  type AgentInfo,
+  type AgentMessageInfo,
+  type AgentUsage,
+  type AutoHandoffAgent,
+} from "@nootion/shared";
 import { eq } from "drizzle-orm";
 import { agentMessages } from "../src/db/schema.js";
 import { makeApp, setupAdmin, type Client } from "./helpers.js";
@@ -438,6 +447,7 @@ it("moves pending messages on quota exhaustion without replaying them on reset",
     backupEffort: "high",
   });
   const staged = (await read()).chat;
+  expect(staged.backupMode).toBe("manual");
   expect(staged.backupAgentId).toBe(worker.agent.id);
   expect(staged.backupModel).toBe("gemini-2.5-pro");
   expect(staged.backupEffort).toBe("high");
@@ -446,13 +456,14 @@ it("moves pending messages on quota exhaustion without replaying them on reset",
   expect(moved.agentId).toBe(worker.agent.id);
   expect(moved.model).toBe("gemini-2.5-pro");
   expect(moved.effort).toBe("high");
+  expect(moved.backupMode).toBe("off");
   expect(moved.backupAgentId).toBeNull();
   expect(moved.backupModel).toBe("");
   expect(moved.backupEffort).toBe("");
   // Clearing backupAgentId also clears backupModel & backupEffort
   await admin.patch(url(`/chats/${chat.id}`), { backupAgentId: worker.agent.id, backupModel: "gemini-2.5-pro", backupEffort: "medium" });
   await admin.patch(url(`/chats/${chat.id}`), { backupAgentId: null });
-  expect((await read()).chat).toMatchObject({ backupAgentId: null, backupModel: "", backupEffort: "" });
+  expect((await read()).chat).toMatchObject({ backupMode: "off", backupAgentId: null, backupModel: "", backupEffort: "" });
   await call(token, beat, { status: "idle", quota: null });
   expect((await call(token, inbox)).messages).toHaveLength(0);
   expect((await call(worker.token, inbox)).messages.map((m: AgentMessageInfo) => m.id)).toEqual([first.id, second.id]);
@@ -501,4 +512,206 @@ it("falls back to the agent's default tuning model when chat usage omits model",
   expect(state.usageBy).toEqual([
     expect.objectContaining({ agentId: chat.agentId, model: "gpt-6.3-astra", inputTokens: 1000, outputTokens: 200, totalTokens: 1200 }),
   ]);
+});
+
+it("selectAutoHandoff filters unavailable/rule-excluded agents, balances 5h/7d quota, and adapts model & effort to complexity", () => {
+  const now = new Date("2026-12-31T10:00:00Z");
+  const resets = "2026-12-31T15:00:00Z";
+  const claudeTuning = {
+    model: true,
+    efforts: ["low", "medium", "high"],
+    models: [
+      { id: "claude-opus-5-6", name: "Claude Opus 5.6", efforts: ["low", "medium", "high"] },
+      { id: "claude-sonnet-5-6", name: "Claude Sonnet 5.6", efforts: ["low", "medium", "high"] },
+      { id: "claude-haiku-5-5", name: "Claude Haiku 5.5", efforts: ["low", "medium", "high"] },
+    ],
+  };
+  const makeAgent = (id: string, name: string, kind: string, left5h: number, left7d: number, extra: Partial<AutoHandoffAgent> = {}): AutoHandoffAgent => ({
+    id,
+    name,
+    kind,
+    status: "online",
+    listening: true,
+    paused: false,
+    archived: false,
+    scope: "global",
+    ownerUserId: "u1",
+    model: "",
+    effort: "",
+    tuning: claudeTuning,
+    quota: null,
+    plan: {
+      at: now.toISOString(),
+      windows: [
+        { name: "", minutes: 300, usedPercent: 100 - left5h, resetsAt: resets },
+        { name: "", minutes: 10080, usedPercent: 100 - left7d, resetsAt: "2027-01-07T00:00:00Z" },
+      ],
+    },
+    runningTaskIds: [],
+    tasksAtOnce: 3,
+    ...extra,
+  });
+
+  const aCodex = makeAgent("codex-1", "codex-macmini", "codex", 95, 95);
+  const aOffline = makeAgent("off-1", "claude-offline", "claude-code", 95, 95, { status: "offline", listening: false });
+  const aPaused = makeAgent("paused-1", "claude-paused", "claude-code", 95, 95, { paused: true });
+  const aLow7d = makeAgent("low7d-1", "claude-low7d", "claude-code", 90, 20);
+  const aHealthy = makeAgent("healthy-1", "claude-healthy", "claude-code", 75, 80);
+  const aSaving = makeAgent("saving-1", "claude-saving", "claude-code", 20, 85);
+
+  expect(longLeft(aHealthy, now)).toBe(80);
+  expect(isAgentExcludedByRules(aCodex, "- Codex 不碰：不派任务、不留言。")).toBe(true);
+  expect(isAgentExcludedByRules(aHealthy, "- Codex 不碰：不派任务、不留言。")).toBe(false);
+
+  const complexPick = selectAutoHandoff([aCodex, aOffline, aPaused, aLow7d, aHealthy, aSaving], {
+    currentAgentId: "origin",
+    ownerUserId: "u1",
+    task: { title: "架构重构与并发性能优化", description: "涉及数据库 schema migration 与 multi-agent 并发架构设计" },
+    rules: "- Codex 不碰：不派任务、不留言。",
+    now,
+  });
+  expect(complexPick?.agent.id).toBe("healthy-1");
+  expect(complexPick?.model).toBe("claude-opus-5-6");
+  expect(complexPick?.effort).toBe("high");
+  expect(complexPick?.tier).toBe("complex");
+  expect(complexPick?.shortLeft).toBe(75);
+  expect(complexPick?.longLeft).toBe(80);
+  expect(complexPick?.reason).toContain("5h 75%");
+  expect(complexPick?.reason).toContain("7d 80%");
+
+  const simplePick = selectAutoHandoff([aHealthy], {
+    currentAgentId: "origin",
+    ownerUserId: "u1",
+    task: { title: "修复文档错别字与翻译" },
+    now,
+  });
+  expect(simplePick?.model).toBe("claude-haiku-5-5");
+  expect(simplePick?.effort).toBe("low");
+  expect(simplePick?.tier).toBe("simple");
+
+  // When only a <=25% saving-zone candidate remains, auto handoff still picks it and downgrades tier to save quota.
+  const savingPick = selectAutoHandoff([aSaving], {
+    currentAgentId: "origin",
+    ownerUserId: "u1",
+    task: { title: "架构重构与并发性能优化", description: "复杂重构" },
+    now,
+  });
+  expect(savingPick?.agent.id).toBe("saving-1");
+  expect(savingPick?.saves).toBe(true);
+  expect(savingPick?.tier).toBe("standard");
+  expect(savingPick?.model).toBe("claude-sonnet-5-6");
+  expect(savingPick?.effort).toBe("medium");
+});
+
+it("auto quota handoff selects the best online agent by 5h/7d quota & complexity, respects rules, and records reason & event", async () => {
+  const { token, chat, say, read } = await begin(null);
+  // New chats default to backupMode: "off"
+  expect((await read()).chat).toMatchObject({ backupMode: "off", backupAgentId: null, backupModel: "", backupEffort: "" });
+
+  // Space rule excludes codex
+  expect((await admin.put(url("/settings"), { rules: "- Codex 不碰：不派任务、不交接。" })).statusCode).toBe(200);
+
+  const codex = (await admin.post(url("/tokens"), { name: "codex-box", kind: "codex" })).json();
+  const lowAgent = (await admin.post(url("/tokens"), { name: "claude-low", kind: "claude-code" })).json();
+  const bestAgent = (await admin.post(url("/tokens"), { name: "claude-best", kind: "claude-code" })).json();
+  const pausedAgent = (await admin.post(url("/tokens"), { name: "claude-paused", kind: "claude-code" })).json();
+
+  const call = async (key: string, p: string, payload?: object) => {
+    const res = await app.inject({
+      method: payload ? "POST" : "GET",
+      url: p,
+      headers: { authorization: `Bearer ${key}` },
+      ...(payload ? { payload } : {}),
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    return res.json();
+  };
+  const beat = "/api/agents/heartbeat";
+  const future5h = new Date(Date.now() + 3 * 3600_000).toISOString();
+  const future7d = new Date(Date.now() + 5 * 86400_000).toISOString();
+  const tuning = {
+    model: true,
+    efforts: ["low", "medium", "high"],
+    models: [
+      { id: "claude-opus-5-6", efforts: ["low", "medium", "high"] },
+      { id: "claude-sonnet-5-6", efforts: ["low", "medium", "high"] },
+      { id: "claude-haiku-5-5", efforts: ["low", "medium", "high"] },
+    ],
+  };
+
+  await call(codex.token, beat, {
+    status: "idle",
+    tuning,
+    plan: { at: new Date().toISOString(), windows: [{ name: "", minutes: 300, usedPercent: 5, resetsAt: future5h }, { name: "", minutes: 10080, usedPercent: 5, resetsAt: future7d }] },
+  });
+  await call(lowAgent.token, beat, {
+    status: "idle",
+    tuning,
+    plan: { at: new Date().toISOString(), windows: [{ name: "", minutes: 300, usedPercent: 70, resetsAt: future5h }, { name: "", minutes: 10080, usedPercent: 60, resetsAt: future7d }] },
+  });
+  await call(bestAgent.token, beat, {
+    status: "idle",
+    tuning,
+    plan: { at: new Date().toISOString(), windows: [{ name: "", minutes: 300, usedPercent: 15, resetsAt: future5h }, { name: "", minutes: 10080, usedPercent: 20, resetsAt: future7d }] },
+  });
+  await call(pausedAgent.token, beat, {
+    status: "idle",
+    tuning,
+    plan: { at: new Date().toISOString(), windows: [{ name: "", minutes: 300, usedPercent: 5, resetsAt: future5h }, { name: "", minutes: 10080, usedPercent: 5, resetsAt: future7d }] },
+  });
+  expect((await admin.patch(url(`/${pausedAgent.agent.id}`), { paused: true })).statusCode).toBe(200);
+
+  // Switch chat to auto mode (clears any manual target)
+  const autoRes = await admin.patch(url(`/chats/${chat.id}`), { backupMode: "auto" });
+  expect(autoRes.statusCode).toBe(200);
+  expect((await read()).chat).toMatchObject({ backupMode: "auto", backupAgentId: null, backupModel: "", backupEffort: "" });
+
+  const msg = await say("请帮我做一次完整的架构重构和并发性能优化迁移方案");
+  await call(token, url("/messages/inbox?recoverChats=1"));
+  await call(token, beat, { status: "idle", quota: { state: "exhausted" } });
+
+  const handoff = await call(token, url(`/chats/${chat.id}/quota-handoff`), { messageId: msg.id });
+  expect(handoff).toMatchObject({
+    moved: true,
+    name: "claude-best",
+    mode: "auto",
+    model: "claude-opus-5-6",
+    effort: "high",
+    tier: "complex",
+  });
+  expect(handoff.reason).toContain("5h 85%");
+  expect(handoff.reason).toContain("7d 80%");
+
+  const after = await read();
+  expect(after.chat).toMatchObject({
+    agentId: bestAgent.agent.id,
+    model: "claude-opus-5-6",
+    effort: "high",
+    backupMode: "auto",
+    backupAgentId: null,
+  });
+  // Inline sw- notice recorded with auto-selection reason
+  const notice = after.messages.find((m) => m.id.startsWith("sw-") && m.body.includes("自动交接"));
+  expect(notice?.body).toContain("claude-best");
+  expect(notice?.body).toContain("5h 85%");
+  expect(notice?.body).toContain("7d 80%");
+
+  // Pending message transferred to chosen agent inbox
+  const inbox = await call(bestAgent.token, url("/messages/inbox?recoverChats=1"));
+  expect(inbox.messages.map((m: AgentMessageInfo) => m.id)).toEqual([msg.id]);
+
+  // Structured chat_handoff event recorded
+  const eventsRes = await admin.get(url("/events?types=chat_handoff"));
+  expect(eventsRes.statusCode).toBe(200);
+  const ev = eventsRes.json().events.find((e: { eventType: string; payload: Record<string, unknown> }) => e.eventType === "chat_handoff" && e.payload.chatId === chat.id);
+  expect(ev?.payload).toMatchObject({
+    mode: "auto",
+    toAgentId: bestAgent.agent.id,
+    toName: "claude-best",
+    model: "claude-opus-5-6",
+    effort: "high",
+    tier: "complex",
+    shortLeft: 85,
+    longLeft: 80,
+  });
 });

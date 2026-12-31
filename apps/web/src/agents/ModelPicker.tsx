@@ -1,5 +1,5 @@
 import { Fragment, useRef, useState } from "react";
-import { Check, ChevronDown, ChevronRight } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Sparkles } from "lucide-react";
 import { AGENT_EFFORTS, chosenModel, effortsOf, modelName, runFor, t, type AgentInfo, type TaskTierInput } from "@nootion/shared";
 import { Popover } from "../database/Popover";
 import { AgentMark, agentState, Picker, QuotaRing } from "./parts";
@@ -166,6 +166,11 @@ export function AgentCascadeMenu({
   stepThrough = false,
   allowNone,
   noneLabel,
+  allowAuto,
+  autoSelected,
+  autoLabel,
+  autoHint,
+  onSelectAuto,
   onSelect,
   onClose,
 }: {
@@ -176,6 +181,11 @@ export function AgentCascadeMenu({
   stepThrough?: boolean;
   allowNone?: boolean;
   noneLabel?: string;
+  allowAuto?: boolean;
+  autoSelected?: boolean;
+  autoLabel?: string;
+  autoHint?: string;
+  onSelectAuto?: () => void;
   onSelect: (next: AgentCascadeSelection) => void;
   onClose: () => void;
 }) {
@@ -271,17 +281,38 @@ export function AgentCascadeMenu({
           <button
             type="button"
             role="option"
-            aria-selected={!selectedAgentId}
+            aria-selected={!selectedAgentId && !autoSelected}
+            data-cascade-none=""
             onClick={() => {
               onSelect({ agentId: null, model: "", effort: "" });
               onClose();
             }}
             className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm transition-colors outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent ${
-              !selectedAgentId ? "bg-fill font-medium text-ink" : "text-ink"
+              !selectedAgentId && !autoSelected ? "bg-fill font-medium text-ink" : "text-ink"
             }`}
           >
             <span className="min-w-0 flex-1 truncate">{noneLabel ?? t("agents.chat.noBackup")}</span>
-            {!selectedAgentId && <Check size={14} className="shrink-0 text-link" />}
+            {!selectedAgentId && !autoSelected && <Check size={14} className="shrink-0 text-link" />}
+          </button>
+        )}
+        {allowAuto && onSelectAuto && (
+          <button
+            type="button"
+            role="option"
+            aria-selected={!!autoSelected}
+            title={autoHint}
+            data-cascade-auto=""
+            onClick={() => {
+              onSelectAuto();
+              onClose();
+            }}
+            className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm transition-colors outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent ${
+              autoSelected ? "bg-fill font-medium text-ink" : "text-ink"
+            }`}
+          >
+            <Sparkles size={14} className="shrink-0 text-dim" aria-hidden />
+            <span className="min-w-0 flex-1 truncate">{autoLabel ?? t("agents.chat.autoBackup")}</span>
+            {autoSelected && <Check size={14} className="shrink-0 text-link" />}
           </button>
         )}
         {agents.map((a) => {

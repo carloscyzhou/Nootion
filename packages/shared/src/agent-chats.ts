@@ -29,6 +29,18 @@ export const agentChatActivityInput = z.object({
 });
 export type AgentChatActivityInput = z.infer<typeof agentChatActivityInput>;
 
+export const CHAT_BACKUP_MODES = ["off", "auto", "manual"] as const;
+export type ChatBackupMode = (typeof CHAT_BACKUP_MODES)[number];
+export const chatBackupModeSchema = z.enum(CHAT_BACKUP_MODES);
+
+/** Resolves effective handoff mode while preserving backward compatibility with legacy chats that only stored backupAgentId. */
+export function normalizeChatBackupMode(chat: { backupMode?: ChatBackupMode | null; backupAgentId?: string | null }): ChatBackupMode {
+  if (chat.backupMode === "auto") return "auto";
+  if (chat.backupMode === "off") return "off";
+  if (chat.backupAgentId) return "manual";
+  return "off";
+}
+
 /** A conversation of a person with one of their agents, about a project or, without one, about all tasks. */
 export interface AgentChatInfo {
   readOnly?: boolean;
@@ -37,6 +49,7 @@ export interface AgentChatInfo {
   projectId: string | null;
   title: string;
   agentId: string | null;
+  backupMode?: ChatBackupMode;
   backupAgentId?: string | null;
   backupModel?: string;
   backupEffort?: string;
@@ -93,6 +106,7 @@ export const agentChatInput = z.object({
   projectId: id.nullable().default(null),
   title: z.string().trim().max(120).default(""),
   agentId: id,
+  backupMode: chatBackupModeSchema.optional(),
   backupAgentId: id.nullable().optional(),
   backupModel: modelSchema.default(""),
   backupEffort: effortSchema.default(""),
@@ -102,6 +116,7 @@ export const agentChatInput = z.object({
 export const agentChatUpdateInput = z.object({
   title: z.string().trim().min(1).max(120).optional(),
   agentId: id.optional(),
+  backupMode: chatBackupModeSchema.optional(),
   backupAgentId: id.nullable().optional(),
   backupModel: modelSchema.optional(),
   backupEffort: effortSchema.optional(),

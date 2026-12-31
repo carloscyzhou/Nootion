@@ -1274,12 +1274,13 @@ export class AgentRunner {
   private async passChat(spaceId: string, message: AgentMessageInfo): Promise<boolean> {
     if (!message.threadId.startsWith("chat:") || this.quota?.state !== "exhausted") return false;
     const path = `/spaces/${encodeURIComponent(spaceId)}/agents/chats/${encodeURIComponent(message.threadId.slice(5))}/quota-handoff`;
-    const moved = await this.api<{ moved: boolean; name?: string }>("POST", path, { messageId: message.id }).catch(() => null);
+    const moved = await this.api<{ moved: boolean; name?: string; mode?: "auto" | "manual"; model?: string; effort?: string; reason?: string }>("POST", path, { messageId: message.id }).catch(() => null);
     if (!moved?.moved) return false;
     for (const queue of [this.toAnswer, this.postponed]) {
       for (let i = queue.length - 1; i >= 0; i--) if (queue[i]!.message.threadId === message.threadId) queue.splice(i, 1);
     }
-    await this.notice(spaceId, message, say(`额度已用尽，已交给 ${moved.name} 接续。`, `Quota exhausted. Handed over to ${moved.name}.`), "handoff").catch(() => {});
+    const why = moved.mode === "auto" && moved.reason ? ` (${moved.reason})` : "";
+    await this.notice(spaceId, message, say(`额度已用尽，已交给 ${moved.name} 接续${why}。`, `Quota exhausted. Handed over to ${moved.name}${why}.`), "handoff").catch(() => {});
     return true;
   }
 
