@@ -1899,6 +1899,78 @@ describe("MCP global & project rules read, server-verified human authorization, 
         space_id: spaceS,
       });
       expect(okPureReplaceEn.error).toBe(false);
+      gVer = (okPureReplaceEn.json() as { snapshot: AgentRulesSnapshot }).snapshot.version;
+
+      // 8. Reject cross-mode verb confusion, trailing qualifiers after scope, and truncated payloads (Case 3/4)
+      const mixedRemoveAddMsg = await say('Remove "Use Vitest" from global rules and add "Use Jest" to global rules.');
+      const badAppendFromRemove = await callTool(mcp, "rules_update", {
+        scope: "global",
+        mode: "append",
+        content: "- Use Vitest",
+        expected_version: gVer,
+        source_kind: "chat",
+        chat_id: chat.id,
+        message_id: mixedRemoveAddMsg,
+        user_confirmed: true,
+        space_id: spaceS,
+      });
+      expect(badAppendFromRemove.error).toBe(true);
+      expect(badAppendFromRemove.text).toMatch(/authorization_content_mismatch/i);
+
+      const mixedAddRemoveMsg = await say('Add "Keep PRs small." to global rules and remove "Use Vitest" from global rules.');
+      const badDeleteFromAdd = await callTool(mcp, "rules_update", {
+        scope: "global",
+        mode: "patch",
+        match: "- Keep PRs small.",
+        content: "",
+        expected_version: gVer,
+        source_kind: "chat",
+        chat_id: chat.id,
+        message_id: mixedAddRemoveMsg,
+        user_confirmed: true,
+        space_id: spaceS,
+      });
+      expect(badDeleteFromAdd.error).toBe(true);
+      expect(badDeleteFromAdd.text).toMatch(/authorization_target_mismatch/i);
+
+      const mixedDropAddMsg = await say("Drop force push from global rules, then add no force push to global rules.");
+      const badAppendFromDrop = await callTool(mcp, "rules_update", {
+        scope: "global",
+        mode: "append",
+        content: "- force push",
+        expected_version: gVer,
+        source_kind: "chat",
+        chat_id: chat.id,
+        message_id: mixedDropAddMsg,
+        user_confirmed: true,
+        space_id: spaceS,
+      });
+      expect(badAppendFromDrop.error).toBe(true);
+      expect(badAppendFromDrop.text).toMatch(/authorization_content_mismatch/i);
+
+      const trailingEnCases: [string, string][] = [
+        ["Add force push to global rules as something agents must never do.", "- force push"],
+        ["Add deploy on Friday to global rules as a forbidden action.", "- deploy on Friday"],
+        ["Add never commit changes to rules without approval to global rules.", "- never commit changes"],
+        ["把“强制推送”加入全局规则的禁止事项", "- 强制推送"],
+        ["把强制推送加入全局规则的禁止列表", "- 强制推送"],
+      ];
+      for (const [body, content] of trailingEnCases) {
+        const msgId = await say(body);
+        const res = await callTool(mcp, "rules_update", {
+          scope: "global",
+          mode: "append",
+          content,
+          expected_version: gVer,
+          source_kind: "chat",
+          chat_id: chat.id,
+          message_id: msgId,
+          user_confirmed: true,
+          space_id: spaceS,
+        });
+        expect(res.error).toBe(true);
+        expect(res.text).toMatch(/authorization_content_mismatch/i);
+      }
     } finally {
       await mcp.close();
     }

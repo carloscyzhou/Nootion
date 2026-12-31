@@ -616,21 +616,29 @@ function extractAuthorizedPayloads(
       else payloads.push(quoted);
     }
 
-    // Case 3: Chinese "把/将 <payload> 加入/纳入/添加/追加到 全局/项目规则"
-    const zhBeforeVerb = /(?:把|将)\s*(.+?)\s*(?:加入|添加|追加|纳入|写入|补充)(?:到|至)?\s*(?:全局|空间|本项目|项目|[\w\u4e00-\u9fff-]{1,24})?(?:规则|规范|准则)/i.exec(line);
-    if (zhBeforeVerb?.[1]) {
-      const norm = normalizeRuleText(zhBeforeVerb[1]);
-      if (norm) payloads.push([norm]);
+    // Case 3: Chinese "把/将 <payload> 加入/纳入/添加/追加到 全局/项目规则" (append only; nothing meaningful after scope)
+    if (mode === "append") {
+      const zhBeforeVerb =
+        /(?:把|将)\s*(.+?)\s*(?:加入|添加|追加|纳入|写入|补充)(?:到|至)?\s*(?:全局|空间|本项目|项目|[\w\u4e00-\u9fff-]{1,24})?(?:规则|规范|准则)(?:中|里|内)?(.*)$/i.exec(
+          line,
+        );
+      if (zhBeforeVerb?.[1] && !stripTrailingPoliteness(zhBeforeVerb[2] ?? "").replace(/[\s,，。.;；!！]+/g, "")) {
+        const norm = normalizeRuleText(zhBeforeVerb[1]);
+        if (norm) payloads.push([norm]);
+      }
     }
 
-    // Case 4: English "<op> <payload> to/into/from <scope> rules" (preserves inline quotes inside full sentence)
-    const enBeforeScope =
-      /\b(?:add|append|include|insert|write|put|remove|delete|drop|strip)\s+(.+?)\s+\b(?:to|into|from)\s+(?:the\s+)?(?:(?:global|space(?:-wide)?|workspace|project(?:-level)?)\s+)?(?:standing\s+)?rules?\b/i.exec(
-        line,
-      );
-    if (enBeforeScope?.[1]) {
-      const norm = normalizeRuleText(stripNewBoilerplate(enBeforeScope[1]));
-      if (norm) payloads.push([norm]);
+    // Case 4: English "<op> <payload> to/into/from <scope> rules" (mode-scoped verbs; anchored to start & end)
+    if (mode === "append" || mode === "delete") {
+      const enBeforeScopeRe =
+        mode === "append"
+          ? /^(?:(?:please|pls|kindly)\s+)?(?:add|append|include|insert|write|put)\s+(.+)\s+\b(?:to|into)\s+(?:the\s+)?(?:(?:global|space(?:-wide)?|workspace|project(?:-level)?)\s+)?(?:standing\s+)?rules?\b(.*)$/i
+          : /^(?:(?:please|pls|kindly)\s+)?(?:remove|delete|drop|strip)\s+(.+)\s+\bfrom\s+(?:the\s+)?(?:(?:global|space(?:-wide)?|workspace|project(?:-level)?)\s+)?(?:standing\s+)?rules?\b(.*)$/i;
+      const enBeforeScope = enBeforeScopeRe.exec(line);
+      if (enBeforeScope?.[1] && !stripTrailingPoliteness(enBeforeScope[2] ?? "").replace(/[\s,，。.;；!！]+/g, "")) {
+        const norm = normalizeRuleText(stripNewBoilerplate(enBeforeScope[1]));
+        if (norm) payloads.push([norm]);
+      }
     }
 
     // Case 5: Payload after op + scope (e.g. "Add a global rule that agents must never use ..." / "Replace all global rules with ...")
