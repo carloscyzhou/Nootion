@@ -160,6 +160,7 @@ export function AgentCascadeMenu({
   selectedAgentId,
   selectedModel,
   selectedEffort,
+  stepThrough = false,
   allowNone,
   noneLabel,
   onSelect,
@@ -169,6 +170,7 @@ export function AgentCascadeMenu({
   selectedAgentId: string | null;
   selectedModel: string;
   selectedEffort: string;
+  stepThrough?: boolean;
   allowNone?: boolean;
   noneLabel?: string;
   onSelect: (next: AgentCascadeSelection) => void;
@@ -188,6 +190,11 @@ export function AgentCascadeMenu({
   const alwaysEffort = !!activeAgent?.tuning?.models.some((m) => m.id === effectiveModel && m.effortInId);
 
   const pickAgent = (a: AgentInfo) => {
+    if (stepThrough && canChooseModel(a) && a.tuning?.models.length) {
+      focusAgent(a.id);
+      setMobileStep("model");
+      return;
+    }
     if (a.id === selectedAgentId) {
       onClose();
       return;
@@ -197,6 +204,11 @@ export function AgentCascadeMenu({
   };
 
   const pickModel = (a: AgentInfo, modelId: string) => {
+    if (stepThrough && offered(a, modelId || usualModel).length) {
+      setActiveModelId(modelId);
+      setMobileStep("effort");
+      return;
+    }
     const nextEffort = effortWith(a, modelId, defaultOf({ ...a, model: modelId, effort: "" }).effort);
     onSelect({ agentId: a.id, model: modelId, effort: nextEffort });
     onClose();

@@ -566,6 +566,24 @@ describe("an agent whose plan is used up", () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }, 20_000);
 
+  it("resumes repeated quota holds even when an older runner reports a stopped loop", async () => {
+    const { token, id } = await globalAgent(admin, "quota-retry");
+    const task = await newTask(admin, { title: "Resume me", assigneeAgentIds: [id] });
+    const headers = { authorization: `Bearer ${token}` };
+    await app.inject({ method: "POST", url: url(`/tasks/${task.id}/claim`), headers, payload: {} });
+    const probe: AgentQuotaProbe = {
+      outcome: "exhausted", command: "cli", exitCode: 1, output: "Quota exhausted", basis: "CLI limit",
+      at: new Date().toISOString(), source: "execution", cycleCount: MAX_SAME_REASON_BLOCK_CYCLES, loopStopped: true,
+    };
+    const beat = (quota: unknown) => app.inject({
+      method: "POST", url: "/api/agents/heartbeat", headers, payload: { status: "idle", runningTaskIds: [], quota },
+    });
+    await beat({ state: "exhausted", reason: "Quota exhausted", resetsAt: null, probe });
+    expect(await taskOf(task.id)).toMatchObject({ status: "blocked", waitsFor: "quota" });
+    await beat(null);
+    expect(await taskOf(task.id)).toMatchObject({ status: "in_progress", waitsFor: null, assigneeAgentId: id });
+  });
+
   it("never clears a global runner's quota when it polls inbox (>60s), preventing 60s block/unblock loops", async () => {
     const { token, id } = await globalAgent(admin, "claude-macmini");
     const task = await newTask(admin, { title: "Long work", assigneeAgentIds: [id] });

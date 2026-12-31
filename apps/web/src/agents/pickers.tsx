@@ -62,31 +62,17 @@ export function AgentPicker({
   return <Picker {...rest} label={label} options={[{ value: "", label: none }, ...options]} value={value ?? ""} onChange={([id]) => onChange(id || null)} />;
 }
 
-const NOBODY = "nobody";
-
-/** Who says that a task is done: nobody, so that it is once submitted, whoever gave it, or an agent. */
-export function ReviewerPicker({
-  projectId,
-  skip,
-  value,
-  onChange,
-  none,
-  ...rest
-}: Common & {
-  projectId: string | null;
+export function ReviewMode({ skip, onChange, ...rest }: Common & {
   skip: boolean;
-  value: string | null;
-  onChange: (change: { skipReview: boolean; reviewerAgentId: string | null }) => void;
-  none: string;
+  onChange: (change: { skipReview: boolean }) => void;
 }) {
-  const options = useAgentOptions(projectId, value ? [value] : [], false);
   return (
     <Picker
       {...rest}
-      label={t("agents.task.reviewer")}
-      options={[{ value: NOBODY, label: t("agents.task.noReview"), hint: t("agents.task.noReviewOn") }, { value: "", label: none }, ...options]}
-      value={skip ? NOBODY : (value ?? "")}
-      onChange={([id]) => onChange({ skipReview: id === NOBODY, reviewerAgentId: id && id !== NOBODY ? id : null })}
+      label={t("agents.task.reviewMode")}
+      options={[{ value: "review", label: t("agents.task.required") }, { value: "skip", label: t("agents.task.noReview"), hint: t("agents.task.noReviewOn") }]}
+      value={skip ? "skip" : "review"}
+      onChange={([id]) => onChange({ skipReview: id === "skip" })}
     />
   );
 }

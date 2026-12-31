@@ -17,7 +17,7 @@ import {
   UserPlus,
   type LucideIcon,
 } from "lucide-react";
-import { chosenModel, leastLeft, leftOrHalf, LOW, runFor, t, type AgentInfo, type AgentTaskInfo, type AgentTaskRun } from "@nootion/shared";
+import { chosenModel, leftOrHalf, LOW, runFor, t, type AgentInfo, type AgentTaskInfo, type AgentTaskRun } from "@nootion/shared";
 import { ErrorText } from "../components/ui";
 import { Badge } from "../ui/badge";
 import { ask } from "../lib/confirm";
@@ -43,11 +43,11 @@ import { CollaborationView } from "./CollaborationView";
 import { AttachButton, ChosenFiles, FileList, moveDraft, useDraft, useFiles, type Files } from "./Files";
 import type { FileLinkTarget } from "./fileLinks";
 import { FilePreviewProvider, WorkspaceFilesDrawer } from "./FileViewer";
-import { canChooseEffort, canChooseModel, EffortPicker, ModelPicker, runsWith } from "./ModelPicker";
+import { AgentCascadeMenu, canChooseEffort, canChooseModel, EffortPicker, ModelPicker, runsWith } from "./ModelPicker";
 import { PageTree } from "./PageTree";
-import { AgentMark, agentState, Ago, areaClass, Button, cardClass, Clamp, clock, headingClass, Picker, Segments, StatusText, titleClass } from "./parts";
-import { AgentsPicker, PriorityPicker, ProjectPicker, ReviewerPicker, TasksPicker } from "./pickers";
-import { leftText } from "./PlanUsage";
+import { agentState, Ago, areaClass, Button, cardClass, Clamp, clock, headingClass, Picker, Segments, StatusText, titleClass } from "./parts";
+import { AgentsPicker, PriorityPicker, ProjectPicker, ReviewMode, TasksPicker } from "./pickers";
+import { Popover } from "../database/Popover";
 import { ProbeDetails } from "./ProbeDetails";
 import { RichText } from "./RichText";
 import { Section } from "./Split";
@@ -185,6 +185,14 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
             </div>
             {!editing && (
               <h1 title={task.title} className="h-7 truncate text-xl font-semibold tracking-tight text-ink">{task.title}</h1>
+            )}
+            {!editing && task.status === "proposed" && (
+              <p className="mt-1 text-sm text-dim [overflow-wrap:anywhere]">
+                {t("agents.task.proposalReason", { name: task.createdByName || t("agents.someone") })}
+              </p>
+            )}
+            {!editing && task.status === "in_review" && !task.reviewerAgentId && (
+              <p className="mt-1 text-sm text-dim">{t("agents.task.manualReason")}</p>
             )}
           </div>
           {!editing && (
@@ -419,23 +427,8 @@ function Properties({ task, canEdit, update }: { task: AgentTaskInfo; canEdit: b
             <Ran task={task} ran={task.ran} agent={ranBy} />
           </Property>
         )}
-        <Property label={t("agents.task.reviewer")}>
-          <ReviewerPicker
-            bare
-            arrow
-            className={CELL_PICKER}
-            disabled={fixed}
-            none={
-              // Named by hand, the way back is to the one that gave it; else whoever it is for now.
-              ((name) => (name === task.createdByName ? t("agents.task.giverReviews", { name: name ?? "" }) : (name ?? "")))(
-                task.reviewerAgentId || task.skipReview ? task.createdByName : task.reviewerName,
-              )
-            }
-            projectId={projectId}
-            skip={task.skipReview}
-            value={task.reviewerAgentId}
-            onChange={update}
-          />
+        <Property label={t("agents.task.reviewMode")}>
+          <ReviewMode bare arrow className={CELL_PICKER} disabled={fixed} skip={task.skipReview} onChange={update} />
         </Property>
         <Property label={t("agents.task.priority")}>
           <PriorityPicker bare arrow className={CELL_PICKER} disabled={fixed} value={task.priority} onChange={(priority) => update({ priority })} />
@@ -446,7 +439,7 @@ function Properties({ task, canEdit, update }: { task: AgentTaskInfo; canEdit: b
           </Property>
         )}
         <Property label={t("agents.task.usage")}>
-          <span className="truncate tabular-nums" title={used}>
+          <span className="truncate tabular-nums" title={task.tokensUsed.toLocaleString()}>
             {used}
           </span>
         </Property>
@@ -544,7 +537,7 @@ const Property = ({ label, aside, children }: { label: string; aside?: string; c
 function Handoff({ task }: { task: AgentTaskInfo }) {
   const h = task.handoff!;
   const moved = h.toName && h.toName !== h.fromName;
-  const kept = t("agents.handoff.kept", { percent: `${h.percent ?? 0}%`, tokens: `${h.tokensUsed.toLocaleString()} tokens` });
+  const kept = t("agents.handoff.kept", { percent: `${h.percent ?? 0}%`, tokens: usageText(h.tokensUsed) });
   const list = (items: string[]) => (items.length ? items.map((x) => `- ${x}`).join("\n") : "");
   const rows: [string, string][] = [
     [t("agents.handoff.next"), h.next ?? ""],
@@ -640,37 +633,36 @@ function Stopped({ task }: { task: AgentTaskInfo }) {
   );
 }
 
-/** Its plan is used up: those of one's agents that have the most left go on with it in one click. */
 function SwitchAgent({ task }: { task: AgentTaskInfo }) {
   const space = useAgentSpace();
   const act = useAgentAction(space.spaceId);
+  const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const close = () => {
+    setOpen(false);
+    trigger.current?.focus({ preventScroll: true });
+  };
   if (!mayChange(space, task)) return null;
   const others = space.agents
     .filter((a) => a.id !== task.assigneeAgentId && a.scope !== "conversation" && !a.parentAgentId && !a.paused && a.status !== "offline" && leftOrHalf(a) > LOW)
-    .sort((a, b) => leftOrHalf(b) - leftOrHalf(a))
-    .slice(0, 3);
+    .sort((a, b) => leftOrHalf(b) - leftOrHalf(a));
   if (!others.length) return null;
   return (
     <div className="mt-3" data-switch-agent>
-      <div className="flex flex-wrap items-center gap-2 text-sm">
-        <span className="text-dim">{t("agents.handoff.switchTo")}</span>
-        {others.map((a) => {
-          const left = leastLeft(a);
-          return (
-            <Button
-              key={a.id}
-              small
-              variant="plain"
-              disabled={act.isPending}
-              onClick={() => act.mutate({ path: `/tasks/${task.id}`, method: "PATCH", body: { assigneeAgentIds: [a.id] } })}
-            >
-              <AgentMark kind={a.kind} size={16} />
-              {a.name}
-              {left !== null && <span className="text-xs text-dim tabular-nums">{leftText(left)}</span>}
-            </Button>
-          );
-        })}
-      </div>
+      <button type="button" ref={trigger} aria-haspopup="dialog" aria-expanded={open} disabled={act.isPending}
+        className="h-9 max-w-full truncate rounded-lg bg-fill px-3 text-sm font-medium text-ink hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
+        onClick={() => setOpen(!open)}>
+        {t("agents.handoff.switchTo")}
+      </button>
+      {open && (
+        <Popover anchor={trigger.current} width={816} onClose={close}>
+          <AgentCascadeMenu stepThrough agents={others} selectedAgentId={null} selectedModel="" selectedEffort="" onClose={close}
+            onSelect={({ agentId, model, effort }) => {
+              if (agentId) act.mutate({ path: `/tasks/${task.id}`, method: "PATCH", body: { assigneeAgentIds: [agentId], model, effort } });
+            }}
+          />
+        </Popover>
+      )}
       <ErrorText error={act.error} />
     </div>
   );
@@ -922,7 +914,7 @@ function TaskActions({
             {t("agents.task.approve")}
           </Button>
         )}
-        {task.status === "in_review" && (
+        {task.status === "in_review" && !task.reviewerAgentId && (
           <>
             <Button small variant="plain" onClick={onSendBack} data-task-send-back>
               {t("agents.task.requestChanges")}

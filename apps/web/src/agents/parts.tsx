@@ -582,7 +582,7 @@ export function Picker({
 const SEARCH_FROM = 8;
 const LAZY_PAGE_SIZE = 40;
 
-function PickerList({
+export function PickerList({
   options,
   chosen,
   label,
