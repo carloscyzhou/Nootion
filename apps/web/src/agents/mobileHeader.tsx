@@ -19,7 +19,7 @@ export interface MobileScrollDecisionInput {
   scrollHeight?: number;
   /** Scroll container viewport height. */
   clientHeight?: number;
-  /** Minimum scrollable distance (scrollHeight - clientHeight) required before collapsing (default 180px). */
+  /** Minimum scrollable distance (scrollHeight - clientHeight) required before collapsing: more than the rows that go away (about 260px on a task), or nothing is left to scroll back up. */
   minCollapseMargin?: number;
 }
 
@@ -71,7 +71,7 @@ export function nextMobileHeaderState(input: MobileScrollDecisionInput): MobileS
   }
 
   const cumulative = input.scrollTop - anchorScrollTop;
-  const minCollapseMargin = input.minCollapseMargin ?? 180;
+  const minCollapseMargin = input.minCollapseMargin ?? 320;
   const hasEnoughMargin =
     input.scrollHeight == null || input.clientHeight == null || input.scrollHeight - input.clientHeight >= minCollapseMargin;
   if (!input.collapsed && direction === "down" && cumulative >= downThreshold && input.scrollTop > 40 && hasEnoughMargin) {

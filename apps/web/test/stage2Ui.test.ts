@@ -235,7 +235,7 @@ describe("Stage 2 UI helpers", () => {
       nextMobileHeaderState({ scrollTop: 0, lastScrollTop: 0, collapsed: false, programmatic: false, keyboardOpen: true, nowMs: 1500, lastToggleMs: 1000 }),
     ).toMatchObject({ collapsed: true, toggled: true });
 
-    // Short content (scrollHeight - clientHeight = 80 < 180) must NOT collapse to prevent collapse/expand oscillation
+    // Content that would fit once the header is gone (here 260px over) must not collapse: nothing would be left to scroll back up.
     expect(
       nextMobileHeaderState({
         scrollTop: 80,
@@ -245,7 +245,7 @@ describe("Stage 2 UI helpers", () => {
         keyboardOpen: false,
         nowMs: 2000,
         lastToggleMs: 0,
-        scrollHeight: 780,
+        scrollHeight: 960,
         clientHeight: 700,
       }),
     ).toMatchObject({ collapsed: false, toggled: false });
