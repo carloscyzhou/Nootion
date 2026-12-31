@@ -1639,6 +1639,9 @@ function Conversation({
                         onRefillOptimistic={opt ? () => handleRefillOptStable(opt) : undefined}
                         replyInfo={showReplyContext ? replyInfo : undefined}
                       />
+                      {m === lastTalk && !waiting && chat && (chatFiles.data?.files.length ?? 0) > 0 && m.fromType === "agent" && (
+                        <ChangedFilesSummary files={chatFiles.data!.files} onOpenFile={openFilePreview} onReview={openFiles} />
+                      )}
                       {m === answered && answeringAgent && (
                         <li className="space-y-1.5" role="status" data-chat-waiting={m.id}>
                           <div className="flex h-6 items-center gap-2 text-xs text-dim">
@@ -1685,9 +1688,6 @@ function Conversation({
                   <ChatApprovals tasks={convTasks} pending={approval.isPending} onOpen={openTask}
                     onApprove={(id) => approval.mutate({ path: `/tasks/${id}`, method: "PATCH", body: { status: "todo" } })}
                   />
-                )}
-                {!waiting && chat && (chatFiles.data?.files.length ?? 0) > 0 && lastTalk?.fromType === "agent" && (
-                  <ChangedFilesSummary files={chatFiles.data!.files} onOpenFile={openFilePreview} onReview={openFiles} />
                 )}
               </ol>
             )}

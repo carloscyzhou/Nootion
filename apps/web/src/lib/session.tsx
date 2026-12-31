@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { currentLocale, type PublicUser } from "@nootion/shared";
 import { api, ApiError } from "./api";
 import { setAiLanguage } from "../plugins/registry";
+import { claimDrafts } from "./kept";
 import { setLocale } from "./i18n";
 import { claimOfflineData, setFlushedHandler, startOfflineSync } from "./offline";
 
@@ -36,6 +37,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const userId = me.data?.id ?? null;
   useEffect(() => {
     if (!userId) return;
+    claimDrafts(userId);
     void claimOfflineData(userId).then(() => {
       setClaimed(userId);
       if (!syncStarted) {
