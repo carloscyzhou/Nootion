@@ -23,17 +23,18 @@ export function useUpdateStatus(admin: boolean) {
 const useHealth = () =>
   useQuery({
     queryKey: ["health"],
-    queryFn: () => api<{ version: string; desktop?: boolean }>("/health"),
+    queryFn: () => api<{ version: string; build?: string; desktop?: boolean }>("/health"),
     staleTime: 30_000,
     refetchInterval: 30_000,
   });
 
 /** Banner when this tab is still running an older client than the server now serves. */
 export function ClientUpdateBanner() {
-  const version = useHealth().data?.version ?? null;
+  const health = useHealth().data;
+  const stamp = health?.build || health?.version || null;
   const loaded = useRef<string | null>(null);
-  if (version && !loaded.current) loaded.current = version;
-  if (!version || !loaded.current || version === loaded.current) return null;
+  if (stamp && !loaded.current) loaded.current = stamp;
+  if (!stamp || !loaded.current || stamp === loaded.current) return null;
   return (
     <div className="flex h-10 shrink-0 items-center gap-3 border-b border-line bg-card px-4 text-sm" data-client-update-banner role="status">
       <span className="min-w-0 flex-1 truncate text-ink">{t("update.clientStale")}</span>

@@ -1899,23 +1899,39 @@ export function createAgentCollaboration(app: FastifyInstance) {
             .all()
         : [];
       // Enforce 1 CLI account = 1 Agent identity per (ownerUserId, kind, accountFingerprint).
+      // Revoked identities stay eligible so a later login restores the earlier agent and its history.
       const byFingerprint = fp
         ? db
             .select()
             .from(agentIdentities)
-            .where(and(eq(agentIdentities.ownerUserId, ownerUserId), eq(agentIdentities.kind, input.kind), isNull(agentIdentities.revokedAt)))
+            .where(and(eq(agentIdentities.ownerUserId, ownerUserId), eq(agentIdentities.kind, input.kind)))
             .orderBy(asc(agentIdentities.createdAt))
             .all()
             .filter((row) => row.accountFingerprint === fp || row.plan?.account?.fingerprint === fp)
         : [];
+      const byTokenIncludingRevoked = input.previousTokens.length
+        ? db
+            .select()
+            .from(agentIdentities)
+            .where(
+              and(
+                inArray(agentIdentities.tokenHash, input.previousTokens.map(hashToken)),
+                eq(agentIdentities.ownerUserId, ownerUserId),
+                eq(agentIdentities.kind, input.kind),
+              ),
+            )
+            .orderBy(asc(agentIdentities.createdAt))
+            .all()
+        : byToken;
       const merged = new Map<string, typeof agentIdentities.$inferSelect>();
-      for (const row of [...byFingerprint, ...byToken]) merged.set(row.id, row);
+      for (const row of [...byFingerprint, ...byTokenIncludingRevoked]) merged.set(row.id, row);
       const [previous, ...others] = [...merged.values()].sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
       const identity = previous
         ? db
             .update(agentIdentities)
             .set({
               ...hashed,
+              revokedAt: null,
               ...(input.computerId ? { computerId: input.computerId } : {}),
               ...(fp ? { accountFingerprint: fp } : {}),
             })
@@ -8373,15 +8389,9 @@ export function createAgentCollaboration(app: FastifyInstance) {
         ? db
             .select()
             .from(runnerAccounts)
-            .where(
-              and(
-                eq(runnerAccounts.ownerUserId, ownerUserId),
-                eq(runnerAccounts.machine, machine),
-                eq(runnerAccounts.kind, input.kind),
-                isNull(runnerAccounts.deletedAt),
-              ),
-            )
+            .where(and(eq(runnerAccounts.ownerUserId, ownerUserId), eq(runnerAccounts.machine, machine), eq(runnerAccounts.kind, input.kind)))
             .all()
+            .sort((a, b) => Number(!!a.deletedAt) - Number(!!b.deletedAt) || a.createdAt.getTime() - b.createdAt.getTime())
             .find(
               (row) =>
                 (fingerprint && row.fingerprint === fingerprint) ||
@@ -8494,15 +8504,66 @@ export function createAgentCollaboration(app: FastifyInstance) {
     return { account: toRunnerAccountInfo(created), desiredAction: null, clearLocalConfig: false };
   }
 
+  /**
+   * One CLI account fingerprint keeps one agent and one visible runner-account row.
+   * Older duplicates, including revoked ones, fold into the earliest identity so a later login restores that history.
+   */
+  function mergeOwnerCliAccounts(userId: string, now = new Date()) {
+    const identities = db
+      .select()
+      .from(agentIdentities)
+      .where(and(eq(agentIdentities.ownerUserId, userId), eq(agentIdentities.scope, "global")))
+      .orderBy(asc(agentIdentities.createdAt))
+      .all();
+    const identityGroups = new Map<string, typeof identities>();
+    for (const ident of identities) {
+      const fp = ident.accountFingerprint ?? ident.plan?.account?.fingerprint ?? null;
+      if (!fp) continue;
+      const key = `${ident.kind}:${fp}`;
+      const list = identityGroups.get(key) ?? [];
+      list.push(ident);
+      identityGroups.set(key, list);
+    }
+    for (const group of identityGroups.values()) {
+      if (group.length < 2) continue;
+      const [keeper, ...others] = group;
+      if (keeper!.revokedAt && others.some((row) => !row.revokedAt)) {
+        db.update(agentIdentities).set({ revokedAt: null }).where(eq(agentIdentities.id, keeper!.id)).run();
+        db.update(agents).set({ revokedAt: null, updatedAt: now }).where(eq(agents.identityId, keeper!.id)).run();
+        keeper!.revokedAt = null;
+      }
+      const keeperAgents = db.select().from(agents).where(eq(agents.identityId, keeper!.id)).all();
+      const keeperBySpace = new Map(keeperAgents.map((row) => [row.spaceId, row]));
+      for (const other of others) {
+        const otherAgents = db.select().from(agents).where(eq(agents.identityId, other.id)).all();
+        for (const member of otherAgents) {
+          const already = keeperBySpace.get(member.spaceId);
+          if (already) {
+            db.update(runnerAccounts).set({ agentId: already.id, updatedAt: now }).where(eq(runnerAccounts.agentId, member.id)).run();
+            if (!member.revokedAt) {
+              db.update(agents).set({ revokedAt: now, status: "offline", currentTaskId: null, waitedAt: null, updatedAt: now }).where(eq(agents.id, member.id)).run();
+            }
+          } else {
+            db.update(agents).set({ identityId: keeper!.id, revokedAt: keeper!.revokedAt, updatedAt: now }).where(eq(agents.id, member.id)).run();
+            keeperBySpace.set(member.spaceId, { ...member, identityId: keeper!.id });
+          }
+        }
+        db.update(agentIdentities).set({ revokedAt: other.revokedAt ?? now }).where(eq(agentIdentities.id, other.id)).run();
+      }
+    }
+
+  }
+
   function listRunnerAccounts(userId: string): RunnerAccountInfo[] {
+    mergeOwnerCliAccounts(userId);
     const rows = db
       .select()
       .from(runnerAccounts)
-      .where(and(eq(runnerAccounts.ownerUserId, userId), isNull(runnerAccounts.deletedAt)))
+      .where(eq(runnerAccounts.ownerUserId, userId))
       .orderBy(asc(runnerAccounts.createdAt))
       .all()
       // Old runners synced failed, unpaired logins as stopped accounts. Allow later sync to fill them in.
-      .filter((row) => row.environment === "host" || row.state !== "stopped" || row.agentId || row.fingerprint || row.maskedHandle);
+      .filter((row) => row.deletedAt || row.environment === "host" || row.state !== "stopped" || row.agentId || row.fingerprint || row.maskedHandle);
 
     const userIdentities = db
       .select()
@@ -8553,6 +8614,29 @@ export function createAgentCollaboration(app: FastifyInstance) {
         dispatchQuotaThreshold,
       });
     });
+
+    const collapsed: RunnerAccountInfo[] = [];
+    const liveAt = new Map<string, number>();
+    for (const row of results) {
+      if (row.deletedAt || !row.fingerprint) {
+        collapsed.push(row);
+        continue;
+      }
+      const key = `${row.machine}:${row.kind}:${row.fingerprint}`;
+      const at = liveAt.get(key);
+      if (at === undefined) {
+        liveAt.set(key, collapsed.length);
+        collapsed.push(row);
+        continue;
+      }
+      const prev = collapsed[at]!;
+      const prevBeat = prev.lastHeartbeatAt ? Date.parse(prev.lastHeartbeatAt) : 0;
+      const nextBeat = row.lastHeartbeatAt ? Date.parse(row.lastHeartbeatAt) : 0;
+      if (nextBeat >= prevBeat) collapsed[at] = { ...row, identityId: row.identityId ?? prev.identityId, agentId: row.agentId ?? prev.agentId, agentName: row.agentName ?? prev.agentName };
+    }
+    const liveFingerprints = new Set(collapsed.filter((row) => !row.deletedAt && row.fingerprint).map((row) => `${row.kind}:${row.fingerprint}`));
+    results.length = 0;
+    results.push(...collapsed.filter((row) => !row.deletedAt || !row.fingerprint || !liveFingerprints.has(`${row.kind}:${row.fingerprint}`)));
 
     // Include host-environment CLI agents that haven't explicitly synced a runner_accounts row yet so the list is unified.
     const computerById = new Map(
@@ -8611,6 +8695,50 @@ export function createAgentCollaboration(app: FastifyInstance) {
         createdAt: ident.createdAt.toISOString(),
         updatedAt: rep.updatedAt.toISOString(),
       });
+    }
+
+    const shownFingerprints = new Set(results.filter((row) => row.fingerprint).map((row) => `${row.kind}:${row.fingerprint}`));
+    const revokedIdentities = db
+      .select()
+      .from(agentIdentities)
+      .where(and(eq(agentIdentities.ownerUserId, userId), eq(agentIdentities.scope, "global"), isNotNull(agentIdentities.revokedAt)))
+      .all();
+    for (const ident of revokedIdentities) {
+      if (!isBuiltInCli(ident.kind)) continue;
+      const fp = ident.accountFingerprint ?? ident.plan?.account?.fingerprint ?? null;
+      if (fp && shownFingerprints.has(`${ident.kind}:${fp}`)) continue;
+      const member = db.select().from(agents).where(eq(agents.identityId, ident.id)).orderBy(asc(agents.createdAt)).get();
+      if (!member) continue;
+      results.push({
+        id: `revoked-identity:${ident.id}`,
+        accountId: `revoked-${ident.kind}`,
+        ownerUserId: userId,
+        label: member.name,
+        kind: ident.kind,
+        environment: "host",
+        machine: "",
+        runnerId: ident.runnerId ?? null,
+        agentId: member.id,
+        identityId: ident.id,
+        agentName: member.name,
+        conflictReason: null,
+        enabled: false,
+        state: "stopped",
+        desiredAction: null,
+        maskedHandle: ident.plan?.account?.label ?? null,
+        fingerprint: fp,
+        quota: null,
+        plan: ident.plan ?? null,
+        dispatchQuotaThreshold: {
+          enabled: Boolean(ident.dispatchQuotaFloorEnabled),
+          minRemainingPercent: ident.dispatchQuotaFloorPercent ?? 15,
+        },
+        lastHeartbeatAt: member.lastHeartbeatAt ? member.lastHeartbeatAt.toISOString() : null,
+        deletedAt: (ident.revokedAt ?? member.revokedAt ?? ident.createdAt).toISOString(),
+        createdAt: ident.createdAt.toISOString(),
+        updatedAt: member.updatedAt.toISOString(),
+      });
+      if (fp) shownFingerprints.add(`${ident.kind}:${fp}`);
     }
 
     return results.sort((a, b) => (a.environment === b.environment ? a.label.localeCompare(b.label) : a.environment === "host" ? -1 : 1));
@@ -8732,6 +8860,13 @@ export function createAgentCollaboration(app: FastifyInstance) {
         now,
       });
     } else {
+      const connected =
+        !row.deletedAt &&
+        row.enabled &&
+        (row.state === "online" ||
+          row.state === "busy" ||
+          Boolean(linkedAgent && !linkedAgent.revokedAt && !linkedAgent.paused && (linkedAgent.status === "online" || linkedAgent.status === "busy")));
+      if (connected) throw new HttpError(409, "account_connected", "Disconnect this account before deleting it.");
       const clearOnDelete = row.environment === "isolated" ? input.clearLocalConfig !== false : false;
       db.update(runnerAccounts)
         .set({ enabled: false, state: "stopped", desiredAction: "delete", clearOnDelete, deletedAt: now, updatedAt: now })

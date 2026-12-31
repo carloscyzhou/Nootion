@@ -147,7 +147,8 @@ export function groupAccountsByRunnerAndCli(
   }
 
   for (const a of accounts) {
-    if (matched.has(a.id)) continue;
+    if (matched.has(a.id) || a.deletedAt) continue;
+    if (a.fingerprint && allRows.some((row) => row.kind === a.kind && row.account?.fingerprint === a.fingerprint)) continue;
     const threshold: AgentDispatchQuotaThreshold = a.dispatchQuotaThreshold ?? {
       enabled: false,
       minRemainingPercent: DEFAULT_DISPATCH_QUOTA_THRESHOLD,
@@ -299,6 +300,7 @@ export function RunnerControlSection({
   const [renameDraft, setRenameDraft] = useState("");
   // Command logs stay collapsed by default and preserve user selection across refreshes (DESIGN.md §5).
   const [showLogsFor, setShowLogsFor] = useState<Record<string, boolean>>({});
+  const [openCli, setOpenCli] = useState<Record<string, boolean>>({});
 
   const invalidateAll = () => {
     void qc.invalidateQueries({ queryKey: ["personal-runners"] });
@@ -390,6 +392,9 @@ export function RunnerControlSection({
 
         // Extra non-built-in CLI accounts (if any custom CLI exists on this runner)
         const extraKinds = [...cliAccountsMap.keys()].filter((k) => !(AGENT_CLI_KINDS as readonly string[]).includes(k));
+        const connectedTools = tools.filter((tool) => (cliAccountsMap.get(tool.kind) ?? []).some((row) => !row.account?.deletedAt));
+        const idleTools = tools.filter((tool) => !connectedTools.includes(tool));
+        const orderedTools = [...connectedTools, ...idleTools];
 
         const retryInputFor = (cmd: RunnerCommandInfo): RunnerCommandCreateInput | null => {
           if (cmd.status !== "failed") return null;
@@ -583,8 +588,10 @@ export function RunnerControlSection({
 
             {/* CLI Type Layer (one merged group per CLI kind -> nested Account + Quota rows) */}
             <ul className="divide-y divide-line" data-runner-cli-list={runner.id}>
-              {tools.map((tool) => {
+              {orderedTools.map((tool) => {
                 const cliAccounts = cliAccountsMap.get(tool.kind) ?? [];
+                const cliKey = `${runner.id}:${tool.kind}`;
+                const cliOpen = Boolean(openCli[cliKey]);
                 const lastCliFail = runnerCmds.find(
                   (c) => (c.type === "cli_install" || c.type === "cli_upgrade") && c.payload.kind === tool.kind && c.status === "failed",
                 );
@@ -598,6 +605,16 @@ export function RunnerControlSection({
                 return (
                   <li key={tool.kind} data-runner-cli-group={tool.kind}>
                     <div className={CLI_ROW} data-runner-cli={tool.kind}>
+                      <button
+                        type="button"
+                        className="flex size-8 shrink-0 items-center justify-center rounded-lg text-dim outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent"
+                        aria-expanded={cliOpen}
+                        aria-label={t(cliOpen ? "agents.runner.cli.collapse" : "agents.runner.cli.expand", { cli: kindName(tool.kind) })}
+                        onClick={() => setOpenCli((prev) => ({ ...prev, [cliKey]: !prev[cliKey] }))}
+                        data-cli-toggle={tool.kind}
+                      >
+                        <ChevronRight size={16} className={`transition-transform motion-reduce:transition-none ${cliOpen ? "rotate-90" : ""}`} />
+                      </button>
                       <AgentMark kind={tool.kind} size={24} />
                       <div className="min-w-0 flex-1">
                         <div className="flex min-w-0 items-center gap-2">
@@ -673,7 +690,7 @@ export function RunnerControlSection({
                     </div>
 
                     {/* Account + Quota Layer directly under this CLI type */}
-                    {cliAccounts.length > 0 && (
+                    {cliOpen && cliAccounts.length > 0 && (
                       <ul className="divide-y divide-line border-t border-line bg-fill" data-cli-accounts={tool.kind}>
                         {cliAccounts.map((row) => (
                           <RunnerAccountBlock
@@ -1027,15 +1044,19 @@ export function RunnerAccountBlock({
               ) : (
                 <span className="size-8" aria-hidden />
               )}
-              <IconButton
-                label={t("agents.accounts.delete")}
-                disabled={busy}
-                onClick={() => onDelete(r.account!)}
-                className="size-8"
-                data-account-delete={r.key}
-              >
-                <Trash2 size={15} />
-              </IconButton>
+              {r.account.deletedAt || (r.account.enabled && (r.account.state === "online" || r.account.state === "busy" || (!r.shown?.paused && (r.shown?.status === "online" || r.shown?.status === "busy")))) ? (
+                <span className="size-8" aria-hidden />
+              ) : (
+                <IconButton
+                  label={t("agents.accounts.delete")}
+                  disabled={busy}
+                  onClick={() => onDelete(r.account!)}
+                  className="size-8"
+                  data-account-delete={r.key}
+                >
+                  <Trash2 size={15} />
+                </IconButton>
+              )}
             </>
           )}
           {onRemove && (

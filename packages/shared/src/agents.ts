@@ -430,6 +430,9 @@ export function sortPlanWindows(windows: readonly AgentPlanWindow[], _kind?: Age
     return 3;
   };
   return [...windows].sort((a, b) => {
+    const pay = (name: string) => (/^pay-as-you-go$/i.test(name.trim()) ? 1 : 0);
+    const [pa, pb] = [pay(a.name), pay(b.name)];
+    if (pa !== pb) return pa - pb;
     const [ra, rb] = [poolRank(a.name), poolRank(b.name)];
     if (ra !== rb) return ra - rb;
     const byName = a.name.trim().localeCompare(b.name.trim());

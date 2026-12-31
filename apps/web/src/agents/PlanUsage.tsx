@@ -17,7 +17,9 @@ export function windowParts({ name, minutes }: Pick<AgentPlanWindow, "name" | "m
       : minutes % 60 === 0
         ? unit(minutes / 60, "hour")
         : unit(minutes, "minute");
-  return { length, name: name ? name.replaceAll("_", " ") : "" };
+  const label = name?.trim() ?? "";
+  if (/^pay-as-you-go$/i.test(label)) return { length, name: t("agents.plan.payAsYouGo") };
+  return { length, name: label ? label.replaceAll("_", " ") : "" };
 }
 
 /** What a limit is called, in one line. */

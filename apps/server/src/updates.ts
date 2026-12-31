@@ -60,6 +60,56 @@ export function currentVersion(): string {
   return "dev";
 }
 
+/**
+ * A stamp that changes when this server's code changes, even if package.json stays on the same fork version.
+ * Clients compare it to decide whether to show the refresh banner.
+ */
+export function clientBuild(): string {
+  const fromEnv = process.env.NOOTION_BUILD?.trim();
+  if (fromEnv) return fromEnv;
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const roots = [path.resolve(here, "../../.."), path.resolve(here, "../../../.."), process.cwd()];
+  for (const root of roots) {
+    const commit = readGitHead(root);
+    if (commit) return commit;
+  }
+  for (const candidate of [
+    path.join(here, "../../web/dist/index.html"),
+    path.join(here, "../../../web/dist/index.html"),
+    path.join(process.cwd(), "apps/web/dist/index.html"),
+  ]) {
+    try {
+      const stat = fs.statSync(candidate);
+      return `web-${Math.trunc(stat.mtimeMs)}-${stat.size}`;
+    } catch {
+      // The built client is not next to this process.
+    }
+  }
+  return currentVersion();
+}
+
+/** Reads the current commit from a git checkout, including worktrees that point at a gitdir file. */
+function readGitHead(root: string): string | null {
+  try {
+    const gitPath = path.join(root, ".git");
+    const gitStat = fs.statSync(gitPath);
+    const gitDir = gitStat.isDirectory()
+      ? gitPath
+      : path.resolve(root, fs.readFileSync(gitPath, "utf8").replace(/^gitdir:\s*/, "").trim());
+    const head = fs.readFileSync(path.join(gitDir, "HEAD"), "utf8").trim();
+    if (/^[0-9a-f]{7,40}$/i.test(head)) return head.slice(0, 12);
+    const ref = /^ref:\s*(.+)$/.exec(head)?.[1];
+    if (!ref) return null;
+    const refFile = path.join(gitDir, ref);
+    if (fs.existsSync(refFile)) return fs.readFileSync(refFile, "utf8").trim().slice(0, 12);
+    const packed = fs.readFileSync(path.join(gitDir, "packed-refs"), "utf8");
+    const line = packed.split("\n").find((row) => row.endsWith(` ${ref}`));
+    return line ? line.slice(0, 12) : null;
+  } catch {
+    return null;
+  }
+}
+
 export interface LatestRelease {
   version: string;
   url: string;

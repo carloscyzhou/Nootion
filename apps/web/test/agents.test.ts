@@ -811,6 +811,35 @@ describe("Runner -> CLI -> Account -> Quota grouping & ConnectAgents simplificat
     expect(grouped.unattached.map((r) => r.name)).toEqual(["claude-legacy"]);
   });
 
+  it("keeps one row when two runner accounts share the same CLI fingerprint", () => {
+    const now = new Date("2026-12-31T12:00:00Z");
+    const runners = [
+      { id: "r1", ownerUserId: "u1", machine: "mac-a", name: "Mac A", platform: "darwin", arch: "arm64", runnerVersion: "v1", status: "online" as const, cliTools: [], lastSeenAt: now.toISOString(), createdAt: now.toISOString(), updatedAt: now.toISOString() },
+    ];
+    const agent = {
+      id: "ag-1",
+      identityId: "id-1",
+      spaceId: "s1",
+      ownerUserId: "u1",
+      name: "ca***y@icloud.com",
+      kind: "claude-code" as const,
+      scope: "global" as const,
+      status: "online" as const,
+      paused: false,
+      quota: null,
+      plan: null,
+      budget: { tokensUsedToday: 0, costCentsUsedToday: 0, usageResetDay: "2026-12-31" },
+    } as unknown as AgentInfo;
+    const team = [{ id: "id-1", agent, members: [agent], spaces: ["s1"] }] as unknown as AgentInSpaces[];
+    const accounts = [
+      { id: "ra-host", accountId: "host-claude-code", ownerUserId: "u1", label: "claude-macmini-carlos", kind: "claude-code" as const, environment: "host" as const, machine: "mac-a", runnerId: "r1", agentId: "ag-1", identityId: "id-1", enabled: true, state: "online" as const, desiredAction: null, maskedHandle: "claude-code · ca***y@icloud.com", fingerprint: "samefp", quota: null, plan: null, lastHeartbeatAt: now.toISOString(), deletedAt: null, createdAt: now.toISOString(), updatedAt: now.toISOString() },
+      { id: "ra-iso", accountId: "claude-iso", ownerUserId: "u1", label: "ca***y@icloud.com", kind: "claude-code" as const, environment: "isolated" as const, machine: "mac-a", runnerId: "r1", agentId: "ag-1", identityId: "id-1", enabled: true, state: "online" as const, desiredAction: null, maskedHandle: "claude-code · ca***y@icloud.com", fingerprint: "samefp", quota: null, plan: null, lastHeartbeatAt: now.toISOString(), deletedAt: null, createdAt: now.toISOString(), updatedAt: now.toISOString() },
+    ];
+    const grouped = groupAccountsByRunnerAndCli(runners, team, accounts, now);
+    expect(grouped.allRows).toHaveLength(1);
+    expect(grouped.byRunner.get("r1")?.get("claude-code")).toHaveLength(1);
+  });
+
   it("removes legacy standalone terminal/accounts CLI connect tabs from ConnectAgentsDialog", () => {
     expect(typeof ConnectAgentsDialog).toBe("function");
     const src = ConnectAgentsDialog.toString();

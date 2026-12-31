@@ -67,6 +67,7 @@ describe("update check", () => {
     expect(
       (await app.inject({ method: "GET", url: "/api/health" })).json().version,
     ).toBe("3.1.0");
+    expect((await app.inject({ method: "GET", url: "/api/health" })).json().build).toBeTruthy();
 
     let s = (await boris.post("/api/admin/update/check")).json();
     expect(s).toMatchObject({

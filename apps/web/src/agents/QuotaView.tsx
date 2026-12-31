@@ -126,6 +126,7 @@ export function QuotaView({
   const [clearConfig, setClearConfig] = useState(false);
   const [removing, setRemoving] = useState<AgentInfo | null>(null);
   const [thresholdTarget, setThresholdTarget] = useState<UnifiedAccountRow | null>(null);
+  const [disconnectedOpen, setDisconnectedOpen] = useState(false);
 
   const runnersQuery = usePersonalRunners();
   const personalRunners = runnersQuery.data?.runners ?? [];
@@ -190,6 +191,7 @@ export function QuotaView({
 
   const grouped = groupAccountsByRunnerAndCli(personalRunners, team, accounts);
   const rows = grouped.allRows;
+  const disconnected = accounts.filter((account) => account.deletedAt);
 
   const totalTokens = rows.reduce((s, r) => s + r.tokens, 0);
   // Only what is online, not paused, not limited, and not held by its own threshold counts as available.
@@ -290,6 +292,40 @@ export function QuotaView({
                 />
               ))}
             </ul>
+          </Section>
+        )}
+
+        {disconnected.length > 0 && (
+          <Section title={t("agents.quota.disconnected")}>
+            <div className={`${cardClass} overflow-hidden`} data-disconnected-accounts>
+              <button
+                type="button"
+                className="flex h-12 w-full items-center gap-2 px-4 text-left text-sm text-ink outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent"
+                aria-expanded={disconnectedOpen}
+                onClick={() => setDisconnectedOpen((open) => !open)}
+                data-disconnected-toggle
+              >
+                <ChevronRight size={16} className={`shrink-0 text-dim transition-transform motion-reduce:transition-none ${disconnectedOpen ? "rotate-90" : ""}`} />
+                <span className="min-w-0 flex-1 truncate">{t("agents.quota.disconnected")}</span>
+                <span className="shrink-0 text-xs text-dim tabular-nums">{disconnected.length}</span>
+              </button>
+              {disconnectedOpen && (
+                <ul className="divide-y divide-line border-t border-line">
+                  {disconnected.map((account) => (
+                    <li key={account.id} className="flex h-14 min-w-0 items-center gap-3 px-4" data-disconnected-account={account.id}>
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-sm font-medium text-ink" title={account.label}>
+                          {account.agentName || account.label}
+                        </p>
+                        <p className="truncate text-xs text-dim" title={account.maskedHandle ?? account.kind}>
+                          {account.maskedHandle || account.kind}
+                        </p>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
           </Section>
         )}
 

@@ -116,7 +116,11 @@ describe("Runner multi-account server sync, sanitization, consistency & audit", 
     expect(startRes.json().account.enabled).toBe(true);
     expect(startRes.json().account.desiredAction).toBe("resume");
 
-    // Delete account A -> soft-deleted on server, hidden from list, B remains online & untouched.
+    const blocked = await admin.post(`/api/spaces/${spaceId}/agents/runner-accounts/${rowA.id}/action`, { action: "delete" });
+    expect(blocked.statusCode).toBe(409);
+
+    await admin.post(`/api/spaces/${spaceId}/agents/runner-accounts/${rowA.id}/action`, { action: "stop" });
+    // Delete account A -> soft-deleted on server, still listed as a disconnected record, B remains online & untouched.
     const delRes = await admin.post(`/api/spaces/${spaceId}/agents/runner-accounts/${rowA.id}/action`, {
       action: "delete",
       clearLocalConfig: false,
@@ -126,7 +130,9 @@ describe("Runner multi-account server sync, sanitization, consistency & audit", 
     expect(delRes.json().account.deletedAt).toBeTruthy();
 
     const list2 = await admin.get(`/api/spaces/${spaceId}/agents/runner-accounts`);
-    expect(list2.json().accounts.map((x: { id: string }) => x.id)).toEqual([rowB.id]);
+    const listed = list2.json().accounts as { id: string; deletedAt: string | null }[];
+    expect(listed.some((x) => x.id === rowB.id && !x.deletedAt)).toBe(true);
+    expect(listed.find((x) => x.id === rowA.id)?.deletedAt).toBeTruthy();
 
     // Verify audit events were recorded for sync, pause, resume, and delete.
     const events = app.db.select().from(agentEvents).where(eq(agentEvents.spaceId, spaceId)).all();
@@ -248,6 +254,7 @@ describe("Runner multi-account server sync, sanitization, consistency & audit", 
     expect(first.statusCode).toBe(200);
     const rowId = first.json().account.id as string;
 
+    await admin.post(`/api/spaces/${spaceId}/agents/runner-accounts/${rowId}/action`, { action: "stop" });
     // Delete old account -> soft-deleted, old agent gets desiredAction="delete".
     const del = await admin.post(`/api/spaces/${spaceId}/agents/runner-accounts/${rowId}/action`, { action: "delete" });
     expect(del.statusCode).toBe(200);
@@ -273,5 +280,47 @@ describe("Runner multi-account server sync, sanitization, consistency & audit", 
     expect(revived.json().account.deletedAt).toBeNull();
     expect(revived.json().account.agentId).toBe(freshAgent.agent.id);
     expect(revived.json().account.state).toBe("online");
+  });
+
+  it("lists one live row when host and isolated accounts share the same CLI fingerprint", async () => {
+    const main = await createAgent("claude-host", "claude-code");
+    const isolated = await createAgent("claude-iso", "claude-code");
+    await app.inject({
+      method: "POST",
+      url: "/api/agents/runner-accounts/sync",
+      headers: { authorization: `Bearer ${main.token}` },
+      payload: {
+        accountId: "host-claude-code",
+        label: "claude-host",
+        kind: "claude-code",
+        environment: "host",
+        machine: "mac-mini",
+        agentId: main.agent.id,
+        enabled: true,
+        state: "online",
+        fingerprint: "samefp0123456789",
+        maskedHandle: "claude-code · ca***y@icloud.com",
+      },
+    });
+    await app.inject({
+      method: "POST",
+      url: "/api/agents/runner-accounts/sync",
+      headers: { authorization: `Bearer ${isolated.token}` },
+      payload: {
+        accountId: "claude-code-ca-y-icloud-com",
+        label: "ca***y@icloud.com",
+        kind: "claude-code",
+        environment: "isolated",
+        machine: "mac-mini",
+        agentId: isolated.agent.id,
+        enabled: true,
+        state: "online",
+        fingerprint: "samefp0123456789",
+        maskedHandle: "claude-code · ca***y@icloud.com",
+      },
+    });
+    const list = await admin.get(`/api/spaces/${spaceId}/agents/runner-accounts`);
+    const live = (list.json().accounts as { fingerprint: string | null; deletedAt: string | null }[]).filter((row) => !row.deletedAt && row.fingerprint === "samefp0123456789");
+    expect(live).toHaveLength(1);
   });
 });

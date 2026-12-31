@@ -55,7 +55,7 @@ import { createDigests, type Digests } from "./digest.js";
 import { createSso, SCIM_PATH, type Sso } from "./sso.js";
 import { ssoAdminRoutes, ssoLoginRoutes } from "./routes/sso.js";
 import { scimRoutes } from "./routes/scim.js";
-import { createUpdates, currentVersion, type Updates } from "./updates.js";
+import { clientBuild, createUpdates, currentVersion, type Updates } from "./updates.js";
 import { updateRoutes } from "./routes/updates.js";
 import { whatsNewRoutes } from "./routes/whats-new.js";
 import { githubRoutes } from "./routes/github.js";
@@ -458,7 +458,7 @@ export async function buildApp(opts: {
   });
 
   // `desktop`: the desktop app's own Nootion, which can keep spaces in sync with a server (routes/desktop.ts).
-  app.get("/api/health", async () => ({ ok: true, version: currentVersion(), ...(app.config.desktop ? { desktop: true } : {}) }));
+  app.get("/api/health", async () => ({ ok: true, version: currentVersion(), build: clientBuild(), ...(app.config.desktop ? { desktop: true } : {}) }));
   await app.register(setupRoutes, { prefix: "/api" });
   await app.register(desktopRoutes, { prefix: "/api/desktop" });
   await app.register(syncRoutes, { prefix: "/api/sync" });
