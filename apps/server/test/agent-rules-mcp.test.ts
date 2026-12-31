@@ -1253,4 +1253,247 @@ describe("MCP global & project rules read, server-verified human authorization, 
       await mcp.close();
     }
   });
+
+  it("enforces exact numeric/semantic old-new binding and distinguishes rollback source vs target versions", async () => {
+    await alice.put(url(spaceS, "/settings"), {
+      rules: "# Global Rules\n- Keep PRs small.\n- Keep PRs under 300 lines.\n- Keep PRs under 400 lines.",
+    });
+    const aliceAgent = await makeAgent(alice, spaceS, "alice-exact");
+    const chat = (await alice.post(url(spaceS, "/chats"), { agentId: aliceAgent.id, title: "Exact binding" })).json().chat as AgentChatInfo;
+    const mcp = await connectMcp(aliceAgent.token, "?tools=rules");
+
+    const say = async (body: string) =>
+      ((await alice.post(url(spaceS, `/chats/${chat.id}/messages`), { body })).json().message as { id: string }).id;
+
+    try {
+      const initSnap = (await callTool(mcp, "rules_read", { scope: "global", space_id: spaceS })).json() as AgentRulesSnapshot;
+      let gVer = initSnap.version;
+
+      // 1. Numeric / semantic mismatch on patch: human says 300 lines, agent submits 500 lines / over 300 / truncated -> REJECTED
+      const patchZh300 = await say("把全局规则中的“Keep PRs small.”改为“Keep PRs under 300 lines.”");
+      const patchEn300 = await say("Update global rule: change 'Keep PRs small.' to 'Keep PRs under 300 lines.'");
+      for (const msgId of [patchZh300, patchEn300]) {
+        for (const badNew of [
+          "- Keep PRs under 500 lines.",
+          "- Keep PRs over 300 lines.",
+          "- Keep PRs under 300 lines unless urgent.",
+          "- Keep PRs under 300.",
+          "- Keep PRs.",
+        ]) {
+          const res = await callTool(mcp, "rules_update", {
+            scope: "global",
+            mode: "patch",
+            match: "- Keep PRs small.",
+            content: badNew,
+            expected_version: gVer,
+            source_kind: "chat",
+            chat_id: chat.id,
+            message_id: msgId,
+            user_confirmed: true,
+            space_id: spaceS,
+          });
+          expect(res.error, `expected rejection for patch new=${badNew}`).toBe(true);
+          expect(res.text).toMatch(/authorization_content_mismatch/i);
+        }
+      }
+
+      // 2. Patch old-text numeric mismatch, swapped old/new, and missing old-text target -> REJECTED
+      const patch300To200 = await say("Update global rule: change 'Keep PRs under 300 lines.' to 'Keep PRs under 200 lines.'");
+      const wrongOldNum = await callTool(mcp, "rules_update", {
+        scope: "global",
+        mode: "patch",
+        match: "- Keep PRs under 400 lines.",
+        content: "- Keep PRs under 200 lines.",
+        expected_version: gVer,
+        source_kind: "chat",
+        chat_id: chat.id,
+        message_id: patch300To200,
+        user_confirmed: true,
+        space_id: spaceS,
+      });
+      expect(wrongOldNum.error).toBe(true);
+      expect(wrongOldNum.text).toMatch(/authorization_target_mismatch/i);
+
+      const swappedOldNew = await callTool(mcp, "rules_update", {
+        scope: "global",
+        mode: "patch",
+        match: "- Keep PRs under 200 lines.",
+        content: "- Keep PRs under 300 lines.",
+        expected_version: gVer,
+        source_kind: "chat",
+        chat_id: chat.id,
+        message_id: patch300To200,
+        user_confirmed: true,
+        space_id: spaceS,
+      });
+      expect(swappedOldNew.error).toBe(true);
+      expect(swappedOldNew.text).toMatch(/authorization_target_mismatch/i);
+
+      const patchWithoutOld = await say("把全局规则改为：Keep PRs under 200 lines.");
+      const missingOld = await callTool(mcp, "rules_update", {
+        scope: "global",
+        mode: "patch",
+        match: "- Keep PRs small.",
+        content: "- Keep PRs under 200 lines.",
+        expected_version: gVer,
+        source_kind: "chat",
+        chat_id: chat.id,
+        message_id: patchWithoutOld,
+        user_confirmed: true,
+        space_id: spaceS,
+      });
+      expect(missingOld.error).toBe(true);
+      expect(missingOld.text).toMatch(/authorization_target_mismatch/i);
+
+      // 3. Append, replace, and delete numeric/semantic mismatches -> REJECTED
+      const append300 = await say("Add global rule: Keep PRs under 300 lines.");
+      for (const badAppend of ["- Keep PRs under 500 lines.", "- Keep PRs over 300 lines.", "- Keep PRs."]) {
+        const res = await callTool(mcp, "rules_update", {
+          scope: "global",
+          mode: "append",
+          content: badAppend,
+          expected_version: gVer,
+          source_kind: "chat",
+          chat_id: chat.id,
+          message_id: append300,
+          user_confirmed: true,
+          space_id: spaceS,
+        });
+        expect(res.error, `expected rejection for append=${badAppend}`).toBe(true);
+        expect(res.text).toMatch(/authorization_content_mismatch/i);
+      }
+
+      const replace300 = await say("把全局规则覆盖为：\n- Keep PRs under 300 lines.\n- Never skip typecheck.");
+      const badReplace = await callTool(mcp, "rules_update", {
+        scope: "global",
+        mode: "replace",
+        content: "- Keep PRs under 500 lines.\n- Never skip typecheck.",
+        expected_version: gVer,
+        source_kind: "chat",
+        chat_id: chat.id,
+        message_id: replace300,
+        user_confirmed: true,
+        space_id: spaceS,
+      });
+      expect(badReplace.error).toBe(true);
+      expect(badReplace.text).toMatch(/authorization_content_mismatch/i);
+
+      const del300 = await say("从全局规则中删除：Keep PRs under 300 lines.");
+      const badDelete = await callTool(mcp, "rules_update", {
+        scope: "global",
+        mode: "patch",
+        match: "- Keep PRs under 400 lines.",
+        content: "",
+        expected_version: gVer,
+        source_kind: "chat",
+        chat_id: chat.id,
+        message_id: del300,
+        user_confirmed: true,
+        space_id: spaceS,
+      });
+      expect(badDelete.error).toBe(true);
+      expect(badDelete.text).toMatch(/authorization_target_mismatch/i);
+
+      // Exact match succeeds and produces v2 -> v3 for rollback testing
+      const okPatch = await callTool(mcp, "rules_update", {
+        scope: "global",
+        mode: "patch",
+        match: "- Keep PRs under 300 lines.",
+        content: "- Keep PRs under 200 lines.",
+        expected_version: gVer,
+        source_kind: "chat",
+        chat_id: chat.id,
+        message_id: patch300To200,
+        user_confirmed: true,
+        space_id: spaceS,
+      });
+      expect(okPatch.error).toBe(false);
+      gVer = (okPatch.json() as { snapshot: AgentRulesSnapshot }).snapshot.version;
+      const vB = gVer;
+
+      const addV3Msg = await say("Add global rule: Require code review.");
+      const okV3 = await callTool(mcp, "rules_update", {
+        scope: "global",
+        mode: "append",
+        content: "- Require code review.",
+        expected_version: gVer,
+        source_kind: "chat",
+        chat_id: chat.id,
+        message_id: addV3Msg,
+        user_confirmed: true,
+        space_id: spaceS,
+      });
+      expect(okV3.error).toBe(false);
+      gVer = (okV3.json() as { snapshot: AgentRulesSnapshot }).snapshot.version;
+      const vA = gVer;
+
+      // 4. Rollback source vs target version: "from vA to vB" MUST reject target_version=vA and only allow target_version=vB
+      for (const body of [
+        `把全局规则从版本 ${vA} 回滚到版本 ${vB}`,
+        `Roll back global rules from v${vA} to v${vB}.`,
+        `Roll back global rules to v${vB} from v${vA}.`,
+        `把全局规则 v${vA} -> v${vB} 回滚`,
+      ]) {
+        const msgId = await say(body);
+        const submitSource = await callTool(mcp, "rules_restore", {
+          scope: "global",
+          target_version: vA,
+          expected_version: gVer,
+          source_kind: "chat",
+          chat_id: chat.id,
+          message_id: msgId,
+          user_confirmed: true,
+          space_id: spaceS,
+        });
+        expect(submitSource.error, `expected rejection when submitting source version for: ${body}`).toBe(true);
+        expect(submitSource.text).toMatch(/authorization_target_mismatch/i);
+      }
+
+      // 5. Ambiguous or unspecified target versions MUST reject and require human confirmation
+      for (const body of [
+        `把全局规则回滚到版本 ${initSnap.version} 或版本 ${vB}。`,
+        `Roll back global rules to v${initSnap.version} or v${vB}.`,
+        `当前全局规则是版本 ${vA}，帮我回滚一下。`,
+        `撤销全局规则版本 ${vA}。`,
+        `Revert global rules version ${vA}.`,
+        `Roll back global rules to ${vB} days ago.`,
+      ]) {
+        const msgId = await say(body);
+        for (const candidate of [vA, vB]) {
+          const res = await callTool(mcp, "rules_restore", {
+            scope: "global",
+            target_version: candidate,
+            expected_version: gVer,
+            source_kind: "chat",
+            chat_id: chat.id,
+            message_id: msgId,
+            user_confirmed: true,
+            space_id: spaceS,
+          });
+          expect(res.error, `expected rejection for ambiguous rollback (${candidate}): ${body}`).toBe(true);
+          expect(res.text).toMatch(/authorization_target_mismatch/i);
+        }
+      }
+
+      // 6. Submitting the actual target version vB for "from vA to vB" succeeds
+      const validFromTo = await say(`把全局规则从版本 ${vA} 回滚到版本 ${vB}`);
+      const okRestore = await callTool(mcp, "rules_restore", {
+        scope: "global",
+        target_version: vB,
+        expected_version: gVer,
+        source_kind: "chat",
+        chat_id: chat.id,
+        message_id: validFromTo,
+        user_confirmed: true,
+        space_id: spaceS,
+      });
+      expect(okRestore.error).toBe(false);
+      const restored = okRestore.json() as { snapshot: AgentRulesSnapshot; change: AgentRuleVersionInfo };
+      expect(restored.change.restoredFromVersion).toBe(vB);
+      expect(restored.snapshot.rules).toContain("- Keep PRs under 200 lines.");
+      expect(restored.snapshot.rules).not.toContain("- Require code review.");
+    } finally {
+      await mcp.close();
+    }
+  });
 });

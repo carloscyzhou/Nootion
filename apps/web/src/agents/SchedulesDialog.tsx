@@ -1,5 +1,5 @@
-import { useMemo, useState } from "react";
-import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ChevronLeft,
   CircleAlert,
@@ -27,12 +27,113 @@ import { SkeletonLines } from "../components/Skeleton";
 import { ErrorText, Modal } from "../components/ui";
 import { api } from "../lib/api";
 import { ask } from "../lib/confirm";
+import { useKept } from "../lib/kept";
 import { Badge } from "../ui/badge";
 import { Crossfade } from "../ui/crossfade";
 import { Empty } from "../ui/empty";
 import { spacePath, useAgentBoard, type AgentSpace } from "./data";
 import { areaClass, Button, IconButton, inputClass, Picker, Segments } from "./parts";
 import { Pane, PaneFoot } from "./Split";
+
+export const SCHEDULES_PAGE_SIZE = 100;
+export const RUNS_PAGE_SIZE = 50;
+
+export type ScheduleFilter = "all" | "active" | "paused" | "closed";
+export type ScheduleOffsets = Record<string, number>;
+
+export interface SchedulesPage {
+  schedules: AgentScheduleInfo[];
+  nextOffsets: ScheduleOffsets;
+  hasMore: boolean;
+}
+
+export interface RunsPage {
+  runs: AgentScheduleRunInfo[];
+  total: number;
+}
+
+export function scheduleStatusParam(filter: ScheduleFilter): "active" | "paused" | undefined {
+  return filter === "active" || filter === "paused" ? filter : undefined;
+}
+
+export function scheduleListPath(spaceId: string, offset: number, limit: number, filter: ScheduleFilter): string {
+  const qs = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+  const status = scheduleStatusParam(filter);
+  if (status) qs.set("status", status);
+  return spacePath(spaceId, `/schedules?${qs.toString()}`);
+}
+
+export async function fetchSchedulesPage(
+  spaceIds: string[],
+  offsets: ScheduleOffsets,
+  filter: ScheduleFilter,
+  fetcher: (path: string) => Promise<{ schedules: AgentScheduleInfo[]; total: number }> = api,
+  limit = SCHEDULES_PAGE_SIZE,
+): Promise<SchedulesPage> {
+  const activeSpaceIds = spaceIds.filter((id) => offsets[id] !== -1);
+  const results = await Promise.all(
+    activeSpaceIds.map(async (spaceId) => {
+      const offset = offsets[spaceId] ?? 0;
+      const res = await fetcher(scheduleListPath(spaceId, offset, limit, filter));
+      const next = offset + res.schedules.length;
+      return { spaceId, schedules: res.schedules, nextOffset: res.schedules.length > 0 && next < res.total ? next : -1 };
+    }),
+  );
+  const nextOffsets: ScheduleOffsets = { ...offsets };
+  const schedules: AgentScheduleInfo[] = [];
+  for (const r of results) {
+    nextOffsets[r.spaceId] = r.nextOffset;
+    schedules.push(...r.schedules);
+  }
+  const hasMore = spaceIds.some((id) => (nextOffsets[id] ?? 0) !== -1);
+  return { schedules, nextOffsets, hasMore };
+}
+
+export function matchesScheduleFilter(s: Pick<AgentScheduleInfo, "status">, filter: ScheduleFilter): boolean {
+  if (filter === "all") return true;
+  if (filter === "active") return s.status === "active";
+  if (filter === "paused") return s.status === "paused";
+  return s.status === "completed" || s.status === "cancelled" || s.status === "failed";
+}
+
+export function mergeSchedulesPages(pages: SchedulesPage[] | undefined, filter: ScheduleFilter): AgentScheduleInfo[] {
+  if (!pages?.length) return [];
+  const seen = new Set<string>();
+  const out: AgentScheduleInfo[] = [];
+  for (const page of pages) {
+    for (const item of page.schedules) {
+      if (seen.has(item.id)) continue;
+      seen.add(item.id);
+      if (matchesScheduleFilter(item, filter)) out.push(item);
+    }
+  }
+  return out.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
+export function scheduleRunsPath(spaceId: string, scheduleId: string, offset: number, limit = RUNS_PAGE_SIZE): string {
+  const qs = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+  return spacePath(spaceId, `/schedules/${encodeURIComponent(scheduleId)}/runs?${qs.toString()}`);
+}
+
+export function nextRunsPageParam(lastPage: RunsPage, allPages: RunsPage[]): number | undefined {
+  if (!lastPage.runs.length) return undefined;
+  const loaded = allPages.reduce((sum, p) => sum + p.runs.length, 0);
+  return loaded < lastPage.total ? loaded : undefined;
+}
+
+export function mergeRunsPages(pages: RunsPage[] | undefined): AgentScheduleRunInfo[] {
+  if (!pages?.length) return [];
+  const seen = new Set<string>();
+  const out: AgentScheduleRunInfo[] = [];
+  for (const page of pages) {
+    for (const item of page.runs) {
+      if (seen.has(item.id)) continue;
+      seen.add(item.id);
+      out.push(item);
+    }
+  }
+  return out;
+}
 
 const COMMON_TIMEZONES = [
   "Asia/Shanghai",
@@ -123,38 +224,57 @@ export function SchedulesDialog({ onClose }: { onClose: () => void }) {
 
 function SchedulesBody({ spaces }: { spaces: AgentSpace[] }) {
   const qc = useQueryClient();
-  const [filter, setFilter] = useState<"all" | "active" | "paused" | "closed">("all");
+  const [filter, keepFilter] = useKept<ScheduleFilter>("schedules:filter", "all");
+  const [savedTop, keepScrollTop] = useKept<number>(`schedules:scroll:${filter}`, 0);
   const [mode, setMode] = useState<"list" | "create" | { edit: AgentScheduleInfo }>("list");
   const [runsFor, setRunsFor] = useState<AgentScheduleInfo | null>(null);
+  const listBox = useRef<HTMLDivElement>(null);
+  const listEnd = useRef<HTMLDivElement>(null);
+  const scrollAt = useRef(savedTop);
 
-  const queries = useQueries({
-    queries: spaces.map((s) => ({
-      queryKey: ["agents", s.spaceId, "schedules"],
-      queryFn: () => api<{ schedules: AgentScheduleInfo[]; total: number }>(spacePath(s.spaceId, "/schedules")),
-    })),
+  const spaceIds = useMemo(() => spaces.map((s) => s.spaceId), [spaces]);
+  const statusParam = scheduleStatusParam(filter);
+
+  const schedulesQuery = useInfiniteQuery({
+    queryKey: ["agents", "schedules", spaceIds, statusParam ?? "all"],
+    initialPageParam: {} as ScheduleOffsets,
+    queryFn: ({ pageParam }) => fetchSchedulesPage(spaceIds, pageParam, filter),
+    getNextPageParam: (lastPage) => (lastPage.hasMore ? lastPage.nextOffsets : undefined),
+    enabled: spaceIds.length > 0,
   });
 
-  const allSchedules = useMemo(
-    () =>
-      queries
-        .flatMap((q) => q.data?.schedules ?? [])
-        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
-    [queries],
-  );
+  const visible = useMemo(() => mergeSchedulesPages(schedulesQuery.data?.pages, filter), [schedulesQuery.data?.pages, filter]);
+  const hasMore = Boolean(schedulesQuery.hasNextPage);
+  const isFetchingNextPage = schedulesQuery.isFetchingNextPage;
+  const fetchNextPage = schedulesQuery.fetchNextPage;
+  const loading = schedulesQuery.isPending || (visible.length === 0 && hasMore && !schedulesQuery.isError);
+  const error = schedulesQuery.error ?? null;
 
-  const visible = useMemo(
-    () =>
-      allSchedules.filter((s) => {
-        if (filter === "all") return true;
-        if (filter === "active") return s.status === "active";
-        if (filter === "paused") return s.status === "paused";
-        return s.status === "completed" || s.status === "cancelled" || s.status === "failed";
-      }),
-    [allSchedules, filter],
-  );
+  useLayoutEffect(() => {
+    if (mode !== "list") return;
+    scrollAt.current = savedTop;
+    if (listBox.current) listBox.current.scrollTop = savedTop;
+    return () => keepScrollTop(() => scrollAt.current);
+  }, [filter, mode, savedTop, keepScrollTop]);
 
-  const loading = queries.some((q) => q.isPending);
-  const error = queries.find((q) => q.isError)?.error ?? null;
+  // If client-side filtering ("closed") left zero items on the current page while more server pages exist, keep advancing.
+  useEffect(() => {
+    if (visible.length === 0 && hasMore && !isFetchingNextPage && !schedulesQuery.isError) {
+      void fetchNextPage();
+    }
+  }, [visible.length, hasMore, isFetchingNextPage, schedulesQuery.isError, fetchNextPage]);
+
+  useEffect(() => {
+    if (!listEnd.current || !hasMore || isFetchingNextPage) return;
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) void fetchNextPage();
+      },
+      { root: listBox.current, rootMargin: "320px 0px" },
+    );
+    io.observe(listEnd.current);
+    return () => io.disconnect();
+  }, [hasMore, isFetchingNextPage, fetchNextPage, visible.length]);
 
   const act = useMutation({
     mutationFn: ({ spaceId, id, action }: { spaceId: string; id: string; action: "pause" | "resume" | "cancel" }) =>
@@ -187,7 +307,7 @@ function SchedulesBody({ spaces }: { spaces: AgentSpace[] }) {
           <Segments
             label={t("agents.schedules.title")}
             value={filter}
-            onChange={(v) => setFilter(v as typeof filter)}
+            onChange={(v) => keepFilter(() => v as ScheduleFilter)}
             options={[
               { value: "all", label: t("agents.schedules.filterAll") },
               { value: "active", label: t("agents.schedules.status.active") },
@@ -202,19 +322,24 @@ function SchedulesBody({ spaces }: { spaces: AgentSpace[] }) {
         </div>
       </div>
 
-      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain p-4 md:px-6">
-        <ErrorText error={act.error} />
+      <div
+        ref={listBox}
+        onScroll={(e) => (scrollAt.current = e.currentTarget.scrollTop)}
+        className="ag-scroll flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain p-4 md:px-6"
+        data-schedule-list
+      >
+        <ErrorText error={act.error ?? (visible.length ? error : null)} />
         {loading ? (
           <Crossfade state="loading">
             <SkeletonLines count={5} className="p-2" />
           </Crossfade>
-        ) : error && !allSchedules.length ? (
+        ) : error && !visible.length ? (
           <Crossfade state="error">
             <Empty
               icon={CircleAlert}
               title={t("agents.loadFailed")}
               text={error.message}
-              action={<Button onClick={() => queries.forEach((q) => void q.refetch())}>{t("connectors.retry")}</Button>}
+              action={<Button onClick={() => void schedulesQuery.refetch()}>{t("connectors.retry")}</Button>}
             />
           </Crossfade>
         ) : !visible.length ? (
@@ -335,6 +460,8 @@ function SchedulesBody({ spaces }: { spaces: AgentSpace[] }) {
                 );
               })}
             </ul>
+            {isFetchingNextPage && <SkeletonLines count={2} className="px-4 py-3" />}
+            {hasMore && <div ref={listEnd} className="h-px shrink-0" aria-hidden data-schedule-sentinel />}
           </Crossfade>
         )}
       </div>
@@ -343,18 +470,43 @@ function SchedulesBody({ spaces }: { spaces: AgentSpace[] }) {
 }
 
 function ScheduleRunsPanel({ schedule }: { schedule: AgentScheduleInfo }) {
-  const runs = useQuery({
+  const runsBox = useRef<HTMLDivElement>(null);
+  const runsEnd = useRef<HTMLDivElement>(null);
+
+  const runs = useInfiniteQuery({
     queryKey: ["agents", schedule.spaceId, "schedules", schedule.id, "runs"],
-    queryFn: () => api<{ runs: AgentScheduleRunInfo[]; total: number }>(spacePath(schedule.spaceId, `/schedules/${encodeURIComponent(schedule.id)}/runs`)),
+    initialPageParam: 0,
+    queryFn: ({ pageParam }) => api<RunsPage>(scheduleRunsPath(schedule.spaceId, schedule.id, pageParam, RUNS_PAGE_SIZE)),
+    getNextPageParam: nextRunsPageParam,
   });
 
+  const items = useMemo(() => mergeRunsPages(runs.data?.pages), [runs.data?.pages]);
+  const hasMore = Boolean(runs.hasNextPage);
+  const isFetchingNextPage = runs.isFetchingNextPage;
+  const fetchNextPage = runs.fetchNextPage;
+
+  useEffect(() => {
+    if (!runsEnd.current || !hasMore || isFetchingNextPage) return;
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) void fetchNextPage();
+      },
+      { root: runsBox.current, rootMargin: "120px 0px" },
+    );
+    io.observe(runsEnd.current);
+    return () => io.disconnect();
+  }, [hasMore, isFetchingNextPage, fetchNextPage, items.length]);
+
   if (runs.isPending) return <SkeletonLines count={2} className="py-2" />;
-  if (runs.isError) return <ErrorText error={runs.error} />;
-  const items = runs.data?.runs ?? [];
+  if (runs.isError && !items.length) return <ErrorText error={runs.error} />;
   if (!items.length) return <p className="py-1 text-xs text-dim">{t("agents.schedules.runsEmpty")}</p>;
 
   return (
-    <div className="mt-1 max-h-48 overflow-y-auto overscroll-contain rounded-xl border border-line bg-canvas p-2">
+    <div
+      ref={runsBox}
+      className="ag-scroll mt-1 max-h-48 overflow-y-auto overscroll-contain rounded-xl border border-line bg-canvas p-2"
+      data-schedule-runs-list={schedule.id}
+    >
       <ul className="divide-y divide-line">
         {items.map((r) => (
           <li key={r.id} className="flex flex-col gap-1 py-2 text-xs first:pt-0 last:pb-0">
@@ -369,6 +521,9 @@ function ScheduleRunsPanel({ schedule }: { schedule: AgentScheduleInfo }) {
           </li>
         ))}
       </ul>
+      {runs.isError && <ErrorText error={runs.error} />}
+      {isFetchingNextPage && <SkeletonLines count={1} className="py-1" />}
+      {hasMore && <div ref={runsEnd} className="h-px shrink-0" aria-hidden data-schedule-runs-sentinel />}
     </div>
   );
 }
