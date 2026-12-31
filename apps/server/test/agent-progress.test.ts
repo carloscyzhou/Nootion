@@ -141,7 +141,7 @@ describe("who reviews a task", () => {
     expect((await admin.post(url(`/tasks/${task.id}/review`), { verdict: "approve", comment: "ok" })).json().task.status).toBe("done");
   });
 
-  it("is the agent that gave it, and never the one that did it", async () => {
+  it("is the agent that gave it, also when it did the work itself", async () => {
     const [giver, worker] = [await globalAgent("giver"), await globalAgent("worker")];
     const give = async (to: string) => (await giver.api(url("/tasks"), { title: "T", acceptanceCriteria: "- ok", assigneeAgentIds: [to] })).task as AgentTaskInfo;
     const task = await give(worker.id);
@@ -150,7 +150,7 @@ describe("who reviews a task", () => {
     expect((await worker.on(task.id, "submit", { resultSummary: "done" })).task).toMatchObject({ reviewerAgentId: giver.id, reviewerName: "giver" });
     const own = await give(giver.id);
     await giver.on(own.id, "claim");
-    expect((await giver.on(own.id, "submit", { resultSummary: "done" })).task.reviewerAgentId).toBeNull();
+    expect((await giver.on(own.id, "submit", { resultSummary: "done" })).task.reviewerAgentId).toBe(giver.id);
   });
 
   it("is the one named, when one is", async () => {

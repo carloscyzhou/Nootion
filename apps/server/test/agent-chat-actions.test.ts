@@ -106,9 +106,16 @@ describe("chat taskUpdates, recentDoneTasks context, and multi-agent steering pe
     const reopenedDone = (await admin.get(url(`/tasks/${doneTask.id}`))).json().task as AgentTaskInfo;
     expect(reopenedDone.status).toBe("todo");
     expect(reopenedDone.reviewerAgentId).toBe(lead.id);
+    expect(reopenedDone.currentRound).toBe(2);
+    expect(reopenedDone.rounds).toHaveLength(2);
+    expect(reopenedDone.rounds?.[0]).toMatchObject({ round: 1, resultSummary: "Diff drawer shipped", reviewDecision: "approve" });
+    expect(reopenedDone.rounds?.[1]).toMatchObject({ round: 2, reviewDecision: null, reviewComment: null });
     expect((await worker.api("POST", url(`/tasks/${doneTask.id}/claim`), {})).status).toBe(200);
-    expect((await worker.api("POST", url(`/tasks/${doneTask.id}/submit`), { resultSummary: "Added jump" })).status).toBe(200);
-    expect((await admin.get(url(`/tasks/${doneTask.id}`))).json().task).toMatchObject({ status: "in_review", reviewerAgentId: lead.id });
+    expect((await worker.api("POST", url(`/tasks/${doneTask.id}/submit`), { resultSummary: "Added jump", testResult: "r2 ok" })).status).toBe(200);
+    const afterRound2 = (await admin.get(url(`/tasks/${doneTask.id}`))).json().task as AgentTaskInfo;
+    expect(afterRound2).toMatchObject({ status: "in_review", reviewerAgentId: lead.id, currentRound: 2 });
+    expect(afterRound2.rounds?.[0]).toMatchObject({ round: 1, resultSummary: "Diff drawer shipped", reviewDecision: "approve" });
+    expect(afterRound2.rounds?.[1]).toMatchObject({ round: 2, resultSummary: "Added jump", testResult: "r2 ok", reviewDecision: null });
     expect(reopenedDone.description).toContain("Add line jump support");
     expect(reopenedDone.acceptanceCriteria).toContain("- [ ] Click line jumps cleanly");
   });
@@ -142,7 +149,7 @@ describe("chat taskUpdates, recentDoneTasks context, and multi-agent steering pe
     expect((await second.act({ taskUpdates: [{ taskId: id, appendAcceptance: "- more" }] })).status).toBe(200);
     expect((await silent.act({ taskUpdates: [{ taskId: id, appendAcceptance: "- small", review: false }] })).status).toBe(200);
     const read = async () => (await admin.get(url(`/tasks/${id}`))).json().task as AgentTaskInfo;
-    const review = (who: typeof one, verdict: string) => who.api("POST", url(`/tasks/${id}/review`), { verdict, comment: "Said" });
+    const review = (who: typeof one, verdict: string) => who.api("POST", url(`/tasks/${id}/review`), { verdict, comment: `Said by ${who.id}` });
     const submit = () => worker.api("POST", url(`/tasks/${id}/submit`), { resultSummary: "Done" });
 
     await worker.api("POST", url(`/tasks/${id}/claim`), {});
@@ -160,7 +167,10 @@ describe("chat taskUpdates, recentDoneTasks context, and multi-agent steering pe
     expect((await second.wakes()).length).toBe(1);
 
     // Sent back by the second, it comes back to the second.
+    expect((await read()).rounds).toMatchObject([{ round: 1, reviewDecision: "approve", finishedAt: null }]);
     expect((await review(two, "request_changes")).task.status).toBe("in_progress");
+    // What the first said is kept beside it.
+    expect((await read()).rounds).toMatchObject([{ round: 1, reviewDecision: "request_changes", reviewComment: `Said by ${heir.id}\n\nSaid by ${two.id}` }, { round: 2 }]);
     await submit();
     expect(await read()).toMatchObject({ status: "in_review", reviewChatId: second.id });
     expect((await second.wakes()).length).toBe(2);

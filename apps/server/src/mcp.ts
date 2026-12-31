@@ -26,6 +26,8 @@ import {
   AGENT_SECURITY_BOUNDARY,
   AGENT_TASK_PRIORITIES,
   AGENT_TASK_STATUSES,
+  TASK_CONTINUATION_MODES,
+  TASK_RELATION_TYPES,
   AGENT_WAIT_MAX_SEC,
   MAX_MEMORY_BODY_CHARS,
   MEMORY_CONFIDENCES,
@@ -3337,6 +3339,138 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     async ({ task_id, space_id }) => {
       const sid = await resolveAgentSpace(space_id, task_id);
       return json(await call("POST", `/spaces/${encodeURIComponent(sid)}/agents/tasks/${encodeURIComponent(task_id)}/resume`, {}));
+    },
+  );
+
+  agentTool(
+    "task_steer",
+    {
+      title: "Steer in-progress task",
+      description:
+        "Updates or appends requirements/acceptance criteria of an active task and records a revision history entry. Owner or authorized agent only.",
+      inputSchema: {
+        task_id: id("task"),
+        title: z.string().min(1).max(300).optional(),
+        description: z.string().max(AGENT_MAX_BODY_CHARS).optional(),
+        append_description: z.string().max(AGENT_MAX_BODY_CHARS).optional(),
+        acceptance_criteria: z.string().max(AGENT_MAX_BODY_CHARS).optional(),
+        append_acceptance_criteria: z.string().max(AGENT_MAX_BODY_CHARS).optional(),
+        priority: z.enum(AGENT_TASK_PRIORITIES).optional(),
+        reason: z.string().max(1000).optional(),
+        idempotency_key: idempotencyParam,
+        space_id: spaceParam,
+      },
+      annotations: write,
+    },
+    async (args) => {
+      const sid = await resolveAgentSpace(args.space_id, args.task_id);
+      return json(
+        await call("POST", `/spaces/${encodeURIComponent(sid)}/agents/tasks/${encodeURIComponent(args.task_id)}/steer`, {
+          ...(args.title !== undefined ? { title: args.title } : {}),
+          ...(args.description !== undefined ? { description: args.description } : {}),
+          ...(args.append_description !== undefined ? { appendDescription: args.append_description } : {}),
+          ...(args.acceptance_criteria !== undefined ? { acceptanceCriteria: args.acceptance_criteria } : {}),
+          ...(args.append_acceptance_criteria !== undefined ? { appendAcceptanceCriteria: args.append_acceptance_criteria } : {}),
+          ...(args.priority !== undefined ? { priority: args.priority } : {}),
+          ...(args.reason !== undefined ? { reason: args.reason } : {}),
+          ...(args.idempotency_key !== undefined ? { idempotencyKey: args.idempotency_key } : {}),
+        }),
+      );
+    },
+  );
+
+  agentTool(
+    "task_rework",
+    {
+      title: "Rework completed task",
+      description:
+        "Reopens a completed task for original-requirement defects, starting a new execution round while preserving all prior rounds' tests and commits.",
+      inputSchema: {
+        task_id: id("task"),
+        reason: z.string().min(1).max(AGENT_MAX_BODY_CHARS),
+        continuation_mode: z.enum(TASK_CONTINUATION_MODES).default("auto"),
+        assignee_agent_id: z.string().nullable().optional(),
+        idempotency_key: idempotencyParam,
+        space_id: spaceParam,
+      },
+      annotations: write,
+    },
+    async (args) => {
+      const sid = await resolveAgentSpace(args.space_id, args.task_id);
+      return json(
+        await call("POST", `/spaces/${encodeURIComponent(sid)}/agents/tasks/${encodeURIComponent(args.task_id)}/rework`, {
+          reason: args.reason,
+          continuationMode: args.continuation_mode,
+          ...(args.assignee_agent_id !== undefined ? { assigneeAgentId: args.assignee_agent_id } : {}),
+          ...(args.idempotency_key !== undefined ? { idempotencyKey: args.idempotency_key } : {}),
+        }),
+      );
+    },
+  );
+
+  agentTool(
+    "task_continue",
+    {
+      title: "Continue or reference task",
+      description:
+        "Creates a new independent task continuing or referencing an existing task. Cross-user calls never inherit private CLI sessions or context.",
+      inputSchema: {
+        source_task_id: id("task"),
+        title: z.string().min(1).max(300),
+        description: z.string().max(AGENT_MAX_BODY_CHARS).default(""),
+        acceptance_criteria: z.string().min(1).max(AGENT_MAX_BODY_CHARS),
+        continuation_mode: z.enum(TASK_CONTINUATION_MODES).default("auto"),
+        relation_type: z.enum(["continuation", "reference"]).default("continuation"),
+        assignee_agent_id: z.string().nullable().optional(),
+        priority: z.enum(AGENT_TASK_PRIORITIES).default("medium"),
+        idempotency_key: idempotencyParam,
+        space_id: spaceParam,
+      },
+      annotations: write,
+    },
+    async (args) => {
+      const sid = await resolveAgentSpace(args.space_id, args.source_task_id);
+      return json(
+        await call("POST", `/spaces/${encodeURIComponent(sid)}/agents/tasks/${encodeURIComponent(args.source_task_id)}/continue`, {
+          title: args.title,
+          description: args.description,
+          acceptanceCriteria: args.acceptance_criteria,
+          continuationMode: args.continuation_mode,
+          relationType: args.relation_type,
+          ...(args.assignee_agent_id !== undefined ? { assigneeAgentId: args.assignee_agent_id } : {}),
+          priority: args.priority,
+          ...(args.idempotency_key !== undefined ? { idempotencyKey: args.idempotency_key } : {}),
+        }),
+      );
+    },
+  );
+
+  agentTool(
+    "task_relations",
+    {
+      title: "List or add task relations",
+      description: "Lists upstream/downstream relations (parent_child, continuation, dependency, reference) of a task, or adds a new cycle-checked relation.",
+      inputSchema: {
+        task_id: id("task"),
+        add_to_task_id: z.string().min(1).max(64).optional(),
+        relation_type: z.enum(TASK_RELATION_TYPES).optional(),
+        note: z.string().max(500).nullable().optional(),
+        space_id: spaceParam,
+      },
+      annotations: write,
+    },
+    async (args) => {
+      const sid = await resolveAgentSpace(args.space_id, args.task_id);
+      if (args.add_to_task_id && args.relation_type) {
+        return json(
+          await call("POST", `/spaces/${encodeURIComponent(sid)}/agents/tasks/${encodeURIComponent(args.task_id)}/relations`, {
+            toTaskId: args.add_to_task_id,
+            relationType: args.relation_type,
+            ...(args.note !== undefined ? { note: args.note } : {}),
+          }),
+        );
+      }
+      return json(await call("GET", `/spaces/${encodeURIComponent(sid)}/agents/tasks/${encodeURIComponent(args.task_id)}/relations`));
     },
   );
 

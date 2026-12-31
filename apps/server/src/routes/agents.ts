@@ -48,9 +48,13 @@ import {
   taskAcceptHandoffInput,
   taskBlockInput,
   taskClaimInput,
+  taskContinueInput,
   taskPlanInput,
   plannedTasksInput,
   taskCreateInput,
+  taskRelationCreateInput,
+  taskReworkInput,
+  taskSteerInput,
   taskHandoffInput,
   taskInvitationInput,
   taskProposeInput,
@@ -625,6 +629,40 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
     const caller = resolveSpaceCaller(app, req, req.params.spaceId);
     const input = parseBody(taskUpdateByHumanInput, req.body);
     return { task: app.agentCollab.updateTask(caller, req.params.spaceId, req.params.taskId, await withFiles(caller, req.params.spaceId, input)) };
+  });
+
+  app.post<{ Params: { spaceId: string; taskId: string } }>("/spaces/:spaceId/agents/tasks/:taskId/steer", async (req) => {
+    const caller = resolveSpaceCaller(app, req, req.params.spaceId);
+    const input = parseBody(taskSteerInput, req.body);
+    return { task: app.agentCollab.steerTask(caller, req.params.spaceId, req.params.taskId, input) };
+  });
+
+  app.post<{ Params: { spaceId: string; taskId: string } }>("/spaces/:spaceId/agents/tasks/:taskId/rework", async (req) => {
+    const caller = resolveSpaceCaller(app, req, req.params.spaceId);
+    const input = parseBody(taskReworkInput, req.body);
+    return { task: app.agentCollab.reworkTask(caller, req.params.spaceId, req.params.taskId, input) };
+  });
+
+  app.post<{ Params: { spaceId: string; taskId: string } }>("/spaces/:spaceId/agents/tasks/:taskId/continue", async (req) => {
+    const caller = resolveSpaceCaller(app, req, req.params.spaceId);
+    const input = parseBody(taskContinueInput, req.body);
+    return { task: app.agentCollab.continueTask(caller, req.params.spaceId, req.params.taskId, input) };
+  });
+
+  app.get<{ Params: { spaceId: string; taskId: string } }>("/spaces/:spaceId/agents/tasks/:taskId/relations", async (req) => {
+    const caller = resolveSpaceCaller(app, req, req.params.spaceId);
+    return { relations: app.agentCollab.listTaskRelations(caller, req.params.spaceId, req.params.taskId) };
+  });
+
+  app.post<{ Params: { spaceId: string; taskId: string } }>("/spaces/:spaceId/agents/tasks/:taskId/relations", async (req) => {
+    const caller = resolveSpaceCaller(app, req, req.params.spaceId);
+    const input = parseBody(taskRelationCreateInput, req.body);
+    return { relation: app.agentCollab.addTaskRelation(caller, req.params.spaceId, req.params.taskId, input) };
+  });
+
+  app.delete<{ Params: { spaceId: string; taskId: string; relationId: string } }>("/spaces/:spaceId/agents/tasks/:taskId/relations/:relationId", async (req) => {
+    const caller = resolveSpaceCaller(app, req, req.params.spaceId);
+    return app.agentCollab.removeTaskRelation(caller, req.params.spaceId, req.params.taskId, req.params.relationId);
   });
 
   app.post<{ Params: { spaceId: string; taskId: string } }>("/spaces/:spaceId/agents/tasks/:taskId/claim", async (req) => {
