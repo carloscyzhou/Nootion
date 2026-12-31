@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowRight, ChevronDown, ChevronRight, GitBranch, Link2, MessageSquare, RotateCcw } from "lucide-react";
-import { t, type AgentInfo, type AgentMessageInfo, type AgentTaskInfo, type MessageKey, type TaskRelationType } from "@nootion/shared";
+import { isBuiltInCli, t, type AgentInfo, type AgentMessageInfo, type AgentTaskInfo, type MessageKey, type TaskRelationType } from "@nootion/shared";
 import { Avatar } from "../components/Avatar";
 import { api } from "../lib/api";
 import { useUserDirectory } from "../lib/queries";
@@ -199,7 +199,7 @@ export function CollaborationView({ task }: { task: AgentTaskInfo }) {
 
   const initiatorUserId = task.initiatorUserId ?? null;
   const initiatorUser = initiatorUserId ? userById.get(initiatorUserId) : undefined;
-  const initiatorName = task.initiatorName ?? initiatorUser?.name ?? null;
+  const initiatorName = task.sourceChatTitle ?? task.initiatorName ?? initiatorUser?.name ?? null;
   const dispatcherHuman =
     !dispatcherAgent && task.createdByType === "human" ? userById.get(task.createdById) : undefined;
   const dispatcherName =
@@ -243,7 +243,7 @@ export function CollaborationView({ task }: { task: AgentTaskInfo }) {
 
   const rounds = task.rounds ?? [];
   const hasRounds = (task.currentRound ?? 1) > 1 || (task.reworkCount ?? 0) > 0 || rounds.length > 1;
-  const hasChain = chain.upstream.length > 0 || chain.downstream.length > 0;
+  const hasChain = chain.upstream.length > 0 || chain.downstream.length > 0 || (task.revisions?.length ?? 0) > 0;
 
   return (
     <section data-part="collaboration" data-collab-view className={`${cardClass} divide-y divide-line overflow-hidden`}>
@@ -263,10 +263,10 @@ export function CollaborationView({ task }: { task: AgentTaskInfo }) {
         <dl className="grid grid-cols-1 gap-2.5 @xl:grid-cols-2">
           {/* Initiator (human) */}
           <ParticipantCell
-            label={t("agents.collab.role.initiator")}
+            label={t(task.sourceChatTitle ? "agents.collab.role.initiatorChat" : "agents.collab.role.initiator")}
             kind="human"
             name={initiatorName}
-            avatarUrl={initiatorUser?.avatarUrl}
+            avatarUrl={task.sourceChatTitle ? undefined : initiatorUser?.avatarUrl}
             dataRole="initiator"
           />
 
@@ -293,15 +293,15 @@ export function CollaborationView({ task }: { task: AgentTaskInfo }) {
           />
 
           {/* Reviewer (agent or human; never rendered as a subtask node) */}
-          {(reviewerAgent || task.reviewerName) && (
+          {(task.reviewChatTitle || task.sourceChatTitle || (reviewerAgent && !isBuiltInCli(reviewerAgent.kind)) || task.reviewerName) && (
             <ParticipantCell
-              label={t("agents.collab.role.reviewer")}
-              kind={reviewerAgent ? "agent" : "human"}
-              agent={reviewerAgent}
-              name={reviewerAgent?.name ?? task.reviewerName}
+              label={t(task.reviewChatTitle || task.sourceChatTitle ? "agents.collab.role.reviewerChat" : "agents.collab.role.reviewer")}
+              kind={task.reviewChatTitle || task.sourceChatTitle ? "human" : reviewerAgent && !isBuiltInCli(reviewerAgent.kind) ? "agent" : "human"}
+              agent={reviewerAgent && !isBuiltInCli(reviewerAgent.kind) ? reviewerAgent : undefined}
+              name={task.reviewChatTitle ?? task.sourceChatTitle ?? (reviewerAgent && !isBuiltInCli(reviewerAgent.kind) ? reviewerAgent.name : task.reviewerName)}
               avatarUrl={undefined}
-              subtitle={reviewerAgent ? agentState(reviewerAgent) : undefined}
-              onClick={reviewerAgent ? () => openAgent(reviewerAgent.identityId, task.project?.id ?? null) : undefined}
+              subtitle={reviewerAgent && !isBuiltInCli(reviewerAgent.kind) ? agentState(reviewerAgent) : undefined}
+              onClick={reviewerAgent && !isBuiltInCli(reviewerAgent.kind) ? () => openAgent(reviewerAgent.identityId, task.project?.id ?? null) : undefined}
               dataRole="reviewer"
             />
           )}
@@ -386,6 +386,19 @@ export function CollaborationView({ task }: { task: AgentTaskInfo }) {
               <ChainRow key={`down-${link.taskId}-${link.kind}`} link={link} direction="down" onOpen={openTask} />
             ))}
           </div>
+          {(task.revisions?.length ?? 0) > 0 && (
+            <ul className="space-y-1.5" data-collab-revisions>
+              {task.revisions!.map((rev) => (
+                <li key={rev.version} className="flex min-h-9 items-center gap-2 rounded-lg bg-canvas px-3 py-1.5 text-xs ring-1 ring-line">
+                  <span className="shrink-0 font-medium text-ink tabular-nums">v{rev.version}</span>
+                  <span className="min-w-0 flex-1 truncate text-dim" title={rev.reason || rev.actorName || ""}>
+                    {rev.actorName ?? rev.actorType}
+                    {rev.reason ? ` · ${rev.reason}` : ""}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
       )}
 

@@ -500,7 +500,7 @@ export function TaskCard({
         )}
         {stage === "review" && !reviewer && task.reviewerName ? (
           <span className="truncate" title={task.reviewerName}>
-            {t("agents.task.reviewer")} {task.reviewerName}
+            {t(task.reviewChatTitle || task.sourceChatTitle ? "agents.task.reviewerChat" : "agents.task.reviewer")} {task.reviewChatTitle ?? task.sourceChatTitle ?? task.reviewerName}
           </span>
         ) : on.length > 0 && (
           <span className="flex min-w-0 items-center gap-2" title={on.map((a) => (a.revokedAt ? a.name : `${a.name} · ${agentState(a)}`)).join(", ")}>

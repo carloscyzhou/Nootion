@@ -438,7 +438,7 @@ export function sortPlanWindows(windows: readonly AgentPlanWindow[], _kind?: Age
   });
 }
 /** The apps whose use of their plan a program can read. */
-export const PLAN_TOLD_BY: readonly string[] = ["codex", "claude-code", "antigravity"];
+export const PLAN_TOLD_BY: readonly string[] = ["codex", "claude-code", "antigravity", "grok-build", "gemini-cli", "copilot", "qwen-code", "opencode"];
 
 export const AGENT_TASK_STATUSES = [
   "proposed",
@@ -1138,6 +1138,8 @@ export interface AgentTaskInfo {
   reviewerAgentId: string | null;
   /** The conversation whose turn it is to review it: it is told there, no other session does it. */
   reviewChatId?: string | null;
+  /** Title of the conversation whose turn it is to review, when there is one. */
+  reviewChatTitle?: string | null;
   reviewerName: string | null;
   lastSubmittedByAgentId: string | null;
   pendingHandoffToAgentId: string | null;
@@ -1221,6 +1223,8 @@ export interface AgentTaskInfo {
   revisions?: TaskRevision[];
   /** Source chat ID if created from a conversation (only visible to owner). */
   sourceChatId?: string | null;
+  /** Title of the conversation that created the task, when there is one. */
+  sourceChatTitle?: string | null;
   /** Whether shared space members can view results/summary. */
   shareResults?: boolean;
   /** Whether the current viewer has read-only access (other space member). */

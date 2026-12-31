@@ -651,7 +651,7 @@ export function AgentsPage() {
       className={className}
       label={place}
       options={[
-        ...(!project || project.archivedAt ? [{ value: CHAT, label: t("agents.chat"), data: CHAT }] : []),
+        { value: CHAT, label: t("agents.chat"), data: CHAT },
         { value: BOARD, label: boardLabel, data: BOARD },
         { value: CLOSED, label: closed.length ? `${t("agents.group.closed")} ${closed.length}` : t("agents.group.closed"), data: CLOSED },
         { value: ACTIVITY, label: t("agents.activity"), data: ACTIVITY },

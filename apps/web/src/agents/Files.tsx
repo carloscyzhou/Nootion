@@ -507,10 +507,13 @@ export function LazyThumb({
   thumbSrc,
   alt,
   className = "block size-full object-cover",
+  fit = "cover",
 }: {
   thumbSrc: string;
   alt: string;
   className?: string;
+  /** `natural` sizes the frame to the picture; `cover` fills a fixed cell. */
+  fit?: "cover" | "natural";
 }) {
   const hostRef = useRef<HTMLSpanElement>(null);
   const [visible, setVisible] = useState(() => typeof IntersectionObserver === "undefined");
@@ -541,7 +544,12 @@ export function LazyThumb({
   }, [visible]);
 
   return (
-    <span ref={hostRef} className="relative flex size-full items-center justify-center bg-fill" data-lazy-thumb data-thumb-state={failed ? "error" : visible ? "loaded" : "pending"}>
+    <span
+      ref={hostRef}
+      className={fit === "natural" ? "relative inline-flex max-h-72 max-w-full items-center justify-center" : "relative flex size-full items-center justify-center bg-fill"}
+      data-lazy-thumb
+      data-thumb-state={failed ? "error" : visible ? "loaded" : "pending"}
+    >
       {failed ? (
         <span className="flex flex-col items-center justify-center gap-1 px-2 text-center text-dim">
           <FileImage size={18} className="shrink-0" aria-hidden />
@@ -577,9 +585,9 @@ export function FileList({ files, align = "start", className = "" }: { files: Ag
           title={pictures[0]!.name}
           aria-label={t("agents.files.open", { name: pictures[0]!.name })}
           onClick={() => open(0)}
-          className="block h-48 w-64 max-w-full overflow-hidden rounded-xl border border-line bg-fill outline-none hover:brightness-95 focus-visible:ring-2 focus-visible:ring-accent sm:w-72"
+          className="inline-flex max-h-48 max-w-64 overflow-hidden rounded-xl border border-line outline-none hover:brightness-95 focus-visible:ring-2 focus-visible:ring-accent sm:max-w-72"
         >
-          <LazyThumb thumbSrc={thumbOf(pictures[0]!)} alt={pictures[0]!.name} className="block size-full object-contain" />
+          <LazyThumb thumbSrc={thumbOf(pictures[0]!)} alt={pictures[0]!.name} fit="natural" className="block max-h-48 max-w-full object-contain" />
         </button>
       )}
       {pictures.length > 1 && (

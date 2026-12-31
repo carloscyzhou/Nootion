@@ -23,7 +23,7 @@ import { antigravityIsolationArgs, cliEnv, findCli, invocation, isolatedCliSpawn
 import { listed, type LocalFile } from "./files.js";
 import { formatCachedSkillsLines, type CachedSkill } from "./skills.js";
 import { cliExitHint } from "./log.js";
-import { antigravityPlan, classifyCliFailure, formatProbeCommand, nearlyUsedUp, planIn, ProbeUnknownError, QuotaError, sanitizeProbeOutput } from "./quota.js";
+import { antigravityPlan, classifyCliFailure, formatProbeCommand, nearlyUsedUp, planIn, ProbeUnknownError, QuotaError, sanitizeProbeOutput, usageJsonPlan } from "./quota.js";
 import { detectGuiSession, guiSessionUnknownProbe, type GuiSessionCheck } from "./session.js";
 import { buildTaskRequirementsHeader } from "./session-continuation.js";
 
@@ -863,23 +863,44 @@ export function planTold(kind: AgentKind, home: string): AgentPlan | null {
   return fromDisk ?? fromRun;
 }
 
-/** Asks a command line for its plan, where it has a command for that: no model is called, nothing of the plan is used. Strictly Antigravity-only; failures never block tasks. */
+/** Command lines that can be asked for their plan without starting a turn. */
+const PLAN_ASK: Partial<Record<string, string[]>> = {
+  "grok-build": ["usage", "--json"],
+  "gemini-cli": ["usage", "--json"],
+  copilot: ["usage", "--json"],
+  "qwen-code": ["usage", "--json"],
+  opencode: ["usage", "--json"],
+};
+
+/** Asks a command line for its plan, where it has a command for that: no model is called, nothing of the plan is used. Failures never block tasks. */
 export async function askPlan(kind: AgentKind, home: string): Promise<void> {
-  const file = kind === "antigravity" ? findCli(kind, home) : null;
+  const file = findCli(kind, home);
   if (!file) return;
   const spawnEnv = isolatedCliSpawnEnv(kind, home, cliEnv(home));
   const ask = (args: string[]) =>
     new Promise<string>((resolve, reject) => {
-      const child = execFile(file, antigravityIsolationArgs(args, spawnEnv), { cwd: home, env: spawnEnv, timeout: 30_000 }, (err, stdout) => (err ? reject(err) : resolve(stdout)));
+      const spawnArgs = kind === "antigravity" ? antigravityIsolationArgs(args, spawnEnv) : args;
+      const child = execFile(file, spawnArgs, { cwd: home, env: spawnEnv, timeout: 30_000 }, (err, stdout) => (err ? reject(err) : resolve(stdout)));
       child.stdin?.end();
     });
-  const [major = 0, minor = 0, patch = 0] = (/\d+\.\d+\.\d+/.exec(await ask(["--version"]))?.[0] ?? "").split(".").map(Number);
-  // `agy usage` came with 1.5.22.
-  const hasUsage = major > 1 || (major === 1 && (minor > 5 || (minor === 5 && patch >= 22)));
-  const since = new Date();
-  const plan = antigravityPlan(await ask(hasUsage ? ["usage", "--json"] : ["-p", "/usage", "--output-format", "json"]));
-  if (plan) plansSaid.set(kind, plan);
-  noteAntigravityUsual(spawnEnv.HOME || home, since);
+  if (kind === "antigravity") {
+    const [major = 0, minor = 0, patch = 0] = (/\d+\.\d+\.\d+/.exec(await ask(["--version"]))?.[0] ?? "").split(".").map(Number);
+    // `agy usage` came with 1.5.22.
+    const hasUsage = major > 1 || (major === 1 && (minor > 5 || (minor === 5 && patch >= 22)));
+    const since = new Date();
+    const plan = antigravityPlan(await ask(hasUsage ? ["usage", "--json"] : ["-p", "/usage", "--output-format", "json"]));
+    if (plan) plansSaid.set(kind, plan);
+    noteAntigravityUsual(spawnEnv.HOME || home, since);
+    return;
+  }
+  const args = PLAN_ASK[kind];
+  if (!args) return;
+  try {
+    const plan = usageJsonPlan(await ask(args));
+    if (plan) plansSaid.set(kind, plan);
+  } catch {
+    // This command line has no usage JSON, or the ask failed: keep the last known plan.
+  }
 }
 
 function resumedConversationId(args: string[]): string | undefined {

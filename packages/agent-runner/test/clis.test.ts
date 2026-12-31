@@ -21,6 +21,7 @@ import {
   parseCliUsageAndOutput,
   planIn,
   planTold,
+  usageJsonPlan,
   planUsage,
   saveOwnCli,
   signedOutIn,
@@ -125,6 +126,7 @@ describe("command lines of several makers", () => {
     expect(codexModels(JSON.stringify({ models }))).toEqual([{ id: "a-1", efforts: ["low", "ultra"] }]);
     fs.writeFileSync(install("grok"), "#!/bin/sh\necho '  * grok-9 (default)'\n", { mode: 0o755 });
     expect(await tuningOf("grok-build", home)).toMatchObject({ model: true, models: [{ id: "grok-9" }] });
+    expect(defaultsOf("grok-build", home)).toEqual({ model: "grok-9" });
     // Not signed in: named by hand.
     fs.writeFileSync(install("agy"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
     expect(await tuningOf("antigravity", home)).toMatchObject({ model: true, models: [] });
@@ -389,6 +391,25 @@ describe("the account of a command line", () => {
     // Signed in with an API key, or an answer of another shape: nothing is made up.
     for (const out of ["", "usage is not available", usage([]), usage(undefined), '{"status":"ERROR"}']) expect(antigravityPlan(out, now)).toBeNull();
   });
+
+  it("reads Grok monthly usage and a limited pay-as-you-go cap", () => {
+    const now = new Date("2026-12-01T00:00:00Z");
+    const plan = usageJsonPlan(
+      JSON.stringify({
+        status: "ok",
+        plan: "Pro+",
+        period: "monthly",
+        usedPercent: 43.567,
+        resetsAt: "2027-01-24T14:30:37Z",
+        payAsYouGo: { mode: "limited", usedCents: 0, limitCents: 500 },
+      }),
+      now,
+    );
+    expect(plan?.windows).toMatchObject([
+      { name: "pay-as-you-go", usedPercent: 0 },
+      { name: "Pro+", minutes: 30 * 24 * 60, usedPercent: 43.6 },
+    ]);
+  });
 });
 
 it("asks Codex for the marked default in the isolated home, respecting explicit settings", async () => {
@@ -408,6 +429,6 @@ case "$models" in *model/list*) echo '{"id":2,"result":{"data":[{"id":"first"},{
 `);
   expect((await tuningOf("codex", home))?.defaults).toEqual({ model: "actual", effort: "low" });
   put("isolated/config.toml", 'model = "chosen"');
-  expect((await tuningOf("codex", home))?.defaults).toBeUndefined();
+  expect((await tuningOf("codex", home))?.defaults).toEqual({ model: "chosen" });
   expect(defaultsOf("codex", home)).toEqual({ model: "chosen" });
 });

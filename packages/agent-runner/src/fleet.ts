@@ -1,5 +1,5 @@
 import path from "node:path";
-import type { AgentKind } from "@nootion/shared";
+import { AGENT_CLI_KINDS, type AgentKind } from "@nootion/shared";
 import { accountOf, accountSummary, planUsage } from "./account.js";
 import { cliEnvForAccount, listAccounts, reconcileServerAccountAction, syncLocalAccounts, type LocalRunnerAccount } from "./accounts.js";
 import { askPlan, planTold } from "./adapters.js";
@@ -86,9 +86,16 @@ export class Fleet {
     return savedConnections(this.opts.home, this.dataDir).filter((c) => !this.opts.only || this.opts.only(c));
   }
 
-  /** Those that can work here now. */
+  /** Those that can work here now: the command line is installed. Signed-out ones stay listed so they can be signed in. */
   present(): SavedConnection[] {
     return this.mine().filter((c) => findCli(c.kind, this.opts.home));
+  }
+
+  /** Host command lines load only when that CLI already has a signed-in account. Custom CLIs have no account store. */
+  private signedIn(kind: AgentKind): boolean {
+    if (this.opts.managedAccount) return true;
+    if (accountOf(kind, this.opts.home, this.cliEnv)) return true;
+    return !(AGENT_CLI_KINDS as readonly string[]).includes(kind);
   }
 
   private get cliConfigDir(): string | undefined {
@@ -242,7 +249,9 @@ export class Fleet {
     const found = detectAvailableClis(home);
     for (const baseUrl of Object.keys(savedComputers(home, dataDir))) {
       const has = new Set(savedConnections(home, dataDir).flatMap((c) => (c.baseUrl === baseUrl ? [c.kind] : [])));
-      const kinds = found.map((f) => f.kind).filter((kind) => !has.has(kind) && !this.asked.has(`${kind} ${baseUrl}`));
+      const kinds = found
+        .map((f) => f.kind)
+        .filter((kind) => !has.has(kind) && !this.asked.has(`${kind} ${baseUrl}`) && this.signedIn(kind));
       if (!kinds.length || this.opts.only) continue;
       let added: SavedConnection[] = [];
       try {

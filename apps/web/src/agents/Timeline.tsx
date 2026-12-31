@@ -190,7 +190,7 @@ export function sentence(e: AgentEventInfo, nameOf: (agentId: string) => string 
       const status = AGENT_TASK_STATUSES.find((s) => s === p.newStatus) as AgentTaskStatus | undefined;
       return status && p.newStatus !== p.previousStatus
         ? { who, what: t("agents.event.task_status_changed", { status: t(`agents.status.${status}`) }), more: "" }
-        : { who, what: t("agents.event.task_updated"), more: "" };
+        : { who, what: t("agents.event.task_updated"), more: [text(p.title), text(p.reason), text(p.acceptanceCriteria)].filter(Boolean).join(" · ") };
     }
     // What it says is the event: no word about its having been said.
     case "task_progress": {
@@ -376,7 +376,7 @@ export function Timeline({
   const mayDiscuss = canComment || !!current?.project || !!projectId;
   const [replyTo, setReplyTo] = useState<AgentMessageInfo | null>(null);
   const [systemOpen, setSystemOpen] = useState(false);
-  const [groupMode, setGroupMode] = useState<"grouped" | "flat">(taskId ? "flat" : "grouped");
+  const [groupMode, setGroupMode] = useState<"grouped" | "flat">("flat");
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const reply = (message: AgentMessageInfo) => {
     onSentBack?.();

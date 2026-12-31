@@ -7,7 +7,10 @@ import {
   runnerCommandCreateInput,
   runnerCommandUpdateInput,
   runnerHeartbeatInput,
+  runnerRenameInput,
 } from "@nootion/shared";
+import { createHash } from "node:crypto";
+import { runnerSource } from "../agent-pairing.js";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
 import { RUNNER_BIND_CODE, runnerBindScript } from "../runner-control.js";
 
@@ -28,7 +31,21 @@ export const runnerControlRoutes: FastifyPluginAsync = async (app) => {
 
   app.get("/runner-control/runners", async (req) => {
     const user = requireHumanOwner(req);
-    return app.runnerControl.listForOwner(user.id);
+    const listed = app.runnerControl.listForOwner(user.id);
+    let servedRunnerVersion = "";
+    try {
+      const source = await runnerSource();
+      servedRunnerVersion = createHash("sha256").update(source, "utf8").digest("hex").slice(0, 12);
+    } catch {
+      servedRunnerVersion = "";
+    }
+    return { ...listed, servedRunnerVersion };
+  });
+
+  app.patch<{ Params: { runnerId: string } }>("/runner-control/runners/:runnerId", async (req) => {
+    const user = requireHumanOwner(req);
+    const input = parseBody(runnerRenameInput, req.body ?? {});
+    return { runner: app.runnerControl.renameRunner(user.id, req.params.runnerId, input.name) };
   });
 
   app.post("/runner-control/bind-codes", async (req) => {

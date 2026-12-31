@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, ExternalLink, RefreshCw } from "lucide-react";
 import { intlLocale, t, type SourceUpdate, type UpdateStatus } from "@nootion/shared";
 import { api } from "../lib/api";
-import { Button } from "./ui";
+import { Button as LegacyButton } from "./ui";
+import { Button } from "../ui/button";
 import { ask, tell } from "../lib/confirm";
 
 const key = ["admin", "update"];
@@ -23,8 +24,25 @@ const useHealth = () =>
   useQuery({
     queryKey: ["health"],
     queryFn: () => api<{ version: string; desktop?: boolean }>("/health"),
-    staleTime: Infinity,
+    staleTime: 30_000,
+    refetchInterval: 30_000,
   });
+
+/** Banner when this tab is still running an older client than the server now serves. */
+export function ClientUpdateBanner() {
+  const version = useHealth().data?.version ?? null;
+  const loaded = useRef<string | null>(null);
+  if (version && !loaded.current) loaded.current = version;
+  if (!version || !loaded.current || version === loaded.current) return null;
+  return (
+    <div className="flex h-10 shrink-0 items-center gap-3 border-b border-line bg-card px-4 text-sm" data-client-update-banner role="status">
+      <span className="min-w-0 flex-1 truncate text-ink">{t("update.clientStale")}</span>
+      <Button onClick={() => location.reload()} data-client-update-refresh>
+        {t("update.clientRefresh")}
+      </Button>
+    </div>
+  );
+}
 
 export function useVersion(): string | null {
   return useHealth().data?.version ?? null;
@@ -89,9 +107,9 @@ export function UpdateBanner() {
           )}
         </p>
       </div>
-      <Button variant="ghost" onClick={() => void dismiss()} data-update-dismiss>
+      <LegacyButton variant="ghost" onClick={() => void dismiss()} data-update-dismiss>
         {t("update.dismiss")}
-      </Button>
+      </LegacyButton>
     </div>
   );
 }

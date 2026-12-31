@@ -828,8 +828,11 @@ export function ChatContextPopoverBody({
             ))}
           </div>
 
-          {cfg.autoCompactMode === "custom" && (
-            <div className="flex h-8 items-center gap-1.5" data-context-custom-row="">
+          <div
+            className={`flex h-8 items-center gap-1.5 ${cfg.autoCompactMode === "custom" ? "" : "pointer-events-none invisible"}`}
+            data-context-custom-row=""
+            aria-hidden={cfg.autoCompactMode !== "custom"}
+          >
               <input
                 type="number"
                 min={CHAT_AUTO_COMPACT_MIN_THRESHOLD / 1000}
@@ -883,8 +886,7 @@ export function ChatContextPopoverBody({
               >
                 {t("agents.chat.context.apply")}
               </button>
-            </div>
-          )}
+          </div>
         </div>
       )}
 
@@ -1837,6 +1839,9 @@ function Conversation({
   const paneShown = useShown();
   const scroller = useRef<HTMLDivElement>(null);
   const [atBottom, setAtBottom] = useState(true);
+  const atBottomRef = useRef(true);
+  atBottomRef.current = atBottom;
+  const lastClientHeightRef = useRef(0);
   const [selection, setSelection] = useState<{ text: string; sender: string; top: number; left: number } | null>(null);
   const [annotating, setAnnotating] = useState<{ text: string; sender: string; top: number; left: number } | null>(null);
   const [note, setNote] = useState("");
@@ -1856,14 +1861,14 @@ function Conversation({
   useLayoutEffect(() => {
     const el = scroller.current;
     if (!el) return;
-    if (paneShown && atBottom) {
+    if (paneShown && atBottomRef.current) {
       programmaticScrollRef.current = true;
       el.scrollTop = el.scrollHeight;
       requestAnimationFrame(() => {
         programmaticScrollRef.current = false;
       });
     }
-  }, [last?.id, waiting, shown, paneShown, atBottom, read.data?.liveActivity?.tools.length]);
+  }, [last?.id, waiting, shown, paneShown, read.data?.liveActivity?.tools.length]);
 
   const loadOlder = useCallback(async () => {
     if (!chat || !hasMoreOlder || nextBeforeSeq == null || loadingOlderRef.current) return;
@@ -2166,12 +2171,24 @@ function Conversation({
             data-chat-scroller=""
             onScroll={(e) => {
               const el = e.currentTarget;
+              // Header collapse/expand changes the viewport: keep the same content in view.
+              if (lastClientHeightRef.current > 0 && el.clientHeight !== lastClientHeightRef.current) {
+                const delta = lastClientHeightRef.current - el.clientHeight;
+                programmaticScrollRef.current = true;
+                if (atBottomRef.current) el.scrollTop = el.scrollHeight;
+                else if (delta !== 0) el.scrollTop += delta;
+                requestAnimationFrame(() => {
+                  programmaticScrollRef.current = false;
+                });
+              }
+              lastClientHeightRef.current = el.clientHeight;
               setAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight <= 48);
               if (selection) setSelection(null);
               mobileHeader.reportScroll(el.scrollTop, {
                 programmatic: programmaticScrollRef.current,
                 scrollHeight: el.scrollHeight,
                 clientHeight: el.clientHeight,
+                upThreshold: 160,
               });
               if (!programmaticScrollRef.current && el.scrollTop <= 120 && hasMoreOlder && !loadingOlderRef.current) {
                 void loadOlder();

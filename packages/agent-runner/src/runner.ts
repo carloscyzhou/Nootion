@@ -1320,7 +1320,7 @@ export class AgentRunner {
 
   /** Said without the model: that the answer comes once the plan is there again. */
   private async passChat(spaceId: string, message: AgentMessageInfo): Promise<boolean> {
-    if (!message.threadId.startsWith("chat:") || this.quota?.state !== "exhausted") return false;
+    if (!message.threadId.startsWith("chat:") || !this.usedUp) return false;
     const path = `/spaces/${encodeURIComponent(spaceId)}/agents/chats/${encodeURIComponent(message.threadId.slice(5))}/quota-handoff`;
     const moved = await this.api<{ moved: boolean; name?: string; mode?: "auto" | "manual"; model?: string; effort?: string; reason?: string }>("POST", path, { messageId: message.id }).catch(() => null);
     if (!moved?.moved) return false;

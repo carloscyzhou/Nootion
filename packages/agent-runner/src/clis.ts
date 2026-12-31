@@ -53,6 +53,16 @@ export const modelsListed = (out: string): AgentModel[] =>
 /** Antigravity's models by the name it shows: "Gemini Neon (High)", all its log says of the one it takes. */
 const antigravityIds = new Map<string, string>();
 let antigravityUsual: string | undefined;
+/** The model a command line last said it takes when none is named. */
+const cliUsual = new Map<AgentKind, string>();
+
+/** Remembers the default model named in a CLI's own model list. */
+export function noteCliUsual(kind: AgentKind, out: string): void {
+  const named =
+    /(?:Default model|default model)\s*:\s*([A-Za-z0-9][\w.:/@+[\]-]{0,119})/i.exec(out)?.[1] ??
+    /^\s*[*•]\s+([A-Za-z0-9][\w.:/@+[\]-]{0,119})\s+\(default\)/im.exec(out)?.[1];
+  if (named) cliUsual.set(kind, named);
+}
 const antigravityModels = (out: string): AgentModel[] => {
   for (const [, id, name] of out.matchAll(/^([\w.:/@-]+)\t(.+?)\s*$/gm)) antigravityIds.set(name!, id!);
   return modelsListed(out);
@@ -485,6 +495,7 @@ export async function tuningOf(kind: AgentKind, home = os.homedir()): Promise<Ag
         child.stdin?.end();
       });
       models = read(out);
+      noteCliUsual(kind, out);
     } catch {
       // Not signed in, or an older version: a model can still be named by hand.
     }
@@ -492,8 +503,8 @@ export async function tuningOf(kind: AgentKind, home = os.homedir()): Promise<Ag
   const known = models.filter((m) => m.id.length <= 120 && /^[A-Za-z0-9][\w.:/@+[\]-]*$/.test(m.id)).slice(0, 300);
   const defaults = kind === "codex" && !defaultsOf(kind, home).model
     ? await codexDefault(file, home, isolatedCliSpawnEnv(kind, home, cliEnv(home))).catch(() => undefined)
-    : undefined;
-  return { ...(defaults ? { defaults } : {}), model: !!cli.tune.model, models: known, efforts: cli.tune.effort ? cli.efforts : [] };
+    : defaultsOf(kind, home);
+  return { ...(defaults && (defaults.model || defaults.effort) ? { defaults } : {}), model: !!cli.tune.model, models: known, efforts: cli.tune.effort ? cli.efforts : [] };
 }
 
 /** What a command line takes when nothing is named, as set in its own settings; empty where it doesn't say. */
@@ -522,6 +533,7 @@ export function defaultsOf(kind: AgentKind, home = os.homedir()): NonNullable<Ag
     return told(value("model"), value("model_reasoning_effort"));
   }
   if (kind === "antigravity") return told(antigravityUsual && antigravityIds.get(antigravityUsual), undefined);
+  if (cliUsual.get(kind)) return told(cliUsual.get(kind), undefined);
   if (kind === "gemini-cli") {
     try {
       const set = JSON.parse(read(path.join(home, ".gemini", "settings.json"))) as { model?: unknown };

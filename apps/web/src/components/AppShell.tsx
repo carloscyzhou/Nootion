@@ -58,7 +58,7 @@ import {
 } from "../lib/queries";
 import { useSession } from "../lib/session";
 import { BrandLogo, useBranding } from "../lib/branding";
-import { useUpdateStatus, useVersion } from "./UpdateNotice";
+import { ClientUpdateBanner, useUpdateStatus, useVersion } from "./UpdateNotice";
 import { WhatsNewDialog } from "./WhatsNew";
 import { OnboardingTour } from "./OnboardingTour";
 import { buildTree, pageTitle } from "../lib/tree";
@@ -356,6 +356,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     return (
       <PeekProvider value={true}>
         <HalfLayout top={<TabBar />}>
+          <ClientUpdateBanner />
           {children}
           <RowPeek />
           {searching && <SearchDialog onClose={() => setSearching(false)} />}
@@ -379,6 +380,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             </button>
           </MobileBar>
         )}
+        <ClientUpdateBanner />
         {children}
         <RowPeek />
         {creatingWorkspace && (

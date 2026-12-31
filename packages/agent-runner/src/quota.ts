@@ -334,6 +334,65 @@ export function antigravityPlan(stdout: string, now = new Date()): AgentPlan | n
   return windows.length ? { at: now.toISOString(), windows: sortPlanWindows(windows, "antigravity").slice(0, 8) } : null;
 }
 
+const PERIOD_MINUTES: Record<string, number> = {
+  hourly: 60,
+  daily: 24 * 60,
+  weekly: 7 * 24 * 60,
+  monthly: 30 * 24 * 60,
+};
+
+/**
+ * Reads a plan from a CLI `usage --json` payload. Understands Grok's monthly window and pay-as-you-go
+ * cap, and any other object that already names `windows` or a `usedPercent`.
+ */
+export function usageJsonPlan(stdout: string, now = new Date()): AgentPlan | null {
+  let data: Record<string, unknown>;
+  try {
+    data = JSON.parse(stdout) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+  if (!data || typeof data !== "object") return null;
+  const windows: AgentPlanWindow[] = [];
+  if (Array.isArray(data.windows)) {
+    for (const raw of data.windows as Record<string, unknown>[]) {
+      if (!raw || typeof raw !== "object") continue;
+      const used = typeof raw.usedPercent === "number" ? raw.usedPercent : typeof raw.used_percent === "number" ? raw.used_percent : null;
+      const resets = typeof raw.resetsAt === "string" ? raw.resetsAt : typeof raw.reset_time === "string" ? raw.reset_time : null;
+      const resetAt = resets ? new Date(resets) : null;
+      windows.push({
+        name: String(raw.name ?? "").trim().slice(0, 40),
+        minutes: typeof raw.minutes === "number" ? raw.minutes : null,
+        usedPercent: used == null ? null : Math.min(100, Math.max(0, Math.round(used * 10) / 10)),
+        resetsAt: resetAt && resetAt > now ? resetAt.toISOString() : null,
+      });
+    }
+  }
+  if (typeof data.usedPercent === "number") {
+    const period = typeof data.period === "string" ? data.period : "";
+    const resets = typeof data.resetsAt === "string" ? new Date(data.resetsAt) : null;
+    windows.push({
+      name: typeof data.plan === "string" ? data.plan.slice(0, 40) : "",
+      minutes: PERIOD_MINUTES[period] ?? null,
+      usedPercent: Math.min(100, Math.max(0, Math.round(data.usedPercent * 10) / 10)),
+      resetsAt: resets && resets > now ? resets.toISOString() : null,
+    });
+  }
+  const pay = data.payAsYouGo;
+  if (pay && typeof pay === "object") {
+    const row = pay as { mode?: unknown; usedCents?: unknown; limitCents?: unknown };
+    if (row.mode === "limited" && typeof row.usedCents === "number" && typeof row.limitCents === "number" && row.limitCents > 0) {
+      windows.push({
+        name: "pay-as-you-go",
+        minutes: null,
+        usedPercent: Math.min(100, Math.max(0, Math.round((row.usedCents / row.limitCents) * 1000) / 10)),
+        resetsAt: null,
+      });
+    }
+  }
+  return windows.length ? { at: now.toISOString(), windows: sortPlanWindows(windows).slice(0, 8) } : null;
+}
+
 /** The limits of the plan among all that Claude Code printed while it worked (`rate_limit_event`), each as told last. */
 export function planIn(stdout: string, now = new Date()): AgentPlan | null {
   if (!stdout.includes('"rate_limit_event"')) return null;

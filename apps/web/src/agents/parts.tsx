@@ -310,11 +310,12 @@ export function LastSign({ task, className = "" }: { task: AgentTaskInfo; classN
 const RING_RADIUS = 7;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 
-export type QuotaWindowKind = "short" | "daily" | "weekly";
+export type QuotaWindowKind = "short" | "daily" | "weekly" | "monthly";
 
 export function quotaWindowKind(minutes: number | null): QuotaWindowKind | null {
   if (!minutes || minutes <= 0) return null;
   if (minutes < 1440) return "short";
+  if (minutes >= 28 * 1440) return "monthly";
   if (minutes >= 7 * 1440) return "weekly";
   return "daily";
 }
@@ -329,6 +330,7 @@ export function quotaWindowPeriod(minutes: number | null): string {
 export function quotaWindowScopeLabel(minutes: number | null): string {
   const k = quotaWindowKind(minutes);
   if (k === "short") return t("agents.quota.window.short");
+  if (k === "monthly") return t("agents.quota.window.monthly");
   if (k === "weekly") return t("agents.quota.window.weekly");
   if (k === "daily") return t("agents.quota.window.daily");
   return "";
@@ -396,8 +398,9 @@ export function quotaRingWindows(
     return best;
   };
   const shortEntry = pickLowest(windows.filter((w) => quotaWindowKind(w.minutes) === "short"));
+  const monthlyEntry = pickLowest(windows.filter((w) => quotaWindowKind(w.minutes) === "monthly"));
   const weeklyEntry = pickLowest(windows.filter((w) => quotaWindowKind(w.minutes) === "weekly"));
-  const longEntry = weeklyEntry ?? pickLowest(windows.filter((w) => quotaWindowKind(w.minutes) === "daily"));
+  const longEntry = monthlyEntry ?? weeklyEntry ?? pickLowest(windows.filter((w) => quotaWindowKind(w.minutes) === "daily"));
   let entries = [shortEntry, longEntry].filter((e): e is QuotaRingEntry => e !== null);
   if (!entries.length && percent !== null) {
     entries = [

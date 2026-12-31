@@ -628,6 +628,20 @@ export function createRunnerControl(app: FastifyInstance) {
     return toCommandInfo(row);
   }
 
+  /** Renames one of the owner's personal runners. Heartbeats do not overwrite this name. */
+  function renameRunner(userId: string, runnerId: string, name: string, now = Date.now()): PersonalRunnerInfo {
+    const runner = db
+      .select()
+      .from(personalRunners)
+      .where(and(eq(personalRunners.id, runnerId), eq(personalRunners.ownerUserId, userId), isNull(personalRunners.revokedAt)))
+      .get();
+    if (!runner) throw notFound();
+    const next = name.trim().slice(0, 60);
+    if (!next) throw new HttpError(400, "bad_name", "Runner name is required.");
+    db.update(personalRunners).set({ name: next, updatedAt: new Date(now) }).where(eq(personalRunners.id, runner.id)).run();
+    return toRunnerInfo({ ...runner, name: next, updatedAt: new Date(now) }, now);
+  }
+
   /** Enqueues a whitelisted control command for one of the owner's personal runners. */
   function enqueueCommand(userId: string, runnerId: string, input: RunnerCommandCreateInput, now = Date.now()): RunnerCommandInfo {
     const runner = db
@@ -772,6 +786,7 @@ export function createRunnerControl(app: FastifyInstance) {
     listForOwner,
     getCommandForOwner,
     enqueueCommand,
+    renameRunner,
     unbindRunner,
     dispatchAccountLifecycleIfOnline,
     stop,
