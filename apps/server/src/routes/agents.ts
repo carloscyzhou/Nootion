@@ -62,7 +62,7 @@ import { agentCallerIn, conversationScope, kindOfClient, MCP_CLIENT_HEADER, onOt
 import { connectScript, PAIRING_CODE, runnerSource } from "../agent-pairing.js";
 import { findTokenUser } from "../api-tokens.js";
 import { sendAttachment } from "../attachments.js";
-import { CHAT_EXPORT_MAX_ZIP_BYTES, exportChatArchive, importChatArchive } from "../chat-backup.js";
+import { exportChatArchive, importChatArchive, resolveChatBackupLimits } from "../chat-backup.js";
 import { attachmentHeader } from "./databases.js";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
 import { getWorkspaceRole, memberWorkspaceIds } from "../permissions.js";
@@ -766,7 +766,7 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
   app.post<{ Params: { spaceId: string } }>("/spaces/:spaceId/agents/chats/import", async (req) => {
     const caller = inPerson(req, req.params.spaceId);
     if (!req.isMultipart()) throw new HttpError(400, "no_file", "Upload a chat backup .zip file.");
-    const maxZipBytes = Math.min(app.config.importMaxMb * 1024 * 1024, CHAT_EXPORT_MAX_ZIP_BYTES);
+    const { maxZipBytes } = resolveChatBackupLimits(app.config);
     const workDir = path.join(app.config.dataDir, "tmp", `chat-upload-${randomUUID()}`);
     fs.mkdirSync(workDir, { recursive: true });
     let zipPath: string | null = null;
@@ -805,7 +805,7 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
       .header("cache-control", "no-store")
       .header("x-chat-export-files", String(bundle.manifest.files.length))
       .header("x-chat-export-missing", String(bundle.manifest.missingFiles.length))
-      .send(bundle.zip.outputStream);
+      .send(bundle.zip);
   });
   app.get<InChat>("/spaces/:spaceId/agents/chats/:chatId", async (req) => chats.read(inPerson(req, req.params.spaceId), req.params.spaceId, req.params.chatId));
   app.patch<InChat>("/spaces/:spaceId/agents/chats/:chatId", async (req) => {

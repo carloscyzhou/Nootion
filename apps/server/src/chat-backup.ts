@@ -7,6 +7,7 @@ import yauzl from "yauzl";
 import yazl from "yazl";
 import {
   CHAT_EXPORT_FORMAT,
+  CHAT_EXPORT_MAX_MESSAGES,
   CHAT_EXPORT_VERSION,
   chatExportIntegritySchema,
   chatExportManifestSchema,
@@ -30,6 +31,7 @@ import {
   type Locale,
 } from "@nootion/shared";
 import type { AgentCaller } from "./agents.js";
+import type { Config } from "./config.js";
 import { listWorkspaceChanges, resolveLocalWorkspace, resolveWorkspaceFilePath } from "./agent-workspace.js";
 import { uploadedMimeType } from "./attachments.js";
 import {
@@ -58,6 +60,81 @@ export const CHAT_EXPORT_MAX_MANIFEST_BYTES = 20 * 1024 * 1024;
 export const CHAT_EXPORT_MAX_ENTRIES = 500;
 export const CHAT_EXPORT_MAX_WORKSPACE_FILE_BYTES = 1024 * 1024;
 export const CHAT_EXPORT_MAX_WORKSPACE_TOTAL_BYTES = 10 * 1024 * 1024;
+
+export interface ChatBackupLimits {
+  maxZipBytes: number;
+  maxTotalUncompressedBytes: number;
+  maxFileBytes: number;
+  maxManifestBytes: number;
+  maxEntries: number;
+  maxMessages: number;
+}
+
+/** Shared export/import limits derived from server config so every exported archive can be re-imported under the same settings. */
+export function resolveChatBackupLimits(config: Pick<Config, "maxUploadMb" | "importMaxMb">): ChatBackupLimits {
+  const maxFileBytes = Math.min(Math.floor(config.maxUploadMb * 1024 * 1024), CHAT_EXPORT_MAX_FILE_BYTES);
+  return {
+    maxZipBytes: Math.min(Math.floor(config.importMaxMb * 1024 * 1024), CHAT_EXPORT_MAX_ZIP_BYTES),
+    maxTotalUncompressedBytes: Math.min(Math.floor(config.importMaxMb * 1024 * 1024 * 4), CHAT_EXPORT_MAX_TOTAL_UNCOMPRESSED_BYTES),
+    maxFileBytes,
+    maxManifestBytes: Math.min(maxFileBytes, CHAT_EXPORT_MAX_MANIFEST_BYTES),
+    maxEntries: CHAT_EXPORT_MAX_ENTRIES,
+    maxMessages: CHAT_EXPORT_MAX_MESSAGES,
+  };
+}
+
+function formatLimitBytes(bytes: number): string {
+  return bytes >= 1024 * 1024 ? `${Number((bytes / (1024 * 1024)).toFixed(2))} MB` : `${bytes} bytes`;
+}
+
+async function buildBoundedZip(
+  entries: readonly { archivePath: string; data: Buffer }[],
+  maxZipBytes: number,
+): Promise<Buffer> {
+  const zip = new yazl.ZipFile();
+  for (const item of entries) {
+    zip.addBuffer(item.data, item.archivePath);
+  }
+  zip.end();
+  const chunks: Buffer[] = [];
+  let total = 0;
+  return await new Promise<Buffer>((resolve, reject) => {
+    let settled = false;
+    const fail = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      zip.outputStream.pause();
+      if ("destroy" in zip.outputStream && typeof zip.outputStream.destroy === "function") {
+        zip.outputStream.destroy();
+      }
+      reject(err);
+    };
+    zip.outputStream.on("data", (chunk: Buffer) => {
+      if (settled) return;
+      total += chunk.length;
+      if (total > maxZipBytes) {
+        fail(
+          new HttpError(
+            413,
+            "too_large",
+            `Export ZIP archive exceeds the maximum size (${formatLimitBytes(maxZipBytes)}).`,
+          ),
+        );
+        return;
+      }
+      chunks.push(chunk);
+    });
+    zip.outputStream.on("error", (err) => {
+      if (!settled) fail(err instanceof HttpError ? err : new HttpError(500, "export_failed", "Failed to build chat backup archive."));
+    });
+    zip.outputStream.on("end", () => {
+      if (!settled) {
+        settled = true;
+        resolve(Buffer.concat(chunks, total));
+      }
+    });
+  });
+}
 
 const CHAT_THREAD_PREFIX = "chat:";
 const ATTACHMENT_URL_RE = /\/api\/attachments\/([A-Za-z0-9-]{1,64})/g;
@@ -128,7 +205,7 @@ interface UnpackedEntry {
 async function unpackChatZip(
   zipFile: string,
   workDir: string,
-  limits: { maxEntries: number; maxFileBytes: number; maxTotalBytes: number },
+  limits: Pick<ChatBackupLimits, "maxEntries" | "maxFileBytes" | "maxManifestBytes" | "maxTotalUncompressedBytes">,
 ): Promise<Map<string, UnpackedEntry>> {
   let zip: yauzl.ZipFile;
   try {
@@ -189,7 +266,7 @@ async function unpackChatZip(
       if (++count > limits.maxEntries) {
         return fail(new HttpError(413, "too_large", `Archive contains too many entries (max ${limits.maxEntries}).`));
       }
-      const perFileLimit = normalized === "manifest.json" ? Math.min(limits.maxFileBytes, CHAT_EXPORT_MAX_MANIFEST_BYTES) : limits.maxFileBytes;
+      const perFileLimit = normalized === "manifest.json" ? limits.maxManifestBytes : limits.maxFileBytes;
       if (entry.uncompressedSize > perFileLimit) {
         return fail(new HttpError(413, "too_large", `Archive entry "${normalized}" exceeds the maximum allowed size.`));
       }
@@ -207,7 +284,7 @@ async function unpackChatZip(
           if (size > perFileLimit) {
             streamErr = new HttpError(413, "too_large", `Archive entry "${normalized}" exceeds the maximum allowed size.`);
             stream.destroy();
-          } else if (totalBytes > limits.maxTotalBytes) {
+          } else if (totalBytes > limits.maxTotalUncompressedBytes) {
             streamErr = new HttpError(413, "too_large", "Uncompressed archive exceeds the maximum allowed size.");
             stream.destroy();
           }
@@ -236,7 +313,7 @@ async function unpackChatZip(
 }
 
 export interface ChatExportBundle {
-  zip: yazl.ZipFile;
+  zip: Buffer;
   filename: string;
   manifest: ChatExportManifest;
 }
@@ -303,6 +380,7 @@ export async function exportChatArchive(
     return text;
   };
 
+  const limits = resolveChatBackupLimits(app.config);
   const threadId = `${CHAT_THREAD_PREFIX}${chat.id}`;
   const msgRows = db
     .select()
@@ -310,6 +388,14 @@ export async function exportChatArchive(
     .where(and(eq(agentMessages.spaceId, spaceId), eq(agentMessages.threadId, threadId)))
     .orderBy(asc(agentMessages.seq))
     .all();
+
+  if (msgRows.length > limits.maxMessages) {
+    throw new HttpError(
+      413,
+      "too_large",
+      `Conversation has ${msgRows.length} messages, exceeding the backup limit (${limits.maxMessages}).`,
+    );
+  }
 
   // Linked tasks for this conversation.
   const taskLinks = db
@@ -456,12 +542,14 @@ export async function exportChatArchive(
 
   // Bundle all readable server-backed attachments and linked task files.
   const store = fileStore(app.config.dataDir);
-  const maxFileBytes = Math.min(app.config.maxUploadMb * 1024 * 1024, CHAT_EXPORT_MAX_FILE_BYTES);
+  const { maxFileBytes } = limits;
+  const maxWorkspaceFileBytes = Math.min(CHAT_EXPORT_MAX_WORKSPACE_FILE_BYTES, maxFileBytes);
   const exportedFiles: ChatExportFileEntry[] = [];
   const missingFiles: ChatBackupMissingFile[] = [];
   const zipBuffers: { archivePath: string; data: Buffer }[] = [];
   const usedArchivePaths = new Set<string>(["manifest.json", "integrity.json", "MISSING-FILES.txt"]);
   const handledFileIds = new Set<string>();
+  let runningFileBytes = 0;
 
   const uniqueArchivePath = (dir: string, preferred: string): string => {
     const base = safeEntryPath(`${dir}/${preferred}`) ?? `${dir}/file`;
@@ -525,6 +613,14 @@ export async function exportChatArchive(
       missingFiles.push({ id, filename: meta.filename, kind, reason: "too_large" });
       return;
     }
+    runningFileBytes += bytes.length;
+    if (runningFileBytes > limits.maxTotalUncompressedBytes) {
+      throw new HttpError(
+        413,
+        "too_large",
+        `Export uncompressed size exceeds the import limit (${formatLimitBytes(limits.maxTotalUncompressedBytes)}).`,
+      );
+    }
     const safeFile = sanitizeFilename(meta.filename);
     const archivePath = uniqueArchivePath("files", `${id.slice(0, 12)}-${safeName(safeFile, "file")}${path.extname(safeFile) && !safeName(safeFile, "file").endsWith(path.extname(safeFile)) ? path.extname(safeFile) : ""}`);
     const digest = sha256Hex(bytes);
@@ -570,6 +666,7 @@ export async function exportChatArchive(
   }
 
   let workspaceTotalBytes = 0;
+  const seenWorkspacePaths = new Set<string>();
   for (const rawPath of candidateWorkspacePaths) {
     if (isPeer) {
       missingFiles.push({ path: rawPath, kind: "workspace", reason: "forbidden" });
@@ -586,6 +683,8 @@ export async function exportChatArchive(
       missingFiles.push({ path: rawPath, kind: "workspace", reason: "restricted_path" });
       continue;
     }
+    if (seenWorkspacePaths.has(resolved.relPath)) continue;
+    seenWorkspacePaths.add(resolved.relPath);
     if (!fs.existsSync(resolved.fullPath)) {
       missingFiles.push({ path: resolved.relPath, kind: "workspace", reason: "not_found" });
       continue;
@@ -601,7 +700,7 @@ export async function exportChatArchive(
       missingFiles.push({ path: resolved.relPath, kind: "workspace", reason: "not_found" });
       continue;
     }
-    if (stat.size > CHAT_EXPORT_MAX_WORKSPACE_FILE_BYTES || workspaceTotalBytes + stat.size > CHAT_EXPORT_MAX_WORKSPACE_TOTAL_BYTES) {
+    if (stat.size > maxWorkspaceFileBytes || workspaceTotalBytes + stat.size > CHAT_EXPORT_MAX_WORKSPACE_TOTAL_BYTES) {
       missingFiles.push({ path: resolved.relPath, kind: "workspace", reason: "too_large" });
       continue;
     }
@@ -612,13 +711,25 @@ export async function exportChatArchive(
       missingFiles.push({ path: resolved.relPath, kind: "workspace", reason: "unreadable" });
       continue;
     }
+    if (bytes.length > maxWorkspaceFileBytes || workspaceTotalBytes + bytes.length > CHAT_EXPORT_MAX_WORKSPACE_TOTAL_BYTES) {
+      missingFiles.push({ path: resolved.relPath, kind: "workspace", reason: "too_large" });
+      continue;
+    }
+    runningFileBytes += bytes.length;
+    if (runningFileBytes > limits.maxTotalUncompressedBytes) {
+      throw new HttpError(
+        413,
+        "too_large",
+        `Export uncompressed size exceeds the import limit (${formatLimitBytes(limits.maxTotalUncompressedBytes)}).`,
+      );
+    }
     workspaceTotalBytes += bytes.length;
     const digest = sha256Hex(bytes);
     const archivePath = uniqueArchivePath("workspace", resolved.relPath);
     const filename = sanitizeFilename(path.posix.basename(resolved.relPath), "workspace-file");
     zipBuffers.push({ archivePath, data: bytes });
     exportedFiles.push({
-      id: `ws-${digest.slice(0, 16)}`,
+      id: `ws-${sha256Hex(`${resolved.relPath}\0${digest}`).slice(0, 16)}`,
       kind: "workspace",
       filename,
       mimeType: uploadedMimeType(undefined, filename),
@@ -676,6 +787,18 @@ export async function exportChatArchive(
     stats,
   };
 
+  const manifestCheck = chatExportManifestSchema.safeParse(manifest);
+  if (!manifestCheck.success) {
+    const issue = manifestCheck.error.issues[0];
+    const where = issue?.path?.length ? issue.path.join(".") : "manifest";
+    const detail = issue?.message ?? "manifest exceeds backup schema limits";
+    throw new HttpError(
+      413,
+      "too_large",
+      `Conversation cannot be exported completely within import constraints (${where}: ${detail}).`,
+    );
+  }
+
   const manifestBuf = Buffer.from(JSON.stringify(manifest, null, 2), "utf8");
   const integrity: ChatExportIntegrity = {
     format: CHAT_EXPORT_FORMAT,
@@ -683,17 +806,47 @@ export async function exportChatArchive(
     manifestSha256: sha256Hex(manifestBuf),
   };
   const integrityBuf = Buffer.from(JSON.stringify(integrity, null, 2), "utf8");
+  const missingFilesBuf = missingFiles.length > 0 ? Buffer.from(buildMissingFilesText(missingFiles), "utf8") : null;
 
-  const zip = new yazl.ZipFile();
-  zip.addBuffer(manifestBuf, "manifest.json");
-  zip.addBuffer(integrityBuf, "integrity.json");
-  if (missingFiles.length > 0) {
-    zip.addBuffer(Buffer.from(buildMissingFilesText(missingFiles), "utf8"), "MISSING-FILES.txt");
+  const archiveEntries: { archivePath: string; data: Buffer }[] = [
+    { archivePath: "manifest.json", data: manifestBuf },
+    { archivePath: "integrity.json", data: integrityBuf },
+    ...(missingFilesBuf ? [{ archivePath: "MISSING-FILES.txt", data: missingFilesBuf }] : []),
+    ...zipBuffers,
+  ];
+
+  // Validate the complete package against the exact import limits so every downloaded archive can be re-imported.
+  if (archiveEntries.length > limits.maxEntries) {
+    const metadataEntries = archiveEntries.length - zipBuffers.length;
+    const maxFiles = Math.max(0, limits.maxEntries - metadataEntries);
+    throw new HttpError(
+      413,
+      "too_large",
+      `Export archive has ${archiveEntries.length} entries (${zipBuffers.length} files + ${metadataEntries} metadata entries), exceeding the import limit of ${limits.maxEntries} entries (max ${maxFiles} backed-up files).`,
+    );
   }
-  for (const item of zipBuffers) {
-    zip.addBuffer(item.data, item.archivePath);
+
+  let totalUncompressedBytes = 0;
+  for (const entry of archiveEntries) {
+    const perFileLimit = entry.archivePath === "manifest.json" ? limits.maxManifestBytes : limits.maxFileBytes;
+    if (entry.data.length > perFileLimit) {
+      throw new HttpError(
+        413,
+        "too_large",
+        `Export entry "${entry.archivePath}" (${formatLimitBytes(entry.data.length)}) exceeds the import limit (${formatLimitBytes(perFileLimit)}).`,
+      );
+    }
+    totalUncompressedBytes += entry.data.length;
+    if (totalUncompressedBytes > limits.maxTotalUncompressedBytes) {
+      throw new HttpError(
+        413,
+        "too_large",
+        `Export uncompressed size (${formatLimitBytes(totalUncompressedBytes)}) exceeds the import limit (${formatLimitBytes(limits.maxTotalUncompressedBytes)}).`,
+      );
+    }
   }
-  zip.end();
+
+  const zip = await buildBoundedZip(archiveEntries, limits.maxZipBytes);
 
   const titleSlug = safeName(manifest.chat.title || `chat-${chat.id.slice(0, 8)}`, "chat");
   const dateStamp = now.toISOString().slice(0, 10);
@@ -737,19 +890,18 @@ export async function importChatArchive(
 
   const workDir = path.join(app.config.dataDir, "tmp", `chat-import-${randomUUID()}`);
   fs.mkdirSync(workDir, { recursive: true });
-  const maxFileBytes = Math.min(app.config.maxUploadMb * 1024 * 1024, CHAT_EXPORT_MAX_FILE_BYTES);
-  const maxTotalBytes = Math.min(app.config.importMaxMb * 1024 * 1024 * 4, CHAT_EXPORT_MAX_TOTAL_UNCOMPRESSED_BYTES);
+  const limits = resolveChatBackupLimits(app.config);
 
   const writtenFileIds: string[] = [];
   let releaseHold: (() => void) | null = null;
   const store = fileStore(app.config.dataDir);
 
   try {
-    const entries = await unpackChatZip(zipPath, workDir, {
-      maxEntries: CHAT_EXPORT_MAX_ENTRIES,
-      maxFileBytes,
-      maxTotalBytes,
-    });
+    const zipSize = (await fs.promises.stat(zipPath)).size;
+    if (zipSize > limits.maxZipBytes) {
+      throw new HttpError(413, "too_large", `Archive exceeds the maximum upload size (${formatLimitBytes(limits.maxZipBytes)}).`);
+    }
+    const entries = await unpackChatZip(zipPath, workDir, limits);
 
     const manifestEntry = entries.get("manifest.json");
     if (!manifestEntry) {

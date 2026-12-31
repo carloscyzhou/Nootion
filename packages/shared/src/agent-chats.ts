@@ -504,6 +504,7 @@ export function buildExternalChatPrompt(input: ExternalChatPromptInput): string 
 
 export const CHAT_EXPORT_FORMAT = "nootion.chat.export" as const;
 export const CHAT_EXPORT_VERSION = 1 as const;
+export const CHAT_EXPORT_MAX_MESSAGES = 5000;
 
 export const CHAT_BACKUP_FILE_KINDS = ["attachment", "task_file", "workspace"] as const;
 export type ChatBackupFileKind = (typeof CHAT_BACKUP_FILE_KINDS)[number];
@@ -590,7 +591,7 @@ export const chatExportManifestSchema = z.object({
     createdAt: z.string().datetime({ offset: true }),
     updatedAt: z.string().datetime({ offset: true }),
   }),
-  messages: z.array(chatExportMessageSchema).max(5000),
+  messages: z.array(chatExportMessageSchema).max(CHAT_EXPORT_MAX_MESSAGES),
   references: z
     .object({
       referencedChats: z

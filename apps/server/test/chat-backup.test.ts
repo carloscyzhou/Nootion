@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -12,6 +12,7 @@ import yauzl from "yauzl";
 import yazl from "yazl";
 import {
   CHAT_EXPORT_FORMAT,
+  CHAT_EXPORT_MAX_MESSAGES,
   CHAT_EXPORT_VERSION,
   buildExternalChatPrompt,
   type AgentChatInfo,
@@ -20,6 +21,7 @@ import {
   type ChatExportManifest,
   type ChatImportResult,
 } from "@nootion/shared";
+import { CHAT_EXPORT_MAX_ENTRIES, resolveChatBackupLimits } from "../src/chat-backup.js";
 import { agentFiles, agentMessages } from "../src/db/schema.js";
 import { fileStore } from "../src/files.js";
 import { inviteUser, makeApp, setupAdmin, type Client } from "./helpers.js";
@@ -566,5 +568,283 @@ describe("external MCP continuation & chat backup export/import", () => {
     expect(stealAtt.statusCode).toBe(404);
     // And Alice's agentFiles row is untouched
     expect(app.db.select().from(agentFiles).where(eq(agentFiles.id, privAtt.id)).get()).toBeTruthy();
+  });
+
+  it("enforces entry count limits at boundary and over-limit both with and without MISSING-FILES.txt", async () => {
+    const aliceAgent = await makeAgent(alice, spaceS, "alice-entries", "claude-code");
+    const aliceUserId = (await alice.get("/api/auth/me")).json().user.id as string;
+    const store = fileStore(app.config.dataDir);
+    const now = new Date();
+
+    const seedChatWithAttachments = async (title: string, presentCount: number, missingCount: number) => {
+      const chat = (await alice.post(url(spaceS, "/chats"), { agentId: aliceAgent.id, projectId: null, title })).json().chat as AgentChatInfo;
+      const presentIds: string[] = [];
+      const missingIds: string[] = [];
+      for (let i = 0; i < presentCount; i++) presentIds.push(randomUUID());
+      for (let i = 0; i < missingCount; i++) missingIds.push(randomUUID());
+
+      await Promise.all(presentIds.map((id, i) => store.putBuffer(id, Buffer.from(`f${i}`, "utf8"), "text/plain")));
+
+      const maxSeq = (app.db.$client.prepare("SELECT COALESCE(MAX(seq), 0) AS m FROM agent_messages").get() as { m: number }).m;
+      app.db.transaction((tx) => {
+        for (let i = 0; i < presentIds.length; i++) {
+          tx.insert(agentFiles)
+            .values({
+              id: presentIds[i]!,
+              spaceId: spaceS,
+              ownerUserId: aliceUserId,
+              filename: `a-${i}.txt`,
+              mimeType: "text/plain",
+              size: Buffer.byteLength(`f${i}`),
+              createdAt: now,
+            })
+            .run();
+        }
+        for (let i = 0; i < missingIds.length; i++) {
+          tx.insert(agentFiles)
+            .values({
+              id: missingIds[i]!,
+              spaceId: spaceS,
+              ownerUserId: aliceUserId,
+              filename: `missing-${i}.txt`,
+              mimeType: "text/plain",
+              size: 10,
+              createdAt: now,
+            })
+            .run();
+        }
+        const allIds = [...presentIds, ...missingIds];
+        let seq = maxSeq;
+        for (let offset = 0; offset < allIds.length; offset += 20) {
+          tx.insert(agentMessages)
+            .values({
+              id: randomUUID(),
+              seq: ++seq,
+              spaceId: spaceS,
+              taskId: null,
+              projectId: null,
+              threadId: `chat:${chat.id}`,
+              fromType: "human",
+              fromUserId: aliceUserId,
+              fromAgentId: null,
+              toAgentId: null,
+              kind: "message",
+              body: `batch ${offset}`,
+              fileIds: allIds.slice(offset, offset + 20),
+              mentions: [],
+              round: 1,
+              readBy: [],
+              createdAt: now,
+            })
+            .run();
+        }
+      });
+      return chat;
+    };
+
+    // 1. Exact boundary without missing files: 498 files + manifest.json + integrity.json = 500 entries -> export & re-import succeed.
+    const maxNoMissing = CHAT_EXPORT_MAX_ENTRIES - 2;
+    const chat498 = await seedChatWithAttachments("Exact 500 entries", maxNoMissing, 0);
+    const exp498 = await app.inject({ method: "GET", url: url(spaceS, `/chats/${chat498.id}/export`), headers: { cookie: alice.cookie } });
+    expect(exp498.statusCode).toBe(200);
+    expect((await readZipEntries(exp498.rawPayload)).size).toBe(CHAT_EXPORT_MAX_ENTRIES);
+    const imp498 = await importZip(alice, spaceS, exp498.rawPayload, { agentId: aliceAgent.id });
+    expect(imp498.statusCode).toBe(200);
+    expect((imp498.json() as ChatImportResult).imported.attachments).toBe(maxNoMissing);
+
+    // 2. Over-limit without missing files: 499 files + manifest.json + integrity.json = 501 entries -> rejected with clear 413.
+    const chat499 = await seedChatWithAttachments("Over 501 entries", maxNoMissing + 1, 0);
+    const exp499 = await app.inject({ method: "GET", url: url(spaceS, `/chats/${chat499.id}/export`), headers: { cookie: alice.cookie } });
+    expect(exp499.statusCode).toBe(413);
+    expect(exp499.json().message).toContain(String(CHAT_EXPORT_MAX_ENTRIES));
+
+    // 3. Exact boundary WITH missing files: 497 files + manifest + integrity + MISSING-FILES.txt = 500 entries -> export & re-import succeed.
+    const maxWithMissing = CHAT_EXPORT_MAX_ENTRIES - 3;
+    const chat497Miss = await seedChatWithAttachments("Exact 500 with missing", maxWithMissing, 1);
+    const exp497Miss = await app.inject({ method: "GET", url: url(spaceS, `/chats/${chat497Miss.id}/export`), headers: { cookie: alice.cookie } });
+    expect(exp497Miss.statusCode).toBe(200);
+    expect((await readZipEntries(exp497Miss.rawPayload)).size).toBe(CHAT_EXPORT_MAX_ENTRIES);
+    const imp497Miss = await importZip(alice, spaceS, exp497Miss.rawPayload, { agentId: aliceAgent.id });
+    expect(imp497Miss.statusCode).toBe(200);
+    const imp497Body = imp497Miss.json() as ChatImportResult;
+    expect(imp497Body.imported.attachments).toBe(maxWithMissing);
+    expect(imp497Body.missingFiles).toHaveLength(1);
+
+    // 4. Over-limit WITH missing files: 498 files + manifest + integrity + MISSING-FILES.txt = 501 entries -> rejected with clear 413.
+    const chat498Miss = await seedChatWithAttachments("Over 501 with missing", maxWithMissing + 1, 1);
+    const exp498Miss = await app.inject({ method: "GET", url: url(spaceS, `/chats/${chat498Miss.id}/export`), headers: { cookie: alice.cookie } });
+    expect(exp498Miss.statusCode).toBe(413);
+    expect(exp498Miss.json().message).toContain(String(CHAT_EXPORT_MAX_ENTRIES));
+  });
+
+  it("enforces the 5000-message limit without silent truncation at boundary and over-limit", async () => {
+    const aliceAgent = await makeAgent(alice, spaceS, "alice-msgs", "claude-code");
+    const aliceUserId = (await alice.get("/api/auth/me")).json().user.id as string;
+    const chat = (await alice.post(url(spaceS, "/chats"), { agentId: aliceAgent.id, projectId: null, title: "Long History" })).json().chat as AgentChatInfo;
+    const now = new Date();
+    const insertMessages = (count: number) => {
+      const startSeq = (app.db.$client.prepare("SELECT COALESCE(MAX(seq), 0) AS m FROM agent_messages").get() as { m: number }).m + 1;
+      app.db.transaction((tx) => {
+        for (let i = 0; i < count; i++) {
+          tx.insert(agentMessages)
+            .values({
+              id: randomUUID(),
+              seq: startSeq + i,
+              spaceId: spaceS,
+              taskId: null,
+              projectId: null,
+              threadId: `chat:${chat.id}`,
+              fromType: i % 2 === 0 ? "human" : "agent",
+              fromUserId: i % 2 === 0 ? aliceUserId : null,
+              fromAgentId: i % 2 === 0 ? null : aliceAgent.id,
+              toAgentId: null,
+              kind: "message",
+              body: `m${startSeq + i}`,
+              fileIds: [],
+              mentions: [],
+              round: 1,
+              readBy: [],
+              createdAt: now,
+            })
+            .run();
+        }
+      });
+    };
+
+    // Exact boundary: 5000 messages -> export & re-import succeed completely.
+    insertMessages(CHAT_EXPORT_MAX_MESSAGES);
+    const exp5000 = await app.inject({ method: "GET", url: url(spaceS, `/chats/${chat.id}/export`), headers: { cookie: alice.cookie } });
+    expect(exp5000.statusCode).toBe(200);
+    const imp5000 = await importZip(alice, spaceS, exp5000.rawPayload, { agentId: aliceAgent.id });
+    expect(imp5000.statusCode).toBe(200);
+    expect((imp5000.json() as ChatImportResult).imported.messages).toBe(CHAT_EXPORT_MAX_MESSAGES);
+
+    // Over-limit: 5001 messages -> export rejects with 413 instead of truncating.
+    insertMessages(1);
+    const exp5001 = await app.inject({ method: "GET", url: url(spaceS, `/chats/${chat.id}/export`), headers: { cookie: alice.cookie } });
+    expect(exp5001.statusCode).toBe(413);
+    expect(exp5001.json().message).toContain(String(CHAT_EXPORT_MAX_MESSAGES));
+  });
+
+  it("enforces uncompressed total, compressed ZIP, and manifest size limits matching import config", async () => {
+    // Small configured limits: maxZipBytes = 51.2 KB (0.05 MB), maxTotalUncompressedBytes = 204.8 KB, maxFileBytes = 512 KB.
+    const smallApp = await makeApp(undefined, { IMPORT_MAX_MB: "0.05", MAX_UPLOAD_MB: "0.5" });
+    try {
+      const owner = await setupAdmin(smallApp);
+      const sp = (await owner.post("/api/workspaces", { name: "Small" })).json().workspace.id as string;
+      const ag = (await owner.post(url(sp, "/tokens"), { name: "a1", kind: "claude-code" })).json().agent as AgentInfo;
+      const limits = resolveChatBackupLimits(smallApp.config);
+
+      const uploadOn = async (name: string, data: Buffer) => {
+        const form = buildMultipart({}, { field: "file", filename: name, contentType: "application/octet-stream", data });
+        const res = await smallApp.inject({
+          method: "POST",
+          url: url(sp, "/files"),
+          headers: { cookie: owner.cookie, "content-type": form.contentType },
+          payload: form.payload,
+        });
+        expect(res.statusCode).toBe(200);
+        return (res.json() as { file: { id: string } }).file.id;
+      };
+      const importOn = async (zipBuf: Buffer) => {
+        const form = buildMultipart({ agentId: ag.id }, { field: "file", filename: "b.zip", contentType: "application/zip", data: zipBuf });
+        return smallApp.inject({
+          method: "POST",
+          url: url(sp, "/chats/import"),
+          headers: { cookie: owner.cookie, "content-type": form.contentType },
+          payload: form.payload,
+        });
+      };
+
+      // 1. Uncompressed total boundary (highly compressible payload within maxTotalUncompressedBytes) -> export & re-import succeed.
+      const okUncompChat = (await owner.post(url(sp, "/chats"), { agentId: ag.id, projectId: null, title: "Uncomp OK" })).json().chat as AgentChatInfo;
+      const okUncompId = await uploadOn("zeros-ok.bin", Buffer.alloc(limits.maxTotalUncompressedBytes - 16_384, 0x61));
+      await owner.post(url(sp, `/chats/${okUncompChat.id}/messages`), { body: "ok uncomp", fileIds: [okUncompId] });
+      const expUncompOk = await smallApp.inject({ method: "GET", url: url(sp, `/chats/${okUncompChat.id}/export`), headers: { cookie: owner.cookie } });
+      expect(expUncompOk.statusCode).toBe(200);
+      expect((await importOn(expUncompOk.rawPayload)).statusCode).toBe(200);
+
+      // 2. Uncompressed total over-limit (highly compressible payload > maxTotalUncompressedBytes, tiny ZIP) -> rejected with 413.
+      const overUncompChat = (await owner.post(url(sp, "/chats"), { agentId: ag.id, projectId: null, title: "Uncomp Over" })).json().chat as AgentChatInfo;
+      const overUncompId = await uploadOn("zeros-over.bin", Buffer.alloc(limits.maxTotalUncompressedBytes + 1024, 0x61));
+      await owner.post(url(sp, `/chats/${overUncompChat.id}/messages`), { body: "over uncomp", fileIds: [overUncompId] });
+      const expUncompOver = await smallApp.inject({ method: "GET", url: url(sp, `/chats/${overUncompChat.id}/export`), headers: { cookie: owner.cookie } });
+      expect(expUncompOver.statusCode).toBe(413);
+      expect(expUncompOver.json().message.toLowerCase()).toContain("uncompressed");
+
+      // 3. Compressed ZIP boundary (incompressible random bytes under maxZipBytes) -> export & re-import succeed.
+      const okZipChat = (await owner.post(url(sp, "/chats"), { agentId: ag.id, projectId: null, title: "Zip OK" })).json().chat as AgentChatInfo;
+      const okZipId = await uploadOn("rand-ok.bin", randomBytes(limits.maxZipBytes - 12_288));
+      await owner.post(url(sp, `/chats/${okZipChat.id}/messages`), { body: "ok zip", fileIds: [okZipId] });
+      const expZipOk = await smallApp.inject({ method: "GET", url: url(sp, `/chats/${okZipChat.id}/export`), headers: { cookie: owner.cookie } });
+      expect(expZipOk.statusCode).toBe(200);
+      expect(expZipOk.rawPayload.length).toBeLessThanOrEqual(limits.maxZipBytes);
+      expect((await importOn(expZipOk.rawPayload)).statusCode).toBe(200);
+
+      // 4. Compressed ZIP over-limit (incompressible random bytes > maxZipBytes, well below maxTotalUncompressedBytes) -> rejected with 413.
+      const overZipChat = (await owner.post(url(sp, "/chats"), { agentId: ag.id, projectId: null, title: "Zip Over" })).json().chat as AgentChatInfo;
+      const overZipId = await uploadOn("rand-over.bin", randomBytes(limits.maxZipBytes + 8_192));
+      await owner.post(url(sp, `/chats/${overZipChat.id}/messages`), { body: "over zip", fileIds: [overZipId] });
+      const expZipOver = await smallApp.inject({ method: "GET", url: url(sp, `/chats/${overZipChat.id}/export`), headers: { cookie: owner.cookie } });
+      expect(expZipOver.statusCode).toBe(413);
+      expect(expZipOver.json().message).toContain("ZIP");
+    } finally {
+      await smallApp.close();
+    }
+
+    // 5. Manifest size over-limit when MAX_UPLOAD_MB constrains manifest.json size.
+    const tinyManifestApp = await makeApp(undefined, { IMPORT_MAX_MB: "1", MAX_UPLOAD_MB: "0.004" });
+    try {
+      const owner = await setupAdmin(tinyManifestApp);
+      const sp = (await owner.post("/api/workspaces", { name: "TinyManifest" })).json().workspace.id as string;
+      const ag = (await owner.post(url(sp, "/tokens"), { name: "a2", kind: "claude-code" })).json().agent as AgentInfo;
+      const chat = (await owner.post(url(sp, "/chats"), { agentId: ag.id, projectId: null, title: "Big Manifest" })).json().chat as AgentChatInfo;
+      await owner.post(url(sp, `/chats/${chat.id}/messages`), { body: "x".repeat(6000) });
+      const expOverManifest = await tinyManifestApp.inject({ method: "GET", url: url(sp, `/chats/${chat.id}/export`), headers: { cookie: owner.cookie } });
+      expect(expOverManifest.statusCode).toBe(413);
+      expect(expOverManifest.json().message).toContain("manifest.json");
+    } finally {
+      await tinyManifestApp.close();
+    }
+  });
+
+  it("assigns unique backup IDs when multiple workspace files have identical contents", async () => {
+    const aliceAgent = await makeAgent(alice, spaceS, "alice-ws-dup", "claude-code");
+    const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), "nootion-chat-export-dupws-"));
+    tempDirs.push(repoDir);
+    execFileSync("git", ["init"], { cwd: repoDir });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repoDir });
+    execFileSync("git", ["config", "user.name", "Test User"], { cwd: repoDir });
+    execFileSync("git", ["remote", "add", "origin", "https://github.com/example/dup-ws.git"], { cwd: repoDir });
+    fs.writeFileSync(path.join(repoDir, "a.txt"), "same-content\n", "utf8");
+    fs.writeFileSync(path.join(repoDir, "b.txt"), "same-content\n", "utf8");
+    execFileSync("git", ["add", "a.txt", "b.txt"], { cwd: repoDir });
+    execFileSync("git", ["commit", "-m", "Add identical files"], { cwd: repoDir });
+    const commitSha = execFileSync("git", ["rev-parse", "--short", "HEAD"], { cwd: repoDir, encoding: "utf8" }).trim();
+
+    const proj = (await alice.post(url(spaceS, "/projects"), { name: "DupWs", repository: "https://github.com/example/dup-ws" })).json().project.id as string;
+    const chat = (await alice.post(url(spaceS, "/chats"), { agentId: aliceAgent.id, projectId: proj, title: "Dup WS" })).json().chat as AgentChatInfo;
+    const m1 = (await alice.post(url(spaceS, `/chats/${chat.id}/messages`), { body: "Check files" })).json().message as AgentMessageInfo;
+    const acted = await aliceAgent.api("POST", url(spaceS, `/chats/${chat.id}/actions`), {
+      messageId: m1.id,
+      tasks: [{ title: "Touch identical files", description: "a and b", acceptance: "ok" }],
+    });
+    const taskId = acted.tasks[0].id as string;
+    await aliceAgent.api("POST", url(spaceS, `/tasks/${taskId}/claim`), { worktree: repoDir, branch: "main" });
+    await aliceAgent.api("POST", url(spaceS, `/tasks/${taskId}/activity`), {
+      at: new Date().toISOString(),
+      toolCalls: 1,
+      filesChanged: 2,
+      files: ["a.txt", "./a.txt", "b.txt"],
+      commits: [{ id: commitSha, title: "Add identical files" }],
+      tools: [],
+      last: true,
+    });
+
+    const expRes = await app.inject({ method: "GET", url: url(spaceS, `/chats/${chat.id}/export`), headers: { cookie: alice.cookie } });
+    expect(expRes.statusCode).toBe(200);
+    const impRes = await importZip(alice, spaceS, expRes.rawPayload, { projectId: proj, agentId: aliceAgent.id });
+    expect(impRes.statusCode).toBe(200);
+    expect((impRes.json() as ChatImportResult).imported.workspaceFiles).toBe(2);
   });
 });
