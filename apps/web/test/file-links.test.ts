@@ -33,4 +33,7 @@ it("finds a file named from inside its package, unless several end so", () => {
   expect(wholePath(files, "test/design.test.ts")).toBe("apps/web/test/design.test.ts");
   expect(wholePath(files, "test/agents.test.ts")).toBe("test/agents.test.ts");
   expect(wholePath(files, "README.md")).toBe("README.md");
+  expect(wholePath(["apps/web/test/design.test.ts", "README.md"], "/Users/carlos/.nootion/accounts/codex/repos/Nootion/apps/web/test/design.test.ts")).toBe(
+    "apps/web/test/design.test.ts",
+  );
 });

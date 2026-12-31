@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { cliExitHint, runnerLogPath, writeFdLine } from "../src/log.js";
+import { cliExitHint, formatFailureCard, runnerLogPath, writeFdLine } from "../src/log.js";
 
 describe("runner logs", () => {
   it("points isolated accounts at their own runner.log", () => {
@@ -30,5 +30,17 @@ describe("runner logs", () => {
     expect(cliExitHint("grok", null, "CLI reported failure (cancelled). Partial output: checking")).toContain("checking. The headless");
     expect(cliExitHint("grok", 143, "")).toContain("SIGTERM, exit 143");
     expect(cliExitHint("grok", 1, "boom")).toBe("boom");
+  });
+
+  it("puts the isolated log path on the failure card as a file link", () => {
+    const card = formatFailureCard({
+      kind: "grok-build",
+      detail: "CLI reported failure (cancelled).",
+      logFile: "/Users/carlos/.nootion/accounts/grok-build/runner.log",
+      lastTool: "Shell ps",
+    });
+    expect(card).toContain("grok-build");
+    expect(card).toContain("[/Users/carlos/.nootion/accounts/grok-build/runner.log](/Users/carlos/.nootion/accounts/grok-build/runner.log)");
+    expect(card).toContain("Shell ps");
   });
 });

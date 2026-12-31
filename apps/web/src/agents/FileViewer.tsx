@@ -269,7 +269,7 @@ export function WorkspaceFilesDrawer({
   const fileQuery = useQuery({
     queryKey: ["agents", spaceId, scope.kind, scope.id, "workspace-file", scopeKey(scope), activePath, effectiveCommit],
     queryFn: async () => (await api<{ file: WorkspaceFileDetail }>(pathIn(spaceId, scope, "file", { path: activePath, commit: effectiveCommit }))).file,
-    enabled: open && Boolean(activePath) && changesQuery.data?.available !== false,
+    enabled: open && Boolean(activePath) && (changesQuery.data?.available !== false || Boolean(target)),
   });
 
   const file = fileQuery.data;
@@ -558,7 +558,7 @@ export function WorkspaceFilesDrawer({
                   text={changesQuery.error.message}
                   action={<Button onClick={() => void changesQuery.refetch()}>{t("connectors.retry")}</Button>}
                 />
-              ) : changesQuery.data?.available === false ? (
+              ) : changesQuery.data?.available === false && !target ? (
                 <Empty icon={FileText} title={t("agents.files.unavailable")} />
               ) : !activePath ? (
                 <Empty icon={mode === "diff" ? FileDiff : FileText} title={mode === "diff" ? noDiff : t("agents.files.pick")} />

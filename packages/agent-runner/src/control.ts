@@ -38,6 +38,7 @@ import { cliEnv, findCli, isolatedCliSpawnEnv } from "./clis.js";
 import { savedConnections, type SavedConnection } from "./connect.js";
 import { defaultDataDir, ensureProfileDirs, registerProfile, resolveUserProfile, writeUserMcpConfig, type RunnerProfile } from "./profile.js";
 import { currentWorkspaceConfig, inspectWorkDir, setWorkDir } from "./projects.js";
+import { readRemoteFile } from "./remote-file.js";
 import { checkAndStageRunnerUpdate, installedRunnerPath, restartRunnerProcess, sha256File } from "./self-update.js";
 import { stopService } from "./service.js";
 
@@ -766,6 +767,21 @@ export class PersonalRunnerControl {
       }
       if (this.opts.onRestart) await this.opts.onRestart();
       else restartRunnerProcess();
+      return;
+    }
+
+    if (cmd.type === "workspace_file_read") {
+      const filePath = typeof payload.path === "string" ? payload.path : "";
+      try {
+        const file = readRemoteFile(filePath, this.opts.home);
+        await this.updateCommand(cmd.id, {
+          status: "succeeded",
+          progress: file.exists ? "File read" : "File missing",
+          result: { ...file },
+        });
+      } catch (err) {
+        await this.updateCommand(cmd.id, { status: "failed", error: (err as Error).message.slice(0, 300) });
+      }
       return;
     }
 

@@ -71,7 +71,8 @@ import {
   type AgentTaskStatus,
 } from "@nootion/shared";
 import { createAgentPlans } from "../agent-plans.js";
-import { listWorkspaceChanges, listWorkspaceTree, readWorkspaceFile, resolveLocalWorkspace } from "../agent-workspace.js";
+import { listWorkspaceChanges, listWorkspaceTree, resolveLocalWorkspace } from "../agent-workspace.js";
+import { chatAgentId, openWorkspaceOrRemoteFile } from "../workspace-open.js";
 import { agentCallerIn, conversationScope, kindOfClient, MCP_CLIENT_HEADER, onOthersTask, resolveSpaceCaller, WAIT_HEADER, waits, type AgentCaller } from "../agents.js";
 import { connectScript, PAIRING_CODE, runnerSource } from "../agent-pairing.js";
 import { findTokenUser } from "../api-tokens.js";
@@ -739,7 +740,15 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
         handoffWorktree: task.handoff?.worktree ?? null,
         repository: task.project?.repository ?? null,
       });
-      return { file: await readWorkspaceFile(rootDir, filePath, { commit: req.query.commit }) };
+      return {
+        file: await openWorkspaceOrRemoteFile(app, {
+          viewerId: requireUser(req).id,
+          rootDir,
+          filePath,
+          commit: req.query.commit,
+          agentId: task.assigneeAgentId ?? null,
+        }),
+      };
     },
   );
 
@@ -934,7 +943,16 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
     const root = await chatRoot(req);
     const filePath = req.query.path?.trim();
     if (!filePath) throw new HttpError(400, "path_required", "Query parameter `path` is required.");
-    return { file: await readWorkspaceFile(root, filePath, { commit: req.query.commit }) };
+    const caller = inPerson(req, req.params.spaceId);
+    return {
+      file: await openWorkspaceOrRemoteFile(app, {
+        viewerId: caller.userId,
+        rootDir: root,
+        filePath,
+        commit: req.query.commit,
+        agentId: chatAgentId(app, req.params.chatId),
+      }),
+    };
   });
 
   app.post<{ Params: { spaceId: string; taskId: string } }>("/spaces/:spaceId/agents/tasks/:taskId/accept-handoff", async (req) => {

@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { say } from "./say.js";
 
 /**
  * Absolute path of this runner's log file.
@@ -64,4 +65,45 @@ export function cliExitHint(binary: string, exitCode: number | null, detail: str
     return `${base} The headless command line cancelled the turn. A common cause is a tool that asked for approval when nobody could approve.`;
   }
   return text;
+}
+
+/** Why a headless turn stopped, in words a person can act on. */
+export function classifyTurnFailure(detail: string): string {
+  const text = detail.trim();
+  if (/nobody could approve|non-interactive session|ask-every-time|CLI reported failure \(cancelled\)/i.test(text)) {
+    return "approval";
+  }
+  if (/was stopped by the runner after|timeout, exit|SIGTERM, exit 143/i.test(text)) return "timeout";
+  if (/not signed in|not logged in|please run \/login|grok login/i.test(text)) return "signed_out";
+  if (/stream-json|output-format|unexpected token|JSON/i.test(text) && /parse|unexpected|invalid/i.test(text)) return "output";
+  return "cli";
+}
+
+/**
+ * Failure card posted into the conversation: classified reason, last tool, and a clickable log path.
+ */
+export function formatFailureCard(opts: {
+  kind: string;
+  detail: string;
+  logFile: string;
+  lastTool?: string;
+}): string {
+  const reason = classifyTurnFailure(opts.detail);
+  const reasonText = {
+    approval: say("无人值守时工具在等审批，整轮被取消", "A tool asked for approval and nobody could approve, so the turn was cancelled"),
+    timeout: say("Runner 等到上限后停止了这一轮", "The runner stopped the turn after its time limit"),
+    signed_out: say("这个 CLI 账号没有登录", "This CLI account is not signed in"),
+    output: say("CLI 输出格式和 Runner 解析对不上", "The CLI output format did not match what the runner parses"),
+    cli: say("命令行没有正常结束", "The command line did not finish normally"),
+  }[reason];
+  const logLink = `[${opts.logFile}](${opts.logFile})`;
+  const toolLine = opts.lastTool ? say(`最后工具：${opts.lastTool}`, `Last tool: ${opts.lastTool}`) : "";
+  const lines = [
+    say(`执行失败：${opts.detail || "命令行没有正常运行"}`, `Execution failed: ${opts.detail || "the command line did not run properly"}`),
+    say(`CLI：${opts.kind}`, `CLI: ${opts.kind}`),
+    say(`原因：${reasonText}`, `Reason: ${reasonText}`),
+    toolLine,
+    say(`完整日志：${logLink}`, `Full log: ${logLink}`),
+  ];
+  return lines.filter(Boolean).join("\n");
 }

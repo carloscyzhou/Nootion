@@ -181,5 +181,11 @@ export function matchFiles(files: string[], typed: string, max: number): string[
 export function wholePath(files: string[], path: string): string {
   if (files.includes(path)) return path;
   const ending = files.filter((f) => f.endsWith(`/${path}`));
-  return ending.length === 1 ? ending[0]! : path;
+  if (ending.length === 1) return ending[0]!;
+  const normalized = path.replaceAll("\\", "/");
+  if (normalized.startsWith("/") || /^[A-Za-z]:\//.test(normalized) || normalized.startsWith("~/")) {
+    const hits = files.filter((file) => normalized === file || normalized.endsWith(`/${file}`)).sort((a, b) => b.length - a.length);
+    if (hits[0]) return hits[0];
+  }
+  return path;
 }

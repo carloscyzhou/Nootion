@@ -29,6 +29,7 @@ import { accountOf } from "./account.js";
 import { detectAvailableClis, findCli, isolatedCliSpawnEnv, ownClis, saveOwnCli } from "./clis.js";
 import { Fleet } from "./fleet.js";
 import { formatLockConflictMessage, isInstanceLockLive, readInstanceLock } from "./lock.js";
+import { checkCliGate } from "./cli-gate.js";
 import { enableImmediateLogs, runnerLogPath } from "./log.js";
 import { defaultDataDir, ensureProfileDirs, findProfile, listProfiles, pruneAccountProfiles, serviceProfileForUser, type RunnerProfile } from "./profile.js";
 import { AgentRunner, type AgentRunnerConfig } from "./runner.js";
@@ -579,6 +580,29 @@ async function main() {
     return;
   }
 
+  if (args[0] === "diagnose") {
+    const target = resolveTargetProfile(home, profileArg, accountArg);
+    const log = runnerLogPath(target.dataDir, home);
+    console.log(say(`日志：${log}`, `Log: ${log}`));
+    const issues = checkCliGate(home);
+    if (!issues.length) console.log(say("各 CLI 的无人值守启动参数通过检查。", "Every built-in CLI passed the unattended launch check."));
+    for (const issue of issues) console.log(`${issue.level}\t${issue.kind}\t${issue.message}`);
+    if (fs.existsSync(log)) {
+      const tail = fs.readFileSync(log, "utf8").trimEnd().split("\n").slice(-12);
+      console.log(say("最近日志：", "Recent log:"));
+      for (const line of tail) console.log(line.length > 240 ? `${line.slice(0, 240)}…` : line);
+    } else {
+      console.log(say(`还没有日志文件：${log}`, `No log file yet: ${log}`));
+    }
+    if (!accountArg && !profileArg) {
+      for (const account of listAccounts(home)) {
+        console.log(`${account.accountId}\t${runnerLogPath(account.dataDir, home)}`);
+      }
+    }
+    if (issues.some((issue) => issue.level === "error")) process.exitCode = 1;
+    return;
+  }
+
   if (args[0] === "status") {
     warnIfNotGuiSession(home);
     const target = resolveTargetProfile(home, profileArg, accountArg);
@@ -679,7 +703,7 @@ async function main() {
 
   if (args.includes("--help") || args.includes("-h")) {
     console.log(`Usage:
-  node ~/.nootion/runner.mjs start | stop | status [--profile <id> | --account <id>] [--all] [--all-accounts]
+  node ~/.nootion/runner.mjs start | stop | status | diagnose [--profile <id> | --account <id>] [--all] [--all-accounts]
   node ~/.nootion/runner.mjs accounts list | login --kind <cli> [--id <id>] [--label <name>] [--start] | connect <id> --url <url> --code <code> | start <id> | stop <id> | delete <id> [--clear-config] | restore
   node ~/.nootion/runner.mjs repos-dir [<path> | --clear]   (set the shared GitHub repositories folder for all agents on this computer)
   node ~/.nootion/runner.mjs profiles   (list isolated Nootion user profiles on this computer)

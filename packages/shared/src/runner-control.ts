@@ -23,6 +23,7 @@ export const RUNNER_COMMAND_TYPES = [
   "runner_restart",
   "runner_update",
   "runner_unbind",
+  "workspace_file_read",
 ] as const;
 export type RunnerCommandType = (typeof RUNNER_COMMAND_TYPES)[number];
 

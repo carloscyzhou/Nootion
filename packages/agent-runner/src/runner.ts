@@ -50,7 +50,7 @@ import type { FairCliQueue } from "./fair-queue.js";
 import { fetchFiles, filesFolder, filesOf, filesToSend, optimizeScreenshotsForSend, removeFolder, sendLinked, type LocalFile } from "./files.js";
 import { nextTry, ProbeUnknownError, QuotaError, sanitizeProbeOutput } from "./quota.js";
 import { defaultCliAnswerer, defaultCliExecutor, defaultCliProbe, selectTaskToolGroups, type AgentAnswerer, type AgentExecutor, type CliExecutionResult } from "./adapters.js";
-import { cliExitHint, runnerLogPath } from "./log.js";
+import { cliExitHint, formatFailureCard, runnerLogPath } from "./log.js";
 import { say, speak } from "./say.js";
 import { formatResult } from "./security.js";
 import { detectGuiSession, guiSessionUnknownProbe, type GuiSessionCheck } from "./session.js";
@@ -357,6 +357,8 @@ export class AgentRunner {
   private planTimer: NodeJS.Timeout | null = null;
   private streamAbort: AbortController | null = null;
   private cachedSkills: CachedSkill[] = [];
+  /** Last tool of the current turn, named on the failure card. */
+  private lastTurnTool = "";
   private lastSkillSync = 0;
 
   constructor(private readonly config: AgentRunnerConfig) {
@@ -1483,15 +1485,12 @@ export class AgentRunner {
         .join(" ")
         .slice(0, 480);
       const logFile = this.logFile();
-      const failureText = detail
-        ? say(
-            `执行失败：${detail}\n\n（完整日志见本机 ${logFile}）`,
-            `Execution failed: ${detail}\n\n(Full log in ${logFile} on this machine.)`,
-          )
-        : say(
-            `收到了，但没能回答：本机的命令行没有正常运行，详情见 ${logFile}。`,
-            `Got it, but couldn't answer: the command line of this computer didn't run properly. See ${logFile}.`,
-          );
+      const failureText = formatFailureCard({
+        kind: this.config.kind,
+        detail,
+        logFile,
+        lastTool: this.lastTurnTool,
+      });
       if (message.threadId.startsWith("chat:")) {
         // Settle the chat turn with a real reply so the conversation does not stay stuck on "awaiting confirmation".
         await this.api("POST", `${url}/messages`, {
@@ -1671,6 +1670,7 @@ export class AgentRunner {
     };
     const onChatActivity: OnActivity = (update) => {
       if (!update) return;
+      if (update.name || update.what) this.lastTurnTool = [update.name, update.what].filter(Boolean).join(" ").slice(0, 200);
       const nowMs = Date.now();
       const nowIso = new Date(nowMs).toISOString();
       const idx = update.id ? liveById.get(update.id) : undefined;
@@ -2397,6 +2397,7 @@ export class AgentRunner {
         at = nowIso;
         // Raw stdout/stderr bytes count as liveness only, never substantive progress.
         if (!tool) return;
+        if (tool.name || tool.what) this.lastTurnTool = [tool.name, tool.what].filter(Boolean).join(" ").slice(0, 200);
         // Plan/step updates count as substantive progress even when task.steps is updated via task_update_progress.
         if (tool.steps) {
           progressAt = nowIso;

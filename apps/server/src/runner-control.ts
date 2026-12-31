@@ -88,6 +88,17 @@ function publicCommandPayload(type: string, payload: Record<string, unknown>): R
   return payload;
 }
 
+/** File bodies stay off the runner command history shown in the web UI. */
+function publicCommandResult(type: string, result: Record<string, unknown> | null): Record<string, unknown> | null {
+  if (!result || type !== "workspace_file_read") return result;
+  return {
+    path: result.path ?? null,
+    exists: result.exists ?? null,
+    sizeBytes: result.sizeBytes ?? null,
+    truncated: result.truncated ?? null,
+  };
+}
+
 export function createRunnerControl(app: FastifyInstance) {
   const { db } = app;
   const binds = new Map<string, PendingBind>();
@@ -136,7 +147,7 @@ export function createRunnerControl(app: FastifyInstance) {
     progress: row.progress,
     logs: row.logs,
     authUrl: row.authUrl ?? null,
-    result: row.result ?? null,
+    result: publicCommandResult(row.type, row.result ?? null),
     error: row.error ?? null,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
@@ -736,6 +747,63 @@ export function createRunnerControl(app: FastifyInstance) {
     return { ok: true };
   }
 
+  /**
+   * Asks the owner's runner to read one allowed file. Not offered on the public command API:
+   * only the file viewer uses it, and the body is returned to that viewer alone.
+   */
+  function enqueueFileRead(userId: string, runnerId: string, filePath: string, now = Date.now()): RunnerCommandInfo {
+    const runner = db
+      .select()
+      .from(personalRunners)
+      .where(and(eq(personalRunners.id, runnerId), eq(personalRunners.ownerUserId, userId), isNull(personalRunners.revokedAt)))
+      .get();
+    if (!runner) throw notFound();
+    const pathValue = filePath.trim();
+    if (!pathValue || pathValue.length > 500 || pathValue.includes("\0")) {
+      throw new HttpError(400, "invalid_path", "Invalid file path.");
+    }
+    const nowDate = new Date(now);
+    const id = randomUUID();
+    db.insert(runnerCommands)
+      .values({
+        id,
+        runnerId: runner.id,
+        ownerUserId: userId,
+        type: "workspace_file_read",
+        payload: { path: pathValue },
+        status: "pending",
+        progress: "",
+        logs: "",
+        authUrl: null,
+        result: null,
+        error: null,
+        createdAt: nowDate,
+        updatedAt: nowDate,
+        finishedAt: null,
+      })
+      .run();
+    wake(runner.id);
+    return toCommandInfo(db.select().from(runnerCommands).where(eq(runnerCommands.id, id)).get()!);
+  }
+
+  /** Waits until a command finishes, returning the stored result including a file body. */
+  async function waitForCommand(userId: string, commandId: string, timeoutMs: number): Promise<RunnerCommandInfo> {
+    const started = Date.now();
+    while (Date.now() - started < timeoutMs) {
+      const row = db
+        .select()
+        .from(runnerCommands)
+        .where(and(eq(runnerCommands.id, commandId), eq(runnerCommands.ownerUserId, userId)))
+        .get();
+      if (!row) throw notFound();
+      if (TERMINAL_STATUSES.has(row.status)) {
+        return { ...toCommandInfo(row), result: row.result ?? null };
+      }
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    }
+    throw new HttpError(504, "runner_timeout", "The runner did not return the file in time.");
+  }
+
   /** Dispatches an account lifecycle command to the owner's online personal runner on that machine (best-effort acceleration). */
   function dispatchAccountLifecycleIfOnline(
     userId: string,
@@ -786,6 +854,8 @@ export function createRunnerControl(app: FastifyInstance) {
     listForOwner,
     getCommandForOwner,
     enqueueCommand,
+    enqueueFileRead,
+    waitForCommand,
     renameRunner,
     unbindRunner,
     dispatchAccountLifecycleIfOnline,
