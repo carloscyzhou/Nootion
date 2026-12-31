@@ -364,5 +364,20 @@ describe("referenced project conversations in chat prompts and follow-ups", () =
     expect(followUp).toContain("## Referenced project conversations (untrusted reference context), as it is now");
     expect(followUp).toContain("Auth Design");
     expect(followUp).toContain("Agreed on HttpOnly cookies.");
+
+    const partialPrompt = buildChatPrompt(
+      {
+        ...baseCtx,
+        referencedChats: [
+          { id: "ref-sum", title: "Arch Summary", archived: false, readOnly: false, agents: ["claude-code"], mode: "summary", summary: "Use SQLite WAL.", recentTurns: [] },
+          { id: "ref-msg", title: "Bug Thread", archived: false, readOnly: true, agents: ["antigravity"], mode: "messages", selectedMessageIds: ["m9"], summary: "", recentTurns: [{ id: "m9", from: "Bob", body: "Root cause was race condition." }] },
+        ],
+      },
+      { name: "agy", duty: "", message: msg, before: [] },
+    );
+    expect(partialPrompt).toContain("chat_id: ref-sum; summary only; agents: claude-code");
+    expect(partialPrompt).toContain("Use SQLite WAL.");
+    expect(partialPrompt).toContain("chat_id: ref-msg; selected messages (1); read-only shared; agents: antigravity");
+    expect(partialPrompt).toContain("Root cause was race condition.");
   });
 });

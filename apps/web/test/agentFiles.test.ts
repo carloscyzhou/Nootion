@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { AgentChatInfo, AgentFile, PageSummary } from "@nootion/shared";
 import { ChosenFiles, FileList, refillDraft, removeChosen, undoRemoveChosen, type Files } from "../src/agents/Files";
-import { formatChatMention, formatPageMention, projectChats, projectPages, useMentions } from "../src/agents/Mentions";
+import { formatChatMention, formatPageMention, mergeChatMessageMentionIntoDraft, projectChats, projectPages, useMentions } from "../src/agents/Mentions";
 import { MessageBox, SendButton } from "../src/agents/MessageBox";
 import { RichText } from "../src/agents/RichText";
 import { keep, takeKept } from "../src/lib/kept";
@@ -223,7 +223,29 @@ describe("the files of agents' messages and tasks", () => {
     expect(ref).toBe("[Release  Plan  V2](/agents?space=s1&project=p1&task=chat&chat=peer-archived)");
     const html = renderToStaticMarkup(createElement(RichText, { text: `继续讨论 ${ref}` }));
     expect(html).toContain('data-chat-link="peer-archived"');
+    expect(html).toContain('data-chat-ref-mode="recent"');
     expect(html).toContain('href="/agents?space=s1&amp;project=p1&amp;task=chat&amp;chat=peer-archived"');
+
+    // Partial reference modes: summary only, recent N rounds, and selected message IDs
+    const chatStub = { id: "peer-archived", spaceId: "s1", projectId: "p1", title: "Release Plan" };
+    const summaryRef = formatChatMention(chatStub, { mode: "summary" });
+    expect(summaryRef).toContain("&ref=summary)");
+    const recentRef = formatChatMention(chatStub, { mode: "recent", turns: 2 });
+    expect(recentRef).toContain("&ref=recent&turns=2)");
+    const msgsRef = formatChatMention(chatStub, { mode: "messages", messageIds: ["m1", "m2", "m1"] });
+    expect(msgsRef).toContain("&ref=messages&msgs=m1%2Cm2)");
+    const partialHtml = renderToStaticMarkup(createElement(RichText, { text: `${summaryRef} ${msgsRef}` }));
+    expect(partialHtml).toContain('data-chat-ref-mode="summary"');
+    expect(partialHtml).toContain('data-chat-ref-mode="messages"');
+
+    // Merging single-message quotes into a target conversation draft deduplicates and merges IDs on the same chat link
+    const d1 = mergeChatMessageMentionIntoDraft("", chatStub, "m1");
+    expect(d1).toContain("ref=messages&msgs=m1)");
+    const d2 = mergeChatMessageMentionIntoDraft(d1, chatStub, "m2");
+    expect(d2).toContain("ref=messages&msgs=m1%2Cm2)");
+    expect(d2.match(/data-chat-link|chat=peer-archived/g)).toHaveLength(1);
+    const d3 = mergeChatMessageMentionIntoDraft(d2, chatStub, "m1");
+    expect(d3).toBe(d2);
 
     // Verify the @ mention popover renders a fixed-height (h-72) listbox with fixed-height (h-10) rows for project chats.
     const Probe = () => {

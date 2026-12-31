@@ -239,6 +239,22 @@ export const agentChatActionsInput = z.object({
 });
 export type AgentChatActions = z.infer<typeof agentChatActionsInput>;
 
+export const CHAT_MENTION_MODES = ["summary", "recent", "messages"] as const;
+export type ChatMentionMode = (typeof CHAT_MENTION_MODES)[number];
+export const CHAT_MENTION_DEFAULT_TURNS = 3;
+export const CHAT_MENTION_MAX_TURNS = 10;
+export const CHAT_MENTION_MAX_MESSAGES = 12;
+
+/** Parsed scope of a historical project conversation referenced via `@` or per-message quote. */
+export interface ChatMentionRef {
+  chatId: string;
+  mode: ChatMentionMode;
+  /** Number of recent rounds (user+agent pairs) when mode === "recent". */
+  turns?: number;
+  /** Specific message IDs when mode === "messages". */
+  messageIds?: string[];
+}
+
 /** Compact summary of another project conversation referenced via `@` in the current turn. */
 export interface AgentReferencedChat {
   id: string;
@@ -246,8 +262,12 @@ export interface AgentReferencedChat {
   archived: boolean;
   readOnly: boolean;
   agents: string[];
+  /** Reference scope used to build this snippet (default "recent" for legacy whole-chat mentions). */
+  mode?: ChatMentionMode;
+  /** Specific message IDs included when mode === "messages". */
+  selectedMessageIds?: string[];
   summary: string;
-  recentTurns: { from: string; body: string }[];
+  recentTurns: { id?: string; from: string; body: string }[];
 }
 
 /** Conversation summary returned by search/list read endpoints (web and MCP). */
@@ -293,29 +313,71 @@ export const agentChatMessagesQueryInput = z.object({
 });
 export type AgentChatMessagesQueryInput = z.infer<typeof agentChatMessagesQueryInput>;
 
-/** Extracts the referenced conversation id from an internal `/agents?...chat=<id>` link, or null. */
-export function parseChatMentionHref(href: string): string | null {
+const CHAT_MENTION_LINK_RE = /(?<!!)\[[^[\]\r\n]+\]\((?:https?:\/\/[^()\s/]+)?(\/agents\?[^()\s]+)\)/g;
+
+/** Parses an internal `/agents?...chat=<id>` link into its chat id and optional partial-reference scope. */
+export function parseChatMentionRef(href: string): ChatMentionRef | null {
   const clean = href.split("#")[0] ?? "";
   const qIndex = clean.indexOf("?");
   if (qIndex < 0) return null;
   const pathname = clean.slice(0, qIndex).replace(/\/+$/, "");
   if (pathname !== "/agents") return null;
-  const chat = new URLSearchParams(clean.slice(qIndex + 1)).get("chat");
-  return chat && chat !== "new" && /^[\w-]+$/.test(chat) ? chat : null;
+  const params = new URLSearchParams(clean.slice(qIndex + 1));
+  const chat = params.get("chat");
+  if (!chat || chat === "new" || !/^[\w-]+$/.test(chat)) return null;
+  const rawMode = params.get("ref");
+  if (rawMode === "summary") return { chatId: chat, mode: "summary" };
+  if (rawMode === "messages") {
+    const rawMsgs = params.get("msgs") ?? "";
+    const messageIds = [...new Set(rawMsgs.split(",").map((s) => s.trim()).filter((s) => /^[\w-]+$/.test(s)))].slice(0, CHAT_MENTION_MAX_MESSAGES);
+    if (messageIds.length > 0) return { chatId: chat, mode: "messages", messageIds };
+    return { chatId: chat, mode: "recent", turns: CHAT_MENTION_DEFAULT_TURNS };
+  }
+  const rawTurns = params.get("turns");
+  const parsedTurns = rawTurns ? Number.parseInt(rawTurns, 10) : Number.NaN;
+  const turns = Number.isFinite(parsedTurns) && parsedTurns >= 1 ? Math.min(CHAT_MENTION_MAX_TURNS, parsedTurns) : undefined;
+  return { chatId: chat, mode: "recent", ...(turns ? { turns } : {}) };
+}
+
+/** Extracts the referenced conversation id from an internal `/agents?...chat=<id>` link, or null. */
+export function parseChatMentionHref(href: string): string | null {
+  return parseChatMentionRef(href)?.chatId ?? null;
+}
+
+/** Merges multiple references to the same conversation (preserving order; combining message IDs for `messages` mode). */
+export function mergeChatMentionRef(existing: ChatMentionRef, incoming: ChatMentionRef): ChatMentionRef {
+  if (existing.mode === "messages" && incoming.mode === "messages") {
+    const merged = [...new Set([...(existing.messageIds ?? []), ...(incoming.messageIds ?? [])])].slice(0, CHAT_MENTION_MAX_MESSAGES);
+    return { chatId: existing.chatId, mode: "messages", messageIds: merged };
+  }
+  if (existing.mode === "recent" && incoming.mode === "recent") {
+    const turns = Math.max(existing.turns ?? CHAT_MENTION_DEFAULT_TURNS, incoming.turns ?? CHAT_MENTION_DEFAULT_TURNS);
+    return { chatId: existing.chatId, mode: "recent", ...(existing.turns || incoming.turns ? { turns } : {}) };
+  }
+  return existing;
+}
+
+/** Deduplicated conversation references (with partial-reference scopes) extracted from markdown chat links in text. */
+export function extractReferencedChats(text: string): ChatMentionRef[] {
+  const out: ChatMentionRef[] = [];
+  const indexById = new Map<string, number>();
+  for (const match of text.matchAll(CHAT_MENTION_LINK_RE)) {
+    const ref = parseChatMentionRef(match[1]!);
+    if (!ref) continue;
+    const idx = indexById.get(ref.chatId);
+    if (idx === undefined) {
+      indexById.set(ref.chatId, out.length);
+      out.push(ref);
+    } else {
+      out[idx] = mergeChatMentionRef(out[idx]!, ref);
+    }
+  }
+  return out;
 }
 
 /** Deduplicated conversation ids referenced via markdown chat links in message text. */
 export function extractReferencedChatIds(text: string): string[] {
-  const out: string[] = [];
-  const seen = new Set<string>();
-  for (const match of text.matchAll(/(?<!!)\[[^[\]\r\n]+\]\((?:https?:\/\/[^()\s/]+)?(\/agents\?[^()\s]+)\)/g)) {
-    const refId = parseChatMentionHref(match[1]!);
-    if (refId && !seen.has(refId)) {
-      seen.add(refId);
-      out.push(refId);
-    }
-  }
-  return out;
+  return extractReferencedChats(text).map((r) => r.chatId);
 }
 
 /** What a runner answers a message of a conversation with. */

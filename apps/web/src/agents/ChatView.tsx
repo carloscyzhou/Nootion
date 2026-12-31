@@ -70,11 +70,11 @@ import { Empty } from "../ui/empty";
 import { TaskProgress } from "./Board";
 import { useWorkspacePages } from "../lib/queries";
 import { AgentSpaceProvider, isReviewing, presentFirst, agentsOf, spacePath, useAgentAction, useAgentSpace, type AgentSpace } from "./data";
-import { FileList, refillDraft, useDraft } from "./Files";
+import { FileList, refillDraft, updateDraftText, useDraft } from "./Files";
 import type { FileLinkTarget } from "./fileLinks";
 import { FilePreviewProvider, useWorkspaceTree, WorkspaceFilesDrawer, type FileScope } from "./FileViewer";
 import { MemoryPanel } from "./Memory";
-import { projectChats, projectPages, useMentions, type SlashCommand } from "./Mentions";
+import { mergeChatMessageMentionIntoDraft, projectChats, projectPages, useMentions, type SlashCommand } from "./Mentions";
 import { ComposerErrorBar, MessageBox, SendButton } from "./MessageBox";
 import { AgentCascadeMenu, AgentCascadePicker, CASCADE_POPOVER_WIDTH, canChooseEffort, canChooseModel, compactTuneSummary, EffortPicker, ModelPicker } from "./ModelPicker";
 import { PaneResizeHandle, splitPaneKey, usePaneState } from "./pane";
@@ -941,7 +941,7 @@ function Conversation({
   const spaceChats = useQuery({
     queryKey: ["agents", spaceId, "chats"],
     queryFn: async () => (await api<{ chats: AgentChatInfo[] }>(spacePath(spaceId, "/chats"))).chats,
-    enabled: !!projectId && canEdit,
+    enabled: !!projectId && mayEdit,
   });
   const spaceArchivedChats = useQuery({
     queryKey: ["agents", spaceId, "archivedChats"],
@@ -951,6 +951,15 @@ function Conversation({
   const mentionableChats = useMemo(
     () => projectChats(spaceChats.data ?? [], spaceArchivedChats.data ?? [], projectId, chat?.id),
     [spaceChats.data, spaceArchivedChats.data, projectId, chat?.id],
+  );
+  const referenceTargetChats = useMemo(
+    () =>
+      projectId && chat
+        ? (spaceChats.data ?? [])
+            .filter((c) => c.projectId === projectId && c.id !== chat.id && !c.archived && !c.readOnly)
+            .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+        : [],
+    [spaceChats.data, projectId, chat],
   );
   const qc = useQueryClient();
   const draftName = `chat:${chat?.id ?? `${projectId ?? spaceId}:${agentIds?.join() ?? ""}`}`;
@@ -1163,6 +1172,7 @@ function Conversation({
     onCompact: triggerCompact,
   });
   const mentions = useMentions({
+    spaceId,
     agents: team,
     pages: linkedPages,
     chats: mentionableChats,
@@ -1370,13 +1380,24 @@ function Conversation({
     });
   };
 
-  const handlersRef = useRef({ again, quoteMessage, recall, retryOptimistic, refillOptimistic });
-  handlersRef.current = { again, quoteMessage, recall, retryOptimistic, refillOptimistic };
+  const referenceMessageToChat = (messageId: string, targetChatId: string) => {
+    if (!activeChat || !projectId) return;
+    const targetDraft = targetChatId === NEW ? `chat:${projectId}:${agentIds?.join() ?? ""}` : `chat:${targetChatId}`;
+    updateDraftText(targetDraft, (now) => mergeChatMessageMentionIntoDraft(now, activeChat, messageId));
+    onOpen(targetChatId);
+  };
+
+  const handlersRef = useRef({ again, quoteMessage, recall, retryOptimistic, refillOptimistic, referenceMessageToChat });
+  handlersRef.current = { again, quoteMessage, recall, retryOptimistic, refillOptimistic, referenceMessageToChat };
   const handleQuoteStable = useCallback((sender: string, text: string) => handlersRef.current.quoteMessage(sender, text), []);
   const handleAgainStable = useCallback((m: AgentMessageInfo, text: string) => void handlersRef.current.again(m, text), []);
   const handleRecallStable = useCallback((m: AgentMessageInfo) => void handlersRef.current.recall(m, true), []);
   const handleRetryOptStable = useCallback((opt: OptimisticMessage) => handlersRef.current.retryOptimistic(opt), []);
   const handleRefillOptStable = useCallback((opt: OptimisticMessage) => handlersRef.current.refillOptimistic(opt), []);
+  const handleReferenceStable = useCallback(
+    (messageId: string, targetChatId: string) => handlersRef.current.referenceMessageToChat(messageId, targetChatId),
+    [],
+  );
 
   return (
     <FilePreviewProvider onOpenFile={openFilePreview}>
@@ -1607,6 +1628,8 @@ function Conversation({
                         onEdit={(on) => setEditing(on ? m.id : null)}
                         onAgain={canEdit && !opt ? (text) => handleAgainStable(m, text) : undefined}
                         onQuote={canEdit ? handleQuoteStable : undefined}
+                        onReferenceToChat={chat && projectId && mayEdit && !opt ? handleReferenceStable : undefined}
+                        referenceTargets={referenceTargetChats}
                         onRecallProcessing={canEdit && !opt && chat && humanState?.status === "processing" ? () => handleRecallStable(m) : undefined}
                         busy={say.isPending || queueAct.isPending}
                         humanState={chat?.readOnly ? undefined : humanState}
@@ -2455,6 +2478,103 @@ export function AgentTalks({ talks }: { talks: AgentChatTalkInfo[] }) {
   );
 }
 
+export /** Compact per-message action that inserts a single-message reference link into another project conversation draft. */
+function ReferenceToChatButton({
+  messageId,
+  targets,
+  onPick,
+  compact = false,
+}: {
+  messageId: string;
+  targets: AgentChatInfo[];
+  onPick: (messageId: string, targetChatId: string) => void;
+  compact?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const btn = useRef<HTMLButtonElement>(null);
+  const label = t("agents.chat.ref.quoteToChat");
+  const trigger = () => {
+    if (!targets.length) {
+      onPick(messageId, NEW);
+      return;
+    }
+    setOpen((v) => !v);
+  };
+  return (
+    <>
+      {compact ? (
+        <IconButton
+          ref={btn}
+          label={label}
+          aria-expanded={targets.length ? open : undefined}
+          onClick={trigger}
+          className="size-8 rounded-lg"
+          data-chat-ref-message={messageId}
+        >
+          <MessageSquarePlus size={16} />
+        </IconButton>
+      ) : (
+        <button
+          ref={btn}
+          type="button"
+          aria-label={label}
+          aria-expanded={targets.length ? open : undefined}
+          title={label}
+          onClick={trigger}
+          className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg px-2 text-xs text-dim transition-colors outline-none hover:bg-fill hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
+          data-chat-ref-message={messageId}
+        >
+          <MessageSquarePlus size={14} aria-hidden />
+          <span className="max-sm:hidden whitespace-nowrap">{label}</span>
+        </button>
+      )}
+      {open && (
+        <Popover anchor={btn.current} onClose={() => setOpen(false)} width={264}>
+          <div className="flex flex-col" data-chat-ref-targets="">
+            <div className="flex h-8 shrink-0 items-center border-b border-line px-2.5 text-xs font-medium text-dim">
+              {t("agents.chat.ref.pickTargetChat")}
+            </div>
+            <div className="ag-scroll max-h-56 space-y-0.5 overflow-y-auto overscroll-contain p-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setOpen(false);
+                  onPick(messageId, NEW);
+                }}
+                className="flex h-8 w-full items-center gap-2 rounded-lg px-2 text-left text-xs text-ink transition-colors outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent"
+                data-chat-ref-target={NEW}
+              >
+                <Plus size={14} className="shrink-0 text-dim" aria-hidden />
+                <span className="min-w-0 flex-1 truncate font-medium">{t("agents.chat.new")}</span>
+              </button>
+              {targets.map((target) => {
+                const title = target.title || t("agents.chat.new");
+                return (
+                  <button
+                    key={target.id}
+                    type="button"
+                    onClick={() => {
+                      setOpen(false);
+                      onPick(messageId, target.id);
+                    }}
+                    className="flex h-8 w-full items-center gap-2 rounded-lg px-2 text-left text-xs text-ink transition-colors outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent"
+                    data-chat-ref-target={target.id}
+                  >
+                    <MessageSquareText size={14} className="shrink-0 text-dim" aria-hidden />
+                    <span className="min-w-0 flex-1 truncate" title={title}>
+                      {title}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </Popover>
+      )}
+    </>
+  );
+}
+
 export const Said = memo(function Said({
   message: m,
   tasks,
@@ -2463,6 +2583,8 @@ export const Said = memo(function Said({
   onEdit,
   onAgain,
   onQuote,
+  onReferenceToChat,
+  referenceTargets,
   onRecallProcessing,
   busy,
   humanState,
@@ -2481,6 +2603,9 @@ export const Said = memo(function Said({
   onAgain?: (text: string) => void;
   /** Quotes the selected text in this message, or the whole message, into the composer. */
   onQuote?: (sender: string, text: string) => void;
+  /** Inserts a structured single-message reference into another project conversation draft. */
+  onReferenceToChat?: (messageId: string, targetChatId: string) => void;
+  referenceTargets?: AgentChatInfo[];
   /** Aborts the currently processing turn and refills this message back into the composer. */
   onRecallProcessing?: () => void;
   busy: boolean;
@@ -2575,9 +2700,12 @@ export const Said = memo(function Said({
         </div>
         {/* Pictures shown in the text aren't shown again under it. */}
         <FileList files={m.files.filter((f) => !m.body.includes(`](${f.url})`) || !inlineImage(f.mimeType))} />
-        {markdown.trim() && (
+        {(markdown.trim() || onReferenceToChat) && (
           <div className="flex h-8 items-center gap-1" data-chat-reply-actions="">
-            <CopyMarkdownButton text={markdown} />
+            {markdown.trim() && <CopyMarkdownButton text={markdown} />}
+            {onReferenceToChat && m.body.trim() && (
+              <ReferenceToChatButton messageId={m.id} targets={referenceTargets ?? []} onPick={onReferenceToChat} />
+            )}
           </div>
         )}
         <Made tasks={tasks} />
@@ -2722,7 +2850,7 @@ export const Said = memo(function Said({
           <ChatProcessLog tools={m.activity} active={false} />
         </div>
       )}
-      {onAgain && !editing && (
+      {(onAgain || (onReferenceToChat && m.body.trim())) && !editing && (
         <div className="flex h-8 items-center opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 touch:opacity-100">
           {onQuote && m.body.trim() && (
             <IconButton
@@ -2735,12 +2863,19 @@ export const Said = memo(function Said({
               <TextQuote size={16} />
             </IconButton>
           )}
-          <IconButton label={t("agents.chat.edit")} onClick={() => onEdit(true)} className="size-8 rounded-lg" data-chat-edit-open="">
-            <Pencil size={16} />
-          </IconButton>
-          <IconButton label={t("agents.chat.retry")} disabled={busy} onClick={() => onAgain(m.body)} className="size-8 rounded-lg" data-chat-retry="">
-            <RotateCcw size={16} />
-          </IconButton>
+          {onReferenceToChat && m.body.trim() && (
+            <ReferenceToChatButton messageId={m.id} targets={referenceTargets ?? []} onPick={onReferenceToChat} compact />
+          )}
+          {onAgain && (
+            <>
+              <IconButton label={t("agents.chat.edit")} onClick={() => onEdit(true)} className="size-8 rounded-lg" data-chat-edit-open="">
+                <Pencil size={16} />
+              </IconButton>
+              <IconButton label={t("agents.chat.retry")} disabled={busy} onClick={() => onAgain(m.body)} className="size-8 rounded-lg" data-chat-retry="">
+                <RotateCcw size={16} />
+              </IconButton>
+            </>
+          )}
         </div>
       )}
       <Made tasks={tasks} />
@@ -2762,6 +2897,8 @@ export const Said = memo(function Said({
   a.replyInfo?.target === b.replyInfo?.target &&
   Boolean(a.onAgain) === Boolean(b.onAgain) &&
   Boolean(a.onQuote) === Boolean(b.onQuote) &&
+  Boolean(a.onReferenceToChat) === Boolean(b.onReferenceToChat) &&
+  a.referenceTargets === b.referenceTargets &&
   Boolean(a.onRecallProcessing) === Boolean(b.onRecallProcessing) &&
   Boolean(a.onRetryOptimistic) === Boolean(b.onRetryOptimistic) &&
   Boolean(a.onRefillOptimistic) === Boolean(b.onRefillOptimistic));

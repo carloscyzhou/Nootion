@@ -986,3 +986,62 @@ describe("archived project one-click restore UI", () => {
     expect(bannerHtml).toContain("Unarchive");
   });
 });
+
+describe("historical conversation per-message reference action", () => {
+  it("renders 'Reference in chat' action on both agent and human messages even in read-only/archived chats", () => {
+    const space = {
+      spaceId: "space-1",
+      allAgents: [],
+      tasks: [],
+      openTask: () => {},
+    } as unknown as AgentSpace;
+    const agentMsg = message("m-agent-1", 2, {
+      fromType: "agent",
+      senderName: "claude-code",
+      body: "Use WAL mode for SQLite.",
+      files: [],
+      createdAt: "2026-12-31T08:00:00Z",
+    });
+    const humanMsg = message("m-human-1", 1, {
+      fromType: "human",
+      senderName: "Alice",
+      body: "Which journal mode should we use?",
+      files: [],
+      createdAt: "2026-12-31T07:59:00Z",
+    });
+
+    const agentHtml = renderToStaticMarkup(
+      createElement(AgentSpaceProvider, {
+        value: space,
+        children: createElement(Said, {
+          message: agentMsg,
+          tasks: [],
+          talks: [],
+          editing: false,
+          onEdit: () => {},
+          onReferenceToChat: () => {},
+          referenceTargets: [],
+          busy: false,
+        }),
+      }),
+    );
+    expect(agentHtml).toContain('data-chat-ref-message="m-agent-1"');
+
+    const humanHtml = renderToStaticMarkup(
+      createElement(AgentSpaceProvider, {
+        value: space,
+        children: createElement(Said, {
+          message: humanMsg,
+          tasks: [],
+          talks: [],
+          editing: false,
+          onEdit: () => {},
+          onReferenceToChat: () => {},
+          referenceTargets: [],
+          busy: false,
+        }),
+      }),
+    );
+    expect(humanHtml).toContain('data-chat-ref-message="m-human-1"');
+  });
+});

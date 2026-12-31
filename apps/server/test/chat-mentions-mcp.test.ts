@@ -155,6 +155,76 @@ describe("referenced project conversation context injection & permissions", () =
     expect(chars).toBeLessThanOrEqual(2500);
     expect(ref.recentTurns.at(-1)!.body).toContain("Reply 10:");
   });
+
+  it("supports partial reference modes (summary only, recent N rounds, selected messages) and blocks cross-chat message ID leaks", async () => {
+    const aliceAgent = await makeAgent(alice, spaceS, "alice-partial", "claude-code");
+    const bobAgent = await makeAgent(bob, spaceS, "bob-partial-secret", "antigravity");
+    const projP = (await alice.post(url(spaceS, "/projects"), { name: "Partial Project" })).json().project.id as string;
+
+    const history = (await alice.post(url(spaceS, "/chats"), { agentId: aliceAgent.id, projectId: projP, title: "API Migration" })).json().chat as AgentChatInfo;
+    const msgIds: string[] = [];
+    for (let i = 1; i <= 4; i++) {
+      const hm = (await alice.post(url(spaceS, `/chats/${history.id}/messages`), { body: `Question ${i}: payload-${i}` })).json().message as { id: string; seq: number };
+      const am = (await aliceAgent.api("POST", url(spaceS, "/messages"), { replyToId: hm.id, body: `Answer ${i}: decision-${i}` })).message as { id: string; seq: number };
+      msgIds.push(hm.id, am.id);
+    }
+    await aliceAgent.api("POST", url(spaceS, `/chats/${history.id}/summary`), { summary: "Compact summary of API Migration.", seq: 4 });
+
+    // Bob's private chat message that MUST NEVER be leaked via crafted &msgs= on history chat
+    const bobPrivate = (await bob.post(url(spaceS, "/chats"), { agentId: bobAgent.id, projectId: null, title: "Bob Secret" })).json().chat as AgentChatInfo;
+    const secretMsg = (await bob.post(url(spaceS, `/chats/${bobPrivate.id}/messages`), { body: "FORBIDDEN_PRIVATE_MSG" })).json().message as { id: string };
+
+    // Bob's shared project chat with a secret token to verify sanitization in messages mode
+    const bobShared = (await bob.post(url(spaceS, "/chats"), { agentId: bobAgent.id, projectId: projP, title: "Bob Shared" })).json().chat as AgentChatInfo;
+    const bobSharedMsg = (await bob.post(url(spaceS, `/chats/${bobShared.id}/messages`), { body: "Use token ghp_1234567890abcdefghijklmnop1234567890 with bob-partial-secret" })).json().message as { id: string };
+
+    // 1. Summary-only mode
+    const cSummary = (await alice.post(url(spaceS, "/chats"), { agentId: aliceAgent.id, projectId: projP })).json().chat as AgentChatInfo;
+    await alice.post(url(spaceS, `/chats/${cSummary.id}/messages`), {
+      body: `See [API Migration · 仅摘要](/agents?space=${spaceS}&project=${projP}&task=chat&chat=${history.id}&ref=summary)`,
+    });
+    const ctxSummary = (await aliceAgent.api("GET", url(spaceS, `/chats/${cSummary.id}/context`))).context as AgentChatContext;
+    expect(ctxSummary.referencedChats).toHaveLength(1);
+    expect(ctxSummary.referencedChats![0]!.mode).toBe("summary");
+    expect(ctxSummary.referencedChats![0]!.summary).toBe("Compact summary of API Migration.");
+    expect(ctxSummary.referencedChats![0]!.recentTurns).toEqual([]);
+
+    // 2. Recent 1 round mode (2 messages)
+    const cRecent = (await alice.post(url(spaceS, "/chats"), { agentId: aliceAgent.id, projectId: projP })).json().chat as AgentChatInfo;
+    await alice.post(url(spaceS, `/chats/${cRecent.id}/messages`), {
+      body: `See [API Migration · 最近 1 轮](/agents?space=${spaceS}&project=${projP}&task=chat&chat=${history.id}&ref=recent&turns=1)`,
+    });
+    const ctxRecent = (await aliceAgent.api("GET", url(spaceS, `/chats/${cRecent.id}/context`))).context as AgentChatContext;
+    expect(ctxRecent.referencedChats![0]!.mode).toBe("recent");
+    expect(ctxRecent.referencedChats![0]!.summary).toContain("Compact summary");
+    expect(ctxRecent.referencedChats![0]!.recentTurns).toHaveLength(2);
+    expect(ctxRecent.referencedChats![0]!.recentTurns.map((t) => t.body)).toEqual(["Question 4: payload-4", "Answer 4: decision-4"]);
+
+    // 3. Selected messages mode: merges two links to the same chat, omits summary & unselected turns, blocks cross-chat private msg ID, sanitizes peer chat
+    const cMsgs = (await alice.post(url(spaceS, "/chats"), { agentId: aliceAgent.id, projectId: projP })).json().chat as AgentChatInfo;
+    await alice.post(url(spaceS, `/chats/${cMsgs.id}/messages`), {
+      body: [
+        `Quote [API Migration · 1 条消息](/agents?space=${spaceS}&project=${projP}&task=chat&chat=${history.id}&ref=messages&msgs=${msgIds[0]},${secretMsg.id})`,
+        `and [API Migration · 1 条消息](/agents?space=${spaceS}&project=${projP}&task=chat&chat=${history.id}&ref=messages&msgs=${msgIds[3]})`,
+        `plus [Bob Shared · 1 条消息](/agents?space=${spaceS}&project=${projP}&task=chat&chat=${bobShared.id}&ref=messages&msgs=${bobSharedMsg.id})`,
+      ].join(" "),
+    });
+    const ctxMsgs = (await aliceAgent.api("GET", url(spaceS, `/chats/${cMsgs.id}/context`))).context as AgentChatContext;
+    expect(ctxMsgs.referencedChats).toHaveLength(2);
+    const histRef = ctxMsgs.referencedChats!.find((r) => r.id === history.id)!;
+    expect(histRef.mode).toBe("messages");
+    expect(histRef.summary).toBe("");
+    expect(histRef.selectedMessageIds).toEqual([msgIds[0], msgIds[3]]);
+    expect(histRef.recentTurns.map((t) => t.body)).toEqual(["Question 1: payload-1", "Answer 2: decision-2"]);
+    expect(JSON.stringify(histRef)).not.toContain("FORBIDDEN_PRIVATE_MSG");
+    expect(JSON.stringify(histRef)).not.toContain("Question 3");
+
+    const peerMsgRef = ctxMsgs.referencedChats!.find((r) => r.id === bobShared.id)!;
+    expect(peerMsgRef.mode).toBe("messages");
+    expect(peerMsgRef.readOnly).toBe(true);
+    expect(JSON.stringify(peerMsgRef)).not.toContain("ghp_1234567890");
+    expect(JSON.stringify(peerMsgRef)).not.toContain("bob-partial-secret");
+  });
 });
 
 describe("MCP project chats (list/search/paginated read) & project memory/progress tools", () => {

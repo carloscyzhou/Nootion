@@ -26,9 +26,11 @@ function formatReferencedChats(refs: AgentChatContext["referencedChats"]): strin
   if (!refs?.length) return "";
   return refs
     .map((r) => {
-      const flags = [r.archived ? "archived" : "", r.readOnly ? "read-only shared" : "", r.agents.length ? `agents: ${r.agents.join(", ")}` : ""].filter(Boolean);
+      const scopeFlag = r.mode === "summary" ? "summary only" : r.mode === "messages" ? `selected messages (${r.recentTurns.length})` : "";
+      const flags = [scopeFlag, r.archived ? "archived" : "", r.readOnly ? "read-only shared" : "", r.agents.length ? `agents: ${r.agents.join(", ")}` : ""].filter(Boolean);
       const lines = [`- **${r.title}** (chat_id: ${r.id}${flags.length ? `; ${flags.join("; ")}` : ""})`];
       if (r.summary) lines.push(`  Summary: ${r.summary}`);
+      else if (r.mode === "summary") lines.push("  (No summary yet)");
       for (const turn of r.recentTurns) lines.push(`  - ${turn.from}: ${turn.body}`);
       return lines.join("\n");
     })
