@@ -41,6 +41,7 @@ import { mentionedAgents } from "../src/agents/Mentions";
 import { defaultOf, effortWith } from "../src/agents/ModelPicker";
 import { asOne, withoutItem } from "../src/agents/NewTask";
 import { foldTalks, groupFeedByTask, newestFirst, sentence, Timeline } from "../src/agents/Timeline";
+import { TaskActions } from "../src/agents/TaskView";
 import { formatToolDuration, ToolLog } from "../src/agents/ToolLog";
 
 const task = (id: string, status: AgentTaskInfo["status"], extra: Partial<AgentTaskInfo> = {}) =>
@@ -816,4 +817,23 @@ describe("Runner -> CLI -> Account -> Quota grouping & ConnectAgents simplificat
     expect(src).not.toContain('way === "terminal"');
     expect(src).not.toContain('way === "accounts"');
   });
+});
+
+it("lets a person accept or send back a task in review, also when an agent is to review it", () => {
+  const space = { spaceId: "s" } as unknown as AgentSpace;
+  const none = () => {};
+  const html = (t: AgentTaskInfo) =>
+    renderToStaticMarkup(
+      createElement(
+        QueryClientProvider,
+        { client: new QueryClient() },
+        createElement(AgentSpaceProvider, { value: space, children: createElement(TaskActions, { task: t, waitingForAnswer: false, onEdit: none, onSendBack: none }) }),
+      ),
+    );
+  for (const reviewerAgentId of [null, "agent-1"]) {
+    const shown = html(task("t", "in_review", { reviewerAgentId }));
+    expect(shown).toContain("data-task-accept");
+    expect(shown).toContain("data-task-send-back");
+  }
+  expect(html(task("t", "in_progress", { reviewerAgentId: "agent-1" }))).not.toContain("data-task-accept");
 });

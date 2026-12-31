@@ -62,6 +62,16 @@ import {
   type AgentRegisterInput,
   type AgentScope,
   type AgentSharedAccount,
+  type TaskCompletionSummary,
+  type TaskContinuationMode,
+  type TaskContinueInput,
+  type TaskExecutionRound,
+  type TaskRelationCreateInput,
+  type TaskRelationInfo,
+  type TaskRelationType,
+  type TaskRevision,
+  type TaskReworkInput,
+  type TaskSteerInput,
   type AgentSpawnInput,
   type AgentStatus,
   type AgentStreamPushEvent,
@@ -122,6 +132,7 @@ import {
   agentChatArchives,
   agentChats,
   agentTaskChats,
+  agentTaskRelations,
   agentComputers,
   agentEvents,
   agentIdempotencyKeys,
@@ -420,8 +431,11 @@ export function createAgentCollaboration(app: FastifyInstance) {
   function taskFor(caller: AgentCaller, spaceId: string, taskId: string, action: string): TaskRow {
     const task = db.select().from(agentTasks).where(and(eq(agentTasks.id, taskId), eq(agentTasks.spaceId, spaceId))).get();
     if (!task) throw noTask(taskId);
-    if (task.projectId && ["message_send", "task_read", "message_thread", "agent_events"].includes(action)) return task;
-    if (task.projectId && caller.type === "human" && ["task_update", "task_progress"].includes(action)) return task;
+    // Shared space members have read-only access to task status and allowed results; never mutate, chat, control, or review.
+    if (["task_read", "message_thread", "agent_events", "task_relations_read"].includes(action)) {
+      if (caller.type === "human") return task;
+      if (concerns(caller.userId, task)) return task;
+    }
     if (task.projectId && ["task_pause", "task_resume", "task_unblock", "task_block"].includes(action)) {
       requireReachable(caller, spaceId, task.assigneeAgentId, action);
     }
@@ -1069,6 +1083,20 @@ export function createAgentCollaboration(app: FastifyInstance) {
       updatedAt: row.updatedAt.toISOString(),
       claimedAt: row.claimedAt?.toISOString() ?? null,
       finishedAt: row.finishedAt?.toISOString() ?? null,
+      continuationMode: row.continuationMode ?? "auto",
+      cliSessionId: row.cliSessionId ?? null,
+      cliSessionAccount: row.cliSessionAccount ?? null,
+      initiatorUserId: row.initiatorUserId ?? null,
+      initiatorName: row.initiatorUserId ? (userNames.get(row.initiatorUserId) ?? null) : null,
+      dispatcherAgentId: row.dispatcherAgentId ?? null,
+      dispatcherName: row.dispatcherAgentId ? (agentNames.get(row.dispatcherAgentId) ?? null) : null,
+      completionSummary: row.completionSummary ?? null,
+      reworkCount: row.reworkCount ?? 0,
+      currentRound: row.currentRound ?? 1,
+      rounds: row.rounds ?? [],
+      revisions: row.revisions ?? [],
+      sourceChatId: row.sourceChatId ?? null,
+      shareResults: row.shareResults ?? true,
     };
   }
 
@@ -4068,11 +4096,65 @@ export function createAgentCollaboration(app: FastifyInstance) {
           effort: input.effort ?? "",
           dispatchNote: at?.dispatchNote || null,
           chatMessageId: at?.messageId ?? null,
+          continuationMode: input.continuationMode ?? "auto",
+          cliSessionId: input.inheritSessionId ?? null,
+          cliSessionAccount: input.inheritSessionAccount ?? null,
+          initiatorUserId: caller.type === "human" ? caller.userId : null,
+          dispatcherAgentId: caller.type === "agent" ? caller.agentId : null,
+          sourceChatId: input.sourceChatId ?? null,
+          shareResults: input.shareResults ?? true,
+          currentRound: 1,
+          reworkCount: 0,
+          rounds: [
+            {
+              round: 1,
+              kind: "initial",
+              startedAt: now.toISOString(),
+              submittedAt: null,
+              finishedAt: null,
+              agentId: given.length === 1 ? given[0]! : null,
+              agentName: null,
+              branch: null,
+              commits: [],
+              filesChanged: [],
+              testResult: null,
+              resultSummary: null,
+              reviewDecision: null,
+              reviewComment: null,
+              tokensUsed: 0,
+              cliSessionId: input.inheritSessionId ?? null,
+              fallbackReason: null,
+            },
+          ],
+          revisions: [],
           createdAt: now,
           updatedAt: now,
         })
         .returning()
         .get();
+
+      // Record structured task relations (parent_child, dependency, continuation, reference).
+      const relInserts: { from: string; to: string; type: TaskRelationType }[] = [];
+      if (row.parentTaskId) relInserts.push({ from: row.parentTaskId, to: row.id, type: "parent_child" });
+      for (const depId of row.dependsOn) relInserts.push({ from: row.id, to: depId, type: "dependency" });
+      if (input.continuationFromTaskId) relInserts.push({ from: input.continuationFromTaskId, to: row.id, type: "continuation" });
+      for (const refId of input.referenceTaskIds ?? []) relInserts.push({ from: row.id, to: refId, type: "reference" });
+      for (const rel of relInserts) {
+        if (rel.from === rel.to) continue;
+        db.insert(agentTaskRelations)
+          .values({
+            id: randomUUID(),
+            spaceId,
+            fromTaskId: rel.from,
+            toTaskId: rel.to,
+            relationType: rel.type,
+            createdByUserId: caller.type === "human" ? caller.userId : null,
+            createdByAgentId: caller.type === "agent" ? caller.agentId : null,
+            createdAt: now,
+          })
+          .onConflictDoNothing()
+          .run();
+      }
 
       logEvent(spaceId, "task_created", {
         agentId: caller.type === "agent" ? caller.agentId : null,
@@ -4228,13 +4310,444 @@ export function createAgentCollaboration(app: FastifyInstance) {
   }
 
   function taskView(task: AgentTaskInfo, userId?: string): AgentTaskInfo {
-    if (!userId) return task;
+    if (!userId) return { ...task, readOnly: false };
     const executor = ownerOf(task.assigneeAgentId ?? task.lastSubmittedByAgentId) ?? task.ownerUserId;
-    if (executor === userId && task.ownerUserId === userId) return task;
-    return { ...task, reviewChatId: null, worktree: null, branch: null, activity: null, handoff: null, handoffNote: null,
-      dispatchNote: null, paused: task.paused && { ...task.paused, byName: "" },
-      usageBy: [], tokenBudgetBy: null, tokensUsed: 0, costCentsUsed: 0, blockedProbe: null,
-      ran: null, project: task.project && { ...task.project, repository: publicRepository(task.project.repository) } };
+    if (executor === userId && task.ownerUserId === userId) return { ...task, readOnly: false };
+    const hideResults = task.shareResults === false;
+    return {
+      ...task,
+      readOnly: true,
+      reviewChatId: null,
+      cliSessionId: null,
+      cliSessionAccount: null,
+      sourceChatId: null,
+      worktree: null,
+      branch: null,
+      activity: null,
+      handoff: null,
+      handoffNote: null,
+      dispatchNote: null,
+      paused: task.paused && { ...task.paused, byName: "" },
+      usageBy: [],
+      tokenBudgetBy: null,
+      tokensUsed: 0,
+      costCentsUsed: 0,
+      blockedProbe: null,
+      ran: null,
+      rounds: (task.rounds ?? []).map((r) => ({
+        ...r,
+        agentName: null,
+        branch: null,
+        cliSessionId: null,
+        tokensUsed: 0,
+        ...(hideResults ? { resultSummary: null, testResult: null, commits: [], filesChanged: [] } : {}),
+      })),
+      ...(hideResults ? { resultSummary: null, completionSummary: null, resultFiles: [], testResult: null } : {}),
+      project: task.project && { ...task.project, repository: publicRepository(task.project.repository) },
+    };
+  }
+
+  /** Lists all upstream and downstream relations of a task in the space (internal, caller already authorized). */
+  function listTaskRelationsRaw(spaceId: string, taskId: string): TaskRelationInfo[] {
+    const rows = db
+      .select()
+      .from(agentTaskRelations)
+      .where(and(eq(agentTaskRelations.spaceId, spaceId), or(eq(agentTaskRelations.fromTaskId, taskId), eq(agentTaskRelations.toTaskId, taskId))))
+      .orderBy(asc(agentTaskRelations.createdAt))
+      .all();
+    if (!rows.length) return [];
+    const ids = [...new Set(rows.flatMap((r) => [r.fromTaskId, r.toTaskId]))];
+    const tasksMap = new Map(
+      db
+        .select({ id: agentTasks.id, title: agentTasks.title, status: agentTasks.status, ownerUserId: agentTasks.ownerUserId })
+        .from(agentTasks)
+        .where(and(eq(agentTasks.spaceId, spaceId), inArray(agentTasks.id, ids)))
+        .all()
+        .map((t) => [t.id, t]),
+    );
+    const { userNames } = nameMaps(spaceId);
+    return rows.map((r) => {
+      const from = tasksMap.get(r.fromTaskId);
+      const to = tasksMap.get(r.toTaskId);
+      return {
+        id: r.id,
+        fromTaskId: r.fromTaskId,
+        toTaskId: r.toTaskId,
+        relationType: r.relationType,
+        fromTitle: from?.title ?? null,
+        toTitle: to?.title ?? null,
+        fromStatus: from?.status ?? null,
+        toStatus: to?.status ?? null,
+        fromOwnerName: from?.ownerUserId ? (userNames.get(from.ownerUserId) ?? null) : null,
+        toOwnerName: to?.ownerUserId ? (userNames.get(to.ownerUserId) ?? null) : null,
+        note: r.note ?? null,
+        createdAt: r.createdAt.toISOString(),
+      };
+    });
+  }
+
+  /** Lists all upstream and downstream relations of a task after checking caller read permissions. */
+  function listTaskRelations(caller: AgentCaller, spaceId: string, taskId: string): TaskRelationInfo[] {
+    taskFor(caller, spaceId, taskId, "task_relations_read");
+    return listTaskRelationsRaw(spaceId, taskId);
+  }
+
+  /** Checks whether adding directed edge (fromTaskId -> toTaskId) creates a cycle in DAG relations. */
+  function wouldCreateRelationCycle(spaceId: string, fromTaskId: string, toTaskId: string): boolean {
+    if (fromTaskId === toTaskId) return true;
+    const edges = db
+      .select({ from: agentTaskRelations.fromTaskId, to: agentTaskRelations.toTaskId })
+      .from(agentTaskRelations)
+      .where(and(eq(agentTaskRelations.spaceId, spaceId), inArray(agentTaskRelations.relationType, ["parent_child", "continuation", "dependency"])))
+      .all();
+    const adj = new Map<string, string[]>();
+    for (const e of edges) {
+      const list = adj.get(e.from) ?? [];
+      list.push(e.to);
+      adj.set(e.from, list);
+    }
+    const visited = new Set<string>();
+    const queue = [toTaskId];
+    while (queue.length) {
+      const cur = queue.shift()!;
+      if (cur === fromTaskId) return true;
+      if (visited.has(cur)) continue;
+      visited.add(cur);
+      for (const next of adj.get(cur) ?? []) queue.push(next);
+    }
+    return false;
+  }
+
+  function requireTaskDirector(caller: AgentCaller, task: TaskRow, now = new Date()) {
+    if (caller.type !== "agent") return;
+    const agent = guardAgentAction(caller.agentId, { now });
+    if (!directs(agent, task)) {
+      throw new HttpError(403, "not_yours", "Only the agent that gave this task, a conversation or a person can change it.");
+    }
+  }
+
+  function buildTaskRevision(
+    caller: AgentCaller,
+    task: TaskRow,
+    next: { title?: string; description?: string; acceptanceCriteria?: string; priority?: TaskRow["priority"] },
+    reason: string | null,
+    now: Date,
+  ): TaskRevision | null {
+    const nextTitle = next.title ?? task.title;
+    const nextDescription = next.description ?? task.description;
+    const nextAc = next.acceptanceCriteria ?? task.acceptanceCriteria;
+    const nextPriority = next.priority ?? task.priority;
+    if (nextTitle === task.title && nextDescription === task.description && nextAc === task.acceptanceCriteria && nextPriority === task.priority) {
+      return null;
+    }
+    return {
+      version: task.version + 1,
+      at: now.toISOString(),
+      actorType: caller.type,
+      actorId: caller.type === "agent" ? caller.agentId : caller.userId,
+      actorName: caller.type === "agent" ? (agentRow(caller.agentId)?.name ?? null) : userNameOf(caller.userId),
+      reason,
+      before: {
+        ...(nextTitle !== task.title ? { title: task.title } : {}),
+        ...(nextDescription !== task.description ? { description: task.description } : {}),
+        ...(nextAc !== task.acceptanceCriteria ? { acceptanceCriteria: task.acceptanceCriteria } : {}),
+        ...(nextPriority !== task.priority ? { priority: task.priority } : {}),
+      },
+      after: {
+        ...(nextTitle !== task.title ? { title: nextTitle } : {}),
+        ...(nextDescription !== task.description ? { description: nextDescription } : {}),
+        ...(nextAc !== task.acceptanceCriteria ? { acceptanceCriteria: nextAc } : {}),
+        ...(nextPriority !== task.priority ? { priority: nextPriority } : {}),
+      },
+    };
+  }
+
+  function addTaskRelation(caller: AgentCaller, spaceId: string, fromTaskId: string, input: TaskRelationCreateInput, now = new Date()): TaskRelationInfo {
+    const task = taskFor(caller, spaceId, fromTaskId, "task_update");
+    requireTaskDirector(caller, task, now);
+    const target = db.select().from(agentTasks).where(and(eq(agentTasks.id, input.toTaskId), eq(agentTasks.spaceId, spaceId))).get();
+    if (!target) throw noTask(input.toTaskId);
+    if (fromTaskId === input.toTaskId) {
+      throw new HttpError(400, "self_relation", "A task cannot be related to itself.");
+    }
+    if (input.relationType !== "reference" && wouldCreateRelationCycle(spaceId, fromTaskId, input.toTaskId)) {
+      throw new HttpError(400, "cyclic_relation", "Adding this relation would create a cycle.");
+    }
+    const id = randomUUID();
+    db.insert(agentTaskRelations)
+      .values({
+        id,
+        spaceId,
+        fromTaskId,
+        toTaskId: input.toTaskId,
+        relationType: input.relationType,
+        createdByUserId: caller.type === "human" ? caller.userId : null,
+        createdByAgentId: caller.type === "agent" ? caller.agentId : null,
+        note: input.note ?? null,
+        createdAt: now,
+      })
+      .onConflictDoNothing()
+      .run();
+    if (input.relationType === "dependency" && !task.dependsOn.includes(input.toTaskId)) {
+      db.update(agentTasks)
+        .set({ dependsOn: [...task.dependsOn, input.toTaskId], updatedAt: now, version: task.version + 1 })
+        .where(eq(agentTasks.id, task.id))
+        .run();
+    }
+    const all = listTaskRelationsRaw(spaceId, fromTaskId);
+    return all.find((r) => r.fromTaskId === fromTaskId && r.toTaskId === input.toTaskId && r.relationType === input.relationType)!;
+  }
+
+  function removeTaskRelation(caller: AgentCaller, spaceId: string, fromTaskId: string, relationId: string): { ok: true } {
+    const task = taskFor(caller, spaceId, fromTaskId, "task_update");
+    requireTaskDirector(caller, task);
+    const existing = db
+      .select()
+      .from(agentTaskRelations)
+      .where(
+        and(
+          eq(agentTaskRelations.id, relationId),
+          eq(agentTaskRelations.spaceId, spaceId),
+          or(eq(agentTaskRelations.fromTaskId, fromTaskId), eq(agentTaskRelations.toTaskId, fromTaskId)),
+        ),
+      )
+      .get();
+    if (!existing) {
+      throw new HttpError(404, "not_found", `Task relation ${relationId} not found.`);
+    }
+    // What a task waits for is its own: whoever has the other one doesn't decide on it.
+    const depTask = existing.relationType === "dependency" ? taskFor(caller, spaceId, existing.fromTaskId, "task_update") : null;
+    if (depTask) requireTaskDirector(caller, depTask);
+    db.delete(agentTaskRelations).where(eq(agentTaskRelations.id, existing.id)).run();
+    if (depTask?.dependsOn.includes(existing.toTaskId)) {
+      db.update(agentTasks)
+        .set({ dependsOn: depTask.dependsOn.filter((id) => id !== existing.toTaskId), updatedAt: new Date(), version: depTask.version + 1 })
+        .where(eq(agentTasks.id, depTask.id))
+        .run();
+    }
+    return { ok: true };
+  }
+
+  /** In-progress steering / appending requirements: updates task card and preserves revision history. */
+  function steerTask(caller: AgentCaller, spaceId: string, taskId: string, input: TaskSteerInput, now = new Date()): AgentTaskInfo {
+    return withIdempotency(spaceId, caller, `task_steer:${taskId}`, input.idempotencyKey, () => {
+      const task = taskFor(caller, spaceId, taskId, "task_update");
+      requireTaskDirector(caller, task, now);
+      if (["done", "cancelled"].includes(task.status)) {
+        throw new HttpError(409, "invalid_transition", "Completed or cancelled tasks cannot be steered in place; use rework or continue.");
+      }
+      const nextTitle = input.title ?? task.title;
+      const nextDescription =
+        input.description !== undefined
+          ? input.description
+          : input.appendDescription
+            ? [task.description, input.appendDescription].filter(Boolean).join("\n\n")
+            : task.description;
+      const nextAc =
+        input.acceptanceCriteria !== undefined
+          ? input.acceptanceCriteria
+          : input.appendAcceptanceCriteria
+            ? [task.acceptanceCriteria, input.appendAcceptanceCriteria].filter(Boolean).join("\n")
+            : task.acceptanceCriteria;
+      const nextPriority = input.priority ?? task.priority;
+
+      const revision = buildTaskRevision(
+        caller,
+        task,
+        { title: nextTitle, description: nextDescription, acceptanceCriteria: nextAc, priority: nextPriority },
+        input.reason ?? null,
+        now,
+      );
+
+      const updated = db
+        .update(agentTasks)
+        .set({
+          title: nextTitle,
+          description: nextDescription,
+          acceptanceCriteria: nextAc,
+          priority: nextPriority,
+          ...(revision ? { revisions: [...(task.revisions ?? []), revision] } : {}),
+          version: task.version + 1,
+          updatedAt: now,
+        })
+        .where(eq(agentTasks.id, task.id))
+        .returning()
+        .get();
+
+      logEvent(spaceId, "task_progress", {
+        agentId: caller.type === "agent" ? caller.agentId : null,
+        actorUserId: caller.type === "human" ? caller.userId : null,
+        taskId: task.id,
+        payload: { steered: true, reason: input.reason ?? null, version: updated.version },
+        now,
+      });
+
+      const info = toTaskInfo(updated, nameMaps(spaceId, caller.userId));
+      emitPush({ type: "task_updated", spaceId, taskId: updated.id, targetAgentId: updated.assigneeAgentId, summary: `Task steered: ${updated.title}`, task: info });
+      return taskView(info, caller.userId);
+    });
+  }
+
+  /** Backfills the current round from legacy task fields when rounds[] does not contain it yet. */
+  function ensureCurrentRound(task: TaskRow, rounds: TaskExecutionRound[]): { rounds: TaskExecutionRound[]; idx: number } {
+    const curRoundNum = task.currentRound ?? 1;
+    const next = [...rounds];
+    const idx = next.findIndex((r) => r.round === curRoundNum);
+    if (idx >= 0) return { rounds: next, idx };
+    const agentId = task.lastSubmittedByAgentId ?? task.assigneeAgentId ?? null;
+    next.push({
+      round: curRoundNum,
+      kind: curRoundNum > 1 ? "rework" : "initial",
+      startedAt: (task.claimedAt ?? task.createdAt).toISOString(),
+      submittedAt: task.status === "in_review" || task.status === "done" ? task.updatedAt.toISOString() : null,
+      finishedAt: task.finishedAt ? task.finishedAt.toISOString() : null,
+      agentId,
+      agentName: agentId ? (agentRow(agentId)?.name ?? null) : null,
+      branch: task.branch ?? null,
+      commits: task.activity?.commits ?? [],
+      filesChanged: task.handoff?.files ?? [],
+      testResult: task.testResult ?? null,
+      resultSummary: task.resultSummary ?? null,
+      reviewDecision: null,
+      reviewComment: null,
+      tokensUsed: task.tokensUsed ?? 0,
+      cliSessionId: task.cliSessionId ?? null,
+      fallbackReason: null,
+    });
+    return { rounds: next, idx: next.length - 1 };
+  }
+
+  /** Records a verdict in the current round, after what conversations that reviewed it before said. */
+  function withVerdict(task: TaskRow, decision: "approve" | "request_changes", comment: string | null, finishedAt: string | null): TaskExecutionRound[] {
+    const { rounds, idx } = ensureCurrentRound(task, task.rounds ?? []);
+    const round = rounds[idx]!;
+    rounds[idx] = { ...round, finishedAt, reviewDecision: decision, reviewComment: [round.reviewComment, comment].filter(Boolean).join("\n\n") || null };
+    return rounds;
+  }
+
+  /** Rework a completed task for original-requirement defects, preserving all prior execution rounds. */
+  function reworkTask(caller: AgentCaller, spaceId: string, taskId: string, input: TaskReworkInput, now = new Date()): AgentTaskInfo {
+    return withIdempotency(spaceId, caller, `task_rework:${taskId}`, input.idempotencyKey, () => {
+      const task = taskFor(caller, spaceId, taskId, "task_update");
+      requireTaskDirector(caller, task, now);
+      if (task.status !== "done") {
+        throw new HttpError(409, "invalid_transition", "Only completed tasks can enter rework; use review request_changes for in_review tasks.");
+      }
+      const named = input.assigneeAgentId !== undefined ? givenTo(spaceId, { assigneeAgentId: input.assigneeAgentId }) : undefined;
+      if (named) {
+        for (const agentId of named) requireReachable(caller, spaceId, agentId, "task_assign");
+      }
+      const shared = named ? shareOut(caller, spaceId, named, task.assigneeAgentIds) : undefined;
+      const given = shared?.given;
+      if (given) {
+        requireMembers(task.projectId, given.filter((id) => !task.assigneeAgentIds.includes(id)));
+        joinProject(task.projectId, given, now);
+      }
+      const { rounds: existingRounds } = ensureCurrentRound(task, task.rounds ?? []);
+      const nextRoundNum = (task.currentRound ?? 1) + 1;
+      const nextAssignee = shared ? (shared.given.length === 1 ? shared.given[0]! : null) : task.assigneeAgentId;
+      const nextRound: TaskExecutionRound = {
+        round: nextRoundNum,
+        kind: "rework",
+        startedAt: now.toISOString(),
+        submittedAt: null,
+        finishedAt: null,
+        agentId: nextAssignee,
+        agentName: nextAssignee ? (agentRow(nextAssignee)?.name ?? null) : null,
+        branch: task.branch,
+        commits: [],
+        filesChanged: [],
+        testResult: null,
+        resultSummary: null,
+        reviewDecision: null,
+        reviewComment: null,
+        tokensUsed: 0,
+        cliSessionId: input.continuationMode === "new_session_summary" ? null : task.cliSessionId,
+        fallbackReason: input.continuationMode === "new_session_summary" ? "mode_new_session_summary" : null,
+      };
+
+      const updated = db
+        .update(agentTasks)
+        .set({
+          status: "todo",
+          finishedAt: null,
+          reworkCount: (task.reworkCount ?? 0) + 1,
+          currentRound: nextRoundNum,
+          continuationMode: input.continuationMode,
+          assigneeAgentId: nextAssignee,
+          ...(shared ? { assigneeAgentIds: shared.given, invitedAgentIds: shared.invited } : {}),
+          rounds: [...existingRounds, nextRound],
+          handoffNote: input.reason,
+          version: task.version + 1,
+          updatedAt: now,
+        })
+        .where(eq(agentTasks.id, task.id))
+        .returning()
+        .get();
+
+      logEvent(spaceId, "task_progress", {
+        agentId: caller.type === "agent" ? caller.agentId : null,
+        actorUserId: caller.type === "human" ? caller.userId : null,
+        taskId: task.id,
+        payload: { rework: true, round: nextRoundNum, continuationMode: input.continuationMode, reason: input.reason },
+        now,
+      });
+
+      const info = toTaskInfo(updated, nameMaps(spaceId, caller.userId));
+      emitPush({ type: "task_updated", spaceId, taskId: updated.id, targetAgentId: updated.assigneeAgentId, summary: `Task rework (round ${nextRoundNum}): ${updated.title}`, task: info });
+      return taskView(info, caller.userId);
+    });
+  }
+
+  /**
+   * Create a new independent task continuing or referencing an existing task.
+   * Cross-user calls NEVER inherit private CLI sessions, accounts, or worktrees.
+   */
+  function continueTask(caller: AgentCaller, spaceId: string, sourceTaskId: string, input: TaskContinueInput, now = new Date()): AgentTaskInfo {
+    const source = db.select().from(agentTasks).where(and(eq(agentTasks.id, sourceTaskId), eq(agentTasks.spaceId, spaceId))).get();
+    if (!source) throw noTask(sourceTaskId);
+    const isOwn = Boolean(source.ownerUserId) && source.ownerUserId === caller.userId;
+    const effectiveMode: TaskContinuationMode = isOwn ? input.continuationMode : "new_session_summary";
+    const effectiveRelation: "continuation" | "reference" = isOwn && source.status !== "cancelled" ? input.relationType : "reference";
+    const inheritSessionId = isOwn && effectiveMode !== "new_session_summary" ? source.cliSessionId : null;
+    const inheritSessionAccount = isOwn && effectiveMode !== "new_session_summary" ? source.cliSessionAccount : null;
+
+    const sharedSummary =
+      source.shareResults !== false
+        ? (source.completionSummary?.summary ?? source.resultSummary ?? null)
+        : null;
+    const description =
+      !isOwn && sharedSummary && !input.description.includes(sharedSummary)
+        ? `${input.description}\n\n---\nReferenced Task [${source.id}]: ${source.title}\n${sharedSummary}`.trim()
+        : input.description;
+
+    return createTask(
+      caller,
+      spaceId,
+      {
+        projectId: source.projectId,
+        title: input.title,
+        description,
+        acceptanceCriteria: input.acceptanceCriteria,
+        assigneeAgentId: input.assigneeAgentId,
+        assigneeAgentIds: input.assigneeAgentIds,
+        reviewerAgentId: input.reviewerAgentId,
+        dependsOn: [],
+        priority: input.priority,
+        maxAttempts: 3,
+        relatedPageIds: [],
+        requiredCapabilities: [],
+        skipReview: input.skipReview,
+        model: input.model,
+        effort: input.effort,
+        continuationMode: effectiveMode,
+        inheritSessionId,
+        inheritSessionAccount,
+        ...(effectiveRelation === "continuation" ? { continuationFromTaskId: source.id } : { referenceTaskIds: [source.id] }),
+        idempotencyKey: input.idempotencyKey,
+      },
+      now,
+    );
   }
 
   /** How many tasks of the space are only other people's. */
@@ -4246,7 +4759,9 @@ export function createAgentCollaboration(app: FastifyInstance) {
     const row = db.select().from(agentTasks).where(and(eq(agentTasks.id, taskId), eq(agentTasks.spaceId, spaceId))).get();
     if (!row) throw noTask(taskId);
     if (reader?.type === "agent") taskFor(reader, spaceId, taskId, "task_read");
-    return taskView(toTaskInfo(row, nameMaps(spaceId, reader?.userId)), reader?.userId);
+    const info = toTaskInfo(row, nameMaps(spaceId, reader?.userId));
+    info.relations = listTaskRelationsRaw(spaceId, taskId);
+    return taskView(info, reader?.userId);
   }
 
   function claimTask(caller: AgentCaller, spaceId: string, taskId: string, input: TaskClaimInput, now = new Date()): AgentTaskInfo {
@@ -4517,6 +5032,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
               : {}),
           ...(input.branch !== undefined ? { branch: input.branch } : {}),
           ...(input.worktree !== undefined ? { worktree: input.worktree } : {}),
+          ...(input.cliSessionId !== undefined ? { cliSessionId: input.cliSessionId } : {}),
+          ...(input.cliSessionAccount !== undefined ? { cliSessionAccount: input.cliSessionAccount } : {}),
           ...(input.ran ? { ran: input.ran } : {}),
           ...(nextActivity !== undefined ? { activity: nextActivity } : {}),
           ...(meaningChanged ? { updatedAt: now } : {}),
@@ -4997,16 +5514,64 @@ export function createAgentCollaboration(app: FastifyInstance) {
         (task.reviewerAgentId && !barredFromReview(task.reviewerAgentId, submitterAgentId) ? task.reviewerAgentId : null) ??
         giverOf(task, submitterAgentId));
 
+      const roundNum = task.currentRound ?? 1;
+      const existingRounds = [...(task.rounds ?? [])];
+      const commits = task.activity?.commits ?? [];
+      const filesChanged = task.handoff?.files ?? [];
+      const roundIdx = existingRounds.findIndex((r) => r.round === roundNum);
+      const roundTestResult = input.testResult !== undefined ? input.testResult : (roundIdx >= 0 ? existingRounds[roundIdx]!.testResult : null);
+      const submitTokensDelta = caller.type === "agent" ? usedIn(input).tokens : 0;
+      const priorRoundsTokens = existingRounds.filter((r) => r.round !== roundNum).reduce((sum, r) => sum + (r.tokensUsed ?? 0), 0);
+      const roundTokensUsed = Math.max(0, task.tokensUsed + submitTokensDelta - priorRoundsTokens);
+      const nextSummary: TaskCompletionSummary = {
+        summary: input.resultSummary,
+        keyDecisions: [],
+        filesChanged,
+        commits,
+        testResult: roundTestResult,
+        completedAt: now.toISOString(),
+        round: roundNum,
+      };
+      const roundEntry: TaskExecutionRound = {
+        ...(roundIdx >= 0
+          ? existingRounds[roundIdx]!
+          : {
+              round: roundNum,
+              kind: roundNum > 1 ? "rework" : "initial",
+              startedAt: (task.claimedAt ?? task.createdAt).toISOString(),
+              finishedAt: null,
+              reviewDecision: null,
+              reviewComment: null,
+              fallbackReason: null,
+            }),
+        submittedAt: now.toISOString(),
+        agentId: submitterAgentId,
+        agentName: submitterAgentId ? (agentRow(submitterAgentId)?.name ?? null) : null,
+        branch: input.branch !== undefined ? input.branch : task.branch,
+        commits,
+        filesChanged,
+        testResult: roundTestResult,
+        resultSummary: input.resultSummary,
+        tokensUsed: roundTokensUsed,
+        cliSessionId: input.cliSessionId !== undefined ? input.cliSessionId : (task.cliSessionId ?? null),
+      };
+      if (roundIdx >= 0) existingRounds[roundIdx] = roundEntry;
+      else existingRounds.push(roundEntry);
+
       const updated = db
         .update(agentTasks)
         .set({
           status: "in_review",
           resultSummary: input.resultSummary,
+          completionSummary: nextSummary,
+          rounds: existingRounds,
           ...(input.fileIds ? { resultFileIds: input.fileIds } : {}),
           prUrl: input.prUrl !== undefined ? input.prUrl : task.prUrl,
           branch: input.branch !== undefined ? input.branch : task.branch,
           worktree: input.worktree !== undefined ? input.worktree : task.worktree,
-          testResult: input.testResult !== undefined ? input.testResult : task.testResult,
+          ...(input.cliSessionId !== undefined ? { cliSessionId: input.cliSessionId } : {}),
+          ...(input.cliSessionAccount !== undefined ? { cliSessionAccount: input.cliSessionAccount } : {}),
+          testResult: roundTestResult,
           lastSubmittedByAgentId: submitterAgentId,
           reviewerAgentId: designatedReviewer,
           progressPercent: 100,
@@ -5113,9 +5678,10 @@ export function createAgentCollaboration(app: FastifyInstance) {
     now: Date,
   ): AgentTaskInfo {
     const { spaceId } = task;
+    const nextRounds = withVerdict(task, "approve", by?.comment ?? null, now.toISOString());
     const updated = db
       .update(agentTasks)
-      .set({ status: "done", reviewerAgentId: by?.agentId ?? task.reviewerAgentId, finishedAt: now, blockedReason: null, updatedAt: now, version: task.version + 1 })
+      .set({ status: "done", reviewerAgentId: by?.agentId ?? task.reviewerAgentId, finishedAt: now, blockedReason: null, rounds: nextRounds, updatedAt: now, version: task.version + 1 })
       .where(eq(agentTasks.id, task.id))
       .returning()
       .get();
@@ -5253,7 +5819,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
           db.update(agentTaskChats).set({ reviewing: false }).where(and(eq(agentTaskChats.taskId, task.id), eq(agentTaskChats.chatId, chatsToReview[0]!.id))).run();
           const passed = db
             .update(agentTasks)
-            .set({ reviewerAgentId: nextChat.agentId, updatedAt: now, version: task.version + 1 })
+            .set({ reviewerAgentId: nextChat.agentId, rounds: withVerdict(task, "approve", input.comment, null), updatedAt: now, version: task.version + 1 })
             .where(eq(agentTasks.id, task.id))
             .returning()
             .get();
@@ -5285,6 +5851,28 @@ export function createAgentCollaboration(app: FastifyInstance) {
 
       // verdict === "request_changes"
       const nextAttempts = task.attemptCount + 1;
+      const curRoundNum = task.currentRound ?? 1;
+      const nextRoundNum = curRoundNum + 1;
+      const nextRounds = withVerdict(task, "request_changes", input.comment, now.toISOString());
+      nextRounds.push({
+        round: nextRoundNum,
+        kind: "rework",
+        startedAt: now.toISOString(),
+        submittedAt: null,
+        finishedAt: null,
+        agentId: task.assigneeAgentId,
+        agentName: task.assigneeAgentId ? (agentRow(task.assigneeAgentId)?.name ?? null) : null,
+        branch: task.branch,
+        commits: [],
+        filesChanged: [],
+        testResult: null,
+        resultSummary: null,
+        reviewDecision: null,
+        reviewComment: null,
+        tokensUsed: 0,
+        cliSessionId: task.cliSessionId ?? null,
+        fallbackReason: null,
+      });
 
       const updated = db
         .update(agentTasks)
@@ -5292,6 +5880,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
           status: "in_progress",
           reviewerAgentId: reviewerAgentId ?? task.reviewerAgentId,
           attemptCount: nextAttempts,
+          currentRound: nextRoundNum,
+          rounds: nextRounds,
           blockedReason: null,
           // What is to be done now is named anew.
           progressPercent: null,
@@ -5802,8 +6392,17 @@ export function createAgentCollaboration(app: FastifyInstance) {
       throw refused(spaceId, caller, "task_update", notYours(`This is ${userNameOf(task.ownerUserId)}'s task: they change it, you say whether your agents take part.`), { taskId });
     }
 
-    if (input.dependsOn) validateTaskRelations(spaceId, input.dependsOn, input.relatedPageIds ?? [], task.id);
-    else if (input.relatedPageIds) validateTaskRelations(spaceId, [], input.relatedPageIds, task.id);
+    const nextDependsOn = input.dependsOn !== undefined ? [...new Set(input.dependsOn)] : undefined;
+    if (nextDependsOn) {
+      validateTaskRelations(spaceId, nextDependsOn, input.relatedPageIds ?? [], task.id);
+      for (const depId of nextDependsOn) {
+        if (wouldCreateRelationCycle(spaceId, task.id, depId)) {
+          throw new HttpError(409, "relation_cycle", "Adding this dependency would create a cycle.");
+        }
+      }
+    } else if (input.relatedPageIds) {
+      validateTaskRelations(spaceId, [], input.relatedPageIds, task.id);
+    }
     if (input.status === "done" && task.status !== "done") forbidOwnApproval(caller, task);
     if (input.status && input.status !== task.status && ["paused", "handoff_pending"].includes(input.status)) {
       throw new HttpError(400, "invalid_task_state", "Pause a task with its own action, and hand it on by naming another agent.");
@@ -5867,12 +6466,79 @@ export function createAgentCollaboration(app: FastifyInstance) {
     const tellBudget = () => {
       if (newBudget) logEvent(spaceId, "task_budget_changed", { agentId: caller.type === "agent" ? caller.agentId : null, actorUserId: caller.type === "human" ? caller.userId : null, taskId, payload: { before: task.tokenBudget, after: input.tokenBudget, tokensUsed: task.tokensUsed }, now });
     };
+    const syncDependencyRelations = () => {
+      if (nextDependsOn === undefined) return;
+      const existing = db
+        .select({ id: agentTaskRelations.id, toTaskId: agentTaskRelations.toTaskId })
+        .from(agentTaskRelations)
+        .where(and(eq(agentTaskRelations.spaceId, spaceId), eq(agentTaskRelations.fromTaskId, task.id), eq(agentTaskRelations.relationType, "dependency")))
+        .all();
+      const desired = new Set(nextDependsOn);
+      const existingTargets = new Set(existing.map((r) => r.toTaskId));
+      const toDelete = existing.filter((r) => !desired.has(r.toTaskId)).map((r) => r.id);
+      if (toDelete.length) db.delete(agentTaskRelations).where(inArray(agentTaskRelations.id, toDelete)).run();
+      for (const depId of nextDependsOn) {
+        if (!existingTargets.has(depId)) {
+          db.insert(agentTaskRelations)
+            .values({
+              id: randomUUID(),
+              spaceId,
+              fromTaskId: task.id,
+              toTaskId: depId,
+              relationType: "dependency",
+              note: null,
+              createdAt: now,
+            })
+            .onConflictDoNothing()
+            .run();
+        }
+      }
+    };
+    const revision = buildTaskRevision(
+      caller,
+      task,
+      { title: input.title, description: input.description, acceptanceCriteria: input.acceptanceCriteria, priority: input.priority },
+      null,
+      now,
+    );
+    const reopening = ["done", "in_review", "failed"].includes(prevStatus) && ["proposed", "todo", "in_progress"].includes(nextStatus);
+    const reopenRoundPatch = (() => {
+      if (!reopening) return {};
+      const { rounds: existingRounds } = ensureCurrentRound(task, task.rounds ?? []);
+      const nextRoundNum = (task.currentRound ?? 1) + 1;
+      const nextRound: TaskExecutionRound = {
+        round: nextRoundNum,
+        kind: prevStatus === "done" ? "rework" : "resume",
+        startedAt: now.toISOString(),
+        submittedAt: null,
+        finishedAt: null,
+        agentId: nextAssignee,
+        agentName: nextAssignee ? (agentRow(nextAssignee)?.name ?? null) : null,
+        branch: task.branch,
+        commits: [],
+        filesChanged: [],
+        testResult: null,
+        resultSummary: null,
+        reviewDecision: null,
+        reviewComment: null,
+        tokensUsed: 0,
+        cliSessionId: task.cliSessionId ?? null,
+        fallbackReason: null,
+      };
+      return {
+        currentRound: nextRoundNum,
+        rounds: [...existingRounds, nextRound],
+        ...(prevStatus === "done" ? { reworkCount: (task.reworkCount ?? 0) + 1 } : {}),
+      };
+    })();
     const changes = {
+        ...reopenRoundPatch,
         ...(input.assignedUserId !== undefined ? { assignedUserId: input.assignedUserId } : {}),
         ...(input.projectId !== undefined ? { projectId: input.projectId } : {}),
         ...(input.title !== undefined ? { title: input.title } : {}),
         ...(input.description !== undefined ? { description: input.description } : {}),
         ...(input.acceptanceCriteria !== undefined ? { acceptanceCriteria: input.acceptanceCriteria } : {}),
+        ...(revision ? { revisions: [...(task.revisions ?? []), revision] } : {}),
         ...(shared ? { assigneeAgentIds: shared.given, invitedAgentIds: shared.invited } : {}),
         ...(input.reviewerAgentId !== undefined ? { reviewerAgentId: input.reviewerAgentId } : {}),
         ...(input.priority !== undefined ? { priority: input.priority } : {}),
@@ -5895,12 +6561,15 @@ export function createAgentCollaboration(app: FastifyInstance) {
       if (task.pendingHandoffToAgentId !== next.id) {
         tellInvited(caller, task, shared!.invited.filter((id) => !task.invitedAgentIds.includes(id)), now);
         const handed = handOn(caller, task, next, { why: "reassigned", set: { ...changes, attemptCount: resetAttempts } }, now);
+        syncDependencyRelations();
         tellBudget();
         return handed;
       }
+      const sameWait = toTaskInfo(db.update(agentTasks).set({ ...changes, updatedAt: now, version: task.version + 1 }).where(eq(agentTasks.id, task.id)).returning().get());
+      syncDependencyRelations();
       tellBudget();
       // Said once more: it waits for that one already.
-      return toTaskInfo(db.update(agentTasks).set({ ...changes, updatedAt: now, version: task.version + 1 }).where(eq(agentTasks.id, task.id)).returning().get());
+      return sameWait;
     }
     let updated = db
       .update(agentTasks)
@@ -5966,6 +6635,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       now,
     });
 
+    syncDependencyRelations();
     tellBudget();
     // Auto-extend rolling token budget when a person reopens a task or expands its scope without setting an explicit cap.
     if (caller.type === "human" && input.tokenBudget === undefined) {
@@ -8276,6 +8946,12 @@ export function createAgentCollaboration(app: FastifyInstance) {
     reviewChats,
     syncReviewer,
     updateTask,
+    listTaskRelations,
+    addTaskRelation,
+    removeTaskRelation,
+    steerTask,
+    reworkTask,
+    continueTask,
     /** Ensures a task has at least one fresh safety slice of token budget when continued/steered on behalf of a person. */
     ensureFollowUpBudget(
       spaceId: string,

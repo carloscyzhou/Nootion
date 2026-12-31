@@ -338,7 +338,7 @@ describe("Nootion Multi-Agent Collaboration Layer", () => {
       comment: "Looks good to me!",
     });
     expect(selfRev.error).toBe(true);
-    expect(selfRev.text).toMatch(/cannot review its own task/i);
+    expect(selfRev.text).toMatch(/self_review_forbidden/);
 
     // Independent reviewer requests changes (attempt 1 -> back to in_progress)
     const rev1 = (
