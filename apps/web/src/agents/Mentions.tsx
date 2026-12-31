@@ -160,7 +160,7 @@ export function useMentions({
     list: choices.length > 0 && (
       <div
         role="listbox"
-        className={`absolute left-0 z-10 max-h-72 w-96 max-w-full overflow-y-auto rounded-xl bg-card p-1.5 ring-1 ring-line ${above ? "bottom-full mb-2" : "top-full mt-2"}`}
+        className={`absolute left-0 z-20 max-h-72 w-96 max-w-full overflow-y-auto rounded-xl bg-card p-1.5 ring-1 ring-line ${above ? "bottom-full mb-2" : "top-full mt-2"}`}
         data-mention-list
       >
         {choices.map((c, i) => (

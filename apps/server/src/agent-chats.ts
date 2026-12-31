@@ -379,6 +379,9 @@ export function createAgentChats(app: FastifyInstance) {
     if (reviewing) db.update(agentTaskChats).set({ reviewing }).where(and(eq(agentTaskChats.taskId, taskId), eq(agentTaskChats.chatId, chatId))).run();
   }
 
+  /** Message seq is unique across all threads, so the next one comes after every thread's last. */
+  const globalSeq = () => (db.$client.prepare("SELECT COALESCE(MAX(seq), 0) AS m FROM agent_messages").get() as { m: number }).m;
+
   function transferReviews(chat: Row, next: string) {
     const linked = db.select({ task: agentTasks }).from(agentTasks)
       .innerJoin(agentTaskChats, eq(agentTaskChats.taskId, agentTasks.id))
@@ -677,7 +680,6 @@ export function createAgentChats(app: FastifyInstance) {
           .select({ seq: agentMessages.seq })
           .from(agentMessages)
           .where(eq(agentMessages.threadId, threadOf(id)))
-          .orderBy(desc(agentMessages.seq))
           .limit(1)
           .get();
         if (lastRow) {
@@ -700,7 +702,7 @@ export function createAgentChats(app: FastifyInstance) {
               spaceId,
               projectId: chat.projectId,
               threadId: threadOf(id),
-              seq: lastRow.seq + 1,
+              seq: globalSeq() + 1,
               fromType: "system",
               fromUserId: caller.userId,
               kind: "status_update",
@@ -1366,7 +1368,7 @@ export function createAgentChats(app: FastifyInstance) {
         if (pausedTools?.length) {
           db.update(agentMessages).set({ activity: pausedTools }).where(eq(agentMessages.id, active.id)).run();
         }
-        const maxSeq = all.at(-1)?.seq ?? 0;
+        const maxSeq = globalSeq();
         db.insert(agentMessages)
           .values({
             id: randomUUID(),

@@ -79,7 +79,7 @@ import { PaneResizeHandle, splitPaneKey, usePaneState } from "./pane";
 import { AgentMark, Ago, agentState, Button, cardClass, clock, IconButton, Picker, QuotaRing, StatusText } from "./parts";
 import { FileTypeIcon, inlineImage, RichText } from "./RichText";
 import { Talk } from "./Timeline";
-import { ChatProcessLog } from "./ToolLog";
+import { ChatProcessLog, withoutAsides } from "./ToolLog";
 import { UsagePill } from "./Usage";
 
 const HEAD = "flex h-12 shrink-0 items-center gap-1 border-b border-line px-2 @3xl:px-3";
@@ -2173,7 +2173,7 @@ const Said = memo(function Said({
         {m.activity?.length ? <ChatProcessLog tools={m.activity} active={false} /> : null}
         <AgentTalks talks={talks} />
         <div ref={bodyRef} data-chat-message-body="" data-sender={m.senderName}>
-          <RichText text={m.body} files={m.files} className="text-sm" />
+          <RichText text={withoutAsides(m.body, m.activity)} files={m.files} className="text-sm" />
         </div>
         {/* Pictures shown in the text aren't shown again under it. */}
         <FileList files={m.files.filter((f) => !m.body.includes(`](${f.url})`) || !inlineImage(f.mimeType))} />

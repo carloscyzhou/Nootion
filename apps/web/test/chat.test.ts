@@ -32,7 +32,7 @@ import { agentDoing, agentState } from "../src/agents/parts";
 import { AgentCascadeMenu, defaultOf } from "../src/agents/ModelPicker";
 import { RichText } from "../src/agents/RichText";
 import { ComposerErrorBar } from "../src/agents/MessageBox";
-import { ChatProcessLog, scrollDeltaToClearBottom } from "../src/agents/ToolLog";
+import { ChatProcessLog, scrollDeltaToClearBottom, withoutAsides } from "../src/agents/ToolLog";
 
 const message = (id: string, seq: number, more: Partial<AgentMessageInfo> = {}) => ({ id, seq, fromType: "human", kind: "message", replyToId: null, ...more }) as AgentMessageInfo;
 const answer = (id: string, seq: number, replyToId: string) => message(id, seq, { fromType: "agent", replyToId });
@@ -116,7 +116,12 @@ describe("a conversation", () => {
 
     // Expanded process log renders Thinking directly as prose interleaved chronologically with tool calls
     const live = renderToStaticMarkup(createElement(ChatProcessLog, { tools: [{ ...thought, id: "said-a" }, tool], active: true, defaultOpen: true }));
-    expect(live.split("data-chat-process-list")[0]).toContain("Analyze bug");
+    // While working, thoughts are in view without opening anything; tools stay folded rows.
+    const working = renderToStaticMarkup(createElement(ChatProcessLog, { tools: [{ ...thought, id: "said-a" }, tool], active: true }));
+    expect(working.split("data-chat-process-list")[1]).toContain("Analyze bug");
+    expect(working).not.toContain("data-chat-progress");
+    expect(working).toContain('aria-expanded="false"');
+    expect(live).toContain("data-chat-thinking-prose");
     const thought2: AgentToolUse = { id: "th2", at: "2026-12-30T00:01:50.000Z", name: "Thinking", what: "Verify fix", status: "success", output: "Verify fix" };
     const expandedHtml = renderToStaticMarkup(createElement(ChatProcessLog, { tools: [thought, tool, thought2], active: false, defaultOpen: true }));
     expect(expandedHtml).toContain("data-chat-thinking-prose");
@@ -429,9 +434,10 @@ it("renders thinking/progress and process list above the step checklist and comp
   const progressIdx = html.indexOf("data-chat-progress");
   const listIdx = html.indexOf("data-chat-process-list");
   const stepsIdx = html.indexOf("Step 1");
-  expect(progressIdx).toBeGreaterThan(-1);
-  expect(listIdx).toBeGreaterThan(progressIdx);
+  expect(progressIdx).toBe(-1);
+  expect(listIdx).toBeGreaterThan(-1);
   expect(stepsIdx).toBeGreaterThan(listIdx);
+  expect(html.split("data-chat-process-list")[1]).toContain("Checking layout details");
 
   expect(scrollDeltaToClearBottom(820, 900, 180)).toBe(116);
   expect(scrollDeltaToClearBottom(600, 900, 180)).toBe(0);
@@ -619,4 +625,14 @@ it("shows a proposal once and removes its action when live status changes", () =
   expect(render([], true)).toContain("disabled");
   expect(render([{ ...proposal, status: "todo" }])).toBe("");
   expect(render([{ ...proposal, status: "cancelled" }])).toBe("");
+});
+
+it("drops asides already shown in the process from the answer", () => {
+  const at = "2026-12-30T00:00:00.000Z";
+  const said = (id: string, output: string): AgentToolUse => ({ id: `said-${id}`, at, name: "Thinking", what: output, output, status: "success" });
+  const activity = [said("1", "先看任务。"), said("2", "正在读取。")];
+  expect(withoutAsides("先看任务。\n正在读取。\n结论：已修好。", activity)).toBe("结论：已修好。");
+  expect(withoutAsides("结论在这。先看任务。", activity)).toBe("结论在这。先看任务。");
+  expect(withoutAsides("先看任务。", activity)).toBe("先看任务。");
+  expect(withoutAsides("答案", null)).toBe("答案");
 });

@@ -429,7 +429,9 @@ export function ChatProcessLog({
 }) {
   const steps = all.find((u) => u.id === PLAN_TOOL_ID)?.steps ?? [];
   const tools = all.filter((u) => u.id !== PLAN_TOOL_ID);
-  const [open, setOpen] = useState(defaultOpen);
+  // While it works its thoughts are in view (each tool a folded row); once answered, all of it folds away.
+  const [open, setOpen] = useState(defaultOpen || active);
+  useEffect(() => setOpen(defaultOpen || active), [active, defaultOpen]);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const rootRef = useRef<HTMLDivElement>(null);
@@ -637,7 +639,7 @@ export function ChatProcessLog({
         )}
         {tools.length > 0 && <ChevronRight size={14} className={`shrink-0 transition-transform ${open ? "rotate-90" : ""}`} aria-hidden />}
       </button>
-      {progress && (
+      {progress && !open && (
         <p className="line-clamp-2 text-xs text-pretty text-dim [overflow-wrap:anywhere]" title={progress} data-chat-progress>
           {progress}
         </p>
@@ -646,4 +648,16 @@ export function ChatProcessLog({
       {steps.length > 0 && (active || open) && <StepList steps={steps} />}
     </div>
   );
+}
+
+/** The answer without what was already said along the way: some CLIs (Antigravity) send every aside again in the answer. */
+export function withoutAsides(body: string, activity: AgentToolUse[] | null | undefined): string {
+  const asides = (activity ?? []).filter((u) => u.id?.startsWith("said-")).map((u) => (u.output ?? "").trim()).filter(Boolean);
+  let rest = body;
+  for (const aside of asides) {
+    const at = rest.indexOf(aside);
+    if (at < 0 || rest.slice(0, at).trim()) continue;
+    rest = rest.slice(at + aside.length);
+  }
+  return rest.trim() ? rest.trimStart() : body;
 }
