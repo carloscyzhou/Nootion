@@ -308,7 +308,10 @@ export function Board({
       )}
 
       {/* On a phone: one lane at a time */}
-      <div className="mb-3 flex h-9 shrink-0 items-center gap-2 overflow-x-auto [scrollbar-width:none] @2xl:hidden" role="tablist">
+      <div
+        className={`mb-3 flex h-9 shrink-0 items-center gap-2 overflow-x-auto [scrollbar-width:none] @2xl:hidden ${mobileHeader.compact ? "max-md:hidden" : ""}`}
+        role="tablist"
+      >
         {OPEN_STAGES.map((stage) => {
           const active = mobileStage === stage;
           const count = groups[stage].length + (stage === "active" ? visibleChats.length : 0);

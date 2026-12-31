@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { FastifyPluginAsync, FastifyRequest } from "fastify";
 import { eq, inArray, like } from "drizzle-orm";
 import { countFileBlocks, renameFileBlocks, sendAttachment, uploadedMimeType, type AttachmentRow } from "../attachments.js";
-import { sendThumbnail } from "../thumbnails.js";
+import { removeThumbnails, sendThumbnail } from "../thumbnails.js";
 import { fileStore, streamToTemp } from "../files.js";
 import { agentFiles, attachments, pages } from "../db/schema.js";
 import { CONTENT_FIELD, editContent, readContent } from "../collab.js";
@@ -168,6 +168,7 @@ export const attachmentRoutes: FastifyPluginAsync = async (app) => {
     }
     db.delete(attachments).where(eq(attachments.id, a.id)).run();
     await fileStore(dataDir).remove(a.id);
+    await removeThumbnails(dataDir, a.id);
     audit(db, req, { action: "file.deleted", target: { type: "page", id: own.id, label: own.title }, details: { file: a.filename } });
     return { deleted: true, blocks, cells };
   });

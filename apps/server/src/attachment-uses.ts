@@ -5,6 +5,7 @@ import type { Db } from "./db/index.js";
 import { attachments, attachmentUnused, pages, syncLinks } from "./db/schema.js";
 import { yDocToProsemirrorJSON, type Collab, type ProseMirrorNode } from "./collab.js";
 import { fileStore, isFileBusy } from "./files.js";
+import { removeThumbnails } from "./thumbnails.js";
 
 /**
  * Which attached files are still shown somewhere. A file is named by its id: in page content and history
@@ -208,7 +209,10 @@ export function sweepUnusedAttachments(db: Db, collab: Collab | null, dataDir: s
       return old;
     });
     const store = fileStore(dataDir);
-    for (const id of expired) await store.remove(id);
+    for (const id of expired) {
+      await store.remove(id);
+      await removeThumbnails(dataDir, id);
+    }
     return expired.length;
   })().finally(() => {
     sweeping = null;

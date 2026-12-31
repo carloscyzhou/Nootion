@@ -5,6 +5,7 @@ import { agentFiles, attachments } from "./db/schema.js";
 import { attachmentIdFromUrl, t } from "@nootion/shared";
 import type { ProseMirrorNode } from "./collab.js";
 import { fileStore, isFileBusy } from "./files.js";
+import { removeThumbnails } from "./thumbnails.js";
 
 export type AttachmentRow = typeof attachments.$inferSelect;
 
@@ -148,6 +149,7 @@ export function cleanOrphanFiles(db: Db, dataDir: string): Promise<number> {
     for (const id of ids) {
       if (known.has(id) || isFileBusy(id)) continue;
       await store.remove(id);
+      await removeThumbnails(dataDir, id);
       removed++;
     }
     return removed;

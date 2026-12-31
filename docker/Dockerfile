@@ -31,9 +31,9 @@ ENV NODE_ENV=production \
     DATA_DIR=/data \
     WEB_DIR=/app/web
 WORKDIR /app
-# Text of attached PDFs (poppler) and OCR of images and scans (tesseract, French and English), for search.
+# Text of attached PDFs (poppler), OCR of images and scans (tesseract, French and English), and image thumbnails (imagemagick).
 RUN apt-get update \
- && apt-get install -y --no-install-recommends poppler-utils tesseract-ocr tesseract-ocr-fra tesseract-ocr-eng \
+ && apt-get install -y --no-install-recommends poppler-utils tesseract-ocr tesseract-ocr-fra tesseract-ocr-eng imagemagick libmagickcore-6.q16-6-extra \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=build /out /app
 RUN mkdir -p /data && chown node:node /data

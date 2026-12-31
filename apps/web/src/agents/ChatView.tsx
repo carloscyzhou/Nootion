@@ -1000,6 +1000,80 @@ export function mergeChatMessages(existing: readonly AgentMessageInfo[], incomin
   return [...byId.values()].sort((a, b) => a.seq - b.seq);
 }
 
+/**
+ * Reconciles a cached chat page with the latest server window (and any intermediate pages fetched
+ * when >30 new messages arrived at once). Messages within `[latest.oldestSeq, ∞)` are replaced
+ * authoritatively by `latest.messages` so withdrawals, reorders, edits, answeredAt/readBy/activity
+ * and linked task updates are reflected without full-history refetch.
+ */
+export function reconcileChatWindow(
+  prev: {
+    messages: AgentMessageInfo[];
+    tasks: Record<string, AgentTaskInfo[]>;
+    talks?: Record<string, AgentChatTalkInfo[]>;
+    hasMore?: boolean;
+    oldestSeq?: number | null;
+    latestSeq?: number | null;
+    nextBeforeSeq?: number | null;
+  },
+  latest: {
+    messages: AgentMessageInfo[];
+    tasks: Record<string, AgentTaskInfo[]>;
+    talks?: Record<string, AgentChatTalkInfo[]>;
+    hasMore?: boolean;
+    oldestSeq?: number | null;
+    latestSeq?: number | null;
+    nextBeforeSeq?: number | null;
+  },
+  bridge: readonly AgentMessageInfo[] = [],
+  bridgeTasks: Record<string, AgentTaskInfo[]> = {},
+  bridgeTalks: Record<string, AgentChatTalkInfo[]> = {},
+) {
+  if (!latest.messages.length) {
+    return {
+      messages: [] as AgentMessageInfo[],
+      tasks: {} as Record<string, AgentTaskInfo[]>,
+      talks: {} as Record<string, AgentChatTalkInfo[]>,
+      hasMore: false,
+      oldestSeq: null as number | null,
+      latestSeq: null as number | null,
+      nextBeforeSeq: null as number | null,
+    };
+  }
+  const cutoff = latest.oldestSeq ?? latest.messages[0]!.seq;
+  const keptEarlier = prev.messages.filter((m) => m.seq < cutoff);
+  const keptBridge = bridge.filter((m) => m.seq < cutoff);
+  const messages = mergeChatMessages(mergeChatMessages(keptEarlier, keptBridge), latest.messages);
+  const presentIds = new Set(messages.map((m) => m.id));
+  const tasks: Record<string, AgentTaskInfo[]> = {};
+  for (const [id, list] of Object.entries(prev.tasks)) {
+    if (presentIds.has(id)) tasks[id] = list;
+  }
+  for (const [id, list] of Object.entries(bridgeTasks)) {
+    if (presentIds.has(id)) tasks[id] = list;
+  }
+  for (const m of latest.messages) delete tasks[m.id];
+  for (const [id, list] of Object.entries(latest.tasks)) {
+    if (presentIds.has(id)) tasks[id] = list;
+  }
+  const talks: Record<string, AgentChatTalkInfo[]> = {};
+  for (const [id, list] of Object.entries(prev.talks ?? {})) {
+    if (presentIds.has(id)) talks[id] = list;
+  }
+  for (const [id, list] of Object.entries(bridgeTalks)) {
+    if (presentIds.has(id)) talks[id] = list;
+  }
+  for (const m of latest.messages) delete talks[m.id];
+  for (const [id, list] of Object.entries(latest.talks ?? {})) {
+    if (presentIds.has(id)) talks[id] = list;
+  }
+  const oldestSeq = messages[0]?.seq ?? latest.oldestSeq ?? null;
+  const latestSeq = messages.at(-1)?.seq ?? latest.latestSeq ?? null;
+  const hasMore = keptEarlier.length > 0 ? Boolean(prev.hasMore) : Boolean(latest.hasMore);
+  const nextBeforeSeq = keptEarlier.length > 0 ? (prev.nextBeforeSeq ?? oldestSeq) : (latest.nextBeforeSeq ?? null);
+  return { messages, tasks, talks, hasMore, oldestSeq, latestSeq, nextBeforeSeq };
+}
+
 /** The conversations about a project, or about all tasks, or those with one agent: which ones there are, and the one that is open. */
 export function ChatView({ spaces, project, agentIds }: { spaces: AgentSpace[]; project: AgentProject | null; agentIds?: string[] }) {
   const [params, setParams] = usePaneSearchParams();
@@ -1345,21 +1419,26 @@ function Conversation({
     queryKey: ["agents", spaceId, "chat", chat?.id],
     queryFn: async () => {
       const prev = qc.getQueryData<Read>(["agents", spaceId, "chat", chat!.id]);
-      if (prev && prev.latestSeq != null) {
-        const inc = await api<Read>(spacePath(spaceId, `/chats/${chat!.id}?limit=30&afterSeq=${prev.latestSeq}`));
-        const merged = mergeChatMessages(prev.messages, inc.messages);
-        return {
-          ...inc,
-          messages: merged,
-          tasks: { ...prev.tasks, ...inc.tasks },
-          talks: { ...(prev.talks ?? {}), ...(inc.talks ?? {}) },
-          hasMore: prev.hasMore,
-          oldestSeq: prev.oldestSeq ?? inc.oldestSeq ?? null,
-          latestSeq: merged.at(-1)?.seq ?? prev.latestSeq,
-          nextBeforeSeq: prev.nextBeforeSeq ?? null,
-        };
+      const latest = await api<Read>(spacePath(spaceId, `/chats/${chat!.id}?limit=30`));
+      if (!prev || prev.latestSeq == null) return latest;
+      const bridge: AgentMessageInfo[] = [];
+      const bridgeTasks: Record<string, AgentTaskInfo[]> = {};
+      const bridgeTalks: Record<string, AgentChatTalkInfo[]> = {};
+      if (latest.oldestSeq != null && latest.oldestSeq > prev.latestSeq) {
+        let cursor = prev.latestSeq;
+        for (let step = 0; step < 20; step++) {
+          const page = await api<Read>(spacePath(spaceId, `/chats/${chat!.id}?limit=30&afterSeq=${cursor}`));
+          if (!page.messages.length) break;
+          bridge.push(...page.messages);
+          Object.assign(bridgeTasks, page.tasks);
+          Object.assign(bridgeTalks, page.talks ?? {});
+          const pageLast = page.messages.at(-1)?.seq ?? cursor;
+          if (!page.hasMore || pageLast <= cursor || pageLast >= latest.oldestSeq) break;
+          cursor = pageLast;
+        }
       }
-      return api<Read>(spacePath(spaceId, `/chats/${chat!.id}?limit=30`));
+      const reconciled = reconcileChatWindow(prev, latest, bridge, bridgeTasks, bridgeTalks);
+      return { ...latest, ...reconciled };
     },
     enabled: !!chat,
     // News come by themselves; this only makes up for a lost one.
@@ -1498,10 +1577,11 @@ function Conversation({
   const hasMoreOlder = olderPages ? olderPages.hasMore : Boolean(read.data?.hasMore && read.data?.nextBeforeSeq != null);
 
   const recallingIds = useRef(new Set<string>());
-  const rawServerMessages = useMemo(
-    () => mergeChatMessages(olderPages?.messages ?? [], read.data?.messages ?? []),
-    [olderPages?.messages, read.data?.messages],
-  );
+  const rawServerMessages = useMemo(() => {
+    const cutoff = read.data?.oldestSeq ?? Infinity;
+    const older = (olderPages?.messages ?? []).filter((m) => m.seq < cutoff);
+    return mergeChatMessages(older, read.data?.messages ?? []);
+  }, [olderPages?.messages, read.data?.messages, read.data?.oldestSeq]);
   const serverMessages = inTurn(rawServerMessages.filter((m) => (m.kind !== "status_update" || isSwitchNotice(m)) && !recallingIds.current.has(m.id)));
   const { messages, optimisticById } = mergeOptimisticMessages(serverMessages, optimistic, spaceId, `chat:${chat?.id ?? NEW}`);
   const last = messages.at(-1);
@@ -1652,8 +1732,10 @@ function Conversation({
         if (id) {
           try {
             // Reconcile before marking failed: a dropped/timed-out response may still have persisted on the server.
-            const latest = await api<Read>(spacePath(spaceId, `/chats/${id}`));
-            qc.setQueryData<Read>(["agents", spaceId, "chat", id], latest);
+            const latest = await api<Read>(spacePath(spaceId, `/chats/${id}?limit=30`));
+            qc.setQueryData<Read>(["agents", spaceId, "chat", id], (now) =>
+              now ? { ...latest, ...reconcileChatWindow(now, latest) } : latest,
+            );
             const recentHuman = latest.messages.filter((m) => m.fromType === "human");
             if (matchesServerOptimistic(opt, recentHuman)) {
               keep(sendingOf(`chat:${id}`), NONE_SENT, (all) => all.filter((x) => x.tempId !== opt.tempId));
@@ -1740,19 +1822,22 @@ function Conversation({
   const [selection, setSelection] = useState<{ text: string; sender: string; top: number; left: number } | null>(null);
   const [annotating, setAnnotating] = useState<{ text: string; sender: string; top: number; left: number } | null>(null);
   const [note, setNote] = useState("");
+  const [prependVersion, setPrependVersion] = useState(0);
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (!el || !pendingAnchorRef.current) return;
+    const { prevHeight, prevTop } = pendingAnchorRef.current;
+    pendingAnchorRef.current = null;
+    programmaticScrollRef.current = true;
+    el.scrollTop = prevTop + (el.scrollHeight - prevHeight);
+    requestAnimationFrame(() => {
+      programmaticScrollRef.current = false;
+    });
+  }, [prependVersion]);
+
   useLayoutEffect(() => {
     const el = scroller.current;
     if (!el) return;
-    if (pendingAnchorRef.current) {
-      const { prevHeight, prevTop } = pendingAnchorRef.current;
-      pendingAnchorRef.current = null;
-      programmaticScrollRef.current = true;
-      el.scrollTop = prevTop + (el.scrollHeight - prevHeight);
-      requestAnimationFrame(() => {
-        programmaticScrollRef.current = false;
-      });
-      return;
-    }
     if (paneShown && atBottom) {
       programmaticScrollRef.current = true;
       el.scrollTop = el.scrollHeight;
@@ -1760,16 +1845,19 @@ function Conversation({
         programmaticScrollRef.current = false;
       });
     }
-  }, [last?.id, waiting, shown, paneShown, atBottom, read.data?.liveActivity?.tools.length, olderPages?.messages.length]);
+  }, [last?.id, waiting, shown, paneShown, atBottom, read.data?.liveActivity?.tools.length]);
 
   const loadOlder = useCallback(async () => {
     if (!chat || !hasMoreOlder || nextBeforeSeq == null || loadingOlderRef.current) return;
     loadingOlderRef.current = true;
     setLoadingOlder(true);
-    const el = scroller.current;
-    if (el) pendingAnchorRef.current = { prevHeight: el.scrollHeight, prevTop: el.scrollTop };
     try {
       const res = await api<Read>(spacePath(spaceId, `/chats/${chat.id}?limit=30&beforeSeq=${nextBeforeSeq}`));
+      // Capture scroll anchor right before committing prepended messages so scrolling or new messages during the request never distort it.
+      const el = scroller.current;
+      if (el && res.messages.length > 0) {
+        pendingAnchorRef.current = { prevHeight: el.scrollHeight, prevTop: el.scrollTop };
+      }
       setOlderPages((prev) => ({
         messages: mergeChatMessages(res.messages, prev?.messages ?? []),
         tasks: { ...(prev?.tasks ?? {}), ...res.tasks },
@@ -1777,6 +1865,7 @@ function Conversation({
         nextBeforeSeq: res.nextBeforeSeq ?? null,
         hasMore: Boolean(res.hasMore && res.nextBeforeSeq != null),
       }));
+      if (res.messages.length > 0) setPrependVersion((v) => v + 1);
     } catch {
       pendingAnchorRef.current = null;
     } finally {
@@ -1784,6 +1873,14 @@ function Conversation({
       setLoadingOlder(false);
     }
   }, [chat, hasMoreOlder, nextBeforeSeq, spaceId]);
+
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el || !paneShown || !shown || !hasMoreOlder || loadingOlderRef.current) return;
+    if (el.scrollHeight <= el.clientHeight + 24) {
+      void loadOlder();
+    }
+  }, [paneShown, shown, hasMoreOlder, messages.length, loadOlder]);
 
   useEffect(() => {
     if (!canEdit || !paneShown) return;
@@ -1860,7 +1957,7 @@ function Conversation({
   return (
     <FilePreviewProvider onOpenFile={openFilePreview}>
       <section className="flex min-w-0 flex-1 flex-col bg-card" data-conversation={chat?.id ?? NEW}>
-        <div className={HEAD}>
+        <div className={`${HEAD} ${mobileHeader.compact ? "max-md:hidden" : ""}`}>
           {listCollapsed && (
             <IconButton
               label={t("agents.chat.listExpand")}

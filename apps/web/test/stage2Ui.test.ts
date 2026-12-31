@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AgentChatInfo, AgentMessageInfo, AgentTaskInfo } from "@nootion/shared";
 import { boardTabCounts, filterTasksByUser } from "../src/agents/Board";
-import { mergeChatMessages } from "../src/agents/ChatView";
+import { mergeChatMessages, reconcileChatWindow } from "../src/agents/ChatView";
 import { buildTaskChain } from "../src/agents/CollaborationView";
 import { attachmentThumbnailUrl } from "../src/agents/Files";
 import { nextMobileHeaderState } from "../src/agents/mobileHeader";
@@ -160,31 +160,80 @@ describe("Stage 2 UI helpers", () => {
     expect(merged.map((m) => `${m.id}:${m.body}`)).toEqual(["m-1:hi", "m-2:updated", "m-3:hi"]);
   });
 
-  it("handles mobile header auto-collapse thresholds, programmatic scroll immunity, and keyboard collapse", () => {
+  it("reconciles latest window to reflect withdrawals, updates, and >30 message bridges without gaps", () => {
+    const prev = {
+      messages: [makeMsg("m-1", 1, "old1"), makeMsg("m-2", 2, "old2"), makeMsg("m-3", 3, "withdrawn"), makeMsg("m-4", 4, "orig")],
+      tasks: {},
+      hasMore: true,
+      oldestSeq: 1,
+      latestSeq: 4,
+      nextBeforeSeq: 1,
+    };
+    const latest = {
+      messages: [makeMsg("m-2", 2, "old2"), { ...makeMsg("m-4", 4, "answered"), answeredAt: "2026-12-31T00:00:00Z" }, makeMsg("m-5", 5, "new")],
+      tasks: {},
+      hasMore: true,
+      oldestSeq: 2,
+      latestSeq: 5,
+      nextBeforeSeq: 2,
+    };
+    const rec = reconcileChatWindow(prev, latest);
+    expect(rec.messages.map((m) => `${m.id}:${m.body}`)).toEqual(["m-1:old1", "m-2:old2", "m-4:answered", "m-5:new"]);
+    expect(rec.messages.find((m) => m.id === "m-4")?.answeredAt).toBe("2026-12-31T00:00:00Z");
+    expect(rec.hasMore).toBe(true);
+    expect(rec.oldestSeq).toBe(1);
+    expect(rec.latestSeq).toBe(5);
+  });
+
+  it("handles mobile header auto-collapse thresholds, cumulative slow scroll, programmatic scroll immunity, and keyboard collapse", () => {
     // Programmatic scroll (e.g. auto-follow bottom or anchor restore) never toggles
     expect(
       nextMobileHeaderState({ scrollTop: 300, lastScrollTop: 100, collapsed: false, programmatic: true, keyboardOpen: false, nowMs: 1000, lastToggleMs: 0 }),
-    ).toEqual({ collapsed: false, toggled: false });
+    ).toMatchObject({ collapsed: false, toggled: false });
 
     // Down scroll past threshold collapses
     expect(
       nextMobileHeaderState({ scrollTop: 120, lastScrollTop: 60, collapsed: false, programmatic: false, keyboardOpen: false, nowMs: 1000, lastToggleMs: 0 }),
-    ).toEqual({ collapsed: true, toggled: true });
+    ).toMatchObject({ collapsed: true, toggled: true });
+
+    // Cumulative slow scroll (10px steps) collapses once cumulative >= 28px
+    let collapsed = false;
+    let last = 20;
+    let anchor = 20;
+    let dir: "down" | "up" | null = null;
+    for (const top of [30, 40, 50]) {
+      const r = nextMobileHeaderState({
+        scrollTop: top,
+        lastScrollTop: last,
+        anchorScrollTop: anchor,
+        direction: dir,
+        collapsed,
+        programmatic: false,
+        keyboardOpen: false,
+        nowMs: 2000,
+        lastToggleMs: 0,
+      });
+      collapsed = r.collapsed;
+      last = top;
+      anchor = r.anchorScrollTop;
+      dir = r.direction;
+    }
+    expect(collapsed).toBe(true);
 
     // Cooldown prevents jitter
     expect(
       nextMobileHeaderState({ scrollTop: 40, lastScrollTop: 120, collapsed: true, programmatic: false, keyboardOpen: false, nowMs: 1050, lastToggleMs: 1000 }),
-    ).toEqual({ collapsed: true, toggled: false });
+    ).toMatchObject({ collapsed: true, toggled: false });
 
     // Up scroll past threshold restores
     expect(
       nextMobileHeaderState({ scrollTop: 60, lastScrollTop: 120, collapsed: true, programmatic: false, keyboardOpen: false, nowMs: 1300, lastToggleMs: 1000 }),
-    ).toEqual({ collapsed: false, toggled: true });
+    ).toMatchObject({ collapsed: false, toggled: true });
 
     // Virtual keyboard forces compact
     expect(
       nextMobileHeaderState({ scrollTop: 0, lastScrollTop: 0, collapsed: false, programmatic: false, keyboardOpen: true, nowMs: 1500, lastToggleMs: 1000 }),
-    ).toEqual({ collapsed: true, toggled: true });
+    ).toMatchObject({ collapsed: true, toggled: true });
   });
 
   it("derives thumbnail URLs only for internal attachment URLs", () => {

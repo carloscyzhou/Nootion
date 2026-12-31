@@ -3,6 +3,10 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 export interface MobileScrollDecisionInput {
   scrollTop: number;
   lastScrollTop: number;
+  /** Scroll position where the current uninterrupted scroll direction started (defaults to lastScrollTop). */
+  anchorScrollTop?: number;
+  /** Current uninterrupted scroll direction. */
+  direction?: "down" | "up" | null;
   collapsed: boolean;
   programmatic: boolean;
   keyboardOpen: boolean;
@@ -13,35 +17,61 @@ export interface MobileScrollDecisionInput {
   cooldownMs?: number;
 }
 
+export interface MobileScrollDecisionResult {
+  collapsed: boolean;
+  toggled: boolean;
+  anchorScrollTop: number;
+  direction: "down" | "up" | null;
+}
+
 /**
  * Pure state transition for mobile header auto-collapse on real scroll containers.
+ * Accumulates displacement along the same scroll direction and resets the anchor on direction reversal.
  * Ignores programmatic scrolls (auto-follow bottom, history anchor restore) and enforces
  * direction thresholds + cooldown to prevent jitter from new messages or minor touch drift.
  */
-export function nextMobileHeaderState(input: MobileScrollDecisionInput): { collapsed: boolean; toggled: boolean } {
+export function nextMobileHeaderState(input: MobileScrollDecisionInput): MobileScrollDecisionResult {
   if (input.keyboardOpen) {
-    return { collapsed: true, toggled: !input.collapsed };
+    return { collapsed: true, toggled: !input.collapsed, anchorScrollTop: input.scrollTop, direction: null };
   }
   if (input.programmatic) {
-    return { collapsed: input.collapsed, toggled: false };
+    return { collapsed: input.collapsed, toggled: false, anchorScrollTop: input.scrollTop, direction: null };
   }
   const downThreshold = input.downThreshold ?? 28;
   const upThreshold = input.upThreshold ?? 24;
   const cooldownMs = input.cooldownMs ?? 180;
   if (input.scrollTop <= 16) {
-    return { collapsed: false, toggled: input.collapsed };
+    return { collapsed: false, toggled: input.collapsed, anchorScrollTop: input.scrollTop, direction: null };
   }
+
+  const step = input.scrollTop - input.lastScrollTop;
+  let direction = input.direction ?? null;
+  let anchorScrollTop = input.anchorScrollTop ?? input.lastScrollTop;
+
+  if (step > 0) {
+    if (direction !== "down") {
+      direction = "down";
+      anchorScrollTop = input.lastScrollTop;
+    }
+  } else if (step < 0) {
+    if (direction !== "up") {
+      direction = "up";
+      anchorScrollTop = input.lastScrollTop;
+    }
+  }
+
   if (input.nowMs - input.lastToggleMs < cooldownMs) {
-    return { collapsed: input.collapsed, toggled: false };
+    return { collapsed: input.collapsed, toggled: false, anchorScrollTop, direction };
   }
-  const delta = input.scrollTop - input.lastScrollTop;
-  if (!input.collapsed && delta >= downThreshold && input.scrollTop > 40) {
-    return { collapsed: true, toggled: true };
+
+  const cumulative = input.scrollTop - anchorScrollTop;
+  if (!input.collapsed && direction === "down" && cumulative >= downThreshold && input.scrollTop > 40) {
+    return { collapsed: true, toggled: true, anchorScrollTop: input.scrollTop, direction };
   }
-  if (input.collapsed && delta <= -upThreshold) {
-    return { collapsed: false, toggled: true };
+  if (input.collapsed && direction === "up" && cumulative <= -upThreshold) {
+    return { collapsed: false, toggled: true, anchorScrollTop: input.scrollTop, direction };
   }
-  return { collapsed: input.collapsed, toggled: false };
+  return { collapsed: input.collapsed, toggled: false, anchorScrollTop, direction };
 }
 
 interface MobileHeaderContextValue {
@@ -71,12 +101,16 @@ export function MobileHeaderProvider({ resetKey, children }: { resetKey: string;
   const compactRef = useRef(false);
   compactRef.current = compact;
   const lastScrollTopRef = useRef(0);
+  const anchorScrollTopRef = useRef(0);
+  const directionRef = useRef<"down" | "up" | null>(null);
   const lastToggleMsRef = useRef(0);
   const keyboardOpenRef = useRef(false);
 
   useEffect(() => {
     setCompact(false);
     lastScrollTopRef.current = 0;
+    anchorScrollTopRef.current = 0;
+    directionRef.current = null;
     lastToggleMsRef.current = 0;
   }, [resetKey]);
 
@@ -117,6 +151,8 @@ export function MobileHeaderProvider({ resetKey, children }: { resetKey: string;
 
   const resetScroll = useCallback(() => {
     lastScrollTopRef.current = 0;
+    anchorScrollTopRef.current = 0;
+    directionRef.current = null;
   }, []);
 
   const reportScroll = useCallback((scrollTop: number, opts?: { programmatic?: boolean }) => {
@@ -128,6 +164,8 @@ export function MobileHeaderProvider({ resetKey, children }: { resetKey: string;
     const res = nextMobileHeaderState({
       scrollTop,
       lastScrollTop: lastScrollTopRef.current,
+      anchorScrollTop: anchorScrollTopRef.current,
+      direction: directionRef.current,
       collapsed: compactRef.current,
       programmatic: !!opts?.programmatic,
       keyboardOpen: keyboardOpenRef.current,
@@ -139,6 +177,8 @@ export function MobileHeaderProvider({ resetKey, children }: { resetKey: string;
       setCompact(res.collapsed);
     }
     lastScrollTopRef.current = scrollTop;
+    anchorScrollTopRef.current = res.anchorScrollTop;
+    directionRef.current = res.direction;
   }, []);
 
   const value = useMemo(

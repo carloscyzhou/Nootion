@@ -359,6 +359,7 @@ export function Timeline({
   only,
   sendBack = 0,
   onSentBack,
+  onScrollTop,
 }: {
   taskId: string | null;
   projectId?: string | null;
@@ -368,6 +369,7 @@ export function Timeline({
   /** Not 0: what is written says what must change, and sends the task back. Every new number leads to the message box. */
   sendBack?: number;
   onSentBack?: () => void;
+  onScrollTop?: (scrollTop: number) => void;
 }) {
   const { spaceId, canComment, showOthers, allAgents, tasks, openTask } = useAgentSpace();
   const current = tasks.find(x => x.id === taskId);
@@ -469,7 +471,10 @@ export function Timeline({
           </div>
         </div>
       )}
-      <div className={`ag-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain pt-1 pb-6 ${pad}`}>
+      <div
+        className={`ag-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain pt-1 pb-6 ${pad}`}
+        onScroll={onScrollTop ? (e) => onScrollTop(e.currentTarget.scrollTop) : undefined}
+      >
         {error && (
           <div className="flex items-center gap-3">
             <ErrorText error={error} />

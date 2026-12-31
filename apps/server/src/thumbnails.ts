@@ -27,6 +27,23 @@ function thumbCachePath(dataDir: string, id: string, maxDim: number): string {
   return path.join(dir, `${id}-${maxDim}.jpg`);
 }
 
+/** Removes any cached thumbnail files generated for an attachment/file id. */
+export async function removeThumbnails(dataDir: string, id: string): Promise<void> {
+  const dir = path.join(dataDir, "thumbnails");
+  let names: string[];
+  try {
+    names = await fs.promises.readdir(dir);
+  } catch {
+    return;
+  }
+  const prefix = `${id}-`;
+  await Promise.all(
+    names
+      .filter((name) => name.startsWith(prefix))
+      .map((name) => fs.promises.rm(path.join(dir, name), { force: true }).catch(() => {})),
+  );
+}
+
 async function runResizer(src: string, out: string, maxDim: number): Promise<boolean> {
   const candidates: Array<{ cmd: string; args: string[] }> =
     process.platform === "darwin"

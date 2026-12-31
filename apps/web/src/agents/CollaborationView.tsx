@@ -197,9 +197,9 @@ export function CollaborationView({ task }: { task: AgentTaskInfo }) {
   const reviewerAgent = task.reviewerAgentId ? allAgents.find((a) => a.id === task.reviewerAgentId) : undefined;
   const handoffAgent = task.pendingHandoffToAgentId ? allAgents.find((a) => a.id === task.pendingHandoffToAgentId) : undefined;
 
-  const initiatorUserId = task.initiatorUserId ?? (task.ownerUserId || null);
+  const initiatorUserId = task.initiatorUserId ?? null;
   const initiatorUser = initiatorUserId ? userById.get(initiatorUserId) : undefined;
-  const initiatorName = task.initiatorName ?? initiatorUser?.name ?? task.ownerName ?? null;
+  const initiatorName = task.initiatorName ?? initiatorUser?.name ?? null;
   const dispatcherHuman =
     !dispatcherAgent && task.createdByType === "human" ? userById.get(task.createdById) : undefined;
   const dispatcherName =
@@ -299,7 +299,7 @@ export function CollaborationView({ task }: { task: AgentTaskInfo }) {
               kind={reviewerAgent ? "agent" : "human"}
               agent={reviewerAgent}
               name={reviewerAgent?.name ?? task.reviewerName}
-              avatarUrl={!reviewerAgent ? users.data?.find((u) => u.name === task.reviewerName)?.avatarUrl : undefined}
+              avatarUrl={undefined}
               subtitle={reviewerAgent ? agentState(reviewerAgent) : undefined}
               onClick={reviewerAgent ? () => openAgent(reviewerAgent.identityId, task.project?.id ?? null) : undefined}
               dataRole="reviewer"
