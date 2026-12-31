@@ -161,7 +161,7 @@ describe("command lines of several makers", () => {
     expect(signedOutIn("AssertionError: expected the login page to show 401")).toBeNull();
   });
 
-  it("allows Nootion MCP in Grok work but only named read tools in answers", async () => {
+  it("always approves Grok work (headless) but only named read tools in answers", async () => {
     const answer = buildAnswerInvocation("grok-build", home, "Read a page").args;
     expect(answer).toContain("--allow=mcp__nootion-agent__read_page");
     expect(answer).not.toContain("--allow=mcp__nootion-agent");
@@ -170,7 +170,7 @@ describe("command lines of several makers", () => {
       install("grok"),
       `#!/bin/sh
 for arg in "$@"; do
-  if [ "$arg" = '--allow=mcp__nootion-agent' ]; then
+  if [ "$arg" = '--always-approve' ]; then
     echo '{"type":"result","is_error":false,"result":"MCP completed"}'
     exit 0
   fi
@@ -184,6 +184,7 @@ echo '{"type":"result","is_error":true,"error":"No one can approve this action i
     >[0]);
     expect(result.text).toBe("MCP completed");
     expect(invocation("grok-build", "work", "x", home, home).args).toContain("--deny=Bash(git push --force*)");
+    expect(answer).not.toContain("--always-approve");
   });
 
   it.each([

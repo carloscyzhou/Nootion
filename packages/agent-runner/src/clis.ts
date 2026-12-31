@@ -257,13 +257,10 @@ const CLIS: Record<AgentCliKind, Cli> = {
     dirs: [".grok/bin"],
     work: (prompt) => ({
       args: [
-        ...["-p", prompt, "--output-format", "json", "--no-auto-update", "--permission-mode", "acceptEdits"],
-        // Headless MCP calls otherwise ask for approval and cancel the turn.
-        ...each("--allow", [`mcp__${SERVER}`]),
-        ...each(
-          "--allow",
-          commands((c) => `Bash(${c}:*)`),
-        ),
+        // Grok's acceptEdits still asks for every unlisted shell command, and a headless
+        // `-p` run has no one to approve, so the whole turn is cancelled. Unattended runs
+        // use --always-approve (Grok's documented mode for scripts/CI); --deny still applies.
+        ...["-p", prompt, "--output-format", "json", "--no-auto-update", "--always-approve"],
         ...each("--deny", ["Bash(git push --force*)", "Bash(git push -f*)"]),
       ],
     }),
