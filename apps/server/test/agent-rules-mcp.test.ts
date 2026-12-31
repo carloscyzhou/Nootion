@@ -1954,6 +1954,10 @@ describe("MCP global & project rules read, server-verified human authorization, 
         ["Add never commit changes to rules without approval to global rules.", "- never commit changes"],
         ["把“强制推送”加入全局规则的禁止事项", "- 强制推送"],
         ["把强制推送加入全局规则的禁止列表", "- 强制推送"],
+        ["把强制推送加入全局禁止规则", "- 强制推送"],
+        ["把“强制推送”加入全局禁止规则", "- 强制推送"],
+        ["把强制推送加入全局黑名单规则", "- 强制推送"],
+        ["把强制推送加入全局禁用操作规则中", "- 强制推送"],
       ];
       for (const [body, content] of trailingEnCases) {
         const msgId = await say(body);
@@ -1970,6 +1974,27 @@ describe("MCP global & project rules read, server-verified human authorization, 
         });
         expect(res.error).toBe(true);
         expect(res.text).toMatch(/authorization_content_mismatch/i);
+      }
+
+      // The scope before "规则" may still be a known one, or the project's own name.
+      const named = (await alice.post(url(spaceS, "/projects"), { name: "支付系统", rules: "- Use Vitest." })).json().project as { id: string };
+      const namedChat = (await alice.post(url(spaceS, "/chats"), { agentId: aliceAgent.id, projectId: named.id })).json().chat as { id: string };
+      for (const [i, body] of ["把 Keep PRs small 加入支付系统规则", "把 Use Jest 加入当前项目规则中"].entries()) {
+        const msgId = ((await alice.post(url(spaceS, `/chats/${namedChat.id}/messages`), { body })).json() as { message: { id: string } }).message.id;
+        const snap = (await callTool(mcp, "rules_read", { scope: "project", project_id: named.id, space_id: spaceS })).json() as AgentRulesSnapshot;
+        const res = await callTool(mcp, "rules_update", {
+          scope: "project",
+          project_id: named.id,
+          mode: "append",
+          content: ["- Keep PRs small", "- Use Jest"][i],
+          expected_version: snap.version,
+          source_kind: "chat",
+          chat_id: namedChat.id,
+          message_id: msgId,
+          user_confirmed: true,
+          space_id: spaceS,
+        });
+        expect(res.error, res.text).toBe(false);
       }
     } finally {
       await mcp.close();

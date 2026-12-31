@@ -618,10 +618,12 @@ function extractAuthorizedPayloads(
 
     // Case 3: Chinese "把/将 <payload> 加入/纳入/添加/追加到 全局/项目规则" (append only; nothing meaningful after scope)
     if (mode === "append") {
-      const zhBeforeVerb =
-        /(?:把|将)\s*(.+?)\s*(?:加入|添加|追加|纳入|写入|补充)(?:到|至)?\s*(?:全局|空间|本项目|项目|[\w\u4e00-\u9fff-]{1,24})?(?:规则|规范|准则)(?:中|里|内)?(.*)$/i.exec(
-          line,
-        );
+      // Only known scope names: a wildcard would swallow qualifiers such as "全局禁止规则" and invert the meaning.
+      const named = projectName?.trim() ? `|${escapeRe(projectName.trim())}` : "";
+      const zhBeforeVerb = new RegExp(
+        `(?:把|将)\\s*(.+?)\\s*(?:加入|添加|追加|纳入|写入|补充)(?:到|至)?\\s*(?:全局|空间级?|(?:本|当前|该)?项目${named})?\\s*的?(?:规则|规范|准则)(?:中|里|内)?(.*)$`,
+        "i",
+      ).exec(line);
       if (zhBeforeVerb?.[1] && !stripTrailingPoliteness(zhBeforeVerb[2] ?? "").replace(/[\s,，。.;；!！]+/g, "")) {
         const norm = normalizeRuleText(zhBeforeVerb[1]);
         if (norm) payloads.push([norm]);
