@@ -5,7 +5,7 @@ import path from "node:path";
 import type { AgentKind, AgentPairInput, AgentPairResponse } from "@nootion/shared";
 import { accountOf } from "./account.js";
 import { detectAvailableClis, findCli } from "./clis.js";
-import { defaultDataDir, pruneAccountProfiles, registerProfile, resolveUserProfile, writeUserMcpConfig, type RunnerProfile } from "./profile.js";
+import { defaultDataDir, ensureProfileDirs, pruneAccountProfiles, registerProfile, resolveUserProfile, writeUserMcpConfig, type RunnerProfile } from "./profile.js";
 import { say } from "./say.js";
 
 /** The name of the MCP server added to each CLI. Not "nootion": that one may be the person's own access. */
@@ -328,6 +328,7 @@ export async function connectComputer(opts: {
 
   // Never register isolated sub-accounts (explicit dataDir) into profiles.json; they live in accounts.json.
   if (firstAgent?.ownerUserId && !opts.dataDir) registerProfile(home, profile);
+  if (profile.serviceId && !opts.dataDir) ensureProfileDirs(profile);
   opts.onProfile?.(profile);
 
   const connected = keep({ ...answer, agents: mainResponseAgents }, home, profile.dataDir, profile.profileId);

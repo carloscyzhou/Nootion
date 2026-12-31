@@ -61,9 +61,13 @@ const FORWARDED_ENV_KEYS = [
   "LC_ALL",
   "XDG_CONFIG_HOME",
   "XDG_DATA_HOME",
+  "XDG_CACHE_HOME",
+  "XDG_STATE_HOME",
   "CLAUDE_CONFIG_DIR",
   "CODEX_HOME",
+  "COPILOT_HOME",
   "GEMINI_CLI_HOME",
+  "NOOTION_PROFILE",
   "NOOTION_ACCOUNT_ID",
   "NOOTION_DATA_DIR",
   "NOOTION_CLI_CONFIG_DIR",
@@ -95,6 +99,10 @@ export function launchAgent(home: string, node: string, searchPath: string, env:
     ...(mergedEnv.TMPDIR ? ([["TMPDIR", mergedEnv.TMPDIR]] as [string, string][]) : []),
     ...FORWARDED_ENV_KEYS.flatMap((k) => (mergedEnv[k] ? ([[k, mergedEnv[k]!]] as [string, string][]) : [])),
   ];
+  const seen = new Set(vars.map(([k]) => k));
+  for (const [k, v] of Object.entries(profile?.env ?? {})) {
+    if (v && !seen.has(k)) vars.push([k, v]);
+  }
   const envXml = vars.map(([k, v]) => `<key>${xml(k)}</key><string>${xml(v)}</string>`).join("");
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

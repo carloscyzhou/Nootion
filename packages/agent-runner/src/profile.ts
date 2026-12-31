@@ -3,6 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { AgentKind } from "@nootion/shared";
+import { say } from "./say.js";
+import type { ServiceProfile } from "./service.js";
 
 /** Isolated local runner profile for one Nootion user on this machine. */
 export interface RunnerProfile {
@@ -12,6 +14,8 @@ export interface RunnerProfile {
   baseUrl: string;
   /** Directory storing agents.json, projects.json, config.json, runner.lock, runner.pid, runner.log, .sessions.json, mcp/. */
   dataDir: string;
+  /** Isolated CLI home/config directory for multi-user profiles (omitted for legacy single-user `~/.nootion`). */
+  cliConfigDir?: string;
   /** Default workspace repository folder for tasks without a project repo. */
   defaultRepoDir: string;
   /** Service label suffix: "" for legacy single-user default profile, profileId for multi-user isolated profiles. */
@@ -131,29 +135,46 @@ export function resolveUserProfile(
 ): RunnerProfile {
   const baseUrl = normalizeBaseUrl(opts.baseUrl);
   const existing = listProfiles(home);
+  const legacyDir = defaultDataDir(home);
+  const withCliDir = (p: RunnerProfile): RunnerProfile =>
+    p.serviceId && !p.cliConfigDir ? { ...p, cliConfigDir: path.join(p.dataDir, "cli-home") } : p;
+
+  const matchedList = existing.filter((p) => p.ownerUserId === opts.ownerUserId && normalizeBaseUrl(p.baseUrl) === baseUrl);
+  const matched =
+    matchedList.find((p) => !p.serviceId || path.resolve(p.dataDir) === path.resolve(legacyDir)) ??
+    matchedList[0];
 
   if (opts.explicitProfile) {
     const explicitId = slugify(opts.explicitProfile);
     const byId = existing.find((p) => p.profileId === explicitId);
-    if (byId) return byId;
+    if (byId) {
+      if (byId.ownerUserId && opts.ownerUserId && (byId.ownerUserId !== opts.ownerUserId || normalizeBaseUrl(byId.baseUrl) !== baseUrl)) {
+        throw new Error(
+          say(
+            `隔离配置「${explicitId}」已属于另一位 Nootion 用户（${byId.ownerName || byId.ownerUserId}），禁止覆盖。请更换 --profile 名称或不指定 --profile 自动隔离。`,
+            `Profile "${explicitId}" already belongs to another Nootion user (${byId.ownerName || byId.ownerUserId}). Choose a different --profile name or omit --profile for automatic isolation.`,
+          ),
+        );
+      }
+      return withCliDir({ ...byId, ownerName: opts.ownerName || byId.ownerName });
+    }
+    // Keep 1:1 mapping per (baseUrl, ownerUserId) so the same user cannot create duplicate profiles/locks.
+    if (matched) return withCliDir({ ...matched, ownerName: opts.ownerName || matched.ownerName });
+    const dataDir = path.join(legacyDir, "users", explicitId);
     return {
       profileId: explicitId,
       ownerUserId: opts.ownerUserId,
       ownerName: opts.ownerName ?? "",
       baseUrl,
-      dataDir: path.join(defaultDataDir(home), "users", explicitId),
+      dataDir,
+      cliConfigDir: path.join(dataDir, "cli-home"),
       defaultRepoDir: path.join(home, "Nootion", "users", explicitId),
       serviceId: explicitId,
       updatedAt: new Date().toISOString(),
     };
   }
 
-  const matchedList = existing.filter((p) => p.ownerUserId === opts.ownerUserId && normalizeBaseUrl(p.baseUrl) === baseUrl);
-  const legacyDir = defaultDataDir(home);
-  const matched =
-    matchedList.find((p) => !p.serviceId || path.resolve(p.dataDir) === path.resolve(legacyDir)) ??
-    matchedList[0];
-  if (matched) return { ...matched, ownerName: opts.ownerName || matched.ownerName };
+  if (matched) return withCliDir({ ...matched, ownerName: opts.ownerName || matched.ownerName });
 
   const profileId = profileIdFor(baseUrl, opts.ownerUserId, opts.ownerName);
   const legacyFile = path.join(legacyDir, "agents.json");
@@ -175,15 +196,77 @@ export function resolveUserProfile(
     };
   }
 
+  const dataDir = path.join(legacyDir, "users", profileId);
   return {
     profileId,
     ownerUserId: opts.ownerUserId,
     ownerName: opts.ownerName ?? "",
     baseUrl,
-    dataDir: path.join(defaultDataDir(home), "users", profileId),
+    dataDir,
+    cliConfigDir: path.join(dataDir, "cli-home"),
     defaultRepoDir: path.join(home, "Nootion", "users", profileId),
     serviceId: profileId,
     updatedAt: new Date().toISOString(),
+  };
+}
+
+/** Isolated CLI & temp environment variables for a multi-user profile (empty for legacy single-user `~/.nootion`). */
+export function cliEnvForProfile(
+  profile: Pick<RunnerProfile, "profileId" | "serviceId" | "dataDir" | "cliConfigDir">,
+): Record<string, string> {
+  if (!profile.serviceId) return {};
+  const cliConfigDir = profile.cliConfigDir ?? path.join(profile.dataDir, "cli-home");
+  return {
+    NOOTION_PROFILE: profile.profileId,
+    NOOTION_DATA_DIR: profile.dataDir,
+    NOOTION_CLI_CONFIG_DIR: cliConfigDir,
+    CLAUDE_CONFIG_DIR: path.join(cliConfigDir, ".claude"),
+    CODEX_HOME: path.join(cliConfigDir, ".codex"),
+    GEMINI_CLI_HOME: cliConfigDir,
+    COPILOT_HOME: path.join(cliConfigDir, ".copilot"),
+    XDG_CONFIG_HOME: path.join(cliConfigDir, ".config"),
+    XDG_DATA_HOME: path.join(cliConfigDir, ".local", "share"),
+    XDG_CACHE_HOME: path.join(cliConfigDir, ".cache"),
+    XDG_STATE_HOME: path.join(cliConfigDir, ".local", "state"),
+    TMPDIR: path.join(profile.dataDir, "tmp"),
+  };
+}
+
+/** Pre-creates isolated data, CLI config, and temp directories for a multi-user profile. */
+export function ensureProfileDirs(
+  profile: Pick<RunnerProfile, "profileId" | "serviceId" | "dataDir" | "cliConfigDir">,
+): Record<string, string> {
+  fs.mkdirSync(profile.dataDir, { recursive: true, mode: 0o700 });
+  const env = cliEnvForProfile(profile);
+  if (!profile.serviceId) return env;
+  for (const key of [
+    "NOOTION_CLI_CONFIG_DIR",
+    "CLAUDE_CONFIG_DIR",
+    "CODEX_HOME",
+    "COPILOT_HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_STATE_HOME",
+    "TMPDIR",
+  ] as const) {
+    const dir = env[key];
+    if (dir) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  }
+  const cliDir = env.NOOTION_CLI_CONFIG_DIR!;
+  fs.mkdirSync(path.join(cliDir, ".gemini"), { recursive: true, mode: 0o700 });
+  return env;
+}
+
+/** ServiceProfile for running a Nootion user's isolated runner via LaunchAgent / systemd / cron / Windows login. */
+export function serviceProfileForUser(
+  profile: Pick<RunnerProfile, "profileId" | "serviceId" | "dataDir" | "cliConfigDir">,
+): ServiceProfile | undefined {
+  if (!profile.serviceId) return undefined;
+  return {
+    dataDir: profile.dataDir,
+    serviceId: profile.serviceId,
+    env: cliEnvForProfile(profile),
   };
 }
 

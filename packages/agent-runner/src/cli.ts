@@ -27,8 +27,8 @@ import {
 import { accountOf } from "./account.js";
 import { detectAvailableClis, findCli, isolatedCliSpawnEnv, ownClis, saveOwnCli } from "./clis.js";
 import { Fleet } from "./fleet.js";
-import { readInstanceLock } from "./lock.js";
-import { defaultDataDir, findProfile, listProfiles, pruneAccountProfiles, type RunnerProfile } from "./profile.js";
+import { formatLockConflictMessage, isInstanceLockLive, readInstanceLock } from "./lock.js";
+import { defaultDataDir, ensureProfileDirs, findProfile, listProfiles, pruneAccountProfiles, serviceProfileForUser, type RunnerProfile } from "./profile.js";
 import { AgentRunner, type AgentRunnerConfig } from "./runner.js";
 import { checkAndStageRunnerUpdate, installedRunnerPath, sha256File } from "./self-update.js";
 import { detectGuiSession } from "./session.js";
@@ -77,7 +77,14 @@ function resolveTargetProfile(
   home: string,
   profileArg?: string,
   accountArg?: string,
-): { dataDir: string; defaultRepoDir: string; service?: ServiceProfile; profileId?: string; managedAccount?: LocalRunnerAccount } {
+): {
+  dataDir: string;
+  defaultRepoDir: string;
+  service?: ServiceProfile;
+  profileId?: string;
+  profile?: RunnerProfile;
+  managedAccount?: LocalRunnerAccount;
+} {
   if (accountArg) {
     const acct = getAccount(home, accountArg);
     if (!acct) throw new Error(say(`未找到本地账号「${accountArg}」。`, `Local runner account "${accountArg}" not found.`));
@@ -92,19 +99,33 @@ function resolveTargetProfile(
   if (!profileArg) return { dataDir: defaultDataDir(home), defaultRepoDir: path.join(home, "Nootion") };
   const found = findProfile(home, profileArg);
   if (found) {
+    const normalized: RunnerProfile = found.serviceId && !found.cliConfigDir ? { ...found, cliConfigDir: path.join(found.dataDir, "cli-home") } : found;
     return {
-      dataDir: found.dataDir,
-      defaultRepoDir: found.defaultRepoDir,
-      profileId: found.profileId,
-      service: found.serviceId ? { dataDir: found.dataDir, serviceId: found.serviceId } : undefined,
+      dataDir: normalized.dataDir,
+      defaultRepoDir: normalized.defaultRepoDir,
+      profileId: normalized.profileId,
+      profile: normalized,
+      service: serviceProfileForUser(normalized),
     };
   }
   const dataDir = path.join(defaultDataDir(home), "users", profileArg);
+  const fallbackProfile: RunnerProfile = {
+    profileId: profileArg,
+    ownerUserId: "",
+    ownerName: "",
+    baseUrl: "",
+    dataDir,
+    cliConfigDir: path.join(dataDir, "cli-home"),
+    defaultRepoDir: path.join(home, "Nootion", "users", profileArg),
+    serviceId: profileArg,
+    updatedAt: new Date().toISOString(),
+  };
   return {
     dataDir,
-    defaultRepoDir: path.join(home, "Nootion", "users", profileArg),
+    defaultRepoDir: fallbackProfile.defaultRepoDir,
     profileId: profileArg,
-    service: { dataDir, serviceId: profileArg },
+    profile: fallbackProfile,
+    service: serviceProfileForUser(fallbackProfile),
   };
 }
 
@@ -139,25 +160,27 @@ async function main() {
         .map((c) => c.kind)
         .filter((k) => kinds.includes(k));
     pruneAccountProfiles(home);
-    const localSubAccounts = listAccounts(home)
-      .filter((a) => a.enabled)
-      .map((a) => {
-        const env = cliEnvForAccount(a);
-        let fp = a.fingerprint || accountOf(a.kind, home, env) || undefined;
-        if (!fp && a.kind === "antigravity") {
-          const probed = probeAntigravityAccount(home, a.cliConfigDir, isolatedCliSpawnEnv("antigravity", home, { ...process.env, ...env }));
-          if (probed?.fingerprint) {
-            fp = probed.fingerprint;
-            updateAccount(home, a.accountId, { fingerprint: probed.fingerprint, maskedHandle: probed.label });
-          }
-        }
-        // Only include sub-accounts that have a real local login or an existing connection.
-        const hasLogin = Boolean(fp || savedConnections(home, a.dataDir).length > 0);
-        return hasLogin
-          ? { accountId: a.accountId, kind: a.kind, label: a.label, dataDir: a.dataDir, serviceId: a.serviceId, fingerprint: fp }
-          : null;
-      })
-      .filter((x): x is NonNullable<typeof x> => Boolean(x));
+    const localSubAccounts = profileArg
+      ? []
+      : listAccounts(home)
+          .filter((a) => a.enabled)
+          .map((a) => {
+            const env = cliEnvForAccount(a);
+            let fp = a.fingerprint || accountOf(a.kind, home, env) || undefined;
+            if (!fp && a.kind === "antigravity") {
+              const probed = probeAntigravityAccount(home, a.cliConfigDir, isolatedCliSpawnEnv("antigravity", home, { ...process.env, ...env }));
+              if (probed?.fingerprint) {
+                fp = probed.fingerprint;
+                updateAccount(home, a.accountId, { fingerprint: probed.fingerprint, maskedHandle: probed.label });
+              }
+            }
+            // Only include sub-accounts that have a real local login or an existing connection.
+            const hasLogin = Boolean(fp || savedConnections(home, a.dataDir).length > 0);
+            return hasLogin
+              ? { accountId: a.accountId, kind: a.kind, label: a.label, dataDir: a.dataDir, serviceId: a.serviceId, fingerprint: fp }
+              : null;
+          })
+          .filter((x): x is NonNullable<typeof x> => Boolean(x));
     let resolvedProfile: RunnerProfile | null = null;
     const connected = await connectComputer({
       baseUrl: url,
@@ -178,7 +201,8 @@ async function main() {
       },
       onProfile: (p) => (resolvedProfile = p),
     });
-    if (connected[0]) {
+    const prof = resolvedProfile as RunnerProfile | null;
+    if (connected[0] && !prof?.serviceId) {
       const imported = await syncLocalAccounts(home, {
         baseUrl: connected[0].baseUrl,
         token: connected[0].token,
@@ -191,13 +215,12 @@ async function main() {
         console.log(say(`已自动同步 ${imported.synced} 个本地账号到 Nootion。`, `Synced ${imported.synced} local account(s) to Nootion.`));
       }
     }
-    const prof = resolvedProfile as RunnerProfile | null;
-    const serviceProfile: ServiceProfile | undefined = prof?.serviceId ? { dataDir: prof.dataDir, serviceId: prof.serviceId } : undefined;
+    const serviceProfile = prof ? serviceProfileForUser(prof) : undefined;
     const logPath = path.join(prof?.dataDir ?? defaultDataDir(home), "runner.log");
     const suffix = prof?.serviceId ? ` --profile ${prof.serviceId}` : "";
     // From here on they are there for every project: they work in the background, also after a restart.
     const how = args.includes("--no-service") ? null : installService(home, serviceProfile);
-    if (!args.includes("--no-service")) {
+    if (!args.includes("--no-service") && !prof?.serviceId) {
       const restored = restoreEnabledAccounts(home, {
         isRunning: (h, p, a) => savedConnections(h, a.dataDir).length === 0 || runningInBackground(h, p),
       });
@@ -447,7 +470,7 @@ async function main() {
     return;
   }
 
-  if (args[0] === "start") {
+  if (args[0] === "start" || (args[0] === "service" && args[1] === "install")) {
     warnIfNotGuiSession(home);
     if (args.includes("--all-accounts")) {
       const res = restoreEnabledAccounts(home);
@@ -455,6 +478,30 @@ async function main() {
       return;
     }
     const target = resolveTargetProfile(home, profileArg, accountArg);
+    if (target.profile?.serviceId) ensureProfileDirs(target.profile);
+    const liveLock = isInstanceLockLive(target.dataDir);
+    const bgRunning = runningInBackground(home, target.service);
+    if ((liveLock || bgRunning) && !takeover) {
+      const flag = target.managedAccount
+        ? `--account ${target.managedAccount.accountId}`
+        : target.service?.serviceId
+          ? `--profile ${target.service.serviceId}`
+          : "";
+      if (liveLock) {
+        console.log(formatLockConflictMessage(liveLock, flag));
+      } else {
+        const suffix = flag ? ` ${flag}` : "";
+        console.log(say(`已经在后台运行。停止：${runnerCommand()} stop${suffix}（或加 --takeover 接管）`, `Already running in the background. Stop: ${runnerCommand()} stop${suffix} (or pass --takeover)`));
+      }
+      return;
+    }
+    if (liveLock && takeover && liveLock.pid !== process.pid) {
+      try {
+        process.kill(liveLock.pid, "SIGTERM");
+      } catch {
+        // Already exited.
+      }
+    }
     console.log(keptText(installService(home, target.service), target.service?.serviceId));
     return;
   }
@@ -468,7 +515,8 @@ async function main() {
   }
 
   if (args[0] === "update") {
-    const baseUrl = readArg(args, "--url") ?? savedConnections(home)[0]?.baseUrl;
+    const target = resolveTargetProfile(home, profileArg, accountArg);
+    const baseUrl = readArg(args, "--url") ?? savedConnections(home, target.dataDir)[0]?.baseUrl ?? savedConnections(home)[0]?.baseUrl;
     if (!baseUrl) {
       throw new Error(say("未找到已连接的 Nootion 服务器地址，请加 --url <地址>。", "No connected Nootion server URL found. Pass --url <url>."));
     }
@@ -534,29 +582,31 @@ async function main() {
   }
 
   if (args[0] === "repos-dir") {
+    const target = resolveTargetProfile(home, profileArg, accountArg);
+    const scopedDataDir = target.service?.serviceId ? target.dataDir : undefined;
     if (args.includes("--clear")) {
-      saveReposDir(home, null);
-      console.log(say("已清除本机 GitHub 仓库根目录设置，恢复为默认扫描主目录。", "Cleared machine-wide GitHub repositories directory."));
+      saveReposDir(home, null, scopedDataDir);
+      console.log(say("已清除 GitHub 仓库根目录设置，恢复为默认目录。", "Cleared GitHub repositories directory."));
       return;
     }
     const dirArg = args[1] && !args[1].startsWith("-") ? args[1] : undefined;
     if (!dirArg) {
-      const current = savedReposDir(home);
+      const current = savedReposDir(home, scopedDataDir);
       console.log(
         current
-          ? say(`当前本机 GitHub 仓库根目录：${current}`, `Current GitHub repositories directory: ${current}`)
+          ? say(`当前 GitHub 仓库根目录：${current}`, `Current GitHub repositories directory: ${current}`)
           : say(
-              "尚未设置本机 GitHub 仓库根目录（默认扫描主目录）。设置方法：node ~/.nootion/runner.mjs repos-dir /你的/目录",
-              "No GitHub repositories directory set (defaults to scanning home). Set with: node ~/.nootion/runner.mjs repos-dir /path/to/dir",
+              "尚未设置 GitHub 仓库根目录。设置方法：node ~/.nootion/runner.mjs repos-dir /你的/目录",
+              "No GitHub repositories directory set. Set with: node ~/.nootion/runner.mjs repos-dir /path/to/dir",
             ),
       );
       return;
     }
-    const savedDir = saveReposDir(home, dirArg)!;
+    const savedDir = saveReposDir(home, dirArg, scopedDataDir)!;
     console.log(
       say(
-        `已设置本机 GitHub 仓库根目录：${savedDir}（本机所有 Agent 立即生效）`,
-        `Saved machine-wide GitHub repositories directory: ${savedDir} (applies to all agents on this computer immediately)`,
+        `已设置 GitHub 仓库根目录：${savedDir}`,
+        `Saved GitHub repositories directory: ${savedDir}`,
       ),
     );
     return;
@@ -595,22 +645,31 @@ async function main() {
         return;
       }
     }
+    if (target.profile?.serviceId) ensureProfileDirs(target.profile);
+    if (target.service?.env) {
+      for (const [k, v] of Object.entries(target.service.env)) {
+        if (v) process.env[k] = v;
+      }
+    }
     // The agents of this Nootion user on this computer, connected from Nootion.
     const kind = readArg(args, "--kind");
     const wanted = readArg(args, "--space");
     const space = wanted ? saved.flatMap((c) => c.spaces).find((s) => s.id === wanted || s.name === wanted) : undefined;
     if (wanted && !space) throw new Error(say(`没有接入名为「${wanted}」的空间。`, `Not connected to a space named "${wanted}".`));
     const projectOf = chooseProject({ home, dataDir: target.dataDir, defaultRepoDir: target.defaultRepoDir, repo: readArg(args, "--repo"), space: space?.id });
-    const findRepository = repositoryFinder(target.profileId ? target.dataDir : home, [projectOf("")]);
+    const isolatedDataDir = target.service?.serviceId ? target.dataDir : undefined;
+    const findRepository = repositoryFinder(home, [projectOf("")], isolatedDataDir);
+    const worktreesRoot = isolatedDataDir ? path.join(isolatedDataDir, "worktrees") : undefined;
     fleet = new Fleet({
       home,
       dataDir: target.dataDir,
       profileId: target.profileId,
+      profile: target.profile,
       managedAccount: target.managedAccount,
       takeover,
       background,
       ...(kind ? { only: (c) => c.kind === kind } : target.managedAccount ? { only: (c) => c.kind === target.managedAccount!.kind } : {}),
-      configOf: () => ({ repoDir: projectOf(""), repoOf: projectOf, findRepository }),
+      configOf: () => ({ repoDir: projectOf(""), repoOf: projectOf, findRepository, ...(worktreesRoot ? { worktreesRoot } : {}) }),
     });
     // In the background, one may still be installed.
     if (!background && !fleet.present().length) {

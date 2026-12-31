@@ -48,6 +48,8 @@ export interface AcquireLockOptions {
   baseUrl?: string;
   /** When true, sends SIGTERM to a live conflicting runner and takes over once it exits. */
   takeover?: boolean;
+  /** Max wait in ms after SIGTERM during takeover before escalating to SIGKILL (default 3_000). */
+  takeoverTimeoutMs?: number;
   /** Lock heartbeat freshness threshold in ms (default 90_000). */
   staleMs?: number;
   /** How often the live runner refreshes heartbeatAt in runner.lock (default 15_000). */
@@ -102,6 +104,38 @@ export function readInstanceLock(dataDir: string): RunnerLockRecord | null {
   } catch {
     return null;
   }
+}
+
+export function isInstanceLockLive(
+  dataDir: string,
+  opts?: {
+    staleMs?: number;
+    now?: () => number;
+    isPidAlive?: (pid: number) => boolean;
+    startOfPid?: (pid: number) => string;
+  },
+): RunnerLockRecord | null {
+  const existing = readInstanceLock(dataDir);
+  if (!existing) return null;
+  const alive = isLockAlive(
+    existing,
+    (opts?.now ?? Date.now)(),
+    opts?.staleMs ?? 90_000,
+    opts?.isPidAlive ?? defaultIsPidAlive,
+    opts?.startOfPid ?? defaultStartOfPid,
+  );
+  return alive ? existing : null;
+}
+
+export function formatLockConflictMessage(existing: RunnerLockRecord, profileFlag?: string): string {
+  const who = existing.userName || existing.userId;
+  const portText = existing.port ? `, port ${existing.port}` : "";
+  const portTextZh = existing.port ? `，端口 ${existing.port}` : "";
+  const suffix = profileFlag ? ` ${profileFlag}` : "";
+  return say(
+    `用户 ${who} 已在本机运行 runner（PID ${existing.pid}${portTextZh}），跳过重复启动。如需接管请加 --takeover，或先运行 stop${suffix}。`,
+    `Runner for user "${who}" is already running on this computer (PID ${existing.pid}${portText}). Pass --takeover to replace it, or run stop${suffix} first.`,
+  );
 }
 
 function isLockAlive(
@@ -254,14 +288,36 @@ export async function acquireInstanceLock(opts: AcquireLockOptions): Promise<Ins
       }
 
       if (opts.takeover && existing.pid !== pid) {
+        const waitMs = opts.takeoverTimeoutMs ?? 3000;
+        const pollMs = Math.min(100, Math.max(10, Math.floor(waitMs / 10)));
         try {
           signalPid(existing.pid, "SIGTERM");
         } catch {
           // Process already exited.
         }
-        const deadline = Date.now() + 3000;
+        const deadline = Date.now() + waitMs;
         while (Date.now() < deadline && isPidAlive(existing.pid)) {
-          await new Promise((r) => setTimeout(r, 100));
+          await new Promise((r) => setTimeout(r, pollMs));
+        }
+        if (isPidAlive(existing.pid)) {
+          try {
+            signalPid(existing.pid, "SIGKILL");
+          } catch {
+            // Process already exited.
+          }
+          const killDeadline = Date.now() + Math.min(1000, waitMs);
+          while (Date.now() < killDeadline && isPidAlive(existing.pid)) {
+            await new Promise((r) => setTimeout(r, pollMs));
+          }
+        }
+        if (isPidAlive(existing.pid)) {
+          await closeServer();
+          return {
+            acquired: false,
+            lockPath,
+            existing,
+            message: formatLockConflictMessage(existing),
+          };
         }
         reclaimedFrom = existing;
         fs.rmSync(lockPath, { force: true });
@@ -269,17 +325,11 @@ export async function acquireInstanceLock(opts: AcquireLockOptions): Promise<Ins
       }
 
       await closeServer();
-      const who = existing.userName || existing.userId;
-      const portText = existing.port ? `, port ${existing.port}` : "";
-      const portTextZh = existing.port ? `，端口 ${existing.port}` : "";
       return {
         acquired: false,
         lockPath,
         existing,
-        message: say(
-          `用户 ${who} 已在本机运行 runner（PID ${existing.pid}${portTextZh}），跳过重复启动。如需接管请加 --takeover，或先运行 stop。`,
-          `Runner for user "${who}" is already running on this computer (PID ${existing.pid}${portText}). Pass --takeover to replace it, or run stop first.`,
-        ),
+        message: formatLockConflictMessage(existing),
       };
     }
   }

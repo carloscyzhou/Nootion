@@ -7,7 +7,7 @@ import { detectAvailableClis, findCli, defaultsOf, tuningOf } from "./clis.js";
 import { connectFound, prepareMcp, savedComputers, savedConnections, type SavedConnection } from "./connect.js";
 import { FairCliQueue } from "./fair-queue.js";
 import { acquireInstanceLock, type AcquiredInstanceLock } from "./lock.js";
-import { defaultDataDir, writeUserMcpConfig } from "./profile.js";
+import { cliEnvForProfile, defaultDataDir, writeUserMcpConfig, type RunnerProfile } from "./profile.js";
 import { AgentRunner, isQuotaProbeDisabled, type AgentRunnerConfig } from "./runner.js";
 import {
   checkAndStageRunnerUpdate,
@@ -41,6 +41,8 @@ export class Fleet {
       dataDir?: string;
       /** Optional profile identifier when running in multi-user mode. */
       profileId?: string;
+      /** Optional isolated Nootion user profile (for CLI config/env/MCP isolation). */
+      profile?: RunnerProfile;
       /** Optional managed runner account for multi-account isolation on the same device. */
       managedAccount?: LocalRunnerAccount;
       /** Replace a live conflicting instance of the same Nootion user instead of exiting. */
@@ -82,8 +84,16 @@ export class Fleet {
     return this.mine().filter((c) => findCli(c.kind, this.opts.home));
   }
 
+  private get cliConfigDir(): string | undefined {
+    if (this.opts.managedAccount) return this.opts.managedAccount.cliConfigDir;
+    if (this.opts.profile?.serviceId) return this.opts.profile.cliConfigDir ?? path.join(this.opts.profile.dataDir, "cli-home");
+    return undefined;
+  }
+
   private get cliEnv(): Record<string, string | undefined> {
-    return this.opts.managedAccount ? { ...process.env, ...cliEnvForAccount(this.opts.managedAccount) } : process.env;
+    if (this.opts.managedAccount) return { ...process.env, ...cliEnvForAccount(this.opts.managedAccount) };
+    if (this.opts.profile?.serviceId) return { ...process.env, ...cliEnvForProfile(this.opts.profile) };
+    return process.env;
   }
 
   private queueFor(kind: AgentKind): FairCliQueue {
@@ -180,7 +190,7 @@ export class Fleet {
       await runner.stop();
     }
     for (const c of present) if (!this.refused.has(c.token)) void this.run(c);
-    if (!this.opts.managedAccount) {
+    if (!this.opts.managedAccount && !this.opts.profile?.serviceId) {
       const byBase = new Map<string, string>();
       for (const c of savedConnections(home, dataDir)) if (!byBase.has(c.baseUrl)) byBase.set(c.baseUrl, c.token);
       for (const [baseUrl, token] of byBase) {
@@ -231,7 +241,7 @@ export class Fleet {
     let mcpSaid: string | undefined;
     /** Before each start of the command line: also for accounts connected before it was set up for them. */
     const prepare = async () => {
-      const problem = await prepareMcp(c, home, this.opts.managedAccount?.cliConfigDir);
+      const problem = await prepareMcp(c, home, this.cliConfigDir);
       if (problem && problem !== mcpSaid) this.say(`${c.name}: Nootion MCP isn't available: ${problem}`);
       mcpSaid = problem;
       return problem;

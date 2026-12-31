@@ -1868,7 +1868,7 @@ export class AgentRunner {
           "GET",
           `/github/clone-credential?url=${encodeURIComponent(address)}`,
         );
-        const dir = cloneRepository(this.config.dataDir ?? os.homedir(), cred);
+        const dir = cloneRepository(os.homedir(), cred, this.config.dataDir);
         this.clonedRepos.set(address, dir);
         this.cloneFailedAt.delete(address);
         this.missing.delete(address);
