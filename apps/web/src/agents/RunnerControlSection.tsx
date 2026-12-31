@@ -41,7 +41,7 @@ const CLI_ROW = "flex h-14 min-w-0 items-center gap-3 px-4 @3xl:px-5";
 export function usePersonalRunners() {
   return useQuery({
     queryKey: ["personal-runners"],
-    queryFn: () => api<{ runners: PersonalRunnerInfo[]; commands: RunnerCommandInfo[] }>("/api/runner-control/runners"),
+    queryFn: () => api<{ runners: PersonalRunnerInfo[]; commands: RunnerCommandInfo[] }>("/runner-control/runners"),
     refetchInterval: (q) => {
       const cmds = q.state.data?.commands ?? [];
       const active = cmds.some((c) => c.status === "pending" || c.status === "running" || c.status === "waiting_callback");
@@ -93,7 +93,7 @@ export function RunnerControlSection({
 
   const dispatch = useMutation({
     mutationFn: (vars: { runnerId: string; input: RunnerCommandCreateInput }) =>
-      api<{ command: RunnerCommandInfo }>(`/api/runner-control/runners/${vars.runnerId}/commands`, {
+      api<{ command: RunnerCommandInfo }>(`/runner-control/runners/${vars.runnerId}/commands`, {
         method: "POST",
         body: vars.input,
       }),
@@ -104,7 +104,7 @@ export function RunnerControlSection({
   });
 
   const unbind = useMutation({
-    mutationFn: (runnerId: string) => api<{ ok: true }>(`/api/runner-control/runners/${runnerId}`, { method: "DELETE" }),
+    mutationFn: (runnerId: string) => api<{ ok: true }>(`/runner-control/runners/${runnerId}`, { method: "DELETE" }),
     onSuccess: () => {
       setUnbinding(null);
       invalidateAll();
@@ -450,7 +450,7 @@ export function BindRunnerModal({ onClose }: { onClose: () => void }) {
 
   const create = useMutation({
     mutationFn: (name: string) =>
-      api<{ binding: RunnerBindCodeInfo }>("/api/runner-control/bind-codes", {
+      api<{ binding: RunnerBindCodeInfo }>("/runner-control/bind-codes", {
         method: "POST",
         body: name.trim() ? { name: name.trim() } : {},
       }),
@@ -465,7 +465,7 @@ export function BindRunnerModal({ onClose }: { onClose: () => void }) {
 
   const live = useQuery({
     queryKey: ["personal-runner-bind", binding?.id],
-    queryFn: () => api<{ binding: RunnerBindCodeInfo }>(`/api/runner-control/bind-codes/${binding!.id}`),
+    queryFn: () => api<{ binding: RunnerBindCodeInfo }>(`/runner-control/bind-codes/${binding!.id}`),
     enabled: Boolean(binding?.id),
     refetchInterval: (q) => (q.state.data?.binding.status === "bound" || q.state.data?.binding.status === "expired" ? false : 2500),
   });
@@ -575,7 +575,7 @@ export function RemoteLoginModal({
 
   const startLogin = useMutation({
     mutationFn: () =>
-      api<{ command: RunnerCommandInfo }>(`/api/runner-control/runners/${runner.id}/commands`, {
+      api<{ command: RunnerCommandInfo }>(`/runner-control/runners/${runner.id}/commands`, {
         method: "POST",
         body: {
           type: "account_login_start",
@@ -589,7 +589,7 @@ export function RemoteLoginModal({
 
   const cmdQuery = useQuery({
     queryKey: ["personal-runner-cmd", commandId],
-    queryFn: () => api<{ command: RunnerCommandInfo }>(`/api/runner-control/commands/${commandId!}`),
+    queryFn: () => api<{ command: RunnerCommandInfo }>(`/runner-control/commands/${commandId!}`),
     enabled: Boolean(commandId),
     refetchInterval: (q) => {
       const s = q.state.data?.command.status;
@@ -614,7 +614,7 @@ export function RemoteLoginModal({
 
   const sendCallback = useMutation({
     mutationFn: () =>
-      api<{ command: RunnerCommandInfo }>(`/api/runner-control/runners/${runner.id}/commands`, {
+      api<{ command: RunnerCommandInfo }>(`/runner-control/runners/${runner.id}/commands`, {
         method: "POST",
         body: {
           type: "account_login_callback",
@@ -630,7 +630,7 @@ export function RemoteLoginModal({
 
   const cancelLogin = useMutation({
     mutationFn: () =>
-      api<{ command: RunnerCommandInfo }>(`/api/runner-control/runners/${runner.id}/commands`, {
+      api<{ command: RunnerCommandInfo }>(`/runner-control/runners/${runner.id}/commands`, {
         method: "POST",
         body: {
           type: "account_login_cancel",
