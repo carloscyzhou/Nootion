@@ -257,13 +257,7 @@ const CLIS: Record<AgentCliKind, Cli> = {
     dirs: [".grok/bin"],
     work: (prompt) => ({
       args: [
-        ...["-p", prompt, "--output-format", "json", "--no-auto-update", "--permission-mode", "acceptEdits"],
-        // Headless MCP calls otherwise ask for approval and cancel the turn.
-        ...each("--allow", [`mcp__${SERVER}`]),
-        ...each(
-          "--allow",
-          commands((c) => `Bash(${c}:*)`),
-        ),
+        ...["-p", prompt, "--output-format", "stream-json", "--include-partial-messages", "--no-auto-update", "--always-approve"],
         ...each("--deny", ["Bash(git push --force*)", "Bash(git push -f*)"]),
       ],
     }),
@@ -272,7 +266,8 @@ const CLIS: Record<AgentCliKind, Cli> = {
         "-p",
         prompt,
         "--output-format",
-        "json",
+        "stream-json",
+        "--include-partial-messages",
         "--no-auto-update",
         "--permission-mode",
         "plan",

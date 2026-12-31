@@ -232,6 +232,32 @@ export function toolsIn(event: Event, cwd: string): Pick<AgentToolUse, "name" | 
  * Same `id` allows runner and server to update the record in-place without duplicate entries.
  */
 export function toolEventsIn(event: Event, cwd: string, logDir?: string): ToolActivityUpdate[] {
+  // Grok Build emits OpenAI-shaped stream-json deltas.
+  const choices = Array.isArray(event.choices) ? event.choices.map(record) : [];
+  const delta = record(record(choices[0]).delta);
+  const grokThought = choices.length ? ([delta.thought, delta.reasoning, delta.thinking].find((v) => typeof v === "string") as string | undefined) : undefined;
+  if (grokThought) {
+    const id = String(event.id ?? delta.id ?? "grok-thinking").slice(0, 128);
+    const clean = summarizeToolOutput(grokThought, { logDir, callId: id, cwd });
+    const firstLine = clean.text.split("\n").map((l) => l.trim()).find(Boolean) ?? "";
+    return [{ id, name: "Thinking", what: firstLine.slice(0, 120), status: "running", outputState: "captured", output: clean.text, ...(clean.truncated ? { truncated: true } : {}) }];
+  }
+  if (delta.tool_call) {
+    const raw = record(delta.tool_call);
+    const id = [raw.id, raw.tool_call_id, event.id].find((v) => typeof v === "string" && v) as string | undefined;
+    const name = [raw.name, raw.tool_name, raw.toolName].find((v) => typeof v === "string" && v) as string | undefined;
+    if (name) {
+      const inp = summarizeToolInput(raw.input ?? raw.arguments ?? raw.parameters ?? raw.args, cwd);
+      return [{ ...(id ? { id: id.slice(0, 128) } : {}), name: normalizeName(name), what: purpose(raw, cwd), status: "running", ...(inp.text ? { input: inp.text } : {}), ...(inp.truncated ? { truncated: true } : {}) }];
+    }
+  }
+  if (Array.isArray(delta.plan)) {
+    const steps = delta.plan.map(record).flatMap((s): AgentPlanStep[] => {
+      const title = [s.content, s.title, s.text].find((v) => typeof v === "string" && v.trim()) as string | undefined;
+      return title ? [{ title: sanitizeSensitiveText(title.trim(), 200), status: /done|complete/i.test(String(s.status ?? "")) ? "done" : /active|progress|running/i.test(String(s.status ?? "")) ? "running" : "pending" }] : [];
+    });
+    if (steps.length) return [planUpdate(steps.slice(0, 30))];
+  }
   // Gemini streams standalone tool events. Reuse the same sanitization and lifecycle.
   if (event.type === "tool_use" && event.tool_id && event.tool_name) {
     const block = { type: "tool_use", id: event.tool_id, name: event.tool_name, input: event.parameters };
@@ -920,10 +946,10 @@ export function effectiveContextWindow(windowTokens: unknown, effectivePercent?:
 export function readUsage(raw: unknown): { tokens: number; inputTokens: number; outputTokens: number } {
   const usage = record(raw);
   // Codex counts what came from its cache as input too.
-  const cached = count(usage.cached_input_tokens) || count(record(usage.input_tokens_details).cached_tokens);
-  const inputTokens = Math.max(0, count(usage.input_tokens) - cached);
-  const said = count(usage.output_tokens);
-  const total = Math.max(0, count(usage.total_tokens) - cached);
+  const cached = count(usage.cached_input_tokens) || count(usage.cacheReadTokens) || count(record(usage.input_tokens_details).cached_tokens);
+  const inputTokens = Math.max(0, count(usage.input_tokens ?? usage.inputTokens) - cached);
+  const said = count(usage.output_tokens ?? usage.outputTokens);
+  const total = Math.max(0, count(usage.total_tokens ?? usage.totalTokens) - cached);
   const outputTokens = inputTokens || said ? Math.max(said, total - inputTokens) : 0;
   return { tokens: Math.max(total, inputTokens + outputTokens), inputTokens, outputTokens };
 }
@@ -1167,6 +1193,12 @@ export function watchRun(onProgress: (p: RunProgress) => void) {
         ...(limit ? { contextLimit: limit } : {}),
       });
     }
+    if (event.usage && typeof event.usage === "object") {
+      const u = readUsage(event.usage);
+      const ctx = readContextTokens(event.usage);
+      const limit = readContextLimit(event) ?? readContextLimit(event.usage);
+      if (u.tokens || ctx || limit) onProgress({ ...(u.tokens ? { tokens: u.tokens, inputTokens: u.inputTokens, outputTokens: u.outputTokens } : {}), ...(ctx ? { contextTokens: ctx } : {}), ...(limit ? { contextLimit: limit } : {}) });
+    }
     if (event.event === "init") {
       const init = record(event.init);
       const { model } = init;
@@ -1222,6 +1254,17 @@ export function asOneAnswer(stdout: string): string {
     .map(parse)
     .filter((e) => e !== null);
   if (!events.length) return stdout;
+  if (events.some((e) => Array.isArray(e.choices))) {
+    const end = [...events].reverse().find((e) => e.type === "result");
+    const usage = record(end?.usage ?? end?.token_usage ?? end?.tokenUsage);
+    const resultText = [end?.result, end?.text, end?.content].find((v) => typeof v === "string") as string | undefined;
+    const answer = events.map((e) => {
+      const choices = Array.isArray(e.choices) ? e.choices.map(record) : [];
+      const delta = record(record(choices[0]).delta);
+      return typeof delta.content === "string" ? delta.content : "";
+    }).join("");
+    return JSON.stringify([{ type: "result", result: resultText ?? answer, usage }]);
+  }
   const init = events.find((e) => e.type === "init" && e.session_id);
   if (init) {
     const end = events.filter((e) => e.type === "result").at(-1);

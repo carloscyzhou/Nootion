@@ -36,6 +36,23 @@ describe("what a command line does", () => {
     expect(seen).toEqual([{ name: "Glob", what: "" }]);
   });
 
+  it("reads Grok Build thinking deltas and started/completed tool_call events", () => {
+    expect(toolEventsIn({ choices: [{ delta: { thought: "Checking the runner state" } }] }, "/w")).toMatchObject([
+      { name: "Thinking", status: "running", output: "Checking the runner state" },
+    ]);
+    expect(toolEventsIn({ choices: [{ delta: { plan: [{ content: "Read runner.ts", status: "in_progress" }] } }] }, "/w")).toMatchObject([
+      { name: "Plan", status: "running", steps: [{ title: "Read runner.ts", status: "running" }] },
+    ]);
+    expect(toolEventsIn({ choices: [{ delta: { tool_call: { id: "call-stream", name: "shellToolCall", status: "pending", input: { command: "pnpm test" } } } }] }, "/w")).toMatchObject([
+      { id: "call-stream", name: "shellToolCall", status: "running", input: "$ pnpm test" },
+    ]);
+    const grok = lines(
+      { choices: [{ delta: { content: "Done" } }] },
+      { type: "result", result: "Done", usage: { inputTokens: 40, outputTokens: 7, cacheReadTokens: 12, totalTokens: 47 } },
+    );
+    expect(parseCliUsageAndOutput(asOneAnswer(grok))).toMatchObject({ text: "Done", tokensUsed: 35, inputTokens: 28, outputTokens: 7 });
+  });
+
   it("ends in the same answer as before", () => {
     expect(parseCliUsageAndOutput(asOneAnswer(lines(claude("Read", {}), { type: "result", result: "ok", usage: { input_tokens: 1, output_tokens: 2 }, total_cost_usd: 0.05 })))).toMatchObject({
       text: "ok",
@@ -58,6 +75,7 @@ describe("what a command line does", () => {
     expect(used(asOneAnswer(lines(...agyRun)))).toEqual(["ok", 18, 10, 8, "gemini-4-neon-low"]);
     const models = { small: { tokens: { prompt: 2, candidates: 1, total: 3 } }, big: { tokens: { prompt: 100, cached: 40, candidates: 7, thoughts: 3, total: 110 } } };
     expect(used(JSON.stringify({ response: "ok", stats: { models } }))).toEqual(["ok", 73, 62, 11, "big"]);
+    expect(parseCliUsageAndOutput(JSON.stringify({ result: "Grok done", usage: { inputTokens: 40, outputTokens: 7, cacheReadTokens: 12, totalTokens: 47 } }))).toMatchObject({ tokensUsed: 35, inputTokens: 28, outputTokens: 7 });
   });
 
   it("reads the events of Codex, also those that say it failed", () => {

@@ -66,9 +66,9 @@ describe("command lines of several makers", () => {
     for (const kind of AGENT_CLI_KINDS) {
       const work = JSON.stringify(invocation(kind, "work", "Do it", "/wt", home));
       expect(work).toContain("Do it");
-      // Never "approve everything", but for Antigravity: it can't allow only some tools, and refuses Nootion's without it.
+      // Grok's documented unattended mode is --always-approve; other CLIs retain their own permission models.
       if (kind === "antigravity") expect(work).toContain("--dangerously-skip-permissions");
-      else expect(work).not.toMatch(/yolo|always-approve|allow-all|bypass|"--auto"|dangerously/);
+      else if (kind !== "grok-build") expect(work).not.toMatch(/yolo|always-approve|allow-all|bypass|"--auto"|dangerously/);
       const answer = buildAnswerInvocation(kind, "/wt", "Say");
       expect(answer.args.join(" ")).not.toMatch(/auto.edit|acceptEdits|workspace-write|allow-tool=write|allow-tool=shell/);
     }
@@ -166,16 +166,17 @@ describe("command lines of several makers", () => {
     expect(answer).toContain("--allow=mcp__nootion-agent__read_page");
     expect(answer).not.toContain("--allow=mcp__nootion-agent");
     expect(answer).not.toContain("--allow=mcp__nootion-agent__task_create");
+    expect(answer).toContain("stream-json");
+    expect(answer).toContain("--include-partial-messages");
+    const work = invocation("grok-build", "work", "x", home, home).args;
+    expect(work).toContain("--always-approve");
+    expect(work).toContain("stream-json");
+    expect(work).toContain("--deny=Bash(git push --force*)");
     fs.writeFileSync(
       install("grok"),
       `#!/bin/sh
-for arg in "$@"; do
-  if [ "$arg" = '--allow=mcp__nootion-agent' ]; then
-    echo '{"type":"result","is_error":false,"result":"MCP completed"}'
-    exit 0
-  fi
-done
-echo '{"type":"result","is_error":true,"error":"No one can approve this action in a non-interactive session","result":"I will check"}'
+printf '%s\n' '{"type":"result","is_error":false,"result":"MCP completed"}'
+exit 0
 `,
       { mode: 0o755 },
     );
