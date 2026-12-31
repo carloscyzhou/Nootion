@@ -9,6 +9,7 @@ import {
   accountOf,
   buildAnswerInvocation,
   codexModels,
+  defaultCliAnswerer,
   defaultsOf,
   modelsListed,
   tuningOf,
@@ -252,6 +253,25 @@ describe("the account of a command line", () => {
     expect(planIn('{"type":"result","result":"Done"}', now)).toBeNull();
     expect(planIn('about "rate_limit_event"', now)).toBeNull();
     expect(planTold("antigravity", home)).toBeNull();
+  });
+
+  it("has the plan of Claude Code while it still works, and keeps it when it is stopped", async () => {
+    vi.stubEnv("PATH", "/usr/bin:/bin");
+    const event = (type: string, utilization: number) =>
+      JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "allowed", rateLimitType: type, utilization, resetsAt: Math.floor(Date.now() / 1000) + 3600 } });
+    const quoted = JSON.stringify({ type: "user", text: event("five_hour", 0.99) });
+    fs.writeFileSync(install("claude"), `#!/bin/sh\necho '${event("seven_day", 0.8)}'\necho '${event("five_hour", 0.07)}'\necho '${quoted}'\nexec sleep 30\n`, { mode: 0o755 });
+    const stop = new AbortController();
+    const run = defaultCliAnswerer({ kind: "claude-code", cwd: home, prompt: "Hi", signal: stop.signal } as Parameters<typeof defaultCliAnswerer>[0]);
+    const over = expect(run).rejects.toThrow();
+    const told = () => expect(planTold("claude-code", home)?.windows).toMatchObject([{ minutes: 300, usedPercent: 7 }, { minutes: 10_080, usedPercent: 80 }]);
+    try {
+      await vi.waitFor(told, { timeout: 5000 });
+    } finally {
+      stop.abort();
+    }
+    await over;
+    told();
   });
 
   it("ask Antigravity with the command its version has", async () => {

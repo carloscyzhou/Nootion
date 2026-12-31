@@ -12,7 +12,9 @@ import {
   XCircle,
 } from "lucide-react";
 import {
+  isValidTimeZone,
   t,
+  zonedInstant,
   type AgentChatInfo,
   type AgentScheduleCreateInput,
   type AgentScheduleFrequency,
@@ -156,11 +158,42 @@ function defaultTimeZone(): string {
   }
 }
 
-function toLocalDateTimeInput(iso: string | null): string {
-  const d = iso ? new Date(iso) : new Date(Date.now() + 30 * 60_000);
+/** Formats a UTC ISO timestamp (or now + 30m default) as YYYY-MM-DDTHH:mm in the given IANA time zone. */
+export function formatDateTimeInputInTimeZone(iso: string | null, timeZone: string, now = new Date()): string {
+  const d = iso ? new Date(iso) : new Date(now.getTime() + 30 * 60_000);
   if (Number.isNaN(d.getTime())) return "";
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const tz = isValidTimeZone(timeZone.trim()) ? timeZone.trim() : defaultTimeZone();
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: tz,
+    hourCycle: "h23",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).formatToParts(d);
+  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
+  const hh = String(Number(get("hour")) % 24).padStart(2, "0");
+  return `${get("year")}-${get("month")}-${get("day")}T${hh}:${get("minute")}`;
+}
+
+/** Parses a datetime-local string (YYYY-MM-DDTHH:mm) as wall-clock time in the given IANA time zone and returns UTC ISO. */
+export function parseDateTimeInputInTimeZone(localValue: string, timeZone: string): string | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(localValue.trim());
+  if (!m) return null;
+  const tz = timeZone.trim() || "UTC";
+  if (!isValidTimeZone(tz)) return null;
+  const [, y, mo, d, hh, mm, ss] = m;
+  const year = Number(y);
+  const month = Number(mo);
+  const day = Number(d);
+  const hour = Number(hh);
+  const minute = Number(mm);
+  const second = ss ? Number(ss) : 0;
+  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) return null;
+  const instant = zonedInstant(year, month, day, hour, minute, tz);
+  if (second) instant.setUTCSeconds(instant.getUTCSeconds() + second);
+  return Number.isNaN(instant.getTime()) ? null : instant.toISOString();
 }
 
 function formatDateTime(iso: string | null, timeZone?: string): string {
@@ -539,18 +572,19 @@ function ScheduleForm({
   onBack: () => void;
   onSaved: () => void;
 }) {
+  const initialTimeZone = initial?.timeZone ?? defaultTimeZone();
   const [spaceId, setSpaceId] = useState(initial?.spaceId ?? spaces[0]?.spaceId ?? "");
   const space = spaces.find((s) => s.spaceId === spaceId) ?? spaces[0];
   const [title, setTitle] = useState(initial?.title ?? "");
   const [prompt, setPrompt] = useState(initial?.prompt ?? "");
   const [kind, setKind] = useState<AgentScheduleKind>(initial?.kind ?? "once");
-  const [runAtLocal, setRunAtLocal] = useState(toLocalDateTimeInput(initial?.runAt ?? null));
+  const [runAtLocal, setRunAtLocal] = useState(() => formatDateTimeInputInTimeZone(initial?.runAt ?? null, initialTimeZone));
   const [frequency, setFrequency] = useState<AgentScheduleFrequency>(initial?.frequency ?? "daily");
   const [intervalValue, setIntervalValue] = useState(String(initial?.intervalValue ?? (initial?.frequency === "interval" ? 30 : 1)));
   const [weekdays, setWeekdays] = useState<number[]>(initial?.weekdays.length ? initial.weekdays : [1, 2, 3, 4, 5]);
   const [monthDay, setMonthDay] = useState(String(initial?.monthDay ?? 1));
   const [time, setTime] = useState(initial?.time ?? "09:00");
-  const [timeZone, setTimeZone] = useState(initial?.timeZone ?? defaultTimeZone());
+  const [timeZone, setTimeZone] = useState(initialTimeZone);
   const [targetType, setTargetType] = useState<AgentScheduleTargetType>(initial?.targetType ?? "chat");
   const [targetAgentId, setTargetAgentId] = useState(initial?.targetAgentId ?? "");
   const [targetChatId, setTargetChatId] = useState(initial?.targetChatId ?? "");
@@ -569,7 +603,8 @@ function ScheduleForm({
     mutationFn: () => {
       const parsedInterval = Math.max(1, Number.parseInt(intervalValue, 10) || 1);
       const parsedMonthDay = Math.min(31, Math.max(1, Number.parseInt(monthDay, 10) || 1));
-      const runAtIso = kind === "once" && runAtLocal ? new Date(runAtLocal).toISOString() : null;
+      const tz = timeZone.trim() || "UTC";
+      const runAtIso = kind === "once" && runAtLocal ? parseDateTimeInputInTimeZone(runAtLocal, tz) : null;
       const body: AgentScheduleCreateInput | AgentScheduleUpdateInput = {
         title: title.trim(),
         prompt: prompt.trim(),
@@ -580,7 +615,7 @@ function ScheduleForm({
         weekdays: kind === "recurring" && frequency === "weekly" ? weekdays : [],
         monthDay: parsedMonthDay,
         time,
-        timeZone: timeZone.trim() || "UTC",
+        timeZone: tz,
         targetType,
         targetAgentId: targetType === "self" ? targetAgentId || null : null,
         targetChatId: targetType === "chat" ? targetChatId || null : null,

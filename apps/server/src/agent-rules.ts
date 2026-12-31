@@ -97,7 +97,7 @@ function stripInlineQuotes(text: string): string {
 
 function splitDirectiveClauses(line: string): string[] {
   return line
-    .split(/(?<=[。！？?!;])|(?<=[a-z0-9\u4e00-\u9fff])\.(?=\s+[A-Z\u4e00-\u9fff])|\s+[—–]\s+|\s+--\s+/)
+    .split(/(?<=[。！？；])|(?<=[!?;])(?=\s|$)|(?<=[A-Za-z0-9\u4e00-\u9fff])\.(?=\s+[A-Z\u4e00-\u9fff])|\s+[—–]\s+|\s+--\s+/)
     .map((s) => s.trim())
     .filter(Boolean);
 }
@@ -273,17 +273,37 @@ function extractScopeRelevantText(text: string, targetScope: AgentRuleScope): st
   return keptLines.join("\n").trim();
 }
 
+function unwrapOuterQuotes(text: string): string {
+  let s = text.trim();
+  const pairs: [string, string][] = [
+    ["“", "”"],
+    ["‘", "’"],
+    ["「", "」"],
+    ["『", "』"],
+    ['"', '"'],
+    ["'", "'"],
+    ["`", "`"],
+  ];
+  for (let changed = true; changed; ) {
+    changed = false;
+    for (const [open, close] of pairs) {
+      if (s.length >= 2 && s.startsWith(open) && s.endsWith(close) && !s.slice(1, -1).includes(close)) {
+        s = s.slice(1, -1).trim();
+        changed = true;
+      }
+    }
+  }
+  return s;
+}
+
 function normalizeRuleText(text: string): string {
-  return text
-    .replace(/^\s*(?:#+\s+|[-*+]\s+|\d+[.)]\s+)/, "")
-    .replace(/^[\s"'`“”‘’「」『』*_]+|[\s"'`“”‘’「」『』*_]+$/g, "")
-    .toLowerCase()
-    .replace(/([\u4e00-\u9fff])([a-z0-9])/g, "$1 $2")
-    .replace(/([a-z0-9])([\u4e00-\u9fff])/g, "$1 $2")
-    .replace(/\s*(<=|>=|!=|≤|≥|<|>|=)\s*/g, " $1 ")
-    .replace(/[“”‘’「」『』"`()（）【】[\]{}，,；;！!？?、]/g, " ")
-    .replace(/(?<![a-z0-9])'(?![a-z0-9])|(?<![a-z0-9])'|'(?![a-z0-9])/g, " ")
-    .replace(/[.:。：](?=\s|$)/g, " ")
+  let s = text.trim().replace(/^(?:#+\s+|[-*+]\s+|\d+[.)]\s+)/, "");
+  s = unwrapOuterQuotes(s);
+  s = s.replace(/[.。]+$/, "");
+  s = unwrapOuterQuotes(s);
+  return s
+    .replace(/([\u4e00-\u9fff])([A-Za-z0-9])/g, "$1 $2")
+    .replace(/([A-Za-z0-9])([\u4e00-\u9fff])/g, "$1 $2")
     .replace(/\s+/g, " ")
     .trim();
 }

@@ -203,9 +203,22 @@ const tuneOf = (agent: AgentInfo | null) => ({ model: agent?.model ?? "", effort
 
 const short = (text: string) => text.replace(/\s+/g, " ").slice(0, 120);
 
-/** Whether a task-thread message should immediately preempt & steer an active implementation step (human or another agent, never self). */
-const isSteerMessage = (message: AgentMessageInfo, selfAgentId?: string | null): boolean => {
+const SCHEDULE_WAKEUP_PREFIX = `${CHAT_WAKEUP_PREFIX}sched-`;
+
+/** Whether a message is a server-persisted scheduled wakeup targeting this agent on a task thread. */
+export const isScheduledTaskWakeup = (message: AgentMessageInfo, selfAgentId?: string | null): boolean =>
+  !!message.taskId &&
+  message.threadId === `task:${message.taskId}` &&
+  message.fromType === "system" &&
+  message.kind === "system" &&
+  message.id.startsWith(SCHEDULE_WAKEUP_PREFIX) &&
+  !!selfAgentId &&
+  message.toAgentId === selfAgentId;
+
+/** Whether a task-thread message should immediately preempt & steer an active implementation step (human, another agent, or scheduled wakeup targeting this agent). */
+export const isSteerMessage = (message: AgentMessageInfo, selfAgentId?: string | null): boolean => {
   if (!message.taskId) return false;
+  if (isScheduledTaskWakeup(message, selfAgentId)) return true;
   if (!["message", "mention", "question"].includes(message.kind)) return false;
   if (message.body.startsWith("🤝") || message.id.startsWith("rcpt-")) return false;
   if (message.fromType === "human") return true;
@@ -1044,6 +1057,14 @@ export class AgentRunner {
 
   /** Stopped, or given to someone else: what runs for it is ended at once, not with the next heartbeat. */
   private stopIfGone(task: AgentTaskInfo): void {
+    if (["paused", "cancelled", "done"].includes(task.status)) {
+      for (const queue of [this.toAnswer, this.postponed]) {
+        for (let i = queue.length - 1; i >= 0; i--) {
+          const m = queue[i]!.message;
+          if (m.taskId === task.id && m.id.startsWith(SCHEDULE_WAKEUP_PREFIX)) queue.splice(i, 1);
+        }
+      }
+    }
     const slot = this.slots.get(task.id);
     const me = this.me.find((s) => s.spaceId === task.spaceId)?.agent.id;
     if (!slot || !me) return;
@@ -1197,17 +1218,19 @@ export class AgentRunner {
         if (this.config.onMessage) {
           await Promise.resolve(this.config.onMessage(message)).catch((e) => this.log("warn", `onMessage handler error: ${(e as Error).message}`));
         }
-        // A steering message (from a human or another agent, e.g. the task creator) on a task we are actively implementing preempts the current step immediately.
+        // A steering message (from a human, another agent, or scheduled wakeup) on a task we are actively implementing preempts the current step immediately.
         if (this.maybeSteerTask(message)) {
           await this.notice(
             spaceId,
             message,
-            message.fromType === "human"
-              ? say("已收到你的新指示，正在立即中断当前步骤并按新要求纠偏。", "Got your new instructions — interrupting the current step now to steer immediately.")
-              : say(
-                  `已收到 ${message.senderName} 的纠偏指示，正在立即中断当前步骤并按新要求调整。`,
-                  `Got steering instructions from ${message.senderName} — interrupting the current step now to adjust immediately.`,
-                ),
+            isScheduledTaskWakeup(message, me?.id ?? this.agentId)
+              ? say("已收到定时任务唤醒，正在立即中断当前步骤并按计划处理。", "Got scheduled wakeup — interrupting the current step to handle it now.")
+              : message.fromType === "human"
+                ? say("已收到你的新指示，正在立即中断当前步骤并按新要求纠偏。", "Got your new instructions — interrupting the current step now to steer immediately.")
+                : say(
+                    `已收到 ${message.senderName} 的纠偏指示，正在立即中断当前步骤并按新要求调整。`,
+                    `Got steering instructions from ${message.senderName} — interrupting the current step now to adjust immediately.`,
+                  ),
             "midtask-ack",
           ).catch((e) => this.log("warn", `Couldn't acknowledge mid-task message: ${(e as Error).message}`));
           continue;
@@ -1232,12 +1255,12 @@ export class AgentRunner {
     slot.abort.abort();
   }
 
-  /** If a human or another agent (especially the task creator/coordinator) speaks in a task we are actively implementing, immediately preempt the running step to steer. */
+  /** If a human, another agent, or scheduled wakeup speaks in a task we are actively implementing, immediately preempt the running step to steer. */
   private maybeSteerTask(message: AgentMessageInfo): boolean {
     const me = this.me.find((s) => s.spaceId === message.spaceId)?.agent;
     if (!isSteerMessage(message, me?.id ?? this.agentId)) return false;
     const slot = this.slots.get(message.taskId!);
-    if (!slot || slot.kind !== "implement" || !slot.steer) return false;
+    if (!slot || slot.kind !== "implement" || !slot.steer || slot.abort.signal.aborted) return false;
     slot.steer(message);
     return true;
   }
@@ -1250,9 +1273,12 @@ export class AgentRunner {
     if (Date.now() - new Date(message.createdAt).getTime() > ANSWERED_WITHIN_MS) return false;
     // One added by hand may know no way to answer without changing anything.
     if (!this.config.answerer && !canAnswer(this.config.kind)) return false;
-    // Auto-wakeup for a task dispatched from this conversation, or a server-persisted scheduled wakeup targeting this chat/agent.
+    // Auto-wakeup for a task dispatched from this conversation, or a server-persisted scheduled wakeup targeting this chat/agent/task.
     if ((message.threadId.startsWith("chat:") || message.threadId.startsWith("schedule:")) && message.id.startsWith(CHAT_WAKEUP_PREFIX)) {
       return message.toAgentId === me.id;
+    }
+    if (isScheduledTaskWakeup(message, me.id)) {
+      return true;
     }
     // Handed over or reviewed: the work itself is the answer.
     if (!["message", "mention", "question"].includes(message.kind) || message.body.startsWith("🤝")) return false;
@@ -1358,6 +1384,22 @@ export class AgentRunner {
       const { messages } = await this.api<{ messages: AgentMessageInfo[] }>("GET", `${url}/messages/thread?threadId=${encodeURIComponent(message.threadId)}&limit=20`);
       if (message.kind === "question" && messages.find((m) => m.id === message.id)?.answeredAt) return this.log("info", `${message.senderName} was answered meanwhile`);
       const task = message.taskId ? (await this.api<{ task: AgentTaskInfo }>("GET", `${url}/tasks/${encodeURIComponent(message.taskId)}`)).task : null;
+      if (isScheduledTaskWakeup(message, who.agent.id)) {
+        if (this.maybeSteerTask(message)) return;
+        if (!task || task.status === "paused" || task.status === "cancelled" || task.status === "done") {
+          this.log("info", `Skipped scheduled task wakeup for ${task ? `"${task.title}" (${task.status})` : "missing task"}`);
+          return;
+        }
+        const expectedRecipient =
+          task.status === "in_review"
+            ? (task.reviewerAgentId ?? task.assigneeAgentId)
+            : (task.assigneeAgentId ?? task.assigneeAgentIds[0] ?? null);
+        if (expectedRecipient !== who.agent.id) {
+          this.log("info", `Skipped scheduled task wakeup for "${task.title}": agent is no longer the active assignee/reviewer`);
+          return;
+        }
+        if (this.slots.has(task.id)) return;
+      }
       const repo = task ? this.repoFor(task) : null;
       const cwd = repo ?? this.config.repoOf?.(spaceId) ?? this.config.repoDir;
       const before = messages.filter((m) => m.seq < message.seq && m.fromType !== "system");
@@ -2568,7 +2610,7 @@ export class AgentRunner {
       const pendingSteer: AgentMessageInfo[] = [];
       let activeStepAbort: AbortController | null = null;
       let steeredThisRound = false;
-      let steerSource: "human" | "agent" = "human";
+      let steerSource: "human" | "agent" | "schedule" = "human";
       const slot = this.slots.get(activeTask.id);
       if (slot) {
         slot.updateBudget = (next) => {
@@ -2578,10 +2620,10 @@ export class AgentRunner {
           if (msg.seq <= seenMessageSeq || pendingSteer.some((m) => m.id === msg.id)) return;
           pendingSteer.push(msg);
           steeredThisRound = true;
-          steerSource = msg.fromType === "human" ? "human" : "agent";
+          steerSource = isScheduledTaskWakeup(msg, me.id) ? "schedule" : msg.fromType === "human" ? "human" : "agent";
           if (activeStepAbort && !activeStepAbort.signal.aborted) {
             this.log("info", `Interrupting current step of "${activeTask.title}" for immediate steering from ${msg.senderName} (${msg.fromType})`);
-            activeStepAbort.abort(msg.fromType === "human" ? "human_steer" : "agent_steer");
+            activeStepAbort.abort(steerSource === "human" ? "human_steer" : steerSource === "schedule" ? "scheduled_wakeup" : "agent_steer");
           }
         };
       }
@@ -2659,7 +2701,7 @@ export class AgentRunner {
           });
         } catch (err) {
           if (!signal.aborted && steeredThisRound) {
-            stopReason = steerSource === "human" ? "human_steer" : "agent_steer";
+            stopReason = steerSource === "human" ? "human_steer" : steerSource === "schedule" ? "scheduled_wakeup" : "agent_steer";
           } else {
             execFailed = true;
             const msg = err instanceof Error ? err.message : String(err);
@@ -2761,6 +2803,9 @@ export class AgentRunner {
         const newFiles = freshSteer.flatMap((m) => (m.files ?? []).map((file) => ({ file, from: `a message of ${m.senderName}` })));
         if (newFiles.length) currentFiles = [...currentFiles, ...(await this.fetchFiles(newFiles, folder))];
         const hasHuman = freshSteer.some((m) => m.fromType === "human");
+        const hasAgent = freshSteer.some((m) => m.fromType === "agent");
+        const hasSchedule = freshSteer.some((m) => isScheduledTaskWakeup(m, me.id));
+        const scheduleOnly = hasSchedule && !hasHuman && !hasAgent;
         const senders = [...new Set(freshSteer.map((m) => m.senderName).filter(Boolean))].join(", ");
         await this.api(
           "POST",
@@ -2768,25 +2813,38 @@ export class AgentRunner {
           {
             progressNote: hasHuman
               ? say("收到真人纠偏指示，已中断旧步骤，正在按新要求立即调整并同步任务卡", "Preempted previous step for human steering — applying updated instructions and syncing task card")
-              : say(`收到 ${senders || "其他 Agent"} 的纠偏指示，已中断旧步骤，正在立即调整并同步任务卡`, `Preempted previous step for steering from ${senders || "another agent"} — adjusting immediately and syncing task card`),
+              : scheduleOnly
+                ? say("收到定时任务唤醒，已中断当前步骤并按计划处理", "Preempted current step for scheduled wakeup — handling the scheduled reminder now")
+                : say(`收到 ${senders || "其他 Agent"} 的纠偏指示，已中断旧步骤，正在立即调整并同步任务卡`, `Preempted previous step for steering from ${senders || "another agent"} — adjusting immediately and syncing task card`),
           },
         ).catch(() => {});
         const tagOf = (m: AgentMessageInfo) =>
-          m.fromType === "human"
-            ? "[Human]"
-            : activeTask.createdByType === "agent" && m.fromAgentId === activeTask.createdById
-              ? "[Task Creator Agent]"
-              : "[Agent]";
-        followUpPrompt = [
-          `IMMEDIATE STEERING (${hasHuman ? "USER" : "AGENT"}) on Task "${activeTask.title}" (${activeTask.id}):`,
-          "The previous step was interrupted so you can immediately pivot to the new steering instructions below. Do NOT continue obsolete work.",
-          "1. If the steering instructions (from a human, the task creator/coordinator, or a valid correction in scope) change the goal, scope, or acceptance criteria, immediately call `task_update` to update `description` and/or `acceptance_criteria` on the Task Card (strike through superseded criteria and append the new ones).",
-          "2. Immediately call `task_update_progress` with an updated `steps` list reflecting the revised plan.",
-          "3. Execute the updated instructions, verify your changes, and summarize what you updated.",
-          "",
-          "### New Steering Instructions",
-          ...freshSteer.map((m) => `- ${tagOf(m)} ${m.senderName}: ${m.body}`),
-        ].join("\n\n");
+          isScheduledTaskWakeup(m, me.id)
+            ? "[Scheduled Wakeup]"
+            : m.fromType === "human"
+              ? "[Human]"
+              : activeTask.createdByType === "agent" && m.fromAgentId === activeTask.createdById
+                ? "[Task Creator Agent]"
+                : "[Agent]";
+        followUpPrompt = scheduleOnly
+          ? [
+              `SCHEDULED WAKEUP on Task "${activeTask.title}" (${activeTask.id}):`,
+              "The previous step was interrupted to handle the scheduled wakeup below within the current task's existing scope and permissions. Do NOT expand permissions or alter rules/acceptance criteria without explicit authorization on the Task Card.",
+              "1. Address the scheduled wakeup/check-in below, update `task_update_progress` as appropriate, and continue or summarize the task.",
+              "",
+              "### Scheduled Wakeup",
+              ...freshSteer.map((m) => `- ${tagOf(m)} ${m.body}`),
+            ].join("\n\n")
+          : [
+              `IMMEDIATE STEERING (${hasHuman ? "USER" : "AGENT"}) on Task "${activeTask.title}" (${activeTask.id}):`,
+              "The previous step was interrupted so you can immediately pivot to the new steering instructions below. Do NOT continue obsolete work.",
+              "1. If the steering instructions (from a human, the task creator/coordinator, or a valid correction in scope) change the goal, scope, or acceptance criteria, immediately call `task_update` to update `description` and/or `acceptance_criteria` on the Task Card (strike through superseded criteria and append the new ones).",
+              "2. Immediately call `task_update_progress` with an updated `steps` list reflecting the revised plan.",
+              "3. Execute the updated instructions, verify your changes, and summarize what you updated.",
+              "",
+              "### New Steering Instructions",
+              ...freshSteer.map((m) => `- ${tagOf(m)} ${m.senderName}: ${m.body}`),
+            ].join("\n\n");
         this.log("info", `Steering task "${activeTask.title}" immediately for ${freshSteer.length} new message(s) from ${senders || "steering source"}`);
       }
 
