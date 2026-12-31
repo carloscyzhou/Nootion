@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { ArrowDown, Ban, CheckCircle2, ChevronRight, Circle, Clock, Loader2, Terminal, XCircle } from "lucide-react";
 import { PLAN_TOOL_ID, t, type AgentPlanStep, type AgentTaskInfo, type AgentToolUse } from "@nootion/shared";
@@ -497,17 +497,7 @@ export function ChatProcessLog({
       ].filter(Boolean)
     : [];
 
-  const list = (
-    <div
-      ref={scrollRef}
-      className="ag-scroll max-h-[min(24rem,40dvh)] space-y-2 overflow-y-auto overscroll-contain rounded-xl border border-line bg-canvas p-3"
-      onScroll={(event) => {
-        const el = event.currentTarget;
-        follow.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 24;
-      }}
-      data-chat-process-list
-    >
-      {tools.map((use, i) => {
+  const renderItem = (use: AgentToolUse, i: number) => {
         const key = use.id ? `${use.id}-${i}` : `${use.at}-${i}`;
         const isThinking = use.name === "Thinking";
         const outcome = toolOutcome(use, active);
@@ -591,7 +581,33 @@ export function ChatProcessLog({
             )}
           </div>
         );
-      })}
+  };
+  // Thoughts stand alone; tools called one after another fold into one row.
+  const segments: { use: AgentToolUse; i: number }[][] = [];
+  tools.forEach((use, i) => {
+    const last = segments.at(-1);
+    if (use.name !== "Thinking" && last && last[0]!.use.name !== "Thinking") last.push({ use, i });
+    else segments.push([{ use, i }]);
+  });
+  const list = (
+    <div
+      ref={scrollRef}
+      className="ag-scroll max-h-[min(24rem,40dvh)] space-y-2 overflow-y-auto overscroll-contain"
+      onScroll={(event) => {
+        const el = event.currentTarget;
+        follow.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 24;
+      }}
+      data-chat-process-list
+    >
+      {segments.map((seg) =>
+        seg.length === 1 || seg[0]!.use.name === "Thinking" ? (
+          seg.map(({ use, i }) => renderItem(use, i))
+        ) : (
+          <ToolGroup key={`g-${seg[0]!.i}`} items={seg} active={active} open={!!expanded[`g-${seg[0]!.i}`]} onToggle={() => setExpanded((prev) => ({ ...prev, [`g-${seg[0]!.i}`]: !prev[`g-${seg[0]!.i}`] }))}>
+            {seg.map(({ use, i }) => renderItem(use, i))}
+          </ToolGroup>
+        ),
+      )}
     </div>
   );
 
@@ -660,4 +676,34 @@ export function withoutAsides(body: string, activity: AgentToolUse[] | null | un
     rest = rest.slice(at + aside.length);
   }
   return rest.trim() ? rest.trimStart() : body;
+}
+
+/** Tools called one after another, as one row: how many, and which, opened for their details. */
+function ToolGroup({ items, active, open, onToggle, children }: { items: { use: AgentToolUse }[]; active: boolean; open: boolean; onToggle: () => void; children: ReactNode }) {
+  const outcomes = items.map(({ use }) => toolOutcome(use, active));
+  const running = outcomes.includes("running");
+  const failed = outcomes.some((o) => o === "failed" || o === "timeout");
+  const names = [...new Set(items.map(({ use }) => use.name))].join(", ");
+  return (
+    <div className="overflow-hidden rounded-lg border border-line bg-card" data-chat-tool-group="">
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-expanded={open}
+        className="flex h-9 w-full items-center gap-2 px-3 text-left text-xs transition-colors outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
+      >
+        <ChevronRight size={13} className={`shrink-0 text-dim transition-transform ${open ? "rotate-90" : ""}`} aria-hidden />
+        {running ? (
+          <Loader2 size={14} className="shrink-0 animate-spin text-accent motion-reduce:animate-none" aria-hidden />
+        ) : failed ? (
+          <XCircle size={14} className="shrink-0 text-bad" aria-hidden />
+        ) : (
+          <CheckCircle2 size={14} className="shrink-0 text-good" aria-hidden />
+        )}
+        <span className="shrink-0 whitespace-nowrap tabular-nums text-ink">{t("agents.tools.count", { count: items.length })}</span>
+        <span className="min-w-0 flex-1 truncate font-mono text-dim" title={names}>{names}</span>
+      </button>
+      {open && <div className="space-y-2 border-t border-line bg-canvas p-2">{children}</div>}
+    </div>
+  );
 }
