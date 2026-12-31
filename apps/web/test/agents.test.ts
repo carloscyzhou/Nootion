@@ -29,16 +29,16 @@ import {
 import { standing } from "../src/agents/Board";
 import { nextProjectRailClick, nextRailOpen, RailSheet } from "../src/agents/pane";
 import { rollupProgress } from "../src/agents/CollaborationView";
-import { agentState, clock, kindName, loadOf, quotaText } from "../src/agents/parts";
+import { agentState, clock, kindName, loadOf, QuotaRing, quotaRingWindows, quotaText } from "../src/agents/parts";
 import { matching } from "../src/agents/PageTree";
-import { whyNoPlan, windowName } from "../src/agents/PlanUsage";
+import { Limit, whyNoPlan, windowName } from "../src/agents/PlanUsage";
 import { AgentRow, healthOf } from "../src/agents/QuotaView";
 import { blocksOf } from "../src/agents/RichText";
 import { mentionedAgents } from "../src/agents/Mentions";
 import { defaultOf, effortWith } from "../src/agents/ModelPicker";
 import { asOne, withoutItem } from "../src/agents/NewTask";
 import { foldTalks, groupFeedByTask, newestFirst, sentence, Timeline } from "../src/agents/Timeline";
-import { formatToolDuration } from "../src/agents/ToolLog";
+import { formatToolDuration, ToolLog } from "../src/agents/ToolLog";
 
 const task = (id: string, status: AgentTaskInfo["status"], extra: Partial<AgentTaskInfo> = {}) =>
   ({ id, status, priority: "medium", updatedAt: "2026-01-01T00:00:00Z", claimedAt: null, resultSummary: null, ...extra }) as AgentTaskInfo;
@@ -72,6 +72,60 @@ describe("the plans of the agents", () => {
     expect(whyNoPlan({ kind: "codex", plan: null })).toContain("Nothing told yet");
     expect(whyNoPlan({ kind: "antigravity", plan: null })).toContain("Google account");
     expect(whyNoPlan({ kind: "opencode", plan: null })).toContain("Not available");
+  });
+
+  it("retains the last reset timestamp when a window has already reset (begun=true)", () => {
+    const past = "2020-01-01T03:40:00.000Z";
+    const w = { name: "", minutes: 300, usedPercent: 40, resetsAt: past };
+    const enHtml = renderToStaticMarkup(createElement(Limit, { window: w }));
+    expect(enHtml).toContain("Started over since, nothing told yet");
+    expect(enHtml).toContain(`reset ${clock(past)}`);
+
+    setLocaleResolver(() => "zh");
+    try {
+      const zhHtml = renderToStaticMarkup(createElement(Limit, { window: w }));
+      expect(zhHtml).toContain("已重置，尚无新数据");
+      expect(zhHtml).toContain(`${clock(past)} 已重置`);
+    } finally {
+      setLocaleResolver(() => "en");
+    }
+  });
+
+  it("shows both short (5h) and long (7d) remaining quotas in QuotaRing on a single non-wrapping line", () => {
+    const future = new Date(Date.now() + 3_600_000).toISOString();
+    const past = "2020-01-01T03:40:00.000Z";
+    const agyPlan = {
+      at: future,
+      windows: [
+        { name: "Gemini", minutes: 300, usedPercent: 20, resetsAt: future },
+        { name: "Gemini", minutes: 10_080, usedPercent: 10, resetsAt: future },
+        { name: "Claude + GPT", minutes: 300, usedPercent: 85, resetsAt: future },
+        { name: "Claude + GPT", minutes: 10_080, usedPercent: 40, resetsAt: future },
+      ],
+    };
+    const all = quotaRingWindows(agyPlan, null, "antigravity");
+    expect(all.entries.map((e) => `${e.period}:${e.percent}`)).toEqual(["5h:15", "7d:60"]);
+    const gemini = quotaRingWindows(agyPlan, null, "antigravity", "gemini-4-neon");
+    expect(gemini.entries.map((e) => `${e.period}:${e.percent}`)).toEqual(["5h:80", "7d:90"]);
+
+    const html = renderToStaticMarkup(createElement(QuotaRing, { plan: agyPlan, kind: "antigravity", model: "gemini-4-neon" }));
+    expect(html).toContain('data-quota-windows="5h:80,7d:90"');
+    expect(html).toContain("whitespace-nowrap");
+    expect(html).toContain("tabular-nums");
+    expect(html).toContain(">80%<");
+    expect(html).toContain(">5h<");
+    expect(html).toContain(">90%<");
+    expect(html).toContain(">7d<");
+
+    // When 5h has already reset (begun=true) and 7d is still active, show only the valid 7d window
+    const partialPlan = {
+      at: future,
+      windows: [
+        { name: "", minutes: 300, usedPercent: 10, resetsAt: past },
+        { name: "", minutes: 10_080, usedPercent: 35, resetsAt: future },
+      ],
+    };
+    expect(quotaRingWindows(partialPlan, null, "claude-code").entries.map((e) => `${e.period}:${e.percent}`)).toEqual(["7d:65"]);
   });
 });
 
@@ -658,4 +712,35 @@ it("compacts token totals without rounding thousands into 1000K", () => {
   expect([0, 999, 1000, 12500, 999999, 1200000, 10000000].map(usageText)).toEqual([
     "0 tokens", "999 tokens", "1K tokens", "12.5K tokens", "1M tokens", "1.2M tokens", "10M tokens",
   ]);
+});
+
+it("renders task ToolLog with prose thinking, folded consecutive tools, and fixed-height container", () => {
+  const qc = new QueryClient();
+  const at = "2026-12-31T01:00:00.000Z";
+  const tools = [
+    { id: "plan", at, name: "Plan", what: "", status: "running" as const, steps: [{ title: "Step 1", status: "running" as const }] },
+    { id: "th-1", at, name: "Thinking", what: "Inspecting layout", output: "Inspecting layout details", status: "success" as const },
+    { id: "t-1", at, name: "read_file", what: "parts.tsx", status: "success" as const },
+    { id: "t-2", at, name: "edit_file", what: "parts.tsx", status: "success" as const },
+    { id: "th-2", at, name: "Thinking", what: "Verifying tests", output: "Verifying tests", status: "success" as const },
+    { id: "t-3", at, name: "run_command", what: "pnpm test", status: "running" as const },
+  ];
+  qc.setQueryData(["agents", "s", "task-tools", "task-1"], { tools });
+  const space = { spaceId: "s", agents: [], others: [], allAgents: [], tasks: [], projects: [], showOthers: false, canComment: false } as unknown as AgentSpace;
+  const activeTask = task("task-1", "in_progress", { activity: { at, toolCalls: 3, filesChanged: 1, tools } });
+  const html = renderToStaticMarkup(
+    createElement(QueryClientProvider, { client: qc }, createElement(AgentSpaceProvider, { value: space, children: createElement(ToolLog, { task: activeTask }) })),
+  );
+  expect(html).toContain("h-64");
+  expect(html).toContain("data-task-thinking-prose");
+  expect(html).toContain("Inspecting layout details");
+  expect(html).toContain("Verifying tests");
+  // Consecutive read_file + edit_file fold into one ToolGroup; standalone run_command renders as a ToolRow
+  expect(html.split("data-tool-group").length - 1).toBe(1);
+  expect(html).toContain('data-tool-row="run_command"');
+  expect(html).not.toContain('data-tool-row="Plan"');
+  // Chronological order preserved: thought 1 -> folded group -> thought 2 -> standalone tool
+  expect(html.indexOf("Inspecting layout details")).toBeLessThan(html.indexOf("data-tool-group"));
+  expect(html.indexOf("data-tool-group")).toBeLessThan(html.indexOf("Verifying tests"));
+  expect(html.indexOf("Verifying tests")).toBeLessThan(html.indexOf('data-tool-row="run_command"'));
 });

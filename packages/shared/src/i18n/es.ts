@@ -3694,6 +3694,7 @@ export const es: Catalogue = {
   "agents.plan.unsaid": "No se indica cuánto queda",
   "agents.plan.begun": "Reiniciado desde entonces, aún sin datos",
   "agents.plan.resets": "se reinicia: {time}",
+  "agents.plan.resetAt": "reiniciado: {time}",
   "agents.plan.resetsIn": "se reinicia en {span}",
   "agents.plan.told": "Último dato",
   "agents.plan.nothing": "Aún sin datos. Aparecerán cuando este agente haya trabajado.",

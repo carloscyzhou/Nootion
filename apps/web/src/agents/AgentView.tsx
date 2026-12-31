@@ -498,7 +498,7 @@ function Settings({
             ] as const
           ).map(([tier, labelKey, hintKey, sample]) => {
             const preset = agent.presets?.[tier] ?? { model: "", effort: "" };
-            const presetAgent = { tuning, model: preset.model, effort: preset.effort };
+            const presetAgent = { tuning, plan: agent.plan, quota: agent.quota, kind: agent.kind, model: preset.model, effort: preset.effort };
             const setPreset = (change: { model?: string; effort?: string }) =>
               update({ presets: { [tier]: { model: change.model ?? preset.model, effort: change.effort ?? preset.effort } } });
             return (

@@ -171,9 +171,13 @@ export function Limit({ window: w }: { window: AgentPlanWindow }) {
   const name = windowName(w);
   const { length, name: of } = windowParts(w);
   const left = percent !== null ? leftText(percent) : t(begun ? "agents.plan.begun" : "agents.plan.unsaid");
-  const time = w.resetsAt && !begun ? clock(w.resetsAt) : "";
-  const span = time && resetSpan(w.resetsAt!);
-  const resets = span ? t("agents.plan.resetsIn", { span }) : time && t("agents.plan.resets", { time });
+  const time = w.resetsAt ? clock(w.resetsAt) : "";
+  const span = !begun && time ? resetSpan(w.resetsAt!) : null;
+  const resets = begun
+    ? time && t("agents.plan.resetAt", { time })
+    : span
+      ? t("agents.plan.resetsIn", { span })
+      : time && t("agents.plan.resets", { time });
   return (
     <li className={CELL}>
       <p className="flex min-w-0 items-center gap-2 text-xs text-dim" title={name}>

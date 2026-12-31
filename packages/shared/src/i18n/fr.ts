@@ -3697,6 +3697,7 @@ export const fr: Messages = {
   "agents.plan.unsaid": "Reste non communiqué",
   "agents.plan.begun": "Réinitialisé depuis, rien de communiqué encore",
   "agents.plan.resets": "réinitialisation : {time}",
+  "agents.plan.resetAt": "réinitialisé : {time}",
   "agents.plan.resetsIn": "réinitialisation dans {span}",
   "agents.plan.told": "Dernières données",
   "agents.plan.nothing": "Rien de communiqué encore. S’affichera dès que cet agent aura travaillé.",

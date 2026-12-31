@@ -3606,6 +3606,7 @@ export const zh: Catalogue = {
   "agents.plan.unsaid": "未报告剩余比例",
   "agents.plan.begun": "已重置，尚无新数据",
   "agents.plan.resets": "{time} 重置",
+  "agents.plan.resetAt": "{time} 已重置",
   "agents.plan.resetsIn": "{span}后刷新",
   "agents.plan.told": "数据更新于",
   "agents.plan.nothing": "暂无数据，该 Agent 工作一次后会显示。",

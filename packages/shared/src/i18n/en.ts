@@ -3669,6 +3669,7 @@ export const en = {
   "agents.plan.unsaid": "Not told how much is left",
   "agents.plan.begun": "Started over since, nothing told yet",
   "agents.plan.resets": "resets {time}",
+  "agents.plan.resetAt": "reset {time}",
   "agents.plan.resetsIn": "resets in {span}",
   "agents.plan.told": "Last told",
   "agents.plan.nothing": "Nothing told yet. It shows here once this agent has worked.",

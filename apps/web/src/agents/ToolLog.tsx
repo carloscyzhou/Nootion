@@ -129,7 +129,36 @@ function StepList({ steps }: { steps: AgentPlanStep[] }) {
   );
 }
 
-/** Fixed-height scrollable tool activity container with smart auto-scroll and expandable redacted details. */
+/** Thoughts stand alone; consecutive tool calls fold into one segment. */
+export function groupProcessSegments(tools: AgentToolUse[]): { use: AgentToolUse; i: number }[][] {
+  const segments: { use: AgentToolUse; i: number }[][] = [];
+  tools.forEach((use, i) => {
+    const last = segments.at(-1);
+    if (use.name !== "Thinking" && last && last[0]!.use.name !== "Thinking") last.push({ use, i });
+    else segments.push([{ use, i }]);
+  });
+  return segments;
+}
+
+function ThinkingProse({ use, active, scope }: { use: AgentToolUse; active: boolean; scope: "chat" | "task" }) {
+  const prose = (use.output || use.what || "").trim();
+  if (!prose) return null;
+  const outcome = toolOutcome(use, active);
+  return (
+    <div
+      data-chat-process-item={scope === "chat" ? "Thinking" : undefined}
+      data-chat-thinking-prose={scope === "chat" ? "" : undefined}
+      data-task-thinking-prose={scope === "task" ? "" : undefined}
+      data-thinking-prose=""
+      className="flex items-start gap-2 text-xs leading-relaxed text-dim"
+    >
+      {outcome === "running" && <Loader2 size={13} className="mt-0.5 shrink-0 animate-spin text-accent motion-reduce:animate-none" aria-hidden />}
+      <p className="min-w-0 flex-1 whitespace-pre-wrap [overflow-wrap:anywhere]">{prose}</p>
+    </div>
+  );
+}
+
+/** Fixed-height scrollable task thinking & tool activity log aligned with ChatProcessLog (prose thoughts + folded consecutive tools). */
 export function ToolLog({ task }: { task: AgentTaskInfo }) {
   const { spaceId } = useAgentSpace();
   const active = isAtWork(task);
@@ -140,7 +169,8 @@ export function ToolLog({ task }: { task: AgentTaskInfo }) {
     placeholderData: keepPreviousData,
   });
 
-  const tools = query.data?.tools?.length ? query.data.tools : (task.activity?.tools ?? []);
+  const rawTools = query.data?.tools?.length ? query.data.tools : (task.activity?.tools ?? []);
+  const tools = rawTools.filter((u) => u.id !== PLAN_TOOL_ID);
   const hasRunning = active && tools.some((u) => toolOutcome(u, active) === "running");
   const [nowMs, setNowMs] = useState(() => Date.now());
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -149,6 +179,8 @@ export function ToolLog({ task }: { task: AgentTaskInfo }) {
   const [pinned, setPinned] = useState(true);
   const [unseen, setUnseen] = useState(0);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const last = tools.at(-1);
+  const streamSig = `${tools.length}:${last?.output?.length ?? 0}:${last?.status ?? ""}`;
 
   // Single shared 1s ticker only while at least one tool is actively running.
   useEffect(() => {
@@ -163,14 +195,14 @@ export function ToolLog({ task }: { task: AgentTaskInfo }) {
     const el = scrollRef.current;
     const prev = prevLenRef.current;
     prevLenRef.current = tools.length;
-    if (!el || tools.length <= prev) return;
+    if (!el || tools.length === 0) return;
     if (pinnedRef.current) {
       el.scrollTop = el.scrollHeight;
       setUnseen(0);
-    } else if (prev > 0) {
+    } else if (prev > 0 && tools.length > prev) {
       setUnseen((n) => n + (tools.length - prev));
     }
-  }, [tools.length]);
+  }, [streamSig, tools.length]);
 
   const handleScroll = () => {
     const el = scrollRef.current;
@@ -192,53 +224,78 @@ export function ToolLog({ task }: { task: AgentTaskInfo }) {
 
   if (!active && tools.length === 0) return null;
 
+  const thinkingCount = tools.filter((u) => u.name === "Thinking").length;
+  const toolCount = tools.length - thinkingCount;
+  const segments = groupProcessSegments(tools);
+
+  const renderTaskItem = (use: AgentToolUse, i: number) => {
+    const key = use.id ? `${use.id}-${i}` : `${use.at}-${i}`;
+    if (use.name === "Thinking") return <ThinkingProse key={key} use={use} active={active} scope="task" />;
+    const isOpen = !!expanded[key];
+    const outcome = toolOutcome(use, active);
+    const startedNum = Date.parse(use.startedAt ?? use.at);
+    const elapsedMs = outcome === "running" && Number.isFinite(startedNum) ? Math.max(0, nowMs - startedNum) : null;
+    const dur = formatToolDuration(outcome === "running" ? elapsedMs : (use.durationMs ?? use.ms));
+    return (
+      <ToolRow
+        key={key}
+        use={use}
+        taskId={task.id}
+        outcome={outcome}
+        open={isOpen}
+        duration={dur}
+        longRunning={elapsedMs !== null && elapsedMs >= LONG_RUNNING_MS}
+        onToggle={() => setExpanded((prev) => ({ ...prev, [key]: !prev[key] }))}
+      />
+    );
+  };
+
   return (
     <div className="space-y-2" data-tool-log>
       <div className="flex h-7 items-center gap-2">
         <Terminal size={14} className="shrink-0 text-dim" aria-hidden />
         <h3 className="truncate text-xs font-semibold text-dim">{t("agents.tools.title")}</h3>
-        <Badge className="shrink-0">{t("agents.tools.count", { count: tools.length })}</Badge>
+        {thinkingCount > 0 && <Badge className="shrink-0">{t("agents.chat.thinkingCount", { count: thinkingCount })}</Badge>}
+        {(toolCount > 0 || thinkingCount === 0) && <Badge className="shrink-0">{t("agents.tools.count", { count: toolCount })}</Badge>}
       </div>
 
-      <div className="relative h-64 overflow-hidden rounded-xl border border-line bg-canvas" data-tool-log-container>
+      <div className="flex h-64 flex-col overflow-hidden rounded-xl border border-line bg-canvas" data-tool-log-container>
         {tools.length === 0 ? (
-          <div className="flex h-full items-center justify-center px-4 text-xs text-dim">{t("agents.tools.empty")}</div>
+          <div className="flex min-h-0 flex-1 items-center justify-center px-4 text-xs text-dim">{t("agents.tools.empty")}</div>
         ) : (
-          <div ref={scrollRef} onScroll={handleScroll} className="ag-scroll h-full overflow-y-auto overscroll-contain divide-y divide-line" data-live-tools>
-            {tools.map((use, i) => {
-              const key = use.id ? `${use.id}-${i}` : `${use.at}-${i}`;
-              const isOpen = !!expanded[key];
-              const outcome = toolOutcome(use, active);
-              const startedNum = Date.parse(use.startedAt ?? use.at);
-              const elapsedMs = outcome === "running" && Number.isFinite(startedNum) ? Math.max(0, nowMs - startedNum) : null;
-              const dur = formatToolDuration(outcome === "running" ? elapsedMs : (use.durationMs ?? use.ms));
-              return (
-                <ToolRow
-                  key={key}
-                  use={use}
-                  taskId={task.id}
-                  outcome={outcome}
-                  open={isOpen}
-                  duration={dur}
-                  longRunning={elapsedMs !== null && elapsedMs >= LONG_RUNNING_MS}
-                  onToggle={() => setExpanded((prev) => ({ ...prev, [key]: !prev[key] }))}
-                />
-              );
-            })}
+          <div ref={scrollRef} onScroll={handleScroll} className="ag-scroll min-h-0 flex-1 space-y-2 overflow-y-auto overscroll-contain p-3" data-live-tools>
+            {segments.map((seg) =>
+              seg.length === 1 || seg[0]!.use.name === "Thinking" ? (
+                seg.map(({ use, i }) => renderTaskItem(use, i))
+              ) : (
+                <ToolGroup
+                  key={`g-${seg[0]!.i}`}
+                  scope="task"
+                  items={seg}
+                  active={active}
+                  open={!!expanded[`g-${seg[0]!.i}`]}
+                  onToggle={() => setExpanded((prev) => ({ ...prev, [`g-${seg[0]!.i}`]: !prev[`g-${seg[0]!.i}`] }))}
+                >
+                  {seg.map(({ use, i }) => renderTaskItem(use, i))}
+                </ToolGroup>
+              ),
+            )}
           </div>
         )}
 
         {!pinned && tools.length > 0 && (
-          <button
-            type="button"
-            onClick={jumpToBottom}
-            data-tools-scroll-bottom
-            className="absolute right-3 bottom-3 inline-flex h-8 items-center gap-1.5 rounded-full bg-ink px-3 text-xs font-medium text-card transition-opacity outline-none hover:opacity-90 focus-visible:ring-2 focus-visible:ring-accent"
-          >
-            <ArrowDown size={13} aria-hidden />
-            <span>{t("agents.tools.scrollBottom")}</span>
-            {unseen > 0 && <span className="tabular-nums">+{unseen}</span>}
-          </button>
+          <div className="flex h-9 shrink-0 items-center justify-end border-t border-line bg-card px-3">
+            <button
+              type="button"
+              onClick={jumpToBottom}
+              data-tools-scroll-bottom
+              className="inline-flex h-7 items-center gap-1.5 rounded-full bg-ink px-3 text-xs font-medium text-card transition-opacity outline-none hover:opacity-90 focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              <ArrowDown size={13} aria-hidden />
+              <span>{t("agents.tools.scrollBottom")}</span>
+              {unseen > 0 && <span className="tabular-nums">+{unseen}</span>}
+            </button>
+          </div>
         )}
       </div>
     </div>
@@ -304,12 +361,12 @@ function ToolRow({
         : t("agents.tools.emptyOutput");
 
   return (
-    <div data-tool-row={use.name} data-tool-status={outcome}>
+    <div className="overflow-hidden rounded-lg border border-line bg-card" data-tool-row={use.name} data-tool-status={outcome}>
       <button
         type="button"
         onClick={onToggle}
         aria-expanded={open}
-        className="flex h-10 w-full items-center gap-2 px-3 text-left text-xs transition-colors outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
+        className="flex h-9 w-full items-center gap-2 px-3 text-left text-xs transition-colors outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
       >
         <ChevronRight size={13} className={`shrink-0 text-dim transition-transform ${open ? "rotate-90" : ""}`} aria-hidden />
         {statusIcon}
@@ -335,7 +392,7 @@ function ToolRow({
       </button>
 
       {open && (
-        <div className="space-y-2.5 border-t border-line bg-card px-3 py-3 text-xs" data-tool-detail>
+        <div className="space-y-2.5 border-t border-line bg-canvas px-3 py-3 text-xs" data-tool-detail>
           <div className="flex flex-wrap items-center gap-2 text-dim">
             <Badge variant={statusVariant}>{statusLabel}</Badge>
             {reasonText && <span className="text-ink">{reasonText}</span>}
@@ -499,23 +556,8 @@ export function ChatProcessLog({
 
   const renderItem = (use: AgentToolUse, i: number) => {
         const key = use.id ? `${use.id}-${i}` : `${use.at}-${i}`;
-        const isThinking = use.name === "Thinking";
+        if (use.name === "Thinking") return <ThinkingProse key={key} use={use} active={active} scope="chat" />;
         const outcome = toolOutcome(use, active);
-        if (isThinking) {
-          const prose = (use.output || use.what || "").trim();
-          if (!prose) return null;
-          return (
-            <div
-              key={key}
-              data-chat-process-item="Thinking"
-              data-chat-thinking-prose=""
-              className="flex items-start gap-2 text-xs leading-relaxed text-dim"
-            >
-              {outcome === "running" && <Loader2 size={13} className="mt-0.5 shrink-0 animate-spin text-accent motion-reduce:animate-none" aria-hidden />}
-              <p className="min-w-0 flex-1 whitespace-pre-wrap [overflow-wrap:anywhere]">{prose}</p>
-            </div>
-          );
-        }
         const isOpen = !!expanded[key];
         const startedNum = Date.parse(use.startedAt ?? use.at);
         const elapsedMs = outcome === "running" && Number.isFinite(startedNum) ? Math.max(0, nowMs - startedNum) : null;
@@ -582,13 +624,7 @@ export function ChatProcessLog({
           </div>
         );
   };
-  // Thoughts stand alone; tools called one after another fold into one row.
-  const segments: { use: AgentToolUse; i: number }[][] = [];
-  tools.forEach((use, i) => {
-    const last = segments.at(-1);
-    if (use.name !== "Thinking" && last && last[0]!.use.name !== "Thinking") last.push({ use, i });
-    else segments.push([{ use, i }]);
-  });
+  const segments = groupProcessSegments(tools);
   const list = (
     <div
       ref={scrollRef}
@@ -603,7 +639,7 @@ export function ChatProcessLog({
         seg.length === 1 || seg[0]!.use.name === "Thinking" ? (
           seg.map(({ use, i }) => renderItem(use, i))
         ) : (
-          <ToolGroup key={`g-${seg[0]!.i}`} items={seg} active={active} open={!!expanded[`g-${seg[0]!.i}`]} onToggle={() => setExpanded((prev) => ({ ...prev, [`g-${seg[0]!.i}`]: !prev[`g-${seg[0]!.i}`] }))}>
+          <ToolGroup key={`g-${seg[0]!.i}`} scope="chat" items={seg} active={active} open={!!expanded[`g-${seg[0]!.i}`]} onToggle={() => setExpanded((prev) => ({ ...prev, [`g-${seg[0]!.i}`]: !prev[`g-${seg[0]!.i}`] }))}>
             {seg.map(({ use, i }) => renderItem(use, i))}
           </ToolGroup>
         ),
@@ -679,13 +715,31 @@ export function withoutAsides(body: string, activity: AgentToolUse[] | null | un
 }
 
 /** Tools called one after another, as one row: how many, and which, opened for their details. */
-function ToolGroup({ items, active, open, onToggle, children }: { items: { use: AgentToolUse }[]; active: boolean; open: boolean; onToggle: () => void; children: ReactNode }) {
+function ToolGroup({
+  items,
+  active,
+  open,
+  onToggle,
+  scope = "chat",
+  children,
+}: {
+  items: { use: AgentToolUse }[];
+  active: boolean;
+  open: boolean;
+  onToggle: () => void;
+  scope?: "chat" | "task";
+  children: ReactNode;
+}) {
   const outcomes = items.map(({ use }) => toolOutcome(use, active));
   const running = outcomes.includes("running");
   const failed = outcomes.some((o) => o === "failed" || o === "timeout");
   const names = [...new Set(items.map(({ use }) => use.name))].join(", ");
   return (
-    <div className="overflow-hidden rounded-lg border border-line bg-card" data-chat-tool-group="">
+    <div
+      className="overflow-hidden rounded-lg border border-line bg-card"
+      data-tool-group=""
+      data-chat-tool-group={scope === "chat" ? "" : undefined}
+    >
       <button
         type="button"
         onClick={onToggle}

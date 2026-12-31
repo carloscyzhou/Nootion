@@ -3693,6 +3693,7 @@ export const it: Catalogue = {
   "agents.plan.unsaid": "Quanto resta non è indicato",
   "agents.plan.begun": "Azzerato nel frattempo, ancora nessun dato",
   "agents.plan.resets": "si azzera: {time}",
+  "agents.plan.resetAt": "azzerato: {time}",
   "agents.plan.resetsIn": "si azzera tra {span}",
   "agents.plan.told": "Ultimo dato",
   "agents.plan.nothing": "Ancora nessun dato. Comparirà quando questo agente avrà lavorato.",

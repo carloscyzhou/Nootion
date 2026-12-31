@@ -78,6 +78,7 @@ export function ModelPicker({ agent, task, usual: elsewhere, disabled, onChange,
       chip={chip}
       arrow
       disabled={disabled}
+      menuWidth={360}
       className={className}
       label={t("agents.model")}
       options={[
@@ -147,6 +148,8 @@ export function compactTuneSummary(agent: Tuned, usualModel?: string, usualEffor
   const effortLabel = effectiveEffort && offered(agent, effectiveModel).length > 0 ? effortName(effectiveEffort) : "";
   return [modelLabel, effortLabel].filter(Boolean).join(" ");
 }
+
+export const CASCADE_POPOVER_WIDTH = 848;
 
 export interface AgentCascadeSelection {
   agentId: string | null;
@@ -338,7 +341,7 @@ export function AgentCascadeMenu({
       {/* Level 2: Models for focused agent */}
       {showModels && activeAgent && (
         <div
-          className={`min-h-0 w-full flex-1 space-y-0.5 overflow-y-auto p-2 sm:h-full sm:w-80 sm:flex-none sm:shrink-0 ${currentStep === "model" ? "" : "max-sm:hidden"}`}
+          className={`min-h-0 w-full flex-1 space-y-0.5 overflow-y-auto p-2 sm:h-full sm:w-88 sm:flex-none sm:shrink-0 ${currentStep === "model" ? "" : "max-sm:hidden"}`}
           role="listbox"
           aria-label={t("agents.model")}
         >
@@ -528,7 +531,7 @@ export function AgentCascadePicker({
         <ChevronDown size={13} className="shrink-0 text-dim" aria-hidden />
       </button>
       {open && (
-        <Popover anchor={button.current} onClose={close} width={816}>
+        <Popover anchor={button.current} onClose={close} width={CASCADE_POPOVER_WIDTH}>
           <AgentCascadeMenu
             agents={list}
             selectedAgentId={selectedAgent?.id ?? null}

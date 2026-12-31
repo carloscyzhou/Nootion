@@ -74,7 +74,7 @@ import { FilePreviewProvider, useWorkspaceTree, WorkspaceFilesDrawer, type FileS
 import { MemoryPanel } from "./Memory";
 import { projectChats, projectPages, useMentions, type SlashCommand } from "./Mentions";
 import { ComposerErrorBar, MessageBox, SendButton } from "./MessageBox";
-import { AgentCascadeMenu, AgentCascadePicker, canChooseEffort, canChooseModel, compactTuneSummary, EffortPicker, ModelPicker } from "./ModelPicker";
+import { AgentCascadeMenu, AgentCascadePicker, CASCADE_POPOVER_WIDTH, canChooseEffort, canChooseModel, compactTuneSummary, EffortPicker, ModelPicker } from "./ModelPicker";
 import { PaneResizeHandle, splitPaneKey, usePaneState } from "./pane";
 import { AgentMark, Ago, agentState, Button, cardClass, clock, IconButton, Picker, QuotaRing, StatusText } from "./parts";
 import { FileTypeIcon, inlineImage, RichText } from "./RichText";
@@ -1699,6 +1699,7 @@ export function ChatBackupPanel({
             <Picker
               bare
               arrow
+              menuWidth={360}
               className={BACKUP_PICKER}
               label={t("agents.chat.backupAgent")}
               value={chosenBackup?.id ?? ""}
@@ -1719,7 +1720,7 @@ export function ChatBackupPanel({
             <dd className="min-w-0">
               <ModelPicker
                 className={BACKUP_PICKER}
-                agent={{ tuning: chosenBackup.tuning, model: backupModel, effort: backupEffort }}
+                agent={{ tuning: chosenBackup.tuning, plan: chosenBackup.plan, quota: chosenBackup.quota, kind: chosenBackup.kind, model: backupModel, effort: backupEffort }}
                 usual={backupChosen?.model}
                 disabled={false}
                 onChange={(part) =>
@@ -1809,7 +1810,7 @@ export function ChatBackupPopover({
         {chosenBackup && backupSummary && <span className="hidden truncate text-dim @md:inline">{backupSummary}</span>}
       </button>
       {open && (
-        <Popover anchor={button.current} onClose={close} width={816}>
+        <Popover anchor={button.current} onClose={close} width={CASCADE_POPOVER_WIDTH}>
           <AgentCascadeMenu
             agents={list}
             selectedAgentId={chosenBackup?.id ?? null}

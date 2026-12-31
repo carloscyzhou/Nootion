@@ -3698,6 +3698,7 @@ export const de: Catalogue = {
   "agents.plan.unsaid": "Rest nicht gemeldet",
   "agents.plan.begun": "Inzwischen zurückgesetzt, noch nichts gemeldet",
   "agents.plan.resets": "Zurücksetzung {time}",
+  "agents.plan.resetAt": "Zurückgesetzt {time}",
   "agents.plan.resetsIn": "Zurücksetzung in {span}",
   "agents.plan.told": "Zuletzt gemeldet",
   "agents.plan.nothing": "Noch nichts gemeldet. Erscheint hier, sobald dieser Agent gearbeitet hat.",

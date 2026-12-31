@@ -43,7 +43,7 @@ import { CollaborationView } from "./CollaborationView";
 import { AttachButton, ChosenFiles, FileList, moveDraft, useDraft, useFiles, type Files } from "./Files";
 import type { FileLinkTarget } from "./fileLinks";
 import { FilePreviewProvider, WorkspaceFilesDrawer } from "./FileViewer";
-import { AgentCascadeMenu, canChooseEffort, canChooseModel, EffortPicker, ModelPicker, runsWith } from "./ModelPicker";
+import { AgentCascadeMenu, CASCADE_POPOVER_WIDTH, canChooseEffort, canChooseModel, EffortPicker, ModelPicker, runsWith } from "./ModelPicker";
 import { PageTree } from "./PageTree";
 import { agentState, Ago, areaClass, Button, cardClass, Clamp, clock, headingClass, Picker, Segments, StatusText, titleClass } from "./parts";
 import { AgentsPicker, PriorityPicker, ProjectPicker, ReviewMode, TasksPicker } from "./pickers";
@@ -408,7 +408,7 @@ function Properties({ task, canEdit, update }: { task: AgentTaskInfo; canEdit: b
         {cli && canChooseModel(cli) && (
           <Property label={t("agents.model")}>
             <ModelPicker
-              agent={{ tuning: cli.tuning, presets: cli.presets, plan: cli.plan, model: task.model, effort: task.effort }}
+              agent={{ tuning: cli.tuning, presets: cli.presets, plan: cli.plan, quota: cli.quota, kind: cli.kind, model: task.model, effort: task.effort }}
               usual={usual?.model}
               task={size}
               disabled={fixed}
@@ -655,7 +655,7 @@ function SwitchAgent({ task }: { task: AgentTaskInfo }) {
         {t("agents.handoff.switchTo")}
       </button>
       {open && (
-        <Popover anchor={trigger.current} width={816} onClose={close}>
+        <Popover anchor={trigger.current} width={CASCADE_POPOVER_WIDTH} onClose={close}>
           <AgentCascadeMenu stepThrough agents={others} selectedAgentId={null} selectedModel="" selectedEffort="" onClose={close}
             onSelect={({ agentId, model, effort }) => {
               if (agentId) act.mutate({ path: `/tasks/${task.id}`, method: "PATCH", body: { assigneeAgentIds: [agentId], model, effort } });

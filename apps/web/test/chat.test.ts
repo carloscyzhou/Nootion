@@ -568,7 +568,8 @@ it("shows what agents discussed for an answer as a closed card: who asked whom, 
   expect(shown([])).toBe("");
 });
 
-it("renders AgentCascadeMenu with mobile step navigation and drill-down controls alongside desktop columns", () => {
+it("renders AgentCascadeMenu with mobile step navigation, dual 5h/7d quota, and drill-down controls alongside desktop columns", () => {
+  const future = new Date(Date.now() + 3_600_000).toISOString();
   const agent = {
     id: "a1",
     name: "claude-macmini",
@@ -580,7 +581,13 @@ it("renders AgentCascadeMenu with mobile step navigation and drill-down controls
     listening: true,
     archived: false,
     quota: null,
-    plan: null,
+    plan: {
+      at: future,
+      windows: [
+        { name: "", minutes: 300, usedPercent: 25, resetsAt: future },
+        { name: "", minutes: 10_080, usedPercent: 40, resetsAt: future },
+      ],
+    },
     runningTaskIds: [],
     tasksAtOnce: 3,
     model: "",
@@ -610,7 +617,9 @@ it("renders AgentCascadeMenu with mobile step navigation and drill-down controls
   expect(html).toContain('data-cascade-step="effort"');
   expect(html).toContain('data-cascade-agent-next="a1"');
   expect(html).toContain('data-cascade-model-next="claude-opus-4-6"');
+  expect(html).toContain('data-quota-windows="5h:75,7d:60"');
   expect(html).toContain("sm:w-80");
+  expect(html).toContain("sm:w-88");
   expect(html).toContain("sm:w-40");
 });
 
