@@ -24,6 +24,7 @@ import { listed, type LocalFile } from "./files.js";
 import { formatCachedSkillsLines, type CachedSkill } from "./skills.js";
 import { antigravityPlan, classifyCliFailure, formatProbeCommand, nearlyUsedUp, planIn, ProbeUnknownError, QuotaError, sanitizeProbeOutput } from "./quota.js";
 import { detectGuiSession, guiSessionUnknownProbe, type GuiSessionCheck } from "./session.js";
+import { buildTaskRequirementsHeader } from "./session-continuation.js";
 
 export interface CliExecutionInput {
   kind: AgentKind;
@@ -266,6 +267,14 @@ export function buildResumePrompt(input: CliExecutionInput): string {
     `Continue working on Task "${task.title}" (${task.id}) in this same session and repository (stay on the current branch; do not create new branches).`,
     "Apply the latest feedback, answers, or requirement changes below, verify your changes, and summarize concisely what you updated.",
     PROGRESS_RULES,
+    "",
+    buildTaskRequirementsHeader({
+      id: task.id,
+      title: task.title,
+      description: task.description,
+      acceptanceCriteria: task.acceptanceCriteria,
+      currentRound: task.currentRound,
+    }),
   ];
   const pack = goesOn(task);
   if (pack) sections.push(...handoffSection(pack, pack.fromAgentId === pack.toAgentId));

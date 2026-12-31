@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { buildCliInvocation, buildResumePrompt } from "../src/adapters.js";
 import {
   buildTaskRequirementsHeader,
   CliSessionMutex,
@@ -136,5 +137,46 @@ describe("session-continuation", () => {
     expect(header).toContain("Preserve next param after OAuth callback");
     expect(header).toContain("Rejects open redirects");
     expect(header).toContain("Prior Task Handoff Summary");
+  });
+
+  it("injects task description and acceptance criteria into CLI prompt when reusing a session while preserving feedback and files", () => {
+    const uniqueDesc = "DESC_MARKER_94a78756_NEW_TASK";
+    const uniqueAc = "AC_MARKER_94a78756_VERIFY_ALL";
+    const input = {
+      kind: "claude-code" as const,
+      mode: "implement" as const,
+      worktreePath: "/tmp/wt",
+      branch: "agent/test/task-2",
+      mcpUrl: "http://127.0.0.1:4100/mcp",
+      agentToken: "tok-test",
+      sessionId: "sess-source-1234",
+      files: [{ name: "spec.png", path: "/tmp/wt/spec.png", from: "from the task" }],
+      contextPack: {
+        task: {
+          id: "task-continued-2",
+          title: "Continued Task",
+          description: uniqueDesc,
+          acceptanceCriteria: uniqueAc,
+          currentRound: 2,
+          handoffNote: "Rework reason: fix edge case",
+        },
+        discussionSummary: {
+          totalMessages: 1,
+          recentMessages: [{ kind: "review_result", senderName: "reviewer", body: "Latest feedback: check null case" }],
+        },
+        effectiveSpec: null,
+        dependencies: [],
+        linkedPages: [],
+      },
+    } as unknown as Parameters<typeof buildResumePrompt>[0];
+
+    const prompt = buildResumePrompt(input);
+    const spec = buildCliInvocation(input, prompt, "sess-source-1234");
+    const delivered = spec.args.join("\n");
+    expect(delivered).toContain(uniqueDesc);
+    expect(delivered).toContain(uniqueAc);
+    expect(delivered).toContain("Rework reason: fix edge case");
+    expect(delivered).toContain("Latest feedback: check null case");
+    expect(delivered).toContain("spec.png");
   });
 });

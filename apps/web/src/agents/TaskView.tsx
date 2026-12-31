@@ -151,14 +151,26 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
                 {task.rounds.map((r) => (
                   <li key={r.round} className="py-2 text-xs">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-medium text-ink tabular-nums">
-                        #{r.round} · {r.kind}
-                      </span>
-                      <span className="text-dim tabular-nums">
-                        {r.commits.length} commits · {r.tokensUsed} tokens
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span className="truncate font-medium text-ink tabular-nums">
+                          #{r.round} · {t(`agents.task.roundKind.${r.kind}`)}
+                        </span>
+                        {r.reviewDecision && (
+                          <span className={`shrink-0 font-medium ${r.reviewDecision === "approve" ? "text-good" : "text-warn"}`}>
+                            {t(r.reviewDecision === "approve" ? "agents.task.reviewApproved" : "agents.task.reviewChangesRequested")}
+                          </span>
+                        )}
+                      </div>
+                      <span className="shrink-0 text-dim tabular-nums">
+                        {t("agents.task.roundCommits", { count: r.commits.length })} · {t("agents.task.roundTokens", { count: r.tokensUsed })}
                       </span>
                     </div>
                     {r.testResult && <p className="mt-1 truncate text-dim" title={r.testResult}>{r.testResult}</p>}
+                    {r.reviewComment && (
+                      <p className="mt-1 line-clamp-2 text-dim [overflow-wrap:anywhere]" title={r.reviewComment}>
+                        {r.reviewComment}
+                      </p>
+                    )}
                   </li>
                 ))}
               </ul>
@@ -167,17 +179,43 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
           {task.revisions && task.revisions.length > 0 && (
             <Part title={t("agents.task.revisions")} data="revisions">
               <ul className="divide-y divide-line">
-                {task.revisions.map((rev) => (
-                  <li key={rev.version} className="py-2 text-xs">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-medium text-ink tabular-nums">
-                        v{rev.version} · {rev.actorName ?? rev.actorType}
-                      </span>
-                      <span className="text-dim">{clock(rev.at)}</span>
-                    </div>
-                    {rev.reason && <p className="mt-1 text-dim">{rev.reason}</p>}
-                  </li>
-                ))}
+                {task.revisions.map((rev) => {
+                  const fields = (["title", "description", "acceptanceCriteria", "priority"] as const).filter(
+                    (k) => rev.before[k] !== undefined || rev.after[k] !== undefined,
+                  );
+                  return (
+                    <li key={rev.version} className="py-2 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="min-w-0 truncate font-medium text-ink tabular-nums">
+                          v{rev.version} · {rev.actorName ?? rev.actorType}
+                        </span>
+                        <span className="shrink-0 text-dim">{clock(rev.at)}</span>
+                      </div>
+                      {rev.reason && <p className="mt-1 text-dim [overflow-wrap:anywhere]">{rev.reason}</p>}
+                      {fields.length > 0 && (
+                        <div className="mt-1.5 max-h-28 space-y-1.5 overflow-y-auto rounded-lg bg-fill p-2">
+                          {fields.map((field) => (
+                            <div key={field} className="space-y-0.5">
+                              <div className="font-medium text-ink">{t(`agents.task.field.${field}`)}</div>
+                              {rev.before[field] !== undefined && (
+                                <div className="whitespace-pre-wrap text-dim [overflow-wrap:anywhere]">
+                                  <span className="font-medium">{t("agents.task.revisionBefore")}: </span>
+                                  {rev.before[field] || "–"}
+                                </div>
+                              )}
+                              {rev.after[field] !== undefined && (
+                                <div className="whitespace-pre-wrap text-ink [overflow-wrap:anywhere]">
+                                  <span className="font-medium">{t("agents.task.revisionAfter")}: </span>
+                                  {rev.after[field] || "–"}
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
               </ul>
             </Part>
           )}

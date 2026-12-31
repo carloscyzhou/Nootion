@@ -650,8 +650,8 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
   });
 
   app.get<{ Params: { spaceId: string; taskId: string } }>("/spaces/:spaceId/agents/tasks/:taskId/relations", async (req) => {
-    resolveSpaceCaller(app, req, req.params.spaceId);
-    return { relations: app.agentCollab.listTaskRelations(req.params.spaceId, req.params.taskId) };
+    const caller = resolveSpaceCaller(app, req, req.params.spaceId);
+    return { relations: app.agentCollab.listTaskRelations(caller, req.params.spaceId, req.params.taskId) };
   });
 
   app.post<{ Params: { spaceId: string; taskId: string } }>("/spaces/:spaceId/agents/tasks/:taskId/relations", async (req) => {

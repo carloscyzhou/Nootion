@@ -485,4 +485,138 @@ describe("Stage 1: task decoupling, steering, rework/continue, relations & share
     expect(approved.task?.rounds?.[1]?.reviewDecision).toBe("approve");
     expect(approved.task?.rounds?.[1]?.reviewComment).toBe("LGTM");
   });
+
+  it("backfills round 1 for legacy tasks with empty rounds on request_changes and rework", async () => {
+    const worker = await makeAgent(alice, "alice-legacy-round-worker");
+    const reviewer = await makeAgent(alice, "alice-legacy-round-reviewer");
+
+    // Case 1: Legacy in_review task with rounds = [] -> request_changes preserves round 1
+    const t1 = (
+      await alice.post(url("/tasks"), {
+        projectId,
+        title: "Legacy in_review task",
+        acceptanceCriteria: "- legacy ok",
+        assigneeAgentId: worker.id,
+        reviewerAgentId: reviewer.id,
+      })
+    ).json().task as AgentTaskInfo;
+    await worker.api("POST", url(`/tasks/${t1.id}/claim`), {});
+    await worker.api("POST", url(`/tasks/${t1.id}/submit`), {
+      resultSummary: "Legacy round 1 summary",
+      testResult: "legacy r1: 4 passed",
+    });
+    // Simulate pre-migration legacy row with empty rounds
+    app.db.$client.prepare("UPDATE agent_tasks SET rounds = '[]' WHERE id = ?").run(t1.id);
+
+    const reqChanges = await reviewer.api("POST", url(`/tasks/${t1.id}/review`), {
+      verdict: "request_changes",
+      comment: "Need legacy fix",
+    });
+    expect(reqChanges.status).toBe(200);
+    expect(reqChanges.task?.rounds?.length).toBe(2);
+    expect(reqChanges.task?.rounds?.[0]?.round).toBe(1);
+    expect(reqChanges.task?.rounds?.[0]?.testResult).toBe("legacy r1: 4 passed");
+    expect(reqChanges.task?.rounds?.[0]?.resultSummary).toBe("Legacy round 1 summary");
+    expect(reqChanges.task?.rounds?.[0]?.reviewDecision).toBe("request_changes");
+    expect(reqChanges.task?.rounds?.[0]?.reviewComment).toBe("Need legacy fix");
+
+    // Case 2: Legacy done task with rounds = [] -> rework preserves round 1
+    const t2 = (
+      await alice.post(url("/tasks"), {
+        projectId,
+        title: "Legacy done task",
+        acceptanceCriteria: "- legacy done ok",
+        assigneeAgentId: worker.id,
+        reviewerAgentId: reviewer.id,
+      })
+    ).json().task as AgentTaskInfo;
+    await worker.api("POST", url(`/tasks/${t2.id}/claim`), {});
+    await worker.api("POST", url(`/tasks/${t2.id}/submit`), {
+      resultSummary: "Legacy done summary",
+      testResult: "legacy done: 8 passed",
+    });
+    await reviewer.api("POST", url(`/tasks/${t2.id}/review`), { verdict: "approve", comment: "OK" });
+    app.db.$client.prepare("UPDATE agent_tasks SET rounds = '[]' WHERE id = ?").run(t2.id);
+
+    const reworked = await alice.post(url(`/tasks/${t2.id}/rework`), {
+      reason: "Found original defect",
+      continuationMode: "auto",
+    });
+    expect(reworked.statusCode).toBe(200);
+    const rwTask = reworked.json().task as AgentTaskInfo;
+    expect(rwTask.rounds?.length).toBe(2);
+    expect(rwTask.rounds?.[0]?.round).toBe(1);
+    expect(rwTask.rounds?.[0]?.testResult).toBe("legacy done: 8 passed");
+    expect(rwTask.rounds?.[0]?.resultSummary).toBe("Legacy done summary");
+    expect(rwTask.rounds?.[1]?.round).toBe(2);
+  });
+
+  it("blocks cross-user agent from reading task relations", async () => {
+    const bobAgent = await makeAgent(bob, "bob-rel-reader");
+    const tA = (await alice.post(url("/tasks"), { projectId, title: "Alice private rel A", acceptanceCriteria: "- a" })).json().task as AgentTaskInfo;
+    const tB = (await alice.post(url("/tasks"), { projectId, title: "Alice private rel B", acceptanceCriteria: "- b", dependsOn: [tA.id] })).json().task as AgentTaskInfo;
+
+    const denied = await bobAgent.api("GET", url(`/tasks/${tB.id}/relations`));
+    expect(denied.status).toBe(403);
+  });
+
+  it("syncs dependency relations on PATCH dependsOn and rejects cycles", async () => {
+    const t1 = (await alice.post(url("/tasks"), { projectId, title: "Dep sync 1", acceptanceCriteria: "- 1" })).json().task as AgentTaskInfo;
+    const t2 = (await alice.post(url("/tasks"), { projectId, title: "Dep sync 2", acceptanceCriteria: "- 2" })).json().task as AgentTaskInfo;
+
+    const patchAdd = await alice.patch(url(`/tasks/${t2.id}`), { dependsOn: [t1.id] });
+    expect(patchAdd.statusCode).toBe(200);
+    const relsAfterAdd = (await alice.get(url(`/tasks/${t2.id}/relations`))).json().relations as Array<{ fromTaskId: string; toTaskId: string; relationType: string }>;
+    expect(relsAfterAdd.some((r) => r.fromTaskId === t2.id && r.toTaskId === t1.id && r.relationType === "dependency")).toBe(true);
+
+    // Cycle check: t1 depending on t2 must be rejected with 409
+    const cycleRes = await alice.patch(url(`/tasks/${t1.id}`), { dependsOn: [t2.id] });
+    expect(cycleRes.statusCode).toBe(409);
+
+    // Removing dependsOn deletes the dependency relation
+    const patchRemove = await alice.patch(url(`/tasks/${t2.id}`), { dependsOn: [] });
+    expect(patchRemove.statusCode).toBe(200);
+    const relsAfterRemove = (await alice.get(url(`/tasks/${t2.id}/relations`))).json().relations as Array<{ fromTaskId: string; toTaskId: string; relationType: string }>;
+    expect(relsAfterRemove.some((r) => r.relationType === "dependency")).toBe(false);
+  });
+
+  it("records per-round tokensUsed accurately and does not carry over round 1 testResult when round 2 omits it", async () => {
+    const worker = await makeAgent(alice, "alice-round-metrics-worker");
+    const reviewer = await makeAgent(alice, "alice-round-metrics-reviewer");
+
+    const task = (
+      await alice.post(url("/tasks"), {
+        projectId,
+        title: "Round metrics task",
+        acceptanceCriteria: "- metrics ok",
+        assigneeAgentId: worker.id,
+        reviewerAgentId: reviewer.id,
+      })
+    ).json().task as AgentTaskInfo;
+
+    await worker.api("POST", url(`/tasks/${task.id}/claim`), {});
+    const sub1 = await worker.api("POST", url(`/tasks/${task.id}/submit`), {
+      resultSummary: "Round 1",
+      testResult: "r1 passed",
+      tokensDelta: 1200,
+    });
+    expect(sub1.status).toBe(200);
+    expect(sub1.task?.rounds?.[0]?.tokensUsed).toBe(1200);
+    expect(sub1.task?.rounds?.[0]?.testResult).toBe("r1 passed");
+
+    await reviewer.api("POST", url(`/tasks/${task.id}/review`), {
+      verdict: "request_changes",
+      comment: "Fix minor issue",
+    });
+
+    const sub2 = await worker.api("POST", url(`/tasks/${task.id}/submit`), {
+      resultSummary: "Round 2 without testResult",
+      tokensDelta: 500,
+    });
+    expect(sub2.status).toBe(200);
+    expect(sub2.task?.rounds?.[0]?.tokensUsed).toBe(1200);
+    expect(sub2.task?.rounds?.[1]?.tokensUsed).toBe(500);
+    expect(sub2.task?.rounds?.[1]?.testResult).toBeNull();
+    expect(sub2.task?.testResult).toBeNull();
+  });
 });
