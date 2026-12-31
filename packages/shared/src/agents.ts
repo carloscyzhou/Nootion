@@ -1006,6 +1006,78 @@ export interface AgentToolUse {
   parentAgentId?: string | null;
 }
 
+export const TASK_CONTINUATION_MODES = ["auto", "reuse_session", "new_session_summary"] as const;
+export type TaskContinuationMode = (typeof TASK_CONTINUATION_MODES)[number];
+
+export const TASK_RELATION_TYPES = ["parent_child", "continuation", "dependency", "reference"] as const;
+export type TaskRelationType = (typeof TASK_RELATION_TYPES)[number];
+
+export interface TaskRelationInfo {
+  id: string;
+  fromTaskId: string;
+  toTaskId: string;
+  relationType: TaskRelationType;
+  fromTitle: string | null;
+  toTitle: string | null;
+  fromStatus: AgentTaskStatus | null;
+  toStatus: AgentTaskStatus | null;
+  fromOwnerName: string | null;
+  toOwnerName: string | null;
+  note: string | null;
+  createdAt: string;
+}
+
+export interface TaskCompletionSummary {
+  summary: string;
+  keyDecisions: string[];
+  filesChanged: string[];
+  commits: { id: string; title: string }[];
+  testResult: string | null;
+  completedAt: string;
+  round: number;
+}
+
+export interface TaskExecutionRound {
+  round: number;
+  kind: "initial" | "rework" | "resume";
+  startedAt: string;
+  submittedAt: string | null;
+  finishedAt: string | null;
+  agentId: string | null;
+  agentName: string | null;
+  branch: string | null;
+  commits: { id: string; title: string }[];
+  filesChanged: string[];
+  testResult: string | null;
+  resultSummary: string | null;
+  reviewDecision: "approve" | "request_changes" | null;
+  reviewComment: string | null;
+  tokensUsed: number;
+  cliSessionId: string | null;
+  fallbackReason: string | null;
+}
+
+export interface TaskRevision {
+  version: number;
+  at: string;
+  actorType: "human" | "agent";
+  actorId: string;
+  actorName: string | null;
+  reason: string | null;
+  before: {
+    title?: string;
+    description?: string;
+    acceptanceCriteria?: string;
+    priority?: AgentTaskPriority;
+  };
+  after: {
+    title?: string;
+    description?: string;
+    acceptanceCriteria?: string;
+    priority?: AgentTaskPriority;
+  };
+}
+
 export interface AgentTaskInfo {
   assignedUserId?: string | null;
   id: string;
@@ -1088,6 +1160,34 @@ export interface AgentTaskInfo {
   updatedAt: string;
   claimedAt: string | null;
   finishedAt: string | null;
+  /** Continuation mode for follow-up / resume / rework. */
+  continuationMode?: TaskContinuationMode;
+  /** Decoupled CLI session binding (only visible to owner / authorized runner, never exposed to other members). */
+  cliSessionId?: string | null;
+  /** True initiator user ID (null for legacy tasks where unknown). */
+  initiatorUserId?: string | null;
+  initiatorName?: string | null;
+  /** Dispatcher agent ID (null for legacy tasks or direct human dispatch). */
+  dispatcherAgentId?: string | null;
+  dispatcherName?: string | null;
+  /** Structured completion / handoff summary for session recovery & continuation. */
+  completionSummary?: TaskCompletionSummary | null;
+  /** Number of rework rounds on original requirements after completion. */
+  reworkCount?: number;
+  /** Current execution round (1-based). */
+  currentRound?: number;
+  /** Per-round execution history (tests, commits, files, review). */
+  rounds?: TaskExecutionRound[];
+  /** In-progress steering / requirement revision history. */
+  revisions?: TaskRevision[];
+  /** Source chat ID if created from a conversation (only visible to owner). */
+  sourceChatId?: string | null;
+  /** Whether shared space members can view results/summary. */
+  shareResults?: boolean;
+  /** Whether the current viewer has read-only access (other space member). */
+  readOnly?: boolean;
+  /** Structured task relations (parent_child, continuation, dependency, reference). */
+  relations?: TaskRelationInfo[];
 }
 
 /** A picture or another file that goes with a message or a task. */
@@ -1665,10 +1765,58 @@ export const taskCreateInput = z.object({
   fileIds: fileIdsSchema.optional(),
   requiredCapabilities: capabilitiesSchema,
   parentTaskId: z.string().trim().min(1).max(64).nullable().optional(),
+  continuationMode: z.enum(TASK_CONTINUATION_MODES).optional(),
+  sourceChatId: z.string().trim().min(1).max(64).nullable().optional(),
+  inheritSessionId: z.string().trim().min(1).max(200).nullable().optional(),
+  referenceTaskIds: z.array(z.string().trim().min(1).max(64)).max(20).optional(),
+  continuationFromTaskId: z.string().trim().min(1).max(64).nullable().optional(),
+  shareResults: z.boolean().optional(),
   ...taskRunFields,
   idempotencyKey: idempotencyKeySchema,
 });
 export type TaskCreateInput = z.infer<typeof taskCreateInput>;
+
+export const taskSteerInput = z.object({
+  title: z.string().trim().min(1).max(300).optional(),
+  description: boundedMarkdown.optional(),
+  appendDescription: boundedMarkdown.optional(),
+  acceptanceCriteria: z.string().trim().min(1).max(AGENT_MAX_BODY_CHARS).optional(),
+  appendAcceptanceCriteria: z.string().trim().min(1).max(AGENT_MAX_BODY_CHARS).optional(),
+  priority: z.enum(AGENT_TASK_PRIORITIES).optional(),
+  reason: z.string().trim().max(1000).optional(),
+  idempotencyKey: idempotencyKeySchema,
+});
+export type TaskSteerInput = z.infer<typeof taskSteerInput>;
+
+export const taskReworkInput = z.object({
+  reason: z.string().trim().min(1).max(AGENT_MAX_BODY_CHARS),
+  continuationMode: z.enum(TASK_CONTINUATION_MODES).default("auto"),
+  assigneeAgentId: z.string().trim().min(1).max(64).nullable().optional(),
+  idempotencyKey: idempotencyKeySchema,
+});
+export type TaskReworkInput = z.infer<typeof taskReworkInput>;
+
+export const taskContinueInput = z.object({
+  title: z.string().trim().min(1).max(300),
+  description: boundedMarkdown.default(""),
+  acceptanceCriteria: z.string().trim().min(1).max(AGENT_MAX_BODY_CHARS),
+  continuationMode: z.enum(TASK_CONTINUATION_MODES).default("auto"),
+  relationType: z.enum(["continuation", "reference"]).default("continuation"),
+  assigneeAgentId: z.string().trim().min(1).max(64).nullable().optional(),
+  assigneeAgentIds: z.array(z.string().trim().min(1).max(64)).max(20).optional(),
+  reviewerAgentId: z.string().trim().min(1).max(64).nullable().optional(),
+  priority: z.enum(AGENT_TASK_PRIORITIES).default("medium"),
+  ...taskRunFields,
+  idempotencyKey: idempotencyKeySchema,
+});
+export type TaskContinueInput = z.infer<typeof taskContinueInput>;
+
+export const taskRelationCreateInput = z.object({
+  toTaskId: z.string().trim().min(1).max(64),
+  relationType: z.enum(TASK_RELATION_TYPES),
+  note: z.string().trim().max(500).nullable().optional(),
+});
+export type TaskRelationCreateInput = z.infer<typeof taskRelationCreateInput>;
 
 /** The most tasks one is offered from what one wrote. */
 export const TASK_PLAN_MAX = 12;

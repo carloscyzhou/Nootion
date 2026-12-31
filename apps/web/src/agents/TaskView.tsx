@@ -58,7 +58,7 @@ import { UsageTable, usageText, withRest } from "./Usage";
 export function TaskView({ task }: { task: AgentTaskInfo }) {
   const space = useAgentSpace();
   const { spaceId, openTask, tasks } = space;
-  const canEdit = mayChange(space, task);
+  const canEdit = !task.readOnly && mayChange(space, task);
   const [editing, setEditing] = useState(false);
   const [mobileTab, setMobileTab] = useState<"details" | "activity">("details");
   const [filesOpen, setFilesOpen] = useState(false);
@@ -118,6 +118,69 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
             </Part>
           )}
           {task.handoff && <Handoff task={task} />}
+          {task.relations && task.relations.length > 0 && (
+            <Part title={t("agents.task.relations")} data="relations">
+              <ul className="divide-y divide-line">
+                {task.relations.map((rel) => {
+                  const otherId = rel.fromTaskId === task.id ? rel.toTaskId : rel.fromTaskId;
+                  const otherTitle = rel.fromTaskId === task.id ? rel.toTitle : rel.fromTitle;
+                  const otherOwner = rel.fromTaskId === task.id ? rel.toOwnerName : rel.fromOwnerName;
+                  return (
+                    <li key={rel.id} className="flex h-9 items-center justify-between gap-2 text-sm">
+                      <button
+                        type="button"
+                        onClick={() => openTask(otherId)}
+                        className="min-w-0 flex-1 truncate text-left text-link hover:underline"
+                        title={otherTitle ?? otherId}
+                      >
+                        {otherTitle ?? otherId}
+                      </button>
+                      <span className="shrink-0 text-xs text-dim whitespace-nowrap">
+                        {t(`agents.task.relation.${rel.relationType}`)}
+                        {otherOwner ? ` · ${otherOwner}` : ""}
+                      </span>
+                    </li>
+                  );
+                })}
+              </ul>
+            </Part>
+          )}
+          {task.rounds && task.rounds.length > 1 && (
+            <Part title={t("agents.task.rounds")} data="rounds">
+              <ul className="divide-y divide-line">
+                {task.rounds.map((r) => (
+                  <li key={r.round} className="py-2 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-medium text-ink tabular-nums">
+                        #{r.round} · {r.kind}
+                      </span>
+                      <span className="text-dim tabular-nums">
+                        {r.commits.length} commits · {r.tokensUsed} tokens
+                      </span>
+                    </div>
+                    {r.testResult && <p className="mt-1 truncate text-dim" title={r.testResult}>{r.testResult}</p>}
+                  </li>
+                ))}
+              </ul>
+            </Part>
+          )}
+          {task.revisions && task.revisions.length > 0 && (
+            <Part title={t("agents.task.revisions")} data="revisions">
+              <ul className="divide-y divide-line">
+                {task.revisions.map((rev) => (
+                  <li key={rev.version} className="py-2 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-medium text-ink tabular-nums">
+                        v{rev.version} · {rev.actorName ?? rev.actorType}
+                      </span>
+                      <span className="text-dim">{clock(rev.at)}</span>
+                    </div>
+                    {rev.reason && <p className="mt-1 text-dim">{rev.reason}</p>}
+                  </li>
+                ))}
+              </ul>
+            </Part>
+          )}
           <CollaborationView task={task} />
           {(result || tests || task.resultFiles.length > 0) && (
             <Part title={t("agents.task.result")} data="result">
@@ -210,10 +273,39 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
                 <span>{t("agents.files.changes")}</span>
                 {changedCount > 0 && <span className="text-xs text-dim tabular-nums">{changedCount}</span>}
               </Button>
-              {!canEdit && task.project && (
-                <Button type="button" variant="ghost" onClick={() => setEditing(true)}>
-                  {t("agents.task.edit")}
-                </Button>
+              {task.readOnly && (
+                <>
+                  <Badge>{t("agents.task.readOnly")}</Badge>
+                  <Button
+                    small
+                    variant="plain"
+                    onClick={() =>
+                      patch.mutate(
+                        {
+                          path: `/tasks/${task.id}/continue`,
+                          method: "POST",
+                          body: {
+                            title: `${task.title} (${t("agents.task.newFromTask")})`,
+                            description: "",
+                            acceptanceCriteria: task.acceptanceCriteria || task.title,
+                            continuationMode: "new_session_summary",
+                            relationType: "reference",
+                          },
+                        },
+                        {
+                          onSuccess: (res: unknown) => {
+                            const created = (res as { task?: AgentTaskInfo })?.task;
+                            if (created) openTask(created.id);
+                          },
+                        },
+                      )
+                    }
+                    disabled={patch.isPending}
+                    data-task-new-from
+                  >
+                    {t("agents.task.newFromTask")}
+                  </Button>
+                </>
               )}
               {canEdit && (
                 <TaskActions
@@ -873,7 +965,7 @@ function TaskActions({
   onEdit: () => void;
   onSendBack: () => void;
 }) {
-  const { spaceId } = useAgentSpace();
+  const { spaceId, openTask } = useAgentSpace();
   const act = useAgentAction(spaceId);
   const setStatus = (status: string) => act.mutate({ path: `/tasks/${task.id}`, method: "PATCH", body: { status } });
   const accept = () => act.mutate({ path: `/tasks/${task.id}/review`, body: { verdict: "approve", comment: t("agents.task.accept") } });
@@ -934,7 +1026,53 @@ function TaskActions({
             {t("agents.task.retry")}
           </Button>
         )}
-        {closed && (
+        {closed && task.status === "done" && (
+          <>
+            <Button
+              small
+              variant="plain"
+              onClick={() =>
+                act.mutate({
+                  path: `/tasks/${task.id}/rework`,
+                  body: { reason: t("agents.task.reworkDefaultReason"), continuationMode: "auto" },
+                })
+              }
+              disabled={act.isPending}
+              data-task-rework
+            >
+              {t("agents.task.rework")}
+            </Button>
+            <Button
+              small
+              variant="plain"
+              onClick={() =>
+                act.mutate(
+                  {
+                    path: `/tasks/${task.id}/continue`,
+                    body: {
+                      title: `${task.title} (${t("agents.task.continueNew")})`,
+                      description: "",
+                      acceptanceCriteria: task.acceptanceCriteria || task.title,
+                      continuationMode: "auto",
+                      relationType: "continuation",
+                    },
+                  },
+                  {
+                    onSuccess: (res: unknown) => {
+                      const created = (res as { task?: AgentTaskInfo })?.task;
+                      if (created) openTask(created.id);
+                    },
+                  },
+                )
+              }
+              disabled={act.isPending}
+              data-task-continue
+            >
+              {t("agents.task.continueNew")}
+            </Button>
+          </>
+        )}
+        {closed && task.status !== "done" && (
           <Button small variant="plain" onClick={() => setStatus("todo")} disabled={act.isPending} data-task-reopen>
             {t("agents.task.reopen")}
           </Button>

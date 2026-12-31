@@ -885,6 +885,7 @@ function Conversation({
   ];
   const mentions = useMentions({
     agents: team,
+    tasks: liveTasks,
     pages: linkedPages,
     chats: mentionableChats,
     files: tree.data?.files ?? NO_FILES,

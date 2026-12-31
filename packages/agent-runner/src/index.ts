@@ -21,3 +21,4 @@ export * from "./skills.js";
 export * from "./self-update.js";
 export * from "./cli-tools.js";
 export * from "./control.js";
+export * from "./session-continuation.js";

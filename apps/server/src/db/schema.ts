@@ -1636,6 +1636,18 @@ export const agentTasks = sqliteTable(
       .default(sql`(unixepoch('subsec') * 1000)`),
     claimedAt: integer("claimed_at", { mode: "timestamp_ms" }),
     finishedAt: integer("finished_at", { mode: "timestamp_ms" }),
+    continuationMode: text("continuation_mode").$type<import("@nootion/shared").TaskContinuationMode>().notNull().default("auto"),
+    cliSessionId: text("cli_session_id"),
+    cliSessionAccount: text("cli_session_account"),
+    initiatorUserId: text("initiator_user_id").references(() => users.id, { onDelete: "set null" }),
+    dispatcherAgentId: text("dispatcher_agent_id").references(() => agents.id, { onDelete: "set null" }),
+    completionSummary: text("completion_summary", { mode: "json" }).$type<import("@nootion/shared").TaskCompletionSummary | null>(),
+    reworkCount: integer("rework_count").notNull().default(0),
+    currentRound: integer("current_round").notNull().default(1),
+    rounds: text("rounds", { mode: "json" }).$type<import("@nootion/shared").TaskExecutionRound[]>().notNull().default([]),
+    revisions: text("revisions", { mode: "json" }).$type<import("@nootion/shared").TaskRevision[]>().notNull().default([]),
+    sourceChatId: text("source_chat_id").references(() => agentChats.id, { onDelete: "set null" }),
+    shareResults: integer("share_results", { mode: "boolean" }).notNull().default(true),
   },
   (t) => [index("agent_tasks_space_status_idx").on(t.spaceId, t.status), index("agent_tasks_assignee_idx").on(t.assigneeAgentId, t.status)],
 );
@@ -1867,4 +1879,30 @@ export const agentTaskChats = sqliteTable(
     reviewing: integer("reviewing", { mode: "boolean" }).notNull().default(false),
   },
   (t) => [primaryKey({ columns: [t.taskId, t.chatId] }), index("task_chats_chat_idx").on(t.chatId)],
+);
+
+export const agentTaskRelations = sqliteTable(
+  "agent_task_relations",
+  {
+    id: text("id").primaryKey(),
+    spaceId: text("space_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    fromTaskId: text("from_task_id")
+      .notNull()
+      .references(() => agentTasks.id, { onDelete: "cascade" }),
+    toTaskId: text("to_task_id")
+      .notNull()
+      .references(() => agentTasks.id, { onDelete: "cascade" }),
+    relationType: text("relation_type").$type<import("@nootion/shared").TaskRelationType>().notNull(),
+    createdByUserId: text("created_by_user_id").references(() => users.id, { onDelete: "set null" }),
+    createdByAgentId: text("created_by_agent_id").references(() => agents.id, { onDelete: "set null" }),
+    note: text("note"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("agent_task_relations_unique").on(t.fromTaskId, t.toTaskId, t.relationType),
+    index("agent_task_relations_from_idx").on(t.spaceId, t.fromTaskId),
+    index("agent_task_relations_to_idx").on(t.spaceId, t.toTaskId),
+  ],
 );

@@ -1,7 +1,7 @@
 import { mentionDraft } from "./mentionDraft";
 import { useEffect, useMemo, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
-import { MessageSquareText, type LucideIcon } from "lucide-react";
-import { t, type AgentChatInfo, type AgentInfo, type PageSummary } from "@nootion/shared";
+import { CheckSquare, MessageSquareText, type LucideIcon } from "lucide-react";
+import { t, type AgentChatInfo, type AgentInfo, type AgentTaskInfo, type PageSummary } from "@nootion/shared";
 import { PageGlyph } from "../lib/icons";
 import { pageTitle } from "../lib/tree";
 import { matchFiles } from "./fileLinks";
@@ -33,6 +33,7 @@ export function mentionedAgents(body: string, agents: Pick<AgentInfo, "id" | "na
 const NO_FILES: string[] = [];
 const NO_PAGES: PageSummary[] = [];
 const NO_CHATS: AgentChatInfo[] = [];
+const NO_TASKS: AgentTaskInfo[] = [];
 
 /** Historical conversations inside a project (active and archived, own and read-only shared), excluding the current chat. */
 export function projectChats(
@@ -79,6 +80,13 @@ export function projectPages(allPages: PageSummary[], rootPageIds: string[]): Pa
   return allPages.filter(inProject);
 }
 
+/** Structured markdown reference inserted when a task (own or shared) is picked from `@`. */
+export function formatTaskMention(task: Pick<AgentTaskInfo, "id" | "spaceId" | "project" | "title">): string {
+  const safe = (task.title || task.id).replace(/[[\]\r\n]/g, " ").trim() || task.id;
+  const href = buildAgentsPath({ space: task.spaceId, project: task.project?.id ?? null, task: task.id });
+  return `[${safe}](${href})`;
+}
+
 /** Structured markdown reference inserted when a Nootion page is picked from `@`. */
 export function formatPageMention(page: Pick<PageSummary, "id" | "title">): string {
   const safe = pageTitle(page.title).replace(/[[\]\r\n]/g, " ").trim() || page.id;
@@ -87,14 +95,16 @@ export function formatPageMention(page: Pick<PageSummary, "id" | "title">): stri
 
 type Choice =
   | { kind: "agent"; key: string; agent: AgentInfo }
+  | { kind: "task"; key: string; task: AgentTaskInfo }
   | { kind: "page"; key: string; page: PageSummary }
   | { kind: "chat"; key: string; chat: AgentChatInfo }
   | { kind: "file"; key: string; path: string }
   | { kind: "command"; key: string; command: SlashCommand };
 
-/** Names agents, project pages, project conversations, or files as one types "@", and runs slash commands as one types "/". */
+/** Names agents, tasks, project pages, project conversations, or files as one types "@", and runs slash commands as one types "/". */
 export function useMentions({
   agents,
+  tasks = NO_TASKS,
   pages = NO_PAGES,
   chats = NO_CHATS,
   files = NO_FILES,
@@ -105,6 +115,7 @@ export function useMentions({
   above,
 }: {
   agents: AgentInfo[];
+  tasks?: readonly AgentTaskInfo[];
   pages?: PageSummary[];
   chats?: AgentChatInfo[];
   files?: string[];
@@ -150,6 +161,15 @@ export function useMentions({
         : NO_CHATS,
     [chats, q, naming],
   );
+  const foundTasks = useMemo(
+    () =>
+      naming
+        ? tasks
+            .filter((tk) => tk.title.toLocaleLowerCase().includes(q) || (tk.ownerName ?? "").toLocaleLowerCase().includes(q) || tk.id.toLocaleLowerCase().includes(q))
+            .slice(0, 20)
+        : NO_TASKS,
+    [tasks, q, naming],
+  );
   const agentNames = useMemo(() => new Map(agents.map((a) => [a.id, a.name])), [agents]);
 
   const choices: Choice[] = dismissed
@@ -159,6 +179,7 @@ export function useMentions({
           ...agents
             .filter((a) => a.name.toLocaleLowerCase().includes(q))
             .map((agent): Choice => ({ kind: "agent", key: `a:${agent.id}`, agent })),
+          ...foundTasks.map((task): Choice => ({ kind: "task", key: `t:${task.id}`, task })),
           ...foundPages.map((page): Choice => ({ kind: "page", key: `p:${page.id}`, page })),
           ...foundChats.map((chat): Choice => ({ kind: "chat", key: `h:${chat.id}`, chat })),
           ...found.map((p): Choice => ({ kind: "file", key: `f:${p}`, path: p })),
@@ -188,6 +209,12 @@ export function useMentions({
       setCaret(Math.min(start, next.length));
       setDismissed(true);
       choice.command.run();
+      return;
+    }
+    if (choice.kind === "task") {
+      const inserted = formatTaskMention(choice.task);
+      const start = caret - (query?.length ?? 0) - 1;
+      put(`${body.slice(0, start)}${inserted} ${body.slice(caret)}`, start + inserted.length + 1);
       return;
     }
     if (choice.kind === "page") {
@@ -227,7 +254,7 @@ export function useMentions({
               choose(c);
             }}
             className={`flex h-10 shrink-0 cursor-pointer items-center gap-2.5 rounded-lg px-2.5 ${i === active ? "bg-fill" : ""}`}
-            {...(c.kind === "chat" ? { "data-mention-chat": c.chat.id } : {})}
+            {...(c.kind === "chat" ? { "data-mention-chat": c.chat.id } : c.kind === "task" ? { "data-mention-task": c.task.id } : {})}
           >
             {c.kind === "agent" ? (
               <>
@@ -235,6 +262,17 @@ export function useMentions({
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-sm">{c.agent.name}</span>
                   <span className="block truncate text-xs text-dim">{agentState(c.agent)}</span>
+                </span>
+              </>
+            ) : c.kind === "task" ? (
+              <>
+                <CheckSquare className="size-4 shrink-0 text-dim" />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-sm">{c.task.title}</span>
+                  <span className="block truncate text-xs text-dim">
+                    {c.task.ownerName ?? c.task.status}
+                    {c.task.readOnly ? ` · ${t("agents.task.readOnly")}` : ""}
+                  </span>
                 </span>
               </>
             ) : c.kind === "page" ? (

@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { cloneRepository } from "./projects.js";
+import { buildTaskRequirementsHeader, CliSessionMutex, resolveSessionContinuation } from "./session-continuation.js";
 import {
   ACTIVITY_THROTTLE,
   AGENT_MAX_FILES,
@@ -322,6 +323,7 @@ export class AgentRunner {
   private readonly mergeFailed = new Map<string, number>();
   /** Per-task CLI session IDs (`${kind}:${taskId}`) so retries and mid-task follow-ups reuse the same CLI session. */
   private readonly taskSessions = new Map<string, string>();
+  private readonly sessionMutex = new CliSessionMutex();
   private running = false;
   private working = false;
   private wakePending = false;
@@ -2460,9 +2462,29 @@ export class AgentRunner {
         this.fetchFiles(filesOf(contextPack), folder),
       ]);
 
-      let currentSessionId = this.getTaskSession(me.kind, activeTask.id);
+      const previousSessionId = activeTask.cliSessionId ?? this.getTaskSession(me.kind, activeTask.id);
+      const sessionDecision = resolveSessionContinuation(
+        {
+          taskId: activeTask.id,
+          mode: activeTask.continuationMode ?? "auto",
+          previousSessionId,
+          completionSummary: activeTask.completionSummary ?? null,
+          handoffNote: activeTask.handoffNote ?? null,
+        },
+        this.sessionMutex,
+      );
+      let currentSessionId = sessionDecision.sessionId ?? undefined;
       let seenMessageSeq = Number(contextPack.discussionSummary.nextCursor?.replace("seq:", "") ?? 0) || Math.max(0, ...contextPack.discussionSummary.recentMessages.map((m) => m.seq));
-      let followUpPrompt: string | undefined;
+      let followUpPrompt: string | undefined = sessionDecision.recoveryContext
+        ? buildTaskRequirementsHeader({
+            id: activeTask.id,
+            title: activeTask.title,
+            description: activeTask.description,
+            acceptanceCriteria: activeTask.acceptanceCriteria,
+            currentRound: activeTask.currentRound,
+            recoveryContext: sessionDecision.recoveryContext,
+          })
+        : undefined;
       let lastSummary = "";
       let lastStderr = "";
       let lastPrUrl: string | null = null;
@@ -2714,6 +2736,7 @@ export class AgentRunner {
       const unsent = filesToSend(sendDir, 100).length;
       // What is left goes with the result: told beside it, it would count twice.
       clearInterval(telling);
+      this.sessionMutex.releaseTask(activeTask.id);
       const said = unsent ? `${lastSummary}\n\n${say(`另有 ${unsent} 个文件没有上传，留在 ${sendDir}`, `${unsent} more file(s) weren't uploaded and are kept in ${sendDir}`)}` : lastSummary;
       await this.api(
         "POST",
@@ -2777,6 +2800,7 @@ export class AgentRunner {
       }).catch((e) => this.log("warn", `Couldn't report the failure: ${(e as Error).message}`));
     } finally {
       clearInterval(telling);
+      this.sessionMutex.releaseTask(activeTask.id);
       const currentSlot = this.slots.get(activeTask.id);
       if (currentSlot) currentSlot.steer = undefined;
     }
