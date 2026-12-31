@@ -3,12 +3,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
+  AGENT_CLI_KINDS,
   AGENT_TOKEN_PREFIX,
   isBuiltInCli,
   parseLoopbackCallbackUrl,
   redactSecrets,
   type AgentCliKind,
   type AgentPairResponse,
+  type HostDetectedAccount,
   type RunnerBindRedeemResponse,
   type RunnerCliToolInfo,
   type RunnerCommandInfo,
@@ -35,6 +37,7 @@ import { detectCliTools, runWhitelistedCliAction, type CliActionSpawn, type Vers
 import { cliEnv, findCli, isolatedCliSpawnEnv } from "./clis.js";
 import { savedConnections, type SavedConnection } from "./connect.js";
 import { defaultDataDir, ensureProfileDirs, registerProfile, resolveUserProfile, writeUserMcpConfig, type RunnerProfile } from "./profile.js";
+import { currentWorkspaceConfig, inspectWorkDir, setWorkDir } from "./projects.js";
 import { installedRunnerPath, restartRunnerProcess, sha256File } from "./self-update.js";
 import { stopService } from "./service.js";
 
@@ -118,6 +121,7 @@ export async function bindPersonalRunner(opts: {
   const baseUrl = opts.baseUrl.replace(/\/+$/, "");
   const doFetch = opts.fetchFn ?? fetch;
   const cliTools = await detectCliTools({ home, checkLatest: false }).catch(() => [] as RunnerCliToolInfo[]);
+  const workspaceConfig = currentWorkspaceConfig(home, opts.dataDir);
   const runnerVersion = sha256File(installedRunnerPath(home))?.slice(0, 12) ?? "dev";
 
   const res = await doFetch(`${baseUrl}/api/runner/bind`, {
@@ -131,6 +135,7 @@ export async function bindPersonalRunner(opts: {
       arch: process.arch,
       runnerVersion,
       cliTools,
+      workspaceConfig,
     }),
   });
   const body = (await res.json().catch(() => ({}))) as RunnerBindRedeemResponse & { message?: string };
@@ -217,6 +222,7 @@ export async function claimPersonalRunner(opts: {
     npmBinary: opts.npmBinary,
   }).catch(() => [] as RunnerCliToolInfo[]);
   const runnerVersion = sha256File(installedRunnerPath(home))?.slice(0, 12) ?? "dev";
+  const workspaceConfig = currentWorkspaceConfig(home, dataDir);
   const machine = opts.machine ?? os.hostname();
 
   let lastStatus: number | undefined;
@@ -239,6 +245,7 @@ export async function claimPersonalRunner(opts: {
           arch: process.arch,
           runnerVersion,
           cliTools,
+          workspaceConfig,
           ...(expectedOwner ? { ownerUserId: expectedOwner } : {}),
         }),
       });
@@ -300,6 +307,8 @@ export interface PersonalRunnerControlOptions {
   startAccountFn?: typeof startAccount;
   stopAccountFn?: typeof stopAccount;
   deleteAccountFn?: typeof deleteAccount;
+  /** Optional test hook for scanning host CLI accounts without touching real host home. */
+  detectHostAccount?: (kind: AgentCliKind, home: string) => { fingerprint: string; label: string } | null;
 }
 
 /**
@@ -363,11 +372,13 @@ export class PersonalRunnerControl {
 
   async sendHeartbeat(cliTools?: RunnerCliToolInfo[]): Promise<RunnerCommandInfo[]> {
     const runnerVersion = sha256File(installedRunnerPath(this.opts.home))?.slice(0, 12) ?? "dev";
+    const workspaceConfig = currentWorkspaceConfig(this.opts.home, this.opts.dataDir);
     const res = await this.request<{ commands?: RunnerCommandInfo[] }>("/api/runner/heartbeat", {
       machine: this.opts.config.machine || os.hostname(),
       platform: process.platform,
       arch: process.arch,
       runnerVersion,
+      workspaceConfig,
       ...(cliTools ? { cliTools } : {}),
     });
     if (res.status === 401) {
@@ -506,6 +517,7 @@ export class PersonalRunnerControl {
         home: this.opts.home,
         findBinary: this.opts.findBinary,
         npmBinary: this.opts.npmBinary,
+        fetchFn: this.fetchFn,
         runSpawn: this.opts.runCliAction,
         onOutput: (chunk) => {
           logBuf += chunk;
@@ -522,20 +534,121 @@ export class PersonalRunnerControl {
 
       const tools = await this.refreshCliTools(true).catch(() => this.lastCliTools);
       const updatedTool = tools.find((t) => t.kind === kind);
-      if (res.ok) {
+      if (res.ok && updatedTool?.installed) {
         await this.updateCommand(cmd.id, {
           status: "succeeded",
-          progress: updatedTool?.currentVersion ? `${kind} ${updatedTool.currentVersion}` : `${kind} ${action} complete`,
+          progress: updatedTool.currentVersion ? `${kind} ${updatedTool.currentVersion}` : `${kind} ${action} complete`,
           cliTools: tools,
-          result: { kind, version: updatedTool?.currentVersion ?? null },
+          result: { kind, version: updatedTool.currentVersion ?? null },
         });
       } else {
+        const errorMsg =
+          res.error ??
+          (res.ok && !updatedTool?.installed
+            ? `${kind} ${action} finished, but the CLI command was not found after installation.`
+            : `${kind} ${action} failed (exit ${res.code ?? "unknown"}).`);
         await this.updateCommand(cmd.id, {
           status: "failed",
           cliTools: tools,
-          error: res.error ?? `${kind} ${action} failed (exit ${res.code ?? "unknown"}).`,
+          result: { kind, errorCode: res.errorCode ?? (res.ok ? "binary_not_found" : "exit_failed") },
+          error: errorMsg,
         });
       }
+      return;
+    }
+
+    if (cmd.type === "host_accounts_scan") {
+      const targetKind = typeof payload.kind === "string" && isBuiltInCli(payload.kind) ? payload.kind : null;
+      await this.updateCommand(cmd.id, { status: "running", progress: "Scanning local terminal CLI accounts..." });
+      const kinds = targetKind ? [targetKind] : [...AGENT_CLI_KINDS];
+      const existingAccounts = listAccounts(this.opts.home);
+      const hostConns = savedConnections(this.opts.home, this.opts.dataDir);
+      const detected: HostDetectedAccount[] = [];
+      const hostEnv = cliEnv(this.opts.home);
+
+      for (const kind of kinds) {
+        const bin = this.opts.findBinary ? this.opts.findBinary(kind, this.opts.home) : findCli(kind, this.opts.home);
+        if (!bin) continue;
+        let summary = this.opts.detectHostAccount
+          ? this.opts.detectHostAccount(kind, this.opts.home)
+          : accountSummary(kind, this.opts.home, hostEnv);
+        if (!summary && kind === "antigravity" && !this.opts.detectHostAccount) {
+          summary = probeAntigravityAccount(this.opts.home, this.opts.home, hostEnv);
+        }
+        if (!summary?.fingerprint) continue;
+        const matchedAcct = existingAccounts.find(
+          (a) =>
+            a.kind === kind &&
+            ((a.fingerprint && a.fingerprint === summary!.fingerprint) ||
+              (a.maskedHandle && a.maskedHandle.toLowerCase() === summary!.label.toLowerCase())),
+        );
+        const matchedLegacy = hostConns.some((c) => c.kind === kind);
+        detected.push({
+          kind,
+          fingerprint: summary.fingerprint,
+          maskedHandle: summary.label,
+          alreadyConnected: Boolean(matchedAcct || matchedLegacy),
+          existingAccountId: matchedAcct?.accountId ?? null,
+        });
+      }
+
+      await this.updateCommand(cmd.id, {
+        status: "succeeded",
+        progress: detected.length ? `Found ${detected.length} local CLI account(s)` : "No signed-in local CLI accounts found",
+        result: { accounts: detected },
+      });
+      return;
+    }
+
+    if (cmd.type === "host_account_adopt") {
+      await this.handleHostAccountAdopt(cmd);
+      return;
+    }
+
+    if (cmd.type === "workdir_inspect") {
+      const requestedPath = typeof payload.path === "string" && payload.path.trim() ? payload.path.trim() : null;
+      const workspaceConfig = currentWorkspaceConfig(this.opts.home, this.opts.dataDir);
+      const inspection = requestedPath ? inspectWorkDir(requestedPath, this.opts.home, this.opts.dataDir) : null;
+      await this.updateCommand(cmd.id, {
+        status: "succeeded",
+        progress: inspection
+          ? inspection.ok
+            ? `Directory verified: ${inspection.resolvedPath}`
+            : inspection.error ?? "Directory check completed"
+          : "Workspace directories inspected",
+        workspaceConfig,
+        result: { inspection, workspaceConfig },
+      });
+      return;
+    }
+
+    if (cmd.type === "workdir_set") {
+      const rawPath = String(payload.path ?? "");
+      const target = payload.target === "repos" ? "repos" : "default";
+      const createIfMissing = Boolean(payload.createIfMissing);
+      await this.updateCommand(cmd.id, { status: "running", progress: "Validating working directory..." });
+      const res = setWorkDir({
+        rawPath,
+        target,
+        home: this.opts.home,
+        dataDir: this.opts.dataDir,
+        createIfMissing,
+      });
+      if (!res.ok) {
+        await this.updateCommand(cmd.id, {
+          status: "failed",
+          workspaceConfig: res.workspaceConfig,
+          result: { code: res.code, target, workspaceConfig: res.workspaceConfig },
+          error: res.error,
+        });
+        return;
+      }
+      await this.updateCommand(cmd.id, {
+        status: "succeeded",
+        progress: res.created ? `Created and saved directory: ${res.resolvedPath}` : `Saved directory: ${res.resolvedPath}`,
+        workspaceConfig: res.workspaceConfig,
+        result: { resolvedPath: res.resolvedPath, created: res.created, target, workspaceConfig: res.workspaceConfig },
+      });
       return;
     }
 
@@ -599,7 +712,11 @@ export class PersonalRunnerControl {
       }
       await this.updateCommand(cmd.id, { status: "running", progress: `Executing ${cmd.type} for ${accountId}...` });
       if (cmd.type === "account_start") {
-        (this.opts.startAccountFn ?? startAccount)(this.opts.home, accountId);
+        const started = (this.opts.startAccountFn ?? startAccount)(this.opts.home, accountId);
+        const conn = savedConnections(this.opts.home, started.account.dataDir).find((c) => c.baseUrl === this.baseUrl);
+        if (conn) {
+          await syncLocalAccounts(this.opts.home, { baseUrl: conn.baseUrl, token: conn.token, fetchFn: this.fetchFn, reconcile: false }).catch(() => {});
+        }
       } else if (cmd.type === "account_stop") {
         (this.opts.stopAccountFn ?? stopAccount)(this.opts.home, accountId);
       } else if (cmd.type === "account_restart") {
@@ -792,6 +909,7 @@ export class PersonalRunnerControl {
       kind,
       accountId: finalAccount.accountId,
       label: finalAccount.label,
+      environment: "isolated",
       ...(finalAccount.fingerprint ? { fingerprint: finalAccount.fingerprint } : {}),
       ...(finalAccount.maskedHandle ? { maskedHandle: finalAccount.maskedHandle } : {}),
       previousTokens,
@@ -837,22 +955,203 @@ export class PersonalRunnerControl {
       ownerName: agent.ownerName,
     });
 
-    try {
-      (this.opts.startAccountFn ?? startAccount)(this.opts.home, finalAccount.accountId, { requireConnected: true });
-    } catch {
-      // Service startup can fail in test/headless sandboxes without launchd/systemd; account is still synced.
-    }
-    await syncLocalAccounts(this.opts.home, { baseUrl, token, fetchFn: this.fetchFn, reconcile: false }).catch(() => {});
+    await this.finishConnectedAccount(cmd.id, finalAccount, {
+      baseUrl,
+      token,
+      agentId: agent.id,
+      successProgress: `Connected ${finalAccount.label}`,
+    });
+  }
 
-    await this.updateCommand(cmd.id, {
+  /** Starts a newly connected account and reports honest status (never swallows startup failure as online/succeeded). */
+  private async finishConnectedAccount(
+    cmdId: string,
+    account: LocalRunnerAccount,
+    opts: { baseUrl: string; token: string; agentId: string; environment?: "host"; successProgress: string },
+  ): Promise<void> {
+    let startError: string | null = null;
+    try {
+      (this.opts.startAccountFn ?? startAccount)(this.opts.home, account.accountId, { requireConnected: true });
+    } catch (err) {
+      startError = redactSecrets(err instanceof Error ? err.message : String(err)).slice(0, 400) || "Failed to start local account service.";
+    }
+
+    if (startError) {
+      const kept = updateAccount(this.opts.home, account.accountId, { enabled: false });
+      await syncLocalAccounts(this.opts.home, {
+        baseUrl: opts.baseUrl,
+        token: opts.token,
+        fetchFn: this.fetchFn,
+        reconcile: false,
+        isRunning: () => false,
+      }).catch(() => {});
+      await this.updateCommand(cmdId, {
+        status: "failed",
+        progress: `Connected ${kept.label}, but failed to start`,
+        error: `Connected ${kept.label}, but failed to start: ${startError}`,
+        result: {
+          connected: true,
+          startFailed: true,
+          startError,
+          accountId: kept.accountId,
+          label: kept.label,
+          ...(opts.environment ? { environment: opts.environment } : {}),
+          maskedHandle: kept.maskedHandle ?? null,
+          agentId: opts.agentId,
+        },
+      });
+      return;
+    }
+
+    await syncLocalAccounts(this.opts.home, {
+      baseUrl: opts.baseUrl,
+      token: opts.token,
+      fetchFn: this.fetchFn,
+      reconcile: false,
+    }).catch(() => {});
+
+    await this.updateCommand(cmdId, {
       status: "succeeded",
-      progress: `Connected ${finalAccount.label}`,
+      progress: opts.successProgress,
       result: {
-        accountId: finalAccount.accountId,
-        label: finalAccount.label,
-        maskedHandle: finalAccount.maskedHandle ?? null,
-        agentId: agent.id,
+        accountId: account.accountId,
+        label: account.label,
+        ...(opts.environment ? { environment: opts.environment } : {}),
+        maskedHandle: account.maskedHandle ?? null,
+        agentId: opts.agentId,
       },
+    });
+  }
+
+  /** Explicitly connects an existing local terminal CLI login as a host-environment account (credentials stay on disk, never uploaded). */
+  private async handleHostAccountAdopt(cmd: RunnerCommandInfo): Promise<void> {
+    const payload = cmd.payload ?? {};
+    const kind = String(payload.kind ?? "");
+    if (!isBuiltInCli(kind)) {
+      await this.updateCommand(cmd.id, { status: "failed", error: `Unsupported CLI "${kind}".` });
+      return;
+    }
+    const binary = this.opts.findBinary ? this.opts.findBinary(kind, this.opts.home) : findCli(kind, this.opts.home);
+    if (!binary) {
+      await this.updateCommand(cmd.id, { status: "failed", error: `CLI "${kind}" is not installed on this machine.` });
+      return;
+    }
+    await this.updateCommand(cmd.id, { status: "running", progress: `Checking existing terminal login for ${kind}...` });
+
+    const hostEnv = cliEnv(this.opts.home);
+    let summary = this.opts.detectHostAccount
+      ? this.opts.detectHostAccount(kind, this.opts.home)
+      : accountSummary(kind, this.opts.home, hostEnv);
+    if (!summary && kind === "antigravity" && !this.opts.detectHostAccount) {
+      summary = probeAntigravityAccount(this.opts.home, this.opts.home, hostEnv);
+    }
+    if (!summary?.fingerprint) {
+      await this.updateCommand(cmd.id, {
+        status: "failed",
+        error: `No active terminal login found for "${kind}". Sign in via the web Login flow instead.`,
+      });
+      return;
+    }
+    if (typeof payload.fingerprint === "string" && payload.fingerprint.trim() && payload.fingerprint.trim() !== summary.fingerprint) {
+      await this.updateCommand(cmd.id, {
+        status: "failed",
+        error: `Local terminal account for "${kind}" changed since last scan; re-scan and retry.`,
+      });
+      return;
+    }
+
+    const existing = listAccounts(this.opts.home).find(
+      (a) =>
+        a.kind === kind &&
+        ((a.fingerprint && a.fingerprint === summary!.fingerprint) ||
+          (a.maskedHandle && a.maskedHandle.toLowerCase() === summary!.label.toLowerCase())),
+    );
+    const requestedLabel = typeof payload.label === "string" && payload.label.trim() ? payload.label.trim() : undefined;
+    const autoLabel = summary.label.replace(/^[^·]+·\s*/, "").trim() || `${kind}-host`;
+
+    let finalAccount = existing
+      ? updateAccount(this.opts.home, existing.accountId, {
+          enabled: true,
+          maskedHandle: summary.label,
+          fingerprint: summary.fingerprint,
+          ...(requestedLabel ? { label: requestedLabel } : {}),
+        })
+      : createAccount(this.opts.home, {
+          kind,
+          label: requestedLabel ?? autoLabel,
+          environment: "host",
+          enabled: true,
+        });
+    finalAccount = updateAccount(this.opts.home, finalAccount.accountId, {
+      maskedHandle: summary.label,
+      fingerprint: summary.fingerprint,
+    });
+
+    const previousTokens = savedConnections(this.opts.home, finalAccount.dataDir)
+      .filter((c) => c.kind === kind && c.baseUrl === this.baseUrl)
+      .map((c) => c.token);
+
+    const connectRes = await this.request<{
+      baseUrl: string;
+      token: string;
+      agent: AgentPairResponse["agents"][number]["agent"];
+      spaces: { id: string; name: string }[];
+    }>("/api/runner/accounts/connect", {
+      kind,
+      accountId: finalAccount.accountId,
+      label: finalAccount.label,
+      environment: "host",
+      fingerprint: summary.fingerprint,
+      maskedHandle: summary.label,
+      previousTokens,
+      ...(Array.isArray(payload.spaceIds) ? { spaceIds: payload.spaceIds } : {}),
+      ...(typeof payload.newSpaces === "boolean" ? { newSpaces: payload.newSpaces } : {}),
+    });
+
+    if (!connectRes.ok || !connectRes.data?.token) {
+      await this.updateCommand(cmd.id, {
+        status: "failed",
+        error: `Failed to connect local ${kind} account to Nootion (HTTP ${connectRes.status}).`,
+      });
+      return;
+    }
+
+    const { token, agent, spaces, baseUrl } = connectRes.data;
+    writePrivateAtomic(
+      path.join(finalAccount.dataDir, "agents.json"),
+      `${JSON.stringify(
+        {
+          connections: [
+            {
+              baseUrl,
+              spaces,
+              kind: agent.kind,
+              name: agent.name,
+              token,
+              ownerUserId: agent.ownerUserId,
+              ownerName: agent.ownerName,
+              profileId: finalAccount.serviceId,
+            },
+          ],
+        },
+        null,
+        2,
+      )}\n`,
+    );
+    writeUserMcpConfig(finalAccount.dataDir, kind, baseUrl, token);
+    finalAccount = updateAccount(this.opts.home, finalAccount.accountId, {
+      baseUrl,
+      agentId: agent.id,
+      ownerUserId: agent.ownerUserId,
+      ownerName: agent.ownerName,
+    });
+
+    await this.finishConnectedAccount(cmd.id, finalAccount, {
+      baseUrl,
+      token,
+      agentId: agent.id,
+      environment: "host",
+      successProgress: `Connected local account ${finalAccount.label}`,
     });
   }
 

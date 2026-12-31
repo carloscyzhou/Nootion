@@ -669,6 +669,19 @@ export interface AgentAccepts {
 export const AGENT_SCOPES = ["global", "conversation", "app"] as const;
 export type AgentScope = (typeof AGENT_SCOPES)[number];
 
+/** Per-account toggleable remaining quota floor below which new task/handoff dispatch stops (running work continues). */
+export interface AgentDispatchQuotaThreshold {
+  enabled: boolean;
+  /** Integer percentage 1..95; when least remaining window <= this value, stop new task dispatch. */
+  minRemainingPercent: number;
+}
+
+export const agentDispatchQuotaThresholdInput = z.object({
+  enabled: z.boolean(),
+  minRemainingPercent: z.number().int().min(1).max(95).default(15),
+});
+export type AgentDispatchQuotaThresholdInput = z.infer<typeof agentDispatchQuotaThresholdInput>;
+
 /** An agent as a member of a space: what it is there for, and its state there. */
 export interface AgentInfo {
   peer?: boolean;
@@ -677,6 +690,10 @@ export interface AgentInfo {
   spaceId: string;
   /** The agent itself, the same in all its spaces: one identity, one token. */
   identityId: string;
+  /** Personal runner ID that owns this CLI account, when bound via personal runner control plane. */
+  runnerId?: string | null;
+  /** Machine hostname reported by the runner/computer backing this agent, when known. */
+  machine?: string | null;
   ownerUserId: string;
   ownerName: string;
   /** The agent it was made by, for a part of its work: it is there on behalf of that one, and goes with it. */
@@ -691,6 +708,8 @@ export interface AgentInfo {
   plan: AgentPlan | null;
   /** When it last looked at its plan, whether anything had changed or not. */
   planCheckedAt: string | null;
+  /** Per-account toggleable remaining quota threshold for stopping new dispatches without interrupting active work. */
+  dispatchQuotaThreshold?: AgentDispatchQuotaThreshold | null;
   /** Shared CLI account source when known (identifies which CLI account and which Nootion users share its quota). */
   sharedAccount?: AgentSharedAccount | null;
   /** The spaces it was let in, told to its owner only (empty to others). */
@@ -1558,6 +1577,7 @@ export const updateAgentByHumanInput = z.object({
   tasksAtOnce: tasksAtOnceSchema.optional(),
   archived: z.boolean().optional(),
   paused: z.boolean().optional(),
+  dispatchQuotaThreshold: agentDispatchQuotaThresholdInput.optional(),
   /** What others may give it without asking; null: nothing. */
   accepts: z
     .object({
@@ -2120,6 +2140,7 @@ export interface RunnerAccountInfo {
   kind: AgentKind;
   environment: RunnerAccountEnvironment;
   machine: string;
+  runnerId?: string | null;
   agentId: string | null;
   /** Stable cross-space agent identity ID, so multi-space UIs can match accounts even when viewing a single space. */
   identityId?: string | null;
@@ -2132,6 +2153,7 @@ export interface RunnerAccountInfo {
   fingerprint: string | null;
   quota: AgentQuota | null;
   plan: AgentPlan | null;
+  dispatchQuotaThreshold?: AgentDispatchQuotaThreshold | null;
   lastHeartbeatAt: string | null;
   deletedAt: string | null;
   createdAt: string;
@@ -2187,3 +2209,6 @@ export const runnerAccountActionInput = z.object({
   clearWorkspace: z.boolean().optional(),
 });
 export type RunnerAccountActionInput = z.infer<typeof runnerAccountActionInput>;
+
+export const runnerAccountThresholdInput = agentDispatchQuotaThresholdInput;
+export type RunnerAccountThresholdInput = z.infer<typeof runnerAccountThresholdInput>;

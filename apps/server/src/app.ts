@@ -298,6 +298,12 @@ export async function buildApp(opts: {
   app.addHook("preClose", async () => agentCollab.stop());
   app.addHook("preClose", async () => runnerControl.stop());
   app.addHook("preClose", async () => app.connectors.stop());
+  // Closing ends the idle connections only once: those answered after that would hold it up until their keep-alive ends (72 s).
+  let closing = false;
+  app.addHook("preClose", async () => void (closing = true));
+  app.addHook("onResponse", async () => {
+    if (closing) setImmediate(() => app.server.closeIdleConnections());
+  });
 
   await app.register(cookie, { secret: opts.config.appSecret });
   await app.register(rateLimit, { global: false });

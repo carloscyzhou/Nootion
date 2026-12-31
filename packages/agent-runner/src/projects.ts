@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { repositoryKey } from "@nootion/shared";
+import { repositoryKey, type RunnerWorkspaceConfig } from "@nootion/shared";
 import { say } from "./say.js";
 
 /** Where agents work: a project for all spaces ("*"), or one of its own for a space. */
@@ -95,6 +95,304 @@ export function saveProject(home: string, space: string, dir: string, dataDir?: 
   const file = storePath(home, dataDir);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, `${JSON.stringify({ ...savedProjects(home, dataDir), [space]: dir }, null, 2)}\n`);
+}
+
+const FORBIDDEN_UNIX_ROOTS = [
+  "/",
+  "/etc",
+  "/private/etc",
+  "/System",
+  "/Library",
+  "/usr",
+  "/bin",
+  "/sbin",
+  "/dev",
+  "/proc",
+  "/sys",
+  "/var/db",
+  "/private/var/db",
+  "/var/root",
+  "/private/var/root",
+  "/var/run",
+  "/private/var/run",
+  "/var/protected",
+  "/private/var/protected",
+];
+
+/** Sensitive user directories & CLI credential directories under $HOME that must never be used as agent workspaces. */
+const SENSITIVE_HOME_REL_DIRS = [
+  ".ssh",
+  ".gnupg",
+  ".aws",
+  ".nootion",
+  ".claude",
+  ".codex",
+  ".gemini",
+  ".copilot",
+  ".grok",
+  ".qwen",
+  ".antigravity",
+  ".config/opencode",
+  ".local/share/opencode",
+  ".config/gh",
+  ".config/grok",
+  ".config/claude",
+  ".config/codex",
+];
+
+const CASE_INSENSITIVE_FS = process.platform === "darwin" || process.platform === "win32";
+
+/** Resolves symlinks on the nearest existing ancestor (including dangling symlinks) without creating directories. */
+function canonicalizePath(target: string, depth = 0): string {
+  const abs = path.resolve(target);
+  if (depth > 16) return abs;
+  const tail: string[] = [];
+  let cur = abs;
+  while (true) {
+    try {
+      const real = fs.realpathSync(cur);
+      return tail.length ? path.join(real, ...tail.reverse()) : real;
+    } catch {
+      try {
+        const lstat = fs.lstatSync(cur);
+        if (lstat.isSymbolicLink()) {
+          const linkTarget = path.resolve(path.dirname(cur), fs.readlinkSync(cur));
+          const resolvedLink = canonicalizePath(linkTarget, depth + 1);
+          return tail.length ? path.join(resolvedLink, ...tail.reverse()) : resolvedLink;
+        }
+      } catch {
+        // Entry does not exist yet; continue walking up to the nearest existing ancestor.
+      }
+      const parent = path.dirname(cur);
+      if (parent === cur) return abs;
+      tail.push(path.basename(cur));
+      cur = parent;
+    }
+  }
+}
+
+function normalizeForCompare(p: string): string {
+  const abs = path.resolve(p);
+  const root = path.parse(abs).root;
+  const trimmed = abs === root ? abs : abs.replace(/[\\/]+$/, "");
+  return CASE_INSENSITIVE_FS ? trimmed.toLowerCase() : trimmed;
+}
+
+function isSameOrInside(candidateNorm: string, forbiddenNorm: string): boolean {
+  if (candidateNorm === forbiddenNorm) return true;
+  const rootNorm = normalizeForCompare(path.parse(forbiddenNorm).root || "/");
+  if (forbiddenNorm === rootNorm) return false;
+  return candidateNorm.startsWith(`${forbiddenNorm}${path.sep}`) || candidateNorm.startsWith(`${forbiddenNorm}/`);
+}
+
+/** Expands leading `~` and validates that a user-provided workspace path is safe, non-system, and non-sensitive. */
+export function resolveSafeWorkDir(
+  rawPath: string,
+  home: string,
+  dataDir?: string,
+): { ok: true; resolved: string } | { ok: false; error: string } {
+  const trimmed = rawPath.trim();
+  if (!trimmed || trimmed.includes("\0")) return { ok: false, error: "Invalid directory path." };
+  const expanded =
+    trimmed === "~" ? home : trimmed.startsWith("~/") || trimmed.startsWith("~\\") ? path.join(home, trimmed.slice(2)) : trimmed;
+  if (!path.isAbsolute(expanded)) {
+    return { ok: false, error: "Directory path must be absolute (or start with ~/)." };
+  }
+  const resolved = path.resolve(expanded);
+  const canonical = canonicalizePath(resolved);
+  const candidateNorms = [normalizeForCompare(resolved), normalizeForCompare(canonical)];
+
+  for (const p of [resolved, canonical]) {
+    if (p === path.parse(p).root) {
+      return { ok: false, error: "Filesystem root cannot be used as a working directory." };
+    }
+  }
+
+  if (process.platform !== "win32") {
+    for (const forbidden of FORBIDDEN_UNIX_ROOTS) {
+      const forbiddenNorms = [normalizeForCompare(forbidden), normalizeForCompare(canonicalizePath(forbidden))];
+      if (candidateNorms.some((cand) => forbiddenNorms.some((f) => isSameOrInside(cand, f)))) {
+        return { ok: false, error: `System directory "${resolved}" cannot be used as a working directory.` };
+      }
+    }
+  } else {
+    for (const cand of candidateNorms) {
+      if (/^[a-z]:\\(windows|program files|program files \(x86\)|programdata)(\\|$)/.test(cand)) {
+        return { ok: false, error: `System directory "${resolved}" cannot be used as a working directory.` };
+      }
+    }
+  }
+
+  // Reject home directory itself (subdirectories like ~/Nootion are allowed, except sensitive dirs below).
+  const homeNorms = [normalizeForCompare(home), normalizeForCompare(canonicalizePath(home))];
+  if (candidateNorms.some((cand) => homeNorms.includes(cand))) {
+    return { ok: false, error: "Home directory itself cannot be used as a working directory; choose a subdirectory instead." };
+  }
+
+  const sensitiveDirs = SENSITIVE_HOME_REL_DIRS.map((rel) => path.join(home, rel));
+  if (dataDir && dataDir.trim()) sensitiveDirs.push(path.resolve(dataDir));
+  for (const dir of sensitiveDirs) {
+    const forbiddenNorms = [normalizeForCompare(dir), normalizeForCompare(canonicalizePath(dir))];
+    if (candidateNorms.some((cand) => forbiddenNorms.some((f) => isSameOrInside(cand, f)))) {
+      return { ok: false, error: `Sensitive or credential directory "${resolved}" cannot be used as a working directory.` };
+    }
+  }
+
+  return { ok: true, resolved };
+}
+
+function isWritableDir(dir: string): boolean {
+  try {
+    fs.accessSync(dir, fs.constants.R_OK | fs.constants.W_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export interface WorkDirInspection {
+  ok: boolean;
+  resolvedPath: string | null;
+  exists: boolean;
+  isDirectory: boolean;
+  writable: boolean;
+  isGitRepo: boolean;
+  error?: string;
+}
+
+/** Validates a candidate working directory path on this machine without mutating the filesystem. */
+export function inspectWorkDir(rawPath: string, home: string, dataDir?: string): WorkDirInspection {
+  const check = resolveSafeWorkDir(rawPath, home, dataDir);
+  if (!check.ok) {
+    return { ok: false, resolvedPath: null, exists: false, isDirectory: false, writable: false, isGitRepo: false, error: check.error };
+  }
+  const { resolved } = check;
+  const stat = fs.statSync(resolved, { throwIfNoEntry: false });
+  if (!stat) {
+    return {
+      ok: false,
+      resolvedPath: resolved,
+      exists: false,
+      isDirectory: false,
+      writable: false,
+      isGitRepo: false,
+      error: "Directory does not exist yet.",
+    };
+  }
+  if (!stat.isDirectory()) {
+    return {
+      ok: false,
+      resolvedPath: resolved,
+      exists: true,
+      isDirectory: false,
+      writable: false,
+      isGitRepo: false,
+      error: "Path exists but is not a directory.",
+    };
+  }
+  const writable = isWritableDir(resolved);
+  const isGitRepo = Boolean(repositoryOf(resolved));
+  return {
+    ok: writable,
+    resolvedPath: resolved,
+    exists: true,
+    isDirectory: true,
+    writable,
+    isGitRepo,
+    ...(!writable ? { error: "Directory is not readable/writable by the runner process." } : {}),
+  };
+}
+
+/** Returns the current sanitized workspace directory configuration and validation status for this runner. */
+export function currentWorkspaceConfig(home: string, dataDir?: string): RunnerWorkspaceConfig {
+  const projects = savedProjects(home, dataDir);
+  const defaultDir = projects["*"]?.trim() || null;
+  const reposDir = savedReposDir(home, dataDir);
+  const defCheck = defaultDir ? inspectWorkDir(defaultDir, home, dataDir) : null;
+  const repoCheck = reposDir ? inspectWorkDir(reposDir, home, dataDir) : null;
+  return {
+    defaultDir,
+    reposDir,
+    defaultDirExists: Boolean(defCheck?.exists && defCheck.isDirectory),
+    defaultDirWritable: Boolean(defCheck?.writable),
+    defaultDirIsGit: Boolean(defCheck?.isGitRepo),
+    reposDirExists: Boolean(repoCheck?.exists && repoCheck.isDirectory),
+    reposDirWritable: Boolean(repoCheck?.writable),
+    checkedAt: new Date().toISOString(),
+  };
+}
+
+/** Validates, optionally creates, and saves the default working directory or GitHub repos root for this runner. */
+export function setWorkDir(opts: {
+  rawPath: string;
+  target: "default" | "repos";
+  home: string;
+  dataDir?: string;
+  createIfMissing?: boolean;
+}): { ok: true; resolvedPath: string; created: boolean; workspaceConfig: RunnerWorkspaceConfig } | { ok: false; error: string; code: string; workspaceConfig: RunnerWorkspaceConfig } {
+  const safe = resolveSafeWorkDir(opts.rawPath, opts.home, opts.dataDir);
+  if (!safe.ok) {
+    return { ok: false, error: safe.error, code: "invalid_path", workspaceConfig: currentWorkspaceConfig(opts.home, opts.dataDir) };
+  }
+  const { resolved } = safe;
+  let created = false;
+  const stat = fs.statSync(resolved, { throwIfNoEntry: false });
+  if (!stat) {
+    if (!opts.createIfMissing) {
+      return {
+        ok: false,
+        error: `Directory "${resolved}" does not exist. Enable "Create if missing" to create it.`,
+        code: "directory_not_found",
+        workspaceConfig: currentWorkspaceConfig(opts.home, opts.dataDir),
+      };
+    }
+    try {
+      fs.mkdirSync(resolved, { recursive: true });
+      created = true;
+    } catch (err) {
+      return {
+        ok: false,
+        error: `Failed to create directory "${resolved}": ${err instanceof Error ? err.message : String(err)}`,
+        code: "permission_denied",
+        workspaceConfig: currentWorkspaceConfig(opts.home, opts.dataDir),
+      };
+    }
+  } else if (!stat.isDirectory()) {
+    return {
+      ok: false,
+      error: `"${resolved}" exists but is not a directory.`,
+      code: "not_a_directory",
+      workspaceConfig: currentWorkspaceConfig(opts.home, opts.dataDir),
+    };
+  }
+  if (!isWritableDir(resolved)) {
+    return {
+      ok: false,
+      error: `Directory "${resolved}" is not readable/writable by the runner process.`,
+      code: "permission_denied",
+      workspaceConfig: currentWorkspaceConfig(opts.home, opts.dataDir),
+    };
+  }
+  if (opts.target === "repos") {
+    saveReposDir(opts.home, resolved, opts.dataDir);
+  } else {
+    saveProject(opts.home, "*", resolved, opts.dataDir);
+  }
+  return { ok: true, resolvedPath: resolved, created, workspaceConfig: currentWorkspaceConfig(opts.home, opts.dataDir) };
+}
+
+/**
+ * Returns an explicitly configured working directory for `spaceId` (or runner-wide `*`), or null when none was set.
+ * Used so space-level chats without an explicit directory get their own isolated persistent workspace.
+ */
+export function explicitSpaceProject(home: string, spaceId: string, dataDir?: string, fallbackDataDir?: string): string | null {
+  const check = (dir?: string) => {
+    const saved = savedProjects(home, dir);
+    const chosen = saved[spaceId] ?? saved["*"];
+    if (chosen && fs.statSync(chosen, { throwIfNoEntry: false })?.isDirectory()) return chosen;
+    return null;
+  };
+  return check(dataDir) ?? (fallbackDataDir && fallbackDataDir !== dataDir ? check(fallbackDataDir) : null);
 }
 
 /** The git repository a folder is in, if any. */
@@ -210,7 +508,9 @@ export function chooseProject(opts: { home: string; dataDir?: string; defaultRep
     saveProject(home, opts.space ?? "*", repository, dataDir);
     if (!opts.space) return () => repository;
   }
-  const saved = Object.fromEntries(Object.entries(savedProjects(home, dataDir)).filter(([, dir]) => fs.existsSync(dir)));
-  const main = saved["*"] ?? emptyProject(home, defaultRepoDir);
-  return (spaceId) => saved[spaceId] ?? main;
+  // Re-read projects.json dynamically so web-configured working directories take effect without manual restart.
+  return (spaceId) => {
+    const saved = Object.fromEntries(Object.entries(savedProjects(home, dataDir)).filter(([, dir]) => fs.existsSync(dir)));
+    return saved[spaceId] ?? saved["*"] ?? emptyProject(home, defaultRepoDir);
+  };
 }

@@ -526,7 +526,13 @@ export function defaultsOf(kind: AgentKind, home = os.homedir()): NonNullable<Ag
 /** Where command lines are when they aren't in the PATH, which is the one of when the computer was connected. */
 const elsewhere = (binary: string, dirs: string[], home: string): string[] =>
   process.platform === "win32"
-    ? [path.join(home, ".local", "bin"), path.join(home, "AppData", "Roaming", "npm"), path.dirname(process.execPath)]
+    ? [
+        path.join(home, ".local", "bin"),
+        ...dirs.map((dir) => path.join(home, dir)),
+        ...(binary === "agy" ? [path.join(process.env.LOCALAPPDATA || path.join(home, "AppData", "Local"), "agy", "bin")] : []),
+        path.join(home, "AppData", "Roaming", "npm"),
+        path.dirname(process.execPath),
+      ]
     : [
         ...[".local/bin", ...dirs, ".npm-global/bin", ".bun/bin", ".volta/bin", ".cargo/bin", ".deno/bin", "Library/pnpm", ".local/share/pnpm"].map((dir) =>
           path.join(home, dir),

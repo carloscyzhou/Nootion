@@ -44,6 +44,7 @@ import {
   messageSendInput,
   runnerAccountActionInput,
   runnerAccountSyncInput,
+  runnerAccountThresholdInput,
   spaceAgentSettingsInput,
   taskAcceptHandoffInput,
   taskBlockInput,
@@ -424,6 +425,13 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
     if (caller.type !== "human") throw new HttpError(403, "human_only", "Only a person may manage runner accounts.");
     const input = parseBody(runnerAccountActionInput, req.body ?? {});
     return app.agentCollab.actOnRunnerAccount(req.params.spaceId, caller.userId, req.params.accountRowId, input);
+  });
+
+  app.put<{ Params: { spaceId: string; accountRowId: string } }>("/spaces/:spaceId/agents/runner-accounts/:accountRowId/threshold", async (req) => {
+    const caller = resolveSpaceCaller(app, req, req.params.spaceId);
+    if (caller.type !== "human") throw new HttpError(403, "human_only", "Only a person may manage runner accounts.");
+    const input = parseBody(runnerAccountThresholdInput, req.body ?? {});
+    return app.agentCollab.setRunnerAccountThreshold(req.params.spaceId, caller.userId, req.params.accountRowId, input);
   });
 
   app.get<{ Params: { spaceId: string } }>("/spaces/:spaceId/agents/settings", async (req) => {

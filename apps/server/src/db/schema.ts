@@ -33,6 +33,7 @@ import type {
   RunnerCommandStatus,
   RunnerCommandType,
   RunnerOnlineState,
+  RunnerWorkspaceConfig,
   ConnectorState,
   ConnectorTool,
   AgentScope,
@@ -1298,6 +1299,11 @@ export const agentIdentities = sqliteTable(
     newSpaces: integer("new_spaces", { mode: "boolean" }).notNull().default(false),
     // The computer whose command line it is.
     computerId: text("computer_id"),
+    // Personal runner that owns this CLI account, when bound via personal runner control plane.
+    runnerId: text("runner_id"),
+    // Per-account toggleable remaining quota floor below which new task/handoff dispatch stops.
+    dispatchQuotaFloorEnabled: integer("dispatch_quota_floor_enabled", { mode: "boolean" }).notNull().default(false),
+    dispatchQuotaFloorPercent: integer("dispatch_quota_floor_percent").notNull().default(15),
     // Non-secret hash of the CLI account signed in (enforces 1 CLI account = 1 Agent per owner + kind).
     accountFingerprint: text("account_fingerprint"),
     // The spaces it was kept or taken out of: never let in by itself.
@@ -1348,7 +1354,10 @@ export const runnerAccounts = sqliteTable(
     kind: text("kind").$type<AgentKind>().notNull(),
     environment: text("environment").$type<RunnerAccountEnvironment>().notNull().default("isolated"),
     machine: text("machine").notNull().default(""),
+    runnerId: text("runner_id"),
     agentId: text("agent_id"),
+    dispatchQuotaFloorEnabled: integer("dispatch_quota_floor_enabled", { mode: "boolean" }).notNull().default(false),
+    dispatchQuotaFloorPercent: integer("dispatch_quota_floor_percent").notNull().default(15),
     enabled: integer("enabled", { mode: "boolean" }).notNull().default(true),
     state: text("state").$type<RunnerAccountState>().notNull().default("offline"),
     desiredAction: text("desired_action").$type<RunnerAccountDesiredAction | null>(),
@@ -1386,6 +1395,7 @@ export const personalRunners = sqliteTable(
     runnerVersion: text("runner_version").notNull().default(""),
     status: text("status").$type<RunnerOnlineState>().notNull().default("offline"),
     cliTools: text("cli_tools", { mode: "json" }).$type<RunnerCliToolInfo[]>().notNull().default([]),
+    workspaceConfig: text("workspace_config", { mode: "json" }).$type<RunnerWorkspaceConfig | null>(),
     lastSeenAt: integer("last_seen_at", { mode: "timestamp_ms" }),
     revokedAt: integer("revoked_at", { mode: "timestamp_ms" }),
     createdAt: createdAt(),

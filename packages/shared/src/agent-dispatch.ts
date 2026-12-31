@@ -31,6 +31,34 @@ export function longLeft({ plan }: Pick<AgentInfo, "plan">, now = new Date()): n
   return known.length ? Math.min(...known) : null;
 }
 
+/** Default remaining-quota percentage suggested when a user turns on the per-account dispatch floor. */
+export const DEFAULT_DISPATCH_QUOTA_THRESHOLD = 15;
+
+export interface QuotaThresholdCheck {
+  blocked: boolean;
+  threshold: number | null;
+  remaining: number | null;
+}
+
+/**
+ * Evaluates a per-account toggleable remaining-quota floor for NEW dispatches, claims, and handoffs.
+ * - Off / unset -> never blocks.
+ * - Unknown remaining quota (`leastLeft === null`) -> never fabricates a percentage and never blocks.
+ * - Remaining <= threshold -> blocks NEW dispatch/claim/handoff while existing running tasks continue unaffected.
+ * - Recovers automatically when quota rises above threshold or windows reset.
+ */
+export function isQuotaThresholdReached(
+  agent: Pick<AgentInfo, "plan"> & Partial<Pick<AgentInfo, "dispatchQuotaThreshold">>,
+  now = new Date(),
+): QuotaThresholdCheck {
+  const cfg = agent.dispatchQuotaThreshold;
+  const remaining = leastLeft(agent, now);
+  if (!cfg?.enabled) return { blocked: false, threshold: null, remaining };
+  const threshold = Math.max(1, Math.min(95, Math.round(cfg.minRemainingPercent)));
+  if (remaining === null) return { blocked: false, threshold, remaining: null };
+  return { blocked: remaining <= threshold, threshold, remaining };
+}
+
 /** Hardly anything is left of its five hours: what isn't urgent waits until they begin anew. */
 export const waitsForPlan = (agent: Pick<AgentInfo, "plan">, { priority }: Pick<TaskTierInput, "priority">, now = new Date()) => {
   const left = shortLeft(agent, now);
@@ -96,7 +124,8 @@ export function estimateTaskTokens(
   return Math.max(task.tokensUsed, TIER_ESTIMATE[tier]);
 }
 
-export type DispatchAgent = Pick<AgentInfo, "id" | "name" | "plan" | "quota" | "tuning">;
+export type DispatchAgent = Pick<AgentInfo, "id" | "name" | "plan" | "quota" | "tuning"> &
+  Partial<Pick<AgentInfo, "dispatchQuotaThreshold">>;
 
 /** Nothing can be done with it until its plan begins anew. */
 export const usedUp = (a: Pick<AgentInfo, "plan" | "quota">, now = new Date()) =>
@@ -126,9 +155,10 @@ export function dispatch<A extends DispatchAgent>(
   wish: { model?: string; effort?: string } = {},
   now = new Date(),
 ): Dispatch<A> | null {
-  const first = named[0];
+  const eligible = named.filter((a) => !isQuotaThresholdReached(a, now).blocked);
+  const first = eligible[0];
   if (!first) return null;
-  const agent = leftOrHalf(first, now) > LOW ? first : [...named].sort((a, b) => leftOrHalf(b, now) - leftOrHalf(a, now))[0]!;
+  const agent = leftOrHalf(first, now) > LOW ? first : [...eligible].sort((a, b) => leftOrHalf(b, now) - leftOrHalf(a, now))[0]!;
   const left = leastLeft(agent, now);
   const low = left !== null && left <= SAVING;
   // A model asked for is one of the agent it was asked of.
@@ -141,7 +171,7 @@ export function dispatch<A extends DispatchAgent>(
     model: wished || light,
     effort: wish.effort && (!can.length || can.includes(wish.effort)) ? wish.effort : less,
     left,
-    insteadOf: agent === first ? null : first,
+    insteadOf: agent === named[0] ? null : (named[0] ?? null),
     saves: !!light || !!less,
   };
 }
@@ -184,7 +214,7 @@ export type AutoHandoffAgent = Pick<
   AgentInfo,
   "id" | "name" | "kind" | "status" | "listening" | "paused" | "scope" | "model" | "effort" | "tuning" | "plan" | "quota"
 > &
-  Partial<Pick<AgentInfo, "archived" | "revokedAt" | "ownerUserId" | "presets" | "runningTaskIds" | "tasksAtOnce">>;
+  Partial<Pick<AgentInfo, "archived" | "revokedAt" | "ownerUserId" | "presets" | "runningTaskIds" | "tasksAtOnce" | "dispatchQuotaThreshold">>;
 
 export interface AutoHandoffSelection<A extends AutoHandoffAgent = AutoHandoffAgent> {
   agent: A;
@@ -223,6 +253,7 @@ export function selectAutoHandoff<A extends AutoHandoffAgent>(
     if (a.scope !== "global" || !isBuiltInCli(a.kind)) return false;
     if (!a.listening || a.status === "offline" || a.paused || a.archived || a.revokedAt) return false;
     if (quotaOut(a.quota) || usedUp(a, now)) return false;
+    if (isQuotaThresholdReached(a, now).blocked) return false;
     const min = leastLeft(a, now);
     if (min !== null && min <= LOW) return false;
     if (opts.removedAgentIds?.includes(a.id) || opts.excludedAgentIds?.includes(a.id)) return false;

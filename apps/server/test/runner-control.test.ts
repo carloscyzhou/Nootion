@@ -265,6 +265,13 @@ describe("Personal Runner Control Plane security, isolation & lifecycle", () => 
     expect(connected.token.startsWith("nta_")).toBe(true);
     expect(connected.agent.name).toBe("Claude Work");
 
+    // Newly connected account must NOT prematurely report online before local daemon startup/heartbeat.
+    const listedAccts = await owner.get(`/api/spaces/${sharedSpaceId}/agents/runner-accounts`);
+    expect(listedAccts.statusCode).toBe(200);
+    const connectedRow = (listedAccts.json().accounts as { accountId: string; state: string }[]).find((a) => a.accountId === "claude-code-work");
+    expect(connectedRow).toBeTruthy();
+    expect(connectedRow?.state).toBe("offline");
+
     // Unbinding revokes the runner token immediately.
     const unbindRes = await owner.delete(`/api/runner-control/runners/${runnerId}`);
     expect(unbindRes.statusCode).toBe(200);
@@ -393,5 +400,293 @@ describe("Personal Runner Control Plane security, isolation & lifecycle", () => 
       payload: { machine: "shared-mac-mini" },
     });
     expect(revokedClaim.statusCode).toBe(401);
+  });
+
+  it("enforces per-account toggleable remaining quota dispatch threshold across claim, dispatch, auto-handoff, unknown quota & recovery", async () => {
+    const { runnerId, runnerToken } = await bindOwnerRunner("mac-threshold");
+
+    // Connect two accounts under this runner so we can verify dispatch + auto-handoff + claim boundaries.
+    const c1 = await app.inject({
+      method: "POST",
+      url: "/api/runner/accounts/connect",
+      headers: { authorization: `Bearer ${runnerToken}` },
+      payload: {
+        kind: "claude-code",
+        accountId: "claude-acct-1",
+        label: "Claude One",
+        environment: "isolated",
+        spaceIds: [sharedSpaceId],
+        newSpaces: true,
+      },
+    });
+    expect(c1.statusCode).toBe(200);
+    const a1Token = c1.json().token as string;
+    const a1Id = c1.json().agent.id as string;
+
+    const c2 = await app.inject({
+      method: "POST",
+      url: "/api/runner/accounts/connect",
+      headers: { authorization: `Bearer ${runnerToken}` },
+      payload: {
+        kind: "codex",
+        accountId: "codex-acct-2",
+        label: "Codex Two",
+        environment: "isolated",
+        spaceIds: [sharedSpaceId],
+        newSpaces: true,
+      },
+    });
+    expect(c2.statusCode).toBe(200);
+    const a2Token = c2.json().token as string;
+    const a2Id = c2.json().agent.id as string;
+
+    // Both accounts appear bound to runnerId in runner-accounts list.
+    const accountsRes = await owner.get(`/api/spaces/${sharedSpaceId}/agents/runner-accounts`);
+    expect(accountsRes.statusCode).toBe(200);
+    const accts = accountsRes.json().accounts as { id: string; accountId: string; runnerId: string | null }[];
+    const row1 = accts.find((a) => a.accountId === "claude-acct-1")!;
+    expect(row1.runnerId).toBe(runnerId);
+
+    // Teammate cannot change owner's threshold (403).
+    const mateSet = await teammate.put(`/api/spaces/${sharedSpaceId}/agents/runner-accounts/${row1.id}/threshold`, {
+      enabled: true,
+      minRemainingPercent: 25,
+    });
+    expect(mateSet.statusCode).toBe(403);
+
+    // Owner enables threshold = 25% on Claude One.
+    const setRes = await owner.put(`/api/spaces/${sharedSpaceId}/agents/runner-accounts/${row1.id}/threshold`, {
+      enabled: true,
+      minRemainingPercent: 25,
+    });
+    expect(setRes.statusCode).toBe(200);
+    expect(setRes.json().account.dispatchQuotaThreshold).toEqual({ enabled: true, minRemainingPercent: 25 });
+
+    // Bring both agents online via global heartbeat (plan initially UNKNOWN -> must NOT fabricate or block!).
+    for (const tok of [a1Token, a2Token]) {
+      const reg = await app.inject({
+        method: "POST",
+        url: "/api/agents/heartbeat",
+        headers: { authorization: `Bearer ${tok}` },
+        payload: { status: "online" },
+      });
+      expect(reg.statusCode).toBe(200);
+    }
+
+    // Create task 1 and claim while quota is UNKNOWN -> succeeds (unknown quota never blocks!).
+    const t1Res = await owner.post(`/api/spaces/${sharedSpaceId}/agents/tasks`, {
+      title: "Active work before threshold",
+      acceptanceCriteria: "- [ ] Complete active work",
+      assigneeAgentIds: [a1Id],
+    });
+    expect([200, 201]).toContain(t1Res.statusCode);
+    const t1Id = t1Res.json().task.id as string;
+
+    const claimT1 = await app.inject({
+      method: "POST",
+      url: `/api/spaces/${sharedSpaceId}/agents/tasks/${t1Id}/claim`,
+      headers: { authorization: `Bearer ${a1Token}` },
+      payload: {},
+    });
+    expect(claimT1.statusCode).toBe(200);
+
+    // Now report remaining quota = 20% (usedPercent: 80 <= threshold 25%) on a1, and 70% remaining on a2.
+    const futureReset = new Date(Date.now() + 2 * 3600_000).toISOString();
+    const hb1 = await app.inject({
+      method: "POST",
+      url: "/api/agents/heartbeat",
+      headers: { authorization: `Bearer ${a1Token}` },
+      payload: {
+        status: "busy",
+        plan: { at: new Date().toISOString(), windows: [{ name: "", minutes: 300, usedPercent: 80, resetsAt: futureReset }] },
+      },
+    });
+    expect(hb1.statusCode).toBe(200);
+    const hb2 = await app.inject({
+      method: "POST",
+      url: "/api/agents/heartbeat",
+      headers: { authorization: `Bearer ${a2Token}` },
+      payload: {
+        status: "online",
+        plan: { at: new Date().toISOString(), windows: [{ name: "", minutes: 300, usedPercent: 30, resetsAt: futureReset }] },
+      },
+    });
+    expect(hb2.statusCode).toBe(200);
+
+    // Existing active task t1 is NOT interrupted: a1 can update progress normally!
+    const progT1 = await app.inject({
+      method: "POST",
+      url: `/api/spaces/${sharedSpaceId}/agents/tasks/${t1Id}/progress`,
+      headers: { authorization: `Bearer ${a1Token}` },
+      payload: { progressNote: "Still finishing active work", percent: 50 },
+    });
+    expect(progT1.statusCode).toBe(200);
+
+    // Human manual assignment still follows existing rules and creates t2 assigned to a1.
+    const t2Res = await owner.post(`/api/spaces/${sharedSpaceId}/agents/tasks`, {
+      title: "New task while threshold reached",
+      acceptanceCriteria: "- [ ] Complete new task",
+      assigneeAgentIds: [a1Id],
+    });
+    expect([200, 201]).toContain(t2Res.statusCode);
+    const t2Id = t2Res.json().task.id as string;
+
+    // Agent-to-agent assignment to a1 via server API is rejected with 409 quota_threshold_reached.
+    const agentAssignBlocked = await app.inject({
+      method: "POST",
+      url: `/api/spaces/${sharedSpaceId}/agents/tasks`,
+      headers: { authorization: `Bearer ${a2Token}` },
+      payload: {
+        title: "Agent-assigned task while threshold reached",
+        acceptanceCriteria: "- [ ] Rejected by threshold",
+        assigneeAgentIds: [a1Id],
+      },
+    });
+    expect(agentAssignBlocked.statusCode).toBe(409);
+    expect(agentAssignBlocked.json().error).toBe("quota_threshold_reached");
+
+    // Agent-to-agent handoff to a1 via server API is also rejected with 409 quota_threshold_reached.
+    const tHandoffRes = await owner.post(`/api/spaces/${sharedSpaceId}/agents/tasks`, {
+      title: "Task owned by a2 for handoff test",
+      acceptanceCriteria: "- [ ] Hand off when eligible",
+      assigneeAgentIds: [a2Id],
+    });
+    expect([200, 201]).toContain(tHandoffRes.statusCode);
+    const tHandoffId = tHandoffRes.json().task.id as string;
+    const claimHandoff = await app.inject({
+      method: "POST",
+      url: `/api/spaces/${sharedSpaceId}/agents/tasks/${tHandoffId}/claim`,
+      headers: { authorization: `Bearer ${a2Token}` },
+      payload: {},
+    });
+    expect(claimHandoff.statusCode).toBe(200);
+    const handoffBlocked = await app.inject({
+      method: "POST",
+      url: `/api/spaces/${sharedSpaceId}/agents/tasks/${tHandoffId}/handoff`,
+      headers: { authorization: `Bearer ${a2Token}` },
+      payload: { toAgentId: a1Id, handoffNote: "Please take over" },
+    });
+    expect(handoffBlocked.statusCode).toBe(409);
+    expect(handoffBlocked.json().error).toBe("quota_threshold_reached");
+
+    // Listening todo filter (waitForWork) omits new task t2 while still returning active in-progress task t1.
+    const waitBlocked = await app.inject({
+      method: "POST",
+      url: "/api/agents/wait",
+      headers: { authorization: `Bearer ${a1Token}` },
+      payload: { timeoutSec: 0 },
+    });
+    expect(waitBlocked.statusCode).toBe(200);
+    const waitBlockedIds = (waitBlocked.json().tasks as { id: string }[]).map((t) => t.id);
+    expect(waitBlockedIds).toContain(t1Id);
+    expect(waitBlockedIds).not.toContain(t2Id);
+
+    const claimT2Blocked = await app.inject({
+      method: "POST",
+      url: `/api/spaces/${sharedSpaceId}/agents/tasks/${t2Id}/claim`,
+      headers: { authorization: `Bearer ${a1Token}` },
+      payload: {},
+    });
+    expect(claimT2Blocked.statusCode).toBe(409);
+    expect(claimT2Blocked.json().error).toBe("quota_threshold_reached");
+
+    // Verify shared dispatch() and selectAutoHandoff() skip a1 and pick a2 consistently.
+    const { dispatch, selectAutoHandoff } = await import("@nootion/shared");
+    const agentsList = (await owner.get(`/api/spaces/${sharedSpaceId}/agents`)).json().agents;
+    const a1Info = agentsList.find((x: { id: string }) => x.id === a1Id);
+    const a2Info = agentsList.find((x: { id: string }) => x.id === a2Id);
+    const picked = dispatch([a1Info, a2Info], { title: "New feature", priority: "medium" });
+    expect(picked?.agent.id).toBe(a2Id);
+    const auto = selectAutoHandoff([a1Info, a2Info], {
+      currentAgentId: "other-agent",
+      ownerUserId: await owner.id(),
+      task: { title: "Handoff work" },
+    });
+    expect(auto?.agent.id).toBe(a2Id);
+
+    // Once quota recovers above threshold (usedPercent: 60 -> 40% left > 25%), restriction lifts across wait/assign/handoff/claim!
+    await app.inject({
+      method: "POST",
+      url: "/api/agents/heartbeat",
+      headers: { authorization: `Bearer ${a1Token}` },
+      payload: {
+        status: "online",
+        plan: { at: new Date().toISOString(), windows: [{ name: "", minutes: 300, usedPercent: 60, resetsAt: futureReset }] },
+      },
+    });
+    const waitRecovered = await app.inject({
+      method: "POST",
+      url: "/api/agents/wait",
+      headers: { authorization: `Bearer ${a1Token}` },
+      payload: { timeoutSec: 0 },
+    });
+    expect(waitRecovered.statusCode).toBe(200);
+    expect((waitRecovered.json().tasks as { id: string }[]).map((t) => t.id)).toContain(t2Id);
+
+    const handoffRecovered = await app.inject({
+      method: "POST",
+      url: `/api/spaces/${sharedSpaceId}/agents/tasks/${tHandoffId}/handoff`,
+      headers: { authorization: `Bearer ${a2Token}` },
+      payload: { toAgentId: a1Id, handoffNote: "Quota recovered" },
+    });
+    expect(handoffRecovered.statusCode).toBe(200);
+
+    const agentAssignRecovered = await app.inject({
+      method: "POST",
+      url: `/api/spaces/${sharedSpaceId}/agents/tasks`,
+      headers: { authorization: `Bearer ${a2Token}` },
+      payload: {
+        title: "Agent-assigned task after recovery",
+        acceptanceCriteria: "- [ ] Allowed after recovery",
+        assigneeAgentIds: [a1Id],
+      },
+    });
+    expect([200, 201]).toContain(agentAssignRecovered.statusCode);
+
+    const claimT2Recovered = await app.inject({
+      method: "POST",
+      url: `/api/spaces/${sharedSpaceId}/agents/tasks/${t2Id}/claim`,
+      headers: { authorization: `Bearer ${a1Token}` },
+      payload: {},
+    });
+    expect(claimT2Recovered.statusCode).toBe(200);
+  });
+
+  it("isolates workspace directory and host account scan/adopt commands strictly by ownerUserId", async () => {
+    const { runnerId, runnerToken } = await bindOwnerRunner("mac-workdir");
+
+    // Teammate cannot inspect/set workdir or scan/adopt host accounts on owner's runner.
+    for (const payload of [
+      { type: "workdir_inspect", path: "~/Projects" },
+      { type: "workdir_set", path: "~/Projects", target: "default", createIfMissing: true },
+      { type: "host_accounts_scan" },
+      { type: "host_account_adopt", kind: "codex" },
+    ]) {
+      expect((await teammate.post(`/api/runner-control/runners/${runnerId}/commands`, payload)).statusCode).toBe(404);
+      expect((await owner.post(`/api/runner-control/runners/${runnerId}/commands`, payload)).statusCode).toBe(200);
+    }
+
+    // Heartbeat workspaceConfig is returned only to owner, never to teammate.
+    const hb = await app.inject({
+      method: "POST",
+      url: "/api/runner/heartbeat",
+      headers: { authorization: `Bearer ${runnerToken}` },
+      payload: {
+        workspaceConfig: {
+          defaultDir: "/Users/owner/Work",
+          reposDir: "/Users/owner/GitHub",
+          defaultDirExists: true,
+          defaultDirWritable: true,
+          defaultDirIsGit: true,
+          reposDirExists: true,
+          reposDirWritable: true,
+          checkedAt: new Date().toISOString(),
+        },
+      },
+    });
+    expect(hb.statusCode).toBe(200);
+    const ownerRunners = (await owner.get("/api/runner-control/runners")).json().runners;
+    expect(ownerRunners[0].workspaceConfig.defaultDir).toBe("/Users/owner/Work");
+    expect((await teammate.get("/api/runner-control/runners")).json().runners).toEqual([]);
   });
 });

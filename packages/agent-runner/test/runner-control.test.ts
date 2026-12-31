@@ -7,15 +7,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RunnerCommandInfo, RunnerCommandUpdateInput } from "@nootion/shared";
 import {
   clearCliVersionCache,
+  classifyCliInstallFailure,
   compareSemver,
   detectCliTools,
   parseSemver,
+  preflightCliAction,
   resolveWhitelistedCliCommand,
   runWhitelistedCliAction,
+  WHITELISTED_CLI_SPECS,
 } from "../src/cli-tools.js";
-import { claimPersonalRunner, extractAuthUrl, PersonalRunnerControl, readControlConfig, type PersonalRunnerControlConfig } from "../src/control.js";
+import { bindPersonalRunner, claimPersonalRunner, extractAuthUrl, PersonalRunnerControl, readControlConfig, type PersonalRunnerControlConfig } from "../src/control.js";
 import { Fleet } from "../src/fleet.js";
-import { createAccount, getAccount, listAccounts } from "../src/accounts.js";
+import { cliEnvForAccount, createAccount, deleteAccount, getAccount, listAccounts } from "../src/accounts.js";
+import { savedConnections } from "../src/connect.js";
+import { explicitSpaceProject, inspectWorkDir, setWorkDir } from "../src/projects.js";
+import { chatDirectory } from "../src/runner.js";
 
 let home: string;
 
@@ -158,7 +164,8 @@ describe("PersonalRunnerControl remote login, loopback callback & lifecycle comm
 
     await ctrl.executeCommand(makeCmd("cli_install", { kind: "gemini-cli" }, "cmd-install"));
     expect(spawned.at(-1)).toEqual({ binary: "/usr/local/bin/npm", args: ["install", "-g", "@google/gemini-cli@latest"] });
-    expect(updates.at(-1)?.body.status).toBe("succeeded");
+    expect(updates.at(-1)?.body.status).toBe("failed");
+    expect(updates.at(-1)?.body.error).toContain("not found");
   });
 
   it("runs remote OAuth login, extracts authUrl, enforces loopback-only callback replay, and auto-connects online", async () => {
@@ -490,5 +497,461 @@ describe("Existing Runner auto-claim from agents.json without re-binding", () =>
     expect(hits).toContain("https://nootion.example.com/api/runner/claim");
     expect(hits).toContain("https://nootion.example.com/api/runner/heartbeat");
     await fleet.stop();
+  });
+});
+
+describe("All 8 CLI specs, preflight checks, failure classification & post-install verification", () => {
+  it("uses verified official sources for all 8 CLIs and never references broken @xai-org/grok-cli", () => {
+    expect(WHITELISTED_CLI_SPECS["grok-build"].npmPackage).toBeUndefined();
+    expect(WHITELISTED_CLI_SPECS["grok-build"].unixScriptUrl).toBe("https://x.ai/cli/install.sh");
+    expect(WHITELISTED_CLI_SPECS["grok-build"].windowsScriptUrl).toBe("https://x.ai/cli/install.ps1");
+    expect(WHITELISTED_CLI_SPECS["antigravity"].unixScriptUrl).toBe("https://antigravity.google/cli/install.sh");
+    expect(WHITELISTED_CLI_SPECS["antigravity"].windowsScriptUrl).toBe("https://antigravity.google/cli/install.ps1");
+    expect(WHITELISTED_CLI_SPECS["antigravity"].rejectLinuxMusl).toBe(true);
+    expect(WHITELISTED_CLI_SPECS["opencode"].npmPackage).toBe("@opencode/cli");
+    expect(WHITELISTED_CLI_SPECS["qwen-code"].minNodeMajor).toBe(22);
+    expect(WHITELISTED_CLI_SPECS["gemini-cli"].minNodeMajor).toBe(20);
+    expect(WHITELISTED_CLI_SPECS["claude-code"].npmPackage).toBe("@anthropic-ai/claude-code");
+    expect(WHITELISTED_CLI_SPECS["codex"].npmPackage).toBe("@openai/codex");
+    expect(WHITELISTED_CLI_SPECS["copilot"].npmPackage).toBe("@github/copilot");
+  });
+
+  it("blocks unsupported platforms, musl Linux for Antigravity, low Node versions, missing deps, and HTTP 404 sources", async () => {
+    // Unsupported OS/arch
+    const badArch = preflightCliAction("install", "grok-build", { platform: "linux", arch: "ia32", hasBash: true, hasDownloader: true });
+    expect(badArch.supported).toBe(false);
+    expect(badArch.errorCode).toBe("unsupported_platform");
+    expect(badArch.reason).toContain("linux/ia32");
+
+    // Antigravity rejects musl Linux (Alpine)
+    const muslAgy = preflightCliAction("install", "antigravity", {
+      platform: "linux",
+      arch: "x64",
+      isLinuxMusl: true,
+      hasBash: true,
+      hasDownloader: true,
+    });
+    expect(muslAgy.supported).toBe(false);
+    expect(muslAgy.errorCode).toBe("unsupported_platform");
+    expect(muslAgy.reason).toContain("musl");
+
+    // Qwen Code rejects Node < 22
+    const oldNode = preflightCliAction("install", "qwen-code", {
+      platform: "darwin",
+      arch: "arm64",
+      npmBinary: "/usr/local/bin/npm",
+      nodeMajor: 20,
+    });
+    expect(oldNode.supported).toBe(false);
+    expect(oldNode.errorCode).toBe("missing_dependency");
+    expect(oldNode.reason).toContain("Node.js >= 22");
+
+    // Grok Build rejects missing bash or downloader
+    const noCurl = preflightCliAction("install", "grok-build", {
+      platform: "darwin",
+      arch: "arm64",
+      hasBash: true,
+      hasDownloader: false,
+    });
+    expect(noCurl.supported).toBe(false);
+    expect(noCurl.errorCode).toBe("missing_dependency");
+
+    // Live 404 preflight in detectCliTools forces installSupported = false
+    const fetch404 = vi.fn(async () => new Response("Not Found", { status: 404 })) as unknown as typeof fetch;
+    const tools = await detectCliTools({
+      home,
+      kinds: ["codex"],
+      checkLatest: true,
+      fetchFn: fetch404,
+      npmBinary: "/usr/local/bin/npm",
+      findBinary: () => null,
+      platform: "darwin",
+      arch: "arm64",
+      nodeMajor: 24,
+    });
+    expect(tools[0]?.installSupported).toBe(false);
+    expect(tools[0]?.errorCode).toBe("http_404");
+    expect(tools[0]?.installReason).toContain("404");
+  });
+
+  it("classifies 404, network, permission, dependency, platform, and post-install binary_not_found failures accurately", async () => {
+    expect(classifyCliInstallFailure("install", "codex", 1, "npm error code E404 Not Found").errorCode).toBe("http_404");
+    expect(classifyCliInstallFailure("install", "codex", 1, "npm error code EACCES permission denied").errorCode).toBe("permission");
+    expect(classifyCliInstallFailure("install", "codex", 1, "getaddrinfo ENOTFOUND registry.npmjs.org").errorCode).toBe("network");
+    expect(classifyCliInstallFailure("install", "qwen-code", 1, "EBADENGINE Unsupported engine requires Node.js >= 22").errorCode).toBe("missing_dependency");
+    expect(classifyCliInstallFailure("install", "antigravity", 1, "Fatal: Unsupported architecture: s390x").errorCode).toBe("unsupported_platform");
+
+    // Script installer HTTP 404 fails cleanly without spawning bash
+    const spawnSpy = vi.fn();
+    const res404 = await runWhitelistedCliAction("install", "grok-build", {
+      home,
+      platform: "darwin",
+      arch: "arm64",
+      hasBash: true,
+      hasDownloader: true,
+      findBinary: () => null,
+      fetchFn: (async () => new Response("Not Found", { status: 404 })) as unknown as typeof fetch,
+      runSpawn: spawnSpy,
+    });
+    expect(res404.ok).toBe(false);
+    expect(res404.errorCode).toBe("http_404");
+    expect(spawnSpy).not.toHaveBeenCalled();
+
+    // Installer exits 0, but binary still missing afterwards -> NEVER falsely report success!
+    const resMissing = await runWhitelistedCliAction("install", "grok-build", {
+      home,
+      platform: "darwin",
+      arch: "arm64",
+      hasBash: true,
+      hasDownloader: true,
+      findBinary: () => null,
+      fetchFn: (async () => new Response("#!/bin/bash\necho ok\n", { status: 200 })) as unknown as typeof fetch,
+      runSpawn: async () => ({ ok: true, code: 0 }),
+    });
+    expect(resMissing.ok).toBe(false);
+    expect(resMissing.errorCode).toBe("binary_not_found");
+
+    // When binary IS found after install, succeeds cleanly!
+    let installed = false;
+    const resOk = await runWhitelistedCliAction("install", "grok-build", {
+      home,
+      platform: "darwin",
+      arch: "arm64",
+      hasBash: true,
+      hasDownloader: true,
+      findBinary: () => (installed ? path.join(home, ".grok", "bin", "grok") : null),
+      fetchFn: (async () => new Response("#!/bin/bash\necho ok\n", { status: 200 })) as unknown as typeof fetch,
+      runSpawn: async () => {
+        installed = true;
+        return { ok: true, code: 0 };
+      },
+    });
+    expect(resOk.ok).toBe(true);
+  });
+});
+
+describe("Clean new bind, host account scan/adopt, web workdir & space chat isolated directory", () => {
+  it("keeps a freshly bound runner completely clean with zero accounts and no auto-connected host CLI", async () => {
+    const dataDir = path.join(home, ".nootion");
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).endsWith("/api/runner/bind")) {
+        return new Response(
+          JSON.stringify({
+            baseUrl: "https://nootion.example.com",
+            runnerId: "runner-clean-1",
+            runnerToken: "ntr_clean_token",
+            ownerUserId: "user-clean",
+            ownerName: "CleanUser",
+            machine: "fresh-mac",
+            name: "Fresh Mac",
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const bound = await bindPersonalRunner({
+      baseUrl: "https://nootion.example.com",
+      code: "ABCDEFGHJKLMNPQRST23",
+      home,
+      dataDir,
+      machine: "fresh-mac",
+      fetchFn: fetchMock,
+    });
+    expect(bound.config.runnerId).toBe("runner-clean-1");
+    expect(listAccounts(home)).toEqual([]);
+    expect(savedConnections(home, dataDir)).toEqual([]);
+  });
+
+  it("scans local host accounts without exposing credentials and adopts explicitly chosen host login locally", async () => {
+    const updates: { id: string; body: RunnerCommandUpdateInput }[] = [];
+    const connectPayloads: Record<string, unknown>[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const m = url.match(/\/api\/runner\/commands\/([^/]+)\/update$/);
+      if (m) {
+        updates.push({ id: m[1]!, body: JSON.parse(String(init?.body)) as RunnerCommandUpdateInput });
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      if (url.endsWith("/api/runner/accounts/connect")) {
+        connectPayloads.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+        return new Response(
+          JSON.stringify({
+            baseUrl: "https://nootion.example.com",
+            token: "nta_host_adopted_token",
+            agent: { id: "agent-host-1", name: "ca***s@gmail.com", kind: "codex", ownerUserId: "user-1", ownerName: "Carlos" },
+            spaces: [{ id: "space-1", name: "Main" }],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const ctrl = new PersonalRunnerControl({
+      home,
+      dataDir: path.join(home, ".nootion"),
+      config: makeConfig(),
+      fetchFn: fetchMock,
+      findBinary: (kind) => (kind === "codex" ? "/usr/local/bin/codex" : null),
+      detectHostAccount: (kind) => (kind === "codex" ? { fingerprint: "fp_host_codex_01", label: "codex · ca***s@gmail.com" } : null),
+      startAccountFn: (h, id) => ({ account: getAccount(h, id)!, kept: "login" }),
+    });
+
+    // 1. Scan detects host login cleanly without credentials
+    await ctrl.executeCommand(makeCmd("host_accounts_scan", {}, "cmd-scan-1"));
+    const scanOut = updates.filter((u) => u.id === "cmd-scan-1").at(-1)?.body;
+    expect(scanOut?.status).toBe("succeeded");
+    expect(scanOut?.result?.accounts).toEqual([
+      {
+        kind: "codex",
+        fingerprint: "fp_host_codex_01",
+        maskedHandle: "codex · ca***s@gmail.com",
+        alreadyConnected: false,
+        existingAccountId: null,
+      },
+    ]);
+
+    // 2. Explicit opt-in adoption creates host-environment account without overriding host CLI config dirs
+    await ctrl.executeCommand(makeCmd("host_account_adopt", { kind: "codex", fingerprint: "fp_host_codex_01" }, "cmd-adopt-1"));
+    const adoptOut = updates.filter((u) => u.id === "cmd-adopt-1").at(-1)?.body;
+    expect(adoptOut?.status).toBe("succeeded");
+    expect(connectPayloads).toHaveLength(1);
+    expect(connectPayloads[0]?.environment).toBe("host");
+    const acct = listAccounts(home)[0]!;
+    expect(acct.environment).toBe("host");
+    expect(cliEnvForAccount(acct).CODEX_HOME).toBeUndefined();
+    expect(cliEnvForAccount(acct).NOOTION_CLI_CONFIG_DIR).toBeUndefined();
+
+    // 3. Deleting an adopted host account never touches host CLI credentials under $HOME/.codex
+    const hostCodexDir = path.join(home, ".codex");
+    fs.mkdirSync(hostCodexDir, { recursive: true });
+    fs.writeFileSync(path.join(hostCodexDir, "auth.json"), '{"keep":true}');
+    deleteAccount(home, acct.accountId, { clearLocalConfig: true, stop: () => {} });
+    expect(fs.existsSync(path.join(hostCodexDir, "auth.json"))).toBe(true);
+  });
+
+  it("validates, creates, and persists working directories via workdir_inspect and workdir_set while rejecting system dirs", async () => {
+    const dataDir = path.join(home, ".nootion");
+    // System directory must be rejected
+    expect(inspectWorkDir("/etc", home).ok).toBe(false);
+    expect(setWorkDir({ rawPath: "/", target: "default", home, dataDir, createIfMissing: true }).ok).toBe(false);
+
+    const newDir = path.join(home, "workspace-project");
+    // Missing dir fails when createIfMissing is false
+    const missing = setWorkDir({ rawPath: newDir, target: "default", home, dataDir, createIfMissing: false });
+    expect(missing.ok).toBe(false);
+    if (!missing.ok) expect(missing.code).toBe("directory_not_found");
+
+    // Creating missing dir via web workdir_set succeeds and persists
+    const updates: { id: string; body: RunnerCommandUpdateInput }[] = [];
+    const ctrl = new PersonalRunnerControl({
+      home,
+      dataDir,
+      config: makeConfig(),
+      fetchFn: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const m = String(input).match(/\/api\/runner\/commands\/([^/]+)\/update$/);
+        if (m) updates.push({ id: m[1]!, body: JSON.parse(String(init?.body)) as RunnerCommandUpdateInput });
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }) as unknown as typeof fetch,
+    });
+
+    await ctrl.executeCommand(makeCmd("workdir_set", { path: newDir, target: "default", createIfMissing: true }, "cmd-wd-set"));
+    const setOut = updates.filter((u) => u.id === "cmd-wd-set").at(-1)?.body;
+    expect(setOut?.status).toBe("succeeded");
+    expect(fs.statSync(newDir).isDirectory()).toBe(true);
+    expect(setOut?.workspaceConfig?.defaultDir).toBe(newDir);
+    expect(setOut?.workspaceConfig?.defaultDirWritable).toBe(true);
+    expect(explicitSpaceProject(home, "space-1", dataDir)).toBe(newDir);
+  });
+
+  it("auto-creates and reuses persistent isolated working directories for space-level chats with no project/repo/explicit dir and supports real file read/write", () => {
+    const dataDir = path.join(home, ".nootion");
+    const cfg = {
+      repoDir: path.join(home, "fallback-repo"),
+      dataDir,
+      explicitWorkDir: () => null,
+    };
+
+    const dirA1 = chatDirectory(cfg, { id: "chat-space-a", spaceId: "space-1", projectId: null }, null);
+    const dirA2 = chatDirectory(cfg, { id: "chat-space-a", spaceId: "space-1", projectId: null }, null);
+    const dirB = chatDirectory(cfg, { id: "chat-space-b", spaceId: "space-1", projectId: null }, null);
+
+    // Deterministic reuse for same chat, strict isolation between different space-level chats
+    expect(dirA1).toBe(dirA2);
+    expect(dirA1).not.toBe(dirB);
+    expect(dirA1).not.toBe(cfg.repoDir);
+    expect(dirA1).toContain(path.join(dataDir, "chat-workspaces"));
+
+    // Verify real file write, read, and isolation across turns
+    const noteFile = path.join(dirA1, "notes.txt");
+    fs.writeFileSync(noteFile, "turn-1-data\n", "utf8");
+    expect(fs.readFileSync(path.join(dirA2, "notes.txt"), "utf8")).toBe("turn-1-data\n");
+    fs.appendFileSync(path.join(dirA2, "notes.txt"), "turn-2-data\n", "utf8");
+    expect(fs.readFileSync(noteFile, "utf8")).toBe("turn-1-data\nturn-2-data\n");
+    expect(fs.existsSync(path.join(dirB, "notes.txt"))).toBe(false);
+
+    // When an explicit working directory IS configured, space-level chat respects it
+    const explicitDir = path.join(home, "explicit-space-dir");
+    fs.mkdirSync(explicitDir, { recursive: true });
+    const usedExplicit = chatDirectory(
+      { ...cfg, explicitWorkDir: () => explicitDir },
+      { id: "chat-space-a", spaceId: "space-1", projectId: null },
+      null,
+    );
+    expect(usedExplicit).toBe(explicitDir);
+  });
+
+  it("blocks workdir bypasses via symlinks, case variants, system realpaths, home root, and sensitive/CLI credential dirs before creation", () => {
+    const dataDir = path.join(home, ".nootion");
+    const etcLink = path.join(home, "link-to-etc");
+    fs.symlinkSync("/etc", etcLink);
+    const sshDir = path.join(home, ".ssh");
+    fs.mkdirSync(sshDir, { recursive: true });
+    const sshLink = path.join(home, "link-to-ssh");
+    fs.symlinkSync(sshDir, sshLink);
+    const homeLink = path.join(home, "link-to-home");
+    fs.symlinkSync(home, homeLink);
+
+    const blockedPaths = [
+      etcLink,
+      path.join(etcLink, "new-child"),
+      "/private/var/db",
+      "/Library",
+      "/Library/Application Support",
+      "~",
+      home,
+      homeLink,
+      "~/.ssh",
+      path.join(home, ".ssh", "keys"),
+      sshLink,
+      "~/.nootion",
+      path.join(home, ".nootion", "accounts"),
+      "~/.claude",
+      "~/.codex",
+      "~/.gemini",
+      "~/.copilot",
+      "~/.grok",
+      "~/.qwen",
+      "~/.config/opencode",
+      "~/.local/share/opencode",
+    ];
+    if (process.platform === "darwin") {
+      blockedPaths.push("/ETC", "/eTc/sub", "/LIBRARY", "/Private/Var/Db");
+    }
+
+    for (const candidate of blockedPaths) {
+      const inspect = inspectWorkDir(candidate, home, dataDir);
+      expect(inspect.ok, `inspectWorkDir should reject ${candidate}`).toBe(false);
+      const setRes = setWorkDir({ rawPath: candidate, target: "default", home, dataDir, createIfMissing: true });
+      expect(setRes.ok, `setWorkDir should reject ${candidate}`).toBe(false);
+    }
+
+    // Rejecting ~/.codex/sub with createIfMissing=true must NOT create the directory first
+    expect(fs.existsSync(path.join(home, ".codex", "sub"))).toBe(false);
+    expect(setWorkDir({ rawPath: "~/.codex/sub", target: "default", home, dataDir, createIfMissing: true }).ok).toBe(false);
+    expect(fs.existsSync(path.join(home, ".codex", "sub"))).toBe(false);
+
+    // Normal subdirectories inside $HOME (even when $HOME lives under macOS /var/folders -> /private/var/folders) stay allowed
+    const safeDir = path.join(home, "my-safe-workspace");
+    const ok = setWorkDir({ rawPath: safeDir, target: "default", home, dataDir, createIfMissing: true });
+    expect(ok.ok).toBe(true);
+    expect(fs.statSync(safeDir).isDirectory()).toBe(true);
+  });
+
+  it("preserves account and reports failure (not online/succeeded) when startAccount throws after login or host adoption, and allows retry start", async () => {
+    const updates: { id: string; body: RunnerCommandUpdateInput }[] = [];
+    const syncPayloads: { accountId: string; enabled: boolean; state: string }[] = [];
+    let shouldFailStart = true;
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const m = url.match(/\/api\/runner\/commands\/([^/]+)\/update$/);
+      if (m) {
+        updates.push({ id: m[1]!, body: JSON.parse(String(init?.body)) as RunnerCommandUpdateInput });
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      if (url.endsWith("/api/runner/accounts/connect")) {
+        const body = JSON.parse(String(init?.body)) as { kind: string; label: string };
+        return new Response(
+          JSON.stringify({
+            baseUrl: "https://nootion.example.com",
+            token: "nta_start_fail_token",
+            agent: { id: `agent-${body.label}`, name: body.label, kind: body.kind, ownerUserId: "user-1", ownerName: "Carlos" },
+            spaces: [{ id: "space-1", name: "Main" }],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/api/agents/runner-accounts/sync")) {
+        syncPayloads.push(JSON.parse(String(init?.body)) as { accountId: string; enabled: boolean; state: string });
+        return new Response(JSON.stringify({ ok: true, desiredAction: null }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const fakeChild = Object.assign(new EventEmitter(), {
+      stdout: new EventEmitter(),
+      stderr: new EventEmitter(),
+      kill: vi.fn(),
+    }) as unknown as ChildProcess;
+
+    const ctrl = new PersonalRunnerControl({
+      home,
+      dataDir: path.join(home, ".nootion"),
+      config: makeConfig(),
+      fetchFn: fetchMock,
+      findBinary: (kind) => (kind === "codex" || kind === "claude-code" ? `/usr/local/bin/${kind}` : null),
+      detectHostAccount: (kind) => (kind === "claude-code" ? { fingerprint: "fp_host_claude_fail", label: "claude-code · ca***s@gmail.com" } : null),
+      spawnLogin: () => fakeChild,
+      replayCallback: async (url) => {
+        setImmediate(() => fakeChild.emit("close", 0));
+        return { ok: true, status: 200, url };
+      },
+      startAccountFn: (h, id) => {
+        if (shouldFailStart) throw new Error("launchctl bootstrap failed: EACCES");
+        return { account: getAccount(h, id)!, kept: "login" };
+      },
+    });
+
+    // 1. Remote login connects account, then startAccount throws -> must report failed with connected/startFailed, NOT succeeded/online.
+    const loginPromise = ctrl.executeCommand(makeCmd("account_login_start", { kind: "codex", label: "Codex StartFail" }, "cmd-login-fail"));
+    await new Promise((r) => setTimeout(r, 20));
+    fakeChild.stdout!.emit("data", "Open https://auth.openai.com/oauth/authorize?state=failtest\n");
+    await new Promise((r) => setTimeout(r, 20));
+    await ctrl.executeCommand(
+      makeCmd("account_login_callback", { loginCommandId: "cmd-login-fail", callbackUrl: "http://localhost:1455/callback?code=ok" }, "cmd-cb-fail"),
+    );
+    await loginPromise;
+
+    const loginFinal = updates.filter((u) => u.id === "cmd-login-fail").at(-1)?.body;
+    expect(loginFinal?.status).toBe("failed");
+    expect(loginFinal?.error).toContain("launchctl bootstrap failed");
+    expect(loginFinal?.result?.connected).toBe(true);
+    expect(loginFinal?.result?.startFailed).toBe(true);
+    const loginAcctId = String(loginFinal?.result?.accountId);
+    const savedLoginAcct = getAccount(home, loginAcctId);
+    expect(savedLoginAcct).toBeTruthy();
+    expect(savedLoginAcct?.enabled).toBe(false);
+    expect(syncPayloads.find((p) => p.accountId === loginAcctId)?.state).toBe("stopped");
+    expect(syncPayloads.find((p) => p.accountId === loginAcctId)?.enabled).toBe(false);
+
+    // 2. Host account adoption connects account, then startAccount throws -> same honest failure & preserved stopped account.
+    await ctrl.executeCommand(makeCmd("host_account_adopt", { kind: "claude-code", fingerprint: "fp_host_claude_fail" }, "cmd-adopt-fail"));
+    const adoptFinal = updates.filter((u) => u.id === "cmd-adopt-fail").at(-1)?.body;
+    expect(adoptFinal?.status).toBe("failed");
+    expect(adoptFinal?.error).toContain("launchctl bootstrap failed");
+    expect(adoptFinal?.result?.connected).toBe(true);
+    expect(adoptFinal?.result?.startFailed).toBe(true);
+    const adoptAcctId = String(adoptFinal?.result?.accountId);
+    expect(getAccount(home, adoptAcctId)?.enabled).toBe(false);
+    expect(syncPayloads.find((p) => p.accountId === adoptAcctId)?.state).toBe("stopped");
+
+    // 3. Retrying start via account_start succeeds once the local service issue is resolved.
+    shouldFailStart = false;
+    await ctrl.executeCommand(makeCmd("account_start", { accountId: loginAcctId }, "cmd-retry-start"));
+    const retryFinal = updates.filter((u) => u.id === "cmd-retry-start").at(-1)?.body;
+    expect(retryFinal?.status).toBe("succeeded");
   });
 });

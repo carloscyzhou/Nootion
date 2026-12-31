@@ -16,6 +16,7 @@ import {
   extractReferencedChats,
   isBuiltInCli,
   isKnownKind,
+  isQuotaThresholdReached,
   mergeChatMentionRef,
   modelContextLimit,
   quotaOut,
@@ -1617,7 +1618,7 @@ export function createAgentChats(app: FastifyInstance) {
       const depleted =
         current?.quota?.state === "exhausted" ||
         current?.quota?.state === "low" ||
-        (current ? usedUp(current, now) || (leastLeft(current, now) ?? 100) <= LOW : false);
+        (current ? usedUp(current, now) || isQuotaThresholdReached(current, now).blocked || (leastLeft(current, now) ?? 100) <= LOW : false);
       if (!depleted) return { moved: false };
       const project = collab.listProjects(spaceId, chat.ownerUserId).find((p) => p.id === chat.projectId);
       if (chat.projectId && (!project || project.archivedAt)) return { moved: false };
@@ -1653,6 +1654,7 @@ export function createAgentChats(app: FastifyInstance) {
                 !a.paused &&
                 !a.archived &&
                 !quotaOut(a.quota) &&
+                !isQuotaThresholdReached(a, now).blocked &&
                 (leastLeft(a, now) ?? 100) > 25 &&
                 !project?.removedAgentIds.includes(a.id) &&
                 !open.some((m) => m.readBy.includes(a.id)),

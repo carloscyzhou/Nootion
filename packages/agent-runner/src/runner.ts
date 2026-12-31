@@ -12,6 +12,7 @@ import {
   CHAT_COMPACT,
   CHAT_WAKEUP_PREFIX,
   evaluateChatAutoCompact,
+  isQuotaThresholdReached,
   lastTools,
   lightModel,
   modelContextLimit,
@@ -70,6 +71,8 @@ export interface AgentRunnerConfig {
   repoDir: string;
   /** The repository for the tasks of a space, when spaces have their own. */
   repoOf?: (spaceId: string) => string;
+  /** Returns an explicitly user-configured working directory for a space (or null when none was set). */
+  explicitWorkDir?: (spaceId: string) => string | null;
   /** Where the repository of a project is on this computer; null when it isn't there, and its tasks are left to others. */
   findRepository?: (address: string) => string | null;
   /**
@@ -2065,6 +2068,8 @@ export class AgentRunner {
 
     // The rest of a plan nearly used up is for what it has already; new work waits, or goes to someone else.
     if (this.lowNow) return;
+    // Per-account toggleable remaining quota dispatch floor: active work above continues; new tasks/handoffs wait.
+    if (isQuotaThresholdReached(me).blocked) return;
 
     for (const t of tasks) if (t.pendingHandoffToAgentId === me.id && t.status !== "paused" && !waitsForPlan(me, t) && !this.full) await start(t, true);
 
@@ -3025,9 +3030,15 @@ export class AgentRunner {
   }
 }
 
-/** Never run a project conversation in an unrelated space checkout. */
+/**
+ * Resolves the working directory for a conversation:
+ * 1. Project with a linked repository -> that repository checkout.
+ * 2. Space-level chat (no project, no repo) with an explicit working directory -> that explicit directory.
+ * 3. Space-level chat (no project, no repo, no explicit dir) or project chat without a repo -> deterministic persistent
+ *    per-chat isolated working directory under `<dataDir>/chat-workspaces/<hash>` so files persist across turns without colliding.
+ */
 export function chatDirectory(
-  config: Pick<AgentRunnerConfig, "findRepository" | "dataDir" | "repoDir" | "repoOf">,
+  config: Pick<AgentRunnerConfig, "findRepository" | "dataDir" | "repoDir" | "repoOf" | "explicitWorkDir">,
   chat: Pick<AgentChatContext["chat"], "id" | "spaceId" | "projectId">,
   repository?: string | null,
 ): string {
@@ -3038,7 +3049,16 @@ export function chatDirectory(
     }
     return dir;
   }
-  if (!chat.projectId) return config.repoOf?.(chat.spaceId) ?? config.repoDir;
+  if (!chat.projectId) {
+    const explicit = config.explicitWorkDir?.(chat.spaceId);
+    if (explicit && fs.statSync(explicit, { throwIfNoEntry: false })?.isDirectory()) {
+      return explicit;
+    }
+    const key = createHash("sha256").update(JSON.stringify([chat.spaceId, null, chat.id])).digest("hex");
+    const dir = path.join(config.dataDir ?? path.join(os.homedir(), ".nootion"), "chat-workspaces", key);
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    return dir;
+  }
   const key = createHash("sha256").update(JSON.stringify([chat.spaceId, chat.projectId, chat.id])).digest("hex");
   const dir = path.join(config.dataDir ?? path.join(os.homedir(), ".nootion"), "chat-workspaces", key);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });

@@ -18,9 +18,10 @@ import {
   type RunnerCommandInfo,
   type RunnerCommandUpdateInput,
   type RunnerHeartbeatInput,
+  type RunnerWorkspaceConfig,
 } from "@nootion/shared";
 import { hashToken } from "./auth/tokens.js";
-import { agentIdentities, agents, personalRunners, runnerCommands, users, workspaces } from "./db/schema.js";
+import { agentIdentities, agents, personalRunners, runnerAccounts, runnerCommands, users, workspaces } from "./db/schema.js";
 import { HttpError, notFound } from "./http.js";
 import { getWorkspaceRole, memberWorkspaceIds } from "./permissions.js";
 
@@ -52,9 +53,27 @@ function sanitizeCliTools(tools: RunnerCliToolInfo[] | undefined): RunnerCliTool
     updateAvailable: Boolean(t.updateAvailable),
     installSupported: Boolean(t.installSupported),
     upgradeSupported: Boolean(t.upgradeSupported),
+    ...(t.installMethod ? { installMethod: t.installMethod } : {}),
+    ...(t.installReason ? { installReason: redactSecrets(t.installReason).slice(0, 300) } : {}),
+    ...(t.upgradeReason ? { upgradeReason: redactSecrets(t.upgradeReason).slice(0, 300) } : {}),
+    ...(t.errorCode ? { errorCode: t.errorCode.slice(0, 64) } : {}),
     checkedAt: t.checkedAt ?? null,
     ...(t.error ? { error: redactSecrets(t.error).slice(0, 300) } : {}),
   }));
+}
+
+function sanitizeWorkspaceConfig(cfg: RunnerWorkspaceConfig | null | undefined): RunnerWorkspaceConfig | null {
+  if (!cfg) return null;
+  return {
+    defaultDir: cfg.defaultDir ? redactSecrets(cfg.defaultDir).slice(0, 500) : null,
+    reposDir: cfg.reposDir ? redactSecrets(cfg.reposDir).slice(0, 500) : null,
+    defaultDirExists: Boolean(cfg.defaultDirExists),
+    defaultDirWritable: Boolean(cfg.defaultDirWritable),
+    defaultDirIsGit: Boolean(cfg.defaultDirIsGit),
+    reposDirExists: Boolean(cfg.reposDirExists),
+    reposDirWritable: Boolean(cfg.reposDirWritable),
+    checkedAt: cfg.checkedAt ?? null,
+  };
 }
 
 /** Strips sensitive loopback callback query strings when showing command history to the web UI. */
@@ -98,6 +117,7 @@ export function createRunnerControl(app: FastifyInstance) {
       runnerVersion: row.runnerVersion,
       status: online ? "online" : "offline",
       cliTools: sanitizeCliTools(row.cliTools),
+      workspaceConfig: sanitizeWorkspaceConfig(row.workspaceConfig),
       lastSeenAt: row.lastSeenAt ? row.lastSeenAt.toISOString() : null,
       createdAt: row.createdAt.toISOString(),
       updatedAt: row.updatedAt.toISOString(),
@@ -178,6 +198,7 @@ export function createRunnerControl(app: FastifyInstance) {
       arch: string;
       runnerVersion: string;
       cliTools?: RunnerCliToolInfo[];
+      workspaceConfig?: RunnerWorkspaceConfig | null;
     },
     now = Date.now(),
   ): RunnerBindRedeemResponse {
@@ -185,6 +206,7 @@ export function createRunnerControl(app: FastifyInstance) {
     const tokenHash = hashToken(token);
     const machine = input.machine.trim();
     const cliTools = sanitizeCliTools(input.cliTools);
+    const workspaceConfig = input.workspaceConfig !== undefined ? sanitizeWorkspaceConfig(input.workspaceConfig) : undefined;
     const nowDate = new Date(now);
 
     // Reuse an existing non-revoked personal runner on the same (ownerUserId, machine) so re-binding or claiming doesn't create duplicates.
@@ -207,6 +229,7 @@ export function createRunnerControl(app: FastifyInstance) {
           runnerVersion: input.runnerVersion,
           status: "online",
           cliTools: cliTools.length ? cliTools : existing.cliTools,
+          ...(workspaceConfig !== undefined ? { workspaceConfig } : {}),
           lastSeenAt: nowDate,
           updatedAt: nowDate,
         })
@@ -226,6 +249,7 @@ export function createRunnerControl(app: FastifyInstance) {
           runnerVersion: input.runnerVersion,
           status: "online",
           cliTools,
+          workspaceConfig: workspaceConfig ?? null,
           lastSeenAt: nowDate,
           revokedAt: null,
           createdAt: nowDate,
@@ -270,6 +294,7 @@ export function createRunnerControl(app: FastifyInstance) {
         arch: input.arch,
         runnerVersion: input.runnerVersion,
         cliTools: input.cliTools,
+        workspaceConfig: input.workspaceConfig,
       },
       now,
     );
@@ -368,6 +393,7 @@ export function createRunnerControl(app: FastifyInstance) {
     if (input.arch !== undefined) patch.arch = input.arch;
     if (input.runnerVersion !== undefined) patch.runnerVersion = input.runnerVersion;
     if (input.cliTools) patch.cliTools = sanitizeCliTools(input.cliTools);
+    if (input.workspaceConfig !== undefined) patch.workspaceConfig = sanitizeWorkspaceConfig(input.workspaceConfig);
     db.update(personalRunners).set(patch).where(eq(personalRunners.id, runner.id)).run();
     const fresh = db.select().from(personalRunners).where(eq(personalRunners.id, runner.id)).get()!;
     return { runner: toRunnerInfo(fresh, now), commands: pendingForRunner(runner.id) };
@@ -463,6 +489,7 @@ export function createRunnerControl(app: FastifyInstance) {
       updatedAt: nowDate,
     };
     if (input.cliTools) runnerPatch.cliTools = sanitizeCliTools(input.cliTools);
+    if (input.workspaceConfig !== undefined) runnerPatch.workspaceConfig = sanitizeWorkspaceConfig(input.workspaceConfig);
     db.update(personalRunners).set(runnerPatch).where(eq(personalRunners.id, runner.id)).run();
 
     const updated = db.select().from(runnerCommands).where(eq(runnerCommands.id, row.id)).get()!;
@@ -493,11 +520,76 @@ export function createRunnerControl(app: FastifyInstance) {
       newSpaces: input.newSpaces ?? true,
       accountFingerprint: input.fingerprint?.trim() || undefined,
     });
+    const primaryAgent = memberships[0]!;
+    // Bind this identity and runner account record explicitly to the personal runner so accounts stay grouped under their Runner.
+    db.update(agentIdentities).set({ runnerId: runner.id }).where(eq(agentIdentities.id, primaryAgent.identityId)).run();
+    const nowDate = new Date();
+    const existingAcct = db
+      .select()
+      .from(runnerAccounts)
+      .where(
+        and(
+          eq(runnerAccounts.ownerUserId, runner.ownerUserId),
+          eq(runnerAccounts.machine, runner.machine),
+          eq(runnerAccounts.accountId, input.accountId),
+        ),
+      )
+      .get();
+    const environment = input.environment ?? "isolated";
+    const sanitizedLabel = redactSecrets(input.label).slice(0, 120);
+    const sanitizedHandle = input.maskedHandle ? redactSecrets(input.maskedHandle).slice(0, 120) : null;
+    if (existingAcct) {
+      db.update(runnerAccounts)
+        .set({
+          runnerId: runner.id,
+          label: sanitizedLabel,
+          kind: input.kind,
+          environment,
+          agentId: primaryAgent.id,
+          enabled: true,
+          state: "offline",
+          desiredAction: null,
+          deletedAt: null,
+          clearOnDelete: false,
+          maskedHandle: sanitizedHandle ?? existingAcct.maskedHandle,
+          fingerprint: input.fingerprint?.trim() || existingAcct.fingerprint,
+          lastHeartbeatAt: existingAcct.lastHeartbeatAt,
+          updatedAt: nowDate,
+        })
+        .where(eq(runnerAccounts.id, existingAcct.id))
+        .run();
+    } else {
+      db.insert(runnerAccounts)
+        .values({
+          id: randomUUID(),
+          ownerUserId: runner.ownerUserId,
+          accountId: input.accountId,
+          label: sanitizedLabel,
+          kind: input.kind,
+          environment,
+          machine: runner.machine,
+          runnerId: runner.id,
+          agentId: primaryAgent.id,
+          enabled: true,
+          state: "offline",
+          desiredAction: null,
+          clearOnDelete: false,
+          maskedHandle: sanitizedHandle,
+          fingerprint: input.fingerprint?.trim() || null,
+          quota: null,
+          plan: null,
+          lastHeartbeatAt: null,
+          deletedAt: null,
+          createdAt: nowDate,
+          updatedAt: nowDate,
+        })
+        .run();
+    }
     for (const id of chosenSpaces) app.liveEvents.notifyAgentsChanged(id);
     return {
       baseUrl: app.config.appUrl,
       token,
-      agent: memberships[0]!,
+      agent: primaryAgent,
       spaces: memberships.map((m) => ({ id: m.spaceId, name: nameOf.get(m.spaceId) ?? "" })),
     };
   }
