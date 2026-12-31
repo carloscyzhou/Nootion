@@ -27,6 +27,8 @@ export interface LocalRunnerAccount {
   accountId: string;
   label: string;
   kind: AgentKind;
+  /** "isolated" (default web OAuth login in cli-home) or "host" (explicitly adopted host terminal login; credentials never uploaded or copied). */
+  environment?: "isolated" | "host";
   enabled: boolean;
   /** Isolated runner state directory (agents.json, projects.json, runner.lock, runner.pid, runner.log, .sessions.json, mcp/). */
   dataDir: string;
@@ -114,12 +116,14 @@ export function getAccount(home: string, query: string): LocalRunnerAccount | nu
  * Isolated CLI environment variables for a managed runner account.
  * Keeps each account's CLI auth session, settings, and quota logs separated without polluting other accounts or global defaults.
  */
-export function cliEnvForAccount(account: Pick<LocalRunnerAccount, "accountId" | "kind" | "dataDir" | "cliConfigDir">): Record<string, string> {
+export function cliEnvForAccount(account: Pick<LocalRunnerAccount, "accountId" | "kind" | "dataDir" | "cliConfigDir" | "environment">): Record<string, string> {
   const env: Record<string, string> = {
     NOOTION_ACCOUNT_ID: account.accountId,
     NOOTION_DATA_DIR: account.dataDir,
-    NOOTION_CLI_CONFIG_DIR: account.cliConfigDir,
   };
+  // Explicitly adopted host accounts use the local machine's native CLI credentials without copying or uploading them.
+  if (account.environment === "host") return env;
+  env.NOOTION_CLI_CONFIG_DIR = account.cliConfigDir;
   if (account.kind === "claude-code") {
     env.CLAUDE_CONFIG_DIR = path.join(account.cliConfigDir, ".claude");
   } else if (account.kind === "codex") {
@@ -183,6 +187,7 @@ export function createAccount(
     kind: AgentKind;
     accountId?: string;
     label?: string;
+    environment?: "isolated" | "host";
     loginPending?: boolean;
     enabled?: boolean;
     baseUrl?: string;
@@ -202,10 +207,14 @@ export function createAccount(
   const now = new Date().toISOString();
   const existing = registry.accounts[accountId];
   if (existing?.loginPending) throw new Error("Account login already in progress.");
+  const environment = opts.environment ?? existing?.environment ?? "isolated";
   const baseDir = path.join(defaultDataDir(home), "accounts", accountId);
   const cliConfigDir = path.join(baseDir, "cli-home");
   const defaultRepoDir = path.join(home, "Nootion", "accounts", accountId);
-  const env = ensureAccountCliDirs({ accountId, kind: opts.kind, dataDir: baseDir, cliConfigDir });
+  const env =
+    environment === "host"
+      ? (fs.mkdirSync(baseDir, { recursive: true, mode: 0o700 }), cliEnvForAccount({ accountId, kind: opts.kind, dataDir: baseDir, cliConfigDir, environment }))
+      : ensureAccountCliDirs({ accountId, kind: opts.kind, dataDir: baseDir, cliConfigDir });
   const summary = accountSummary(opts.kind, home, env);
 
   const account: LocalRunnerAccount = {
@@ -214,6 +223,7 @@ export function createAccount(
     accountId,
     label: opts.label?.trim() || existing?.label || accountId,
     kind: opts.kind,
+    environment,
     enabled: opts.enabled ?? existing?.enabled ?? true,
     dataDir: existing?.dataDir ?? baseDir,
     cliConfigDir: existing?.cliConfigDir ?? cliConfigDir,
@@ -609,14 +619,17 @@ export function deleteAccount(
   delete registry.accounts[found.accountId];
   writeRegistry(home, registry);
 
-  // 3. Only clear local config when explicitly requested by the user.
+  // 3. Only clear local config when explicitly requested by the user (and never delete host CLI credentials).
   let clearedLocalConfig = false;
-  if (opts?.clearLocalConfig === true) {
+  if (opts?.clearLocalConfig === true && found.environment !== "host") {
     fs.rmSync(found.dataDir, { recursive: true, force: true });
     if (path.resolve(found.cliConfigDir) !== path.resolve(found.dataDir)) {
       fs.rmSync(found.cliConfigDir, { recursive: true, force: true });
     }
     clearedLocalConfig = true;
+  } else if (found.environment === "host") {
+    // Only remove Nootion's own runner metadata directory, leaving host CLI credentials untouched.
+    fs.rmSync(found.dataDir, { recursive: true, force: true });
   }
 
   // 4. Never delete workspace files by default.
@@ -741,7 +754,7 @@ export function toSanitizedSyncPayload(
     accountId: account.accountId,
     label: account.label,
     kind: account.kind,
-    environment: "isolated",
+    environment: account.environment ?? "isolated",
     machine: runtime.machine ?? os.hostname(),
     agentId: runtime.agentId ?? account.agentId ?? null,
     enabled: account.enabled,

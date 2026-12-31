@@ -555,7 +555,7 @@ export function AgentsPage() {
       </RailSection>
       <RailSection
         title={t("agents.team.global")}
-        add={canEdit ? { label: t("agents.connect.title"), onClick: () => connect("terminal"), data: "open-connect" } : null}
+        add={canEdit ? { label: t("agents.runner.bind"), onClick: () => select(QUOTA), data: "open-connect" } : null}
       >
         {global.map((a) =>
           row(a, team, mostTelling(a), a.members.find((m) => m.status === "busy" && m.currentTaskTitle && !quotaOut(m.quota))?.currentTaskTitle),
@@ -572,9 +572,9 @@ export function AgentsPage() {
           </>
         )}
         {!cli.length && canEdit && (
-          <RailRow onClick={() => connect("terminal")} data={{ "data-first-agent": "" }}>
+          <RailRow onClick={() => select(QUOTA)} data={{ "data-first-agent": "" }}>
             <Plus size={16} className="shrink-0 text-link" />
-            <span className="min-w-0 flex-1 truncate text-sm text-link">{t("agents.connect.title")}</span>
+            <span className="min-w-0 flex-1 truncate text-sm text-link">{t("agents.runner.bind")}</span>
           </RailRow>
         )}
       </RailSection>
@@ -700,10 +700,10 @@ export function AgentsPage() {
                   {...agent}
                   project={project}
                   onLeave={() => select(lastView)}
-                  onConnect={() => connect("terminal")}
+                  onConnect={() => select(QUOTA)}
                 />
               ) : view === QUOTA ? (
-                <QuotaView team={team} tasks={every} spaces={spaces} onOpenAgent={openAgent} onConnect={canEdit ? () => connect("terminal") : null} />
+                <QuotaView team={team} tasks={every} spaces={spaces} onOpenAgent={openAgent} />
               ) : view === CHAT ? (
                 <ChatView spaces={spaces} project={project} />
               ) : view === ACTIVITY ? (

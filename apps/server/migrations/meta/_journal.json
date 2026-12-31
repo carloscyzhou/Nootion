@@ -764,6 +764,13 @@
       "when": 1798611000000,
       "tag": "0110_chat_auto_compact_config",
       "breakpoints": true
+    },
+    {
+      "idx": 109,
+      "version": "6",
+      "when": 1798612000000,
+      "tag": "0111_runner_workdir_and_quota_threshold",
+      "breakpoints": true
     }
   ]
 }

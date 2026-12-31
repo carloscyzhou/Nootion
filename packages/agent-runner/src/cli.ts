@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { connectComputer, runnerCommand, savedConnections } from "./connect.js";
 import { bindPersonalRunner, claimPersonalRunner, readControlConfig } from "./control.js";
-import { chooseProject, repositoryFinder, savedReposDir, saveReposDir } from "./projects.js";
+import { chooseProject, explicitSpaceProject, repositoryFinder, savedReposDir, saveReposDir } from "./projects.js";
 import { say } from "./say.js";
 import { installService, runningInBackground, startProcess, stopService, trimLog, watch, type Kept, type ServiceProfile } from "./service.js";
 import { AGENT_CLI_KINDS, agentKindOf, isBuiltInCli, type AgentKind } from "@nootion/shared";
@@ -707,6 +707,8 @@ async function main() {
     const space = wanted ? saved.flatMap((c) => c.spaces).find((s) => s.id === wanted || s.name === wanted) : undefined;
     if (wanted && !space) throw new Error(say(`没有接入名为「${wanted}」的空间。`, `Not connected to a space named "${wanted}".`));
     const projectOf = chooseProject({ home, dataDir: target.dataDir, defaultRepoDir: target.defaultRepoDir, repo: readArg(args, "--repo"), space: space?.id });
+    const explicitWorkDir = (spaceId: string) =>
+      explicitSpaceProject(home, spaceId, target.dataDir, target.managedAccount ? defaultDataDir(home) : undefined);
     const isolatedDataDir = target.service?.serviceId ? target.dataDir : undefined;
     const findRepository = repositoryFinder(home, [projectOf("")], isolatedDataDir);
     const worktreesRoot = isolatedDataDir ? path.join(isolatedDataDir, "worktrees") : undefined;
@@ -719,7 +721,7 @@ async function main() {
       takeover,
       background,
       ...(kind ? { only: (c) => c.kind === kind } : target.managedAccount ? { only: (c) => c.kind === target.managedAccount!.kind } : {}),
-      configOf: () => ({ repoDir: projectOf(""), repoOf: projectOf, findRepository, ...(worktreesRoot ? { worktreesRoot } : {}) }),
+      configOf: () => ({ repoDir: projectOf(""), repoOf: projectOf, explicitWorkDir, findRepository, ...(worktreesRoot ? { worktreesRoot } : {}) }),
     });
     // In the background, or when bound to personal runner control, CLIs may be installed remotely later.
     if (!background && !controlConfig && !fleet.present().length) {

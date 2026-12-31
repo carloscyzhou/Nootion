@@ -4,27 +4,46 @@ import {
   AlertCircle,
   ArrowUpCircle,
   CheckCircle2,
+  ChevronRight,
   CircleAlert,
   Download,
   ExternalLink,
+  FolderOpen,
   Laptop,
   LoaderCircle,
   LogIn,
+  Pause,
+  Play,
   RefreshCw,
   RotateCw,
+  ScanSearch,
+  SlidersHorizontal,
   Terminal,
+  Trash2,
   Unlink,
 } from "lucide-react";
 import {
   AGENT_CLI_KINDS,
+  DEFAULT_DISPATCH_QUOTA_THRESHOLD,
+  isQuotaThresholdReached,
   parseLoopbackCallbackUrl,
+  quotaLow,
+  quotaOut,
+  sortPlanWindows,
   t,
   type AgentCliKind,
+  type AgentDispatchQuotaThreshold,
+  type AgentInfo,
+  type AgentKind,
+  type HostDetectedAccount,
+  type MessageKey,
   type PersonalRunnerInfo,
+  type RunnerAccountInfo,
   type RunnerBindCodeInfo,
   type RunnerCliToolInfo,
   type RunnerCommandCreateInput,
   type RunnerCommandInfo,
+  type RunnerWorkspaceConfig,
 } from "@nootion/shared";
 import { SkeletonBar } from "../components/Skeleton";
 import { ErrorText, Modal } from "../components/ui";
@@ -32,11 +51,172 @@ import { api } from "../lib/api";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Empty } from "../ui/empty";
-import { AgentMark, Ago, cardClass, CopyLine, IconButton, inputClass, kindName, Segments } from "./parts";
+import { mostTelling } from "./AgentView";
+import type { AgentInSpaces } from "./data";
+import { AgentMark, Ago, cardClass, clock, CopyLine, IconButton, inputClass, kindName, quotaText, Segments, Switch } from "./parts";
+import { Limit, whyNoPlan } from "./PlanUsage";
+import { ProbeDetails } from "./ProbeDetails";
 import { detectWindows } from "./RunnerGuide";
+import { fmtTokens, UsageTable, usageToday } from "./Usage";
+
+export type QuotaHealth = "ok" | "low" | "out" | "offline";
+
+export function healthOfAgent(agent: AgentInfo): QuotaHealth {
+  if (agent.status === "offline") return "offline";
+  if (quotaOut(agent.quota)) return "out";
+  if (quotaLow(agent.quota)) return "low";
+  return "ok";
+}
+
+function accountHealth(a: RunnerAccountInfo): QuotaHealth {
+  if (a.state === "offline" || a.state === "stopped") return "offline";
+  if (quotaOut(a.quota)) return "out";
+  if (quotaLow(a.quota)) return "low";
+  return "ok";
+}
+
+export interface UnifiedAccountRow {
+  key: string;
+  name: string;
+  kind: AgentKind;
+  shown: AgentInfo | null;
+  entry: AgentInSpaces | null;
+  account: RunnerAccountInfo | null;
+  runnerId: string | null;
+  machine: string;
+  tokens: number;
+  health: QuotaHealth;
+  threshold: AgentDispatchQuotaThreshold;
+  thresholdReached: boolean;
+}
+
+export interface RunnerGroupedView {
+  byRunner: Map<string, Map<AgentKind, UnifiedAccountRow[]>>;
+  unattached: UnifiedAccountRow[];
+  allRows: UnifiedAccountRow[];
+}
+
+/**
+ * Pure deterministic grouping of accounts strictly by `Runner -> CLI kind -> Account`.
+ * - Deduplicates `team` and `accounts` so no account appears twice.
+ * - Attaches strictly by explicit `runnerId`, or unique `machine` match when `runnerId` is absent (legacy runners).
+ * - Never cross-talks between multiple runners; unmatched legacy or conversation agents go into `unattached`.
+ */
+export function groupAccountsByRunnerAndCli(
+  runners: readonly PersonalRunnerInfo[],
+  team: readonly AgentInSpaces[],
+  accounts: readonly RunnerAccountInfo[],
+  now = new Date(),
+): RunnerGroupedView {
+  const matched = new Set<string>();
+  const allRows: UnifiedAccountRow[] = [];
+
+  for (const entry of team) {
+    const shown = mostTelling(entry);
+    const account =
+      accounts.find(
+        (a) =>
+          !matched.has(a.id) &&
+          ((a.identityId && a.identityId === entry.id) ||
+            a.id === `host-identity:${entry.id}` ||
+            (a.agentId && entry.members.some((m) => m.id === a.agentId)) ||
+            (a.kind === shown.kind && !!a.agentName && a.agentName === shown.name)),
+      ) ?? null;
+    if (account) matched.add(account.id);
+    const threshold: AgentDispatchQuotaThreshold = shown.dispatchQuotaThreshold ??
+      account?.dispatchQuotaThreshold ?? {
+        enabled: false,
+        minRemainingPercent: DEFAULT_DISPATCH_QUOTA_THRESHOLD,
+      };
+    const thresholdReached = isQuotaThresholdReached({ plan: shown.plan ?? account?.plan ?? null, dispatchQuotaThreshold: threshold }, now).blocked;
+    allRows.push({
+      key: entry.id,
+      name: shown.name,
+      kind: shown.kind,
+      shown,
+      entry,
+      account,
+      runnerId: account?.runnerId ?? shown.runnerId ?? null,
+      machine: (account?.machine || shown.machine || "").trim(),
+      tokens: entry.members.reduce((sum, m) => sum + m.budget.tokensUsedToday, 0),
+      health: healthOfAgent(shown),
+      threshold,
+      thresholdReached,
+    });
+  }
+
+  for (const a of accounts) {
+    if (matched.has(a.id)) continue;
+    const threshold: AgentDispatchQuotaThreshold = a.dispatchQuotaThreshold ?? {
+      enabled: false,
+      minRemainingPercent: DEFAULT_DISPATCH_QUOTA_THRESHOLD,
+    };
+    const thresholdReached = isQuotaThresholdReached({ plan: a.plan, dispatchQuotaThreshold: threshold }, now).blocked;
+    allRows.push({
+      key: `account:${a.id}`,
+      name: a.label,
+      kind: a.kind,
+      shown: null,
+      entry: null,
+      account: a,
+      runnerId: a.runnerId ?? null,
+      machine: (a.machine || "").trim(),
+      tokens: 0,
+      health: accountHealth(a),
+      threshold,
+      thresholdReached,
+    });
+  }
+
+  const runnerIds = new Set(runners.map((r) => r.id));
+  const runnersByMachine = new Map<string, string[]>();
+  for (const r of runners) {
+    const m = r.machine.trim();
+    if (!m) continue;
+    const list = runnersByMachine.get(m) ?? [];
+    list.push(r.id);
+    runnersByMachine.set(m, list);
+  }
+
+  const byRunner = new Map<string, Map<AgentKind, UnifiedAccountRow[]>>();
+  for (const r of runners) byRunner.set(r.id, new Map());
+  const unattached: UnifiedAccountRow[] = [];
+
+  for (const row of allRows) {
+    let targetRunnerId: string | null = null;
+    if (row.runnerId && runnerIds.has(row.runnerId)) {
+      targetRunnerId = row.runnerId;
+    } else if (row.machine) {
+      const sameMachine = runnersByMachine.get(row.machine);
+      if (sameMachine && sameMachine.length === 1) targetRunnerId = sameMachine[0]!;
+    }
+    if (!targetRunnerId) {
+      unattached.push(row);
+      continue;
+    }
+    const cliMap = byRunner.get(targetRunnerId)!;
+    const list = cliMap.get(row.kind) ?? [];
+    list.push(row);
+    cliMap.set(row.kind, list);
+  }
+
+  const sortRows = (list: UnifiedAccountRow[]) => {
+    const rank: Record<QuotaHealth, number> = { out: 0, low: 1, ok: 2, offline: 3 };
+    list.sort((a, b) => rank[a.health] - rank[b.health] || b.tokens - a.tokens || a.name.localeCompare(b.name));
+  };
+  for (const cliMap of byRunner.values()) {
+    for (const list of cliMap.values()) sortRows(list);
+  }
+  sortRows(unattached);
+  sortRows(allRows);
+
+  return { byRunner, unattached, allRows };
+}
 
 const RUNNER_HEADER = "flex h-16 min-w-0 items-center gap-3 px-4 @3xl:px-5";
-const CLI_ROW = "flex h-14 min-w-0 items-center gap-3 px-4 @3xl:px-5";
+const RUNNER_TOOLBAR = "flex h-11 min-w-0 items-center gap-2 bg-fill px-4 @3xl:px-5";
+const CLI_ROW = "flex min-h-14 min-w-0 items-center gap-3 px-4 py-2 @3xl:px-5";
+const LIMITS = "grid grid-cols-2 gap-x-4 gap-y-4 @3xl:grid-cols-4 @3xl:gap-x-6";
 
 export function usePersonalRunners() {
   return useQuery({
@@ -67,22 +247,53 @@ function normalizedTools(runner: PersonalRunnerInfo): RunnerCliToolInfo[] {
   );
 }
 
-/** Personal runner daemon & whitelisted CLI tool management (strictly owner-private). */
+const HEALTH_BADGE: Record<QuotaHealth, { variant: "neutral" | "good" | "warn" | "bad"; label: MessageKey }> = {
+  ok: { variant: "good", label: "agents.quota.health.ok" },
+  low: { variant: "warn", label: "agents.quota.low" },
+  out: { variant: "bad", label: "agents.quota.exhausted" },
+  offline: { variant: "neutral", label: "agents.offline" },
+};
+
+/**
+ * Unified Runner -> CLI Type -> Account -> Quota control section (strictly owner-private).
+ * Eliminates duplicate quota tables and legacy CLI pairing guides.
+ */
 export function RunnerControlSection({
   runnersQuery,
+  byRunner,
   onOpenBind,
-  onOpenGuide,
   spaceId,
+  userId,
+  accountsLoaded,
+  busyAccount,
+  onOpenAgent,
+  onStartStop,
+  onRestartAccount,
+  onDeleteAccount,
+  onRemoveAgent,
+  onEditThreshold,
 }: {
   runnersQuery: ReturnType<typeof usePersonalRunners>;
+  byRunner: Map<string, Map<AgentKind, UnifiedAccountRow[]>>;
   onOpenBind: () => void;
-  onOpenGuide?: (() => void) | null;
   spaceId: string | null;
+  userId: string | null;
+  accountsLoaded: boolean;
+  busyAccount: boolean;
+  onOpenAgent: (identityId: string) => void;
+  onStartStop: (a: RunnerAccountInfo) => void;
+  onRestartAccount: (a: RunnerAccountInfo) => void;
+  onDeleteAccount: (a: RunnerAccountInfo) => void;
+  onRemoveAgent: (a: AgentInfo) => void;
+  onEditThreshold: (row: UnifiedAccountRow) => void;
 }) {
   const qc = useQueryClient();
   const [unbinding, setUnbinding] = useState<PersonalRunnerInfo | null>(null);
   const [upgrading, setUpgrading] = useState<{ runner: PersonalRunnerInfo; tool: RunnerCliToolInfo } | null>(null);
   const [loginTarget, setLoginTarget] = useState<{ runner: PersonalRunnerInfo; kind: AgentCliKind; existingCommandId?: string } | null>(null);
+  const [workdirRunner, setWorkdirRunner] = useState<PersonalRunnerInfo | null>(null);
+  const [scanRunner, setScanRunner] = useState<PersonalRunnerInfo | null>(null);
+  // Command logs stay collapsed by default and preserve user selection across refreshes (DESIGN.md §5).
   const [showLogsFor, setShowLogsFor] = useState<Record<string, boolean>>({});
 
   const invalidateAll = () => {
@@ -142,18 +353,13 @@ export function RunnerControlSection({
           <Button onClick={onOpenBind} data-bind-runner-cta>
             {t("agents.runner.bind")}
           </Button>
-          {onOpenGuide && (
-            <Button variant="plain" onClick={onOpenGuide}>
-              {t("agents.runner.cli.commandGuide")}
-            </Button>
-          )}
         </div>
       </div>
     );
   }
 
   return (
-    <div className="space-y-4" data-personal-runners>
+    <div className="space-y-6" data-personal-runners>
       {runners.map((runner) => {
         const online = runner.status === "online";
         const tools = normalizedTools(runner);
@@ -164,9 +370,29 @@ export function RunnerControlSection({
           null;
         const busy = dispatch.isPending;
         const logsOpen = activeCmd ? Boolean(showLogsFor[activeCmd.id]) : false;
+        const cliAccountsMap = byRunner.get(runner.id) ?? new Map<AgentKind, UnifiedAccountRow[]>();
+        const ws = runner.workspaceConfig;
+        const workdirSummary = ws?.defaultDir || t("agents.runner.workdirMissing");
+
+        // Extra non-built-in CLI accounts (if any custom CLI exists on this runner)
+        const extraKinds = [...cliAccountsMap.keys()].filter((k) => !(AGENT_CLI_KINDS as readonly string[]).includes(k));
+
+        const retryInputFor = (cmd: RunnerCommandInfo): RunnerCommandCreateInput | null => {
+          if (cmd.status !== "failed") return null;
+          if (cmd.type === "cli_install" && typeof cmd.payload.kind === "string") {
+            return { type: "cli_install", kind: cmd.payload.kind as AgentCliKind };
+          }
+          if (cmd.type === "cli_upgrade" && typeof cmd.payload.kind === "string") {
+            return { type: "cli_upgrade", kind: cmd.payload.kind as AgentCliKind, confirmed: true };
+          }
+          if (cmd.type === "cli_check") return { type: "cli_check" };
+          return null;
+        };
+        const activeRetry = activeCmd ? retryInputFor(activeCmd) : null;
 
         return (
           <div key={runner.id} className={`${cardClass} divide-y divide-line overflow-hidden`} data-runner-card={runner.id}>
+            {/* Runner Layer: Identity + Lifecycle Actions */}
             <div className={RUNNER_HEADER}>
               <Laptop size={18} className="shrink-0 text-dim" aria-hidden />
               <div className="min-w-0 flex-1">
@@ -214,6 +440,36 @@ export function RunnerControlSection({
               </div>
             </div>
 
+            {/* Runner Workspace & Local Login Detection Bar */}
+            <div className={RUNNER_TOOLBAR} data-runner-toolbar={runner.id}>
+              <FolderOpen size={15} className="shrink-0 text-dim" aria-hidden />
+              <span className="min-w-0 flex-1 truncate font-mono text-xs text-dim" title={workdirSummary}>
+                {workdirSummary}
+              </span>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <Button
+                  size="sm"
+                  variant="plain"
+                  disabled={!online}
+                  onClick={() => setWorkdirRunner(runner)}
+                  data-runner-workdir-btn={runner.id}
+                >
+                  <span>{t("agents.runner.workdir")}</span>
+                </Button>
+                <Button
+                  size="sm"
+                  variant="plain"
+                  disabled={!online}
+                  onClick={() => setScanRunner(runner)}
+                  data-runner-detect-host-btn={runner.id}
+                >
+                  <ScanSearch size={14} />
+                  <span>{t("agents.runner.detectHost")}</span>
+                </Button>
+              </div>
+            </div>
+
+            {/* Active / Recent Command Banner (logs strictly collapsed by default) */}
             {activeCmd && (
               <div className="bg-fill px-4 py-2.5 @3xl:px-5" data-runner-command={activeCmd.status}>
                 <div className="flex min-h-7 min-w-0 items-center gap-2">
@@ -231,6 +487,17 @@ export function RunnerControlSection({
                     {activeCmd.error || activeCmd.progress || activeCmd.type}
                   </span>
                   <div className="flex shrink-0 items-center gap-1.5">
+                    {activeRetry && (
+                      <Button
+                        size="sm"
+                        variant="plain"
+                        disabled={!online || busy}
+                        onClick={() => dispatch.mutate({ runnerId: runner.id, input: activeRetry })}
+                        data-runner-command-retry
+                      >
+                        {t("agents.runner.cli.retry")}
+                      </Button>
+                    )}
                     {activeCmd.type === "account_login_start" &&
                       (activeCmd.status === "waiting_callback" || activeCmd.status === "running") &&
                       typeof activeCmd.payload.kind === "string" && (
@@ -254,6 +521,7 @@ export function RunnerControlSection({
                         size="sm"
                         variant="plain"
                         onClick={() => setShowLogsFor((prev) => ({ ...prev, [activeCmd.id]: !prev[activeCmd.id] }))}
+                        data-runner-command-logs-toggle
                       >
                         {t("agents.runner.cli.logs")}
                       </Button>
@@ -268,60 +536,74 @@ export function RunnerControlSection({
               </div>
             )}
 
+            {/* CLI Type Layer (one merged group per CLI kind -> nested Account + Quota rows) */}
             <ul className="divide-y divide-line" data-runner-cli-list={runner.id}>
               {tools.map((tool) => {
+                const cliAccounts = cliAccountsMap.get(tool.kind) ?? [];
+                const lastCliFail = runnerCmds.find(
+                  (c) => (c.type === "cli_install" || c.type === "cli_upgrade") && c.payload.kind === tool.kind && c.status === "failed",
+                );
                 const versionText = tool.installed
                   ? tool.updateAvailable && tool.latestVersion
                     ? `${tool.currentVersion ?? t("agents.runner.cli.installed")} → ${tool.latestVersion}`
                     : tool.currentVersion || t("agents.runner.cli.installed")
-                  : t("agents.runner.cli.notInstalled");
+                  : tool.installSupported
+                    ? t("agents.runner.cli.notInstalled")
+                    : tool.installReason || t("agents.runner.cli.unsupported");
                 return (
-                  <li key={tool.kind} className={CLI_ROW} data-runner-cli={tool.kind}>
-                    <AgentMark kind={tool.kind} size={24} />
-                    <div className="min-w-0 flex-1">
-                      <div className="flex min-w-0 items-center gap-2">
-                        <span className="truncate text-sm font-medium text-ink" title={kindName(tool.kind)}>
-                          {kindName(tool.kind)}
-                        </span>
-                        {tool.installed && tool.updateAvailable && (
-                          <Badge variant="warn" className="@max-sm:hidden">
-                            {t("agents.runner.cli.updateAvailable")}
-                          </Badge>
-                        )}
+                  <li key={tool.kind} data-runner-cli-group={tool.kind}>
+                    <div className={CLI_ROW} data-runner-cli={tool.kind}>
+                      <AgentMark kind={tool.kind} size={24} />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span className="truncate text-sm font-semibold text-ink" title={kindName(tool.kind)}>
+                            {kindName(tool.kind)}
+                          </span>
+                          {cliAccounts.length > 0 && (
+                            <Badge variant="neutral" className="tabular-nums">
+                              {cliAccounts.length}
+                            </Badge>
+                          )}
+                          {tool.installed && tool.updateAvailable && (
+                            <Badge variant="warn" className="@max-sm:hidden">
+                              {t("agents.runner.cli.updateAvailable")}
+                            </Badge>
+                          )}
+                        </div>
+                        <p
+                          className={`truncate text-xs tabular-nums ${
+                            tool.updateAvailable ? "text-warn" : !tool.installed && !tool.installSupported ? "text-bad" : "text-dim"
+                          }`}
+                          title={versionText}
+                        >
+                          {versionText}
+                        </p>
                       </div>
-                      <p
-                        className={`truncate text-xs tabular-nums ${tool.updateAvailable ? "text-warn" : "text-dim"}`}
-                        title={versionText}
-                      >
-                        {versionText}
-                      </p>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-1.5">
-                      {tool.installed && tool.updateAvailable && tool.upgradeSupported && (
-                        <Button
-                          size="sm"
-                          variant="plain"
-                          disabled={!online || busy}
-                          onClick={() => setUpgrading({ runner, tool })}
-                          data-cli-upgrade={tool.kind}
-                        >
-                          <ArrowUpCircle size={14} />
-                          <span className="@max-sm:hidden">{t("agents.runner.cli.upgrade")}</span>
-                        </Button>
-                      )}
-                      {tool.installed ? (
-                        <Button
-                          size="sm"
-                          variant="plain"
-                          disabled={!online || busy}
-                          onClick={() => setLoginTarget({ runner, kind: tool.kind })}
-                          data-cli-login={tool.kind}
-                        >
-                          <LogIn size={14} />
-                          <span>{t("agents.runner.cli.login")}</span>
-                        </Button>
-                      ) : (
-                        tool.installSupported && (
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {tool.installed && tool.updateAvailable && tool.upgradeSupported && (
+                          <Button
+                            size="sm"
+                            variant="plain"
+                            disabled={!online || busy}
+                            onClick={() => setUpgrading({ runner, tool })}
+                            data-cli-upgrade={tool.kind}
+                          >
+                            <ArrowUpCircle size={14} />
+                            <span className="@max-sm:hidden">{t("agents.runner.cli.upgrade")}</span>
+                          </Button>
+                        )}
+                        {tool.installed ? (
+                          <Button
+                            size="sm"
+                            variant="plain"
+                            disabled={!online || busy}
+                            onClick={() => setLoginTarget({ runner, kind: tool.kind })}
+                            data-cli-login={tool.kind}
+                          >
+                            <LogIn size={14} />
+                            <span>{t("agents.runner.cli.login")}</span>
+                          </Button>
+                        ) : tool.installSupported ? (
                           <Button
                             size="sm"
                             variant="plain"
@@ -335,11 +617,73 @@ export function RunnerControlSection({
                             data-cli-install={tool.kind}
                           >
                             <Download size={14} />
-                            <span>{t("agents.runner.cli.install")}</span>
+                            <span>{lastCliFail ? t("agents.runner.cli.retry") : t("agents.runner.cli.install")}</span>
                           </Button>
-                        )
-                      )}
+                        ) : (
+                          <Badge variant="neutral" title={tool.installReason ?? undefined} data-cli-unsupported={tool.kind}>
+                            {t("agents.runner.cli.unsupported")}
+                          </Badge>
+                        )}
+                      </div>
                     </div>
+
+                    {/* Account + Quota Layer directly under this CLI type */}
+                    {cliAccounts.length > 0 && (
+                      <ul className="divide-y divide-line border-t border-line bg-fill" data-cli-accounts={tool.kind}>
+                        {cliAccounts.map((row) => (
+                          <RunnerAccountBlock
+                            key={row.key}
+                            row={row}
+                            indented
+                            busy={busyAccount}
+                            onOpenAgent={onOpenAgent}
+                            onStartStop={onStartStop}
+                            onRestart={onRestartAccount}
+                            onDelete={onDeleteAccount}
+                            onRemove={
+                              accountsLoaded && !row.account && row.shown?.ownerUserId === userId
+                                ? () => onRemoveAgent(row.shown!)
+                                : null
+                            }
+                            onEditThreshold={() => onEditThreshold(row)}
+                          />
+                        ))}
+                      </ul>
+                    )}
+                  </li>
+                );
+              })}
+
+              {extraKinds.map((kind) => {
+                const cliAccounts = cliAccountsMap.get(kind) ?? [];
+                return (
+                  <li key={kind} data-runner-cli-group={kind}>
+                    <div className={CLI_ROW} data-runner-cli={kind}>
+                      <AgentMark kind={kind} size={24} />
+                      <div className="min-w-0 flex-1">
+                        <span className="truncate text-sm font-semibold text-ink">{kindName(kind)}</span>
+                      </div>
+                    </div>
+                    <ul className="divide-y divide-line border-t border-line bg-fill" data-cli-accounts={kind}>
+                      {cliAccounts.map((row) => (
+                        <RunnerAccountBlock
+                          key={row.key}
+                          row={row}
+                          indented
+                          busy={busyAccount}
+                          onOpenAgent={onOpenAgent}
+                          onStartStop={onStartStop}
+                          onRestart={onRestartAccount}
+                          onDelete={onDeleteAccount}
+                          onRemove={
+                            accountsLoaded && !row.account && row.shown?.ownerUserId === userId
+                              ? () => onRemoveAgent(row.shown!)
+                              : null
+                          }
+                          onEditThreshold={() => onEditThreshold(row)}
+                        />
+                      ))}
+                    </ul>
                   </li>
                 );
               })}
@@ -411,7 +755,249 @@ export function RunnerControlSection({
           }}
         />
       )}
+
+      {workdirRunner && (
+        <WorkDirModal
+          runner={workdirRunner}
+          onClose={() => {
+            setWorkdirRunner(null);
+            invalidateAll();
+          }}
+        />
+      )}
+
+      {scanRunner && (
+        <HostAccountsModal
+          runner={scanRunner}
+          spaceId={spaceId}
+          onClose={() => {
+            setScanRunner(null);
+            invalidateAll();
+          }}
+        />
+      )}
     </div>
+  );
+}
+
+/** Account + inline multi-pool/short/long Quota + collapsed ProbeDetails + Usage + Threshold + Lifecycle controls. */
+export function RunnerAccountBlock({
+  row: r,
+  indented = false,
+  busy,
+  onOpenAgent,
+  onStartStop,
+  onRestart,
+  onDelete,
+  onRemove,
+  onEditThreshold,
+}: {
+  row: UnifiedAccountRow;
+  indented?: boolean;
+  busy: boolean;
+  onOpenAgent: (identityId: string) => void;
+  onStartStop: (a: RunnerAccountInfo) => void;
+  onRestart?: (a: RunnerAccountInfo) => void;
+  onDelete: (a: RunnerAccountInfo) => void;
+  onRemove: (() => void) | null;
+  onEditThreshold: () => void;
+}) {
+  const [usageOpen, setUsageOpen] = useState(false);
+  const shown = r.shown;
+  const paused = !!shown?.paused || (!!r.account && !r.account.enabled);
+  const badge: { variant: "neutral" | "good" | "warn" | "bad"; label: MessageKey } =
+    r.account?.conflictReason === "account_conflict"
+      ? { variant: "bad", label: "agents.accounts.conflict" }
+      : r.health === "offline"
+        ? { variant: "neutral", label: "agents.offline" }
+        : paused
+          ? { variant: "warn", label: "agents.accounts.state.paused" }
+          : r.thresholdReached
+            ? { variant: "warn", label: "agents.quota.threshold.reached" }
+            : shown?.quota?.state === "signed_out"
+              ? { variant: "neutral", label: "agents.quota.signedOut" }
+              : shown?.quota?.state === "unknown"
+                ? { variant: "neutral", label: "agents.quota.unknown" }
+                : HEALTH_BADGE[r.health];
+
+  const env: MessageKey | null = r.account
+    ? r.account.environment === "host"
+      ? "agents.accounts.env.host"
+      : "agents.accounts.env.isolated"
+    : null;
+  const plan = shown?.plan ?? r.account?.plan ?? null;
+  const windows = plan?.windows?.length ? sortPlanWindows(plan.windows, r.kind) : [];
+  const why = !windows.length ? (shown ? whyNoPlan(shown) : t("agents.plan.empty")) : "";
+  const usage = r.entry ? usageToday(r.entry) : [];
+  const inputTokens = usage.reduce((s, u) => s + u.inputTokens, 0);
+  const outputTokens = usage.reduce((s, u) => s + u.outputTokens, 0);
+  const shared = shown?.sharedAccount?.isShared ? shown.sharedAccount : null;
+  const qText = shown ? quotaText(shown.quota, shown.scope === "conversation") : "";
+  const thresholdLabel = r.threshold.enabled
+    ? t("agents.quota.threshold.on", { percent: r.threshold.minRemainingPercent })
+    : t("agents.quota.threshold.off");
+  const canThreshold = Boolean(r.account || shown);
+
+  return (
+    <li
+      className={`space-y-3 py-3.5 ${indented ? "px-4 @3xl:pr-5 @3xl:pl-12" : "px-4 @3xl:px-5"}`}
+      data-account-block={r.key}
+      data-row-health={r.health}
+    >
+      {/* Account header + same-row actions */}
+      <div className="flex min-h-9 min-w-0 items-center gap-2">
+        {!indented && <AgentMark kind={r.kind} size={24} agent={shown ?? undefined} />}
+        <div className="min-w-0 flex-1">
+          <div className="flex min-w-0 items-center gap-1.5 @3xl:gap-2">
+            {r.entry ? (
+              <button
+                type="button"
+                onClick={() => onOpenAgent(r.key)}
+                className="min-w-0 truncate text-sm font-semibold text-ink outline-none hover:text-link focus-visible:ring-2 focus-visible:ring-accent"
+                title={r.name}
+              >
+                {r.name}
+              </button>
+            ) : (
+              <span className="min-w-0 truncate text-sm font-semibold text-ink" title={r.name}>
+                {r.name}
+              </span>
+            )}
+            <Badge variant={badge.variant}>{t(badge.label)}</Badge>
+            {env && <Badge variant="neutral" className="@max-sm:hidden">{t(env)}</Badge>}
+            {shared && (
+              <Badge variant="neutral" className="@max-xl:hidden">
+                {t("agents.quota.sharedAccount.badge", { count: shared.sharedWith.length })}
+              </Badge>
+            )}
+          </div>
+          <div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-dim tabular-nums">
+            {env && <span className="@sm:hidden">{t(env)}</span>}
+            {r.account?.maskedHandle && (
+              <span className="truncate" title={r.account.maskedHandle}>
+                {r.account.maskedHandle}
+              </span>
+            )}
+            {qText && <span className="truncate">{qText}</span>}
+            {shown?.quota?.resetsAt && (
+              <span className="shrink-0">{t("agents.quota.until", { time: clock(shown.quota.resetsAt) })}</span>
+            )}
+            {plan?.at && (
+              <span className="shrink-0">
+                <Ago at={plan.at} />
+              </span>
+            )}
+          </div>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1">
+          {canThreshold && (
+            <Button
+              size="sm"
+              variant="plain"
+              disabled={busy}
+              onClick={onEditThreshold}
+              title={t("agents.quota.threshold.label")}
+              data-account-threshold-btn={r.key}
+            >
+              <SlidersHorizontal size={13} />
+              <span className="@max-sm:hidden tabular-nums">{thresholdLabel}</span>
+            </Button>
+          )}
+          {r.account && (
+            <>
+              <IconButton
+                label={r.account.enabled ? t("agents.accounts.stop") : t("agents.accounts.start")}
+                disabled={busy}
+                onClick={() => onStartStop(r.account!)}
+                className="size-8"
+                data-account-start-stop={r.key}
+              >
+                {r.account.enabled ? <Pause size={15} /> : <Play size={15} />}
+              </IconButton>
+              {onRestart && r.account.environment === "isolated" && (
+                <IconButton
+                  label={t("agents.accounts.restart")}
+                  disabled={busy}
+                  onClick={() => onRestart(r.account!)}
+                  className="size-8 max-sm:hidden"
+                  data-account-restart={r.key}
+                >
+                  <RotateCw size={14} />
+                </IconButton>
+              )}
+              <IconButton
+                label={t("agents.accounts.delete")}
+                disabled={busy}
+                onClick={() => onDelete(r.account!)}
+                className="size-8"
+                data-account-delete={r.key}
+              >
+                <Trash2 size={15} />
+              </IconButton>
+            </>
+          )}
+          {onRemove && (
+            <IconButton
+              label={t("agents.accounts.removeAgent")}
+              disabled={busy}
+              onClick={onRemove}
+              className="size-8"
+              data-remove-agent
+            >
+              <Trash2 size={15} />
+            </IconButton>
+          )}
+        </div>
+      </div>
+
+      {/* Quota Layer: Multi-pool & 5h/7d windows directly under the account */}
+      {windows.length > 0 ? (
+        <ul className={LIMITS} data-account-limits={r.key}>
+          {windows.map((w, i) => (
+            <Limit key={`${w.name}-${w.minutes ?? i}`} window={w} />
+          ))}
+        </ul>
+      ) : (
+        <p className="text-xs text-dim" data-no-plan>
+          {why}
+        </p>
+      )}
+
+      {/* Token Usage Summary + Collapsible Usage Table */}
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 text-xs text-dim tabular-nums">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <span>{t("agents.quota.panel.spentToday", { tokens: fmtTokens(r.tokens) })}</span>
+          {(inputTokens > 0 || outputTokens > 0) && (
+            <>
+              <Badge variant="neutral">{`${t("agents.usage.input")} ${fmtTokens(inputTokens)}`}</Badge>
+              <Badge variant="neutral">{`${t("agents.usage.output")} ${fmtTokens(outputTokens)}`}</Badge>
+            </>
+          )}
+        </div>
+        {usage.length > 0 && (
+          <button
+            type="button"
+            aria-expanded={usageOpen}
+            onClick={() => setUsageOpen((v) => !v)}
+            className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg px-2 text-xs font-medium text-link outline-none hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent"
+            data-account-usage-toggle={r.key}
+          >
+            <span>{t("agents.quota.usageDetail")}</span>
+            <ChevronRight size={14} className={`transition-transform motion-reduce:transition-none ${usageOpen ? "rotate-90" : ""}`} />
+          </button>
+        )}
+      </div>
+
+      {usageOpen && usage.length > 0 && (
+        <div className="border-t border-line pt-3">
+          <UsageTable list={usage} />
+        </div>
+      )}
+
+      {/* Probe Details strictly collapsed by default (DESIGN.md §5) */}
+      {shown?.quota?.probe && <ProbeDetails probe={shown.quota.probe} collapsible defaultOpen={false} />}
+    </li>
   );
 }
 
@@ -427,6 +1013,10 @@ export function RunnerControlSkeleton() {
         </div>
         <SkeletonBar className="h-8 w-24 shrink-0" />
       </div>
+      <div className={RUNNER_TOOLBAR}>
+        <SkeletonBar className="h-3 w-40" />
+        <SkeletonBar className="ml-auto h-7 w-28 shrink-0" />
+      </div>
       {[0, 1, 2].map((i) => (
         <div key={i} className={CLI_ROW}>
           <SkeletonBar className="size-6 shrink-0" />
@@ -441,7 +1031,7 @@ export function RunnerControlSkeleton() {
   );
 }
 
-/** One-time terminal bind modal: copy once, runner connects privately to ownerUserId. */
+/** One-time terminal bind modal: copy once, runner connects cleanly with zero accounts to ownerUserId. */
 export function BindRunnerModal({ onClose }: { onClose: () => void }) {
   const qc = useQueryClient();
   const [windows, setWindows] = useState(detectWindows);
@@ -459,7 +1049,6 @@ export function BindRunnerModal({ onClose }: { onClose: () => void }) {
 
   useEffect(() => {
     if (!binding && !create.isPending && !create.isError) create.mutate("");
-    // Run once on mount to generate an immediate one-time bind command.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -547,6 +1136,342 @@ export function BindRunnerModal({ onClose }: { onClose: () => void }) {
         <div className="flex shrink-0 justify-end gap-2">
           <Button variant={status === "bound" ? "primary" : "plain"} onClick={onClose}>
             {t(status === "bound" ? "common.close" : "common.cancel")}
+          </Button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+/** Web-managed working directory specification, validation, and creation modal (zero terminal command copying). */
+export function WorkDirModal({ runner, onClose }: { runner: PersonalRunnerInfo; onClose: () => void }) {
+  const [target, setTarget] = useState<"default" | "repos">("default");
+  const ws: RunnerWorkspaceConfig | null | undefined = runner.workspaceConfig;
+  const [dirPath, setDirPath] = useState(ws?.defaultDir ?? "");
+  const [createIfMissing, setCreateIfMissing] = useState(true);
+  const [commandId, setCommandId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setDirPath(target === "repos" ? (ws?.reposDir ?? "") : (ws?.defaultDir ?? ""));
+  }, [target, ws?.defaultDir, ws?.reposDir]);
+
+  const send = useMutation({
+    mutationFn: (input: RunnerCommandCreateInput) =>
+      api<{ command: RunnerCommandInfo }>(`/runner-control/runners/${runner.id}/commands`, {
+        method: "POST",
+        body: input,
+      }),
+    onSuccess: (res) => setCommandId(res.command.id),
+  });
+
+  const cmdQuery = useQuery({
+    queryKey: ["personal-runner-cmd", commandId],
+    queryFn: () => api<{ command: RunnerCommandInfo }>(`/runner-control/commands/${commandId!}`),
+    enabled: Boolean(commandId),
+    refetchInterval: (q) => {
+      const s = q.state.data?.command.status;
+      return s === "succeeded" || s === "failed" || s === "canceled" ? false : 1200;
+    },
+  });
+
+  const cmd = cmdQuery.data?.command ?? null;
+  const running = Boolean(cmd && (cmd.status === "pending" || cmd.status === "running"));
+
+  return (
+    <Modal title={t("agents.runner.workdirTitle")} onClose={onClose}>
+      <div className="flex min-h-0 flex-1 flex-col gap-4" data-workdir-modal>
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-1 -m-1">
+          <Segments
+            label={t("agents.runner.workdir")}
+            options={[
+              { value: "default" as const, label: t("agents.runner.workdirDefault") },
+              { value: "repos" as const, label: t("agents.runner.workdirRepos") },
+            ]}
+            value={target}
+            onChange={setTarget}
+          />
+
+          <div className="flex items-center justify-between gap-2 rounded-xl bg-fill px-3.5 py-2.5 text-xs">
+            <span className="min-w-0 truncate font-mono text-ink" title={(target === "repos" ? ws?.reposDir : ws?.defaultDir) ?? undefined}>
+              {(target === "repos" ? ws?.reposDir : ws?.defaultDir) || t("agents.runner.workdirMissing")}
+            </span>
+            {(target === "repos" ? ws?.reposDir : ws?.defaultDir) && (
+              <Badge
+                variant={
+                  (target === "repos" ? ws?.reposDirExists && ws?.reposDirWritable : ws?.defaultDirExists && ws?.defaultDirWritable)
+                    ? "good"
+                    : "warn"
+                }
+              >
+                {t(
+                  (target === "repos" ? ws?.reposDirExists && ws?.reposDirWritable : ws?.defaultDirExists && ws?.defaultDirWritable)
+                    ? "agents.runner.workdirValid"
+                    : "agents.runner.workdirInvalid",
+                )}
+              </Badge>
+            )}
+          </div>
+
+          <label className="block space-y-1.5">
+            <span className="block text-xs font-medium text-dim">{t("agents.runner.workdirPath")}</span>
+            <input
+              value={dirPath}
+              placeholder="~/Nootion"
+              onChange={(e) => setDirPath(e.target.value)}
+              className={`${inputClass} font-mono text-xs`}
+              data-workdir-path-input
+            />
+          </label>
+
+          <Switch
+            label={t("agents.runner.workdirCreateMissing")}
+            checked={createIfMissing}
+            onChange={setCreateIfMissing}
+          />
+
+          {cmd && (
+            <div className="flex items-center gap-2 rounded-xl bg-fill px-3.5 py-2.5 text-xs" data-workdir-status={cmd.status}>
+              {running ? (
+                <LoaderCircle size={14} className="shrink-0 animate-spin text-link motion-reduce:animate-none" />
+              ) : cmd.status === "succeeded" ? (
+                <CheckCircle2 size={14} className="shrink-0 text-good" />
+              ) : (
+                <AlertCircle size={14} className="shrink-0 text-bad" />
+              )}
+              <span className="min-w-0 flex-1 [overflow-wrap:anywhere] text-ink">{cmd.error || cmd.progress}</span>
+            </div>
+          )}
+
+          <ErrorText error={send.error ?? cmdQuery.error} />
+        </div>
+
+        <div className="flex shrink-0 flex-wrap justify-end gap-2">
+          <Button variant="plain" onClick={onClose}>
+            {t("common.close")}
+          </Button>
+          <Button
+            variant="plain"
+            disabled={!dirPath.trim() || send.isPending || running}
+            onClick={() => send.mutate({ type: "workdir_inspect", path: dirPath.trim() })}
+            data-workdir-validate-btn
+          >
+            {t("agents.runner.workdirValidate")}
+          </Button>
+          <Button
+            disabled={!dirPath.trim() || send.isPending || running}
+            onClick={() => send.mutate({ type: "workdir_set", path: dirPath.trim(), target, createIfMissing })}
+            data-workdir-save-btn
+          >
+            {t("agents.runner.workdirSave")}
+          </Button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+/** On-demand scan of existing local terminal CLI accounts with explicit opt-in adoption (credentials stay on machine). */
+export function HostAccountsModal({
+  runner,
+  spaceId,
+  onClose,
+}: {
+  runner: PersonalRunnerInfo;
+  spaceId: string | null;
+  onClose: () => void;
+}) {
+  const [scanCmdId, setScanCmdId] = useState<string | null>(null);
+  const [adoptCmdId, setAdoptCmdId] = useState<string | null>(null);
+
+  const startScan = useMutation({
+    mutationFn: () =>
+      api<{ command: RunnerCommandInfo }>(`/runner-control/runners/${runner.id}/commands`, {
+        method: "POST",
+        body: { type: "host_accounts_scan" },
+      }),
+    onSuccess: (res) => setScanCmdId(res.command.id),
+  });
+
+  const adopt = useMutation({
+    mutationFn: (acct: HostDetectedAccount) =>
+      api<{ command: RunnerCommandInfo }>(`/runner-control/runners/${runner.id}/commands`, {
+        method: "POST",
+        body: {
+          type: "host_account_adopt",
+          kind: acct.kind,
+          fingerprint: acct.fingerprint,
+          ...(spaceId ? { spaceIds: [spaceId], newSpaces: true } : {}),
+        },
+      }),
+    onSuccess: (res) => setAdoptCmdId(res.command.id),
+  });
+
+  useEffect(() => {
+    if (!scanCmdId && !startScan.isPending && !startScan.isError) startScan.mutate();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const scanQuery = useQuery({
+    queryKey: ["personal-runner-cmd", scanCmdId],
+    queryFn: () => api<{ command: RunnerCommandInfo }>(`/runner-control/commands/${scanCmdId!}`),
+    enabled: Boolean(scanCmdId),
+    refetchInterval: (q) => {
+      const s = q.state.data?.command.status;
+      return s === "succeeded" || s === "failed" || s === "canceled" ? false : 1200;
+    },
+  });
+
+  const adoptQuery = useQuery({
+    queryKey: ["personal-runner-cmd", adoptCmdId],
+    queryFn: () => api<{ command: RunnerCommandInfo }>(`/runner-control/commands/${adoptCmdId!}`),
+    enabled: Boolean(adoptCmdId),
+    refetchInterval: (q) => {
+      const s = q.state.data?.command.status;
+      return s === "succeeded" || s === "failed" || s === "canceled" ? false : 1200;
+    },
+  });
+
+  const scanCmd = scanQuery.data?.command ?? null;
+  const adoptCmd = adoptQuery.data?.command ?? null;
+  const scanning = startScan.isPending || scanCmd?.status === "pending" || scanCmd?.status === "running";
+  const adopting = adopt.isPending || adoptCmd?.status === "pending" || adoptCmd?.status === "running";
+  const detected: HostDetectedAccount[] = Array.isArray(scanCmd?.result?.accounts)
+    ? (scanCmd.result.accounts as HostDetectedAccount[])
+    : [];
+
+  useEffect(() => {
+    if (adoptCmd?.status === "succeeded") startScan.mutate();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [adoptCmd?.status]);
+
+  return (
+    <Modal title={t("agents.runner.detectHostTitle")} onClose={onClose}>
+      <div className="flex min-h-0 flex-1 flex-col gap-4" data-host-accounts-modal>
+        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-1 -m-1">
+          {scanning ? (
+            <div className="flex h-16 items-center gap-2 rounded-xl bg-fill px-4 text-sm text-dim">
+              <LoaderCircle size={15} className="shrink-0 animate-spin text-link motion-reduce:animate-none" />
+              <span>{t("common.loading")}</span>
+            </div>
+          ) : detected.length === 0 ? (
+            <div className="flex h-20 items-center justify-center rounded-xl bg-fill px-4 text-center text-sm text-dim">
+              {t("agents.runner.detectHostEmpty")}
+            </div>
+          ) : (
+            <ul className="divide-y divide-line overflow-hidden rounded-xl ring-1 ring-line">
+              {detected.map((acct) => (
+                <li key={`${acct.kind}-${acct.fingerprint}`} className="flex h-14 min-w-0 items-center gap-3 bg-card px-4">
+                  <AgentMark kind={acct.kind} size={24} />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-medium text-ink">{kindName(acct.kind)}</p>
+                    <p className="truncate text-xs text-dim" title={acct.maskedHandle}>
+                      {acct.maskedHandle}
+                    </p>
+                  </div>
+                  {acct.alreadyConnected ? (
+                    <Badge variant="good">{t("agents.runner.detectHostConnected")}</Badge>
+                  ) : (
+                    <Button
+                      size="sm"
+                      variant="plain"
+                      disabled={adopting}
+                      onClick={() => adopt.mutate(acct)}
+                      data-adopt-host-account={acct.kind}
+                    >
+                      {t("agents.runner.detectHostAdopt")}
+                    </Button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+
+          {adoptCmd && (
+            <div className="flex items-center gap-2 rounded-xl bg-fill px-3.5 py-2.5 text-xs">
+              {adopting ? (
+                <LoaderCircle size={14} className="shrink-0 animate-spin text-link motion-reduce:animate-none" />
+              ) : adoptCmd.status === "succeeded" ? (
+                <CheckCircle2 size={14} className="shrink-0 text-good" />
+              ) : (
+                <AlertCircle size={14} className="shrink-0 text-bad" />
+              )}
+              <span className="min-w-0 flex-1 truncate text-ink">{adoptCmd.error || adoptCmd.progress}</span>
+            </div>
+          )}
+
+          <ErrorText error={startScan.error ?? adopt.error ?? scanQuery.error ?? adoptQuery.error} />
+        </div>
+
+        <div className="flex shrink-0 justify-end gap-2">
+          <Button variant="plain" disabled={scanning} onClick={() => startScan.mutate()}>
+            <RefreshCw size={14} />
+            {t("agents.runner.detectHost")}
+          </Button>
+          <Button onClick={onClose}>{t("common.close")}</Button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+/** Per-account toggleable remaining quota dispatch floor modal. */
+export function ThresholdModal({
+  row,
+  saving,
+  error,
+  onSave,
+  onClose,
+}: {
+  row: UnifiedAccountRow;
+  saving: boolean;
+  error: unknown;
+  onSave: (value: AgentDispatchQuotaThreshold) => void;
+  onClose: () => void;
+}) {
+  const [enabled, setEnabled] = useState(row.threshold.enabled);
+  const [percent, setPercent] = useState(row.threshold.minRemainingPercent || DEFAULT_DISPATCH_QUOTA_THRESHOLD);
+
+  const clamped = Math.max(1, Math.min(95, Math.round(Number(percent) || DEFAULT_DISPATCH_QUOTA_THRESHOLD)));
+
+  return (
+    <Modal title={t("agents.quota.threshold.label")} onClose={onClose}>
+      <div className="flex min-h-0 flex-1 flex-col gap-4" data-threshold-modal>
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-1 -m-1">
+          <div className="flex items-center gap-3 rounded-xl bg-fill px-3.5 py-2.5">
+            <AgentMark kind={row.kind} size={24} />
+            <span className="min-w-0 flex-1 truncate text-sm font-semibold text-ink">{row.name}</span>
+          </div>
+
+          <Switch label={t("agents.quota.threshold.enable")} checked={enabled} onChange={setEnabled} />
+
+          <label className="block space-y-1.5">
+            <span className="block text-xs font-medium text-dim">{t("agents.quota.threshold.percent")}</span>
+            <input
+              type="number"
+              min={1}
+              max={95}
+              step={1}
+              disabled={!enabled}
+              value={percent}
+              onChange={(e) => setPercent(Number(e.target.value))}
+              className={`${inputClass} w-32 tabular-nums`}
+              data-threshold-percent-input
+            />
+          </label>
+
+          <ErrorText error={error} />
+        </div>
+
+        <div className="flex shrink-0 justify-end gap-2">
+          <Button variant="plain" onClick={onClose}>
+            {t("common.cancel")}
+          </Button>
+          <Button
+            disabled={saving}
+            onClick={() => onSave({ enabled, minRemainingPercent: clamped })}
+            data-threshold-save-btn
+          >
+            {t("common.save")}
           </Button>
         </div>
       </div>
@@ -754,11 +1679,9 @@ export function RemoteLoginModal({
           ) : command?.status === "succeeded" || command?.status === "failed" || command?.status === "canceled" ? (
             <Button onClick={onClose}>{t("common.close")}</Button>
           ) : (
-            <>
-              <Button variant="plain" disabled={cancelLogin.isPending} onClick={() => (isRunning ? cancelLogin.mutate() : onClose())}>
-                {t("common.cancel")}
-              </Button>
-            </>
+            <Button variant="plain" disabled={cancelLogin.isPending} onClick={() => (isRunning ? cancelLogin.mutate() : onClose())}>
+              {t("common.cancel")}
+            </Button>
           )}
         </div>
       </div>

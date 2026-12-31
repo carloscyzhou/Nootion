@@ -24,6 +24,7 @@ import {
   testText,
   workloadOf,
   AgentSpaceProvider,
+  type AgentInSpaces,
   type AgentSpace,
 } from "../src/agents/data";
 import { standing } from "../src/agents/Board";
@@ -33,6 +34,8 @@ import { agentState, clock, kindName, loadOf, QuotaRing, quotaRingWindows, quota
 import { matching } from "../src/agents/PageTree";
 import { Limit, whyNoPlan, windowName } from "../src/agents/PlanUsage";
 import { AgentRow, healthOf } from "../src/agents/QuotaView";
+import { groupAccountsByRunnerAndCli } from "../src/agents/RunnerControlSection";
+import { ConnectAgentsDialog } from "../src/agents/ConnectAgents";
 import { blocksOf } from "../src/agents/RichText";
 import { mentionedAgents } from "../src/agents/Mentions";
 import { defaultOf, effortWith } from "../src/agents/ModelPicker";
@@ -743,4 +746,74 @@ it("renders task ToolLog with prose thinking, folded consecutive tools, and fixe
   expect(html.indexOf("Inspecting layout details")).toBeLessThan(html.indexOf("data-tool-group"));
   expect(html.indexOf("data-tool-group")).toBeLessThan(html.indexOf("Verifying tests"));
   expect(html.indexOf("Verifying tests")).toBeLessThan(html.indexOf('data-tool-row="run_command"'));
+});
+
+describe("Runner -> CLI -> Account -> Quota grouping & ConnectAgents simplification", () => {
+  it("groups multi-runner, multi-account setups without cross-talk, duplication, or omission, and preserves legacy unattached accounts", () => {
+    const now = new Date("2026-12-31T12:00:00Z");
+    const runners = [
+      { id: "r1", ownerUserId: "u1", machine: "mac-a", name: "Mac A", platform: "darwin", arch: "arm64", runnerVersion: "v1", status: "online" as const, cliTools: [], lastSeenAt: now.toISOString(), createdAt: now.toISOString(), updatedAt: now.toISOString() },
+      { id: "r2", ownerUserId: "u1", machine: "mac-b", name: "Mac B", platform: "linux", arch: "x64", runnerVersion: "v1", status: "online" as const, cliTools: [], lastSeenAt: now.toISOString(), createdAt: now.toISOString(), updatedAt: now.toISOString() },
+    ];
+    const mkAgent = (id: string, name: string, kind: AgentInfo["kind"], extra: Partial<AgentInfo> = {}): AgentInSpaces => {
+      const a = {
+        id: `ag-${id}`,
+        identityId: id,
+        spaceId: "s1",
+        ownerUserId: "u1",
+        ownerName: "Carlos",
+        name,
+        kind,
+        scope: "global" as const,
+        status: "online" as const,
+        listening: true,
+        paused: false,
+        pausedReason: null,
+        quota: null,
+        plan: null,
+        planCheckedAt: null,
+        budget: { tokensUsedToday: 1000, costCentsUsedToday: 0, usageResetDay: "2026-12-31" },
+        ...extra,
+      } as unknown as AgentInfo;
+      return { id, agent: a, members: [a], spaces: ["s1"] } as unknown as AgentInSpaces;
+    };
+
+    const future = new Date(now.getTime() + 3600_000).toISOString();
+    const team: AgentInSpaces[] = [
+      mkAgent("id-1", "codex-a1", "codex", {
+        runnerId: "r1",
+        plan: { at: now.toISOString(), windows: [{ name: "", minutes: 300, usedPercent: 85, resetsAt: future }] },
+        dispatchQuotaThreshold: { enabled: true, minRemainingPercent: 20 },
+      }),
+      mkAgent("id-2", "codex-a2", "codex", { runnerId: "r1" }),
+      mkAgent("id-3", "codex-b1", "codex", { runnerId: "r2" }),
+      mkAgent("id-legacy", "claude-legacy", "claude-code", { machine: "old-laptop" }),
+    ];
+    const accounts = [
+      { id: "ra-1", accountId: "codex-1", ownerUserId: "u1", label: "codex-a1", kind: "codex", environment: "isolated" as const, machine: "mac-a", runnerId: "r1", agentId: "ag-id-1", identityId: "id-1", enabled: true, state: "online" as const, desiredAction: null, maskedHandle: null, fingerprint: null, quota: null, plan: null, lastHeartbeatAt: null, deletedAt: null, createdAt: now.toISOString(), updatedAt: now.toISOString() },
+      { id: "ra-2", accountId: "codex-2", ownerUserId: "u1", label: "codex-a2", kind: "codex", environment: "isolated" as const, machine: "mac-a", runnerId: "r1", agentId: "ag-id-2", identityId: "id-2", enabled: true, state: "online" as const, desiredAction: null, maskedHandle: null, fingerprint: null, quota: null, plan: null, lastHeartbeatAt: null, deletedAt: null, createdAt: now.toISOString(), updatedAt: now.toISOString() },
+      { id: "ra-3", accountId: "codex-3", ownerUserId: "u1", label: "codex-b1", kind: "codex", environment: "isolated" as const, machine: "mac-b", runnerId: "r2", agentId: "ag-id-3", identityId: "id-3", enabled: true, state: "online" as const, desiredAction: null, maskedHandle: null, fingerprint: null, quota: null, plan: null, lastHeartbeatAt: null, deletedAt: null, createdAt: now.toISOString(), updatedAt: now.toISOString() },
+    ];
+
+    const grouped = groupAccountsByRunnerAndCli(runners, team, accounts, now);
+    // All 4 accounts accounted for with zero duplicates and zero omissions
+    expect(grouped.allRows).toHaveLength(4);
+    // Runner 1 has one merged codex group with its 2 accounts only
+    const r1Codex = grouped.byRunner.get("r1")?.get("codex") ?? [];
+    expect(r1Codex.map((r) => r.name).sort()).toEqual(["codex-a1", "codex-a2"]);
+    // codex-a1 (15% left <= 20% threshold) is flagged thresholdReached; codex-a2 (unknown plan) is NOT falsely flagged
+    expect(r1Codex.find((r) => r.name === "codex-a1")?.thresholdReached).toBe(true);
+    expect(r1Codex.find((r) => r.name === "codex-a2")?.thresholdReached).toBe(false);
+    // Runner 2 has only its own codex account (no cross-talk from r1)
+    expect((grouped.byRunner.get("r2")?.get("codex") ?? []).map((r) => r.name)).toEqual(["codex-b1"]);
+    // Unmatched legacy account is preserved cleanly in unattached
+    expect(grouped.unattached.map((r) => r.name)).toEqual(["claude-legacy"]);
+  });
+
+  it("removes legacy standalone terminal/accounts CLI connect tabs from ConnectAgentsDialog", () => {
+    expect(typeof ConnectAgentsDialog).toBe("function");
+    const src = ConnectAgentsDialog.toString();
+    expect(src).not.toContain('way === "terminal"');
+    expect(src).not.toContain('way === "accounts"');
+  });
 });

@@ -22,6 +22,7 @@ import {
   AGENT_SECURITY_BOUNDARY,
   AGENT_TOKEN_PREFIX,
   atLeast,
+  isQuotaThresholdReached,
   quotaLow,
   quotaOut,
   sanitizeAgentText,
@@ -29,6 +30,7 @@ import {
   tIn,
   WORKSPACE_ROLE_TO_PAGE_ROLE,
   type AgentBudget,
+  type AgentDispatchQuotaThreshold,
   type AgentPresets,
   type AgentCliAccount,
   type AgentContextPack,
@@ -49,6 +51,7 @@ import {
   type RunnerAccountDesiredAction,
   type RunnerAccountInfo,
   type RunnerAccountSyncInput,
+  type RunnerAccountThresholdInput,
   type AgentProfileInput,
   type AgentProject,
   type AgentProjectInput,
@@ -129,6 +132,7 @@ import {
   agents,
   agentTasks,
   agentTaskTools,
+  personalRunners,
   runnerAccounts,
   attachments,
   comments,
@@ -642,10 +646,23 @@ export function createAgentCollaboration(app: FastifyInstance) {
     const tuning = catalogOf(identity);
     const chosen = chosenModel({ model: identity?.model ?? "", effort: identity?.effort ?? "", tuning });
     const sharedAccount = sharedAccountOf(identity);
+    const runnerRow = identity?.runnerId
+      ? db.select({ id: personalRunners.id, machine: personalRunners.machine }).from(personalRunners).where(eq(personalRunners.id, identity.runnerId)).get()
+      : undefined;
+    const computerMachine =
+      !runnerRow && identity?.computerId
+        ? (db.select({ machine: agentComputers.machine }).from(agentComputers).where(eq(agentComputers.id, identity.computerId)).get()?.machine ?? null)
+        : null;
+    const dispatchQuotaThreshold: AgentDispatchQuotaThreshold = {
+      enabled: Boolean(identity?.dispatchQuotaFloorEnabled),
+      minRemainingPercent: identity?.dispatchQuotaFloorPercent ?? 15,
+    };
     return {
       id: row.id,
       spaceId: row.spaceId,
       identityId: row.identityId,
+      runnerId: runnerRow?.id ?? identity?.runnerId ?? null,
+      machine: runnerRow?.machine ?? computerMachine ?? null,
       ownerUserId: row.ownerUserId,
       ownerName: userNameOf(row.ownerUserId),
       parentAgentId: identity?.parentAgentId ?? null,
@@ -654,6 +671,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       quota: identity?.quota ?? null,
       plan: identity?.plan?.windows?.length ? identity.plan : null,
       planCheckedAt: identity?.planCheckedAt?.toISOString() ?? null,
+      dispatchQuotaThreshold,
       ...(sharedAccount ? { sharedAccount } : {}),
       spaceIds: [],
       newSpaces: false,
@@ -2173,6 +2191,22 @@ export function createAgentCollaboration(app: FastifyInstance) {
     if (row.archived && input.paused === false) throw new HttpError(409, "agent_archived", "Restore this CLI first.");
     if (input.projectId) projectRow(spaceId, input.projectId);
     tune(row, input, { actorUserId, payload: { from: "settings" } });
+    if (input.dispatchQuotaThreshold !== undefined) {
+      const enabled = Boolean(input.dispatchQuotaThreshold.enabled);
+      const pct = Math.max(1, Math.min(95, Math.round(input.dispatchQuotaThreshold.minRemainingPercent)));
+      db.update(agentIdentities)
+        .set({ dispatchQuotaFloorEnabled: enabled, dispatchQuotaFloorPercent: pct })
+        .where(eq(agentIdentities.id, row.identityId))
+        .run();
+      const memberIds = membershipsOf(row.identityId).map((m) => m.id);
+      if (memberIds.length) {
+        db.update(runnerAccounts)
+          .set({ dispatchQuotaFloorEnabled: enabled, dispatchQuotaFloorPercent: pct, updatedAt: now })
+          .where(and(eq(runnerAccounts.ownerUserId, row.ownerUserId), inArray(runnerAccounts.agentId, memberIds)))
+          .run();
+      }
+      for (const m of membershipsOf(row.identityId)) if (m.id !== row.id) notifySpaceUi(m.spaceId);
+    }
     const nextPaused = input.paused ?? row.paused;
     const nextPausedReason = input.paused === undefined ? row.pausedReason : input.paused ? "manual" : null;
     if (input.paused === false) actionWindows.delete(row.id);
@@ -4223,6 +4257,24 @@ export function createAgentCollaboration(app: FastifyInstance) {
       const wanted = taskFor(caller, spaceId, taskId, "task_claim");
       if (quotaLow(quota, now) && isNewTo(agent.id, wanted)) {
         throw new HttpError(409, "quota_low", `Your plan is nearly used up${quota!.resetsAt ? ` until ${quota!.resetsAt}` : ""}: finish what you have, and leave this to another agent. If there is enough of it after all, say so first (agent_update, quota state "ok").`);
+      }
+      const identity = identityOf(agent.identityId);
+      const thresholdCheck = isQuotaThresholdReached(
+        {
+          plan: identity?.plan ?? null,
+          dispatchQuotaThreshold: {
+            enabled: Boolean(identity?.dispatchQuotaFloorEnabled),
+            minRemainingPercent: identity?.dispatchQuotaFloorPercent ?? 15,
+          },
+        },
+        now,
+      );
+      if (thresholdCheck.blocked && isNewTo(agent.id, wanted)) {
+        throw new HttpError(
+          409,
+          "quota_threshold_reached",
+          `Remaining quota (${thresholdCheck.remaining}%) is at or below this account's dispatch threshold (${thresholdCheck.threshold}%): finish active work and wait for quota recovery before claiming new tasks.`,
+        );
       }
       if (wanted.assigneeAgentId !== agent.id) requireMembers(wanted.projectId, [agent.id]);
       if (isOpen(wanted) && wanted.status === "todo" && !openFor(agent, wanted)) {
@@ -7499,7 +7551,13 @@ export function createAgentCollaboration(app: FastifyInstance) {
 
   function toRunnerAccountInfo(
     row: typeof runnerAccounts.$inferSelect,
-    extra?: { identityId?: string | null; agentName?: string | null; conflictReason?: string | null },
+    extra?: {
+      identityId?: string | null;
+      agentName?: string | null;
+      conflictReason?: string | null;
+      runnerId?: string | null;
+      dispatchQuotaThreshold?: AgentDispatchQuotaThreshold | null;
+    },
   ): RunnerAccountInfo {
     return {
       id: row.id,
@@ -7509,6 +7567,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       kind: row.kind,
       environment: row.environment ?? "isolated",
       machine: row.machine,
+      runnerId: extra?.runnerId !== undefined ? extra.runnerId : (row.runnerId ?? null),
       agentId: row.agentId ?? null,
       identityId: extra?.identityId ?? null,
       agentName: extra?.agentName ?? null,
@@ -7520,6 +7579,10 @@ export function createAgentCollaboration(app: FastifyInstance) {
       fingerprint: row.fingerprint ?? null,
       quota: row.quota ?? null,
       plan: row.plan ?? null,
+      dispatchQuotaThreshold: extra?.dispatchQuotaThreshold ?? {
+        enabled: Boolean(row.dispatchQuotaFloorEnabled),
+        minRemainingPercent: row.dispatchQuotaFloorPercent ?? 15,
+      },
       lastHeartbeatAt: row.lastHeartbeatAt ? row.lastHeartbeatAt.toISOString() : null,
       deletedAt: row.deletedAt ? row.deletedAt.toISOString() : null,
       createdAt: row.createdAt.toISOString(),
@@ -7570,6 +7633,14 @@ export function createAgentCollaboration(app: FastifyInstance) {
             )
         : undefined;
 
+    const matchedRunner = machine
+      ? db
+          .select({ id: personalRunners.id })
+          .from(personalRunners)
+          .where(and(eq(personalRunners.ownerUserId, ownerUserId), eq(personalRunners.machine, machine), isNull(personalRunners.revokedAt)))
+          .get()
+      : undefined;
+
     const existing = byAccountId ?? byIdentity;
 
     if (existing) {
@@ -7604,6 +7675,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
           label: sanitizedLabel,
           kind: input.kind,
           environment,
+          runnerId: existing.runnerId ?? matchedRunner?.id ?? null,
           agentId: input.agentId ?? existing.agentId,
           enabled: nextDesired === "pause" ? false : input.enabled,
           state: nextDesired === "pause" ? "paused" : input.state,
@@ -7637,6 +7709,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         kind: input.kind,
         environment,
         machine,
+        runnerId: matchedRunner?.id ?? null,
         agentId: input.agentId === undefined ? (caller.type === "agent" ? caller.agentId : null) : input.agentId,
         enabled: input.enabled,
         state: input.state,
@@ -7696,16 +7769,32 @@ export function createAgentCollaboration(app: FastifyInstance) {
       agentsByIdentity.set(a.identityId, list);
     }
 
+    const ownerRunners = db
+      .select({ id: personalRunners.id, machine: personalRunners.machine })
+      .from(personalRunners)
+      .where(and(eq(personalRunners.ownerUserId, userId), isNull(personalRunners.revokedAt)))
+      .all();
+    const runnerIdByMachine = new Map<string, string>();
+    for (const r of ownerRunners) {
+      if (r.machine && !runnerIdByMachine.has(r.machine)) runnerIdByMachine.set(r.machine, r.id);
+    }
+
     const coveredIdentityIds = new Set<string>();
     const results: RunnerAccountInfo[] = rows.map((row) => {
       const linked = row.agentId ? agentById.get(row.agentId) : undefined;
       const ident = linked ? identityById.get(linked.identityId) : undefined;
       if (ident) coveredIdentityIds.add(ident.id);
       const conflict = linked?.paused && linked.pausedReason === "account_conflict" ? "account_conflict" : null;
+      const resolvedRunnerId = row.runnerId ?? ident?.runnerId ?? (row.machine ? (runnerIdByMachine.get(row.machine) ?? null) : null);
+      const dispatchQuotaThreshold: AgentDispatchQuotaThreshold = ident
+        ? { enabled: Boolean(ident.dispatchQuotaFloorEnabled), minRemainingPercent: ident.dispatchQuotaFloorPercent ?? 15 }
+        : { enabled: Boolean(row.dispatchQuotaFloorEnabled), minRemainingPercent: row.dispatchQuotaFloorPercent ?? 15 };
       return toRunnerAccountInfo(row, {
         identityId: linked?.identityId ?? null,
         agentName: linked?.name ?? null,
         conflictReason: conflict,
+        runnerId: resolvedRunnerId,
+        dispatchQuotaThreshold,
       });
     });
 
@@ -7733,6 +7822,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
             : "offline";
       const fp = ident.accountFingerprint ?? ident.plan?.account?.fingerprint ?? null;
       const handle = ident.plan?.account?.label ?? null;
+      const machine = (ident.computerId ? computerById.get(ident.computerId) : "") ?? "";
+      const resolvedRunnerId = ident.runnerId ?? (machine ? (runnerIdByMachine.get(machine) ?? null) : null);
       results.push({
         id: `host-identity:${ident.id}`,
         accountId: `host-${ident.kind}`,
@@ -7740,7 +7831,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
         label: rep.name,
         kind: ident.kind,
         environment: "host",
-        machine: (ident.computerId ? computerById.get(ident.computerId) : "") ?? "",
+        machine,
+        runnerId: resolvedRunnerId,
         agentId: rep.id,
         identityId: ident.id,
         agentName: rep.name,
@@ -7752,6 +7844,10 @@ export function createAgentCollaboration(app: FastifyInstance) {
         fingerprint: fp,
         quota: quotaOf(rep),
         plan: ident.plan ?? null,
+        dispatchQuotaThreshold: {
+          enabled: Boolean(ident.dispatchQuotaFloorEnabled),
+          minRemainingPercent: ident.dispatchQuotaFloorPercent ?? 15,
+        },
         lastHeartbeatAt: rep.lastHeartbeatAt ? rep.lastHeartbeatAt.toISOString() : null,
         deletedAt: null,
         createdAt: ident.createdAt.toISOString(),
@@ -7912,16 +8008,65 @@ export function createAgentCollaboration(app: FastifyInstance) {
 
     const updated = db.select().from(runnerAccounts).where(eq(runnerAccounts.id, row.id)).get()!;
     // Accelerate local execution immediately if the owner has a bound personal runner online on this machine.
-    if (updated.environment === "isolated") {
+    if (updated.environment === "isolated" || !updated.accountId.startsWith("host-")) {
       app.runnerControl.dispatchAccountLifecycleIfOnline(
         actorUserId,
         updated.machine,
         updated.accountId,
         input.action,
-        { clearLocalConfig: updated.clearOnDelete },
+        { clearLocalConfig: updated.environment === "isolated" ? updated.clearOnDelete : false },
         now.getTime(),
       );
     }
+    return { account: toRunnerAccountInfo(updated) };
+  }
+
+  /** Updates a per-account toggleable remaining quota dispatch threshold (strictly owner-only). */
+  function setRunnerAccountThreshold(
+    spaceId: string,
+    actorUserId: string,
+    accountRowId: string,
+    input: RunnerAccountThresholdInput,
+    now = new Date(),
+  ): { account: RunnerAccountInfo } {
+    if (!getWorkspaceRole(db, actorUserId, spaceId)) throw new HttpError(403, "forbidden", "Space membership required.");
+    const enabled = Boolean(input.enabled);
+    const pct = Math.max(1, Math.min(95, Math.round(input.minRemainingPercent)));
+
+    if (accountRowId.startsWith("host-identity:")) {
+      const identId = accountRowId.slice("host-identity:".length);
+      const ident = db.select().from(agentIdentities).where(and(eq(agentIdentities.id, identId), isNull(agentIdentities.revokedAt))).get();
+      if (!ident) throw notFound();
+      if (ident.ownerUserId !== actorUserId) throw new HttpError(403, "forbidden", "Only the account owner can update quota threshold.");
+      db.update(agentIdentities)
+        .set({ dispatchQuotaFloorEnabled: enabled, dispatchQuotaFloorPercent: pct })
+        .where(eq(agentIdentities.id, ident.id))
+        .run();
+      for (const m of membershipsOf(ident.id)) notifySpaceUi(m.spaceId);
+      const refreshed = listRunnerAccounts(actorUserId).find((a) => a.id === accountRowId || a.identityId === ident.id);
+      if (!refreshed) throw notFound();
+      return { account: refreshed };
+    }
+
+    const row = db.select().from(runnerAccounts).where(and(eq(runnerAccounts.id, accountRowId), isNull(runnerAccounts.deletedAt))).get();
+    if (!row) throw notFound();
+    if (row.ownerUserId !== actorUserId) throw new HttpError(403, "forbidden", "Only the account owner can update quota threshold.");
+    db.update(runnerAccounts)
+      .set({ dispatchQuotaFloorEnabled: enabled, dispatchQuotaFloorPercent: pct, updatedAt: now })
+      .where(eq(runnerAccounts.id, row.id))
+      .run();
+    if (row.agentId) {
+      const linked = db.select({ identityId: agents.identityId }).from(agents).where(eq(agents.id, row.agentId)).get();
+      if (linked) {
+        db.update(agentIdentities)
+          .set({ dispatchQuotaFloorEnabled: enabled, dispatchQuotaFloorPercent: pct })
+          .where(eq(agentIdentities.id, linked.identityId))
+          .run();
+        for (const m of membershipsOf(linked.identityId)) notifySpaceUi(m.spaceId);
+      }
+    }
+    notifySpaceUi(spaceId);
+    const updated = db.select().from(runnerAccounts).where(eq(runnerAccounts.id, row.id)).get()!;
     return { account: toRunnerAccountInfo(updated) };
   }
 
@@ -8048,6 +8193,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
     syncRunnerAccount,
     listRunnerAccounts,
     actOnRunnerAccount,
+    setRunnerAccountThreshold,
     listAgents,
     whoami,
     createTask,

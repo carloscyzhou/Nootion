@@ -9,6 +9,10 @@ export const RUNNER_COMMAND_TYPES = [
   "cli_check",
   "cli_install",
   "cli_upgrade",
+  "host_accounts_scan",
+  "host_account_adopt",
+  "workdir_inspect",
+  "workdir_set",
   "account_login_start",
   "account_login_callback",
   "account_login_cancel",
@@ -69,10 +73,36 @@ export const runnerCliToolSchema = z.object({
   updateAvailable: z.boolean().default(false),
   installSupported: z.boolean().default(false),
   upgradeSupported: z.boolean().default(false),
+  installMethod: z.enum(["npm", "script", "native"]).nullable().optional(),
+  installReason: z.string().trim().max(300).nullable().optional(),
+  upgradeReason: z.string().trim().max(300).nullable().optional(),
+  errorCode: z.string().trim().max(64).nullable().optional(),
   checkedAt: isoDateOpt.transform((v) => v ?? null),
   error: z.string().trim().max(300).nullable().optional(),
 });
 export type RunnerCliToolInfo = z.infer<typeof runnerCliToolSchema>;
+
+/** Sanitized workspace directory configuration for an owner's personal runner (strictly owner-private). */
+export const runnerWorkspaceConfigSchema = z.object({
+  defaultDir: z.string().trim().max(500).nullable().default(null),
+  reposDir: z.string().trim().max(500).nullable().default(null),
+  defaultDirExists: z.boolean().default(false),
+  defaultDirWritable: z.boolean().default(false),
+  defaultDirIsGit: z.boolean().default(false),
+  reposDirExists: z.boolean().default(false),
+  reposDirWritable: z.boolean().default(false),
+  checkedAt: isoDateOpt.transform((v) => v ?? null),
+});
+export type RunnerWorkspaceConfig = z.infer<typeof runnerWorkspaceConfigSchema>;
+
+/** Sanitized existing terminal CLI login detected on-demand on the owner's machine (never contains credentials). */
+export interface HostDetectedAccount {
+  kind: AgentCliKind;
+  fingerprint: string;
+  maskedHandle: string;
+  alreadyConnected: boolean;
+  existingAccountId?: string | null;
+}
 
 export interface PersonalRunnerInfo {
   id: string;
@@ -84,6 +114,7 @@ export interface PersonalRunnerInfo {
   runnerVersion: string;
   status: RunnerOnlineState;
   cliTools: RunnerCliToolInfo[];
+  workspaceConfig?: RunnerWorkspaceConfig | null;
   lastSeenAt: string | null;
   createdAt: string;
   updatedAt: string;
@@ -129,6 +160,7 @@ export const runnerBindRedeemInput = z.object({
   arch: z.string().trim().max(32).default(""),
   runnerVersion: z.string().trim().max(64).default(""),
   cliTools: z.array(runnerCliToolSchema).max(20).optional(),
+  workspaceConfig: runnerWorkspaceConfigSchema.nullable().optional(),
 });
 export type RunnerBindRedeemInput = z.infer<typeof runnerBindRedeemInput>;
 
@@ -139,6 +171,7 @@ export const runnerClaimInput = z.object({
   arch: z.string().trim().max(32).default(""),
   runnerVersion: z.string().trim().max(64).default(""),
   cliTools: z.array(runnerCliToolSchema).max(20).optional(),
+  workspaceConfig: runnerWorkspaceConfigSchema.nullable().optional(),
   ownerUserId: z.string().trim().min(1).max(64).optional(),
 });
 export type RunnerClaimInput = z.infer<typeof runnerClaimInput>;
@@ -159,10 +192,17 @@ export const runnerHeartbeatInput = z.object({
   arch: z.string().trim().max(32).optional(),
   runnerVersion: z.string().trim().max(64).optional(),
   cliTools: z.array(runnerCliToolSchema).max(20).optional(),
+  workspaceConfig: runnerWorkspaceConfigSchema.nullable().optional(),
 });
 export type RunnerHeartbeatInput = z.infer<typeof runnerHeartbeatInput>;
 
 const safeAccountId = z.string().trim().min(1).max(80).regex(/^[a-zA-Z0-9._-]+$/);
+const safeWorkdirPath = z
+  .string()
+  .trim()
+  .min(1)
+  .max(500)
+  .refine((v) => !v.includes("\0"), { message: "Path must not contain NUL bytes." });
 
 /** Strictly validated whitelisted command payloads dispatched from web UI to a personal runner. */
 export const runnerCommandCreateInput = z.discriminatedUnion("type", [
@@ -179,6 +219,28 @@ export const runnerCommandCreateInput = z.discriminatedUnion("type", [
     kind: cliKindSchema,
     /** Upgrades must never run silently: the owner must explicitly confirm in the UI. */
     confirmed: z.literal(true),
+  }),
+  z.object({
+    type: z.literal("host_accounts_scan"),
+    kind: cliKindSchema.optional(),
+  }),
+  z.object({
+    type: z.literal("host_account_adopt"),
+    kind: cliKindSchema,
+    fingerprint: z.string().trim().max(64).optional(),
+    label: z.string().trim().max(60).optional(),
+    spaceIds: z.array(z.string().trim().min(1).max(64)).max(50).optional(),
+    newSpaces: z.boolean().optional(),
+  }),
+  z.object({
+    type: z.literal("workdir_inspect"),
+    path: safeWorkdirPath.optional(),
+  }),
+  z.object({
+    type: z.literal("workdir_set"),
+    path: safeWorkdirPath,
+    target: z.enum(["default", "repos"]).default("default"),
+    createIfMissing: z.boolean().optional(),
   }),
   z.object({
     type: z.literal("account_login_start"),
@@ -243,6 +305,7 @@ export const runnerCommandUpdateInput = z.object({
   result: z.record(z.string(), z.unknown()).nullable().optional(),
   error: z.string().max(1000).nullable().optional(),
   cliTools: z.array(runnerCliToolSchema).max(20).optional(),
+  workspaceConfig: runnerWorkspaceConfigSchema.nullable().optional(),
 });
 export type RunnerCommandUpdateInput = z.infer<typeof runnerCommandUpdateInput>;
 
@@ -250,6 +313,7 @@ export const runnerAccountConnectInput = z.object({
   kind: cliKindSchema,
   accountId: safeAccountId,
   label: z.string().trim().min(1).max(80),
+  environment: z.enum(["isolated", "host"]).optional(),
   fingerprint: z.string().trim().max(64).optional(),
   maskedHandle: z.string().trim().max(120).optional(),
   previousTokens: z.array(z.string().max(200)).max(10).default([]),

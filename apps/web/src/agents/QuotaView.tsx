@@ -1,20 +1,17 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronRight, Pause, Play, Plus, RefreshCw, RotateCw, Terminal, Trash2 } from "lucide-react";
+import { ChevronRight, Pause, Play, Plus, RefreshCw, RotateCw, Trash2 } from "lucide-react";
 import {
   estimateTaskTokens,
   LOW,
   type MessageKey,
-  quotaLow,
-  quotaOut,
   sortPlanWindows,
   t,
+  type AgentDispatchQuotaThreshold,
   type AgentInfo,
   type AgentKind,
-  type AgentPairing,
   type AgentPlanWindow,
   type AgentTaskInfo,
-  type NewAgentPairing,
   type RunnerAccountInfo,
 } from "@nootion/shared";
 import { SkeletonBar } from "../components/Skeleton";
@@ -23,7 +20,6 @@ import { api } from "../lib/api";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Progress } from "../ui/progress";
-import { mostTelling } from "./AgentView";
 import { spacePath, type AgentInSpaces, type AgentSpace } from "./data";
 import {
   AgentMark,
@@ -40,32 +36,26 @@ import {
   quotaWindowScopeLabel,
   StatusText,
 } from "./parts";
-import { hasPlan, leftText, Limit, PlanSkeleton, PlanUsage, whyNoPlan } from "./PlanUsage";
-import { ProbeDetails } from "./ProbeDetails";
-import { pairingCodeFromCommand, RunnerGuide } from "./RunnerGuide";
-import { BindRunnerModal, RunnerControlSection, RunnerControlSkeleton, usePersonalRunners } from "./RunnerControlSection";
+import { leftText, Limit, whyNoPlan } from "./PlanUsage";
+import {
+  BindRunnerModal,
+  groupAccountsByRunnerAndCli,
+  healthOfAgent,
+  RunnerAccountBlock,
+  RunnerControlSection,
+  RunnerControlSkeleton,
+  ThresholdModal,
+  usePersonalRunners,
+  type QuotaHealth,
+  type UnifiedAccountRow,
+} from "./RunnerControlSection";
 import { fmtTokens, UsageTable, usageText, usageToday } from "./Usage";
 
-type QuotaHealth = "ok" | "low" | "out" | "offline";
+export const healthOf = healthOfAgent;
 
-export function healthOf(agent: AgentInfo): QuotaHealth {
-  if (agent.status === "offline") return "offline";
-  if (quotaOut(agent.quota)) return "out";
-  if (quotaLow(agent.quota)) return "low";
-  return "ok";
-}
+type BadgeStyle = { variant: "neutral" | "good" | "warn" | "bad"; label: MessageKey };
 
-/** An account nobody's agent is on yet: only what its runner last said. */
-function accountHealth(a: RunnerAccountInfo): QuotaHealth {
-  if (a.state === "offline" || a.state === "stopped") return "offline";
-  if (quotaOut(a.quota)) return "out";
-  if (quotaLow(a.quota)) return "low";
-  return "ok";
-}
-
-type Badge = { variant: "neutral" | "good" | "warn" | "bad"; label: MessageKey };
-
-const HEALTH: Record<QuotaHealth, Badge> = {
+const HEALTH: Record<QuotaHealth, BadgeStyle> = {
   ok: { variant: "good", label: "agents.quota.health.ok" },
   low: { variant: "warn", label: "agents.quota.low" },
   out: { variant: "bad", label: "agents.quota.exhausted" },
@@ -109,31 +99,33 @@ type Row = {
 };
 
 /** A row is paused when its agent is, or its CLI account's runner is stopped. */
-const pausedOf = (r: Row) => !!r.shown?.paused || (!!r.account && !r.account.enabled);
+const pausedOf = (r: Pick<Row, "shown" | "account">) => !!r.shown?.paused || (!!r.account && !r.account.enabled);
 
-/** What is left of the plans first, then the agents and their CLI accounts as one list, then top-spending tasks. */
+/**
+ * Unified Accounts & Quota page organized strictly as `Runner -> CLI Type -> Account -> Quota`.
+ * Removes duplicate standalone quota/account tables and legacy terminal pairing entries.
+ */
 export function QuotaView({
   team,
   tasks,
   spaces,
   onOpenAgent,
-  onConnect,
 }: {
   team: AgentInSpaces[];
   tasks: AgentTaskInfo[];
   spaces: AgentSpace[];
   onOpenAgent: (identityId: string) => void;
-  /** Null for who may only read. */
-  onConnect: (() => void) | null;
+  /** Kept optional for caller compatibility; Runner binding is handled directly here. */
+  onConnect?: (() => void) | null;
 }) {
   const qc = useQueryClient();
   const spaceId = spaces[0]?.spaceId ?? null;
+  const userId = spaces[0]?.userId ?? null;
   const [showBind, setShowBind] = useState(false);
-  const [showGuide, setShowGuide] = useState(false);
-  const [open, setOpen] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<RunnerAccountInfo | null>(null);
   const [clearConfig, setClearConfig] = useState(false);
   const [removing, setRemoving] = useState<AgentInfo | null>(null);
+  const [thresholdTarget, setThresholdTarget] = useState<UnifiedAccountRow | null>(null);
 
   const runnersQuery = usePersonalRunners();
   const personalRunners = runnersQuery.data?.runners ?? [];
@@ -146,6 +138,12 @@ export function QuotaView({
   });
   const accounts = accountsQuery.data?.accounts ?? [];
 
+  const invalidateAccounts = () => {
+    void qc.invalidateQueries({ queryKey: ["runner-accounts", spaceId] });
+    void qc.invalidateQueries({ queryKey: ["personal-runners"] });
+    void qc.invalidateQueries({ predicate: ({ queryKey: k }) => k[0] === "agents" });
+  };
+
   const act = useMutation({
     mutationFn: (vars: { id: string; action: "start" | "stop" | "restart" | "delete"; clearLocalConfig?: boolean }) =>
       api<{ account: RunnerAccountInfo }>(spacePath(spaceId!, `/runner-accounts/${vars.id}/action`), {
@@ -155,9 +153,29 @@ export function QuotaView({
     onSuccess: () => {
       setDeleting(null);
       setClearConfig(false);
-      void qc.invalidateQueries({ queryKey: ["runner-accounts", spaceId] });
-      void qc.invalidateQueries({ queryKey: ["personal-runners"] });
-      void qc.invalidateQueries({ predicate: ({ queryKey: k }) => k[0] === "agents" });
+      invalidateAccounts();
+    },
+  });
+
+  const saveThreshold = useMutation({
+    mutationFn: async (vars: { row: UnifiedAccountRow; value: AgentDispatchQuotaThreshold }) => {
+      if (vars.row.account && spaceId) {
+        return api<{ account: RunnerAccountInfo }>(spacePath(spaceId, `/runner-accounts/${vars.row.account.id}/threshold`), {
+          method: "PUT",
+          body: vars.value,
+        });
+      }
+      if (vars.row.shown) {
+        return api<{ agent: AgentInfo }>(spacePath(vars.row.shown.spaceId, `/${vars.row.shown.id}`), {
+          method: "PATCH",
+          body: { dispatchQuotaThreshold: vars.value },
+        });
+      }
+      throw new Error("No target account or agent to update.");
+    },
+    onSuccess: () => {
+      setThresholdTarget(null);
+      invalidateAccounts();
     },
   });
 
@@ -170,60 +188,26 @@ export function QuotaView({
     },
   });
 
-  const matched = new Set<string>();
-  const rows: Row[] = team.map((entry) => {
-    const shown = mostTelling(entry);
-    const account =
-      accounts.find(
-        (a) =>
-          !matched.has(a.id) &&
-          ((a.identityId && a.identityId === entry.id) ||
-            a.id === `host-identity:${entry.id}` ||
-            (a.agentId && entry.members.some((m) => m.id === a.agentId)) ||
-            (a.kind === shown.kind && !!a.agentName && a.agentName === shown.name)),
-      ) ?? null;
-    if (account) matched.add(account.id);
-    return {
-      key: entry.id,
-      name: shown.name,
-      kind: shown.kind,
-      shown,
-      entry,
-      account,
-      tokens: entry.members.reduce((sum, m) => sum + m.budget.tokensUsedToday, 0),
-      health: healthOf(shown),
-    };
-  });
-  for (const a of accounts) {
-    if (matched.has(a.id)) continue;
-    rows.push({ key: `account:${a.id}`, name: a.label, kind: a.kind, shown: null, entry: null, account: a, tokens: 0, health: accountHealth(a) });
-  }
-  rows.sort((a, b) => {
-    const rank: Record<QuotaHealth, number> = { out: 0, low: 1, ok: 2, offline: 3 };
-    return rank[a.health] - rank[b.health] || b.tokens - a.tokens || a.name.localeCompare(b.name);
-  });
+  const grouped = groupAccountsByRunnerAndCli(personalRunners, team, accounts);
+  const rows = grouped.allRows;
 
   const totalTokens = rows.reduce((s, r) => s + r.tokens, 0);
-  // Only what is online, not paused, and not limited counts as available.
-  const availableCount = rows.filter((r) => r.health === "ok" && !pausedOf(r)).length;
-  const limitedCount = rows.filter((r) => r.health === "low" || r.health === "out").length;
+  // Only what is online, not paused, not limited, and not held by its own threshold counts as available.
+  const availableCount = rows.filter((r) => r.health === "ok" && !pausedOf(r) && !r.thresholdReached).length;
+  const limitedCount = rows.filter((r) => r.health === "low" || r.health === "out" || r.thresholdReached).length;
 
   const topTasks = [...tasks]
     .filter((x) => x.tokensUsed > 0 || x.status === "in_progress" || x.status === "claimed")
     .sort((a, b) => b.tokensUsed - a.tokensUsed || (a.status === "in_progress" ? -1 : 1))
     .slice(0, 10);
 
-  const probeRows = rows.flatMap((r) => (r.shown?.quota?.probe ? [{ id: r.key, shown: r.shown, probe: r.shown.quota.probe }] : []));
-
   const global = team.filter((a) => a.agent.scope !== "conversation");
-  const plans = global.filter(hasPlan).length;
-  const bare = global.length - plans;
-  const [agents, count] = [rows.length, topTasks.length];
+  const [agentsCount, tasksCount] = [rows.length, topTasks.length];
   useEffect(() => {
     try {
-      localStorage.setItem(ROWS_KEY, JSON.stringify({ plans, bare, agents, tasks: count }));
+      localStorage.setItem(ROWS_KEY, JSON.stringify({ plans: 0, bare: 0, agents: agentsCount, tasks: tasksCount }));
     } catch {}
-  }, [plans, bare, agents, count]);
+  }, [agentsCount, tasksCount]);
 
   return (
     <div className={BODY} data-quota-view>
@@ -239,12 +223,7 @@ export function QuotaView({
           title={t("agents.runner.section")}
           action={
             <div className="flex shrink-0 items-center gap-2">
-              {spaceId && (
-                <Button variant="plain" size="sm" onClick={() => setShowGuide(true)} data-open-cli-guide>
-                  <Terminal size={15} />
-                  <span className="@max-sm:hidden">{t("agents.runner.cli.commandGuide")}</span>
-                </Button>
-              )}
+              {global.length > 0 && <RefreshPlans agents={global} />}
               {personalRunners.length > 0 && (
                 <Button size="sm" onClick={() => setShowBind(true)} data-bind-runner-btn>
                   <Plus size={15} />
@@ -256,39 +235,40 @@ export function QuotaView({
         >
           <RunnerControlSection
             runnersQuery={runnersQuery}
+            byRunner={grouped.byRunner}
             onOpenBind={() => setShowBind(true)}
-            onOpenGuide={spaceId ? () => setShowGuide(true) : onConnect}
             spaceId={spaceId}
+            userId={userId}
+            accountsLoaded={accountsQuery.isSuccess}
+            busyAccount={act.isPending || remove.isPending || saveThreshold.isPending}
+            onOpenAgent={onOpenAgent}
+            onStartStop={(a) => act.mutate({ id: a.id, action: a.enabled ? "stop" : "start" })}
+            onRestartAccount={(a) => act.mutate({ id: a.id, action: "restart" })}
+            onDeleteAccount={(a) => {
+              setClearConfig(a.environment === "isolated");
+              setDeleting(a);
+            }}
+            onRemoveAgent={(a) => {
+              remove.reset();
+              setRemoving(a);
+            }}
+            onEditThreshold={(row) => {
+              saveThreshold.reset();
+              setThresholdTarget(row);
+            }}
           />
         </Section>
 
-        {global.length > 0 && (
-          <Section title={t("agents.plan")} action={<RefreshPlans agents={global} />}>
-            <PlanUsage agents={global} />
-          </Section>
-        )}
-
-        <Section
-          title={t("agents.quota.panel.agents")}
-          action={
-            onConnect && (
-              <Button variant="plain" size="sm" onClick={onConnect}>
-                <Plus size={15} />
-                {t("agents.accounts.add")}
-              </Button>
-            )
-          }
-        >
-          {rows.length > 0 ? (
-            <ul className={`${cardClass} divide-y divide-line overflow-hidden`} data-agent-accounts>
-              {rows.map((r) => (
-                <AgentRow
-                  key={r.key}
-                  row={r}
-                  open={open === r.key}
-                  onToggle={() => setOpen(open === r.key ? null : r.key)}
+        {/* Legacy / unattached accounts compatibility section (shown only when unmatched accounts exist) */}
+        {grouped.unattached.length > 0 && (
+          <Section title={t("agents.quota.unattached")}>
+            <ul className={`${cardClass} divide-y divide-line overflow-hidden`} data-unattached-accounts>
+              {grouped.unattached.map((row) => (
+                <RunnerAccountBlock
+                  key={row.key}
+                  row={row}
+                  busy={act.isPending || remove.isPending || saveThreshold.isPending}
                   onOpenAgent={onOpenAgent}
-                  busy={act.isPending || remove.isPending}
                   onStartStop={(a) => act.mutate({ id: a.id, action: a.enabled ? "stop" : "start" })}
                   onRestart={(a) => act.mutate({ id: a.id, action: "restart" })}
                   onDelete={(a) => {
@@ -296,48 +276,18 @@ export function QuotaView({
                     setDeleting(a);
                   }}
                   onRemove={
-                    // Not before the accounts are read: a CLI is deleted with its own.
-                    accountsQuery.isSuccess && !r.account && r.shown?.ownerUserId === spaces[0]?.userId
+                    accountsQuery.isSuccess && !row.account && row.shown?.ownerUserId === userId
                       ? () => {
                           remove.reset();
-                          setRemoving(r.shown);
+                          setRemoving(row.shown);
                         }
                       : null
                   }
+                  onEditThreshold={() => {
+                    saveThreshold.reset();
+                    setThresholdTarget(row);
+                  }}
                 />
-              ))}
-            </ul>
-          ) : (
-            <div className={`${cardClass} flex h-20 items-center justify-between gap-3 px-4 @3xl:px-5`}>
-              <span className="truncate text-sm text-dim">{t("agents.quota.panel.empty")}</span>
-              {onConnect && (
-                <Button variant="plain" size="sm" onClick={onConnect}>
-                  {t("agents.connect.title")}
-                </Button>
-              )}
-            </div>
-          )}
-        </Section>
-
-        {probeRows.length > 0 && (
-          <Section title={t("agents.quota.probe.title")}>
-            <ul className={`${cardClass} divide-y divide-line overflow-hidden`} data-quota-probes>
-              {probeRows.map(({ id, shown, probe }) => (
-                <li key={id} className="space-y-3 p-4 @3xl:p-5">
-                  <div className="flex h-8 min-w-0 items-center gap-3">
-                    <AgentMark kind={shown.kind} size={24} agent={shown} />
-                    <button
-                      type="button"
-                      onClick={() => onOpenAgent(id)}
-                      className="min-w-0 truncate text-sm font-semibold text-ink outline-none hover:text-link focus-visible:ring-2 focus-visible:ring-accent"
-                      title={shown.name}
-                    >
-                      {shown.name}
-                    </button>
-                    <span className="truncate text-xs text-dim">{kindName(shown.kind)}</span>
-                  </div>
-                  <ProbeDetails probe={probe} />
-                </li>
               ))}
             </ul>
           </Section>
@@ -385,19 +335,14 @@ export function QuotaView({
 
       {showBind && <BindRunnerModal onClose={() => setShowBind(false)} />}
 
-      {showGuide && spaceId && (
-        <Modal title={t("agents.runner.cli.commandGuide")} onClose={() => setShowGuide(false)}>
-          <div className="flex min-h-0 flex-1 flex-col gap-4">
-            <div className="min-h-0 flex-1 overflow-y-auto p-1 -m-1">
-              <AccountPairing spaceId={spaceId} accounts={accounts} />
-            </div>
-            <div className="flex shrink-0 justify-end">
-              <Button variant="plain" onClick={() => setShowGuide(false)}>
-                {t("common.close")}
-              </Button>
-            </div>
-          </div>
-        </Modal>
+      {thresholdTarget && (
+        <ThresholdModal
+          row={thresholdTarget}
+          saving={saveThreshold.isPending}
+          error={saveThreshold.error}
+          onSave={(value) => saveThreshold.mutate({ row: thresholdTarget, value })}
+          onClose={() => setThresholdTarget(null)}
+        />
       )}
 
       {removing && (
@@ -454,7 +399,7 @@ export function QuotaView({
   );
 }
 
-/** One agent with its CLI account, if it has one: the row shows the state, the left and today's tokens; a click shows each model. */
+/** Exported standalone account row preserved for compatibility with existing unit tests. */
 export function AgentRow({
   row: r,
   open,
@@ -474,22 +419,22 @@ export function AgentRow({
   onStartStop: (a: RunnerAccountInfo) => void;
   onRestart?: (a: RunnerAccountInfo) => void;
   onDelete: (a: RunnerAccountInfo) => void;
-  /** Of an agent without a CLI account (joined through MCP); null: not one's own. */
   onRemove: (() => void) | null;
 }) {
   const shown = r.shown;
   const paused = pausedOf(r);
-  const badge: Badge = r.account?.conflictReason === "account_conflict"
-    ? { variant: "bad" as const, label: "agents.accounts.conflict" }
-    : r.health === "offline"
-      ? { variant: "neutral" as const, label: "agents.offline" }
-      : paused
-        ? { variant: "warn" as const, label: "agents.accounts.state.paused" }
-        : shown?.quota?.state === "signed_out"
-          ? { variant: "neutral" as const, label: "agents.quota.signedOut" }
-          : shown?.quota?.state === "unknown"
-            ? { variant: "neutral" as const, label: "agents.quota.unknown" }
-            : { variant: HEALTH[r.health].variant, label: HEALTH[r.health].label };
+  const badge: BadgeStyle =
+    r.account?.conflictReason === "account_conflict"
+      ? { variant: "bad", label: "agents.accounts.conflict" }
+      : r.health === "offline"
+        ? { variant: "neutral", label: "agents.offline" }
+        : paused
+          ? { variant: "warn", label: "agents.accounts.state.paused" }
+          : shown?.quota?.state === "signed_out"
+            ? { variant: "neutral", label: "agents.quota.signedOut" }
+            : shown?.quota?.state === "unknown"
+              ? { variant: "neutral", label: "agents.quota.unknown" }
+              : HEALTH[r.health];
   const limiting = shown && r.health !== "out" ? limitingWindow(shown.plan, shown.kind) : null;
   const left = limiting?.percent ?? null;
   const leftWindow = limiting?.lowest ?? null;
@@ -539,7 +484,6 @@ export function AgentRow({
         )}
         {onRemove && (
           <div className="flex shrink-0 items-center gap-1">
-            {/* In the place of the pause button of a CLI: the columns stay aligned */}
             <span className="size-8 @3xl:size-9" aria-hidden />
             <IconButton label={t("agents.accounts.removeAgent")} disabled={busy} onClick={onRemove} className="size-8 @3xl:size-9" data-remove-agent>
               <Trash2 size={16} />
@@ -580,7 +524,6 @@ export function AgentRow({
   );
 }
 
-/** Name, badges and meta on the left; on a wide screen the left and today's tokens, each as a column of its own. */
 function RowMain({
   row: r,
   badge,
@@ -594,7 +537,7 @@ function RowMain({
   usage,
 }: {
   row: Row;
-  badge: Badge;
+  badge: BadgeStyle;
   env: MessageKey | null;
   shared: { sharedWith: { userName: string }[]; label: string } | null;
   meta: string[];
@@ -665,53 +608,6 @@ function RowMain({
   );
 }
 
-/** Tells a new CLI account how to sign in to this space; the pairing code is kept on the server side. */
-function AccountPairing({ spaceId, accounts }: { spaceId: string; accounts: RunnerAccountInfo[] }) {
-  const qc = useQueryClient();
-  const pairing = useQuery({
-    queryKey: ["agent-pairing", spaceId, "accounts"],
-    queryFn: async () =>
-      (
-        await api<{ pairing: NewAgentPairing }>(spacePath(spaceId, "/pairings"), {
-          method: "POST",
-          body: { spaceIds: [spaceId], newSpaces: true, multiUse: true },
-        })
-      ).pairing,
-    staleTime: Infinity,
-    gcTime: 0,
-    retry: false,
-    refetchOnWindowFocus: false,
-    refetchOnReconnect: false,
-  });
-  const pairingId = pairing.data?.id;
-  const pairingLive = useQuery({
-    queryKey: ["agents", spaceId, "pairing", pairingId],
-    queryFn: async () => (await api<{ pairing: AgentPairing }>(spacePath(spaceId, `/pairings/${pairingId}`))).pairing,
-    enabled: !!pairingId && !pairing.isFetching,
-    gcTime: 0,
-    refetchInterval: 3000,
-  });
-  const pairingStatus = pairingLive.data?.status ?? "waiting";
-  useEffect(() => {
-    if (pairingStatus === "expired" || pairingStatus === "connected" || pairingLive.isError) {
-      void qc.invalidateQueries({ queryKey: ["agent-pairing", spaceId, "accounts"] });
-    }
-  }, [spaceId, pairingStatus, pairingLive.isError, qc]);
-  const pairingCode =
-    pairing.isFetching || pairingStatus === "expired" || pairingStatus === "connected" || pairingLive.isError
-      ? null
-      : pairingCodeFromCommand(pairing.data?.command);
-  return (
-    <RunnerGuide
-      accounts={accounts}
-      pairingCode={pairingCode}
-      pairingLoading={pairing.isFetching}
-      onRefreshPairing={() => void qc.invalidateQueries({ queryKey: ["agent-pairing", spaceId, "accounts"] })}
-      compact
-    />
-  );
-}
-
 function Section({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
   return (
     <section>
@@ -724,20 +620,16 @@ function Section({ title, action, children }: { title: string; action?: ReactNod
   );
 }
 
-/** How long one waits for the runners to have looked. */
 const ASKED_MS = 20_000;
 
-/** Has the runners look at the plans now, besides their own rounds; says when they last did. As wide whatever it says. */
 function RefreshPlans({ agents }: { agents: AgentInSpaces[] }) {
   const qc = useQueryClient();
   const checkedAt = (a: AgentInSpaces) => a.agent.planCheckedAt ?? a.agent.plan?.at ?? "";
   const latest = agents.map(checkedAt).sort().at(-1);
-  /** When each had last looked as one asked. */
   const [before, setBefore] = useState<Record<string, string> | null>(null);
   const [says, setSays] = useState("");
   const asked = useMutation({
     mutationFn: async (of: AgentInSpaces[]) => {
-      // Each runner once, wherever its agent is.
       const spaceIds = [...new Set(of.map((a) => a.agent.spaceId))];
       const all = await Promise.all(spaceIds.map((id) => api<{ asked: number }>(spacePath(id, "/refresh-plans"), { method: "POST", body: {} })));
       return all.reduce((n, a) => n + a.asked, 0);
@@ -775,7 +667,7 @@ function RefreshPlans({ agents }: { agents: AgentInSpaces[] }) {
   const text = before ? t("agents.plan.refreshing") : says;
   return (
     <div className="flex shrink-0 items-center gap-1" data-plan-refresh={before ? "refreshing" : "idle"}>
-      <p className="w-28 truncate text-right text-xs text-dim tabular-nums @sm:w-40" role="status" title={text || undefined}>
+      <p className="hidden w-28 truncate text-right text-xs text-dim tabular-nums @sm:block @3xl:w-40" role="status" title={text || undefined}>
         {text ||
           (latest && (
             <>
@@ -823,26 +715,6 @@ export function QuotaSkeleton() {
         </dl>
         <Section title={t("agents.runner.section")}>
           <RunnerControlSkeleton />
-        </Section>
-        {rows.plans + rows.bare > 0 && (
-          <Section title={t("agents.plan")} action={<SkeletonBar className="h-3 w-28" />}>
-            <PlanSkeleton rows={rows.plans} bare={rows.bare} />
-          </Section>
-        )}
-        <Section title={t("agents.quota.panel.agents")}>
-          <div className={`${cardClass} divide-y divide-line`}>
-            {Array.from({ length: rows.agents }, (_, i) => (
-              <div key={i} className={AGENT_ROW}>
-                <SkeletonBar className="size-8" />
-                <div className="min-w-0 flex-1 space-y-2">
-                  <SkeletonBar className="h-3 w-40" />
-                  <SkeletonBar className="h-3 w-28" />
-                </div>
-                <SkeletonBar className="h-1 w-40 @max-3xl:hidden" />
-                <SkeletonBar className="h-3 w-36 @max-3xl:hidden" />
-              </div>
-            ))}
-          </div>
         </Section>
         {rows.tasks > 0 && (
           <Section title={t("agents.quota.panel.topTasks")}>
