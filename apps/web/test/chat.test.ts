@@ -138,6 +138,12 @@ describe("a conversation", () => {
     expect(expandedHtml).toContain("Verify fix");
     expect(expandedHtml.indexOf("Analyze bug")).toBeLessThan(expandedHtml.indexOf("Bash"));
     expect(expandedHtml.indexOf("Bash")).toBeLessThan(expandedHtml.indexOf("Verify fix"));
+
+    const grokThought: AgentToolUse = { id: "grok-think-s1-0", at, name: "Thinking", what: "The user wants", output: "The user wants a long private reasoning dump that should stay hidden.", status: "success" };
+    const grokHtml = renderToStaticMarkup(createElement(ChatProcessLog, { tools: [{ ...thought, id: "said-a" }, grokThought, tool], active: true, defaultOpen: true }));
+    expect(grokHtml).toContain("Analyze bug");
+    expect(grokHtml).not.toContain("long private reasoning dump");
+    expect(grokHtml).toContain("Bash");
   });
 
   it("resolves chat agent stably, composes compact quotes, and sorts conversation tasks live", () => {

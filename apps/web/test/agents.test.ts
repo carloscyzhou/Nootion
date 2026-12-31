@@ -749,6 +749,17 @@ it("renders task ToolLog with prose thinking, one thin row per tool, and fixed-h
   expect(html.indexOf("Inspecting layout details")).toBeLessThan(html.indexOf('data-tool-row="read_file"'));
   expect(html.indexOf('data-tool-row="edit_file"')).toBeLessThan(html.indexOf("Verifying tests"));
   expect(html.indexOf("Verifying tests")).toBeLessThan(html.indexOf('data-tool-row="run_command"'));
+
+  const grokTools = [
+    ...tools,
+    { id: "grok-think-s1-0", at, name: "Thinking", what: "Private", output: "A long private Grok reasoning dump.", status: "success" as const },
+  ];
+  qc.setQueryData(["agents", "s", "task-tools", "task-1"], { tools: grokTools });
+  const grokHtml = renderToStaticMarkup(
+    createElement(QueryClientProvider, { client: qc }, createElement(AgentSpaceProvider, { value: space, children: createElement(ToolLog, { task: activeTask }) })),
+  );
+  expect(grokHtml).toContain("Inspecting layout details");
+  expect(grokHtml).not.toContain("long private Grok reasoning dump");
 });
 
 describe("Runner -> CLI -> Account -> Quota grouping & ConnectAgents simplification", () => {

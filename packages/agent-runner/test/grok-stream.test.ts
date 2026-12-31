@@ -6,6 +6,7 @@ const lines = [
   { type: "thinking", subtype: "delta", text: "The user", session_id: "s1" },
   { type: "thinking", subtype: "delta", text: " wants echo", session_id: "s1" },
   { type: "thinking", subtype: "completed", session_id: "s1" },
+  { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "先跑 echo hi。" }] }, session_id: "s1" },
   { type: "tool_call", subtype: "started", call_id: "call-1\nfc_1", tool_call: { shellToolCall: { args: { command: "echo hi" } } }, session_id: "s1" },
   {
     type: "tool_call",
@@ -19,13 +20,13 @@ const lines = [
 ];
 
 describe("Grok Build stream-json", () => {
-  it("shows Grok thoughts and tools live", () => {
+  it("shows Grok public sentences and tools live, without private thinking", () => {
     const seen: { id?: string; name: string; status?: string; output?: string }[] = [];
     const feed = watchToolStream("/tmp", (a) => seen.push(a as (typeof seen)[number]));
     feed(Buffer.from(lines.map((l) => JSON.stringify(l)).join("\n") + "\n"));
     const thoughts = seen.filter((a) => a.name === "Thinking");
-    expect(thoughts.find((t) => t.status === "success" && t.output === "The user wants echo")).toBeTruthy();
-    expect(new Set(thoughts.map((t) => t.id)).size).toBe(2);
+    expect(thoughts.some((t) => (t.output ?? "").includes("The user wants echo") || t.output === "Done")).toBe(false);
+    expect(thoughts.find((t) => t.id?.startsWith("said-") && t.output === "先跑 echo hi。")).toBeTruthy();
     const tool = seen.filter((a) => a.id === "call-1_fc_1");
     expect(tool[0]).toMatchObject({ name: "Shell", status: "running" });
     expect(tool.at(-1)).toMatchObject({ status: "success", output: "hi" });

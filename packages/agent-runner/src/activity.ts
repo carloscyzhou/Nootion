@@ -840,9 +840,8 @@ export const watchToolStream = (
     said = { id: "", text: "" };
   }
   const thoughts = new Map<string, string>();
-  let grokThought = 0;
   return lineReader((line) => {
-    const event = grokEvent(parse(line), () => grokThought, () => grokThought++);
+    const event = grokEvent(parse(line));
     if (!event) return;
     // What sub-agents say and plan is theirs.
     const own = !event.parent_tool_use_id;
@@ -935,19 +934,13 @@ export const watchToolStream = (
 const count = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.round(v) : 0);
 
 /**
- * Grok Build (`--output-format stream-json`) streams `thinking` deltas and `tool_call` started/completed events of its own
- * shape; told here as the Claude Code shapes the watcher already knows, so its thoughts and tools show live.
+ * Grok Build (`--output-format stream-json`) streams private `thinking` deltas and `tool_call` started/completed events.
+ * Thinking stays out of the live log: the chat already shows the public sentences the agent writes between tools.
+ * Tool calls are told as the Claude Code shapes the watcher already knows, so they show live.
  */
-export function grokEvent(event: Event | null, block: () => number, nextBlock: () => void): Event | null {
+export function grokEvent(event: Event | null): Event | null {
   if (!event) return event;
-  if (event.type === "thinking" && (event.subtype === "delta" || event.subtype === "completed")) {
-    const id = `grok-think-${event.session_id ?? ""}-${block()}`.slice(0, 128);
-    if (event.subtype === "completed") {
-      nextBlock();
-      return { type: "thinking", id, state: "COMPLETED" };
-    }
-    return typeof event.text === "string" ? { type: "thinking", id, delta: event.text } : null;
-  }
+  if (event.type === "thinking") return null;
   if (event.type === "tool_call" && typeof event.call_id === "string") {
     const call = record(event.tool_call);
     const key = Object.keys(call).find((k) => k.endsWith("ToolCall")) ?? "";

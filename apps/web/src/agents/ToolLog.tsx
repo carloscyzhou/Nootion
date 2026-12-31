@@ -48,6 +48,11 @@ const formatToolReason = (reason: string | null | undefined): string => {
 
 const LONG_RUNNING_MS = 5 * 60 * 1000;
 
+/** Grok's private reasoning (`grok-think-*`) is too long for the process list; public progress stays as `said-*`. */
+export function isInternalGrokThought(use: Pick<AgentToolUse, "name" | "id">): boolean {
+  return use.name === "Thinking" && !!use.id?.startsWith("grok-think");
+}
+
 /**
  * Refined step checklist + progress summary + fixed-height scrollable tool activity log.
  * Follows DESIGN.md: flat neutral surfaces, single accent, fixed heights, zero CLS.
@@ -159,7 +164,7 @@ export function ToolLog({ task }: { task: AgentTaskInfo }) {
   });
 
   const rawTools = query.data?.tools?.length ? query.data.tools : (task.activity?.tools ?? []);
-  const tools = rawTools.filter((u) => u.id !== PLAN_TOOL_ID);
+  const tools = rawTools.filter((u) => u.id !== PLAN_TOOL_ID && !isInternalGrokThought(u));
   const hasRunning = active && tools.some((u) => toolOutcome(u, active) === "running");
   const [nowMs, setNowMs] = useState(() => Date.now());
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -460,7 +465,7 @@ export function ChatProcessLog({
   defaultOpen?: boolean;
 }) {
   const steps = all.find((u) => u.id === PLAN_TOOL_ID)?.steps ?? [];
-  const tools = all.filter((u) => u.id !== PLAN_TOOL_ID);
+  const tools = all.filter((u) => u.id !== PLAN_TOOL_ID && !isInternalGrokThought(u));
   // While it works its thoughts are in view (each tool a folded row); once answered, all of it folds away.
   const [open, setOpen] = useState(defaultOpen || active);
   useEffect(() => setOpen(defaultOpen || active), [active, defaultOpen]);
