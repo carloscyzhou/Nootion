@@ -4481,17 +4481,15 @@ export function createAgentCollaboration(app: FastifyInstance) {
     if (!existing) {
       throw new HttpError(404, "not_found", `Task relation ${relationId} not found.`);
     }
+    // What a task waits for is its own: whoever has the other one doesn't decide on it.
+    const depTask = existing.relationType === "dependency" ? taskFor(caller, spaceId, existing.fromTaskId, "task_update") : null;
+    if (depTask) requireTaskDirector(caller, depTask);
     db.delete(agentTaskRelations).where(eq(agentTaskRelations.id, existing.id)).run();
-    if (existing.relationType === "dependency") {
-      const depTask = existing.fromTaskId === task.id
-        ? task
-        : db.select().from(agentTasks).where(and(eq(agentTasks.id, existing.fromTaskId), eq(agentTasks.spaceId, spaceId))).get();
-      if (depTask && depTask.dependsOn.includes(existing.toTaskId)) {
-        db.update(agentTasks)
-          .set({ dependsOn: depTask.dependsOn.filter((id) => id !== existing.toTaskId), updatedAt: new Date(), version: depTask.version + 1 })
-          .where(eq(agentTasks.id, depTask.id))
-          .run();
-      }
+    if (depTask?.dependsOn.includes(existing.toTaskId)) {
+      db.update(agentTasks)
+        .set({ dependsOn: depTask.dependsOn.filter((id) => id !== existing.toTaskId), updatedAt: new Date(), version: depTask.version + 1 })
+        .where(eq(agentTasks.id, depTask.id))
+        .run();
     }
     return { ok: true };
   }

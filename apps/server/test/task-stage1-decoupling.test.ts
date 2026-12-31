@@ -699,6 +699,16 @@ describe("Stage 1: task decoupling, steering, rework/continue, relations & share
     expect(okClaim.status).toBe(200);
   });
 
+  it("keeps a task's dependency when the owner of the task it waits for removes the relation", async () => {
+    const theirs = (await bob.post(url("/tasks"), { projectId, title: "Bob upstream", acceptanceCriteria: "- up" })).json().task as AgentTaskInfo;
+    const mine = (await alice.post(url("/tasks"), { projectId, title: "Alice downstream", acceptanceCriteria: "- down" })).json().task as AgentTaskInfo;
+    const relation = (await alice.post(url(`/tasks/${mine.id}/relations`), { toTaskId: theirs.id, relationType: "dependency" })).json().relation as TaskRelationInfo;
+
+    expect((await bob.delete(url(`/tasks/${theirs.id}/relations/${relation.id}`))).statusCode).toBe(403);
+    expect((await alice.get(url(`/tasks/${mine.id}`))).json().task.dependsOn).toEqual([theirs.id]);
+    expect((await alice.delete(url(`/tasks/${mine.id}/relations/${relation.id}`))).statusCode).toBe(200);
+  });
+
   it("backfills legacy depends_on into agent_task_relations in migration 0111 and skips missing targets", async () => {
     const tA = (await alice.post(url("/tasks"), { projectId, title: "Legacy dep A", acceptanceCriteria: "- a" })).json().task as AgentTaskInfo;
     const tB = (await alice.post(url("/tasks"), { projectId, title: "Legacy dep B", acceptanceCriteria: "- b" })).json().task as AgentTaskInfo;
