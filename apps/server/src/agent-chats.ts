@@ -8,6 +8,7 @@ import {
   CHAT_WAKEUP_PREFIX,
   CHAT_WORK,
   LOW,
+  computeChatAutoCompact,
   dispatch,
   extractReferencedChatIds,
   isBuiltInCli,
@@ -458,6 +459,12 @@ export function createAgentChats(app: FastifyInstance) {
     const u = db.select({ id: users.id, name: users.name, avatar: users.avatar }).from(users).where(eq(users.id, userId)).get();
     return u ? { name: u.name, avatar: avatarUrl(u) } : null;
   };
+  const unsummarizedCharsOf = (chatId: string, summarizedSeq: number): number => {
+    const res = db.$client
+      .prepare("SELECT COALESCE(SUM(LENGTH(body)), 0) AS total FROM agent_messages WHERE thread_id = ? AND seq > ? AND kind <> 'status_update'")
+      .get(threadOf(chatId), summarizedSeq) as { total: number } | undefined;
+    return res?.total ?? 0;
+  };
   const toInfo = ({ ownerUserId, archivedAt, usageBy, createdAt, updatedAt, ...row }: Row, runningTasksCount = 0, owners?: Map<string, OwnerMeta>): AgentChatInfo => {
     const isWaiting = waiting(row.id);
     const live = isWaiting ? liveActivity.get(row.id) : undefined;
@@ -465,6 +472,7 @@ export function createAgentChats(app: FastifyInstance) {
     const latestTool = live?.tools ? [...live.tools].reverse().find((u) => u.status === "running") ?? live.tools.at(-1) : undefined;
     const tokensUsed = Object.values(usageBy ?? {}).reduce((sum, u) => sum + (u?.tokens ?? 0), 0);
     const owner = ownerOf(ownerUserId, owners);
+    const autoCompact = computeChatAutoCompact(unsummarizedCharsOf(row.id, row.summarizedSeq));
     return {
       ...row,
       ...(owner ? { ownerName: owner.name, ownerAvatar: owner.avatar } : {}),
@@ -473,6 +481,9 @@ export function createAgentChats(app: FastifyInstance) {
       waiting: isWaiting,
       runningTasksCount,
       tokensUsed,
+      contextTokens: row.contextTokens ?? null,
+      contextLimit: row.contextLimit ?? null,
+      autoCompact,
       liveStatus: latestTool ? (latestTool.what || latestTool.name) : null,
       liveToolCount: live?.tools.length ?? 0,
       lastProgressAt: isWaiting ? (live?.progressAt ?? (live?.tools.length ? live.at : null)) : null,
@@ -549,6 +560,9 @@ export function createAgentChats(app: FastifyInstance) {
       effort: chat.effort,
       summary: clean(chat.summary),
       summarizedSeq: chat.summarizedSeq,
+      contextTokens: chat.contextTokens ?? null,
+      contextLimit: chat.contextLimit ?? null,
+      autoCompact: computeChatAutoCompact(unsummarizedCharsOf(chat.id, chat.summarizedSeq)),
       archived: !!chat.archivedAt,
       waiting: false,
       createdAt: chat.createdAt.toISOString(),
@@ -1002,11 +1016,13 @@ export function createAgentChats(app: FastifyInstance) {
         ...input,
         ...backupPatch,
       };
+      const agentChanged = input.agentId !== undefined && input.agentId !== chat.agentId;
       const updated = db.transaction(() => {
         const result = db
           .update(agentChats)
           .set({
             ...patch,
+            ...(agentChanged ? { contextTokens: 0, contextLimit: null } : {}),
             ...(archived !== undefined ? { archivedAt: archived ? now : null } : {}),
             ...(archived === false && chat.archivedAt ? { updatedAt: now } : {}),
           })
@@ -1018,7 +1034,6 @@ export function createAgentChats(app: FastifyInstance) {
       });
 
       // Record Agent / model / effort switches in the conversation timeline without interrupting any active turn.
-      const agentChanged = input.agentId !== undefined && input.agentId !== chat.agentId;
       const modelChanged = input.model !== undefined && input.model !== chat.model;
       const effortChanged = input.effort !== undefined && input.effort !== chat.effort;
       if (agentChanged || modelChanged || effortChanged) {
@@ -1188,8 +1203,14 @@ export function createAgentChats(app: FastifyInstance) {
             .set({ threadId: oldThreadOf(id) })
             .where(and(eq(agentMessages.threadId, threadOf(id)), gte(agentMessages.seq, from.seq)))
             .run();
-          // The short version would still tell what is no longer said.
-          if (chat.summarizedSeq >= from.seq) db.update(agentChats).set({ summary: "", summarizedSeq: 0 }).where(eq(agentChats.id, id)).run();
+          // The short version would still tell what is no longer said; session is reset so clear context occupancy.
+          db.update(agentChats)
+            .set({
+              contextTokens: 0,
+              ...(chat.summarizedSeq >= from.seq ? { summary: "", summarizedSeq: 0 } : {}),
+            })
+            .where(eq(agentChats.id, id))
+            .run();
         }
         const message = collab.sendMessage(
           caller,
@@ -1291,6 +1312,8 @@ export function createAgentChats(app: FastifyInstance) {
             backupAgentId: null,
             backupModel: "",
             backupEffort: "",
+            contextTokens: 0,
+            contextLimit: null,
             updatedAt: now,
           })
           .where(eq(agentChats.id, id))
@@ -1483,7 +1506,14 @@ export function createAgentChats(app: FastifyInstance) {
       // Said over again meanwhile, or summed up further by another answer.
       const there = db.select({ id: agentMessages.id }).from(agentMessages).where(and(eq(agentMessages.threadId, threadOf(id)), eq(agentMessages.seq, seq))).get();
       if (!there || seq <= chat.summarizedSeq) return toInfo(chat);
-      return toInfo(db.update(agentChats).set({ summary, summarizedSeq: seq }).where(eq(agentChats.id, id)).returning().get());
+      const updated = db
+        .update(agentChats)
+        .set({ summary, summarizedSeq: seq, contextTokens: 0, contextLimit: null })
+        .where(eq(agentChats.id, id))
+        .returning()
+        .get();
+      app.liveEvents?.notifyAgentsChanged(spaceId);
+      return toInfo(updated);
     },
 
     /** Makes or updates the tasks an answer came with, each for whoever has enough left of their plan, and writes down what is to be remembered. */

@@ -88,6 +88,34 @@ export function modelToRun(tuning: AgentTuning | null, model: string, effort: st
   return { model: `${model}-${can.includes(wanted) ? wanted : can.includes("medium") ? "medium" : can[0]}`, effort: "" };
 }
 
+/**
+ * Known context window size (tokens) for recognized model families when a CLI does not report `contextWindow` itself.
+ * Returns `null` for unrecognized models — never guesses a fake limit.
+ */
+export function knownModelContextLimit(model: string | null | undefined): number | null {
+  const raw = model?.trim().toLowerCase();
+  if (!raw) return null;
+  const id = raw.includes("/") ? raw.slice(raw.lastIndexOf("/") + 1) : raw;
+  // Claude family (1M variants when explicitly suffixed, otherwise 200k).
+  if (/^claude-/.test(id) || /^(?:opus|sonnet|haiku)$/.test(id)) {
+    return /\[1m\]|(?:^|[-_])1m\b/.test(id) ? 1_000_000 : 200_000;
+  }
+  // Gemini / Antigravity Gemini family.
+  if (/^gemini-/.test(id)) {
+    if (/^gemini-1\.5-pro\b/.test(id)) return 2_000_000;
+    if (/^gemini-(?:1\.5-flash|2\.\d|3(?:\.\d)?|4(?:\.\d)?|pro|flash)\b/.test(id)) return 1_000_000;
+    return null;
+  }
+  // OpenAI / Codex family.
+  if (/^gpt-5(?:$|[.-])/.test(id)) return 400_000;
+  if (/^gpt-4\.1(?:$|[.-])/.test(id)) return 1_000_000;
+  if (/^gpt-4o(?:$|[.-])/.test(id)) return 128_000;
+  if (/^(?:o1|o3|o4-mini|codex-mini)(?:$|[.-])/.test(id)) return 200_000;
+  // DeepSeek family.
+  if (/^deepseek-/.test(id)) return 128_000;
+  return null;
+}
+
 export type TaskComplexity = "simple" | "standard" | "complex";
 
 export interface TaskTierInput {

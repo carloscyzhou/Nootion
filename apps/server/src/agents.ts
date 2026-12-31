@@ -3612,6 +3612,19 @@ export function createAgentCollaboration(app: FastifyInstance) {
       .get();
 
     const usage = recordUsage(current.id, nextTaskId ?? (gone ? worksOn!.id : null), input, now);
+    const chat = input.chatId ? db.select().from(agentChats).where(and(eq(agentChats.id, input.chatId), eq(agentChats.ownerUserId, current.ownerUserId))).get() : undefined;
+    if (chat && mine.some((m) => m.spaceId === chat.spaceId)) {
+      const chatAgent = mine.find((m) => m.spaceId === chat.spaceId) ?? current;
+      const usedInput = withFallbackModel(input, chatAgent, { chat });
+      const chatPatch: Partial<typeof agentChats.$inferInsert> = {};
+      if (usedIn(usedInput).tokens > 0) chatPatch.usageBy = addUsage(chat.usageBy, chatAgent.id, usedInput);
+      if (input.contextTokens !== undefined) chatPatch.contextTokens = input.contextTokens;
+      if (input.contextLimit !== undefined) chatPatch.contextLimit = input.contextLimit;
+      if (Object.keys(chatPatch).length > 0) {
+        db.update(agentChats).set(chatPatch).where(eq(agentChats.id, chat.id)).run();
+        notifySpaceUi(chat.spaceId);
+      }
+    }
     const finalRow = input.tokensDelta || input.costCentsDelta ? db.select().from(agents).where(eq(agents.id, current.id)).get()! : updated;
     notifySpaceUi(current.spaceId);
     return {
@@ -3673,8 +3686,15 @@ export function createAgentCollaboration(app: FastifyInstance) {
     const usedBy = usedAgent.id;
     const usedInput = withFallbackModel(input, usedAgent, { chat, task: usedFor });
     const usage = recordUsage(usedBy, usedFor?.id ?? null, usedInput, now);
-    if (chat && memberOf(chat.spaceId) && usedIn(usedInput).tokens > 0) {
-      db.update(agentChats).set({ usageBy: addUsage(chat.usageBy, usedBy, usedInput) }).where(eq(agentChats.id, chat.id)).run();
+    if (chat && memberOf(chat.spaceId)) {
+      const chatPatch: Partial<typeof agentChats.$inferInsert> = {};
+      if (usedIn(usedInput).tokens > 0) chatPatch.usageBy = addUsage(chat.usageBy, usedBy, usedInput);
+      if (input.contextTokens !== undefined) chatPatch.contextTokens = input.contextTokens;
+      if (input.contextLimit !== undefined) chatPatch.contextLimit = input.contextLimit;
+      if (Object.keys(chatPatch).length > 0) {
+        db.update(agentChats).set(chatPatch).where(eq(agentChats.id, chat.id)).run();
+        notifySpaceUi(chat.spaceId);
+      }
     }
     return {
       ok: true,

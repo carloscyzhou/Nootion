@@ -1574,6 +1574,10 @@ export const agentHeartbeatInput = z.object({
   currentTaskId: z.string().trim().min(1).max(64).nullable().optional(),
   /** Of a runner: the conversation that what was used is for. */
   chatId: z.string().trim().min(1).max(64).optional(),
+  /** Latest turn's context window occupancy (tokens) for `chatId` (0 resets after compact/new session). */
+  contextTokens: z.number().int().min(0).max(100_000_000).nullable().optional(),
+  /** Model context window limit (tokens) for `chatId` (null when unknown or reset). */
+  contextLimit: z.number().int().min(1).max(100_000_000).nullable().optional(),
   /** Of a runner: all it does now, tasks, reviews and, as "chat:<id>", conversations. Those missing in the answer aren't its any more. */
   runningTaskIds: z.array(z.string().trim().min(1).max(64)).max(50).optional(),
   ...usedFields,

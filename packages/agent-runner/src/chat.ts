@@ -1,9 +1,9 @@
-import { AGENT_SECURITY_BOUNDARY, CHAT_COMPACT, CHAT_WAKEUP_PREFIX, DISPATCH_RULES, agentChatActionsInput, type AgentChatActions, type AgentChatContext } from "@nootion/shared";
+import { AGENT_SECURITY_BOUNDARY, CHAT_COMPACT, CHAT_WAKEUP_PREFIX, CHAT_WHOLE_CHARS, DISPATCH_RULES, agentChatActionsInput, type AgentChatActions, type AgentChatContext } from "@nootion/shared";
 import { listed, type LocalFile } from "./files.js";
 import { formatCachedSkillsLines, type CachedSkill } from "./skills.js";
 
 /** Above this many characters, what was said is told in short from then on, but for the last messages. */
-export const CHAT_WHOLE_CHARS = 24_000;
+export { CHAT_WHOLE_CHARS };
 const KEPT_WHOLE = 6;
 
 /** The person sees these steps, ticked off as the work goes on. */

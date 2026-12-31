@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { dispatch, type AgentChatContext, type AgentInfo } from "@nootion/shared";
+import { dispatch, knownModelContextLimit, type AgentChatContext, type AgentInfo } from "@nootion/shared";
 import { watchRun, type RunProgress } from "../src/activity.js";
 import { buildAnswerInvocation, buildChatInvocation } from "../src/adapters.js";
 import { asOne, buildChatFollowUp, buildChatPrompt, CHAT_WHOLE_CHARS, chatParts, lastThatFit, readChatAnswer, readTitle, takenTogether, toCompress } from "../src/chat.js";
@@ -52,7 +52,7 @@ describe("what a run has used", () => {
     const message = (id: string, input_tokens: number, output_tokens: number) => ({ type: "assistant", message: { id, usage: { input_tokens, output_tokens }, content: [] } });
     for (const e of [{ type: "system", subtype: "init", session_id: "s-1", model: "claude-opus-5-6" }, message("a", 10, 5), message("a", 10, 8), message("b", 1, 2)]) read(Buffer.from(`${JSON.stringify(e)}\n`));
     expect(told[0]).toEqual({ sessionId: "s-1", model: "claude-opus-5-6" });
-    expect(told.at(-1)).toEqual({ tokens: 21, inputTokens: 11, outputTokens: 10 });
+    expect(told.at(-1)).toEqual({ tokens: 21, inputTokens: 11, outputTokens: 10, contextTokens: 1 });
   });
   it("is known of Antigravity too, by the steps it takes", () => {
     const told: RunProgress[] = [];
@@ -65,7 +65,19 @@ describe("what a run has used", () => {
       step(3, { state: "DONE", usage: { input_tokens: 2414, output_tokens: 9, total_tokens: 2423 } }),
     ];
     for (const e of events) read(Buffer.from(`${JSON.stringify(e)}\n`));
-    expect(told).toEqual([{ sessionId: "c-1", model: "gemini-4-neon-low" }, { tokens: 17472, inputTokens: 17286, outputTokens: 186 }, { tokens: 19895, inputTokens: 19700, outputTokens: 195 }]);
+    expect(told).toEqual([
+      { sessionId: "c-1", model: "gemini-4-neon-low" },
+      { tokens: 17472, inputTokens: 17286, outputTokens: 186, contextTokens: 17286 },
+      { tokens: 19895, inputTokens: 19700, outputTokens: 195, contextTokens: 2414 },
+    ]);
+  });
+  it("resolves known model context window limits and returns null for unknown models", () => {
+    expect(knownModelContextLimit("claude-opus-4-6")).toBe(200_000);
+    expect(knownModelContextLimit("claude-opus-4-6[1m]")).toBe(1_000_000);
+    expect(knownModelContextLimit("gemini-2.5-pro")).toBe(1_000_000);
+    expect(knownModelContextLimit("gpt-5-codex")).toBe(400_000);
+    expect(knownModelContextLimit("unknown-custom-model")).toBeNull();
+    expect(knownModelContextLimit("")).toBeNull();
   });
 });
 

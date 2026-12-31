@@ -10,6 +10,7 @@ import {
   MAX_SAME_REASON_BLOCK_CYCLES,
   CHAT_COMPACT,
   CHAT_WAKEUP_PREFIX,
+  knownModelContextLimit,
   lastTools,
   lightModel,
   PLAN_TOOL_ID,
@@ -899,8 +900,11 @@ export class AgentRunner {
     void this.sendHeartbeat().catch(() => {});
   }
 
-  /** Says what it does now; what was used counts for `usedFor`, a task, if any. */
-  async sendHeartbeat(used?: Used, usedFor: { taskId?: string; chatId?: string } = {}): Promise<void> {
+  /** Says what it does now; what was used counts for `usedFor`, a task or chat, if any. */
+  async sendHeartbeat(
+    used?: Used,
+    usedFor: { taskId?: string; chatId?: string; contextTokens?: number | null; contextLimit?: number | null } = {},
+  ): Promise<void> {
     if (!this.running) return;
     const told = this.config.plan?.() ?? null;
     // Told before the account was switched, it is the other one's.
@@ -912,6 +916,8 @@ export class AgentRunner {
     const sent = [...this.slots.values()];
     const planChecked = this.planLooked;
     this.planLooked = false;
+    const hasUsed = Boolean(used && (used.tokens > 0 || used.costCents > 0));
+    const hasContext = Boolean(usedFor.chatId && (usedFor.contextTokens !== undefined || usedFor.contextLimit !== undefined));
     const res = await this.api<{ agent: AgentInfo }>("POST", "/agents/heartbeat", {
       status: sent.length ? "busy" : "idle",
       currentTaskId: usedFor.taskId ?? null,
@@ -920,7 +926,10 @@ export class AgentRunner {
       ...(news ? { plan } : {}),
       ...(planChecked ? { planChecked } : {}),
       ...(accountChanged ? { account } : {}),
-      ...(used && (used.tokens > 0 || used.costCents > 0) ? { ...usedDelta(used), ...(usedFor.chatId ? { chatId: usedFor.chatId } : {}) } : {}),
+      ...(hasUsed ? usedDelta(used!) : {}),
+      ...(usedFor.chatId && (hasUsed || hasContext) ? { chatId: usedFor.chatId } : {}),
+      ...(hasContext && usedFor.contextTokens !== undefined ? { contextTokens: usedFor.contextTokens } : {}),
+      ...(hasContext && usedFor.contextLimit !== undefined ? { contextLimit: usedFor.contextLimit } : {}),
     });
     if (news) this.planSentAt = plan?.at ?? "";
     if (accountChanged) this.accountSentKey = accountKey;
@@ -1627,10 +1636,17 @@ export class AgentRunner {
       prompt: string,
       { model, effort }: { model: string; effort: string },
       sessionId?: string,
-      opts?: { fullAccess?: boolean; trackActivity?: boolean },
+      opts?: { fullAccess?: boolean; trackActivity?: boolean; updateContext?: boolean },
     ) => {
       signal.throwIfAborted();
       const seen: RunProgress = {};
+      const fallbackModel = model || me.tuning?.defaults?.model || this.usualModelNow();
+      const resolveContext = (ctxTokens?: number, ctxLimit?: number, ranModel?: string) => {
+        if (!opts?.updateContext || ctxTokens === undefined) return {};
+        const effectiveModel = ranModel || fallbackModel;
+        const limit = ctxLimit ?? (effectiveModel ? knownModelContextLimit(effectiveModel) : null);
+        return { contextTokens: ctxTokens, contextLimit: limit };
+      };
       const said = await this.answerer({
         onProgress: (p) => void Object.assign(seen, p),
         kind: this.config.kind,
@@ -1652,12 +1668,20 @@ export class AgentRunner {
         ...(sessionId ? { sessionId } : {}),
       }).catch(async (err: unknown) => {
         // Stopped or failed: what it took until then was used all the same.
-        const { tokens = 0, inputTokens, outputTokens, model: ran } = seen;
-        const fallbackModel = model || me.tuning?.defaults?.model || "";
-        if (tokens > 0) await this.sendHeartbeat(this.usedIn({ tokensUsed: tokens, inputTokens, outputTokens, model: ran, costCentsUsed: 0 }, fallbackModel), { chatId: ctx.chat.id }).catch(() => {});
+        const { tokens = 0, inputTokens, outputTokens, model: ran, contextTokens, contextLimit } = seen;
+        const ctxPatch = resolveContext(contextTokens, contextLimit, ran);
+        if (tokens > 0 || "contextTokens" in ctxPatch) {
+          await this.sendHeartbeat(this.usedIn({ tokensUsed: tokens, inputTokens, outputTokens, model: ran, costCentsUsed: 0 }, fallbackModel), {
+            chatId: ctx.chat.id,
+            ...ctxPatch,
+          }).catch(() => {});
+        }
         throw err;
       });
-      if (said.tokensUsed > 0 || said.costCentsUsed > 0) await this.sendHeartbeat(this.usedIn(said, model || me.tuning?.defaults?.model || ""), { chatId: ctx.chat.id });
+      const ctxPatch = resolveContext(said.contextTokens ?? seen.contextTokens, said.contextLimit ?? seen.contextLimit, said.model ?? seen.model);
+      if (said.tokensUsed > 0 || said.costCentsUsed > 0 || "contextTokens" in ctxPatch) {
+        await this.sendHeartbeat(this.usedIn(said, fallbackModel), { chatId: ctx.chat.id, ...ctxPatch });
+      }
       return { text: said.text.trim(), sessionId: said.sessionId };
     };
     const keyOf = (part: string) => createHash("sha256").update(part).digest("hex").slice(0, 12);
@@ -1683,6 +1707,7 @@ export class AgentRunner {
         await this.api("POST", `${chatUrl}/summary`, { summary: summary.slice(0, 12_000), seq: compress.older.filter((m) => m.seq < firstSeq).at(-1)!.seq });
         if (compact) {
           this.setTaskSession(this.config.kind, sessionKey, "null");
+          await this.sendHeartbeat(undefined, { chatId: ctx.chat.id, contextTokens: 0, contextLimit: null }).catch(() => {});
           return void (await reply(say("已压缩较早的对话，之后从摘要继续。", "Summed up what was said before; the conversation goes on from there.")));
         }
         ctx = await read();
@@ -1702,7 +1727,7 @@ export class AgentRunner {
       let said: Awaited<ReturnType<typeof ask>> | null = null;
       if (session) {
         try {
-          said = await ask(buildChatFollowUp(ctx, session, { message: now, before, files, keyOf }), tune, session.id, { fullAccess, trackActivity: true });
+          said = await ask(buildChatFollowUp(ctx, session, { message: now, before, files, keyOf }), tune, session.id, { fullAccess, trackActivity: true, updateContext: true });
           this.log("info", `Went on in session ${session.id.slice(0, 8)} of this conversation`);
         } catch (err) {
           if (err instanceof QuotaError || signal.aborted) throw err;
@@ -1723,7 +1748,7 @@ export class AgentRunner {
         }),
         tune,
         undefined,
-        { fullAccess, trackActivity: true },
+        { fullAccess, trackActivity: true, updateContext: true },
       );
       text = said.text;
       if (said.sessionId) {

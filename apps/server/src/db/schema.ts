@@ -1730,6 +1730,9 @@ export const agentChats = sqliteTable(
     summary: text("summary").notNull().default(""),
     summarizedSeq: integer("summarized_seq").notNull().default(0),
     usageBy: text("usage_by", { mode: "json" }).$type<UsageBy>().notNull().default({}),
+    /** Latest turn's real context window occupancy (tokens) and model context limit reported by runner. */
+    contextTokens: integer("context_tokens"),
+    contextLimit: integer("context_limit"),
     archivedAt: integer("archived_at", { mode: "timestamp_ms" }),
     createdAt: createdAt(),
     updatedAt: integer("updated_at", { mode: "timestamp_ms" })

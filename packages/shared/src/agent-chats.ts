@@ -4,6 +4,35 @@ import { AGENT_TASK_PRIORITIES, TASK_STALLED_MS, effortSchema, modelSchema, tool
 /** Without substantive progress on an active chat turn for this long, proactively alert the user. */
 export const CHAT_STALLED_MS = TASK_STALLED_MS;
 
+/** Above this many characters of unsummarized conversation text, the runner auto-compresses older messages into a summary. */
+export const CHAT_WHOLE_CHARS = 24_000;
+/** Watermark ratio (80% of CHAT_WHOLE_CHARS) at which the UI alerts that auto-compression is approaching. */
+export const CHAT_AUTO_COMPACT_WARN_RATIO = 0.8;
+
+/** Auto-compression watermark computed from unsummarized conversation body length vs CHAT_WHOLE_CHARS. */
+export interface AgentChatAutoCompactInfo {
+  /** Unsummarized character count (messages with seq > summarizedSeq, excluding status_update). */
+  chars: number;
+  /** Character threshold at which auto-compression triggers (24,000 chars). */
+  thresholdChars: number;
+  /** Watermark ratio (`chars / thresholdChars`). */
+  ratio: number;
+  /** True when `ratio >= 0.8` (approaching auto-compact). */
+  nearThreshold: boolean;
+}
+
+/** Computes auto-compression watermark metadata from unsummarized body character count. */
+export function computeChatAutoCompact(chars: number, thresholdChars = CHAT_WHOLE_CHARS): AgentChatAutoCompactInfo {
+  const safeChars = Math.max(0, Math.round(chars));
+  const ratio = thresholdChars > 0 ? safeChars / thresholdChars : 0;
+  return {
+    chars: safeChars,
+    thresholdChars,
+    ratio,
+    nearThreshold: ratio >= CHAT_AUTO_COMPACT_WARN_RATIO,
+  };
+}
+
 /** Live or persisted thinking & tool call trace for a conversation turn. */
 export interface AgentChatActivity {
   at: string;
@@ -72,6 +101,12 @@ export interface AgentChatInfo {
   openTaskIds?: string[];
   /** Total tokens spent in this conversation so far. */
   tokensUsed?: number;
+  /** Latest turn's real context window occupancy in tokens (input + cache), null when unreported or 0 after reset. */
+  contextTokens?: number | null;
+  /** Model context window limit in tokens (CLI contextWindow or known model table; null when unknown). */
+  contextLimit?: number | null;
+  /** Auto-compression watermark based on unsummarized body length vs CHAT_WHOLE_CHARS (24,000 chars). */
+  autoCompact?: AgentChatAutoCompactInfo;
   /** Brief live progress/status text while the agent is actively answering. */
   liveStatus?: string | null;
   /** Number of tool/thinking events in the active turn. */

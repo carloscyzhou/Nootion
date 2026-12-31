@@ -6,6 +6,7 @@ import {
   EFFICIENCY_RULES,
   expandMcpToolGroups,
   extractReferencedChatIds,
+  knownModelContextLimit,
   MCP_TOOL_GROUPS,
   MEMORY_RULES,
   SKILL_RULES,
@@ -17,7 +18,7 @@ import {
   type TaskHandoff,
 } from "@nootion/shared";
 import { planUsage } from "./account.js";
-import { asOneAnswer, createAntigravityTranscriptWatcher, readUsage, watchRun, watchToolStream, type OnActivity, type RunProgress } from "./activity.js";
+import { asOneAnswer, createAntigravityTranscriptWatcher, readContextLimit, readContextTokens, readUsage, watchRun, watchToolStream, type OnActivity, type RunProgress } from "./activity.js";
 import { antigravityIsolationArgs, cliEnv, findCli, invocation, isolatedCliSpawnEnv, canResume, canResumeAnswer, noteAntigravityUsual, type CliInvocationSpec, type CliTune } from "./clis.js";
 import { listed, type LocalFile } from "./files.js";
 import { formatCachedSkillsLines, type CachedSkill } from "./skills.js";
@@ -72,6 +73,10 @@ export interface CliExecutionResult {
   /** Of these; 0 or left out: it told the sum only. */
   inputTokens?: number;
   outputTokens?: number;
+  /** Latest turn's real context window occupancy in tokens (input + cache). */
+  contextTokens?: number;
+  /** Model context window limit in tokens (CLI contextWindow or known model table; omitted when unknown). */
+  contextLimit?: number;
   /** The model that ran, when the command line said so. */
   model?: string;
   costCentsUsed: number;
@@ -353,12 +358,14 @@ export function parseQuestion(text: string): CliQuestion | undefined {
   return undefined;
 }
 
-/** Parses token and cost usage from CLI JSON/text output when available (§7.9). */
+/** Parses token, context window, and cost usage from CLI JSON/text output when available (§7.9). */
 export function parseCliUsageAndOutput(rawOutput: string): {
   text: string;
   tokensUsed: number;
   inputTokens: number;
   outputTokens: number;
+  contextTokens?: number;
+  contextLimit?: number;
   model?: string;
   costCentsUsed: number;
   reviewVerdict?: "approve" | "request_changes";
@@ -366,19 +373,33 @@ export function parseCliUsageAndOutput(rawOutput: string): {
 } {
   let text = rawOutput.trim();
   let used = readUsage(null);
+  let contextTokens: number | undefined;
+  let contextLimit: number | undefined;
   let model: string | undefined;
   let costCentsUsed = 0;
 
   try {
     const whole = JSON.parse(text) as unknown;
+    const events = (Array.isArray(whole) ? whole : [whole]) as {
+      type?: string;
+      event?: string;
+      model?: unknown;
+      parent_tool_use_id?: unknown;
+      init?: { model?: unknown; contextWindow?: unknown; context_window?: unknown };
+      message?: { model?: unknown; usage?: unknown };
+      step_update?: { usage?: unknown; contextWindow?: unknown; context_window?: unknown };
+      usage?: unknown;
+      modelUsage?: Record<string, { contextWindow?: unknown; context_window?: unknown; inputTokens?: number; cacheReadInputTokens?: number; outputTokens?: number }>;
+    }[];
     // Some print everything that happened, with what they found last.
-    const parsed = (Array.isArray(whole) ? ((whole as { type?: string }[]).filter((e) => e?.type === "result").at(-1) ?? {}) : whole) as {
+    const parsed = (Array.isArray(whole) ? (events.filter((e) => e?.type === "result").at(-1) ?? {}) : whole) as {
       result?: string;
       output?: string;
       response?: string;
       text?: string;
       stats?: { models?: Record<string, { tokens?: { total?: number; prompt?: number; cached?: number; candidates?: number; thoughts?: number } }> };
       usage?: unknown;
+      modelUsage?: Record<string, { contextWindow?: unknown; context_window?: unknown; inputTokens?: number; cacheReadInputTokens?: number; outputTokens?: number }>;
       model?: unknown;
       total_cost_usd?: number;
     };
@@ -397,10 +418,52 @@ export function parseCliUsageAndOutput(rawOutput: string): {
         };
       }
       model = models[0]?.[0];
+      const primaryTokens = models[0]?.[1]?.tokens;
+      if (primaryTokens) {
+        const ctx = readContextTokens(primaryTokens);
+        if (ctx > 0) contextTokens = ctx;
+      }
     }
-    const events = (Array.isArray(whole) ? whole : [whole]) as { type?: string; event?: string; model?: unknown; init?: { model?: unknown } }[];
-    const named = events.map((e) => (e?.type === "system" ? e.model : e?.event === "init" ? e.init?.model : undefined)).find((m) => typeof m === "string") ?? parsed.model;
+    const named =
+      events
+        .map((e) => (e?.type === "system" ? e.model : e?.event === "init" ? e.init?.model : e?.type === "assistant" && !e.parent_tool_use_id ? e.message?.model : undefined))
+        .find((m) => typeof m === "string" && m) ?? parsed.model;
     if (typeof named === "string" && named) model = named;
+
+    // Latest turn's real context window occupancy: prefer last top-level assistant/step_update usage over cumulative result.usage.
+    const lastTurnUsage =
+      [...events].reverse().find((e) => e?.type === "assistant" && !e.parent_tool_use_id && e.message?.usage)?.message?.usage ??
+      [...events].reverse().find((e) => e?.event === "step_update" && e.step_update?.usage)?.step_update?.usage ??
+      parsed.usage;
+    if (lastTurnUsage) {
+      const ctx = readContextTokens(lastTurnUsage);
+      if (ctx > 0) contextTokens = ctx;
+    }
+
+    // Model context limit: prioritize CLI-reported contextWindow (e.g. Claude Code result.modelUsage[model].contextWindow),
+    // falling back to shared known model table (returns null for unknown models — never guess).
+    const modelUsage = parsed.modelUsage;
+    if (modelUsage && typeof modelUsage === "object") {
+      const entries = Object.entries(modelUsage);
+      const matched = model ? modelUsage[model] : undefined;
+      const top =
+        matched ??
+        entries.sort(
+          ([, a], [, b]) =>
+            ((b?.inputTokens ?? 0) + (b?.cacheReadInputTokens ?? 0) + (b?.outputTokens ?? 0)) -
+            ((a?.inputTokens ?? 0) + (a?.cacheReadInputTokens ?? 0) + (a?.outputTokens ?? 0)),
+        )[0]?.[1];
+      contextLimit = readContextLimit(top);
+    }
+    contextLimit ??=
+      readContextLimit(parsed) ??
+      readContextLimit(parsed.usage) ??
+      [...events]
+        .reverse()
+        .map((e) => readContextLimit(e) ?? readContextLimit(e?.init) ?? readContextLimit(e?.step_update) ?? readContextLimit(e?.step_update?.usage))
+        .find((n) => !!n) ??
+      (model ? (knownModelContextLimit(model) ?? undefined) : undefined);
+
     if (typeof parsed.total_cost_usd === "number") {
       costCentsUsed = Math.round(parsed.total_cost_usd * 100);
     }
@@ -421,7 +484,18 @@ export function parseCliUsageAndOutput(rawOutput: string): {
     }
   }
 
-  return { text, tokensUsed: used.tokens, inputTokens: used.inputTokens, outputTokens: used.outputTokens, ...(model ? { model } : {}), costCentsUsed, reviewVerdict, reviewComment };
+  return {
+    text,
+    tokensUsed: used.tokens,
+    inputTokens: used.inputTokens,
+    outputTokens: used.outputTokens,
+    ...(contextTokens ? { contextTokens } : {}),
+    ...(contextLimit ? { contextLimit } : {}),
+    ...(model ? { model } : {}),
+    costCentsUsed,
+    reviewVerdict,
+    reviewComment,
+  };
 }
 
 /** A message to answer: who wrote it, and what was said before it. */
@@ -468,7 +542,7 @@ export interface CliAnswerInput {
   tune?: CliTune;
 }
 
-export type AgentAnswerer = (input: CliAnswerInput) => Promise<Pick<CliExecutionResult, "tokensUsed" | "inputTokens" | "outputTokens" | "model" | "costCentsUsed" | "sessionId"> & { text: string }>;
+export type AgentAnswerer = (input: CliAnswerInput) => Promise<Pick<CliExecutionResult, "tokensUsed" | "inputTokens" | "outputTokens" | "contextTokens" | "contextLimit" | "model" | "costCentsUsed" | "sessionId"> & { text: string }>;
 
 export function buildAnswerPrompt(input: CliAnswerInput): string {
   if (input.prompt) return input.prompt;
@@ -554,10 +628,20 @@ export const defaultCliAnswerer: AgentAnswerer = async (input) => {
     signal: input.signal,
     gitCredential: { mcpUrl: input.mcpUrl, agentToken: input.agentToken },
   });
-  const { text, tokensUsed, inputTokens, outputTokens, model, costCentsUsed } = parseCliUsageAndOutput(stdout);
+  const { text, tokensUsed, inputTokens, outputTokens, contextTokens, contextLimit, model, costCentsUsed } = parseCliUsageAndOutput(stdout);
   const resumable = input.fullAccess ? canResume(input.kind) || canResumeAnswer(input.kind) : canResumeAnswer(input.kind);
   const sessionId = resumable ? extractSessionId(stdout, stderr) : undefined;
-  return { text, tokensUsed, inputTokens, outputTokens, model, costCentsUsed, ...(sessionId ? { sessionId } : {}) };
+  return {
+    text,
+    tokensUsed,
+    inputTokens,
+    outputTokens,
+    ...(contextTokens ? { contextTokens } : {}),
+    ...(contextLimit ? { contextLimit } : {}),
+    model,
+    costCentsUsed,
+    ...(sessionId ? { sessionId } : {}),
+  };
 };
 
 /** Asks a command line for a word, to see whether its plan is there again. Throws QuotaError only on explicit auth/quota errors; throws ProbeUnknownError otherwise (always unknown in SSH/non-GUI sessions). */
@@ -628,6 +712,8 @@ export const defaultCliExecutor: AgentExecutor = async (input) => {
     tokensUsed: parsed.tokensUsed,
     inputTokens: parsed.inputTokens,
     outputTokens: parsed.outputTokens,
+    ...(parsed.contextTokens ? { contextTokens: parsed.contextTokens } : {}),
+    ...(parsed.contextLimit ? { contextLimit: parsed.contextLimit } : {}),
     model: parsed.model,
     costCentsUsed: parsed.costCentsUsed,
     reviewVerdict: parsed.reviewVerdict,

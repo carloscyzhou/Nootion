@@ -745,4 +745,70 @@ describe("real-time activity flush throttling and serialization", () => {
       server.close();
     }
   });
+
+  it("extracts latest-turn context window occupancy and model limit across Claude Code, Antigravity, Gemini, and Codex without guessing unknown models", () => {
+    // 1. Claude Code stream-json: last top-level assistant usage (excludes subagent & cumulative result.usage) + modelUsage.contextWindow
+    const claudeStream = asOneAnswer(
+      lines(
+        { type: "system", subtype: "init", session_id: "s-ctx-1", model: "claude-opus-4-6" },
+        { type: "assistant", message: { id: "m1", usage: { input_tokens: 1200, cache_read_input_tokens: 20_000, cache_creation_input_tokens: 1000, output_tokens: 200 }, content: [] } },
+        { type: "assistant", parent_tool_use_id: "sub-1", message: { id: "m_sub", usage: { input_tokens: 99_999, cache_read_input_tokens: 80_000, output_tokens: 50 }, content: [] } },
+        { type: "assistant", message: { id: "m2", usage: { input_tokens: 800, cache_read_input_tokens: 45_000, cache_creation_input_tokens: 4200, output_tokens: 300 }, content: [] } },
+        {
+          type: "result",
+          result: "done",
+          usage: { input_tokens: 2000, cache_read_input_tokens: 65_000, cache_creation_input_tokens: 5200, output_tokens: 500 },
+          modelUsage: { "claude-opus-4-6": { inputTokens: 2000, cacheReadInputTokens: 65_000, outputTokens: 500, contextWindow: 1_000_000 } },
+        },
+      ),
+    );
+    expect(parseCliUsageAndOutput(claudeStream)).toMatchObject({
+      text: "done",
+      model: "claude-opus-4-6",
+      contextTokens: 50_000,
+      contextLimit: 1_000_000,
+    });
+
+    // 2. Antigravity stream-json: last step_update usage + known Gemini model limit
+    const agyStream = asOneAnswer(
+      lines(
+        { event: "init", conversation_id: "c-ctx-1", init: { model: "gemini-3.5-pro" } },
+        { event: "step_update", step_update: { step_index: 1, usage: { input_tokens: 12_000, output_tokens: 100, total_tokens: 12_100 } } },
+        { event: "step_update", step_update: { step_index: 2, usage: { input_tokens: 34_500, cached_input_tokens: 20_000, output_tokens: 250, total_tokens: 34_750 } } },
+        { event: "result", result: { status: "SUCCESS", response: "ok", usage: { input_tokens: 46_500, output_tokens: 350, total_tokens: 46_850 }, conversation_id: "c-ctx-1" } },
+      ),
+    );
+    expect(parseCliUsageAndOutput(agyStream)).toMatchObject({
+      text: "ok",
+      model: "gemini-3.5-pro",
+      contextTokens: 34_500,
+      contextLimit: 1_000_000,
+    });
+
+    // 3. Codex --json: input_tokens already includes cached_input_tokens (no double count) + known GPT-5 limit
+    const codexStream = asOneAnswer(
+      lines(
+        { type: "thread.started", thread_id: "t-ctx-1", model: "gpt-5-codex" },
+        { type: "item.completed", item: { type: "agent_message", text: "fixed" } },
+        { type: "turn.completed", usage: { input_tokens: 64_000, cached_input_tokens: 50_000, output_tokens: 400, total_tokens: 64_400 } },
+      ),
+    );
+    expect(parseCliUsageAndOutput(codexStream)).toMatchObject({
+      text: "fixed",
+      model: "gpt-5-codex",
+      contextTokens: 64_000,
+      contextLimit: 400_000,
+    });
+
+    // 4. Unknown model: reports real contextTokens, NEVER guesses a fake contextLimit
+    const unknownStream = asOneAnswer(
+      lines(
+        { event: "init", conversation_id: "c-ctx-2", init: { model: "custom-local-llm-v9" } },
+        { event: "result", result: { status: "SUCCESS", response: "hi", usage: { input_tokens: 18_500, output_tokens: 120, total_tokens: 18_620 }, conversation_id: "c-ctx-2" } },
+      ),
+    );
+    const parsedUnknown = parseCliUsageAndOutput(unknownStream);
+    expect(parsedUnknown.contextTokens).toBe(18_500);
+    expect(parsedUnknown.contextLimit).toBeUndefined();
+  });
 });

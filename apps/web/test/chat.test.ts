@@ -2,13 +2,17 @@ import { createElement } from "react";
 import { MemoryRouter, type Location } from "react-router-dom";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import type { AgentChatTalkInfo, AgentInfo, AgentMessageInfo, AgentTaskInfo, AgentToolUse } from "@nootion/shared";
+import { computeChatAutoCompact, type AgentChatTalkInfo, type AgentInfo, type AgentMessageInfo, type AgentTaskInfo, type AgentToolUse } from "@nootion/shared";
 import {
   AgentTalks,
   applyChatTune,
+  buildChatSlashCommands,
   ChatApprovals,
+  ChatAutoCompactBanner,
   ChatBackupPanel,
   ChatBackupPopover,
+  ChatContextPopoverBody,
+  ChatContextRing,
   ChatOwnerAvatar,
   ChatQuotaNotice,
   ChatRunningIcon,
@@ -812,5 +816,128 @@ describe("reply markdown copy, sidebar owner avatar, and global avatar hover tit
 
     const markHtml = renderToStaticMarkup(createElement(AgentMark, { kind: "claude-code", size: 20, title: "claude-macmini" }));
     expect(markHtml).toContain('title="claude-macmini"');
+  });
+
+  it("renders fixed-height context window ring with warn/bad tones, unknown-limit display, popover details, and floating auto-compact banner", () => {
+    const noop = () => {};
+    // Normal state (25%)
+    const normalHtml = renderToStaticMarkup(
+      createElement(ChatContextRing, {
+        contextTokens: 50_000,
+        contextLimit: 200_000,
+        autoCompact: computeChatAutoCompact(4_800),
+        canCompact: true,
+        onCompact: noop,
+      }),
+    );
+    expect(normalHtml).toContain('data-chat-context-ring="normal"');
+    expect(normalHtml).toContain("h-7");
+    expect(normalHtml).toContain("tabular-nums");
+    expect(normalHtml).toContain("25%");
+    expect(normalHtml).toContain("50K / 200K (25%)");
+
+    // Warn state (>= 80%)
+    const warnHtml = renderToStaticMarkup(
+      createElement(ChatContextRing, {
+        contextTokens: 165_000,
+        contextLimit: 200_000,
+        autoCompact: computeChatAutoCompact(10_000),
+        canCompact: true,
+        onCompact: noop,
+      }),
+    );
+    expect(warnHtml).toContain('data-chat-context-ring="warn"');
+    expect(warnHtml).toContain("text-warn");
+    expect(warnHtml).toContain("83%");
+
+    // Bad state (>= 95%)
+    const badHtml = renderToStaticMarkup(
+      createElement(ChatContextRing, {
+        contextTokens: 192_000,
+        contextLimit: 200_000,
+        autoCompact: computeChatAutoCompact(10_000),
+        canCompact: true,
+        onCompact: noop,
+      }),
+    );
+    expect(badHtml).toContain('data-chat-context-ring="bad"');
+    expect(badHtml).toContain("text-bad");
+    expect(badHtml).toContain("96%");
+
+    // Unknown model limit: shows used token count without fake percent
+    const unknownHtml = renderToStaticMarkup(
+      createElement(ChatContextRing, {
+        contextTokens: 18_500,
+        contextLimit: null,
+        autoCompact: computeChatAutoCompact(2_000),
+        canCompact: true,
+        onCompact: noop,
+      }),
+    );
+    expect(unknownHtml).toContain("18.5K");
+    expect(unknownHtml).toContain('data-context-percent=""');
+
+    // Popover body displays model context, auto-compact watermark, and one-click compact button
+    const popHtml = renderToStaticMarkup(
+      createElement(ChatContextPopoverBody, {
+        modelValue: "50K / 200K (25%)",
+        compactValue: "19.2K / 24K chars (80%)",
+        contextPct: 25,
+        compactPct: 80,
+        contextBarTone: "bg-accent",
+        compactBarTone: "bg-warn",
+        canCompact: true,
+        onCompact: noop,
+      }),
+    );
+    expect(popHtml).toContain("data-chat-context-popover");
+    expect(popHtml).toContain("50K / 200K (25%)");
+    expect(popHtml).toContain("19.2K / 24K chars (80%)");
+    expect(popHtml).toContain("data-context-compact-button");
+
+    // Floating auto-compact banner hidden below 80%, visible at >= 80% with absolute positioning (zero CLS)
+    expect(
+      renderToStaticMarkup(
+        createElement(ChatAutoCompactBanner, {
+          autoCompact: computeChatAutoCompact(18_000),
+          canCompact: true,
+          onCompact: noop,
+          onDismiss: noop,
+        }),
+      ),
+    ).toBe("");
+    const bannerHtml = renderToStaticMarkup(
+      createElement(ChatAutoCompactBanner, {
+        autoCompact: computeChatAutoCompact(20_400),
+        canCompact: true,
+        onCompact: noop,
+        onDismiss: noop,
+      }),
+    );
+    expect(bannerHtml).toContain("data-chat-autocompact-banner");
+    expect(bannerHtml).toContain("absolute right-0 bottom-full left-0");
+    expect(bannerHtml).toContain("85%");
+    expect(bannerHtml).toContain("data-chat-autocompact-action");
+  });
+
+  it("trims chat slash commands to /compact, /plan, /new by default and adds /review, /test only for repo-bound projects", () => {
+    const noop = () => {};
+    const names = (hasChat: boolean, hasRepoWorkspace: boolean) =>
+      buildChatSlashCommands({
+        hasChat,
+        hasRepoWorkspace,
+        onNew: noop,
+        onPlan: noop,
+        onReview: noop,
+        onTest: noop,
+        onCompact: noop,
+      }).map((c) => c.name);
+
+    expect(names(true, false)).toEqual(["compact", "plan", "new"]);
+    expect(names(false, false)).toEqual(["plan", "new"]);
+    expect(names(true, true)).toEqual(["compact", "plan", "new", "review", "test"]);
+    for (const removed of ["files", "memory", "skills", "tasks", "status"]) {
+      expect(names(true, true)).not.toContain(removed);
+    }
   });
 });

@@ -732,3 +732,88 @@ it("includes ownerName and ownerAvatar on conversation list, read, and archived 
   const archived = (await admin.get(url("/chats/archived"))).json().chats as AgentChatInfo[];
   expect(archived.find((c) => c.id === chat.id)).toMatchObject({ ownerName: me.name, ownerAvatar: expectedAvatar });
 });
+
+it("persists chat context window tokens/limit, computes auto-compact watermark consistently across web and MCP, and resets on compact/switch", async () => {
+  const { chat, token, say, read } = await begin(null);
+  const call = async (key: string, p: string, payload?: object) => {
+    const res = await app.inject({
+      method: payload ? "POST" : "GET",
+      url: p,
+      headers: { authorization: `Bearer ${key}` },
+      ...(payload ? { payload } : {}),
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    return res.json();
+  };
+
+  // Initial state: no reported context yet, autoCompact at 0
+  expect((await read()).chat).toMatchObject({
+    contextTokens: null,
+    contextLimit: null,
+    autoCompact: { chars: 0, thresholdChars: 24_000, ratio: 0, nearThreshold: false },
+  });
+
+  // Runner reports real context window occupancy + limit via heartbeat
+  await call(token, "/api/agents/heartbeat", {
+    status: "idle",
+    chatId: chat.id,
+    tokensDelta: 1200,
+    inputTokensDelta: 900,
+    outputTokensDelta: 300,
+    model: "claude-opus-4-6",
+    contextTokens: 54_000,
+    contextLimit: 200_000,
+  });
+
+  // Send two long messages crossing >= 80% of 24,000 chars (19,200+)
+  const m1 = await say("a".repeat(10_000));
+  const m2 = await say("b".repeat(10_000));
+
+  const webRead = (await read()).chat;
+  expect(webRead).toMatchObject({
+    contextTokens: 54_000,
+    contextLimit: 200_000,
+    autoCompact: { chars: 20_000, thresholdChars: 24_000, nearThreshold: true },
+  });
+  expect(webRead.autoCompact!.ratio).toBeCloseTo(20_000 / 24_000, 4);
+
+  // MCP query & readMessages endpoints expose identical context & autoCompact metadata
+  const mcpQuery = (await admin.get(url("/chats/query"))).json() as { chats: AgentChatInfo[] };
+  expect(mcpQuery.chats.find((c) => c.id === chat.id)).toMatchObject({
+    contextTokens: 54_000,
+    contextLimit: 200_000,
+    autoCompact: { chars: 20_000, thresholdChars: 24_000, nearThreshold: true },
+  });
+  const mcpRead = (await admin.get(url(`/chats/${chat.id}/messages`))).json() as { chat: AgentChatInfo };
+  expect(mcpRead.chat).toMatchObject({
+    contextTokens: 54_000,
+    contextLimit: 200_000,
+    autoCompact: { chars: 20_000, thresholdChars: 24_000, nearThreshold: true },
+  });
+
+  // Unknown model: runner reports contextTokens with contextLimit: null (no guessed fake limit)
+  await call(token, "/api/agents/heartbeat", {
+    status: "idle",
+    chatId: chat.id,
+    contextTokens: 18_500,
+    contextLimit: null,
+  });
+  expect((await read()).chat).toMatchObject({ contextTokens: 18_500, contextLimit: null });
+
+  // Compacting (/summary) resets contextTokens to 0, contextLimit to null, and drops autoCompact below threshold
+  const summaryRes = await call(token, url(`/chats/${chat.id}/summary`), { summary: "Compact summary", seq: m2.seq });
+  expect(summaryRes.chat).toMatchObject({
+    contextTokens: 0,
+    contextLimit: null,
+    autoCompact: { chars: 0, thresholdChars: 24_000, ratio: 0, nearThreshold: false },
+  });
+
+  // Replacing a message (rewind) also resets contextTokens to 0
+  await call(token, "/api/agents/heartbeat", { status: "idle", chatId: chat.id, contextTokens: 12_000, contextLimit: 200_000 });
+  const m3 = await say("fresh turn");
+  expect((await read()).chat.contextTokens).toBe(12_000);
+  const replaced = await admin.post(url(`/chats/${chat.id}/messages`), { body: "rewound turn", replaceId: m3.id });
+  expect(replaced.statusCode).toBe(200);
+  expect((await read()).chat.contextTokens).toBe(0);
+  expect(m1.id).toBeTruthy();
+});
